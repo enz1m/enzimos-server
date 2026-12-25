@@ -429,6 +429,8 @@ export type Pool = {
   keepDisks?: string[];
   /** Why each disk that came back isn't used yet, by its record identity. */
   returned?: Record<string, string>;
+  /** Read it with `oldDisk`. */
+  oldDisk?: string | null;
   planSha256?: string;
   job?: { id: string; kind: string; name: string; members?: Member[]; folders?: [string, string][]; planSha256?: string; goBack?: object };
   provision?: { action: string; confirm: string; revision?: Revision };
@@ -496,13 +498,12 @@ export const folderWritable = (p: Pool, kind: string, area: string) =>
     !p.decision &&
     ["add", "replace", "rejoin", "scrub"].includes(p.recovery.action) &&
     (kind === "share" || (kind === "snapshot" && p.inventory?.degradedHomes?.includes(area) === false)));
+const awaitsRepair = (p: Pool) => p.recordState === "enrolled" && !p.job && !p.decision && !p.rebuild;
 /** A Fast mirror lost a disk. Only a disk that is in the pool can replace it. */
 export const mirrorWaits = (p: Pool) =>
-  p.recordState === "enrolled" &&
-  !p.job &&
-  !p.decision &&
-  !p.rebuild &&
-  Boolean(p.inventory?.fastMirrorStatus?.some((m) => m.nextAction === "replace-side"));
+  awaitsRepair(p) && Boolean(p.inventory?.fastMirrorStatus?.some((m) => m.nextAction === "replace-side"));
+/** A pool that needs a repair still takes a disk for its mirror, or its own old disk. */
+export const takesDisk = (p: Pool) => mirrorWaits(p) || (awaitsRepair(p) && !!oldDisk(p));
 export const partlyAffected = (p: Pool) =>
   p.recordState === "enrolled" &&
   !p.job &&
@@ -520,7 +521,7 @@ export function missingDisks(p: Pool): { disks: Member["disk"][]; back: Member["
   const label = (m: Member) => `${m.disk.model.trim()} (${m.disk.serial})`;
   if (!p.decision)
     for (const m of [...(p.inventory?.members ?? []), ...(p.inventory?.retired ?? [])])
-      if (listed.includes(label(m)) && !away.some((a) => a.records_guid === m.records_guid)) away.push(m);
+      if (listed.includes(label(m)) && !away.some((a) => a.disk.id === m.disk.id)) away.push(m);
   const known = [...away, ...(p.decision?.expected.map((e) => e.expected) ?? [])].map(label);
   const back = p.decision?.expected.filter((e) => e.state === "returned").map((e) => e.expected.disk) ?? [];
   return { disks: away.map((m) => m.disk), back, rest: listed.filter((name) => !known.includes(name)) };
@@ -559,6 +560,8 @@ export function sourceRefusal(kind: string, pool: Pool, guid: string, t: Text) {
     return t("smart-refusal-needed");
   return "";
 }
+/** A lost disk of this pool that is connected again and can be erased and added. */
+export const oldDisk = (p: Pool | undefined) => p?.repair?.returned ?? p?.oldDisk;
 export const eligible = (d: StorageDisk) => d.role.kind === "empty" && !!d.byId && !d.identityShared;
 /** The ID, unless it only repeats the serial number shown beside it. */
 export const distinctId = (d: { id: string; serial: string }) =>
@@ -751,8 +754,7 @@ export function status(raw: unknown): Status {
                 i.members.some(
                   (m) =>
                     m.records_guid === t &&
-                    !holdsFiles(i, t) &&
-                    (p.repair?.action === "replace" ||
+                    ((p.repair?.action === "replace" && !holdsFiles(i, t)) ||
                       m.disk.id === i.retired.find((old) => old.records_guid === p.repair?.member)?.disk.id),
                 ),
               ) &&
@@ -962,7 +964,7 @@ export function review(
         c = contents[disk.byId];
       ensure(
         live &&
-          eligible(live) &&
+          (eligible(live) || (add && disk.id === oldDisk(p))) &&
           live.disk.model === disk.model &&
           live.disk.serial === disk.serial &&
           live.disk.sizeBytes === disk.sizeBytes &&

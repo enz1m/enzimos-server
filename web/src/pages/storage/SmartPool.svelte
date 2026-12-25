@@ -54,6 +54,7 @@
     holdMessage,
     mirrorWaits,
     newestWaiting,
+    oldDisk,
     parityOutlook,
     folderWritable,
     partlyAffected,
@@ -61,6 +62,7 @@
     missingDisks,
     review,
     same,
+    takesDisk,
     writable,
     destroyable,
     locked,
@@ -867,6 +869,7 @@
   );
   /** With nothing else to decide or repair first, the mirror's own next step leads. */
   const mirrorLeads = $derived(joined.length > 0 && mirrorWaits(pool) && ["none", "inspect"].includes(action));
+  const oldDiskWaits = $derived(action !== "add" && !mirrorLeads && !!oldDisk(pool) && takesDisk(pool));
   const mirrorReady = $derived(mirrorLeads ? joined.find(spareFor) : undefined);
   const diskAway = $derived(joined.length > 0 || Boolean(pool.decision?.expected.some((e) => e.state === "missing")));
   /** Folders that take no new files because of the missing disk and aren't named by another line. */
@@ -1501,7 +1504,7 @@
       {/snippet}
       {#snippet otherOptions()}
         {#if usual && (locked(pool) || mirrorLeads) && action !== "none"}{@render usualAction(false)}{/if}
-        {#if mirrorReady || (locked(pool) && mirrorLeads)}
+        {#if mirrorReady || (locked(pool) && mirrorLeads) || oldDiskWaits}
           <Button size="md" disabled={!enabled || !!reason("add")} onclick={() => begin("add")}>{t("pool-add-disk")}</Button>
         {/if}
         {#each joined as fm (fm.homeId)}
@@ -1526,7 +1529,7 @@
         textId={id + "-warning"}
         details={blockTitle.names ? missingDetails : undefined}
         action={usual ? nextStep : destroys ? giveUp : undefined}
-        others={(usual && locked(pool)) || joined.length || cancels || (usual && destroys) || aborts ? otherOptions : undefined}
+        others={(usual && locked(pool)) || joined.length || cancels || (usual && destroys) || aborts || oldDiskWaits ? otherOptions : undefined}
       >
           <strong>{blockTitle.text}</strong>
           <span>

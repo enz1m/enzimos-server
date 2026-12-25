@@ -24,7 +24,7 @@ use crate::{
     operation::plan_digest,
     provider::{ProgressFn, Provider, Registry, RunFuture},
     query::{Queries, Query},
-    storage::state::StateFiles,
+    storage::{pools::PlannedDisk, state::StateFiles},
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -766,12 +766,20 @@ impl Operation {
                         .fast_mirrors
                         .iter()
                         .any(|f| layout.home_degraded(&f.fs_uuid));
-                if self.kind == "smart-pool-disk-add" && mirror {
+                let returned = self.kind == "smart-pool-disk-add"
+                    && returned_disk(s, &self.state, id, &layout)
+                        .unwrap_or_default()
+                        .is_some_and(|disk| params["disk"] == disk);
+                if self.kind == "smart-pool-disk-add" && (mirror || returned) {
                     require(
                         !super::pool_busy(id)
                             && !s.has_other_job(id)?
                             && !s.fast_mirror_fills(id)?,
-                        "A Fast mirror is still being rebuilt. Add the disk when that is done.",
+                        if mirror {
+                            "A Fast mirror is still being rebuilt. Add the disk when that is done."
+                        } else {
+                            super::BUSY
+                        },
                     )?;
                 }
                 let allowed = match self.kind {
@@ -791,6 +799,7 @@ impl Operation {
                                 && choice["candidates"]
                                     .as_array()
                                     .is_some_and(|ids| ids.contains(&params["disk"]))
+                            || returned && choice["action"] != "repairing"
                     }
                     "smart-pool-disk-replace" | "smart-pool-disk-rejoin" => {
                         choice["action"]
@@ -6738,6 +6747,59 @@ pub(super) fn before_repair(l: &super::Layout, lost: &String) -> Option<&'static
         )
 }
 
+fn is_disk_of(entry: &enzimos_server_protocol::StorageDisk, m: &super::Member) -> bool {
+    entry.disk.id == m.disk.id
+        && entry.disk.serial == m.disk.serial
+        && !entry.by_id.is_empty()
+        && !entry.identity_shared
+}
+
+/// Whether the disk of this lost member can be erased and added again.
+fn reusable(
+    s: &Store,
+    pool: &str,
+    l: &super::Layout,
+    m: &super::Member,
+    entry: &enzimos_server_protocol::StorageDisk,
+) -> Result<bool> {
+    Ok(super::provision::needed_from(s, pool, l, m)?.is_none()
+        && !crate::storage::silent::gone(&entry.by_id)
+        && !super::returned::still_holds(entry, l, &s.left_before()?))
+}
+
+/// A lost disk of this pool that is connected again. It is offered whatever has
+/// to be repaired first, because there may be no other disk for its place.
+fn returned_disk(
+    s: &Store,
+    state: &StateFiles,
+    pool: &str,
+    l: &super::Layout,
+) -> Result<Option<String>> {
+    let waits = |m: &&super::Member| {
+        super::topology::member_in_use(l, &m.records_guid) && !added_again(l, m)
+    };
+    let lost: Vec<_> = l.retired.iter().filter(waits).collect();
+    if lost.is_empty() {
+        return Ok(None);
+    }
+    for entry in &crate::storage::inventory::gather_with(&state.durable_checked()?, Some(s))? {
+        for m in lost.iter().filter(|m| is_disk_of(entry, m)) {
+            if reusable(s, pool, l, m, entry)? {
+                return Ok(Some(entry.disk.id.clone()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn added_again(l: &super::Layout, m: &super::Member) -> bool {
+    l.members.iter().any(|new| is_same_disk(&new.disk, &m.disk))
+}
+
+fn is_same_disk(a: &PlannedDisk, b: &PlannedDisk) -> bool {
+    a.id == b.id && a.serial == b.serial && !a.serial.is_empty()
+}
+
 fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -> Result<Value> {
     use super::parity::rebuild;
     if s.fast_mirror_fills(pool)?
@@ -6801,11 +6863,20 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
     };
     let mut targets = Vec::new();
     let mut rejoin = Vec::new();
-    for spare in l
-        .members
-        .iter()
-        .filter(|d| !super::topology::member_in_use(l, &d.records_guid))
-    {
+    let holds_a_copy = |d: &super::Member| {
+        let both = [&m.records_guid, &d.records_guid];
+        l.areas
+            .iter()
+            .any(|a| both.iter().all(|id| a.devices.contains_key(*id)))
+            || parity
+                .iter()
+                .any(|set| !rebuild::slices(set, &d.records_guid).is_empty())
+    };
+    // The lost disk itself can have been added again for another part already.
+    for spare in l.members.iter().filter(|d| {
+        !super::topology::member_in_use(l, &d.records_guid)
+            || is_same_disk(&d.disk, &m.disk) && !holds_a_copy(d)
+    }) {
         let (_, free) = super::provision::report(pool, spare)?;
         let space = super::placement::Space {
             member: spare.records_guid.clone(),
@@ -6849,15 +6920,8 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
         }
         let inventory = crate::storage::inventory::gather_with(&state.durable_checked()?, Some(s))?;
         for entry in &inventory {
-            if entry.disk.id == m.disk.id
-                && entry.disk.serial == m.disk.serial
-                && !entry.by_id.is_empty()
-                && !entry.identity_shared
-            {
-                if super::provision::needed_from(s, pool, l, m)?.is_none()
-                    && !crate::storage::silent::gone(&entry.by_id)
-                    && !super::returned::still_holds(entry, m, &s.left_before()?)
-                {
+            if is_disk_of(entry, m) {
+                if !added_again(l, m) && reusable(s, pool, l, m, entry)? {
                     candidates.push(entry.disk.id.clone());
                     returned = Some(entry.disk.id.clone());
                 }
@@ -8009,6 +8073,8 @@ impl Query for Status {
                     } else if super::activation::degraded(&layout) {
                         value["repair"] = repair_choice(&s, &self.1, &id, &layout)
                             .unwrap_or_else(|_| json!({"action":"inspect"}));
+                        value["oldDisk"] =
+                            json!(returned_disk(&s, &self.1, &id, &layout).unwrap_or_default());
                     }
                     value["audit"] = json!(s.recent_scan(&id, &layout, crate::storage::now()));
                 }

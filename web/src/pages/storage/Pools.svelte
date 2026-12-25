@@ -15,7 +15,7 @@
   import type { Account } from "../../lib/api/generated/Account";
   import {
     status,
-    mirrorWaits,
+    takesDisk,
     writable,
     destroyable,
     interruption,
@@ -145,7 +145,7 @@
       previous &&
       (!previous.pool ||
         (pool &&
-          (writable(pool) || pool.recovery.action === previous.kind || (previous.kind === "add" && mirrorWaits(pool)) || (previous.kind === "destroy" && destroyable(pool))) &&
+          (writable(pool) || pool.recovery.action === previous.kind || (previous.kind === "add" && takesDisk(pool)) || (previous.kind === "destroy" && destroyable(pool))) &&
           (!previous.folder || folder) &&
           (!previous.area || pool.inventory?.areas.some((a) => a.id === previous?.area))))
     ) {
@@ -938,7 +938,7 @@
   const classicScrubCheck = $derived(selectedClassic?.checks.find((c) => c.kind === "scrub") ?? null);
   const addTarget = $derived.by(() => {
     if (selectedSmart) {
-      return enabled && (writable(selectedSmart) || mirrorWaits(selectedSmart)) && selectedSmart.inventory && selectedSmart.inventory.members.length < 32
+      return enabled && (writable(selectedSmart) || takesDisk(selectedSmart)) && selectedSmart.inventory && selectedSmart.inventory.members.length < 32
         ? { name: nameOf(selectedSmart), smart: selectedSmart }
         : null;
     }

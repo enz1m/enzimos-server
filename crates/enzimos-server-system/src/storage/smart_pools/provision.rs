@@ -784,26 +784,113 @@ fn ensure_area(
 
 use super::jobs::{Job, Observation, Provider, Step};
 /// The folder that can lose files if this disk, which the pool goes on without,
-/// is erased.
+/// is erased. The pool has a record of the disk for each time it was lost.
 pub(super) fn needed_from(
     store: &Store,
     pool: &str,
     l: &Layout,
     old: &Member,
 ) -> Result<Option<String>> {
-    let newest = super::ssd_tier::holds_newest(
-        pool,
-        &l.fast_mirrors,
-        &l.members,
-        &old.records_guid,
-        &store.journal,
-    )?;
-    let on_it = |f: &&super::Folder| {
-        newest.is_some_and(|fm| fm.fs_uuid == f.area)
-            || l.home_uses(&f.area, |g| g == old.records_guid)
-                && !l.home_readable(&f.area, |g| l.lost(g))
+    for m in l.retired.iter().filter(|m| m.disk.id == old.disk.id) {
+        let guid = &m.records_guid;
+        for f in &l.folders {
+            let mut mirrors = l.fast_mirrors.iter().filter(|fm| fm.fs_uuid == f.area);
+            let newest = mirrors.try_fold(false, |found, fm| {
+                let fm = std::slice::from_ref(fm);
+                super::ssd_tier::holds_newest(pool, fm, &l.members, guid, &store.journal)
+                    .map(|newest| found || newest.is_some())
+            })?;
+            let only_cache = l.caches(&f.area).any(|c| {
+                c.cache_members.contains(guid)
+                    && !c.exclusively_write_through()
+                    && c.cache_members.iter().all(|m| l.lost(m))
+            });
+            let unreadable =
+                l.home_uses(&f.area, |g| g == guid) && !l.home_readable(&f.area, |g| l.lost(g));
+            if newest || only_cache || unreadable {
+                return Ok(Some(f.name.clone()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+#[test]
+fn a_disk_that_can_hold_the_newest_files_is_never_erased() {
+    use super::{policy::CacheMode, ssd_tier::*};
+    let (_dir, s, pool, mut l, _d, _f) = super::tests::setup();
+    let area = l.areas[0].fs_uuid.clone();
+    l.folders = vec![
+        serde_json::from_value(
+            json!({"id":"f","name":"docs","area":area,"subvolume_id":256,
+            "subvolume_uuid":"u","retained_until":null,"snapshots":[],"grants":[]}),
+        )
+        .unwrap(),
+    ];
+    let old = l.members.remove(0);
+    l.retired = vec![old.clone()];
+    let needed = |l: &Layout| needed_from(&s, &pool, l, &old).unwrap().is_some();
+    assert!(!needed(&l));
+
+    let cache = json!({
+        "homeId": area, "originUuid": area, "originSectors": 2048,
+        "cacheMembers": [old.records_guid], "metaOffsetSectors": 0, "metaSectors": 1,
+        "dataOffsetSectors": 1, "dataSectors": 1, "blockSizeSectors": 512, "metadataVersion": 2,
+        "mode": CacheMode::WriteBack, "attachmentGeneration": 1,
+        "ownership": CacheOwnership::Attached {
+            attachment_generation: 1,
+            mode: CacheMode::WriteBack,
+            exclusively_writethrough: false,
+        },
+    });
+    let mut cached = l.clone();
+    cached.cache_attachments = vec![serde_json::from_value(cache).unwrap()];
+    assert!(needed(&cached));
+
+    let mut again = old.clone();
+    again.records_guid = "again".into();
+    l.fast_mirrors = vec![FastMirrorRecord {
+        home_id: "h".into(),
+        ssd_side: ["again".to_owned()].into(),
+        hdd_side: [l.members[0].records_guid.clone()].into(),
+        md_uuid: "md".into(),
+        fs_uuid: area,
+        exported_sectors: 1000,
+        degraded_writer_epoch: false,
+        saves_on: None,
+        first_pass: None,
+    }];
+    l.retired.push(again);
+    // Nothing says yet which side is the newest.
+    assert!(needed(&l));
+    for (newest, kept) in [("ssd", true), ("hdd", false)] {
+        let auth = FastMirrorAuthority {
+            authoritative_side: newest.into(),
+            fenced_peer_members: vec![],
+            degraded_writer_epoch: 1,
+            md_uuid: "md".into(),
+            authoritative_members: vec![],
+        };
+        let path = fast_mirror_authority_path(&pool, "h");
+        s.journal.replace(&path, &Some(auth)).unwrap();
+        assert_eq!(needed(&l), kept);
+    }
+
+    // The mirror was rebuilt on other disks, but newer files are kept on this one.
+    l.retired.pop();
+    let kept = NewerCopy {
+        disks: vec![old.clone()],
+        folders: vec!["docs".into()],
+        md_uuid: "md".into(),
+        certain: true,
+        opened: 1,
+        copied: None,
     };
-    Ok(l.folders.iter().find(on_it).map(|f| f.name.clone()))
+    assert!(!needed(&l));
+    s.journal
+        .replace(&newer_copy_path(&pool, "h"), &Some(kept))
+        .unwrap();
+    assert!(needed(&l));
 }
 
 pub(super) fn reserve(
@@ -831,7 +918,7 @@ pub(super) fn reserve(
                 .iter_mut()
                 .filter(|d| d.disk.id == id && d.disk.serial == old.disk.serial && !d.silent)
             {
-                if super::returned::still_holds(d, old, &before) {
+                if super::returned::still_holds(d, l, &before) {
                     return Err(invalid(format!(
                         "This disk was part of {} on another server. It {}.",
                         l.name,

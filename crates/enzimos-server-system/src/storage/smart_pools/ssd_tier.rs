@@ -3514,7 +3514,8 @@ pub(super) fn outdated_without(
     Ok(found)
 }
 
-/// The mirror whose newest files are on this disk and not on the other side.
+/// The mirror whose newest files may be only on this disk: the other side isn't
+/// on record as the newest, or newer files are kept on this one.
 pub(super) fn holds_newest<'a>(
     pool: &str,
     mirrors: &'a [FastMirrorRecord],
@@ -3523,14 +3524,17 @@ pub(super) fn holds_newest<'a>(
     journal: &super::journal::Journal,
 ) -> Result<Option<&'a FastMirrorRecord>> {
     for fm in mirrors {
+        if newer_copy(pool, &fm.home_id, members, journal)?
+            .is_some_and(|copy| copy.disks.iter().any(|m| m.records_guid == guid))
+        {
+            return Ok(Some(fm));
+        }
         let side = match (fm.ssd_side.contains(guid), fm.hdd_side.contains(guid)) {
             (true, _) => "ssd",
             (_, true) => "hdd",
             _ => continue,
         };
-        let kept = newer_copy(pool, &fm.home_id, members, journal)?
-            .is_some_and(|copy| copy.disks.iter().any(|m| m.records_guid == guid));
-        if kept || newest_side(pool, fm, journal)?.as_deref() == Some(side) {
+        if newest_side(pool, fm, journal)?.as_deref() != Some(other_side(side)) {
             return Ok(Some(fm));
         }
     }
@@ -9157,7 +9161,7 @@ mod tests {
                 .unwrap()
                 .is_some()
         };
-        assert!(!newest("ssd-1"));
+        assert!(newest("ssd-1") && newest("hdd-1"));
         let auth = FastMirrorAuthority {
             authoritative_side: "ssd".into(),
             fenced_peer_members: vec!["hdd-1".into()],

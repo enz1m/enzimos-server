@@ -78,9 +78,11 @@ fn forget(j: &Journal, pool: &str, home_id: &str) -> Result<()> {
 /// Why a disk of `Store::left_before` is not erased.
 pub(crate) const LEFT_BEFORE: &str = "may hold newer files than the pool, so it is not erased";
 
-/// Whether one of these disks still has its old records.
-pub(super) fn still_holds(d: &StorageDisk, m: &Member, before: &BTreeMap<String, String>) -> bool {
-    before.contains_key(&m.records_guid) && matches!(d.role, DiskRole::InUse { .. })
+/// Whether one of these disks, which left this pool, still has its old records.
+pub(super) fn still_holds(d: &StorageDisk, l: &Layout, before: &BTreeMap<String, String>) -> bool {
+    let mut records = l.retired.iter().filter(|m| m.disk.id == d.disk.id);
+    records.any(|m| before.contains_key(&m.records_guid))
+        && matches!(d.role, DiskRole::InUse { .. })
 }
 
 impl Store {

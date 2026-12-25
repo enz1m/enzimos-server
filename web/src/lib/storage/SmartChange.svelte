@@ -25,10 +25,11 @@
     labels,
     minimum,
     nameOf,
+    oldDisk,
     presets,
     ready,
     holdMessage,
-    mirrorWaits,
+    takesDisk,
     folderWritable,
     review,
     same,
@@ -80,6 +81,7 @@
   const i = p?.inventory,
     d = p?.decision,
     repair = p?.repair,
+    returned = oldDisk(p),
     recover = p?.recovery.action === kind;
   const alertId = $props.id();
   const goBack = kind === "adjudicate" && !!p?.job?.goBack;
@@ -200,8 +202,8 @@
   const empty = $derived(
     disks.filter((x) =>
       kind === "add" && recover
-        ? repair?.candidates?.includes(x.disk.id) && (eligible(x) || x.disk.id === repair.returned)
-        : eligible(x)),
+        ? repair?.candidates?.includes(x.disk.id) && (eligible(x) || x.disk.id === returned)
+        : eligible(x) || (kind === "add" && x.disk.id === returned)),
   );
   const disk = $derived(empty.find((x) => x.disk.id === selected[0]));
   const growth = $derived(hasParity && disk ? newDiskGrowth?.[disk.disk.rotational ? "hdd" : "ssd"] : undefined);
@@ -213,7 +215,7 @@
     i?.members.filter(
       (m) =>
         m.records_guid !== source &&
-        !holdsFiles(i, m.records_guid) &&
+        (recover || !holdsFiles(i, m.records_guid)) &&
         (!repair || repair.targets?.includes(m.records_guid)),
     ) ?? [],
   );
@@ -277,7 +279,7 @@
     original === stamp &&
       originalPool === standing(current) &&
       originalUsers === JSON.stringify(accounts) &&
-      (!p || recover || (f ? folderWritable(p, kind, f.area) : writable(p)) || (kind === "add" && mirrorWaits(p)) || (kind === "destroy" && destroyable(p))),
+      (!p || recover || (f ? folderWritable(p, kind, f.area) : writable(p)) || (kind === "add" && takesDisk(p)) || (kind === "destroy" && destroyable(p))),
   );
   const available = $derived(enabled && unchanged);
   let estimates = $state<Record<string, string>>({});
@@ -635,7 +637,7 @@
                   entry.disk.serial || (kind === "add" ? "Serial required to add this disk" : "No serial"),
                   distinctId(entry.disk),
                 ].filter(Boolean).join(" · ")}
-                {#if entry.disk.id === repair?.returned}<span class="danger">{t("smart-old-disk")}</span>{/if}
+                {#if kind === "add" && entry.disk.id === returned}<span class="danger">{t("smart-old-disk")}</span>{/if}
               </span>
             </label>
           {:else}<p>No eligible empty disks. Check disk ownership and contents on Disks.</p>{/each}
