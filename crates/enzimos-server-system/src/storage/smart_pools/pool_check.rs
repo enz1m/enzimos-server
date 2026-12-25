@@ -42,7 +42,7 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
             !super::writers::cohort::stopping(),
             "the server is stopping",
         )?;
-        let (due, unseen, result) = s.maintenance(now)?;
+        let (mut due, unseen, result) = s.maintenance(now)?;
         let mut reported = s.enrolled_pools()?;
         reported.retain(|pool| {
             !due.contains(pool)
@@ -58,7 +58,7 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
         let mut full = stopped.clone();
         full.retain(|pool| !due.contains(pool) && super::compact::due(&s, pool).unwrap_or(false));
         stopped.retain(|pool| {
-            !due.contains(pool) && !reported.contains(pool) && !super::pool_busy(pool) && {
+            !reported.contains(pool) && !super::pool_busy(pool) && {
                 let stopped = interrupted(&s, pool);
                 if let Some(e) = super::news(pool, "interrupted", &stopped) {
                     tracing::warn!(pool, %e, "interrupted parity check deferred");
@@ -66,6 +66,8 @@ pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
                 stopped.unwrap_or(false)
             }
         });
+        // The marked areas come first, so that people can save during the check.
+        due.retain(|pool| !stopped.contains(pool));
         let mut held = s.enrolled_pools()?;
         held.retain(|pool| {
             super::absence::holds_disks(pool)
