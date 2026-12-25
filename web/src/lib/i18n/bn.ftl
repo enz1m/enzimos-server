@@ -857,6 +857,7 @@ user-access-devices = পেয়ার করা ডিভাইস: { $names 
 user-access-keys = API কী: { $names }
 user-access-ssh-keys = স্যান্ডবক্সের SSH কী: { $names }
 user-access-unknown = পেয়ার করা ডিভাইস ও API কীর তালিকা দেখানো যায়নি।
+user-access-ssh-unknown = স্যান্ডবক্সের SSH কীর তালিকা দেখানো যায়নি।
 user-access-end = পেয়ার করা ডিভাইস ও API কীও সরান
 user-access-end-ssh = পেয়ার করা ডিভাইস, API কী ও SSH কীও সরান
 user-access-end-hint = অন্য কেউ অ্যাকাউন্টটি ব্যবহার করে থাকতে পারে মনে হলে এটি বেছে নিন। আবার পেয়ার না করা পর্যন্ত ওই ডিভাইসগুলোর ব্যাকআপ বন্ধ থাকবে।

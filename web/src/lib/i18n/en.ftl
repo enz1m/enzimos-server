@@ -975,6 +975,7 @@ user-access-devices = Paired devices: { $names }
 user-access-keys = API keys: { $names }
 user-access-ssh-keys = SSH keys in sandboxes: { $names }
 user-access-unknown = The paired devices and API keys could not be listed.
+user-access-ssh-unknown = The SSH keys in sandboxes could not be listed.
 user-access-end = Also remove paired devices and API keys
 user-access-end-ssh = Also remove paired devices, API keys and SSH keys
 user-access-end-hint = Choose this if someone else may have used the account. Backups from those devices stop until they are paired again.

@@ -315,7 +315,7 @@ export const api = {
     request<void>("DELETE", `/accounts/${encodeURIComponent(name)}/sessions/${encodeURIComponent(id)}`),
   /** What keeps working after a password reset. */
   accountAccess: (name: string) =>
-    request<{ devices: string[]; keys: string[]; sandboxKeys: string[] }>("GET", `/accounts/${encodeURIComponent(name)}/access`),
+    request<{ devices: string[]; keys: string[]; sandboxKeys: string[] | null }>("GET", `/accounts/${encodeURIComponent(name)}/access`),
   setAccountPassword: (name: string, password: string, endAccess = false) =>
     request<void>("POST", `/accounts/${encodeURIComponent(name)}/password`, { password, endAccess }),
   removeAccount: (name: string) => request<void>("DELETE", `/accounts/${encodeURIComponent(name)}`),

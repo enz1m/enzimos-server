@@ -846,6 +846,7 @@ user-access-devices = 配对设备：{ $names }
 user-access-keys = API 密钥：{ $names }
 user-access-ssh-keys = 沙盒中的 SSH 密钥：{ $names }
 user-access-unknown = 无法列出配对设备和 API 密钥。
+user-access-ssh-unknown = 无法列出沙盒中的 SSH 密钥。
 user-access-end = 同时移除配对设备和 API 密钥
 user-access-end-ssh = 同时移除配对设备、API 密钥和 SSH 密钥
 user-access-end-hint = 如果可能有其他人使用过此账户，请选择此项。在重新配对之前，这些设备的备份会停止。

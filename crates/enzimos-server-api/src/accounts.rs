@@ -406,7 +406,11 @@ async fn lasting_access(
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
         .await?;
-    let sandbox_keys = crate::sandboxes::account_keys(&uid).await?;
+    // `null` when they can't be listed; the rest still counts.
+    let sandbox_keys = crate::sandboxes::account_keys(&uid)
+        .await
+        .inspect_err(|e| tracing::warn!(code = e.code, message = e.message, "SSH keys not listed"))
+        .ok();
     Ok(Json(
         serde_json::json!({ "devices": devices, "keys": keys, "sandboxKeys": sandbox_keys }),
     ))

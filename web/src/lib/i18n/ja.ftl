@@ -846,6 +846,7 @@ user-access-devices = ペアリングされたデバイス: { $names }
 user-access-keys = API キー: { $names }
 user-access-ssh-keys = サンドボックスの SSH 鍵: { $names }
 user-access-unknown = ペアリングされたデバイスと API キーの一覧を取得できませんでした。
+user-access-ssh-unknown = サンドボックスの SSH 鍵の一覧を取得できませんでした。
 user-access-end = ペアリングされたデバイスと API キーも削除する
 user-access-end-ssh = ペアリングされたデバイス、API キー、SSH 鍵も削除する
 user-access-end-hint = ほかの人がこのアカウントを使った可能性がある場合に選んでください。それらのデバイスのバックアップは、再びペアリングするまで停止します。

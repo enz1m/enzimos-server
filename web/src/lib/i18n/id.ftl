@@ -846,6 +846,7 @@ user-access-devices = Perangkat berpasangan: { $names }
 user-access-keys = Kunci API: { $names }
 user-access-ssh-keys = Kunci SSH di sandbox: { $names }
 user-access-unknown = Perangkat berpasangan dan kunci API tidak bisa ditampilkan.
+user-access-ssh-unknown = Kunci SSH di sandbox tidak bisa ditampilkan.
 user-access-end = Hapus juga perangkat berpasangan dan kunci API
 user-access-end-ssh = Hapus juga perangkat berpasangan, kunci API, dan kunci SSH
 user-access-end-hint = Pilih ini jika mungkin ada orang lain yang memakai akun ini. Cadangan dari perangkat itu berhenti sampai dipasangkan lagi.

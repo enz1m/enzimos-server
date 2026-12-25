@@ -866,6 +866,7 @@ user-access-devices = युग्मित उपकरण: { $names }
 user-access-keys = API कुंजियाँ: { $names }
 user-access-ssh-keys = सैंडबॉक्स की SSH कुंजियाँ: { $names }
 user-access-unknown = युग्मित उपकरणों और API कुंजियों की सूची नहीं बन सकी।
+user-access-ssh-unknown = सैंडबॉक्स की SSH कुंजियों की सूची नहीं बन सकी।
 user-access-end = युग्मित उपकरण और API कुंजियाँ भी हटाएँ
 user-access-end-ssh = युग्मित उपकरण, API कुंजियाँ और SSH कुंजियाँ भी हटाएँ
 user-access-end-hint = अगर हो सकता है कि किसी और ने खाते का इस्तेमाल किया हो, तो इसे चुनें। उन उपकरणों के बैकअप तब तक रुके रहेंगे जब तक उन्हें फिर से युग्मित नहीं किया जाता।

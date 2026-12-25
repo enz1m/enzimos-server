@@ -135,8 +135,9 @@
   let error = $state("");
   let busy = $state(false);
   let endAccess = $state(false);
-  let access = $state<{ devices: string[]; keys: string[]; sandboxKeys: string[] } | null>(null);
+  let access = $state<{ devices: string[]; keys: string[]; /** `null` when the service for sandboxes doesn't answer. */ sandboxKeys: string[] | null } | null>(null);
   let accessFailed = $state(false);
+  const sandboxKeys = $derived(access ? access.sandboxKeys : []);
   let resets = $state(0);
 
   async function loadAccess(of: string) {
@@ -581,17 +582,17 @@
       />
       {#if mode.kind === "password"}
         <p>{t("user-password-signs-out")}</p>
-        {#if accessFailed || access?.devices.length || access?.keys.length || access?.sandboxKeys.length}
+        {#if accessFailed || access?.devices.length || access?.keys.length || !sandboxKeys || sandboxKeys.length}
           <div class="lasting">
             <strong>{t("user-access-stays")}</strong>
             {#if accessFailed}<p>{t("user-access-unknown")}</p>{/if}
             {#if access?.devices.length}<p>{t("user-access-devices", { names: access.devices.join(", ") })}</p>{/if}
             {#if access?.keys.length}<p>{t("user-access-keys", { names: access.keys.join(", ") })}</p>{/if}
-            {#if access?.sandboxKeys.length}<p>{t("user-access-ssh-keys", { names: access.sandboxKeys.join(", ") })}</p>{/if}
+            {#if !sandboxKeys}<p>{t("user-access-ssh-unknown")}</p>{:else if sandboxKeys.length}<p>{t("user-access-ssh-keys", { names: sandboxKeys.join(", ") })}</p>{/if}
             <label class="check">
               <input type="checkbox" bind:checked={endAccess} />
               <span>
-                {t(access?.sandboxKeys.length ? "user-access-end-ssh" : "user-access-end")}
+                {t(!sandboxKeys || sandboxKeys.length ? "user-access-end-ssh" : "user-access-end")}
                 <small>{t("user-access-end-hint")}</small>
               </span>
             </label>

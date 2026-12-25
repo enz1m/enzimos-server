@@ -1096,19 +1096,22 @@ async fn password_reset_keeps_devices_and_keys_unless_asked() {
     .await
     .expect("a device that disconnects must not leave a listener behind");
 
+    // Nothing answers for the sandboxes here. The rest is done all the same.
     let access = "/accounts/bob/access";
-    for (request, left) in [
+    for (request, answer, left) in [
         (
             json!({"password": PASSWORD}),
-            json!({"devices":["Laptop"],"keys":["ci"],"sandboxKeys":[]}),
+            (204, Value::Null),
+            json!({"devices":["Laptop"],"keys":["ci"],"sandboxKeys":null}),
         ),
         (
             json!({"password": PASSWORD, "endAccess": true}),
-            json!({"devices":[],"keys":[],"sandboxKeys":[]}),
+            (409, json!("sandbox-keys-not-removed")),
+            json!({"devices":[],"keys":[],"sandboxKeys":null}),
         ),
     ] {
         let reset = s.post("/accounts/bob/password", request, &admin).await;
-        assert_eq!(reset.status, 204, "{}", reset.json);
+        assert_eq!((reset.status.as_u16(), reset.json["code"].clone()), answer);
         assert_eq!(s.get(access, &admin).await.json, left);
     }
     assert_eq!(s.get("/session", &bob).await.status, 401);

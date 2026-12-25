@@ -19,7 +19,7 @@ use crate::error::{Error, Result};
 use crate::{sandbox_pages, sandbox_ssh, sandbox_terminal as terminal, store};
 
 /// Whether this server has sandboxes to give.
-pub(crate) const AVAILABLE: bool = false;
+pub(crate) const AVAILABLE: bool = true;
 
 pub fn routes() -> Router<AppState> {
     if !AVAILABLE {
