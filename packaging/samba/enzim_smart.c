@@ -57,6 +57,42 @@ static uint64_t monotonic(void)
  * of a client send. Clients reconnect after about 15 seconds without that. */
 #define WAIT 8000000000U
 
+/* Whether the service waits for Samba to close a share, or to put out the
+ * people who may no longer use it. */
+static bool closing(void)
+{
+    struct dirent *e;
+    bool found = false;
+    DIR *d;
+    become_root();
+    d = opendir("/run/enzimos-server-system/smart");
+    unbecome_root();
+    while (d && !found && (e = readdir(d))) {
+        const char *end = strrchr(e->d_name, '.');
+        found = end && (!strcmp(end, ".closing") || !strcmp(end, ".people"));
+    }
+    if (d) closedir(d);
+    return found;
+}
+
+/* When a request last waited that long for the service in vain. While the
+ * service waits for this thread to close a share, the next ones hardly wait
+ * for a second then, or it would take a WAIT for each of them. */
+static uint64_t late;
+
+static uint64_t shorter(uint64_t until)
+{
+    uint64_t now = monotonic();
+    return late && now - late < 1000000000U && closing()
+        ? MIN(until, now + 100000000U) : until;
+}
+
+/* A wait until `end` brought nothing. One that was shortened does not count. */
+static void gave_up(uint64_t end, uint64_t until)
+{
+    if (end == until && monotonic() >= until) late = monotonic();
+}
+
 /* False if nothing came before `until`. */
 static bool ready(int fd, uint64_t until)
 {
@@ -596,6 +632,14 @@ static struct permit *current(vfs_handle_struct *h, uint64_t until)
     return p;
 }
 
+static struct permit *current_soon(vfs_handle_struct *h)
+{
+    uint64_t until = monotonic() + WAIT, end = shorter(until);
+    struct permit *p = current(h, end);
+    if (!p) gave_up(end, until);
+    return p;
+}
+
 /* How long a write may wait in the queue. */
 #define PATIENCE 120000000000U
 
@@ -623,14 +667,14 @@ struct edit {
 static bool begin_as(vfs_handle_struct *h, struct edit *e, const char *kind,
                      size_t bytes, uint64_t until)
 {
-    uint64_t need = steps(bytes);
+    uint64_t need = steps(bytes), end = shorter(until);
     bool asked = false;
     e->turn = -1;
     e->steps = need;
     e->until = until;
     for (;;) {
-        struct permit *p = e->permit = current(h, until);
-        if (!p) return false;
+        struct permit *p = e->permit = current(h, end);
+        if (!p) { gave_up(end, until); return false; }
         /* Count first and look second. The service sets the state first and
          * looks at the count second, so one of the two always notices. */
         atomic_fetch_add(&p->usage->running, 1);
@@ -647,16 +691,17 @@ static bool begin_as(vfs_handle_struct *h, struct edit *e, const char *kind,
             return true;
         }
         atomic_fetch_sub(&p->usage->running, 1);
-        if (monotonic() > until) { errno = EBUSY; return false; }
+        if (monotonic() > end) { gave_up(end, until); errno = EBUSY; return false; }
         if (!open) {
             await(p, 2);
         } else if (p->sent.steps || p->next.steps) {
             confirm(p);
             await(p, 1000);
         } else {
-            char answer = asked ? 'T' : question(p, until);
+            char answer = asked ? 'T' : question(p, end);
             if (answer == 'T') {
-                e->turn = admit(h, kind, bytes, until);
+                e->turn = admit(h, kind, bytes, end);
+                if (e->turn < 0) gave_up(end, until);
                 return e->turn >= 0;
             }
             asked = answer == 'A';
@@ -1009,7 +1054,7 @@ static void push(struct permit *p)
 }
 static ssize_t smart_pread(vfs_handle_struct *h, files_struct *f, void *buf, size_t n, off_t off)
 {
-    return current(h, monotonic() + WAIT) ? SMB_VFS_NEXT_PREAD(h, f, buf, n, off) : -1;
+    return current_soon(h) ? SMB_VFS_NEXT_PREAD(h, f, buf, n, off) : -1;
 }
 /* The share root is a dedicated Btrfs subvolume (inode 256). Count from
  * the actual parent descriptor, after admission, never from a client path.
@@ -1218,7 +1263,7 @@ static struct tevent_req *write_send(vfs_handle_struct *h, TALLOC_CTX *mem,
         w->count = smart_pwrite(h, f, buf, n, off);
         if (w->count < 0) tevent_req_error(req, errno);
         else tevent_req_done(req);
-    } else if (lost(h->data, c) || !(w->permit = current(h, monotonic() + WAIT))) {
+    } else if (lost(h->data, c) || !(w->permit = current_soon(h))) {
         tevent_req_error(req, errno);
     } else {
         struct permit *p = w->permit;
@@ -1258,7 +1303,7 @@ static struct tevent_req *sync_send(vfs_handle_struct *h, TALLOC_CTX *mem,
         bool ok = barrier(h, monotonic() + WAIT);
         return posted(w, ev, ok && !lost(p, &w->changed));
     }
-    if (p->fd < 0 && !current(h, monotonic() + WAIT)) return posted(w, ev, false);
+    if (p->fd < 0 && !current_soon(h)) return posted(w, ev, false);
     b = last(p);
     b->waiting++;
     join(w, p, b->id);
@@ -1297,7 +1342,7 @@ static struct tevent_req *read_send(vfs_handle_struct *h, TALLOC_CTX *mem,
     struct reading *r;
     struct tevent_req *next, *req = tevent_req_create(mem, &r, struct reading);
     if (!req) return NULL;
-    r->permit = current(h, monotonic() + WAIT);
+    r->permit = current_soon(h);
     if (!r->permit) {
         r->count = -1;
         r->aio.error = errno;

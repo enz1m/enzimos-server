@@ -577,11 +577,15 @@ fn await_close(id: &str) -> Result<()> {
     await_smb(id, drained)
 }
 
+/// Longer than a save can keep Samba waiting, see `WAIT` in enzim_smart.c.
+const SAMBA_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
+
 fn await_smb(id: &str, closed: impl Fn(&str, &str, &str) -> Result<bool>) -> Result<()> {
     let b = read(id)?;
     b.validate(id)?;
     let path = target(&b.pool, &b.folder.name);
-    for _ in 0..50 {
+    let start = std::time::Instant::now();
+    while start.elapsed() < SAMBA_WAIT {
         if closed(
             &command("smbstatus", &["--json", "--numeric"])?,
             &b.share,
@@ -592,6 +596,14 @@ fn await_smb(id: &str, closed: impl Fn(&str, &str, &str) -> Result<bool>) -> Res
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     Err(invalid("SMB handles still open"))
+}
+
+#[test]
+fn a_folder_waits_for_samba_longer_than_a_save_does() {
+    let module = include_str!("../../../../../packaging/samba/enzim_smart.c");
+    let wait = module.split_once("#define WAIT ").unwrap().1;
+    let nanos = wait.split_once('U').unwrap().0.parse().unwrap();
+    assert!(SAMBA_WAIT > std::time::Duration::from_nanos(nanos));
 }
 
 #[test]
@@ -983,6 +995,12 @@ pub(super) fn forget_export(id: &str) -> Result<()> {
     }
 }
 
+/// Samba may still serve this folder.
+fn shared(id: &str) -> Result<bool> {
+    let _lock = runtime()?;
+    Ok(active()?.contains(id) || markers(".closing")?.contains(id))
+}
+
 pub fn stop(id: &str) -> Result<()> {
     require(valid_id(id), "bad readiness ID")?;
     let (present, retry) = {
@@ -1098,7 +1116,7 @@ impl Store {
         super::jobs::verify_layout(revision, layout)?;
         match self.reconcile(&revision.pool)? {
             super::Assembly::Ready { revision: r, .. } if r == *revision => {
-                self.publish_ready(revision, layout, id, enabled, &mut BTreeMap::new())
+                self.publish_ready(revision, layout, id, enabled, &mut Turn::default())
             }
             // An interrupted relocation closes only the areas it moves.
             super::Assembly::Fenced(_) => {
@@ -1108,21 +1126,21 @@ impl Store {
                         .is_some_and(|(r, _, moving)| r == *revision && !moving.contains(&f.area)),
                     "pool not ready",
                 )?;
-                self.publish_folder(revision, layout, f, enabled, &mut BTreeMap::new())
+                self.publish_folder(revision, layout, f, enabled, &mut Turn::default())
             }
             _ => Err(invalid("pool not ready")),
         }
     }
 
     /// The pool's records were verified since Store was taken, and the devices
-    /// of `areas` as well.
+    /// in `turn` as well.
     fn publish_ready(
         &self,
         revision: &Revision,
         layout: &Layout,
         id: &str,
         enabled: &BTreeMap<String, String>,
-        areas: &mut BTreeMap<String, Vec<String>>,
+        turn: &mut Turn,
     ) -> Result<()> {
         let f = live(layout, id)?;
         if let Some(job) = super::disk_move::open_job(self, &revision.pool)?
@@ -1130,9 +1148,9 @@ impl Store {
         {
             // Its files can be on the old and the new disks.
             let devices = super::disk_move::devices(&revision.pool, layout, &job)?;
-            areas.insert(job.area_uuid, devices);
+            turn.devices.insert(job.area_uuid, devices);
         }
-        self.publish_folder(revision, layout, f, enabled, areas)
+        self.publish_folder(revision, layout, f, enabled, turn)
     }
 
     fn publish_folder(
@@ -1141,7 +1159,7 @@ impl Store {
         layout: &Layout,
         f: &Folder,
         enabled: &BTreeMap<String, String>,
-        areas: &mut BTreeMap<String, Vec<String>>,
+        turn: &mut Turn,
     ) -> Result<()> {
         let mut users = BTreeMap::new();
         for grant in &f.grants {
@@ -1154,7 +1172,7 @@ impl Store {
         super::activation::check_mappers(layout, &f.area)?;
         // Storage that nobody may write to can still be read.
         let saving = super::activation::home_writable(&revision.pool, layout, &f.area).is_ok();
-        let publish = || self.publish_home(revision, layout, f, users, areas, saving);
+        let publish = || self.publish_home(revision, layout, f, users, turn, saving);
         let parity = layout.parity_sets.iter().find(|p| p.fs_uuid == f.area);
         if let Some(ps) = parity {
             // A repair mounts it to read the files, and stops the arrays later.
@@ -1188,7 +1206,7 @@ impl Store {
         layout: &Layout,
         f: &Folder,
         users: BTreeMap<String, String>,
-        areas: &mut BTreeMap<String, Vec<String>>,
+        turn: &mut Turn,
         saving: bool,
     ) -> Result<()> {
         let id = f.id.as_str();
@@ -1214,7 +1232,7 @@ impl Store {
                     )?;
                     (dm.clone(), vec![dm])
                 } else {
-                    let paths = area_devices(&revision.pool, layout, a, areas)?;
+                    let paths = area_devices(&revision.pool, layout, a, &mut turn.devices)?;
                     let allowed_refs: Vec<&str> = paths.iter().map(String::as_str).collect();
                     require(
                         verify_mount_backing_device_in_set(&home, &allowed_refs)?,
@@ -1325,6 +1343,7 @@ impl Store {
             }
         }
         self.journal.still()?;
+        require(!turn.closes_first || !shared(id)?, CLOSE_FIRST)?;
         stop(id)?;
         if users.is_empty() {
             return Ok(());
@@ -1928,6 +1947,17 @@ fn refresh(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Res
     failure.map_or(Ok(()), Err)
 }
 
+const CLOSE_FIRST: &str = "still shared the way it was";
+
+#[derive(Default)]
+struct Turn {
+    /// The verified devices of each area.
+    devices: BTreeMap<String, Vec<String>>,
+    /// A folder that is shared another way is left for now. It gets closed
+    /// while saves elsewhere go on.
+    closes_first: bool,
+}
+
 /// Opening a folder takes seconds, and saves in every open folder wait while
 /// Store is held. So a refresh lets go of it before it opens more of them.
 struct Round {
@@ -1936,6 +1966,8 @@ struct Round {
     tried: BTreeMap<String, bool>,
     /// Some folders are left for the next turn.
     left: bool,
+    /// Folders to close before they are shared again, if a turn asks for them.
+    outdated: Option<Vec<String>>,
     failure: Option<crate::operation::Refusal>,
 }
 
@@ -1945,6 +1977,7 @@ impl Round {
             limit,
             tried: BTreeMap::new(),
             left: false,
+            outdated: None,
             failure: None,
         }
     }
@@ -1971,6 +2004,13 @@ impl Round {
                 _ => {}
             }
             let published = publish(f);
+            if let Some(outdated) = &mut self.outdated
+                && matches!(&published, Err(e) if e.1 == CLOSE_FIRST)
+            {
+                outdated.push(f.id.clone());
+                keep.insert(f.id.clone());
+                continue;
+            }
             self.tried.insert(f.id.clone(), published.is_ok());
             match published {
                 Ok(()) => {
@@ -2004,7 +2044,7 @@ impl Store {
         let mut live = None;
         let mut left = self.member_left(pool)?;
         let tried = round.tried.clone();
-        let mut result = self.publish_pool(pool, enabled, &mut keep, &mut live, round);
+        let mut result = self.share_pool(pool, enabled, &mut keep, &mut live, round);
         // A disk that is busy with saves can answer too late. No folder may
         // close for that. One that is closed already, such as during the
         // rebuild of its disks, is no reason to pause the others.
@@ -2012,7 +2052,7 @@ impl Store {
             self.journal.still()?;
             round.tried.clone_from(&tried);
             round.left = false;
-            result = self.publish_pool(pool, enabled, &mut keep, &mut live, round);
+            result = self.share_pool(pool, enabled, &mut keep, &mut live, round);
         }
         // Reads fail while a disk is being pulled out. Its loss is on record a
         // moment later, and folders without a part on it must not close for that.
@@ -2031,15 +2071,20 @@ impl Store {
             }
             round.tried.clone_from(&tried);
             round.left = false;
-            result = self.publish_pool(pool, enabled, &mut keep, &mut live, round);
+            result = self.share_pool(pool, enabled, &mut keep, &mut live, round);
         }
         // One that can't be closed leaves none of the others open.
-        let mut stopped = Ok(());
-        for id in current.difference(&keep) {
-            self.journal.still()?;
-            stopped = stop(id).and(stopped);
+        let left: Vec<_> = current.difference(&keep).collect();
+        if !left.is_empty() {
+            let _changing = super::access::Changing::begin(pool)?;
+            self.unlocked(|_| {
+                let mut stopped = Ok(());
+                for id in left {
+                    stopped = stop(id).and(stopped);
+                }
+                stopped
+            })?;
         }
-        stopped?;
         // Samba refuses clients at a name until it is let go.
         if let Some(live) = live
             && super::names::release(pool, &live)?
@@ -2048,6 +2093,39 @@ impl Store {
             tracing::warn!(%pool, %e, "shares not applied");
         }
         result
+    }
+
+    fn share_pool(
+        &mut self,
+        pool: &str,
+        enabled: &BTreeMap<String, String>,
+        keep: &mut BTreeSet<String>,
+        live: &mut Option<BTreeSet<String>>,
+        round: &mut Round,
+    ) -> Result<()> {
+        round.outdated = Some(Vec::new());
+        let result = self.publish_pool(pool, enabled, keep, live, round);
+        let outdated = round.outdated.take().unwrap_or_default();
+        if outdated.is_empty() {
+            return result;
+        }
+        // Whatever fails from here on, none stays shared the way it was.
+        keep.retain(|id| !outdated.contains(id));
+        let changing = super::access::Changing::begin(pool)?;
+        let mut stopped = Ok(());
+        self.unlocked(|_| {
+            for id in outdated {
+                if let Err(e) = stop(&id) {
+                    round.tried.insert(id, false);
+                    stopped = Err(e);
+                }
+            }
+            Ok(())
+        })?;
+        drop(changing);
+        self.publish_pool(pool, enabled, keep, live, round)
+            .and(result)
+            .and(stopped)
     }
 
     fn publish_pool(
@@ -2117,7 +2195,10 @@ impl Store {
             }
             self.reopen_writers(pool, enabled)?
         };
-        let mut areas = BTreeMap::new();
+        let mut turn = Turn {
+            closes_first: round.outdated.is_some(),
+            ..Default::default()
+        };
         // A folder whose files move opens only if all its disks are there.
         let closed = super::disk_move::open_job(self, pool)?
             .filter(|job| super::disk_move::devices(pool, &layout, job).is_err())
@@ -2133,7 +2214,7 @@ impl Store {
             if fenced {
                 self.publish(&revision, &layout, &f.id, enabled)
             } else {
-                self.publish_ready(&revision, &layout, &f.id, enabled, &mut areas)
+                self.publish_ready(&revision, &layout, &f.id, enabled, &mut turn)
             }
         })
     }

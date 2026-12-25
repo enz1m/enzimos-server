@@ -1179,17 +1179,43 @@ impl Store {
         let layout = self.verified_layout(pool)?;
         let mut layout = super::disk_move::spread(self, pool, &layout)?;
         layout.local.missing.extend(lost.iter().cloned());
-        for area in layout
+        let homes: Vec<&str> = layout
             .homes()
             .filter(|a| layout.home_uses(a, |m| lost.contains(m)))
-        {
+            .collect();
+        self.release_all(pool, &layout, &homes)
+    }
+
+    /// Nobody saves in these homes from the first step on. Those in the others
+    /// need not wait for Samba.
+    fn release_all(&mut self, pool: &str, layout: &Layout, homes: &[&str]) -> Result<()> {
+        if homes.is_empty() {
+            return Ok(());
+        }
+        // No refresh may share the folders again in between.
+        let _changing = super::access::Changing::begin(pool)?;
+        let before = (self.loss_epoch(pool)?, super::pool_busy_for_others(pool));
+        let mut writers = Vec::new();
+        for area in homes {
             if let Some(c) = writers::cohort::Cohort::lookup_home(pool, area) {
                 require(c.close_admission()?, "writer still executing")?;
-                c.forget();
+                writers.push(c);
             }
-            release(pool, &layout, area)?;
         }
-        Ok(())
+        self.close_folders(pool, || {
+            homes
+                .iter()
+                .try_for_each(|area| readiness::stop_area_folders(pool, area))
+        })?;
+        // Another disk can be gone by now, or a job can use the homes.
+        require(
+            self.loss_epoch(pool)? == before.0 && (before.1 || !super::pool_busy_for_others(pool)),
+            writers::CHANGED_MEANWHILE,
+        )?;
+        writers.iter().for_each(|c| c.forget());
+        homes
+            .iter()
+            .try_for_each(|area| release(pool, layout, area))
     }
 
     /// What keeps the pool from going on without these members.
@@ -1781,13 +1807,7 @@ impl Store {
             .homes()
             .filter(|a| layout.home_uses(a, |m| asked.contains(m)))
             .collect();
-        for area in &homes {
-            if let Some(c) = writers::cohort::Cohort::lookup_home(pool, area) {
-                require(c.close_admission()?, "writer still executing")?;
-                c.forget();
-            }
-            release(pool, layout, area)?;
-        }
+        self.release_all(pool, layout, &homes)?;
         let mut same = BTreeSet::new();
         for m in layout
             .members

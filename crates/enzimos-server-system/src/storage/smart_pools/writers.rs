@@ -82,6 +82,8 @@ pub(super) fn settled(key: (String, String), failed: bool) {
     );
 }
 
+pub(super) const CHANGED_MEANWHILE: &str = "the pool changed while its folders were closed";
+
 /// Homes that did not open because a program still used their files, by pool.
 /// Without a home, the whole pool.
 static IN_THE_WAY: std::sync::Mutex<BTreeSet<(String, String)>> =
@@ -1512,14 +1514,24 @@ impl Store {
         self.remount_verified(pool, &layout, &homes)
     }
 
-    /// Samba closes a folder only once the saves in it are over, and those can
-    /// be waiting for Store.
     pub(super) fn close_home_folders(&mut self, pool: &str, area: &str) -> Result<()> {
+        self.close_folders(pool, || super::readiness::stop_area_folders(pool, area))?;
+        require(!super::pool_busy_for_others(pool), CHANGED_MEANWHILE)
+    }
+
+    /// Samba closes a folder only once the saves in it are over, and those can
+    /// be waiting for Store. So can one in any other folder, as a single Samba
+    /// process serves all that a client uses.
+    pub(super) fn close_folders(
+        &mut self,
+        pool: &str,
+        close: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         let before = self.history(pool)?.tip().cloned();
-        self.unlocked(|_| super::readiness::stop_area_folders(pool, area))?;
+        self.unlocked(|_| close())?;
         require(
-            self.history(pool)?.tip() == before.as_ref() && !super::pool_busy_for_others(pool),
-            "the pool changed while its folders were closed",
+            self.history(pool)?.tip() == before.as_ref(),
+            CHANGED_MEANWHILE,
         )
     }
 
@@ -1560,6 +1572,18 @@ impl Store {
                 self.begin_writers(&head, area)?
             }
         };
+        // They are shared to look at until now.
+        let changing = super::access::Changing::active(pool);
+        self.close_folders(pool, || {
+            folders
+                .iter()
+                .filter(|id| !cohort.permits_folder(id))
+                .try_for_each(|id| super::readiness::stop(id))
+        })?;
+        require(
+            changing || !super::access::Changing::active(pool),
+            CHANGED_MEANWHILE,
+        )?;
         let layout = cohort.validate(self)?;
         let mut result = Ok(());
         for folder in layout.folders.iter().filter(|f| folders.contains(&f.id)) {
