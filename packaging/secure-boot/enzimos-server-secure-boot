@@ -10,7 +10,7 @@
 #   uki KERNEL INITRAMFS    build and sign the UKI (from the mkinitcpio post hook);
 #                           during an update it is staged outside the boot menu
 #   trial                   put the staged UKI in the menu with three tries
-#   restore-uki KERNEL INITRAMFS
+#   restore-uki KERNEL INITRAMFS SUBVOLID
 #                           build the signed image that starts the restore point
 #   fallback-uki KERNEL INITRAMFS
 #                           before boot options change: keep the current image as a
@@ -111,11 +111,12 @@ trial)
     sync -- "$linux"
     ;;
 restore-uki)
-    kernel=${2:?usage: restore-uki KERNEL INITRAMFS} initramfs=${3:?usage: restore-uki KERNEL INITRAMFS}
+    kernel=${2:?usage: restore-uki KERNEL INITRAMFS SUBVOLID} initramfs=${3:?usage: restore-uki KERNEL INITRAMFS SUBVOLID}
     osrel=$(mktemp) && trap 'rm -f -- "$osrel"' EXIT
     os_release "enzimOS Server (before the last update)" 1 >"$osrel"
-    cmdline=$(sed 's/rootflags=subvol=@\( \|$\)/rootflags=subvol=@restore\1/' /etc/kernel/cmdline)
-    [[ $cmdline == *rootflags=subvol=@restore* ]] || { echo "the kernel command line names no system subvolume" >&2; exit 1; }
+    [[ ${4:-} =~ ^[0-9]+$ ]] || exit 1
+    cmdline=$(sed "s/rootflags=subvol=@\( \|$\)/rootflags=subvolid=$4\1/" /etc/kernel/cmdline)
+    [[ $cmdline == *rootflags=subvolid="$4"* ]] || { echo "the kernel command line names no system subvolume" >&2; exit 1; }
     build "$kernel" "$initramfs" "$cmdline" "$osrel" "$restore_uki"
     ;;
 fallback-uki)

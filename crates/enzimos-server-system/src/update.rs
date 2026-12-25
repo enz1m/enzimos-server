@@ -1489,12 +1489,19 @@ pub fn tree_kernel() -> Result<String, Refusal> {
     kernel_in(&listing).ok_or_else(|| refuse("boot-update-failed", "linux has no kernel image"))
 }
 
-fn build_image(restore: bool) -> Result<(), Refusal> {
+fn build_image(restore: Option<u64>) -> Result<(), Refusal> {
     let kernel = tree_kernel()?;
     let mut command = Command::new(SECURE_BOOT);
     command
-        .arg(if restore { "restore-uki" } else { "uki" })
+        .arg(if restore.is_some() {
+            "restore-uki"
+        } else {
+            "uki"
+        })
         .args([kernel.as_str(), INITRAMFS]);
+    if let Some(id) = restore {
+        command.arg(id.to_string());
+    }
     let output = command
         .output()
         .map_err(|e| refuse("boot-update-failed", e.to_string()))?;
@@ -1515,9 +1522,8 @@ pub fn recover() -> Result<Option<Outcome>, Refusal> {
     }
     let current = current_subvolume().unwrap_or_default();
     let top = Top::mount()?;
-    if current != RESTORE {
-        // A promotion that was cut off after the rename leaves a stale
-        // restore image behind.
+    let pending = state("recovering");
+    if current != RESTORE && !(current == ROOT && pending.exists()) {
         if !subvolume_exists(&top, RESTORE) {
             let _ = std::fs::remove_file(Path::new(ESP_LINUX).join(RESTORE_IMAGE));
         }
@@ -1526,23 +1532,36 @@ pub fn recover() -> Result<Option<Outcome>, Refusal> {
         }
         return Ok(None);
     }
-    // The updated system's journal says why we are here.
-    let journal: Option<Journal> = read_json(
-        &top.path(ROOT)
-            .join(STATE.trim_start_matches('/'))
-            .join("journal.json"),
-    );
-    write_json(&state("recovering"), &true)?;
-    let outcome = reason(journal.as_ref());
-    suspend_main()?;
-    if subvolume_exists(&top, ROOT) {
-        let old = format!("@old-{}", now());
-        std::fs::rename(top.path(ROOT), top.path(&old))
+    // The journal moves with the old root. Save the outcome before either rename.
+    let record = match read_json::<OutcomeRecord>(&pending) {
+        Some(record) => record,
+        None => {
+            let journal: Option<Journal> = read_json(
+                &top.path(ROOT)
+                    .join(STATE.trim_start_matches('/'))
+                    .join("journal.json"),
+            );
+            let record = OutcomeRecord {
+                outcome: reason(journal.as_ref()),
+                at: now(),
+                attempted: journal.and_then(|j| j.to),
+                running: installed(),
+            };
+            write_json(&pending, &record)?;
+            record
+        }
+    };
+    if current == RESTORE {
+        suspend_main()?;
+        if subvolume_exists(&top, ROOT) {
+            let old = format!("@old-{}", now());
+            std::fs::rename(top.path(ROOT), top.path(&old))
+                .map_err(|e| refuse("restore-failed", e.to_string()))?;
+        }
+        std::fs::rename(top.path(RESTORE), top.path(ROOT))
             .map_err(|e| refuse("restore-failed", e.to_string()))?;
+        run("sync", &[])?;
     }
-    std::fs::rename(top.path(RESTORE), top.path(ROOT))
-        .map_err(|e| refuse("restore-failed", e.to_string()))?;
-    run("sync", &[])?;
     // The normal image now boots `@` again: this tree, with its own kernel,
     // which goes back on the boot partition for mkinitcpio too.
     let _ = std::fs::remove_file(TRIAL_FLAG);
@@ -1554,7 +1573,7 @@ pub fn recover() -> Result<Option<Outcome>, Refusal> {
         .and_then(|()| std::fs::rename(&staged, BOOT_KERNEL))
         .and_then(|()| std::fs::File::open(BOOT_KERNEL)?.sync_all())
         .map_err(|e| refuse("restore-failed", format!("{BOOT_KERNEL}: {e}")))?;
-    build_image(false)?;
+    build_image(None)?;
     for name in images() {
         if (is_main_image(&name) && name != "enzimos-server.efi") || name == RESTORE_IMAGE {
             let _ = std::fs::remove_file(Path::new(ESP_LINUX).join(&name));
@@ -1562,29 +1581,19 @@ pub fn recover() -> Result<Option<Outcome>, Refusal> {
     }
     run("sync", &[])?;
     delete_replaced_systems(&top);
-    let before = installed();
-    write_json(
-        &state("outcome.json"),
-        &OutcomeRecord {
-            outcome,
-            at: now(),
-            attempted: journal.as_ref().and_then(|j| j.to.clone()),
-            running: before.clone(),
-        },
-    )?;
+    write_json(&state("outcome.json"), &record)?;
     write_json(
         &state("journal.json"),
         &Journal {
             phase: Phase::Done,
             at: now(),
             from: None,
-            to: before,
+            to: record.running,
         },
     )?;
     let _ = std::fs::remove_file(state("restore-point.json"));
-    std::fs::remove_file(state("recovering"))
-        .map_err(|e| refuse("restore-failed", e.to_string()))?;
-    Ok(Some(outcome))
+    std::fs::remove_file(pending).map_err(|e| refuse("restore-failed", e.to_string()))?;
+    Ok(Some(record.outcome))
 }
 
 /// On the service's start: after an update or a return to the restore
@@ -1738,7 +1747,7 @@ impl Provider for SystemUpdate {
                 "this server cannot be updated in place",
             ));
         }
-        crate::vms::bootctl::refuse_while_pending()?;
+        check_update_boot()?;
         let wanted = params["sequence"]
             .as_u64()
             .ok_or_else(|| refuse("request-invalid", "sequence"))?;
@@ -1785,13 +1794,21 @@ fn stop_sandboxes() {
     }
 }
 
+fn check_update_boot() -> Result<(), Refusal> {
+    crate::vms::bootctl::refuse_while_pending()?;
+    if state("recovering").try_exists().unwrap_or(true) {
+        return Err(refuse("restore-failed", "rollback has not finished"));
+    }
+    Ok(())
+}
+
 fn apply(
     plan: &Value,
     apps: &dyn AppControl,
     progress: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<Value, Refusal> {
     // Again here: a boot change may have been staged since this plan.
-    crate::vms::bootctl::refuse_while_pending()?;
+    check_update_boot()?;
     progress("update-verify");
     let wanted = plan["sequence"].as_u64().unwrap_or_default();
     let dir = state("apply");
@@ -1951,6 +1968,12 @@ fn apply(
     progress("restore-point");
     {
         let top = Top::mount()?;
+        // The old image names the old subvolume by ID. Withdraw it first.
+        match std::fs::remove_file(Path::new(ESP_LINUX).join(RESTORE_IMAGE)) {
+            Ok(()) => run("sync", &[]).map(|_| ())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(refuse("boot-update-failed", e.to_string())),
+        }
         delete_subvolume(&top, RESTORE)?;
         run("sync", &[])?;
         run(
@@ -1962,8 +1985,21 @@ fn apply(
                 &top.path(RESTORE).to_string_lossy(),
             ],
         )?;
+        // The restore image must still find this tree after it becomes @.
+        let id = run(
+            "btrfs",
+            &[
+                "inspect-internal",
+                "rootid",
+                &top.path(RESTORE).to_string_lossy(),
+            ],
+        )?;
+        let id = id
+            .trim()
+            .parse()
+            .map_err(|_| refuse("restore-failed", "invalid restore subvolume ID"))?;
+        build_image(Some(id))?;
     }
-    build_image(true)?;
     write_json(
         &state("restore-point.json"),
         &RestorePoint {
@@ -2038,7 +2074,7 @@ fn apply(
     }
     staged_tx.cleanup()?;
     progress("boot-update");
-    build_image(false)?;
+    build_image(None)?;
     let _ = std::fs::remove_file(TRIAL_FLAG);
     write_json(&state("installed.json"), &to)?;
     write_json(

@@ -9,7 +9,8 @@ After=local-fs.target
 WantsMountsFor=/boot
 Before=sysinit.target shutdown.target
 Conflicts=shutdown.target
-ConditionPathExists=/boot/EFI/Linux/enzimos-server-restore.efi
+ConditionPathExists=|/boot/EFI/Linux/enzimos-server-restore.efi
+ConditionPathExists=|/var/lib/enzimos-server-system/update/recovering
 
 [Service]
 Type=oneshot
