@@ -9,7 +9,7 @@ use rustix::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::os::unix::{fs::PermissionsExt, process::ExitStatusExt};
+use std::os::unix::{ffi::OsStringExt, fs::PermissionsExt, process::ExitStatusExt};
 use std::{
     collections::HashMap,
     ffi::OsStr,
@@ -23,7 +23,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 mod bring;
 mod bring_vm;
@@ -1166,30 +1166,94 @@ fn read_inventory(
     Ok(())
 }
 
+/// The value of a record in the extended header of a tar entry. Values can hold
+/// line breaks and empty lines, as the access rights that restic adds do.
+fn extended<'a>(mut records: &'a [u8], key: &str) -> Option<&'a [u8]> {
+    let mut found = None;
+    while !records.is_empty() {
+        let space = records.iter().position(|b| *b == b' ')?;
+        let len = std::str::from_utf8(&records[..space]).ok()?.parse().ok()?;
+        let record = records.get(space + 1..len)?.strip_suffix(b"\n")?;
+        let equals = record.iter().position(|b| *b == b'=')?;
+        if record[..equals] == *key.as_bytes() {
+            found = Some(&record[equals + 1..]);
+        }
+        records = &records[len..];
+    }
+    found
+}
+
+/// Reads the tar that restic writes. The tar crate ends an extended header at
+/// the first empty line, and then misses long names, names that aren't ASCII
+/// and big sizes.
 fn visit_folder(
     job: &Job,
-    input: impl Read,
+    mut input: impl Read,
     mut expected: Inventory,
-    mut visit: impl FnMut(&Path, Item, &mut dyn Read) -> Result<()>,
+    mut visit: impl FnMut(&Path, Item, SystemTime, &mut dyn Read) -> Result<()>,
 ) -> Result<()> {
-    let mut archive = tar::Archive::new(input);
-    for entry in archive.entries().map_err(|_| FAILED)? {
+    let text = |field: &[u8]| field.split(|b| *b == 0).next().unwrap_or_default().to_vec();
+    let mut records = Vec::new();
+    loop {
         job.check()?;
-        let mut entry = entry.map_err(|_| FAILED)?;
-        let path = entry.path().map_err(|_| INVALID)?.into_owned();
-        let kind = entry.header().entry_type();
-        let item = if kind.is_dir() {
-            Item::Directory
-        } else if kind.is_file() {
-            Item::File(entry.size())
-        } else {
-            return Err(UNSUPPORTED);
-        };
-        if expected.remove(&path) != Some(item) {
-            return Err(INCOMPLETE);
+        let mut header = [0; 512];
+        input.read_exact(&mut header).map_err(|_| FAILED)?;
+        if header == [0; 512] {
+            break;
         }
-        visit(&path, item, &mut entry)?;
+        // Numbers that don't fit the header are in the extended one.
+        let number = |key, field| match extended(&records, key) {
+            Some(value) => std::str::from_utf8(value)
+                .ok()?
+                .split('.')
+                .next()?
+                .parse()
+                .ok(),
+            None => i64::from_str_radix(std::str::from_utf8(&text(field)).ok()?.trim(), 8).ok(),
+        };
+        let size = number("size", &header[124..136]).and_then(|n| u64::try_from(n).ok());
+        let seconds = number("mtime", &header[136..148]).ok_or(FAILED)?;
+        let since = Duration::from_secs(seconds.unsigned_abs());
+        let date = match seconds {
+            ..0 => UNIX_EPOCH.checked_sub(since),
+            _ => UNIX_EPOCH.checked_add(since),
+        };
+        let size = size.ok_or(FAILED)?;
+        let padding = size.next_multiple_of(512) - size;
+        let mut entry = (&mut input).take(size);
+        if header[156] == b'x' {
+            records.clear();
+            if size > 16 << 20
+                || entry.read_to_end(&mut records).map_err(|_| FAILED)? as u64 != size
+            {
+                return Err(FAILED);
+            }
+        } else {
+            let mut path = text(&header[..100]);
+            if header[257..263] == *b"ustar\0" && header[345] != 0 {
+                path = [text(&header[345..500]), path].join(&b'/');
+            }
+            let path = extended(&records, "path").map_or(path, <[u8]>::to_vec);
+            let path = PathBuf::from(std::ffi::OsString::from_vec(path));
+            let item = match header[156] {
+                b'5' => Item::Directory,
+                b'0' | 0 => Item::File(size),
+                _ => return Err(UNSUPPORTED),
+            };
+            if expected.remove(&path) != Some(item) {
+                return Err(INCOMPLETE);
+            }
+            visit(&path, item, date.ok_or(FAILED)?, &mut entry)?;
+            if entry.limit() > 0 {
+                return Err(FAILED);
+            }
+            records.clear();
+        }
+        input
+            .read_exact(&mut header[..padding as usize])
+            .map_err(|_| FAILED)?;
     }
+    std::io::copy(&mut input, &mut std::io::sink()).map_err(|_| FAILED)?;
     if !expected.is_empty() {
         return Err(INCOMPLETE);
     }
@@ -1204,11 +1268,16 @@ fn unpack_smart(
 ) -> Result<()> {
     use smart_tree::{Batch, Part};
     let mut batch = Batch::default();
-    visit_folder(job, input, expected, |path, item, entry| {
+    // Files that are added to a folder change its date.
+    let mut folders = Vec::new();
+    visit_folder(job, input, expected, |path, item, date, entry| {
         let name = path.to_str().ok_or(UNSUPPORTED)?.to_owned();
         let part = match item {
-            Item::Directory => Part::Directory(name),
-            Item::File(size) => Part::File(name, size),
+            Item::Directory => {
+                folders.push((name.clone(), date));
+                Part::Directory(name)
+            }
+            Item::File(size) => Part::File(name, size, date),
         };
         job.bytes
             .fetch_add(batch.push(part, sink).map_err(smart_error)?, Relaxed);
@@ -1228,6 +1297,11 @@ fn unpack_smart(
         Ok(())
     })?;
     job.check()?;
+    for (name, date) in folders {
+        let part = Part::Dated(name, date);
+        job.bytes
+            .fetch_add(batch.push(part, sink).map_err(smart_error)?, Relaxed);
+    }
     job.bytes
         .fetch_add(batch.flush(sink).map_err(smart_error)?, Relaxed);
     Ok(())
@@ -1242,13 +1316,15 @@ fn unpack_folder(
     expected: Inventory,
 ) -> Result<()> {
     let mut buffer = vec![0; 128 * 1024];
-    visit_folder(job, input, expected, |path, item, entry| {
+    let mut folders = Vec::new();
+    visit_folder(job, input, expected, |path, item, date, entry| {
         let name = path.file_name().ok_or(INVALID)?;
         let parent =
             safe_fs::ensure_dirs(root, path.parent().ok_or(INVALID)?, 0o700).map_err(|_| DEST)?;
         if item == Item::Directory {
             let folder = safe_fs::ensure_dirs(&parent, Path::new(name), 0o700).map_err(|_| DEST)?;
             safe_fs::own(&folder, uid, gid, 0o770).map_err(|_| DEST)?;
+            folders.push((path.to_owned(), date));
         } else if let Item::File(mut remaining) = item {
             let fd = fs::openat(
                 &parent,
@@ -1268,10 +1344,17 @@ fn unpack_folder(
                 remaining -= n as u64;
                 job.bytes.fetch_add(n as u64, Relaxed);
             }
+            out.set_modified(date).map_err(|_| DEST)?;
             safe_fs::own(&out.into(), uid, gid, 0o660).map_err(|_| DEST)?;
         }
         Ok(())
-    })
+    })?;
+    // Files that are added to a folder change its date.
+    for (path, date) in folders {
+        let folder = safe_fs::ensure_dirs(root, &path, 0o700).map_err(|_| DEST)?;
+        File::from(folder).set_modified(date).map_err(|_| DEST)?;
+    }
+    Ok(())
 }
 
 /// Looked at before the download, so a taken name is refused at once.
@@ -2110,6 +2193,42 @@ mod tests {
         assert_eq!(std::fs::read(copy.join("photo")).unwrap(), b"new");
         for bad in ["", ".", "..", "/absolute", "sub/name"] {
             assert_eq!(recover(bad), Err(FOLDER_DEST));
+        }
+    }
+
+    #[test]
+    fn folders_come_back_with_any_name_and_their_dates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("backup.tar");
+        let mut tar = tar::Builder::new(File::create(&archive).unwrap());
+        let long = format!("{}/K\u{e4}se.txt", "long".repeat(40));
+        let rights = &b"user::rw-\nuser:20000:rwx\ngroup::---\n"[..];
+        for (path, kind, data) in [
+            (long.split_once('/').unwrap().0, b'5', ""),
+            (&*long, b'0', "cheese"),
+        ] {
+            tar.append_pax_extensions([("SCHILY.acl.access", rights), ("path", path.as_bytes())])
+                .unwrap();
+            let mut header = tar::Header::new_ustar();
+            header.set_path("short").unwrap();
+            header.set_entry_type(tar::EntryType::new(kind));
+            header.set_size(data.len() as u64);
+            header.set_mtime(1562241600);
+            header.set_cksum();
+            tar.append(&header, data.as_bytes()).unwrap();
+        }
+        tar.finish().unwrap();
+        let expected = Inventory::from([
+            (Path::new(&long).parent().unwrap().into(), Item::Directory),
+            ((&long).into(), Item::File(6)),
+        ]);
+        let cmd = archive_command(&archive);
+        restore_folder(&Job::default(), cmd, tmp.path(), None, "copy", expected).unwrap();
+        let back = tmp.path().join("copy").join(long);
+        assert_eq!(std::fs::read(&back).unwrap(), b"cheese");
+        for path in [&*back, back.parent().unwrap()] {
+            let date = path.metadata().unwrap().modified().unwrap();
+            assert_eq!(date, UNIX_EPOCH + Duration::from_secs(1562241600));
         }
     }
 

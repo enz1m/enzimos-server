@@ -1,6 +1,7 @@
 //! Read and validate the tar stream outside writer turns. Only owned, bounded
 //! batches cross to the editor, including continuations of a large file.
 use super::*;
+use std::time::SystemTime;
 
 // Reject an oversized inventory before starting a download. The editor
 // independently enforces the same limits on actual entries and writes.
@@ -17,8 +18,10 @@ pub(crate) type Sink<'a> = dyn FnMut(Batch) -> Result<(), Refusal> + Send + 'a;
 
 pub(crate) enum Part {
     Directory(String),
-    File(String, u64),
+    File(String, u64, SystemTime),
     Data(Vec<u8>),
+    /// The date of a folder that has everything.
+    Dated(String, SystemTime),
 }
 
 #[derive(Default)]
@@ -65,7 +68,7 @@ enum Action {
 #[derive(Default)]
 struct Writer {
     root: Option<OwnedFd>,
-    pending: Option<(File, u64)>,
+    pending: Option<(File, u64, SystemTime)>,
 }
 
 impl Writer {
@@ -80,12 +83,16 @@ impl Writer {
             job.check()?;
             match part {
                 Part::Data(data) => {
-                    let (file, left) = self.pending.as_mut().ok_or_else(changed)?;
+                    let (file, left, _) = self.pending.as_mut().ok_or_else(changed)?;
                     *left = left.checked_sub(data.len() as u64).ok_or_else(changed)?;
                     job.chunk(root, data.len() as u64)?;
                     file.write_all(&data).map_err(io)?;
                 }
-                Part::Directory(ref path) | Part::File(ref path, _) => {
+                Part::Dated(path, date) => {
+                    let folder = File::from(open_beneath(root, &path, DIR, 0)?);
+                    folder.set_modified(date).map_err(io)?;
+                }
+                Part::Directory(ref path) | Part::File(ref path, ..) => {
                     if self.pending.is_some()
                         || path.starts_with('/')
                         || path.split('/').any(|p| p.starts_with(UPLOAD_PREFIX))
@@ -95,10 +102,10 @@ impl Writer {
                     }
                     let (parent, name) = parent_and_name(path)?;
                     let out = open_beneath(root, &parent, DIR, 0)?;
-                    if let Part::File(_, size) = part {
+                    if let Part::File(_, size, date) = part {
                         job.admit(&out, size)?;
                         let fd = cleanup::create(log, &out, &name, false, 0o660)?;
-                        self.pending = Some((fd.into(), size));
+                        self.pending = Some((fd.into(), size, date));
                     } else {
                         job.admit(&out, 0)?;
                         create_dir(&out, &name, 0o770, log)?;
@@ -106,12 +113,13 @@ impl Writer {
                     nix::unistd::fsync(&out).map_err(errno)?;
                 }
             }
-            if let Some((file, 0)) = &self.pending {
+            if let Some((file, 0, date)) = &self.pending {
+                file.set_modified(*date).map_err(io)?;
                 file.sync_all().map_err(io)?;
                 self.pending = None;
             }
         }
-        if let Some((file, _)) = &self.pending {
+        if let Some((file, ..)) = &self.pending {
             file.sync_all().map_err(io)?;
         }
         Ok(())
@@ -209,12 +217,15 @@ mod tests {
                 .unwrap();
             for i in 0..25 {
                 batch
-                    .push(Part::File(format!("nested/{i}"), 0), &mut sink)
+                    .push(
+                        Part::File(format!("nested/{i}"), 0, SystemTime::now()),
+                        &mut sink,
+                    )
                     .unwrap();
             }
             batch
                 .push(
-                    Part::File("movie".into(), MAX_PAYLOAD as u64 + 1),
+                    Part::File("movie".into(), MAX_PAYLOAD as u64 + 1, SystemTime::now()),
                     &mut sink,
                 )
                 .unwrap();
