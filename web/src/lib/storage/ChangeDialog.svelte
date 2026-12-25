@@ -141,13 +141,17 @@
   }
 
   let reconnecting = $state("");
+  let wasLost = false;
   const inBackground = (op: Operation) => op.state === "running" && !!backgroundOnSteps?.includes(op.progress);
   function follow(op: Operation) {
     const ip = (op.operation === "network-change" ? op.plan.ipv4 : undefined) as { address?: string } | undefined;
     return runPlanned(op, {
       password: password || undefined,
       onprogress: (step) => (stage = { kind: "running", step }),
-      onlost: (lost) => (reconnecting = lost ? [t("net-reconnecting"), ip?.address].filter(Boolean).join(" ") : ""),
+      onlost: (lost) => {
+        wasLost = true;
+        reconnecting = lost ? [t("net-reconnecting"), ip?.address].filter(Boolean).join(" ") : "";
+      },
       until: backgroundOnSteps?.length ? inBackground : undefined,
     });
   }
@@ -156,10 +160,15 @@
     if(invalidated||recorded!==guard)return;
     const doneMessage = done;
     reconnecting = "";
+    wasLost = false;
     error = passwordError = "";
     stage = { kind: "running", step: "" };
     try {
-      const result = await follow(op);
+      const result = await follow(op).catch((e) => {
+        // The records of changes go back too, so a roll back is unknown after it.
+        if (op.operation === "system-rollback" && wasLost && e instanceof ApiFailure && e.code === "not-found") return { ...op, state: "completed" as const };
+        throw e;
+      });
       if (result.state === "completed") {
         open = false;
         showToast("success", doneMessage);

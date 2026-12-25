@@ -400,7 +400,7 @@ export async function finished(op: Operation, { onprogress, onlost, until }: Fol
 
 /** Runs a reviewed operation and waits for it. A lost reply never runs it twice. */
 export async function runPlanned(op: Operation, { password, ...follow }: Follow & { password?: string } = {}): Promise<Operation> {
-  const submit = () => api.submit(op.id, op.planSha256, password);
+  const submit = () => answered(api.submit(op.id, op.planSha256, password));
   let current: Operation;
   try {
     current = await submit();

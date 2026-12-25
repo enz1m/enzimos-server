@@ -253,7 +253,8 @@
     clearTimeout(powerPollTimer);
     powerState = action === "restart" ? "restarting" : "shutting-down";
     if (action !== "restart") return;
-    let sawDown = false;
+    // One missed answer can be the network.
+    let missed = 0;
     const startedAt = Date.now();
     const check = async () => {
       if (powerState !== "restarting") return;
@@ -261,13 +262,14 @@
         await answered(api.health(), 5000);
         // It can be back already, after a restart nobody here noticed.
         const restarted = !!stats && stats.uptimeSeconds * 1000 < Date.now() - changeOpenedAt;
-        if (sawDown || restarted || Date.now() - startedAt > 300_000) {
+        if (missed > 1 || restarted || Date.now() - startedAt > 300_000) {
           showToast("success", t("settings-back-online"));
           location.reload();
           return;
         }
+        missed = 0;
       } catch {
-        sawDown = true;
+        missed++;
       }
       powerPollTimer = setTimeout(check, 2000);
     };
