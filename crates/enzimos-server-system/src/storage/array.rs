@@ -876,6 +876,7 @@ impl Provider for ArrayParitySet {
                 format!("{pool} already has parity"),
             ));
         }
+        ready_for_parity(managed)?;
         if durable.pools.iter().any(|p| {
             p.array
                 .as_ref()
@@ -927,6 +928,20 @@ impl Provider for ArrayParitySet {
     }
 }
 
+/// Setting up parity erases the old parity disk, which may be the only way to
+/// get a missing disk's files back.
+fn ready_for_parity(pool: &ManagedPool) -> Result<(), Refusal> {
+    whole(pool).then_some(()).ok_or_else(|| {
+        Refusal(
+            "missing-member",
+            format!(
+                "not all disks of {} are open. Connect or unlock them first. Keep the old parity disk as it is: it may be needed to get a missing disk's files back",
+                pool.name
+            ),
+        )
+    })
+}
+
 fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Value, Refusal> {
     let pool = param_str(plan, "pool")?.to_owned();
     let durable = state.durable_checked()?;
@@ -942,6 +957,7 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
     if array.parity_mode != "none" {
         return Err(Refusal("plan-stale", "parity is already set up".into()));
     }
+    ready_for_parity(managed)?;
     let mut disk = array
         .parity_disk
         .clone()
@@ -1049,6 +1065,19 @@ mod tests {
             key: String::new(),
             mapper: String::new(),
         }
+    }
+
+    #[test]
+    fn the_old_parity_disk_is_kept_while_a_data_disk_is_missing() {
+        let pool = json!({
+            "name": "tower", "kind": "array", "layout": "single", "disks": ["serial-D1"],
+            "array": {
+                "source": "unraid", "disks": [disk(1, 1)], "parityMode": "none",
+                "parityDisk": disk(2, 1),
+            },
+        });
+        let pool = serde_json::from_value(pool).unwrap();
+        assert_eq!(ready_for_parity(&pool).unwrap_err().0, "missing-member");
     }
 
     #[test]

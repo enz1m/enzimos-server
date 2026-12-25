@@ -394,6 +394,7 @@ layout-snapraid = paritas SnapRAID
 array-disk-missing-hint = Folder berbagi yang terbuka hanya menampilkan file di disk lain. Hentikan program sinkronisasi, atau program itu dapat menghapus salinan file lainnya. Hubungkan kembali disk dan mulai ulang server.
 array-no-parity = Tidak ada paritas
 array-no-parity-hint = Jika disk rusak, file di dalamnya akan hilang. Disk paritas lama tidak digunakan.
+array-parity-disk-missing = Paritas baru bisa disiapkan setelah disk yang hilang kembali. Biarkan disk paritas lama apa adanya: disk itu mungkin diperlukan untuk mendapatkan kembali file yang hilang.
 array-unprotected = Tak terlindung
 array-parity-setup = Siapkan paritas…
 array-parity-snapraid = Dilindungi oleh paritas SnapRAID

@@ -405,6 +405,7 @@ layout-snapraid = SnapRAID parity
 array-disk-missing-hint = Open shared folders show only the files on the other disks. Stop sync programs, or they may delete their copies of the others. Connect the disk again and restart the server.
 array-no-parity = No parity
 array-no-parity-hint = If a disk fails, the files on it are lost. The old parity disk is not used.
+array-parity-disk-missing = Parity can be set up when the missing disk is back. Keep the old parity disk as it is: it may be needed to get the missing files back.
 array-unprotected = Unprotected
 array-parity-setup = Set up parity…
 array-parity-snapraid = Protected by SnapRAID parity

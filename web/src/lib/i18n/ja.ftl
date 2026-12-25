@@ -394,6 +394,7 @@ layout-snapraid = SnapRAIDパリティ
 array-disk-missing-hint = 開いている共有フォルダーには、ほかのディスクのファイルだけが表示されます。同期プログラムを止めてください。残りのファイルのコピーが削除されるおそれがあります。ディスクを接続し直して、サーバーを再起動してください。
 array-no-parity = パリティなし
 array-no-parity-hint = ディスクに障害が発生すると、その上のファイルが失われます。古いパリティディスクは使用されません。
+array-parity-disk-missing = パリティは、見つからないディスクが戻ってから設定できます。古いパリティディスクはそのまま保管してください。見つからないファイルを取り戻すために必要になることがあります。
 array-unprotected = 保護されていない
 array-parity-setup = パリティを設定…
 array-parity-snapraid = SnapRAIDパリティによる保護

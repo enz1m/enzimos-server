@@ -1562,8 +1562,9 @@
             <div class="callout-body">
               <strong>{t("array-no-parity")}</strong>
               <span>{t("array-no-parity-hint")}</span>
+              {#if pool.parity?.disk && !allConnected(pool)}<span>{t("array-parity-disk-missing")}</span>{/if}
             </div>
-            {#if pool.parity?.disk}
+            {#if pool.parity?.disk && pool.health === "online"}
               <Button size="md" onclick={() => { parityPool = pool; parityOpen = true; }}>{t("array-parity-setup")}</Button>
             {/if}
           </div>
