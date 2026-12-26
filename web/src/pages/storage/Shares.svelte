@@ -222,8 +222,10 @@
 
   let creating = $state(false);
   function openCreate() {
-    creating = true;
-    onchanged();
+    switchTo(() => {
+      creating = true;
+      onchanged();
+    });
   }
   $effect(() => {
     if (!creating || !permissionsReady) return;
