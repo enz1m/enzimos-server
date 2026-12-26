@@ -1,8 +1,10 @@
 //! Rebuilds the parity slices of a lost disk on a spare. The surviving disks
 //! are the only source: the new slice always starts empty and is added as a new
 //! member, so md can never trust old blocks on it.
+use super::super::damage;
 use super::super::journal::{IntentMount, Journal};
 use super::super::records::{Snapshot, TierKind};
+use super::super::writers::recent::errors_of;
 use super::super::writers::stripes::Stripes;
 use super::super::{Layout, RecordDisk, Store, guard, policy::DiskScope};
 use super::*;
@@ -1769,6 +1771,18 @@ impl Repair<'_> {
             return Ok(false);
         }
         check_source(self.pool, set, None)?;
+        let dir = mount_path(self.pool, &set.home_id);
+        let home = damage::Home {
+            pool: self.pool,
+            area: &set.fs_uuid,
+            layout,
+            root: &dir,
+        };
+        let earlier = damage::EarlierReport::begin(&self.journal, &home, || errors_of(&dir))
+            .unwrap_or_else(|e| {
+                tracing::warn!(pool = self.pool, %e, "earlier disk errors left for a separate check");
+                None
+            });
         let proof = session::check(&self.journal, self.pool, set, None)?;
         // Which files a wrong stripe belongs to is only known for those with
         // checksums, so the others are named as well.
@@ -1795,7 +1809,7 @@ impl Repair<'_> {
             job.save(&self.journal, self.pool)?;
             return Ok(false);
         }
-        let dir = mount_path(self.pool, &set.home_id);
+        let clean = found.damaged.is_empty() && found.tied.is_none() && !found.unsaved;
         if found.damaged.is_empty() {
             match found.tied {
                 Some(area) => clear_damage(&self.journal, self.pool, set, Some(area))?,
@@ -1830,8 +1844,35 @@ impl Repair<'_> {
             restore(self.pool, set)
         })?;
         // Rewrites single bad copies of records that have a second one.
-        scrub(&dir, false)?;
+        let scrubbed = scrub(&dir, false)?;
+        if let Some(report) = earlier
+            && clean
+            && let Err(e) = self.settle_report(set, report, scrubbed)
+        {
+            tracing::warn!(pool = self.pool, %e, "earlier disk errors left for a separate check");
+        }
         Ok(true)
+    }
+
+    fn settle_report(
+        &self,
+        set: &ParitySet,
+        report: damage::EarlierReport,
+        scrubbed: bool,
+    ) -> Result<()> {
+        let s = self.store()?;
+        let current = s.verified_layout(self.pool)?;
+        s.check_home_loss(self.pool, &current, &set.fs_uuid)?;
+        let md = md_device_path(self.pool, &set.home_id);
+        if current.parity_sets.contains(set)
+            && session::healthy_open(&self.journal, self.pool, set)?
+            && !super::super::activation::unreplayed(&[md])
+        {
+            check_source(self.pool, set, None)?;
+            let dir = mount_path(self.pool, &set.home_id);
+            report.finish(&self.journal, scrubbed, errors_of(&dir)?)?;
+        }
+        Ok(())
     }
 
     fn keep_findings(

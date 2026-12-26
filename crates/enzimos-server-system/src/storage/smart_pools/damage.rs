@@ -53,7 +53,78 @@ fn saved<T: Default + serde::Serialize + serde::de::DeserializeOwned>(
     }
 }
 
-static CHANGING: Mutex<()> = Mutex::new(());
+// A report can arrive again with exactly the same value (zero). Track the
+// reports being verified under the same lock as changes to the journal.
+static CHANGING: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
+
+pub(super) struct EarlierReport {
+    key: (String, String),
+    counts: ErrorCounts,
+    unchecked: Vec<String>,
+}
+
+impl Drop for EarlierReport {
+    fn drop(&mut self) {
+        CHANGING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.key);
+    }
+}
+
+fn plain_report(j: &Journal, pool: &str, area: &str) -> Result<bool> {
+    Ok(reported(j, pool)?.get(area) == Some(&0)
+        && !file_system_errors(j, pool)?.contains(area)
+        && !cache_faults(j, pool)?.contains(area)
+        && !unproven(j, pool, area)?)
+}
+
+impl EarlierReport {
+    /// Only a disk report already present before the full replacement check
+    /// can be covered by it. A stopped file system needs its own checks.
+    pub(super) fn begin(
+        j: &Journal,
+        home: &Home<'_>,
+        counts: impl FnOnce() -> Result<ErrorCounts>,
+    ) -> Result<Option<Self>> {
+        let key = (home.pool.to_owned(), home.area.to_owned());
+        {
+            let mut active = CHANGING.lock().map_err(unavailable)?;
+            if !plain_report(j, home.pool, home.area)? || !active.insert(key.clone()) {
+                return Ok(None);
+            }
+        }
+        let mut report = Self {
+            key,
+            counts: Default::default(),
+            unchecked: vec![],
+        };
+        report.counts = counts()?;
+        report.unchecked = home.before_check(j, &report.counts)?;
+        Ok(Some(report))
+    }
+
+    pub(super) fn finish(self, j: &Journal, clean: bool, now: ErrorCounts) -> Result<()> {
+        let (pool, area) = &self.key;
+        if !clean
+            || now != self.counts
+            || !CHANGING.lock().map_err(unavailable)?.contains(&self.key)
+        {
+            return Ok(());
+        }
+        super::pool_check::keep_errors(j, pool, BTreeMap::new(), &self.unchecked)?;
+        accept(j, pool, area, now)?;
+        // Write the evidence first. A crash before removal costs another check.
+        j.still()?;
+        let active = CHANGING.lock().map_err(unavailable)?;
+        if active.contains(&self.key) && plain_report(j, pool, area)? {
+            let mut homes = reported(j, pool)?;
+            homes.remove(area);
+            j.replace(&reported_path(pool), &homes)?;
+        }
+        Ok(())
+    }
+}
 
 /// Changes a list on record, so that homes that fail in the same moment don't
 /// overwrite each other. `edit` says whether it changed anything.
@@ -227,6 +298,10 @@ pub(super) fn blame_loss(j: &Journal, pool: &str, area: &str) -> Result<()> {
 }
 
 pub(super) fn report(j: &Journal, pool: &str, area: &str) -> Result<()> {
+    CHANGING
+        .lock()
+        .map_err(unavailable)?
+        .remove(&(pool.to_owned(), area.to_owned()));
     if reported(j, pool)?.contains_key(area) {
         return Ok(());
     }
@@ -885,6 +960,50 @@ pub(super) fn refuse(j: &Journal, pool: &str, root: &str, area: &str) -> Result<
         !recorded(j, pool)?.contains(area),
         "file system not checked yet",
     )
+}
+
+#[test]
+fn replacement_covers_only_the_unchanged_earlier_disk_report() {
+    let (_dir, s, pool, layout, _d, _f) = super::tests::setup();
+    let j = &s.journal;
+    let area = "20000000-0000-0000-0000-000000000704";
+    let home = Home {
+        pool: &pool,
+        area,
+        layout: &layout,
+        root: "/none",
+    };
+    let begin = || EarlierReport::begin(j, &home, || Ok(ErrorCounts::new())).unwrap();
+    let pending = || reported(j, &pool).unwrap().get(area) == Some(&0);
+    assert!(begin().is_none());
+    report(j, &pool, area).unwrap();
+    report(j, &pool, "another").unwrap();
+    begin()
+        .unwrap()
+        .finish(j, false, ErrorCounts::new())
+        .unwrap();
+    assert!(pending());
+    begin()
+        .unwrap()
+        .finish(j, true, BTreeMap::from([(1, [1; 5])]))
+        .unwrap();
+    assert!(pending());
+    let earlier = begin().unwrap();
+    report(j, &pool, area).unwrap();
+    earlier.finish(j, true, ErrorCounts::new()).unwrap();
+    assert!(pending());
+    begin()
+        .unwrap()
+        .finish(j, true, ErrorCounts::new())
+        .unwrap();
+    assert_eq!(
+        reported(j, &pool).unwrap(),
+        BTreeMap::from([("another".into(), 0)])
+    );
+    report(j, &pool, area).unwrap();
+    add(j, &pool, BTreeSet::from([area.to_owned()])).unwrap();
+    assert!(begin().is_none());
+    assert!(pending());
 }
 
 #[test]
