@@ -14,6 +14,11 @@ if [[ $root =~ ^/srv/pools/smart-[0-9a-f]{24}/docker$ ]]; then
     printf '[Unit]\nConditionPathIsMountPoint=%s\n' "${root%/docker}" >"$1/docker.service.d/50-enzimos-home.conf"
     exit 0
 fi
-dir=$1/enzimos-server-system.service.d
-mkdir -p "$dir"
-printf '[Unit]\nAfter=docker.service\n' >"$dir/50-enzimos-docker-order.conf"
+# Waiting for Docker itself would keep the pools, shares and updates closed
+# while its start hangs. A Docker that has started starts this unit, so only
+# the way down is ordered.
+unit=enzimos-server-docker-started.service
+mkdir -p "$1/enzimos-server-system.service.d" "$1/docker.service.d"
+printf '[Unit]\nDescription=Docker runs until enzimOS Server has stopped\nAfter=docker.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/true\n' >"$1/$unit"
+printf '[Unit]\nAfter=%s\n' "$unit" >"$1/enzimos-server-system.service.d/50-enzimos-docker-order.conf"
+printf '[Service]\nExecStartPost=-/usr/bin/systemctl start --no-block %s\n' "$unit" >"$1/docker.service.d/50-enzimos-docker-order.conf"

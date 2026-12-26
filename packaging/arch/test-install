@@ -31,7 +31,8 @@ mkdir -p /etc/docker
 test ! -e /etc/docker/daemon.json
 echo "{\"data-root\":\"/srv/pools/vault/docker\"}" >/etc/docker/daemon.json
 "$g" /tmp/classic
-check "Smart withdrawal runs before classic Docker stops" grep -Fx After=docker.service "/tmp/classic/$order"
+check "Smart withdrawal runs before classic Docker stops" bash -c "grep -Fx After=enzimos-server-docker-started.service /tmp/classic/$order && grep -Fx After=docker.service /tmp/classic/enzimos-server-docker-started.service"
+check "the server starts without waiting for Docker" bash -c "! grep -r docker.service /tmp/classic/enzimos-server-system.service.d && grep -F -- --no-block /tmp/classic/docker.service.d/50-enzimos-docker-order.conf"
 echo "{\"data-root\":\"/srv/pools/smart-0123456789abcdef01234567/docker\"}" >/etc/docker/daemon.json
 "$g" /tmp/smart
 check "Smart Docker shutdown avoids circular wait" test ! -e "/tmp/smart/$order"
