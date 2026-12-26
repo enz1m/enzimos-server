@@ -1270,6 +1270,12 @@ impl Provider for ShareSet {
             .flat_map(|i| &i.shares)
             .find(|s| s.name == name);
         let current = imported.or_else(|| durable.shares.iter().find(|s| s.name == name));
+        if params["createOnly"] == true && current.is_some() {
+            return Err(Refusal(
+                "name-taken",
+                format!("A share named {name} already exists. Choose another name."),
+            ));
+        }
         let guest = match (params.get("guest"), current) {
             (None, Some(current)) => current.guest,
             _ => parse_guest(params)?,

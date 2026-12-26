@@ -332,6 +332,7 @@ export function buildShareRequest(
         params: {
           name: draft.name,
           dataset: draft.dataset,
+          ...(!editing ? { createOnly: true } : {}),
           access,
           groups,
           nfs,

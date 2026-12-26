@@ -72,7 +72,7 @@
     browse?: (share: string, snapshot: FileSnapshot) => void;
     demoData?: BackupsDemoData;
     onopenservers?: () => void;
-    onopenstorage?: (page: "disks" | "pools" | "shares") => void;
+    onopenstorage?: (page: "disks" | "pools" | "shares", folder?: string) => void;
     onopenvms?: () => void;
   } = $props();
 
@@ -525,7 +525,7 @@
 {/snippet}
 
 {#if bringing}
-  <BringList dest={bringing} places={localPlaces ?? []} sources={cloudSources} {nowSec} demo={!!demoData} onopenshares={onopenstorage && (() => onopenstorage("shares"))} onchanged={() => void loadAll()} />
+  <BringList dest={bringing} places={localPlaces ?? []} sources={cloudSources} {nowSec} demo={!!demoData} onopenshares={onopenstorage && ((folder) => onopenstorage("shares", folder))} onchanged={() => void loadAll()} />
 {:else}
 <PageHeader title={t("backups-title")}>
   {#snippet actions()}

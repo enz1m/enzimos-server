@@ -5802,6 +5802,7 @@ bring-unread = Pool ini tidak dapat dibaca saat cadangan dibuat: { $names }. Beb
 bring-chosen = Yang Anda pilih sudah kembali
 bring-stayed = Masih di cadangan
 bring-by-hand = Untuk mengembalikannya sendiri, pilih “{ $done }”, lalu “{ $open }” dan “{ $action }”. Buka cadangan dengan waktu dan folder yang ditampilkan di sini, lalu pilih tujuan berkasnya.
+bring-share-button = Bagikan lagi
 bring-share-again = Bagikan lagi di halaman Folder bersama agar bisa dibuka lewat jaringan
 bring-progress = { $done } dari { $total }
 bring-older = Dari { $date }, salinan utuh terakhir

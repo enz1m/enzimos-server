@@ -5802,6 +5802,7 @@ bring-unread = バックアップ時に読み取れなかったプール: { $nam
 bring-chosen = 選んだものが戻りました
 bring-stayed = まだバックアップにあるもの
 bring-by-hand = 手動で戻すには「{ $done }」を選び、「{ $open }」、「{ $action }」の順に進みます。ここに表示された日時のバックアップとフォルダーを開き、ファイルの戻し先を選んでください。
+bring-share-button = もう一度共有
 bring-share-again = ネットワークから開くには「共有」ページでもう一度共有してください
 bring-progress = { $total } 中 { $done }
 bring-older = { $date }の最後の完全なコピー

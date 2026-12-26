@@ -43,6 +43,10 @@ export type Bring = { since: number; ended: number | null; ending?: boolean; ite
 /** What the backup names and the list leaves out. */
 export type Rest = { stayed: { id: string; name: string; path: string | null; time?: string | null }[]; unsaved: string[]; pools: string[]; skipped: boolean };
 
+// Only unshared destinations have a folder ID. A share name may now point elsewhere.
+export const needsShare = (item: Part, sources: Source[]) =>
+  item.state === "back" && item.id.startsWith("share:") && sources.some((s) => s.id === `folder:${item.place}`);
+
 export const poolOf = (place: string) => place.split("/")[0];
 export const isApp = (id: string) => /^(app|custom):/.test(id);
 export const nameOf = (i: { id: string; name: string | null }) => i.name ?? i.id.split(/[:/]/).pop()!;
@@ -55,7 +59,7 @@ export const isFull = (i: Found) => i.id.startsWith("custom:") && !!i.uses?.some
 export const isWide = (i: Found) => !!i.uses?.some((u) => u.write || !["folder", "image", "port", "command", "variables"].includes(u.kind));
 /** Whether the server can bring it back by itself. */
 export const able = (i: Found) => !!(i.snapshot && i.path && i.place && !i.unreadable) && /^(share|folder|smart|app|custom|vm):/.test(i.id);
-export const isHere = (i: Found, sources: Source[]) => sources.some((s) => s.id === i.id || s.path === i.path);
+export const isHere = (i: Found, sources: Source[]) => sources.some((s) => s.path === i.path || (s.id === i.id && !(i.path && i.id.startsWith("share:"))));
 
 /** The request: `moves` says where the things of a missing pool go, "" for not now. */
 export function wanted(items: Found[], sources: Source[], moves: Record<string, string>, beside: boolean) {

@@ -6,14 +6,14 @@
   import { bytes } from "../format";
   import { currentLocale, t } from "../i18n";
   import { Button, Dialog, Icon, Meter, PageHeader, Question, Row, Section, showToast } from "../ui";
-  import { isApp, nameOf, poolOf, timeLeft, useText, type Part } from "./bring";
+  import { isApp, nameOf, needsShare, poolOf, timeLeft, useText, type Part } from "./bring";
   import Choice from "./Choice.svelte";
   import type { Source } from "../settings/cloudRestore";
   import type { CloudStatus } from "./model";
   import { cloudTitle } from "./names";
   import type { LocalPlace } from "./overview";
 
-  let { dest, places, sources, nowSec, demo = false, onopenshares, onchanged }: { dest: CloudStatus; places: LocalPlace[]; sources: Source[]; nowSec: number; demo?: boolean; onopenshares?: () => void; onchanged: () => void } = $props();
+  let { dest, places, sources, nowSec, demo = false, onopenshares, onchanged }: { dest: CloudStatus; places: LocalPlace[]; sources: Source[]; nowSec: number; demo?: boolean; onopenshares?: (folder: string) => void; onchanged: () => void } = $props();
 
   const bring = $derived(dest.bring!);
   const job = $derived(dest.job && !dest.job.done && dest.job.action === "bring" ? dest.job : undefined);
@@ -62,8 +62,6 @@
 
   // Two long names can shorten to the same one.
   const taken = (i: Part) => i.state === "kept" && bring.items.some((o) => o !== i && o.state === "back" && o.place === i.place);
-  // It was shared, and its files are here as a folder that nobody shares.
-  const unshared = (i: Part) => i.state === "back" && i.id.startsWith("share:") && !sources.some((s) => s.id === i.id) && sources.some((s) => s.id === `folder:${i.place}`);
   function text(i: Part): string {
     const size = i.bytes === null ? "" : bytes(i.bytes);
     const bad = result(i)?.badCount ?? 0;
@@ -79,7 +77,7 @@
       result(i)?.approve ? t(i.id.startsWith("custom:") ? "bring-app-off" : "bring-app-install") : "",
       ...(result(i)?.uses ?? []).map((u) => t(...useText(u))),
       result(i)?.without ? t("bring-vm-without") : "",
-      unshared(i) ? t("bring-share-again") : "",
+      needsShare(i, sources) ? t("bring-share-again") : "",
     ].filter(Boolean).join(" · ");
   }
 
@@ -115,7 +113,7 @@
   <Row title={nameOf(i)} subtitle={text(i) || undefined} icon={{ a: "box", v: "monitor", c: "box" }[i.id[0]] ?? "folder"} leading={i.id.startsWith("app:") ? tile : undefined}>
     {#snippet trailing()}
       {#if result(i)?.bad?.length}<Button onclick={() => { shown = i; filesOpen = true; }}>{t("bring-files")}</Button>{/if}
-      {#if unshared(i) && onopenshares}<Button onclick={onopenshares}>{t("nav-shares")}</Button>{/if}
+      {#if needsShare(i, sources) && onopenshares}<Button onclick={() => onopenshares?.(i.place)}>{t("bring-share-button")}</Button>{/if}
       {#if held(i) && bring.ending}<span class="muted">{t("bring-item-left")}</span>
       {:else if held(i)}
         {#if movable(i)}<Button disabled={busy} onclick={() => { moved = i; target = others(i).find((p) => fits(i, p))?.name ?? ""; moveOpen = true; }}>{t("bring-another-pool")}</Button>{/if}

@@ -81,6 +81,7 @@
   const me = $derived(account.name);
   const developer = $derived(page === "developer" || page.startsWith("sandbox:"));
 
+  let restoreFolder = $state<string>();
   let storage = $state<StorageOverview | null>(null);
   let accounts = $state<Account[]>([]);
   let accountsLoaded = $state(false);
@@ -138,6 +139,7 @@
     }
   }
   $effect(() => {
+    if (page !== "shares") restoreFolder = undefined;
     if (page === "settings" || page === "system-devices" || page === "vms" || page.startsWith("vm:") || developer) return;
     preload(page);
     refresh();
@@ -250,7 +252,7 @@
   {#await pages.shares()}
     <p class="loading" role="status">{t("loading")}</p>
   {:then { default: Shares }}
-    <Shares openPools={onnavigate?()=>{poolTab="pools";onnavigate?.("pools")}:undefined} {storage} {accounts} {server} currentUser={me} onchanged={refresh} open={openShare} />
+    <Shares openPools={onnavigate?()=>{poolTab="pools";onnavigate?.("pools")}:undefined} {storage} {accounts} {server} currentUser={me} onchanged={refresh} open={openShare} bind:restoreFolder />
   {:catch}
     <LoadError />
   {/await}
@@ -266,7 +268,7 @@
   {#await pages.snapshots()}
     <p class="loading" role="status">{t("loading")}</p>
   {:then { default: Backups }}
-    <Backups {browse} {storage} onchanged={refresh} {loadSnapshots} demoData={backupsDemo} onopenservers={onnavigate ? () => onnavigate("servers") : undefined} onopenstorage={onnavigate} onopenvms={onnavigate ? () => onnavigate("vms") : undefined} />
+    <Backups {browse} {storage} onchanged={refresh} {loadSnapshots} demoData={backupsDemo} onopenservers={onnavigate ? () => onnavigate("servers") : undefined} onopenstorage={onnavigate && ((next, folder) => { restoreFolder = folder; onnavigate(next); })} onopenvms={onnavigate ? () => onnavigate("vms") : undefined} />
   {:catch}
     <LoadError />
   {/await}

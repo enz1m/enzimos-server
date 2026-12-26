@@ -5799,6 +5799,7 @@ bring-unread = 创建备份时无法读取以下存储池：{ $names }。其中�
 bring-chosen = 您选择的内容已恢复
 bring-stayed = 仍在备份中
 bring-by-hand = 要手动恢复，请选择“{ $done }”，然后依次选择“{ $open }”和“{ $action }”。打开此处所示时间的备份和文件夹，并选择文件的存放位置。
+bring-share-button = 重新共享
 bring-share-again = 要通过网络打开，请在“共享”页面重新共享
 bring-progress = { $done } / { $total }
 bring-older = 来自 { $date } 的最后一份完整副本

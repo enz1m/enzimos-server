@@ -5949,6 +5949,7 @@ bring-unread = Could not be read when the backup was made: { $names }. Some fold
 bring-chosen = What you chose is back
 bring-stayed = Still in the backup
 bring-by-hand = To bring these back by hand, choose “{ $done }”, then “{ $open }” and “{ $action }”. Open the backup of the time and the folder shown here, and choose where its files go.
+bring-share-button = Share again
 bring-share-again = Share it again on the Shares page to open it over the network
 bring-progress = { $done } of { $total }
 bring-older = From { $date }, the last whole copy

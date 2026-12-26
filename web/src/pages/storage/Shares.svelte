@@ -60,6 +60,7 @@
     openPools,
     onchanged,
     open: initiallyOpen,
+    restoreFolder = $bindable(),
   }: {
     openPools?: () => void;
     storage: StorageOverview;
@@ -68,6 +69,7 @@
     currentUser?: string;
     onchanged: () => void;
     open?: string;
+    restoreFolder?: string;
   } = $props();
 
   let smart = $state(false);
@@ -221,6 +223,14 @@
     createDraft = draftFromShare(null, accounts, unshared[0] ?? "", storage.groups, owner);
     createOpen = true;
   }
+
+  $effect(() => {
+    if (restoreFolder && unshared.includes(restoreFolder)) {
+      createDraft = draftFromShare(null, accounts, restoreFolder, storage.groups, currentUser);
+      restoreFolder = undefined;
+      createOpen = true;
+    }
+  });
 
   function selectShare(share: Share) {
     const pick = () => {

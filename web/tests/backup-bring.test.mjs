@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { timeLeft, wanted } from "../src/lib/backups/bring.ts";
+import { needsShare, timeLeft, wanted } from "../src/lib/backups/bring.ts";
 
 const it = (id, place) => ({ id, name: null, path: `/srv/pools/${place}`, place, bytes: 100, snapshot: "a" });
 
@@ -18,4 +18,12 @@ test("the time left follows what is back, and stays unknown at the start", () =>
   const job = { bytes: 10, total: 20 };
   assert.equal(timeLeft({ since: 0, ended: null, items }, "b", job, 300), 100);
   assert.equal(timeLeft({ since: 0, ended: null, items }, "b", job, 30), null);
+});
+
+test("a reused share name does not hide the restored folder", () => {
+  const item = { ...it("share:docs", "new/docs"), state: "back" };
+  const old = { id: item.id, path: "/srv/pools/other/docs" };
+  assert.deepEqual(wanted([item], [old], {}, false), [{ id: item.id }]);
+  assert.equal(needsShare(item, [old, { id: "folder:new/docs" }]), true);
+  assert.equal(needsShare(item, [old, { id: "share:other", path: item.path }]), false);
 });
