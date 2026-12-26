@@ -23,15 +23,20 @@ async fn smart_pools(
     State(state): State<AppState>,
     _admin: Admin,
 ) -> Result<Json<serde_json::Value>> {
-    Ok(Json(
-        state
-            .system
-            .call(Call::Query {
-                name: "smart-pool-status".into(),
-                params: json!({}),
-            })
-            .await?,
-    ))
+    let mut status = state
+        .system
+        .call(Call::Query {
+            name: "smart-pool-status".into(),
+            params: json!({}),
+        })
+        .await?;
+    let pools = status.get_mut("pools").and_then(|p| p.as_array_mut());
+    for pool in pools.into_iter().flatten() {
+        if crate::dashboard::assess_smart_pool(pool).is_some_and(|a| a.settling) {
+            pool["settling"] = json!(true);
+        }
+    }
+    Ok(Json(status))
 }
 
 async fn forecast(

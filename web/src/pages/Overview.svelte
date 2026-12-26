@@ -778,7 +778,7 @@
           {:else}
             <div class="pool-list">
               {#each smartPools ?? [] as item (item.pool)}
-                {@const attention = smartNeedsAttention(item)}
+                {@const attention = !item.settling && smartNeedsAttention(item)}
                 <div class="pool-item">
                   <div class="pool-top">
                     <div class="pool-id">
@@ -789,6 +789,7 @@
                     <div class="pool-right">
                       {#if item.inventory?.usedBytes != null}<strong>{bytes(item.inventory.usedBytes)}</strong>{/if}
                       {#if answer !== "fresh"}{@render unsure(answer)}
+                      {:else if item.settling}<Badge tone="neutral">{t("smart-parity-checking")}</Badge>
                       {:else if !attention && reopeningFolders(item)}<Badge tone="neutral">{t("smart-reopening")}</Badge>
                       {:else}<Badge tone={attention ? "warning" : "success"}>{t(attention ? "health-attention" : "health-pool-online")}</Badge>{/if}
                     </div>

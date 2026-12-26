@@ -1276,7 +1276,38 @@ pub struct SmartPoolAssessment {
     pub rebuilding: Option<bool>,
     /// A check has paused saving. Only its end tells whether all is well.
     pub checking: bool,
+    /// Only a check after an unclean stop pauses saving, and it starts by itself.
+    pub settling: bool,
     pub disk_missing: bool,
+}
+
+/// How long a pool may take after an unclean stop before that is a problem.
+const SETTLE: Duration = Duration::from_secs(60);
+
+impl SmartPoolAssessment {
+    /// Reports a pool that is still settling after `SETTLE`.
+    fn settle(mut self, now: std::time::Instant) -> Self {
+        static SINCE: LazyLock<Mutex<HashMap<String, std::time::Instant>>> =
+            LazyLock::new(Mutex::default);
+        let mut since = SINCE.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.settling {
+            since.remove(&self.key);
+        } else if now.duration_since(*since.entry(self.key.clone()).or_insert(now)) >= SETTLE {
+            self.settling = false;
+            self.problem = Some(frozen(&self.name));
+        }
+        self
+    }
+}
+
+fn frozen(name: &str) -> (NotificationLevel, String, String) {
+    (
+        NotificationLevel::Error,
+        format!("Smart Pool {name} is frozen"),
+        format!(
+            "Writes to {name} are paused until its parity or scrub issue is resolved. Open Pools to review."
+        ),
+    )
 }
 
 fn format_missing_members(decision: &serde_json::Value) -> String {
@@ -1489,6 +1520,10 @@ pub fn assess_smart_pool_with_name(
     pool: &serde_json::Value,
     known_name: Option<&str>,
 ) -> Option<SmartPoolAssessment> {
+    Some(assess(pool, known_name)?.settle(std::time::Instant::now()))
+}
+
+fn assess(pool: &serde_json::Value, known_name: Option<&str>) -> Option<SmartPoolAssessment> {
     let record_state = pool["recordState"].as_str();
     if matches!(record_state, Some("destroyed" | "uncommitted" | "adopting")) {
         return None;
@@ -1530,6 +1565,7 @@ pub fn assess_smart_pool_with_name(
         .flatten()
         .any(|f| matches!(f["editingHold"].as_str(), Some("checking" | "reopening")));
     let checking = parity_sets.clone().any(|p| p["paused"] == "checking");
+    let unclean = parity_sets.clone().any(|p| p["paused"] == "uncleanStop");
 
     let problem = match record_state {
         Some("needsDecision") => {
@@ -1639,13 +1675,14 @@ pub fn assess_smart_pool_with_name(
                 || parity_sets
                     .clone()
                     .any(|p| matches!(p["state"].as_str(), Some("dirtyDegraded")));
-            let parity_frozen = (parity_health.eq_ignore_ascii_case("frozen") && !checking)
-                || parity_sets.clone().any(|p| {
-                    matches!(p["state"].as_str(), Some("frozen" | "initialising"))
-                        || p["paused"] != "checking"
-                            && p["rereading"] != true
-                            && (p["unresolvedScrub"] == true || p["writable"] == false)
-                });
+            let parity_frozen =
+                (parity_health.eq_ignore_ascii_case("frozen") && !checking && !unclean)
+                    || parity_sets.clone().any(|p| {
+                        matches!(p["state"].as_str(), Some("frozen" | "initialising"))
+                            || !matches!(p["paused"].as_str(), Some("checking" | "uncleanStop"))
+                                && p["rereading"] != true
+                                && (p["unresolvedScrub"] == true || p["writable"] == false)
+                    });
             let cache_bad = !cache_health.eq_ignore_ascii_case("ok")
                 || caches
                     .clone()
@@ -1780,9 +1817,9 @@ pub fn assess_smart_pool_with_name(
                 && !parity_offline
                 && !cache_bad
                 && closed.is_empty()
-                && inv["folders"].as_array().is_some_and(|folders| {
-                    folders.iter().all(|f| f["editingHold"].is_null())
-                })
+                && inv["folders"]
+                    .as_array()
+                    .is_some_and(|folders| folders.iter().all(|f| f["editingHold"].is_null()))
             {
                 Some((
                     NotificationLevel::Warning,
@@ -1844,19 +1881,16 @@ pub fn assess_smart_pool_with_name(
                 Some((
                     NotificationLevel::Warning,
                     format!("Some folders on {name} are read-only"),
-                    format!("Could not open these folders for saving: {}. See Pools for details.", folders("openFailed")),
+                    format!(
+                        "Could not open these folders for saving: {}. See Pools for details.",
+                        folders("openFailed")
+                    ),
                 ))
             } else if health.eq_ignore_ascii_case("frozen")
                 || inv["frozen"] == true
                 || parity_frozen
             {
-                Some((
-                    NotificationLevel::Error,
-                    format!("Smart Pool {name} is frozen"),
-                    format!(
-                        "Writes to {name} are paused until its parity or scrub issue is resolved. Open Pools to review."
-                    ),
-                ))
+                Some(frozen(&name))
             } else if cache_bad {
                 let what: Vec<&str> = caches.filter_map(|c| c["warning"].as_str()).collect();
                 Some((
@@ -1895,9 +1929,10 @@ pub fn assess_smart_pool_with_name(
     Some(SmartPoolAssessment {
         key,
         name,
+        settling: unclean && problem.is_none(),
         problem,
         rebuilding,
-        checking: checking || closed,
+        checking: checking || unclean || closed,
         disk_missing,
     })
 }
@@ -3165,6 +3200,24 @@ mod tests {
         checking["inventory"]["paritySetStatus"][0]["paused"] = json!("checking");
         let a = assess_smart_pool(&checking).unwrap();
         assert!(a.problem.is_none() && a.checking);
+
+        let mut unclean = checking;
+        unclean["pool"] = json!("unclean");
+        unclean["inventory"]["paritySetStatus"][0]["paused"] = json!("uncleanStop");
+        let start = std::time::Instant::now();
+        let after = |s| {
+            assess(&unclean, None)
+                .unwrap()
+                .settle(start + Duration::from_secs(s))
+        };
+        for soon in [0, 59] {
+            let a = after(soon);
+            assert!(a.problem.is_none() && a.checking && a.settling);
+        }
+        assert!(after(60).problem.unwrap().1.ends_with("is frozen"));
+        unclean["inventory"]["paritySetStatus"][0]["state"] = json!("frozen");
+        let a = assess(&unclean, None).unwrap();
+        assert!(a.problem.is_some() && !a.settling);
 
         let mut opening = json!({
             "pool": "pool-1",
