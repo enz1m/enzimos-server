@@ -7,7 +7,7 @@
   const checked = $derived(pool.audit?.folders?.[folder.id]?.uncheckedFiles);
   const hold = $derived(!folder.editors?.length ? holdMessage(folder, pool.inventory, t) : null);
   const sharing = $derived(
-    layout.growing ? t("smart-expand-closed") : folder.publication?.length
+    folder.changingAccess ? t("smart-changing-access") : layout.growing ? t("smart-expand-closed") : folder.publication?.length
       ? folder.editors?.length
             ? t("ui-smart-pool-shared-with")+" " + folder.publication.join(", ") + " "+t("ui-smart-pool-can-edit")+" " + folder.editors.join(", ")
             : hold

@@ -100,6 +100,7 @@ export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: 
   }
 };
 export type Folder = {
+  changingAccess?: boolean;
   name: string;
   /** Its name on the network, once it was shared. */
   share?: string | null;

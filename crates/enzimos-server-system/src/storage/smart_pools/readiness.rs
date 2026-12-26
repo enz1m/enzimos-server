@@ -1884,6 +1884,19 @@ fn pool_shares(pool: &str) -> Result<BTreeSet<String>> {
 /// between pools so that writes to one never wait for the others.
 /// The accounts of the last refresh. Held during a refresh, so that none runs
 /// with accounts that have been changed since.
+static CURRENT: std::sync::RwLock<BTreeMap<String, String>> =
+    std::sync::RwLock::new(BTreeMap::new());
+
+pub(super) fn check_enabled(users: &BTreeMap<String, String>) -> Result<()> {
+    let current = CURRENT.read().map_err(unavailable)?;
+    require(
+        users
+            .iter()
+            .all(|(uid, name)| current.get(uid) == Some(name)),
+        "share account no longer enabled",
+    )
+}
+
 static ENABLED: std::sync::Mutex<Option<BTreeMap<String, String>>> = std::sync::Mutex::new(None);
 
 /// Refresh the shares now, in the background, instead of at the next regular
@@ -1917,6 +1930,7 @@ pub(super) fn refresh_soon(mount: &super::IntentMount) {
 
 pub fn refresh_shares(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Result<()> {
     let mut last = ENABLED.lock().unwrap_or_else(|e| e.into_inner());
+    *CURRENT.write().map_err(unavailable)? = enabled.clone();
     *last = Some(enabled.clone());
     refresh(mount, enabled)
 }
@@ -1953,6 +1967,7 @@ fn refresh(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Res
             drop(store);
             std::thread::sleep(std::time::Duration::from_millis(200));
         };
+        let rewriting = refreshed.is_ok() && super::backend::rewrite::resume(&store, &mount, pool);
         let mut last = REFRESHED.lock().map_err(unavailable)?;
         last.remove(pool);
         match refreshed {
@@ -1964,7 +1979,7 @@ fn refresh(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Res
                 }
             }
             Err(e) => failure = Some(e),
-            Ok(()) if store.settled_shares(pool) && !store.member_gone(pool)? => {
+            Ok(()) if !rewriting && store.settled_shares(pool) && !store.member_gone(pool)? => {
                 last.insert(
                     pool.clone(),
                     Refreshed {

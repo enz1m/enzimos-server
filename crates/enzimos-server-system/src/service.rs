@@ -640,6 +640,7 @@ impl Service {
             }
             let mut status = self.smart_status().await?;
             crate::storage::smart_pools::refresh_growth(&mut status);
+            crate::storage::smart_pools::backend::rewrite::show(&mut status);
             return Ok(status.to_string());
         }
         let params: Value = serde_json::from_str(&params)

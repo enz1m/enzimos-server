@@ -1218,6 +1218,7 @@ enum Action {
 
 #[derive(Default)]
 struct Grants {
+    revisions: BTreeMap<String, u64>,
     deleted: std::collections::BTreeSet<String>,
     epoch: u64,
     issued: BTreeMap<(String, String), (u64, String, bool)>,
@@ -1250,6 +1251,14 @@ impl Store {
     // The intent ledger survives a root exchange. Replaying a partial pass
     // skips identities whose durable revocation already removed every grant.
     pub(crate) fn revoke_all_grants(&mut self) -> Result<()> {
+        for pool in self.enrolled_pools()? {
+            for id in self.journal.rewrites(&pool)? {
+                self.journal
+                    .consume(&super::backend::rewrite::path(&pool, &id))?;
+            }
+            self.journal
+                .consume(&format!("pools/{pool}/access-rewrite"))?;
+        }
         let users: BTreeSet<_> = self
             .grants()?
             .issued
@@ -1275,6 +1284,7 @@ impl Store {
             g.epoch = change.epoch;
             match change.action {
                 Action::Issue { folder, name } => {
+                    g.revisions.insert(folder.clone(), change.epoch);
                     require(
                         !g.deleted.contains(&change.uid),
                         "grant issued to retired identity",
@@ -1283,6 +1293,7 @@ impl Store {
                         .insert((change.uid, folder), (change.epoch, name, false));
                 }
                 Action::ReplaceFolder { users, editors } => {
+                    g.revisions.insert(change.uid.clone(), change.epoch);
                     require(
                         editors.iter().all(|uid| users.contains_key(uid)),
                         "editor outside grant set",
@@ -1424,7 +1435,26 @@ impl Store {
         })
     }
 
-    #[cfg(test)]
+    pub(super) fn access_revision(&self, folder: &str) -> Result<u64> {
+        Ok(self
+            .grants()?
+            .revisions
+            .get(folder)
+            .copied()
+            .unwrap_or_default())
+    }
+
+    pub(super) fn revoked_since(&self, epoch: u64) -> Result<BTreeSet<String>> {
+        let mut revoked = self.deleted_accounts()?;
+        self.journal.scan(ACCOUNTS, |change: Change| {
+            if change.epoch > epoch && matches!(change.action, Action::Revoke(_)) {
+                revoked.insert(change.uid);
+            }
+            Ok(())
+        })?;
+        Ok(revoked)
+    }
+
     pub(super) fn grant_epoch(&self) -> Result<u64> {
         Ok(self.grants()?.epoch)
     }

@@ -2337,7 +2337,10 @@
     {:else if panel === "folder" && folder}
       {@const layout = folderLayout(i, folder.area)}
       {@const folderLayoutLabel = t(layout.label)}
-      {#if layout.growing}
+      {#if folder.changingAccess}
+        <p role="status">{t("smart-changing-access")}</p>
+        {#if enabled && (can || folderWritable(pool,"share",folder.area))}<Row title={t(labels.share)} onclick={() => begin("share")} />{/if}
+      {:else if layout.growing}
         <p>{folderLayoutLabel} · {t("smart-expand-closed")}</p>
       {:else}
       <p>{folderLayoutLabel} · {folder.snapshots} {t("ui-smart-pool-snapshots")} {layout.readable ? t("ui-smart-pool-readable") : t("ui-smart-pool-unavailable")}</p>

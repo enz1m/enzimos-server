@@ -1,5 +1,6 @@
 //! Optional system-service providers. Configuration comes only from the
 //! service's argument vector. Pool requests cannot select an intent mount.
+pub(crate) mod rewrite;
 pub const WRITERS_ACTIVE_REFUSAL: &str = "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again.";
 const EDITORS_ACTIVE_REFUSAL: &str =
     "Someone can edit files in this pool. Share its folders as view only, then try again.";
@@ -428,6 +429,9 @@ impl Operation {
             self.kind == "smart-pool-adjudicate" || !super::crypto::changing(&s.journal, id)?,
             "finish key rotation before changing this pool",
         )?;
+        if params["folder"].is_string() {
+            rewrite::guard(s, id, params, self.kind == "smart-folder-share")?;
+        }
         let mut automatic_member_bytes = None;
         let mut chosen_growth = None;
         let h = s.history(id)?;
@@ -2067,6 +2071,20 @@ impl Operation {
             )?;
         }
         let mut plan = json!({"params":params,"revision":revision,"layout":layout,"operation":self.kind,"interrupted":interrupted});
+        if self.kind == "smart-folder-share" {
+            let ticket = rewrite::ticket(s, id, params["folder"].as_str().unwrap_or_default())?;
+            if !ticket.is_null() {
+                if params["replaceAccess"] != true
+                    && params["users"].as_array().is_some_and(|a| !a.is_empty())
+                {
+                    return Err(crate::operation::Refusal(
+                        super::audit::OTHER_PEOPLE,
+                        "This will replace the access change that is still waiting.".into(),
+                    ));
+                }
+                plan["replacesWaiting"] = ticket;
+            }
+        }
         if let Some(growth) = chosen_growth {
             plan["growth"] = growth;
         }
@@ -2180,13 +2198,20 @@ impl Operation {
     ) -> Result<(Store, Option<super::writers::priority::Lease<'static>>)> {
         let id = pool(&plan["params"])?;
         let mut closing = plan.clone();
+        closing["withdraw"] = json!(true);
         closing["params"] = json!({"pool": id, "folder": folder, "users": [], "principals": {}});
-        self.share(s, priority, &closing, folder, &BTreeMap::new())?;
+        if plan["withdrawn"].is_null() {
+            self.share(s, priority, &closing, folder, &BTreeMap::new())?;
+        } else {
+            drop(s);
+            drop(priority);
+        }
         let mut s = Store::for_dispatch(self.mount.clone())?;
         let (revision, layout) = s.ready(id)?;
         let new = Self::requested(&s, id, &layout, &plan["params"])?;
         let home = &new.folder;
         require(!super::home_checking(id, &layout, &home.area), AWAITS_CHECK)?;
+        super::readiness::check_enabled(&new.users)?;
         let writers = open_home(&mut s, &revision, &home.area)?;
         drop(s);
         let done = crate::files::edits_ended(&format!("sp-{folder}")).and_then(|()| {
@@ -2198,7 +2223,7 @@ impl Operation {
             let (_, layout) = s.ready(id)?;
             require(layout.folders.contains(home), "folder changed meanwhile")
         });
-        if done.is_err() {
+        if done.is_ok() && new.users.is_empty() {
             s.close_idle(id, &writers)?;
         }
         done?;
@@ -2310,6 +2335,14 @@ impl Operation {
             .cloned()
             .map(RecordDisk::open)
             .collect::<Result<Vec<_>>>()?;
+        if let Some(epoch) = plan["rewriteEpoch"].as_u64() {
+            super::readiness::check_enabled(accounts)?;
+            let revoked = s.revoked_since(epoch)?;
+            require(
+                accounts.keys().all(|uid| !revoked.contains(uid)),
+                "account revoked",
+            )?;
+        }
         let (next, r) =
             s.set_folder_access(&base, *layout, folder, accounts, params, &digest, &disks)?;
         super::pause("access-change");
@@ -2325,7 +2358,7 @@ impl Operation {
                 c.unprepare_folder(folder);
                 if edit {
                     c.prepare_folder(&s, &changed)?;
-                } else {
+                } else if plan["withdraw"] != true {
                     s.close_idle(id, &c)?;
                 }
                 let (r, layout) = s.ready(id)?;
@@ -2338,6 +2371,11 @@ impl Operation {
             }
             None => (next, r),
         };
+        if plan["withdraw"] == true {
+            rewrite::withdrew(&s, id, folder)?;
+        } else if plan.get("rewriteEpoch").is_some() {
+            super::readiness::check_enabled(accounts)?;
+        }
         s.publish(&r, &next, folder, accounts)?;
         change.earlier = None;
         change.shares.remove(folder);
@@ -3037,7 +3075,11 @@ impl Operation {
                 let people = Self::requested(&s, id, &layout, params)?;
                 drop(s);
                 drop(priority);
-                let checked = people.check();
+                let checked = if plan["replacesWaiting"].is_string() {
+                    Ok(())
+                } else {
+                    people.check()
+                };
                 if checked.as_ref().is_err_and(|e| replaces(e, params)) {
                     people.replacement()?;
                 } else {
@@ -3049,7 +3091,12 @@ impl Operation {
                     layout.folders.contains(&people.folder),
                     "folder changed, review the change again",
                 )?;
-                if checked.is_err() {
+                rewrite::guard(&s, id, params, true)?;
+                require(
+                    plan["replacesWaiting"] == rewrite::ticket(&s, id, &folder)?,
+                    "access change superseded",
+                )?;
+                if checked.is_err() || plan["replacesWaiting"].is_string() {
                     // Withdrawal clears the grants. Carry only the identities already
                     // checked against the issued grants into the offline rewrite.
                     let mut resolved = plan.clone();
@@ -3059,8 +3106,7 @@ impl Operation {
                     q["principals"] = json!(accounts);
                     q["expectedGrants"] = json!([]);
                     super::readiness::validate(&layout, q)?;
-                    (s, priority) = self.replace_people(s, priority, &resolved, &folder)?;
-                    return self.share(s, priority, &resolved, &folder, &accounts);
+                    return rewrite::start(self, s, priority, id, &people.folder, accounts, q);
                 }
                 return self.share(s, priority, plan, &folder, &accounts);
             }
@@ -5527,7 +5573,8 @@ fn same_folder(reviewed: &Value, current: &Value) -> bool {
         let homes = layout.areas.into_iter().map(|a| a.fs_uuid).collect();
         Some((plan["operation"].clone(), homes, folder))
     };
-    reviewed["params"] == current["params"]
+    reviewed["replacesWaiting"] == current["replacesWaiting"]
+        && reviewed["params"] == current["params"]
         && subject(reviewed).is_some_and(|s| subject(current) == Some(s))
 }
 
@@ -5770,11 +5817,13 @@ impl Operation {
             let people = Self::requested(&s, pool(params)?, &layout, params)?;
             drop(s);
             drop(priority);
-            match people.check() {
-                Err(e) if replaces(&e, params) => {
-                    plan["replacement"] = people.replacement()?;
+            if plan["replacesWaiting"].is_null() {
+                match people.check() {
+                    Err(e) if replaces(&e, params) => {
+                        plan["replacement"] = people.replacement()?;
+                    }
+                    checked => checked?,
                 }
-                checked => checked?,
             }
         }
         if self.kind == "smart-folder-delete"
@@ -6272,6 +6321,7 @@ fn inventory(
     };
     let issued = s.issued_filter()?;
     let shares = super::names::of_pool(id);
+    let rewriting = s.journal.rewrites(id)?;
     let mut folders = layout
         .folders
         .iter()
@@ -6305,7 +6355,7 @@ fn inventory(
                "history":f.snapshots.iter().map(|s|json!({"name":s.id,"createdAt":s.created,"automatic":s.automatic})).collect::<Vec<_>>(),
                "previousVersions":f.previous_versions.unwrap_or(true),"recordedGrants":f.grants.len(),"publication":published.as_ref().map(|p| &p.0),
                "editors":published.as_ref().map(|p| &p.1),"canEdit":can_edit,
-               "editingHold":hold})
+               "changingAccess":rewriting.contains(&f.id),"editingHold":hold})
         })
         .collect::<Vec<_>>();
     s.snapshot_status(id, &mut folders);

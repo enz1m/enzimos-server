@@ -572,6 +572,23 @@ impl Journal {
             .map_err(unavailable)
     }
 
+    pub(super) fn rewrites(&self, pool: &str) -> Result<Vec<String>> {
+        self.check()?;
+        require(crate::operation::valid_id(pool), "invalid pool")?;
+        let mut ids = Vec::new();
+        for entry in std::fs::read_dir(self.path(&format!("pools/{pool}"))).map_err(unavailable)? {
+            let name = entry.map_err(unavailable)?.file_name();
+            if let Some(id) = name
+                .to_str()
+                .and_then(|n| n.strip_prefix("access-rewrite-"))
+                && crate::operation::valid_id(id)
+            {
+                ids.push(id.to_owned());
+            }
+        }
+        Ok(ids)
+    }
+
     pub fn pools(&self) -> Result<Vec<String>> {
         self.check()?;
         let mut ids = Vec::new();

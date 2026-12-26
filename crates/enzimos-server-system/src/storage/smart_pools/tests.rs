@@ -342,13 +342,16 @@ fn journal_damage_or_missing_reserve_stops_new_work() {
 }
 #[test]
 fn reset_retires_every_grant_even_after_restart() {
-    let (dir, mut s, _, _, _, _) = setup();
+    let (dir, mut s, pool, _, _, _) = setup();
+    let pending = backend::rewrite::path(&pool, &nonce().unwrap());
+    s.journal.replace(&pending, &true).unwrap();
     let folder = nonce().unwrap();
     let uid = nonce().unwrap();
     let other = nonce().unwrap();
     let g = s.issue(&folder, &uid, "user").unwrap();
     let h = s.issue(&folder, &other, "other").unwrap();
     s.revoke_all_grants().unwrap();
+    assert!(!s.journal.exists(&pending).unwrap());
     drop(s);
     let mut s = Store::fixture(dir.path(), false).unwrap();
     let epoch = s.grant_epoch().unwrap();
@@ -1851,4 +1854,20 @@ fn a_disk_with_good_copies_stays_protected_after_its_list_is_removed() {
     assert!(parity::rebuild::findings(&s.journal, &p).unwrap().is_none());
     let keep = parity::rebuild::worth_keeping(&s.journal, &p, &next).unwrap();
     assert_eq!(keep, [&next.retired[0]]);
+}
+
+#[test]
+fn an_empty_access_decision_supersedes_an_earlier_withdrawal() {
+    let (_dir, mut store, _, _, _, _) = setup();
+    let folder = nonce().unwrap();
+    let clear = |s: &mut Store, id: &str| {
+        s.replace_grants(id, &Default::default(), &Default::default())
+            .unwrap();
+    };
+    clear(&mut store, &folder);
+    let withdrawn = store.access_revision(&folder).unwrap();
+    clear(&mut store, &nonce().unwrap());
+    assert_eq!(store.access_revision(&folder).unwrap(), withdrawn);
+    clear(&mut store, &folder);
+    assert!(store.access_revision(&folder).unwrap() > withdrawn);
 }
