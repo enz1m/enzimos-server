@@ -1353,7 +1353,7 @@
         <Icon name="clock" size={16} />
         <div class="callout-body">
           <strong>{smart?.activity ? t("ui-pools-change-in-progress") : t("ui-pools-checking-whether-the-change-started")}</strong>
-          <span>{activityText(smart?.activity?.progress) || t("ui-pools-waiting-for-a-verified-result-do") + (pending ? " " + pending : "")}</span>
+          <span>{activityText(smart?.activity?.progress) || t("ui-pools-waiting-for-a-verified-result-do")}</span>
         </div>
       </div>
     {:else if terminal}
