@@ -6019,3 +6019,4 @@ sandbox-error-key-weak = Kunci RSA ini terlalu pendek. Minimal 2048 bit.
 sandbox-error-too-many-keys = Sandbox ini tidak bisa punya kunci lagi. Hapus satu dulu.
 pool-disk-silent = Satu disk tidak merespons
 smart-hold-review = Penyimpanan dijeda. Lihat Pool untuk rinciannya.
+vms-no-storage = Tidak ada penyimpanan untuk mesin virtual. Lihat pilihan penyimpanan di Pool.

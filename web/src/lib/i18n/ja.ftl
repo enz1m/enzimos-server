@@ -6019,3 +6019,4 @@ sandbox-error-key-weak = この RSA 鍵は短すぎます。2048 ビット以上
 sandbox-error-too-many-keys = このサンドボックスにはこれ以上鍵を追加できません。先に1つ削除してください。
 pool-disk-silent = ディスクが1台応答していません
 smart-hold-review = 保存は一時停止中です。詳しくはプールをご覧ください。
+vms-no-storage = 仮想マシンに使えるストレージがありません。プールで設定を確認してください。

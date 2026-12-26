@@ -424,7 +424,7 @@
         <div class="empty-card">
           <div class="empty-icon"><Icon name="monitor" size={24} /></div>
           <h2>{t("vms-none")}</h2>
-          <p>{host.pools.length ? t("vms-none-hint") : homes.length ? t("workload-paused") : t("vms-need-pool")}</p>
+          <p>{host.pools.length ? t("vms-none-hint") : homes.some((h) => h.available && !h.active && !h.withdrawal) ? t("workload-paused") : homes.length ? t("vms-no-storage") : t("vms-need-pool")}</p>
           <div class="empty-actions">
             {#if needsPool}
               <Button variant="primary" size="lg" onclick={() => onnavigate?.("pools")}>
