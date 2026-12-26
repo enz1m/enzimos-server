@@ -326,6 +326,12 @@ impl Inventory {
     }
 }
 
+/// Whether Docker answers at all.
+pub(super) fn answers() -> bool {
+    let ask = ["--kill-after=1s", "20s", "docker", "ps", "--quiet"];
+    try_run("timeout", &ask).is_some()
+}
+
 pub fn status(id: &str, file: &Path, services: &[String]) -> Status {
     match try_run(
         "timeout",

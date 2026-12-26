@@ -3969,7 +3969,12 @@ impl Provider for AppsWebPorts {
 /// after the restart.
 impl crate::update::AppControl for Apps {
     fn running(&self) -> Vec<String> {
-        self.installed()
+        let installed = self.installed();
+        if !installed.is_empty() && !runtime::answers() {
+            tracing::warn!("Docker does not answer: updating without the state of the apps");
+            return Vec::new();
+        }
+        installed
             .into_iter()
             .filter(|(installed, app)| {
                 let services: Vec<String> = app.services.keys().cloned().collect();
@@ -3981,7 +3986,9 @@ impl crate::update::AppControl for Apps {
     }
 
     fn stop(&self, id: &str) -> bool {
-        runtime::compose(id, &self.compose_file(id), &["stop"]).is_ok()
+        // A Docker that froze meanwhile would use up the whole stop limit for
+        // every app.
+        runtime::answers() && runtime::compose(id, &self.compose_file(id), &["stop"]).is_ok()
     }
 }
 
