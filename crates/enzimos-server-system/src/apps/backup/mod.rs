@@ -14,7 +14,6 @@ use enzimos_server_protocol::PoolKind;
 use enzimos_server_vms::schedule::last_daily;
 pub use interrupted::settle_all;
 pub(crate) use interrupted::{refuse, settle, unsettled};
-pub(super) use workloads::Paused;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -27,6 +26,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
 };
+pub(super) use workloads::Paused;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 fn random<const N: usize>() -> std::result::Result<[u8; N], getrandom::Error> {
@@ -81,16 +81,22 @@ pub(crate) fn cancel_home(name: &str) -> bool {
 }
 
 /// Runs `take` while an app stands still, for as short as that takes, and says
-/// whether the app runs again afterwards. Something else that has the app now
-/// comes first: `take` then sees it running.
+/// whether the app runs again afterwards. If it cannot be paused, the backup
+/// must report it as missed instead of taking a live snapshot.
 pub(crate) fn hold_still<T>(
     apps: &Apps,
     item: &str,
     pool: &str,
     take: impl Fn() -> std::result::Result<T, crate::operation::Refusal>,
 ) -> (std::result::Result<T, crate::operation::Refusal>, bool) {
+    let missed = || {
+        Err(crate::operation::Refusal(
+            "app-busy",
+            "Could not pause the app for backup".into(),
+        ))
+    };
     let Ok(_guard) = CHANGE.try_lock() else {
-        return (take(), true);
+        return (missed(), true);
     };
     let job = Job {
         item: item.into(),
@@ -107,7 +113,7 @@ pub(crate) fn hold_still<T>(
     }
     match taken {
         Some(taken) => (taken, held.is_ok()),
-        None => (take(), !job.halted.load(Relaxed)),
+        None => (missed(), !job.halted.load(Relaxed)),
     }
 }
 
@@ -806,6 +812,16 @@ fn start_due(
 mod tests {
     use super::*;
     const DAY: i64 = 86400;
+    #[test]
+    fn busy_app_is_not_copied_while_it_runs() {
+        let apps = Apps::system(storage::state::StateFiles::system());
+        let _guard = CHANGE.blocking_lock();
+        let (snapshot, running) = hold_still::<()>(&apps, "app:notes", "tank", || {
+            panic!("must not snapshot a busy app")
+        });
+        assert!(snapshot.is_err() && running);
+    }
+
     #[test]
     fn retention_is_per_workload_and_keeps_manual_and_weekly_points() {
         let mut points: Vec<_> = (0..=17)
