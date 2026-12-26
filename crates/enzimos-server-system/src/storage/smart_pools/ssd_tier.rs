@@ -9544,6 +9544,12 @@ mod tests {
         assert!(found(&h1, None, Some("ssd")).choices().is_empty());
 
         // A side that can't be read may still have told that it is newer.
+        // It is given up only when the owner agreed to that.
+        let fm: FastMirrorRecord = serde_json::from_value(serde_json::json!({
+            "homeId": "h", "ssdSide": ["s"], "hddSide": ["h"], "mdUuid": uuid,
+            "fsUuid": "f", "exportedSectors": 1, "degradedWriterEpoch": false,
+        }))
+        .unwrap();
         for (hdd, ssd_head, loses) in [
             (&h1, Some(sample(42, "clean", "AA")), Newer::No),
             (&h1, Some(sample(50, "clean", "A.")), Newer::Yes),
@@ -9556,6 +9562,11 @@ mod tests {
             assert_eq!(found.loses("hdd"), loses);
             let text = found.explain(|side| side.into());
             assert_eq!(text.contains("is newer"), loses == Newer::Yes, "{text}");
+            set_undecided("newer", "h", Some(found));
+            for agreed in [false, true] {
+                let kept = verify_degraded_fast_mirror_for_replace("newer", &fm, "ssd", agreed);
+                assert_eq!(kept.is_ok(), agreed || loses != Newer::Yes);
+            }
         }
 
         // 3. A returning fenced peer stays out even if events look equal: only the recorded writer is used.
