@@ -1415,6 +1415,19 @@ impl Store {
                 return Ok(false);
             }
         }
+        for fm in &layout.fast_mirrors {
+            // One that is read first or waits for the owner is closed on purpose.
+            if !layout.home_degraded(&fm.fs_uuid)
+                && !super::checksums::waits(pool, Some(&fm.home_id))
+                && !mounted(
+                    &super::ssd_tier::fast_mirror_mount_path(pool, &fm.home_id),
+                    &fm.fs_uuid,
+                    5,
+                )?
+            {
+                return Ok(false);
+            }
+        }
         for area in layout.homes().filter(|a| layout.home_degraded(a)) {
             if self.copies_newest(pool, layout, area) || self.shows_source(pool, layout, area) {
                 continue;

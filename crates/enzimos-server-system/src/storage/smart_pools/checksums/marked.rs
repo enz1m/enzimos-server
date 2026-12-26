@@ -94,6 +94,9 @@ pub(in super::super) struct Notes {
     /// The side that was left out because its disk answers too slowly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slow: Option<String>,
+    /// The side whose own disks failed while it was made again on them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
 }
 
 pub(in super::super) const DOUBTFUL: u64 = 2048;
@@ -116,7 +119,10 @@ fn sum_of(sums: &[u32]) -> u32 {
 
 impl Notes {
     pub fn is_empty(&self) -> bool {
-        self.doubtful.is_empty() && self.wrong.is_empty() && self.slow.is_none()
+        self.doubtful.is_empty()
+            && self.wrong.is_empty()
+            && self.slow.is_none()
+            && self.failed.is_none()
     }
 
     /// Windows with blocks that the other side may have right.

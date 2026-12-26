@@ -1565,6 +1565,12 @@ pub struct FastMirrorRuntimeStatus {
     /// The disks of the sides that can't be read, while the owner is asked.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unreadable: Vec<String>,
+    /// Keeping the only copy that can be kept loses newer files.
+    #[serde(default)]
+    pub loses_newer: bool,
+    /// The last attempt to make the missing side again on its own disks failed.
+    #[serde(default)]
+    pub rebuild_failed: bool,
     /// A new disk is being made ready or gets the files.
     #[serde(default)]
     pub new_disk: bool,
@@ -2107,6 +2113,7 @@ pub fn verify_degraded_fast_mirror_for_replace(
     pool: &str,
     fm: &FastMirrorRecord,
     side: &str,
+    lose_newer: bool,
 ) -> Result<()> {
     let md_path = fast_mirror_md_path(pool, &fm.home_id);
     if let Some(found) = undecided(pool, &fm.home_id) {
@@ -2114,6 +2121,10 @@ pub fn verify_degraded_fast_mirror_for_replace(
         require(
             !found.lone,
             "the missing disk may have newer files. Open the older copy first",
+        )?;
+        require(
+            lose_newer || found.loses(other_side(side)) != Newer::Yes,
+            "the other copy is newer. Reconnect its disk, or confirm that the last changes are lost",
         )?;
         // Choosing the side to rebuild also decides which one is kept.
         return require(
@@ -2258,6 +2269,8 @@ pub fn probe_fast_mirror_status(
         .as_ref()
         .map(Undecided::choices)
         .unwrap_or_default();
+    let loses_newer = (undecided.iter())
+        .any(|found| matches!(&keep_sides[..], [keep] if found.loses(keep) == Newer::Yes));
     let (warning, next_action) = if let Some(found) = &undecided {
         let action = if older_copy.is_some() {
             "open-older"
@@ -2269,6 +2282,11 @@ pub fn probe_fast_mirror_status(
         (Some(found.explain(disks_of)), Some(action.into()))
     } else if rereading {
         (None, None)
+    } else if !mounted_any && ssd_ok && hdd_ok && super::pool_busy(pool) {
+        (
+            Some("This folder is still closed, because the pool is busy with a check or another change. It opens by itself after that.".into()),
+            None,
+        )
     } else if !mounted_any {
         (
             Some("Fast mirror is offline (0 failures tolerated). Reconnect a surviving disk or inspect before mounting.".into()),
@@ -2325,6 +2343,8 @@ pub fn probe_fast_mirror_status(
         first_pass,
         slow_disk: None,
         unreadable: unreadable.into_iter().map(disks_of).collect(),
+        loses_newer,
+        rebuild_failed: false,
         new_disk: false,
         preparing: None,
         failures_tolerated,
@@ -2382,7 +2402,8 @@ impl FastMirrorRuntimeStatus {
         self.stopped = disks;
     }
 
-    /// Says so if the missing side was left out because of a slow disk.
+    /// Says so if the missing side was left out because of a slow disk, or
+    /// couldn't be made again.
     pub(super) fn names_slow_disk(
         &mut self,
         pool: &str,
@@ -2393,7 +2414,9 @@ impl FastMirrorRuntimeStatus {
         let Some(side) = self.missing_side.as_deref().filter(|_| self.degraded) else {
             return Ok(());
         };
-        if notes(pool, &fm.home_id, journal)?.slow.as_deref() != Some(side) {
+        let notes = notes(pool, &fm.home_id, journal)?;
+        self.rebuild_failed = notes.failed.as_deref() == Some(side);
+        if notes.slow.as_deref() != Some(side) {
             return Ok(());
         }
         let disk = layout.disk_names(fm.side(side).iter().map(String::as_str));
@@ -2562,6 +2585,16 @@ struct ToRead {
     together: bool,
 }
 
+type Heads = BTreeMap<(String, String), [Option<MdExamineInfo>; 2]>;
+
+/// What the superblocks of the SSD and the HDD side said when a closed mirror
+/// was last looked at. A side whose data can't be read may still have told
+/// that it is the newer one.
+fn heads() -> std::sync::MutexGuard<'static, Heads> {
+    static HEADS: std::sync::Mutex<Heads> = std::sync::Mutex::new(BTreeMap::new());
+    HEADS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// `only` is the side to open, if that is decided. The other one isn't touched.
 fn sides_to_read(
     pool: &str,
@@ -2572,6 +2605,10 @@ fn sides_to_read(
 ) -> Result<Option<ToRead>> {
     let mut found = Vec::new();
     let mut unreadable = false;
+    let key = (pool.to_owned(), fm.home_id.clone());
+    if only.is_none() {
+        heads().remove(&key);
+    }
     for side in ["ssd", "hdd"] {
         let name = fast_mirror_integrity_name(pool, &fm.home_id, side);
         if Path::new(&format!("/dev/mapper/{name}")).exists() {
@@ -2617,6 +2654,7 @@ fn sides_to_read(
             |side: &(&str, String, String, bool)| examine_side_readonly(&side.1, &side.2).ok();
         let marked = [ssd.3, hdd.3];
         let (ssd, hdd) = (head(ssd), head(hdd));
+        heads().insert(key, [ssd.clone(), hdd.clone()]);
         if read_what_can_win(marked, [ssd.is_some(), hdd.is_some()]) {
             return Ok(None);
         }
@@ -2743,6 +2781,29 @@ fn save_notes(
     journal.replace(&path, notes)
 }
 
+/// The disks of this side failed while it was made again on them.
+pub(super) fn note_failed_rebuild(
+    pool: &str,
+    job: &FastMirrorReplaceJob,
+    layout: &super::Layout,
+    journal: &super::journal::Journal,
+) {
+    // A disk that was only pulled out has nothing wrong with it.
+    let here = |g: &String| {
+        !layout.local.missing.contains(g) && layout.members.iter().any(|m| m.records_guid == *g)
+    };
+    if !job.in_place || !job.replacement_members.iter().all(here) {
+        return;
+    }
+    let saved = notes(pool, &job.home_id, journal).and_then(|mut notes| {
+        notes.failed = Some(job.side.clone());
+        save_notes(pool, &job.home_id, journal, &notes)
+    });
+    if let Err(e) = saved {
+        tracing::warn!(pool, home = %job.home_id, %e, "a failed rebuild is not on record");
+    }
+}
+
 /// The side is in use again or gets a new disk.
 pub(super) fn forget_slow_disk(
     pool: &str,
@@ -2750,7 +2811,7 @@ pub(super) fn forget_slow_disk(
     journal: &super::journal::Journal,
 ) -> Result<()> {
     let mut notes = notes(pool, home_id, journal)?;
-    if notes.slow.take().is_some() {
+    if notes.slow.take().is_some() | notes.failed.take().is_some() {
         save_notes(pool, home_id, journal, &notes)?;
     }
     Ok(())
@@ -2814,7 +2875,13 @@ fn read_doubtful_soon(
         .map_err(unavailable)
 }
 
-type Survivors = BTreeMap<(String, String), Option<&'static str>>;
+struct Survivor {
+    side: Option<&'static str>,
+    /// Those of the mirror that were connected. With others this isn't true
+    /// any more.
+    disks: BTreeSet<String>,
+}
+type Survivors = BTreeMap<(String, String), Survivor>;
 
 /// The mirrors, by pool and home, that were read and not opened since, with
 /// the side to go on with where the other one couldn't be used.
@@ -2826,6 +2893,7 @@ fn survivors() -> std::sync::MutexGuard<'static, Survivors> {
 /// What has to be read of a closed mirror after a power cut.
 struct Unread {
     key: (String, String),
+    disks: BTreeSet<String>,
     sides: ToRead,
     notes: Notes,
 }
@@ -2844,6 +2912,7 @@ impl Unread {
         };
         Ok(Some(Self {
             key: (pool.to_owned(), fm.home_id.clone()),
+            disks: connected(fm, members),
             sides,
             notes: notes(pool, &fm.home_id, journal)?,
         }))
@@ -2855,11 +2924,12 @@ impl Unread {
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         survivors().remove(&self.key);
-        let survivor = self.sides.read(&mut self.notes, &mut |notes| {
+        let side = self.sides.read(&mut self.notes, &mut |notes| {
             let s = super::Store::open_wait(mount.clone(), super::pool_check::STORE_WAIT)?;
             save_notes(&self.key.0, &self.key.1, &s.journal, notes)
         })?;
-        survivors().insert(self.key, survivor);
+        let disks = self.disks;
+        survivors().insert(self.key, Survivor { side, disks });
         Ok(())
     }
 }
@@ -2878,6 +2948,12 @@ pub(super) fn read_sides_first(
     if super::checksums::postponed(pool).contains(&fm.home_id) {
         super::checksums::postpone(pool, &fm.home_id, connected(fm, members));
         return Ok(super::checksums::given_up(pool, &fm.home_id).is_none());
+    }
+    // The pool may have been busy for hours since then.
+    let read = |s: &Survivor| s.disks == connected(fm, members);
+    let key = (pool.to_owned(), fm.home_id.clone());
+    if survivors().get(&key).is_some_and(read) {
+        return Ok(false);
     }
     let Some(mount) = journal.intents() else {
         return Ok(false);
@@ -3076,6 +3152,16 @@ struct Undecided {
     /// The only side written since the two parted, when that was recorded,
     /// and its disks.
     writer: Option<(String, String)>,
+    /// What the superblock of a side said that can't be read now.
+    heads: [Option<MdExamineInfo>; 2],
+}
+
+/// Whether the side that can't be read has files that the other one lacks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Newer {
+    No,
+    Maybe,
+    Yes,
 }
 
 static UNDECIDED: std::sync::LazyLock<
@@ -3118,6 +3204,32 @@ impl Undecided {
                 .writer
                 .as_ref()
                 .is_none_or(|(writer, _)| writer == side)
+    }
+
+    /// What is lost with the other side when this one is kept.
+    fn loses(&self, keep: &str) -> Newer {
+        let other = other_side(keep);
+        let (Some(kept), None) = (self.side(keep), self.side(other)) else {
+            return Newer::No;
+        };
+        if self.writer.as_ref().is_some_and(|(side, _)| side == keep) {
+            return Newer::No;
+        }
+        match &self.heads[usize::from(other == "hdd")] {
+            None if kept.ran_alone(keep) => Newer::No,
+            None => Newer::Maybe,
+            Some(head) if head.rebuilding => Newer::No,
+            Some(head) if head.ran_alone(other) => Newer::Yes,
+            Some(head)
+                if head.ran_together()
+                    && kept.ran_together()
+                    && head.events.abs_diff(kept.events) <= 1 =>
+            {
+                Newer::No
+            }
+            Some(head) if head.events > kept.events => Newer::Yes,
+            Some(_) => Newer::No,
+        }
     }
 
     /// The connected side of a lone copy, and whether the missing one is
@@ -3175,12 +3287,20 @@ impl Undecided {
             );
         }
         if let ([broken], [keep]) = (&*self.unreadable(), &*self.choices()) {
-            return format!(
-                "{} can't be read, so this folder is closed. To open it, keep the {} copy. The {} copy is then made again.",
-                disks_of(broken),
-                keep.to_uppercase(),
-                broken.to_uppercase()
+            let (disks, other) = (disks_of(broken), broken.to_uppercase());
+            let copy = keep.to_uppercase();
+            let ask = format!(
+                "{disks} can't be read, so this folder is closed. To open it, keep the {copy} copy. The {other} copy is then made again."
             );
+            return match self.loses(keep) {
+                Newer::No => ask,
+                Newer::Maybe => format!(
+                    "{ask} If the {other} copy has newer files, they are lost. The server keeps trying to read it."
+                ),
+                Newer::Yes => format!(
+                    "The {other} copy is newer, but can't be read right now, so this folder is closed. Reconnect {disks} or check its cable. The server keeps trying to read it. If you keep the {copy} copy instead, the last changes are lost."
+                ),
+            };
         }
         if self.unreadable().len() == 2 {
             return format!(
@@ -5767,6 +5887,7 @@ pub(super) fn assemble_fast_mirror_home(
 ) -> Result<bool> {
     let degraded = assemble_sides(pool, fm, members, journal, keep)?;
     super::checksums::not_postponed(pool, &fm.home_id);
+    heads().remove(&(pool.to_owned(), fm.home_id.clone()));
     follow_fast_mirror(pool, fm, journal, !degraded)?;
     Ok(degraded)
 }
@@ -5865,10 +5986,11 @@ fn assemble_sides(
             UNREAD
         },
     )?;
-    let read = survivors().remove(&(pool.to_owned(), fm.home_id.clone()));
+    let read = (survivors().remove(&(pool.to_owned(), fm.home_id.clone())))
+        .filter(|s| s.disks == connected(fm, members));
     let given_up = super::checksums::given_up(pool, &fm.home_id).filter(|_| keep.is_none());
     let survivor = if let Some(survivor) = read {
-        survivor.filter(|_| authority.is_none())
+        survivor.side.filter(|_| authority.is_none())
     } else if given_up.is_some() {
         None
     } else {
@@ -5935,6 +6057,10 @@ fn assemble_sides(
                 .collect();
             (side, disks.join(", "))
         }),
+        heads: heads()
+            .get(&(pool.to_owned(), fm.home_id.clone()))
+            .cloned()
+            .unwrap_or_default(),
     });
     set_undecided(pool, &fm.home_id, None);
 
@@ -6695,6 +6821,7 @@ pub(super) fn check_fast_mirror_replace(
     job: &FastMirrorReplaceJob,
     members: &[super::Member],
     journal: &super::journal::Journal,
+    lose_newer: bool,
 ) -> Result<()> {
     require(
         job.side == "ssd" || job.side == "hdd",
@@ -6704,10 +6831,10 @@ pub(super) fn check_fast_mirror_replace(
         !job.replacement_members.is_empty(),
         "FastMirror replacement requires at least 1 replacement disk",
     )?;
-    verify_degraded_fast_mirror_for_replace(pool, fm, &job.side)?;
+    verify_degraded_fast_mirror_for_replace(pool, fm, &job.side, lose_newer)?;
     if undecided(pool, &fm.home_id).is_some() {
         assemble_fast_mirror_home(pool, fm, members, journal, Some(other_side(&job.side)))?;
-        verify_degraded_fast_mirror_for_replace(pool, fm, &job.side)?;
+        verify_degraded_fast_mirror_for_replace(pool, fm, &job.side, lose_newer)?;
     }
     Ok(())
 }
@@ -9373,10 +9500,26 @@ mod tests {
             ssd,
             hdd: Some(hdd.clone()),
             writer: writer.map(|side| (side.into(), "disk".into())),
+            heads: [None, None],
         };
         assert_eq!(found(&h1, Some(s1.clone()), None).choices(), ["ssd", "hdd"]);
         assert_eq!(found(&half, Some(s1.clone()), None).choices(), ["ssd"]);
         assert!(found(&h1, None, Some("ssd")).choices().is_empty());
+
+        // A side that can't be read may still have told that it is newer.
+        for (hdd, ssd_head, loses) in [
+            (&h1, Some(sample(42, "clean", "AA")), Newer::No),
+            (&h1, Some(sample(50, "clean", "A.")), Newer::Yes),
+            (&h1, Some(sample(50, "clean", "AA")), Newer::Yes),
+            (&h1, None, Newer::Maybe),
+            (&sample(50, "clean", ".A"), None, Newer::No),
+        ] {
+            let mut found = found(hdd, None, None);
+            found.heads[0] = ssd_head;
+            assert_eq!(found.loses("hdd"), loses);
+            let text = found.explain(|side| side.into());
+            assert_eq!(text.contains("is newer"), loses == Newer::Yes, "{text}");
+        }
 
         // 3. A returning fenced peer stays out even if events look equal: only the recorded writer is used.
         let auth = FastMirrorAuthority {

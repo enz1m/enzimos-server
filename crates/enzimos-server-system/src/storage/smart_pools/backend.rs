@@ -1346,7 +1346,12 @@ impl Operation {
                     open.home_id == home_id && open.side == side,
                     "another side of a Fast mirror is being replaced",
                 )?,
-                None => super::ssd_tier::verify_degraded_fast_mirror_for_replace(id, fm, side)?,
+                None => super::ssd_tier::verify_degraded_fast_mirror_for_replace(
+                    id,
+                    fm,
+                    side,
+                    params["loseNewer"] == true,
+                )?,
             }
             if fm.saves_on.is_some() {
                 super::readiness::require_closed(id, &layout, Some(&fm.fs_uuid))?;
@@ -3852,14 +3857,17 @@ impl Operation {
                 pending_guard.arm(id);
                 drop(priority);
                 lease.refill();
+                let mut started = false;
                 let replace_res = super::ssd_tier::check_fast_mirror_replace(
                     id,
                     &fm,
                     &fmrjob,
                     &layout.members,
                     &s.journal,
+                    params["loseNewer"] == true,
                 )
                 .and_then(|()| {
+                    started = true;
                     s.unlocked(|away| {
                         super::ssd_tier::rebuild_fast_mirror_side(
                             id,
@@ -3872,6 +3880,11 @@ impl Operation {
                     })
                 });
                 if let Err(e) = replace_res {
+                    let stopping = super::writers::cohort::stopping();
+                    let new = super::ssd_tier::FastMirrorReplacePhase::Allocating;
+                    if started && !stopping && fmrjob.phase == new {
+                        super::ssd_tier::note_failed_rebuild(id, &fmrjob, &layout, &s.journal);
+                    }
                     if fmrjob.phase == super::ssd_tier::FastMirrorReplacePhase::Allocating
                         && !super::ssd_tier::replacement_joined_to_parent_md(id, &fmrjob)
                         && super::ssd_tier::teardown_aborted_fast_mirror_replace(

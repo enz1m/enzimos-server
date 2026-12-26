@@ -339,6 +339,10 @@ test("only folders that can save without a disk promise it", () => {
     assert.equal(closed(), text);
   }
   assert.deepEqual(closedFolders({ recordState: "enrolled", inventory: { ...i, folders: [{ name: "a", area: "one" }, { name: "b", area: "two" }] } }), ["a"]);
+  // A mirror that asks which copy to keep has its own box.
+  Object.assign(i.fastMirrorStatus[0], { mounted: false, nextAction: "choose-copy", keepSides: ["ssd"] });
+  assert.equal(holdMessage({ area: "m", name: "c", editingHold: "needsRepair" }, i, (key) => key), "smart-closed-title");
+  assert.deepEqual(closedFolders({ recordState: "enrolled", inventory: { ...i, folders: [{ name: "c", area: "m" }] } }), []);
 });
 test("a problem box names every missing disk once", () => {
   const inventory = { ...pool.inventory, members: members.slice(0, 2), retired: [members[2]], disksMissing: ["Disk (duplicate)", "Gone (1)", "Back (2)"] };

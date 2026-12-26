@@ -3006,6 +3006,7 @@ fn give_up_fast_mirror_replacement(
     layout: &Layout,
 ) -> Result<()> {
     let path = format!("pools/{pool}/fast-mirror-replace-job");
+    super::ssd_tier::note_failed_rebuild(pool, job, layout, &s.journal);
     super::ssd_tier::give_up_replacement(pool, job, layout, &mut |job| {
         s.journal.replace(&path, &Some(job))
     })?;
@@ -3074,6 +3075,7 @@ fn resume_fast_mirror_replacement(
         }
         if why == ssd_tier::Stuck::Failed {
             super::damage::report(&s.journal, pool, &fm.fs_uuid)?;
+            ssd_tier::note_failed_rebuild(pool, &job, &layout, &s.journal);
         }
         tracing::warn!(pool, home = %fm.home_id, "the rebuild of a Fast mirror starts again");
         super::absence::release(pool, &layout, &fm.fs_uuid)?;

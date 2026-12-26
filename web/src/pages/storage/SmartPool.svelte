@@ -823,7 +823,7 @@
     }
   }
   type MirrorSide = "ssd" | "hdd";
-  type Mirror = { homeId: string; rebuildInPlace?: boolean; savesOn?: MirrorSide; slowDisk?: string; unreadable?: string[] };
+  type Mirror = { homeId: string; rebuildInPlace?: boolean; savesOn?: MirrorSide; slowDisk?: string; rebuildFailed?: boolean; losesNewer?: boolean; unreadable?: string[] };
   let mirrorRebuild = $state<{ fm: Mirror; side: MirrorSide }>();
   let mirrorOpen = $state(false);
   /** The side's own disks, or others of the pool. */
@@ -837,13 +837,29 @@
     const spares = diskInfos.filter((d) => d.media === side && !used.includes(d.memberGuid)).reverse();
     return { own: mirrorRebuild?.fm.rebuildInPlace ? own : [], spares: spares.map((d) => [d.memberGuid]) };
   });
-  const mirrorDiskFailed = $derived(Boolean(mirrorRebuild?.fm.slowDisk || mirrorRebuild?.fm.unreadable?.length));
-  const mirrorChoice = $derived(mirrorDisks.own.length > 0 && (mirrorDisks.spares.length > 0 || mirrorDiskFailed));
+  /** Whether anything says that the disk isn't fine, and not only that it was away. */
+  const hadTrouble = (guid: string) => {
+    const info = diskInfos.find((d) => d.memberGuid === guid);
+    const known = storageDisks.find((d) => d.disk.serial === info?.serial && d.disk.model === info?.model);
+    const { repaired = [], failed = [] } = pool.checkFindings ?? {};
+    return (
+      known?.disk.health === "failing" || known?.disk.health === "attention" ||
+      [...repaired, ...failed].some((d) => d.serial === info?.serial && d.model === info?.model) ||
+      Boolean(pool.repair?.unreliable && pool.repair.member === guid)
+    );
+  };
+  const mirrorDiskFailed = $derived(
+    Boolean(mirrorRebuild?.fm.slowDisk || mirrorRebuild?.fm.rebuildFailed || mirrorRebuild?.fm.unreadable?.length) || mirrorDisks.own.some(hadTrouble),
+  );
+  const soundSpare = $derived(mirrorDisks.spares.find((d) => !d.some(hadTrouble)));
+  const mirrorChoice = $derived(
+    mirrorDisks.own.length ? mirrorDisks.spares.length > 0 || mirrorDiskFailed : mirrorDisks.spares.length > 0 && !soundSpare,
+  );
   const diskList = (guids: string[]) =>
     diskInfos.filter((d) => guids.includes(d.memberGuid)).map((d) => `${d.model} (${d.serial})`).join(", ");
   function startMirrorRebuild(fm: Mirror, side: MirrorSide) {
     mirrorRebuild = { fm, side };
-    mirrorTarget = mirrorDisks.spares[0] ?? (mirrorDiskFailed ? [] : mirrorDisks.own);
+    mirrorTarget = mirrorDisks.own.length && !mirrorDiskFailed ? mirrorDisks.own : (soundSpare ?? []);
     mirrorOpen = true;
   }
   async function replaceFastMirrorSide(fm: Mirror, side: MirrorSide, members: string[]) {
@@ -859,6 +875,7 @@
         homeId: fm.homeId,
         side,
         replacementMembers: members,
+        ...(fm.losesNewer ? { loseNewer: true } : {}),
       });
       const models = diskInfos.filter((d) => members.includes(d.memberGuid)).map((d) => d.model);
       poolNotice = t("ui-smart-pool-rebuilt-fast-mirror-arg1-side-on-arg2", {arg1: side.toUpperCase(), arg2: models.join(", ")});
@@ -1351,7 +1368,7 @@
         {:else if fm.nextAction === "choose-copy"}
           {#each fm.keepSides ?? [] as keep (keep)}
             <Button size="md" disabled={layoutSubmitting} onclick={() => startMirrorRebuild({ ...fm, rebuildInPlace: true }, keep === "ssd" ? "hdd" : "ssd")}>
-              {t("smart-mirror-keep", { side: keep.toUpperCase() })}
+              {fm.losesNewer ? t("smart-older-open") : t("smart-mirror-keep", { side: keep.toUpperCase() })}
             </Button>
           {/each}
         {/if}
@@ -1966,9 +1983,13 @@
       keep: mirrorRebuild?.side === "ssd" ? "HDD" : "SSD",
     })}</p>
   {/if}
+  {#if mirrorRebuild?.fm.losesNewer}
+    <p><strong>{t("smart-older-confirm-body", { disks: mirrorRebuild.fm.unreadable?.join(", ") ?? "" })}</strong></p>
+  {/if}
   {#if mirrorChoice}
     <fieldset class="mirror-disks">
       <legend>{t("smart-mirror-target")}</legend>
+      {#if !mirrorDiskFailed}{@render sameDisk()}{/if}
       {#each mirrorDisks.spares as spare (spare[0])}
         <label>
           <input type="radio" name="mirror-disk" checked={mirrorTarget[0] === spare[0]} onchange={() => (mirrorTarget = spare)} />
@@ -1977,10 +1998,7 @@
       {:else}
         <p>{t("smart-mirror-no-spare", { side: (mirrorRebuild?.side ?? "").toUpperCase() })}</p>
       {/each}
-      <label>
-        <input type="radio" name="mirror-disk" checked={mirrorTarget[0] === mirrorDisks.own[0]} onchange={() => (mirrorTarget = mirrorDisks.own)} />
-        <span>{t("smart-mirror-same-disk", { disks: diskList(mirrorDisks.own) })} {t("smart-mirror-same-risk")}</span>
-      </label>
+      {#if mirrorDiskFailed}{@render sameDisk()}{/if}
     </fieldset>
   {/if}
   {#if !mirrorRebuild?.fm.savesOn}<p>{t("smart-mirror-confirm-wait")}</p>{/if}
@@ -1999,6 +2017,14 @@
     >{t(mirrorRebuild?.fm.rebuildInPlace ? "smart-mirror-confirm-action" : "smart-mirror-rebuild")}</Button>
   {/snippet}
 </Dialog>
+{#snippet sameDisk()}
+  {#if mirrorDisks.own.length}
+    <label>
+      <input type="radio" name="mirror-disk" checked={mirrorTarget[0] === mirrorDisks.own[0]} onchange={() => (mirrorTarget = mirrorDisks.own)} />
+      <span>{t("smart-mirror-same-disk", { disks: diskList(mirrorDisks.own) })}{mirrorDiskFailed ? ` ${t("smart-mirror-same-risk")}` : ""}</span>
+    </label>
+  {/if}
+{/snippet}
 {#snippet mirrorText(fm: FastMirrorStatus)}
   {#if fm.olderCopy}
     <strong>{t(fm.olderCopy.certain ? "smart-older-title" : "smart-older-title-maybe", olderFolder(i, fm))}</strong>
@@ -2210,7 +2236,7 @@
         {:else if fm.nextAction === "choose-copy"}
           {#each fm.keepSides ?? [] as keep (keep)}
             <button class="recovery" disabled={layoutSubmitting} onclick={() => startMirrorRebuild({ ...fm, rebuildInPlace: true }, keep === "ssd" ? "hdd" : "ssd")}>
-              {t("smart-mirror-keep", { side: keep.toUpperCase() })}
+              {fm.losesNewer ? t("smart-older-open") : t("smart-mirror-keep", { side: keep.toUpperCase() })}
             </button>
           {/each}
         {/if}

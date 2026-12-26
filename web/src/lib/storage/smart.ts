@@ -60,9 +60,14 @@ export function waitingForReplacement(i: Inventory | null | undefined, area: str
   return !set || parityGroups(i, set).some((g) => g.missing > 0 && !g.filling);
 }
 
+/** The page asks which copy of this mirror to keep. */
+const asksForCopy = (i: Inventory | null | undefined, area: string) =>
+  Boolean(i?.fastMirrorStatus?.some((m) => m.fsUuid === area && !m.mounted && m.nextAction === "choose-copy" && m.keepSides?.length));
+
 export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: Text): string | null => {
   const readable = !i || folderLayout(i, folder.area).readable;
   const copy = i && readable ? [t("smart-hold-copy")] : [];
+  if (!readable && asksForCopy(i, folder.area)) return t("smart-closed-title", { folders: folder.name });
   if (!readable && !["unreadable", "cutOff", "moving", "rereading"].includes(folder.editingHold ?? ""))
     return t("smart-hold-closed" + closedText(filesOnDisks(i, folder.area)));
   switch (folder.editingHold) {
@@ -209,6 +214,10 @@ export type FastMirrorStatus = {
   rebuildInPlace?: boolean;
   /** The disk of the missing side, if it was left out for being slow. */
   slowDisk?: string;
+  /** Keeping the only copy that can be kept loses newer files. */
+  losesNewer?: boolean;
+  /** Making the missing copy again on its own disks failed. */
+  rebuildFailed?: boolean;
   /** Disks that can't be read, while the owner is asked which copy to keep. */
   unreadable?: string[];
   keepSides?: ("ssd" | "hdd")[];
@@ -362,7 +371,7 @@ export function olderFolder(inventory: Inventory | null | undefined, fm: FastMir
 export const closedFolders = (pool: Pool) =>
   pool.recordState === "enrolled" && !pool.job && pool.inventory && !pool.inventory.deviceChange
     ? pool.inventory.folders
-        .filter((f) => !f.retainedUntil && f.editingHold !== "rereading" && !folderLayout(pool.inventory, f.area).growing && !folderLayout(pool.inventory, f.area).readable)
+        .filter((f) => !f.retainedUntil && f.editingHold !== "rereading" && !asksForCopy(pool.inventory, f.area) && !folderLayout(pool.inventory, f.area).growing && !folderLayout(pool.inventory, f.area).readable)
         .map((f) => f.name)
     : [];
 
@@ -465,7 +474,7 @@ export type Pool = {
   planSha256?: string;
   job?: { id: string; kind: string; name: string; members?: Member[]; folders?: [string, string][]; planSha256?: string; goBack?: object };
   provision?: { action: string; confirm: string; revision?: Revision };
-  repair?: { action: string; checkAfterMirror?: boolean; area?: string; empty?: boolean; unreadable?: boolean; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; returned?: string | null; mayBeDamaged?: boolean; offline?: string[]; needed?: [number, number] | null };
+  repair?: { action: string; unreliable?: boolean; checkAfterMirror?: boolean; area?: string; empty?: boolean; unreadable?: boolean; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; returned?: string | null; mayBeDamaged?: boolean; offline?: string[]; needed?: [number, number] | null };
   recovery: {
     action: string;
     pool: string;
