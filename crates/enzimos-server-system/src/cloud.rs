@@ -1414,6 +1414,26 @@ fn taken_or(e: rustix::io::Errno, other: &'static str) -> &'static str {
 
 const RESTORE_STAGE: &str = ".enzimos-restore-";
 
+const RECEIPT: &str = ".restore-job";
+
+fn stage_identity(dir: &OwnedFd) -> std::io::Result<Value> {
+    let path = std::fs::read_link(format!("/proc/self/fd/{}", dir.as_raw_fd()))?;
+    let stat = fs::fstat(dir)?;
+    Ok(json!([path.into_os_string().into_vec(), stat.st_ino]))
+}
+
+fn note_stage(dir: &OwnedFd, tree: &OwnedFd, job: &str) -> std::io::Result<()> {
+    let note = json!({"job":job, "dir":stage_identity(dir)?, "tree":stage_identity(tree)?});
+    let file = File::from(fs::openat(
+        dir,
+        RECEIPT,
+        OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY,
+        Mode::from_raw_mode(0o600),
+    )?);
+    serde_json::to_writer(&file, &note)?;
+    file.sync_all()
+}
+
 // Cloud jobs run one at a time. Only the service can put a temporary tree
 // inside its private directory. Pin it before looking below the share.
 fn discard_restore_stages(base: &OwnedFd) -> std::io::Result<()> {
@@ -1436,7 +1456,23 @@ fn discard_restore_stages(base: &OwnedFd) -> std::io::Result<()> {
         if info.st_uid != rustix::process::geteuid().as_raw() || info.st_mode & 0o777 != 0o700 {
             continue;
         }
-        let mut children = std::fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))?;
+        let Ok(file) = safe_fs::open_file_beneath(&dir, Path::new(RECEIPT)) else {
+            continue;
+        };
+        let record = fs::fstat(&file)?;
+        if record.st_uid != info.st_uid || record.st_mode & 0o077 != 0 || record.st_nlink != 1 {
+            continue;
+        }
+        let Ok(note) = serde_json::from_reader::<_, Value>(file.take(32768)) else {
+            continue;
+        };
+        if !note["job"].as_str().is_some_and(|id| !id.is_empty())
+            || note["dir"] != stage_identity(&dir)?
+        {
+            continue;
+        }
+        let mut children = std::fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))?
+            .filter(|entry| !entry.as_ref().is_ok_and(|e| e.file_name() == RECEIPT));
         if let Some(child) = children.next().transpose()? {
             if children.next().is_some()
                 || !temporary(&child.file_name(), ".tmp")
@@ -1444,11 +1480,16 @@ fn discard_restore_stages(base: &OwnedFd) -> std::io::Result<()> {
             {
                 continue;
             }
+            let tree = safe_fs::open_dir_beneath(&dir, Path::new(&child.file_name()))?;
+            if note["tree"] != stage_identity(&tree)? {
+                continue;
+            }
             std::fs::remove_dir_all(child.path())?;
         }
         if fs::statat(base, &name, AtFlags::SYMLINK_NOFOLLOW)
             .is_ok_and(|st| st.st_dev == info.st_dev && st.st_ino == info.st_ino)
         {
+            fs::unlinkat(&dir, RECEIPT, AtFlags::empty())?;
             std::fs::remove_dir(entry.path())?;
         }
     }
@@ -1497,6 +1538,7 @@ fn restore_folder(
             Mode::empty(),
         )
         .map_err(|_| DEST)?;
+        note_stage(&private, &staged, &job.id).map_err(|_| DEST)?;
         execute(
             job,
             cmd,
@@ -1522,7 +1564,7 @@ fn restore_folder(
         storage::settle(array, root).map_err(|_| DEST)?;
         Ok(json!({"restored":root.join(name)}))
     })();
-    let _ = std::fs::remove_dir(outer);
+    let _ = discard_restore_stages(&base);
     result
 }
 
@@ -2309,6 +2351,11 @@ mod tests {
         std::fs::write(keep.join("file"), b"keep").unwrap();
         std::os::unix::fs::symlink(&keep, tree.path().join("link")).unwrap();
         discard_restore_stages(&base).unwrap();
+        assert!(tree.path().exists());
+        let outer = safe_fs::open_dir(stage.path()).unwrap();
+        let inner = safe_fs::open_dir(tree.path()).unwrap();
+        note_stage(&outer, &inner, "job").unwrap();
+        discard_restore_stages(&base).unwrap();
         assert!(!stage.path().exists() && keep.join("file").exists());
     }
 
@@ -2457,7 +2504,10 @@ mod tests {
         header.set_size(0);
         tar.append_link(&mut header, "link", "../outside").unwrap();
         tar.finish().unwrap();
-        let job = Job::default();
+        let job = Job {
+            id: "job".into(),
+            ..Job::default()
+        };
         let recover = || {
             restore_folder(
                 &job,
