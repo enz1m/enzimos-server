@@ -37,9 +37,9 @@ pub(super) fn describe(r: &Request, sources: &[Source]) -> Value {
         let source = sources.iter().find(|s| s.id == *id);
         let name = source.map(Source::label);
         let name = name.or_else(|| r.names.get(id).map(String::as_str));
-        let place = source.and_then(|s| s.path.strip_prefix(POOL_ROOT).ok());
+        let place = source.and_then(|s| s.backup_path().strip_prefix(POOL_ROOT).ok());
         let place = place.and_then(Path::to_str);
-        let mut item = json!({"id":id,"name":name,"path":source.map(|s| &s.path),"place":place,
+        let mut item = json!({"id":id,"name":name,"path":source.map(Source::backup_path),"place":place,
             "bytes":place.and_then(|place| sizes.get(place))});
         // How to set an app up again. This holds its secrets.
         if let Some(definition) = source.and_then(|s| s.definition.as_ref()) {

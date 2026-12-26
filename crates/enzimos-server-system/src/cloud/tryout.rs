@@ -300,6 +300,9 @@ fn a_folder_that_was_closed_when_it_was_copied_is_still_found() {
         Source {
             id: format!("smart:{id}"),
             path: path.into(),
+            published: path
+                .starts_with("/run/")
+                .then(|| format!("/srv/pools/par/{name}").into()),
             smart: Some(serde_json::from_value(folder).unwrap()),
             ..Source::default()
         }
@@ -316,5 +319,7 @@ fn a_folder_that_was_closed_when_it_was_copied_is_still_found() {
             .find(|(path, _)| path == Path::new(then))
             .unwrap();
         assert_eq!(source.id, "smart:aa");
+        assert_eq!(source.backup_path(), Path::new(open));
+        assert_eq!(source.path, Path::new(now));
     }
 }

@@ -16,6 +16,7 @@ pub(crate) use super::audit::Reading;
 pub(crate) struct Unshared {
     pub(crate) folder: Folder,
     pub(crate) path: String,
+    pub(crate) published: String,
     /// The mount that a change of the pool may have to take away.
     pub(crate) home: String,
 }
@@ -96,6 +97,7 @@ pub(crate) fn unshared(shown: &BTreeSet<String>) -> Result<Vec<Unshared>> {
                     let home = audit::home_path(pool, Some(layout), folder);
                     found.push(Unshared {
                         path: format!("{home}/f{}", folder.id),
+                        published: super::readiness::target(&layout.name, &folder.name),
                         folder: folder.clone(),
                         home,
                     });

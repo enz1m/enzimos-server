@@ -74,7 +74,7 @@ fn replace(path: &str, bytes: &[u8]) -> Result<()> {
 fn unit(id: &str) -> String {
     format!("enzimos-server-folder@{id}.service")
 }
-fn target(pool: &str, name: &str) -> String {
+pub(super) fn target(pool: &str, name: &str) -> String {
     format!("/srv/pools/{pool}/{name}")
 }
 fn mount_id(path: &str) -> Result<u64> {

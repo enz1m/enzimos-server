@@ -134,6 +134,9 @@ struct Source {
     smart: Option<storage::smart_pools::Folder>,
     /// The mount of a Smart folder that isn't shared.
     home: Option<String>,
+    /// Closed Smart folders are read from their home but saved under the same
+    /// path as an open folder. The original path still pins the live source.
+    published: Option<PathBuf>,
     /// An app's dataset, which is in use while it is copied.
     live: Option<(PoolKind, String)>,
     /// The array it is on.
@@ -242,6 +245,7 @@ fn inventory(apps: &Apps, vms: &Vms, req: &Request) -> Result<Vec<Source>> {
             path: u.path.into(),
             smart: Some(u.folder),
             home: Some(u.home),
+            published: Some(u.published.into()),
             ..Source::default()
         })),
         // A backup names those that it missed.
@@ -276,6 +280,10 @@ fn own_folders(state: &storage::state::Durable) -> Vec<String> {
 }
 
 impl Source {
+    fn backup_path(&self) -> &Path {
+        self.published.as_deref().unwrap_or(&self.path)
+    }
+
     /// The mount of a Smart folder, which its pool can need back at any time.
     fn on_loan(&self) -> Option<&str> {
         let shared = self.smart.as_ref().and_then(|_| self.path.to_str());
@@ -466,7 +474,8 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
                     && local
                     && sources.iter().any(|s| {
                         req.plan.sources.contains(&s.id)
-                            && Path::new(&req.plan.endpoint).starts_with(&s.path)
+                            && (Path::new(&req.plan.endpoint).starts_with(&s.path)
+                                || Path::new(&req.plan.endpoint).starts_with(s.backup_path()))
                     })
                 {
                     return Err(INSIDE);
@@ -1743,6 +1752,32 @@ fn run(
     res
 }
 
+// Only inside the backup worker's mount namespace. Pin both ends and check
+// what restic will see, even if the share opened while the job was starting.
+fn show_closed(at: &Path, source: &OwnedFd) -> std::io::Result<()> {
+    use nix::mount::{MsFlags, mount};
+    let root = Path::new("/srv");
+    let pools = Path::new(storage::POOL_ROOT);
+    let rel = pools
+        .strip_prefix(root)
+        .map_err(std::io::Error::other)?
+        .join(at.strip_prefix(pools).map_err(std::io::Error::other)?);
+    let target = safe_fs::ensure_dirs(&safe_fs::open_dir(root)?, &rel, 0o755)?;
+    let fd = |f: &OwnedFd| format!("/proc/self/fd/{}", f.as_raw_fd());
+    mount(
+        Some(fd(source).as_str()),
+        fd(&target).as_str(),
+        None::<&str>,
+        MsFlags::MS_BIND,
+        None::<&str>,
+    )?;
+    let identity = |f: &OwnedFd| fs::fstat(f).map(|s| (s.st_dev, s.st_ino));
+    if identity(source)? != identity(&safe_fs::open_dir(at)?)? {
+        return Err(std::io::Error::other("folder changed"));
+    }
+    Ok(())
+}
+
 /// Copies app data and VMs from snapshots, as one moment of something that
 /// keeps running. They appear in place of the live data, for this copy only, so
 /// that paths in the backup stay the same. Returns what could not be shown,
@@ -1751,10 +1786,11 @@ fn copy_frozen<'a>(
     job: &Job,
     frozen: &[(&'a String, storage::snapshots::Frozen)],
     machines: &[(&'a String, vm::Frozen)],
+    closed: &[(&'a String, &Path, &OwnedFd)],
     backup: impl FnOnce(&[&'a String]) -> Result<Command> + Send,
 ) -> Result<Vec<&'a String>> {
     use nix::{mount, sched};
-    if frozen.is_empty() && machines.is_empty() {
+    if frozen.is_empty() && machines.is_empty() && closed.is_empty() {
         execute(job, backup(&[])?, "backup", None)?;
         return Ok(Vec::new());
     }
@@ -1767,6 +1803,12 @@ fn copy_frozen<'a>(
                 let none = None::<&str>;
                 mount::mount(none, "/", none, flags, none).map_err(|_| FAILED)?;
                 let mut lost = Vec::new();
+                for &(id, at, source) in closed {
+                    if let Err(e) = show_closed(at, source) {
+                        tracing::error!(%id, %e, "Smart folder unavailable for backup");
+                        lost.push(id);
+                    }
+                }
                 for (id, snapshot) in frozen {
                     if let Err(e) = snapshot.cover() {
                         tracing::error!(%id, %e, "off-site backup");
@@ -1892,7 +1934,7 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                             }
                         }
                     } else {
-                        paths.push((id, source.path.clone()));
+                        paths.push((id, source.backup_path().to_owned()));
                     }
                     pinned.push((id, source, fd));
                 }
@@ -1908,7 +1950,11 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
             }
             // A run that missed something counts only among runs that saved
             // exactly the same, so it can't push out copies of the rest.
-            let lost = copy_frozen(job, &frozen, &machines, |lost| {
+            let closed: Vec<_> = pinned
+                .iter()
+                .filter_map(|(id, s, fd)| s.published.as_deref().map(|at| (*id, at, fd)))
+                .collect();
+            let lost = copy_frozen(job, &frozen, &machines, &closed, |lost| {
                 saved.retain(|id| !lost.contains(&id));
                 paths.retain(|(id, _)| !lost.contains(id));
                 if saved.is_empty() {
