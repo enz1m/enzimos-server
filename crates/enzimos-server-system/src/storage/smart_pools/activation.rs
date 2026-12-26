@@ -421,6 +421,42 @@ impl Store {
         Ok(assembly)
     }
 
+    /// Reads the current pool records from the attached disks without taking
+    /// the storage lock or changing any journal entry.
+    pub(super) fn records_readable(&self, pool: &str) -> Result<()> {
+        let h = self.history(pool)?;
+        require(
+            !h.destroyed && h.settled() && self.pending_job(pool)?.is_none(),
+            "unsettled history",
+        )?;
+        let head = h.head.as_ref().ok_or_else(|| invalid("missing head"))?;
+        let mut missing = super::absence::incident(&self.journal, pool)?;
+        missing.retain(|g| head.required.iter().any(|m| m.records_guid == *g));
+        for m in &head.required {
+            if !super::absence::attached(m) {
+                missing.insert(m.records_guid.clone());
+            }
+        }
+        let members = if !missing.is_empty() && self.survivable(pool, &h)? {
+            let stayed = head
+                .required
+                .iter()
+                .any(|m| !missing.contains(&m.records_guid));
+            let there = head.required.iter().filter(|m| {
+                if stayed {
+                    !missing.contains(&m.records_guid)
+                } else {
+                    super::absence::attached(m)
+                }
+            });
+            self.current(&h, there)?
+        } else {
+            self.current(&h, head.required.iter())?
+        };
+        self.resolution(pool, &members)?;
+        Ok(())
+    }
+
     /// A disk being pulled can fail its reads before the kernel removes it. Only
     /// then can the homes on the other disks be told apart.
     pub(super) fn verified_layout(&self, pool: &str) -> Result<Box<Layout>> {

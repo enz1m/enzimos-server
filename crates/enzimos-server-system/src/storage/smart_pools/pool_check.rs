@@ -1550,51 +1550,54 @@ pub(super) fn check_parity_set(
             root: &super::parity::mount_path(id, home_id),
         };
         let unchecked = home.if_unproven(&journal)?;
-        let ready = || {
-            let st = Store::open_wait(mount.clone(), STORE_WAIT)?;
-            // Re-check parity admission under Store BEFORE remounting rw!
-            st.check_parity_admitted(id, home_id)?;
-            // Other homes keep changing. This one has to be exactly as it was.
-            let cur_layout = st.verified_layout(id)?;
-            require(
-                cur_layout
-                    .cache_attachments
+        // Another disk can disturb the records of the pool for a while. Repeat
+        // the read without holding the storage lock so other folders, saves,
+        // and the page are not held up.
+        let st = wait_for_records(
+            || super::parity::protected_now(id, &set).is_ok(),
+            || {
+                let mut journal = Journal::pin(mount.clone(), false)?;
+                journal.review = true;
+                // This holds the records of all disks, and others wait only
+                // 5 seconds for them.
+                journal.prompt = true;
+                Store::load(journal)?.records_readable(id)
+            },
+            || {
+                let st = Store::open_wait(mount.clone(), STORE_WAIT)?;
+                // Re-check parity admission under Store BEFORE remounting rw!
+                st.check_parity_admitted(id, home_id)?;
+                // Other homes keep changing. This one has to be exactly as it was.
+                let cur_layout = st.verified_layout(id)?;
+                require(
+                    cur_layout
+                        .cache_attachments
+                        .iter()
+                        .find(|ca| ca.home_id == home_id)
+                        == cache,
+                    "parity set cache changed during scrub; refusing rw return",
+                )?;
+                let cur_set = cur_layout
+                    .parity_sets
                     .iter()
-                    .find(|ca| ca.home_id == home_id)
-                    == cache,
-                "parity set cache changed during scrub; refusing rw return",
-            )?;
-            let cur_set = cur_layout
-                .parity_sets
-                .iter()
-                .find(|ps| {
-                    ps.home_id == home_id && ps.state == super::records::ParitySetState::Ready
-                })
-                .ok_or_else(|| invalid("parity set no longer Ready during scrub finalization"))?;
-            require(
-                cur_set == &set,
-                "parity set definition changed during scrub; refusing rw return",
-            )?;
-            st.check_home_loss(id, &cur_layout, &set.fs_uuid)?;
-            require(
-                super::linux::mounted(home.root, home.area, 5)?,
-                "this storage went offline during the check",
-            )?;
-            Ok::<_, super::Refusal>(st)
-        };
-        // Another disk can disturb the records of the pool for a while. That
-        // must not waste a check that took hours.
-        let since = std::time::Instant::now();
-        let st = loop {
-            let e = match ready() {
-                Ok(st) => break st,
-                Err(e) => e,
-            };
-            let next = super::writers::permits::next_check(since.elapsed())
-                .filter(|_| !super::writers::cohort::stopping())
-                .filter(|_| super::parity::protected_now(id, &set).is_ok());
-            std::thread::sleep(next.ok_or(e)?);
-        };
+                    .find(|ps| {
+                        ps.home_id == home_id && ps.state == super::records::ParitySetState::Ready
+                    })
+                    .ok_or_else(|| {
+                        invalid("parity set no longer Ready during scrub finalization")
+                    })?;
+                require(
+                    cur_set == &set,
+                    "parity set definition changed during scrub; refusing rw return",
+                )?;
+                st.check_home_loss(id, &cur_layout, &set.fs_uuid)?;
+                require(
+                    super::linux::mounted(home.root, home.area, 5)?,
+                    "this storage went offline during the check",
+                )?;
+                Ok(st)
+            },
+        )?;
         super::damage::keep_unchecked(&st.journal, id, home.area, unchecked)?;
         super::parity::session::finish(&st.journal, id, &set, generation, cache, || {
             super::parity::restore(id, &set)?;
@@ -1606,4 +1609,65 @@ pub(super) fn check_parity_set(
         return Err(e);
     }
     Ok(mismatch_cnt)
+}
+
+fn wait_for_records<T>(
+    still_protected: impl Fn() -> bool,
+    mut probe: impl FnMut() -> Result<()>,
+    mut acquire: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    let since = std::time::Instant::now();
+    let next = || {
+        super::writers::permits::next_check(since.elapsed())
+            .filter(|_| !super::writers::cohort::stopping())
+            .filter(|_| still_protected())
+    };
+    loop {
+        if let Err(e) = probe() {
+            if let Some(delay) = next() {
+                std::thread::sleep(delay);
+                continue;
+            }
+            if super::writers::cohort::stopping() || !still_protected() {
+                return Err(e);
+            }
+            return acquire();
+        }
+        match acquire() {
+            Ok(v) => return Ok(v),
+            Err(e) => std::thread::sleep(next().ok_or(e)?),
+        }
+    }
+}
+
+#[test]
+fn waiting_for_pool_records_repeats_without_the_storage_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(Store::fixture(dir.path(), true).unwrap());
+    let other = std::fs::File::open(dir.path()).unwrap();
+    let mut probes = 0;
+    let mut acquires = 0;
+    let st = wait_for_records(
+        || true,
+        || {
+            probes += 1;
+            other.try_lock().unwrap();
+            other.unlock().unwrap();
+            if probes < 2 {
+                return Err(unavailable("record read failed"));
+            }
+            Ok(())
+        },
+        || {
+            acquires += 1;
+            if acquires == 1 {
+                return Err(super::parity::slow());
+            }
+            Store::fixture(dir.path(), false)
+        },
+    )
+    .unwrap();
+    assert_eq!((probes, acquires), (3, 2));
+    assert!(other.try_lock().is_err());
+    drop(st);
 }
