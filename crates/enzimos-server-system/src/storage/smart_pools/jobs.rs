@@ -197,7 +197,7 @@ impl Job {
     }
     /// A replacement goes on without its source: the other copies are read
     /// instead. An area without copies needs the source until its copy ends.
-    fn outlives<'a>(&self, mut lost: impl Iterator<Item = &'a str> + Clone) -> bool {
+    pub(super) fn outlives<'a>(&self, mut lost: impl Iterator<Item = &'a str> + Clone) -> bool {
         if self.lost_target(lost.clone()) {
             return true;
         }

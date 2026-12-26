@@ -141,6 +141,10 @@ impl Job {
         self.prepared && *set == self.before
     }
 
+    pub(in super::super) fn uses(&self, disk: &str) -> bool {
+        self.before.has_member(disk)
+    }
+
     /// The other folders of the pool stay in use.
     pub(in super::super) fn closes(&self, area: &str) -> bool {
         self.before.fs_uuid == area
@@ -1623,7 +1627,14 @@ pub(in super::super) fn status(pool: &str, layout: &Layout, job: &Job) -> Value 
         "running": super::super::pool_busy(pool) || job.unattended(),
         "prepared": job.prepared,
         "canCancel": job.check_cancel(layout).is_ok(),
+        "incomplete": Job::lost(layout, set).next().is_some(),
     })
+}
+
+/// The connected disks that the set of this change doesn't use now, and
+/// whether they stopped working.
+pub(in super::super) fn unused(pool: &str, job: &Job) -> std::collections::BTreeMap<String, bool> {
+    session::unused_members(pool, &job.before)
 }
 
 #[cfg(test)]

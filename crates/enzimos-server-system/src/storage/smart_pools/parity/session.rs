@@ -1016,6 +1016,46 @@ fn faulty(pool: &str, set: &ParitySet) -> Option<BTreeSet<String>> {
     Some(found)
 }
 
+/// Whether an array of this set runs without this connected member. None while
+/// md can't be asked.
+fn runs_without(pool: &str, set: &ParitySet, member: &str) -> Option<bool> {
+    let name = |path: String| Some(std::fs::canonicalize(path).ok()?.file_name()?.to_owned());
+    let mut without = false;
+    for (tier, members) in set.groups() {
+        if !members.iter().any(|m| m.member_guid == member) {
+            continue;
+        }
+        let md = Path::new("/sys/block")
+            .join(name(span::tier_md_path(pool, &set.home_id, tier))?)
+            .join("md");
+        std::fs::read_to_string(md.join("degraded")).ok()?;
+        let dm = span::tier_dm_name(pool, member, &set.home_id, tier);
+        let state = name(format!("/dev/mapper/{dm}")).and_then(|dev| {
+            std::fs::read_to_string(md.join(format!("dev-{}/state", dev.display()))).ok()
+        });
+        let failed = |s: String| s.trim().split(',').any(|flag| flag == "faulty");
+        // One that is back has a new device, and md still has the old one.
+        without |= state.is_none_or(failed);
+    }
+    Some(without)
+}
+
+/// Connected members that an array of this set doesn't use any more, and whether
+/// they stopped working.
+pub(in super::super) fn unused_members(pool: &str, set: &ParitySet) -> BTreeMap<String, bool> {
+    let failed = faulty(pool, set).unwrap_or_default();
+    let all = set.groups().flat_map(|(_, m)| m).map(|m| &m.member_guid);
+    all.filter(|m| {
+        !crate::storage::silent::gone(format!("/dev/disk/by-partuuid/{m}"))
+            && runs_without(pool, set, m) == Some(true)
+    })
+    .map(|m| {
+        let stopped = failed.contains(m) && still_on_it(pool, set, m);
+        (m.clone(), stopped)
+    })
+    .collect()
+}
+
 /// Whether no block of the members, besides `except`, failed its checksum since
 /// the set was opened.
 fn clean(pool: &str, set: &ParitySet, except: &str) -> bool {
@@ -2308,12 +2348,45 @@ pub(in super::super) fn observe_loss(
             dropped.insert(disk);
         }
     }
+    let meanwhile = absence::stopped_meanwhile(j, pool).unwrap_or_default();
+    let mut waiting = meanwhile.clone();
+    let mut out = BTreeSet::new();
+    waiting.retain(|disk| {
+        let known = |m: &Member| m.records_guid == *disk;
+        if members.is_empty() {
+            return true;
+        }
+        if lost.contains(disk) || !members.iter().any(known) {
+            return false;
+        }
+        let sets = guards.iter().filter_map(|s| s.set.as_ref());
+        let mut unknown = false;
+        for set in sets.filter(|set| set.has_member(disk)) {
+            match runs_without(pool, set, disk) {
+                Some(true) => {
+                    out.insert(disk.clone());
+                }
+                Some(false) => {}
+                None => unknown = true,
+            }
+        }
+        unknown || out.contains(disk) || !guards.iter().any(|s| s.set.is_some())
+    });
+    let any = !waiting.is_empty() || !dropped.is_empty();
+    if any && super::super::jobs::any_open(j, pool).unwrap_or(true) {
+        waiting.append(&mut dropped);
+    } else {
+        dropped.append(&mut out);
+    }
     if !dropped.is_empty() {
         let all = dropped.iter().chain(&lost).cloned().collect();
         let leaves = absence::can_leave(j, pool, &all);
         if leaves.as_ref().is_ok_and(|leaves| *leaves) {
             match absence::note_stopped(j, pool, &dropped) {
-                Ok(()) => lost.extend(dropped),
+                Ok(()) => {
+                    waiting.retain(|disk| !dropped.contains(disk));
+                    lost.extend(dropped);
+                }
                 Err(e) => result = Err(e),
             }
         } else {
@@ -2321,6 +2394,15 @@ pub(in super::super) fn observe_loss(
             // decides.
             tracing::warn!(pool, ?dropped, ?leaves, "a stopped disk can't leave yet");
             guards.iter_mut().for_each(|s| s.dropped = None);
+            waiting.retain(|disk| !dropped.contains(disk));
+        }
+    }
+    if waiting != meanwhile {
+        if !waiting.is_empty() {
+            tracing::warn!(pool, disks = ?waiting, "disks stopped working during a paused change");
+        }
+        if let Err(e) = absence::keep_meanwhile(j, pool, &waiting) {
+            result = Err(e);
         }
     }
     for s in &mut guards {

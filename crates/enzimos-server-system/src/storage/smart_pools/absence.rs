@@ -120,6 +120,9 @@ fn unreliable_path(pool: &str) -> String {
 fn stopped_path(pool: &str) -> String {
     format!("pools/{pool}/stopped-disks")
 }
+fn stopped_meanwhile_path(pool: &str) -> String {
+    format!("pools/{pool}/stopped-meanwhile")
+}
 fn name_path(pool: &str) -> String {
     format!("pools/{pool}/name")
 }
@@ -241,6 +244,21 @@ pub(super) fn note_stopped(j: &Journal, pool: &str, disks: &BTreeSet<String>) ->
 /// Whether this disk was noted as stopped since the server was started.
 pub(super) fn noted(pool: &str, disk: &str) -> bool {
     stopped_now().contains_key(&(pool.to_owned(), disk.to_owned()))
+}
+
+/// Disks that stopped working while a change of the pool was paused. They stay in
+/// until it is over.
+pub(super) fn stopped_meanwhile(j: &Journal, pool: &str) -> Result<BTreeSet<String>> {
+    let path = stopped_meanwhile_path(pool);
+    if j.exists(&path)? {
+        j.single(&path)
+    } else {
+        Ok(BTreeSet::new())
+    }
+}
+
+pub(super) fn keep_meanwhile(j: &Journal, pool: &str, disks: &BTreeSet<String>) -> Result<()> {
+    j.replace(&stopped_meanwhile_path(pool), disks)
 }
 
 /// Whether every folder keeps its files without these disks, and nothing else

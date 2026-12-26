@@ -7421,6 +7421,36 @@ fn reshape_guidance(r: &Value) -> (&'static str, String, String, &'static str) {
             effect,
         );
     }
+    let one = |key: &str| {
+        let disks = r[key].as_array().filter(|disks| disks.len() == 1);
+        disks.and_then(|disks| disks[0].as_str())
+    };
+    // The change needs all disks of the set, unless the pool went on without one.
+    let bad = match (one("stopped"), one("behind")) {
+        (Some(disk), None) => Some(format!("{disk} stopped working.")),
+        (None, Some(disk)) => Some(format!(
+            "{disk} missed saves, so {folders} can't use it now."
+        )),
+        _ => None,
+    };
+    if let Some(reason) = bad {
+        let first = "Shut the server down, take out only this disk and start again. Then continue without it";
+        let text = if r["prepared"] == true {
+            format!("{first}. The disk change then goes on. Offline until then: {folders}.")
+        } else {
+            format!("{first} and cancel the disk change. No files were changed.")
+        };
+        return ("resume-reshape", reason, text, effect);
+    }
+    if r["incomplete"] == true && r["prepared"] != true && r["canCancel"] == true {
+        return (
+            "resume-reshape",
+            format!("{what} {folders} can't go on, because a disk was left out of the pool."),
+            "Cancel it. No files were changed. Then you can replace the disk that was left out."
+                .into(),
+            effect,
+        );
+    }
     let failed = r["failed"] == true;
     let reason = if failed {
         format!("{what} {folders} has stopped because of a problem.")
@@ -7485,6 +7515,70 @@ fn a_missing_mirror_side_is_repaired_before_the_check() {
     v["inventory"]["fastMirrorStatus"][0] = json!({"mounted":true,"degraded":false});
     v["repair"] = after_failed_save(&v["inventory"]);
     assert_eq!(guidance(&v)["action"], "scrub");
+}
+
+#[test]
+fn a_paused_change_names_the_disk_that_stopped() {
+    let ask = |prepared: bool, stopped: Value| {
+        reshape_guidance(&json!({"change":"Grow","folders":["films"],"failed":true,
+            "prepared":prepared,"canCancel":!prepared,"stopped":stopped,"behind":[]}))
+    };
+    let (_, reason, text, _) = ask(false, json!(["X (1)"]));
+    assert_eq!(reason, "X (1) stopped working.");
+    assert!(text.contains("take out only this disk") && text.contains("cancel"));
+    assert!(ask(true, json!(["X (1)"])).2.contains("then goes on"));
+    // Without two disks the change can't go on either.
+    assert!(!ask(false, json!(["X (1)", "Y (2)"])).2.contains("take out"));
+}
+
+fn disk_name(m: &super::Member) -> String {
+    format!("{} ({})", m.disk.model.trim(), m.disk.serial)
+}
+
+/// A disk that stopped working stays in until a paused change is over, so the
+/// owner has to hear about it there. `removable` if the change can go on without
+/// it as well.
+fn name_stopped(recovery: &mut Value, names: &[String], removable: bool) {
+    let first = match recovery["action"].as_str() {
+        Some("resume" | "resume-cache-replace" | "resume-reshape") => "Finish",
+        Some("cancel") => "Cancel",
+        _ => return,
+    };
+    let (this, it) = match names.len() {
+        0 => return,
+        1 => ("this disk", "it"),
+        _ => ("these disks", "them"),
+    };
+    let or = if removable {
+        format!(
+            " If that doesn't work, shut the server down, take out only {this} and start again."
+        )
+    } else {
+        String::new()
+    };
+    recovery["reason"] = json!(format!("{} stopped working.", names.join(", ")));
+    recovery["prerequisite"] = json!(format!(
+        "{first} the interrupted change first, with {it} still connected. The pool then goes on without {it}.{or}"
+    ));
+}
+
+fn tell_stopped(s: &Store, id: &str, recovery: &mut Value) -> Result<()> {
+    let mut stopped = super::absence::stopped_meanwhile(&s.journal, id)?;
+    // The change of its own set names it already.
+    if let Some(job) = super::parity::reshape::pending_job(&s.journal, id)? {
+        stopped.retain(|disk| !job.uses(disk));
+    }
+    if stopped.is_empty() {
+        return Ok(());
+    }
+    let job = s.pending_job(id)?;
+    let removable = job.is_some_and(|job| job.outlives(stopped.iter().map(String::as_str)));
+    let head = s.history(id)?.head;
+    let disks = head.iter().flat_map(|head| &head.required);
+    let disks = disks.filter(|m| stopped.contains(&m.records_guid));
+    let names: Vec<_> = disks.map(disk_name).collect();
+    name_stopped(recovery, &names, removable);
+    Ok(())
 }
 
 fn guidance(v: &Value) -> Value {
@@ -8412,6 +8506,20 @@ impl Query for Status {
                     } else if let Some(job) = super::parity::reshape::pending_job(&s.journal, &id)?
                     {
                         value["reshape"] = super::parity::reshape::status(&id, &layout, &job);
+                        let mut unused = super::parity::reshape::unused(&id, &job);
+                        let stopped = super::absence::stopped_meanwhile(&s.journal, &id)?;
+                        for disk in stopped.into_iter().filter(|disk| job.uses(disk)) {
+                            unused.insert(disk, true);
+                        }
+                        let named = |failed: bool| {
+                            let disks = layout.members.iter();
+                            let disks = disks
+                                .filter(|m| unused.get(&m.records_guid) == Some(&failed))
+                                .map(disk_name);
+                            json!(disks.collect::<Vec<_>>())
+                        };
+                        value["reshape"]["stopped"] = named(true);
+                        value["reshape"]["behind"] = named(false);
                     } else if !layout.local.missing.is_empty()
                         || s.only_copy_behind(&id)?.is_some()
                         || !s.stopped_apart(&id)?.is_empty()
@@ -8472,6 +8580,9 @@ impl Query for Status {
                 status
             });
             item["recovery"] = guidance(&item);
+            if let Err(e) = tell_stopped(&s, &id, &mut item["recovery"]) {
+                tracing::warn!(pool = id, %e, "stopped disks not named");
+            }
             item["space"] = pool_space(&item);
             item["strayFiles"] = json!(super::activation::stray(&id));
             if item["recordState"] == "enrolled" {
