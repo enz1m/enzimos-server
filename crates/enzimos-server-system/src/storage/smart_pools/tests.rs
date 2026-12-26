@@ -1327,12 +1327,15 @@ fn a_folder_that_could_not_be_added_does_not_block_the_pool() {
     let j = s
         .begin_job(&base, &l, SmartFolderCreate, &digest(b"approved"), steps)
         .unwrap();
+    // A disk that stops meanwhile stays in, or the job could never go on.
+    assert!(jobs::any_open(&s.journal, &p).unwrap());
     let mut provider = FakeProvider {
         interrupt: true,
         ..Default::default()
     };
     assert!(s.execute(&j, &mut provider).is_err());
     s.discard_job(&j).unwrap();
+    assert!(!jobs::any_open(&s.journal, &p).unwrap());
     drop(s);
     let s = Store::fixture(dir.path(), false).unwrap();
     assert!(s.pending_job(&p).unwrap().is_none());

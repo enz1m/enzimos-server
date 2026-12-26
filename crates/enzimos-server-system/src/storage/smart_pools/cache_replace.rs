@@ -2,6 +2,7 @@
 //! kernel name, selects which copy of a RAID1 role may ever be opened.
 use super::{
     Layout, Member, RecordDisk, Result, Revision, Store, guard, invalid,
+    journal::Journal,
     linux::{command, mutate_pv},
     provision, require, ssd_tier as tier, unavailable,
 };
@@ -42,8 +43,11 @@ fn path(pool: &str) -> String {
     format!("pools/{pool}/cache-replace-job")
 }
 pub(super) fn pending(s: &Store, pool: &str) -> Result<Option<Job>> {
-    if s.journal.exists(&path(pool))? {
-        s.journal.single(&path(pool))
+    on_record(&s.journal, pool)
+}
+pub(super) fn on_record(j: &Journal, pool: &str) -> Result<Option<Job>> {
+    if j.exists(&path(pool))? {
+        j.single(&path(pool))
     } else {
         Ok(None)
     }

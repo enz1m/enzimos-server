@@ -234,8 +234,13 @@ pub(super) fn note_stopped(j: &Journal, pool: &str, disks: &BTreeSet<String>) ->
     Ok(())
 }
 
-/// Whether every folder keeps its files without these disks.
+/// Whether every folder keeps its files without these disks, and nothing else
+/// has to finish first. A loss during a paused change would close the pool, and
+/// the change could not go on.
 pub(super) fn can_leave(j: &Journal, pool: &str, disks: &BTreeSet<String>) -> Result<bool> {
+    if super::jobs::any_open(j, pool)? {
+        return Ok(false);
+    }
     let Some(layout) = known_layout(j, pool)? else {
         return Ok(false);
     };

@@ -1,6 +1,7 @@
 //! One active mutation per pool. Persist the exact reviewed input before
 //! the first side effect. A command exit status cannot advance the cursor.
 //! Every replay first checks the real provider postcondition.
+use super::journal::Journal;
 use super::records::{digest, encode};
 use super::{Folder, Layout, Result, Revision, Store, invalid, nonce, require};
 use crate::operation::valid_id;
@@ -463,6 +464,16 @@ impl Log {
 pub(super) fn path(pool: &str) -> String {
     format!("pools/{pool}/jobs.log")
 }
+
+/// Whether a change of this pool is running or paused. Needs no lock.
+pub(super) fn any_open(j: &Journal, pool: &str) -> Result<bool> {
+    let mut log = Log::default();
+    j.read_frames(&path(pool), |e| log.apply(pool, e))?;
+    Ok(log.active.is_some()
+        || super::cache_replace::on_record(j, pool)?.is_some()
+        || super::parity::reshape::pending_job(j, pool)?.is_some())
+}
+
 impl Store {
     pub(super) fn lost_target(&self, pool: &str, area: &str, member: &str) -> Result<Option<u64>> {
         Ok(self

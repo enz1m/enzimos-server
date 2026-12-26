@@ -2279,8 +2279,9 @@ pub(in super::super) fn observe_loss(
                 Err(e) => result = Err(e),
             }
         } else {
-            // The disk stays in for the other folders, and the owner decides.
-            tracing::warn!(pool, ?dropped, ?leaves, "files are only on a stopped disk");
+            // The disk stays in until the others can do without it, or the owner
+            // decides.
+            tracing::warn!(pool, ?dropped, ?leaves, "a stopped disk can't leave yet");
             guards.iter_mut().for_each(|s| s.dropped = None);
         }
     }
