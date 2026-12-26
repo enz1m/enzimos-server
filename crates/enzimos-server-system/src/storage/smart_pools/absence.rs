@@ -219,15 +219,17 @@ fn stopped_now() -> std::sync::MutexGuard<'static, BTreeMap<(String, String), St
 /// taken back.
 pub(super) fn note_stopped(j: &Journal, pool: &str, disks: &BTreeSet<String>) -> Result<()> {
     let mut all = stopped(j, pool)?;
+    // First, or `keep_stopped` would drop it from the record again.
+    let mut now = stopped_now();
+    for disk in disks {
+        now.entry((pool.to_owned(), disk.clone())).or_default();
+    }
+    drop(now);
     let before = all.len();
     all.extend(disks.iter().cloned());
     if all.len() != before {
         j.replace(&stopped_path(pool), &all)?;
         tracing::warn!(pool, ?disks, "disks stopped working");
-    }
-    let mut now = stopped_now();
-    for disk in disks {
-        now.entry((pool.to_owned(), disk.clone())).or_default();
     }
     Ok(())
 }

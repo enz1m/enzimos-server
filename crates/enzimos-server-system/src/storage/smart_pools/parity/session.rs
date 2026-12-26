@@ -337,11 +337,12 @@ pub(in super::super) fn prove(j: &Journal, pool: &str, id: &str) -> Result<()> {
         if stopped(j, pool, id)? {
             j.replace(&stopped_path(pool, id), &false)?;
         }
-        if j.exists(&lost_path(pool, id))? {
-            j.replace(&lost_path(pool, id), &Lost::default())?;
-        }
         j.replace(&rejoined(pool, id), &false)?;
         newest().remove(&(pool.into(), id.into()));
+    }
+    // Last, as it says why the set is unproven.
+    if !lost_first(j, pool, id)?.disks.is_empty() {
+        j.replace(&lost_path(pool, id), &Lost::default())?;
     }
     Ok(())
 }

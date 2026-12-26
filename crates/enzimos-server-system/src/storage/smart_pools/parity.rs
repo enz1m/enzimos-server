@@ -3148,7 +3148,11 @@ pub(super) fn dropped_out(
             let (mut headers, mut texts) = (Vec::new(), Vec::new());
             let slots = group.iter().enumerate().filter(|(_, m)| !m.absent.0);
             for ((slot, _), name) in slots.zip(&opened) {
-                let text = command("mdadm", &["--examine", &format!("/dev/mapper/{name}")])?;
+                let args = ["--examine", &format!("/dev/mapper/{name}")];
+                let out = crate::storage::silent::output(None, "mdadm", &args)
+                    .ok_or_else(|| unavailable("a disk doesn't answer"))?;
+                require(out.status.success(), "a parity member can't be read")?;
+                let text = String::from_utf8_lossy(&out.stdout).into_owned();
                 settled &= !text.contains("Recovery Offset") && !text.contains("Reshape");
                 headers.push((
                     slot,
