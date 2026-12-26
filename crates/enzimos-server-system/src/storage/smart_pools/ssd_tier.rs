@@ -3821,6 +3821,10 @@ fn stopped_sides_path(pool: &str) -> String {
 
 type StoppedSides = BTreeMap<String, BTreeSet<String>>;
 
+/// Sides that failed a moment ago, and since when.
+static FAILED_SIDES: std::sync::Mutex<FailedSides> = std::sync::Mutex::new(BTreeMap::new());
+type FailedSides = BTreeMap<(String, String), (BTreeSet<String>, std::time::Instant)>;
+
 /// The disks of mirror sides that failed while they were connected.
 pub(super) fn stopped_sides(pool: &str, journal: &super::journal::Journal) -> Result<StoppedSides> {
     let path = stopped_sides_path(pool);
@@ -3849,6 +3853,8 @@ pub(super) fn note_stopped_sides(pool: &str, journal: &super::journal::Journal) 
     // A new side that fails is on record with its rebuild.
     let rebuilt = replacement_job(pool, journal)?.map(|job| job.home_id);
     for (_, fm) in live_mirrors().into_iter().filter(|(p, _)| p == pool) {
+        let key = (pool.to_owned(), fm.home_id.clone());
+        let since = FAILED_SIDES.lock().map_err(unavailable)?.remove(&key);
         let sides = [&fm.ssd_side, &fm.hdd_side];
         if (now.get(&fm.home_id)).is_some_and(|disks| !sides.contains(&disks)) {
             now.remove(&fm.home_id);
@@ -3870,8 +3876,15 @@ pub(super) fn note_stopped_sides(pool: &str, journal: &super::journal::Journal) 
         };
         let map = fast_mirror_integrity_name(pool, &fm.home_id, side);
         let map = format!("/dev/mapper/{map}");
-        if md_calls_faulty(&md, &map)? && there(&map, fm.side(side)) {
-            now.insert(fm.home_id.clone(), fm.side(side).clone());
+        let disks = fm.side(side);
+        if md_calls_faulty(&md, &map)? && there(&map, disks) {
+            let since = since.filter(|(before, _)| before == disks);
+            let since = since.map_or_else(std::time::Instant::now, |(_, at)| at);
+            if since.elapsed() >= super::absence::UNPLUGGING {
+                now.insert(fm.home_id.clone(), disks.clone());
+            }
+            let mut failed = FAILED_SIDES.lock().map_err(unavailable)?;
+            failed.insert(key, (disks.clone(), since));
         }
     }
     if now != before {

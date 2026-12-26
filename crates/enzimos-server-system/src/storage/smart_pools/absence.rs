@@ -207,6 +207,10 @@ struct Stopped {
     unreadable: bool,
 }
 
+/// A disk that is being unplugged can fail a moment before the kernel removes it.
+/// Only one that is still connected after this time stopped working.
+pub(super) const UNPLUGGING: Duration = Duration::from_secs(3);
+
 /// Disks that md dropped while they were connected. A new start knows nothing
 /// of that and asks the owner.
 static STOPPED: Mutex<BTreeMap<(String, String), Stopped>> = Mutex::new(BTreeMap::new());
@@ -232,6 +236,11 @@ pub(super) fn note_stopped(j: &Journal, pool: &str, disks: &BTreeSet<String>) ->
         tracing::warn!(pool, ?disks, "disks stopped working");
     }
     Ok(())
+}
+
+/// Whether this disk was noted as stopped since the server was started.
+pub(super) fn noted(pool: &str, disk: &str) -> bool {
+    stopped_now().contains_key(&(pool.to_owned(), disk.to_owned()))
 }
 
 /// Whether every folder keeps its files without these disks, and nothing else

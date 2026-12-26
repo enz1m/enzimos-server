@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::smart_pools::absence;
 use crate::storage::smart_pools::app_folders::Still;
 use crate::storage::smart_pools::journal::{IntentMount, Journal};
 use crate::storage::smart_pools::media;
@@ -103,8 +104,9 @@ struct State {
     marked: bool,
     brief: bool,
     fits: bool,
-    /// A connected member that md dropped while the set was open with a proof.
-    dropped: Option<String>,
+    /// A connected member that md dropped while the set was open with a proof,
+    /// and since when.
+    dropped: Option<(String, Instant)>,
     /// When a proven set stopped saving while md still used every member. It
     /// can drop a failing one a moment later.
     whole: Option<Instant>,
@@ -674,6 +676,7 @@ impl State {
     fn interrupted(&self) -> bool {
         !self.began
             && self.admitted.is_none()
+            && self.dropped.is_none()
             && match self.paused {
                 Some(Pause::UncleanStop | Pause::CheckInterrupted) => true,
                 Some(Pause::Fault) => self.intact,
@@ -702,7 +705,9 @@ impl State {
         }
         if self.admitted.is_some() {
             let proven = self.admitted(j, pool, set);
-            self.dropped = dropped(pool, set).filter(|_| proven);
+            self.dropped = dropped(pool, set)
+                .filter(|_| proven)
+                .map(|m| (m, Instant::now()));
             let whole = proven && !fault && !self.checking && whole(pool, set);
             self.whole = whole.then(Instant::now);
             let why = if fault {
@@ -809,7 +814,7 @@ impl State {
             !super::super::damage::recorded(j, pool)?.contains(&set.fs_uuid),
             "errors on record",
         )?;
-        self.dropped = Some(member);
+        self.dropped = Some((member, Instant::now()));
         self.intact = true;
         self.write(j, pool, &set, false, true)
     }
@@ -2266,7 +2271,7 @@ pub(in super::super) fn observe_loss(
     };
     let mut lost = members
         .iter()
-        .filter(|m| !super::super::absence::attached(m))
+        .filter(|m| !absence::attached(m))
         .map(|m| m.records_guid.clone())
         .collect::<Vec<_>>();
     let mut result = Ok(());
@@ -2275,17 +2280,39 @@ pub(in super::super) fn observe_loss(
             tracing::warn!(pool, %e, "nothing proves that a stopped disk can go");
         }
     }
-    let dropped: BTreeSet<String> = guards
-        .iter()
-        .filter(|s| s.intact)
-        .filter_map(|s| s.dropped.clone())
-        .filter(|g| !lost.contains(g) && members.iter().any(|m| m.records_guid == *g))
-        .collect();
+    let mut dropped = BTreeSet::new();
+    for s in guards.iter_mut().filter(|s| s.intact) {
+        let Some((disk, since)) = s.dropped.clone() else {
+            continue;
+        };
+        if !members.iter().any(|m| m.records_guid == disk) {
+            continue;
+        }
+        if absence::noted(pool, &disk) {
+            if !lost.contains(&disk) {
+                dropped.insert(disk);
+            }
+            continue;
+        }
+        let set = s.set.as_ref().filter(|_| !lost.contains(&disk));
+        let failed = set.filter(|set| faulty(pool, set).is_some_and(|f| f.contains(&disk)));
+        let Some(set) = failed else {
+            s.dropped = None;
+            continue;
+        };
+        if !still_on_it(pool, set, &disk) {
+            // It was away for a moment, and is compared like any other disk.
+            s.dropped = None;
+            lost.push(disk);
+        } else if since.elapsed() >= absence::UNPLUGGING {
+            dropped.insert(disk);
+        }
+    }
     if !dropped.is_empty() {
         let all = dropped.iter().chain(&lost).cloned().collect();
-        let leaves = super::super::absence::can_leave(j, pool, &all);
+        let leaves = absence::can_leave(j, pool, &all);
         if leaves.as_ref().is_ok_and(|leaves| *leaves) {
-            match super::super::absence::note_stopped(j, pool, &dropped) {
+            match absence::note_stopped(j, pool, &dropped) {
                 Ok(()) => lost.extend(dropped),
                 Err(e) => result = Err(e),
             }

@@ -344,8 +344,19 @@ pub(crate) fn given_up(block: &Path) -> bool {
         return false;
     };
     ["device/state", "../device/state"].iter().any(|state| {
-        std::fs::read_to_string(block.join(state))
-            .is_ok_and(|s| matches!(s.trim(), "offline" | "transport-offline" | "dead"))
+        std::fs::read_to_string(block.join(state)).is_ok_and(|s| {
+            // The kernel still lists a disk while it takes it away.
+            matches!(
+                s.trim(),
+                "offline"
+                    | "transport-offline"
+                    | "dead"
+                    | "cancel"
+                    | "deleted"
+                    | "deleting"
+                    | "deleting (no IO)"
+            )
+        })
     })
 }
 
@@ -812,6 +823,9 @@ mod tests {
             ("live", false),
             ("resetting", false),
             ("dead", true),
+            ("cancel", true),
+            ("deleted", true),
+            ("deleting (no IO)", true),
         ] {
             std::fs::write(disk.join("device/state"), format!("{state}\n")).unwrap();
             assert_eq!((given_up(&disk), given_up(&part)), (gone, gone), "{state}");
