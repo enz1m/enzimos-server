@@ -123,7 +123,7 @@
         <Button disabled={busy} onclick={() => send("bring-again", { item: i.id })}>{t("backups-retry")}</Button>
       {:else if moving(i)}<span class="bar"><Meter label={nameOf(i)} value={job?.bytes ?? 0} max={job?.total || 1} /></span>
       {:else if i.state === "waits"}<span class="muted">{t("backups-item-waiting")}</span>
-      {:else if result(i)?.badCount}<span><Icon name="triangle-alert" size={16} />{t("vm-backup-incomplete")}</span>
+      {:else if result(i)?.badCount}<span class="incomplete"><Icon name="triangle-alert" size={16} />{t("vm-backup-incomplete")}</span>
       {:else}<span class="good"><Icon name={i.state === "back" ? "circle-check" : "check"} size={16} />{t(i.state === "back" ? "bring-item-back" : "bring-item-kept")}</span>{/if}
     {/snippet}
   </Row>
@@ -200,7 +200,7 @@
   h3:first-child { padding-top: 4px; }
   .tile { display: block; width: 24px; height: 24px; border-radius: 6px; }
   .bar { width: 150px; }
-  .good { display: inline-flex; align-items: center; gap: 6px; }
+  .incomplete, .good { display: inline-flex; align-items: center; gap: 6px; }
   .good > :global(.icon) { color: var(--enz-tone-success-fg); }
   .hand { margin: 0; padding: 10px; font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
   .muted { color: var(--enz-text-muted); }
