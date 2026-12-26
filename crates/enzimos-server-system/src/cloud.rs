@@ -463,10 +463,10 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
                 };
                 if req.plan.all {
                     (req.plan.sources, req.names) =
-                        everything::sources(&apps, &req, &sources, missed);
+                        everything::sources(&apps, &req, &sources, &missed);
                 }
                 if req.action == "backup" {
-                    req.resting = everything::resting(&apps, &req, &sources);
+                    req.resting = everything::resting(&apps, &req, &sources, &missed);
                 }
                 for s in &mut sources {
                     if req.plan.all && s.live.is_some() {

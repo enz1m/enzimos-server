@@ -27,7 +27,7 @@ pub(super) fn sources(
     apps: &Apps,
     req: &Request,
     found: &[Source],
-    missed: Vec<String>,
+    missed: &[String],
 ) -> (Vec<String>, HashMap<String, String>) {
     let state = apps.storage.workloads_checked().ok();
     let shares = state.iter().flat_map(|s| &s.shares);
@@ -39,7 +39,7 @@ pub(super) fn sources(
         .map(|s| format!("share:{}", s.name))
         .collect();
     let mut ids: BTreeSet<_> = found.iter().map(|s| s.id.clone()).collect();
-    ids.extend(missed);
+    ids.extend(missed.iter().cloned());
     ids.insert("config".into());
     ids.extend(shares.clone().map(|s| format!("share:{}", s.name)));
     ids.extend(
@@ -105,7 +105,12 @@ pub(super) fn sources(
 
 /// What the plan wants that is only out of reach because somebody has to unlock
 /// their pool after every restart. That is meant to be, so it is no failure.
-pub(super) fn resting(apps: &Apps, req: &Request, found: &[Source]) -> Vec<String> {
+pub(super) fn resting(
+    apps: &Apps,
+    req: &Request,
+    found: &[Source],
+    missed: &[String],
+) -> Vec<String> {
     let Ok(state) = apps.storage.workloads_checked() else {
         return Vec::new();
     };
@@ -135,7 +140,7 @@ pub(super) fn resting(apps: &Apps, req: &Request, found: &[Source]) -> Vec<Strin
     missing
         .filter(|id| match pool_of(id) {
             Some(pool) => locked(&pool),
-            None => only_locked && id.starts_with("vm:"),
+            None => only_locked && id.starts_with("vm:") && !missed.contains(id),
         })
         .cloned()
         .collect()
@@ -336,6 +341,33 @@ pub(super) fn expendable(groups: &Value) -> Option<Vec<String>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_unreadable_machine_is_not_waiting_for_another_pool_to_unlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = Apps {
+            state: dir.path().into(),
+            storage: storage::state::StateFiles::new(
+                dir.path().join("state"),
+                dir.path().join("runtime"),
+            ),
+        };
+        apps.storage
+            .update_runtime(|state| {
+                state
+                    .locked_pools
+                    .insert("vault".into(), "manual-unlock-required".into());
+                Ok(())
+            })
+            .unwrap();
+        let mut req = Request::default();
+        req.names.insert("pool:vault".into(), "vault".into());
+        req.plan.sources = vec!["vm:broken".into(), "vm:away".into()];
+        assert_eq!(
+            resting(&apps, &req, &[], &["vm:broken".into()]),
+            ["vm:away"]
+        );
+    }
 
     #[test]
     fn selections_with_contents_are_restorable_and_keep_pending_restores() {
