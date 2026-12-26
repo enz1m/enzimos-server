@@ -258,7 +258,7 @@ pub(crate) fn settle(apps: &Apps, item: &str) -> Result<()> {
     if !mark.fresh && !mark.running.is_empty() {
         let mut args = vec!["up", "--detach"];
         args.extend(mark.running.iter().map(String::as_str));
-        if runtime::compose(id, &apps.compose_file(id), &args).is_err() {
+        if runtime::backup_compose(id, &apps.compose_file(id), &args).is_err() {
             status.push_str(" Start the app again under Apps.");
         }
     }
@@ -291,7 +291,7 @@ fn settle_app(apps: &Apps, id: &str, mark: &mut Mark) -> Result<bool> {
     runtime::ensure_docker().map_err(reason)?;
     let compose = apps.compose_file(id);
     if compose.exists() {
-        runtime::compose(id, &compose, &["down", "--remove-orphans"]).map_err(reason)?;
+        runtime::backup_compose(id, &compose, &["down", "--remove-orphans"]).map_err(reason)?;
     }
     if mark.fresh && apps.dir(id).exists() {
         fs::remove_dir_all(apps.dir(id))?;

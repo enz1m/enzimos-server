@@ -179,7 +179,10 @@ pub(super) fn resume_paused(apps: &Apps, only: Option<&str>) {
             let services: Vec<String> = serde_json::from_slice(&fs::read(&path)?)?;
             if services.is_empty() {
                 // Its containers may be gone, or from the version before.
-                return match apps.start_checked(id) {
+                return match apps.ready_to_start(id)
+                    && runtime::backup_compose(id, &apps.compose_file(id), &["up", "--detach"])
+                        .is_ok()
+                {
                     true => Ok(()),
                     false => Err("It did not start".into()),
                 };
@@ -198,9 +201,9 @@ pub(super) fn resume_paused(apps: &Apps, only: Option<&str>) {
 fn start(apps: &Apps, id: &str, services: &[String]) -> Result<()> {
     let mut args = vec!["start"];
     args.extend(services.iter().map(String::as_str));
-    runtime::compose(id, &apps.compose_file(id), &args)
+    runtime::backup_compose(id, &apps.compose_file(id), &args)
         .map_err(|_| "Could not restart app. Check Apps")?;
-    let running = runtime::compose(
+    let running = runtime::backup_compose(
         id,
         &apps.compose_file(id),
         &["ps", "--services", "--status", "running"],
@@ -224,7 +227,7 @@ fn pause(apps: &Apps, id: &str, job: &Job) -> Result<(Vec<String>, Option<Paused
         }
     }
     let file = apps.compose_file(id);
-    let list = runtime::compose(id, &file, &["ps", "--services", "--status", "running"])
+    let list = runtime::backup_compose(id, &file, &["ps", "--services", "--status", "running"])
         .map_err(|_| "Cannot check app state")?;
     let running: Vec<String> = list.lines().map(String::from).collect();
     if running.is_empty() {
@@ -232,7 +235,7 @@ fn pause(apps: &Apps, id: &str, job: &Job) -> Result<(Vec<String>, Option<Paused
     }
     let note = Paused::note(apps, id, &running)?;
     job.halted.store(true, Relaxed);
-    if runtime::compose(id, &file, &["stop"]).is_err() {
+    if runtime::backup_compose(id, &file, &["stop"]).is_err() {
         // Let the next recovery pass retry instead of waiting for an
         // unresponsive daemon a second time under the change lock.
         note.retry();
@@ -549,7 +552,7 @@ pub(super) fn restore(
             if !running.is_empty() {
                 job.restart_allowed()?;
                 mounted(apps, pool, id)?;
-                runtime::compose(id, &apps.compose_file(id), &["up", "--detach"])
+                runtime::backup_compose(id, &apps.compose_file(id), &["up", "--detach"])
                     .map_err(|_| "Failed to restart the previous app")?;
             }
         }

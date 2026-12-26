@@ -35,6 +35,19 @@ pub const STOPPED: &str = "stopped";
 
 /// `docker compose` for an app's compose file.
 pub fn compose(id: &str, file: &Path, args: &[&str]) -> Result<String, Refusal> {
+    compose_with_limit(id, file, args, false)
+}
+
+pub(super) fn backup_compose(id: &str, file: &Path, args: &[&str]) -> Result<String, Refusal> {
+    compose_with_limit(id, file, args, true)
+}
+
+fn compose_with_limit(
+    id: &str,
+    file: &Path,
+    args: &[&str],
+    backup: bool,
+) -> Result<String, Refusal> {
     if let Some("up" | "start" | "restart") = args.first().copied()
         && let Some(state) = file.ancestors().nth(3)
     {
@@ -47,14 +60,18 @@ pub fn compose(id: &str, file: &Path, args: &[&str]) -> Result<String, Refusal> 
     }
     let project = project(id);
     let file = file.to_string_lossy();
-    // Bound the whole Compose process group, including the plugin. A normal
-    // stop can take 150 seconds. Image transfers have their own policy.
-    let mut all = match args.first().copied() {
-        Some("stop" | "start" | "restart" | "up") => vec!["--kill-after=5s", "180s", "docker"],
-        Some("ps") => vec!["--kill-after=5s", "15s", "docker"],
-        _ => Vec::new(),
+    // Dependent services can stop in sequence, each taking the full grace
+    // period. Ordinary starts may also wait for a database migration.
+    let limit = match args.first().copied() {
+        Some("stop" | "down") => Some(if backup { "330s" } else { "10m" }),
+        Some("up" | "start" | "restart") => Some(if backup { "180s" } else { "30m" }),
+        Some("ps") => Some("15s"),
+        _ => None,
     };
-    let command = if all.is_empty() { "docker" } else { "timeout" };
+    let (command, mut all) = match limit {
+        Some(limit) => ("timeout", vec!["--kill-after=5s", limit, "docker"]),
+        None => ("docker", Vec::new()),
+    };
     all.extend([
         "compose",
         "--project-name",

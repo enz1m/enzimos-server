@@ -259,13 +259,18 @@ impl Apps {
     }
 
     pub fn start_checked(&self, id: &str) -> bool {
+        self.ready_to_start(id)
+            && runtime::compose(id, &self.compose_file(id), &["up", "--detach"]).is_ok()
+    }
+
+    pub(super) fn ready_to_start(&self, id: &str) -> bool {
         self.read(id).is_some_and(|(app, _)| {
             mounted_exactly(&self.storage, &app.dataset, &app.data_path)
                 && Self::docker_root().is_some()
                 && docker_storage(self, &app.pool).is_ok()
                 && runtime::ensure_docker().is_ok()
                 && super::backup::settle(self, &format!("app:{id}")).is_ok()
-                && self.start(id)
+                && self.storage.require_open(&app.dataset).is_ok()
         })
     }
 
