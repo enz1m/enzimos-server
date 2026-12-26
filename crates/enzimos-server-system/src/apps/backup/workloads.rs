@@ -187,7 +187,7 @@ pub(super) fn resume_paused(apps: &Apps, only: Option<&str>) {
                     false => Err("It did not start".into()),
                 };
             }
-            runtime::ensure_docker().map_err(reason)?;
+            runtime::start_docker("60s").map_err(reason)?;
             start(apps, id, &services)
         })();
         if let Err(e) = result {

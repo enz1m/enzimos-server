@@ -288,7 +288,7 @@ fn settle_app(apps: &Apps, id: &str, mark: &mut Mark) -> Result<bool> {
         return Ok(true);
     }
     docker_storage(apps, &mark.pool).map_err(reason)?;
-    runtime::ensure_docker().map_err(reason)?;
+    runtime::start_docker("60s").map_err(reason)?;
     let compose = apps.compose_file(id);
     if compose.exists() {
         runtime::backup_compose(id, &compose, &["down", "--remove-orphans"]).map_err(reason)?;

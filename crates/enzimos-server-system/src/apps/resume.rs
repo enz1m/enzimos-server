@@ -205,11 +205,15 @@ impl Apps {
             }
             let file = self.compose_file(id);
             let services: Vec<String> = template.services.keys().cloned().collect();
-            let up = if mounts::missed_by(&runtime::project(id)) {
-                runtime::backup_compose(id, &file, &["restart"]).is_ok()
-            } else {
-                runtime::status(id, &file, &services) == runtime::Status::Running
-                    || self.start_checked(id)
+            let missed = || mounts::missed_by(&runtime::project(id));
+            let docker = runtime::start_docker("60s").is_ok();
+            let up = match docker.then(missed).flatten() {
+                Some(true) => runtime::backup_compose(id, &file, &["restart"]).is_ok(),
+                Some(false) => {
+                    runtime::status(id, &file, &services) == runtime::Status::Running
+                        || self.start_checked(id)
+                }
+                None => false,
             };
             if !up {
                 tracing::warn!(id, "app not started again");

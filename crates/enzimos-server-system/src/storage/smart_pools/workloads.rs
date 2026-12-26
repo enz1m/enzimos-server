@@ -940,15 +940,20 @@ fn withdraw(dir: &str, backup: bool) -> Result<()> {
             }
         }
     } else if Path::new("/run/docker.sock").exists() {
-        let ids = command("docker", &["ps", "-q"])?;
+        // Other changes wait meanwhile, also for a Docker that hangs.
+        let docker = |args: &[&str]| {
+            let limit = ["--kill-after=1s", "15s", "docker"];
+            command("timeout", &[&limit, args].concat())
+        };
+        let ids = docker(&["ps", "-q"])?;
         for id in ids
             .lines()
             .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()))
         {
-            if command("docker", &["inspect", "--format", "{{json .Mounts}}", id])?
+            if docker(&["inspect", "--format", "{{json .Mounts}}", id])?
                 .contains(&format!("{dir}/"))
             {
-                command("docker", &["stop", "-t", "2", id])?;
+                docker(&["stop", "-t", "2", id])?;
             }
         }
     }

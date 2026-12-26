@@ -506,28 +506,40 @@ fn used_by(p: &Profile) -> Result<Option<String>> {
     Ok(None)
 }
 /// Whether a running container of a Compose project started before the mount
-/// it uses was there. It has the empty folder until it is restarted.
-pub(crate) fn missed_by(project: &str) -> bool {
-    let Ok(own) = fs::read_to_string("/proc/self/mountinfo") else {
-        return false;
+/// it uses was there. It has the empty folder until it is restarted. `None`
+/// when Docker doesn't answer in time.
+pub(crate) fn missed_by(project: &str) -> Option<bool> {
+    let docker = |args: &[&str]| {
+        let limit = ["--kill-after=1s", "15s", "docker"];
+        try_run("timeout", &[&limit, args].concat())
     };
+    let own = fs::read_to_string("/proc/self/mountinfo").ok()?;
     let filter = format!("label=com.docker.compose.project={project}");
-    let ids = try_run("docker", &["ps", "--quiet", "--no-trunc", "--filter", &filter]);
-    let format = "{{.State.Pid}}{{range .Mounts}}\n{{.Source}}{{end}}";
-    ids.unwrap_or_default().split_whitespace().any(|id| {
-        let Some(out) = try_run("docker", &["inspect", "--format", format, id]) else {
-            return false;
-        };
-        let mut lines = out.trim().lines();
-        let pid = lines.next().unwrap_or_default();
+    let ids = docker(&["ps", "--quiet", "--no-trunc", "--filter", &filter])?;
+    let ids: Vec<_> = ids.split_whitespace().collect();
+    if ids.is_empty() {
+        return Some(false);
+    }
+    let format = "{{.State.Pid}}{{range .Mounts}}\t{{.Source}}{{end}}";
+    let shown = docker(&[&["inspect", "--format", format], ids.as_slice()].concat())?;
+    Some(shown.lines().any(|line| {
+        let mut parts = line.split('\t');
+        let pid = parts.next().unwrap_or_default();
         let Ok(inside) = fs::read_to_string(format!("/proc/{pid}/mountinfo")) else {
             return false;
         };
-        lines
-            .filter_map(|source| Path::new(source).strip_prefix(ROOT).ok()?.iter().next()?.to_str())
+        parts
+            .filter_map(|source| {
+                Path::new(source)
+                    .strip_prefix(ROOT)
+                    .ok()?
+                    .iter()
+                    .next()?
+                    .to_str()
+            })
             .filter_map(|name| device(&own, &format!("{ROOT}/{name}")))
             .any(|device| !holds(&inside, device))
-    })
+    }))
 }
 fn now() -> u64 {
     std::time::SystemTime::now()
