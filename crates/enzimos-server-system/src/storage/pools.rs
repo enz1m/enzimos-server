@@ -350,6 +350,7 @@ impl Provider for PoolCreate {
             .map_err(|_| Refusal("request-invalid", "disks is a list of disk ids".into()))?;
         let inventory = inventory::gather(&durable)?;
         let disks = select_empty(&ids, &inventory)?;
+        crate::vms::check_new_disks(&self.state, ids.iter().map(String::as_str))?;
         let sizes: Vec<u64> = disks.iter().map(|d| d.size_bytes).collect();
         let capacity = capacity(kind, layout, &sizes)?;
         let encrypted = params["encrypted"] == true;
@@ -385,7 +386,7 @@ impl Provider for PoolCreate {
             "name": name,
             "layout": layout,
             "path": format!("{POOL_ROOT}/{name}"),
-            "capacityBytes": capacity,
+            "vmPoolWarning":durable.vm_warning()?,"capacityBytes": capacity,
             "usedPerDiskBytes": uneven(kind, &sizes),
             "contents": super::erase::review(&disks)?,
             "disks": disks,
@@ -419,6 +420,8 @@ fn create_pool(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Resul
     check_name_free(&durable, &name)?;
     let inventory = inventory::gather(&durable)?;
     check_identities(&disks, &inventory)?;
+    durable.check_vm_warning(&plan["vmPoolWarning"])?;
+    crate::vms::check_new_disks(state, disks.iter().map(|d| d.id.as_str()))?;
     let encrypted = plan["encrypted"] == true;
     let tpm_auto_unlock = plan["tpmAutoUnlock"] == true;
     if encrypted {

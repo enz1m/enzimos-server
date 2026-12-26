@@ -1370,6 +1370,16 @@ impl Provider for ArrayParitySet {
         let present = parity_choice(array, &inventory, chosen)?;
         super::burnin::guard([(present.disk.id.as_str(), present.by_id.as_str())])?;
         durable.refuse_vm_disk(present)?;
+        let warning = if array
+            .parity_disk
+            .as_ref()
+            .is_some_and(|d| d.id == present.disk.id)
+        {
+            None
+        } else {
+            crate::vms::refuse_vm_erase(&self.state, &present.disk.id)?;
+            durable.vm_warning()?
+        };
         room_for_parity(
             array,
             present.disk.size_bytes,
@@ -1381,6 +1391,7 @@ impl Provider for ArrayParitySet {
             "disks": [super::import::import_disk(present)],
             "contents": super::erase::review(&[super::pools::PlannedDisk::of(present)])?,
             "stepIds": ["parity-erase", "parity-format", "parity-config", "parity-sync"],
+            "vmPoolWarning":warning,
             "erases": "parity",
             "oldParity": array.parity_disk.as_ref().is_some_and(|d| d.id == present.disk.id),
             "encrypted": encrypted(array),
@@ -1460,6 +1471,14 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
     let present = parity_choice(&array, &inventory, Some(&planned[0].id))?;
     super::burnin::guard([(planned[0].id.as_str(), planned[0].by_id.as_str())])?;
     durable.refuse_vm_disk(present)?;
+    if array
+        .parity_disk
+        .as_ref()
+        .is_none_or(|d| d.id != present.disk.id)
+    {
+        durable.check_vm_warning(&plan["vmPoolWarning"])?;
+        crate::vms::refuse_vm_erase(state, &present.disk.id)?;
+    }
     let passphrase = held_passphrase(&array, plan)?;
     let block_size = array_block_size(&array.disks)?;
     progress("erasing");

@@ -116,6 +116,7 @@ impl Create {
         )?;
         let disks =
             pools::select_empty(&self.disks, &inventory::gather_with(&durable, Some(store))?)?;
+        crate::vms::check_new_disks(state, self.disks.iter().map(String::as_str))?;
         let contents = erase::review(&disks)?;
         let mut members = Vec::new();
         for disk in disks {
@@ -154,7 +155,7 @@ impl Create {
             m.vg_uuid.clear();
         }
         Ok(
-            json!({"request":self,"members":members,"contents":contents,"area":area,"legs":legs,"erases":"Everything on the selected disks will be erased."}),
+            json!({"vmPoolWarning":durable.vm_warning()?,"request":self,"members":members,"contents":contents,"area":area,"legs":legs,"erases":"Everything on the selected disks will be erased."}),
         )
     }
 }
@@ -340,6 +341,8 @@ impl Store {
         let area: Area = serde_json::from_value(plan["area"].clone()).map_err(invalid)?;
         let disks = members.iter().map(|m| m.disk.clone()).collect::<Vec<_>>();
         let durable = state.durable_checked()?;
+        durable.check_vm_warning(&plan["vmPoolWarning"])?;
+        crate::vms::check_new_disks(state, disks.iter().map(|d| d.id.as_str()))?;
         require(
             valid_name(&req.name)
                 && !durable.pools.iter().any(|p| p.name == req.name)
@@ -893,6 +896,12 @@ fn a_disk_that_can_hold_the_newest_files_is_never_erased() {
     assert!(needed(&l));
 }
 
+fn still_owned(l: &Layout, id: &str) -> bool {
+    l.retired
+        .iter()
+        .any(|m| m.disk.id == id && super::topology::member_in_use(l, &m.records_guid))
+}
+
 pub(super) fn reserve(
     store: &Store,
     state: &StateFiles,
@@ -940,6 +949,12 @@ pub(super) fn reserve(
                 d.role = enzimos_server_protocol::DiskRole::Empty;
             }
         }
+        let warning = if still_owned(l, id) {
+            None
+        } else {
+            crate::vms::refuse_vm_erase(state, id)?;
+            durable.vm_warning()?
+        };
         let may_hold_copies = super::parity::rebuild::worth_keeping(&store.journal, pool, l)?
             .iter()
             .any(|m| m.disk.id == id);
@@ -951,7 +966,7 @@ pub(super) fn reserve(
             "confirm the new disk serial",
         )?;
         return Ok(
-            json!({"encrypted":l.members[0].luks.is_some(),"disk":disks[0],"contents":erase::review(&disks)?,"erases":true,"mayHoldCopies":may_hold_copies}),
+            json!({"vmPoolWarning":warning,"encrypted":l.members[0].luks.is_some(),"disk":disks[0],"contents":erase::review(&disks)?,"erases":true,"mayHoldCopies":may_hold_copies}),
         );
     }
     let preset: SmartPreset = serde_json::from_value(p["preset"].clone()).map_err(invalid)?;
@@ -1072,7 +1087,7 @@ pub(super) fn allocation(kind: &str, res: &Value) -> Result<(SmartOperation, Ste
     }
 }
 struct Allocation<'a> {
-    permission: Option<&'a Value>,
+    permission: Option<(&'a StateFiles, &'a Value)>,
     verified: bool,
 }
 fn enrolled(pool: &str, m: &Member) -> Result<Member> {
@@ -1121,7 +1136,7 @@ impl Provider for Allocation<'_> {
                 self.verified = true;
             }
             Step::NewDisk { member } => {
-                let plan = self
+                let (state, plan) = self
                     .permission
                     .take()
                     .ok_or_else(|| invalid("erase cannot be retried"))?;
@@ -1169,6 +1184,18 @@ impl Provider for Allocation<'_> {
                         "The disk no longer matches the pool's records or cannot be read. It was not erased.",
                     )?;
                 }
+                let durable = state.durable_checked()?;
+                if !still_owned(&j.layout, &m.disk.id) {
+                    durable.check_vm_warning(&plan["vmPoolWarning"])?;
+                    crate::vms::refuse_vm_erase(state, &m.disk.id)?;
+                }
+                let disks = inventory::gather_with(&durable, Some(store))?;
+                require(
+                    disks.iter().any(|d| {
+                        d.disk.id == m.disk.id && !d.identity_shared && !durable.is_given_to_vm(d)
+                    }),
+                    "The disk is unavailable or belongs to a virtual machine.",
+                )?;
                 let held = erase::erase_held(&m.disk, &reviewed)?;
                 erase::handoff(&[held], || {
                     command(
@@ -1188,7 +1215,11 @@ impl Provider for Allocation<'_> {
     }
 }
 impl Store {
-    pub(super) fn run_allocation(&mut self, j: &Job, permission: Option<&Value>) -> Result<()> {
+    pub(super) fn run_allocation(
+        &mut self,
+        j: &Job,
+        permission: Option<(&StateFiles, &Value)>,
+    ) -> Result<()> {
         require(
             matches!(self.reconcile(&j.pool)?,super::Assembly::Fenced(ref id) if id==&j.id),
             "allocation not fenced",

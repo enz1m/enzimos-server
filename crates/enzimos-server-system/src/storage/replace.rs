@@ -296,7 +296,14 @@ impl Provider for DiskReplace {
             true => params[key].clone(),
             false => Value::Null,
         };
+        let warning = if new.role == DiskRole::Empty {
+            crate::vms::refuse_vm_erase(&self.state, new_id)?;
+            durable.vm_warning()?
+        } else {
+            None
+        };
         Ok(json!({
+            "vmPoolWarning": warning,
             "pool": pool_name,
             "kind": pool.kind,
             "old": {
@@ -489,7 +496,18 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
     super::burnin::guard([(new.id.as_str(), new.by_id.as_str())])?;
     // The new disk must still be the empty disk that was reviewed.
     match inventory.iter().find(|d| d.disk.id == new.id) {
-        Some(d) if can_take(&d.role, &pool_name) && !d.identity_shared => {}
+        Some(d) if can_take(&d.role, &pool_name) && !d.identity_shared => {
+            if durable.is_given_to_vm(d) {
+                return Err(Refusal(
+                    "disk-not-empty",
+                    "This disk belongs to a virtual machine.".into(),
+                ));
+            }
+            if d.role == DiskRole::Empty {
+                durable.check_vm_warning(&plan["vmPoolWarning"])?;
+                crate::vms::refuse_vm_erase(state, &new.id)?;
+            }
+        }
         _ => {
             return Err(Refusal(
                 "plan-stale",

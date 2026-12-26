@@ -917,7 +917,7 @@ impl Operation {
             let reservation =
                 super::provision::reserve(s, &self.state, id, &layout, params, self.kind)?;
             return Ok(
-                json!({"params":params,"revision":revision,"layout":layout,"operation":self.kind,"reservation":reservation}),
+                json!({"params":params,"revision":revision,"layout":layout,"operation":self.kind,"vmPoolWarning":reservation["vmPoolWarning"],"reservation":reservation}),
             );
         }
         if self.kind == "smart-pool-grow" {
@@ -2843,7 +2843,7 @@ impl Operation {
                 }
                 let (op, step) = super::provision::allocation(self.kind, &plan["reservation"])?;
                 let j = s.begin_job(&base, &layout, op, &digest, vec![step])?;
-                if let Err(e) = s.run_allocation(&j, Some(&plan["reservation"])) {
+                if let Err(e) = s.run_allocation(&j, Some((&self.state, &plan["reservation"]))) {
                     s.rollback_enrollment(id)?;
                     return Err(e);
                 }

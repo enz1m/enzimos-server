@@ -1152,15 +1152,25 @@ fn storage_use(
 
 /// Erase needs a complete inventory. Pool repairs still use readable VMs only.
 pub(crate) fn refuse_vm_erase(storage: &StateFiles, id: &str) -> Result<(), Refusal> {
+    check_new_disks(storage, [id])
+}
+
+pub(crate) fn check_new_disks<'a>(
+    storage: &StateFiles,
+    ids: impl IntoIterator<Item = &'a str>,
+) -> Result<(), Refusal> {
     let mut error = None;
     let configs = Vms::system(storage.clone()).scan_configs(|_, why| error = Some(why));
-    check_erase_scan(id, configs, error)
+    for id in ids {
+        check_erase_scan(id, &configs, error.as_deref())?;
+    }
+    Ok(())
 }
 
 fn check_erase_scan(
     id: &str,
-    configs: Vec<(VmConfig, VmPaths)>,
-    error: Option<String>,
+    configs: &[(VmConfig, VmPaths)],
+    error: Option<&str>,
 ) -> Result<(), Refusal> {
     if let Some(why) = error {
         return Err(Refusal(
@@ -1267,11 +1277,11 @@ mod tests {
 
     #[test]
     fn unreadable_vm_is_not_an_empty_disk_list() {
-        let result = check_erase_scan("wwn-1", vec![], Some("VM desk on pool fast".into()));
+        let result = check_erase_scan("wwn-1", &[], Some("VM desk on pool fast"));
         assert!(
             matches!(result, Err(Refusal("vm-unreadable", why)) if why.contains("desk") && why.contains("fast"))
         );
-        assert!(check_erase_scan("wwn-1", vec![], None).is_ok());
+        assert!(check_erase_scan("wwn-1", &[], None).is_ok());
     }
 
     #[test]

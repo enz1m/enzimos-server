@@ -490,7 +490,9 @@
       changeFiles?.scrollIntoView({ block: "nearest" });
     }
   }
-  const agreed = $derived(planned?.op.needsPassword ? !!password : agree);
+  let acceptedFor = $state("");
+  const warning = $derived((planned?.op.plan as {vmPoolWarning?: string} | undefined)?.vmPoolWarning);
+  const agreed = $derived((!warning || acceptedFor === planned?.op.id) && (planned?.op.needsPassword ? !!password : agree));
   async function run() {
     if (!planned || !agreed || busy || invalid || submitted || !available) return;
     busy = true;
@@ -507,7 +509,7 @@
       review(op, req, p, disks, accounts);
       remember(op.id, preset);
       let refused: unknown;
-      const reply = api.submit(op.id, op.planSha256, password || undefined).catch((e) => (refused = e));
+      const reply = api.submit(op.id, op.planSha256, password || undefined, warning || undefined).catch((e) => (refused = e));
       if (op.needsPassword) {
         await reply;
         if (refused instanceof ApiFailure && (refused.status === 403 || refused.status === 429)) {
@@ -1023,6 +1025,9 @@
       {/if}
     {/if}
   </div>
+  {#if planned && warning}
+    <label class="choice approval"><input type="checkbox" checked={acceptedFor === planned.op.id} onchange={(e) => acceptedFor = e.currentTarget.checked ? planned!.op.id : ""} />{warning}</label>
+  {/if}
   {#if planned?.op.needsPassword}
     <TextField label={t("server-password")} type="password" autocomplete="current-password" bind:value={password} />
   {:else if planned}
