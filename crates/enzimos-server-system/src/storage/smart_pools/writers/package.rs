@@ -9,7 +9,7 @@ const SMB: &str = "/usr/bin/smbd";
 const BASE: &str = "/usr/lib/samba/libsmbd-base-private-samba.so";
 const FILTER: &str = "/usr/lib/samba/vfs/enzim_smart.so";
 const DIGEST: &str = "45dedbc151a7fbe053eb2d193d078b2ec189d5051a5fa30def3ce7a7012e9ce2";
-const PIN: &str = "samba 2:4.25.4-1\nsmbclient 2:4.25.4-1\nenzimos-smart-vfs 4.25.4-5\n";
+const PIN: &str = "samba 2:4.25.4-1\nsmbclient 2:4.25.4-1\nenzimos-smart-vfs 4.25.4-6\n";
 
 #[derive(PartialEq, Eq)]
 struct FileId(u64, u64, i64, i64);

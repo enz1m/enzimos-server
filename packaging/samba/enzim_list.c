@@ -137,6 +137,21 @@ static int list_openat(vfs_handle_struct *handle, const files_struct *dirfsp,
     bool listed = dirfsp->dptr != NULL && fsp->fsp_flags.is_pathref && named != NULL &&
                   dirfsp == folder && strcmp(named->d_name, name->base_name) == 0;
     int fd = SMB_VFS_NEXT_OPENAT(handle, dirfsp, name, fsp, how);
+    /* Samba opens the folder of a file this way. It reports every error but
+     * EACCES as a missing path, and a client then deletes its own copy. */
+    if (fd < 0 && (how->flags & O_PATH) && !fsp->fsp_flags.is_pathref) {
+        switch (errno) {
+        case ENOENT:
+        case ENOTDIR:
+        case ELOOP:
+        case ENAMETOOLONG:
+        case EINVAL:
+        case ENOSYS:
+            break;
+        default:
+            errno = EACCES;
+        }
+    }
     /* Samba goes on to look at it, except if there is none. */
     entry = listed && (fd >= 0 || errno != ENOENT) ? fsp : NULL;
     return fd;

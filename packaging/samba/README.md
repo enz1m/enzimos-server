@@ -18,6 +18,8 @@ mirrors the folder then deletes its own copies. The module lists such an entry
 with its name and type, and refuses a folder whose names cannot all be read.
 It stands first in `vfs objects`, because Samba also leaves out a file for
 which `fruit` finds no data.
+Samba also reports a file as missing if it cannot open the file's folder; the
+module turns that into an access error.
 Stock Samba 4.25.4 needs talloc 2.6.0 without saying so in its package, so
 the module package asks for it.
 
