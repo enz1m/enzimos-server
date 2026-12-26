@@ -54,6 +54,11 @@ export function filesOnDisks(i: Inventory | null | undefined, area: string): boo
 }
 /** The ending of the text about a folder that can't be opened, by what is known about its files. */
 const closedText = (known: boolean | null) => (known ? "" : known === false ? "-parts" : "-unknown");
+export function waitingForReplacement(i: Inventory | null | undefined, area: string) {
+  const set = i?.paritySets?.find((p) => p.fs_uuid === area);
+  return !set || parityGroups(i, set).some((g) => g.missing > 0 && !g.filling);
+}
+
 export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: Text): string | null => {
   const readable = !i || folderLayout(i, folder.area).readable;
   const copy = i && readable ? [t("smart-hold-copy")] : [];
@@ -74,7 +79,7 @@ export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: 
     case "unreadable":
       return t("smart-hold-unreadable");
     case "needsRepair":
-      return [t("smart-hold-repair"), ...copy].join(" ");
+      return [t(waitingForReplacement(i, folder.area) ? "smart-hold-repair" : "smart-hold-review"), ...copy].join(" ");
     case "checkFailed":
       return t("smart-hold-check-failed");
     case "checking":

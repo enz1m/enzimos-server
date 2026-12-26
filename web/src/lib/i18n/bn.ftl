@@ -6086,3 +6086,4 @@ sandbox-error-key-invalid = এটি কোনো পাবলিক SSH কী
 sandbox-error-key-weak = এই RSA কী খুব ছোট। কমপক্ষে 2048 বিট দরকার।
 sandbox-error-too-many-keys = এই স্যান্ডবক্সে আর কী যোগ করা যাবে না। আগে একটি সরান।
 pool-disk-silent = একটি ডিস্ক সাড়া দিচ্ছে না
+smart-hold-review = সংরক্ষণ বন্ধ আছে। বিস্তারিত জানতে পুল দেখুন।

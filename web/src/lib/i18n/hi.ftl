@@ -6103,3 +6103,4 @@ sandbox-error-key-invalid = यह सार्वजनिक SSH कुंज�
 sandbox-error-key-weak = यह RSA कुंजी बहुत छोटी है। कम से कम 2048 बिट चाहिए।
 sandbox-error-too-many-keys = इस सैंडबॉक्स में और कुंजियाँ नहीं जोड़ी जा सकतीं। पहले एक हटाएँ।
 pool-disk-silent = एक डिस्क जवाब नहीं दे रही है
+smart-hold-review = फ़ाइलें सहेजना रुका हुआ है। जानकारी के लिए पूल देखें।

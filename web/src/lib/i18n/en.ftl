@@ -6192,3 +6192,4 @@ sandbox-error-key-invalid = This isn’t a public SSH key. Paste the one line of
 sandbox-error-key-weak = This RSA key is too short. It needs at least 2048 bits.
 sandbox-error-too-many-keys = This sandbox can’t have more keys. Remove one first.
 pool-disk-silent = A disk isn’t responding
+smart-hold-review = Saving is paused. See Pools for details.

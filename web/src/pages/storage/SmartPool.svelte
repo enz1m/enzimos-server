@@ -52,6 +52,7 @@
     ready,
     diskNames,
     holdMessage,
+    waitingForReplacement,
     mirrorWaits,
     newestWaiting,
     oldDisk,
@@ -120,7 +121,7 @@
   const shut = $derived(closedFolders(pool));
   const shutFiles = $derived(folders.filter((f) => shut.includes(f.name)).map((f) => ({ name: f.name, there: filesOnDisks(i, f.area) })));
   const partly = $derived(shutFiles.filter((f) => f.there === false).map((f) => f.name));
-  const held = $derived(folders.filter((f) => f.editingHold === "needsRepair").map((f) => f.name));
+  const held = $derived(folders.filter((f) => f.editingHold === "needsRepair" && waitingForReplacement(i, f.area)).map((f) => f.name));
   const checked = $derived(folders.filter((f) => f.editingHold === "checking").map((f) => f.name));
   const givenUp = $derived(disksGivenUp(pool));
   const live = $derived(pool.decision?.review?.requiresOffline === false);
