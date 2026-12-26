@@ -384,7 +384,30 @@ impl Target {
                 && fs::symlink_metadata(&path)
                     .is_ok_and(|m| m.dev() == meta.dev() && m.ino() == meta.ino())
             {
-                fs::remove_file(path)?;
+                // A share writer can exchange the name. Check again in a
+                // private directory before unlinking, never overwrite a replacement.
+                use rustix::fs::{CWD, RenameFlags, renameat_with};
+                let private = tempfile::Builder::new()
+                    .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                    .tempdir_in(self.dir())?
+                    .keep();
+                let held = crate::safe_fs::open_dir_beneath(
+                    &self.0.try_clone()?.into(),
+                    Path::new(private.file_name().unwrap()),
+                )?;
+                let here = PathBuf::from(format!("/proc/self/fd/{}/archive", held.as_raw_fd()));
+                let owner = rustix::fs::fstat(&held)?;
+                if owner.st_uid != meta.uid() || owner.st_mode & 0o777 != 0o700 {
+                    return Err("Cannot secure unfinished archive".into());
+                }
+                renameat_with(CWD, &path, CWD, &here, RenameFlags::NOREPLACE)?;
+                let now = fs::symlink_metadata(&here)?;
+                if now.dev() == meta.dev() && now.ino() == meta.ino() {
+                    fs::remove_file(here)?;
+                } else {
+                    renameat_with(CWD, &here, CWD, &path, RenameFlags::NOREPLACE)?;
+                }
+                let _ = fs::remove_dir(private);
             }
         }
         Ok(())
