@@ -2088,7 +2088,19 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
             let marked = past_locks(job, p, dir, || {
                 let mut tag = repository(p, dir)?;
                 tag.args(["tag", "--set", &marks, &id]);
-                execute(job, tag, "retention", None)
+                execute(job, tag, "retention", None)?;
+                // Tagging can succeed without changing a snapshot. A rewrite
+                // gives it a new ID and records the original one.
+                let mut check = repository(p, dir)?;
+                check.args(["--json", "snapshots", "--host", &p.series, "--tag", &marks]);
+                let copies: Vec<Value> =
+                    serde_json::from_slice(&execute(job, check, "thinning", None)?)
+                        .map_err(|_| FAILED)?;
+                copies
+                    .iter()
+                    .any(|copy| copy["id"] == id || copy["original"] == id)
+                    .then_some(())
+                    .ok_or(FAILED)
             });
             // Without the marks, restore cannot find the saved definitions.
             marked?;
