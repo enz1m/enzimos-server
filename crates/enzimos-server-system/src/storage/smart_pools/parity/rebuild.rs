@@ -615,24 +615,27 @@ fn away(places: &BTreeMap<String, Option<usize>>, members: &[ParityMember], exce
 
 /// Why the parity storage on a lost disk can't be rebuilt yet.
 pub(in super::super) fn refusal(l: &Layout, source: &str) -> Option<&'static str> {
-    affected(l, source).into_iter().find_map(|set| {
-        if set.state != ParitySetState::Ready {
-            return Some(
-                "The parity storage reported damage. Copy the files you can still open to another place first.",
-            );
-        }
-        if l.cache_attachments.iter().any(|c| c.home_id == set.home_id) {
-            return Some(
-                "Turn off the SSD cache of the parity folders first, then repair the disk. The SSD can hold the only good copy of some data, so copy your important files to another place before that.",
-            );
-        }
-        let lost = missing(l, &set.members, source) > usize::from(dual(set))
-            || set
-                .extra_tiers
-                .iter()
-                .any(|t| missing(l, &t.members, source) > 0);
-        lost.then_some("More disks are missing than these parity folders can lose.")
-    })
+    let sets = affected(l, source);
+    sets.into_iter().find_map(|set| refused(l, set, source))
+}
+
+fn refused(l: &Layout, set: &ParitySet, source: &str) -> Option<&'static str> {
+    if set.state != ParitySetState::Ready {
+        return Some(
+            "The parity storage reported damage. Copy the files you can still open to another place first.",
+        );
+    }
+    if l.cache_attachments.iter().any(|c| c.home_id == set.home_id) {
+        return Some(
+            "Turn off the SSD cache of the parity folders first, then repair the disk. The SSD can hold the only good copy of some data, so copy your important files to another place before that.",
+        );
+    }
+    let lost = missing(l, &set.members, source) > usize::from(dual(set))
+        || set
+            .extra_tiers
+            .iter()
+            .any(|t| missing(l, &t.members, source) > 0);
+    lost.then_some("More disks are missing than these parity folders can lose.")
 }
 
 /// Refuses what this repair can't handle before anything changes.
@@ -933,7 +936,8 @@ pub(in super::super) fn overdue(
         require(disk.get_or_insert_with(|| guid.clone()) == guid, OLDER)?;
     }
     if let Some(disk) = &disk {
-        require(refusal(next, disk).is_none(), OLDER)?;
+        // Its other sets may need it as it is. They are not filled.
+        require(refused(next, set, disk).is_none(), OLDER)?;
     }
     Ok(disk)
 }
