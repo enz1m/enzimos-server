@@ -1029,7 +1029,37 @@ fn dropped(pool: &str, set: &ParitySet) -> Option<String> {
     let mut found = faulty(pool, set)?;
     let member = found.pop_first()?;
     let others = others_in_sync(pool, set, &member) && clean(pool, set, &member);
-    (found.is_empty() && others).then_some(member)
+    (found.is_empty() && others && still_on_it(pool, set, &member)).then_some(member)
+}
+
+/// Whether md's member is still on the disk that is connected now. One that was
+/// unplugged and is back is a new device, and only missed some saves.
+fn still_on_it(pool: &str, set: &ParitySet, member: &str) -> bool {
+    let block = |name: &std::ffi::OsStr| {
+        std::fs::canonicalize(Path::new("/sys/class/block").join(name)).ok()
+    };
+    let named = |path: String| block(std::fs::canonicalize(path).ok()?.file_name()?);
+    let part = named(format!("/dev/disk/by-partuuid/{member}"));
+    let Some(disk) = part.as_deref().and_then(Path::parent) else {
+        return false;
+    };
+    let mut tiers = set.groups();
+    tiers.all(|(tier, members)| {
+        if !members.iter().any(|m| m.member_guid == member) {
+            return true;
+        }
+        let dm = span::tier_dm_name(pool, member, &set.home_id, tier);
+        let mut below: Vec<_> = named(format!("/dev/mapper/{dm}")).into_iter().collect();
+        while let Some(dev) = below.pop() {
+            if dev.starts_with(disk) {
+                return true;
+            }
+            let slaves = std::fs::read_dir(dev.join("slaves"));
+            let slaves = slaves.into_iter().flatten().flatten();
+            below.extend(slaves.filter_map(|s| block(&s.file_name())));
+        }
+        false
+    })
 }
 
 /// Whether md uses every member and found nothing wrong.
