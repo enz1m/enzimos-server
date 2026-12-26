@@ -47,9 +47,23 @@ pub fn compose(id: &str, file: &Path, args: &[&str]) -> Result<String, Refusal> 
     }
     let project = project(id);
     let file = file.to_string_lossy();
-    let mut all = vec!["compose", "--project-name", &project, "--file", &file];
+    // Bound the whole Compose process group, including the plugin. A normal
+    // stop can take 150 seconds. Image transfers have their own policy.
+    let mut all = match args.first().copied() {
+        Some("stop" | "start" | "restart" | "up") => vec!["--kill-after=5s", "180s", "docker"],
+        Some("ps") => vec!["--kill-after=5s", "15s", "docker"],
+        _ => Vec::new(),
+    };
+    let command = if all.is_empty() { "docker" } else { "timeout" };
+    all.extend([
+        "compose",
+        "--project-name",
+        project.as_str(),
+        "--file",
+        file.as_ref(),
+    ]);
     all.extend_from_slice(args);
-    run("app-runtime-failed", "docker", &all)
+    run("app-runtime-failed", command, &all)
 }
 
 /// Seconds to wait each time an image registry refuses more requests. Short
@@ -297,8 +311,11 @@ impl Inventory {
 
 pub fn status(id: &str, file: &Path, services: &[String]) -> Status {
     match try_run(
-        "docker",
+        "timeout",
         &[
+            "--kill-after=5s",
+            "15s",
+            "docker",
             "compose",
             "--project-name",
             &project(id),

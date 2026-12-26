@@ -233,10 +233,9 @@ fn pause(apps: &Apps, id: &str, job: &Job) -> Result<(Vec<String>, Option<Paused
     let note = Paused::note(apps, id, &running)?;
     job.halted.store(true, Relaxed);
     if runtime::compose(id, &file, &["stop"]).is_err() {
-        if let Err(e) = restart(apps, id, job, &running) {
-            note.retry();
-            return Err(e);
-        }
+        // Let the next recovery pass retry instead of waiting for an
+        // unresponsive daemon a second time under the change lock.
+        note.retry();
         return Err("Cannot stop all app services".into());
     }
     Ok((running, Some(note)))
