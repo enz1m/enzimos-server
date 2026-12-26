@@ -1437,6 +1437,9 @@ pub struct Journal {
     pub from: Option<Installed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<Installed>,
+    /// Only a regression can veto a trial, never a pre-existing fault.
+    #[serde(default)]
+    pub updater_worked: bool,
 }
 
 /// How the last update or roll back ended, for the dashboard's notification.
@@ -1588,6 +1591,7 @@ pub fn recover() -> Result<Option<Outcome>, Refusal> {
         &state("journal.json"),
         &Journal {
             phase: Phase::Done,
+            updater_worked: false,
             at: now(),
             from: None,
             to: record.running,
@@ -1629,9 +1633,87 @@ pub fn finish_start(start_app: impl Fn(&str) -> bool) {
     }
 }
 
-/// Waits until the dashboard answers on this machine.
-pub fn wait_until_healthy(limit: std::time::Duration) -> bool {
+// Exercise the same registered query before applying and during the trial.
+// A normal asynchronous "checking" reply proves nothing about the updater.
+async fn updater_answers(limit: std::time::Duration) -> Option<bool> {
+    let query = async {
+        let bus = zbus::Connection::system().await.ok()?;
+        let proxy = crate::ServerSystemProxy::new(&bus).await.ok()?;
+        match proxy.query("update-check", r#"{"offline":true}"#).await {
+            Ok(reply) => {
+                Some(serde_json::from_str::<Value>(&reply).is_ok_and(|v| v["ready"] == true))
+            }
+            Err(zbus::Error::MethodError(name, ..))
+                if !matches!(
+                    name.as_str().rsplit('.').next(),
+                    Some("NoReply" | "TimedOut" | "Timeout")
+                ) =>
+            {
+                Some(false)
+            }
+            Err(_) => None,
+        }
+    };
+    tokio::time::timeout(limit, query).await.ok().flatten()
+}
+
+fn check_local() -> Result<(), Refusal> {
+    let (url, keyring, _) = source();
+    let broken = || {
+        refuse(
+            "update-unavailable",
+            "Cannot read the local update settings",
+        )
+    };
+    if state("source.json").try_exists().map_err(|_| broken())? && keyring != state("source.gpg") {
+        return Err(broken());
+    }
+    let home = tempfile::tempdir().map_err(|_| broken())?;
+    let keys = run(
+        "gpg",
+        &[
+            "--no-options",
+            "--batch",
+            "--homedir",
+            &home.path().to_string_lossy(),
+            "--with-colons",
+            "--show-keys",
+            &keyring.to_string_lossy(),
+        ],
+    )?;
+    run("gpgv", &["--version"])?;
+    let packages = run(
+        "gpg",
+        &[
+            "--no-options",
+            "--batch",
+            "--homedir",
+            "/etc/pacman.d/gnupg",
+            "--no-auto-check-trustdb",
+            "--with-colons",
+            "--list-keys",
+        ],
+    )?;
+    if !url_ok(&url)
+        || [keys, packages]
+            .iter()
+            .any(|keys| !keys.lines().any(|line| line.starts_with("pub:")))
+        || run("pacman", &["-Q"])?.is_empty()
+    {
+        return Err(broken());
+    }
+    Ok(())
+}
+
+fn needs_updater(boot: &Path, journal: Option<Journal>) -> bool {
+    journal.is_some_and(|j| j.updater_worked) && !confirmed_boot(boot)
+}
+
+pub async fn wait_until_healthy(limit: std::time::Duration) -> bool {
+    let require_updater = needs_updater(Path::new(ESP_LINUX), read_json(&state("journal.json")));
     let end = std::time::Instant::now() + limit;
+    let mut dashboard = false;
+    let mut broken = false;
     while std::time::Instant::now() < end {
         let ok = Command::new("curl")
             .args([
@@ -1646,12 +1728,23 @@ pub fn wait_until_healthy(limit: std::time::Duration) -> bool {
             ])
             .status()
             .is_ok_and(|s| s.success());
+        let remaining = || end.saturating_duration_since(std::time::Instant::now());
+        dashboard = ok;
         if ok {
-            return true;
+            if !require_updater {
+                return true;
+            }
+            // Pool activation precedes this service. A busy updater can still
+            // take the remaining budget. Silence alone is not a regression.
+            match updater_answers(remaining()).await {
+                Some(true) => return true,
+                Some(false) => broken = true,
+                None => {}
+            }
         }
-        std::thread::sleep(std::time::Duration::from_secs(3));
+        tokio::time::sleep(remaining().min(std::time::Duration::from_secs(3))).await;
     }
-    false
+    dashboard && !broken
 }
 
 // ---------------------------------------------------------------- queries
@@ -1703,12 +1796,16 @@ impl Query for UpdateCheck {
         "update-check"
     }
 
-    fn run(&self, _params: &Value) -> Result<Value, Refusal> {
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
         if fstype() != "btrfs" {
             return Err(refuse(
                 "update-unsupported",
                 "this server was installed before updates were possible; reinstall it to get updates (pools on other disks can be imported again)",
             ));
+        }
+        if params["offline"] == true {
+            check_local()?;
+            return Ok(json!({"ready":true}));
         }
         use std::sync::atomic::Ordering;
         if CHECKING
@@ -1779,7 +1876,9 @@ impl Provider for SystemUpdate {
     fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
         let apps = self.0.clone();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || apply(&plan, &*apps, &*progress))
+            let updater_worked =
+                updater_answers(std::time::Duration::from_secs(15)).await == Some(true);
+            tokio::task::spawn_blocking(move || apply(&plan, &*apps, &*progress, updater_worked))
                 .await
                 .map_err(|e| refuse("internal", e.to_string()))?
         })
@@ -1846,6 +1945,7 @@ fn apply(
     plan: &Value,
     apps: &dyn AppControl,
     progress: &(dyn Fn(&str) + Send + Sync),
+    updater_worked: bool,
 ) -> Result<Value, Refusal> {
     // Again here: a boot change may have been staged since this plan.
     check_update_boot()?;
@@ -2058,6 +2158,7 @@ fn apply(
         &state("journal.json"),
         &Journal {
             phase: Phase::Applying,
+            updater_worked,
             at: now(),
             from: from.clone(),
             to: Some(to.clone()),
@@ -2128,6 +2229,7 @@ fn apply(
         &state("journal.json"),
         &Journal {
             phase: Phase::Restarting,
+            updater_worked,
             at: now(),
             from,
             to: Some(to.clone()),
@@ -2201,6 +2303,7 @@ impl Provider for SystemRollback {
                     &state("journal.json"),
                     &Journal {
                         phase: Phase::RollBack,
+                        updater_worked: false,
                         at: now(),
                         from: installed(),
                         to: None,
@@ -2411,7 +2514,14 @@ mod tests {
         assert!(!confirmed_boot(boot));
         std::fs::write(&stable, b"old").unwrap();
         assert!(!confirmed_boot(boot));
+        let mut trial: Journal =
+            serde_json::from_value(json!({"phase":"restarting","at":1})).unwrap();
+        assert!(!needs_updater(boot, Some(trial.clone())));
+        trial.updater_worked = true;
+        trial.phase = Phase::Done;
+        assert!(needs_updater(boot, Some(trial.clone())));
         std::fs::rename(counted, stable).unwrap();
+        assert!(!needs_updater(boot, Some(trial)));
         assert!(confirmed_boot(boot));
     }
 

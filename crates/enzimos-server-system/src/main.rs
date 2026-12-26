@@ -141,12 +141,12 @@ async fn main() -> ExitCode {
                 };
             }
             // Required by boot-complete.target: the system counts as started
-            // once the dashboard answers.
+            // once the dashboard and previously working updater answer.
             "--update-boot-check" => {
-                return if update::wait_until_healthy(std::time::Duration::from_secs(300)) {
+                return if update::wait_until_healthy(std::time::Duration::from_secs(300)).await {
                     ExitCode::SUCCESS
                 } else {
-                    eprintln!("the dashboard did not answer");
+                    eprintln!("the dashboard or update service did not answer");
                     ExitCode::FAILURE
                 };
             }

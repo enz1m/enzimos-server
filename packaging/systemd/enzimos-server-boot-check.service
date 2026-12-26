@@ -1,11 +1,11 @@
 [Unit]
-Description=enzimOS Server: the system started (the dashboard answers)
+Description=enzimOS Server: check the dashboard and the updater after an update
 Documentation=https://github.com/enz1m/enzimos-server
 # After an update the new kernel image has three tries: it counts as good only
 # once this succeeds. If it fails three times the firmware starts the restore
 # point.
-After=enzimos-server-api.service network-online.target
-Wants=enzimos-server-api.service
+After=enzimos-server-api.service network-online.target enzimos-server-system.service
+Wants=enzimos-server-api.service enzimos-server-system.service
 Before=boot-complete.target
 
 [Service]
