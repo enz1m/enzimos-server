@@ -103,6 +103,10 @@ fn mounted(apps: &Apps, pool: &str, id: &str) -> Result<String> {
 pub(in crate::apps) struct Paused(PathBuf);
 
 impl Paused {
+    fn retry(mut self) {
+        self.0.clear();
+    }
+
     fn dir(apps: &Apps) -> PathBuf {
         apps.state.join("paused")
     }
@@ -134,7 +138,9 @@ impl Paused {
 
 impl Drop for Paused {
     fn drop(&mut self) {
-        if let Err(e) = fs::remove_file(&self.0) {
+        if !self.0.as_os_str().is_empty()
+            && let Err(e) = fs::remove_file(&self.0)
+        {
             tracing::warn!(%e, "the note of a stopped app is left over");
         }
     }
@@ -152,9 +158,15 @@ pub(super) fn resume_paused(apps: &Apps) {
             continue;
         };
         let note = Paused(path.clone());
-        let Some((app, _)) = apps.read(id).filter(|_| !apps.stopped(id)) else {
+        let Some((app, _)) = apps.read(id) else {
+            if apps.known(id) {
+                note.retry();
+            }
             continue;
         };
+        if apps.stopped(id) {
+            continue;
+        }
         let result = (|| {
             super::settle(apps, &format!("app:{id}"))?;
             mounted(apps, &app.pool, id)?;
@@ -172,7 +184,7 @@ pub(super) fn resume_paused(apps: &Apps) {
         if let Err(e) = result {
             tracing::warn!(id, %e, "an app is not started again yet");
             // For the next time.
-            std::mem::forget(note);
+            note.retry();
         }
     }
 }
@@ -182,6 +194,18 @@ fn start(apps: &Apps, id: &str, services: &[String]) -> Result<()> {
     args.extend(services.iter().map(String::as_str));
     runtime::compose(id, &apps.compose_file(id), &args)
         .map_err(|_| "Could not restart app. Check Apps")?;
+    let running = runtime::compose(
+        id,
+        &apps.compose_file(id),
+        &["ps", "--services", "--status", "running"],
+    )
+    .map_err(|_| "Cannot check app state")?;
+    if services
+        .iter()
+        .any(|name| !running.lines().any(|line| line == name))
+    {
+        return Err("Could not restart app. Check Apps".into());
+    }
     Ok(())
 }
 
@@ -196,7 +220,10 @@ fn pause(apps: &Apps, id: &str, job: &Job) -> Result<(Vec<String>, Option<Paused
     let note = Paused::note(apps, id, &running)?;
     job.halted.store(true, Relaxed);
     if runtime::compose(id, &file, &["stop"]).is_err() {
-        restart(apps, id, job, &running)?;
+        if let Err(e) = restart(apps, id, job, &running) {
+            note.retry();
+            return Err(e);
+        }
         return Err("Cannot stop all app services".into());
     }
     Ok((running, Some(note)))
@@ -238,7 +265,7 @@ pub(super) fn capture(
                 return Err("App data location changed".into());
             }
             let template = fs::read_to_string(apps.dir(id).join("app.toml"))?;
-            let (running, _note) = pause(apps, id, job)?;
+            let (running, note) = pause(apps, id, job)?;
             let result = write(
                 json!({"installed":installed,
                     "template":template,
@@ -248,6 +275,9 @@ pub(super) fn capture(
             );
             job.phase("restarting");
             if let Err(restart) = restart(apps, id, job, &running) {
+                if let Some(note) = note {
+                    note.retry();
+                }
                 return match result {
                     Err(error) => Err(format!("{error}. Restart also failed: {restart}").into()),
                     Ok(()) => Err(restart),
