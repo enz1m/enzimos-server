@@ -289,7 +289,7 @@ fn complete(pool: &crate::storage::state::ManagedPool, given: &[VmDisks]) -> boo
     }) && mounted()
 }
 
-fn remember(storage: &StateFiles) -> Result<(), Refusal> {
+pub(super) fn remember(storage: &StateFiles) -> Result<(), Refusal> {
     // Never hold the publication lock while scanning possibly offline pools.
     let before = *PUBLISH.lock().unwrap_or_else(PoisonError::into_inner);
     let durable = storage.durable_checked()?;

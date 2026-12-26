@@ -83,14 +83,24 @@ fn name_free(vms: &Vms, name: &str, pool: &str, held: bool) -> Result<(), Refusa
             "a VM's name is lowercase letters, digits and dashes, starting with a letter".into(),
         ));
     }
-    let listed = vms
-        .storage
-        .durable_checked()?
-        .vm_disks
-        .iter()
-        .any(|v| v.vm == name)
-        || vms.configs().iter().any(|(c, _)| c.name == name)
-        || vms.states().contains_key(name);
+    let listed =
+        vms.configs().iter().any(|(c, _)| c.name == name) || vms.states().contains_key(name);
+    let reserved = || -> Result<bool, Refusal> {
+        Ok(vms
+            .storage
+            .durable_checked()?
+            .vm_disks
+            .iter()
+            .any(|v| v.vm == name))
+    };
+    // A cut between reserving the disks and publishing the VM can leave
+    // just the claim. Retry the normal scan now that its pool is open.
+    let mut claimed = reserved()?;
+    if !listed && !held && claimed {
+        super::disks::remember(&vms.storage)?;
+        claimed = reserved()?;
+    }
+    let listed = listed || claimed;
     if taken(listed, vms.guards.reserved(name), held) {
         return Err(Refusal("name-taken", format!("a VM named {name} exists")));
     }
