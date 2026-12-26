@@ -270,12 +270,12 @@ test("folder creation binds the reviewed area and name to the pool revision", ()
   assert.throws(check);
 });
 
-test("a disk change names every folder that goes offline", () => {
+test("a disk change names only folders stored on that disk", () => {
   const folders = ["s", "other", "parity"].map((area) => ({ id: area, name: area, area }));
   const paritySets = [{ fs_uuid: "parity", members: [{ member_guid: "a" }, { member_guid: "c" }] }];
   const p = { ...pool, inventory: { ...pool.inventory, folders, paritySets } };
   const names = (member) => affected(p, { member }).map((f) => f.name);
-  assert.deepEqual(names("a"), ["s", "other", "parity"]);
+  assert.deepEqual(names("a"), ["s", "parity"]);
   assert.deepEqual(names("c"), ["parity"]);
   assert.deepEqual(names("unused"), []);
 });

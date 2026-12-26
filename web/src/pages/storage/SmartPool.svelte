@@ -818,10 +818,6 @@
   let mirrorRebuild = $state<{ fm: Mirror; side: MirrorSide }>();
   let mirrorOpen = $state(false);
   function startMirrorRebuild(fm: Mirror, side: MirrorSide) {
-    if (!fm.rebuildInPlace && !fm.savesOn) {
-      void replaceFastMirrorSide(fm, side);
-      return;
-    }
     mirrorRebuild = { fm, side };
     mirrorOpen = true;
   }
@@ -1935,8 +1931,8 @@
       side: (mirrorRebuild?.side ?? "").toUpperCase(),
       keep: mirrorRebuild?.side === "ssd" ? "HDD" : "SSD",
     })}</p>
-    {#if !mirrorRebuild.fm.savesOn}<p>{t("smart-mirror-confirm-wait")}</p>{/if}
   {/if}
+  {#if !mirrorRebuild?.fm.savesOn}<p>{t("smart-mirror-confirm-wait")}</p>{/if}
   {#each i?.fastMirrorStatus?.filter((fm) => fm.savesOn && fm.homeId === mirrorRebuild?.fm.homeId) ?? [] as fm (fm.homeId)}
     <p>{t("smart-one-rebuild-body", onlyCopy(fm))}</p>
   {/each}

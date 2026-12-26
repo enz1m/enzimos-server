@@ -3837,6 +3837,7 @@ smart-change-cancel = Batalkan perubahan
 smart-repair-started = Perbaikan sudah dimulai. Halaman pool menunjukkan sejauh mana prosesnya.
 smart-repair-accept-damage = Saya memahami bahwa file di pool ini mungkin rusak, termasuk file lama. Biasanya tidak ada atau hanya sedikit file yang rusak. Dalam kasus yang jarang, folder paritas tidak bisa dibuka lagi. Setelah itu disk lama tidak bisa memperbaikinya. File yang rusak didaftar sebelum disk baru diisi.
 smart-parity-one-disk = Paritas melindungi dari kehilangan satu disk. Jika listrik padam saat file sedang disimpan dan satu disk juga hilang, file lama pun bisa rusak. Simpan cadangan.
+smart-repair-shares = Akses jaringan ke semua folder di pool ini dapat terhenti saat file disalin.
 smart-repair-offline = Folder ini tidak dapat dibuka sampai perbaikan selesai: { $folders }. Pada disk besar ini bisa memakan waktu dua hari atau lebih.
 smart-cache-off = Cache SSD mati. Periksa berkas Anda setelah disk diperbaiki.
 smart-cache-restart = Mulai ulang server saat SSD tersambung. Jika setelah itu file bisa dibuka, salin ke tempat lain, karena folder ini mungkin tetap hanya baca.

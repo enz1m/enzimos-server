@@ -4016,6 +4016,7 @@ smart-change-cancel = Cancel the change
 smart-repair-started = The repair has started. The pool page shows how far it is.
 smart-repair-accept-damage = I understand that files on this pool may be damaged, also older ones. Usually none or a few are. In rare cases, the parity folders can’t be opened any more. The old disk can’t repair this afterwards. The damaged files are listed before the new disk is filled.
 smart-parity-one-disk = Parity protects against one lost disk. If the power fails while files are being saved and a disk is lost too, older files can also be damaged. Keep a backup.
+smart-repair-shares = Network access to all folders in this pool may pause while files are copied.
 smart-repair-offline = These folders can’t be opened until the repair has finished: { $folders }. On large disks this can take two days or longer.
 smart-cache-off = The SSD cache is off. Check your files after the disk is repaired.
 smart-cache-restart = Restart the server while the SSD is connected. If the files open after that, copy them to another place, because this folder may stay read-only.
