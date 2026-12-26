@@ -17,7 +17,7 @@ pub(in super::super) const APART: &str = "the owner has to bring the disks back 
 /// A header, its list of rows and its bad blocks are far smaller.
 const MOST: usize = 1 << 20;
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
     /// The headers that were found.
@@ -28,7 +28,7 @@ struct Record {
 }
 
 /// What `mdadm --dump` saved of a disk, without the empty blocks.
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Before {
     size: u64,
@@ -74,8 +74,8 @@ pub(super) fn agreed(j: &Journal, pool: &str, home: &str, headers: &[String]) ->
 }
 
 /// Forgets what was offered or done.
-pub(super) fn forget(j: &Journal, pool: &str, home: &str) -> Result<()> {
-    if j.exists(&path(pool, home))? {
+pub(in super::super) fn forget(j: &Journal, pool: &str, home: &str) -> Result<()> {
+    if record(j, pool, home)? != Record::default() {
         j.replace(&path(pool, home), &Record::default())?;
     }
     Ok(())
@@ -102,14 +102,24 @@ pub(super) fn with_way_back(
 }
 
 /// Puts the headers back that a change left halfway. The mappings are open.
+/// Once all of them changed, the disks are together, and old ones would take
+/// them apart from what was saved since.
 pub(super) fn undo(j: &Journal, pool: &str, home: &str) -> Result<()> {
     let Some(before) = record(j, pool, home)?.before else {
         return Ok(());
     };
+    let mut changed = Vec::new();
     for (name, old) in &before {
-        put_back(name, old)?;
+        if save(name)? != *old {
+            changed.push((name, old));
+        }
     }
-    tracing::warn!(pool, home, "the headers of the disks are as before");
+    if changed.len() < before.len() {
+        for (name, old) in changed {
+            put_back(name, old)?;
+        }
+        tracing::warn!(pool, home, "the headers of the disks are as before");
+    }
     forget(j, pool, home)
 }
 
@@ -160,10 +170,7 @@ fn put_back(name: &str, old: &Before) -> Result<()> {
     unpack(&room.0.join(name), old)?;
     command("mdadm", &[&room.arg("restore"), &device(name)?])?;
     let now = save(name)?;
-    require(
-        now.size == old.size && now.blocks == old.blocks,
-        "the header of a disk was not put back",
-    )
+    require(now == *old, "the header of a disk was not put back")
 }
 
 fn pack(file: &Path) -> Result<Before> {
@@ -224,6 +231,6 @@ mod tests {
         );
         unpack(&two, &old).unwrap();
         let again = pack(&two).unwrap();
-        assert_eq!((again.size, again.blocks), (old.size, old.blocks));
+        assert!(again == old);
     }
 }

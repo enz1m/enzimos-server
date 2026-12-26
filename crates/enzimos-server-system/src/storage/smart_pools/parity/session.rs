@@ -1521,6 +1521,8 @@ pub(in super::super) fn activate(
         ro => Ok(ro),
     });
     if matches!(result, Ok(false)) {
+        // The headers move on from here.
+        super::together::forget(j, pool, &set.home_id)?;
         s.behind.clear();
         protection::cache_stripes(pool, set);
         return Ok(Some(false));

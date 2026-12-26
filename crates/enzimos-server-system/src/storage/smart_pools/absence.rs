@@ -1996,6 +1996,9 @@ impl Store {
             &disks,
         )?;
         drop(disks);
+        for set in &layout.parity_sets {
+            parity::together::forget(&self.journal, pool, &set.home_id)?;
+        }
         if let Some(epoch) = epoch {
             self.acknowledge_loss(pool, epoch)?;
         }
