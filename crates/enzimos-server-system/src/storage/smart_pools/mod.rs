@@ -21,6 +21,7 @@ mod damage;
 mod discard;
 mod disk_move;
 mod expand;
+pub(crate) use expand::refresh_growth;
 mod first_pass;
 mod folders;
 mod found;

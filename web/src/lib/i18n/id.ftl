@@ -6024,3 +6024,5 @@ smart-open-failed = Folder ini tidak dapat dibuka untuk menyimpan berkas. Lihat 
 smart-reopening = Membuka untuk menyimpan
 smart-manual-interrupted = Pemeriksaan terputus.
 share-unknown-account = Akun tidak dikenal
+smart-expand-disconnected = Satu disk terputus saat ruang ditambah. Periksa kabel dan daya disk.
+smart-expand-closed = Akses ke folder terkait dijeda selama penambahan ruang.

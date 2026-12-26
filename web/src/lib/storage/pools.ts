@@ -296,6 +296,7 @@ export function smartNeedsAttention(pool: SmartPool): boolean {
   const inv = pool.inventory;
   return (
     !isSmartWritable(pool) ||
+    Boolean(inv?.activeExpandJob?.missingMembers?.length) ||
     Boolean(pool.checkFindings?.problem || pool.checkFindings?.mayBeDamaged || pool.checkFindings?.unchecked?.length) ||
     Boolean(pool.findings && (pool.findings.unsaved || pool.findings.damaged + pool.findings.unchecked + pool.findings.unlisted)) ||
     Boolean(inv?.folders?.some((f) => !f.retainedUntil && (f.editingHold === "needsRepair" || f.editingHold === "openFailed" || f.editingHold === "checkFailed"))) ||

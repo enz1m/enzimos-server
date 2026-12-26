@@ -638,7 +638,9 @@ impl Service {
             if self.smart_mount.is_none() {
                 return Ok(json!({"supported":false,"pools":[]}).to_string());
             }
-            return self.smart_status().await.map(|status| status.to_string());
+            let mut status = self.smart_status().await?;
+            crate::storage::smart_pools::refresh_growth(&mut status);
+            return Ok(status.to_string());
         }
         let params: Value = serde_json::from_str(&params)
             .map_err(|e| Error::Refused(format!("request-invalid: {e}")))?;

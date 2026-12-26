@@ -6434,6 +6434,7 @@ fn inventory(
                         "percent": super::expand::percent(&j),
                         "waitsFor": super::expand::waits_for(id),
                         "foldersClosed": super::expand::folders_closed(id),
+                        "missingMembers": unplugged,
                     })
                 })
         } else {

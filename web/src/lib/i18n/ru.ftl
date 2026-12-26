@@ -6227,3 +6227,5 @@ smart-open-failed = Не удалось открыть папку для зап�
 smart-reopening = Открывается для записи
 smart-manual-interrupted = Проверка была прервана.
 share-unknown-account = Неизвестная учётная запись
+smart-expand-disconnected = При расширении отключился диск. Проверьте кабели и питание диска.
+smart-expand-closed = На время расширения доступ к затронутым папкам приостановлен.

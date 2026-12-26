@@ -122,6 +122,14 @@
   const shutFiles = $derived(folders.filter((f) => shut.includes(f.name)).map((f) => ({ name: f.name, there: filesOnDisks(i, f.area) })));
   const partly = $derived(shutFiles.filter((f) => f.there === false).map((f) => f.name));
   const held = $derived(folders.filter((f) => f.editingHold === "needsRepair" && waitingForReplacement(i, f.area)).map((f) => f.name));
+  const lostDuringGrowth = $derived(i?.activeExpandJob?.missingMembers ?? []);
+  const growthHint = $derived.by(() => {
+    const job = i?.activeExpandJob;
+    if (!job) return "";
+    if (lostDuringGrowth.length) return [t("smart-expand-disconnected"), job.foldersClosed && t("smart-expand-closed")].filter(Boolean).join(" ");
+    if (job.waitsFor) return t(job.foldersClosed ? "smart-expand-waits-closed" : "smart-expand-waits", { names: job.waitsFor });
+    return t(job.foldersClosed ? "smart-expand-closed" : "smart-expanding-help");
+  });
   const checked = $derived(folders.filter((f) => f.editingHold === "checking").map((f) => f.name));
   const givenUp = $derived(disksGivenUp(pool));
   const live = $derived(pool.decision?.review?.requiresOffline === false);
@@ -131,10 +139,10 @@
   const memberDisks = $derived<DiskEntry[]>(
     i
       ? [...i.members, ...missing.filter((m) => !i.members.includes(m))].map((m) => {
-          const gone = missing.includes(m);
+          const gone = missing.includes(m) || lostDuringGrowth.includes(m.records_guid);
           // Left out, erased and added back: the disk itself is the new member, this is only its old record.
-          const again = gone && i.members.some((o) => o !== m && (o.disk.id === m.disk.id || o.disk.byId === m.disk.byId));
-          const phys = again ? null : memberStorageDisk(m.disk.id, m.disk.byId);
+          const again = missing.includes(m) && i.members.some((o) => o !== m && (o.disk.id === m.disk.id || o.disk.byId === m.disk.byId));
+          const phys = again || lostDuringGrowth.includes(m.records_guid) ? null : memberStorageDisk(m.disk.id, m.disk.byId);
           const flash = cacheDisks.has(m.records_guid) || !!i.fastMirrors?.some((fm) => fm.ssdSide?.includes(m.records_guid));
           const standing = gone ? "missing" : standingOf(phys?.disk, phys?.silent);
           return {
@@ -1269,14 +1277,14 @@
     {@render newDisks()}
     {@render firstPasses()}
     {#if i?.activeExpandJob}
-      <div class="callout info">
+      <div class="callout" class:warning={!!lostDuringGrowth.length} class:info={!lostDuringGrowth.length}>
         <Icon name="hard-drive" size={16} />
         <div class="callout-body">
           <strong>
-            {t("smart-expanding", { percent: i.activeExpandJob.percent })}
+            {lostDuringGrowth.length ? t("smart-disk-missing") : t("smart-expanding", { percent: i.activeExpandJob.percent })}
           </strong>
           <span>
-            {i.activeExpandJob.waitsFor ? t(i.activeExpandJob.foldersClosed ? "smart-expand-waits-closed" : "smart-expand-waits", { names: i.activeExpandJob.waitsFor }) : t("smart-expanding-help")}
+            {growthHint}
           </span>
         </div>
         {#if ["provisioning", "arrayCreating"].includes(i.activeExpandJob.phase)}
@@ -1634,7 +1642,7 @@
                       {/if}
                     </small>
                   </span>
-                  <Badge tone={ps.state === "ready" ? "neutral" : "warning"}>{t(`smart-parity-state-${ps.state}`)}</Badge>
+                  {#if !folderLayout(i, ps.fs_uuid).growing}<Badge tone={ps.state === "ready" ? "neutral" : "warning"}>{t(`smart-parity-state-${ps.state}`)}</Badge>{/if}
                 </summary>
                 <div class="parity-tiers-body">
                   <div class="parity-tier-item">
@@ -1750,8 +1758,8 @@
       </div>
       <div class="rows-flush">
         {#each [...i.members, ...i.retired] as m (m.records_guid)}
-          {@const phys = memberStorageDisk(m.disk.id, m.disk.byId)}
-          {@const roleText = i.retired.includes(m)
+          {@const phys = lostDuringGrowth.includes(m.records_guid) ? null : memberStorageDisk(m.disk.id, m.disk.byId)}
+          {@const roleText = lostDuringGrowth.includes(m.records_guid) ? t("import-missing") : i.retired.includes(m)
             ? missing.includes(m)
               ? t("ui-smart-pool-missing-2")
               : t("ui-smart-pool-retired-data-may-remain")
@@ -1767,7 +1775,9 @@
             {#snippet leading()}{#if phys}<DriveIcon disk={phys.disk} size={28} named />{:else}<Icon name="hard-drive" size={18} />{/if}{/snippet}
             {#snippet trailing()}
               {#if phys?.disk.temperatureCelsius != null}<span class="muted">{phys.disk.temperatureCelsius} °C</span>{/if}
-              {#if i.retired.includes(m)}
+              {#if lostDuringGrowth.includes(m.records_guid)}
+                <Badge tone="warning">{t("import-missing")}</Badge>
+              {:else if i.retired.includes(m)}
                 <Badge tone="warning">{t(missing.includes(m) ? "import-missing" : "smart-retired")}</Badge>
               {:else if phys}
                 <Badge tone={diskState(phys).tone}>{diskState(phys).label}</Badge>
@@ -1806,7 +1816,7 @@
         <div class="kv"><span>{t("smart-fact-type")}</span><strong>Smart Pool</strong></div>
         <div class="kv"><span>{t("smart-fact-id")}</span><strong class="mono">{pool.pool.slice(0, 12)}…</strong></div>
         {#if i}
-          <div class="kv"><span>{t("smart-fact-connected")}</span><strong>{missing.length ? t("smart-fact-connected-missing", { count: i.members.length, missing: missing.length }) : i.members.length}</strong></div>
+          <div class="kv"><span>{t("smart-fact-connected")}</span><strong>{missing.length + lostDuringGrowth.length ? t("smart-fact-connected-missing", { count: i.members.length - lostDuringGrowth.length, missing: missing.length + lostDuringGrowth.length }) : i.members.length}</strong></div>
           <div class="kv"><span>{t("smart-fact-protection")}</span><strong>{[...new Set(folders.map((f) => t(folderLayout(i, f.area).label)))].join(", ") || t("smart-fact-none")}</strong></div>
           <div class="kv"><span>{t("smart-fact-scrub")}</span><strong>{t(i.scrubVerified ? "smart-fact-scrub-yes" : "smart-fact-scrub-pending")}</strong></div>
         {/if}
@@ -2106,14 +2116,14 @@
     {@render newDisks()}
     {@render firstPasses()}
     {#if i?.activeExpandJob}
-      <div class="callout info">
+      <div class="callout" class:warning={!!lostDuringGrowth.length} class:info={!lostDuringGrowth.length}>
         <Icon name="hard-drive" size={16} />
         <div class="callout-body">
           <strong>
-            {t("smart-expanding", { percent: i.activeExpandJob.percent })}
+            {lostDuringGrowth.length ? t("smart-disk-missing") : t("smart-expanding", { percent: i.activeExpandJob.percent })}
           </strong>
           <span>
-            {i.activeExpandJob.waitsFor ? t(i.activeExpandJob.foldersClosed ? "smart-expand-waits-closed" : "smart-expand-waits", { names: i.activeExpandJob.waitsFor }) : t("smart-expanding-help")}
+            {growthHint}
           </span>
         </div>
         {#if ["provisioning", "arrayCreating"].includes(i.activeExpandJob.phase)}
@@ -2327,6 +2337,9 @@
     {:else if panel === "folder" && folder}
       {@const layout = folderLayout(i, folder.area)}
       {@const folderLayoutLabel = t(layout.label)}
+      {#if layout.growing}
+        <p>{folderLayoutLabel} · {t("smart-expand-closed")}</p>
+      {:else}
       <p>{folderLayoutLabel} · {folder.snapshots} {t("ui-smart-pool-snapshots")} {layout.readable ? t("ui-smart-pool-readable") : t("ui-smart-pool-unavailable")}</p>
       <p>
         {pool.audit?.folders?.[folder.id]
@@ -2377,6 +2390,7 @@
         {/each}
       {:else if !enabled}
         <p role="status">{offReason || `${t("ui-pools-busy")}. ${t("ui-pools-busy-hint")}`}</p>
+      {/if}
       {/if}
     {:else if panel === "disks" && i}
       {#each [...i.members, ...i.retired] as m (m.records_guid)}

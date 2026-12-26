@@ -6092,3 +6092,5 @@ smart-open-failed = সংরক্ষণের জন্য ফোল্ডা�
 smart-reopening = সংরক্ষণের জন্য খোলা হচ্ছে
 smart-manual-interrupted = পরীক্ষাটি মাঝপথে থেমে গেছে।
 share-unknown-account = অজানা অ্যাকাউন্ট
+smart-expand-disconnected = জায়গা বাড়ানোর সময় একটি ডিস্ক বিচ্ছিন্ন হয়েছে। ডিস্কের তার ও বিদ্যুৎ সংযোগ দেখুন।
+smart-expand-closed = জায়গা বাড়ানোর সময় সংশ্লিষ্ট ফোল্ডারগুলো বন্ধ আছে।

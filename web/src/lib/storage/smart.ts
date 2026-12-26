@@ -177,6 +177,7 @@ export type ActiveExpandJob = {
   bytesProved: number;
   waitsFor?: string | null;
   foldersClosed?: boolean;
+  missingMembers?: string[];
   totalBytes: number;
   percent: number;
 };
@@ -281,6 +282,10 @@ export function folderLayout(inventory: Inventory | null | undefined, id: string
   }
   const parity = inventory?.paritySets?.find(p => p.fs_uuid === id);
   if (parity) {
+    const job = inventory?.activeExpandJob;
+    if (job?.homeId === parity.home_id && job.foldersClosed) {
+      return { label: "ui-smart-pool-distributed-parity", readable: false, growing: true };
+    }
     const status = inventory?.paritySetStatus?.find(p => p.homeId === parity.home_id);
     return { label: "ui-smart-pool-distributed-parity", readable: status?.mounted ?? (parity.state === "ready") };
   }
@@ -305,6 +310,8 @@ function parityGroups(inventory: Inventory | null | undefined, set: ParitySetRec
 }
 /** What the next failed disk means for a Parity folder, by the group that has lost the most. Null when the server can't tell. */
 export function parityOutlook(inventory: Inventory | null | undefined, set: ParitySetRecord): string | null {
+  const job = inventory?.activeExpandJob;
+  if (job?.homeId === set.home_id && (job.foldersClosed || job.missingMembers?.length)) return null;
   const parity = set.policy?.recipe?.p ?? 1;
   const status = inventory?.paritySetStatus?.find((s) => s.homeId === set.home_id);
   const groups = parityGroups(inventory, set);
@@ -348,7 +355,7 @@ export function olderFolder(inventory: Inventory | null | undefined, fm: FastMir
 export const closedFolders = (pool: Pool) =>
   pool.recordState === "enrolled" && !pool.job && pool.inventory && !pool.inventory.deviceChange
     ? pool.inventory.folders
-        .filter((f) => !f.retainedUntil && f.editingHold !== "rereading" && !folderLayout(pool.inventory, f.area).readable)
+        .filter((f) => !f.retainedUntil && f.editingHold !== "rereading" && !folderLayout(pool.inventory, f.area).growing && !folderLayout(pool.inventory, f.area).readable)
         .map((f) => f.name)
     : [];
 

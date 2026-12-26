@@ -6024,3 +6024,5 @@ smart-open-failed = このフォルダを保存用に開けませんでした。
 smart-reopening = 保存できるようにしています
 smart-manual-interrupted = チェックが中断されました。
 share-unknown-account = 不明なアカウント
+smart-expand-disconnected = 容量の追加中にディスクが切断されました。ディスクのケーブルと電源を確認してください。
+smart-expand-closed = 容量を追加する間、対象のフォルダは利用できません。

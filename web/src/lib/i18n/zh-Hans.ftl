@@ -6021,3 +6021,5 @@ smart-open-failed = 无法打开该文件夹以保存文件。请在存储池中
 smart-reopening = 正在恢复写入
 smart-manual-interrupted = 检查已中断。
 share-unknown-account = 未知账户
+smart-expand-disconnected = 扩容时有磁盘断开连接。请检查磁盘的数据线和电源。
+smart-expand-closed = 扩容期间暂停访问相关文件夹。

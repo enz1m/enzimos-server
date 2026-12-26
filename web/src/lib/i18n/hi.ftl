@@ -6109,3 +6109,5 @@ smart-open-failed = फ़ाइलें सहेजने के लिए �
 smart-reopening = सहेजने के लिए खुल रहा है
 smart-manual-interrupted = जाँच बीच में रुक गई।
 share-unknown-account = अज्ञात खाता
+smart-expand-disconnected = जगह बढ़ाते समय एक डिस्क का कनेक्शन टूट गया। डिस्क के केबल और बिजली की जाँच करें।
+smart-expand-closed = जगह बढ़ाते समय संबंधित फ़ोल्डर बंद हैं।

@@ -6198,3 +6198,5 @@ smart-open-failed = Couldn’t open this folder for saving. See Pools for detail
 smart-reopening = Opening for saving
 smart-manual-interrupted = The check was interrupted.
 share-unknown-account = Unknown account
+smart-expand-disconnected = A disk disconnected while the server was adding space. Check the disk cables and power.
+smart-expand-closed = The affected folders are closed until the server finishes adding space.
