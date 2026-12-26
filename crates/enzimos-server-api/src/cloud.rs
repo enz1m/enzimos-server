@@ -422,30 +422,15 @@ impl Service {
             let Some(plan) = dest.plan.as_ref() else {
                 continue;
             };
-            let saved = |h: &&Value, src: &str| match h["result"].as_str() {
-                Some("success") => true,
-                Some("partial") => h["missed"]
-                    .as_array()
-                    .is_some_and(|missed| missed.iter().all(|m| m["id"] != src)),
-                _ => false,
-            };
-            if plan.policy.all {
-                for (src, at) in dest.saved.iter().filter(|(id, _)| plan.policy.covers(id)) {
-                    let entry = index.sources.entry(src.clone()).or_insert(None);
-                    *entry = (*entry).max(Some(*at));
-                }
-                index.everything.push(plan.policy.clone());
-                continue;
-            }
-            for src in &plan.policy.sources {
-                let runs = dest.history.iter().filter(|h| saved(h, src));
-                let last_ok = runs
-                    .filter_map(|h| h["endedAt"].as_i64())
-                    .max()
-                    .or(dest.last);
+            for (src, at) in dest.saved.iter().filter(|(id, _)| plan.policy.covers(id)) {
                 let entry = index.sources.entry(src.clone()).or_insert(None);
-                if let Some(ts) = last_ok {
-                    *entry = Some(entry.map_or(ts, |prev| prev.max(ts)));
+                *entry = (*entry).max(Some(*at));
+            }
+            if plan.policy.all {
+                index.everything.push(plan.policy.clone());
+            } else {
+                for src in &plan.policy.sources {
+                    index.sources.entry(src.clone()).or_insert(None);
                 }
             }
         }
@@ -1739,8 +1724,8 @@ mod tests {
         };
         let names = json!({"share:Docs":"Docs","smart:0f":"Photos"});
         for data in [
-            json!({"missed":[],"names":names}),
-            json!({"missed":["smart:0f"],"names":{"share:Docs":"Docs"}}),
+            json!({"saved":["share:Docs","smart:0f"],"missed":[],"names":names}),
+            json!({"saved":["share:Docs"],"missed":["smart:0f"],"names":{"share:Docs":"Docs"}}),
         ] {
             // The first one is long ago.
             let job = json!({"action":"backup","done":true,"data":data});
@@ -1748,13 +1733,16 @@ mod tests {
             if record.history.len() == 1 {
                 record.history[0]["endedAt"] = json!(5);
                 record.last = Some(5);
+                record.saved.insert("smart:0f".into(), 5);
             }
         }
+        record.plan.as_mut().unwrap().policy.sources.push("share:New".into());
         svc.save(&state.sealer, &record).unwrap();
         assert_eq!(record.last, Some(5));
         assert_eq!(record.history[0]["result"], "partial");
         assert_eq!(record.history[0]["missed"][0]["name"], "Photos");
         let index = svc.backup_index(&state.sealer).await;
+        assert_eq!(index.status("share:New"), (true, None));
         assert_eq!(index.status("smart:0f"), (true, Some(5)));
         assert_eq!(index.status("share:Docs"), (true, Some(state.now())));
         let notices = state
