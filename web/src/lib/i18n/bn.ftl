@@ -6085,3 +6085,4 @@ sandbox-ssh-closed-hint = সেটি বন্ধ করুন, তারপ�
 sandbox-error-key-invalid = এটি কোনো পাবলিক SSH কী নয়। .pub ফাইলের একমাত্র লাইনটি পেস্ট করুন।
 sandbox-error-key-weak = এই RSA কী খুব ছোট। কমপক্ষে 2048 বিট দরকার।
 sandbox-error-too-many-keys = এই স্যান্ডবক্সে আর কী যোগ করা যাবে না। আগে একটি সরান।
+pool-disk-silent = একটি ডিস্ক সাড়া দিচ্ছে না

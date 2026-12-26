@@ -271,9 +271,14 @@ export function displayedPoolHealth(pool: Pool): string {
   return pool.health === "online" && pool.replaceable.length ? "degraded" : pool.health;
 }
 
-export function classicNeedsAttention(pool: Pool): boolean {
+export function silentMember(pool: Pool, disks: StorageDisk[]): boolean {
+  return pool.kind === "zfs" && disks.some((d) => d.silent && pool.disks.includes(d.disk.id));
+}
+
+export function classicNeedsAttention(pool: Pool, disks: StorageDisk[] = []): boolean {
   return (
     isPoolLocked(pool) ||
+    silentMember(pool, disks) ||
     pool.health !== "online" ||
     pool.replaceable.length > 0 ||
     pool.parity?.mode === "none" ||
@@ -327,10 +332,10 @@ export function classicCapacitySegments(pool: Pool, other: string): CapacitySegm
   return segments;
 }
 
-export function filterClassicPools(pools: Pool[], query: string, filter: PoolFilter): Pool[] {
+export function filterClassicPools(pools: Pool[], query: string, filter: PoolFilter, disks: StorageDisk[] = []): Pool[] {
   const q = query.trim().toLowerCase();
   return pools.filter((p) => {
-    if (filter === "attention" && !classicNeedsAttention(p)) return false;
+    if (filter === "attention" && !classicNeedsAttention(p, disks)) return false;
     if (!q) return true;
     const hay = [p.name, p.kind, p.layout, p.path, ...p.datasets.map((d) => d.name)].join(" ").toLowerCase();
     return hay.includes(q);

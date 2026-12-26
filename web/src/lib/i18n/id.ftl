@@ -6017,3 +6017,4 @@ sandbox-ssh-closed-hint = Hentikan itu, lalu mulai ulang sandbox.
 sandbox-error-key-invalid = Ini bukan kunci SSH publik. Tempel satu baris dari file .pub.
 sandbox-error-key-weak = Kunci RSA ini terlalu pendek. Minimal 2048 bit.
 sandbox-error-too-many-keys = Sandbox ini tidak bisa punya kunci lagi. Hapus satu dulu.
+pool-disk-silent = Satu disk tidak merespons

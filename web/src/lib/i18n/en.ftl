@@ -6191,3 +6191,4 @@ sandbox-ssh-closed-hint = Stop that, then restart the sandbox.
 sandbox-error-key-invalid = This isn’t a public SSH key. Paste the one line of the .pub file.
 sandbox-error-key-weak = This RSA key is too short. It needs at least 2048 bits.
 sandbox-error-too-many-keys = This sandbox can’t have more keys. Remove one first.
+pool-disk-silent = A disk isn’t responding

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { poolAnswers, type Answer } from "../lib/storage/answer";
-  import { displayedPoolHealth, isPoolClosed, smartNeedsAttention } from "../lib/storage/pools";
+  import { displayedPoolHealth, isPoolClosed, silentMember, smartNeedsAttention } from "../lib/storage/pools";
   import { nameOf, status, type Pool as SmartPool } from "../lib/storage/smart";
   import { activityTitle, loadActivity as fetchActivity, type ActivityEntry } from "../lib/overview/activity";
   import { activityLabel, smartUsage, watchSmartPools } from "../lib/overview/telemetry";
@@ -825,6 +825,7 @@
                           {/if}
                         </span>
                         {#if poolsAnswer !== "fresh"}{@render unsure(poolsAnswer)}
+                        {:else if pool.health === "online" && silentMember(pool, storage?.disks ?? [])}<Badge tone="warning">{t("pool-disk-silent")}</Badge>
                         {:else}<Badge tone={poolTone(displayedPoolHealth(pool))}>{t(`health-pool-${displayedPoolHealth(pool)}`)}</Badge>{/if}
                       {:else}
                         <Badge tone="neutral">{t("health-pool-locked")}</Badge>

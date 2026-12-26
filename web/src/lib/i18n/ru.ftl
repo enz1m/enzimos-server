@@ -6220,3 +6220,4 @@ sandbox-ssh-closed-hint = Остановите это, затем перезап
 sandbox-error-key-invalid = Это не открытый ключ SSH. Вставьте единственную строку файла .pub.
 sandbox-error-key-weak = Этот ключ RSA слишком короткий. Нужно не меньше 2048 бит.
 sandbox-error-too-many-keys = В этой песочнице не может быть больше ключей. Сначала удалите один.
+pool-disk-silent = Один диск не отвечает

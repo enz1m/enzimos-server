@@ -6102,3 +6102,4 @@ sandbox-ssh-closed-hint = उसे बंद करें, फिर सैं�
 sandbox-error-key-invalid = यह सार्वजनिक SSH कुंजी नहीं है। .pub फ़ाइल की एकमात्र पंक्ति पेस्ट करें।
 sandbox-error-key-weak = यह RSA कुंजी बहुत छोटी है। कम से कम 2048 बिट चाहिए।
 sandbox-error-too-many-keys = इस सैंडबॉक्स में और कुंजियाँ नहीं जोड़ी जा सकतीं। पहले एक हटाएँ।
+pool-disk-silent = एक डिस्क जवाब नहीं दे रही है

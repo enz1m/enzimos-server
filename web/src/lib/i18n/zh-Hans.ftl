@@ -6014,3 +6014,4 @@ sandbox-ssh-closed-hint = 请先停止它，然后重启沙盒。
 sandbox-error-key-invalid = 这不是 SSH 公钥。请粘贴 .pub 文件中的那一行。
 sandbox-error-key-weak = 此 RSA 密钥太短，至少需要 2048 位。
 sandbox-error-too-many-keys = 此沙盒无法再添加密钥。请先移除一个。
+pool-disk-silent = 一块磁盘无响应

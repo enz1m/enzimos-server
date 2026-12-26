@@ -6017,3 +6017,4 @@ sandbox-ssh-closed-hint = それを停止してから、サンドボックスを
 sandbox-error-key-invalid = これは SSH の公開鍵ではありません。.pub ファイルの1行を貼り付けてください。
 sandbox-error-key-weak = この RSA 鍵は短すぎます。2048 ビット以上が必要です。
 sandbox-error-too-many-keys = このサンドボックスにはこれ以上鍵を追加できません。先に1つ削除してください。
+pool-disk-silent = ディスクが1台応答していません

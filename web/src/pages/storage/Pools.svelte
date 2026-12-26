@@ -33,6 +33,7 @@
   import {
     classicCapacitySegments,
     classicNeedsAttention,
+    silentMember,
     classicRebuildInfo,
     diskNeedsAttention,
     filterClassicPools,
@@ -429,10 +430,10 @@
   );
   const poolAttentionCount = $derived(
     items.filter((p) => smartNeedsAttention(p)).length +
-      storage.pools.filter((p) => classicNeedsAttention(p)).length,
+      storage.pools.filter((p) => classicNeedsAttention(p, storage.disks)).length,
   );
   const filteredSmart = $derived(filterSmartPools(items, query, poolFilter));
-  const filteredClassic = $derived(filterClassicPools(storage.pools, query, poolFilter));
+  const filteredClassic = $derived(filterClassicPools(storage.pools, query, poolFilter, storage.disks));
 
   const diskAttentionCount = $derived(
     storage.disks.filter((d) => diskNeedsAttention(d, burnInOf(d.disk.id))).length,
@@ -993,6 +994,12 @@
   }
 </script>
 
+{#snippet poolBadge(pool: Pool)}
+  {#if answer !== "fresh"}<Badge tone="neutral">{problem}</Badge>
+  {:else if pool.health === "online" && silentMember(pool, storage.disks)}<Badge tone="warning">{t("pool-disk-silent")}</Badge>
+  {:else}<Badge tone={healthTone(displayedPoolHealth(pool))}>{t(`health-pool-${displayedPoolHealth(pool)}`)}</Badge>{/if}
+{/snippet}
+
 <div class="sr" role="status" aria-live="polite" aria-atomic="true">{live}</div>
 
 <SplitView label={t("nav-group-storage")} open={!(tab === "disks" && !mobileDiskDetail)} width="336px">
@@ -1243,7 +1250,7 @@
               {:else if pool.parity?.mode === "none" && pool.health === "online"}
                 <Badge tone="warning">{t("array-unprotected")}</Badge>
               {:else}
-                {#if answer !== "fresh"}<Badge tone="neutral">{problem}</Badge>{:else}<Badge tone={healthTone(displayedPoolHealth(pool))}>{t(`health-pool-${displayedPoolHealth(pool)}`)}</Badge>{/if}
+                {@render poolBadge(pool)}
               {/if}
             </div>
             <div class="pool-card-sub">
@@ -1459,7 +1466,7 @@
           {:else if pool.parity?.mode === "none" && pool.health === "online"}
             <Badge tone="warning">{t("array-unprotected")}</Badge>
           {:else}
-            {#if answer !== "fresh"}<Badge tone="neutral">{problem}</Badge>{:else}<Badge tone={healthTone(displayedPoolHealth(pool))}>{t(`health-pool-${displayedPoolHealth(pool)}`)}</Badge>{/if}
+            {@render poolBadge(pool)}
           {/if}
           {#if pool.encrypted}
             <Badge tone="accent">{pool.tpmAutoUnlock ? t("pool-encrypted-tpm") : t("pool-encrypted-badge")}</Badge>
