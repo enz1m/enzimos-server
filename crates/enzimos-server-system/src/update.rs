@@ -1604,9 +1604,14 @@ pub fn recover() -> Result<Option<Outcome>, Refusal> {
 /// On the service's start: after an update or a return to the restore
 /// point, start the apps that were running before it.
 pub fn finish_start(start_app: impl Fn(&str) -> bool) {
-    let Some(mut journal) = read_json::<Journal>(&state("journal.json")) else {
-        return;
-    };
+    // Without a journal, an update was cut off before it changed the system.
+    let mut journal = read_json(&state("journal.json")).unwrap_or(Journal {
+        phase: Phase::Done,
+        updater_worked: false,
+        at: now(),
+        from: None,
+        to: None,
+    });
     if journal.phase == Phase::Restarting && current_subvolume().as_deref() == Some(ROOT) {
         let _ = write_json(
             &state("outcome.json"),
