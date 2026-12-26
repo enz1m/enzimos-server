@@ -2051,6 +2051,14 @@ impl Store {
         for set in &layout.parity_sets {
             parity::together::forget(&self.journal, pool, &set.home_id)?;
         }
+        // A set that is filled again gets its own check.
+        let filled = parity::rebuild::filled_again(&self.journal, pool)?;
+        let filled = filled.map_or(vec![], |(_, homes)| homes);
+        for set in (layout.parity_sets.iter()).filter(|s| !filled.contains(&s.home_id)) {
+            parity::session::check_when_whole(&self.journal, pool, set, |m| {
+                layout.members.iter().any(|d| d.records_guid == m)
+            })?;
+        }
         if let Some(epoch) = epoch {
             self.acknowledge_loss(pool, epoch)?;
         }
@@ -2817,11 +2825,19 @@ impl Store {
             rest.local.missing.retain(|g| !same.contains(g));
             release(pool, &rest, area)?;
             let missing = &layout.local.missing;
-            if !layout.home_readable(area, |m| missing.contains(m))
-                && !rest.home_uses(area, |m| rest.local.missing.contains(m))
-            {
-                let j = &self.journal;
-                let mut sets = layout.parity_sets.iter().filter(|s| s.fs_uuid == *area);
+            let stopped = !layout.home_readable(area, |m| missing.contains(m));
+            let waits = rest.home_uses(area, |m| rest.local.missing.contains(m));
+            let j = &self.journal;
+            let mut sets = layout.parity_sets.iter().filter(|s| s.fs_uuid == *area);
+            if waits {
+                for set in sets.filter(|_| stopped) {
+                    parity::session::note_gone(j, pool, set)?;
+                }
+            } else if !stopped {
+                for set in sets {
+                    parity::session::check_when_whole(j, pool, set, |_| true)?;
+                }
+            } else {
                 for set in sets.clone() {
                     parity::session::check_after_loss(j, pool, set)?;
                 }

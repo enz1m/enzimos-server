@@ -236,6 +236,15 @@ fn lost_path(pool: &str, id: &str) -> String {
     format!("pools/{pool}/parity-rejoined-lost-{id}")
 }
 
+fn gone_path(pool: &str, id: &str) -> String {
+    format!("pools/{pool}/parity-gone-{id}")
+}
+
+fn gone(j: &Journal, pool: &str, id: &str) -> Result<bool> {
+    let key = gone_path(pool, id);
+    Ok(j.exists(&key)? && j.single(&key)?)
+}
+
 /// The disks that an unproven set lost first, until everything was read.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -309,6 +318,39 @@ pub(in super::super) fn check_after_loss(j: &Journal, pool: &str, set: &ParitySe
         return Ok(());
     }
     note_rejoined(j, pool, id, BTreeSet::new())
+}
+
+/// Remembers that a set stopped only because too many of its disks were gone at
+/// once, while one of them is still missing.
+pub(in super::super) fn note_gone(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+    if read(j, pool, &set.home_id)?.paused == Some(Pause::Fault) {
+        j.replace(&gone_path(pool, &set.home_id), &true)?;
+    }
+    Ok(())
+}
+
+/// Asks for the check of such a set once all its disks are there. Any other
+/// fault stays with the owner, as a check that starts by itself may write the
+/// parity again.
+pub(in super::super) fn check_when_whole(
+    j: &Journal,
+    pool: &str,
+    set: &ParitySet,
+    there: impl Fn(&str) -> bool,
+) -> Result<()> {
+    let id = &set.home_id;
+    let whole = |m: &super::ParityMember| !m.absent.0 && there(&m.member_guid);
+    if set.state != ParitySetState::Ready
+        || !set.groups().all(|(_, group)| group.iter().all(whole))
+        || !gone(j, pool, id)?
+    {
+        return Ok(());
+    }
+    check_after_loss(j, pool, set)?;
+    if unproven(j, pool, id) {
+        take_reports(j, pool, set)?;
+    }
+    j.replace(&gone_path(pool, id), &false)
 }
 
 /// Whether this set was brought together after it lost too many disks, and its
@@ -626,6 +668,9 @@ impl State {
             fits: self.fits,
         };
         j.replace(&path(pool, &set.home_id), &record)?;
+        if verified && gone(j, pool, &set.home_id)? {
+            j.replace(&gone_path(pool, &set.home_id), &false)?;
+        }
         if verified && !open {
             j.replace(&seal(pool, &set.home_id), &record)?;
         }
@@ -2826,6 +2871,38 @@ mod tests {
             check_after_loss(&j, "p", &set).unwrap();
             assert_eq!(unproven(&j, "p", &set.home_id), !by_stop);
         }
+    }
+
+    #[test]
+    fn a_set_whose_disks_were_all_gone_is_checked_once_the_last_one_is_back() {
+        let (_dir, j, mut set) = fixture();
+        set.members = (0..3)
+            .map(|i| ParityMember {
+                member_guid: i.to_string(),
+                lv_uuid: String::new(),
+                dm_uuid: String::new(),
+                provided_data_sectors: 0,
+                sector_size: 4096,
+                tag_size: 4,
+                journal_size: 0,
+                verified: true,
+                absent: Absent(false),
+            })
+            .collect();
+        let mut s = State {
+            set: Some(set.clone()),
+            ..State::default()
+        };
+        s.write(&j, "p", &set, true, true).unwrap();
+        s.invalidate(&j, "p", &set).unwrap();
+        let starts = || unproven(&j, "p", &set.home_id);
+        check_when_whole(&j, "p", &set, |_| true).unwrap();
+        assert!(!starts(), "another fault stays with the owner");
+        note_gone(&j, "p", &set).unwrap();
+        check_when_whole(&j, "p", &set, |m| m != "0").unwrap();
+        assert!(!starts(), "a disk is still missing");
+        check_when_whole(&j, "p", &set, |_| true).unwrap();
+        assert!(starts());
     }
 
     #[test]
