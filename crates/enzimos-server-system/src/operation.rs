@@ -163,6 +163,7 @@ impl Record {
 pub struct Store {
     dir: PathBuf,
     records: BTreeMap<String, Record>,
+    interrupted: Vec<String>,
 }
 
 impl Store {
@@ -170,10 +171,13 @@ impl Store {
     /// running when the service stopped become `uncertain`.
     pub fn open(dir: &Path, now: i64) -> std::io::Result<Self> {
         std::fs::create_dir_all(dir)?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        if std::fs::metadata(dir)?.permissions().mode() & 0o7777 != 0o700 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
         let mut store = Self {
             dir: dir.to_owned(),
             records: BTreeMap::new(),
+            interrupted: Vec::new(),
         };
         for entry in std::fs::read_dir(dir)? {
             let path = entry?.path();
@@ -210,7 +214,11 @@ impl Store {
                 operation = record.operation,
                 "an operation was interrupted; marked uncertain"
             );
-            store.write(&record)?;
+            if let Err(e) = store.write(&record) {
+                tracing::warn!(id, %e, "interrupted operation will be saved with the next plan");
+                store.records.insert(id.clone(), record);
+                store.interrupted.push(id);
+            }
         }
         Ok(store)
     }
@@ -275,6 +283,12 @@ impl Store {
             return Ok(existing.clone());
         }
         self.retire(now);
+        for id in std::mem::take(&mut self.interrupted) {
+            let record = self.records[&id].clone();
+            if self.write(&record).is_err() {
+                self.interrupted.push(id);
+            }
+        }
         let record = Record {
             schema: 1,
             id: id.to_owned(),
@@ -673,6 +687,27 @@ mod tests {
             "operation-uncertain"
         );
         assert_eq!(store.cancel(ID, 101).unwrap().state, State::Uncertain);
+    }
+
+    #[test]
+    fn interrupted_work_stays_uncertain_until_the_record_can_be_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path(), 0).unwrap();
+        let planned = store.plan(ID, "noop", "anna", json!({}), 0).unwrap();
+        store.submit(ID, &planned.plan_sha256, 1).unwrap();
+        store.start(ID, 2).unwrap();
+        let tmp = dir.path().join(format!(".{ID}.tmp"));
+        std::fs::create_dir(&tmp).unwrap();
+        let mut store = Store::open(dir.path(), 3).unwrap();
+        assert_eq!(store.get(ID).unwrap().state, State::Uncertain);
+        assert!(!store.busy());
+        std::fs::remove_dir(tmp).unwrap();
+        store
+            .plan("a".repeat(32).as_str(), "noop", "anna", json!({}), 4)
+            .unwrap();
+        let saved: Record =
+            serde_json::from_slice(&std::fs::read(store.path(ID)).unwrap()).unwrap();
+        assert_eq!(saved.state, State::Uncertain);
     }
 
     #[test]
