@@ -348,6 +348,8 @@ const MODULE_SIG_MAGIC: &[u8] = b"~Module signature appended~\n";
 const MODULE_SIGNER_CERT: &str = "/etc/enzimos-server/secure-boot/module-signer.crt";
 const PACMAN_SYNC_DIR: &str = "/var/lib/pacman/sync";
 const PACMAN_CACHE_DIR: &str = "/var/cache/pacman/pkg";
+// /var/cache is a separate subvolume, so @restore never pins the staged copies.
+const STAGES: &str = "/var/cache/pacman/enzimos-server";
 const EXTRA_BOOT_KERNELS: [&str; 3] = ["linux-lts", "linux-zen", "linux-hardened"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1802,6 +1804,44 @@ fn check_update_boot() -> Result<(), Refusal> {
     Ok(())
 }
 
+fn clear_stages(parent: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(parent) {
+        Ok(meta) if meta.is_symlink() => {
+            return Err(std::io::Error::other("linked staging folder"));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    }
+    let entries = std::fs::read_dir(parent)?;
+
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_name().as_encoded_bytes().starts_with(b"staged-")
+            && entry.file_type()?.is_dir()
+        {
+            std::fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn retry_removes_only_unfinished_stages() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("staged-old")).unwrap();
+    std::fs::write(root.join("staged-old/archive"), b"").unwrap();
+    std::fs::write(root.join("channel.json"), b"").unwrap();
+    let link = root.join("redirect");
+    std::os::unix::fs::symlink(root, &link).unwrap();
+    assert!(clear_stages(&link).is_err());
+    assert!(root.join("staged-old").exists());
+    clear_stages(root).unwrap();
+    assert!(!root.join("staged-old").exists());
+    assert!(root.join("channel.json").exists());
+}
+
 fn apply(
     plan: &Value,
     apps: &dyn AppControl,
@@ -1812,6 +1852,10 @@ fn apply(
     progress("update-verify");
     let wanted = plan["sequence"].as_u64().unwrap_or_default();
     let dir = state("apply");
+    let stages = Path::new(STAGES);
+    clear_stages(&dir)
+        .and_then(|()| clear_stages(stages))
+        .map_err(|e| refuse("state-write-failed", e.to_string()))?;
     let channel = fetch_channel(&dir)?;
     if channel.sequence != wanted {
         return Err(refuse(
@@ -1844,6 +1888,9 @@ fn apply(
         (INCLUDE_ARCHIVE, &archive),
     ] {
         std::fs::write(path, body).map_err(|e| refuse("state-write-failed", e.to_string()))?;
+    }
+    if let Err(e) = run("pacman", &["-Sc", "--noconfirm"]) {
+        tracing::warn!(%e, "could not clean the package cache");
     }
     if let Err(e) = run("pacman", &["-Syuw", "--noconfirm"]) {
         let local = run("pacman", &["-Q"]).ok();
@@ -1879,7 +1926,7 @@ fn apply(
         // Stage into a fresh private 0700 directory FIRST and compute digests over
         // the staged copies. All kernel/ZFS inspections below read the staged files,
         // so inspection, digest pinning, and installation use the exact same bytes.
-        let staged_tx = stage_planned_packages(&planned_with_files, sync_dir, cache_dir, &dir)?;
+        let staged_tx = stage_planned_packages(&planned_with_files, sync_dir, cache_dir, stages)?;
 
         let kernel_change = diff.iter().find(|c| c.name == "linux");
         let zfs_change = diff.iter().find(|c| c.name == "enzimos-driver-zfs");
