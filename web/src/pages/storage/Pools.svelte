@@ -79,6 +79,7 @@
 
   let {
     storage: initialStorage,
+    accountsPending = false,
     accounts,
     loadStorage,
     onchanged,
@@ -92,6 +93,7 @@
   }: {
     storage: StorageOverview;
     accounts: Account[];
+    accountsPending?: boolean;
     loadStorage: typeof api.storage;
     onchanged: () => void;
     openShares?: () => void;
@@ -202,7 +204,7 @@
           ? t("storage-late-known")
           : t("ui-pools-check-the-storage-service-and-disk"),
   );
-  const enabled = $derived(smart?.supported === true && !smart.activity && !pending && !unavailable);
+  const enabled = $derived(!accountsPending && smart?.supported === true && !smart.activity && !pending && !unavailable);
 
   let origin: HTMLElement | null = null;
   function openSmart(next: Draft) {

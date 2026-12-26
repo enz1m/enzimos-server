@@ -116,15 +116,19 @@
   async function refresh(attempt = 0) {
     cancelRefresh();
     const request = generation;
-    const [storageRes, accountsRes] = await Promise.allSettled([loadStorage(), loadAccounts()]);
-    if (request !== generation) return;
-    if (accountsRes.status === "fulfilled") {
-      accounts = accountsRes.value;
+    const people = loadAccounts().then((value) => {
+      if (request !== generation) return;
+      accounts = value;
       accountsLoaded = true;
       accountsError = "";
-    } else {
-      accountsError = describe(accountsRes.reason);
-    }
+    }, (reason) => {
+      if (request !== generation) return;
+      accountsLoaded = false;
+      accountsError = describe(reason);
+    });
+    const [storageRes] = await Promise.allSettled([loadStorage()]);
+    if (page !== "pools") await people;
+    if (request !== generation) return;
     if (storageRes.status === "fulfilled") {
       storage = storageRes.value;
       starting = false;
@@ -220,6 +224,8 @@
       {#snippet trailing()}<Button onclick={() => refresh()}>{t("startup-retry")}</Button>{/snippet}
     </Row>
   </Section>
+{:else if !storage && page === "pools"}
+  <Section><Row icon="clock" title={t("storage-starting")} subtitle={t("storage-updates-itself")} /></Section>
 {:else if !storage}
   <p class="loading">{t("loading")}</p>
 {:else if page === "apps" || page === "app-store"}
@@ -241,10 +247,17 @@
     <p class="loading">{t("loading")}</p>
   {/if}
 {:else if page === "pools"}
+  {#if accountsError}
+    <Section>
+      <Row icon="triangle-alert" title={t("users-unavailable")} subtitle={accountsError}>
+        {#snippet trailing()}<Button onclick={() => refresh()}>{t("startup-retry")}</Button>{/snippet}
+      </Row>
+    </Section>
+  {/if}
   {#await pages.pools()}
     <p class="loading" role="status">{t("loading")}</p>
   {:then { default: Pools }}
-    <Pools openBackups={onnavigate ? () => onnavigate?.("snapshots") : undefined} openShares={onnavigate ? () => onnavigate?.("shares") : undefined} openApps={onnavigate ? () => onnavigate?.("app-store") : undefined} openVms={onnavigate ? () => onnavigate?.("vms") : undefined} {storage} {accounts} {loadStorage} onchanged={refresh} bind:tab={poolTab} preview={poolPreview} openDisk={diskPreview} />
+    <Pools accountsPending={!accountsLoaded} openBackups={onnavigate ? () => onnavigate?.("snapshots") : undefined} openShares={onnavigate ? () => onnavigate?.("shares") : undefined} openApps={onnavigate ? () => onnavigate?.("app-store") : undefined} openVms={onnavigate ? () => onnavigate?.("vms") : undefined} {storage} {accounts} {loadStorage} onchanged={refresh} bind:tab={poolTab} preview={poolPreview} openDisk={diskPreview} />
   {:catch}
     <LoadError />
   {/await}
