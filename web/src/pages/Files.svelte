@@ -4,7 +4,7 @@
   // every step against the person's access to the share.
   import { onMount, untrack } from "svelte";
   import { ApiFailure, api as serverApi, files as liveFiles, keepAsking, type FileEntry, type FileListing, type FileShare, type FileSnapshot } from "../lib/api/client";
-  import { matchingEntries } from "../lib/files/filter";
+  import { matchingEntries, selection, tooLarge } from "../lib/files/filter";
   import { shareTitle } from "../lib/files/names";
   import { dropped, picked, transfer } from "../lib/files/transfers";
   import { describe } from "../lib/errors";
@@ -24,6 +24,34 @@
   let query = $state("");
   const visible = $derived(matchingEntries(listing?.entries ?? [], query));
   let selected = $state<string[]>([]);
+  let selecting = $state(false);
+  let selectionId = 0;
+  let complete = $state(false);
+  const chosen = $derived(new Set(selected));
+  const tooMany = $derived(selected.length > 10_000);
+  function clearSelection() {
+    selectionId++;
+    selecting = complete = false;
+    selected = [];
+  }
+  async function selectAll() {
+    const page = listing;
+    if (!page || selecting) return;
+    if (allSelected) return clearSelection();
+    clearSelection();
+    const id = selectionId;
+    selecting = true;
+    try {
+      const names = await selection(page, query, (cursor) => api.list(share, path, snapshot?.name, cursor), () => id === selectionId);
+      if (id !== selectionId || !names) return;
+      selected = names;
+      complete = true;
+    } catch (e) {
+      if (id === selectionId) showToast("error", t("files-selection-failed"), describe(e));
+    } finally {
+      if (id === selectionId) selecting = false;
+    }
+  }
   let error = $state("");
   const current = $derived(shares?.find((s) => s.name === share));
   const shareLabel = (s: FileShare | undefined, fallback = "") => (s && shareTitle(s, shares ?? [])) || fallback;
@@ -43,6 +71,7 @@
   }
   function actOnPreview(next: Change) {
     if (!previewing) return;
+    clearSelection();
     selected = [previewing.name];
     previewOpen = false;
     start(next);
@@ -75,6 +104,7 @@
     void loadShares();
     return () => {
       gone = true;
+      selectionId++;
       clearTimeout(sharesRetry);
     };
   });
@@ -82,7 +112,7 @@
   let generation = 0;
   async function load() {
     const request = ++generation;
-    selected = [];
+    clearSelection();
     listing = null;
     error = "";
     try {
@@ -155,6 +185,10 @@
   }
   async function downloadSelection() {
     try {
+      if (tooLarge({ path, names: selected, snapshot: snapshot?.name })) {
+        showToast("error", t("files-selection-bytes"));
+        return;
+      }
       const { ticket } = await api.prepareSelection(share, path, selected, snapshot?.name);
       const a = document.createElement("a");
       a.href = api.selection(share, ticket);
@@ -164,8 +198,11 @@
       error = describe(err);
     }
   }
-  const toggle = (name: string) => (selected = selected.includes(name) ? selected.filter((n) => n !== name) : [...selected, name]);
-  const allSelected = $derived(visible.length > 0 && selected.length === visible.length);
+  function toggle(name: string) {
+    complete = false;
+    selected = chosen.has(name) ? selected.filter((n) => n !== name) : [...selected, name];
+  }
+  const allSelected = $derived(complete || (!listing?.next && visible.length > 0 && selected.length === visible.length));
 
   // Preview.
   let previewing = $state<FileEntry | null>(null);
@@ -204,6 +241,7 @@
   let progress = $state("");
   let changeError = $state("");
   function start(next: Change) {
+    if (selecting || (tooMany && next !== "mkdir")) return;
     deleteHasSnapshots = false;
     if (next === "delete" && current?.snapshots) {
       const targetShare = share;
@@ -237,6 +275,12 @@
     changeError = "";
     try {
       const paths = selected.map((n) => join(path, n));
+      if ((c === "move" && tooLarge({ paths, to: movePath })) ||
+          (c === "delete" && tooLarge({ paths })) ||
+          (c === "restore" && tooLarge({ snapshot: snapshot?.name, paths, background: true }))) {
+        changeError = t("files-selection-bytes");
+        return;
+      }
       if (c === "mkdir") await api.mkdir(share, path, newName.trim());
       if (c === "rename") await api.rename(share, paths[0], newName.trim());
       if (c === "delete") await api.remove(share, paths);
@@ -338,7 +382,7 @@
 
   askBeforeLeaving(() => (uploading ? { title: t("leave-upload-title"), text: t("leave-upload-text"), confirm: t("leave-page") } : null));
   async function upload(source: FileList | DataTransfer) {
-    if (uploading || !writable) return;
+    if (selecting || uploading || !writable) return;
     const into = { share, path };
     uploading = true;
     const release = holdTab();
@@ -395,10 +439,10 @@
       </div>
     {/if}
     {#if writable}
-      <Button size="lg" icon="folder-plus" onclick={() => start("mkdir")}>{t("files-new-folder")}</Button>
-      <Button size="lg" icon="upload" disabled={uploading} onclick={() => folderPicker?.click()}>{t("files-upload-folder")}</Button>
+      <Button size="lg" icon="folder-plus" disabled={selecting} onclick={() => start("mkdir")}>{t("files-new-folder")}</Button>
+      <Button size="lg" icon="upload" disabled={selecting || uploading} onclick={() => folderPicker?.click()}>{t("files-upload-folder")}</Button>
       <input class="hidden" type="file" webkitdirectory multiple bind:this={folderPicker} onchange={(e) => choose(e.currentTarget)} />
-      <Button variant="primary" size="lg" icon="upload" disabled={uploading} onclick={() => picker?.click()}>{t("files-upload")}</Button>
+      <Button variant="primary" size="lg" icon="upload" disabled={selecting || uploading} onclick={() => picker?.click()}>{t("files-upload")}</Button>
       <input class="hidden" type="file" multiple bind:this={picker} onchange={(e) => choose(e.currentTarget)} />
     {/if}
   {/snippet}
@@ -422,22 +466,24 @@
       {/each}
     </nav>
     <div class="tools" role="toolbar" aria-label={t("files-actions")}>
-      {#if selected.length}
+      {#if selecting}
+        <span role="status">{t("loading")}</span>
+      {:else if selected.length}
         <span class="count">{t("files-selected", { count: selected.length })}</span>
         {@const kind = listing?.entries.find((e) => e.name === selected[0])?.kind}
         {#if selected.length > 1}
-          <Button icon="download" onclick={downloadSelection}>{t("files-download-zip")}</Button>
+          <Button icon="download" disabled={selected.length > 100_000} onclick={downloadSelection}>{t("files-download-zip")}</Button>
         {:else if kind === "folder"}
           <Button icon="download" onclick={() => download(selected[0], true)}>{t("files-download-zip")}</Button>
         {:else if selected.length === 1 && kind === "file"}
           <Button icon="download" onclick={() => download(selected[0])}>{t("files-download")}</Button>
         {/if}
         {#if snapshot && (current?.level === "write" || current?.restore)}
-          <Button variant="primary" icon="rotate-ccw" onclick={() => start("restore")}>{t("files-restore")}</Button>
+          <Button variant="primary" icon="rotate-ccw" disabled={tooMany} onclick={() => start("restore")}>{t("files-restore")}</Button>
         {:else if writable}
           {#if selected.length === 1}<Button icon="pencil" onclick={() => start("rename")}>{t("files-rename")}</Button>{/if}
-          <Button icon="folder-input" onclick={() => start("move")}>{t("files-move")}</Button>
-          <Button variant="destructive" icon="trash-2" onclick={() => start("delete")}>{t("files-delete")}</Button>
+          <Button icon="folder-input" disabled={tooMany} onclick={() => start("move")}>{t("files-move")}</Button>
+          <Button variant="destructive" icon="trash-2" disabled={tooMany} onclick={() => start("delete")}>{t("files-delete")}</Button>
         {:else if !snapshot}
           <span class="readonly-tag">{t("files-read-only-tag")}</span>
         {/if}
@@ -466,10 +512,11 @@
     </Section>
   {/if}
 
-  <SearchField placeholder="Filter this folder…" bind:value={() => query, (value) => { query = value; selected = []; }} />
+  <SearchField placeholder="Filter this folder…" bind:value={() => query, (value) => { query = value; clearSelection(); }} />
 
+  {#if tooMany}<p role="status">{t("files-selection-limit")}</p>{/if}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="list" class:dragging ondragover={(e) => { e.preventDefault(); dragging = writable && !uploading; }} ondragleave={() => (dragging = false)} ondrop={drop}>
+  <div class="list" class:dragging ondragover={(e) => { e.preventDefault(); dragging = writable && !selecting && !uploading; }} ondragleave={() => (dragging = false)} ondrop={drop}>
     {#if error}
       <p class="error" role="alert">{error}</p>
     {:else if !listing}
@@ -480,13 +527,13 @@
       <p class="muted">{writable ? t("files-empty-writable") : t("files-empty")}</p>
     {:else}
       <div class="head" role="row">
-        <input type="checkbox" aria-label={t("files-select-all")} checked={allSelected} onchange={() => (selected = allSelected ? [] : visible.map((e) => e.name))} />
+        <input type="checkbox" aria-label={t("files-select-all")} disabled={selecting} checked={allSelected} onchange={(e) => { e.currentTarget.checked = allSelected; void selectAll(); }} />
         <span>{t("files-name")}</span><span class="right">{t("files-size")}</span><span class="right">{t("files-modified")}</span>
       </div>
       {#each visible as entry (entry.name)}
-        <div class="entry" class:on={selected.includes(entry.name)} role="row">
-          <input type="checkbox" aria-label={t("files-select", { name: entry.name })} checked={selected.includes(entry.name)} onchange={() => toggle(entry.name)} />
-          <button type="button" class="name" ondblclick={() => activate(entry)} onclick={() => (entry.kind === "folder" || kindOf(entry) !== "file" ? activate(entry) : toggle(entry.name))}>
+        <div class="entry" class:on={chosen.has(entry.name)} role="row">
+          <input type="checkbox" aria-label={t("files-select", { name: entry.name })} disabled={selecting} checked={chosen.has(entry.name)} onchange={() => toggle(entry.name)} />
+          <button type="button" class="name" disabled={selecting && entry.kind !== "folder"} ondblclick={() => activate(entry)} onclick={() => (entry.kind === "folder" || kindOf(entry) !== "file" ? activate(entry) : toggle(entry.name))}>
             <span class="icon {kindOf(entry)}"><Icon name={isRecycleRoot(entry) ? "trash-2" : iconOf[kindOf(entry)]} size={18} /></span>
             <span class="label">{isRecycleRoot(entry) ? t("files-recycle-bin") : entry.name}
               {#if snapshot}

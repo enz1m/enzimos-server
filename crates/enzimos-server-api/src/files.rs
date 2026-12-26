@@ -23,7 +23,7 @@ pub(crate) mod archive;
 pub(crate) mod lent;
 
 pub fn routes() -> Router<AppState> {
-    Router::new()
+    let mut routes = Router::new()
         .route("/files", get(shares))
         .route("/files/{share}/list", get(list))
         .route("/files/{share}/snapshots", get(snapshots))
@@ -39,7 +39,17 @@ pub fn routes() -> Router<AppState> {
             "/files/{share}/upload",
             post(upload).layer(DefaultBodyLimit::disable()),
         )
-        .route("/files/{share}/{action}", post(change))
+        .route("/files/{share}/{action}", post(change));
+    for action in ["move", "delete", "restore"] {
+        routes = routes.route(
+            &format!("/files/{{share}}/{action}"),
+            post(move |state, me, Path(share): Path<String>, body| {
+                change(state, me, Path((share, action.to_owned())), body)
+            })
+            .layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+        );
+    }
+    routes
 }
 
 async fn files(state: &AppState, account: &str, action: &str, params: Value) -> Result<Value> {
