@@ -352,6 +352,42 @@ impl Target {
         }
         Ok(self.dir().join(format!("appdata-{id}.ezb")))
     }
+    // The change lock excludes other writers. The target may be a share, so
+    // require a private file and authenticate its header before unlinking it.
+    fn discard_partials(&self, key: &[u8; 32]) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        for entry in fs::read_dir(self.dir())? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if !name
+                .to_str()
+                .and_then(|n| n.strip_prefix(".partial-"))
+                .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+            {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(file) = File::options()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&path)
+            else {
+                continue;
+            };
+            let meta = file.metadata()?;
+            if meta.is_file()
+                && meta.uid() == rustix::process::geteuid().as_raw()
+                && meta.mode() & 0o077 == 0
+                && meta.nlink() == 1
+                && archive::Reader::open(&file, key).is_ok()
+                && fs::symlink_metadata(&path)
+                    .is_ok_and(|m| m.dev() == meta.dev() && m.ino() == meta.ino())
+            {
+                fs::remove_file(path)?;
+            }
+        }
+        Ok(())
+    }
     fn reader(&self, id: &str, key: &[u8; 32]) -> Result<archive::Reader<File>> {
         let file = File::options()
             .read(true)
@@ -434,6 +470,7 @@ fn backup(
     policy: Option<&Schedule>,
 ) -> Result<()> {
     let key = key(apps, "")?;
+    target.discard_partials(&key)?;
     let mut finished = None;
     let point = Point {
         id: job.id.clone(),
@@ -858,6 +895,39 @@ mod tests {
             .map(|p| p.id.as_str())
             .collect();
         assert_eq!(kept, ["17", "16", "10", "3", "manual", "other"]);
+    }
+    #[test]
+    fn only_our_unfinished_archives_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = Target(File::open(dir.path()).unwrap());
+        let mut part = tempfile::Builder::new()
+            .prefix(".partial-")
+            .tempfile_in(dir.path())
+            .unwrap();
+        let point = Point {
+            id: "1".repeat(32),
+            item: "app:notes".into(),
+            at: 0,
+            scheduled: false,
+            config: Value::Null,
+            bytes: None,
+        };
+        archive::write(
+            part.as_file_mut(),
+            &[1; 32],
+            &point,
+            std::io::empty(),
+            &Job::default(),
+        )
+        .unwrap();
+        let len = part.as_file().metadata().unwrap().len();
+        part.as_file().set_len(len - 1).unwrap();
+        let other = dir.path().join(".partial-abcdef");
+        fs::write(&other, "keep").unwrap();
+        target.discard_partials(&[2; 32]).unwrap();
+        assert!(part.path().exists());
+        target.discard_partials(&[1; 32]).unwrap();
+        assert!(!part.path().exists() && other.exists());
     }
     #[test]
     fn one_copy_policy_rejects_pipes_and_truncated_streams_before_pruning() {
