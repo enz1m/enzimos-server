@@ -5,7 +5,7 @@ use enzimos_server_protocol::PoolKind;
 use enzimos_server_vms::names;
 use rustix::{
     fs::{self, AtFlags, Mode, OFlags},
-    process::{Pid, Signal, kill_process_group},
+    process::{Pid, Signal, kill_process, kill_process_group},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -964,6 +964,7 @@ fn execute(
     let out = child.stdout.take().ok_or(FAILED)?;
     let err = child.stderr.take();
     let start = Instant::now();
+    let restore_failed = &AtomicBool::new(false);
     std::thread::scope(|scope| {
         let errors = scope.spawn(move || {
             let (mut tail, mut buf) = (Vec::new(), [0; 4096]);
@@ -978,14 +979,24 @@ fn execute(
         let reader = scope.spawn(move || {
             let mut input = BufReader::new(out);
             let mut data = Vec::new();
+            let finish = |input: &mut BufReader<_>, result: Result<()>| {
+                // A closed pipe kills restic before it can release its lock.
+                // Keep reading while the supervisor asks it to stop.
+                if result.is_err() {
+                    restore_failed.store(true, Relaxed);
+                }
+                let drained = std::io::copy(input, &mut std::io::sink());
+                result.and(drained.map(drop).map_err(|_| FAILED))
+            };
             if let Some(Output::Inventory(root, expected, smart)) = output {
-                read_inventory(job, input, root, expected, smart)?;
+                let result = read_inventory(job, &mut input, root, expected, smart);
+                finish(&mut input, result)?;
             } else if let Some(Output::SmartFolder(sink, expected)) = output {
-                unpack_smart(job, &mut input, sink, expected)?;
-                std::io::copy(&mut input, &mut std::io::sink()).map_err(|_| FAILED)?;
+                let result = unpack_smart(job, &mut input, sink, expected);
+                finish(&mut input, result)?;
             } else if let Some(Output::Folder(root, uid, gid, expected)) = output {
-                unpack_folder(job, &mut input, root, uid, gid, expected)?;
-                std::io::copy(&mut input, &mut std::io::sink()).map_err(|_| FAILED)?;
+                let result = unpack_folder(job, &mut input, root, uid, gid, expected);
+                finish(&mut input, result)?;
             } else if let Some(Output::Smart(sink)) = output {
                 smart_download(job, input, sink)?;
             } else if let Some(Output::Nodes(visit)) = output {
@@ -1073,18 +1084,19 @@ fn execute(
             if let Some(status) = child.try_wait().map_err(|_| FAILED)? {
                 break status;
             }
-            if (job.check().is_err() || start.elapsed().as_secs() > timeout)
+            if (restore_failed.load(Relaxed)
+                || job.check().is_err()
+                || start.elapsed().as_secs() > timeout)
                 && let Some(pid) = Pid::from_raw(child.id() as i32)
             {
+                let first = stop.is_none();
                 let elapsed = stop.get_or_insert_with(Instant::now).elapsed();
-                let _ = kill_process_group(
-                    pid,
-                    if elapsed.as_secs() < 5 {
-                        Signal::INT
-                    } else {
-                        Signal::KILL
-                    },
-                );
+                // Restic needs its transport to remove the repository lock.
+                if elapsed.as_secs() >= 5 {
+                    let _ = kill_process_group(pid, Signal::KILL);
+                } else if first {
+                    let _ = kill_process(pid, Signal::INT);
+                }
             }
             std::thread::sleep(Duration::from_millis(100));
         };
