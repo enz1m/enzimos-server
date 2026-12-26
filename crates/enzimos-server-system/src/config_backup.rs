@@ -113,10 +113,11 @@ fn id_of(name: &str, group: bool) -> Option<u32> {
 /// The root service's part of a new backup. It holds secrets (the network
 /// UPS's password, app secrets), so it only ever leaves through the API,
 /// which encrypts it.
-pub fn export(state: &StateFiles, apps: &Apps, ups: &ups::Store) -> Value {
-    let mut durable = state.durable();
+pub fn export(state: &StateFiles, apps: &Apps, ups: &ups::Store) -> Result<Value, Refusal> {
+    let mut durable = state.durable_checked()?;
     durable.smart_tests.clear();
-    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    let passwd = std::fs::read_to_string("/etc/passwd")
+        .map_err(|_| Refusal("state-unreadable", "Cannot read server accounts".into()))?;
     let users: Vec<Value> = accounts(&passwd)
         .into_iter()
         .map(|(name, uid)| json!({ "name": name, "uid": uid }))
@@ -135,20 +136,47 @@ pub fn export(state: &StateFiles, apps: &Apps, ups: &ups::Store) -> Value {
         })
         .collect();
     let apps: Vec<Value> = apps
-        .installed()
+        .installation_records()?
         .into_iter()
-        .map(|(installed, _)| json!({ "id": installed.id, "name": installed.name, "installed": installed }))
+        .map(|installed| json!({ "id": installed.id, "name": installed.name, "installed": installed }))
         .collect();
-    json!({
+    let ups = ups
+        .read_checked()
+        .map_err(|_| Refusal("state-unreadable", "Cannot read UPS settings".into()))?;
+    Ok(json!({
         "version": VERSION,
         "storage": durable,
         "guids": guids,
-        "ups": ups.read(),
+        "ups": ups,
         "timeZone": crate::timezone::name(),
         "users": users,
         "ids": ids,
         "apps": apps,
-    })
+    }))
+}
+
+#[test]
+fn export_never_silently_omits_pools_or_installations() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let storage = StateFiles::new(root.join("storage"), root.join("runtime"));
+    let apps = Apps {
+        state: root.into(),
+        storage: storage.clone(),
+    };
+    let ups = ups::Store::at(&root.join("ups"));
+    let backup = || export(&storage, &apps, &ups);
+    assert_eq!(backup().unwrap()["apps"], json!([]));
+    let app = root.join("installed/notes");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("install.json"), b"{").unwrap();
+    assert_eq!(backup().unwrap_err().0, "state-unreadable");
+    let record = json!({"id":"notes","name":"Notes","version":"1","sha256":"","pool":"tank",
+        "dataset":"tank/app-notes","dataPath":"","storage":{},"shares":{},"gpu":false,"secrets":{}});
+    std::fs::write(app.join("install.json"), record.to_string()).unwrap();
+    assert_eq!(backup().unwrap()["apps"][0]["id"], "notes");
+    std::fs::write(root.join("storage"), b"{").unwrap();
+    assert_eq!(backup().unwrap_err().0, "state-unreadable");
 }
 
 /// What a backup's pool is on this system now.

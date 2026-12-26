@@ -221,24 +221,38 @@ impl Apps {
         out
     }
 
-    // A stopped app can be restarted with its saved bind mounts. Read the
-    // installation records independently of template availability and Docker.
+    /// A settings backup and a storage change both need every installation,
+    /// even if Docker or a saved catalogue template is unavailable.
+    pub(crate) fn installation_records(&self) -> Result<Vec<Installed>, Refusal> {
+        let mut records = Vec::new();
+        let fail = |e: std::io::Error| Refusal("state-unreadable", e.to_string());
+        let entries = match std::fs::read_dir(self.state.join("installed")) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(records),
+            Err(e) => return Err(fail(e)),
+        };
+        for entry in entries {
+            let path = entry.map_err(fail)?.path().join("install.json");
+            let unreadable = || {
+                Refusal(
+                    "state-unreadable",
+                    format!("Cannot read {}", path.display()),
+                )
+            };
+            let bytes = std::fs::read(&path).map_err(|_| unreadable())?;
+            let app: Installed = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
+            records.push(app);
+        }
+        records.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(records)
+    }
+
     pub(crate) fn check_bindings(
         &self,
         share: Option<(&str, Option<&str>)>,
         dataset: Option<&Path>,
     ) -> Result<(), Refusal> {
-        let fail = |e: std::io::Error| Refusal("state-unreadable", e.to_string());
-        let entries = match std::fs::read_dir(self.state.join("installed")) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(fail(e)),
-        };
-        for entry in entries {
-            let path = entry.map_err(fail)?.path().join("install.json");
-            let bytes = std::fs::read(path).map_err(fail)?;
-            let app: Installed = serde_json::from_slice(&bytes)
-                .map_err(|e| Refusal("state-unreadable", e.to_string()))?;
+        for app in self.installation_records()? {
             let changes_share = share.is_some_and(|(name, new_path)| {
                 app.shares.iter().any(|(key, bound)| {
                     bound == name

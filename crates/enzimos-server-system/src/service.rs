@@ -763,7 +763,7 @@ impl Service {
             crate::config_backup::export(&storage, &apps, &crate::ups::Store::system())
         })
         .await
-        .map_err(|e| Error::Refused(format!("internal: {e}")))?;
+        .map_err(|e| Error::Refused(format!("internal: {e}")))??;
         Ok(bundle.to_string())
     }
 

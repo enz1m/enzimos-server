@@ -208,6 +208,28 @@ async fn restore_status(State(state): State<AppState>, _admin: Admin) -> Result<
     Ok(Json(state.system.query("restore-status").await?))
 }
 
+// Accounts and logins are read separately. Never issue a backup that will
+// be rejected at restore, even if an account changed between the two reads.
+fn check_logins(api: &Value, system: &Value) -> Result<()> {
+    fn names(rows: &Value) -> Vec<&str> {
+        let mut names: Vec<_> = rows
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row["name"].as_str())
+            .collect();
+        names.sort_unstable();
+        names
+    }
+    if names(&api["accounts"]) != names(&system["users"]) {
+        return Err(Error::bad_request(
+            "backup-invalid",
+            "the backup's accounts and server logins don't match".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn export_file(state: &AppState, passphrase: String) -> Result<Vec<u8>> {
     let system: Value = state.system.call(Call::ExportConfig).await?;
     let sealer = state.sealer.clone();
@@ -215,6 +237,7 @@ pub(crate) async fn export_file(state: &AppState, passphrase: String) -> Result<
         .store
         .run(move |conn| export_api(conn, |s| sealer.open_sealed(s)))
         .await?;
+    check_logins(&api, &system)?;
     let server = hostname();
     let now = state.now();
     let bundle = json!({
@@ -360,23 +383,7 @@ pub fn validate_api(api: &Value, system: &Value) -> Result<()> {
     {
         return Err(invalid("the backup has no administrator"));
     }
-    // Every account has its server login in the root part and nothing else
-    // does: otherwise a login would be made again with a new id, and the
-    // account's files on the pools would belong to someone else.
-    let mut logins: Vec<&str> = system["users"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|u| u["name"].as_str())
-        .collect();
-    logins.sort_unstable();
-    let mut wanted = names.clone();
-    wanted.sort_unstable();
-    if logins != wanted {
-        return Err(invalid(
-            "the backup's accounts and server logins don't match",
-        ));
-    }
+    check_logins(api, system)?;
     for g in api["agents"].as_array().into_iter().flatten() {
         let kind = g["kind"].as_str().unwrap_or_default();
         let config: Option<serde_json::Map<String, Value>> =
