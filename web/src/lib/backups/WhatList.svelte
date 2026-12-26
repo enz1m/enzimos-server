@@ -55,7 +55,8 @@
     <Icon name="settings" size={18} />
     <span class="text"><b>{t("backup-setup-settings")}</b><small>{t("backup-setup-settings-help")}</small></span>
   </label>
-</div>{/if}
+</div>
+<small>{t("backups-excluded")}</small>{/if}
 
 <style>
   .alert { margin: 0; padding: 8px 12px; border-radius: var(--enz-radius-md); background: var(--enz-danger-soft); color: var(--enz-tone-error-fg); font-size: var(--enz-text-footnote); }

@@ -381,7 +381,7 @@
       case "manual":
         return { tone: "warn", icon: "triangle-alert", title: t("backups-by-hand"), text: last };
       case "ok":
-        return { tone: "ok", icon: "shield-check", title: t(main.all ? "backups-all-saved" : "backups-chosen-saved"), text: [last, due, asleep.length ? t("backups-locked", { names: asleep.join(", ") }) : ""].filter(Boolean).join(" ") };
+        return { tone: "ok", icon: "shield-check", title: t(main.all ? "backups-all-saved" : "backups-chosen-saved"), text: [last, due, t("backups-excluded"), asleep.length ? t("backups-locked", { names: asleep.join(", ") }) : ""].filter(Boolean).join(" ") };
     }
   });
 
