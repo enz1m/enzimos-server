@@ -667,6 +667,9 @@
   let resealOpen = $state(false);
   const isLocked = isPoolLocked;
   function lockReasonText(p: Pool): string {
+    if (p.kind === "btrfs" && p.lockReason === "manual-unlock-required" && p.disks.length === 1 && !member(p.disks[0])) {
+      return memberTitle(p.disks[0]) + ". " + t("pool-lock-reason-missing-member", { name: p.name });
+    }
     if (p.lockReason === "zfs-not-loaded") return t("error-zfs-not-loaded");
     if (p.kind === "array" && p.lockReason === "read-only") {
       const missing = p.disks.filter((id) => !member(id));
