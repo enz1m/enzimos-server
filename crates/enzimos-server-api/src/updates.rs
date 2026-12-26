@@ -259,7 +259,7 @@ async fn automatic(state: &AppState) {
     } else if !once {
         return;
     }
-    if let Err(reason) = attempt(state).await {
+    if let Err(reason) = attempt(state, once).await {
         tracing::warn!(reason, "scheduled update failed");
         if once
             && let Err(e) = crate::dashboard::notify_about(
@@ -304,7 +304,19 @@ async fn prepares_new_disk(state: &AppState) -> bool {
         .any(|mirror| mirror["preparing"].is_u64())
 }
 
-async fn attempt(state: &AppState) -> Result<(), &'static str> {
+fn skip_trial(
+    once: bool,
+    outcome: &enzimos_server_protocol::UpdateOutcome,
+    release: &enzimos_server_protocol::Release,
+) -> bool {
+    !once
+        && outcome.outcome == UpdateOutcomeKind::FailedToStart
+        && outcome.attempted.as_ref().is_some_and(|last| {
+            last.channel == release.channel && last.sequence == release.sequence
+        })
+}
+
+async fn attempt(state: &AppState, once: bool) -> Result<(), &'static str> {
     if prepares_new_disk(state).await {
         return Err("A lost disk is being replaced.");
     }
@@ -324,7 +336,13 @@ async fn attempt(state: &AppState) -> Result<(), &'static str> {
         .installed
         .as_ref()
         .is_none_or(|i| release.sequence > i.sequence);
-    if !newer {
+    // Only the daily schedule stands down. Install tonight is an explicit retry.
+    if !newer
+        || status
+            .outcome
+            .as_ref()
+            .is_some_and(|last| skip_trial(once, last, release))
+    {
         return Ok(());
     }
     let id: String = random::bytes::<16>()
@@ -383,6 +401,34 @@ pub fn spawn(state: AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_failed_trial_is_skipped() {
+        let mut release = enzimos_server_protocol::Release {
+            channel: "stable".into(),
+            sequence: 3,
+            released: "2026-12-01".into(),
+        };
+        let mut outcome = enzimos_server_protocol::UpdateOutcome {
+            outcome: UpdateOutcomeKind::FailedToStart,
+            attempted: Some(release.clone()),
+            running: None,
+            at: 0,
+        };
+        assert!(skip_trial(false, &outcome, &release));
+        assert!(!skip_trial(true, &outcome, &release));
+        release.sequence += 1;
+        assert!(!skip_trial(false, &outcome, &release));
+        release.sequence -= 1;
+        release.channel = "other".into();
+        assert!(!skip_trial(false, &outcome, &release));
+        outcome.outcome = UpdateOutcomeKind::Updated;
+        assert!(!skip_trial(
+            false,
+            &outcome,
+            outcome.attempted.as_ref().unwrap()
+        ));
+    }
 
     #[test]
     fn a_one_shot_is_claimed_only_once_and_never_hours_late() {
