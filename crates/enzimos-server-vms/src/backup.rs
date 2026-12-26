@@ -245,6 +245,12 @@ pub fn restore_config(
             *format = VmImageFormat::Raw;
         }
     }
+    // ISO library files and pending transfers are outside the backup.
+    for drive in &mut c.cdroms {
+        drive.iso.clear();
+        drive.sha256.clear();
+        drive.transfer.clear();
+    }
     c.pci.clear();
     c.mdev.clear();
     // A USB selector matches any device with the same ids; whatever is
@@ -441,6 +447,11 @@ mod tests {
     fn restores_follow_the_destination() {
         let mut c = config();
         c.pool = "fast".into();
+        c.cdroms.push(c.cdroms[0].clone());
+        c.cdroms[0].iso = "install.iso".into();
+        c.cdroms[0].sha256 = "a".repeat(64);
+        c.cdroms[1].iso = "drivers.iso".into();
+        c.cdroms[1].transfer = "download".into();
         c.disks[0].source = VmDiskSource::Volume {
             size_bytes: 1 << 30,
             format: VmImageFormat::Qcow2,
@@ -514,6 +525,15 @@ mod tests {
                 ..
             }
         ));
+        for restored in [&r, &same] {
+            assert_eq!(restored.cdroms.len(), c.cdroms.len());
+            assert!(
+                restored
+                    .cdroms
+                    .iter()
+                    .all(|d| d.iso.is_empty() && d.sha256.is_empty() && d.transfer.is_empty())
+            );
+        }
         assert_eq!(same.uuid, c.uuid);
         assert!(same.pci.is_empty(), "passthrough devices are chosen again");
         assert!(
