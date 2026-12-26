@@ -114,8 +114,9 @@ pub(super) fn ticket(s: &Store, pool: &str, id: &str) -> Result<Value> {
     if !waiting(s, pool, id)? {
         return Ok(Value::Null);
     }
-    let previous: Rewrite = s.journal.single(&path(pool, id))?;
-    Ok(json!(previous.ticket))
+    // A record that can't be read must not keep a new decision out.
+    let previous: Result<Rewrite> = s.journal.single(&path(pool, id));
+    Ok(previous.map_or(json!("unreadable"), |p| json!(p.ticket)))
 }
 
 pub(super) fn withdrew(s: &Store, pool: &str, id: &str) -> Result<()> {
@@ -300,4 +301,5 @@ fn damaged_rewrite_backs_off_without_stopping_the_next_pool() {
     assert!(resume(&s, &mount, &pool));
     assert!(!writers::due(&key(&pool, &id)));
     assert!(!resume(&s, &mount, &next));
+    assert_eq!(ticket(&s, &pool, &id).unwrap(), "unreadable");
 }
