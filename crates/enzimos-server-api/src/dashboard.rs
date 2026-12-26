@@ -1524,6 +1524,11 @@ pub fn assess_smart_pool_with_name(
         None
     };
 
+    let closed = inv["folders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|f| f["editingHold"] == "checking");
     let checking = parity_sets.clone().any(|p| p["paused"] == "checking");
 
     let problem = match record_state {
@@ -1614,8 +1619,6 @@ pub fn assess_smart_pool_with_name(
             let has_repair = pool["repair"].is_object() && pool["repair"]["action"] != "scrub";
 
             // A check closes a Fast mirror for a while.
-            let mut folders = inv["folders"].as_array().into_iter().flatten();
-            let closed = folders.any(|f| f["editingHold"] == "checking");
             let fm_offline = !closed
                 && (fm_health.eq_ignore_ascii_case("offline")
                     || mirrors.clone().any(|m| m["mounted"] == false));
@@ -1805,17 +1808,6 @@ pub fn assess_smart_pool_with_name(
                         "Files in {names} were saved without a second copy before the new disk came. Check the pool in Pools to be sure that both copies are the same."
                     ),
                 ))
-            } else if let names = folders("checking")
-                && !names.is_empty()
-                && folders("checkFailed").is_empty()
-            {
-                Some((
-                    NotificationLevel::Warning,
-                    format!("Smart Pool {name} is being checked"),
-                    format!(
-                        "The server is checking the disks of {names}. You don't need to do anything. Saving works again once the check finds nothing wrong."
-                    ),
-                ))
             } else if let Some(folder) = inv["folders"]
                 .as_array()
                 .into_iter()
@@ -1881,7 +1873,7 @@ pub fn assess_smart_pool_with_name(
         name,
         problem,
         rebuilding,
-        checking,
+        checking: checking || closed,
         disk_missing,
     })
 }
@@ -3147,6 +3139,17 @@ mod tests {
         checking["inventory"]["paritySetStatus"][0]["paused"] = json!("checking");
         let a = assess_smart_pool(&checking).unwrap();
         assert!(a.problem.is_none() && a.checking);
+
+        let mut opening = json!({
+            "pool": "pool-1",
+            "recordState": "enrolled",
+            "inventory": {"name": "home", "folders": [{"name": "docs", "editingHold": "checking"}]}
+        });
+        let a = assess_smart_pool(&opening).unwrap();
+        assert!(a.problem.is_none() && a.checking);
+        opening["inventory"]["folders"][0]["editingHold"] = json!("checkFailed");
+        let a = assess_smart_pool(&opening).unwrap();
+        assert_eq!(a.problem.unwrap().0, NotificationLevel::Error);
 
         let rebuilding = json!({
             "pool": "pool-1",
