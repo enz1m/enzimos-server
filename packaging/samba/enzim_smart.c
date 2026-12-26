@@ -853,22 +853,40 @@ static bool exposed(const struct permit *p)
     return p->sent.data || p->next.data || p->loose;
 }
 
-/* A power cut may take new files that were saved in the last seconds. Nobody
- * waits for those. It must never harm an older file, so everything waits
- * after one was renamed or deleted, and an older file changes only once all
- * flushes that were answered early are safe. */
+/* A power cut may take new files and empty folders that were saved in the last
+ * seconds. Nobody waits for those. It must never harm an older file, so
+ * everything waits after one was renamed or deleted, and an older file changes
+ * only once all flushes that were answered early are safe. */
 #define NEW 10000000000U
+static bool empty(int dir, const char *name)
+{
+    int fd = openat(dir, *name ? name : ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    DIR *d = fd < 0 ? NULL : fdopendir(fd);
+    struct dirent *entry;
+    if (!d) {
+        if (fd >= 0) close(fd);
+        return false;
+    }
+    errno = 0;
+    while ((entry = readdir(d)) && (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")));
+    bool none = !entry && !errno;
+    closedir(d);
+    return none;
+}
+/* Samba makes each folder under another name and then renames it. A new folder
+ * that holds something may hold older files that were moved into it. */
 static enum age age_of(int dir, const char *name)
 {
     struct statx st;
     struct timespec now;
     if (statx(dir, name, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW, STATX_TYPE | STATX_BTIME, &st))
         return errno == ENOENT ? ABSENT : OLDER;
-    if (!(st.stx_mask & STATX_BTIME) || !S_ISREG(st.stx_mode) ||
+    if (!(st.stx_mask & STATX_BTIME) || !(S_ISREG(st.stx_mode) || S_ISDIR(st.stx_mode)) ||
         clock_gettime(CLOCK_REALTIME, &now)) return OLDER;
     int64_t age = (now.tv_sec - st.stx_btime.tv_sec) * 1000000000LL +
                   now.tv_nsec - (int64_t)st.stx_btime.tv_nsec;
-    return age >= 0 && age < (int64_t)NEW ? BRAND_NEW : OLDER;
+    if (age < 0 || age >= (int64_t)NEW) return OLDER;
+    return S_ISREG(st.stx_mode) || empty(dir, name) ? BRAND_NEW : OLDER;
 }
 static bool brand_new(int dir, const char *name)
 {

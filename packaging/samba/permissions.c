@@ -13,5 +13,11 @@ int main(void)
     if (!NT_STATUS_EQUAL(smart_dos_attributes(NULL, NULL, FILE_ATTRIBUTE_READONLY),
                          NT_STATUS_ACCESS_DENIED))
         return 3;
+    /* Samba renames each folder it makes. Only one without contents is new. */
+    char folder[] = "/tmp/folder-XXXXXX";
+    if (!mkdtemp(folder) || age_of(AT_FDCWD, folder) != BRAND_NEW) return 4;
+    int fd = open(folder, O_RDONLY | O_DIRECTORY);
+    if (mkdirat(fd, "inside", 0700) || age_of(AT_FDCWD, folder) != OLDER) return 5;
+    if (unlinkat(fd, "inside", AT_REMOVEDIR) || rmdir(folder)) return 6;
     return 0;
 }
