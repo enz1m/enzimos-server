@@ -11,6 +11,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
+use std::time::Duration;
 
 const ROOT: &str = "/run/enzimos-server-system/smart";
 pub const INCLUDE: &str = "/run/enzimos-server-system/smart/smb-smart.conf";
@@ -548,7 +549,7 @@ fn people_with_files(id: &str) -> Result<BTreeSet<String>> {
     {
         return Ok(BTreeSet::new());
     }
-    let report = command("smbstatus", &["--json"])?;
+    let report = smb_report(REPORT_LIMIT, false)?;
     open_files(&report, &path, &users, |p| p.is_dir())
 }
 
@@ -580,22 +581,49 @@ fn await_close(id: &str) -> Result<()> {
 /// Longer than a save can keep Samba waiting, see `WAIT` in enzim_smart.c.
 const SAMBA_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
 
+const REPORT_LIMIT: Duration = Duration::from_secs(2);
+
+fn smb_report(remaining: Duration, numeric: bool) -> Result<String> {
+    // A zero timeout disables the limit in coreutils.
+    let limit = format!("{}s", remaining.min(REPORT_LIMIT).as_secs_f64().max(0.001));
+    let mut args = vec!["--signal=KILL", &limit, "smbstatus", "--json"];
+    if numeric {
+        args.push("--numeric");
+    }
+    command("timeout", &args)
+}
+
 fn await_smb(id: &str, closed: impl Fn(&str, &str, &str) -> Result<bool>) -> Result<()> {
     let b = read(id)?;
     b.validate(id)?;
     let path = target(&b.pool, &b.folder.name);
+    await_report(|remaining| {
+        let report = smb_report(remaining, true)?;
+        closed(&report, &b.share, &path)
+    })
+}
+
+fn await_report(mut check: impl FnMut(Duration) -> Result<bool>) -> Result<()> {
     let start = std::time::Instant::now();
-    while start.elapsed() < SAMBA_WAIT {
-        if closed(
-            &command("smbstatus", &["--json", "--numeric"])?,
-            &b.share,
-            &path,
-        )? {
-            return Ok(());
+    let mut last = None;
+    while let Some(remaining) = SAMBA_WAIT.checked_sub(start.elapsed()) {
+        match check(remaining) {
+            Ok(true) => return Ok(()),
+            Ok(false) => last = None,
+            Err(e) => last = Some(e),
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(
+            Duration::from_millis(100).min(SAMBA_WAIT.saturating_sub(start.elapsed())),
+        );
     }
-    Err(invalid("SMB handles still open"))
+    Err(last.unwrap_or_else(|| invalid("SMB handles still open")))
+}
+
+#[test]
+fn samba_must_confirm_closure_after_a_failed_report() {
+    let mut reports = [Err(unavailable("no report")), Ok(false), Ok(true)].into_iter();
+    await_report(|_| reports.next().unwrap()).unwrap();
+    assert_eq!(reports.len(), 0);
 }
 
 #[test]
