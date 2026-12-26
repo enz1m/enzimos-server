@@ -3458,6 +3458,7 @@ fn stop_and_forget_images(apps: &Apps, id: &str) -> Result<(), Refusal> {
 /// forgets it. Its data is left to the caller.
 pub fn uninstall(apps: &Apps, id: &str) -> Result<(), Refusal> {
     stop_and_forget_images(apps, id)?;
+    backup::Moving::forget(apps, id)?;
     std::fs::remove_dir_all(apps.dir(id))
         .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
     backup::forget(apps, &format!("app:{id}"));
@@ -3537,6 +3538,7 @@ impl Provider for AppRemove {
                     progress("app-delete-data");
                     delete_data(&apps, &installed)?;
                 }
+                backup::Moving::forget(&apps, &id)?;
                 std::fs::remove_dir_all(apps.dir(&id))
                     .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
                 backup::forget(&apps, &format!("app:{id}"));
@@ -3729,6 +3731,15 @@ impl Provider for AppMove {
         if to_pool_info.is_some_and(|p| p.kind == PoolKind::Array) {
             return Err(array_refusal());
         }
+        if backup::Moving::pending(apps, id) {
+            return Err(Refusal(
+                "app-storage",
+                format!(
+                    "The last move of {} was interrupted. Start the app and try again in a few minutes",
+                    installed.name
+                ),
+            ));
+        }
         let placement = place(apps, &app, target_pool, &installed.shares, &[])?;
         boundary::check_allocation(&apps.storage, Path::new(&placement.data_path))?;
         if Path::new(&placement.data_path).exists() {
@@ -3821,14 +3832,28 @@ fn move_app(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, R
     next.data_path = placement.data_path.clone();
     next.storage = placement.storage;
 
+    if Path::new(&next.data_path).exists() {
+        return Err(Refusal(
+            "name-taken",
+            format!("{} already exists", next.dataset),
+        ));
+    }
+    backup::Moving::note(apps, &installed, &next)?;
     progress("app-stop");
-    runtime::compose(&id, &file, &["down", "--remove-orphans"])?;
+    let note = backup::Paused::whole(apps, &id);
+    let stopped =
+        note.and_then(|n| runtime::compose(&id, &file, &["down", "--remove-orphans"]).map(|_| n));
+    let _note = match stopped {
+        Ok(note) => note,
+        Err(e) => {
+            backup::Moving::done(apps, &id);
+            return Err(e);
+        }
+    };
 
-    let mut created = false;
     let attempt = (|| {
         progress("app-dataset");
         create_dataset(apps, &target_pool, &next.dataset, &next.data_path)?;
-        created = true;
         progress("app-copy");
         let workloads = apps.storage.workloads();
         let zfs = workloads
@@ -3856,11 +3881,14 @@ fn move_app(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, R
     if let Err(failure) = attempt {
         progress("app-rollback");
         let _ = runtime::compose(&id, &file, &["down", "--remove-orphans"]);
+        let mut restored = true;
         for name in ["app.toml", "install.json", "compose.json"] {
-            let _ = std::fs::copy(previous.join(name), dir.join(name));
+            restored &= std::fs::read(previous.join(name))
+                .is_ok_and(|body| write_private(&dir.join(name), &body).is_ok());
         }
-        if created {
-            remove_dataset(apps, &target_pool, &next.dataset, &next.data_path);
+        // Otherwise the settings can still name the new place.
+        if restored {
+            backup::Moving::end(apps, &next);
         }
         let back = runtime::compose(&id, &file, &["up", "--detach", "--remove-orphans"])
             .map(drop)
@@ -3891,12 +3919,7 @@ fn move_app(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, R
     }
 
     progress("app-cleanup");
-    remove_dataset(
-        apps,
-        &installed.pool,
-        &installed.dataset,
-        &installed.data_path,
-    );
+    backup::Moving::end(apps, &installed);
     Ok(json!({
         "moved": id,
         "fromPool": installed.pool,
@@ -4008,6 +4031,7 @@ impl Apps {
 
     /// Forgets an app whose containers and images went with their pool.
     pub fn forget_app(&self, id: &str) {
+        backup::Moving::done(self, id);
         let _ = std::fs::remove_dir_all(self.dir(id));
         backup::forget(self, &format!("app:{id}"));
     }

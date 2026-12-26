@@ -5,10 +5,13 @@ use super::{
 };
 use crate::apps::{self, Definition, Installed, runtime};
 use crate::operation::Refusal;
+use crate::storage::state::ManagedPool;
+use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 fn check_entries(root: &Path, path: &Path, job: &Job) -> Result<()> {
     for entry in fs::read_dir(path)? {
@@ -149,9 +152,160 @@ impl Drop for Paused {
     }
 }
 
+/// A note of the two places of an app while it moves. It outlives only a crash
+/// or a power cut, where one of the two has to go.
+#[derive(Serialize, Deserialize)]
+pub(in crate::apps) struct Moving {
+    from: Place,
+    to: Place,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Place {
+    pool: String,
+    dataset: String,
+    path: String,
+}
+
+impl Place {
+    fn of(app: &Installed) -> Self {
+        Self {
+            pool: app.pool.clone(),
+            dataset: app.dataset.clone(),
+            path: app.data_path.clone(),
+        }
+    }
+
+    fn remove(&self, apps: &Apps) -> Result<()> {
+        // A closed Smart pool isn't in this list either, but comes back.
+        let known = |p: &ManagedPool| p.name == self.pool;
+        if !self.pool.starts_with("smart-") && !apps.storage.durable().pools.iter().any(known) {
+            return Ok(());
+        }
+        apps.storage.require_open(&self.pool).map_err(reason)?;
+        apps::remove_dataset(apps, &self.pool, &self.dataset, &self.path);
+        match Path::new(&self.path).try_exists() {
+            Ok(false) => Ok(()),
+            _ => Err("The other copy could not be removed".into()),
+        }
+    }
+}
+
+impl Moving {
+    fn file(apps: &Apps, id: &str) -> PathBuf {
+        apps.state.join("moving").join(format!("{id}.json"))
+    }
+
+    pub(in crate::apps) fn pending(apps: &Apps, id: &str) -> bool {
+        Self::file(apps, id).exists()
+    }
+
+    /// Saves the note before anything is made at the new place.
+    pub(in crate::apps) fn note(
+        apps: &Apps,
+        from: &Installed,
+        to: &Installed,
+    ) -> std::result::Result<(), Refusal> {
+        let note = Self {
+            from: Place::of(from),
+            to: Place::of(to),
+        };
+        let file = Self::file(apps, &from.id);
+        private_dir(file.parent().expect("parent"))?;
+        write_private(&file, &serde_json::to_vec(&note).expect("json"))?;
+        File::open(apps.state.join("moving"))
+            .and_then(|dir| dir.sync_all())
+            .and_then(|()| File::open(&apps.state)?.sync_all())
+            .map_err(|e| Refusal("state-write-failed", e.to_string()))
+    }
+
+    /// Ends a move by removing the place the app doesn't use. If its pool is
+    /// away, the note stays and that happens later.
+    pub(in crate::apps) fn end(apps: &Apps, unused: &Installed) {
+        match Place::of(unused).remove(apps) {
+            Ok(()) => Self::done(apps, &unused.id),
+            Err(e) => {
+                tracing::warn!(id = unused.id, %e, "the other copy of a moved app goes later");
+            }
+        }
+    }
+
+    pub(in crate::apps) fn done(apps: &Apps, id: &str) {
+        if let Err(e) = Self::forget(apps, id) {
+            tracing::warn!(id, error = %e.1, "the note of a moved app is left over");
+        }
+    }
+
+    /// Before an app is removed: installed again, it could use either place.
+    pub(in crate::apps) fn forget(
+        apps: &Apps,
+        id: &str,
+    ) -> std::result::Result<(), Refusal> {
+        match fs::remove_file(Self::file(apps, id)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result.and_then(|()| File::open(apps.state.join("moving"))?.sync_all()),
+        }
+        .map_err(|e| Refusal("state-write-failed", e.to_string()))
+    }
+}
+
+/// Removes what a move left that a crash or a power cut ended: before the apps
+/// start, the half copy at the new place, and once they are `started`, the
+/// earlier place of those that run at the new one.
+fn settle_moves(apps: &Apps, started: bool, only: Option<&str>) {
+    let notes = fs::read_dir(apps.state.join("moving"));
+    for path in notes.into_iter().flatten().flatten().map(|e| e.path()) {
+        let Some(id) = path
+            .file_name()
+            .and_then(|n| n.to_str()?.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        if only.is_some_and(|wanted| wanted != id) {
+            continue;
+        }
+        let result = (|| {
+            let note: Moving = serde_json::from_slice(&fs::read(&path)?)?;
+            let Some((app, template)) = apps.read(id) else {
+                return Ok(());
+            };
+            if app.dataset == note.from.dataset {
+                // Going back may have ended before the compose file was
+                // restored. Nothing may use the new place any more.
+                let compose = apps::render_for(apps, &template, &app).map_err(reason)?;
+                let compose = serde_json::to_vec_pretty(&compose)?;
+                write_private(&apps.compose_file(id), &compose).map_err(reason)?;
+                if !apps.stopped(id) && !apps.start_checked(id) {
+                    return Err("It does not run at the earlier place yet".into());
+                }
+                return note.to.remove(apps);
+            }
+            if app.dataset != note.to.dataset {
+                return Ok(());
+            }
+            if !started {
+                return Err("The earlier place goes once it runs at the new one".into());
+            }
+            let services: Vec<String> = template.services.keys().cloned().collect();
+            let file = apps.compose_file(id);
+            if runtime::status(id, &file, &services) != runtime::Status::Running {
+                return Err("It does not run at the new place yet".into());
+            }
+            runtime::wait_healthy(id, &file, &services, Duration::from_secs(30))
+                .map_err(reason)?;
+            note.from.remove(apps)
+        })();
+        match result {
+            Ok(()) => Moving::done(apps, id),
+            Err(e) => tracing::info!(id, %e, "an interrupted move is not settled yet"),
+        }
+    }
+}
+
 /// Starts the apps that a crash or a power cut left stopped. For a caller that
 /// holds [`super::CHANGE`], so none of them is stopped for a backup right now.
 pub(super) fn resume_paused(apps: &Apps, only: Option<&str>) {
+    settle_moves(apps, false, only);
     let notes = fs::read_dir(Paused::dir(apps)).into_iter().flatten();
     for path in notes.flatten().map(|e| e.path()) {
         let Some(id) = path
@@ -196,6 +350,7 @@ pub(super) fn resume_paused(apps: &Apps, only: Option<&str>) {
             note.retry();
         }
     }
+    settle_moves(apps, true, only);
 }
 
 fn start(apps: &Apps, id: &str, services: &[String]) -> Result<()> {

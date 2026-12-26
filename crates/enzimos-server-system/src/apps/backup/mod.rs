@@ -26,7 +26,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
 };
-pub(super) use workloads::Paused;
+pub(super) use workloads::{Moving, Paused};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 fn random<const N: usize>() -> std::result::Result<[u8; N], getrandom::Error> {
