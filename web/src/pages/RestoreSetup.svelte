@@ -120,8 +120,8 @@
         <span class="pool">{pool}{#if state}<span class="state {state}">{t(`restore-pool-${state}`)}</span>{/if}</span>
       {/each}
     </dd>
-    <dt>{t("restore-shares")}</dt><dd>{list(sum.shares)}</dd>
-    <dt>{t("restore-apps")}</dt><dd>{done && done.system.apps.length ? t("restore-apps-starting", { apps: done.system.apps.join(", ") }) : list(sum.apps)}</dd>
+    <dt>{t("restore-shares")}</dt><dd>{done && done.system.shares !== sum.shares.length ? done.system.shares : list(sum.shares)}</dd>
+    <dt>{t("restore-apps")}</dt><dd>{!done ? list(sum.apps) : done.system.apps.length ? t("restore-apps-starting", { apps: done.system.apps.join(", ") }) : t("restore-none")}</dd>
     <dt>{t("restore-notifications")}</dt><dd>{list(sum.notifications)}</dd>
     <dt>{t("restore-ups")}</dt><dd>{t(`power-ups-mode-${sum.ups || "off"}`)}</dd>
   </dl>
@@ -134,6 +134,7 @@
       <strong>{t("restore-needs-attention")}</strong>
       <ul>
         {#each report.system.missing as m (m.name)}<li>{missingText(m)}</li>{/each}
+        {#each report.system.appsWaiting ?? [] as app}<li>{app} · {t("restore-pool-skipped")}</li>{/each}
         {#each report.system.notes as note (note)}<li>{note}</li>{/each}
         <li>{t("restore-pair-again")}</li>
       </ul>
