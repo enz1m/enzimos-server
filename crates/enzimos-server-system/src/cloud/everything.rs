@@ -232,9 +232,12 @@ pub(super) fn pin(
         let mut tags: Vec<_> = tags_of(copy).map(str::to_owned).collect();
         for o in &owed {
             let mark = kept_mark(&o.item);
-            if o.copy.is_empty() {
+            if o.copy.is_empty() && copy["hostname"] == p.series {
                 tags.retain(|t| !t.starts_with(&mark));
-            } else if holds(copy, o) && !tags.iter().any(|t| t.starts_with(&mark)) {
+            } else if !o.copy.is_empty()
+                && holds(copy, o)
+                && !tags.iter().any(|t| t.starts_with(&mark))
+            {
                 tags.push(mark + &data_encoding::HEXLOWER.encode(o.name.as_bytes()));
             }
         }
@@ -379,5 +382,45 @@ mod tests {
             copy("b", 2, &["config", "vm:old", "share:Docs"]),
         ]}]);
         assert_eq!(expendable(&groups).unwrap(), ["c", "a"]);
+    }
+}
+
+#[test]
+#[ignore = "requires restic and a temporary directory on a managed pool"]
+fn releasing_a_mark_keeps_the_other_servers_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let plan = Plan {
+        kind: "local".into(),
+        series: "one".into(),
+        keep: 7,
+        endpoint: path.join("repo").display().to_string(),
+        password: "example for restore".into(),
+        ..Plan::default()
+    };
+    let run = |args: &[&str]| {
+        let out = repository(&plan, path)
+            .unwrap()
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        out.stdout
+    };
+    run(&["init"]);
+    std::fs::write(path.join("item"), "data").unwrap();
+    let tags = format!("{ALL_TAG},{}41", kept_mark("app:a"));
+    for host in ["one", "two"] {
+        run(&["backup", "--host", host, "--tag", &tags, "item"]);
+    }
+    let owed = Owed {
+        item: "app:a".into(),
+        ..Owed::default()
+    };
+    pin(&Job::default(), &plan, path, &[owed], &|_| true).unwrap();
+    let rows: Vec<Value> = serde_json::from_slice(&run(&["snapshots", "--json"])).unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(kept_for(&row).is_empty(), row["hostname"] == "one");
     }
 }
