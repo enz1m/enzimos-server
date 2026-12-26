@@ -147,29 +147,7 @@ pub fn bind_tpm(recovery_key: &str) -> Result<(), Refusal> {
     if !std::path::Path::new("/dev/tpmrm0").exists() {
         return Err(Refusal("no-tpm", "this server has no TPM".into()));
     }
-    let key = crate::recovery_key::written(recovery_key)
-        .ok_or_else(|| Refusal("recovery-key-refused", "this is not a recovery key".into()))?;
-    let out = std::process::Command::new("systemd-cryptenroll")
-        .args([
-            "--tpm2-device=auto",
-            "--tpm2-pcrs=7",
-            &format!("--tpm2-public-key={PCR_PUBLIC_KEY}"),
-            "--tpm2-public-key-pcrs=11",
-            "--wipe-slot=tpm2",
-            &device,
-        ])
-        // systemd-cryptenroll unlocks with $PASSWORD; it never reaches a log.
-        .env("PASSWORD", key.as_str())
-        .env("SYSTEMD_LOG_LEVEL", "err")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| Refusal("internal", e.to_string()))?;
-    if !out.status.success() {
-        return Err(Refusal(
-            "recovery-key-refused",
-            "the recovery key did not unlock the system partition".into(),
-        ));
-    }
+    crate::recovery_key::bind_tpm(&device, recovery_key, PCR_PUBLIC_KEY)?;
     let _ = std::fs::remove_file(SEAL_PENDING);
     Ok(())
 }

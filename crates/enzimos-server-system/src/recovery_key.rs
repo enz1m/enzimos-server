@@ -316,6 +316,52 @@ fn check(device: &str, typed: &str) -> Result<(), Refusal> {
     })
 }
 
+/// Serialize with recovery-key replacement and prove the recovery slot works
+/// independently of the TPM before changing any TPM enrollment.
+pub(crate) fn bind_tpm(device: &str, typed: &str, public: &str) -> Result<(), Refusal> {
+    let _guard = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+    check(device, typed)?;
+    let key = written(typed).ok_or_else(|| failed("invalid recovery key"))?;
+    let enroll = || {
+        run_with_memfd_key(
+            "systemd-cryptenroll",
+            &[],
+            "--unlock-key-file",
+            &[
+                "--tpm2-device=auto",
+                "--tpm2-pcrs=7",
+                &format!("--tpm2-public-key={public}"),
+                "--tpm2-public-key-pcrs=11",
+                "--wipe-slot=tpm2",
+                device,
+            ],
+            key.as_bytes(),
+            None,
+        )
+    };
+    enroll()?;
+    if !tpm_opens(device) {
+        // With identical PCR policy systemd can keep the old chip's token
+        // and return success. Only the TPM slots need replacing.
+        run_with_memfd_key(
+            "systemd-cryptenroll",
+            &[],
+            "--unlock-key-file",
+            &["--wipe-slot=tpm2", device],
+            key.as_bytes(),
+            None,
+        )?;
+        enroll()?;
+        if !tpm_opens(device) {
+            return Err(Refusal(
+                "tpm-failed",
+                "The security chip could not unlock the disk. Keep your recovery key.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A new key that its administrator has not confirmed yet.
 struct Pending {
     owner: (String, String),
