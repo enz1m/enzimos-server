@@ -17,6 +17,12 @@ pub fn project(id: &str) -> String {
 
 /// Starts Docker on first use; the server does not run it otherwise.
 pub fn ensure_docker() -> Result<(), Refusal> {
+    start_docker("infinity")
+}
+
+/// The same for callers that others wait for. Docker goes on starting after
+/// the limit.
+pub(super) fn start_docker(limit: &str) -> Result<(), Refusal> {
     // Loaded explicitly: on-demand loading is not always there when Docker
     // first mounts its layers.
     for module in ["overlay", "br_netfilter", "veth"] {
@@ -34,8 +40,8 @@ pub fn ensure_docker() -> Result<(), Refusal> {
     }
     run(
         "docker-unavailable",
-        "systemctl",
-        &["start", "docker.service"],
+        "timeout",
+        &[limit, "systemctl", "start", "docker.service"],
     )?;
     // It is only skipped while its storage isn't mounted.
     running()
@@ -51,6 +57,8 @@ pub fn compose(id: &str, file: &Path, args: &[&str]) -> Result<String, Refusal> 
     compose_with_limit(id, file, args, false)
 }
 
+/// For a backup or an automatic start: others wait for it, and an app that
+/// its owner stopped stays marked.
 pub(super) fn backup_compose(id: &str, file: &Path, args: &[&str]) -> Result<String, Refusal> {
     compose_with_limit(id, file, args, true)
 }
@@ -68,7 +76,7 @@ fn compose_with_limit(
             .map_err(|e| Refusal("app-storage", e))?;
         super::resume::open_folders(state, id)?;
     }
-    if matches!(args.first(), Some(&"up" | &"restart")) {
+    if !backup && matches!(args.first(), Some(&"up" | &"restart")) {
         let _ = std::fs::remove_file(file.with_file_name(STOPPED));
     }
     let project = project(id);

@@ -13,7 +13,7 @@ pub(crate) mod boundary;
 pub mod catalogue;
 pub mod containers;
 pub mod custom;
-mod resume;
+pub(crate) mod resume;
 pub mod runtime;
 
 use std::collections::BTreeMap;

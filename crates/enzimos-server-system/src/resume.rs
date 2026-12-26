@@ -118,26 +118,26 @@ fn due(uses: &BTreeSet<String>, opened: &BTreeSet<String>, closed: &BTreeSet<Str
 /// their own supervisor.
 pub fn start(apps: &Apps, vms: &Vms) {
     note_off(vms);
-    let Ok(turn) = crate::apps::backup::CHANGE.try_lock() else {
-        return;
-    };
     apps.resume_mounts();
+    if crate::apps::backup::CHANGE.try_lock().is_err() {
+        return;
+    }
     let (opened, away, off) = {
         let mut seen = SEEN.lock().expect("seen pools");
         let opened = std::mem::take(&mut seen.opened);
         (opened, seen.closed.clone(), seen.off.clone())
     };
+    if !opened.is_empty() {
+        for (app, _) in apps.installed() {
+            if due(&apps.pools_of(&app), &opened, &away) {
+                crate::apps::resume::start_soon(app.id);
+            }
+        }
+    }
+    apps.start_due();
     if opened.is_empty() {
         return;
     }
-    let mut failed: Vec<String> = apps
-        .installed()
-        .into_iter()
-        .filter(|(app, _)| !apps.stopped(&app.id) && due(&apps.pools_of(app), &opened, &away))
-        .filter(|(app, _)| !apps.start_checked(&app.id))
-        .map(|(app, _)| app.name)
-        .collect();
-    drop(turn);
     let configs = vms
         .configs()
         .into_iter()
@@ -145,8 +145,10 @@ pub fn start(apps: &Apps, vms: &Vms) {
         .filter(|config| !off.contains(&config.name))
         .filter(|config| due(&vms.pools_of(config), &opened, &away))
         .collect();
-    failed.extend(crate::vms::jobs::start_in_order(vms, configs));
-    report(&apps.storage, failed);
+    report(
+        &apps.storage,
+        crate::vms::jobs::start_in_order(vms, configs),
+    );
 }
 
 /// Saves the names for the dashboard, which tells the administrators.

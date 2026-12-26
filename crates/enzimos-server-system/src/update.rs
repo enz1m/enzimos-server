@@ -1601,18 +1601,13 @@ pub fn recover() -> Result<Option<Outcome>, Refusal> {
     Ok(Some(record.outcome))
 }
 
-/// On the service's start: after an update or a return to the restore
-/// point, start the apps that were running before it.
-pub fn finish_start(start_app: impl Fn(&str) -> bool) {
-    // Without a journal, an update was cut off before it changed the system.
-    let mut journal = read_json(&state("journal.json")).unwrap_or(Journal {
-        phase: Phase::Done,
-        updater_worked: false,
-        at: now(),
-        from: None,
-        to: None,
-    });
-    if journal.phase == Phase::Restarting && current_subvolume().as_deref() == Some(ROOT) {
+/// On the service's start: notes that the update which restarted the server
+/// is complete.
+pub fn finish_restart() {
+    if let Some(mut journal) = read_json::<Journal>(&state("journal.json"))
+        && journal.phase == Phase::Restarting
+        && current_subvolume().as_deref() == Some(ROOT)
+    {
         let _ = write_json(
             &state("outcome.json"),
             &OutcomeRecord {
@@ -1625,16 +1620,45 @@ pub fn finish_start(start_app: impl Fn(&str) -> bool) {
         journal.phase = Phase::Done;
         let _ = write_json(&state("journal.json"), &journal);
     }
-    if journal.phase != Phase::Done {
-        return;
-    }
-    if let Some(apps) = read_json::<Vec<String>>(&state("apps.json")) {
-        let failed: Vec<&String> = apps.iter().filter(|id| !start_app(id)).collect();
-        if !failed.is_empty() {
-            tracing::warn!(?failed, "apps did not start after the update");
+}
+
+/// After an update or a return to the restore point, starts the apps that were
+/// running before it. Returns false if some didn't start and stay on the list.
+/// A change that waits, such as the next update, has its turn after each app.
+pub fn start_apps(start_app: impl Fn(&str) -> bool) -> bool {
+    let list = state("apps.json");
+    let mut tried = std::collections::BTreeSet::new();
+    loop {
+        let _turn = crate::apps::backup::CHANGE.blocking_lock();
+        // Without a journal, an update was cut off before it changed the system.
+        if read_json::<Journal>(&state("journal.json")).is_some_and(|j| j.phase != Phase::Done) {
+            return true;
         }
-        let _ = std::fs::remove_file(state("apps.json"));
+        let mut apps: Vec<String> = read_json(&list).unwrap_or_default();
+        let Some(id) = apps.iter().find(|id| !tried.contains(*id)).cloned() else {
+            return apps.is_empty();
+        };
+        if start_app(&id) {
+            apps.retain(|app| *app != id);
+            let _ = if apps.is_empty() {
+                std::fs::remove_file(&list).map_err(|e| refuse("state-write-failed", e.to_string()))
+            } else {
+                write_json(&list, &apps)
+            };
+        } else {
+            tracing::warn!(id, "app did not start after the update");
+        }
+        tried.insert(id);
     }
+}
+
+/// The apps to start after a restart: those that run now, and those that
+/// still wait since the last one.
+fn to_start(running: &[String]) -> Vec<String> {
+    let mut apps: Vec<String> = read_json(&state("apps.json")).unwrap_or_default();
+    apps.retain(|id| !running.contains(id));
+    apps.extend(running.iter().cloned());
+    apps
 }
 
 // Exercise the same registered query before applying and during the trial.
@@ -2158,7 +2182,7 @@ fn apply(
     // Apps stop cleanly; the list survives in the restore point too.
     progress("apps-stop");
     let running = apps.running();
-    write_json(&state("apps.json"), &running)?;
+    write_json(&state("apps.json"), &to_start(&running))?;
     for id in &running {
         if !apps.stop(id) {
             tracing::warn!(id, "app did not stop cleanly");
@@ -2350,7 +2374,7 @@ impl Provider for SystemRollback {
                         .path(RESTORE)
                         .join(STATE.trim_start_matches('/'))
                         .join("apps.json");
-                    write_json(&list, &running)?;
+                    write_json(&list, &to_start(&running))?;
                 }
                 for id in &running {
                     apps.stop(id);

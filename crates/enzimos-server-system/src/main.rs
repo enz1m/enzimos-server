@@ -733,10 +733,25 @@ async fn main() -> ExitCode {
     }
     {
         let apps = apps.clone();
-        tokio::task::spawn_blocking(move || {
-            apps::guard_host_ports(&apps);
-            apps::backup::settle_all(&apps);
-            update::finish_start(|id| apps.start_checked(id));
+        tokio::spawn(async move {
+            let first = apps.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                update::finish_restart();
+                apps::guard_host_ports(&first);
+                apps::backup::settle_all(&first);
+            })
+            .await;
+            // Docker or a pool can still be starting.
+            for pause in [5, 10, 20, 40, 80, 120, 120, 120, 120, 120] {
+                let apps = apps.clone();
+                let done = tokio::task::spawn_blocking(move || {
+                    update::start_apps(|id| apps.start_checked(id))
+                });
+                if !matches!(done.await, Ok(false)) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
+            }
         });
     }
     if state_dir == std::path::Path::new("/var/lib/enzimos-server-system") {

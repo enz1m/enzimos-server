@@ -625,10 +625,9 @@ fn answer(actor: &str, session: &str, raw: &str) -> Result<Value> {
             let storage = StateFiles::system()
                 .workloads_checked()
                 .map_err(|_| "Storage unavailable")?;
+            let closed = crate::resume::closed(&StateFiles::system());
             let apps: Vec<_> = db.apps.values().map(|r| {
-                let name = &r.plan.stack.pool;
-                let state = if crate::storage::smart_pools::workloads::is_alias(name)
-                    && !storage.pools.iter().any(|p| p.name == *name) {
+                let state = if (r.desired || r.waits) && pool_away(&r.plan, &closed) {
                     json!({"code":"paused"})
                 } else {
                     status::state(&r.status, r.cleanup_pending)
@@ -747,6 +746,20 @@ fn cold_boot_retry_preserves_only_unambiguous_requests() {
     assert!(!retry_allowed(true, true, 1));
 }
 
+/// Whether an app waits for one of its pools. One whose state can't be read
+/// counts as closed.
+fn pool_away(plan: &Plan, closed: &std::collections::BTreeSet<String>) -> bool {
+    let pools = plan.pools();
+    let state = StateFiles::system().workloads_checked();
+    !pools.is_disjoint(closed)
+        || !state.is_ok_and(|s| {
+            // A Smart pool's place for apps is only listed while it's open.
+            (pools.iter())
+                .filter(|p| crate::storage::smart_pools::workloads::is_alias(p))
+                .all(|home| s.pools.iter().any(|p| p.name == *home))
+        })
+}
+
 pub fn supervise() {
     let Ok(_work) = WORK.try_lock() else { return };
     if !crate::update::automation_ready() {
@@ -763,8 +776,7 @@ pub fn supervise() {
         let mut r = db.apps[&id].clone();
         // An intentional storage pause is not a failed container launch.
         // Leave cleanup and approval state untouched until the verified mount returns.
-        let pool = &r.plan.stack.pool;
-        let away = !r.plan.pools().is_disjoint(&closed);
+        let away = pool_away(&r.plan, &closed);
         let gave_up = !r.desired && r.attempts >= TRIES;
         if away && !r.waits && (r.desired || gave_up) {
             r.waits = true;
@@ -781,15 +793,7 @@ pub fn supervise() {
                 continue;
             }
         }
-        if r.desired
-            && !r.cleanup_pending
-            && r.in_flight.is_none()
-            && (away
-                || crate::storage::smart_pools::workloads::is_alias(pool)
-                    && !StateFiles::system()
-                        .workloads_checked()
-                        .is_ok_and(|s| s.pools.iter().any(|p| p.name == *pool)))
-        {
+        if r.desired && !r.cleanup_pending && r.in_flight.is_none() && away {
             continue;
         }
         if r.cleanup_pending {
@@ -832,7 +836,7 @@ pub fn supervise() {
                     }
                     let closed = crate::resume::closed(&apps.storage);
                     let interrupted = r.in_flight.is_some();
-                    if r.plan.pools().is_disjoint(&closed) {
+                    if !pool_away(&r.plan, &closed) {
                         r.attempts = r.attempts.saturating_add(1);
                         r.desired = retry_allowed(r.desired, interrupted, r.attempts);
                         if !r.desired {

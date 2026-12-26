@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Homes with apps that still have to start, the attempts made and the next one.
+/// Apps that still have to start, the attempts made and the next one.
 static DUE: Mutex<BTreeMap<String, (u32, Instant)>> = Mutex::new(BTreeMap::new());
 /// The same for apps that lost a Smart Pool folder, with the reason they wait.
 static WAITING: Mutex<BTreeMap<String, Wait>> = Mutex::new(BTreeMap::new());
@@ -24,6 +24,12 @@ struct Wait {
     reason: Option<&'static str>,
     tries: u32,
     next: Instant,
+}
+
+/// Starts an app of an opened pool with the next [`Apps::start_due`].
+pub(crate) fn start_soon(id: String) {
+    let mut due = DUE.lock().unwrap_or_else(|e| e.into_inner());
+    due.insert(id, (0, Instant::now()));
 }
 
 const TRIES: u32 = 12;
@@ -103,8 +109,13 @@ impl Apps {
     /// folder has no room left, before people can't save there either.
     fn resume_folders(&self, full: &BTreeSet<String>) -> Result<(), Refusal> {
         let installed = self.installed();
-        app_folders::forget(&installed.iter().map(|(a, _)| a.id.as_str()).collect())?;
+        let turn = || super::backup::CHANGE.try_lock();
+        {
+            let Ok(_turn) = turn() else { return Ok(()) };
+            app_folders::forget(&installed.iter().map(|(a, _)| a.id.as_str()).collect())?;
+        }
         for (app, template) in &installed {
+            let Ok(_turn) = turn() else { return Ok(()) };
             let id = app.id.as_str();
             let wants = smart_folders(template, app);
             if wants.is_empty() || self.stopped(id) {
@@ -153,7 +164,7 @@ impl Apps {
     }
 
     /// Starts the apps whose network folders and external disks are connected
-    /// again. For a caller that holds [`super::backup::CHANGE`].
+    /// again.
     pub(crate) fn resume_mounts(&self) {
         let all = || MOUNTS.lock().unwrap_or_else(|e| e.into_inner());
         let installed = self.installed();
@@ -186,10 +197,16 @@ impl Apps {
                     continue;
                 }
             }
+            let Ok(_turn) = super::backup::CHANGE.try_lock() else {
+                return;
+            };
+            if !self.known(id) || self.stopped(id) {
+                continue;
+            }
             let file = self.compose_file(id);
             let services: Vec<String> = template.services.keys().cloned().collect();
             let up = if mounts::missed_by(&runtime::project(id)) {
-                runtime::compose(id, &file, &["restart"]).is_ok()
+                runtime::backup_compose(id, &file, &["restart"]).is_ok()
             } else {
                 runtime::status(id, &file, &services) == runtime::Status::Running
                     || self.start_checked(id)
@@ -207,44 +224,55 @@ impl Apps {
     pub fn resume_smart(&self) -> Result<(), Refusal> {
         let full = app_folders::watch();
         workloads::readmit()?;
-        // An operation or a backup may be working on the same containers.
-        let Ok(_turn) = super::backup::CHANGE.try_lock() else {
-            return Ok(());
-        };
         self.resume_folders(&full)?;
-        let ready = workloads::admitted();
-        let now = Instant::now();
-        let homes = {
-            let mut due = DUE.lock().unwrap_or_else(|e| e.into_inner());
-            due.extend(
-                workloads::take_admitted()
-                    .into_iter()
-                    .map(|h| (h, (0, now))),
-            );
-            due.retain(|home, (tries, _)| *tries < TRIES && ready.contains_key(home));
-            due.iter_mut()
-                .filter(|(_, (_, next))| *next <= now)
-                .map(|(home, (tries, next))| {
-                    *next = now + (Duration::from_secs(5) * (1 << *tries)).min(LONGEST_WAIT);
-                    *tries += 1;
-                    home.clone()
-                })
-                .collect::<Vec<_>>()
-        };
-        for home in homes {
-            // An app can also use folders in a home that returns a little later.
-            let mut complete = true;
+        let homes = workloads::take_admitted();
+        if !homes.is_empty() {
             for (app, _) in self.installed() {
-                if app.pool == home && !self.stopped(&app.id) && !self.start_checked(&app.id) {
-                    tracing::warn!(id = %app.id, "app not started again");
-                    complete = false;
+                // One on another pool has waited too if Docker keeps its data here.
+                if !self.pools_of(&app).is_disjoint(&homes) {
+                    start_soon(app.id);
                 }
             }
-            if complete {
-                DUE.lock().unwrap_or_else(|e| e.into_inner()).remove(&home);
+        }
+        self.start_due();
+        Ok(())
+    }
+
+    /// Starts the apps whose turn it is. An operation or a backup may be
+    /// working on the same containers, and gets its turn after each app.
+    pub(crate) fn start_due(&self) {
+        let all = || DUE.lock().unwrap_or_else(|e| e.into_inner());
+        let turn = |(_, next): &(u32, Instant)| *next <= Instant::now();
+        let ids: Vec<_> = (all().iter())
+            .filter(|(_, due)| turn(due))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut failed = Vec::new();
+        for id in ids {
+            let Ok(_turn) = super::backup::CHANGE.try_lock() else {
+                break;
+            };
+            if !all().get(&id).is_some_and(turn) {
+                continue;
+            }
+            let up = self.start_checked(&id);
+            let mut all = all();
+            let Some((tries, next)) = all.get_mut(&id) else {
+                continue;
+            };
+            *next = Instant::now() + (Duration::from_secs(5) * (1 << *tries)).min(LONGEST_WAIT);
+            *tries += 1;
+            if !up {
+                tracing::warn!(%id, "app not started again");
+            }
+            if up || *tries >= TRIES {
+                all.remove(&id);
+            }
+            if !up && !all.contains_key(&id) {
+                failed.extend(self.read(&id).map(|(app, _)| app.name));
             }
         }
-        Ok(())
+        crate::resume::report(&self.storage, failed);
     }
 
     /// The pools an app needs: its own, those of its folders and Docker's.
@@ -258,9 +286,14 @@ impl Apps {
             .collect()
     }
 
+    /// Starts an app that its owner didn't stop. For a caller that holds
+    /// [`super::backup::CHANGE`] for this app only: an update waits for it, so
+    /// this ends soon, and what isn't up by then is tried again.
     pub fn start_checked(&self, id: &str) -> bool {
-        self.ready_to_start(id)
-            && runtime::compose(id, &self.compose_file(id), &["up", "--detach"]).is_ok()
+        !self.known(id)
+            || self.stopped(id)
+            || self.ready_to_start(id)
+                && runtime::backup_compose(id, &self.compose_file(id), &["up", "--detach"]).is_ok()
     }
 
     pub(super) fn ready_to_start(&self, id: &str) -> bool {
@@ -268,7 +301,7 @@ impl Apps {
             mounted_exactly(&self.storage, &app.dataset, &app.data_path)
                 && Self::docker_root().is_some()
                 && docker_storage(self, &app.pool).is_ok()
-                && runtime::ensure_docker().is_ok()
+                && runtime::start_docker("60s").is_ok()
                 && super::backup::settle(self, &format!("app:{id}")).is_ok()
                 && self.storage.require_open(&app.dataset).is_ok()
         })
