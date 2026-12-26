@@ -1743,6 +1743,25 @@ fn an_interrupted_access_change_is_reverted_after_a_restart() {
 }
 
 #[test]
+fn an_unmatched_reader_keeps_the_same_identity_across_withdrawal() {
+    let (_dir, mut s, _pool, mut layout, _disks, _files) = setup();
+    let uid = nonce().unwrap();
+    let folder = shared_folder(&mut s, &mut layout, &uid);
+    layout.folders[0].grants[0].edit = None;
+    let mut params = serde_json::json!({
+        "folder":folder, "users":[], "principals":{}, "keepGrants":[uid]
+    });
+    let (_, accounts) = readiness::validate(&layout, &params).unwrap();
+    assert_eq!(accounts.get(&uid).unwrap(), "anna");
+    layout.folders[0].grants.clear();
+    assert!(readiness::validate(&layout, &params).is_err());
+    params.as_object_mut().unwrap().remove("keepGrants");
+    params["users"] = serde_json::json!(accounts.values().collect::<Vec<_>>());
+    params["principals"] = serde_json::json!(accounts);
+    assert_eq!(readiness::validate(&layout, &params).unwrap().1, accounts);
+}
+
+#[test]
 fn smart_folders_refuse_groups() {
     let (_dir, _store, _pool, mut layout, _disks, _files) = setup();
     let id = nonce().unwrap();

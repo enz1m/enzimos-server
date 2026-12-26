@@ -319,7 +319,7 @@ export function buildShareRequest(
   if (draft.visibility === "public" && editing && !editing.guest &&
     (editing.access.some(e => draft.levels[e.user]) || editing.groups.some(g => draft.groupLevels[g.group] !== "none"))) return null;
   const { access, groups, guest } = draftEntries(draft, editing);
-  const expected = editing ? { expectedAccess: editing.access, expectedGroups: editing.groups } : {};
+  const expected = editing ? { expectedAccess: editing.access, expectedGroups: editing.groups, expectedGuest: editing.guest ?? null } : {};
   if (editing?.readOnly) {
     return { operation: "share-set", params: { name: draft.name, ...expected, access, groups, guest } };
   }

@@ -2131,15 +2131,18 @@ impl Operation {
             )?;
         }
         let issued = s.issued_filter()?;
-        if let Some(ids) = params["keepGrants"].as_array() {
-            require(ids.iter().all(|id| folder.grants.iter().any(|g|
-                id == &g.account_uid && issued(&folder.id, g)
-            )), "folder access changed")?;
+        let current: Vec<_> = folder.grants.iter().filter(|g| issued(&folder.id, g)).collect();
+        let same = match params.get("expectedGrants") {
+            Some(expected) => expected == &json!(current),
+            None => current.iter().all(|g| users.get(&g.account_uid) == Some(&g.name_at_grant)
+                && (g.edit != Some(true) || editors.as_ref().is_some_and(|e| e.contains(&g.name_at_grant)))),
+        };
+        if !same || params["keepGrants"].as_array().is_some_and(|ids|
+            ids.iter().any(|id| !current.iter().any(|g| id == &g.account_uid)))
+        {
+            return Err(crate::operation::Refusal("share-changed", "This share was changed somewhere else. Reload and try again.".into()));
         }
-        let had = folder
-            .grants
-            .iter()
-            .filter(|g| issued(&folder.id, g))
+        let had = current.into_iter()
             .map(|g| (g.account_uid.clone(), g.name_at_grant.clone()))
             .collect();
         Ok(People {
@@ -3034,7 +3037,17 @@ impl Operation {
                     "folder changed, review the change again",
                 )?;
                 if checked.is_err() {
-                    (s, priority) = self.replace_people(s, priority, plan, &folder)?;
+                    // Withdrawal clears the grants. Carry only the identities already
+                    // checked against the issued grants into the offline rewrite.
+                    let mut resolved = plan.clone();
+                    let q = &mut resolved["params"];
+                    q.as_object_mut().unwrap().remove("keepGrants");
+                    q["users"] = json!(accounts.values().collect::<Vec<_>>());
+                    q["principals"] = json!(accounts);
+                    q["expectedGrants"] = json!([]);
+                    super::readiness::validate(&layout, q)?;
+                    (s, priority) = self.replace_people(s, priority, &resolved, &folder)?;
+                    return self.share(s, priority, &resolved, &folder, &accounts);
                 }
                 return self.share(s, priority, plan, &folder, &accounts);
             }

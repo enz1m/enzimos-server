@@ -117,7 +117,7 @@
     cancelRefresh();
     const request = generation;
     accountsLoaded = false;
-    const people = loadAccounts().then((value) => {
+    const people = page === "pools" ? undefined : loadAccounts().then((value) => {
       if (request !== generation) return;
       accounts = value;
       accountsLoaded = true;
@@ -248,17 +248,10 @@
     <p class="loading">{t("loading")}</p>
   {/if}
 {:else if page === "pools"}
-  {#if accountsError}
-    <Section>
-      <Row icon="triangle-alert" title={t("users-unavailable")} subtitle={accountsError}>
-        {#snippet trailing()}<Button onclick={() => refresh()}>{t("startup-retry")}</Button>{/snippet}
-      </Row>
-    </Section>
-  {/if}
   {#await pages.pools()}
     <p class="loading" role="status">{t("loading")}</p>
   {:then { default: Pools }}
-    <Pools accountsPending={!accountsLoaded} openBackups={onnavigate ? () => onnavigate?.("snapshots") : undefined} openShares={onnavigate ? () => onnavigate?.("shares") : undefined} openApps={onnavigate ? () => onnavigate?.("app-store") : undefined} openVms={onnavigate ? () => onnavigate?.("vms") : undefined} {storage} {accounts} {loadStorage} onchanged={refresh} bind:tab={poolTab} preview={poolPreview} openDisk={diskPreview} />
+    <Pools {loadAccounts} openBackups={onnavigate ? () => onnavigate?.("snapshots") : undefined} openShares={onnavigate ? () => onnavigate?.("shares") : undefined} openApps={onnavigate ? () => onnavigate?.("app-store") : undefined} openVms={onnavigate ? () => onnavigate?.("vms") : undefined} {storage} {accounts} {loadStorage} onchanged={refresh} bind:tab={poolTab} preview={poolPreview} openDisk={diskPreview} />
   {:catch}
     <LoadError />
   {/await}

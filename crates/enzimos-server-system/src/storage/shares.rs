@@ -1270,12 +1270,6 @@ impl Provider for ShareSet {
             .flat_map(|i| &i.shares)
             .find(|s| s.name == name);
         let current = imported.or_else(|| durable.shares.iter().find(|s| s.name == name));
-        if let Some(expected) = params.get("expectedAccess")
-            && !current.is_some_and(|c| expected == &json!(c.access)
-                && params["expectedGroups"] == json!(c.groups))
-        {
-            return Err(Refusal("plan-expired", "Sharing changed. Open the share again.".into()));
-        }
         if params["createOnly"] == true && current.is_some() {
             return Err(Refusal(
                 "name-taken",
@@ -1291,6 +1285,18 @@ impl Provider for ShareSet {
             current.map_or(&[], |c| c.groups.as_slice()),
             &durable.groups,
         )?;
+        let unchanged = match (current, params.get("expectedGuest")) {
+            (Some(c), Some(level)) => params["expectedAccess"] == json!(c.access)
+                && params["expectedGroups"] == json!(c.groups) && level == &json!(c.guest),
+            (None, Some(_)) => false,
+            (Some(c), None) => guest == c.guest
+                && c.access.iter().all(|e| access.contains(e))
+                && c.groups.iter().all(|g| groups.contains(g)),
+            (None, None) => true,
+        };
+        if !unchanged {
+            return Err(Refusal("share-changed", "This share was changed somewhere else. Reload and try again.".into()));
+        }
         check_entries(guest, &access, &groups, nfs.as_ref(), current)?;
         if let Some(imported) = imported {
             crate::apps::Apps::system(self.state.clone())

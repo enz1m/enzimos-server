@@ -1649,14 +1649,14 @@ pub(super) fn validate(
         let ids: Vec<String> = serde_json::from_value(keep.clone()).map_err(invalid)?;
         for id in ids {
             let grant = folder.grants.iter().find(|g| g.account_uid == id)
-                .ok_or_else(|| invalid("folder access changed"))?;
+                .ok_or_else(|| invalid("This share was changed somewhere else. Reload and try again."))?;
             let name = &grant.name_at_grant;
             let edit = p["editors"].as_array().is_some_and(|v| v.iter().any(|e| e == name));
             require(
                 edit == (grant.edit == Some(true)) && users.len() < 1024
                     && !users.values().any(|n| n == name)
                     && users.insert(id, name.clone()).is_none(),
-                "folder access changed",
+                "This share was changed somewhere else. Reload and try again.",
             )?;
         }
     }

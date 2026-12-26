@@ -403,6 +403,7 @@
           pool,
           folder,
           users,
+          expectedGrants: f?.grants ?? [],
           ...(retained.length ? { keepGrants: retained } : {}),
           previousVersions,
           ...(editors.length ? { editors } : {}),

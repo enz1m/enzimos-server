@@ -79,7 +79,7 @@
 
   let {
     storage: initialStorage,
-    accountsPending = false,
+    loadAccounts = api.accounts,
     accounts,
     loadStorage,
     onchanged,
@@ -93,7 +93,7 @@
   }: {
     storage: StorageOverview;
     accounts: Account[];
-    accountsPending?: boolean;
+    loadAccounts?: typeof api.accounts;
     loadStorage: typeof api.storage;
     onchanged: () => void;
     openShares?: () => void;
@@ -120,6 +120,7 @@
   let waiting: ReturnType<typeof setInterval> | undefined;
   let latest = $state<StorageOverview>();
   let draft = $state<Draft>();
+  let people = $state<Promise<Account[]>>();
   let choosing = $state(false);
   const pendingKey = location.pathname.endsWith("/demo.html") ? "smart-pending-demo" : "smart-pending";
   let pending = $state(localStorage.getItem(pendingKey) ?? "");
@@ -204,13 +205,14 @@
           ? t("storage-late-known")
           : t("ui-pools-check-the-storage-service-and-disk"),
   );
-  const enabled = $derived(!accountsPending && smart?.supported === true && !smart.activity && !pending && !unavailable);
+  const enabled = $derived(smart?.supported === true && !smart.activity && !pending && !unavailable);
 
   let origin: HTMLElement | null = null;
   function openSmart(next: Draft) {
     if (!enabled) return;
     const active = document.activeElement;
     if (active instanceof HTMLElement && active !== document.body && !active.closest("dialog")) origin = active;
+    people = ["share", "owners"].includes(next.kind) ? loadAccounts() : undefined;
     draft = next;
   }
   async function closeSmart() {
@@ -2008,7 +2010,19 @@
 </Dialog>
 
 {#if draft}
-  <SmartChange {draft} {accounts} {stamp} disks={storage.disks} current={items.find((p) => p.pool === draft?.pool?.pool)} {enabled} {refresh} {remember} {forget} {setup} {openApps} {openVms} close={closeSmart} />
+  {#await people ?? accounts}
+    <p role="status">{t("loading")}</p>
+  {:then loaded}
+  <SmartChange {draft} accounts={loaded} {stamp} disks={storage.disks} current={items.find((p) => p.pool === draft?.pool?.pool)} {enabled} {refresh} {remember} {forget} {setup} {openApps} {openVms} close={closeSmart} />
+  {:catch error}
+    <Dialog open dismissible={false} title={t("users-unavailable")}>
+      <p>{describe(error)}</p>
+      {#snippet actions()}
+        <Button onclick={closeSmart}>{t("cancel")}</Button>
+        <Button onclick={() => people = loadAccounts()}>{t("startup-retry")}</Button>
+      {/snippet}
+    </Dialog>
+  {/await}
 {/if}
 
 <ChangeDialog
