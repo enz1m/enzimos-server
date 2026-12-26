@@ -2681,13 +2681,68 @@ fn remove_dataset(apps: &Apps, pool: &str, dataset: &str, path: &str) {
         }
         Some(PoolKind::Array) | None => {}
     }
-    let _ = apps.storage.update_durable(|s| {
+    let _ = forget_dataset(apps, dataset);
+}
+
+fn forget_dataset(apps: &Apps, dataset: &str) -> Result<(), Refusal> {
+    apps.storage.update_durable(|s| {
         for p in &mut s.pools {
             p.datasets.retain(|d| d != dataset);
         }
         s.snapshot_policies.remove(dataset);
         Ok(())
-    });
+    })
+}
+
+/// Uninstall must report a failed deletion before forgetting the installation.
+fn delete_data(apps: &Apps, installed: &Installed) -> Result<(), Refusal> {
+    let dataset = &installed.dataset;
+    let pool = &installed.pool;
+    let kind = apps
+        .storage
+        .workloads_checked()?
+        .pools
+        .iter()
+        .find(|p| p.name == *pool)
+        .map(|p| p.kind)
+        .ok_or_else(|| Refusal("pool-not-found", pool.clone()))?;
+    match kind {
+        PoolKind::Array => return Err(array_refusal()),
+        PoolKind::Zfs => {
+            run("command-failed", "zfs", &["destroy", "-r", dataset])?;
+        }
+        PoolKind::Btrfs => {
+            let dir = format!("{POOL_ROOT}/{pool}/.snapshots/app-{}", installed.id);
+            let failed = |e: std::io::Error| Refusal("command-failed", e.to_string());
+            match crate::safe_fs::open_dir(Path::new(&dir)) {
+                Ok(_) => {
+                    let names = std::fs::read_dir(&dir)
+                        .map_err(failed)?
+                        .map(|entry| entry.map(|e| e.file_name()))
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(failed)?;
+                    for name in update_snapshots_to_remove(
+                        names.into_iter().filter_map(|s| s.into_string().ok()),
+                        0,
+                    ) {
+                        run(
+                            "command-failed",
+                            "btrfs",
+                            &["subvolume", "delete", &format!("{dir}/{name}")],
+                        )?;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(failed(e)),
+            }
+            run(
+                "command-failed",
+                "btrfs",
+                &["subvolume", "delete", &installed.data_path],
+            )?;
+        }
+    }
+    forget_dataset(apps, dataset)
 }
 
 /// `app-update`: `{id, acceptPermissions}`.
@@ -2779,8 +2834,8 @@ fn keep_stopped(
     result.and_then(|done| again.map(|_| done))
 }
 
-/// The snapshots of earlier updates to remove. The newest three stay.
-fn old_update_snapshots(names: impl Iterator<Item = String>) -> Vec<String> {
+/// The snapshots of earlier updates to remove. Keep the newest ones until uninstall.
+fn update_snapshots_to_remove(names: impl Iterator<Item = String>, keep: usize) -> Vec<String> {
     let mut ours: Vec<(u64, String)> = names
         .filter_map(|name| {
             let (_, stamp) = name.strip_prefix("update-")?.rsplit_once('-')?;
@@ -2790,7 +2845,7 @@ fn old_update_snapshots(names: impl Iterator<Item = String>) -> Vec<String> {
         })
         .collect();
     ours.sort_unstable();
-    ours.truncate(ours.len().saturating_sub(3));
+    ours.truncate(ours.len().saturating_sub(keep));
     ours.into_iter().map(|(_, name)| name).collect()
 }
 
@@ -2806,7 +2861,7 @@ fn prune_update_snapshots(kind: PoolKind, installed: &Installed) {
             let names = list
                 .lines()
                 .filter_map(|l| l.split_once('@').map(|(_, name)| name.to_owned()));
-            for name in old_update_snapshots(names) {
+            for name in update_snapshots_to_remove(names, 3) {
                 let _ = try_run("zfs", &["destroy", "-r", &format!("{dataset}@{name}")]);
             }
         }
@@ -2819,7 +2874,7 @@ fn prune_update_snapshots(kind: PoolKind, installed: &Installed) {
                 .into_iter()
                 .flatten()
                 .filter_map(|e| e.ok()?.file_name().into_string().ok());
-            for name in old_update_snapshots(names) {
+            for name in update_snapshots_to_remove(names, 3) {
                 let _ = try_run("btrfs", &["subvolume", "delete", &format!("{dir}/{name}")]);
             }
         }
@@ -3439,16 +3494,7 @@ impl Provider for AppRemove {
                             .iter()
                             .any(|p| p.name == installed.pool))
                 {
-                    apps.storage
-                        .require_open(&installed.dataset)
-                        .map_err(|mut e| {
-                            if matches!(e.0, "pool-not-mounted" | "pool-locked") {
-                                e.1.push_str(
-                                    ". To remove the app anyway, turn off “Keep its data”.",
-                                );
-                            }
-                            e
-                        })?;
+                    apps.storage.require_open(&installed.dataset)?;
                     if Path::new(&installed.data_path)
                         .try_exists()
                         .map_err(|e| Refusal("state-unreadable", e.to_string()))?
@@ -3458,16 +3504,14 @@ impl Provider for AppRemove {
                         write_private(&path, &serde_json::to_vec(&installed).expect("json"))?;
                     }
                 }
+                if plan["keepData"] == false {
+                    apps.storage.require_open(&installed.dataset)?;
+                }
                 progress("app-remove-stop");
                 stop_and_forget_images(&apps, &id)?;
                 if plan["keepData"] == false {
                     progress("app-delete-data");
-                    remove_dataset(
-                        &apps,
-                        &installed.pool,
-                        &installed.dataset,
-                        &installed.data_path,
-                    );
+                    delete_data(&apps, &installed)?;
                 }
                 std::fs::remove_dir_all(apps.dir(&id))
                     .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
@@ -4339,7 +4383,7 @@ mod tests {
             "before-cleaning",
             "update-9.3-1700000004",
         ];
-        let old = old_update_snapshots(names.into_iter().map(String::from));
+        let old = update_snapshots_to_remove(names.into_iter().map(String::from), 3);
         assert_eq!(old, ["update-9.1-1700000001"]);
     }
 
