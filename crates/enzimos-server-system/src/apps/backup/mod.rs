@@ -231,11 +231,12 @@ fn edit(apps: &Apps, update: impl FnOnce(&mut Settings)) -> Result<()> {
 }
 /// Drops the schedule of a workload that was removed. Its archives stay.
 pub(crate) fn forget(apps: &Apps, item: &str) {
-    if settings(apps).is_ok_and(|s| !s.schedules.contains_key(item)) {
+    if settings(apps).is_ok_and(|s| !s.schedules.contains_key(item) && !s.last.contains_key(item)) {
         return;
     }
     if let Err(e) = edit(apps, |s| {
         s.schedules.remove(item);
+        s.last.remove(item);
     }) {
         tracing::warn!(item, %e, "cannot remove the backup schedule");
     }
