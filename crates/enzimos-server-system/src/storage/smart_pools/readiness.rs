@@ -227,10 +227,14 @@ fn include(_lock: &File) -> Result<bool> {
 }
 
 fn reload() -> Result<()> {
+    reload_within(None)
+}
+
+fn reload_within(limit: Option<std::time::Duration>) -> Result<()> {
     // Another folder can be withdrawn between the two steps.
     for _ in 0..3 {
         let has_exports = rewrite_include()?;
-        if shares::apply_config(&StateFiles::system())? || !has_exports {
+        if shares::apply_config(&StateFiles::system(), limit)? || !has_exports {
             return Ok(());
         }
     }
@@ -723,7 +727,12 @@ pub fn withdraw(id: &str) -> Result<()> {
     {
         rewrite_include()?;
     } else {
-        reload()?;
+        // Another change can hang on a disk. Samba already reads the list that
+        // this folder was just taken out of.
+        match reload_within(Some(std::time::Duration::from_secs(10))) {
+            Err(e) if e.0 == shares::BUSY => tracing::warn!(id, "closing without a new smb.conf"),
+            done => done?,
+        }
     }
     let apps = super::app_folders::withdraw(id);
     let mut confirmed = false;

@@ -14,6 +14,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use enzimos_server_protocol::{
     AccessLevel, EffectiveAccess, GroupAccess, Share, ShareAccess, ShareGroup, ShareLevel,
@@ -567,7 +568,7 @@ pub fn sync_runtime_exports_at_boot(state: &StateFiles) -> Result<(), Refusal> {
 /// Writes `smb.conf` (global + include of tmpfs `RUNTIME_SHARES_CONF`) and makes
 /// Samba use it: running while there are verified unlocked shares, stopped otherwise.
 pub fn apply(state: &StateFiles) -> Result<(), Refusal> {
-    finish(state, configure(state)?)
+    finish(state, configure(state, None)?)
 }
 
 /// Like [`apply`], after a change that takes shares away. Stops SMB when the
@@ -606,7 +607,7 @@ fn pending() -> MutexGuard<'static, (Vec<PathBuf>, bool)> {
 }
 
 fn configure_or_stop(state: &StateFiles) -> Result<Applied, Refusal> {
-    configure(state).map_err(|e| {
+    configure(state, None).map_err(|e| {
         pending().1 = true;
         let stopped = drive_samba(false).is_ok();
         tracing::error!(error = %e.1, stopped, "SMB configuration not applied");
@@ -645,8 +646,8 @@ fn smb_enabled(s: &ShareConfig) -> bool {
     !s.source.starts_with("mount:") || !s.access.is_empty()
 }
 
-pub(super) fn apply_config(state: &StateFiles) -> Result<bool, Refusal> {
-    let applied = configure(state)?;
+pub(super) fn apply_config(state: &StateFiles, limit: Option<Duration>) -> Result<bool, Refusal> {
+    let applied = configure(state, limit)?;
     applied.other.map(|()| applied.smart)
 }
 
@@ -701,7 +702,8 @@ pub(super) fn allow_service(name: &str, allow: bool) {
 
 /// An older view of the shares must not replace a newer one. A Smart Pool
 /// folder is closed by a process of its own, so a lock in memory is not enough.
-fn turn() -> std::io::Result<std::fs::File> {
+/// Waits without a limit if there is none.
+fn turn(limit: Option<Duration>) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::create_dir_all("/run/enzimos-server")?;
     let file = std::fs::OpenOptions::new()
@@ -710,12 +712,31 @@ fn turn() -> std::io::Result<std::fs::File> {
         .write(true)
         .mode(0o600)
         .open("/run/enzimos-server/smb.lock")?;
-    file.lock()?;
+    let Some(limit) = limit else {
+        file.lock()?;
+        return Ok(file);
+    };
+    let start = Instant::now();
+    while let Err(e) = file.try_lock() {
+        if start.elapsed() >= limit {
+            return Err(e.into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     Ok(file)
 }
 
-fn configure(state: &StateFiles) -> Result<Applied, Refusal> {
-    let _turn = turn().map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+/// Another change of the configuration is not over yet.
+pub(super) const BUSY: &str = "share-config-busy";
+
+fn configure(state: &StateFiles, limit: Option<Duration>) -> Result<Applied, Refusal> {
+    let _turn = turn(limit).map_err(|e| {
+        let busy = e.kind() == std::io::ErrorKind::WouldBlock;
+        Refusal(
+            if busy { BUSY } else { "share-config-failed" },
+            e.to_string(),
+        )
+    })?;
     let mut shares = eligible_shares(state)?;
     let left_out = leave_out(&mut shares, |path| {
         crate::apps::boundary::check_share(state, path).map(drop)
