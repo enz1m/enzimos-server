@@ -637,21 +637,62 @@ fn isolate_home(pool: &str, layout: &Layout, area: &str) -> Result<()> {
 /// The current layout without asking the disks.
 pub(super) fn known_layout(j: &Journal, pool: &str) -> Result<Option<Layout>> {
     let head: Option<super::store::Decision> = j.single(&super::store::head(pool))?;
-    let current = |s: &super::store::CachedLayoutSnapshot| {
-        head.as_ref().is_some_and(|h| h.revision == s.revision)
-    };
+    Ok(head.and_then(|h| layout_of(j, pool, &h)))
+}
+
+fn layout_of(j: &Journal, pool: &str, head: &super::store::Decision) -> Option<Layout> {
+    let current = |s: &super::store::CachedLayoutSnapshot| head.revision == s.revision;
     // A service that just started has nothing in memory yet.
-    Ok(super::store::get_cached_layout_snapshot(pool)
+    super::store::get_cached_layout_snapshot(pool)
         .filter(current)
         .or_else(|| j.single(&format!("pools/{pool}/layout-cache")).ok())
         .filter(current)
-        .map(|s| s.layout))
+        .map(|s| s.layout)
+}
+
+/// The lost disks that the pool has not decided to go on without, and its
+/// layout. A decision records its layout a moment after itself.
+fn still_lost(
+    j: &Journal,
+    pool: &str,
+    lost: &BTreeSet<String>,
+) -> Result<(BTreeSet<String>, Option<Layout>)> {
+    let read = || j.single::<Option<super::store::Decision>>(&super::store::head(pool));
+    let mut head = read()?;
+    loop {
+        let Some(now) = head else {
+            return Ok((lost.clone(), None));
+        };
+        let left: BTreeSet<String> = (now.required.iter())
+            .map(|m| &m.records_guid)
+            .filter(|id| lost.contains(*id))
+            .cloned()
+            .collect();
+        let layout = layout_of(j, pool, &now);
+        if left.is_empty() || layout.is_some() {
+            return Ok((left, layout));
+        }
+        let next = read()?;
+        if next.as_ref().is_some_and(|d| d.revision == now.revision) {
+            return Ok((left, None));
+        }
+        head = next;
+    }
 }
 
 /// Runs in the loss watcher. Homes that lost a disk stop accepting writes at
 /// once. A layout that can't be read gives no way to tell them apart.
 pub(super) fn isolate(j: &Journal, pool: &str, lost: &BTreeSet<String>) -> Result<()> {
-    let Some(layout) = known_layout(j, pool)? else {
+    let (lost, layout) = still_lost(j, pool, lost)?;
+    if lost.is_empty() {
+        return Ok(());
+    }
+    let Some(layout) = layout else {
+        tracing::warn!(
+            pool,
+            ?lost,
+            "disks missing and the current layout is not known, closing the whole pool"
+        );
         return activation::isolate_pool(pool);
     };
     let mut result = super::damage::record(j, pool, &layout).map(drop);
@@ -2335,4 +2376,25 @@ pub(super) fn close_volumes(pool: &str, m: &Member) -> Result<()> {
         lvm_on(m, "vgchange", &["-an", &provision::vg(pool, m)])?;
     }
     crypto::discard_stale(m)
+}
+
+#[test]
+fn a_decided_loss_does_not_close_the_pool_before_its_layout_is_recorded() {
+    use super::records::digest;
+    use super::tests::{create, setup};
+    let (_dir, mut s, pool, mut l, d, _files) = setup();
+    let first = create(&mut s, &pool, &l, &d).unwrap();
+    let ids: Vec<_> = l.members.iter().map(|m| m.records_guid.clone()).collect();
+    let pulled = BTreeSet::from([ids[1].clone()]);
+    let (lost, layout) = still_lost(&s.journal, &pool, &pulled).unwrap();
+    assert!(lost == pulled && layout.is_some());
+    l.retired.push(l.members.pop().unwrap());
+    s.stop = Some("head");
+    let op = enzimos_server_protocol::SmartOperation::SmartPoolAdjudicate;
+    let decided = s.commit(&pool, Some(&first), op, &digest(b"on"), &l, &d[..1]);
+    assert!(decided.is_err() && known_layout(&s.journal, &pool).unwrap().is_none());
+    assert!(still_lost(&s.journal, &pool, &pulled).unwrap().0.is_empty());
+    // Another disk in the same moment still closes the whole pool.
+    let (lost, layout) = still_lost(&s.journal, &pool, &ids.iter().cloned().collect()).unwrap();
+    assert!(lost == BTreeSet::from([ids[0].clone()]) && layout.is_none());
 }
