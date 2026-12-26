@@ -1122,6 +1122,25 @@ fn observed_effect_does_not_skip_retry_barriers() {
 }
 
 #[test]
+fn an_unfinished_manual_check_is_visible_after_restart_without_changing_the_schedule() {
+    let (dir, mut s, p, l, d, _) = setup();
+    let revision = create(&mut s, &p, &l, &d).unwrap();
+    let before = s.schedule(&p).unwrap();
+    let marker = super::pool_check::manual_check(&p);
+    s.remember_manual_check(&p).unwrap();
+    drop(s);
+    let mut s = Store::fixture(dir.path(), false).unwrap();
+    let mut expected = before.clone();
+    expected["interrupted"] = serde_json::json!(true);
+    assert_eq!(s.schedule(&p).unwrap(), expected);
+    let job = s.schedule_scrub(&revision, &l, &digest(b"scrub")).unwrap();
+    s.run_scrub(&job, &mut FakeProvider::default()).unwrap();
+    // A restart before cleanup leaves the old marker beside a newer completion.
+    assert!(s.journal.exists(&marker).unwrap());
+    assert_eq!(s.schedule(&p).unwrap()["interrupted"], false);
+}
+
+#[test]
 fn failed_scrub_releases_fence_without_health_credit() {
     let (dir, mut s, p, l, d, _) = setup();
     let r = create(&mut s, &p, &l, &d).unwrap();

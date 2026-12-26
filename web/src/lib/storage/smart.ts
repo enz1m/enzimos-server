@@ -457,7 +457,7 @@ export type Pool = {
     effect: string;
   };
   audit?: { folders: Record<string, { uncheckedFiles: number; owners: Record<string, number> }> };
-  schedule?: { days: number; lastCompleted?: number; failedAt?: number; next?: number };
+  schedule?: { interrupted?: boolean; days: number; lastCompleted?: number; failedAt?: number; next?: number };
 };
 export type Status = {
   supported: boolean;

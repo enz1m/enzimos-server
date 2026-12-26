@@ -6019,3 +6019,4 @@ smart-hold-review = 暂停保存。请在存储池中查看详情。
 vms-no-storage = 虚拟机没有可用的存储空间。请在存储池中查看存储选项。
 smart-open-failed = 无法打开该文件夹以保存文件。请在存储池中查看详情。
 smart-reopening = 正在恢复写入
+smart-manual-interrupted = 检查已中断。

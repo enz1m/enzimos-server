@@ -1381,6 +1381,13 @@
         {/if}
       </div>
     {/each}
+    {#if pool.schedule?.interrupted && !pool.checkFindings?.interrupted}
+      <div class="callout info" role="status">
+        <Icon name="clock" size={16} />
+        <span>{t("smart-manual-interrupted")}</span>
+        <Button size="md" disabled={!can || !!reason("scrub")} onclick={() => begin("scrub")}>{t("ui-smart-pool-check-again")}</Button>
+      </div>
+    {/if}
     {#if pool.checkFindings?.problem || pool.checkFindings?.mayBeDamaged}
       <div class="callout warning">
         <Icon name="triangle-alert" size={16} />

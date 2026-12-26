@@ -1042,11 +1042,23 @@ impl Store {
     pub(super) fn scrub_verified(&self, revision: &Revision) -> Result<bool> {
         Ok(self.job_log(&revision.pool)?.scrub_revision.as_ref() == Some(revision))
     }
+    pub(super) fn remember_manual_check(&self, pool: &str) -> Result<()> {
+        let previous = self.job_log(pool)?.last_scrub;
+        self.journal.replace(&super::pool_check::manual_check(pool), &previous)
+    }
+
     pub(super) fn schedule(&self, pool: &str) -> Result<serde_json::Value> {
         let log = self.job_log(pool)?;
-        Ok(
-            serde_json::json!({"days":log.days,"lastCompleted":log.last_scrub,"failedAt":log.failed_scrub,"next":log.due()}),
-        )
+        let interrupted = !super::pool_busy(pool)
+            && self.journal.single::<Option<i64>>(&super::pool_check::manual_check(pool))
+                .is_ok_and(|previous| previous == log.last_scrub);
+        Ok(serde_json::json!({
+            "days": log.days,
+            "lastCompleted": log.last_scrub,
+            "failedAt": log.failed_scrub,
+            "next": log.due(),
+            "interrupted": interrupted,
+        }))
     }
     pub(super) fn set_schedule(&self, pool: &str, days: u32, now: i64) -> Result<()> {
         let mut log = self.job_log(pool)?;

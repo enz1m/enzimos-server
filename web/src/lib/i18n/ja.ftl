@@ -6022,3 +6022,4 @@ smart-hold-review = 保存は一時停止中です。詳しくはプールをご
 vms-no-storage = 仮想マシンに使えるストレージがありません。プールで設定を確認してください。
 smart-open-failed = このフォルダを保存用に開けませんでした。詳しくはプールをご覧ください。
 smart-reopening = 保存できるようにしています
+smart-manual-interrupted = チェックが中断されました。

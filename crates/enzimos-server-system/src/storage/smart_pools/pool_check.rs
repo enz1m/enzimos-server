@@ -550,6 +550,12 @@ pub(super) fn damaged_folders(j: &Journal, pool: &str, layout: &Layout) -> Resul
     Ok(damaged.into_iter().map(|f| f.id.clone()).collect())
 }
 
+// Separate from the schedule and disk findings. Only a check that reached
+// its final report clears the reminder left by an interrupted manual run.
+pub(super) fn manual_check(pool: &str) -> String {
+    format!("pools/{pool}/manual-check")
+}
+
 /// A guided check can finish with folders still waiting for a disk. Keep
 /// those findings and the missed scrub just as for any incomplete check.
 pub(super) fn check_pool(
@@ -563,9 +569,10 @@ pub(super) fn check_pool(
     let before = Findings::read(&journal, pool)?;
     let settled = Settled::read(&journal, pool)?;
     let mut problems = BTreeMap::new();
+    let reminder = manual_check(pool);
     let result = check_everything(mount, pool, review, by_owner, &mut problems);
     if (result.is_err() || !problems.is_empty()) && super::writers::cohort::ended_by_stop() {
-        // Says nothing about the disks. The next start checks again.
+        // A stopped check says nothing about the disks.
         return result.and_then(|_| Err(invalid("check interrupted")));
     }
     if let Err(e) = &result
@@ -580,6 +587,9 @@ pub(super) fn check_pool(
         found.repaired.clear();
     }
     found.save(&journal, pool)?;
+    if by_owner || complete {
+        let _ = journal.consume(&reminder);
+    }
     let mut now = Settled::read(&journal, pool)?;
     if complete && by_owner && now == settled {
         // Reading says nothing about the files without checksums.
@@ -603,6 +613,9 @@ fn check_everything(
     let layout = {
         let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
         s.check_pool_admitted(pool)?;
+        if by_owner && let Err(e) = s.remember_manual_check(pool) {
+            tracing::warn!(pool, %e, "could not record the manual check");
+        }
         s.verified_layout(pool)?
     };
     let mut checked_areas = BTreeSet::new();

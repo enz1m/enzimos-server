@@ -6022,3 +6022,4 @@ smart-hold-review = Penyimpanan dijeda. Lihat Pool untuk rinciannya.
 vms-no-storage = Tidak ada penyimpanan untuk mesin virtual. Lihat pilihan penyimpanan di Pool.
 smart-open-failed = Folder ini tidak dapat dibuka untuk menyimpan berkas. Lihat Pool untuk rinciannya.
 smart-reopening = Membuka untuk menyimpan
+smart-manual-interrupted = Pemeriksaan terputus.
