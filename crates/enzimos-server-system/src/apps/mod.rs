@@ -206,6 +206,10 @@ impl Apps {
     }
 
     pub fn installed(&self) -> Vec<(Installed, App)> {
+        self.scan_installed(|_| {})
+    }
+
+    pub(crate) fn scan_installed(&self, mut missed: impl FnMut(&str)) -> Vec<(Installed, App)> {
         let mut out = Vec::new();
         for entry in std::fs::read_dir(self.state.join("installed"))
             .into_iter()
@@ -215,6 +219,8 @@ impl Apps {
             let id = entry.file_name().to_string_lossy().into_owned();
             if let Some(found) = self.read(&id) {
                 out.push(found);
+            } else if !id.starts_with('.') {
+                missed(&id);
             }
         }
         out.sort_by(|a, b| a.0.name.cmp(&b.0.name));

@@ -27,6 +27,7 @@ pub(super) fn sources(
     apps: &Apps,
     req: &Request,
     found: &[Source],
+    missed: Vec<String>,
 ) -> (Vec<String>, HashMap<String, String>) {
     let state = apps.storage.workloads_checked().ok();
     let shares = state.iter().flat_map(|s| &s.shares);
@@ -38,6 +39,7 @@ pub(super) fn sources(
         .map(|s| format!("share:{}", s.name))
         .collect();
     let mut ids: BTreeSet<_> = found.iter().map(|s| s.id.clone()).collect();
+    ids.extend(missed);
     ids.insert("config".into());
     ids.extend(shares.clone().map(|s| format!("share:{}", s.name)));
     ids.extend(

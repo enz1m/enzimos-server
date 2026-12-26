@@ -152,7 +152,12 @@ struct Source {
 }
 /// What can be read now. A backup saves the rest when some storage can't be
 /// listed, and reports what it missed.
-fn inventory(apps: &Apps, vms: &Vms, req: &Request) -> Result<Vec<Source>> {
+fn inventory(
+    apps: &Apps,
+    vms: &Vms,
+    req: &Request,
+    missed: &mut Vec<String>,
+) -> Result<Vec<Source>> {
     let mut sources = Vec::new();
     let state = &apps.storage;
     let backup = req.action == "backup";
@@ -183,7 +188,7 @@ fn inventory(apps: &Apps, vms: &Vms, req: &Request) -> Result<Vec<Source>> {
             });
         }
     }
-    for (app, _) in apps.installed() {
+    for (app, _) in apps.scan_installed(|id| missed.push(format!("app:{id}"))) {
         if storage::mounted_exactly_in(&pools.pools, &app.dataset, &app.data_path) {
             let kind = pools.pools.iter().find(|p| p.name == app.pool);
             let definition = crate::apps::back::saved(&app);
@@ -229,7 +234,13 @@ fn inventory(apps: &Apps, vms: &Vms, req: &Request) -> Result<Vec<Source>> {
             });
         }
     }
-    for (config, paths) in vms.configs() {
+    let configs = vms.scan_configs(|name, why| {
+        tracing::warn!(why, "ignoring a VM");
+        if let Some(name) = name {
+            missed.push(format!("vm:{name}"));
+        }
+    });
+    for (config, paths) in configs {
         sources.push(Source {
             id: format!("vm:{}", config.name),
             path: paths.dir().into(),
@@ -389,7 +400,7 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
             sizes.get(dataset.to_str()?).copied()
         };
         return Ok(Value::Array(
-            inventory(&apps, &vms, &req)?
+            inventory(&apps, &vms, &req, &mut Vec::new())?
                 .iter()
                 .map(|s| json!({"id":s.id,"path":s.path,"writable":s.writable,"name":s.name,"bytes":size(s)}))
                 .collect(),
@@ -442,15 +453,17 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
             // What is here is listed after the wait for the place, as it can
             // change meanwhile.
             run(&job, &action, &plan, |dir| {
+                let mut missed = Vec::new();
                 let mut sources = if matches!(req.action.as_str(), "backup" | "restore" | "try")
                     || local && matches!(req.action.as_str(), "init" | "connect")
                 {
-                    inventory(&apps, &vms, &req)?
+                    inventory(&apps, &vms, &req, &mut missed)?
                 } else {
                     vec![]
                 };
                 if req.plan.all {
-                    (req.plan.sources, req.names) = everything::sources(&apps, &req, &sources);
+                    (req.plan.sources, req.names) =
+                        everything::sources(&apps, &req, &sources, missed);
                 }
                 if req.action == "backup" {
                     req.resting = everything::resting(&apps, &req, &sources);

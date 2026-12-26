@@ -197,10 +197,13 @@ impl Vms {
     /// Every VM in a trusted root on a mounted pool, by name. Roots this
     /// server did not create are skipped (see [`Vms::foreign`]).
     pub fn configs(&self) -> Vec<(VmConfig, VmPaths)> {
-        self.scan_configs(|why| tracing::warn!(why, "ignoring a VM"))
+        self.scan_configs(|_, why| tracing::warn!(why, "ignoring a VM"))
     }
 
-    fn scan_configs(&self, mut failed: impl FnMut(String)) -> Vec<(VmConfig, VmPaths)> {
+    pub(crate) fn scan_configs(
+        &self,
+        mut failed: impl FnMut(Option<&str>, String),
+    ) -> Vec<(VmConfig, VmPaths)> {
         let mut out = Vec::new();
         for (pool, kind) in self.pools() {
             if trust::root_state(&pool) != trust::Root::Trusted {
@@ -209,12 +212,12 @@ impl Vms {
             let entries = match std::fs::read_dir(trust::root_dir(&pool)) {
                 Ok(entries) => entries,
                 Err(e) => {
-                    failed(format!("{pool}: {e}"));
+                    failed(None, format!("{pool}: {e}"));
                     continue;
                 }
             };
             let mut names: std::collections::BTreeSet<_> = entries
-                .filter_map(|entry| entry.map_err(|e| failed(e.to_string())).ok())
+                .filter_map(|entry| entry.map_err(|e| failed(None, e.to_string())).ok())
                 .filter_map(|entry| entry.file_name().into_string().ok())
                 .collect();
             if kind == PoolKind::Btrfs {
@@ -256,7 +259,7 @@ impl Vms {
                     {
                         tracing::warn!(%pool, %name, why, "ignoring a folder without a VM configuration")
                     }
-                    Err(why) => failed(format!("VM {name} on pool {pool}: {why}")),
+                    Err(why) => failed(Some(&name), format!("VM {name} on pool {pool}: {why}")),
                 }
             }
         }
@@ -1028,7 +1031,7 @@ pub fn refuse_vm_disks(storage: &StateFiles, ids: &[String]) -> Result<(), Refus
 /// Erase needs a complete inventory. Pool repairs still use readable VMs only.
 pub(crate) fn refuse_vm_erase(storage: &StateFiles, id: &str) -> Result<(), Refusal> {
     let mut error = None;
-    let configs = Vms::system(storage.clone()).scan_configs(|why| error = Some(why));
+    let configs = Vms::system(storage.clone()).scan_configs(|_, why| error = Some(why));
     check_erase_scan(id, configs, error)
 }
 
