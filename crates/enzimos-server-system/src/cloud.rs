@@ -1983,7 +1983,12 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                     if !data.starts_with(b"ENZSCFG1") {
                         return Err(INVALID);
                     }
-                    std::fs::write(dir.join(CONFIG), data).map_err(|_| FAILED)?;
+                    if let Err(error) = std::fs::write(dir.join(CONFIG), data) {
+                        tracing::warn!(%error, "settings unavailable for backup");
+                        let _ = std::fs::remove_file(dir.join(CONFIG));
+                        missed.push(id);
+                        continue;
+                    }
                     paths.push((id, CONFIG.into()));
                 } else {
                     let found = sources.iter().find(|s| s.id == *id);
