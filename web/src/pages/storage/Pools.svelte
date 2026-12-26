@@ -1543,11 +1543,12 @@
         {/if}
 
         {#if pool.replaceInterrupted && pool.lockReason !== "rebuilding" && classicRebuild?.kind !== "rebuild"}
+          {@const parityOnly = pool.replaceable.length === 1 && pool.replaceable[0] === pool.parity?.disk}
           <div class="callout danger">
             <Icon name="triangle-alert" size={16} />
             <div class="callout-body">
               <strong>{t("pool-unfinished-title")}</strong>
-              <span>{t(pool.kind !== "array" ? "pool-unfinished" : pool.health === "online" ? "array-unfinished-open" : "array-unfinished")}</span>
+              <span>{t(pool.kind !== "array" ? "pool-unfinished" : pool.health === "online" || parityOnly ? "array-unfinished-open" : "array-unfinished")}</span>
             </div>
           </div>
         {/if}

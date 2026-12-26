@@ -2359,7 +2359,11 @@ pub fn pool_health_message(
         "degraded" if pool.kind == PoolKind::Array && pool.replace_interrupted => Some((
             NotificationLevel::Error,
             format!("Replacing a disk of pool {name} was interrupted"),
-            "Some files are not back yet, and the pool stays closed until they are. Start Replace again on the Pools page.".into(),
+            if matches!(pool.replaceable.as_slice(), [disk] if pool.parity.as_ref().and_then(|p| p.disk.as_ref()) == Some(disk)) {
+                "Parity is out of date. Start Replace again on the Pools page.".into()
+            } else {
+                "Some files are not back yet, and the pool stays closed until they are. Start Replace again on the Pools page.".into()
+            },
         )),
         "degraded" if pool.kind == PoolKind::Array => Some((
             NotificationLevel::Error,
@@ -2967,6 +2971,17 @@ mod tests {
         assert_eq!(level, NotificationLevel::Error);
         assert_eq!(title, "Pool tank is degraded");
         assert!(body.contains("Replace it"));
+        let mut array = pool("degraded", &["parity"]);
+        array.kind = PoolKind::Array;
+        array.replace_interrupted = true;
+        array.parity = Some(enzimos_server_protocol::ArrayParity {
+            mode: "snapraid".into(),
+            disk: Some("parity".into()),
+            encrypted: true,
+            last_sync: None,
+        });
+        let (_, _, body) = pool_health_message(None, &array, 1).unwrap();
+        assert!(body.starts_with("Parity is out of date."));
         let mut older = pool("degraded", &["d", "old"]);
         older.kind = PoolKind::Btrfs;
         older.unproven_disk = Some("old".into());
