@@ -148,8 +148,31 @@ pub(super) fn mark(id: &str) -> String {
 /// Marks a copy with what it holds, whole. One without marks is never the last
 /// good copy of anything.
 pub(super) fn tags(saved: &[String]) -> String {
-    let marks: Vec<_> = saved.iter().map(|id| mark(id)).collect();
-    format!("{TAG},{ALL_TAG},{}", marks.join(","))
+    marked(&format!("{TAG},{ALL_TAG}"), saved)
+}
+
+pub(super) fn marked(tags: &str, saved: &[String]) -> String {
+    saved.iter().fold(tags.to_owned(), |mut tags, id| {
+        tags.push(',');
+        tags.push_str(&mark(id));
+        tags
+    })
+}
+
+pub(super) fn list_contents(cmd: &mut std::process::Command) {
+    cmd.args([
+        "--json",
+        "snapshots",
+        "--tag",
+        ALL_TAG,
+        "--tag",
+        &format!("{TAG},{WHOLE}"),
+    ]);
+}
+
+/// Older selections have no contents list. Their files remain browsable.
+pub(super) fn described(copy: &Value) -> bool {
+    tags_of(copy).any(|tag| tag == ALL_TAG || tag.starts_with("has-"))
 }
 
 /// Starts the marks of what a copy is kept for, whatever its age.
@@ -197,7 +220,7 @@ pub(super) fn pin(
 ) -> Result<Vec<String>> {
     let list = || -> Result<Vec<Value>> {
         let mut cmd = repository(p, dir)?;
-        cmd.args(["--json", "snapshots", "--tag", ALL_TAG]);
+        list_contents(&mut cmd);
         serde_json::from_slice(&execute(job, cmd, "thinning", None)?).map_err(|_| FAILED)
     };
     let settled = |o: &&Owed| !o.copy.is_empty() || held(o);
@@ -265,7 +288,10 @@ pub(super) fn outdated(copies: &[Value], keep: u16) -> Option<Vec<String>> {
     let Some((_, oldest)) = counted.get(usize::from(keep).checked_sub(1)?) else {
         return Some(Vec::new());
     };
-    let gone = copies.iter().zip(&times).filter(|(_, time)| time < oldest);
+    let gone = copies
+        .iter()
+        .zip(&times)
+        .filter(|(copy, time)| *time < oldest && !tags_of(copy).any(|tag| tag.starts_with(KEPT)));
     gone.map(|(copy, _)| Some(copy["id"].as_str()?.to_owned()))
         .collect()
 }
@@ -305,6 +331,18 @@ pub(super) fn expendable(groups: &Value) -> Option<Vec<String>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn selections_with_contents_are_restorable_and_keep_pending_restores() {
+        let tags = marked(WHOLE, &["app:notes".into(), "vm:work".into()]);
+        let mut old = json!({"tags":[WHOLE],"time":"2024-01-01T00:00:00Z","id":"old"});
+        assert!(!described(&old));
+        let next = json!({"tags":tags.split(',').collect::<Vec<_>>(),"time":"2024-01-02T00:00:00Z","id":"new"});
+        assert!(described(&next));
+        assert!(described(&json!({"tags":[ALL_TAG]})));
+        old["tags"] = json!([WHOLE, "keep-one"]);
+        assert!(outdated(&[old, next], 1).unwrap().is_empty());
+    }
 
     #[test]
     fn a_copy_that_broke_off_never_replaces_a_whole_one() {

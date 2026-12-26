@@ -28,10 +28,19 @@ const NAMED: usize = 20;
 
 pub(super) fn describe(r: &Request, sources: &[Source]) -> Value {
     let noted = storage::smart_pools::backup::notes();
-    let (pools, folders) = noted.unwrap_or_else(|e| {
+    let (mut pools, folders) = noted.unwrap_or_else(|e| {
         tracing::error!(%e, "Smart Pools not described in the backup");
         Default::default()
     });
+    if !r.plan.all {
+        pools.retain(|pool| {
+            r.plan.sources.iter().any(|id| {
+                id.strip_prefix("smart:")
+                    .and_then(|id| folders.get(id))
+                    .is_some_and(|f| f.pool == pool.id)
+            })
+        });
+    }
     let sizes = sizes();
     let item = |id: &String| {
         let source = sources.iter().find(|s| s.id == *id);
@@ -64,9 +73,10 @@ pub(super) fn describe(r: &Request, sources: &[Source]) -> Value {
 /// What a copy holds. What it has not whole comes from the last copy that has.
 pub(super) fn contents(job: &Job, r: &Request, dir: &Path) -> Result<Value> {
     let mut cmd = repository(&r.plan, dir)?;
-    cmd.args(["--json", "snapshots", "--tag", ALL_TAG]);
-    let rows: Vec<Value> =
+    everything::list_contents(&mut cmd);
+    let mut rows: Vec<Value> =
         serde_json::from_slice(&execute(job, cmd, "snapshots", None)?).map_err(|_| FAILED)?;
+    rows.retain(everything::described);
     let chosen = match r.snapshot.as_str() {
         "" => rows.len().checked_sub(1),
         id => rows.iter().position(|row| row["id"] == id),
@@ -129,7 +139,14 @@ pub(super) fn contents(job: &Job, r: &Request, dir: &Path) -> Result<Value> {
         }
         items.push(found);
     }
-    let settings = copies().find(|row| holds(row, "config"));
+    // A selection that left settings out must not offer those of an old plan.
+    let settings = copies().find(|row| {
+        (row == &newest
+            || newest["tags"]
+                .as_array()
+                .is_some_and(|tags| tags.iter().any(|t| t == ALL_TAG)))
+            && holds(row, "config")
+    });
     let copy = |row: &Value| json!({"snapshot":row["id"],"time":row["time"]});
     let mut result = copy(newest);
     for key in ["server", "shareGroup", "smartPools"] {

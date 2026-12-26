@@ -1947,11 +1947,9 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
             if saved.is_empty() {
                 return Err(NOTHING);
             }
-            if p.all {
-                let list = bring::describe(r, sources).to_string();
-                std::fs::write(dir.join(bring::CONTENTS), list).map_err(|_| FAILED)?;
-                paths.push((&contents, bring::CONTENTS.into()));
-            }
+            let list = bring::describe(r, sources).to_string();
+            std::fs::write(dir.join(bring::CONTENTS), list).map_err(|_| FAILED)?;
+            paths.push((&contents, bring::CONTENTS.into()));
             // A run that missed something counts only among runs that saved
             // exactly the same, so it can't push out copies of the rest.
             let closed: Vec<_> = pinned
@@ -2024,23 +2022,15 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
             let marks = match (p.all, changed) {
                 (true, _) => everything::tags(&saved),
                 (false, true) => TAG.into(),
-                (false, false) => format!("{tags},{WHOLE}"),
+                (false, false) => everything::marked(&format!("{tags},{WHOLE}"), &saved),
             };
             let marked = past_locks(job, p, dir, || {
                 let mut tag = repository(p, dir)?;
                 tag.args(["tag", "--set", &marks, &id]);
                 execute(job, tag, "retention", None)
             });
-            match marked {
-                // It is whole, but doesn't count, so nothing can go for it.
-                Err(e) if !p.all && !changed => {
-                    job.check()?;
-                    tracing::warn!(%e, "off-site backup not marked");
-                    result["uncleaned"] = json!(true);
-                    return Ok(result);
-                }
-                marked => marked?,
-            };
+            // Without the marks, restore cannot find the saved definitions.
+            marked?;
             if changed {
                 return Ok(result);
             }
