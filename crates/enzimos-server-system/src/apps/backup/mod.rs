@@ -647,6 +647,22 @@ fn launch(apps: Apps, request: Request, at: i64, policy: Option<Schedule>) -> Re
             job.done.store(true, std::sync::atomic::Ordering::Release);
             return;
         }
+        let policy = if let Some(queued) = policy {
+            let current = settings(&apps)
+                .ok()
+                .and_then(|mut s| s.schedules.remove(&job.item));
+            let Some(current) =
+                current.filter(|s| s.target == queued.target && s.hour == queued.hour)
+            else {
+                job.phase("Schedule changed or unavailable");
+                job.done.store(true, std::sync::atomic::Ordering::Release);
+                tick(&apps, crate::vms::now());
+                return;
+            };
+            Some(current)
+        } else {
+            None
+        };
         let run = || -> Result<()> {
             job.check()?;
             let item = match (request.action.as_str(), request.custom_id.as_str()) {
