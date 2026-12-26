@@ -1613,27 +1613,35 @@ fn wait_for_records<T>(
     mut probe: impl FnMut() -> Result<()>,
     mut acquire: impl FnMut() -> Result<T>,
 ) -> Result<T> {
-    let since = std::time::Instant::now();
-    let next = || {
-        super::writers::permits::next_check(since.elapsed())
-            .filter(|_| !super::writers::cohort::stopping())
-            .filter(|_| still_protected())
+    use std::time::Instant;
+    let go_on = || !super::writers::cohort::stopping() && still_protected();
+    let next = |since: Instant| {
+        super::writers::permits::next_check(since.elapsed()).filter(|_| go_on())
     };
+    let mut since = Instant::now();
+    let mut waited = false;
     loop {
         if let Err(e) = probe() {
-            if let Some(delay) = next() {
+            if let Some(delay) = next(since) {
                 std::thread::sleep(delay);
                 continue;
             }
-            if super::writers::cohort::stopping() || !still_protected() {
+            if !go_on() {
                 return Err(e);
             }
-            return acquire();
         }
-        match acquire() {
+        let start = Instant::now();
+        let e = match acquire() {
             Ok(v) => return Ok(v),
-            Err(e) => std::thread::sleep(next().ok_or(e)?),
+            Err(e) => e,
+        };
+        // Waiting for the storage lock can use up all the time. The check took
+        // hours, so one slow answer after that must not end it.
+        if !waited && super::writers::permits::next_check(start.elapsed()).is_none() {
+            waited = true;
+            since = Instant::now();
         }
+        std::thread::sleep(next(since).ok_or(e)?);
     }
 }
 
