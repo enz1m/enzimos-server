@@ -33,7 +33,27 @@ pub fn routes() -> Router<AppState> {
         .route("/settings/diagnostics", get(diagnostics))
         .route("/settings/ups/test", post(test_ups))
         .route("/settings/ups", get(ups).put(set_ups))
-        .route("/settings/name", axum::routing::put(rename))
+        .route("/settings/name", get(offline_devices).put(rename))
+}
+
+/// Last contact is not enough. Only a live event stream receives the new certificate.
+async fn offline_devices(State(state): State<AppState>, _: Admin) -> Result<Json<Vec<String>>> {
+    let devices = state
+        .store
+        .run(|conn| crate::store::devices(conn, None))
+        .await?;
+    let listeners = state.device_listeners.lock().expect("device streams");
+    Ok(Json(
+        devices
+            .into_iter()
+            .filter(|d| {
+                !d.features
+                    .contains(&enzimos_server_protocol::DeviceFeature::Peer)
+                    && !listeners.contains(&d.id)
+            })
+            .map(|d| format!("{} ({})", d.name, d.account))
+            .collect(),
+    ))
 }
 
 #[derive(serde::Deserialize)]

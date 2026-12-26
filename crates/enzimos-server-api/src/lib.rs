@@ -167,6 +167,8 @@ pub struct AppState {
     pub app_names: Arc<app_names::AppNames>,
     /// The root service's read-only queries.
     pub system: Arc<dyn system::SystemClient>,
+    /// One entry per live device stream, including overlapping reconnects.
+    pub(crate) device_listeners: Arc<Mutex<Vec<String>>>,
     /// Live updates for the event stream.
     pub updates: tokio::sync::broadcast::Sender<dashboard::Update>,
     /// The newest system figures, sent first to a new event stream.
@@ -231,6 +233,7 @@ impl AppState {
             device_port: DEVICE_PORT,
             app_names: Arc::default(),
             system: Arc::new(system::BusSystem::default()),
+            device_listeners: Default::default(),
             updates: tokio::sync::broadcast::channel(64).0,
             latest_stats: Arc::default(),
             latest_pools: Arc::default(),
@@ -272,6 +275,7 @@ impl AppState {
             device_port: DEVICE_PORT,
             app_names: Arc::default(),
             system: Arc::new(system::FixedSystem::default()),
+            device_listeners: Default::default(),
             updates: tokio::sync::broadcast::channel(64).0,
             latest_stats: Arc::default(),
             latest_pools: Arc::default(),

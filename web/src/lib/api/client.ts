@@ -227,6 +227,7 @@ export const api = {
   network: () => request<NetworkOverview>("GET", "/network"),
   keepNetwork: (id: string) => request<{ kept: string }>("POST", "/network/confirm", {id}),
   undoNetwork: (id: string) => request<{ undone: string }>("POST", "/network/undo", {id}),
+  offlineDevices: () => request<string[]>("GET", "/settings/name"),
   rename: (name: string) => request<{ name: string; host: string; caPem: string }>("PUT", "/settings/name", { name }),
   vpn: () => request<VpnOverview>("GET", "/vpn"),
   addVpnPeer: (name: string) => request<VpnPeerAdded>("POST", "/vpn/peers", { name }),

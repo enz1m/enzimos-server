@@ -1778,6 +1778,11 @@ async fn device_events(
     let account = auth.account.name.clone();
     let device = auth.device.id.clone();
     let mut live = state.updates.subscribe();
+    state
+        .device_listeners
+        .lock()
+        .expect("device streams")
+        .push(device.clone());
     let (tx, rx) = tokio::sync::mpsc::channel(32);
 
     tokio::spawn(async move {
@@ -1827,6 +1832,10 @@ async fn device_events(
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
+        }
+        let mut listeners = state.device_listeners.lock().expect("device streams");
+        if let Some(i) = listeners.iter().position(|id| id == &device) {
+            listeners.swap_remove(i);
         }
     });
 

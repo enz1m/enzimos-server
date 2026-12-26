@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RenameWarning from "../lib/settings/RenameWarning.svelte";
   // Network page: reachability feed with a sticky safe-edit rail on desktop.
   // Desktop shows a 2-column feed + sticky right rail (Live Traffic, Safe IP/DNS,
   // Certificate & DDNS). Mobile collapses the top reachability block into a
@@ -585,6 +586,7 @@
   let renameOpen = $state(preview === "rename" || preview === "renamed");
   let newName = $state("");
   let renameError = $state("");
+  let warning: RenameWarning;
   let renaming = $state(false);
   // svelte-ignore state_referenced_locally
   let renamed = $state<{ name: string; host: string; caPem: string } | null>(
@@ -596,11 +598,14 @@
     renameError = "";
     renameOpen = true;
   }
-  async function doRename() {
+  async function doRename(reviewed = false) {
+    if (renaming) return;
+    const name = newName.trim().toLowerCase();
     renaming = true;
     renameError = "";
     try {
-      renamed = await rename(newName.trim().toLowerCase());
+      if (!(await warning.check(reviewed))) return;
+      renamed = await rename(name);
     } catch (e) {
       renameError = describe(e);
     } finally {
@@ -1349,6 +1354,8 @@
   {/snippet}
 </Dialog>
 
+<RenameWarning bind:this={warning} busy={renaming} confirm={() => doRename(true)} />
+
 <Dialog bind:open={renameOpen} icon={renamed ? "check" : "pencil"} title={renamed ? t("net-renamed-title", { name: renamed.name }) : t("net-rename-title")}>
   {#if renamed}
     <div class="renamed">
@@ -1376,7 +1383,7 @@
       </Button>
     {:else}
       <Button onclick={() => (renameOpen = false)}>{t("cancel")}</Button>
-      <Button variant="primary" disabled={renaming || !newName.trim()} onclick={doRename}>{t("net-rename-confirm")}</Button>
+      <Button variant="primary" disabled={renaming || !newName.trim()} onclick={() => doRename()}>{t("net-rename-confirm")}</Button>
     {/if}
   {/snippet}
 </Dialog>

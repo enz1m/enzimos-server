@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RenameWarning from "../lib/settings/RenameWarning.svelte";
   import { status as parseSmartPools } from "../lib/storage/smart";
   import { onMount, untrack } from "svelte";
   import {
@@ -190,6 +191,7 @@
   let hostNameInput = $state(server || "");
   // svelte-ignore state_referenced_locally
   let activeServerName = $state(server || "");
+  let warning: RenameWarning;
   let renaming = $state(false);
   let renamed = $state<{ name: string; host: string; caPem: string } | null>(null);
   let renamedOpen = $state(false);
@@ -561,11 +563,12 @@
     if (zone) changeZone(zone);
   });
 
-  async function saveServerName() {
+  async function saveServerName(reviewed = false) {
     const trimmed = hostNameInput.trim().toLowerCase();
     if (!trimmed || trimmed === activeServerName) return;
     renaming = true;
     try {
+      if (!(await warning.check(reviewed))) return;
       const res = await renameServer(trimmed);
       activeServerName = res.name;
       hostNameInput = res.name;
@@ -1487,6 +1490,8 @@
     <Button autofocus onclick={() => (logsOpen = false)}>{t("close")}</Button>
   {/snippet}
 </Dialog>
+
+<RenameWarning bind:this={warning} busy={renaming} confirm={() => saveServerName(true)} />
 
 <Dialog bind:open={renamedOpen} icon="check" title={renamed ? t("net-renamed-title", { name: renamed.name }) : t("net-rename-title")}>
   {#if renamed}
