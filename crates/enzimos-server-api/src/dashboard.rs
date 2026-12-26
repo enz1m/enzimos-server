@@ -1528,7 +1528,7 @@ pub fn assess_smart_pool_with_name(
         .as_array()
         .into_iter()
         .flatten()
-        .any(|f| f["editingHold"] == "checking");
+        .any(|f| matches!(f["editingHold"].as_str(), Some("checking" | "reopening")));
     let checking = parity_sets.clone().any(|p| p["paused"] == "checking");
 
     let problem = match record_state {
@@ -1839,6 +1839,12 @@ pub fn assess_smart_pool_with_name(
                     format!(
                         "The disks of {folder} had a problem, so nobody can change files there for now. Until the disks are checked, the newest files can look missing or older, and some files may not open. Go to Pools to check them."
                     ),
+                ))
+            } else if !folders("openFailed").is_empty() {
+                Some((
+                    NotificationLevel::Warning,
+                    format!("Some folders on {name} are read-only"),
+                    format!("Could not open these folders for saving: {}. See Pools for details.", folders("openFailed")),
                 ))
             } else if health.eq_ignore_ascii_case("frozen")
                 || inv["frozen"] == true

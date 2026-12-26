@@ -6020,3 +6020,5 @@ sandbox-error-too-many-keys = Sandbox ini tidak bisa punya kunci lagi. Hapus sat
 pool-disk-silent = Satu disk tidak merespons
 smart-hold-review = Penyimpanan dijeda. Lihat Pool untuk rinciannya.
 vms-no-storage = Tidak ada penyimpanan untuk mesin virtual. Lihat pilihan penyimpanan di Pool.
+smart-open-failed = Folder ini tidak dapat dibuka untuk menyimpan berkas. Lihat Pool untuk rinciannya.
+smart-reopening = Membuka untuk menyimpan

@@ -6194,3 +6194,5 @@ sandbox-error-too-many-keys = This sandbox can’t have more keys. Remove one fi
 pool-disk-silent = A disk isn’t responding
 smart-hold-review = Saving is paused. See Pools for details.
 vms-no-storage = No storage is available for virtual machines. Check your storage options in Pools.
+smart-open-failed = Couldn’t open this folder for saving. See Pools for details.
+smart-reopening = Opening for saving

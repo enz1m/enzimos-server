@@ -1,6 +1,6 @@
 <script lang="ts">
   import { poolAnswers, type Answer } from "../lib/storage/answer";
-  import { displayedPoolHealth, isPoolClosed, silentMember, smartNeedsAttention } from "../lib/storage/pools";
+  import { displayedPoolHealth, isPoolClosed, silentMember, reopeningFolders, smartNeedsAttention } from "../lib/storage/pools";
   import { nameOf, status, type Pool as SmartPool } from "../lib/storage/smart";
   import { activityTitle, loadActivity as fetchActivity, type ActivityEntry } from "../lib/overview/activity";
   import { activityLabel, smartUsage, watchSmartPools } from "../lib/overview/telemetry";
@@ -789,6 +789,7 @@
                     <div class="pool-right">
                       {#if item.inventory?.usedBytes != null}<strong>{bytes(item.inventory.usedBytes)}</strong>{/if}
                       {#if answer !== "fresh"}{@render unsure(answer)}
+                      {:else if !attention && reopeningFolders(item)}<Badge tone="neutral">{t("smart-reopening")}</Badge>
                       {:else}<Badge tone={attention ? "warning" : "success"}>{t(attention ? "health-attention" : "health-pool-online")}</Badge>{/if}
                     </div>
                   </div>

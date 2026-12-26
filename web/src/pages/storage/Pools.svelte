@@ -42,7 +42,7 @@
     formatDiskSlot,
     isPoolClosed,
     isPoolLocked,
-    smartNeedsAttention,
+    reopeningFolders, smartNeedsAttention,
     smartRebuildInfo,
     type DiskFilter,
     type PoolFilter,
@@ -1206,6 +1206,8 @@
                 <Badge tone="warning">{t("health-attention")}</Badge>
               {:else if answer !== "fresh"}
                 <Badge tone="neutral">{problem}</Badge>
+              {:else if reopeningFolders(item)}
+                <Badge tone="neutral">{t("smart-reopening")}</Badge>
               {:else}
                 <Badge tone="success">{t("health-pool-online")}</Badge>
               {/if}

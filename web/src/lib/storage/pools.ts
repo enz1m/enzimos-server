@@ -288,13 +288,17 @@ export function classicNeedsAttention(pool: Pool, disks: StorageDisk[] = []): bo
   );
 }
 
+export function reopeningFolders(pool: SmartPool): boolean {
+  return Boolean(pool.inventory?.folders?.some((f) => !f.retainedUntil && f.editingHold === "reopening"));
+}
+
 export function smartNeedsAttention(pool: SmartPool): boolean {
   const inv = pool.inventory;
   return (
     !isSmartWritable(pool) ||
     Boolean(pool.checkFindings?.problem || pool.checkFindings?.mayBeDamaged || pool.checkFindings?.unchecked?.length) ||
     Boolean(pool.findings && (pool.findings.unsaved || pool.findings.damaged + pool.findings.unchecked + pool.findings.unlisted)) ||
-    Boolean(inv?.folders?.some((f) => !f.retainedUntil && f.editingHold === "needsRepair")) ||
+    Boolean(inv?.folders?.some((f) => !f.retainedUntil && (f.editingHold === "needsRepair" || f.editingHold === "openFailed" || f.editingHold === "checkFailed"))) ||
     Boolean(inv?.quarantinedReason) ||
     Boolean(inv?.parityQuarantinedReason) ||
     Boolean(inv?.fastMirrorStatus?.some((fm) => fm.degraded || !fm.mounted || fm.rebuilding || fm.unchecked)) ||

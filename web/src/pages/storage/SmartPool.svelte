@@ -18,7 +18,7 @@
   import MemberDisks from "../../lib/storage/MemberDisks.svelte";
   import { standingOf, type DiskEntry } from "../../lib/storage/standing";
   import { driveName, driveTag } from "../../lib/storage/drives";
-  import { formatDurationSeconds, formatDiskSlot, newDiskTitle, smartNeedsAttention, smartRebuildInfo } from "../../lib/storage/pools";
+  import { formatDurationSeconds, formatDiskSlot, newDiskTitle, reopeningFolders, smartNeedsAttention, smartRebuildInfo } from "../../lib/storage/pools";
   import { diskState, transportName } from "../../lib/storage/roles";
   import {
     buildRecoveryBanners,
@@ -1208,6 +1208,8 @@
         <Badge tone="warning">{t("health-attention")}</Badge>
       {:else if unsure}
         <Badge tone="neutral">{unsure}</Badge>
+      {:else if reopeningFolders(pool)}
+        <Badge tone="neutral">{t("smart-reopening")}</Badge>
       {:else}
         <Badge tone="success">{t("health-pool-online")}</Badge>
       {/if}

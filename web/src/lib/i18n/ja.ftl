@@ -6020,3 +6020,5 @@ sandbox-error-too-many-keys = このサンドボックスにはこれ以上鍵�
 pool-disk-silent = ディスクが1台応答していません
 smart-hold-review = 保存は一時停止中です。詳しくはプールをご覧ください。
 vms-no-storage = 仮想マシンに使えるストレージがありません。プールで設定を確認してください。
+smart-open-failed = このフォルダを保存用に開けませんでした。詳しくはプールをご覧ください。
+smart-reopening = 保存できるようにしています

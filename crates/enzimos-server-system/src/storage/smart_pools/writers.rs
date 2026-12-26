@@ -40,13 +40,15 @@ pub enum EditingHold {
     Moving,
     /// A program still used the files when the pool was to be opened.
     Opening,
-    /// Samba still has to let go of the folder. Nothing is wrong with its disks.
+    /// Opening for saving will be tried again.
     Reopening,
+    OpenFailed,
     /// What was being saved during a power cut is read first.
     Rereading,
 }
 
 struct Attempt {
+    since: Instant,
     next: Instant,
     failures: u32,
     /// Only Samba was in the way.
@@ -98,10 +100,12 @@ pub(super) fn settled(key: (String, String), failed: bool) {
         return;
     }
     let failures = map.get(&key).map_or(0, |a| a.failures) + 1;
+    let since = map.get(&key).map_or_else(Instant::now, |a| a.since);
     let wait = Duration::from_secs((15u64 << failures.min(6)).min(600));
     map.insert(
         key,
         Attempt {
+            since,
             next: Instant::now() + wait,
             failures,
             shared: false,
@@ -1404,18 +1408,30 @@ impl Store {
         if awaits_check(pool, layout, &folder.area) {
             return Some(EditingHold::Checking);
         }
-        if reopening(pool, &folder.area) {
-            return Some(EditingHold::Reopening);
-        }
-        let failed = attempts().iter().any(|((p, area), a)| {
-            p == pool && (area.is_empty() || *area == folder.area) && a.failures > 1
+        let overdue = attempts().iter().any(|((p, area), a)| {
+            p == pool && (area.is_empty() || *area == folder.area)
+                && a.since.elapsed() >= Duration::from_secs(180)
         });
+        let failures = attempts()
+            .iter()
+            .filter(|((p, area), _)| p == pool && (area.is_empty() || *area == folder.area))
+            .map(|(_, attempt)| attempt.failures)
+            .max()
+            .unwrap_or_default();
         let parity = layout.parity_sets.iter().any(|p| p.fs_uuid == folder.area);
-        Some(if failed && parity && layout.home_degraded(&folder.area) {
+        Some(if reopening(pool, &folder.area) {
+            if overdue || failures >= 3 {
+                EditingHold::OpenFailed
+            } else {
+                EditingHold::Reopening
+            }
+        } else if failures > 1 && parity && layout.home_degraded(&folder.area) {
             // Parity that wasn't closed cleanly can't be checked without the disk.
             EditingHold::NeedsRepair
-        } else if failed {
-            EditingHold::CheckFailed
+        } else if failures >= 3 || overdue {
+            EditingHold::OpenFailed
+        } else if failures > 0 {
+            EditingHold::Reopening
         } else {
             EditingHold::Checking
         })
