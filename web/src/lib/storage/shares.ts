@@ -208,6 +208,11 @@ export function timeMachineLimitValid(raw: string): boolean {
   return trimmed === "" || (/^\d+$/.test(trimmed) && Number(trimmed) >= 10);
 }
 
+/** A directory lookup must never decide which saved permissions to remove. */
+export function unmatchedAccess<T>(entries: T[], accounts: Account[], matches: (entry: T, account: Account) => boolean): T[] {
+  return entries.filter((entry) => !accounts.some((account) => matches(entry, account)));
+}
+
 export function draftFromShare(
   share: Share | null,
   accounts: Account[],
@@ -220,12 +225,12 @@ export function draftFromShare(
     dataset: share?.source ?? defaultDataset,
     visibility: share?.guest ? "public" : "restricted",
     levels: Object.fromEntries(
-      accounts.map((a) => [
+      [...accounts.map((a) => [
         a.name,
         share ? ownLevel(share, a.name) : defaultOwner && a.name === defaultOwner ? "write" : "",
-      ]),
+      ]), ...unmatchedAccess(share?.access ?? [], accounts, (e, a) => e.user === a.name).map(e => [e.user, e.level])],
     ),
-    groupLevels: Object.fromEntries(groups.map((g) => [g.id, groupLevel(share, g.id)])),
+    groupLevels: Object.fromEntries([...groups.map((g) => [g.id, groupLevel(share, g.id)]), ...(share?.groups ?? []).map(g => [g.group, g.level])]),
     anyone: share?.guest ?? "read",
     previousVersions: share?.previousVersions ?? true,
     recycleDays: String(share?.recycleDays ?? 0),
@@ -252,7 +257,7 @@ export function keptAccess(share: Share | null): ShareAccess[] {
 
 function draftEntries(draft: ShareDraft, editing: Share | null) {
   if (draft.visibility === "public") {
-    return { access: keptAccess(editing), groups: [], guest: draft.anyone };
+    return { access: keptAccess(editing).filter(e => draft.levels[e.user]), groups: [], guest: draft.anyone };
   }
   return {
     access: Object.entries(draft.levels)
@@ -300,8 +305,8 @@ export function isShareDirty(
     if (draft.nfsReadOnly !== base.nfsReadOnly) return true;
     if (parseNfsClients(draft.nfsClients).join(" ") !== parseNfsClients(base.nfsClients).join(" ")) return true;
   }
+  if (Object.keys(base.levels).some(name => draft.levels[name] !== base.levels[name])) return true;
   if (draft.visibility === "public") return false;
-  if (accounts.some((a) => (draft.levels[a.name] ?? "") !== base.levels[a.name])) return true;
   return groups.some((g) => (draft.groupLevels[g.id] ?? "none") !== base.groupLevels[g.id]);
 }
 
@@ -311,9 +316,12 @@ export function buildShareRequest(
   knownGroups: ShareGroup[] = [],
 ): { operation: string; params: Record<string, unknown> } | null {
   if (!SHARE_NAME.test(draft.name)) return null;
+  if (draft.visibility === "public" && editing && !editing.guest &&
+    (editing.access.some(e => draft.levels[e.user]) || editing.groups.some(g => draft.groupLevels[g.group] !== "none"))) return null;
   const { access, groups, guest } = draftEntries(draft, editing);
+  const expected = editing ? { expectedAccess: editing.access, expectedGroups: editing.groups } : {};
   if (editing?.readOnly) {
-    return { operation: "share-set", params: { name: draft.name, access, groups, guest } };
+    return { operation: "share-set", params: { name: draft.name, ...expected, access, groups, guest } };
   }
   const clients = parseNfsClients(draft.nfsClients);
   if (!/^\d{1,3}$/.test(draft.recycleDays ?? "0") || Number(draft.recycleDays)>365) return null;
@@ -332,6 +340,7 @@ export function buildShareRequest(
         params: {
           name: draft.name,
           dataset: draft.dataset,
+          ...expected,
           ...(!editing ? { createOnly: true } : {}),
           access,
           groups,

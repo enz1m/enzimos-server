@@ -116,6 +116,7 @@
   async function refresh(attempt = 0) {
     cancelRefresh();
     const request = generation;
+    accountsLoaded = false;
     const people = loadAccounts().then((value) => {
       if (request !== generation) return;
       accounts = value;
@@ -188,7 +189,7 @@
   {:catch}
     <LoadError />
   {/await}
-{:else if page === "users"}
+{:else if page === "users" || (page === "shares" && !accountsLoaded)}
   {#if accountsError && !accountsLoaded}
     <Section>
       <Row icon="triangle-alert" title={t("users-unavailable")} subtitle={accountsError}>

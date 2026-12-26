@@ -2131,6 +2131,11 @@ impl Operation {
             )?;
         }
         let issued = s.issued_filter()?;
+        if let Some(ids) = params["keepGrants"].as_array() {
+            require(ids.iter().all(|id| folder.grants.iter().any(|g|
+                id == &g.account_uid && issued(&folder.id, g)
+            )), "folder access changed")?;
+        }
         let had = folder
             .grants
             .iter()

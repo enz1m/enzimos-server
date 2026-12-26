@@ -25,9 +25,9 @@
   } = $props();
 
   const readOnly = $derived(share?.readOnly ?? false);
-  const kept = $derived(keptAccess(share));
+  const kept = $derived(keptAccess(share).filter(e => draft.levels[e.user]));
   const hasChoices = $derived(
-    !share?.guest && ((share?.access.length ?? 0) > 0 || (share?.groups.length ?? 0) > 0),
+    !share?.guest && (share?.access.some(e => draft.levels[e.user]) || share?.groups.some(g => draft.groupLevels[g.group] !== "none")),
   );
 
   function status(account: Account): string {
@@ -108,6 +108,15 @@
     {/each}
     <p class="note">{groups.length ? `${t("share-own-wins")} ` : ""}{t("share-no-access-note")}</p>
   {/if}
+  {#each share?.access ?? [] as entry}
+    {#if !accounts.some(a => a.name === entry.user)}
+      <label class="row">
+        <input type="checkbox" checked={!!draft.levels[entry.user]}
+          onchange={(e) => draft.levels[entry.user] = e.currentTarget.checked ? entry.level : ""} />
+        {t("share-unknown-account")} · {entry.user} · {levelName(entry.level)}
+      </label>
+    {/if}
+  {/each}
 </div>
 
 <style>

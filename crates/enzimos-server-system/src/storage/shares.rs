@@ -1270,6 +1270,12 @@ impl Provider for ShareSet {
             .flat_map(|i| &i.shares)
             .find(|s| s.name == name);
         let current = imported.or_else(|| durable.shares.iter().find(|s| s.name == name));
+        if let Some(expected) = params.get("expectedAccess")
+            && !current.is_some_and(|c| expected == &json!(c.access)
+                && params["expectedGroups"] == json!(c.groups))
+        {
+            return Err(Refusal("plan-expired", "Sharing changed. Open the share again.".into()));
+        }
         if params["createOnly"] == true && current.is_some() {
             return Err(Refusal(
                 "name-taken",

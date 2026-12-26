@@ -1630,7 +1630,7 @@ pub(super) fn validate(
         .iter()
         .find(|f| p["folder"] == f.id && f.retained_until.is_none())
         .ok_or_else(|| invalid("unknown live folder"))?;
-    let users: BTreeMap<String, String> =
+    let mut users: BTreeMap<String, String> =
         serde_json::from_value(p["principals"].clone()).map_err(invalid)?;
     let names: Vec<String> = serde_json::from_value(p["users"].clone()).map_err(invalid)?;
     require(
@@ -1643,6 +1643,23 @@ pub(super) fn validate(
             && users.values().collect::<BTreeSet<_>>() == names.iter().collect::<BTreeSet<_>>(),
         "account mapping changed",
     )?;
+    // Keep an existing identity, never a new account with the same name.
+    // The operation also checks that the grant is still issued.
+    if let Some(keep) = p.get("keepGrants") {
+        let ids: Vec<String> = serde_json::from_value(keep.clone()).map_err(invalid)?;
+        for id in ids {
+            let grant = folder.grants.iter().find(|g| g.account_uid == id)
+                .ok_or_else(|| invalid("folder access changed"))?;
+            let name = &grant.name_at_grant;
+            let edit = p["editors"].as_array().is_some_and(|v| v.iter().any(|e| e == name));
+            require(
+                edit == (grant.edit == Some(true)) && users.len() < 1024
+                    && !users.values().any(|n| n == name)
+                    && users.insert(id, name.clone()).is_none(),
+                "folder access changed",
+            )?;
+        }
+    }
     // File ACLs in these folders name each person, so a change of members
     // would have to rewrite every file.
     require(

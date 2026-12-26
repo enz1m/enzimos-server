@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   shareableDataset,
   draftFromShare,
+  unmatchedAccess,
   isShareDirty,
   buildShareRequest,
   hasWriter,
@@ -174,6 +175,9 @@ test("restricted shares send groups and an explicit No access, public ones send 
   draft.visibility = "public";
   draft.anyone = "read";
   draft.tmOn = false;
+  assert.equal(buildShareRequest(draft, share, GROUPS), null);
+  draft.levels.anna = draft.levels.ben = "";
+  draft.groupLevels.a1 = "none";
   const open = buildShareRequest(draft, share, GROUPS).params;
   assert.equal(open.guest, "read");
   assert.deepEqual(open.access, []);
@@ -225,4 +229,16 @@ test("shared Smart Pool folders are listed by their network name with their peop
   assert.deepEqual(smartShares([{ inventory: { name: "media", folders } }, {}]), [
     { id: "a", name: "docs-media", folder: "docs", pool: "media", people: [{ user: "anna", level: "write" }, { user: "ben", level: "read" }] },
   ]);
+});
+
+test("unlisted access survives unrelated changes until explicitly removed", () => {
+  const access = [{ user: "robin", level: "none" }, { user: "sky", level: "write" }];
+  const share = { ...STORAGE.shares[1], access, groups: [] };
+  const draft = draftFromShare(share, ACCOUNTS, "");
+  draft.previousVersions = !draft.previousVersions;
+  assert.deepEqual(buildShareRequest(draft, share).params.access, access);
+  draft.levels.robin = "";
+  assert.deepEqual(buildShareRequest(draft, share).params.access, access.slice(1));
+  const grants = [{ nameAtGrant: "anna", accountUid: "old", edit: true }];
+  assert.deepEqual(unmatchedAccess(grants, ACCOUNTS, (g, a) => g.accountUid === a.uid128), grants);
 });

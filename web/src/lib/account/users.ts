@@ -54,6 +54,7 @@ export function buildMembershipUpdate(group: ShareGroup, user: string, member: b
 }
 
 function withAccess(share: Share, entries: Record<string, unknown>): ChangeRequest {
+  entries = { ...entries, expectedAccess: share.access, expectedGroups: share.groups };
   if (share.readOnly) return { operation: "share-set", params: { name: share.name, ...entries } };
   return {
     operation: "share-set",

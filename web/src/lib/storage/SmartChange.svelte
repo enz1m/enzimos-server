@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { unmatchedAccess } from "./shares";
   import { tick, untrack } from "svelte";
   import { api, ApiFailure, finished } from "../api/client";
   import type { Account } from "../api/generated/Account";
@@ -166,21 +167,19 @@
   let source = $state(["replace", "rejoin"].includes(kind) ? (repair?.member ?? "") : ""),
     target = $state(""),
     from = $state("");
-  const validGrants = untrack(
-    () =>
-      f?.grants?.filter(
-        (g) =>
-          p?.revision?.installation &&
-          g.installationId === p.revision.installation &&
-          accounts.some((a) => a.sharePassword && a.uid128 === g.accountUid && a.name === g.nameAtGrant),
-      ) ?? [],
-  );
+  const unknown = untrack(() => unmatchedAccess(f?.grants ?? [], accounts,
+    (g, a) => g.installationId === p?.revision?.installation && a.sharePassword &&
+      a.uid128 === g.accountUid && a.name === g.nameAtGrant));
+  const validGrants = untrack(() => f?.grants?.filter(g => !unknown.includes(g)) ?? []);
+  let retained = $state(unknown.map(g => g.accountUid));
+  const kept = $derived(unknown.filter(g => retained.includes(g.accountUid)));
   let previousVersions = $state(f?.previousVersions ?? true);
   let users = $state(kind === "share" ? validGrants.map((g) => g.nameAtGrant) : []);
   let selectedEditors = $state<string[]>(validGrants.filter((g) => g.edit).map((g) => g.nameAtGrant));
-  const editors = $derived(f?.canEdit ? selectedEditors.filter((name) => users.includes(name)) : []);
+  const accessNames = $derived([...users, ...kept.map(g => g.nameAtGrant)]);
+  const editors = $derived([...selectedEditors.filter(name => users.includes(name)), ...kept.filter(g => g.edit).map(g => g.nameAtGrant)]);
   // Agreeing to change the files counts only for the people chosen then.
-  const people = $derived(JSON.stringify([users, editors]));
+  const people = $derived(JSON.stringify([users, retained, editors]));
   let mismatch = $state("");
   let replaceFor = $state("");
   let found = $state<FoundPool>();
@@ -404,6 +403,7 @@
           pool,
           folder,
           users,
+          ...(retained.length ? { keepGrants: retained } : {}),
           previousVersions,
           ...(editors.length ? { editors } : {}),
           ...(replaceFor === people ? { replaceAccess: true } : {}),
@@ -787,9 +787,13 @@
         {/if}
       {/if}
       {#if kind === "share" || kind === "owners"}
-        {#if kind === "share" && validGrants.length !== f?.grants?.length}<p class="warning">
-            Some previous logins no longer match. Their access will be removed. Selecting a replacement grants new access.
-          </p>{/if}
+        {#if kind === "share"}
+          {#each unknown as grant}
+            <label class="choice"><input type="checkbox" bind:group={retained} value={grant.accountUid} />
+              {t("share-unknown-account")} · {grant.nameAtGrant} · {grant.edit ? "Can edit" : "Read only"}
+            </label>
+          {/each}
+        {/if}
         {#if kind === "owners"}
           {#if f?.recordedGrants ?? f?.grants?.length}<p>Remove sharing before reassigning ownership.</p>{/if}
           <fieldset>
@@ -807,6 +811,7 @@
               {#if kind === "owners"}<input type="radio" name="owner" onchange={() => (users = [user.name])} />{:else}<input
                   type="checkbox"
                   value={user.name}
+                  disabled={kept.some(g => g.nameAtGrant === user.name)}
                   bind:group={users}
                 />{/if}{user.name}
             </label>
@@ -835,7 +840,7 @@
             {/each}
           </fieldset>
         {:else if kind === "share" && f?.editors?.length}
-          <p>Applying this change ends editing for the pool. Review sharing again to grant editing after verification.</p>
+          <p>Editing permissions stay in place. If the server cannot keep them, try again after verification.</p>
         {/if}
       {/if}
       {#if (fast || single) && !damaged}<label class="warning">
@@ -942,12 +947,12 @@
         </p>{/if}
       {#if kind === "owners"}<p>Reassign files from UID {from} to UID {summary.toUid}. Sharing stays off.</p>{/if}
       {#if kind === "share" || kind === "owners"}<p>
-          {kind === "share" ? "Access" : "New owner"} · {users.join(", ") || "Remove all access"}
-          {#if kind === "share" && users.length}<br />Can edit · {editors.join(", ") || "Nobody"}{/if}
+          {kind === "share" ? "Access" : "New owner"} · {accessNames.join(", ") || "Remove all access"}
+          {#if kind === "share" && accessNames.length}<br />Can edit · {editors.join(", ") || "Nobody"}{/if}
         </p>
         <p>
           Removed · {f?.grants
-            .filter((g) => !validGrants.includes(g) || !users.includes(g.nameAtGrant))
+            .filter((g) => !kept.includes(g) && (!validGrants.includes(g) || !users.includes(g.nameAtGrant)))
             .map((g) => g.nameAtGrant)
             .join(", ") || "None"}
         </p>{/if}
