@@ -2715,7 +2715,14 @@ fn delete_data(apps: &Apps, installed: &Installed) -> Result<(), Refusal> {
     match kind {
         PoolKind::Array => return Err(array_refusal()),
         PoolKind::Zfs => {
-            run("command-failed", "zfs", &["destroy", "-r", dataset])?;
+            let datasets = run(
+                "command-failed",
+                "zfs",
+                &["list", "-H", "-o", "name", "-r", pool],
+            )?;
+            if datasets.lines().any(|name| name == dataset) {
+                run("command-failed", "zfs", &["destroy", "-r", dataset])?;
+            }
         }
         PoolKind::Btrfs => {
             let dir = format!("{POOL_ROOT}/{pool}/.snapshots/app-{}", installed.id);
@@ -2741,11 +2748,16 @@ fn delete_data(apps: &Apps, installed: &Installed) -> Result<(), Refusal> {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(failed(e)),
             }
-            run(
-                "command-failed",
-                "btrfs",
-                &["subvolume", "delete", &installed.data_path],
-            )?;
+            if Path::new(&installed.data_path)
+                .try_exists()
+                .map_err(failed)?
+            {
+                run(
+                    "command-failed",
+                    "btrfs",
+                    &["subvolume", "delete", &installed.data_path],
+                )?;
+            }
         }
     }
     forget_dataset(apps, dataset)
