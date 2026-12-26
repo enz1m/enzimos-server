@@ -1558,6 +1558,29 @@ impl Store {
             }
             settled(key, opened.is_err());
         }
+        for fm in &layout.fast_mirrors {
+            let area = &fm.fs_uuid;
+            let key = (pool.to_owned(), area.clone());
+            if layout.home_closed(area)
+                || layout.unverified_homes().contains(area)
+                || !super::ssd_tier::left_readonly(pool, fm, &self.journal).unwrap_or(false)
+            {
+                note_opened(&key, &Ok(()));
+                continue;
+            }
+            if cohort::Cohort::lookup_home(pool, area).is_some()
+                || super::pool_busy(pool)
+                || !due(&key)
+            {
+                continue;
+            }
+            let opened = self.open_left_mirror(pool, &layout, fm);
+            note_opened(&key, &opened);
+            if let Err(e) = &opened {
+                tracing::warn!(pool, %area, %e, "a Fast mirror stays read-only");
+            }
+            settled(key, opened.is_err());
+        }
         if layout.unverified_homes().is_empty() {
             let mut waiting = in_the_way();
             if !waiting.iter().any(|(p, a)| p == pool && !a.is_empty()) {
@@ -1604,6 +1627,27 @@ impl Store {
         super::linux::command("umount", &[&dir])?;
         self.activate(pool, false)?;
         require(activation::option(&dir, "rw")?, "still read-only")
+    }
+
+    /// Opens a Fast mirror for saving that was only shown. If that fails, its
+    /// files can still be read.
+    fn open_left_mirror(
+        &mut self,
+        pool: &str,
+        layout: &Layout,
+        fm: &super::ssd_tier::FastMirrorRecord,
+    ) -> Result<()> {
+        self.journal.still()?;
+        let dir = super::ssd_tier::fast_mirror_mount_path(pool, &fm.home_id);
+        super::damage::refuse(&self.journal, pool, &dir, &fm.fs_uuid)?;
+        super::absence::release(pool, layout, &fm.fs_uuid)?;
+        let opened = self
+            .activate(pool, false)
+            .and_then(|_| require(activation::option(&dir, "rw")?, "still read-only"));
+        if opened.is_err() {
+            super::ssd_tier::hold_fast_mirror(pool, fm, &layout.members, &self.journal)?;
+        }
+        opened
     }
 
     /// Verify one home that nobody has written to since its epoch was left open,

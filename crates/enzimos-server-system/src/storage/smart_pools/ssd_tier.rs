@@ -5774,7 +5774,32 @@ pub(super) fn hold_fast_mirror(
 /// Whether a home is read-only for more than its missing side, so that it has
 /// to be opened again before a new side can join.
 pub(super) fn held_for_check(pool: &str, fm: &FastMirrorRecord, layout: &super::Layout) -> bool {
-    layout.home_held(&fm.fs_uuid) && undecided(pool, &fm.home_id).is_none()
+    let dir = fast_mirror_mount_path(pool, &fm.home_id);
+    let held = layout.home_held(&fm.fs_uuid)
+        || super::activation::option(&dir, "rescue=nologreplay").unwrap_or(false);
+    held && undecided(pool, &fm.home_id).is_none()
+}
+
+/// Whether a home still only shows its files although it may be saved to: both
+/// sides hold the same, or the owner chose the one that is used. The kernel
+/// refuses to open such a mount for writing, as it left a log behind.
+pub(super) fn left_readonly(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    journal: &super::journal::Journal,
+) -> Result<bool> {
+    let dir = fast_mirror_mount_path(pool, &fm.home_id);
+    if !super::linux::mounted(&dir, &fm.fs_uuid, 5)?
+        || !super::activation::option(&dir, "rescue=nologreplay")?
+        || undecided(pool, &fm.home_id).is_some()
+        || replacement_job(pool, journal)?.is_some_and(|job| job.home_id == fm.home_id)
+    {
+        return Ok(false);
+    }
+    Ok(fm.saves_on.is_some()
+        || newest_side(pool, fm, journal)?.is_none()
+            && (shown_from_one_side(pool, &fm.home_id)
+                || verify_live_mirror(pool, fm, "", journal)?.is_none()))
 }
 
 /// Whether a home shows only one side because it waits for a check, while both

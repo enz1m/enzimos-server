@@ -154,6 +154,8 @@ pub(super) fn cut_over_fast_mirror(
     }
     // Folders on other disks were kept read-only until now.
     drop(disks);
+    // What failed without the new side doesn't count any more.
+    super::writers::settled((id.to_owned(), area), false);
     if let Err(e) = s.after_repair(id) {
         tracing::warn!(pool = id, %e, "the folders of a repaired pool");
     }
