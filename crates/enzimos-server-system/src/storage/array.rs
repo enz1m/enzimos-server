@@ -1407,7 +1407,24 @@ fn ready_for_parity(pool: &ManagedPool) -> Result<(), Refusal> {
                 pool.name
             ),
         )
-    })
+    })?;
+    if let Some(array) = &pool.array {
+        for disk in &array.disks {
+            // A name alone never proves that an earlier sync belonged to us.
+            let entries = std::fs::read_dir(&disk.mount)
+                .map_err(|e| Refusal("command-failed", e.to_string()))?;
+            for entry in entries {
+                let name = entry.map_err(|e| Refusal("command-failed", e.to_string()))?.file_name();
+                if name.as_encoded_bytes().starts_with(b".snapraid.content") {
+                    return Err(Refusal("disk-in-use", format!(
+                        "{} on disk {} is in the way of parity. Keep a copy and move it before trying again.",
+                        name.to_string_lossy(), disk.id
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Value, Refusal> {
@@ -1480,16 +1497,13 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
     progress("configuring");
     std::fs::create_dir_all(SNAPRAID_STATE)
         .map_err(|e| Refusal("command-failed", e.to_string()))?;
-    // The lists of an earlier parity don't fit the new, empty one.
-    let lists = array.disks.iter().map(|d| format!("{}/.", d.mount));
-    for list in lists.chain([format!("{SNAPRAID_STATE}/")]) {
-        for end in ["", ".tmp", ".lock"] {
-            match std::fs::remove_file(format!("{list}snapraid.content{end}")) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(Refusal("command-failed", format!("{list}: {e}")));
-                }
-                _ => {}
-            }
+    // Only the private state directory belongs to this server.
+    for end in ["", ".tmp", ".lock"] {
+        let path = format!("{SNAPRAID_STATE}/snapraid.content{end}");
+        if let Err(e) = std::fs::remove_file(&path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(Refusal("command-failed", format!("{path}: {e}")));
         }
     }
     write_file(
