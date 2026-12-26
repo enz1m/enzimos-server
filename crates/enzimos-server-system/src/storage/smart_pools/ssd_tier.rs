@@ -5813,6 +5813,33 @@ fn prepared_percent(
     Some((done.checked_mul(50)?.checked_div(size)?).min(99))
 }
 
+fn replacement_error(e: crate::operation::Refusal) -> crate::operation::Refusal {
+    if e.0 == "smart-provider-failed"
+        && (e.1.contains("insufficient free space")
+            || e.1.contains("Insufficient suitable allocatable extents"))
+    {
+        tracing::warn!(%e, "no room for the replacement side");
+        return crate::operation::Refusal(e.0, "No disk has enough free room. Add a disk.".into());
+    }
+    e
+}
+
+#[test]
+fn only_a_shortage_of_extents_suggests_adding_a_disk() {
+    let error = |message: &str| {
+        replacement_error(crate::operation::Refusal(
+            "smart-provider-failed",
+            message.into(),
+        ))
+        .1
+    };
+    assert_eq!(
+        error("lvcreate: Volume group has insufficient free space (1 extents): 3 required."),
+        "No disk has enough free room. Add a disk."
+    );
+    assert_eq!(error("device unavailable"), "device unavailable");
+}
+
 /// Makes the new side on its disks and returns its integrity mapping, which
 /// isn't part of the mirror yet.
 fn make_replacement_side(
@@ -5855,7 +5882,8 @@ fn make_replacement_side(
                 &size_arg,
                 &vg_name,
             ],
-        )?;
+        )
+        .map_err(replacement_error)?;
         new_lvs.push(format!("/dev/{vg_name}/{lv_name}"));
     }
 
