@@ -370,6 +370,9 @@ fn as_caller<T: Send>(
 
 fn drop_privileges((uid, gid): (u32, u32)) -> Result<(), Refusal> {
     use rustix::thread::{self, Gid, Uid};
+    // The service's umask would take other editors' access to new files.
+    nix::sched::unshare(nix::sched::CloneFlags::CLONE_FS).map_err(errno)?;
+    nix::sys::stat::umask(Mode::empty());
     thread::set_thread_groups(&[])
         .and_then(|_| thread::set_thread_gid(Gid::from_raw(gid)))
         .and_then(|_| thread::set_thread_uid(Uid::from_raw(uid)))
