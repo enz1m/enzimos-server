@@ -13,8 +13,11 @@ The VFS interface is versioned and requires matching source headers.
 `SAMBA_ROOT` to the extracted Arch packages. The PKGBUILD checks the
 header and library hashes, links against the stock exports and runs the
 permissions test. It installs `enzim_smart.so`, and `enzim_list.so`
-for every share: Samba shows a folder it cannot read as an empty one, and
-this module refuses to open it instead.
+for every share: Samba leaves out what it cannot read, and a client that
+mirrors the folder then deletes its own copies. The module lists such an entry
+with its name and type, and refuses a folder whose names cannot all be read.
+It stands first in `vfs objects`, because Samba also leaves out a file for
+which `fruit` finds no data.
 Stock Samba 4.25.4 needs talloc 2.6.0 without saying so in its package, so
 the module package asks for it.
 

@@ -145,18 +145,18 @@ impl Binding {
             String::new()
         } else {
             format!(
-                "\tenzimos:folder = {}\n\twrite list = {}\n\tvfs objects = enzim_smart enzim_list\n\toplocks = yes\n\tkernel oplocks = no\n\tkernel share modes = no\n\tposix locking = no\n\tstrict allocate = no\n\tea support = no\n\taio write size = 1\n\taio read size = 1\n\tuse sendfile = no\n\tstrict sync = yes\n\tsync always = no\n\tinherit acls = yes\n\tmap archive = no\n\tcreate mask = 0660\n\tforce create mode = 0660\n\tdirectory mask = 0770\n\tforce directory mode = 0770\n\tstore dos attributes = no\n\tnt acl support = no\n\tdurable handles = yes\n",
+                "\tenzimos:folder = {}\n\twrite list = {}\n\tvfs objects = enzim_list enzim_smart\n\toplocks = yes\n\tkernel oplocks = no\n\tkernel share modes = no\n\tposix locking = no\n\tstrict allocate = no\n\tea support = no\n\taio write size = 1\n\taio read size = 1\n\tuse sendfile = no\n\tstrict sync = yes\n\tsync always = no\n\tinherit acls = yes\n\tmap archive = no\n\tcreate mask = 0660\n\tforce create mode = 0660\n\tdirectory mask = 0770\n\tforce directory mode = 0770\n\tstore dos attributes = no\n\tnt acl support = no\n\tdurable handles = yes\n",
                 self.folder.id,
                 self.editors.join(" ")
             )
         };
         if self.history_enabled() {
             if self.editors.is_empty() {
-                edit.push_str("\tvfs objects = shadow_copy2 enzim_list\n");
+                edit.push_str("\tvfs objects = enzim_list shadow_copy2\n");
             } else {
                 edit = edit.replace(
-                    "vfs objects = enzim_smart enzim_list\n",
-                    "vfs objects = enzim_smart shadow_copy2 enzim_list\n",
+                    "vfs objects = enzim_list enzim_smart\n",
+                    "vfs objects = enzim_list enzim_smart shadow_copy2\n",
                 );
             }
             edit.push_str(&format!(
@@ -1814,7 +1814,7 @@ fn runtime_share_is_bound_to_the_recorded_uid_and_folder() {
     assert!(b.validate(&id).is_err());
     let conf = b.render();
     for directive in [
-        "vfs objects = enzim_smart enzim_list",
+        "vfs objects = enzim_list enzim_smart",
         "write list = anna",
         "smb3 unix extensions = no",
         "veto files = /.enzimos-restore-*/",
