@@ -214,6 +214,8 @@ export type FastMirrorStatus = {
   rebuildInPlace?: boolean;
   /** The disk of the missing side, if it was left out for being slow. */
   slowDisk?: string;
+  /** The disks of the missing side, if they are connected but stopped working. */
+  stopped?: string[];
   /** Keeping the only copy that can be kept loses newer files. */
   losesNewer?: boolean;
   /** Making the missing copy again on its own disks failed. */
@@ -474,7 +476,7 @@ export type Pool = {
   planSha256?: string;
   job?: { id: string; kind: string; name: string; members?: Member[]; folders?: [string, string][]; planSha256?: string; goBack?: object };
   provision?: { action: string; confirm: string; revision?: Revision };
-  repair?: { action: string; unreliable?: boolean; checkAfterMirror?: boolean; area?: string; empty?: boolean; unreadable?: boolean; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; returned?: string | null; mayBeDamaged?: boolean; offline?: string[]; needed?: [number, number] | null };
+  repair?: { action: string; unreliable?: boolean; checkAfterMirror?: boolean; area?: string; empty?: boolean; unreadable?: boolean; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; returned?: string | null; stopped?: string | null; mayBeDamaged?: boolean; offline?: string[]; needed?: [number, number] | null };
   recovery: {
     action: string;
     pool: string;

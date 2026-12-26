@@ -2394,11 +2394,10 @@ impl FastMirrorRuntimeStatus {
             "Files are read-only until a new disk is in"
         };
         self.warning = Some(format!(
-            "{} stopped working, so the {} side is not in use. {note}, but losing the other side will lose this folder. Replace the disk.",
+            "{} stopped working, so the {} side is not in use. {note}, but losing the other side will lose this folder. Replace the disk. If only its cable or power was the problem, you can also use it again.",
             disks.join(", "),
             side.to_uppercase()
         ));
-        self.rebuild_in_place = false;
         self.stopped = disks;
     }
 
@@ -3842,11 +3841,9 @@ pub(super) fn note_stopped_sides(pool: &str, journal: &super::journal::Journal) 
     let mut now = before.clone();
     // After a disk was away, md still has the old device of it as failed.
     let there = |map: &str, disks: &BTreeSet<String>| {
-        let used = disks_below(map);
-        let mut paths = disks.iter().map(|d| format!("/dev/disk/by-partuuid/{d}"));
-        paths.all(|path| {
-            let mut now = disks_below(&path).into_iter();
-            !crate::storage::silent::gone(&path) && now.any(|disk| used.contains(&disk))
+        disks.iter().all(|disk| {
+            !crate::storage::silent::gone(format!("/dev/disk/by-partuuid/{disk}"))
+                && still_on(map, disk)
         })
     };
     // A new side that fails is on record with its rebuild.
@@ -3884,18 +3881,27 @@ pub(super) fn note_stopped_sides(pool: &str, journal: &super::journal::Journal) 
     Ok(())
 }
 
-/// The names of the connected disks that this device is on.
-fn disks_below(device: &str) -> BTreeSet<String> {
-    let Ok(device) = std::fs::canonicalize(device) else {
-        return BTreeSet::new();
+/// Whether this device is on the connected disk with this partition. One that was
+/// unplugged and is back is a new disk, and what is open still uses the old one.
+pub(super) fn still_on(device: &str, partition: &str) -> bool {
+    let disks = |path: &str| {
+        let device = std::fs::canonicalize(path).unwrap_or_default();
+        let name = device.file_name().unwrap_or_default();
+        disks_below(Path::new("/sys/class/block"), name)
     };
-    let mut todo: Vec<_> = device.file_name().map(Into::into).into_iter().collect();
+    let part = format!("/dev/disk/by-partuuid/{partition}");
+    !disks(device).is_disjoint(&disks(&part))
+}
+
+/// The names of the connected disks that this device is on.
+fn disks_below(sys: &Path, name: &std::ffi::OsStr) -> BTreeSet<String> {
+    let mut todo = vec![name.to_owned()];
     let mut disks = BTreeSet::new();
     while let Some(name) = todo.pop() {
-        let name: std::ffi::OsString = name;
-        let Ok(dir) = std::fs::canonicalize(Path::new("/sys/class/block").join(name)) else {
+        let Some(dir) = (!name.is_empty()).then(|| std::fs::canonicalize(sys.join(name))) else {
             continue;
         };
+        let Ok(dir) = dir else { continue };
         let below = std::fs::read_dir(dir.join("slaves")).into_iter().flatten();
         let below: Vec<_> = below.flatten().map(|e| e.file_name()).collect();
         if below.is_empty() {
@@ -3906,6 +3912,37 @@ fn disks_below(device: &str) -> BTreeSet<String> {
         todo.extend(below);
     }
     disks
+}
+
+#[test]
+fn a_disk_that_was_unplugged_and_is_back_is_not_the_one_in_use() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let (class, devices) = (tmp.path().join("class"), tmp.path().join("devices"));
+    std::fs::create_dir(&class).unwrap();
+    let add = |path: &str, below: &[&str]| {
+        let dir = devices.join(path);
+        std::fs::create_dir_all(dir.join("slaves")).unwrap();
+        for name in below {
+            symlink("gone", dir.join("slaves").join(name)).unwrap();
+        }
+        if path.contains('/') {
+            std::fs::write(dir.join("partition"), "").unwrap();
+        }
+        symlink(&dir, class.join(dir.file_name().unwrap())).unwrap();
+    };
+    // Records and files of a disk are on different partitions.
+    add("sdb/sdb2", &[]);
+    add("sdb/sdb3", &[]);
+    add("dm-0", &["sdb3"]);
+    add("dm-1", &["dm-0"]);
+    let on = |name: &str| disks_below(&class, name.as_ref());
+    assert_eq!(on("dm-1"), ["sdb".to_owned()].into());
+    assert_eq!(on("dm-1"), on("sdb2"));
+    std::fs::remove_dir_all(devices.join("sdb")).unwrap();
+    add("sdc/sdc2", &[]);
+    assert_eq!(on("sdc2"), ["sdc".to_owned()].into());
+    assert!(on("dm-1").is_empty());
 }
 
 /// What a lone side's superblock said. It can't change while it is offline.

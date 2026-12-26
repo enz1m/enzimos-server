@@ -2,6 +2,7 @@ use super::*;
 use crate::storage::smart_pools::app_folders::Still;
 use crate::storage::smart_pools::journal::{IntentMount, Journal};
 use crate::storage::smart_pools::media;
+use crate::storage::smart_pools::ssd_tier;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, TryLockError};
 
@@ -1035,30 +1036,10 @@ fn dropped(pool: &str, set: &ParitySet) -> Option<String> {
 /// Whether md's member is still on the disk that is connected now. One that was
 /// unplugged and is back is a new device, and only missed some saves.
 fn still_on_it(pool: &str, set: &ParitySet, member: &str) -> bool {
-    let block = |name: &std::ffi::OsStr| {
-        std::fs::canonicalize(Path::new("/sys/class/block").join(name)).ok()
-    };
-    let named = |path: String| block(std::fs::canonicalize(path).ok()?.file_name()?);
-    let part = named(format!("/dev/disk/by-partuuid/{member}"));
-    let Some(disk) = part.as_deref().and_then(Path::parent) else {
-        return false;
-    };
-    let mut tiers = set.groups();
-    tiers.all(|(tier, members)| {
-        if !members.iter().any(|m| m.member_guid == member) {
-            return true;
-        }
+    set.groups().all(|(tier, members)| {
         let dm = span::tier_dm_name(pool, member, &set.home_id, tier);
-        let mut below: Vec<_> = named(format!("/dev/mapper/{dm}")).into_iter().collect();
-        while let Some(dev) = below.pop() {
-            if dev.starts_with(disk) {
-                return true;
-            }
-            let slaves = std::fs::read_dir(dev.join("slaves"));
-            let slaves = slaves.into_iter().flatten().flatten();
-            below.extend(slaves.filter_map(|s| block(&s.file_name())));
-        }
-        false
+        !members.iter().any(|m| m.member_guid == member)
+            || ssd_tier::still_on(&format!("/dev/mapper/{dm}"), member)
     })
 }
 
@@ -2779,7 +2760,10 @@ mod tests {
         let path = dir.path().join("pools/p/parity-recheck-home");
         std::fs::write(&path, b"corrupt").unwrap();
         assert!(!first_today(&j, "p", "home", 1_000_000).unwrap());
-        assert_eq!(j.single::<u64>("pools/p/parity-recheck-home").unwrap(), 1_000_000);
+        assert_eq!(
+            j.single::<u64>("pools/p/parity-recheck-home").unwrap(),
+            1_000_000
+        );
         assert!(!first_today(&j, "p", "home", 1_080_000).unwrap());
         assert!(first_today(&j, "p", "home", 1_090_000).unwrap());
     }

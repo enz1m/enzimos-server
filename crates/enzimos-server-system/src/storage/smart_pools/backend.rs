@@ -6425,6 +6425,7 @@ fn inventory(
                 status.waits_for_check();
             }
             if let Some(disks) = stopped_sides.get(&fm.home_id)
+                && replacing.as_ref().is_none_or(|job| job.home_id != fm.home_id)
                 && status.rebuild_in_place
                 && (status.missing_side.as_ref()).is_some_and(|side| fm.side(side) == disks)
             {
@@ -7138,7 +7139,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
         let inventory = crate::storage::inventory::gather_with(&durable, Some(s))?;
         for entry in &inventory {
             if is_disk_of(&durable, entry, m) {
-                if !stopped && !added_again(l, m) && reusable(s, pool, l, m, entry)? {
+                if !added_again(l, m) && reusable(s, pool, l, m, entry)? {
                     candidates.push(entry.disk.id.clone());
                     returned = Some(entry.disk.id.clone());
                 }
@@ -7454,7 +7455,7 @@ fn after_failed_save(inventory: &Value) -> Value {
             mirrors.iter().any(|m| {
                 m["nextAction"] == "replace-side"
                     && matches!(m["missingSide"].as_str(), Some("ssd" | "hdd"))
-                    && m["rebuildInPlace"] != true
+                    && (m["rebuildInPlace"] != true || m["stopped"][0].is_string())
             })
         })
     {
@@ -8065,6 +8066,11 @@ fn guidance(v: &Value) -> Value {
             "Folders without a second copy were on a disk that is gone.",
             "Remove them to go on with the repair.",
             "The files in them are lost. Other folders are not affected.",
+        ),
+        "add" if v["repair"]["stopped"].is_string() && v["repair"]["returned"].is_string() => (
+            gave_up.as_str(),
+            "Replace it with another disk. If only its cable or power was the problem, you can also use it again.",
+            "Everything on the disk you choose is erased. Its files are then rebuilt from the other disks.",
         ),
         "add" | "replace" if v["repair"]["stopped"].is_string() => (
             gave_up.as_str(),

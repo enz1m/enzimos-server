@@ -5892,6 +5892,7 @@ smart-held-folders = Hanya baca sampai disk diganti, agar listrik padam tidak me
 smart-left-out = Disk yang ditinggalkan tidak akan bergabung lagi saat dicolokkan kembali. Beberapa folder mungkin tidak tersedia. Tindakan ini tidak membangun ulang berkas.
 smart-left-out-live = Beberapa folder mungkin tetap hanya bisa dibaca. Periksa file yang bisa dibuka dan salin yang Anda perlukan. Menambahkan kembali disk akan menghapus isinya.
 smart-old-disk = Disk lama pool ini. Berkasnya tidak cocok lagi. Jika dipilih, isinya akan dihapus.
+smart-old-disk-risk = Disk ini pernah berhenti bekerja. Pilih disk lain jika ada.
 bring-whole = Kembalikan semuanya, atau seluruh folder, aplikasi, dan mesin virtual
 bring-whole-help = Beserta hak akses berkasnya, serta pengaturan aplikasi dan mesin virtual. Folder mungkin perlu dibagikan lagi.
 bring-smart-ordinary = Folder Smart kembali sebagai folder biasa. Anda dapat membagikannya lagi setelah pemulihan.

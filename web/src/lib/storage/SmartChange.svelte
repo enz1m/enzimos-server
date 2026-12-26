@@ -198,11 +198,13 @@
     button?.focus({ preventScroll: true });
     stack?.scrollTo(0, 0);
   }
+  const stoppedDisk = $derived(repair?.stopped ? returned : undefined);
   const empty = $derived(
     disks.filter((x) =>
       kind === "add" && recover
         ? repair?.candidates?.includes(x.disk.id) && (eligible(x) || x.disk.id === returned)
-        : eligible(x) || (kind === "add" && x.disk.id === returned)),
+        : eligible(x) || (kind === "add" && x.disk.id === returned))
+      .sort((a, b) => Number(a.disk.id === stoppedDisk) - Number(b.disk.id === stoppedDisk)),
   );
   const disk = $derived(empty.find((x) => x.disk.id === selected[0]));
   const growth = $derived(hasParity && disk ? newDiskGrowth?.[disk.disk.rotational ? "hdd" : "ssd"] : undefined);
@@ -640,7 +642,7 @@
                   entry.disk.serial || (kind === "add" ? "Serial required to add this disk" : "No serial"),
                   distinctId(entry.disk),
                 ].filter(Boolean).join(" · ")}
-                {#if kind === "add" && entry.disk.id === returned}<span class="danger">{t("smart-old-disk")}</span>{/if}
+                {#if kind === "add" && entry.disk.id === returned}<span class="danger">{t("smart-old-disk")}{entry.disk.id === stoppedDisk ? ` ${t("smart-old-disk-risk")}` : ""}</span>{/if}
               </span>
             </label>
           {:else}<p>No eligible empty disks. Check disk ownership and contents on Disks.</p>{/each}

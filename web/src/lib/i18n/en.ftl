@@ -3761,6 +3761,7 @@ smart-held-folders =
 smart-left-out = Disks left out won’t rejoin when plugged back in. Some folders may be unavailable. This won’t rebuild files.
 smart-left-out-live = Some folders may stay read-only. Check the files you can open and copy anything you need before reusing a disk. Adding it back erases it.
 smart-old-disk = This pool’s old disk. Its files no longer match. Choosing it erases it.
+smart-old-disk-risk = It stopped working before. Choose another disk if you have one.
 ui-smart-pool-review-surviving-disks = Review surviving disks
 ui-smart-pool-for = for
 ui-smart-pool-cancel-replacement-and-restore-original-cache = Cancel replacement and restore original cache
