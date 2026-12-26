@@ -640,8 +640,13 @@ fn rebuild_may_damage(width: usize, headers: &[&str]) -> bool {
         .iter()
         .filter_map(|out| parse_member_header(out).ok())
         .collect();
+    // A disk that dropped out during a save stays marked. That says nothing about
+    // the others if they went on without it.
+    let used = current(headers.iter()).filter(|slots| slots.len() + 1 >= width);
+    let mut used = (headers.iter())
+        .filter(|m| (used.as_ref()).is_none_or(|slots| slots.contains(&m.device_role)));
     (headers.len() < width || headers.iter().any(|m| m.array_degraded))
-        && headers.iter().any(|m| m.state_dirty && !m.has_ppl)
+        && used.any(|m| m.state_dirty && !m.has_ppl)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4211,6 +4216,13 @@ Consistency Policy : ppl
         assert!(rebuild_may_damage(3, &[&bare(&old), &bare(&cut)]));
         assert!(!rebuild_may_damage(3, &[&old, &cut]));
         assert!(!rebuild_may_damage(3, &[&bare(&m0), &bare(&m1)]));
+        // The disk that dropped out was in use, the others were closed later.
+        let fell = bare(&hdr(u, 1, 40, "active", "AAA"));
+        let kept = |state| [0, 2].map(|role| bare(&hdr(u, role, 44, state, "A.A")));
+        let [first, last] = kept("clean");
+        assert!(!rebuild_may_damage(3, &[&first, &fell, &last]));
+        let [first, last] = kept("active");
+        assert!(rebuild_may_damage(3, &[&first, &fell, &last]));
 
         // Duplicate Device Role (two role 0) -> AmbiguousOffline
         assert_eq!(
