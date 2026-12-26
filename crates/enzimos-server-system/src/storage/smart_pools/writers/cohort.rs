@@ -658,12 +658,16 @@ impl Cohort {
             }
             Ok(())
         })();
+        // The edit is on the disks, but it stays unconfirmed.
+        let waits = verified.as_ref().is_err_and(|e| {
+            super::super::parity::pending(e) || e.0 != NOT_WRITTEN && self.repeat(e)
+        });
         let mut gate = self
             .gate
             .lock()
             .map_err(|_| unavailable("writer gate unavailable"))?;
         if let Err(e) = verified {
-            if !super::super::parity::pending(&e) {
+            if !waits {
                 gate.fence();
             }
             let _ = gate.finish(ticket, &self.epoch, || {});
@@ -1057,7 +1061,7 @@ impl Cohort {
                     Err(_) if later => Refusal::Busy,
                     Err(ref error) => {
                         tracing::warn!(%error, "Smart SMB preflight refused");
-                        if super::super::parity::pending(error) {
+                        if super::super::parity::pending(error) || self.permits.repeating() {
                             Refusal::Busy
                         } else {
                             Refusal::Denied
@@ -1111,7 +1115,9 @@ impl Cohort {
             // Samba did not wait for its turn, so nothing was edited.
             self.give_back(ticket);
         } else if let Err(e) = &outcome {
-            let pending = returned && super::super::parity::pending(e);
+            let pending = returned
+                && (super::super::parity::pending(e)
+                    || e.0 != NOT_WRITTEN && self.permits.repeating());
             if !pending {
                 fence_home(pool, &self.area);
             }

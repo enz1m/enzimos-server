@@ -1550,33 +1550,51 @@ pub(super) fn check_parity_set(
             root: &super::parity::mount_path(id, home_id),
         };
         let unchecked = home.if_unproven(&journal)?;
-        let st = Store::open_wait(mount.clone(), STORE_WAIT)?;
-        // Re-check parity admission under Store BEFORE remounting rw!
-        st.check_parity_admitted(id, home_id)?;
-        // Other homes keep changing. This one has to be exactly as it was.
-        let cur_layout = st.verified_layout(id)?;
-        require(
-            cur_layout
-                .cache_attachments
+        let ready = || {
+            let st = Store::open_wait(mount.clone(), STORE_WAIT)?;
+            // Re-check parity admission under Store BEFORE remounting rw!
+            st.check_parity_admitted(id, home_id)?;
+            // Other homes keep changing. This one has to be exactly as it was.
+            let cur_layout = st.verified_layout(id)?;
+            require(
+                cur_layout
+                    .cache_attachments
+                    .iter()
+                    .find(|ca| ca.home_id == home_id)
+                    == cache,
+                "parity set cache changed during scrub; refusing rw return",
+            )?;
+            let cur_set = cur_layout
+                .parity_sets
                 .iter()
-                .find(|ca| ca.home_id == home_id)
-                == cache,
-            "parity set cache changed during scrub; refusing rw return",
-        )?;
-        let cur_set = cur_layout
-            .parity_sets
-            .iter()
-            .find(|ps| ps.home_id == home_id && ps.state == super::records::ParitySetState::Ready)
-            .ok_or_else(|| invalid("parity set no longer Ready during scrub finalization"))?;
-        require(
-            cur_set == &set,
-            "parity set definition changed during scrub; refusing rw return",
-        )?;
-        st.check_home_loss(id, &cur_layout, &set.fs_uuid)?;
-        require(
-            super::linux::mounted(home.root, home.area, 5)?,
-            "this storage went offline during the check",
-        )?;
+                .find(|ps| {
+                    ps.home_id == home_id && ps.state == super::records::ParitySetState::Ready
+                })
+                .ok_or_else(|| invalid("parity set no longer Ready during scrub finalization"))?;
+            require(
+                cur_set == &set,
+                "parity set definition changed during scrub; refusing rw return",
+            )?;
+            st.check_home_loss(id, &cur_layout, &set.fs_uuid)?;
+            require(
+                super::linux::mounted(home.root, home.area, 5)?,
+                "this storage went offline during the check",
+            )?;
+            Ok::<_, super::Refusal>(st)
+        };
+        // Another disk can disturb the records of the pool for a while. That
+        // must not waste a check that took hours.
+        let since = std::time::Instant::now();
+        let st = loop {
+            let e = match ready() {
+                Ok(st) => break st,
+                Err(e) => e,
+            };
+            let next = super::writers::permits::next_check(since.elapsed())
+                .filter(|_| !super::writers::cohort::stopping())
+                .filter(|_| super::parity::protected_now(id, &set).is_ok());
+            std::thread::sleep(next.ok_or(e)?);
+        };
         super::damage::keep_unchecked(&st.journal, id, home.area, unchecked)?;
         super::parity::session::finish(&st.journal, id, &set, generation, cache, || {
             super::parity::restore(id, &set)?;

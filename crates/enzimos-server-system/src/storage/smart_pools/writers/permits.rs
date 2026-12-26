@@ -25,6 +25,9 @@ const RENEW: Duration = Duration::from_secs(1);
 /// How long Samba may take to leave an edit after its permit ended.
 const LEAVE: Duration = Duration::from_secs(3);
 const FULL_CHECK: Duration = Duration::from_secs(10);
+/// How long a full check that fails is repeated before the home is closed. A
+/// disk that is being pulled can disturb what others read for half a minute.
+const REPEAT: Duration = Duration::from_secs(60);
 /// The most that edits get between two changes that make them wait.
 const GAP: Duration = Duration::from_millis(250);
 /// An unused allowance goes back to the others after this.
@@ -117,6 +120,12 @@ struct Seen {
     /// Samba waits for an answer about its edits.
     asked: bool,
     ended: Option<Instant>,
+}
+
+/// When to repeat a check that has failed for so long, if at all.
+pub(in super::super) fn next_check(failing: Duration) -> Option<Duration> {
+    let next = (failing / 2).clamp(Duration::from_secs(1), Duration::from_secs(5));
+    (failing < REPEAT).then_some(next)
 }
 
 /// Steps held by all connections of this server together.
@@ -294,6 +303,8 @@ struct Inner {
     /// The records changed while they waited.
     stale: bool,
     suspected: bool,
+    /// When the full check began to fail, and when to repeat it.
+    failing: Option<(Instant, Instant)>,
     /// The last slow barrier.
     slow: Option<Instant>,
     /// When a second connection edited, or someone waited for a barrier.
@@ -564,6 +575,12 @@ impl Permits {
         held.filter_map(|p| p.share().as_ref().map(Share::charge))
             .chain(inner.returned.iter().map(Share::charge))
             .fold((0, 0), |all, one| (all.0 + one.0, all.1 + one.1))
+    }
+
+    /// Whether edits wait because the full check fails.
+    pub(super) fn repeating(&self) -> bool {
+        let inner = self.inner();
+        inner.failing.is_some() && !inner.withdrawn
     }
 
     /// Run the full check now.
@@ -973,6 +990,10 @@ impl Cohort {
             return p.answer(b'D');
         }
         p.renew();
+        if inner.failing.is_some() {
+            // It asks again once edits go on.
+            return p.answer(b'A');
+        }
         if p.edit && p.allowance().load(SeqCst) == 0 {
             if inner
                 .full
@@ -1060,6 +1081,7 @@ impl Cohort {
                     inner.served = false;
                     inner.home = None;
                     inner.stale = false;
+                    inner.failing = None;
                     wake(&permits.serve);
                     wake(&permits.sync);
                     return;
@@ -1095,6 +1117,12 @@ impl Cohort {
         if let Err(e) = home.mirrors.unchanged() {
             tracing::warn!(pool = %self.revision.pool, area = %self.area, %e, "Smart edits stopped");
             return self.check_again();
+        }
+        if self.permits.repeating()
+            && let Err(e) = self.sound(&home)
+        {
+            tracing::warn!(pool = %self.revision.pool, area = %self.area, %e, "Smart edits stopped");
+            return self.trouble(false);
         }
         let mut inner = self.permits.inner();
         for p in &list {
@@ -1171,7 +1199,9 @@ impl Cohort {
             }
             drop(inner);
             tracing::warn!(pool = %self.revision.pool, folder = %client.request().folder, %e, "Smart SMB permit refused");
-            let busy = e.0 == "storage-state-unavailable" || super::super::parity::pending(&e);
+            let busy = e.0 == "storage-state-unavailable"
+                || super::super::parity::pending(&e)
+                || self.permits.repeating();
             let _ = client.refuse(if busy { Refusal::Busy } else { Refusal::Denied });
         }
     }
@@ -1213,6 +1243,46 @@ impl Cohort {
         Ok(())
     }
 
+    /// Whether the disks of this home are there and show nothing wrong. Asks
+    /// the kernel only.
+    fn sound(&self, home: &Home) -> Result<()> {
+        self.calm(home)?;
+        home.mirrors.unchanged()?;
+        let layout = &home.layout;
+        let gone = |id: &str| {
+            let mut members = layout.members.iter();
+            members.any(|m| m.records_guid == id && !super::super::absence::attached(m))
+        };
+        require(
+            !layout.home_uses(&self.area, |id| !layout.lost(id) && gone(id)),
+            "a disk of this storage is missing",
+        )
+    }
+
+    /// The check also reads the records of the whole pool, which another disk
+    /// can disturb while it goes away. As long as this home itself is sound,
+    /// new edits wait for the next full check instead of ending here.
+    pub(super) fn repeat(&self, e: &crate::operation::Refusal) -> bool {
+        let Some(home) = self.permits.inner().home.clone() else {
+            return false;
+        };
+        if self.sound(&home).is_err() {
+            return false;
+        }
+        let mut inner = self.permits.inner();
+        let now = Instant::now();
+        let since = inner.failing.map_or(now, |(since, _)| since);
+        let Some(next) = next_check(now - since).filter(|_| !inner.withdrawn) else {
+            return false;
+        };
+        if inner.failing.replace((since, now + next)).is_none() {
+            tracing::warn!(pool = %self.revision.pool, area = %self.area, %e, "saving waits for another check");
+        }
+        inner.stale = true;
+        inner.show_pause();
+        true
+    }
+
     /// The full check, after any change of the records and while people save.
     fn look(self: &Arc<Self>) -> Result<()> {
         let permits = &self.permits;
@@ -1232,6 +1302,7 @@ impl Cohort {
                 || inner.stale
                 || inner.home.as_ref().is_none_or(|h| h.changes != changes);
             let due = inner.due.is_some_and(|t| t <= Instant::now());
+            let wait = inner.failing.is_some_and(|(_, next)| next > Instant::now());
             let low = inner
                 .room
                 .as_ref()
@@ -1245,7 +1316,7 @@ impl Cohort {
             (
                 inner.list.clone(),
                 asking,
-                !inner.list.is_empty() && (changed || (busy && due)),
+                !inner.list.is_empty() && !wait && (changed || (busy && due)),
                 low,
             )
         };
@@ -1259,7 +1330,10 @@ impl Cohort {
                     .inspect_err(|e| {
                         // Whoever closed the home during the check looks at
                         // the disks again.
-                        if !super::super::parity::pending(e) && !permits.inner().withdrawn {
+                        if !super::super::parity::pending(e)
+                            && !permits.inner().withdrawn
+                            && !self.repeat(e)
+                        {
                             self.trouble(false);
                         }
                     })?;
@@ -1279,6 +1353,7 @@ impl Cohort {
             if check {
                 let mut inner = permits.inner();
                 inner.stale = false;
+                inner.failing = None;
                 inner.show_pause();
             }
             Ok(())

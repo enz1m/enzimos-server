@@ -363,6 +363,16 @@ pub(in super::super) fn try_log(
     Err(e)
 }
 
+/// Remembers that a check starts by itself, unless one did in the last day.
+fn first_today(j: &Journal, pool: &str, id: &str, now: u64) -> Result<bool> {
+    let path = format!("pools/{pool}/parity-recheck-{id}");
+    if j.exists(&path)? && now.abs_diff(j.single::<u64>(&path)?) < 24 * 60 * 60 {
+        return Ok(false);
+    }
+    j.replace(&path, &now)?;
+    Ok(true)
+}
+
 fn switch(pool: &str, id: &str) -> String {
     format!("pools/{pool}/parity-switch-{id}")
 }
@@ -569,6 +579,16 @@ impl State {
         Ok(())
     }
 
+    fn interrupted(&self) -> bool {
+        !self.began
+            && self.admitted.is_none()
+            && match self.paused {
+                Some(Pause::UncleanStop | Pause::CheckInterrupted) => true,
+                Some(Pause::Fault) => self.intact,
+                _ => false,
+            }
+    }
+
     fn incident(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
         self.stop_saving(j, pool, set, false)
     }
@@ -596,6 +616,10 @@ impl State {
             };
             match why {
                 None => self.leave_unproven(),
+                Some(_) if !fault && self.may_check_again(j, pool, set) => {
+                    self.check_again();
+                    tracing::warn!(pool, home = %set.home_id, "saving stopped for a full check");
+                }
                 Some(why) => {
                     tracing::warn!(pool, home = %set.home_id, why, "saving ends with a fault")
                 }
@@ -616,29 +640,62 @@ impl State {
                 super::super::absence::only_cache_lost(j, pool, &set.home_id)?,
                 "no lost cache SSD that nothing depends on",
             )?;
-            require(!lost_member(pool, set), "a disk of the set is gone")?;
-            self.healthy(pool, set)?;
-            if !self.in_use() {
-                match self.undisturbed(pool, set) {
-                    Err(e) if pending(&e) => (),
-                    same => require(same?, "parity events changed")?,
-                }
-            }
-            require(
-                !super::super::damage::recorded(j, pool)?.contains(&set.fs_uuid),
-                "errors on record",
-            )?;
-            let root = mount_path(pool, &set.home_id);
-            if mounted(&root, &set.fs_uuid, 5)? {
-                let root = std::fs::File::open(&root).map_err(unavailable)?;
-                require(
-                    !super::super::writers::recent::new_errors(&root)?,
-                    "the file system reported errors",
-                )?;
-            }
-            Ok(())
+            self.sound(j, pool, set)
         })();
         checked.err().map(|e| e.1)
+    }
+
+    /// Every disk of the set is there, and nothing is known to be wrong.
+    fn sound(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+        require(!lost_member(pool, set), "a disk of the set is gone")?;
+        self.healthy(pool, set)?;
+        if !self.in_use() {
+            match self.undisturbed(pool, set) {
+                Err(e) if pending(&e) => (),
+                same => require(same?, "parity events changed")?,
+            }
+        }
+        require(
+            !super::super::damage::recorded(j, pool)?.contains(&set.fs_uuid),
+            "errors on record",
+        )?;
+        let root = mount_path(pool, &set.home_id);
+        if mounted(&root, &set.fs_uuid, 5)? {
+            let root = std::fs::File::open(&root).map_err(unavailable)?;
+            require(
+                !super::super::writers::recent::new_errors(&root)?,
+                "the file system reported errors",
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Whether saving ends only because the records of the pool could not be
+    /// verified, which another disk can cause. One check a day may then start
+    /// by itself, because it can take hours.
+    fn may_check_again(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> bool {
+        let checked: Result<()> = (|| {
+            require(!self.running && !self.checking, "a check is running")?;
+            require(self.admitted(j, pool, set), "no proof")?;
+            self.sound(j, pool, set)?;
+            super::protected_now(pool, set)?;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            let now = now.map_err(invalid)?.as_secs();
+            require(first_today(j, pool, &set.home_id, now)?, "checked today")
+        })();
+        if let Err(e) = &checked {
+            tracing::warn!(pool, home = %set.home_id, %e, "no check starts by itself");
+        }
+        checked.is_ok()
+    }
+
+    /// The set waits for a full check, without a proof that it is intact.
+    fn check_again(&mut self) {
+        self.admitted = None;
+        self.intact = false;
+        self.brief = false;
+        self.began = false;
+        self.paused = Some(Pause::CheckInterrupted);
     }
 
     fn fail(&mut self) {
@@ -1057,16 +1114,8 @@ pub(in super::super) fn changing(pool: &str, id: &str) -> bool {
 /// owner.
 pub(in super::super) fn interrupted(pool: &str, id: &str) -> bool {
     let h = home(pool, id);
-    h.lock().is_ok_and(|s| {
-        !s.began
-            && !cut_off(pool, id)
-            && s.admitted.is_none()
-            && match s.paused {
-                Some(Pause::UncleanStop | Pause::CheckInterrupted) => true,
-                Some(Pause::Fault) => s.intact,
-                _ => false,
-            }
-    })
+    h.lock()
+        .is_ok_and(|s| s.interrupted() && !cut_off(pool, id))
 }
 
 /// Saving returns by itself once the check has passed.
@@ -2163,6 +2212,12 @@ mod tests {
     use crate::storage::smart_pools::policy::{LayoutPolicy, PresetTemplate, Recipe};
     use crate::storage::smart_pools::records::{Absent, ParityTier, TierKind};
 
+    /// `watch` looks at the homes of every test that uses the shared map.
+    static SHARED: Mutex<()> = Mutex::new(());
+    fn alone() -> MutexGuard<'static, ()> {
+        SHARED.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn fixture() -> (tempfile::TempDir, Journal, ParitySet) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("pools/p")).unwrap();
@@ -2255,6 +2310,7 @@ mod tests {
 
     #[test]
     fn a_tier_added_at_the_start_leads_to_a_check() {
+        let _alone = alone();
         for open in [true, false] {
             let (_dir, j, mut set) = fixture();
             set.home_id = format!("grown-{open}");
@@ -2315,6 +2371,7 @@ mod tests {
 
     #[test]
     fn a_set_taken_apart_on_purpose_is_not_a_fault() {
+        let _alone = alone();
         let (dir, j, set) = fixture();
         let h = home("apart", &set.home_id);
         std::fs::create_dir_all(dir.path().join("pools/apart")).unwrap();
@@ -2388,6 +2445,7 @@ mod tests {
 
     #[test]
     fn unreadable_proof_revokes_admission_even_after_the_file_returns() {
+        let _alone = alone();
         let (dir, j, mut set) = fixture();
         set.home_id = "probe".into();
         let h = home("p", "probe");
@@ -2406,7 +2464,25 @@ mod tests {
     }
 
     #[test]
+    fn disturbed_records_lead_to_one_check_a_day() {
+        let (_dir, j, set) = fixture();
+        let mut s = State::default();
+        s.write(&j, "p", &set, true, true).unwrap();
+        s.check_again();
+        s.invalidate(&j, "p", &set).unwrap();
+        assert!(s.interrupted());
+        let mut restarted = State::default();
+        assert!(!restarted.open(&j, "p", &set).unwrap());
+        assert!(restarted.interrupted());
+        restarted.fail();
+        assert!(!restarted.interrupted());
+        let at = |now| first_today(&j, "p", "home", now).unwrap();
+        assert!(at(1_000_000) && !at(1_080_000) && at(1_090_000));
+    }
+
+    #[test]
     fn physical_loss_invalidates_only_the_affected_check_before_pool_persistence() {
+        let _alone = alone();
         let (_dir, j, mut set) = fixture();
         set.home_id = "physical".into();
         let member = crate::storage::smart_pools::tests::member(67);
@@ -2445,6 +2521,7 @@ mod tests {
 
     #[test]
     fn offline_home_is_invalidated_once_and_removed_on_retirement() {
+        let _alone = alone();
         let (dir, j, mut set) = fixture();
         std::fs::create_dir(dir.path().join("pools/off")).unwrap();
         set.home_id = "offline".into();
