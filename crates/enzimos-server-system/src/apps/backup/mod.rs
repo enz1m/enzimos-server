@@ -634,6 +634,19 @@ fn launch(apps: Apps, request: Request, at: i64, policy: Option<Schedule>) -> Re
     let reply = job.status();
     tokio::task::spawn_blocking(move || {
         let _guard = CHANGE.blocking_lock();
+        if request.action == "backup"
+            && (job
+                .item
+                .strip_prefix("app:")
+                .is_some_and(|id| !apps.known(id))
+                || job.item.strip_prefix("custom:").is_some_and(|id| {
+                    custom::backup_pools().is_ok_and(|pools| !pools.contains_key(id))
+                }))
+        {
+            job.phase("App no longer available");
+            job.done.store(true, std::sync::atomic::Ordering::Release);
+            return;
+        }
         let run = || -> Result<()> {
             job.check()?;
             let item = match (request.action.as_str(), request.custom_id.as_str()) {
