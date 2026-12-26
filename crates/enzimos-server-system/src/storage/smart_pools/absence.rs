@@ -3,7 +3,7 @@
 //! to them until the disk is proven unchanged or the owner continues without it.
 use super::linux::{command, lvm, lvm_on, mounted};
 use super::{
-    Layout, Member, RecordDisk, Result, Revision, Store, activation, crypto, growth,
+    Layout, Member, RecordDisk, Result, Revision, Store, activation, crypto, growth, invalid,
     journal::Journal, parity, provision, readiness, require, unavailable, writers,
 };
 use crate::storage::silent::gone;
@@ -276,6 +276,16 @@ fn all_compared() -> std::sync::MutexGuard<'static, BTreeSet<(String, String)>> 
 
 pub(super) fn note_checked(pool: &str, area: &str) {
     all_compared().insert((pool.to_owned(), area.to_owned()));
+}
+
+/// Disks that came back older, while the others are proven to have everything
+/// that is on them, with the homes that miss something there. Each comparison
+/// finds that out anew.
+static ONLY_OLDER: Mutex<Older> = Mutex::new(BTreeMap::new());
+type Older = BTreeMap<(String, String), BTreeSet<String>>;
+
+fn only_older() -> std::sync::MutexGuard<'static, Older> {
+    ONLY_OLDER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Disks that stopped before the others of a parity set, and the homes that
@@ -913,6 +923,28 @@ pub(super) fn bring_together(
     Ok(())
 }
 
+/// Goes back to a set that stopped without the disks it lost first, if they
+/// turned out to miss something after it was brought together.
+pub(super) fn part_again(
+    j: &Journal,
+    pool: &str,
+    layout: &Layout,
+    set: &super::records::ParitySet,
+) -> Result<()> {
+    let lost = parity::session::refused(j, pool, &set.home_id)?;
+    if lost.is_empty() {
+        return Ok(());
+    }
+    j.still()?;
+    close(pool, layout, &set.fs_uuid)?;
+    // Rows that were being written then can be wrong, and the headers no longer
+    // say so.
+    parity::rebuild::note_forced(j, pool, &set.home_id)?;
+    parity::part(pool, set, &layout.members, &lost)?;
+    tracing::warn!(pool, home = %set.home_id, ?lost, "disks that were lost first are left out");
+    parity::session::prove(j, pool, &set.home_id)
+}
+
 pub(super) fn close(pool: &str, layout: &Layout, area: &str) -> Result<()> {
     if let Some(c) = writers::cohort::Cohort::lookup_home(pool, area) {
         require(c.close_admission()?, "writer still executing")?;
@@ -946,6 +978,78 @@ fn undecided(layout: &Layout, known: &BTreeMap<String, Returned>, home: &str) ->
         .peekable();
     members.peek().is_some()
         && members.all(|m| known.get(&m.records_guid) == Some(&Returned::Different) && attached(m))
+}
+
+/// The homes in which this disk is older. Fails unless the others have
+/// everything that is on it, so that its parts can be made again from them. All
+/// disks are open.
+fn all_newer_elsewhere(
+    j: &Journal,
+    pool: &str,
+    layout: &Layout,
+    guid: &str,
+) -> Result<BTreeSet<String>> {
+    let mut older = BTreeSet::new();
+    let caches =
+        |c: &super::ssd_tier::CacheAttachmentRecord| c.cache_members.iter().any(|m| m == guid);
+    let mut homes = layout.homes().collect::<Vec<_>>();
+    homes.retain(|h| layout.home_uses(h, |m| m == guid));
+    for home in homes {
+        require(
+            layout.home_stored_on(home, |m| m == guid) && !layout.caches(home).any(caches),
+            "an SSD cache can hold newer files",
+        )?;
+        if let Some(a) = layout.areas.iter().find(|a| a.fs_uuid == home) {
+            let commits = area_commits(pool, layout, a)?;
+            let own = commits.get(guid).ok_or_else(|| invalid("unknown copy"))?;
+            let others: BTreeSet<_> = (commits.iter())
+                .filter(|(m, _)| *m != guid)
+                .map(|(_, commit)| commit)
+                .collect();
+            require(others.len() == 1, "copies of different age")?;
+            if others.contains(own) {
+                continue;
+            }
+            require(
+                others.iter().all(|c| c[0] > own[0]),
+                "copies of different age",
+            )?;
+        } else if let Some(set) = layout.parity_sets.iter().find(|s| s.fs_uuid == home) {
+            match parity::rebuild::overdue(pool, layout, set)? {
+                Some(disk) => require(disk == guid, "another disk is older")?,
+                None => {
+                    parity::same_age(pool, set, &layout.members)?;
+                    continue;
+                }
+            }
+        } else if let Some(fm) = layout.fast_mirrors.iter().find(|f| f.fs_uuid == home) {
+            let newest = super::ssd_tier::newest_side(pool, fm, j)?;
+            require(
+                newest.is_some_and(|side| !fm.side(&side).contains(guid)),
+                "not known which side is newer",
+            )?;
+        }
+        older.insert(home.to_owned());
+    }
+    Ok(older)
+}
+
+/// The last commit on every disk of an area. All of them have to be there.
+fn area_commits(
+    pool: &str,
+    layout: &Layout,
+    a: &super::records::Area,
+) -> Result<BTreeMap<String, [u64; 5]>> {
+    let mut commits = BTreeMap::new();
+    for leg in &a.legs {
+        let mut members = layout.members.iter();
+        let m = members
+            .find(|m| m.records_guid == *leg)
+            .ok_or_else(|| invalid("a disk of the folder is missing"))?;
+        let commit = commit_of(&activation::lv_path(pool, m, &a.fs_uuid), &a.fs_uuid)?;
+        commits.insert(leg.clone(), commit);
+    }
+    Ok(commits)
 }
 
 /// Compare the disks that came back with those that stayed.
@@ -1445,11 +1549,30 @@ impl Store {
         let late: Vec<&String> = (layout.local.missing.iter())
             .filter(|m| !lost.contains(*m) && known.get(*m) == Some(&Returned::Different))
             .collect();
-        let areas: Vec<&str> = (layout.parity_sets.iter())
+        let mut areas: BTreeSet<String> = (layout.parity_sets.iter())
             .filter(|set| late.iter().any(|m| set.has_member(m)))
-            .map(|set| set.fs_uuid.as_str())
+            .map(|set| set.fs_uuid.clone())
             .collect();
-        Ok(folder_names(&layout, |area| areas.contains(&area)))
+        for m in late {
+            if let Some(homes) = only_older().get(&(pool.to_owned(), m.clone())) {
+                areas.clone_from(homes);
+                areas.retain(|home| !layout.fast_mirrors.iter().any(|f| f.fs_uuid == *home));
+            }
+        }
+        Ok(folder_names(&layout, |area| areas.contains(area)))
+    }
+
+    /// The disk that only missed saves, if nothing else keeps the pool waiting.
+    pub(super) fn usable_again(&self, pool: &str) -> Result<Option<String>> {
+        let missing = incident(&self.journal, pool)?;
+        let [m] = &missing.iter().collect::<Vec<_>>()[..] else {
+            return Ok(None);
+        };
+        let known = only_older().contains_key(&(pool.to_owned(), (*m).clone()));
+        Ok((known
+            && self.returned(pool)?.get(*m) == Some(&Returned::Different)
+            && !self.has_other_job(pool)?)
+        .then(|| (*m).clone()))
     }
 
     /// Lost disks that may hold newer files of this home. The record of a Fast
@@ -1767,6 +1890,25 @@ impl Store {
                 }
             }
         }
+        // The copies on a disk that missed saves are made again from the others
+        // before anybody saves there.
+        let back = incident(&self.journal, pool)?;
+        for a in &layout.areas {
+            let there = |leg: &String| layout.members.iter().any(|m| m.records_guid == *leg);
+            if !a.legs.iter().any(|leg| back.contains(leg)) || !a.legs.iter().all(there) {
+                continue;
+            }
+            let commits = area_commits(pool, layout, a)?;
+            if commits.values().collect::<BTreeSet<_>>().len() > 1 {
+                super::damage::report_unproven(&self.journal, pool, &a.fs_uuid)?;
+            }
+            // It stopped only because too many of its disks were gone at once.
+            if !layout.home_readable(&a.fs_uuid, |m| back.contains(m))
+                && super::damage::file_system_errors(&self.journal, pool)?.contains(&a.fs_uuid)
+            {
+                super::damage::blame_loss(&self.journal, pool, &a.fs_uuid)?;
+            }
+        }
         // The disks that know the name can all be missing later.
         self.journal.replace(&name_path(pool), &layout.name)?;
         self.note_unproven(pool, layout)?;
@@ -1877,6 +2019,9 @@ impl Store {
         let undecided = self.undecided(pool, &layout, &known)?;
         // Older copies are the first to go.
         back.sort_by_key(|m| known.get(&m.records_guid) != Some(&Returned::Different));
+        if aside.is_empty() && self.usable_again(pool)?.is_some() {
+            return Ok(aside);
+        }
         for m in back {
             // Which one can go is never a guess. A folder that needs none of them
             // doesn't wait for a disk that can't be compared.
@@ -2513,6 +2658,14 @@ impl Store {
                 }
                 Err(e) => {
                     tracing::warn!(pool, member = %guid, %e, "returned disk not taken back");
+                    let key = (pool.to_owned(), guid.clone());
+                    match all_newer_elsewhere(&self.journal, pool, layout, guid) {
+                        Ok(homes) => drop(only_older().insert(key, homes)),
+                        Err(e) => {
+                            tracing::info!(pool, member = %guid, %e, "it can only be left out");
+                            only_older().remove(&key);
+                        }
+                    }
                     verdicts.insert(guid.clone(), Returned::Different);
                 }
             }
@@ -2527,6 +2680,9 @@ impl Store {
             {
                 let j = &self.journal;
                 let mut sets = layout.parity_sets.iter().filter(|s| s.fs_uuid == *area);
+                for set in sets.clone() {
+                    parity::session::check_after_loss(j, pool, set)?;
+                }
                 if let Some(set) = sets.find(|s| parity::session::unproven(j, pool, &s.home_id)) {
                     parity::session::take_reports(j, pool, set)?;
                 } else if super::damage::file_system_errors(j, pool)?.contains(*area) {

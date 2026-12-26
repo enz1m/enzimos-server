@@ -42,7 +42,7 @@
     actionLabel,
     allMembersCurrent,
     copiesNewest,
-    keepsOnlyCopy,
+    keepsReturned,
     ensure,
     labels,
     nameOf,
@@ -1501,7 +1501,7 @@
       {@const aborts = action === "resume-cache-replace" && pool.canAbortCacheReplacement}
       {#snippet usualAction(primary: boolean)}
         <Button size="md" variant={primary ? "primary" : undefined} disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : action === "continue-repair" || action === "resume-reshape" ? controlJob(action) : begin(action)}>
-          {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-reshape" ? t("smart-change-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(pool.job?.goBack ? "smart-go-back" : copiesNewest(pool) ? "smart-copy-newest" : allMembersCurrent(pool) ? "smart-reconnected-review" : live ? "smart-continue-without" : "ui-smart-pool-review-surviving-disks", { count: goneCount || 1 }) : actionLabel(action, pool, t)}
+          {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-reshape" ? t("smart-change-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(pool.job?.goBack ? "smart-go-back" : copiesNewest(pool) ? "smart-copy-newest" : pool.decision?.usableAgain ? "smart-use-disk-again" : allMembersCurrent(pool) ? "smart-reconnected-review" : live ? "smart-continue-without" : "ui-smart-pool-review-surviving-disks", { count: goneCount || 1 }) : actionLabel(action, pool, t)}
         </Button>
       {/snippet}
       {#snippet giveUp()}
@@ -1549,9 +1549,9 @@
       >
           <strong>{blockTitle.text}</strong>
           <span>
-            {#if action === "adjudicate" && live && !pool.job?.goBack && disksBehind(pool) && pool.decision?.waiting?.for === "cutOff" && gone.back.length === 1 && !keepsOnlyCopy(pool)}
+            {#if action === "adjudicate" && live && !pool.job?.goBack && disksBehind(pool) && pool.decision?.waiting?.for === "cutOff" && gone.back.length === 1 && !keepsReturned(pool)}
               {blockReason} {t("smart-reuse-after-check")}
-            {:else if action === "adjudicate" && allMembersCurrent(pool) && !keepsOnlyCopy(pool) && !copiesNewest(pool)}
+            {:else if action === "adjudicate" && allMembersCurrent(pool) && !keepsReturned(pool) && !copiesNewest(pool)}
               {t("smart-reconnected-hint")}
             {:else if action === "discard-fast" && i}
               {@const lost = lostFast(i, pool.repair?.area)}
@@ -1561,7 +1561,7 @@
             {/if}
           </span>
           {#if pool.repair?.mayBeDamaged && !pool.checkFindings?.mayBeDamaged}<span class="banner-meta">{t("smart-may-be-damaged")}</span>{/if}
-          {#if !blockTitle.names && !keepsOnlyCopy(pool) && !disksBehind(pool) && goneCount}<span class="banner-meta">{t("smart-missing-disks", { disks: goneNames })}</span>{/if}
+          {#if !blockTitle.names && !keepsReturned(pool) && !disksBehind(pool) && goneCount}<span class="banner-meta">{t("smart-missing-disks", { disks: goneNames })}</span>{/if}
           {#if i?.deviceChange}<span class="banner-meta">{t("smart-move-waits", { folder: i.deviceChange.folder ?? t("smart-move-folder") })}</span>{/if}
           {#if unsaved.length}<span class="banner-meta">{t("smart-nothing-saved", { folders: firstOf(unsaved) })}</span>{/if}
           {#if held.length}<span class="banner-meta">{t("smart-held-folders", { count: goneCount || 1, folders: held.join(", ") })}</span>{/if}

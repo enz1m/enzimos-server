@@ -229,12 +229,83 @@ fn stopped_path(pool: &str, id: &str) -> String {
     format!("pools/{pool}/parity-rejoined-stopped-{id}")
 }
 
+fn lost_path(pool: &str, id: &str) -> String {
+    format!("pools/{pool}/parity-rejoined-lost-{id}")
+}
+
+/// The disks that an unproven set lost first, until everything was read.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lost {
+    disks: BTreeSet<String>,
+    /// Reading everything found that they miss something.
+    refused: bool,
+}
+
+fn lost_first(j: &Journal, pool: &str, id: &str) -> Result<Lost> {
+    let key = lost_path(pool, id);
+    if j.exists(&key)? {
+        j.single(&key)
+    } else {
+        Ok(Lost::default())
+    }
+}
+
+/// The disks that this set has to go on without, as they were lost before the
+/// others and miss something.
+pub(in super::super) fn refused(j: &Journal, pool: &str, id: &str) -> Result<BTreeSet<String>> {
+    let lost = lost_first(j, pool, id)?;
+    Ok(if lost.refused {
+        lost.disks
+    } else {
+        BTreeSet::new()
+    })
+}
+
+/// The last save is not whole with all disks. Without the ones that were lost
+/// first it may be.
+fn cut_short(j: &Journal, pool: &str, id: &str) -> Result<()> {
+    newest().insert((pool.into(), id.into()), Newest::CutOff);
+    let mut lost = lost_first(j, pool, id)?;
+    if lost.disks.is_empty() {
+        return Err(invalid(HALFWAY));
+    }
+    lost.refused = true;
+    j.replace(&lost_path(pool, id), &lost)?;
+    Err(unavailable(
+        "not checked, a disk that came back misses saves that the others have",
+    ))
+}
+
 /// Asks for a check of everything before the parity of this set counts again.
-pub(super) fn note_rejoined(j: &Journal, pool: &str, id: &str) -> Result<()> {
+/// `lost` names the disks that were gone before the others.
+pub(super) fn note_rejoined(
+    j: &Journal,
+    pool: &str,
+    id: &str,
+    lost: BTreeSet<String>,
+) -> Result<()> {
+    if !lost.is_empty() || j.exists(&lost_path(pool, id))? {
+        let lost = Lost {
+            disks: lost,
+            refused: false,
+        };
+        j.replace(&lost_path(pool, id), &lost)?;
+    }
     j.replace(&rejoined(pool, id), &true)?;
     newest().insert((pool.into(), id.into()), Newest::Unread);
     home(pool, id).lock().map_err(unavailable)?.leave_unproven();
     Ok(())
+}
+
+/// Asks for a check of a set whose disks were all gone before one of them could
+/// record it. Its headers agree, so only its record says that it failed.
+pub(in super::super) fn check_after_loss(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+    let id = &set.home_id;
+    if unproven(j, pool, id) || read(j, pool, id)?.paused != Some(Pause::Fault) {
+        return Ok(());
+    }
+    note_rejoined(j, pool, id, BTreeSet::new())
 }
 
 /// Whether this set was brought together after it lost too many disks, and its
@@ -261,10 +332,13 @@ pub(in super::super) fn take_reports(j: &Journal, pool: &str, set: &ParitySet) -
     damage::clear_reports(j, pool, &set.fs_uuid)
 }
 
-pub(super) fn prove(j: &Journal, pool: &str, id: &str) -> Result<()> {
+pub(in super::super) fn prove(j: &Journal, pool: &str, id: &str) -> Result<()> {
     if unproven(j, pool, id) {
         if stopped(j, pool, id)? {
             j.replace(&stopped_path(pool, id), &false)?;
+        }
+        if j.exists(&lost_path(pool, id))? {
+            j.replace(&lost_path(pool, id), &Lost::default())?;
         }
         j.replace(&rejoined(pool, id), &false)?;
         newest().remove(&(pool.into(), id.into()));
@@ -331,19 +405,18 @@ pub(in super::super) fn read_newest(
             "a disk went missing during the check",
         )?;
     }
-    let found = if whole {
-        require(
-            !stopped(j, pool, &set.home_id)? || super::damaged::sound(&dir).map_err(ask_owner)?,
-            "its file system is damaged",
-        )
-        .map_err(ask_owner)?;
-        super::super::damage::clear_reports(j, pool, &set.fs_uuid)?;
-        Newest::Read
-    } else {
-        Newest::CutOff
-    };
-    newest().insert((pool.into(), set.home_id.clone()), found);
-    require(whole, HALFWAY)
+    if !whole {
+        return cut_short(j, pool, &set.home_id);
+    }
+    if stopped(j, pool, &set.home_id)? && !super::damaged::sound(&dir).map_err(ask_owner)? {
+        if !lost_first(j, pool, &set.home_id)?.disks.is_empty() {
+            return cut_short(j, pool, &set.home_id);
+        }
+        return Err(ask_owner(invalid("its file system is damaged")));
+    }
+    super::super::damage::clear_reports(j, pool, &set.fs_uuid)?;
+    newest().insert((pool.into(), set.home_id.clone()), Newest::Read);
+    Ok(())
 }
 
 const HALFWAY: &str = "the last save stopped halfway when too many disks were gone at once. The disks stay as they are until an update can open it";
@@ -364,8 +437,7 @@ pub(in super::super) fn try_log(
     };
     try_out(devices, &set.fs_uuid, ",rescue=nologreplay")?;
     if unproven(j, pool, &set.home_id) {
-        newest().insert((pool.into(), set.home_id.clone()), Newest::CutOff);
-        return Err(invalid(HALFWAY));
+        return cut_short(j, pool, &set.home_id);
     }
     Err(e)
 }
@@ -981,7 +1053,25 @@ pub(in super::super) fn stuck(pool: &str, set: &ParitySet) -> bool {
             && !s.checking
             && s.whole.is_none()
             && !(s.intact && s.dropped.is_some())
-            && faulty(pool, set).is_some_and(|found| !found.is_empty())
+            && (faulty(pool, set).is_some_and(|found| !found.is_empty()) || left_out(pool, set))
+    })
+}
+
+/// Whether the array was put together without a member that is connected again.
+fn left_out(pool: &str, set: &ParitySet) -> bool {
+    set.groups().any(|(tier, members)| {
+        let name = |path: String| Some(std::fs::canonicalize(path).ok()?.file_name()?.to_owned());
+        let Some(md) = name(span::tier_md_path(pool, &set.home_id, tier)) else {
+            return false;
+        };
+        let md = Path::new("/sys/block").join(md).join("md");
+        members.iter().filter(|m| !m.absent.0).any(|m| {
+            let dm = span::tier_dm_name(pool, &m.member_guid, &set.home_id, tier);
+            let used = name(format!("/dev/mapper/{dm}"))
+                .is_some_and(|dev| md.join(format!("dev-{}", dev.display())).exists());
+            !used
+                && !crate::storage::silent::gone(format!("/dev/disk/by-partuuid/{}", m.member_guid))
+        })
     })
 }
 
@@ -2436,7 +2526,7 @@ mod tests {
             s.write(&j, "p", &set, true, false).unwrap();
         };
         let opens = || State::default().open(&j, "p", &set).unwrap();
-        note_rejoined(&j, "p", &set.home_id).unwrap();
+        note_rejoined(&j, "p", &set.home_id, BTreeSet::new()).unwrap();
         close();
         assert!(!opens());
         prove(&j, "p", &set.home_id).unwrap();
@@ -2569,6 +2659,9 @@ mod tests {
             let mut next = State::default();
             assert!(!next.open(&j, "p", &set).unwrap());
             assert!(next.paused == Some(paused));
+            // Its disks were all gone at once and are back.
+            check_after_loss(&j, "p", &set).unwrap();
+            assert_eq!(unproven(&j, "p", &set.home_id), !by_stop);
         }
     }
 

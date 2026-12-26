@@ -420,6 +420,29 @@ fn in_use_at_stop(headers: &[(usize, MemberExamine)], spare: usize) -> Option<BT
     .then_some(slots)
 }
 
+/// The slots that were lost when the array stopped before all others had that
+/// on record. md holds back every save until they do, so the lost ones missed
+/// nothing either. None if that is not how it stopped.
+fn stopped_at_loss(headers: &[(usize, MemberExamine)], spare: usize) -> Option<BTreeSet<usize>> {
+    let newest = headers.iter().map(|(_, m)| m.events).max()?;
+    let (top, rest): (Vec<_>, Vec<_>) = headers.iter().partition(|(_, m)| m.events == newest);
+    let left = &top.first()?.1.active;
+    let lost: BTreeSet<usize> = (0..left.len()).filter(|s| !left[*s]).collect();
+    let ended = |(slot, m): &&(usize, MemberExamine)| m.active == *left && !lost.contains(slot);
+    // Any more steps apart, and saves can lie between them.
+    let before =
+        |(_, m): &&(usize, MemberExamine)| m.events + 1 == newest && m.active.iter().all(|a| *a);
+    // Starting it again would repair from a log before anything was read.
+    let logged = headers.iter().any(|(_, m)| m.has_ppl || !m.protected);
+    (!logged
+        && headers.len() == left.len()
+        && (1..=spare).contains(&lost.len())
+        && top.iter().all(ended)
+        && rest.iter().all(before)
+        && rest.iter().any(|(slot, _)| !lost.contains(slot)))
+    .then_some(lost)
+}
+
 /// Whether too many disks were gone at once and all of them are back.
 fn all_stopped(headers: &[(usize, MemberExamine)], spare: usize) -> bool {
     in_use_at_stop(headers, spare)
@@ -2472,7 +2495,11 @@ fn assemble_parity_set_ex(
                 .map(|(path, out)| Some((slot_of(path)?, parse_member_header(out).ok()?)))
                 .collect();
             let spare = 1 + usize::from(dual(set));
-            if headers.as_ref().is_some_and(|h| all_stopped(h, spare)) {
+            let together = |h: &Vec<_>| {
+                all_stopped(h, spare)
+                    || set.extra_tiers.is_empty() && stopped_at_loss(h, spare).is_some()
+            };
+            if headers.as_ref().is_some_and(together) {
                 session::note_stopped_together(pool, &set.home_id);
             }
             if let Some(slots) = headers.and_then(|headers| {
@@ -3121,7 +3148,11 @@ pub(super) fn dropped_out(
             let (md, offset) = extra.map_or((&set.md_uuid, set.data_offset_sectors), |t| {
                 (&t.md_uuid, t.data_offset_sectors)
             });
-            if let Some(slots) = left_behind(group, md, offset, spare(extra), &headers) {
+            let at_loss = stopped_at_loss(&headers, spare(extra))
+                .filter(|_| settled && set.extra_tiers.is_empty());
+            if at_loss.is_none()
+                && let Some(slots) = left_behind(group, md, offset, spare(extra), &headers)
+            {
                 return Ok(slots);
             }
             let known = headers.iter().all(|(slot, m)| {
@@ -3136,7 +3167,10 @@ pub(super) fn dropped_out(
             let intact = |slots: &BTreeSet<usize>| {
                 slots.len() == group.len() || headers.iter().all(|(_, m)| !m.state_dirty)
             };
-            let stopped = in_use_at_stop(&headers, spare(extra)).filter(intact);
+            let stopped = match &at_loss {
+                Some(_) => Some((0..group.len()).collect()),
+                None => in_use_at_stop(&headers, spare(extra)).filter(intact),
+            };
             if let Some(slots) = stopped.filter(|_| settled) {
                 let md_dev = span::tier_md_path(pool, &set.home_id, tier);
                 let names: Vec<String> = slots
@@ -3146,7 +3180,9 @@ pub(super) fn dropped_out(
                     .collect();
                 let unfinished = headers.iter().any(|(_, m)| m.state_dirty);
                 if slots.len() == group.len() {
-                    session::note_rejoined(j, pool, &set.home_id)?;
+                    let lost = at_loss.iter().flatten();
+                    let lost = lost.map(|slot| group[*slot].member_guid.clone());
+                    session::note_rejoined(j, pool, &set.home_id, lost.collect())?;
                 }
                 bring_together(
                     &md_dev,
@@ -3179,6 +3215,28 @@ pub(super) fn dropped_out(
         require(gone.count() <= spare(extra), "too many disks are behind")?;
     }
     Ok(out)
+}
+
+/// Has the headers of a closed set say again that it stopped without these
+/// disks. Its other disks stay as they are.
+pub(super) fn part(
+    pool: &str,
+    set: &ParitySet,
+    members: &[Member],
+    lost: &BTreeSet<String>,
+) -> Result<()> {
+    let mut opened = Vec::new();
+    let result = (|| {
+        for pm in there(&set.members).filter(|m| !lost.contains(&m.member_guid)) {
+            opened.push(open_closed(pool, set, members, None, pm)?);
+        }
+        let md_dev = md_device_path(pool, &set.home_id);
+        bring_together(&md_dev, &opened, &opened.iter().cloned().collect(), false)
+    })();
+    for name in &opened {
+        super::guard::verified_dm_close(name, None, None)?;
+    }
+    result
 }
 
 /// Give the disks of a stopped array one common state. Starting it read-only
@@ -4046,6 +4104,44 @@ Consistency Policy : ppl
             at_stop(&[first_older[0], first_older[2], first_older[3]]),
             None
         );
+    }
+
+    #[test]
+    fn a_loss_that_not_all_recorded_was_followed_by_no_save() {
+        let marks = "Internal Bitmap : 8 sectors from superblock";
+        let lost = |states: &[(u32, u64, &str)], protection: &str| {
+            let headers: Vec<_> = (states.iter())
+                .map(|(role, events, active)| {
+                    let out = hdr("u", *role, *events, "active", active)
+                        .replace("Consistency Policy : ppl", protection);
+                    (*role as usize, parse_member_header(&out).unwrap())
+                })
+                .collect();
+            stopped_at_loss(&headers, 1)
+        };
+        let first = Some(BTreeSet::from([0]));
+        let one = [(0, 10, "AAA"), (1, 11, ".AA"), (2, 10, "AAA")];
+        assert_eq!(lost(&one, marks), first);
+        let other = [(0, 10, "AAA"), (1, 10, "AAA"), (2, 11, ".AA")];
+        assert_eq!(lost(&other, marks), first);
+        // The log would be replayed before anything is read.
+        assert_eq!(lost(&one, "Consistency Policy : ppl"), None);
+        for doubt in [
+            // All others recorded it, so they may have saved since.
+            [(0, 10, "AAA"), (1, 11, ".AA"), (2, 11, ".AA")],
+            // More happened than the loss.
+            [(0, 10, "AAA"), (1, 12, ".AA"), (2, 10, "AAA")],
+            [(0, 9, "AAA"), (1, 11, ".AA"), (2, 10, "AAA")],
+            // They don't agree on who was lost.
+            [(0, 10, "A.A"), (1, 11, ".AA"), (2, 10, "AAA")],
+            [(0, 11, "AA."), (1, 11, ".AA"), (2, 10, "AAA")],
+            // Too many were gone, or none.
+            [(0, 10, "AAA"), (1, 11, ".A."), (2, 10, "AAA")],
+            [(0, 10, "AAA"), (1, 11, "AAA"), (2, 10, "AAA")],
+        ] {
+            assert_eq!(lost(&doubt, marks), None, "{doubt:?}");
+        }
+        assert_eq!(lost(&one[..2], marks), None);
     }
 
     #[test]

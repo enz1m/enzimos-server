@@ -5032,10 +5032,9 @@ impl Operation {
                 let ev_path = format!("pools/{id}/parity-maintenance-evidence-{home_id}");
                 if action == "rebuild-and-verify" && super::parity::session::unread(id, &home_id) {
                     // Reading everything takes long, so other work goes on.
-                    let journal = super::journal::Journal::pin(self.mount.clone(), false)?;
                     drop(s);
                     drop(priority.take());
-                    super::parity::session::read_newest(&journal, id, &layout, &set)?;
+                    super::pool_check::read_newest(&self.mount, id, &layout, &set)?;
                     s = Store::open_wait(self.mount.clone(), std::time::Duration::from_secs(20))?;
                     require(
                         s.verified_layout(id)?.parity_sets.contains(&set),
@@ -6595,7 +6594,12 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     } else {
         BTreeSet::new()
     };
-    let again = if live && copy.is_none() && !set_aside.is_empty() {
+    let usable = if live && copy.is_none() && set_aside.is_empty() {
+        s.usable_again(id)?
+    } else {
+        None
+    };
+    let again = if usable.is_some() || live && copy.is_none() && !set_aside.is_empty() {
         s.filled_again(id, &set_aside)?
     } else {
         vec![]
@@ -6797,7 +6801,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
         .as_ref()
         .is_some_and(|l| l.members.iter().any(|m| m.luks.is_some()));
     Ok(
-        json!({"expected":members,"retired":head.retired,"verified":keep,"review":choice,"waiting":waiting,"again":again,"needed":needed,"revision":head.revision,"offlineReady":offline,"affected":affected,"poolName":decision_pool_name,"encrypted":decision_encrypted,"folders":decision_folders}),
+        json!({"expected":members,"retired":head.retired,"verified":keep,"review":choice,"waiting":waiting,"again":again,"usableAgain":usable,"needed":needed,"revision":head.revision,"offlineReady":offline,"affected":affected,"poolName":decision_pool_name,"encrypted":decision_encrypted,"folders":decision_folders}),
     )
 }
 
@@ -7754,6 +7758,27 @@ fn guidance(v: &Value) -> Value {
             closing.join(", ")
         );
     }
+    let usable_again = (others.iter())
+        .find(|m| m["expected"]["records_guid"] == decision["usableAgain"])
+        .map(|m| named(m))
+        .unwrap_or_default();
+    let missed_saves = format!("{usable_again} is back, but it missed saves.");
+    let listed = |v: &Value| {
+        let names = v.as_array().into_iter().flatten();
+        let names: Vec<_> = names.filter_map(Value::as_str).collect();
+        names.join(", ")
+    };
+    let mut use_again = "Nothing is erased on the other disks.".to_owned();
+    let refilled = listed(&decision["again"]);
+    if !refilled.is_empty() {
+        use_again += &format!(
+            " The part of this disk is made again from the others for these folders, and they stay closed until that is done: {refilled}."
+        );
+    }
+    if waiting["for"] == "cutOff" {
+        use_again += " Before that, the server reads every file on the other disks. If one is damaged, it stops and names it, and this disk stays as it is.";
+    }
+    use_again += " Saving goes on in the other folders. If a Fast mirror uses this disk, rebuild its older side on this page afterwards.";
     let newest_missing = decision["verified"].as_array().is_some_and(Vec::is_empty)
         && decision["retired"]
             .as_array()
@@ -7804,6 +7829,12 @@ fn guidance(v: &Value) -> Value {
                 )
             } else if waiting["for"] == "onlyCopy" && !away && !behind.is_empty() {
                 (only_on_it.as_str(), copy_first.as_str(), given_up.as_str())
+            } else if !usable_again.is_empty() && others.iter().all(current) {
+                (
+                    missed_saves.as_str(),
+                    "The server compared all disks: the others went on without it and have the newer files. You can use this disk again.",
+                    use_again.as_str(),
+                )
             } else if waiting["for"] == "older" && !away {
                 (
                     several.as_str(),

@@ -1265,6 +1265,22 @@ fn close_shares(mount: &IntentMount, id: &str, home_id: &str) -> Result<(Store, 
     Err(unavailable("not checked, its shares did not close"))
 }
 
+/// Reads the last commit of a set whose disks were brought together. If disks
+/// that were lost first miss a part of it, the set opens without them.
+pub(super) fn read_newest(
+    mount: &IntentMount,
+    pool: &str,
+    layout: &Layout,
+    set: &super::records::ParitySet,
+) -> Result<()> {
+    let journal = Journal::pin(mount.clone(), false)?;
+    let read = super::parity::session::read_newest(&journal, pool, layout, set);
+    if !super::parity::session::refused(&journal, pool, &set.home_id)?.is_empty() {
+        Store::open_wait(mount.clone(), STORE_WAIT)?.activate(pool, false)?;
+    }
+    read
+}
+
 /// Lets people go on saving during the check when the set is healthy.
 pub(super) fn begin_in_use(
     mount: &IntentMount,
@@ -1308,12 +1324,7 @@ pub(super) fn check_parity_set(
         let mut sets = layout.parity_sets.iter();
         let set = sets.find(|ps| ps.home_id == home_id);
         let set = set.ok_or_else(|| invalid("unknown parity set"))?;
-        super::parity::session::read_newest(
-            &Journal::pin(mount.clone(), false)?,
-            id,
-            &layout,
-            set,
-        )?;
+        read_newest(mount, id, &layout, set)?;
     }
     let in_use = begin_in_use(mount, id, home_id)?;
     let (s, layout) = match in_use {

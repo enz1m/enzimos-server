@@ -3586,6 +3586,7 @@ ui-smart-pool-reconnect-missing-disks-and-check-the = 欠けているディス�
 ui-smart-pool-resume-cache-replacement = キャッシュの交換を再開
 smart-reconnected-hint = 必要なディスクはすべて最新の状態です。アクセスを再開するには、ディスクの組み合わせを確認して確定してください。
 smart-reconnected-review = 確認してアクセスを再開
+smart-use-disk-again = このディスクを再び使う
 smart-copy-newest = 最新のファイルをコピー
 ui-smart-pool-review-surviving-disks = 残存ディスクを検証
 ui-smart-pool-for = あの...。

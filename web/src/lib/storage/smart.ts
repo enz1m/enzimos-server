@@ -374,7 +374,7 @@ export const newestWaiting = (pool: Pool) =>
   Boolean(pool.decision?.expected.some((m) => m.state === "returned")) &&
   !pool.decision!.expected.some((m) => m.state === "missing") &&
   pool.decision!.waiting?.for !== "older" &&
-  !keepsOnlyCopy(pool);
+  !keepsReturned(pool);
 
 export function recoveryFolders(pool: Pool) {
   const decision = pool.decision;
@@ -389,6 +389,8 @@ export type Decision = {
   retired: Member[];
   /** Folders with their only copy on a disk that came back and can't be left out. */
   needed?: Record<string, string[]>;
+  /** The disk that came back and only missed saves. */
+  usableAgain?: string | null;
   offlineReady: boolean;
   affected: string[] | null;
   poolName?: string | null;
@@ -678,8 +680,8 @@ export function allMembersCurrent(p: Pool) {
   return ready(p) && p.decision!.expected.every(member => member.state === "current");
 }
 /** A disk that came back stays in, although other disks may have newer files. */
-export function keepsOnlyCopy(p: Pool) {
-  return Object.keys(p.decision?.needed ?? {}).length > 0;
+export function keepsReturned(p: Pool) {
+  return Object.keys(p.decision?.needed ?? {}).length > 0 || Boolean(p.decision?.usableAgain);
 }
 export function status(raw: unknown): Status {
   const s = raw as Status;
@@ -1151,6 +1153,7 @@ export function actionLabel(kind: string, p: Pool | undefined, t: Text) {
   if (kind === "resume" && p?.job?.kind === "smart-pool-destroy") return t("smart-action-resume-destroy");
   if (kind === "adjudicate" && !ready(p!)) return t(labels.inspect);
   if (kind === "adjudicate" && copiesNewest(p!)) return t("smart-copy-newest");
+  if (kind === "adjudicate" && p?.decision?.usableAgain) return t("smart-use-disk-again");
   if (kind === "adjudicate" && p?.decision) {
     const count = p.decision.verified.length,
       left = p.decision.expected.length - count;

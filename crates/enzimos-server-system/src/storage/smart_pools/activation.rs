@@ -1519,6 +1519,10 @@ impl Store {
                     tracing::warn!(pool, home = %set.home_id, %e, "parity set blocked by admission fence");
                     continue;
                 }
+                if let Err(e) = super::absence::part_again(&self.journal, pool, &layout, set) {
+                    tracing::warn!(pool, home = %set.home_id, %e, "disks not left out yet");
+                    continue;
+                }
                 let cached = layout
                     .cache_attachments
                     .iter()
@@ -2707,10 +2711,16 @@ impl Store {
         layout: &Layout,
         set: &super::records::ParitySet,
     ) -> Result<bool> {
+        // A repair of other folders on the same disk can take hours.
+        let elsewhere = || -> Result<bool> {
+            let fills = super::parity::rebuild::filled_again(&self.journal, pool)?;
+            let free = fills.is_some_and(|(_, homes)| !homes.contains(&set.home_id));
+            Ok(free && self.pending_job(pool)?.is_none())
+        };
         Ok(super::parity::session::stuck(pool, set)
             && layout.local.missing.is_empty()
             && super::writers::due(&stopped_key(pool, set))
-            && !self.has_other_job(pool)?)
+            && (elsewhere()? || !self.has_other_job(pool)?))
     }
 }
 

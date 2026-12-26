@@ -18,7 +18,7 @@
     actionLabel,
     allMembersCurrent,
     copiesNewest,
-    keepsOnlyCopy,
+    keepsReturned,
     affected,
     distinctId,
     eligible,
@@ -89,7 +89,7 @@
   const copies = kind === "adjudicate" && !!p && copiesNewest(p);
   const reconnected = kind === "adjudicate" && p && !copies && allMembersCurrent(p);
   const closedAfter = (d?.folders ?? []).filter((x) => x.affected && !x.olderCopy && (x.layout === "fastMirror" || x.parityP === 2)).map((x) => x.name);
-  const title = (goBack ? t("smart-go-back") : copies ? t("smart-copy-newest") : reconnected ? t("smart-reconnected-review") : kind === "expand" ? t("smart-expand") : kind === "discard-fast" ? actionLabel(kind, p, t) : t(labels[kind])) + (p ? " · " + (f?.name ?? nameOf(p)) : "");
+  const title = (goBack ? t("smart-go-back") : copies ? t("smart-copy-newest") : reconnected && d?.usableAgain ? t("smart-use-disk-again") : reconnected ? t("smart-reconnected-review") : kind === "expand" ? t("smart-expand") : kind === "discard-fast" ? actionLabel(kind, p, t) : t(labels[kind])) + (p ? " · " + (f?.name ?? nameOf(p)) : "");
   const validName = /^[a-z][a-z0-9_-]{0,31}$/;
   let open = $state(true),
     error = $state(""),
@@ -554,9 +554,9 @@
         This change is blocked. The pool, accounts or disks changed. Close this dialog and check again.
       </p>{:else if !enabled && !submitted}<p class="warning" role="status">{t("error-storage-state-unavailable")}</p>{/if}
     {#if kind === "destroy" && p && !recover && (!writable(p) || i?.paritySetStatus?.some((x) => x.state === "frozen" || x.state === "dirtyDegraded"))}<p class="warning">{t("smart-destroy-damaged")}</p>{/if}
-    {#if recover && p && (!reconnected || keepsOnlyCopy(p))}<p class="warning">{p.recovery.reason} {p.recovery.prerequisite} {p.recovery.effect}</p>{/if}
+    {#if recover && p && (!reconnected || keepsReturned(p))}<p class="warning">{p.recovery.reason} {p.recovery.prerequisite} {p.recovery.effect}</p>{/if}
     {#if kind === "adjudicate" && d?.review && !goBack && !copies}
-      <strong>{button} of {d.review.confirm}?</strong>
+      <strong>{d.usableAgain ? `${button}?` : `${button} of ${d.review.confirm}?`}</strong>
       <p title={d.revision.digest}>Generation {d.revision.generation} · {d.revision.digest.slice(0, 12)}</p>
       {#each d.expected as row}
         <div class="line">
@@ -567,10 +567,10 @@
         </div>
       {/each}
       {#each d.retired as m}<p>Previously retired · {[m.disk.model, m.disk.serial, m.disk.id === `serial-${m.disk.serial}` || m.disk.id === m.disk.serial ? "" : m.disk.id].filter(Boolean).join(" · ")}</p>{/each}
-      {#if reconnected && !keepsOnlyCopy(p)}
+      {#if reconnected && !keepsReturned(p)}
         <p>{t("smart-reconnected-hint")}</p>
       {:else if !reconnected}
-        {#if p && !keepsOnlyCopy(p) && d.waiting?.for !== "onlyCopy"}<p>{t(d.review.requiresOffline ? "smart-left-out" : "smart-left-out-live")}</p>{/if}
+        {#if p && !keepsReturned(p) && d.waiting?.for !== "onlyCopy"}<p>{t(d.review.requiresOffline ? "smart-left-out" : "smart-left-out-live")}</p>{/if}
         {#if closedAfter.length}<p class="warning">{t("smart-stays-read-only", { folders: closedAfter.join(", ") })}</p>{/if}
       {/if}
       {#each (d.folders ?? []).filter((f) => f.olderCopy) as f (f.id)}
