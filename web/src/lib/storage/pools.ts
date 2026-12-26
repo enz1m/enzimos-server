@@ -277,6 +277,7 @@ export function classicNeedsAttention(pool: Pool): boolean {
     pool.health !== "online" ||
     pool.replaceable.length > 0 ||
     pool.parity?.mode === "none" ||
+    Boolean(pool.goneFiles) ||
     Boolean(pool.activity) ||
     pool.checks.some((c) => c.lastResult === "failed")
   );

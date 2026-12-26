@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   smartNeedsAttention,
+  classicNeedsAttention,
   displayedPoolHealth,
   diskReadings,
   diskTemperature,
@@ -118,4 +119,10 @@ test("only a connected, answering disk with a good reading is fine", () => {
   const member = (id) => ({ records_guid: id, disk: { id, byId: `/dev/${id}`, model: "", serial: id, sizeBytes: 1 } });
   const inventory = { name: "media", members: [member("wwn-1"), member("wwn-3")], retired: [{ ...member("old"), disk: member("wwn-3").disk }], bindings: [{ legs: ["old"] }] };
   assert.deepEqual(disksAway([disk], [], [], [{ pool: "a", inventory }]).map((d) => [d.id, d.pool]), [["wwn-3", "media"]]);
+});
+
+test("an online array needs attention while parity waits for deleted files", () => {
+  const pool = { health: "online", replaceable: [], checks: [], parity: { mode: "snapraid" } };
+  assert.equal(classicNeedsAttention(pool), false);
+  assert.equal(classicNeedsAttention({ ...pool, goneFiles: { data: 12 } }), true);
 });
