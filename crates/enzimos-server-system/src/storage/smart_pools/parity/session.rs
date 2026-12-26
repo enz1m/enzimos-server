@@ -1040,6 +1040,45 @@ fn runs_without(pool: &str, set: &ParitySet, member: &str) -> Option<bool> {
     Some(without)
 }
 
+/// md reads from a disk without end when it goes away after the set lost all it
+/// can do without. A program that waits for such a read holds on to every set it
+/// has open. Marking the disk as failed ends the read.
+pub(in super::super) fn end_reads(
+    pool: &str,
+    set: &ParitySet,
+    lost: impl Fn(&str) -> bool,
+) -> bool {
+    let name = |path: String| Some(std::fs::canonicalize(path).ok()?.file_name()?.to_owned());
+    let mut ended = false;
+    for (tier, members) in set.groups() {
+        let Some(md) = name(span::tier_md_path(pool, &set.home_id, tier)) else {
+            continue;
+        };
+        let md = Path::new("/sys/block").join(md).join("md");
+        let degraded = std::fs::read_to_string(md.join("degraded")).unwrap_or_default();
+        // As long as md can do without one more, the disk that went away may
+        // have missed nothing.
+        if degraded.trim().parse().unwrap_or(0) < 1 + usize::from(tier == 0 && set.dual()) {
+            continue;
+        }
+        for m in members.iter().filter(|m| lost(&m.member_guid)) {
+            let dm = span::tier_dm_name(pool, &m.member_guid, &set.home_id, tier);
+            let Some(dev) = name(format!("/dev/mapper/{dm}")) else {
+                continue;
+            };
+            let state = md.join(format!("dev-{}/state", dev.display()));
+            if std::fs::read_to_string(&state).is_ok_and(|s| !s.contains("faulty"))
+                && !still_on_it(pool, set, &m.member_guid)
+            {
+                // md refuses this for a disk it needs, but marks it all the same.
+                let _ = std::fs::write(&state, "faulty");
+                ended = true;
+            }
+        }
+    }
+    ended
+}
+
 /// Connected members that an array of this set doesn't use any more, and whether
 /// they stopped working.
 pub(in super::super) fn unused_members(pool: &str, set: &ParitySet) -> BTreeMap<String, bool> {

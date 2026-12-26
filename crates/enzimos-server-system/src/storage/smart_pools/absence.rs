@@ -1408,7 +1408,12 @@ impl Store {
                     readiness::detach_area_folders(layout, area)?;
                     c.retire(self)?;
                 }
-                if stale {
+                if stale && let Err(e) = release(pool, layout, area) {
+                    let ended = |set| parity::session::end_reads(pool, set, |m| layout.lost(m));
+                    let ended = layout.parity_sets.iter().filter(|set| ended(set)).count();
+                    if ended == 0 {
+                        return Err(e);
+                    }
                     release(pool, layout, area)?;
                 }
                 Ok(())
