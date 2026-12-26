@@ -49,8 +49,12 @@
   const disk = (id: string) => storage.disks.find((d) => d.disk.id === id);
 
   let prepId = $state<string>();
+  // An unsuccessful unlock can still open some disks. Close those on
+  // Cancel as well, even when the server returned no preparation ID.
+  let preview = $state(false);
   $effect(() => {
-    if (prepId && !adoptOpen && !unlockOpen) {
+    if (preview && !adoptOpen && !unlockOpen && !importOpen) {
+      preview = false;
       prepId = undefined;
       void api.lockUnraid().then(() => onchanged()).catch((e) => showToast("error", describe(e)));
     }
@@ -243,7 +247,10 @@
     if (chosen.kind !== "zfsPool") return { operation: "import-readonly", params };
     return importName && !nameError(importName, chosen.name) ? { operation: "import-readonly", params: { ...params, name: importName } } : null;
   }}
-  ondone={onchanged}
+  ondone={() => {
+    preview = false;
+    onchanged();
+  }}
 />
 {#snippet nameForm()}
   <div class="form">
@@ -322,6 +329,7 @@
   body={t(unlockWritable ? "import-unlock-adopt" : "import-unlock-import")}
   confirm={t("import-unlock")}
   unlock={async (passphrase) => {
+    preview = true;
     const result = await api.unlockUnraid(passphrase, unlockWritable);
     prepId = result.prepId;
     return result;
