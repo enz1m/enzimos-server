@@ -610,7 +610,7 @@ async fn test(
         return Err(Error::too_many(wait));
     }
     let message = Message::test(&crate::hostname());
-    let result = deliver(agent.clone(), message).await;
+    let result = deliver(agent.clone(), message).await.map_err(|e| e.0);
     let error = result.as_ref().err().cloned();
     state
         .store
@@ -1105,7 +1105,7 @@ impl ureq::unversioned::resolver::Resolver for PinnedResolver {
             .unwrap_or(host);
         let addrs: Vec<SocketAddr> = (bare, port)
             .to_socket_addrs()
-            .map_err(ureq::Error::Io)?
+            .map_err(|_| ureq::Error::HostNotFound)?
             .collect();
         let ip = choose_outbound_ip(addrs.iter().map(SocketAddr::ip), self.allow_local_network)
             .map_err(|msg| ureq::Error::Other(msg.into()))?;
@@ -1116,12 +1116,62 @@ impl ureq::unversioned::resolver::Resolver for PinnedResolver {
 }
 
 /// Sends one message through one agent; the error says what went wrong.
-async fn deliver(agent: Stored, message: Message) -> std::result::Result<(), String> {
+#[derive(Debug)]
+struct Failure(String, bool);
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self(message, false)
+    }
+}
+
+fn network_error(mut error: &(dyn std::error::Error + 'static)) -> bool {
+    use std::io::ErrorKind::*;
+    loop {
+        if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            return matches!(
+                io.kind(),
+                TimedOut
+                    | Interrupted
+                    | ConnectionAborted
+                    | ConnectionRefused
+                    | ConnectionReset
+                    | NetworkUnreachable
+                    | HostUnreachable
+                    | NetworkDown
+                    | BrokenPipe
+                    | UnexpectedEof
+            );
+        }
+        let Some(source) = error.source() else {
+            return false;
+        };
+        error = source;
+    }
+}
+
+fn http_failure(error: ureq::Error) -> Failure {
+    let retry = match &error {
+        ureq::Error::HostNotFound | ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed => true,
+        ureq::Error::Io(io) => network_error(io),
+        _ => false,
+    };
+    Failure(error.to_string(), retry)
+}
+
+fn response_error(status: u16) -> Failure {
+    Failure(
+        format!("the service answered {status}"),
+        matches!(status, 408 | 429 | 500..=599),
+    )
+}
+
+async fn deliver(agent: Stored, message: Message) -> std::result::Result<(), Failure> {
     let outgoing = build(&agent, &message).map_err(|e| without_secrets(&agent, &e.message))?;
     tokio::task::spawn_blocking(move || send(outgoing))
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| without_secrets(&agent, &e))
+        .map_err(|Failure(text, retry)| Failure(without_secrets(&agent, &text), retry))
 }
 
 /// Resolves the SMTP host ONCE, validates EVERY returned IP against
@@ -1134,13 +1184,13 @@ fn build_smtp_transport(
     security: &str,
     allow_local_network: bool,
     resolve: impl FnOnce(&str, u16) -> std::result::Result<Vec<SocketAddr>, String>,
-) -> std::result::Result<(IpAddr, lettre::transport::smtp::SmtpTransportBuilder), String> {
+) -> std::result::Result<(IpAddr, lettre::transport::smtp::SmtpTransportBuilder), Failure> {
     use lettre::transport::smtp::client::{Tls, TlsParameters};
     let bare = host
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(host);
-    let addrs = resolve(bare, port)?;
+    let addrs = resolve(bare, port).map_err(|message| Failure(message, true))?;
     let pinned = choose_outbound_ip(addrs.iter().map(SocketAddr::ip), allow_local_network)
         .map_err(str::to_owned)?;
     let tls = match security {
@@ -1155,7 +1205,7 @@ fn build_smtp_transport(
     Ok((pinned, builder))
 }
 
-fn send(outgoing: Outgoing) -> std::result::Result<(), String> {
+fn send(outgoing: Outgoing) -> std::result::Result<(), Failure> {
     match outgoing {
         Outgoing::Http {
             url,
@@ -1179,12 +1229,12 @@ fn send(outgoing: Outgoing) -> std::result::Result<(), String> {
             for (k, v) in &headers {
                 request = request.header(k, v);
             }
-            let response = request.send(body.as_bytes()).map_err(|e| e.to_string())?;
+            let response = request.send(body.as_bytes()).map_err(http_failure)?;
             let status = response.status().as_u16();
             if (200..300).contains(&status) {
                 Ok(())
             } else {
-                Err(format!("the service answered {status}"))
+                Err(response_error(status))
             }
         }
         Outgoing::Mail {
@@ -1221,11 +1271,12 @@ fn send(outgoing: Outgoing) -> std::result::Result<(), String> {
                     lettre::transport::smtp::authentication::Credentials::new(user, password),
                 );
             }
-            transport
-                .build()
-                .send(&email)
-                .map(drop)
-                .map_err(|e| e.to_string())
+            transport.build().send(&email).map(drop).map_err(|e| {
+                Failure(
+                    e.to_string(),
+                    e.is_transient() || e.is_timeout() || network_error(&e),
+                )
+            })
         }
     }
 }
@@ -1263,33 +1314,86 @@ pub fn dispatch_with_level(
             .into_iter()
             .filter(|a| a.takes(&message.event, filter_level))
         {
-            let id = agent.id;
-            if check_rate_limit(
-                &DISPATCH_LIMITER,
-                id,
-                DISPATCH_RATE_WINDOW,
-                DISPATCH_RATE_MAX,
-                Instant::now(),
-            )
-            .is_err()
-            {
-                tracing::warn!(agent = id, "notification rate-limited");
-                continue;
-            }
-            let Ok(_permit) = DISPATCH_SEMAPHORE.acquire().await else {
-                return;
-            };
-            let result = deliver(agent, message.clone()).await;
-            if let Err(e) = &result {
-                tracing::warn!(agent = id, error = %e, "notification not delivered");
-            }
-            let error = result.err();
-            let _ = state
-                .store
-                .run(move |conn| record_result(conn, id, error.as_deref()))
-                .await;
+            tokio::spawn(send_notice(
+                state.clone(),
+                agent,
+                message.clone(),
+                filter_level,
+            ));
         }
     });
+}
+
+async fn send_notice(state: AppState, agent: Stored, message: Message, level: NotificationLevel) {
+    let id = agent.id;
+    for delay in [0, 15, 60, 300] {
+        if delay != 0 {
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+        }
+        let Ok(permit) = DISPATCH_SEMAPHORE.acquire().await else {
+            return;
+        };
+        if delay != 0 {
+            let sealer = state.sealer.clone();
+            let Ok(Some(now)) = state.store.run(move |conn| one(conn, id, &sealer)).await else {
+                return;
+            };
+            // Never forward an earlier notice to a newly configured address.
+            if !now.takes(&message.event, level)
+                || now.kind != agent.kind
+                || now.config != agent.config
+                || now.allow_local_network != agent.allow_local_network
+            {
+                return;
+            }
+        }
+        if check_rate_limit(
+            &DISPATCH_LIMITER,
+            id,
+            DISPATCH_RATE_WINDOW,
+            DISPATCH_RATE_MAX,
+            Instant::now(),
+        )
+        .is_err()
+        {
+            tracing::warn!(agent = id, "notification rate-limited");
+            return;
+        }
+        let failure = deliver(agent.clone(), message.clone()).await.err();
+        drop(permit);
+        if let Some(Failure(error, _)) = &failure {
+            tracing::warn!(agent = id, %error, "notification not delivered");
+        }
+        let retry = failure.as_ref().is_some_and(|e| e.1);
+        let _ = state
+            .store
+            .run(move |conn| record_result(conn, id, failure.as_ref().map(|e| e.0.as_str())))
+            .await;
+        if !retry {
+            return;
+        }
+    }
+}
+
+#[test]
+fn retry_temporary_delivery_errors_only() {
+    for status in [408, 429, 503] {
+        assert!(response_error(status).1);
+    }
+    for status in [301, 400, 401, 403, 404] {
+        assert!(!response_error(status).1);
+    }
+    use std::io::ErrorKind;
+    assert!(http_failure(ureq::Error::HostNotFound).1);
+    assert!(matches!(
+        build_smtp_transport("mail.example.com", 587, "starttls", false, |_, _| Err(
+            "DNS unavailable".into()
+        )),
+        Err(Failure(_, true))
+    ));
+    assert!(http_failure(ureq::Error::Io(ErrorKind::ConnectionReset.into())).1);
+    assert!(!http_failure(ureq::Error::Io(ErrorKind::PermissionDenied.into())).1);
+    assert!(!http_failure(ureq::Error::Other("blocked".into())).1);
 }
 
 /// Once a minute: sends the daily summary at the chosen local hour.
