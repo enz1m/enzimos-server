@@ -1022,11 +1022,15 @@ fn look_aside(
         // It stays closed for everybody, because its owner and access can't be
         // read.
         let past = Cell::new(0);
-        let read = Reading::begin(&pool, &layout, &folder).and_then(|reading| {
+        let read = std::panic::AssertUnwindSafe(|| {
+            let reading = Reading::begin(&pool, &layout, &folder)?;
             read_all(&pool, &layout, &folder, &look.ids, Some(&past), || {
                 reading.going()
             })
         });
+        // Without an end the folder would never be looked through again.
+        let read = std::panic::catch_unwind(read)
+            .unwrap_or_else(|_| Err(unavailable("the look through this folder broke off")));
         match &read {
             Err(e) => tracing::warn!(pool, folder = folder.id, %e, "folder not looked through"),
             Ok(()) if past.get() > 0 => {
