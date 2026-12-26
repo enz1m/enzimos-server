@@ -25,9 +25,22 @@ pub fn ensure_docker() -> Result<(), Refusal> {
     run(
         "docker-unavailable",
         "systemctl",
-        &["enable", "--now", "docker.service"],
-    )
-    .map(drop)
+        &["enable", "docker.service"],
+    )?;
+    // Starting a running Docker again fails when its socket unit has failed.
+    let running = || try_run("systemctl", &["is-active", "docker.service"]).is_some();
+    if running() {
+        return Ok(());
+    }
+    run(
+        "docker-unavailable",
+        "systemctl",
+        &["start", "docker.service"],
+    )?;
+    // It is only skipped while its storage isn't mounted.
+    running()
+        .then_some(())
+        .ok_or_else(|| Refusal("docker-unavailable", "Docker's storage isn't open".into()))
 }
 
 /// Beside the compose file of an app its owner stopped.

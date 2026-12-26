@@ -33,10 +33,12 @@ echo "{\"data-root\":\"/srv/pools/vault/docker\"}" >/etc/docker/daemon.json
 "$g" /tmp/classic
 check "Smart withdrawal runs before classic Docker stops" bash -c "grep -Fx After=enzimos-server-docker-started.service /tmp/classic/$order && grep -Fx After=docker.service /tmp/classic/enzimos-server-docker-started.service"
 check "the server starts without waiting for Docker" bash -c "! grep -r docker.service /tmp/classic/enzimos-server-system.service.d && grep -F -- --no-block /tmp/classic/docker.service.d/50-enzimos-docker-order.conf"
+echo "{\"data-root\":\"/srv/pools/smart-0123456789abcdef01234567/docker/engine-0123456789abcdef0123456789abcdef0123456789abcdef\"}" >/etc/docker/daemon.json
+"$g" /tmp/smart-reset
 echo "{\"data-root\":\"/srv/pools/smart-0123456789abcdef01234567/docker\"}" >/etc/docker/daemon.json
 "$g" /tmp/smart
 check "Smart Docker shutdown avoids circular wait" test ! -e "/tmp/smart/$order"
-check "Docker waits for its Smart mount" grep -Fx ConditionPathIsMountPoint=/srv/pools/smart-0123456789abcdef01234567 /tmp/smart/docker.service.d/50-enzimos-home.conf
+check "Docker and its socket wait for their Smart mount" bash -c "for d in smart smart-reset; do for u in service socket; do grep -Fx ConditionPathIsMountPoint=/srv/pools/smart-0123456789abcdef01234567 /tmp/\$d/docker.\$u.d/50-enzimos-home.conf || exit 1; done; done"
 unlink /etc/docker/daemon.json
 check "the app catalogue is its own package" bash -c "pacman -Qqo /usr/share/enzimos-server-apps/catalogue.json | grep -Fx enzimos-server-apps"
 check "sysusers" systemd-sysusers

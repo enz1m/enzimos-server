@@ -733,12 +733,18 @@ pub(crate) fn request(name: Option<&str>) -> Result<serde_json::Value> {
                     return Err(e);
                 }
                 // The fence stops socket activation too. Only restore it after
-                // publication, when consumers can validate the data root.
+                // publication, when consumers can validate the data root. The
+                // store is held, and trouble with Docker leaves the home open.
                 if crate::apps::Apps::docker_root()
                     .is_some_and(|p| p == format!("{}/docker", h.dest()))
                 {
-                    let _ = command("systemctl", &["reset-failed", "docker.service"]);
-                    command("systemctl", &["start", "docker.socket"])?;
+                    let (service, socket) = ("docker.service", "docker.socket");
+                    let _ = command("systemctl", &["reset-failed", service, socket]);
+                    let enabled = command("systemctl", &["is-enabled", service]).is_ok();
+                    let unit = if enabled { service } else { socket };
+                    if let Err(e) = command("systemctl", &["start", "--no-block", unit]) {
+                        tracing::warn!(%e, "Docker did not start after its storage opened");
+                    }
                 }
                 want(&store.journal, &h.name, true)?;
                 ADMITTED
