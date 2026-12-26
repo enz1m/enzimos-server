@@ -7229,6 +7229,47 @@ fn reshape_guidance(r: &Value) -> (&'static str, String, String, &'static str) {
     ("resume-reshape", reason, text, effect)
 }
 
+/// A check cannot reopen a mirror whose other disk is missing. Leave
+/// replacement to the mirror's own controls until that side is back.
+fn after_failed_save(inventory: &Value) -> Value {
+    if inventory["fastMirrorStatus"]
+        .as_array()
+        .is_some_and(|mirrors| {
+            mirrors.iter().any(|m| {
+                m["nextAction"] == "replace-side"
+                    && matches!(m["missingSide"].as_str(), Some("ssd" | "hdd"))
+                    && m["rebuildInPlace"] != true
+            })
+        })
+    {
+        json!({"action":"inspect","checkAfterMirror":true,"reason":"Repair the Fast mirror first, then check the files."})
+    } else {
+        json!({"action":"scrub"})
+    }
+}
+
+#[test]
+fn a_missing_mirror_side_is_repaired_before_the_check() {
+    let mut v = json!({"recordState":"enrolled","inventory":{"fastMirrorStatus":[
+        {"nextAction":"replace-side","missingSide":"hdd","rebuildInPlace":false}
+    ]}});
+    v["repair"] = after_failed_save(&v["inventory"]);
+    assert_eq!(v["repair"]["checkAfterMirror"], true);
+    let hint = guidance(&v);
+    assert_eq!(hint["action"], "inspect");
+    assert!(
+        hint["prerequisite"]
+            .as_str()
+            .unwrap()
+            .contains("Fast mirror")
+    );
+    v["inventory"]["fastMirrorStatus"][0]["rebuildInPlace"] = json!(true);
+    assert_eq!(after_failed_save(&v["inventory"])["action"], "scrub");
+    v["inventory"]["fastMirrorStatus"][0] = json!({"mounted":true,"degraded":false});
+    v["repair"] = after_failed_save(&v["inventory"]);
+    assert_eq!(guidance(&v)["action"], "scrub");
+}
+
 fn guidance(v: &Value) -> Value {
     let state = v["recordState"].as_str().unwrap_or("unknown");
     if v["reshape"].is_object() {
@@ -8089,7 +8130,7 @@ impl Query for Status {
                         value["rebuild"] =
                             json!({"stage": "check", "changed": true, "unattended": true});
                     } else if super::damage::waits_for_owner(&s.journal, &id, &layout)? {
-                        value["repair"] = json!({"action":"scrub"});
+                        value["repair"] = after_failed_save(&value["inventory"]);
                     } else if super::activation::degraded(&layout) {
                         value["repair"] = repair_choice(&s, &self.1, &id, &layout)
                             .unwrap_or_else(|_| json!({"action":"inspect"}));

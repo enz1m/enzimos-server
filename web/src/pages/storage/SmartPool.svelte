@@ -1340,7 +1340,7 @@
         {@render mirrorText(fm)}
       </ProblemBox>
     {/each}
-    {#each (i?.fastMirrorStatus ?? []).filter((fm) => fm.unchecked && !fm.degraded && !fm.rebuilding) as fm (fm.homeId)}
+    {#each (i?.fastMirrorStatus ?? []).filter((fm) => fm.unchecked && !fm.degraded && !fm.rebuilding && !pool.repair?.checkAfterMirror) as fm (fm.homeId)}
       <div class="callout warning">
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body">

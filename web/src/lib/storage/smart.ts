@@ -437,7 +437,7 @@ export type Pool = {
   planSha256?: string;
   job?: { id: string; kind: string; name: string; members?: Member[]; folders?: [string, string][]; planSha256?: string; goBack?: object };
   provision?: { action: string; confirm: string; revision?: Revision };
-  repair?: { action: string; area?: string; empty?: boolean; unreadable?: boolean; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; returned?: string | null; mayBeDamaged?: boolean; offline?: string[]; needed?: [number, number] | null };
+  repair?: { action: string; checkAfterMirror?: boolean; area?: string; empty?: boolean; unreadable?: boolean; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; returned?: string | null; mayBeDamaged?: boolean; offline?: string[]; needed?: [number, number] | null };
   recovery: {
     action: string;
     pool: string;
@@ -499,7 +499,8 @@ export const folderWritable = (p: Pool, kind: string, area: string) =>
   (p.recordState === "enrolled" &&
     !p.job &&
     !p.decision &&
-    ["add", "replace", "rejoin", "scrub"].includes(p.recovery.action) &&
+    (["add", "replace", "rejoin", "scrub"].includes(p.recovery.action) ||
+      (p.recovery.action === "inspect" && p.repair?.checkAfterMirror === true)) &&
     (kind === "share" || (kind === "snapshot" && p.inventory?.degradedHomes?.includes(area) === false)));
 const awaitsRepair = (p: Pool) => p.recordState === "enrolled" && !p.job && !p.decision && !p.rebuild;
 /** A Fast mirror lost a disk. Only a disk that is in the pool can replace it. */
