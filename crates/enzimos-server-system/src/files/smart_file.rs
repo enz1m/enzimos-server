@@ -65,7 +65,7 @@ impl Target<'_> {
 
             let stopped = || refuse("internal", "Restore worker stopped");
             scope.spawn(move || {
-                if drop_privileges(who).is_err() {
+                if drop_privileges(who, true).is_err() {
                     return;
                 }
                 for Request { root, data, reply } in requests {

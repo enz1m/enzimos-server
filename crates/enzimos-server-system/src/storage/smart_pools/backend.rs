@@ -5534,6 +5534,12 @@ impl Operation {
             kind if kind.starts_with("smart-folder-") => {
                 let (op, steps) =
                     super::folders::steps(kind, &layout, params, crate::storage::now())?;
+                let answer = match steps.first() {
+                    Some(super::jobs::Step::Snapshot { target, .. }) => {
+                        json!({"pool":id,"snapshot":target})
+                    }
+                    _ => json!({"pool":id}),
+                };
                 let job = s.begin_job(&base, &layout, op, &digest, steps)?;
                 if super::folders::additive(&job)
                     && (super::pool_checking(id)
@@ -5541,13 +5547,13 @@ impl Operation {
                 {
                     s.drive_live_folder(&job)?;
                     s.advance_live(&base)?;
-                    return Ok(json!({"pool":id}));
+                    return Ok(answer);
                 }
                 if super::folders::additive(&job) {
                     let done = s.resume_linux(id);
                     s.settle_additive(&job, done)?;
                     s.advance_live(&base)?;
-                    return Ok(json!({"pool":id}));
+                    return Ok(answer);
                 }
             }
             _ => return Err(invalid("unsupported Smart operation")),

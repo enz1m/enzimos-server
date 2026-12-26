@@ -296,6 +296,15 @@ fn btrfs_entry(line: &str, dataset: &str) -> Option<(String, i64)> {
     Some((name.into(), time))
 }
 
+pub(crate) fn save_before_restore(
+    state: &StateFiles,
+    dataset: &str,
+    name: &str,
+) -> Result<(), Refusal> {
+    create_snapshot(known_dataset(&state.durable(), dataset)?, dataset, name)?;
+    super::shadow::sync(state)
+}
+
 fn create_snapshot(kind: PoolKind, dataset: &str, name: &str) -> Result<(), Refusal> {
     match kind {
         PoolKind::Zfs => run(
@@ -476,6 +485,9 @@ pub fn tick(state: &StateFiles, now: i64) -> Value {
             }
         }
         for name in plan.destroy {
+            if crate::files::restoring(dataset, &name) {
+                continue;
+            }
             match destroy_snapshot(kind, dataset, &name) {
                 Ok(()) => removed.push(name),
                 Err(e) => errors.push(e.to_string()),

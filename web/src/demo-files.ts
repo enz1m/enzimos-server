@@ -20,12 +20,14 @@ const tree: Record<string, FileEntry[]> = {
   ],
 };
 
+const restore = { review: "1", missing: 12, changed: 3, equal: 1840, skipped: 0, kept: 0, issues: [], needed: 214_000_000, available: 1_900_000_000_000, fits: true, done: false, copied: 0 };
+
 /** The file API against the sample tree; `photo` is the image previews show. */
-export function demoFiles(photo: string): typeof files {
+export function demoFiles(photo: string, interrupted = false): typeof files {
   return {
     ...files,
     shares: async () => [
-      { name: "photos", level: "write", readOnly: false, snapshots: true },
+      { name: "photos", level: "write", readOnly: false, snapshots: true, interrupted: interrupted ? { snapshot: "before-cleanup", path: "" } : null },
       { name: "media", level: "read", readOnly: false, snapshots: true },
     ],
     list: async (share, path, snapshot) => ({
@@ -42,6 +44,10 @@ export function demoFiles(photo: string): typeof files {
       { name: "auto-weekly-20261214-0000", createdAt: now - 3 * day - 14 * 3600 },
       { name: "before-cleanup", createdAt: now - 9 * day },
     ],
+    restoreFolder: async (_share, _snapshot, _path, merge) => ({
+      restored: [],
+      merge: merge === "review" ? restore : { ...restore, done: true, copied: 14, kept: 1, issues: [{ path: "Holidays/tram.jpg", kept: true }] },
+    }),
     url: () => photo,
   };
 }

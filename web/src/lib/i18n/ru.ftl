@@ -1783,8 +1783,27 @@ files-restore-title = { $count ->
     [one]Восстановить «{ $name }»?
    *[other]Восстановить элементы { $count }?
 }
-files-restore-body = Они копируются обратно такими, какими они были на { $when }. Одноименные файлы теперь сохраняются; восстановленным копиям присваивается номер.
+files-restore-body = Они копируются обратно такими, какими они были на { $when }. Одноименные файлы теперь сохраняются; восстановленным копиям присваивается номер. Файлы также получат доступ, который был у них тогда, поэтому добавленные позже люди, возможно, не смогут их открыть.
 files-restore-confirm = Восстановить
+files-restore-folder = Восстановить эту папку
+files-restore-share = Восстановить всю общую папку
+files-restore-folder-title = Восстановить «{ $name }»?
+files-restore-folder-body = Файлы вернутся к состоянию на { $when }. Файлы, добавленные позже, останутся. Сначала текущее состояние папки сохраняется как более ранняя версия. Файлы также получат доступ, который был у них тогда, поэтому добавленные позже люди, возможно, не смогут их открыть.
+files-restore-checking = Сравнение файлов…
+files-restore-check-again = Сравнить снова
+files-restore-missing = Отсутствуют, будут возвращены
+files-restore-changed = Изменены, будут заменены
+files-restore-equal = Уже совпадают
+files-restore-skipped = Пропущены: ссылки и файлы, которые вы не можете изменять
+files-restore-kept = Изменены за это время, оставлены
+files-restore-space = Нужно { $needed }. Свободно { $free }.
+files-restore-no-space = Недостаточно места. Нужно { $needed }, свободно { $free }.
+files-restore-nothing = Восстанавливать нечего.
+files-restore-done-title = Восстановление завершено
+files-restore-interrupted = Восстановление было прервано.
+files-restore-continue = Продолжить
+files-restore-dismiss = Скрыть
+files-restore-version-gone = Этой более ранней версии больше нет.
 files-restored = { $count ->
     [one]Восстановлен
    *[other]{ $count } элементов восстановлено

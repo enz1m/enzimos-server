@@ -4,6 +4,7 @@
   // every step against the person's access to the share.
   import { onMount, untrack } from "svelte";
   import { ApiFailure, api as serverApi, files as liveFiles, keepAsking, type FileEntry, type FileListing, type FileShare, type FileSnapshot } from "../lib/api/client";
+  import RestoreFolder from "../lib/files/RestoreFolder.svelte";
   import { matchingEntries, selection, tooLarge } from "../lib/files/filter";
   import { shareTitle } from "../lib/files/names";
   import { dropped, picked, transfer } from "../lib/files/transfers";
@@ -367,6 +368,42 @@
     snapshotsOpen = false;
     load();
   }
+  // A whole folder or share.
+  let folderRestore = $state<{ share: string; name: string; path: string; snapshot: string; when: string } | null>(null);
+  function restoreFolder(from: FileSnapshot, at: string) {
+    folderRestore = { share, name: at.split("/").pop() || shareLabel(current, share), path: at, snapshot: from.name, when: when(from.createdAt) };
+  }
+  async function continueRestore() {
+    const [on, last] = [share, current?.interrupted];
+    if (!last) return;
+    try {
+      const from = (await api.snapshots(on)).find((s) => s.name === last.snapshot);
+      if (share !== on) return;
+      if (from) restoreFolder(from, last.path);
+      else showToast("error", t("files-restore-version-gone"));
+    } catch (e) {
+      showToast("error", describe(e));
+    }
+  }
+  async function dismissRestore() {
+    const last = current?.interrupted;
+    if (!last) return;
+    try {
+      await api.restoreFolder(share, last.snapshot, last.path, "dismiss");
+      await refreshShares();
+    } catch (e) {
+      showToast("error", describe(e));
+    }
+  }
+  async function refreshShares() {
+    const found = await api.shares().catch(() => null);
+    if (found && shares) shares = shares.map((s) => found.find((f) => f.name === s.name) ?? s);
+  }
+  async function folderRestored() {
+    await refreshShares();
+    snapshot = null;
+    await load();
+  }
   let timeZone = $state("");
   const when = (at: number) => new Date(at * 1000).toLocaleString(dateLocale(), { dateStyle: "medium", timeStyle: "short", ...(timeZone ? { timeZone } : {}) });
 
@@ -494,11 +531,23 @@
           <span class="readonly-tag">{t("files-read-only-tag")}</span>
         {/if}
       {:else if current?.snapshots}
+        {#if snapshot && (current.level === "write" || current.restore)}
+          {@const from = snapshot}
+          <Button icon="rotate-ccw" onclick={() => restoreFolder(from, path)}>{path ? t("files-restore-folder") : t("files-restore-share")}</Button>
+        {/if}
         <Button icon="history" onclick={chooseSnapshot}>{snapshot ? t("files-other-snapshot") : t("files-snapshots")}</Button>
       {/if}
     </div>
   </div>
 
+  {#if current?.interrupted && !folderRestore}
+    <div class="banner">
+      <Icon name="triangle-alert" size={16} />
+      <span>{t("files-restore-interrupted")}</span>
+      <Button variant="ghost" onclick={dismissRestore}>{t("files-restore-dismiss")}</Button>
+      <Button onclick={continueRestore}>{t("files-restore-continue")}</Button>
+    </div>
+  {/if}
   {#if snapshot}
     <div class="banner">
       <Icon name="history" size={16} />
@@ -639,6 +688,10 @@
     </Button>
   {/snippet}
 </Dialog>
+
+{#if folderRestore}
+  <RestoreFolder {api} {...folderRestore} ondone={folderRestored} onclose={() => (folderRestore = null)} />
+{/if}
 
 <Dialog bind:open={snapshotsOpen} title={t("files-snapshots-title", { share: shareLabel(current, share) })}>
   <p class="muted">{t("files-snapshots-hint")}</p>

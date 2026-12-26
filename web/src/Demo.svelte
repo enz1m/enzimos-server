@@ -437,7 +437,7 @@
       {#await pages.files()}
         <p role="status">{t("loading")}</p>
       {:then { default: Files }}
-        <Files api={demoFiles(screenshotUrl("immich", 0))} preview={initial === "files-preview" ? "preview" : initial === "files-snapshots" ? "snapshots" : initial === "files-delete" ? "delete" : undefined} />
+        <Files api={demoFiles(screenshotUrl("immich", 0), initial === "files-interrupted")} preview={initial === "files-preview" ? "preview" : initial === "files-snapshots" ? "snapshots" : initial === "files-delete" ? "delete" : undefined} />
       {:catch}
         <LoadError />
       {/await}

@@ -1734,8 +1734,27 @@ files-restore-title = { $count ->
     [one]「{ $name }」を復元しますか?
    *[other]{ $count } アイテムを復元しますか?
 }
-files-restore-body = これらは { $when } にあった状態でコピーされて戻されます。同じ名前のファイルは保持されるようになりました。復元されたコピーには番号が付けられます。
+files-restore-body = これらは { $when } にあった状態でコピーされて戻されます。同じ名前のファイルは保持されるようになりました。復元されたコピーには番号が付けられます。ファイルのアクセス権も当時のものに戻るため、後から追加された人は開けないことがあります。
 files-restore-confirm = 復元
+files-restore-folder = このフォルダーを復元
+files-restore-share = 共有全体を復元
+files-restore-folder-title = “{ $name }” を復元しますか？
+files-restore-folder-body = ファイルは { $when } の状態に戻ります。その後に追加されたファイルは残ります。先に、フォルダーの現在の状態が以前のバージョンとして保存されます。ファイルのアクセス権も当時のものに戻るため、後から追加された人は開けないことがあります。
+files-restore-checking = ファイルを比較中…
+files-restore-check-again = もう一度比較
+files-restore-missing = なくなっている（戻します）
+files-restore-changed = 変更されている（置き換えます）
+files-restore-equal = すでに同じ
+files-restore-skipped = 対象外：リンクと、変更できないファイル
+files-restore-kept = 途中で変更されたため残したもの
+files-restore-space = { $needed } 必要です。空きは { $free } です。
+files-restore-no-space = 空き容量が足りません。{ $needed } 必要ですが、空きは { $free } です。
+files-restore-nothing = 復元するものはありません。
+files-restore-done-title = 復元が完了しました
+files-restore-interrupted = 復元が中断されました。
+files-restore-continue = 続ける
+files-restore-dismiss = 閉じる
+files-restore-version-gone = その以前のバージョンはもうありません。
 files-restored = { $count ->
     [one]復元されました
    *[other]{ $count } アイテムが復元されました

@@ -149,13 +149,24 @@ fn errno(e: nix::errno::Errno) -> Refusal {
 
 /// Opens `path` (relative) beneath `dir`, never through a symlink.
 fn open_beneath(dir: &OwnedFd, path: &str, flags: i32, mode: u32) -> Result<OwnedFd, Refusal> {
+    open_relative(dir, path, flags, mode, nix::fcntl::ResolveFlag::empty())
+}
+
+fn open_relative(
+    dir: &OwnedFd,
+    path: &str,
+    flags: i32,
+    mode: u32,
+    extra: nix::fcntl::ResolveFlag,
+) -> Result<OwnedFd, Refusal> {
     use nix::fcntl::{OFlag, OpenHow, ResolveFlag};
     let path = if path.is_empty() { "." } else { path };
     let how = OpenHow::new()
         .flags(OFlag::from_bits_truncate(flags) | OFlag::O_CLOEXEC)
         .mode(Mode::from_bits_truncate(mode))
         .resolve(
-            ResolveFlag::RESOLVE_BENEATH
+            extra
+                | ResolveFlag::RESOLVE_BENEATH
                 | ResolveFlag::RESOLVE_NO_SYMLINKS
                 | ResolveFlag::RESOLVE_NO_MAGICLINKS,
         );
@@ -348,15 +359,32 @@ fn as_caller<T: Send>(
     p: &Place,
     action: impl FnOnce() -> Result<T, Refusal> + Send,
 ) -> Result<T, Refusal> {
+    run_as(owner(account)?, false, p, action)
+}
+
+/// Like `as_caller`, for work that gives files back to their former owners.
+fn as_restorer<T: Send>(
+    who: (u32, u32),
+    p: &Place,
+    action: impl FnOnce() -> Result<T, Refusal> + Send,
+) -> Result<T, Refusal> {
+    run_as(who, true, p, action)
+}
+
+fn run_as<T: Send>(
+    who: (u32, u32),
+    restorer: bool,
+    p: &Place,
+    action: impl FnOnce() -> Result<T, Refusal> + Send,
+) -> Result<T, Refusal> {
     // Imported disks have foreign ownership and a separate read-only policy.
     if p.share.imported() {
         return action();
     }
-    let who = owner(account)?;
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .spawn_scoped(scope, move || {
-                drop_privileges(who)?;
+                drop_privileges(who, restorer)?;
                 if let Some(live) = &p.live {
                     readable(live, &p.path)?;
                 }
@@ -368,15 +396,47 @@ fn as_caller<T: Send>(
     })
 }
 
-fn drop_privileges((uid, gid): (u32, u32)) -> Result<(), Refusal> {
-    use rustix::thread::{self, Gid, Uid};
+/// What `privileged` may use. Nothing of it applies outside that call.
+const RESTORER: rustix::thread::CapabilitySet = rustix::thread::CapabilitySet::CHOWN
+    .union(rustix::thread::CapabilitySet::FOWNER)
+    .union(rustix::thread::CapabilitySet::FSETID)
+    .union(rustix::thread::CapabilitySet::DAC_OVERRIDE);
+
+fn drop_privileges((uid, gid): (u32, u32), restorer: bool) -> Result<(), Refusal> {
+    use rustix::thread::{self, CapabilitySet, CapabilitySets, Gid, Uid};
     // The service's umask would take other editors' access to new files.
     nix::sched::unshare(nix::sched::CloneFlags::CLONE_FS).map_err(errno)?;
     nix::sys::stat::umask(Mode::empty());
-    thread::set_thread_groups(&[])
+    thread::set_keep_capabilities(restorer)
+        .and_then(|_| thread::set_thread_groups(&[]))
         .and_then(|_| thread::set_thread_gid(Gid::from_raw(gid)))
         .and_then(|_| thread::set_thread_uid(Uid::from_raw(uid)))
+        .and_then(|_| {
+            let empty = CapabilitySet::empty();
+            let permitted = thread::capabilities(None)?.permitted & RESTORER;
+            let sets = CapabilitySets {
+                effective: empty,
+                permitted,
+                inheritable: empty,
+            };
+            thread::set_capabilities(None, sets)
+        })
         .map_err(|e| io(e.into()))
+}
+
+/// Run one step on a private staged entry that its new owner alone could do.
+fn privileged<T>(step: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal> {
+    use rustix::thread::{capabilities, set_capabilities};
+    let before = capabilities(None).map_err(|e| io(e.into()))?;
+    let mut raised = before;
+    raised.effective |= before.permitted & RESTORER;
+    set_capabilities(None, raised).map_err(|e| io(e.into()))?;
+    let result = step();
+    // Nothing may go on with rights that were meant for one step.
+    if set_capabilities(None, before).is_err() {
+        std::process::abort();
+    }
+    result
 }
 
 fn readable(dir: &OwnedFd, path: &str) -> Result<Option<libc::stat>, Refusal> {
@@ -416,6 +476,7 @@ pub fn handle(
                 .map(|s| {
                     let snapshots = s.history.is_some() || snapshot_root(state, &s, "x").is_ok();
                     json!({
+                        "interrupted":restores::merge::interrupted(state,&s,params),
                         "name": s.name, "displayName": s.display_name, "pool": s.pool(), "level": s.level,
                         "readOnly": s.read_only, "snapshots": snapshots, "restore":restorable(&s,params["uid"].as_str().unwrap_or_default(),account)
                     })
@@ -465,10 +526,16 @@ pub fn handle(
                     action == "restore-cancel",
                 );
             }
+            if params["merge"] == "dismiss" {
+                return restores::merge::dismiss(state, account, param_str(params, "uid")?, &live);
+            }
             valid_name(param_str(params, "snapshot")?)?;
             let from = place(state, account, params, false)?;
             if from.share.source != live.share.source {
                 return Err(refuse("not-found", "share changed"));
+            }
+            if params.get("merge").is_some() {
+                return restores::start(state, account, params, live, from, vec![], true);
             }
             let paths = string_list(params, "paths")?
                 .into_iter()
@@ -596,7 +663,7 @@ fn mutate(
             for path in &paths {
                 let (parent, name) = parent_and_name(path)?;
                 let dir = open_beneath(&p.root, &parent, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
-                remove_tree(&dir, &name, false, ended)?;
+                remove_tree(&dir, &name, None, ended)?;
             }
             Ok(json!({ "deleted": paths.len() }))
         }
@@ -860,9 +927,15 @@ fn rename(from: &OwnedFd, old: &str, to: &OwnedFd, new: &str) -> Result<(), Refu
 
 /// Removes a file, a link or a whole folder, never following a link.
 fn remove(dir: &OwnedFd, name: &str) -> Result<(), Refusal> {
-    remove_tree(dir, name, false, &AtomicBool::new(false))
+    remove_tree(dir, name, None, &AtomicBool::new(false))
 }
-fn remove_tree(dir: &OwnedFd, name: &str, staged: bool, ended: &AtomicBool) -> Result<(), Refusal> {
+/// `staged` is the restore whose unfinished copy this is.
+fn remove_tree(
+    dir: &OwnedFd,
+    name: &str,
+    staged: Option<&restores::Job>,
+    ended: &AtomicBool,
+) -> Result<(), Refusal> {
     unless_ended(ended)?;
     let st = stat_at(dir, name)?;
     if is_dir(&st) {
@@ -872,9 +945,13 @@ fn remove_tree(dir: &OwnedFd, name: &str, staged: bool, ended: &AtomicBool) -> R
             libc::O_DIRECTORY | libc::O_RDONLY | libc::O_NOFOLLOW,
             0,
         )?;
-        if staged {
-            // A completed child may have already been sealed read-only.
-            nix::sys::stat::fchmod(&child, Mode::S_IRWXU).map_err(errno)?;
+        if let Some(job) = staged {
+            // A completed child may already belong to its former owner.
+            job.made_folder(&child)?;
+            privileged(|| {
+                nix::unistd::fchown(&child, Some(nix::unistd::geteuid()), None).map_err(errno)?;
+                nix::sys::stat::fchmod(&child, Mode::S_IRWXU).map_err(errno)
+            })?;
         }
         for entry in rustix::fs::Dir::read_from(&child).map_err(|e| io(e.into()))? {
             let entry = entry.map_err(|e| io(e.into()))?;
@@ -888,7 +965,7 @@ fn remove_tree(dir: &OwnedFd, name: &str, staged: bool, ended: &AtomicBool) -> R
         }
         unlink_at(dir, name, true)?;
     } else {
-        if !staged && is_file(&st) {
+        if staged.is_none() && is_file(&st) {
             readable(dir, name)?;
         }
         unlink_at(dir, name, false)?;
@@ -915,17 +992,39 @@ fn free_name(dir: &OwnedFd, name: &str) -> Result<String, Refusal> {
 }
 
 /// Opens the folders of `path` in the live share, making missing ones.
-fn ensure_dirs(root: &OwnedFd, source: &OwnedFd, path: &str) -> Result<OwnedFd, Refusal> {
+fn ensure_dirs(
+    root: &OwnedFd,
+    source: &OwnedFd,
+    path: &str,
+    job: &restores::Job,
+) -> Result<OwnedFd, Refusal> {
+    use restores::open_beneath;
     let mut dir = open_beneath(root, "", libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
     let mut original = open_beneath(source, "", libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
     for part in components(path)? {
         original = open_beneath(&original, part, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
         if let Err(Refusal("not-found", _)) = stat_at(&dir, part) {
-            mkdir_mode(&dir, part, fstat(&original)?.st_mode & 0o770)?;
+            make_dir(&dir, part, &original, job)?;
         }
         dir = open_beneath(&dir, part, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
     }
     Ok(dir)
+}
+
+/// An empty folder with the access of `original`. It appears complete.
+fn make_dir(
+    parent: &OwnedFd,
+    name: &str,
+    original: &OwnedFd,
+    job: &restores::Job,
+) -> Result<(), Refusal> {
+    publish(parent, name, job, |stage| {
+        let dir = job.new_folder(stage, "item")?;
+        let made = dir.id()?;
+        same_access(original, &dir)?;
+        nix::unistd::fsync(&dir.0).map_err(errno)?;
+        Ok(Some(made))
+    })
 }
 
 fn mkdir_mode(dir: &OwnedFd, name: &str, mode: u32) -> Result<(), Refusal> {
@@ -933,6 +1032,7 @@ fn mkdir_mode(dir: &OwnedFd, name: &str, mode: u32) -> Result<(), Refusal> {
 }
 
 mod restores;
+pub(crate) use restores::restoring;
 pub(crate) use restores::smart::cloud as smart_tree;
 pub use restores::smart::recover_staged_restores;
 pub(crate) mod smart_file;
@@ -943,7 +1043,7 @@ fn restore(
     who: (u32, u32),
     job: &restores::Job,
 ) -> Result<Value, Refusal> {
-    drop_privileges(who)?;
+    drop_privileges(who, true)?;
     restore_paths(job, |path| restore_one(&live, &from, path, job))
 }
 
@@ -974,73 +1074,235 @@ fn restore_one(
 ) -> Result<String, Refusal> {
     job.check()?;
     let (parent, name) = parent_and_name(path)?;
-    let source_dir = open_beneath(&from.root, &parent, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
-    let st = stat_at(&source_dir, &name)?;
+    let way = restores::Way::new(&live.root, &from.root, &parent)?;
+    let st = stat_at(&way.source, &name)?;
     if !is_file(&st) && !is_dir(&st) {
         return Err(refuse(
             "request-invalid",
             "only files and folders can be restored",
         ));
     }
-    let target_dir = ensure_dirs(&live.root, &from.root, &parent)?;
-    let free = free_name(&target_dir, &name)?;
-    let existing = readable(&target_dir, &name)?
-        .filter(is_dir)
-        .map(|_| open_beneath(&target_dir, &name, libc::O_DIRECTORY | libc::O_RDONLY, 0))
-        .transpose()?;
-    publish(&target_dir, &free, |stage| {
-        copy(&source_dir, &name, stage, "item", job, existing.as_ref(), 0)?;
-        job.check()
+    let Some((top, _)) = way.missing.first() else {
+        let free = free_name(&way.parent, &name)?;
+        let existing = readable(&way.parent, &name)?
+            .filter(is_dir)
+            .map(|_| open_beneath(&way.parent, &name, libc::O_DIRECTORY | libc::O_RDONLY, 0))
+            .transpose()?;
+        publish(&way.parent, &free, job, |stage| {
+            copy(&way.source, &name, stage, "item", job, existing.as_ref(), 0)
+        })?;
+        return Ok(if parent.is_empty() {
+            free
+        } else {
+            format!("{parent}/{free}")
+        });
+    };
+    publish(&way.parent, top, job, |stage| {
+        let mut folders: Vec<New> = Vec::new();
+        for (part, _) in &way.missing {
+            folders.push(match folders.last() {
+                Some(above) => job.new_folder(above, part)?,
+                None => job.new_folder(stage, "item")?,
+            });
+        }
+        let made = folders[0].id()?;
+        let inside = &folders[folders.len() - 1];
+        copy(&way.source, &name, inside, &name, job, None, 0)?;
+        // Their owner may not let this person write into them.
+        for (dir, (_, original)) in folders.iter().zip(&way.missing).rev() {
+            same_access(original, dir)?;
+            nix::unistd::fsync(&dir.0).map_err(errno)?;
+        }
+        Ok(Some(made))
     })?;
-    Ok(if parent.is_empty() {
-        free
-    } else {
-        format!("{parent}/{free}")
+    Ok(path.to_owned())
+}
+
+/// Device and inode.
+type Id = (u64, u64);
+
+fn id(st: &libc::stat) -> Id {
+    (st.st_dev, st.st_ino)
+}
+
+/// An entry this thread has just created and still owns, reached only through
+/// the descriptor from then.
+struct New(OwnedFd);
+
+impl std::ops::Deref for New {
+    type Target = OwnedFd;
+    fn deref(&self) -> &OwnedFd {
+        &self.0
+    }
+}
+
+impl New {
+    fn folder(parent: &OwnedFd, name: &str, mode: u32) -> Result<Self, Refusal> {
+        mkdir_mode(parent, name, mode)?;
+        let dir = Self(restores::open_beneath(
+            parent,
+            name,
+            libc::O_DIRECTORY | libc::O_RDONLY | libc::O_NOFOLLOW,
+            0,
+        )?);
+        dir.own()?;
+        empty(&dir)?;
+        Ok(dir)
+    }
+
+    fn file(parent: &OwnedFd, name: &str, mode: u32) -> Result<Self, Refusal> {
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
+        restores::open_beneath(parent, name, flags, mode).map(Self)
+    }
+
+    fn id(&self) -> Result<Id, Refusal> {
+        Ok(id(&fstat(self)?))
+    }
+
+    fn own(&self) -> Result<(), Refusal> {
+        if fstat(self)?.st_uid != nix::unistd::geteuid().as_raw() {
+            return Err(swapped());
+        }
+        Ok(())
+    }
+}
+
+fn swapped() -> Refusal {
+    refuse(
+        "request-invalid",
+        "The restored copy was changed by someone else",
+    )
+}
+
+fn empty(dir: &OwnedFd) -> Result<(), Refusal> {
+    for entry in rustix::fs::Dir::read_from(dir).map_err(|e| io(e.into()))? {
+        let entry = entry.map_err(|e| io(e.into()))?;
+        if !matches!(entry.file_name().to_bytes(), b"." | b"..") {
+            return Err(swapped());
+        }
+    }
+    Ok(())
+}
+
+fn stage_name() -> Result<String, Refusal> {
+    let mut nonce = [0; 16];
+    getrandom(&mut nonce)?;
+    Ok(format!("{STAGE}{}", data_encoding::HEXLOWER.encode(&nonce)))
+}
+
+/// Make a folder beside the destination that only the service can enter. The
+/// person restoring works in a second one inside it, so nobody can exchange
+/// what is given owners there.
+fn enclose(parent: &OwnedFd, temp: &str) -> Result<OwnedFd, Refusal> {
+    use rustix::thread::{CapabilitySet, capabilities};
+    let outer = New::folder(parent, temp, 0o700)?;
+    privileged(|| {
+        let now = capabilities(None).map_err(|e| io(e.into()))?;
+        if now.effective.contains(CapabilitySet::CHOWN) {
+            nix::unistd::fchown(&outer.0, Some(nix::unistd::Uid::from_raw(0)), None)
+                .map_err(errno)?;
+        }
+        if fstat(&outer)?.st_mode & 0o077 != 0 {
+            return Err(swapped());
+        }
+        empty(&outer)
+    })
+    .inspect_err(|_| {
+        let _ = close(parent, temp, &outer);
+    })?;
+    Ok(outer.0)
+}
+
+/// The folder inside an enclosed one.
+const WORK: &str = "work";
+
+/// Remove an enclosed folder that has nothing left in it.
+fn close(parent: &OwnedFd, temp: &str, outer: &OwnedFd) -> Result<(), Refusal> {
+    privileged(|| {
+        match unlink_at(outer, WORK, true) {
+            Ok(()) | Err(Refusal("not-found", _)) => (),
+            Err(e) => return Err(e),
+        }
+        // A writer can rename it in the live directory.
+        if stat_at(parent, temp).ok().map(|st| id(&st)) == Some(id(&fstat(outer)?)) {
+            unlink_at(parent, temp, true)?;
+        }
+        Ok(())
     })
 }
 
-// A private staging directory also keeps inherited default ACLs on the destination.
-// Never chmod a finished file to a broader mask than creation allowed.
+/// Only what was made here may leave the working folder.
+fn still(stage: &OwnedFd, item: &str, made: Option<Id>) -> Result<(), Refusal> {
+    if made.is_none() || made != Some(id(&stat_at(stage, item)?)) {
+        return Err(swapped());
+    }
+    Ok(())
+}
+
+// Keep the staged tree private until its contents and access lists are ready.
 fn publish(
     dir: &OwnedFd,
     name: &str,
-    write: impl FnOnce(&OwnedFd) -> Result<(), Refusal>,
+    job: &restores::Job,
+    write: impl FnOnce(&OwnedFd) -> Result<Option<Id>, Refusal>,
 ) -> Result<(), Refusal> {
-    let mut nonce = [0; 16];
-    getrandom(&mut nonce)?;
-    let temp = format!("{STAGE}{}", data_encoding::HEXLOWER.encode(&nonce));
-    mkdir_mode(dir, &temp, 0o700)?;
-    let stage = open_beneath(dir, &temp, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
-    let st = fstat(&stage)?;
-    if st.st_uid != nix::unistd::geteuid().as_raw() || st.st_mode & 0o077 != 0 {
-        return Err(refuse(
-            "request-invalid",
-            "staging directory is not private",
-        ));
-    }
+    let temp = stage_name()?;
+    let outer = enclose(dir, &temp)?;
     let result = (|| {
-        write(&stage)?;
-        nix::unistd::fsync(&stage).map_err(errno)?;
-        rename(&stage, "item", dir, name)
+        let stage = privileged(|| New::folder(&outer, WORK, 0o700))?;
+        let result = (|| {
+            let made = write(&stage)?;
+            job.check()?;
+            nix::unistd::fsync(&stage.0).map_err(errno)?;
+            still(&stage, "item", made)?;
+            // Moving a folder needs write access to the folder itself.
+            privileged(|| rename(&stage, "item", dir, name))
+        })();
+        if result.is_err() && stat_at(&stage, "item").is_ok() {
+            remove_tree(&stage, "item", Some(job), &AtomicBool::new(false))?;
+        }
+        result
     })();
-    // A writer can rename a sibling in the live directory. Clean up only
-    // through the pinned private directory, never recurse via its public name.
-    if result.is_err() && stat_at(&stage, "item").is_ok() {
-        remove_tree(&stage, "item", true, &AtomicBool::new(false))?;
-    }
-    if stat_at(dir, &temp).is_ok_and(|v| v.st_dev == st.st_dev && v.st_ino == st.st_ino) {
-        unlink_at(dir, &temp, true)?;
-    }
-    result?;
+    let closed = close(dir, &temp, &outer);
+    result.and(closed)?;
     nix::unistd::fsync(dir).map_err(errno)
+}
+
+/// Take owner, group, mode and access lists from the earlier version. A file
+/// gets them before its first byte, a folder before others can reach it.
+fn same_access(from: &impl std::os::fd::AsFd, to: &New) -> Result<(), Refusal> {
+    use rustix::{fs, io::Errno};
+    to.own()?;
+    let to = &to.0;
+    let st = fs::fstat(from).map_err(|e| io(e.into()))?;
+    let dir = is_dir(&fstat(to)?);
+    privileged(|| {
+        nix::unistd::fchown(to, Some(st.st_uid.into()), Some(st.st_gid.into())).map_err(errno)?;
+        let mut buf = vec![0; 65536];
+        for list in ["system.posix_acl_access", "system.posix_acl_default"] {
+            if list.ends_with("default") && !dir {
+                continue;
+            }
+            match fs::fgetxattr(from, list, &mut buf[..]) {
+                Ok(n) => fs::fsetxattr(to, list, &buf[..n], fs::XattrFlags::empty()),
+                // Drop what the parent folder passed on.
+                Err(Errno::NODATA | Errno::NOTSUP) => match fs::fremovexattr(to, list) {
+                    Err(Errno::NODATA | Errno::NOTSUP) => Ok(()),
+                    result => result,
+                },
+                Err(e) => Err(e),
+            }
+            .map_err(|e| io(e.into()))?;
+        }
+        let bits = if dir { 0o7777 } else { 0o777 };
+        nix::sys::stat::fchmod(to, Mode::from_bits_truncate(st.st_mode & bits)).map_err(errno)
+    })
 }
 
 /// Photo libraries and sync tools sort by a file's own date.
 fn keep_date(from: &std::fs::File, to: &std::fs::File) -> Result<(), Refusal> {
-    from.metadata()
-        .and_then(|m| m.modified())
-        .and_then(|date| to.set_modified(date))
-        .map_err(io)
+    let date = from.metadata().and_then(|m| m.modified()).map_err(io)?;
+    privileged(|| to.set_modified(date).map_err(io))
 }
 
 fn copy(
@@ -1051,7 +1313,7 @@ fn copy(
     job: &restores::Job,
     existing: Option<&OwnedFd>,
     depth: usize,
-) -> Result<(), Refusal> {
+) -> Result<Option<Id>, Refusal> {
     if depth > 128 {
         return Err(refuse("request-invalid", "folder nesting too deep"));
     }
@@ -1065,9 +1327,8 @@ fn copy(
             libc::O_DIRECTORY | libc::O_RDONLY | libc::O_NOFOLLOW,
             0,
         )?;
-        mkdir_mode(to, as_name, 0o700 | (st.st_mode & 0o070))?;
-        let target = open_beneath(to, as_name, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
-
+        let target = job.new_folder(to, as_name)?;
+        let made = target.id()?;
         for entry in rustix::fs::Dir::read_from(&source).map_err(|e| io(e.into()))? {
             let entry = entry.map_err(|e| io(e.into()))?;
             let inner = entry
@@ -1098,9 +1359,9 @@ fn copy(
                 depth + 1,
             )?;
         }
-        let mode = fstat(&target)?.st_mode & st.st_mode & 0o770;
-        nix::sys::stat::fchmod(&target, Mode::from_bits_truncate(mode)).map_err(errno)?;
-        nix::unistd::fsync(&target).map_err(errno)?;
+        same_access(&source, &target)?;
+        nix::unistd::fsync(&target.0).map_err(errno)?;
+        Ok(Some(made))
     } else if is_file(&st) {
         let mut source = std::fs::File::from(open_beneath(
             from,
@@ -1108,13 +1369,10 @@ fn copy(
             libc::O_RDONLY | libc::O_NOFOLLOW,
             0,
         )?);
-        let fd = open_beneath(
-            to,
-            as_name,
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
-            st.st_mode & 0o660,
-        )?;
-        let mut target = std::fs::File::from(fd);
+        let file = New::file(to, as_name, 0o600)?;
+        let made = file.id()?;
+        same_access(&source, &file)?;
+        let mut target = std::fs::File::from(file.0);
         use std::io::{Read, Write};
         let mut buffer = vec![0; 1024 * 1024];
         loop {
@@ -1128,9 +1386,11 @@ fn copy(
         keep_date(&source, &target)?;
         target.sync_all().map_err(io)?;
         job.copied();
+        Ok(Some(made))
+    } else {
+        // Links and devices are not restored.
+        Ok(None)
     }
-    // Links and devices are not restored.
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1174,7 +1434,7 @@ mod tests {
         std::fs::write(dir.path().join("a/b/f"), "x").unwrap();
         std::os::unix::fs::symlink(outside.path(), dir.path().join("a/link")).unwrap();
         let root = open_root(dir.path().to_str().unwrap()).unwrap();
-        assert!(remove_tree(&root, "a", false, &AtomicBool::new(true)).is_err());
+        assert!(remove_tree(&root, "a", None, &AtomicBool::new(true)).is_err());
         assert!(dir.path().join("a/b/f").exists());
         remove(&root, "a").unwrap();
         assert!(!dir.path().join("a").exists());
@@ -1186,19 +1446,46 @@ mod tests {
         let dir = temp();
         let root = open_root(dir.path().to_str().unwrap()).unwrap();
         for race in [false, true] {
-            let result = publish(&root, "item", |stage| {
-                let fd = open_beneath(stage, "item", libc::O_CREAT | libc::O_WRONLY, 0o600)?;
-                nix::unistd::write(&fd, b"partial").unwrap();
+            let result = publish(&root, "item", &restores::Job::default(), |stage| {
+                let fd = New::file(stage, "item", 0o600)?;
+                nix::unistd::write(&fd.0, b"partial").unwrap();
                 if !race {
                     return Err(refuse("command-failed", "interrupted"));
                 }
                 std::fs::write(dir.path().join("item"), "winner").unwrap();
-                Ok(())
+                fd.id().map(Some)
             });
             assert!(result.is_err());
             assert_eq!(dir.path().read_dir().unwrap().count(), usize::from(race));
         }
         assert_eq!(std::fs::read(dir.path().join("item")).unwrap(), b"winner");
+    }
+
+    #[test]
+    fn a_folder_swapped_in_is_neither_moved_out_nor_removed() {
+        for cancelled in [false, true] {
+            let dir = temp();
+            let root = open_root(dir.path().to_str().unwrap()).unwrap();
+            std::fs::create_dir(dir.path().join("other")).unwrap();
+            std::fs::write(dir.path().join("other/file"), "keep").unwrap();
+            let job = restores::Job::default();
+            let result = publish(&root, "restored", &job, |stage| {
+                let made = job.new_folder(stage, "item")?.id()?;
+                rename(stage, "item", &root, "aside")?;
+                rename(&root, "other", stage, "item")?;
+                if cancelled {
+                    return Err(refuse("request-invalid", "cancelled"));
+                }
+                Ok(Some(made))
+            });
+            assert!(result.is_err());
+            assert!(!dir.path().join("restored").exists());
+            let work = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().path().join(WORK).join("item/file"))
+                .find(|p| p.exists());
+            assert_eq!(std::fs::read(work.unwrap()).unwrap(), b"keep");
+        }
     }
 
     #[test]

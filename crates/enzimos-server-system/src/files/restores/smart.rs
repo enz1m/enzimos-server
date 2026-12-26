@@ -1,5 +1,6 @@
 //! Build one selected item, including any missing parents, in a private
-//! sibling directory. The only visible change is a no-replace rename.
+//! sibling directory. The only visible change is a rename, which replaces a
+//! file only in a reviewed merge.
 use super::*;
 use crate::storage::smart_pools::writers::admission::MAX_PAYLOAD;
 use std::fs::File;
@@ -11,6 +12,8 @@ pub use cleanup::recover_staged_restores;
 
 // One bounded step or stream part per command reserved by Request::restore.
 const BATCH: usize = 32;
+/// Files one turn may publish or drop beside removing their stage.
+pub(super) const FILES: usize = BATCH - 2;
 const DIR: i32 = libc::O_DIRECTORY | libc::O_RDONLY;
 
 pub(super) fn restore(
@@ -31,33 +34,30 @@ pub(super) fn restore(
             relative: path,
             cancelled: job.cancelled.clone(),
         };
-        let mut item = as_caller(account, from, || Item::new(path, &live.root, &from.root))?;
-        let mut journal = item.tree.journal(&target, state)?;
-        let result = target.editor(
-            |root, ()| {
-                if smart_file::identity(&root)? != smart_file::identity(&live.root)? {
-                    return Err(changed());
-                }
-                item.step(&root, job)
-            },
-            |turn| {
-                let mut publish = false;
-                loop {
-                    job.check()?;
-                    match turn((), publish)? {
-                        Progress::Created(ino) => {
-                            journal.created(ino)?;
-                        }
-                        Progress::More(ready) => publish = ready,
-                        Progress::Published(path) => return Ok(path),
-                    }
-                }
-            },
-        );
-        drop(item);
-        journal.finish(result.is_ok());
-        result
+        let item = as_caller(account, from, || Item::new(path, &live.root, &from.root))?;
+        item.publish(live, &target, job, state)
+            .map(|(path, _)| path)
     })
+}
+
+/// Bring reviewed files of one folder back. Returns those that were changed
+/// at the last moment and stay as they are.
+pub(super) fn replace(
+    live: &Place,
+    from: &Place,
+    target: &smart_file::Target<'_>,
+    files: Vec<merge::File>,
+    job: &Job,
+    state: &StateFiles,
+) -> Result<Vec<String>, Refusal> {
+    let mut item = as_caller(target.account, from, || {
+        Item::new(target.relative, &live.root, &from.root)
+    })?;
+    if !item.missing.is_empty() {
+        return Err(merge::changed());
+    }
+    item.files = files;
+    item.publish(live, target, job, state).map(|(_, kept)| kept)
 }
 
 fn changed() -> Refusal {
@@ -94,18 +94,21 @@ struct Stage {
     ancestor: String,
     parent: OwnedFd,
     temp: String,
+    /// Belongs to the service. `stage` is the folder inside.
+    outer: Option<OwnedFd>,
     stage: Option<OwnedFd>,
+    item: Option<Id>,
     log: Option<File>,
 }
 impl Stage {
     fn new(ancestor: String, parent: OwnedFd) -> Result<Self, Refusal> {
-        let mut nonce = [0; 16];
-        getrandom(&mut nonce)?;
         Ok(Self {
             ancestor,
             parent,
-            temp: format!("{STAGE}{}", data_encoding::HEXLOWER.encode(&nonce)),
+            temp: stage_name()?,
+            outer: None,
             stage: None,
+            item: None,
             log: None,
         })
     }
@@ -127,77 +130,102 @@ impl Stage {
         if smart_file::identity(&parent)? != smart_file::identity(&self.parent)? {
             return Err(changed());
         }
-        let Some(stage) = &self.stage else {
-            mkdir_mode(&parent, &self.temp, 0o700)?;
-            let dir = open_beneath(&parent, &self.temp, DIR, 0)?;
-            let info = cleanup::private(&dir)?;
+        let Some(outer) = &self.outer else {
+            let outer = enclose(&parent, &self.temp)?;
+            let inode = fstat(&outer)?.st_ino;
             nix::unistd::fsync(&parent).map_err(errno)?;
-            self.stage = Some(dir);
-            return Ok(Some(info.st_ino));
+            self.outer = Some(outer);
+            return Ok(Some(inode));
         };
-        let current = open_beneath(&parent, &self.temp, DIR, 0)?;
-        if smart_file::identity(stage)? != smart_file::identity(&current)? {
+        if id(&stat_at(&parent, &self.temp)?) != id(&fstat(outer)?) {
             return Err(changed());
         }
-        cleanup::private(stage)?;
+        if self.stage.is_none() {
+            let log = self.log.as_mut().ok_or_else(changed)?;
+            let stage = privileged(|| cleanup::create(log, outer, WORK, true, 0o700))?;
+            self.stage = Some(stage.0);
+        }
         Ok(None)
     }
 
     fn publish(&self, top: &str, job: &Job) -> Result<(), Refusal> {
         let stage = self.stage.as_ref().ok_or_else(changed)?;
-        let parent = &self.parent;
         nix::unistd::fsync(stage).map_err(errno)?;
         job.check()?;
-        rename(stage, "item", parent, top)?;
-        unlink_at(parent, &self.temp, true)?;
-        nix::unistd::fsync(parent).map_err(errno)?;
-        Ok(())
+        still(stage, "item", self.item)?;
+        privileged(|| rename(stage, "item", &self.parent, top))?;
+        self.close()
+    }
+
+    fn close(&self) -> Result<(), Refusal> {
+        let outer = self.outer.as_ref().ok_or_else(changed)?;
+        close(&self.parent, &self.temp, outer)?;
+        nix::unistd::fsync(&self.parent).map_err(errno)
     }
 }
 
 struct Item {
     path: String,
     tree: Stage,
-    missing: Vec<(String, u32)>,
+    missing: Vec<(String, OwnedFd)>,
     source: OwnedFd,
     name: String,
     stack: Vec<Work>,
     ready: bool,
+    /// A merge brings several files back at once, staged by position.
+    files: Vec<merge::File>,
+    kept: Vec<String>,
 }
 
 impl Item {
+    fn publish(
+        mut self,
+        live: &Place,
+        target: &smart_file::Target<'_>,
+        job: &Job,
+        state: &StateFiles,
+    ) -> Result<(String, Vec<String>), Refusal> {
+        let mut journal = self.tree.journal(target, state)?;
+        let result = target.editor(
+            |root, ()| {
+                if smart_file::identity(&root)? != smart_file::identity(&live.root)? {
+                    return Err(changed());
+                }
+                self.step(&root, job)
+            },
+            |turn| {
+                let mut publish = false;
+                loop {
+                    job.check()?;
+                    match turn((), publish)? {
+                        Progress::Created(ino) => {
+                            journal.created(ino)?;
+                        }
+                        Progress::More(ready) => publish = ready,
+                        Progress::Published(path) => return Ok(path),
+                    }
+                }
+            },
+        );
+        let kept = std::mem::take(&mut self.kept);
+        drop(self);
+        journal.finish(result.is_ok());
+        result.map(|path| (path, kept))
+    }
+
     fn new(path: &str, live: &OwnedFd, snapshot: &OwnedFd) -> Result<Self, Refusal> {
         let (prefix, name) = parent_and_name(path)?;
-        let mut parent = open_beneath(live, "", DIR, 0)?;
-        let mut source = open_beneath(snapshot, "", DIR, 0)?;
-        let mut existing = Vec::new();
-        let mut missing = Vec::new();
-        for part in components(&prefix)? {
-            source = open_beneath(&source, part, DIR, 0)?;
-            if missing.is_empty() {
-                match open_beneath(&parent, part, DIR, 0) {
-                    Ok(dir) => {
-                        parent = dir;
-                        existing.push(part);
-                        continue;
-                    }
-                    Err(Refusal("not-found", _)) => (),
-                    Err(e) => return Err(e),
-                }
-            }
-            missing.push((part.to_owned(), fstat(&source)?.st_mode));
-        }
-        if missing.len() > 128 {
-            return Err(refuse("request-invalid", "folder nesting too deep"));
-        }
+        let way = Way::new(live, snapshot, &prefix)?;
         Ok(Self {
             path: path.to_owned(),
-            tree: Stage::new(existing.join("/"), parent)?,
-            missing,
-            source,
+            tree: Stage::new(way.existing, way.parent)?,
+            missing: way.missing,
+            source: way.source,
             name,
             stack: Vec::new(),
             ready: false,
+            files: Vec::new(),
+            kept: Vec::new(),
         })
     }
 
@@ -208,6 +236,26 @@ impl Item {
         }
         let parent = &self.tree.parent;
         let stage = self.tree.stage.as_ref().ok_or_else(changed)?;
+        if self.ready && !self.files.is_empty() {
+            nix::unistd::fsync(stage).map_err(errno)?;
+            for (i, file) in self.files.iter().enumerate() {
+                job.check()?;
+                let item = i.to_string();
+                match file
+                    .guard
+                    .publish(stage, (&item, file.made), parent, &file.name)
+                {
+                    Ok(()) => (),
+                    Err(e) if e.0 == merge::CHANGED => {
+                        unlink_at(stage, &item, false)?;
+                        self.kept.push(file.name.clone());
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            self.tree.close()?;
+            return Ok(Progress::Published(self.path.clone()));
+        }
         if self.ready {
             let (top, restored) = if let Some((top, _)) = self.missing.first() {
                 (top.clone(), self.path.clone())
@@ -224,7 +272,9 @@ impl Item {
             self.tree.publish(&top, job)?;
             return Ok(Progress::Published(restored));
         }
-        if self.stack.is_empty() {
+        if self.stack.is_empty() && !self.files.is_empty() {
+            self.stack.extend((0..self.files.len()).map(Work::File));
+        } else if self.stack.is_empty() {
             self.stack.push(Work::Begin {
                 out: stage.try_clone().map_err(io)?,
                 index: 0,
@@ -238,6 +288,20 @@ impl Item {
                 break;
             };
             match work {
+                Work::File(i) => {
+                    let file = start(
+                        &self.source,
+                        &self.files[i].name,
+                        stage,
+                        &i.to_string(),
+                        None,
+                        job,
+                        log,
+                    )?;
+                    let file = file.ok_or_else(merge::changed)?;
+                    self.files[i].made = file.made()?;
+                    self.stack.push(file);
+                }
                 Work::Begin { out, index } => {
                     let dest = if index == 0 {
                         "item"
@@ -246,25 +310,28 @@ impl Item {
                     } else {
                         &self.missing[index].0
                     };
-                    if let Some((_, mode)) = self.missing.get(index) {
-                        let child = create_dir(&out, dest, *mode, log)?;
+                    if let Some((_, original)) = self.missing.get(index) {
+                        let child = create_dir(&out, dest, 0o700, log)?;
+                        if index == 0 {
+                            self.tree.item = Some(child.id()?);
+                        }
+                        let out = child.try_clone().map_err(io)?;
                         self.stack
-                            .push(Work::Seal(child.try_clone().map_err(io)?, *mode));
+                            .push(Work::Seal(child, original.try_clone().map_err(io)?));
                         self.stack.push(Work::Begin {
-                            out: child,
+                            out,
                             index: index + 1,
                         });
                     } else {
                         let existing = self.missing.is_empty().then_some(parent);
-                        self.stack.push(
-                            start(&self.source, &self.name, &out, dest, existing, job, log)?
-                                .ok_or_else(|| {
-                                    refuse(
-                                        "request-invalid",
-                                        "only files and folders can be restored",
-                                    )
-                                })?,
-                        );
+                        let work = start(&self.source, &self.name, &out, dest, existing, job, log)?
+                            .ok_or_else(|| {
+                                refuse("request-invalid", "only files and folders can be restored")
+                            })?;
+                        if index == 0 {
+                            self.tree.item = work.made()?;
+                        }
+                        self.stack.push(work);
                     }
                 }
                 Work::Visit {
@@ -272,10 +339,9 @@ impl Item {
                     mut entries,
                     out,
                     existing,
-                    mode,
                 } => {
                     let Some(entry) = entries.next() else {
-                        self.stack.push(Work::Seal(out, mode));
+                        self.stack.push(Work::Seal(out, source));
                         continue;
                     };
                     let entry = entry.map_err(|e| io(e.into()))?;
@@ -297,7 +363,6 @@ impl Item {
                         entries,
                         out,
                         existing,
-                        mode,
                     });
                     if let Some(child) = child {
                         if self.stack.len() > 128 {
@@ -306,10 +371,7 @@ impl Item {
                         self.stack.push(child);
                     }
                 }
-                Work::Seal(dir, mode) => {
-                    let mask = fstat(&dir)?.st_mode & mode & 0o770;
-                    nix::sys::stat::fchmod(&dir, Mode::from_bits_truncate(mask)).map_err(errno)?;
-                }
+                Work::Seal(dir, original) => same_access(&original, &dir)?,
                 Work::Copy {
                     mut source,
                     mut output,
@@ -347,6 +409,7 @@ impl Item {
 }
 
 enum Work {
+    File(usize),
     Begin {
         out: OwnedFd,
         index: usize,
@@ -354,11 +417,11 @@ enum Work {
     Visit {
         source: OwnedFd,
         entries: rustix::fs::Dir,
-        out: OwnedFd,
+        out: New,
         existing: Option<OwnedFd>,
-        mode: u32,
     },
-    Seal(OwnedFd, u32),
+    /// A finished folder and its earlier version.
+    Seal(New, OwnedFd),
     Copy {
         source: File,
         output: File,
@@ -366,7 +429,22 @@ enum Work {
     },
 }
 
-fn create_dir(parent: &OwnedFd, name: &str, mode: u32, log: &mut File) -> Result<OwnedFd, Refusal> {
+impl Work {
+    /// The entry this work has just created.
+    fn made(&self) -> Result<Option<Id>, Refusal> {
+        use std::os::unix::fs::MetadataExt;
+        Ok(match self {
+            Work::Visit { out, .. } | Work::Seal(out, _) => Some(out.id()?),
+            Work::Copy { output, .. } => {
+                let info = output.metadata().map_err(io)?;
+                Some((info.dev(), info.ino()))
+            }
+            Work::File(_) | Work::Begin { .. } => None,
+        })
+    }
+}
+
+fn create_dir(parent: &OwnedFd, name: &str, mode: u32, log: &mut File) -> Result<New, Refusal> {
     cleanup::create(log, parent, name, true, 0o700 | (mode & 0o070))
 }
 
@@ -385,10 +463,11 @@ fn start(
         let size = st.st_size as u64;
         job.admit(out, size)?;
         let source = open_beneath(from, name, libc::O_RDONLY | libc::O_NOFOLLOW, 0)?;
-        let fd = cleanup::create(log, out, dest, false, st.st_mode & 0o660)?;
+        let fd = cleanup::create(log, out, dest, false, 0o600)?;
+        same_access(&source, &fd)?;
         Ok(Some(Work::Copy {
             source: source.into(),
-            output: fd.into(),
+            output: fd.0.into(),
             left: size,
         }))
     } else if is_dir(&st) {
@@ -402,9 +481,8 @@ fn start(
         Ok(Some(Work::Visit {
             source,
             entries,
-            out: create_dir(out, dest, st.st_mode, log)?,
+            out: create_dir(out, dest, 0o700, log)?,
             existing,
-            mode: st.st_mode,
         }))
     } else {
         Ok(None)

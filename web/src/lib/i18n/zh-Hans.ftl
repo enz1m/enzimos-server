@@ -1734,8 +1734,27 @@ files-restore-title = { $count ->
     [one]恢复“{ $name }”？
    *[other]恢复 { $count } 项目？
 }
-files-restore-body = 它们被复制回 { $when } 上。现在保留同名文件；恢复的副本有一个编号。
+files-restore-body = 它们被复制回 { $when } 上。现在保留同名文件；恢复的副本有一个编号。文件的访问权限也会恢复为当时的设置，因此之后添加的人可能无法打开它们。
 files-restore-confirm = 恢复
+files-restore-folder = 恢复此文件夹
+files-restore-share = 恢复整个共享
+files-restore-folder-title = 恢复“{ $name }”？
+files-restore-folder-body = 文件将恢复为 { $when } 时的样子。之后添加的文件会保留。恢复前，文件夹的当前状态会先保存为一个早期版本。文件的访问权限也会恢复为当时的设置，因此之后添加的人可能无法打开它们。
+files-restore-checking = 正在比较文件…
+files-restore-check-again = 重新比较
+files-restore-missing = 缺少，将恢复
+files-restore-changed = 已更改，将被替换
+files-restore-equal = 已经相同
+files-restore-skipped = 未包含：链接和您无法更改的文件
+files-restore-kept = 期间已更改，予以保留
+files-restore-space = 需要 { $needed }。可用 { $free }。
+files-restore-no-space = 空间不足。需要 { $needed }，可用 { $free }。
+files-restore-nothing = 没有需要恢复的内容。
+files-restore-done-title = 恢复完成
+files-restore-interrupted = 恢复已中断。
+files-restore-continue = 继续
+files-restore-dismiss = 关闭
+files-restore-version-gone = 该早期版本已不存在。
 files-restored = { $count ->
     [one]已恢复
    *[other]{ $count } 项目已恢复

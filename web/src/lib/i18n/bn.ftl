@@ -1745,8 +1745,27 @@ files-restore-title = { $count ->
     [one]"{ $name }" পুনরুদ্ধার করবেন?
    *[other]{ $count } আইটেম পুনরুদ্ধার করবেন?
 }
-files-restore-body = সেগুলি { $when }-এ ছিল সেভাবে আবার কপি করা হয়েছে৷ এখন একই নামের ফাইল রাখা হয়; পুনরুদ্ধার করা অনুলিপি একটি নম্বর পায়।
+files-restore-body = সেগুলি { $when }-এ ছিল সেভাবে আবার কপি করা হয়েছে৷ এখন একই নামের ফাইল রাখা হয়; পুনরুদ্ধার করা অনুলিপি একটি নম্বর পায়। ফাইলগুলি তখনকার অ্যাক্সেসও ফিরে পায়, তাই পরে যোগ করা ব্যক্তিরা হয়তো সেগুলি খুলতে পারবেন না।
 files-restore-confirm = পুনরুদ্ধার করুন
+files-restore-folder = এই ফোল্ডারটি পুনরুদ্ধার করুন
+files-restore-share = পুরো শেয়ার পুনরুদ্ধার করুন
+files-restore-folder-title = “{ $name }” পুনরুদ্ধার করবেন?
+files-restore-folder-body = ফাইলগুলি { $when }-এ যেমন ছিল তেমন ফিরে আসবে। এরপর যোগ করা ফাইল থেকে যাবে। তার আগে ফোল্ডারের এখনকার অবস্থা একটি আগের সংস্করণ হিসেবে সংরক্ষণ করা হয়। ফাইলগুলি তখনকার অ্যাক্সেসও ফিরে পায়, তাই পরে যোগ করা ব্যক্তিরা হয়তো সেগুলি খুলতে পারবেন না।
+files-restore-checking = ফাইল তুলনা করা হচ্ছে…
+files-restore-check-again = আবার তুলনা করুন
+files-restore-missing = নেই, ফিরে আসবে
+files-restore-changed = বদলেছে, প্রতিস্থাপিত হবে
+files-restore-equal = আগে থেকেই একই
+files-restore-skipped = বাদ দেওয়া হয়েছে: লিঙ্ক এবং আপনি বদলাতে পারেন না এমন ফাইল
+files-restore-kept = এর মধ্যে বদলেছে, রাখা হয়েছে
+files-restore-space = { $needed } প্রয়োজন। { $free } খালি আছে।
+files-restore-no-space = যথেষ্ট জায়গা নেই। { $needed } প্রয়োজন, { $free } খালি আছে।
+files-restore-nothing = পুনরুদ্ধার করার কিছু নেই।
+files-restore-done-title = পুনরুদ্ধার শেষ হয়েছে
+files-restore-interrupted = পুনরুদ্ধার মাঝপথে থেমে গেছে।
+files-restore-continue = চালিয়ে যান
+files-restore-dismiss = সরিয়ে দিন
+files-restore-version-gone = আগের সেই সংস্করণটি আর নেই।
 files-restored = { $count ->
     [one]পুনরুদ্ধার করা হয়েছে
    *[other]{ $count } আইটেম পুনরুদ্ধার করা হয়েছে৷

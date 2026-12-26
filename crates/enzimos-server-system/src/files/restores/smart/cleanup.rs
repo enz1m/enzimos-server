@@ -16,14 +16,6 @@ pub(super) struct Record {
     pub(super) inode: Option<u64>,
 }
 
-pub(super) fn private(dir: &OwnedFd) -> Result<libc::stat, Refusal> {
-    let info = fstat(dir)?;
-    if info.st_uid != nix::unistd::geteuid().as_raw() || info.st_mode & 0o077 != 0 {
-        return Err(changed());
-    }
-    Ok(info)
-}
-
 #[derive(Default)]
 struct Entries {
     pinned: BTreeSet<(u64, u64)>,
@@ -53,9 +45,7 @@ fn append(log: &mut File, event: Event) -> Result<(), Refusal> {
 }
 
 fn intend(log: &mut File, parent: &OwnedFd, folder: bool) -> Result<String, Refusal> {
-    let mut nonce = [0; 16];
-    getrandom(&mut nonce)?;
-    let name = format!("{STAGE}{}", data_encoding::HEXLOWER.encode(&nonce));
+    let name = stage_name()?;
     append(
         log,
         Event::Creating(Intent {
@@ -76,18 +66,12 @@ pub(super) fn create(
     name: &str,
     folder: bool,
     mode: u32,
-) -> Result<OwnedFd, Refusal> {
+) -> Result<New, Refusal> {
     let temp = intend(log, parent, folder)?;
     let child = if folder {
-        mkdir_mode(parent, &temp, mode)?;
-        open_beneath(parent, &temp, DIR, 0)?
+        New::folder(parent, &temp, mode)?
     } else {
-        open_beneath(
-            parent,
-            &temp,
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
-            mode,
-        )?
+        New::file(parent, &temp, mode)?
     };
     append(log, Event::Created(fstat(&child)?.st_ino))?;
     rename(parent, &temp, parent, name)?;
@@ -357,7 +341,7 @@ mod tests {
             volume: "volume".into(),
             ancestor: item.tree.ancestor.clone(),
             temp: item.tree.temp.clone(),
-            inode: Some(fstat(item.tree.stage.as_ref().unwrap()).unwrap().st_ino),
+            inode: Some(fstat(item.tree.outer.as_ref().unwrap()).unwrap().st_ino),
         }
     }
 
@@ -372,7 +356,7 @@ mod tests {
                 let record = recorded(&item);
                 let path = journal.path().join(&record.temp);
                 let mut log = File::create_new(path.with_extension("wal")).unwrap();
-                let stage = item.tree.stage.as_ref().unwrap();
+                let stage = item.tree.outer.as_ref().unwrap();
                 let parent = create(&mut log, stage, "item", true, 0o770).unwrap();
                 let temp = intend(&mut log, &parent, folder).unwrap();
                 if created {
@@ -402,7 +386,7 @@ mod tests {
             let record = recorded(&item);
             let path = journal.path().join(&record.temp);
             let mut log = File::create_new(path.with_extension("wal")).unwrap();
-            let stage = item.tree.stage.as_ref().unwrap();
+            let stage = item.tree.outer.as_ref().unwrap();
             let temp = intend(&mut log, stage, folder).unwrap();
             let mut foreign = dest.path().join(&record.temp).join(temp);
             if folder {
@@ -512,7 +496,7 @@ mod tests {
             item.step(&live, &job).unwrap();
         }
         let owned = entries(&path).unwrap();
-        let tree = dest.path().join(&item.tree.temp).join("item");
+        let tree = dest.path().join(&item.tree.temp).join("work/item");
         assert!(record.batch(&live, &owned, &|_| Err(changed())).is_err());
         assert_eq!(fs::read(tree.join("a")).unwrap(), b"photo");
         let foreign = dest.path().join("foreign");

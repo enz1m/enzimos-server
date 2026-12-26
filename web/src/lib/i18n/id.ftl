@@ -1734,8 +1734,27 @@ files-restore-title = { $count ->
     [one]Pulihkan “{ $name }”?
    *[other]Pulihkan item { $count }?
 }
-files-restore-body = Mereka disalin kembali seperti pada { $when }. File dengan nama yang sama sekarang disimpan; salinan yang dipulihkan mendapatkan nomor.
+files-restore-body = Mereka disalin kembali seperti pada { $when }. File dengan nama yang sama sekarang disimpan; salinan yang dipulihkan mendapatkan nomor. File juga mendapat kembali akses saat itu, jadi orang yang ditambahkan setelahnya mungkin tidak bisa membukanya.
 files-restore-confirm = Pulihkan
+files-restore-folder = Pulihkan folder ini
+files-restore-share = Pulihkan seluruh folder berbagi
+files-restore-folder-title = Pulihkan “{ $name }”?
+files-restore-folder-body = File kembali seperti pada { $when }. File yang ditambahkan setelah itu tetap ada. Keadaan folder saat ini disimpan lebih dulu sebagai versi sebelumnya. File juga mendapat kembali akses saat itu, jadi orang yang ditambahkan setelahnya mungkin tidak bisa membukanya.
+files-restore-checking = Membandingkan file…
+files-restore-check-again = Bandingkan lagi
+files-restore-missing = Hilang, akan kembali
+files-restore-changed = Berubah, akan diganti
+files-restore-equal = Sudah sama
+files-restore-skipped = Dilewati: tautan dan file yang tidak dapat Anda ubah
+files-restore-kept = Berubah sementara itu, dipertahankan
+files-restore-space = Perlu { $needed }. Tersedia { $free }.
+files-restore-no-space = Ruang tidak cukup. Perlu { $needed }, tersedia { $free }.
+files-restore-nothing = Tidak ada yang perlu dipulihkan.
+files-restore-done-title = Pemulihan selesai
+files-restore-interrupted = Pemulihan terhenti.
+files-restore-continue = Lanjutkan
+files-restore-dismiss = Tutup
+files-restore-version-gone = Versi sebelumnya itu sudah tidak ada.
 files-restored = { $count ->
     [one]Pulih
    *[other]{ $count } item dipulihkan

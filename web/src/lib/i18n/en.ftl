@@ -1907,8 +1907,27 @@ files-restore-title = { $count ->
     [one] Restore “{ $name }”?
    *[other] Restore { $count } items?
 }
-files-restore-body = Copy the selection from { $when } to its original location. If a name is taken, the restored copy gets a number.
+files-restore-body = Copy the selection from { $when } to its original location. If a name is taken, the restored copy gets a number. Files also get the access they had then, so people added later may not be able to open them.
 files-restore-confirm = Restore
+files-restore-folder = Restore this folder
+files-restore-share = Restore whole share
+files-restore-folder-title = Restore “{ $name }”?
+files-restore-folder-body = Files come back as they were on { $when }. Files added since then stay. The folder as it is now is saved as an earlier version first. Files also get the access they had then, so people added later may not be able to open them.
+files-restore-checking = Comparing files…
+files-restore-check-again = Compare again
+files-restore-missing = Missing, will come back
+files-restore-changed = Changed, will be replaced
+files-restore-equal = Already the same
+files-restore-skipped = Left out: links and files you can't change
+files-restore-kept = Changed meanwhile, kept
+files-restore-space = Needs { $needed }. { $free } is free.
+files-restore-no-space = Not enough space. Needs { $needed }, { $free } is free.
+files-restore-nothing = Nothing to restore.
+files-restore-done-title = Restore finished
+files-restore-interrupted = The restore was interrupted.
+files-restore-continue = Continue
+files-restore-dismiss = Dismiss
+files-restore-version-gone = That earlier version no longer exists.
 files-restored = { $count ->
     [one] Restored
    *[other] { $count } items restored

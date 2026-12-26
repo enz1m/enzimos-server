@@ -432,9 +432,14 @@ export const screenshotUrl = (id: string, index: number) => assets.screenshot(id
 
 /** A share the signed-in person can open in the file browser. */
 export type SnapshotWithSize = Snapshot & { referencedBytes?: number | null };
-export type FileShare = { restore?: boolean; name: string; displayName?: string | null; pool?: string | null; level: "read" | "write"; readOnly: boolean; snapshots: boolean };
+export type FileShare = { restore?: boolean; name: string; displayName?: string | null; pool?: string | null; level: "read" | "write"; readOnly: boolean; snapshots: boolean; interrupted?: { snapshot: string; path: string } | null };
+/** What restoring a whole folder would do, or did. */
+export type FolderRestore = {
+  review: string; missing: number; changed: number; equal: number; skipped: number; kept: number;
+  issues: { path: string; kept: boolean }[]; needed: number; available: number; fits: boolean; done: boolean; copied: number;
+};
 export type RestoreResult =
-  | { restored: string[] }
+  | { restored: string[]; merge?: FolderRestore }
   | { job: string; bytes?: number; files?: number; done?: boolean; error?: string; status?: string };
 export type FileEntry = { current?: { kind: string; size: number; modified: number } | null; name: string; kind: "folder" | "file" | "other"; size: number; modified: number };
 export type FileListing = { next?: string | null; share: string; path: string; writable: boolean; entries: FileEntry[] };
@@ -454,6 +459,8 @@ export const files = {
   move: (share: string, paths: string[], to: string) => request<unknown>("POST", `${at(share)}/move`, { paths, to }),
   remove: (share: string, paths: string[]) => request<unknown>("POST", `${at(share)}/delete`, { paths }),
   restore: (share: string, snapshot: string, paths: string[]) => request<RestoreResult>("POST", `${at(share)}/restore`, { snapshot, paths, background: true }),
+  /** Compares a folder with an earlier version ("review"), restores what was reviewed, or forgets an interrupted restore ("dismiss"). */
+  restoreFolder: (share: string, snapshot: string, path: string, merge: string) => request<RestoreResult>("POST", `${at(share)}/restore`, { snapshot, path, merge }),
   cancelRestore: (share: string, job: string) => request<RestoreResult>("POST", `${at(share)}/restore-cancel`, { job }),
   restoreStatus: (share: string, job: string) => request<RestoreResult>("POST", `${at(share)}/restore-status`, { job }),
   prepareSelection: (share: string, path: string, names: string[], snapshot?: string) =>

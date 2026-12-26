@@ -1754,8 +1754,27 @@ files-restore-title = { $count ->
     [one]"{ $name }" पुनर्स्थापित करें?
    *[other]{ $count } आइटम पुनर्स्थापित करें?
 }
-files-restore-body = उन्हें वापस वैसे ही कॉपी किया जाता है जैसे वे { $when } पर थे। अब उसी नाम वाली फ़ाइलें रखी जाती हैं; पुनर्स्थापित प्रतियों को एक नंबर मिलता है।
+files-restore-body = उन्हें वापस वैसे ही कॉपी किया जाता है जैसे वे { $when } पर थे। अब उसी नाम वाली फ़ाइलें रखी जाती हैं; पुनर्स्थापित प्रतियों को एक नंबर मिलता है। फ़ाइलों को तब की एक्सेस भी वापस मिलती है, इसलिए बाद में जोड़े गए लोग शायद उन्हें न खोल पाएँ।
 files-restore-confirm = पुनर्स्थापित करें
+files-restore-folder = यह फ़ोल्डर पुनर्स्थापित करें
+files-restore-share = पूरा शेयर पुनर्स्थापित करें
+files-restore-folder-title = “{ $name }” पुनर्स्थापित करें?
+files-restore-folder-body = फ़ाइलें वैसी ही वापस आएँगी जैसी { $when } पर थीं। उसके बाद जोड़ी गई फ़ाइलें बनी रहेंगी। उससे पहले फ़ोल्डर की अभी की स्थिति पुराने संस्करण के रूप में सहेजी जाती है। फ़ाइलों को तब की एक्सेस भी वापस मिलती है, इसलिए बाद में जोड़े गए लोग शायद उन्हें न खोल पाएँ।
+files-restore-checking = फ़ाइलों की तुलना हो रही है…
+files-restore-check-again = फिर से तुलना करें
+files-restore-missing = मौजूद नहीं, वापस आएँगी
+files-restore-changed = बदली हुई, बदल दी जाएँगी
+files-restore-equal = पहले से वैसी ही
+files-restore-skipped = छोड़ी गईं: लिंक और वे फ़ाइलें जिन्हें आप बदल नहीं सकते
+files-restore-kept = इस बीच बदली गईं, रखी गईं
+files-restore-space = { $needed } चाहिए। { $free } खाली है।
+files-restore-no-space = पर्याप्त जगह नहीं है। { $needed } चाहिए, { $free } खाली है।
+files-restore-nothing = पुनर्स्थापित करने के लिए कुछ नहीं है।
+files-restore-done-title = पुनर्स्थापना पूरी हुई
+files-restore-interrupted = पुनर्स्थापना बीच में रुक गई।
+files-restore-continue = जारी रखें
+files-restore-dismiss = हटाएँ
+files-restore-version-gone = वह पुराना संस्करण अब मौजूद नहीं है।
 files-restored = { $count ->
     [one]पुनः स्थापित किए गए
    *[other]{ $count } आइटम पुनर्स्थापित किए गए

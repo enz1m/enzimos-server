@@ -396,6 +396,18 @@ pub(crate) fn browser_shares(uid: &str, account: &str) -> Result<Vec<crate::file
     Ok(shares)
 }
 
+pub(crate) fn save_before_restore(state: &StateFiles, f: &Folder) -> Result<String> {
+    let mount = super::super::inventory::SMART
+        .get()
+        .ok_or_else(|| invalid("Storage unavailable"))?;
+    let op = super::backend::Operation::new("smart-folder-snapshot", mount, state);
+    let params = serde_json::json!({"pool":read(&f.id)?.pool_id,"folder":f.id,"confirm":f.name});
+    op.run_now(&params)?["snapshot"]
+        .as_str()
+        .map(String::from)
+        .ok_or_else(|| invalid("Could not save an earlier version"))
+}
+
 pub(crate) fn history_root(home: &str, folder: &Folder, snapshot: &str) -> Result<String> {
     let entry = folder
         .snapshots

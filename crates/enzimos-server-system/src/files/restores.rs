@@ -1,10 +1,28 @@
+pub(super) mod merge;
 pub(super) mod smart;
+
 use super::*;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
 };
 use std::time::{Duration, Instant};
+
+// A nested mount is outside both the source snapshot and the safety copy.
+pub(super) fn open_beneath(
+    dir: &OwnedFd,
+    path: &str,
+    flags: i32,
+    mode: u32,
+) -> Result<OwnedFd, Refusal> {
+    open_relative(
+        dir,
+        path,
+        flags,
+        mode,
+        nix::fcntl::ResolveFlag::RESOLVE_NO_XDEV,
+    )
+}
 
 const MAX_ENTRIES: u64 = 5_000_000;
 const RESERVE: u64 = 64 * 1024 * 1024;
@@ -13,8 +31,55 @@ fn fits(free: u64, size: u64) -> bool {
     free.checked_sub(size).is_some_and(|left| left >= RESERVE)
 }
 
+/// The folders above an entry, as far as the live share still has them.
+pub(super) struct Way {
+    pub(super) parent: OwnedFd,
+    existing: String,
+    /// Outermost first, each with its earlier version.
+    pub(super) missing: Vec<(String, OwnedFd)>,
+    pub(super) source: OwnedFd,
+}
+
+impl Way {
+    pub(super) fn new(live: &OwnedFd, snapshot: &OwnedFd, path: &str) -> Result<Self, Refusal> {
+        const DIR: i32 = libc::O_DIRECTORY | libc::O_RDONLY;
+        let mut parent = open_beneath(live, "", DIR, 0)?;
+        let mut source = open_beneath(snapshot, "", DIR, 0)?;
+        let mut existing = Vec::new();
+        let mut missing = Vec::new();
+        for part in components(path)? {
+            source = open_beneath(&source, part, DIR, 0)?;
+            if missing.is_empty() {
+                match open_beneath(&parent, part, DIR, 0) {
+                    Ok(dir) => {
+                        parent = dir;
+                        existing.push(part);
+                        continue;
+                    }
+                    Err(Refusal("not-found", _)) => (),
+                    Err(e) => return Err(e),
+                }
+            }
+            missing.push((part.to_owned(), source.try_clone().map_err(io)?));
+        }
+        if missing.len() > 128 {
+            return Err(refuse("request-invalid", "folder nesting too deep"));
+        }
+        Ok(Self {
+            parent,
+            existing: existing.join("/"),
+            missing,
+            source,
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Job {
+    merge: Option<String>,
+    scope: String,
+    safety: Mutex<String>,
+    review: Mutex<Option<merge::Review>>,
     id: String,
     uid: String,
     source: String,
@@ -24,6 +89,8 @@ pub(super) struct Job {
     entries: AtomicU64,
     bytes: AtomicU64,
     files: AtomicU64,
+    /// Folders this restore made and may take back while they are unfinished.
+    made: Mutex<std::collections::BTreeSet<Id>>,
     result: Mutex<Option<(Instant, Result<Value, Refusal>)>>,
 }
 
@@ -64,6 +131,17 @@ impl Job {
         self.bytes.fetch_add(n, Relaxed);
         Ok(())
     }
+    pub(super) fn new_folder(&self, parent: &OwnedFd, name: &str) -> Result<New, Refusal> {
+        let dir = New::folder(parent, name, 0o700)?;
+        self.made.lock().unwrap().insert(dir.id()?);
+        Ok(dir)
+    }
+    pub(super) fn made_folder(&self, dir: &OwnedFd) -> Result<(), Refusal> {
+        if !self.made.lock().unwrap().contains(&id(&fstat(dir)?)) {
+            return Err(swapped());
+        }
+        Ok(())
+    }
     pub(super) fn copied(&self) {
         self.files.fetch_add(1, Relaxed);
     }
@@ -80,6 +158,21 @@ impl Job {
 
 static JOBS: Mutex<Vec<Arc<Job>>> = Mutex::new(Vec::new());
 
+/// Whether a folder restore or its review runs in this share.
+fn merging(jobs: &[Arc<Job>], source: &str) -> bool {
+    jobs.iter()
+        .any(|j| j.merge.is_some() && j.source == source && j.result.lock().unwrap().is_none())
+}
+
+/// Whether a running restore needs this earlier version.
+pub(crate) fn restoring(dataset: &str, name: &str) -> bool {
+    JOBS.lock().unwrap().iter().any(|j| {
+        j.source == dataset
+            && j.result.lock().unwrap().is_none()
+            && (j.snapshot == name || j.safety.lock().unwrap().as_str() == name)
+    })
+}
+
 pub(super) fn start(
     state: &StateFiles,
     account: &str,
@@ -92,6 +185,10 @@ pub(super) fn start(
     let uid = param_str(params, "uid")?;
     let snapshot = param_str(params, "snapshot")?;
     let who = owner(account)?;
+    let merge = params
+        .get("merge")
+        .map(|_| param_str(params, "merge").map(String::from))
+        .transpose()?;
     paths.sort();
     paths.dedup();
     let mut jobs = JOBS.lock().unwrap();
@@ -103,7 +200,9 @@ pub(super) fn start(
             .is_none_or(|(end, _)| end.elapsed().as_secs() < 600)
     });
     if let Some(job) = jobs.iter().find(|j| {
-        j.uid == uid
+        j.merge == merge
+            && j.scope == from.path
+            && j.uid == uid
             && j.source == live.share.source
             && j.snapshot == snapshot
             && j.paths == paths
@@ -111,6 +210,24 @@ pub(super) fn start(
     }) {
         return job.response();
     }
+    if merge.is_some() && merging(&jobs, &live.share.source) {
+        return Err(refuse("busy", "A folder restore is already running."));
+    }
+    let approved = match merge.as_deref() {
+        None | Some("review") => None,
+        Some(id) => Some(
+            jobs.iter()
+                .find(|j| {
+                    j.id == id
+                        && j.uid == uid
+                        && j.source == live.share.source
+                        && j.snapshot == snapshot
+                        && j.scope == from.path
+                })
+                .and_then(|j| j.review.lock().unwrap().take())
+                .ok_or_else(|| refuse("plan-stale", "Review the restore again."))?,
+        ),
+    };
     if jobs
         .iter()
         .filter(|j| j.result.lock().unwrap().is_none())
@@ -127,6 +244,8 @@ pub(super) fn start(
     let mut random = [0; 16];
     getrandom(&mut random)?;
     let job = Arc::new(Job {
+        merge,
+        scope: from.path.clone(),
         id: data_encoding::HEXLOWER.encode(&random),
         uid: uid.into(),
         source: live.share.source.clone(),
@@ -149,7 +268,9 @@ pub(super) fn start(
                 let state_ref = &state;
                 let copy = std::thread::Builder::new()
                     .spawn_scoped(scope, move || {
-                        let result = if let Some((_, folder)) = &live.share.history {
+                        let result = if progress.merge.is_some() {
+                            merge::run(progress, state_ref, login, live, from, approved)
+                        } else if let Some((_, folder)) = &live.share.history {
                             smart::restore(&live, &from, folder, login, progress, state_ref)
                         } else {
                             restore(live, from, who, progress)

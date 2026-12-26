@@ -87,7 +87,9 @@ impl Writer {
         let stage = tree.stage.as_ref().ok_or_else(changed)?;
         let log = tree.log.as_mut().ok_or_else(changed)?;
         if self.root.is_none() {
-            self.root = Some(create_dir(stage, "item", 0o770, log)?);
+            let root = create_dir(stage, "item", 0o770, log)?;
+            tree.item = Some(root.id()?);
+            self.root = Some(root.0);
         }
         let root = self.root.as_ref().ok_or_else(changed)?;
         for part in batch.parts {
@@ -116,7 +118,7 @@ impl Writer {
                     if let Part::File(_, size, date) = part {
                         job.admit(&out, size)?;
                         let fd = cleanup::create(log, &out, &name, false, 0o660)?;
-                        self.pending = Some((fd.into(), size, date));
+                        self.pending = Some((fd.0.into(), size, date));
                     } else {
                         job.admit(&out, 0)?;
                         create_dir(&out, &name, 0o770, log)?;
