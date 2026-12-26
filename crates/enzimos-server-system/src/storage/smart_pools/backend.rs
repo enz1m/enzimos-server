@@ -7473,7 +7473,7 @@ fn guidance(v: &Value) -> Value {
     });
     let mut leave_out = if waiting["for"] == "cutOff" {
         format!(
-            "If you continue without the older {them}, these folders stay closed until a new disk is in and the repair has finished, so connect the new disk first. Files that were being saved when the server stopped may be damaged. The repair names them. Keep the older {them} until those files are restored, because it may hold good copies."
+            "If you continue without the older {them}, these folders stay closed until the repair finishes. Keep the older {them} in case you need to recover files. After checking your files, reuse a disk only if Add disk offers it. Adding it back erases it. You can also use another disk."
         )
     } else {
         format!(
@@ -7555,13 +7555,13 @@ fn guidance(v: &Value) -> Value {
             } else if waiting["for"] == "cutOff" && !away && !behind.is_empty() {
                 (
                     stopped_early.as_str(),
-                    "The server stopped while files were being saved, so some files may be damaged. Your files are still on the other disks. Don't erase them.",
+                    "Review which disks to keep. Recent saves may be missing and some files may be damaged. Don't erase any disk.",
                     leave_out.as_str(),
                 )
             } else if waiting["for"] == "cutOff" {
                 (
                     cut_off.as_str(),
-                    "The server stopped while files were being saved. Reconnect the disk if you can: then nothing is lost.",
+                    "Reconnect the disk if you can. Files being saved when the server stopped may be missing or damaged.",
                     "Continue without it only if the disk is broken. These folders then stay closed until a new disk is in and the repair has finished, so connect the new disk first. Some files may be damaged, also older ones. The repair names them.",
                 )
             } else if back.clone().any(|why| why == "unreliable") {
@@ -7738,9 +7738,9 @@ fn guidance(v: &Value) -> Value {
             "Everything on the disk you choose is erased. Its files are then rebuilt from the other disks.",
         ),
         "add" if v["repair"]["returned"].is_string() => (
-            "The old disk of this pool is connected again. Its files no longer match, so it is not used.",
-            "Erase it and add it back, or choose another empty disk.",
-            "Everything on the disk you choose is erased. Its files are then rebuilt from the other disks.",
+            "The pool checked the returned disk. Its files may be out of date.",
+            "In Add disk, choose the returned disk only if you no longer need its contents. Otherwise keep it and choose another empty disk.",
+            "Adding the disk erases it. Follow the repair steps to rebuild copies from the other disks.",
         ),
         "add" | "replace" if v["repair"]["mayBeDamaged"] == true => (
             "A disk is missing, and power was lost while files were being saved.",

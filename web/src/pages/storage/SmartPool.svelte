@@ -1529,7 +1529,9 @@
       >
           <strong>{blockTitle.text}</strong>
           <span>
-            {#if action === "adjudicate" && allMembersCurrent(pool) && !keepsOnlyCopy(pool) && !copiesNewest(pool)}
+            {#if action === "adjudicate" && live && !pool.job?.goBack && disksBehind(pool) && gone.back.length === 1 && !keepsOnlyCopy(pool)}
+              {blockReason} {t("smart-reuse-after-check")}
+            {:else if action === "adjudicate" && allMembersCurrent(pool) && !keepsOnlyCopy(pool) && !copiesNewest(pool)}
               {t("smart-reconnected-hint")}
             {:else if action === "discard-fast" && i}
               {@const lost = lostFast(i, pool.repair?.area)}

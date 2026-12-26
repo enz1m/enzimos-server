@@ -3583,9 +3583,10 @@ smart-reconnect-held =
 smart-reconnect-held-more = Other folders that use the missing disks wait for that too.
 smart-partly-read-only = Partly read-only
 smart-other-folders-work = The other folders work as usual.
+smart-reuse-after-check = Review which disks to keep, then continue without the disk that fell behind. Recent saves may be missing. Check the files you can open. If you need files in a closed folder, keep this disk and use another. If Add disk offers the same disk after checking it, you can reuse it to rebuild the copies. This erases that disk.
 smart-disk-behind-title = A disk stopped before the others, so some folders are closed.
 smart-closed-title = Can’t be opened right now: { $folders }
-smart-closed-files = Your files are still on the disks. Don’t erase them.
+smart-closed-files = Recent changes may be missing. Don’t erase any disk.
 smart-closed-parts = Parts of the files in { $folders } are on the missing disks. Don’t erase any disk.
 smart-closed-unknown = Don’t erase any disk.
 smart-closed-check = The server can’t confirm that the disks of these folders fit together. Check that every disk of this pool is connected, then restart the server.
@@ -3594,7 +3595,7 @@ smart-closed-comparing = The server is comparing both copies of { $folders } fir
 smart-closed-compared = { $percent }% read so far. If bad blocks are repaired, everything is read once more.
 smart-closed-cache = To continue, remove the SSD cache of { $folders } first.
 smart-closed-apps = To continue, pause the apps and VMs that use { $folders }, or restart the server.
-smart-hold-closed = Can’t be opened right now. Your files are still on the disks. Don’t erase them.
+smart-hold-closed = Can’t open this folder yet. Don’t erase any disk.
 smart-hold-closed-parts = Can’t be opened right now. Parts of its files are on the missing disks. Don’t erase any disk.
 smart-hold-closed-unknown = Can’t be opened right now. Don’t erase any disk.
 smart-folders-closed =
@@ -3625,7 +3626,7 @@ smart-held-folders =
        *[other] Read-only until the disks are replaced, so that a power cut can’t damage files: { $folders }
     }
 smart-left-out = Disks left out won’t rejoin when plugged back in. Some folders may be unavailable. This won’t rebuild files.
-smart-left-out-live = The disk you leave out is never used again as it is. If it comes back, you can erase it and add it back. Folders that need it stay read-only until a replacement holds their files again.
+smart-left-out-live = Some folders may stay read-only. Check the files you can open and copy anything you need before reusing a disk. Adding it back erases it.
 smart-old-disk = This pool’s old disk. Its files no longer match. Choosing it erases it.
 ui-smart-pool-review-surviving-disks = Review surviving disks
 ui-smart-pool-for = for
@@ -3988,14 +3989,14 @@ smart-move-hold = Read-only while files move to other disks. Editing returns by 
 smart-opening-hold = Closed until the pool is open. The server tries again by itself.
 smart-reopening-hold = Opening for saving again. This can take a few minutes.
 smart-hold-new-disk = Read-only until the missing disk is back or a new disk holds its files again.
-smart-hold-old-disk = Read-only because a disk came back with files that may be older. In Pools, continue without it, then erase it and add it back, or add a new disk.
+smart-hold-old-disk = Read-only. In Pools, review which disks to keep. Don’t erase the returned disk.
 smart-hold-repair = Read-only until its missing disk is replaced in Pools, so that a power cut can’t damage files.
 smart-newest-hidden =
     { $count ->
         [one] After a power cut, the newest files may not show until the disk is back or the pool continues without it.
        *[other] After a power cut, the newest files may not show until the disks are back or the pool continues without them.
     }
-smart-newest-waiting = Until you answer, folders that are open may look as they did before the power cut. Their newest files are safe and appear after you continue.
+smart-newest-waiting = Open folders may show older versions. Recent changes may be missing.
 smart-may-be-damaged = Some files may be damaged, also app data and VM disks. Replace the disk first; the server then names the files.
 smart-keep-disks = Keep { $disks }. It may hold good copies of damaged files. Erasing it needs your server password.
 smart-unguarded-saves = Replace the missing disks soon. Until then, a power cut while files are being saved can damage files in: { $folders }
@@ -4043,7 +4044,7 @@ smart-hold-missing = Read-only while a disk is missing. Reconnect it, or continu
 smart-hold-changed = Read-only because a disk came back with files that may be older. Continue without it in Pools.
 smart-hold-unreliable = Read-only because a disk keeps disconnecting. Check its cable and power. Editing returns after an hour without a break.
 smart-hold-unreadable = Can’t be opened because too many of its disks are missing. Reconnect them.
-smart-hold-cut-off = Nothing can be saved here, and some or all files can’t be opened. Too many disks were gone at once, and the last save stopped halfway. The disks stay as they are. Files saved earlier are still on the disks. A later update will be able to open this folder. Don’t erase any disk.
+smart-hold-cut-off = Several disks disconnected during a save. Some files may be missing or damaged. Review the disks in Pools. Don’t erase any disk.
 smart-hold-check-failed = Read-only because of a problem with its disks. Check the disks in Pools.
 smart-hold-checking = Read-only while the disks are checked. Editing returns by itself.
 smart-hold-rereading = The server stopped without shutting down. It first reads what was being saved at that time. This folder then opens by itself, usually within a minute.
