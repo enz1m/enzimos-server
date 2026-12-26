@@ -6,7 +6,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-const MAX_ENTRIES: u64 = 100_000;
+const MAX_ENTRIES: u64 = 5_000_000;
 const RESERVE: u64 = 64 * 1024 * 1024;
 
 fn fits(free: u64, size: u64) -> bool {
@@ -41,7 +41,10 @@ impl Job {
         self.check()?;
         let index = self.entries.fetch_add(1, Relaxed);
         if index >= MAX_ENTRIES {
-            return Err(refuse("request-invalid", "restore exceeds 100,000 entries"));
+            return Err(refuse(
+                "request-invalid",
+                "restore exceeds 5,000,000 entries",
+            ));
         }
         self.space(dir, size)
     }

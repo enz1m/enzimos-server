@@ -8,7 +8,7 @@ use std::time::SystemTime;
 pub(crate) fn check_inventory(entries: usize) -> Result<(), &'static str> {
     if entries as u64 > MAX_ENTRIES {
         return Err(
-            "Smart folder recovery supports up to 100,000 entries. Restore smaller folders separately.",
+            "Smart folder recovery supports up to 5,000,000 entries. Restore smaller folders separately.",
         );
     }
     Ok(())

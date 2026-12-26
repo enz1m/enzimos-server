@@ -28,6 +28,8 @@ use std::{
 mod bring;
 mod bring_vm;
 mod everything;
+mod inventory;
+use inventory::Inventory;
 mod tryout;
 mod vm;
 type Result<T> = std::result::Result<T, &'static str>;
@@ -1137,9 +1139,9 @@ const INCOMPLETE: &str = "The restored folder does not match the snapshot. No co
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum Item {
     Directory,
+    Dated,
     File(u64),
 }
-type Inventory = HashMap<PathBuf, Item>;
 
 // A successful restic dump can omit entries, including entire subtrees.
 fn read_inventory(
@@ -1176,9 +1178,7 @@ fn read_inventory(
         if smart {
             smart_tree::check_inventory(expected.len() + 1)?;
         }
-        if expected.insert(relative.to_owned(), item).is_some() {
-            return Err(INCOMPLETE);
-        }
+        expected.add(relative, item)?;
     }
     if !found_root {
         return Err(INCOMPLETE);
@@ -1261,10 +1261,15 @@ fn visit_folder(
                 b'0' | 0 => Item::File(size),
                 _ => return Err(UNSUPPORTED),
             };
-            if expected.remove(&path) != Some(item) {
-                return Err(INCOMPLETE);
+            let date = date.ok_or(FAILED)?;
+            let empty = expected.take(&path, item, date)?;
+            visit(&path, item, date, &mut entry)?;
+            if empty {
+                visit(&path, Item::Dated, date, &mut std::io::empty())?;
             }
-            visit(&path, item, date.ok_or(FAILED)?, &mut entry)?;
+            if let Some((parent, date)) = expected.finish(&path)? {
+                visit(parent, Item::Dated, date, &mut std::io::empty())?;
+            }
             if entry.limit() > 0 {
                 return Err(FAILED);
             }
@@ -1289,15 +1294,11 @@ fn unpack_smart(
 ) -> Result<()> {
     use smart_tree::{Batch, Part};
     let mut batch = Batch::default();
-    // Files that are added to a folder change its date.
-    let mut folders = Vec::new();
     visit_folder(job, input, expected, |path, item, date, entry| {
         let name = path.to_str().ok_or(UNSUPPORTED)?.to_owned();
         let part = match item {
-            Item::Directory => {
-                folders.push((name.clone(), date));
-                Part::Directory(name)
-            }
+            Item::Directory => Part::Directory(name),
+            Item::Dated => Part::Dated(name, date),
             Item::File(size) => Part::File(name, size, date),
         };
         job.bytes
@@ -1318,11 +1319,6 @@ fn unpack_smart(
         Ok(())
     })?;
     job.check()?;
-    for (name, date) in folders {
-        let part = Part::Dated(name, date);
-        job.bytes
-            .fetch_add(batch.push(part, sink).map_err(smart_error)?, Relaxed);
-    }
     job.bytes
         .fetch_add(batch.flush(sink).map_err(smart_error)?, Relaxed);
     Ok(())
@@ -1337,7 +1333,6 @@ fn unpack_folder(
     expected: Inventory,
 ) -> Result<()> {
     let mut buffer = vec![0; 128 * 1024];
-    let mut folders = Vec::new();
     visit_folder(job, input, expected, |path, item, date, entry| {
         let name = path.file_name().ok_or(INVALID)?;
         let parent =
@@ -1345,7 +1340,9 @@ fn unpack_folder(
         if item == Item::Directory {
             let folder = safe_fs::ensure_dirs(&parent, Path::new(name), 0o700).map_err(|_| DEST)?;
             safe_fs::own(&folder, uid, gid, 0o770).map_err(|_| DEST)?;
-            folders.push((path.to_owned(), date));
+        } else if item == Item::Dated {
+            let folder = safe_fs::open_dir_beneath(root, path).map_err(|_| DEST)?;
+            File::from(folder).set_modified(date).map_err(|_| DEST)?;
         } else if let Item::File(mut remaining) = item {
             let fd = fs::openat(
                 &parent,
@@ -1370,11 +1367,6 @@ fn unpack_folder(
         }
         Ok(())
     })?;
-    // Files that are added to a folder change its date.
-    for (path, date) in folders {
-        let folder = safe_fs::ensure_dirs(root, &path, 0o700).map_err(|_| DEST)?;
-        File::from(folder).set_modified(date).map_err(|_| DEST)?;
-    }
     Ok(())
 }
 
@@ -1499,7 +1491,7 @@ fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Val
         if r.name.trim().is_empty() || r.name.contains('/') || !directory(&format!("/{}", r.name)) {
             return Err(FOLDER_DEST);
         }
-        let mut inventory = Inventory::new();
+        let mut inventory = Inventory::default();
         let mut list = repository(&r.plan, dir)?;
         list.args(["--json", "ls", "--recursive", &r.snapshot, &r.path]);
         execute(
@@ -2319,7 +2311,7 @@ mod tests {
 {{"type":"file","path":"/album/photo","size":5}}
 {extra}"#
             );
-            let mut inventory = Inventory::new();
+            let mut inventory = Inventory::default();
             read_inventory(
                 &job,
                 listing.as_bytes(),
@@ -2380,7 +2372,7 @@ mod tests {
                 tmp.path(),
                 None,
                 "copy",
-                Inventory::new(),
+                Inventory::default(),
             )
         };
         assert_eq!(recover(), Err(UNSUPPORTED));
