@@ -1591,7 +1591,7 @@
                   ? `${t("pool-unavailable-silent", { disks: silentIds.join(", ") })}${pool.kind === "zfs" ? ` ${t("pool-unavailable-silent-later")}` : ""}`
                   : missingIds.length > 0
                   ? t("pool-unavailable-missing", { count: missingIds.length, disks: missingIds.join(", ") })
-                  : t("pool-unavailable-reconnecting")}
+                  : t(pool.kind === "zfs" ? "pool-zfs-reconnecting" : "pool-unavailable-reconnecting")}
               </span>
             </div>
             {#if canOpenReadOnly(pool)}
