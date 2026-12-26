@@ -139,8 +139,8 @@ fn export_api(
             conn.prepare("SELECT code_hash FROM recovery_codes WHERE account_id = ?1")?;
         let codes: Vec<String> = codes
             .query_map([id], |r| r.get::<_, Vec<u8>>(0))?
-            .filter_map(|c| c.ok().map(|c| BASE64.encode(&c)))
-            .collect();
+            .map(|c| c.map(|c| BASE64.encode(&c)))
+            .collect::<rusqlite::Result<_>>()?;
         accounts.push(json!({
             "name": row.get::<_, String>(1)?,
             "locale": store::setting(conn,&format!("locale:{}",row.get::<_,String>(9)?))?,

@@ -211,6 +211,7 @@ impl Record {
             .map(|id| {
                 let name = self.names.get(id).cloned();
                 let name = name.unwrap_or_else(|| match id.split_once(':') {
+                    None if id == "config" => "Server settings".into(),
                     Some(("smart", _)) | None => "a Smart Pool folder".into(),
                     Some((_, name)) => name.into(),
                 });
@@ -482,8 +483,13 @@ impl Service {
     async fn dispatch(&self, state: &AppState, r: &Record, args: &Value) -> Result<Value> {
         let plan = r.pending.as_ref().or(r.plan.as_ref()).ok_or_else(invalid)?;
         let config = if r.job["action"] == "backup" && plan.policy.covers("config") {
-            data_encoding::BASE64
-                .encode(&crate::config_backup::export_file(state, plan.password.clone()).await?)
+            match crate::config_backup::export_file(state, plan.password.clone()).await {
+                Ok(data) => data_encoding::BASE64.encode(&data),
+                Err(_) => {
+                    tracing::warn!("settings unavailable for backup");
+                    String::new()
+                }
+            }
         } else {
             String::new()
         };

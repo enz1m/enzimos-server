@@ -1931,6 +1931,10 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
             let (mut partly, mut locked) = (Vec::new(), Vec::new());
             for id in &p.sources {
                 if id == "config" {
+                    if r.config.is_empty() {
+                        missed.push(id);
+                        continue;
+                    }
                     let data = data_encoding::BASE64
                         .decode(r.config.as_bytes())
                         .map_err(|_| INVALID)?;
