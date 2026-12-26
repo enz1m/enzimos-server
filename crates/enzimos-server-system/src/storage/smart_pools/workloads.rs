@@ -126,10 +126,10 @@ pub(crate) fn waiting() -> Result<Vec<String>> {
 }
 
 /// All configured workload homes, including ones not yet admitted.
-pub(crate) fn vm_homes() -> Result<BTreeSet<String>> {
+pub(crate) fn vm_homes() -> Result<Option<BTreeSet<String>>> {
     match inventory::SMART.get() {
-        Some(mount) => wanted(&Store::review(mount.clone())?.journal),
-        None => Ok(BTreeSet::new()),
+        Some(mount) => wanted(&Store::review(mount.clone())?.journal).map(Some),
+        None => Ok(None),
     }
 }
 

@@ -27,6 +27,8 @@ pub struct LuksMember {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct VmDisks {
+    pub uuid: String,
+    pub devices: Vec<enzimos_server_protocol::VmPci>,
     pub vm: String,
     /// The pool with the VM's files.
     pub pool: String,
@@ -224,6 +226,7 @@ pub struct Durable {
     pub stopped: BTreeMap<String, super::mirror::Stopped>,
     /// What VMs are given. Kept here because a VM's own settings can't be
     /// read while its pool is locked or away.
+    #[serde(skip_serializing)]
     pub vm_disks: Vec<VmDisks>,
     /// Missing on upgrade until we have enumerated every legacy VM home.
     pub pending_vm_pools: Option<BTreeSet<String>>,
@@ -516,13 +519,29 @@ impl StateFiles {
         Ok(d)
     }
     pub fn durable(&self) -> Durable {
-        read(&self.durable)
+        let mut d: Durable = read(&self.durable);
+        match self.claims() {
+            Ok(Some(claims)) => d.vm_disks = claims,
+            Err(_) => d.pending_vm_pools = None,
+            _ => {}
+        }
+        d
     }
 
     /// The durable state, or a refusal when it exists but can't be read:
     /// for changes that must know every pool and array that owns a disk.
     pub fn durable_checked(&self) -> Result<Durable, Refusal> {
-        read_checked(&self.durable)
+        let mut d: Durable = read_checked(&self.durable)?;
+        if let Some(claims) = self.claims()? {
+            d.vm_disks = claims;
+        }
+        Ok(d)
+    }
+
+    // Older versions rewrite storage.json, losing the scan marker (so we
+    // rescan all homes) but leaving the device identities intact.
+    pub(crate) fn claims(&self) -> Result<Option<Vec<VmDisks>>, Refusal> {
+        read_checked(&self.durable.with_file_name("vm-claims.json"))
     }
 
     pub(crate) fn require_unlocked(&self, dataset: &str) -> Result<(), Refusal> {
@@ -576,8 +595,18 @@ impl StateFiles {
         let _guard = self.lock.lock().expect("state lock");
         // A file that can't be read is never replaced: writing what was
         // understood of it would drop every pool it records.
-        let mut state = read_checked(&self.durable)?;
+        let mut state: Durable = read_checked(&self.durable)?;
+        let prior = self.claims()?;
+        if let Some(claims) = &prior {
+            state.vm_disks.clone_from(claims);
+        }
         let out = change(&mut state)?;
+        if prior.as_ref() != Some(&state.vm_disks) {
+            write(
+                &self.durable.with_file_name("vm-claims.json"),
+                &state.vm_disks,
+            )?;
+        }
         write(&self.durable, &state)?;
         Ok(out)
     }

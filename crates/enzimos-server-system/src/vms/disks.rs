@@ -48,6 +48,8 @@ pub(super) fn warning(
 fn claim(c: &VmConfig) -> VmDisks {
     VmDisks {
         vm: c.name.clone(),
+        uuid: c.uuid.clone(),
+        devices: c.pci.clone(),
         pool: c.pool.clone(),
         disks: c
             .disks
@@ -296,11 +298,20 @@ fn remember(storage: &StateFiles) -> Result<(), Refusal> {
         .iter()
         .map(|(c, _)| claim(c))
         .collect();
-    let mut pending = match &durable.pending_vm_pools {
-        Some(names) => names.clone(),
-        None => crate::storage::smart_pools::workloads::vm_homes()?,
-    };
     let homes = storage.workloads_checked()?;
+    let smart = crate::storage::smart_pools::workloads::vm_homes()?;
+    let unavailable = smart.is_none();
+    let smart = smart.unwrap_or_default();
+    let configured = |name: &str| {
+        homes.pools.iter().any(|p| p.name == name)
+            || smart.contains(name)
+            || (crate::storage::smart_pools::workloads::is_alias(name) && unavailable)
+    };
+    let mut pending = durable
+        .pending_vm_pools
+        .clone()
+        .unwrap_or_else(|| smart.clone());
+    pending.retain(|name| configured(name));
     if durable.pending_vm_pools.is_none() || !pending.is_empty() {
         if durable.pending_vm_pools.is_none() {
             pending.extend(
@@ -322,7 +333,7 @@ fn remember(storage: &StateFiles) -> Result<(), Refusal> {
         // Retry cleanup after a failed deletion write. A missing mount or
         // failed ZFS query is never evidence that a VM was deleted.
         let Some(pool) = homes.pools.iter().find(|p| p.name == v.pool) else {
-            return false;
+            return !configured(&v.pool);
         };
         trust::root_state(&v.pool) == trust::Root::Trusted
             && std::fs::symlink_metadata(trust::root_dir(&v.pool).join(&v.vm))
@@ -332,7 +343,36 @@ fn remember(storage: &StateFiles) -> Result<(), Refusal> {
     };
     let all = merge(&durable.vm_disks, &given, &[], gone);
     let seen = present(&durable, &all)?;
-    let now = merge(&all, &all, &seen, |_| false);
+    let mut now = merge(&all, &all, &seen, |_| false);
+    // A previous release may have enrolled this disk while ignoring
+    // the side file. Pool membership wins over a remembered assignment.
+    if !now.is_empty() {
+        let mut owned: BTreeSet<_> = durable
+            .pools
+            .iter()
+            .flat_map(|p| p.disks.iter().cloned())
+            .collect();
+        if let Some(store) = inventory::smart_store()? {
+            owned.extend(store.active_members()?);
+        }
+        for id in owned {
+            let mut keys = seen
+                .iter()
+                .find(|(i, _)| i == &id)
+                .map(|(_, k)| k.clone())
+                .unwrap_or_default();
+            for v in &now {
+                keys.extend(
+                    v.by_controller
+                        .iter()
+                        .chain(&v.usb)
+                        .filter(|(_, ids)| ids.contains(&id))
+                        .map(|(k, _)| k.clone()),
+                );
+            }
+            take(&mut now, &all, &id, &keys);
+        }
+    }
     let mut revision = PUBLISH.lock().unwrap_or_else(PoisonError::into_inner);
     let stale = || {
         Refusal(
@@ -621,7 +661,10 @@ fn merge(
                 .filter(|(_, controllers)| controllers.contains(address))
                 .map(|(id, _)| id.clone())
                 .collect();
-            for o in old.iter().filter(|o| same(o, g)) {
+            for o in old
+                .iter()
+                .filter(|o| same(o, g) && (o.uuid.is_empty() || o.uuid == g.uuid))
+            {
                 if let Some(previous) = o.by_controller.get(key) {
                     ids.extend(previous.iter().cloned());
                 } else if o.by_controller.is_empty()
@@ -634,7 +677,10 @@ fn merge(
             now.by_controller.insert(key.to_owned(), ids);
         }
         now.behind = now.by_controller.values().flatten().cloned().collect();
-        for o in old.iter().filter(|o| same(o, g)) {
+        for o in old
+            .iter()
+            .filter(|o| same(o, g) && (o.uuid.is_empty() || o.uuid == g.uuid))
+        {
             for (key, ids) in &mut now.usb {
                 if let Some(previous) = o.usb.get(key) {
                     ids.extend(previous.iter().cloned());

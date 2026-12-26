@@ -554,7 +554,7 @@ impl SmartDisks {
     }
 }
 
-fn smart_store() -> Result<Option<super::smart_pools::Store>, Refusal> {
+pub(crate) fn smart_store() -> Result<Option<super::smart_pools::Store>, Refusal> {
     SMART
         .get()
         .cloned()

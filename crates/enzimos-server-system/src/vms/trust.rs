@@ -163,9 +163,41 @@ pub fn named_state(pool: &str, name: &str) -> Root {
 /// Reads a VM's configuration from a trusted root, refusing links, foreign
 /// owners and writable files on the way.
 pub fn read_config(paths: &VmPaths) -> Result<VmConfig, String> {
-    let config = read_config_unbound(paths)?;
+    let mut config = read_config_unbound(paths)?;
     if config.name != paths.name || config.pool != paths.pool {
         return Err("its name or pool differs from its place".into());
+    }
+    if config
+        .pci
+        .iter()
+        .any(|d| d.path.is_empty() || d.serial.is_empty())
+    {
+        let claims = crate::storage::state::StateFiles::system()
+            .claims()
+            .map_err(|e| e.1)?
+            .unwrap_or_default();
+        for d in &mut config.pci {
+            if let Some(old) = claims
+                .iter()
+                .filter(|v| {
+                    !v.uuid.is_empty()
+                        && v.uuid == config.uuid
+                        && v.pool == config.pool
+                        && v.vm == config.name
+                })
+                .flat_map(|v| &v.devices)
+                .find(|p| {
+                    p.address == d.address
+                        && p.vendor_id == d.vendor_id
+                        && p.device_id == d.device_id
+                        && (d.path.is_empty() || d.path == p.path)
+                        && (d.serial.is_empty() || d.serial == p.serial)
+                })
+            {
+                d.path.clone_from(&old.path);
+                d.serial.clone_from(&old.serial);
+            }
+        }
     }
     Ok(config)
 }

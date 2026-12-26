@@ -357,6 +357,19 @@ impl Store {
         Ok(ids)
     }
 
+    pub(crate) fn active_members(&self) -> Result<BTreeSet<String>> {
+        let mut ids = BTreeSet::new();
+        for pool in self.enrolled_pools()? {
+            let h = self.history(&pool)?;
+            if !h.destroyed
+                && let Some(head) = h.head
+            {
+                ids.extend(head.required.into_iter().map(|m| m.disk.id));
+            }
+        }
+        Ok(ids)
+    }
+
     pub(crate) fn protected_disks(&self) -> Result<BTreeSet<String>> {
         Ok(self.disks_with_pool()?.into_keys().collect())
     }
