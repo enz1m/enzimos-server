@@ -366,8 +366,16 @@ pub(in super::super) fn try_log(
 /// Remembers that a check starts by itself, unless one did in the last day.
 fn first_today(j: &Journal, pool: &str, id: &str, now: u64) -> Result<bool> {
     let path = format!("pools/{pool}/parity-recheck-{id}");
-    if j.exists(&path)? && now.abs_diff(j.single::<u64>(&path)?) < 24 * 60 * 60 {
-        return Ok(false);
+    if j.exists(&path)? {
+        match j.single::<u64>(&path) {
+            Ok(then) if now.abs_diff(then) < 24 * 60 * 60 => return Ok(false),
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(pool, home = id, %e, "replacing unreadable daily check record");
+                j.replace(&path, &now)?;
+                return Ok(false);
+            }
+        }
     }
     j.replace(&path, &now)?;
     Ok(true)
@@ -2478,6 +2486,17 @@ mod tests {
         assert!(!restarted.interrupted());
         let at = |now| first_today(&j, "p", "home", now).unwrap();
         assert!(at(1_000_000) && !at(1_080_000) && at(1_090_000));
+    }
+
+    #[test]
+    fn unreadable_daily_check_record_counts_as_checked_today() {
+        let (dir, j, _set) = fixture();
+        let path = dir.path().join("pools/p/parity-recheck-home");
+        std::fs::write(&path, b"corrupt").unwrap();
+        assert!(!first_today(&j, "p", "home", 1_000_000).unwrap());
+        assert_eq!(j.single::<u64>("pools/p/parity-recheck-home").unwrap(), 1_000_000);
+        assert!(!first_today(&j, "p", "home", 1_080_000).unwrap());
+        assert!(first_today(&j, "p", "home", 1_090_000).unwrap());
     }
 
     #[test]
