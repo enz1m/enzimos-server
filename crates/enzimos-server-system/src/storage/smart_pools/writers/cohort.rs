@@ -655,6 +655,7 @@ impl Cohort {
             let (layout, looked) = self.check(store)?;
             if looked {
                 self.unchanged(store, &layout)?;
+                self.permits.clear_failing();
             }
             Ok(())
         })();

@@ -583,6 +583,12 @@ impl Permits {
         inner.failing.is_some() && !inner.withdrawn
     }
 
+    pub(super) fn clear_failing(&self) {
+        if self.inner().failing.take().is_some() {
+            wake(&self.keep);
+        }
+    }
+
     /// Run the full check now.
     pub(super) fn suspect(&self) {
         self.inner().suspected = true;
@@ -1240,6 +1246,7 @@ impl Cohort {
             layout: layout.into(),
         });
         inner.due = Some(Instant::now() + FULL_CHECK);
+        inner.failing = None;
         Ok(())
     }
 
@@ -1346,15 +1353,13 @@ impl Cohort {
                     }
                 }
                 permits.withdraw_where(|p| ended.iter().any(|e| std::ptr::eq(&**e, p)));
-            }
-            if !asking.is_empty() || room {
-                self.make_room(&mut store)?;
-            }
-            if check {
                 let mut inner = permits.inner();
                 inner.stale = false;
                 inner.failing = None;
                 inner.show_pause();
+            }
+            if !asking.is_empty() || room {
+                self.make_room(&mut store)?;
             }
             Ok(())
         })();
@@ -1455,4 +1460,15 @@ fn all_connections_together_stay_below_the_limit_of_the_server() {
     assert!(Share::new(512, MIB, most).is_none());
     drop(first);
     assert!(Share::new(512, MIB, most).is_some());
+}
+
+#[test]
+fn clearing_failing_ends_repeating_right_away() {
+    let permits = Permits::new();
+    let now = Instant::now();
+    permits.inner().failing = Some((now, now + Duration::from_secs(5)));
+    assert!(permits.repeating());
+    permits.clear_failing();
+    assert!(!permits.repeating());
+    assert!(permits.inner().failing.is_none());
 }
