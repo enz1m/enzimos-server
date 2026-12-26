@@ -347,7 +347,6 @@ fn pacman_conf(dbpath: Option<&Path>, repository: &str, archive: &str) -> String
 const MODULE_SIG_MAGIC: &[u8] = b"~Module signature appended~\n";
 const MODULE_SIGNER_CERT: &str = "/etc/enzimos-server/secure-boot/module-signer.crt";
 const PACMAN_SYNC_DIR: &str = "/var/lib/pacman/sync";
-const PACMAN_CACHE_DIR: &str = "/var/cache/pacman/pkg";
 // /var/cache is a separate subvolume, so @restore never pins the staged copies.
 const STAGES: &str = "/var/cache/pacman/enzimos-server";
 const EXTRA_BOOT_KERNELS: [&str; 3] = ["linux-lts", "linux-zen", "linux-hardened"];
@@ -1867,6 +1866,7 @@ impl Provider for SystemUpdate {
             "released": channel.released,
             "summary": channel.summary,
             "changes": check.changes,
+            "sizeBytes": check.size_bytes,
             "apps": self.0.running(),
             "restart": true,
             "replacesRestorePoint": restore_point().is_some(),
@@ -1931,6 +1931,9 @@ fn retry_removes_only_unfinished_stages() {
     let root = dir.path();
     std::fs::create_dir(root.join("staged-old")).unwrap();
     std::fs::write(root.join("staged-old/archive"), b"").unwrap();
+    let download = root.join("staged-download-abc");
+    std::fs::create_dir(&download).unwrap();
+    std::fs::write(download.join("old.pkg.tar.zst.part"), b"x").unwrap();
     std::fs::write(root.join("channel.json"), b"").unwrap();
     let link = root.join("redirect");
     std::os::unix::fs::symlink(root, &link).unwrap();
@@ -1938,7 +1941,27 @@ fn retry_removes_only_unfinished_stages() {
     assert!(root.join("staged-old").exists());
     clear_stages(root).unwrap();
     assert!(!root.join("staged-old").exists());
+    assert!(!download.exists());
     assert!(root.join("channel.json").exists());
+}
+
+// A compressed or shared copy can fit even when its nominal size cannot.
+// Use the estimate for explaining an actual failure, never to veto an update.
+fn space_error(size: u64, available: Option<u64>, failure: Refusal) -> Refusal {
+    let Some(free) = available else {
+        return failure;
+    };
+    if size <= free {
+        return failure;
+    }
+    let missing = (size - free).div_ceil(1024 * 1024);
+    refuse(
+        "update-space",
+        format!(
+            "The update did not finish. After cleanup, the system disk was about {missing} MiB short for the update files. Free space and try again. {}",
+            failure.1
+        ),
+    )
 }
 
 fn apply(
@@ -1956,6 +1979,19 @@ fn apply(
     clear_stages(&dir)
         .and_then(|()| clear_stages(stages))
         .map_err(|e| refuse("state-write-failed", e.to_string()))?;
+    // A failed download can leave .part files that pacman -Sc skips. Use
+    // the same private, boot-cleaned directory scheme as the verified copies.
+    std::fs::create_dir_all(stages).map_err(|e| refuse("state-write-failed", e.to_string()))?;
+    let downloads = tempfile::Builder::new()
+        .prefix("staged-download-")
+        .tempdir_in(stages)
+        .map_err(|e| refuse("state-write-failed", e.to_string()))?;
+    let size = plan["sizeBytes"].as_u64().unwrap_or_default();
+    let free = || {
+        rustix::fs::statvfs(stages)
+            .ok()
+            .map(|s| s.f_bavail.saturating_mul(s.f_frsize))
+    };
     let channel = fetch_channel(&dir)?;
     if channel.sequence != wanted {
         return Err(refuse(
@@ -1992,7 +2028,16 @@ fn apply(
     if let Err(e) = run("pacman", &["-Sc", "--noconfirm"]) {
         tracing::warn!(%e, "could not clean the package cache");
     }
-    if let Err(e) = run("pacman", &["-Syuw", "--noconfirm"]) {
+    let before_download = free();
+    if let Err(e) = run(
+        "pacman",
+        &[
+            "-Syuw",
+            "--noconfirm",
+            "--cachedir",
+            &downloads.path().to_string_lossy(),
+        ],
+    ) {
         let local = run("pacman", &["-Q"]).ok();
         let sync_dir = Path::new(PACMAN_SYNC_DIR);
         let repo_linux = read_sync_desc(sync_dir, "core", "linux");
@@ -2001,10 +2046,13 @@ fn apply(
         if let Some(ref local) = local {
             classify_repo_kernel_zfs(installed_version(local, "linux"), &repo_linux, &repo_zfs)?;
         }
-        return Err(refuse("update-download-failed", e.1));
+        return Err(space_error(
+            size,
+            before_download,
+            refuse("update-download-failed", e.1),
+        ));
     }
     let sync_dir = Path::new(PACMAN_SYNC_DIR);
-    let cache_dir = Path::new(PACMAN_CACHE_DIR);
     let prepared = (|| -> Result<(StagedTransaction, String, Vec<String>), Refusal> {
         let (planned_with_files, local) = resolve_apply_queries(
             run(
@@ -2026,7 +2074,11 @@ fn apply(
         // Stage into a fresh private 0700 directory FIRST and compute digests over
         // the staged copies. All kernel/ZFS inspections below read the staged files,
         // so inspection, digest pinning, and installation use the exact same bytes.
-        let staged_tx = stage_planned_packages(&planned_with_files, sync_dir, cache_dir, stages)?;
+        let before_stage = free();
+        let staged_tx =
+            stage_planned_packages(&planned_with_files, sync_dir, downloads.path(), stages)
+                .map_err(|err| space_error(size, before_stage, err))?;
+        drop(downloads);
 
         let kernel_change = diff.iter().find(|c| c.name == "linux");
         let zfs_change = diff.iter().find(|c| c.name == "enzimos-driver-zfs");
