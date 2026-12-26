@@ -54,7 +54,7 @@ export const isFull = (i: Found) => i.id.startsWith("custom:") && !!i.uses?.some
 /** Whether an app may do more than what most apps do. */
 export const isWide = (i: Found) => !!i.uses?.some((u) => u.write || !["folder", "image", "port", "command", "variables"].includes(u.kind));
 /** Whether the server can bring it back by itself. */
-export const able = (i: Found) => !!(i.snapshot && i.path && i.place && !i.unreadable) && /^(share|folder|app|custom|vm):/.test(i.id);
+export const able = (i: Found) => !!(i.snapshot && i.path && i.place && !i.unreadable) && /^(share|folder|smart|app|custom|vm):/.test(i.id);
 export const isHere = (i: Found, sources: Source[]) => sources.some((s) => s.id === i.id || s.path === i.path);
 
 /** The request: `moves` says where the things of a missing pool go, "" for not now. */

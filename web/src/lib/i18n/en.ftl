@@ -6010,6 +6010,7 @@ bring-done-kept = { $count ->
    *[other] { $count } things were not brought back
 }
 bring-done-kept-help = { $names }: something was here already, and it was kept. The backup still has its copy. New backups run again.
+bring-smart-ordinary = Smart folders come back as ordinary folders. You can share them again after the restore.
 bring-settings = Accounts and settings are not part of this. If the backup has them, they are in the file settings.enzimos-backup. Get it with “{ $action }” and choose it when you set up a server.
 
 sandbox-intro = Claude Code, Codex and others can make small throwaway computers here to build and test in. They can’t see your files, apps or home network, and they stop by themselves.

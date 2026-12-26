@@ -149,6 +149,7 @@
           <SelectField label={t("bring-night")} bind:value={() => found!.snapshot, (id) => void read(id)} options={found.copies.map((c) => ({ value: c.snapshot, label: date(c.time) }))} />
         {/if}
         <WhatList bind:except sources={list.map(asSource)} stops={false} config={false} />
+        {#if chosen.some((i) => i.id.startsWith("smart:"))}<p class="fine">{t("bring-smart-ordinary")}</p>{/if}
         <p class="fine">{t("bring-settings", { action: t("backups-restore-title") })}</p>
         {#if unable.length}<p class="fine">{t("bring-unable", { names: names(unable) })}</p>{/if}
       {/if}

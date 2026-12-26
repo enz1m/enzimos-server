@@ -169,7 +169,7 @@ struct Wanted {
 /// Folders come first: apps and VMs use them.
 fn turn(id: &str) -> Option<u8> {
     match id.split_once(':')?.0 {
-        "share" | "folder" => Some(0),
+        "share" | "folder" | "smart" => Some(0),
         "app" | "custom" => Some(1),
         "vm" => Some(2),
         _ => None,
@@ -577,18 +577,21 @@ mod tests {
     fn what_stays_in_the_backup_is_told_at_the_end() {
         let list = json!([
             {"id":"share:docs","name":"docs","path":"/srv/pools/tank/docs","place":"tank/docs","snapshot":"a"},
-            {"id":"smart:1","name":"photos","path":"/run/pools/1/f1","place":"smart/photos","snapshot":"a","time":"2026-01-30T03:00:00Z"},
+            {"id":"smart:1","name":"photos","path":"/run/pools/1/f1","snapshot":"a","time":"2026-01-30T03:00:00Z"},
             {"id":"smart:2","name":"music","path":"/run/pools/1/f2","place":"smart/music","snapshot":"a"},
             {"id":"share:films","name":null},
             {"id":"pool:old","name":"old"},
         ]);
-        let wanted = json!([{"id":"share:docs"}]);
-        let bring = Bring::new(&list, &wanted, &json!(["smart:2"]), 10).unwrap();
+        let wanted = json!([{"id":"smart:2","place":"tank/music"}, {"id":"share:docs"}]);
+        let bring = Bring::new(&list, &wanted, &Value::Null, 10).unwrap();
+        let request = bring.next(10).unwrap();
+        assert_eq!(request["path"], "/run/pools/1/f2");
+        assert_eq!(request["destination"], "tank/music");
         let mut saved = serde_json::to_value(&bring).unwrap();
         let bring: Bring = serde_json::from_value(saved.clone()).unwrap();
         assert_eq!(
             bring.view()["rest"],
-            json!({"stayed":[{"id":"smart:1","name":"photos","path":"/run/pools/1/f1","time":"2026-01-30T03:00:00Z"}],"unsaved":["films"],"pools":["old"],"skipped":true})
+            json!({"stayed":[{"id":"smart:1","name":"photos","path":"/run/pools/1/f1","time":"2026-01-30T03:00:00Z"}],"unsaved":["films"],"pools":["old"],"skipped":false})
         );
         saved.as_object_mut().unwrap().remove("rest");
         let earlier: Bring = serde_json::from_value(saved).unwrap();
