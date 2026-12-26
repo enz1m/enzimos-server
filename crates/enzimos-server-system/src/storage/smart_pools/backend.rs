@@ -7252,12 +7252,27 @@ fn rebuild_guidance(r: &Value) -> (&'static str, &'static str, String, &'static 
             "The repair goes on from where it stopped.",
         );
     }
+    if r["stage"] == "check" && r["again"] != true && (r["changed"] != true || folders.is_empty()) {
+        return (
+            "repairing",
+            "Checking the disks and files.",
+            format!(
+                "{}The check starts again by itself after a restart.",
+                if folders.is_empty() {
+                    String::new()
+                } else {
+                    format!("Checking {folders}. ")
+                }
+            ),
+            "The folder list shows where you can save.",
+        );
+    }
     if r["changed"] == true {
         return (
             "repairing",
             "The disks were changed. All files are being checked.",
             format!(
-                "You can open {}, but not save there until the check is finished. It continues by itself after a restart.",
+                "You can open {}, but not save there until the check is finished. It starts again by itself after a restart.",
                 if folders.is_empty() {
                     "the folders"
                 } else {
@@ -7287,7 +7302,7 @@ fn rebuild_guidance(r: &Value) -> (&'static str, &'static str, String, &'static 
     let offline = if folders.is_empty() {
         String::new()
     } else {
-        format!(" Offline until the repair is finished: {folders}.")
+        format!(" Folders being repaired: {folders}.")
     };
     (
         "repairing",
@@ -7297,7 +7312,7 @@ fn rebuild_guidance(r: &Value) -> (&'static str, &'static str, String, &'static 
             "The lost disk is being replaced."
         },
         format!("{stage}{offline} The repair continues by itself after a restart."),
-        "Saving is possible again after the final check.",
+        "The folder list shows where you can save.",
     )
 }
 

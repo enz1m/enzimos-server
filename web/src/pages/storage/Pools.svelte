@@ -1234,7 +1234,9 @@
                 <Icon name="layers" size={14} />
                 <strong>{nameOf(item)}</strong>
               </span>
-              {#if rb}
+              {#if item.rebuild?.unattended && item.rebuild.stage === "check"}
+                <Badge tone="neutral">{t("smart-parity-checking")}</Badge>
+              {:else if rb}
                 <Badge tone={rb.tone}>
                   {t(rb.kind === "rebuild" ? "pool-state-rebuilding" : "pool-state-working")}{rb.percent != null ? ` ${rb.percent}%` : ""}
                 </Badge>

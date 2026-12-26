@@ -461,10 +461,22 @@ pub(in super::super) fn blocks(j: &Journal, pool: &str, l: &Layout, area: &str) 
     let Some(job) = pending(j, pool)? else {
         return Ok(false);
     };
-    Ok(l.parity_sets.iter().any(|set| {
-        set.fs_uuid == area
-            && (job.home.as_ref().is_some_and(|h| h.id == set.home_id) || job.fills(set))
-    }))
+    let Some(set) = l.parity_sets.iter().find(|set| set.fs_uuid == area) else {
+        return Ok(false);
+    };
+    if let Some(h) = job.home.as_ref().filter(|h| h.id == set.home_id) {
+        // A protected copy still needs a live admission. A restarted check
+        // or a damaged set cannot grant it from the job record alone.
+        return Ok(!(h.committed
+            && h.protected
+            && job.unattended()
+            && !job.in_place()
+            && !job.source.is_empty()
+            && session::require_in_use(j, pool, set).is_ok()));
+    }
+    // A replacement leaves the other sets on their proven survivors until
+    // their turn. In-place refills still reserve all their original slices.
+    Ok(job.fills(set) && (job.in_place() || !job.unattended()))
 }
 
 /// The repair of this pool, unless its new disk was lost as well. The owner
@@ -719,6 +731,10 @@ pub(in super::super) fn resume_all(mount: &IntentMount) -> Result<()> {
             && !s.history(pool)?.destroyed
             && s.pending_job(pool)?.is_none()
             && s.check_loss(pool).is_ok()
+            // Nothing can go on before its disks are unlocked.
+            && super::super::crypto::status(&s.journal, pool, &s.verified_layout(pool)?.members)?
+                ["locked"]
+                != true
             && reshape::pending_job(&s.journal, pool)?.is_none()
             && current(&s.journal, pool, s.verified_layout(pool)?.as_ref())?.is_some())
     };
@@ -1049,7 +1065,8 @@ impl Repair<'_> {
                 .find(|p| p.home_id == home)
                 .ok_or_else(|| invalid("missing parity storage"))?
                 .clone();
-            if job.home.is_none() {
+            let fresh = job.home.is_none();
+            if fresh {
                 if !job.in_place() {
                     admit(
                         &s.journal,
@@ -1097,7 +1114,30 @@ impl Repair<'_> {
             if !committed {
                 s.withdraw_home(self.pool, &layout, &set.fs_uuid)?;
             }
-            session::fence(&s.journal, self.pool, &set)?;
+            let healthy = self.ordinary(&s, &job, &set)?;
+            // A clean stop keeps the proof of a rebuilt set, so the next start
+            // opens it before its check is over.
+            let goes_on = healthy
+                && set.absent().is_empty()
+                && !damage::recorded(&s.journal, self.pool)?.contains(&set.fs_uuid)
+                && (job.home.iter()).any(|h| h.committed && h.protected && !h.found);
+            let proof = if goes_on {
+                None
+            } else if healthy
+                && fresh
+                && !committed
+                && set.absent().len() == 1
+                && set
+                    .members
+                    .iter()
+                    .any(|m| m.absent.0 && m.member_guid == job.source)
+            {
+                Some(session::seal_for_copy(&s.journal, self.pool, &set)?)
+            } else {
+                session::fence(&s.journal, self.pool, &set)?;
+                None
+            };
+            super::super::readiness::refresh_soon(self.mount);
             let set = if committed {
                 drop(s);
                 let away = self.outdated(&layout, &set)?;
@@ -1131,10 +1171,19 @@ impl Repair<'_> {
                 // The next activation compares the disks and asks to leave the
                 // outdated one out.
                 self.stop(&set, &job.target)?;
-            } else if missing(&layout, &set.members, &job.source) == 0
-                && !self.verify(&mut job, &layout, &set)?
-            {
-                return Ok(());
+            } else if missing(&layout, &set.members, &job.source) == 0 {
+                let checked = if goes_on {
+                    self.check_in_use(&layout, &set)?.then_some(true)
+                } else {
+                    self.verify(&mut job, &layout, &set, proof)?
+                };
+                match checked {
+                    Some(true) => {}
+                    Some(false) => return Ok(()),
+                    // It is closed now. A disk may have dropped out, and
+                    // folders may have been added meanwhile.
+                    None => continue,
+                }
             }
             let mut s = self.store()?;
             s.check_loss(self.pool)?;
@@ -1143,6 +1192,22 @@ impl Repair<'_> {
             job.again.retain(|id| *id != home);
             job.save(&s.journal, self.pool)?;
         }
+    }
+
+    /// Whether people can save to the set around its copy: a healthy set with
+    /// one parity that a new disk completes.
+    fn ordinary(&self, s: &Store, job: &Job, set: &ParitySet) -> Result<bool> {
+        Ok(!job.in_place()
+            && !job.accept_damage
+            && set.state == ParitySetState::Ready
+            && !dual(set)
+            && set.ready.is_none()
+            && set.extra_tiers.is_empty()
+            && !may_be_damaged(&s.journal, self.pool, set)?
+            && !all_findings(&s.journal, self.pool)?.contains_key(&set.home_id)
+            && !super::super::pool_check::areas_with_problems(&s.journal, self.pool)?
+                .contains(&set.fs_uuid)
+            && session::healthy_open(&s.journal, self.pool, set)?)
     }
 
     fn clear(&self, s: &Store) -> Result<()> {
@@ -1742,8 +1807,79 @@ impl Repair<'_> {
         Ok(set)
     }
 
-    /// Saving resumes only after a full check of the rebuilt storage.
-    fn verify(&self, job: &mut Job, layout: &Layout, set: &ParitySet) -> Result<bool> {
+    /// md can report a completed copy with unreadable sectors. Check before
+    /// switching protection (which can stop md), and again before admitting it.
+    fn whole(&self, set: &ParitySet) -> Result<()> {
+        healthy(self.pool, set, true, false)?;
+        let md = md_dir(&md_device_path(self.pool, &set.home_id))?;
+        for slot in 0..set.members.len() {
+            let device = md_slot(&md, slot)?;
+            for list in ["bad_blocks", "unacknowledged_bad_blocks"] {
+                require(
+                    md_field(&md, &format!("{device}/{list}"))?.is_empty(),
+                    "the rebuilt set has unreadable blocks",
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks the rebuilt set while people save to it. This only finds out
+    /// whether everything is right. If not, the set is closed, and the check
+    /// that follows starts over and says what is wrong.
+    fn check_in_use(&self, layout: &Layout, set: &ParitySet) -> Result<bool> {
+        use super::super::{pool_check, readiness, writers::cohort};
+        let clean = (|| {
+            require(
+                pool_check::begin_in_use(self.mount, self.pool, &set.home_id)?.is_some(),
+                "the set is not open for saving",
+            )?;
+            let checked = session::check(&self.journal, self.pool, set, None);
+            session::settle(self.mount, self.pool, set)?;
+            let proof = checked?;
+            verify_scrub_completion(&proof)?;
+            let repaired = proof.repaired.into_iter();
+            let repaired = repaired.map(|(member, blocks)| (member, (blocks, 0)));
+            pool_check::keep_errors(&self.journal, self.pool, repaired.collect(), &[])?;
+            check_source(self.pool, set, None)?;
+            let status =
+                super::super::linux::scrub_status(&mount_path(self.pool, &set.home_id), true)?;
+            require(
+                super::super::linux::clean_scrub(&status),
+                "the file system has damaged blocks",
+            )?;
+            session::require_in_use(&self.journal, self.pool, set)?;
+            forget_damage(&self.journal, self.pool, set)
+        })();
+        let Err(e) = clean else {
+            return Ok(true);
+        };
+        if cohort::ended_by_stop() {
+            return Err(e);
+        }
+        tracing::warn!(pool = self.pool, home = %set.home_id, %e, "the rebuilt set is checked again while it is closed");
+        session::fence_for_check(&self.journal, self.pool, set)?;
+        self.store()?
+            .withdraw_home(self.pool, layout, &set.fs_uuid)?;
+        readiness::refresh_soon(self.mount);
+        Ok(false)
+    }
+
+    /// Without a proof from before the copy, saving resumes only after a full
+    /// check of the rebuilt storage. Returns false when the owner has to look at
+    /// damaged files, and None when the set was closed for another check.
+    fn verify(
+        &self,
+        job: &mut Job,
+        layout: &Layout,
+        set: &ParitySet,
+        proof: Option<u64>,
+    ) -> Result<Option<bool>> {
+        let proof = proof.filter(|_| {
+            self.whole(set)
+                .inspect_err(|e| tracing::warn!(pool = self.pool, %e, "checking the copy offline"))
+                .is_ok()
+        });
         self.home(job)?.committed = true;
         reshape::restore_protection(&self.journal, self.pool, layout, set)?;
         self.home(job)?.protected = true;
@@ -1769,7 +1905,7 @@ impl Repair<'_> {
                 },
             )?;
             job.save(&self.journal, self.pool)?;
-            return Ok(false);
+            return Ok(Some(false));
         }
         check_source(self.pool, set, None)?;
         let dir = mount_path(self.pool, &set.home_id);
@@ -1784,6 +1920,31 @@ impl Repair<'_> {
                 tracing::warn!(pool = self.pool, %e, "earlier disk errors left for a separate check");
                 None
             });
+        if let Some(before) = proof
+            && before.checked_add(1) == Some(generation)
+            && !may_be_damaged(&self.journal, self.pool, set)?
+            && self.whole(set).inspect_err(|e| tracing::warn!(pool = self.pool, %e, "checking the reassembled copy offline")).is_ok()
+        {
+            {
+                let s = self.store()?;
+                s.check_loss(self.pool)?;
+                require(
+                    s.verified_layout(self.pool)?.parity_sets.contains(set),
+                    "rebuilt storage changed",
+                )?;
+                session::resume_copy(&self.journal, self.pool, set, generation)?;
+            }
+            super::super::readiness::refresh_soon(self.mount);
+            if self.check_in_use(layout, set)? {
+                if let Some(report) = earlier
+                    && let Err(e) = self.settle_report(set, report, true)
+                {
+                    tracing::warn!(pool = self.pool, %e, "earlier disk errors left for a separate check");
+                }
+                return Ok(Some(true));
+            }
+            return Ok(None);
+        }
         let proof = session::check(&self.journal, self.pool, set, None)?;
         // Which files a wrong stripe belongs to is only known for those with
         // checksums, so the others are named as well.
@@ -1808,7 +1969,7 @@ impl Repair<'_> {
             home.found = true;
             self.keep_findings(job, layout, set, Findings { unchecked, ..found })?;
             job.save(&self.journal, self.pool)?;
-            return Ok(false);
+            return Ok(Some(false));
         }
         let clean = found.damaged.is_empty() && found.tied.is_none() && !found.unsaved;
         if found.damaged.is_empty() {
@@ -1852,7 +2013,7 @@ impl Repair<'_> {
         {
             tracing::warn!(pool = self.pool, %e, "earlier disk errors left for a separate check");
         }
-        Ok(true)
+        Ok(Some(true))
     }
 
     fn settle_report(
@@ -2291,6 +2452,32 @@ mod tests {
         job.save(&j, "p").unwrap();
         layout.complete(local(&j));
         assert!(layout.home_readable(&set.fs_uuid, |m| m == other));
+    }
+
+    #[test]
+    fn only_a_waiting_replacement_can_keep_its_old_admission() {
+        let dir = tempfile::tempdir().unwrap();
+        let j = Journal::fixture(dir.path());
+        j.initialize().unwrap();
+        std::fs::create_dir_all(dir.path().join("pools/p")).unwrap();
+        let l = super::super::reshape::tests::fixture(8);
+        let set = &l.parity_sets[0];
+        check_all(&j, "p", &l, set, "").unwrap();
+        let mut job = pending(&j, "p").unwrap().unwrap();
+        job.source = set.members[1].member_guid.clone();
+        job.target = "spare".into();
+        job.accept_damage = false;
+        let home = job.home.as_mut().unwrap();
+        home.id = "other".into();
+        job.save(&j, "p").unwrap();
+        assert!(!blocks(&j, "p", &l, &set.fs_uuid).unwrap());
+        let home = job.home.as_mut().unwrap();
+        home.id = set.home_id.clone();
+        home.committed = true;
+        home.protected = true;
+        job.save(&j, "p").unwrap();
+        // After a power cut the same job has no live proof.
+        assert!(blocks(&j, "p", &l, &set.fs_uuid).unwrap());
     }
 
     #[test]

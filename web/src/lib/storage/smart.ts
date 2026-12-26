@@ -406,7 +406,7 @@ export type Pool = {
   pool: string;
   /** Opened moments ago after an unclean stop. Its check starts by itself. */
   settling?: boolean;
-  rebuild?: unknown;
+  rebuild?: { stage?: string; unattended?: boolean } | null;
   /** Files that a repair found damaged, or could not check. */
   checkFindings?: {
     problem: string | null;

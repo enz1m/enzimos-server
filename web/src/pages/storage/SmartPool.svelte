@@ -1195,7 +1195,9 @@
   <div class="insp-head">
     <div class="insp-title-row">
       <h2 data-smart-pool={pool.pool} tabindex="-1" bind:this={heading}>{name}</h2>
-      {#if rebuildInfo}
+      {#if pool.rebuild?.unattended && pool.rebuild.stage === "check"}
+        <Badge tone="neutral">{t("smart-parity-checking")}</Badge>
+      {:else if rebuildInfo}
         <button
           type="button"
           class="status-pill-btn {rebuildInfo.tone}"

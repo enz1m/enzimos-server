@@ -1812,6 +1812,39 @@ fn unchanged(s: &State, j: &Journal, pool: &str, set: &ParitySet, generation: u6
     )
 }
 
+/// Keep the generation only in this repair worker. A restart loses it and
+/// does the full closed check, just as an earlier server would.
+pub(super) fn seal_for_copy(j: &Journal, pool: &str, set: &ParitySet) -> Result<u64> {
+    seal_healthy(j, pool, set)?;
+    let h = home(pool, &set.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    let record = read(j, pool, &set.home_id)?;
+    require(
+        s.set.is_none()
+            && record.generation == s.generation
+            && record.proves(set)
+            && record.sealed(j, pool, &set.home_id),
+        INTERRUPTED,
+    )?;
+    // Consume the seal before changing membership. Inventory must see an
+    // ordinary fenced home while the mount is intentionally absent.
+    s.incident(j, pool, set)?;
+    Ok(s.generation)
+}
+
+/// The complete new membership has been proved in the same repair. Replace
+/// the old event sample before the usual guarded transition to saving.
+pub(super) fn resume_copy(j: &Journal, pool: &str, set: &ParitySet, generation: u64) -> Result<()> {
+    allow_writes(pool, set)?;
+    {
+        let h = home(pool, &set.home_id);
+        let mut s = h.lock().map_err(unavailable)?;
+        unchanged(&s, j, pool, set, generation)?;
+        s.count(pool, set)?;
+    }
+    finish(j, pool, set, generation, None, || restore(pool, set))
+}
+
 pub(in super::super) fn finish<T>(
     j: &Journal,
     pool: &str,

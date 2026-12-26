@@ -1274,7 +1274,7 @@ pub struct SmartPoolAssessment {
     pub name: String,
     pub problem: Option<(NotificationLevel, String, String)>,
     pub rebuilding: Option<bool>,
-    /// A check has paused saving. Only its end tells whether all is well.
+    /// Only the end of the check tells whether all is well.
     pub checking: bool,
     /// Only a check after an unclean stop pauses saving, and it starts by itself.
     pub settling: bool,
@@ -1564,8 +1564,23 @@ fn assess(pool: &serde_json::Value, known_name: Option<&str>) -> Option<SmartPoo
         .into_iter()
         .flatten()
         .any(|f| matches!(f["editingHold"].as_str(), Some("checking" | "reopening")));
-    let checking = parity_sets.clone().any(|p| p["paused"] == "checking");
+    let verifying = pool["rebuild"]["unattended"] == true && pool["rebuild"]["stage"] == "check";
+    let checking = verifying || parity_sets.clone().any(|p| p["paused"] == "checking");
     let unclean = parity_sets.clone().any(|p| p["paused"] == "uncleanStop");
+    // md goes idle between copies and before the final scrubs. Keep the
+    // notification open until the job is gone and the folders are back.
+    let rebuilding = rebuilding.filter(|active| {
+        *active
+            || (!pool["rebuild"].is_object()
+                && !checking
+                && !closed
+                && !parity_sets.clone().any(|p| p["writable"] == false)
+                && !inv["folders"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|f| f["canEdit"] == false))
+    });
 
     let problem = match record_state {
         Some("needsDecision") => {
@@ -1607,6 +1622,11 @@ fn assess(pool: &serde_json::Value, known_name: Option<&str>) -> Option<SmartPoo
                 )
             })
         }
+        _ if verifying => Some((
+            NotificationLevel::Warning,
+            format!("Checking the disks and files in Smart Pool {name}"),
+            "The check is still running. Open Pools to see which folders you can save to.".into(),
+        )),
         _ if pool["reshape"].is_object() || pool["rebuild"]["changed"] == true => {
             let running =
                 pool["reshape"]["running"] == true || pool["rebuild"]["unattended"] == true;
@@ -1640,7 +1660,7 @@ fn assess(pool: &serde_json::Value, known_name: Option<&str>) -> Option<SmartPoo
                     format!("The disk repair in Smart Pool {name} needs you")
                 },
                 if running {
-                    "Some folders are offline until the repair is finished. Open Pools to see how far it is.".into()
+                    "Open Pools to follow the repair and see which folders you can save to.".into()
                 } else {
                     format!("{} Open Pools to continue.", text("reason"))
                 },
@@ -3267,6 +3287,14 @@ mod tests {
         assert!(a.problem.is_none());
         assert_eq!(a.rebuilding, Some(false));
 
+        let mut finishing = healthy;
+        finishing["rebuild"] = json!({"stage":"check", "unattended":true});
+        let a = assess_smart_pool(&finishing).unwrap();
+        assert!(a.checking && a.problem.unwrap().1.starts_with("Checking"));
+        assert_eq!(a.rebuilding, None);
+        finishing["rebuild"] = json!(null);
+        finishing["inventory"]["folders"] = json!([{"canEdit":false}]);
+        assert_eq!(assess_smart_pool(&finishing).unwrap().rebuilding, None);
         let destroyed = json!({"pool": "pool-1", "recordState": "destroyed"});
         assert!(assess_smart_pool(&destroyed).is_none());
     }

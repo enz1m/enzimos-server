@@ -1266,7 +1266,11 @@ fn close_shares(mount: &IntentMount, id: &str, home_id: &str) -> Result<(Store, 
 }
 
 /// Lets people go on saving during the check when the set is healthy.
-fn begin_in_use(mount: &IntentMount, id: &str, home_id: &str) -> Result<Option<Box<Layout>>> {
+pub(super) fn begin_in_use(
+    mount: &IntentMount,
+    id: &str,
+    home_id: &str,
+) -> Result<Option<Box<Layout>>> {
     let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
     require(
         !super::writers::cohort::stopping(),
