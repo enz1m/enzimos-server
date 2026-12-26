@@ -5,10 +5,21 @@ use std::time::SystemTime;
 
 // Reject an oversized inventory before starting a download. The editor
 // independently enforces the same limits on actual entries and writes.
-pub(crate) fn check_inventory(entries: usize, bytes: u64) -> Result<(), &'static str> {
-    if entries as u64 > MAX_ENTRIES || bytes > MAX_BYTES {
+pub(crate) fn check_inventory(entries: usize) -> Result<(), &'static str> {
+    if entries as u64 > MAX_ENTRIES {
         return Err(
-            "Smart folder recovery supports up to 100,000 entries and 64 GiB. Restore smaller folders separately.",
+            "Smart folder recovery supports up to 100,000 entries. Restore smaller folders separately.",
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn check_space(dir: &OwnedFd, bytes: u64) -> Result<(), &'static str> {
+    let v =
+        rustix::fs::fstatvfs(dir).map_err(|_| "Could not check the free space in this folder.")?;
+    if !fits(v.f_bavail.saturating_mul(v.f_frsize), bytes) {
+        return Err(
+            "Not enough space. Choose another folder or leave at least 64 MiB free after the restore.",
         );
     }
     Ok(())
@@ -188,9 +199,12 @@ mod tests {
 
     #[test]
     fn preflight_uses_the_same_limits_as_the_writer() {
-        assert!(check_inventory(MAX_ENTRIES as usize, MAX_BYTES).is_ok());
-        assert!(check_inventory(MAX_ENTRIES as usize + 1, 0).is_err());
-        assert!(check_inventory(1, MAX_BYTES + 1).is_err());
+        assert!(check_inventory(MAX_ENTRIES as usize).is_ok());
+        assert!(check_inventory(MAX_ENTRIES as usize + 1).is_err());
+        let large = 65u64 << 30;
+        assert!(fits(large + RESERVE, large));
+        assert!(!fits(large + RESERVE - 1, large));
+        assert!(!fits(u64::MAX, u64::MAX));
     }
 
     #[test]

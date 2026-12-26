@@ -816,7 +816,18 @@ fn repository(p: &Plan, dir: &Path) -> Result<Command> {
 const SMART_DEST: &str = "Smart restore needs editor access, an existing folder, a new name and available storage. If the share is busy, try again.";
 
 fn smart_error(e: crate::operation::Refusal) -> &'static str {
-    if e.0 == "exists" { EXISTS } else { SMART_DEST }
+    match e.0 {
+        "exists" => EXISTS,
+        "folder-full" => bring::NO_ROOM,
+        _ => SMART_DEST,
+    }
+}
+
+fn destination_error(e: std::io::Error) -> &'static str {
+    match e.raw_os_error() {
+        Some(libc::ENOSPC | libc::EDQUOT) => bring::NO_ROOM,
+        _ => DEST,
+    }
 }
 
 fn smart_download(
@@ -994,7 +1005,7 @@ fn execute(
                     if job.bytes.load(Relaxed).saturating_add(n as u64) > job.total.load(Relaxed) {
                         return Err(FAILED);
                     }
-                    target.write_all(&buf[..n]).map_err(|_| DEST)?;
+                    target.write_all(&buf[..n]).map_err(destination_error)?;
                     job.bytes.fetch_add(n as u64, Relaxed);
                 }
             } else if phase == "backup" {
@@ -1154,7 +1165,7 @@ fn read_inventory(
             _ => return Err(UNSUPPORTED),
         };
         if smart {
-            smart_tree::check_inventory(expected.len() + 1, total)?;
+            smart_tree::check_inventory(expected.len() + 1)?;
         }
         if expected.insert(relative.to_owned(), item).is_some() {
             return Err(INCOMPLETE);
@@ -1341,7 +1352,7 @@ fn unpack_folder(
                 if n == 0 {
                     return Err(FAILED);
                 }
-                out.write_all(&buffer[..n]).map_err(|_| DEST)?;
+                out.write_all(&buffer[..n]).map_err(destination_error)?;
                 remaining -= n as u64;
                 job.bytes.fetch_add(n as u64, Relaxed);
             }
@@ -1495,6 +1506,8 @@ fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Val
         let mut cmd = repository(&r.plan, dir)?;
         cmd.args(["dump", &format!("{}:{}", r.snapshot, r.path), "/"]);
         if let Some(folder) = &source.smart {
+            let root = safe_fs::open_dir(&source.path).map_err(|_| FOLDER_DEST)?;
+            smart_tree::check_space(&root, job.total.load(Relaxed))?;
             let target = crate::files::smart_file::Target {
                 folder,
                 uid: &r.uid,
@@ -1571,15 +1584,15 @@ fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Val
         OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
         Mode::RUSR | Mode::WUSR,
     )
-    .map_err(|_| DEST)?;
+    .map_err(|e| destination_error(e.into()))?;
     let mut out = File::from(fd);
     execute(job, cmd, "restore", Some(Output::File(&mut out)))?;
     if job.bytes.load(Relaxed) != size {
         return Err(FAILED);
     }
     let fd = out.into();
-    safe_fs::own(&fd, info.st_uid, info.st_gid, 0o660).map_err(|_| DEST)?;
-    fs::fsync(&fd).map_err(|_| DEST)?;
+    safe_fs::own(&fd, info.st_uid, info.st_gid, 0o660).map_err(destination_error)?;
+    fs::fsync(&fd).map_err(|e| destination_error(e.into()))?;
     job.check()?;
     fs::linkat(&fd, "", &folder, name, AtFlags::EMPTY_PATH).map_err(|e| taken_or(e, DEST))?;
     fs::fsync(&folder).map_err(|_| DEST)?;

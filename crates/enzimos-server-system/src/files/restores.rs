@@ -6,9 +6,12 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-const MAX_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const MAX_ENTRIES: u64 = 100_000;
 const RESERVE: u64 = 64 * 1024 * 1024;
+
+fn fits(free: u64, size: u64) -> bool {
+    free.checked_sub(size).is_some_and(|left| left >= RESERVE)
+}
 
 #[derive(Default)]
 pub(super) struct Job {
@@ -40,16 +43,13 @@ impl Job {
         if index >= MAX_ENTRIES {
             return Err(refuse("request-invalid", "restore exceeds 100,000 entries"));
         }
-        if size > MAX_BYTES - self.bytes.load(Relaxed) {
-            return Err(refuse("request-invalid", "restore exceeds 64 GiB"));
-        }
         self.space(dir, size)
     }
     fn space(&self, dir: &OwnedFd, size: u64) -> Result<(), Refusal> {
         let v = rustix::fs::fstatvfs(dir).map_err(|e| io(e.into()))?;
-        if v.f_bavail.saturating_mul(v.f_frsize) < size + RESERVE {
+        if !fits(v.f_bavail.saturating_mul(v.f_frsize), size) {
             return Err(refuse(
-                "request-invalid",
+                "folder-full",
                 "restore requires 64 MiB free after copying",
             ));
         }
@@ -58,9 +58,7 @@ impl Job {
     pub(super) fn chunk(&self, dir: &OwnedFd, n: u64) -> Result<(), Refusal> {
         self.check()?;
         self.space(dir, n)?;
-        if self.bytes.fetch_add(n, Relaxed) + n > MAX_BYTES {
-            return Err(refuse("request-invalid", "restore exceeds 64 GiB"));
-        }
+        self.bytes.fetch_add(n, Relaxed);
         Ok(())
     }
     pub(super) fn copied(&self) {
