@@ -1200,7 +1200,7 @@
           </span>
           <Icon name="chevron-right" size={12} />
         </button>
-      {:else if i?.deviceChange}
+      {:else if i?.deviceChange || (action === "discard-fast" && pool.repair?.empty && !pool.repair.unreadable && !shut.length && !held.length)}
         <Badge tone="warning">{t("health-attention")}</Badge>
       {:else if blocked}
         <Badge tone="warning">{givenUp.length && !held.length && !closed.length ? t("smart-disk-missing") : partlyAffected(pool) ? t("smart-partly-read-only") : i?.areas.some((a) => a.readable) ? t("ui-smart-pool-read-only") : t("ui-smart-pool-access-paused")}</Badge>

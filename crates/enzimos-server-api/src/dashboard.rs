@@ -1771,6 +1771,24 @@ pub fn assess_smart_pool_with_name(
                     format!("An SSD cache of {name} doesn't work"),
                     warning.to_owned(),
                 ))
+            } else if pool["repair"]["action"] == "discard-fast"
+                && pool["repair"]["empty"] == true
+                && pool["repair"]["unreadable"] != true
+                && matches!(health, "offline" | "partlyLost")
+                && inv["quarantined"] != true
+                && !fm_offline
+                && !parity_offline
+                && !cache_bad
+                && closed.is_empty()
+                && inv["folders"].as_array().is_some_and(|folders| {
+                    folders.iter().all(|f| f["editingHold"].is_null())
+                })
+            {
+                Some((
+                    NotificationLevel::Warning,
+                    format!("An empty part of {name} is missing"),
+                    "Open Pools to remove the empty part that was on the missing disk.".into(),
+                ))
             } else if matches!(
                 health,
                 "offline" | "partlyLost" | "quarantined" | "needsDecision"
