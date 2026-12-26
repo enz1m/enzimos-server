@@ -1354,6 +1354,7 @@ impl Store {
         }
         if folder.retained_until.is_none()
             && !layout.home_readable(&folder.area, |m| layout.lost(m))
+            && !self.shows_source(pool, layout, &folder.area)
         {
             return Some(EditingHold::Unreadable);
         }

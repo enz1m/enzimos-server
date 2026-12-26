@@ -1121,7 +1121,7 @@ impl Store {
     pub(super) fn release_lost(&mut self, pool: &str, layout: &Layout) -> Result<()> {
         let layout = &super::disk_move::spread(self, pool, layout)?;
         for area in layout.homes().filter(|a| layout.home_degraded(a)) {
-            if self.copies_newest(pool, layout, area) {
+            if self.copies_newest(pool, layout, area) || self.shows_source(pool, layout, area) {
                 continue;
             }
             let result: Result<()> = (|| {
@@ -1181,7 +1181,7 @@ impl Store {
             }
         }
         for area in layout.homes().filter(|a| layout.home_degraded(a)) {
-            if self.copies_newest(pool, layout, area) {
+            if self.copies_newest(pool, layout, area) || self.shows_source(pool, layout, area) {
                 continue;
             }
             let root = writers::home_mount_path(pool, layout, area)?;
@@ -1845,6 +1845,21 @@ impl Store {
             .map(|m| m.records_guid.clone())
             .collect();
         verdicts.retain(|g, _| back.contains(g));
+        // A reconnected target gets fresh attempts, but a source with known
+        // gaps still cannot be copied. Don't retry a disk that never left.
+        for fm in &layout.fast_mirrors {
+            let key = newest_key(pool, fm);
+            if writers::failed(&key)
+                && !writers::pointless(&key)
+                && let Some(side) = super::ssd_tier::newest_side(pool, fm, &self.journal)?
+                && fm
+                    .side(super::ssd_tier::other_side(&side))
+                    .iter()
+                    .any(|g| layout.local.missing.contains(g) && !back.contains(g))
+            {
+                writers::settled(key, false);
+            }
+        }
         let now = crate::storage::now();
         let path = returns_path(pool);
         let mut returns: Vec<(String, i64)> = if self.journal.exists(&path)? {
@@ -1927,6 +1942,32 @@ impl Store {
         Ok(())
     }
 
+    /// The newest side can be set aside for another folder on the same
+    /// disk. Only show its verified read-only mount, never the copy target.
+    pub(super) fn shows_source(&self, pool: &str, layout: &Layout, area: &str) -> bool {
+        use super::ssd_tier as tier;
+        layout.local.outdated.contains(area)
+            && layout.home_held(area)
+            && layout.fast_mirrors.iter().any(|fm| {
+                fm.fs_uuid == area
+                    && tier::live_survivor(pool, fm).is_ok_and(|side| {
+                        let Some(side) = side else { return false };
+                        let root = tier::fast_mirror_mount_path(pool, &fm.home_id);
+                        tier::newest_side(pool, fm, &self.journal)
+                            .is_ok_and(|s| s.as_deref() == Some(side))
+                            && self.copy_agreed(pool, fm, side).unwrap_or(false)
+                            && fm.side(side).iter().all(|g| {
+                                layout
+                                    .members
+                                    .iter()
+                                    .any(|m| m.records_guid == *g && attached(m))
+                            })
+                            && mounted(&root, area, 5).unwrap_or(false)
+                            && activation::option(&root, "ro").unwrap_or(false)
+                    })
+            })
+    }
+
     /// Whether md has both sides of this home for such a copy. It would end if
     /// the home was closed. That is right only once a disk is gone.
     pub(super) fn copies_newest(&self, pool: &str, layout: &Layout, area: &str) -> bool {
@@ -1965,7 +2006,11 @@ impl Store {
             let mut gone = layout.retired.iter().map(|m| &m.records_guid);
             gone.any(|g| fm.side("ssd").contains(g) || fm.side("hdd").contains(g))
         };
-        for fm in layout.fast_mirrors.iter().filter(|fm| !retired(fm)) {
+        for fm in &layout.fast_mirrors {
+            if retired(fm) {
+                writers::settled(newest_key(pool, fm), false);
+                continue;
+            }
             use super::ssd_tier::side_to_leave;
             match side_to_leave(pool, fm, &outrun, &different, &self.journal)? {
                 Some(side) => found.push((fm, side)),
@@ -2083,12 +2128,27 @@ impl Store {
         }
         self.journal.still()?;
         let members = &layout.members;
-        let mut result = self.release_all(pool, layout, &[&fm.fs_uuid]);
-        for m in members.iter().filter(|m| {
+        // A failed target has left md. Keep readers on the verified source
+        // while retrying. First admission and final cutover still close it.
+        let mut sides = members.iter().filter(|m| {
             fm.ssd_side.contains(&m.records_guid) || fm.hdd_side.contains(&m.records_guid)
-        }) {
-            result = result.and_then(|()| open_volumes(&self.journal, pool, m));
-        }
+        });
+        let result = if state == NewestCopy::No
+            && known
+            && writers::failed(&key)
+            && self.shows_source(pool, layout, &fm.fs_uuid)
+            && writers::cohort::Cohort::lookup_home(pool, &fm.fs_uuid).is_none()
+        {
+            // Both backing volumes are already active. A vgchange here
+            // also brings back stale volumes of unrelated folders, forcing
+            // their withdrawal on the next check.
+            sides
+                .try_for_each(|m| provision::report(pool, m).map(drop))
+                .and_then(|()| ssd_tier::reset_copy_target(pool, fm, side, members))
+        } else {
+            self.release_all(pool, layout, &[&fm.fs_uuid])
+                .and_then(|()| sides.try_for_each(|m| open_volumes(&self.journal, pool, m)))
+        };
         let result = result.and_then(|()| {
             if !known {
                 ssd_tier::find_newest(pool, fm, side, members, &self.journal).map(|()| true)

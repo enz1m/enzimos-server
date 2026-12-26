@@ -2253,7 +2253,8 @@ impl Store {
                 && !f.grants.is_empty()
                 && !moving.contains(&f.area)
                 && closed.as_ref() != Some(&f.area)
-                && layout.home_readable(&f.area, |id| layout.lost(id))
+                && (layout.home_readable(&f.area, |id| layout.lost(id))
+                    || self.shows_source(pool, &layout, &f.area))
         });
         round.publish(folders.collect(), keep, |f| {
             if fenced {

@@ -2782,6 +2782,15 @@ pub(super) fn record_live_fast_mirror_authority(
     fm: &FastMirrorRecord,
     journal: &super::journal::Journal,
 ) -> Result<Option<FastMirrorAuthority>> {
+    let Some(side) = live_survivor(pool, fm)? else {
+        return Ok(None);
+    };
+    let led = new_side_leads(pool, fm, journal, false)?;
+    let fm = led.as_ref().unwrap_or(fm);
+    record_fast_mirror_survivor(pool, fm, side, journal).map(Some)
+}
+
+pub(super) fn live_survivor(pool: &str, fm: &FastMirrorRecord) -> Result<Option<&'static str>> {
     let md_path = fast_mirror_md_path(pool, &fm.home_id);
     let ssd_map = format!(
         "/dev/mapper/{}",
@@ -2794,10 +2803,7 @@ pub(super) fn record_live_fast_mirror_authority(
     let Some(surv_idx) = detect_live_md_degraded_survivor(&md_path, &ssd_map, &hdd_map)? else {
         return Ok(None);
     };
-    let led = new_side_leads(pool, fm, journal, false)?;
-    let fm = led.as_ref().unwrap_or(fm);
-    let side = if surv_idx == 0 { "ssd" } else { "hdd" };
-    record_fast_mirror_survivor(pool, fm, side, journal).map(Some)
+    Ok(Some(if surv_idx == 0 { "ssd" } else { "hdd" }))
 }
 
 fn record_fast_mirror_survivor(
@@ -3287,6 +3293,37 @@ pub(super) fn find_newest(
 }
 
 pub(super) const NEWEST_HAS_GAPS: &str = "the side with the newest files has parts that failed";
+
+/// Reuse only the read-only source left by a previous copy. The next
+/// copy still examines both sides and checks authority before adding a spare.
+pub(super) fn reset_copy_target(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    from: &str,
+    members: &[super::Member],
+) -> Result<()> {
+    let root = fast_mirror_mount_path(pool, &fm.home_id);
+    let md = fast_mirror_md_path(pool, &fm.home_id);
+    let name = |side| fast_mirror_integrity_name(pool, &fm.home_id, side);
+    let backing =
+        |side| side_backing(pool, fm, side, members).ok_or_else(|| invalid(SIDES_DISAGREE));
+    require(
+        live_survivor(pool, fm)? == Some(from)
+            && md_uuid(&md)? == fm.md_uuid
+            && super::readiness::verify_mount_backing_device_in_set(&root, &[&md])?
+            && super::guard::verify_dm_identity(&name(from), None, Some(&backing(from)?))?,
+        SIDES_DISAGREE,
+    )?;
+    let map = format!("/dev/mapper/{}", name(from));
+    let head = super::linux::command("mdadm", &["--examine", &map])?;
+    let info = parse_md_examine(&head)?;
+    require(
+        info.array_uuid == fm.md_uuid && info.whole() && !head.contains("Bad Block Log"),
+        SIDES_DISAGREE,
+    )?;
+    let to = other_side(from);
+    super::guard::verified_dm_close(&name(to), None, Some(&backing(to)?))
+}
 
 /// Starts to copy all files from the side that leaves to the other one, whose
 /// older files are given up. The side that leaves stays the newest, and its
