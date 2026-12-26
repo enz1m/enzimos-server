@@ -305,7 +305,13 @@
       changeOpen = false;
       await load();
     } catch (e) {
-      changeError = describe(e);
+      if (c === "move") {
+        changeOpen = false;
+        showToast("error", t("files-move"), describe(e));
+        await load();
+      } else {
+        changeError = describe(e);
+      }
     } finally {
       activeRestore = null;
       progress = "";
