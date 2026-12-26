@@ -16,6 +16,7 @@ const win = new Window({ url: "https://localhost/?smart=ready" });
 const realTimeout = globalThis.setTimeout;
 const realClear = globalThis.clearTimeout;
 const polls = new Set();
+const slow = new Set();
 let clock = 0;
 let reply;
 const json = (status, body) => Response.json(body, { status });
@@ -64,8 +65,11 @@ export { fixtureStorage, smartDemo } from ${from("demo-smart.ts")};`,
       return f;
     },
     clearTimeout: (id) => polls.delete(id) || realClear(id),
-    setInterval: () => 0,
-    clearInterval: () => {},
+    setInterval: (f, ms) => {
+      if (ms === 20_000) slow.add(f);
+      return f;
+    },
+    clearInterval: (id) => slow.delete(id),
     fetch: async (url) => (String(url).endsWith("/storage/smart-pools") ? reply() : json(404, { code: "not-found", message: "" })),
   }))
     Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
@@ -154,6 +158,20 @@ export { fixtureStorage, smartDemo } from ${from("demo-smart.ts")};`,
       hides("Storage hasn’t answered");
       if (page === Pools) {
         await ask(fresh);
+        let release;
+        const otherTimers = slow.size;
+        await ask(() => new Promise((resolve) => (release = resolve)));
+        for (let i = 0; i <= 6; i++) {
+          clock += 20_000;
+          slow.forEach((f) => f());
+          flushSync();
+          assert.ok(!healthy());
+        }
+        shows("Storage hasn’t answered for a while");
+        release(fresh());
+        await settle();
+        assert.ok(healthy());
+        assert.equal(slow.size, otherTimers);
         disks = () => {
           throw new ApiFailure(409, "storage-state-unavailable", "");
         };

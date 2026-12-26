@@ -110,6 +110,8 @@
   const starting = $derived(answer === "starting");
   const offline = $derived(answer === "offline");
   let revision = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let waiting: ReturnType<typeof setInterval> | undefined;
   let latest = $state<StorageOverview>();
   let draft = $state<Draft>();
   let choosing = $state(false);
@@ -244,6 +246,13 @@
   }
   async function refresh(checkDisks = false) {
     const seq = ++revision;
+    clearTimeout(timer);
+    clearInterval(waiting);
+    // Like Overview, count unanswered requests even when fetch never settles.
+    waiting = setInterval(() => {
+      unavailable = true;
+      answer = answered(undefined, true);
+    }, 20_000);
     try {
       const id = pending;
       let gone = false;
@@ -343,6 +352,11 @@
         answer = answered(e);
       }
       return false;
+    } finally {
+      if (seq === revision) {
+        clearInterval(waiting);
+        timer = setTimeout(() => void refresh(true), pending || starting || smart?.activity || classicRebuild ? 2000 : 8000);
+      }
     }
   }
   $effect(() => {
@@ -353,13 +367,7 @@
     if (deleted && !raw.pools.some((p) => p.name === deleted)) deleted = "";
   });
   onMount(() => {
-    let timer: ReturnType<typeof setTimeout>;
-    let stopped = false;
-    const poll = async () => {
-      await refresh(true);
-      if (!stopped) timer = setTimeout(poll, pending || starting || smart?.activity || classicRebuild ? 2000 : 8000);
-    };
-    void poll();
+    void refresh(true);
     const sync = (event: StorageEvent) => {
       if (event.key === pendingKey) {
         pending = localStorage.getItem(pendingKey) ?? "";
@@ -369,8 +377,8 @@
     window.addEventListener("storage", sync);
     return () => {
       window.removeEventListener("storage", sync);
-      stopped = true;
       revision++;
+      clearInterval(waiting);
       clearTimeout(timer);
     };
   });
@@ -1209,7 +1217,7 @@
               {:else if pool.parity?.mode === "none" && pool.health === "online"}
                 <Badge tone="warning">{t("array-unprotected")}</Badge>
               {:else}
-                {#if offline}<Badge tone="neutral">{problem}</Badge>{:else}<Badge tone={healthTone(displayedPoolHealth(pool))}>{t(`health-pool-${displayedPoolHealth(pool)}`)}</Badge>{/if}
+                {#if answer !== "fresh"}<Badge tone="neutral">{problem}</Badge>{:else}<Badge tone={healthTone(displayedPoolHealth(pool))}>{t(`health-pool-${displayedPoolHealth(pool)}`)}</Badge>{/if}
               {/if}
             </div>
             <div class="pool-card-sub">
@@ -1328,7 +1336,7 @@
 
   <!-- Right Inspector -->
   <main class="inspector">
-    {#if (unavailable || busy || late) && smart}
+    {#if (unavailable || busy || late) && (smart || storage.pools.length)}
       {@const calm = busy || starting}
       <div class="callout" class:warning={!calm} class:info={calm} role="status">
         <Icon name={calm ? "clock" : "triangle-alert"} size={16} />
@@ -1425,7 +1433,7 @@
           {:else if pool.parity?.mode === "none" && pool.health === "online"}
             <Badge tone="warning">{t("array-unprotected")}</Badge>
           {:else}
-            {#if offline}<Badge tone="neutral">{problem}</Badge>{:else}<Badge tone={healthTone(displayedPoolHealth(pool))}>{t(`health-pool-${displayedPoolHealth(pool)}`)}</Badge>{/if}
+            {#if answer !== "fresh"}<Badge tone="neutral">{problem}</Badge>{:else}<Badge tone={healthTone(displayedPoolHealth(pool))}>{t(`health-pool-${displayedPoolHealth(pool)}`)}</Badge>{/if}
           {/if}
           {#if pool.encrypted}
             <Badge tone="accent">{pool.tpmAutoUnlock ? t("pool-encrypted-tpm") : t("pool-encrypted-badge")}</Badge>
