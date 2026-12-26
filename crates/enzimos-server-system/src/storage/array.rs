@@ -252,6 +252,13 @@ fn restore_units(state: &StateFiles, durable: &Durable, pool: &ManagedPool) -> R
     let merged = format!("{POOL_ROOT}/{}", pool.name);
     units.push(unit_name(&merged)?);
     texts.push((merged, text));
+    if let Some(disk) = used_parity(array) {
+        units.push(unit_name(&disk.mount)?);
+        texts.push((
+            disk.mount.clone(),
+            disk_unit(&device(disk), &disk.mount, "xfs", at_boot),
+        ));
+    }
     if units.iter().all(|unit| there(unit)) {
         return Ok(());
     }
@@ -1141,11 +1148,8 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
     run("command-failed", "systemctl", &["daemon-reload"])?;
     let mut all = units.clone();
     all.push(merged_unit_name.clone());
-    let verb: &[&str] = if at_boot {
-        &["enable", "--now"]
-    } else {
-        &["start"]
-    };
+    // Do not boot from an array until the ownership record is durable.
+    let verb: &[&str] = &["start"];
     let started = run(
         "mount-failed",
         "systemctl",
@@ -1235,6 +1239,14 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
         Ok(())
     })?;
     drop(held);
+    if at_boot {
+        let names = all.iter().map(String::as_str).collect::<Vec<_>>();
+        run(
+            "mount-failed",
+            "systemctl",
+            &[&["enable"][..], &names].concat(),
+        )?;
+    }
     shares::apply(state)?;
     Ok(json!({ "pool": name, "shares": names, "parity": "none" }))
 }
@@ -1517,12 +1529,7 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
         &disk_unit(&device(&disk), &mount, "xfs", at_boot),
     )?;
     run("command-failed", "systemctl", &["daemon-reload"])?;
-    let verb = if at_boot { "enable" } else { "start" };
-    if at_boot {
-        run("mount-failed", "systemctl", &[verb, "--now", &unit])?;
-    } else {
-        run("mount-failed", "systemctl", &[verb, &unit])?;
-    }
+    run("mount-failed", "systemctl", &["start", &unit])?;
     progress("configuring");
     std::fs::create_dir_all(SNAPRAID_STATE)
         .map_err(|e| Refusal("command-failed", e.to_string()))?;
@@ -1549,9 +1556,14 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
             if !p.disks.contains(&disk.id) {
                 p.disks.push(disk.id.clone());
             }
+        } else {
+            return Err(Refusal("plan-stale", "The array changed.".into()));
         }
         Ok(())
     })?;
+    if at_boot {
+        run("mount-failed", "systemctl", &["enable", &unit])?;
+    }
     progress("syncing");
     super::health::sync(state, &pool)?;
     Ok(json!({ "pool": pool, "parity": "snapraid" }))

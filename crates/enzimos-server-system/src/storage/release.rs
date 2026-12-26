@@ -1,6 +1,5 @@
 //! `array-release`: stops using an adopted array or cache, so that it can go
-//! back to Unraid. Its shares and mounts are removed and its disks are closed. Nothing
-//! on the disks is changed.
+//! back to Unraid. Its shares and mounts are removed and its disks are closed. Our parity metadata is kept under a different name.
 
 use std::path::Path;
 
@@ -175,16 +174,10 @@ fn release(
         ));
     }
     progress("array-release-shares");
-    let saved: Vec<_> = state
-        .durable()
-        .shares
-        .into_iter()
-        .filter(|s| shares.contains(&s.name))
-        .collect();
-    state.update_durable(|s| {
-        s.shares.retain(|x| !shares.contains(&x.name));
-        Ok(())
-    })?;
+    // Withdraw exports in /run. The shares and the pool disappear together
+    // in the durable record, or both come back after an interrupted release.
+    let saved =
+        state.update_runtime(|r| Ok(r.locked_pools.insert(name.into(), "releasing".into())))?;
     let applied = shares::apply(state);
     for share in &shares {
         let _ = try_run("smbcontrol", &["smbd", "close-share", share]);
@@ -192,11 +185,18 @@ fn release(
     progress("array-release-close");
     let durable = state.durable();
     array::close_unfinished(&durable, &pool);
-    if let Err(e) = applied.and_then(|_| close(&pool)) {
+    if let Err(e) = applied
+        .and_then(|_| keep_content(&pool))
+        .and_then(|_| close(&pool))
+        .and_then(|_| disable(&pool))
+    {
         // Still this server's: open again as before.
-        let _ = state.update_durable(|s| {
-            s.shares.extend(saved.clone());
-            s.shares.sort_by(|a, b| a.name.cmp(&b.name));
+        let _ = state.update_runtime(|r| {
+            if let Some(reason) = saved {
+                r.locked_pools.insert(name.into(), reason);
+            } else {
+                r.locked_pools.remove(name);
+            }
             Ok(())
         });
         if !array::rebuilding_data(&durable, &pool) {
@@ -207,6 +207,7 @@ fn release(
     }
     let prefix = format!("{name}/");
     state.update_durable(|s| {
+        s.shares.retain(|x| !shares.contains(&x.name));
         s.pools.retain(|p| p.name != name);
         s.snapshot_policies.retain(|k, _| !k.starts_with(&prefix));
         s.checks.retain(|k, _| !k.starts_with(&prefix));
@@ -234,6 +235,73 @@ fn mounts(pool: &ManagedPool) -> Vec<String> {
     std::iter::once(format!("{POOL_ROOT}/{}", pool.name))
         .chain(members(pool).iter().map(|d| d.mount.clone()))
         .collect()
+}
+
+// Only move an exact copy of our private SnapRAID state. Leave foreign
+// content and partial syncs alone: a future setup will name the conflict.
+fn keep_content(pool: &ManagedPool) -> Result<(), Refusal> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let Some(a) = pool
+        .array
+        .as_ref()
+        .filter(|a| array::used_parity(a).is_some())
+    else {
+        return Ok(());
+    };
+    let fail = |e: std::io::Error| Refusal("command-failed", e.to_string());
+    'disk: for d in &a.disks {
+        if try_run(
+            "findmnt",
+            &[
+                "-n",
+                "--source",
+                &array::device(d),
+                "--mountpoint",
+                &d.mount,
+            ],
+        )
+        .is_none()
+        {
+            continue;
+        }
+        let path = Path::new(&d.mount).join(".snapraid.content");
+        let open = |path: &Path| {
+            std::fs::File::options()
+                .read(true)
+                .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+                .open(path)
+        };
+        let (Ok(mut ours), Ok(mut copy)) = (
+            open(&Path::new(SNAPRAID_STATE).join("snapraid.content")),
+            open(&path),
+        ) else {
+            continue;
+        };
+        let m = copy.metadata().map_err(fail)?;
+        if !m.is_file() || m.len() == 0 || m.len() != ours.metadata().map_err(fail)?.len() {
+            continue;
+        }
+        let mut x = [0; 16384];
+        let mut y = [0; 16384];
+        loop {
+            let n = ours.read(&mut x).map_err(fail)?;
+            if n == 0 {
+                break;
+            }
+            copy.read_exact(&mut y[..n]).map_err(fail)?;
+            if x[..n] != y[..n] {
+                continue 'disk;
+            }
+        }
+        let to = path.with_file_name(format!(
+            ".enzimos-old-content-{}",
+            getrandom::u64().map_err(|e| Refusal("internal", e.to_string()))?
+        ));
+        renameat_with(CWD, &path, CWD, &to, RenameFlags::NOREPLACE).map_err(|e| fail(e.into()))?;
+    }
+    Ok(())
 }
 
 fn close(pool: &ManagedPool) -> Result<(), Refusal> {
@@ -276,6 +344,81 @@ fn open(pool: &ManagedPool) -> Result<(), Refusal> {
     Ok(())
 }
 
+fn disable(pool: &ManagedPool) -> Result<(), Refusal> {
+    if pool.array.is_some() {
+        for path in mounts(pool) {
+            let unit = unit_name(&path)?;
+            if Path::new(&format!("{UNITS}/{unit}")).exists()
+                || Path::new(&format!("{UNITS}/multi-user.target.wants/{unit}")).is_symlink()
+            {
+                run("command-failed", "systemctl", &["disable", &unit])?;
+            }
+        }
+        std::fs::File::open(UNITS)
+            .and_then(|dir| rustix::fs::syncfs(&dir).map_err(std::io::Error::from))
+            .map_err(|e| Refusal("command-failed", e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// A cut before adoption or after release can leave disabled unit files.
+/// Only discard our generated units, with readable ownership and no mount.
+pub fn clean_units(state: &StateFiles) -> Result<(), Refusal> {
+    let d = state.durable_checked()?;
+    let mut changed = false;
+    let fail = |e: std::io::Error| Refusal("command-failed", e.to_string());
+    for entry in std::fs::read_dir(UNITS).map_err(fail)? {
+        let entry = entry.map_err(fail)?;
+        let file = entry.path();
+        if file.extension().is_none_or(|s| s != "mount")
+            || !entry.file_type().map_err(fail)?.is_file()
+        {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        if !matches!(
+            text.lines().next(),
+            Some(
+                "# Written by enzimOS Server: a disk of an adopted array."
+                    | "# Written by enzimOS Server: the merged view of an adopted array."
+            )
+        ) {
+            continue;
+        }
+        let Some(path) = text.lines().find_map(|s| s.strip_prefix("Where=")) else {
+            continue;
+        };
+        let Some(name) = [array::ARRAY_ROOT, POOL_ROOT]
+            .iter()
+            .find_map(|root| path.strip_prefix(&format!("{root}/")))
+            .and_then(|rest| rest.split('/').next())
+        else {
+            continue;
+        };
+        if d.pools
+            .iter()
+            .any(|p| p.name == name && mounts(p).iter().any(|m| m == path))
+            || super::mounted_at(path)
+            || entry.file_name() != std::ffi::OsStr::new(&unit_name(path)?)
+        {
+            continue;
+        }
+        run(
+            "command-failed",
+            "systemctl",
+            &["disable", &unit_name(path)?],
+        )?;
+        std::fs::remove_file(file).map_err(fail)?;
+        changed = true;
+    }
+    if changed {
+        run("command-failed", "systemctl", &["daemon-reload"])?;
+    }
+    Ok(())
+}
+
 /// Removes what this server kept for the array on its own disk.
 fn forget(pool: &ManagedPool) -> Result<(), Refusal> {
     let units = if pool.array.is_some() {
@@ -285,7 +428,7 @@ fn forget(pool: &ManagedPool) -> Result<(), Refusal> {
     };
     for path in units {
         let unit = unit_name(&path)?;
-        let _ = try_run("systemctl", &["disable", &unit]);
+
         let _ = std::fs::remove_file(format!("{UNITS}/{unit}"));
         super::closed::remove_folder(&path);
     }

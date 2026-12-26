@@ -154,9 +154,8 @@ async fn main() -> ExitCode {
                 let state = StateFiles::system();
                 enzimos_server_system::storage::closed::protect(&state);
                 enzimos_server_system::storage::silent::recall_or_look();
-                return match enzimos_server_system::storage::pool_crypto::unlock_all_at_boot(
-                    &state,
-                ) {
+                return match enzimos_server_system::storage::pool_crypto::unlock_all_at_boot(&state)
+                {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(e) => {
                         eprintln!("{}: {}", e.0, e.1);
@@ -325,6 +324,11 @@ async fn main() -> ExitCode {
         std::thread::spawn(enzimos_server_system::recovery_key::recover);
     }
     let storage = StateFiles::system();
+    if state_dir == std::path::Path::new("/var/lib/enzimos-server-system")
+        && let Err(e) = release::clean_units(&storage)
+    {
+        tracing::warn!(%e,"unfinished array mounts");
+    }
     enzimos_server_system::files::recover_staged_restores(&storage);
     let apps = apps::Apps::system(storage.clone());
     let vms = vms::Vms::system(storage.clone());
