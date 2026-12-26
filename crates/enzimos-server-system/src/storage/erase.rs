@@ -1227,6 +1227,7 @@ impl Provider for DiskErase {
         let id = super::param_str(params, "disk")?;
         let inventory = inventory::gather(&self.state.durable_checked()?)?;
         let (disk, role) = erasable(&inventory, id)?;
+        crate::vms::refuse_vm_erase(&self.state, id)?;
         let device = inventory
             .iter()
             .find(|d| d.disk.id == id)
@@ -1254,6 +1255,7 @@ impl Provider for DiskErase {
                     .map_err(|e| Refusal("plan-invalid", e.to_string()))?;
                 let inventory = inventory::gather(&state.durable_checked()?)?;
                 let (now, now_role) = erasable(&inventory, &confirmed.id)?;
+                crate::vms::refuse_vm_erase(&state, &confirmed.id)?;
                 if let Some(why) = identity_mismatch(&confirmed, &now) {
                     return Err(Refusal("plan-stale", why));
                 }

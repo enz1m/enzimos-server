@@ -197,16 +197,24 @@ impl Vms {
     /// Every VM in a trusted root on a mounted pool, by name. Roots this
     /// server did not create are skipped (see [`Vms::foreign`]).
     pub fn configs(&self) -> Vec<(VmConfig, VmPaths)> {
+        self.scan_configs(|why| tracing::warn!(why, "ignoring a VM"))
+    }
+
+    fn scan_configs(&self, mut failed: impl FnMut(String)) -> Vec<(VmConfig, VmPaths)> {
         let mut out = Vec::new();
         for (pool, kind) in self.pools() {
             if trust::root_state(&pool) != trust::Root::Trusted {
                 continue;
             }
-            let Ok(entries) = std::fs::read_dir(trust::root_dir(&pool)) else {
-                continue;
+            let entries = match std::fs::read_dir(trust::root_dir(&pool)) {
+                Ok(entries) => entries,
+                Err(e) => {
+                    failed(format!("{pool}: {e}"));
+                    continue;
+                }
             };
             let mut names: std::collections::BTreeSet<_> = entries
-                .flatten()
+                .filter_map(|entry| entry.map_err(|e| failed(e.to_string())).ok())
                 .filter_map(|entry| entry.file_name().into_string().ok())
                 .collect();
             if kind == PoolKind::Btrfs {
@@ -242,7 +250,13 @@ impl Vms {
                 let paths = VmPaths::new(kind, &pool, &name);
                 match effective_config(&paths, || trust::read_config(&paths)) {
                     Ok(config) => out.push((config, paths)),
-                    Err(why) => tracing::warn!(dir = paths.dir(), why, "ignoring a VM"),
+                    Err(why)
+                        if std::fs::symlink_metadata(paths.config())
+                            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                    {
+                        tracing::warn!(%pool, %name, why, "ignoring a folder without a VM configuration")
+                    }
+                    Err(why) => failed(format!("VM {name} on pool {pool}: {why}")),
                 }
             }
         }
@@ -1008,7 +1022,32 @@ fn storage_use(
 
 /// For storage: refuses to put disks that VMs are given into a pool.
 pub fn refuse_vm_disks(storage: &StateFiles, ids: &[String]) -> Result<(), Refusal> {
-    for (config, _) in Vms::system(storage.clone()).configs() {
+    check_vm_disks(ids, Vms::system(storage.clone()).configs())
+}
+
+/// Erase needs a complete inventory. Pool repairs still use readable VMs only.
+pub(crate) fn refuse_vm_erase(storage: &StateFiles, id: &str) -> Result<(), Refusal> {
+    let mut error = None;
+    let configs = Vms::system(storage.clone()).scan_configs(|why| error = Some(why));
+    check_erase_scan(id, configs, error)
+}
+
+fn check_erase_scan(
+    id: &str,
+    configs: Vec<(VmConfig, VmPaths)>,
+    error: Option<String>,
+) -> Result<(), Refusal> {
+    if let Some(why) = error {
+        return Err(Refusal(
+            "vm-unreadable",
+            format!("Cannot check VM disks before erasing. Check {why}"),
+        ));
+    }
+    check_vm_disks(&[id.to_owned()], configs)
+}
+
+fn check_vm_disks(ids: &[String], configs: Vec<(VmConfig, VmPaths)>) -> Result<(), Refusal> {
+    for (config, _) in configs {
         for d in &config.disks {
             if let VmDiskSource::Physical {
                 disk_id,
@@ -1094,6 +1133,16 @@ fn bound_at_boot(devices: &[PciDevice], states: &BTreeMap<String, VmState>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_vm_is_not_an_empty_disk_list() {
+        let result = check_erase_scan("wwn-1", vec![], Some("VM desk on pool fast".into()));
+        assert!(
+            matches!(result, Err(Refusal("vm-unreadable", why)) if why.contains("desk") && why.contains("fast"))
+        );
+        assert!(check_erase_scan("wwn-1", vec![], None).is_ok());
+        assert!(check_vm_disks(&["wwn-1".into()], vec![]).is_ok());
+    }
 
     #[test]
     fn every_addressed_interface_is_protected_whatever_its_name() {
