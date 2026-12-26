@@ -223,6 +223,16 @@ fn zeroed<T: Copy>() -> T {
     unsafe { std::mem::zeroed() }
 }
 
+/// Reads what the file system has between these places of its only device.
+/// What is wrong there is counted and reported like any other damage.
+pub(super) fn read_again(root: &str, from: u64, to: u64) -> Result<()> {
+    let dir = File::open(root).map_err(unavailable)?;
+    let mut args = zeroed::<sys::btrfs_ioctl_scrub_args>();
+    (args.devid, args.start, args.end) = (1, from, to);
+    args.flags = u64::from(sys::BTRFS_SCRUB_READONLY);
+    control(&dir, ioctl::BTRFS_IOC_SCRUB, &mut args).map_err(unavailable)
+}
+
 #[allow(unsafe_code, reason = "Btrfs is controlled with fixed-size arguments")]
 fn control<T>(dir: &File, request: u32, arg: &mut T) -> std::io::Result<()> {
     debug_assert_eq!(size_of::<T>(), (request >> 16 & 0x3fff) as usize);

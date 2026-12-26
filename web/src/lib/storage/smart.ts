@@ -191,6 +191,8 @@ export type FastMirrorStatus = {
   mounted: boolean;
   writable: boolean;
   degraded: boolean;
+  /** What was saved before a power cut is read before it opens by itself. */
+  rereading?: boolean;
   rebuilding?: boolean;
   rebuildProgress?: string | null;
   rebuildBytesPerSecond?: number | null;
@@ -205,6 +207,10 @@ export type FastMirrorStatus = {
   failuresTolerated: number;
   missingSide?: string | null;
   rebuildInPlace?: boolean;
+  /** The disk of the missing side, if it was left out for being slow. */
+  slowDisk?: string;
+  /** Disks that can't be read, while the owner is asked which copy to keep. */
+  unreadable?: string[];
   keepSides?: ("ssd" | "hdd")[];
   olderCopy?: OlderCopy;
   /** The disks with the newer files, after the owner opened the older copy. */

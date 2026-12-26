@@ -1076,6 +1076,7 @@ fn a_mirror_is_checked_again_once_its_old_side_is_rebuilt() {
         degraded_writer_epoch: false,
         saves_on: None,
         first_pass: None,
+        marks: None,
     }];
     add(j, &pool, BTreeSet::from([area.to_owned()])).unwrap();
     blame_loss(j, &pool, area).unwrap();

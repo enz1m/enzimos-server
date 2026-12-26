@@ -284,6 +284,7 @@ mod tests {
                 degraded_writer_epoch: false,
                 saves_on: None,
                 first_pass: None,
+                marks: None,
             }],
             cache_attachments: vec![],
             folders: vec![],

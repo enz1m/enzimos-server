@@ -9,6 +9,7 @@
 //!   Path C (journaled WriteThrough bypass), and Path D (replacement while Attached)
 //! - WriteBack gated off by default until bare-metal AC power-loss qualification passes.
 
+use super::checksums::Notes;
 use super::policy::{CacheMode, CachePolicy, DEFAULT_CACHE_BLOCK_BYTES, writeback_cache_enabled};
 use super::{Result, invalid, require, unavailable};
 use serde::{Deserialize, Serialize};
@@ -419,6 +420,8 @@ pub struct FastMirrorRecord {
     pub saves_on: Option<super::one_side::OneSide>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_pass: Option<super::first_pass::FirstPass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marks: Option<super::checksums::Marks>,
 }
 
 /// Parsed dm-cache `dmsetup status` line (strictly tokenized, Recheck2 §4c & Follow-up #2).
@@ -1529,6 +1532,7 @@ pub fn provision_fast_mirror_home(
             degraded_writer_epoch: false,
             saves_on: None,
             first_pass: Some(super::first_pass::FirstPass::new()),
+            marks: None,
         },
         subvolume_id,
         subvolume_uuid,
@@ -1546,12 +1550,21 @@ pub struct FastMirrorRuntimeStatus {
     pub mounted: bool,
     pub writable: bool,
     pub degraded: bool,
+    /// What was saved before a power cut is read before it opens by itself.
+    #[serde(default)]
+    pub rereading: bool,
     #[serde(flatten)]
     rebuild: super::telemetry::Rebuild,
     /// Percent of the first pass that makes both sides equal, or of the one
     /// after a power cut. All files are on both sides meanwhile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_pass: Option<u64>,
+    /// The disks of the missing side, if they were left out for being slow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slow_disk: Option<String>,
+    /// The disks of the sides that can't be read, while the owner is asked.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unreadable: Vec<String>,
     /// A new disk is being made ready or gets the files.
     #[serde(default)]
     pub new_disk: bool,
@@ -2220,12 +2233,27 @@ pub fn probe_fast_mirror_status(
     };
     let undecided = undecided(pool, &fm.home_id)
         .filter(|found| !mounted_any && found.lone != (ssd_ok && hdd_ok));
+    let rereading =
+        !mounted_any && undecided.is_none() && super::checksums::waits(pool, Some(&fm.home_id));
     let older_copy = undecided.as_ref().and_then(Undecided::older_copy);
     let failures_tolerated = if mounted_any && !degraded && !rebuilding {
         1
     } else {
         0
     };
+    let disks_of = |side: &str| {
+        let disks = members
+            .iter()
+            .filter(|m| fm.side(side).contains(&m.records_guid));
+        let names: Vec<_> = disks
+            .map(|m| format!("{} ({})", m.disk.model.trim(), m.disk.serial))
+            .collect();
+        names.join(", ")
+    };
+    let unreadable = undecided
+        .as_ref()
+        .map(Undecided::unreadable)
+        .unwrap_or_default();
     let keep_sides = undecided
         .as_ref()
         .map(Undecided::choices)
@@ -2238,7 +2266,9 @@ pub fn probe_fast_mirror_status(
         } else {
             "choose-copy"
         };
-        (Some(found.explain()), Some(action.into()))
+        (Some(found.explain(disks_of)), Some(action.into()))
+    } else if rereading {
+        (None, None)
     } else if !mounted_any {
         (
             Some("Fast mirror is offline (0 failures tolerated). Reconnect a surviving disk or inspect before mounting.".into()),
@@ -2290,8 +2320,11 @@ pub fn probe_fast_mirror_status(
         mounted: mounted_any,
         writable: mounted_rw,
         degraded,
+        rereading,
         rebuild,
         first_pass,
+        slow_disk: None,
+        unreadable: unreadable.into_iter().map(disks_of).collect(),
         new_disk: false,
         preparing: None,
         failures_tolerated,
@@ -2347,6 +2380,33 @@ impl FastMirrorRuntimeStatus {
         ));
         self.rebuild_in_place = false;
         self.stopped = disks;
+    }
+
+    /// Says so if the missing side was left out because of a slow disk.
+    pub(super) fn names_slow_disk(
+        &mut self,
+        pool: &str,
+        fm: &FastMirrorRecord,
+        layout: &super::Layout,
+        journal: &super::journal::Journal,
+    ) -> Result<()> {
+        let Some(side) = self.missing_side.as_deref().filter(|_| self.degraded) else {
+            return Ok(());
+        };
+        if notes(pool, &fm.home_id, journal)?.slow.as_deref() != Some(side) {
+            return Ok(());
+        }
+        let disk = layout.disk_names(fm.side(side).iter().map(String::as_str));
+        let saves = if self.writable {
+            "You can still open and save files"
+        } else {
+            "Until then, you can open the files, but not save new ones"
+        };
+        self.warning = Some(format!(
+            "Disk {disk} answers too slowly, replace it. {saves}. If the other disk fails too, this folder is lost."
+        ));
+        self.slow_disk = Some(disk);
+        Ok(())
     }
 
     /// Nothing is missing or out of date, so there is nothing to replace.
@@ -2452,6 +2512,16 @@ impl FastMirrorReplaceJob {
 /// identify the side, never to judge which side is current.
 fn examine_side_readonly(backing: &str, tmp_name: &str) -> Result<MdExamineInfo> {
     let map = format!("/dev/mapper/{tmp_name}");
+    if let Some(table) = super::checksums::start_of_marked(backing)? {
+        // Even this kind of opening would give up its marks.
+        super::linux::command(
+            "dmsetup",
+            &["create", tmp_name, "--readonly", "--table", &table],
+        )?;
+        let info = examine_mapping(&map);
+        super::linux::command("dmsetup", &["remove", "--retry", tmp_name])?;
+        return info;
+    }
     if !Path::new(&map).try_exists().unwrap_or(false) {
         super::linux::command(
             "integritysetup",
@@ -2484,6 +2554,438 @@ fn open_side(backing: &str, name: &str) -> Result<()> {
     open_integrity(backing, name, false)
 }
 
+/// The closed sides of a mirror that a power cut left with marks, and whether
+/// they are to be compared.
+struct ToRead {
+    /// Which, its volume, and the name to open it under for that.
+    sides: Vec<(&'static str, String, String)>,
+    together: bool,
+}
+
+/// `only` is the side to open, if that is decided. The other one isn't touched.
+fn sides_to_read(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    members: &[super::Member],
+    journal: &super::journal::Journal,
+    only: Option<&str>,
+) -> Result<Option<ToRead>> {
+    let mut found = Vec::new();
+    let mut unreadable = false;
+    for side in ["ssd", "hdd"] {
+        let name = fast_mirror_integrity_name(pool, &fm.home_id, side);
+        if Path::new(&format!("/dev/mapper/{name}")).exists() {
+            return Ok(None);
+        }
+        if only.is_some_and(|only| only != side) {
+            continue;
+        }
+        if let Some(backing) = side_backing(pool, fm, side, members) {
+            match super::checksums::cut_off(&backing) {
+                Ok(marked) => found.push((side, backing, format!("{name}-ro"), marked)),
+                Err(e) => {
+                    tracing::warn!(pool, home = %fm.home_id, side, %e, "FastMirror side not readable");
+                    unreadable = true;
+                }
+            }
+        }
+    }
+    let marked = found.iter().any(|(.., marked)| *marked);
+    if !marked && !(found.len() == 2 && notes(pool, &fm.home_id, journal)?.compare_again()) {
+        return Ok(None);
+    }
+    let mut together = false;
+    if found.len() == 2 {
+        found.retain(|(side, backing, name, marked)| {
+            // Its newest blocks can still be in its journal.
+            let replayed = *marked || {
+                examine_side_opened(backing, name, &fm.md_uuid, None)
+                    .and_then(|_| super::linux::command("integritysetup", &["close", name]))
+                    .inspect_err(|e| {
+                        tracing::warn!(pool, home = %fm.home_id, side, %e, "FastMirror side not readable");
+                    })
+                    .is_ok()
+            };
+            unreadable |= !replayed;
+            replayed
+        });
+    }
+    if let [ssd, hdd] = &found[..]
+        && !unreadable
+    {
+        let head =
+            |side: &(&str, String, String, bool)| examine_side_readonly(&side.1, &side.2).ok();
+        let marked = [ssd.3, hdd.3];
+        let (ssd, hdd) = (head(ssd), head(hdd));
+        if read_what_can_win(marked, [ssd.is_some(), hdd.is_some()]) {
+            return Ok(None);
+        }
+        match evaluate_p12_authority(ssd.as_ref(), hdd.as_ref(), &fm.md_uuid, None, false) {
+            P12Verdict::HealthyMatch => together = true,
+            P12Verdict::DegradedSingleSide { side } if ssd.is_some() && hdd.is_some() => {
+                found.retain(|(name, ..)| *name == side);
+            }
+            _ => {}
+        }
+    }
+    let sides: Vec<_> = (found.into_iter())
+        .filter(|(.., marked)| together || *marked)
+        .map(|(side, backing, name, _)| (side, backing, name))
+        .collect();
+    Ok((!sides.is_empty()).then_some(ToRead { sides, together }))
+}
+
+/// Whether one side can be used and is read already, while md can't use the
+/// other one. More reading doesn't help then.
+fn read_what_can_win(marked: [bool; 2], usable: [bool; 2]) -> bool {
+    matches!(
+        (marked, usable),
+        ([false, true], [true, false]) | ([true, false], [false, true])
+    )
+}
+
+impl ToRead {
+    /// Returns the side that the mirror goes on with if the other one can't be
+    /// used, as if the disk of that one were missing.
+    fn read(
+        &self,
+        notes: &mut Notes,
+        save: &mut dyn FnMut(&Notes) -> Result<()>,
+    ) -> Result<Option<&'static str>> {
+        if !self.together {
+            let mut read = false;
+            for side in &self.sides {
+                if Self::read_some(std::slice::from_ref(side), notes, save, false)?.is_none() {
+                    read = true;
+                } else {
+                    tracing::warn!(side = side.0, "marked areas of the Fast mirror not read");
+                }
+            }
+            require(read, "neither side of the Fast mirror can be used")?;
+            return Ok(None);
+        }
+        let mut failed = None;
+        // The disk may have been busy with something else.
+        for _ in 0..2 {
+            failed = Self::read_some(&self.sides, notes, save, true)?;
+            if failed.is_none() {
+                return Ok(None);
+            }
+        }
+        let Some(failed) = failed else {
+            return Ok(None);
+        };
+        let slow = notes.slow.clone();
+        let other = &self.sides[1 - failed];
+        require(
+            Self::read_some(std::slice::from_ref(other), notes, save, false)?.is_none(),
+            "neither side of the Fast mirror can be used",
+        )?;
+        if slow.is_some() {
+            notes.slow = slow;
+            save(notes)?;
+        }
+        Ok(Some(other.0))
+    }
+
+    /// Returns which of them can't be used.
+    fn read_some(
+        sides: &[(&'static str, String, String)],
+        notes: &mut Notes,
+        save: &mut dyn FnMut(&Notes) -> Result<()>,
+        limited: bool,
+    ) -> Result<Option<usize>> {
+        let volumes: Vec<(&str, &str)> = sides.iter().map(|(s, v, _)| (*s, &**v)).collect();
+        let failed = super::checksums::read_marked(&volumes, notes, save, limited)?;
+        if failed.is_some() {
+            return Ok(failed);
+        }
+        for (i, (side, volume, name)) in sides.iter().enumerate() {
+            if let Err(e) = super::checksums::end_marks(volume, name) {
+                require(
+                    !super::writers::cohort::stopping(),
+                    "the server is stopping",
+                )?;
+                tracing::warn!(side, %e, "FastMirror side not usable");
+                return Ok(Some(i));
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn notes_path(pool: &str, home_id: &str) -> String {
+    format!("pools/{pool}/fast-mirror-doubtful-{home_id}")
+}
+
+/// They only help, so a mirror also opens without them.
+fn notes(pool: &str, home_id: &str, journal: &super::journal::Journal) -> Result<Notes> {
+    let path = notes_path(pool, home_id);
+    if !journal.exists(&path)? {
+        return Ok(Notes::default());
+    }
+    Ok(journal.single(&path).unwrap_or_else(|e| {
+        tracing::error!(pool, home = home_id, %e, "notes about the Fast mirror are lost");
+        Notes::default()
+    }))
+}
+
+fn save_notes(
+    pool: &str,
+    home_id: &str,
+    journal: &super::journal::Journal,
+    notes: &Notes,
+) -> Result<()> {
+    let path = notes_path(pool, home_id);
+    if notes.is_empty() {
+        return journal.consume(&path).map(drop);
+    }
+    journal.replace(&path, notes)
+}
+
+/// The side is in use again or gets a new disk.
+pub(super) fn forget_slow_disk(
+    pool: &str,
+    home_id: &str,
+    journal: &super::journal::Journal,
+) -> Result<()> {
+    let mut notes = notes(pool, home_id, journal)?;
+    if notes.slow.take().is_some() {
+        save_notes(pool, home_id, journal, &notes)?;
+    }
+    Ok(())
+}
+
+/// Reads the first of the doubtful parts of an open mirror. Returns whether
+/// there are more.
+fn read_doubtful(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    journal: &super::journal::Journal,
+) -> Result<bool> {
+    const AT_ONCE: u64 = 64;
+    let mut notes = notes(pool, &fm.home_id, journal)?;
+    let mount = fast_mirror_mount_path(pool, &fm.home_id);
+    let Some(first) = notes.doubtful.first().copied() else {
+        return Ok(false);
+    };
+    if !super::linux::mounted(&mount, &fm.fs_uuid, 5)? {
+        return Ok(false);
+    }
+    let end = (notes.doubtful.range(first..first + AT_ONCE).last()).map_or(first, |last| last + 1);
+    let size = super::checksums::DOUBTFUL * 512;
+    super::keep::read_again(&mount, first * size, end * size)?;
+    notes.doubtful = notes.doubtful.split_off(&end);
+    save_notes(pool, &fm.home_id, journal, &notes)?;
+    Ok(!notes.doubtful.is_empty())
+}
+
+/// Others get the store between two parts, and a mirror can be closed there.
+fn read_doubtful_soon(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    journal: &super::journal::Journal,
+) -> Result<()> {
+    let Some(mount) = journal.intents() else {
+        while read_doubtful(pool, fm, journal)? {}
+        return Ok(());
+    };
+    if notes(pool, &fm.home_id, journal)?.doubtful.is_empty() {
+        return Ok(());
+    }
+    let (mount, pool, fm) = (mount.clone(), pool.to_owned(), fm.clone());
+    let read = move || {
+        while !super::writers::cohort::stopping() {
+            let more = super::Store::open_wait(mount.clone(), super::pool_check::STORE_WAIT)
+                .and_then(|s| read_doubtful(&pool, &fm, &s.journal));
+            match more {
+                Ok(true) => std::thread::sleep(std::time::Duration::from_millis(100)),
+                Ok(false) => break,
+                Err(e) => {
+                    tracing::warn!(pool, home = %fm.home_id, %e, "doubtful blocks are read later");
+                    break;
+                }
+            }
+        }
+    };
+    (std::thread::Builder::new().name("doubtful".into()))
+        .spawn(read)
+        .map(drop)
+        .map_err(unavailable)
+}
+
+type Survivors = BTreeMap<(String, String), Option<&'static str>>;
+
+/// The mirrors, by pool and home, that were read and not opened since, with
+/// the side to go on with where the other one couldn't be used.
+fn survivors() -> std::sync::MutexGuard<'static, Survivors> {
+    static SURVIVORS: std::sync::Mutex<Survivors> = std::sync::Mutex::new(BTreeMap::new());
+    SURVIVORS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What has to be read of a closed mirror after a power cut.
+struct Unread {
+    key: (String, String),
+    sides: ToRead,
+    notes: Notes,
+}
+
+impl Unread {
+    fn find(
+        pool: &str,
+        fm: &FastMirrorRecord,
+        members: &[super::Member],
+        journal: &super::journal::Journal,
+    ) -> Result<Option<Self>> {
+        let newest = newest_side(pool, fm, journal)?;
+        let only = (fm.saves_on.as_ref().map(|on| &*on.side)).or(newest.as_deref());
+        let Some(sides) = sides_to_read(pool, fm, members, journal, only)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            key: (pool.to_owned(), fm.home_id.clone()),
+            sides,
+            notes: notes(pool, &fm.home_id, journal)?,
+        }))
+    }
+
+    fn read(mut self, mount: &super::IntentMount) -> Result<()> {
+        // They may use the same disks. The store is taken in between, so
+        // nobody who has it may wait for this.
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        survivors().remove(&self.key);
+        let survivor = self.sides.read(&mut self.notes, &mut |notes| {
+            let s = super::Store::open_wait(mount.clone(), super::pool_check::STORE_WAIT)?;
+            save_notes(&self.key.0, &self.key.1, &s.journal, notes)
+        })?;
+        survivors().insert(self.key, survivor);
+        Ok(())
+    }
+}
+
+/// Reads the marked areas of a closed mirror in the background after a power
+/// cut and opens the pool then. Returns false if there is nothing to wait for.
+pub(super) fn read_sides_first(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    members: &[super::Member],
+    journal: &super::journal::Journal,
+) -> Result<bool> {
+    if let Some(done) = super::checksums::read_already(pool, &fm.home_id) {
+        return Ok(!done);
+    }
+    if super::checksums::postponed(pool).contains(&fm.home_id) {
+        super::checksums::postpone(pool, &fm.home_id, connected(fm, members));
+        return Ok(super::checksums::given_up(pool, &fm.home_id).is_none());
+    }
+    let Some(mount) = journal.intents() else {
+        return Ok(false);
+    };
+    let Some(unread) = Unread::find(pool, fm, members, journal)? else {
+        return Ok(false);
+    };
+    let store = mount.clone();
+    super::checksums::read_first(mount, pool, &fm.home_id, move || unread.read(&store))?;
+    Ok(true)
+}
+
+fn connected(fm: &FastMirrorRecord, members: &[super::Member]) -> BTreeSet<String> {
+    (members.iter().map(|m| &m.records_guid))
+        .filter(|g| fm.ssd_side.contains(*g) || fm.hdd_side.contains(*g))
+        .cloned()
+        .collect()
+}
+
+/// Reads a mirror that stayed closed because that failed, again and again but
+/// less often each time.
+fn read_sides_later(
+    mount: &super::IntentMount,
+    pool: &str,
+    fm: &FastMirrorRecord,
+    members: &[super::Member],
+) -> Result<()> {
+    if !super::checksums::postpone(pool, &fm.home_id, connected(fm, members)) {
+        return Ok(());
+    }
+    let (mount, pool, home) = (mount.clone(), pool.to_owned(), fm.home_id.clone());
+    let again = move || {
+        const TICK: u64 = 5;
+        let (mut gap, mut waited) = (15, 0);
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(TICK));
+            waited += TICK;
+            if super::writers::cohort::stopping()
+                || !super::checksums::postponed(&pool).contains(&home)
+            {
+                break;
+            }
+            if super::checksums::waits(&pool, None) {
+                continue;
+            }
+            if super::checksums::disks_changed(&pool, &home) {
+                gap = 15;
+            } else if waited < gap {
+                continue;
+            } else {
+                gap = (gap * 2).min(600);
+            }
+            waited = 0;
+            match read_sides_again(&mount, &pool, &home) {
+                Ok(()) => break,
+                Err(e) => tracing::warn!(pool, home, %e, "the Fast mirror is read again later"),
+            }
+        }
+    };
+    (std::thread::Builder::new().name("read again".into()))
+        .spawn(again)
+        .map(drop)
+        .map_err(unavailable)
+}
+
+fn read_sides_again(mount: &super::IntentMount, pool: &str, home: &str) -> Result<()> {
+    let unread = {
+        let s = super::Store::open_wait(mount.clone(), super::pool_check::STORE_WAIT)?;
+        let layout = s.verified_layout(pool)?;
+        let present: Vec<super::Member> = (layout.members.iter())
+            .filter(|m| !layout.local.missing.contains(&m.records_guid))
+            .cloned()
+            .collect();
+        match layout.fast_mirrors.iter().find(|f| f.home_id == home) {
+            Some(fm) => Unread::find(pool, fm, &present, &s.journal)?,
+            None => None,
+        }
+    };
+    let sides = (unread.iter().flat_map(|unread| &unread.sides.sides))
+        .map(|(side, ..)| *side)
+        .collect();
+    super::checksums::read_again(mount, pool, home, sides, || {
+        unread.map_or(Ok(()), |unread| unread.read(mount))
+    })
+}
+
+/// Whether a closed mirror has two sides in use that hold the same.
+pub(super) fn both_sides_equal(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    journal: &super::journal::Journal,
+) -> Result<bool> {
+    let path = fast_mirror_authority_path(pool, &fm.home_id);
+    let one_newer = journal.exists(&path)?
+        && journal
+            .single::<Option<FastMirrorAuthority>>(&path)?
+            .is_some();
+    let replaced = format!("pools/{pool}/fast-mirror-replace-job");
+    let replaced = journal.exists(&replaced)?
+        && journal
+            .single::<Option<FastMirrorReplaceJob>>(&replaced)?
+            .is_some_and(|job| job.home_id == fm.home_id);
+    Ok(!one_newer
+        && !replaced
+        && fast_mirror_closed(pool, &fm.home_id)
+        && seen_together(pool, fm, journal)?)
+}
+
 /// `accept` calculates missing checksums in the background, and lets blocks
 /// without one be read until then. The device remembers that when it is closed.
 fn open_integrity(backing: &str, name: &str, accept: bool) -> Result<()> {
@@ -2492,7 +2994,11 @@ fn open_integrity(backing: &str, name: &str, accept: bool) -> Result<()> {
     } else {
         &[]
     };
-    super::checksums::open_with(backing, name, accept)
+    if accept.is_empty() {
+        super::checksums::open(backing, name)
+    } else {
+        super::checksums::open_with(backing, name, accept)
+    }
 }
 
 /// Opens the only side in use. An HDD side whose first pass didn't end has
@@ -2535,6 +3041,15 @@ fn restart_first(pool: &str, fm: &FastMirrorRecord) -> bool {
 /// superblock. Replay writes to the disk, so the side must first prove that
 /// it belongs to this mirror.
 fn examine_side_replayed(backing: &str, name: &str, md_uuid: &str) -> Result<MdExamineInfo> {
+    examine_side_opened(backing, name, md_uuid, None)
+}
+
+fn examine_side_opened(
+    backing: &str,
+    name: &str,
+    md_uuid: &str,
+    marks: Option<&super::checksums::Marks>,
+) -> Result<MdExamineInfo> {
     let map = format!("/dev/mapper/{name}");
     if !Path::new(&map).try_exists().unwrap_or(false) {
         let found = examine_side_readonly(backing, &format!("{name}-ro"))?;
@@ -2545,7 +3060,7 @@ fn examine_side_replayed(backing: &str, name: &str, md_uuid: &str) -> Result<MdE
                 found.array_uuid
             ),
         )?;
-        open_side(backing, name)?;
+        super::checksums::open_marked(backing, name, marks)?;
     }
     examine_mapping(&map)
 }
@@ -2579,6 +3094,15 @@ fn set_undecided(pool: &str, home_id: &str, found: Option<Undecided>) {
 fn undecided(pool: &str, home_id: &str) -> Option<Undecided> {
     let map = UNDECIDED.lock().unwrap_or_else(|e| e.into_inner());
     map.get(&(pool.to_owned(), home_id.to_owned())).cloned()
+}
+
+/// The mirrors of a pool that wait for the owner. Its other homes go on.
+pub(super) fn waiting_for_owner(pool: &str) -> Vec<String> {
+    let map = UNDECIDED.lock().unwrap_or_else(|e| e.into_inner());
+    (map.keys())
+        .filter(|(p, _)| p == pool)
+        .map(|(_, home)| home.clone())
+        .collect()
 }
 
 impl Undecided {
@@ -2620,7 +3144,14 @@ impl Undecided {
             .collect()
     }
 
-    fn explain(&self) -> String {
+    /// The connected sides that couldn't be read.
+    fn unreadable(&self) -> Vec<&'static str> {
+        (["ssd", "hdd"].into_iter())
+            .filter(|side| !self.lone && self.side(side).is_none())
+            .collect()
+    }
+
+    fn explain(&self, disks_of: impl Fn(&str) -> String) -> String {
         if self.lone {
             return match self.older_copy() {
                 Some(OlderCopy { certain: true, .. }) => {
@@ -2641,6 +3172,21 @@ impl Undecided {
             return format!(
                 "Fast mirror is offline. Its newest files are on the {} copy ({disks}), which could not be read. Reconnect that disk, then restart the server. The other copy is out of date and stays untouched.",
                 side.to_uppercase()
+            );
+        }
+        if let ([broken], [keep]) = (&*self.unreadable(), &*self.choices()) {
+            return format!(
+                "{} can't be read, so this folder is closed. To open it, keep the {} copy. The {} copy is then made again.",
+                disks_of(broken),
+                keep.to_uppercase(),
+                broken.to_uppercase()
+            );
+        }
+        if self.unreadable().len() == 2 {
+            return format!(
+                "{}, {} can't be read, so this folder is closed. Reconnect the disks, then restart the server.",
+                disks_of("ssd"),
+                disks_of("hdd")
             );
         }
         let last = |side: &str| match self.side(side) {
@@ -3089,6 +3635,9 @@ pub(super) fn follow_fast_mirror(
     if healthy && !seen_together(pool, fm, journal)? {
         journal.replace(&seen_path(pool, &fm.home_id), &fm.md_uuid)?;
     }
+    if healthy {
+        forget_slow_disk(pool, &fm.home_id, journal)?;
+    }
     let key = (pool.to_owned(), fm.home_id.clone());
     for side in ["ssd", "hdd"] {
         let side = fast_mirror_integrity_name(pool, &fm.home_id, side);
@@ -3171,10 +3720,17 @@ pub(super) fn note_stopped_sides(pool: &str, journal: &super::journal::Journal) 
     }
     let before = stopped_sides(pool, journal)?;
     let mut now = before.clone();
-    let there = |disks: &BTreeSet<String>| {
+    // After a disk was away, md still has the old device of it as failed.
+    let there = |map: &str, disks: &BTreeSet<String>| {
+        let used = disks_below(map);
         let mut paths = disks.iter().map(|d| format!("/dev/disk/by-partuuid/{d}"));
-        !paths.any(crate::storage::silent::gone)
+        paths.all(|path| {
+            let mut now = disks_below(&path).into_iter();
+            !crate::storage::silent::gone(&path) && now.any(|disk| used.contains(&disk))
+        })
     };
+    // A new side that fails is on record with its rebuild.
+    let rebuilt = replacement_job(pool, journal)?.map(|job| job.home_id);
     for (_, fm) in live_mirrors().into_iter().filter(|(p, _)| p == pool) {
         let sides = [&fm.ssd_side, &fm.hdd_side];
         if (now.get(&fm.home_id)).is_some_and(|disks| !sides.contains(&disks)) {
@@ -3189,11 +3745,15 @@ pub(super) fn note_stopped_sides(pool: &str, journal: &super::journal::Journal) 
             now.remove(&fm.home_id);
             continue;
         }
+        if rebuilt.as_ref() == Some(&fm.home_id) {
+            continue;
+        }
         let Some(side) = live_survivor(pool, &fm)?.map(other_side) else {
             continue;
         };
         let map = fast_mirror_integrity_name(pool, &fm.home_id, side);
-        if md_calls_faulty(&md, &format!("/dev/mapper/{map}"))? && there(fm.side(side)) {
+        let map = format!("/dev/mapper/{map}");
+        if md_calls_faulty(&md, &map)? && there(&map, fm.side(side)) {
             now.insert(fm.home_id.clone(), fm.side(side).clone());
         }
     }
@@ -3202,6 +3762,30 @@ pub(super) fn note_stopped_sides(pool: &str, journal: &super::journal::Journal) 
         journal.replace(&stopped_sides_path(pool), &now)?;
     }
     Ok(())
+}
+
+/// The names of the connected disks that this device is on.
+fn disks_below(device: &str) -> BTreeSet<String> {
+    let Ok(device) = std::fs::canonicalize(device) else {
+        return BTreeSet::new();
+    };
+    let mut todo: Vec<_> = device.file_name().map(Into::into).into_iter().collect();
+    let mut disks = BTreeSet::new();
+    while let Some(name) = todo.pop() {
+        let name: std::ffi::OsString = name;
+        let Ok(dir) = std::fs::canonicalize(Path::new("/sys/class/block").join(name)) else {
+            continue;
+        };
+        let below = std::fs::read_dir(dir.join("slaves")).into_iter().flatten();
+        let below: Vec<_> = below.flatten().map(|e| e.file_name()).collect();
+        if below.is_empty() {
+            let part = dir.join("partition").exists();
+            let disk = if part { dir.parent() } else { Some(&*dir) };
+            disks.extend(disk.and_then(|d| Some(d.file_name()?.to_string_lossy().into_owned())));
+        }
+        todo.extend(below);
+    }
+    disks
 }
 
 /// What a lone side's superblock said. It can't change while it is offline.
@@ -4992,7 +5576,9 @@ struct OpenedSides(Vec<String>);
 impl Drop for OpenedSides {
     fn drop(&mut self) {
         for name in &self.0 {
-            let _ = super::linux::command("integritysetup", &["close", name]);
+            if let Err(e) = super::guard::verified_dm_close(name, None, None) {
+                tracing::warn!(name, %e, "side of a Fast mirror not closed");
+            }
         }
     }
 }
@@ -5180,6 +5766,7 @@ pub(super) fn assemble_fast_mirror_home(
     keep: Option<&str>,
 ) -> Result<bool> {
     let degraded = assemble_sides(pool, fm, members, journal, keep)?;
+    super::checksums::not_postponed(pool, &fm.home_id);
     follow_fast_mirror(pool, fm, journal, !degraded)?;
     Ok(degraded)
 }
@@ -5269,6 +5856,41 @@ fn assemble_sides(
 
     let ssd_int = fast_mirror_integrity_name(pool, &fm.home_id, "ssd");
     let hdd_int = fast_mirror_integrity_name(pool, &fm.home_id, "hdd");
+    const UNREAD: &str = "what was saved before the power cut was not read yet";
+    require(
+        super::checksums::read_already(pool, &fm.home_id) != Some(false),
+        if keep.is_some() {
+            "The server is trying to read this folder's disks again. Try again in a few minutes."
+        } else {
+            UNREAD
+        },
+    )?;
+    let read = survivors().remove(&(pool.to_owned(), fm.home_id.clone()));
+    let given_up = super::checksums::given_up(pool, &fm.home_id).filter(|_| keep.is_none());
+    let survivor = if let Some(survivor) = read {
+        survivor.filter(|_| authority.is_none())
+    } else if given_up.is_some() {
+        None
+    } else {
+        let newest = authority.as_ref().map(|a| &*a.authoritative_side);
+        match sides_to_read(pool, fm, members, journal, keep.or(newest))? {
+            Some(sides) => {
+                // That takes too long here.
+                if let Some(mount) = journal.intents().filter(|_| keep.is_none()) {
+                    read_sides_later(mount, pool, fm, members)?;
+                    return Err(unavailable(UNREAD));
+                }
+                let mut notes = notes(pool, &fm.home_id, journal)?;
+                let save = &mut |notes: &Notes| save_notes(pool, &fm.home_id, journal, notes);
+                sides.read(&mut notes, save)?
+            }
+            None => None,
+        }
+    };
+    let keep = keep.or(survivor);
+    let marks = super::checksums::mirror_marks(fm).filter(|_| {
+        authority.is_none() && keep.is_none() && ssd_backing.is_some() && hdd_backing.is_some()
+    });
     // Compare the sides only after replaying their integrity journals: a power
     // cut can leave the newest superblock of either side in its journal.
     let wanted = |side: &str| {
@@ -5278,9 +5900,12 @@ fn assemble_sides(
     let mut sides = OpenedSides::default();
     let mut examine = |side: &str, backing: &Option<String>, name: &str| {
         let backing = backing.as_ref()?;
+        if given_up.as_ref().is_some_and(|sides| sides.contains(&side)) {
+            return None;
+        }
         let info = if wanted(side) {
             sides.0.push(name.to_owned());
-            examine_side_replayed(backing, name, &fm.md_uuid)
+            examine_side_opened(backing, name, &fm.md_uuid, marks)
         } else {
             examine_side_readonly(backing, &format!("{name}-ro"))
         };
@@ -5403,9 +6028,12 @@ fn assemble_sides(
         if let Some(backing) = backing_opt {
             if degraded {
                 let side = if name == &ssd_int { "ssd" } else { "hdd" };
+                if marks.is_some() {
+                    super::guard::verified_dm_close(name, None, Some(backing))?;
+                }
                 open_side_alone(fm, side, backing, name)?;
-            } else {
-                open_side(backing, name)?;
+            } else if !Path::new(&format!("/dev/mapper/{name}")).exists() {
+                super::checksums::open_marked(backing, name, marks)?;
             }
             sides.0.retain(|n| n != name);
             assembled_maps.push(format!("/dev/mapper/{name}"));
@@ -5459,6 +6087,9 @@ fn assemble_sides(
             &mount_dir,
         ],
     )?;
+    if let Err(e) = read_doubtful_soon(pool, fm, journal) {
+        tracing::warn!(pool, home = %fm.home_id, %e, "doubtful blocks are read later");
+    }
     Ok(degraded)
 }
 
@@ -5957,6 +6588,20 @@ fn only_a_shortage_of_extents_suggests_adding_a_disk() {
     assert_eq!(error("device unavailable"), "device unavailable");
 }
 
+fn format_integrity(backing: &str, journal_mib: u32, wipe: bool) -> Result<()> {
+    let journal = (u64::from(journal_mib) << 20).to_string();
+    let interleave = super::parity::INTERLEAVE_SECTORS.to_string();
+    let mut args = vec!["format", "--batch-mode"];
+    if !wipe {
+        args.push("--no-wipe");
+    }
+    args.extend(["--integrity", "crc32c", "--sector-size", "4096"]);
+    args.extend(["--journal-size", &journal]);
+    args.extend(["--interleave-sectors", &interleave, backing]);
+    super::linux::command("integritysetup", &args)?;
+    super::linux::command("blockdev", &["--flushbufs", backing]).map(drop)
+}
+
 /// Makes the new side on its disks and returns its integrity mapping, which
 /// isn't part of the mirror yet.
 fn make_replacement_side(
@@ -6031,24 +6676,7 @@ fn make_replacement_side(
 
     let int_name = fast_mirror_integrity_name(pool, &fm.home_id, &job.side);
     let _ = super::linux::command("integritysetup", &["close", &int_name]);
-    let j_bytes = (u64::from(job.journal_mib) << 20).to_string();
-    super::linux::command(
-        "integritysetup",
-        &[
-            "format",
-            "--batch-mode",
-            "--integrity",
-            "crc32c",
-            "--sector-size",
-            "4096",
-            "--journal-size",
-            &j_bytes,
-            "--interleave-sectors",
-            &super::parity::INTERLEAVE_SECTORS.to_string(),
-            &backing,
-        ],
-    )?;
-    super::linux::command("blockdev", &["--flushbufs", &backing])?;
+    format_integrity(&backing, job.journal_mib, true)?;
     super::checksums::open(&backing, &int_name)?;
     let map = format!("/dev/mapper/{int_name}");
     verify_zero_readback_o_direct(&map)?;
@@ -6139,8 +6767,9 @@ fn md_calls_faulty(md: &str, map: &str) -> Result<bool> {
         .any(|m| m.kname == dev && m.state.split(',').any(|flag| flag.trim() == "faulty")))
 }
 
-/// Removes the superblock of a stale side that is rebuilt where it is, so md
-/// copies everything instead of trusting any of the old content.
+/// Makes the checksums of a stale side that is rebuilt where it is anew, so md
+/// copies everything instead of trusting any of the old content. The kernel
+/// would refuse the old ones for a single sector that can't be read.
 fn clear_stale_side(
     pool: &str,
     fm: &FastMirrorRecord,
@@ -6150,9 +6779,21 @@ fn clear_stale_side(
     let backing = side_backing(pool, fm, &job.side, members)
         .ok_or_else(|| invalid("the side to rebuild is not connected"))?;
     let name = fast_mirror_integrity_name(pool, &fm.home_id, &job.side);
+    super::guard::verified_dm_close(&name, None, Some(&backing))?;
+    super::checksums::erase_header(&backing)?;
+    format_integrity(&backing, job.journal_mib, false)?;
     let map = format!("/dev/mapper/{name}");
-    open_side(&backing, &name)?;
-    super::linux::command("mdadm", &["--zero-superblock", "--force", &map])?;
+    super::checksums::open(&backing, &name)?;
+    super::first_pass::erase_ends(&map)?;
+    // Whoever looked at it before that got an error, and these are counted
+    // until it is closed.
+    let _ = super::linux::command("udevadm", &["settle", "--timeout=10"]);
+    super::guard::verified_dm_close(&name, None, Some(&backing))?;
+    super::checksums::open(&backing, &name)?;
+    require(
+        mapping_sectors(&map)? >= fm.exported_sectors,
+        "the side to rebuild is smaller than the one that is left",
+    )?;
     Ok(map)
 }
 
@@ -8805,6 +9446,7 @@ mod tests {
             degraded_writer_epoch: false,
             saves_on: None,
             first_pass: None,
+            marks: None,
         };
         assert!(authority_superseded_by_layout(&auth, &replaced_fm));
         let unreplaced_fm = FastMirrorRecord {
@@ -9312,6 +9954,7 @@ mod tests {
             degraded_writer_epoch: false,
             saves_on: None,
             first_pass: None,
+            marks: None,
         };
         let mirrors = std::slice::from_ref(&fm);
         let newest = |guid| {

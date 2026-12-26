@@ -246,8 +246,8 @@ fn open(mount: &IntentMount) -> Result<Store> {
     Store::open_wait(mount.clone(), super::pool_check::STORE_WAIT)
 }
 
-/// The set, if nothing else has to happen to its pool first.
-pub(super) fn current(s: &Store, pool: &str, home: &str) -> Result<Option<(Layout, ParitySet)>> {
+/// The pool, if nothing else has to happen to it first.
+pub(super) fn idle(s: &Store, pool: &str) -> Result<Option<Layout>> {
     let h = s.history(pool)?;
     if h.destroyed || !h.settled() || h.tip().is_none() || s.pending_job(pool)?.is_some() {
         return Ok(None);
@@ -260,6 +260,14 @@ pub(super) fn current(s: &Store, pool: &str, home: &str) -> Result<Option<(Layou
     {
         return Ok(None);
     }
+    Ok(Some(layout))
+}
+
+/// The set, if nothing else has to happen to its pool first.
+pub(super) fn current(s: &Store, pool: &str, home: &str) -> Result<Option<(Layout, ParitySet)>> {
+    let Some(layout) = idle(s, pool)? else {
+        return Ok(None);
+    };
     let set = layout.parity_sets.iter().find(|p| p.home_id == home);
     let set = set.filter(|p| p.absent().is_empty()).cloned();
     Ok(set.map(|set| (layout, set)))

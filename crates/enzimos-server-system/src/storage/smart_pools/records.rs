@@ -347,6 +347,9 @@ pub(super) struct Local {
     pub(super) outdated: BTreeSet<String>,
     /// Fast mirrors that a new side is being copied to.
     pub(super) rebuilding: BTreeSet<String>,
+    /// Fast mirrors that stay closed until what was saved before a power cut
+    /// could be read, or until the owner chose a side.
+    pub(super) closed: BTreeSet<String>,
     /// Homes whose write-back cache is complete on the SSD that is left.
     pub(super) cache_complete: BTreeSet<String>,
     /// Homes that can go on with one SSD of their cache once the other one is
@@ -430,10 +433,10 @@ impl Layout {
                             .iter()
                             .any(|t| t.state != ParitySetState::Ready)
                 })
-            || self
-                .fast_mirrors
-                .iter()
-                .any(|f| f.fs_uuid == fs_uuid && f.degraded_writer_epoch)
+            || self.fast_mirrors.iter().any(|f| {
+                f.fs_uuid == fs_uuid
+                    && (f.degraded_writer_epoch || self.local.closed.contains(&f.home_id))
+            })
     }
 
     /// Whether a power cut while a disk is missing can't damage older files.
@@ -969,6 +972,7 @@ impl Layout {
                     && fm.exported_sectors > 0
                     && fm.saves_on.as_ref().is_none_or(|on| on.valid())
                     && fm.first_pass.as_ref().is_none_or(|pass| pass.valid())
+                    && fm.marks.as_ref().is_none_or(super::checksums::Marks::valid)
                     && !fm.ssd_side.is_empty()
                     && !fm.hdd_side.is_empty()
                     && fm.ssd_side.is_disjoint(&fm.hdd_side)

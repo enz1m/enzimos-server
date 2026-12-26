@@ -93,6 +93,7 @@ pub(super) fn cut_over_fast_mirror(
     // Recorded before the commit, so that a restart can't lose it.
     super::damage::check_again(&s.journal, id, &area)?;
     super::pool_check::side_rebuilt(&s.journal, id, &area)?;
+    ssd_tier::forget_slow_disk(id, &home_id, &s.journal)?;
     let (base, layout) = ready(s)?;
     let mut authority = None;
     if leads {
@@ -3844,6 +3845,9 @@ impl Operation {
                         return Err(e);
                     }
                 }
+                if !fmrjob.in_place {
+                    super::ssd_tier::forget_slow_disk(id, &home_id, &s.journal)?;
+                }
                 s.journal.replace(&fmrjob_path, &Some(&fmrjob))?;
                 pending_guard.arm(id);
                 drop(priority);
@@ -6415,6 +6419,8 @@ fn inventory(
                 let names = names.filter(|m| disks.contains(&m.records_guid));
                 let names = names.map(|m| format!("{} ({})", m.disk.model.trim(), m.disk.serial));
                 status.needs_other_disk(names.collect());
+            } else if let Err(e) = status.names_slow_disk(id, fm, layout, &s.journal) {
+                tracing::warn!(pool = id, %e, "record of a slow disk unreadable");
             }
             if let Some(job) = &replacing
                 && job.home_id == fm.home_id
@@ -6449,7 +6455,7 @@ fn inventory(
             );
         }
     }
-    let fm_health = if fm_statuses.iter().any(|s| !s.mounted) {
+    let fm_health = if fm_statuses.iter().any(|s| !s.mounted && !s.rereading) {
         "offline"
     } else if fm_statuses.iter().any(|s| s.degraded) {
         "degraded"

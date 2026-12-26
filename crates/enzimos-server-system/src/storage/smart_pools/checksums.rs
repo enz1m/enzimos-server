@@ -6,11 +6,15 @@
 //! checksums of the marked areas again. A sector in them that can't be read
 //! makes the kernel refuse the whole volume, so md only starts once they were
 //! read or enough time passed, and such sectors are replaced before that.
+mod marked;
+
 use super::linux::{command, lvm_on, mutate_pv};
 use super::records::{Member, ParitySet, ParitySetState};
+use super::ssd_tier::{self, FastMirrorRecord};
 use super::writers::cohort::stopping;
 use super::{IntentMount, Result, Store, invalid, require, unavailable};
 use enzimos_server_protocol::SmartOperation;
+pub(super) use marked::{DOUBTFUL, Notes, crc32c, read_marked};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -101,6 +105,23 @@ pub(super) fn open_marked(volume: &str, name: &str, marks: Option<&Marks>) -> Re
     )
 }
 
+/// Lets the kernel give a volume whose marks were read a new journal.
+pub(super) fn end_marks(volume: &str, name: &str) -> Result<()> {
+    if !cut_off(volume)? {
+        return Ok(());
+    }
+    open_marked(volume, name, None)?;
+    let end = Instant::now() + PATIENCE;
+    while unfinished(name) {
+        if stopping() || Instant::now() > end {
+            close_unfinished(name)?;
+            return Err(unavailable("the checksums were not finished"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    command("integritysetup", &["close", name]).map(drop)
+}
+
 pub(super) fn open_with(volume: &str, name: &str, options: &[&str]) -> Result<()> {
     let mut args = vec!["open", "--buffer-sectors", "128"];
     args.extend(options);
@@ -108,9 +129,27 @@ pub(super) fn open_with(volume: &str, name: &str, options: &[&str]) -> Result<()
     command("integritysetup", &args).map(drop)
 }
 
+/// Writes over the start of a closed volume, also where it can't be read.
+pub(super) fn erase_header(volume: &str) -> Result<()> {
+    let file = direct(volume, true).map_err(unavailable)?;
+    super::parity::write_zeros(&file, 0, 1 << 20)?;
+    file.sync_all().map_err(unavailable)
+}
+
 /// Whether a volume that isn't open was cut off while it had marks.
 pub(super) fn cut_off(volume: &str) -> Result<bool> {
     Ok(Header::read(volume)?.is_some_and(|h| h.marked().is_some()))
+}
+
+/// The first part of the data of a closed volume that was cut off, as a table
+/// for dmsetup.
+pub(super) fn start_of_marked(volume: &str) -> Result<Option<String>> {
+    let Some(header) = Header::read(volume)?.filter(|h| h.marked().is_some()) else {
+        return Ok(None);
+    };
+    let (_, data, _) = header.part(0)?;
+    let sectors = header.interleave_sectors.min(header.provided);
+    Ok(Some(format!("0 {sectors} linear {volume} {}", data * 8)))
 }
 
 /// When volumes were opened whose marked areas had to be read again.
@@ -141,10 +180,13 @@ struct Header {
     block_sectors: u64,
     area_sectors: u64,
     position: u64,
+    /// Goes into every checksum before the data.
+    salt: Option<[u8; 16]>,
 }
 
 const RECALCULATING: u32 = 2;
 const DIRTY_BITMAP: u32 = 4;
+const SALTED: u32 = 16;
 
 impl Header {
     /// Nothing for a volume that has none or that isn't there.
@@ -177,6 +219,7 @@ impl Header {
             block_sectors,
             area_sectors: block_sectors.checked_mul(power(29)?)?,
             position: number(32, 8),
+            salt: (raw[24] & SALTED as u8 != 0).then(|| std::array::from_fn(|i| raw[48 + i])),
         })
     }
 
@@ -398,6 +441,21 @@ impl Volume {
 fn unreadable(path: &str, start: u64, end: u64) -> Result<Vec<u64>> {
     const MANY: u64 = 256;
     let file = direct(path, false).map_err(unavailable)?;
+    let mut found = Vec::new();
+    let mut many = Box::new(Block([0; MANY as usize * 4096]));
+    let mut at = start;
+    while at < end && found.len() <= FEW {
+        let next = (at + MANY).min(end);
+        let part = &mut many.0[..(next - at) as usize * 4096];
+        found.extend(read_blocks(&file, at, part, false)?);
+        at = next;
+    }
+    Ok(found)
+}
+
+/// Reads these blocks and returns those that can't be read. With `whole`, one
+/// of them stands for all.
+fn read_blocks(file: &File, at: u64, into: &mut [u8], whole: bool) -> Result<Vec<u64>> {
     let refused = |read: std::io::Result<()>| match read {
         Err(e)
             if [libc::EIO, libc::ENODATA, libc::EREMOTEIO]
@@ -409,19 +467,12 @@ fn unreadable(path: &str, start: u64, end: u64) -> Result<Vec<u64>> {
         read => read.map(|()| false).map_err(unavailable),
     };
     let mut found = Vec::new();
-    let mut many = Box::new(Block([0; MANY as usize * 4096]));
-    let mut at = start;
-    while at < end && found.len() <= FEW {
-        let next = (at + MANY).min(end);
-        let part = &mut many.0[..(next - at) as usize * 4096];
-        if refused(file.read_exact_at(part, at * 4096))? {
-            for block in at..next {
-                if refused(file.read_exact_at(&mut Block([0; 4096]).0, block * 4096))? {
-                    found.push(block);
-                }
+    if refused(file.read_exact_at(into, at * 4096))? {
+        for (block, part) in (at..).zip(into.chunks_mut(4096)) {
+            if whole || refused(file.read_exact_at(part, block * 4096))? {
+                found.push(block);
             }
         }
-        at = next;
     }
     Ok(found)
 }
@@ -545,6 +596,15 @@ pub(super) fn settle(volumes: &[Volume]) -> Result<()> {
     }
 }
 
+/// The marks of a mirror whose two sides are both in use and equal.
+pub(super) fn mirror_marks(fm: &FastMirrorRecord) -> Option<&Marks> {
+    (fm.marks.as_ref()).filter(|_| fm.saves_on.is_none() && fm.first_pass.is_none())
+}
+
+pub(super) fn can_mark_mirror(fm: &FastMirrorRecord) -> bool {
+    fm.marks.is_none() && fm.saves_on.is_none() && fm.first_pass.is_none()
+}
+
 pub(super) fn can_mark(set: &ParitySet) -> bool {
     set.marks.is_none()
         && set.state == ParitySetState::Ready
@@ -552,25 +612,40 @@ pub(super) fn can_mark(set: &ParitySet) -> bool {
         && (set.members.iter()).all(|m| m.sector_size == 4096 && m.tag_size == 4)
 }
 
-/// Gives the sets of a pool marks before anything of it is opened.
+/// Gives the sets and mirrors of a pool marks before anything of it is opened.
 pub(super) fn mark_sets(s: &mut Store, pool: &str) -> Result<()> {
     let Some(marks) = chosen() else { return Ok(()) };
     if !s.enrolled_pools()?.iter().any(|p| p == pool) || s.history(pool)?.tip().is_none() {
         return Ok(());
     }
-    let homes: Vec<String> = (s.verified_layout(pool)?.parity_sets.iter())
+    let layout = s.verified_layout(pool)?;
+    let homes: Vec<String> = (layout.parity_sets.iter())
         .filter(|set| can_mark(set))
         .map(|set| set.home_id.clone())
+        .chain(
+            (layout.fast_mirrors.iter())
+                .filter(|fm| can_mark_mirror(fm))
+                .map(|fm| fm.home_id.clone()),
+        )
         .collect();
     for home in homes {
-        let Some((mut next, set)) = super::ready::current(s, pool, &home)? else {
+        let Some(mut next) = super::ready::idle(s, pool)? else {
             continue;
         };
-        if !next.local.missing.is_empty() || super::parity::opened(pool, &set)? {
+        if !next.local.missing.is_empty() {
             continue;
         }
-        for p in next.parity_sets.iter_mut().filter(|p| p.home_id == home) {
-            p.marks = Some(marks.clone());
+        if let Some(set) = next.parity_sets.iter_mut().find(|p| p.home_id == home) {
+            if !set.absent().is_empty() || super::parity::opened(pool, set)? {
+                continue;
+            }
+            set.marks = Some(marks.clone());
+        }
+        if let Some(fm) = next.fast_mirrors.iter_mut().find(|f| f.home_id == home) {
+            if !ssd_tier::both_sides_equal(pool, fm, &s.journal)? {
+                continue;
+            }
+            fm.marks = Some(marks.clone());
         }
         let base = s.history(pool)?.tip().cloned();
         let base = base.ok_or_else(|| invalid("missing pool head"))?;
@@ -588,7 +663,7 @@ pub(super) fn mark_sets(s: &mut Store, pool: &str) -> Result<()> {
         )?;
         drop(disks);
         s.advance_live(&base)?;
-        tracing::info!(pool, home, "parity set writes data once from now on");
+        tracing::info!(pool, home, "files are written once from now on");
     }
     Ok(())
 }
@@ -600,9 +675,85 @@ fn waiting() -> MutexGuard<'static, BTreeMap<(String, String), bool>> {
     WAITING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Whether this home, or any of the pool, still waits.
+/// After as many failures the owner is asked, instead of being told to wait.
+const TRIES: u32 = 3;
+
+/// A mirror that couldn't be read.
+struct Unread {
+    /// The disks of it that are connected.
+    disks: BTreeSet<String>,
+    changed: bool,
+    failures: u32,
+    sides: Vec<&'static str>,
+}
+
+/// Homes, by pool, that couldn't be read. They stay closed until that works or
+/// the owner decides, and the rest of the pool goes on.
+fn unread() -> MutexGuard<'static, BTreeMap<(String, String), Unread>> {
+    static UNREAD: Mutex<BTreeMap<(String, String), Unread>> = Mutex::new(BTreeMap::new());
+    UNREAD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn postponed(pool: &str) -> BTreeSet<String> {
+    (unread().keys())
+        .filter(|(p, _)| p == pool)
+        .map(|(_, home)| home.clone())
+        .collect()
+}
+
+/// Returns whether it wasn't yet. Other disks make a new attempt worthwhile.
+pub(super) fn postpone(pool: &str, home: &str, disks: BTreeSet<String>) -> bool {
+    let mut unread = unread();
+    let key = (pool.to_owned(), home.to_owned());
+    let known = unread.get(&key).map(|known| known.disks == disks);
+    if known != Some(true) {
+        let next = Unread {
+            disks,
+            changed: known.is_some(),
+            failures: 0,
+            sides: Vec::new(),
+        };
+        unread.insert(key, next);
+    }
+    known.is_none()
+}
+
+/// Whether other disks are connected since the last time this was asked.
+pub(super) fn disks_changed(pool: &str, home: &str) -> bool {
+    (unread().get_mut(&(pool.to_owned(), home.to_owned())))
+        .is_some_and(|unread| std::mem::take(&mut unread.changed))
+}
+
+/// Returns whether the owner has to be asked from now on.
+fn failed_again(pool: &str, home: &str, sides: Vec<&'static str>) -> bool {
+    let mut unread = unread();
+    let Some(unread) = unread.get_mut(&(pool.to_owned(), home.to_owned())) else {
+        return false;
+    };
+    unread.failures += 1;
+    unread.sides = sides;
+    unread.failures == TRIES
+}
+
+/// The sides that couldn't be read, once waiting is no answer any more.
+pub(super) fn given_up(pool: &str, home: &str) -> Option<Vec<&'static str>> {
+    (unread().get(&(pool.to_owned(), home.to_owned())))
+        .filter(|unread| unread.failures >= TRIES)
+        .map(|unread| unread.sides.clone())
+}
+
+pub(super) fn not_postponed(pool: &str, home: &str) {
+    unread().remove(&(pool.to_owned(), home.to_owned()));
+}
+
+/// Whether any home of the pool is being read, or this one is or has to be and
+/// can be expected to open by itself.
 pub(super) fn waits(pool: &str, home: Option<&str>) -> bool {
+    if home.is_some_and(|home| given_up(pool, home).is_some()) {
+        return false;
+    }
     (waiting().keys()).any(|(p, h)| p == pool && home.is_none_or(|home| home == h))
+        || home.is_some_and(|home| postponed(pool).contains(home))
 }
 
 /// Reads the marked areas of a set in the background and opens the pool then.
@@ -613,8 +764,7 @@ pub(super) fn wait_for(
     home: &str,
     volumes: Vec<Volume>,
 ) -> Result<bool> {
-    let key = (pool.to_owned(), home.to_owned());
-    if let Some(done) = waiting().get(&key) {
+    if let Some(done) = read_already(pool, home) {
         return Ok(!done);
     }
     let mut now = false;
@@ -625,9 +775,26 @@ pub(super) fn wait_for(
             Reading::At => (opened().get(&v.name)).is_none_or(|since| since.elapsed() < PATIENCE),
         };
     }
-    let Some(mount) = mount.filter(|_| now).cloned() else {
+    let Some(mount) = mount.filter(|_| now) else {
         return Ok(false);
     };
+    read_first(mount, pool, home, move || settle(&volumes)).map(|()| true)
+}
+
+/// Whether the reading of a home that waits for it has ended.
+pub(super) fn read_already(pool: &str, home: &str) -> Option<bool> {
+    waiting().get(&(pool.to_owned(), home.to_owned())).copied()
+}
+
+/// Reads in the background and opens the pool then.
+pub(super) fn read_first(
+    mount: &IntentMount,
+    pool: &str,
+    home: &str,
+    read: impl FnOnce() -> Result<()> + Send + 'static,
+) -> Result<()> {
+    let key = (pool.to_owned(), home.to_owned());
+    let mount = mount.clone();
     waiting().insert(key.clone(), false);
     tracing::info!(
         pool,
@@ -638,32 +805,70 @@ pub(super) fn wait_for(
         .name("checksums".into())
         .spawn(move || {
             let (pool, home) = &key;
-            if let Err(e) = settle(&volumes) {
+            if let Err(e) = read() {
                 tracing::warn!(pool, home, %e, "the checksums were not finished");
             }
-            {
-                let mut waiting = waiting();
-                waiting.insert(key.clone(), true);
-                // The last home of a pool opens all of them.
-                if waiting.iter().any(|((p, _), done)| p == pool && !done) {
-                    return;
-                }
-            }
-            if !stopping() {
-                open_pool(&mount, pool);
-                waiting().retain(|(p, _), _| p != pool);
-                super::readiness::refresh_soon(&mount);
-            }
+            ended(&mount, &key, true);
         })
-        .map_err(unavailable)?;
-    Ok(true)
+        .map(drop)
+        .map_err(unavailable)
+}
+
+/// Reads what couldn't be read earlier, and opens the pool if that worked. Its
+/// other homes may be in use, so a failure leaves them alone.
+pub(super) fn read_again(
+    mount: &IntentMount,
+    pool: &str,
+    home: &str,
+    sides: Vec<&'static str>,
+    read: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let key = (pool.to_owned(), home.to_owned());
+    waiting().insert(key.clone(), false);
+    let result = read();
+    let open = if result.is_ok() {
+        not_postponed(pool, home);
+        true
+    } else {
+        !stopping() && failed_again(pool, home, sides)
+    };
+    ended(mount, &key, open);
+    result
+}
+
+fn ended(mount: &IntentMount, key: &(String, String), open: bool) {
+    let pool = &key.0;
+    let open = {
+        let mut waiting = waiting();
+        waiting.insert(key.clone(), true);
+        let mut others = (waiting.iter()).filter(|(k, _)| k.0 == *pool && *k != key);
+        // The last home of a pool opens all of them.
+        if others.clone().any(|(_, done)| !done) {
+            return;
+        }
+        open || others.next().is_some()
+    };
+    if stopping() {
+        return;
+    }
+    if open {
+        open_pool(mount, pool);
+    }
+    waiting().retain(|(p, _), _| p != pool);
+    super::readiness::refresh_soon(mount);
 }
 
 fn open_pool(mount: &IntentMount, pool: &str) {
     let end = Instant::now() + Duration::from_secs(10 * 60);
     while !stopping() {
-        let result = Store::open_wait(mount.clone(), super::pool_check::STORE_WAIT)
-            .and_then(|mut s| s.activate_at_start(pool));
+        let result =
+            Store::open_wait(mount.clone(), super::pool_check::STORE_WAIT).and_then(|mut s| {
+                if s.in_use(pool)? {
+                    s.activate(pool, false).map(drop)
+                } else {
+                    s.activate_at_start(pool)
+                }
+            });
         match result {
             Err(e) if super::pool_busy(pool) && Instant::now() < end => {
                 tracing::debug!(pool, %e, "the pool is opened later");
@@ -684,7 +889,7 @@ pub fn leave_unfinished() -> Result<()> {
     let open = command("dmsetup", &["ls", "--target", "integrity"])?;
     let left: Vec<&str> = (open.lines())
         .filter_map(|line| line.split_whitespace().next())
-        .filter(|name| name.starts_with("ezp-") && unfinished(name))
+        .filter(|name| (name.starts_with("ezp-") || name.starts_with("ezfm-")) && unfinished(name))
         .collect();
     for name in left {
         for array in arrays(name)? {
@@ -694,6 +899,25 @@ pub fn leave_unfinished() -> Result<()> {
         close_unfinished(name)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn a_mirror_that_stays_unreadable_asks_until_other_disks_are_connected() {
+    let (pool, home) = ("asks", "home");
+    let disks = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<BTreeSet<_>>();
+    assert!(postpone(pool, home, disks(&["ssd", "hdd"])));
+    assert!(!failed_again(pool, home, vec!["hdd"]));
+    assert!(!failed_again(pool, home, vec!["hdd"]));
+    assert!(waits(pool, Some(home)));
+    assert!(failed_again(pool, home, vec!["hdd"]));
+    assert!(!postpone(pool, home, disks(&["ssd", "hdd"])));
+    assert_eq!(given_up(pool, home), Some(vec!["hdd"]));
+    assert!(!waits(pool, Some(home)));
+    assert!(!postpone(pool, home, disks(&["ssd"])));
+    assert!(disks_changed(pool, home) && !disks_changed(pool, home));
+    assert!(waits(pool, Some(home)));
+    not_postponed(pool, home);
 }
 
 #[cfg(test)]

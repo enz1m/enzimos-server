@@ -823,20 +823,30 @@
     }
   }
   type MirrorSide = "ssd" | "hdd";
-  type Mirror = { homeId: string; rebuildInPlace?: boolean; savesOn?: MirrorSide };
+  type Mirror = { homeId: string; rebuildInPlace?: boolean; savesOn?: MirrorSide; slowDisk?: string; unreadable?: string[] };
   let mirrorRebuild = $state<{ fm: Mirror; side: MirrorSide }>();
   let mirrorOpen = $state(false);
+  /** The side's own disks, or others of the pool. */
+  let mirrorTarget = $state<string[]>([]);
+  const mirrorDisks = $derived.by(() => {
+    const mirror = i?.fastMirrors?.find((m) => m.homeId === mirrorRebuild?.fm.homeId);
+    const side = mirrorRebuild?.side;
+    const own = (side === "ssd" ? mirror?.ssdSide : mirror?.hddSide) ?? [];
+    const used = [...(mirror?.ssdSide ?? []), ...(mirror?.hddSide ?? [])];
+    // The disk added last comes first: an older one may be too small or failing.
+    const spares = diskInfos.filter((d) => d.media === side && !used.includes(d.memberGuid)).reverse();
+    return { own: mirrorRebuild?.fm.rebuildInPlace ? own : [], spares: spares.map((d) => [d.memberGuid]) };
+  });
+  const mirrorDiskFailed = $derived(Boolean(mirrorRebuild?.fm.slowDisk || mirrorRebuild?.fm.unreadable?.length));
+  const mirrorChoice = $derived(mirrorDisks.own.length > 0 && (mirrorDisks.spares.length > 0 || mirrorDiskFailed));
+  const diskList = (guids: string[]) =>
+    diskInfos.filter((d) => guids.includes(d.memberGuid)).map((d) => `${d.model} (${d.serial})`).join(", ");
   function startMirrorRebuild(fm: Mirror, side: MirrorSide) {
     mirrorRebuild = { fm, side };
+    mirrorTarget = mirrorDisks.spares[0] ?? (mirrorDiskFailed ? [] : mirrorDisks.own);
     mirrorOpen = true;
   }
-  async function replaceFastMirrorSide(fm: Mirror, side: MirrorSide) {
-    const mirror = i?.fastMirrors?.find((m) => m.homeId === fm.homeId);
-    const own = (side === "ssd" ? mirror?.ssdSide : mirror?.hddSide) ?? [];
-    const used = [...own, ...((side === "ssd" ? mirror?.hddSide : mirror?.ssdSide) ?? [])];
-    // The disk added last comes first: an older one may be too small or failing.
-    const spare = diskInfos.filter((d) => d.media === side && !used.includes(d.memberGuid)).at(-1);
-    const members = fm.rebuildInPlace ? own : spare ? [spare.memberGuid] : [];
+  async function replaceFastMirrorSide(fm: Mirror, side: MirrorSide, members: string[]) {
     if (!members.length) {
       poolNotice = "";
       poolProblem = t("ui-smart-pool-no-replacement-arg1-disk-is-available-in", {arg1: side.toUpperCase(), arg2: String(name)});
@@ -858,7 +868,7 @@
       layoutSubmitting = false;
     }
   }
-  const mirrorsOut = $derived((i?.fastMirrorStatus ?? []).filter((fm) => (fm.degraded || !fm.mounted) && !fm.rebuilding && !fm.newDisk));
+  const mirrorsOut = $derived((i?.fastMirrorStatus ?? []).filter((fm) => (fm.degraded || (!fm.mounted && !fm.rereading)) && !fm.rebuilding && !fm.newDisk));
   const spareFor = (fm: FastMirrorStatus) => {
     const mirror = i?.fastMirrors?.find((m) => m.homeId === fm.homeId);
     const used = [...(mirror?.ssdSide ?? []), ...(mirror?.hddSide ?? [])];
@@ -1956,6 +1966,23 @@
       keep: mirrorRebuild?.side === "ssd" ? "HDD" : "SSD",
     })}</p>
   {/if}
+  {#if mirrorChoice}
+    <fieldset class="mirror-disks">
+      <legend>{t("smart-mirror-target")}</legend>
+      {#each mirrorDisks.spares as spare (spare[0])}
+        <label>
+          <input type="radio" name="mirror-disk" checked={mirrorTarget[0] === spare[0]} onchange={() => (mirrorTarget = spare)} />
+          <span>{diskList(spare)}</span>
+        </label>
+      {:else}
+        <p>{t("smart-mirror-no-spare", { side: (mirrorRebuild?.side ?? "").toUpperCase() })}</p>
+      {/each}
+      <label>
+        <input type="radio" name="mirror-disk" checked={mirrorTarget[0] === mirrorDisks.own[0]} onchange={() => (mirrorTarget = mirrorDisks.own)} />
+        <span>{t("smart-mirror-same-disk", { disks: diskList(mirrorDisks.own) })} {t("smart-mirror-same-risk")}</span>
+      </label>
+    </fieldset>
+  {/if}
   {#if !mirrorRebuild?.fm.savesOn}<p>{t("smart-mirror-confirm-wait")}</p>{/if}
   {#each i?.fastMirrorStatus?.filter((fm) => fm.savesOn && fm.homeId === mirrorRebuild?.fm.homeId) ?? [] as fm (fm.homeId)}
     <p>{t("smart-one-rebuild-body", onlyCopy(fm))}</p>
@@ -1964,9 +1991,10 @@
     <Button autofocus onclick={() => (mirrorOpen = false)}>{t("cancel")}</Button>
     <Button
       variant={mirrorRebuild?.fm.rebuildInPlace ? "destructive" : "primary"}
+      disabled={mirrorChoice && !mirrorTarget.length}
       onclick={() => {
         mirrorOpen = false;
-        if (mirrorRebuild) void replaceFastMirrorSide(mirrorRebuild.fm, mirrorRebuild.side);
+        if (mirrorRebuild) void replaceFastMirrorSide(mirrorRebuild.fm, mirrorRebuild.side, mirrorTarget);
       }}
     >{t(mirrorRebuild?.fm.rebuildInPlace ? "smart-mirror-confirm-action" : "smart-mirror-rebuild")}</Button>
   {/snippet}
@@ -1990,7 +2018,7 @@
 {#snippet replaceSide(fm: FastMirrorStatus, primary = false)}
   {@const side = fm.missingSide as MirrorSide}
   <Button size="md" variant={primary ? "primary" : undefined} disabled={layoutSubmitting} onclick={() => startMirrorRebuild(fm, side)}>
-    {t(fm.rebuildInPlace ? "smart-mirror-rebuild" : "ui-smart-pool-replace")} {side.toUpperCase()} {t("ui-smart-pool-side")}{joined.length > 1 ? ` · ${onlyCopy(fm).folder}` : ""}
+    {t(fm.rebuildInPlace && !fm.slowDisk ? "smart-mirror-rebuild" : "ui-smart-pool-replace")} {side.toUpperCase()} {t("ui-smart-pool-side")}{joined.length > 1 ? ` · ${onlyCopy(fm).folder}` : ""}
   </Button>
 {/snippet}
 {#snippet oneSideAction(fm: FastMirrorStatus)}
@@ -2163,7 +2191,7 @@
         {@render returnedActions(fm)}
       </div>
     {/each}
-    {#each (i?.fastMirrorStatus ?? []).filter((fm) => (fm.degraded || !fm.mounted) && !fm.newDisk) as fm (fm.homeId)}
+    {#each (i?.fastMirrorStatus ?? []).filter((fm) => (fm.degraded || (!fm.mounted && !fm.rereading)) && !fm.newDisk) as fm (fm.homeId)}
       <div class="warning">
         <Icon name="triangle-alert" size={18} />
         <div>
@@ -2173,7 +2201,7 @@
           {@const side = fm.missingSide}
           {@render oneSideAction(fm)}
           <button class="recovery" disabled={layoutSubmitting} onclick={() => startMirrorRebuild(fm, side)}>
-            {t(fm.rebuildInPlace ? "smart-mirror-rebuild" : "ui-smart-pool-replace")} {side.toUpperCase()} {t("ui-smart-pool-side")}
+            {t(fm.rebuildInPlace && !fm.slowDisk ? "smart-mirror-rebuild" : "ui-smart-pool-replace")} {side.toUpperCase()} {t("ui-smart-pool-side")}
           </button>
         {:else if fm.nextAction === "open-older"}
           <button class="recovery" disabled={!enabled || layoutSubmitting} onclick={() => { olderMirror = fm; olderOpen = true; }}>
@@ -2747,6 +2775,8 @@
     cursor: pointer;
   }
   fieldset { border: 1px solid var(--enz-border); border-radius: 10px; padding: 12px; }
+  .mirror-disks label { display: flex; gap: var(--enz-space-3); align-items: baseline; }
+  .mirror-disks p { margin: 0; }
   label { display: flex; gap: 8px; align-items: center; }
 
   .parity-tiers-drawer { border: 1px solid var(--enz-border); border-radius: 10px; overflow: hidden; }

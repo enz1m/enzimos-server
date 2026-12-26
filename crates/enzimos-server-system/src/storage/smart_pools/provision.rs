@@ -863,6 +863,7 @@ fn a_disk_that_can_hold_the_newest_files_is_never_erased() {
         degraded_writer_epoch: false,
         saves_on: None,
         first_pass: None,
+        marks: None,
     }];
     l.retired.push(again);
     // Nothing says yet which side is the newest.

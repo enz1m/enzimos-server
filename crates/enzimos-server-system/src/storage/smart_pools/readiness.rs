@@ -2323,9 +2323,14 @@ impl Store {
         let closed = super::disk_move::open_job(self, pool)?
             .filter(|job| super::disk_move::devices(pool, &layout, job).is_err())
             .map(|job| job.area_uuid);
+        let waits = |area: &str| {
+            (layout.fast_mirrors.iter())
+                .any(|m| m.fs_uuid == area && layout.local.closed.contains(&m.home_id))
+        };
         let folders = layout.folders.iter().filter(|f| {
             f.retained_until.is_none()
                 && !f.grants.is_empty()
+                && !waits(&f.area)
                 && !moving.contains(&f.area)
                 && closed.as_ref() != Some(&f.area)
                 && (layout.home_readable(&f.area, |id| layout.lost(id))

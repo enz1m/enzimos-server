@@ -302,7 +302,7 @@ export function smartNeedsAttention(pool: SmartPool): boolean {
     Boolean(inv?.folders?.some((f) => !f.retainedUntil && (f.editingHold === "needsRepair" || f.editingHold === "openFailed" || f.editingHold === "checkFailed"))) ||
     Boolean(inv?.quarantinedReason) ||
     Boolean(inv?.parityQuarantinedReason) ||
-    Boolean(inv?.fastMirrorStatus?.some((fm) => fm.degraded || !fm.mounted || fm.rebuilding || fm.unchecked)) ||
+    Boolean(inv?.fastMirrorStatus?.some((fm) => fm.degraded || (!fm.mounted && !fm.rereading) || fm.rebuilding || fm.unchecked)) ||
     Boolean(inv?.cacheStatus?.some((c) => c.degraded || c.bypassed || c.fenced)) ||
     Boolean(inv?.paritySetStatus?.some((ps) => ps.state !== "ready" || !ps.writable || ps.unresolvedScrub))
   );

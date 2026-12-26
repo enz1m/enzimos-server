@@ -1677,7 +1677,7 @@ fn assess(pool: &serde_json::Value, known_name: Option<&str>) -> Option<SmartPoo
             // A check closes a Fast mirror for a while.
             let fm_offline = !closed
                 && (fm_health.eq_ignore_ascii_case("offline")
-                    || mirrors.clone().any(|m| m["mounted"] == false));
+                    || (mirrors.clone()).any(|m| m["mounted"] == false && m["rereading"] != true));
             // The first copy to the SSD has both sides in place.
             let copying = |m: &serde_json::Value| {
                 m["nextAction"] == "rebuilding" && m["missingSide"].is_null()
@@ -1875,6 +1875,18 @@ fn assess(pool: &serde_json::Value, known_name: Option<&str>) -> Option<SmartPoo
                     format!("An empty part of {name} is missing"),
                     "Open Pools to remove the empty part that was on the missing disk.".into(),
                 ))
+            } else if let Some(disks) = (mirrors.clone().map(|m| list(&m["unreadable"])))
+                .find(|disks| !disks.is_empty())
+                .filter(|_| !parity_offline)
+            {
+                let folders = mirror_folders(|fm| fm["unreadable"].is_array());
+                Some((
+                    NotificationLevel::Error,
+                    format!("A disk of {name} can't be read"),
+                    format!(
+                        "{disks} can't be read, so these folders are closed: {folders}. Open Pools to see what to do."
+                    ),
+                ))
             } else if matches!(
                 health,
                 "offline" | "partlyLost" | "quarantined" | "needsDecision"
@@ -1899,6 +1911,14 @@ fn assess(pool: &serde_json::Value, known_name: Option<&str>) -> Option<SmartPoo
                     format!("A disk of {name} stopped working"),
                     format!(
                         "{disks} stopped working. Lost if another disk fails: {folders}. Replace it in Pools soon."
+                    ),
+                ))
+            } else if let Some(disk) = mirrors.clone().find_map(|m| m["slowDisk"].as_str()) {
+                Some((
+                    NotificationLevel::Error,
+                    format!("Disk {disk} answers too slowly, replace it"),
+                    format!(
+                        "Folders in {name} go on without this disk. Open Pools to replace it before another disk fails."
                     ),
                 ))
             } else if health.eq_ignore_ascii_case("degraded")

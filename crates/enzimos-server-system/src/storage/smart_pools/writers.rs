@@ -686,6 +686,9 @@ impl Store {
                 .into_iter()
                 .map(|job| job.home_id)
                 .collect(),
+            closed: (super::checksums::postponed(pool).into_iter())
+                .chain(super::ssd_tier::waiting_for_owner(pool))
+                .collect(),
             cache_complete: BTreeSet::new(),
             cache_waiting: BTreeMap::new(),
             opened: self.kept_epochs(pool)?,
@@ -1225,6 +1228,24 @@ impl Store {
         result
     }
 
+    /// Whether a folder is shared from a home that needs no verification.
+    /// Starting the whole pool over would interrupt the people in there.
+    pub(super) fn in_use(&self, pool: &str) -> Result<bool> {
+        if !cohort::Cohort::lookup_all(pool).is_empty() {
+            return Ok(true);
+        }
+        let Ok(layout) = self.verified_layout(pool) else {
+            return Ok(false);
+        };
+        let unverified = layout.unverified_homes();
+        for home in layout.homes().filter(|home| !unverified.contains(*home)) {
+            if super::readiness::any_shared(&layout, home)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn recover_writers(&mut self, pool: &str) -> Result<()> {
         // A service crash can leave readiness units and subvolume mounts
         // alive. Even a failed reconciliation must not reuse those exports.
@@ -1286,6 +1307,9 @@ impl Store {
         }
         if let super::Assembly::Ready { revision, layout } = self.reconcile(pool)?
             && !layout.unverified_homes().is_empty()
+            // The pool is opened again once those were read.
+            && !(layout.fast_mirrors.iter())
+                .any(|fm| super::checksums::read_already(pool, &fm.home_id) == Some(false))
         {
             super::readiness::detach_folders(&layout)?;
             self.verify_writer_epoch(&revision, observed)?;
@@ -1350,9 +1374,11 @@ impl Store {
         editors: usize,
     ) -> Option<EditingHold> {
         if folder.retained_until.is_none()
-            && layout.parity_sets.iter().any(|set| {
-                set.fs_uuid == folder.area && super::checksums::waits(pool, Some(&set.home_id))
-            })
+            && (layout.parity_sets.iter().map(|p| (&p.fs_uuid, &p.home_id)))
+                .chain(layout.fast_mirrors.iter().map(|f| (&f.fs_uuid, &f.home_id)))
+                .any(|(area, home)| {
+                    *area == folder.area && super::checksums::waits(pool, Some(home))
+                })
         {
             return Some(EditingHold::Rereading);
         }
@@ -1475,7 +1501,7 @@ impl Store {
             && !super::checksums::waits(pool, None)
             && let super::Assembly::Ready { layout, .. } = self.reconcile(pool)?
             && (opening(pool, Some(""))
-                || !layout.unverified_homes().is_empty()
+                || !layout.unverified_homes().is_empty() && !self.in_use(pool)?
                 || self.ready(pool).is_err_and(|e| !super::parity::pending(&e)))
         {
             let key = (pool.to_owned(), String::new());
@@ -1488,8 +1514,7 @@ impl Store {
         let (revision, layout) = self.ready(pool)?;
         if !super::readiness::editing_available()
             || super::pool_held(pool)
-            || (!layout.unverified_homes().is_empty()
-                && cohort::Cohort::lookup_all(pool).is_empty())
+            || (!layout.unverified_homes().is_empty() && !self.in_use(pool)?)
         {
             return Ok((revision, layout));
         }

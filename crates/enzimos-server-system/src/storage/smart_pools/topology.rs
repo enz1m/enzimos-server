@@ -375,14 +375,7 @@ pub(super) fn restore_signature(
 /// Whether the checksum of this superblock is right. The filesystems of the
 /// pools use crc32c, which is type 0.
 fn sound(block: &[u8; 4096]) -> bool {
-    block[0xc4..0xc6] == [0; 2] && block[..4] == crc32c(&block[0x20..]).to_le_bytes()
-}
-fn crc32c(bytes: &[u8]) -> u32 {
-    !bytes.iter().fold(!0u32, |crc, byte| {
-        (0..8).fold(crc ^ u32::from(*byte), |c, _| {
-            (c >> 1) ^ (0x82f6_3b78 & (c & 1).wrapping_neg())
-        })
-    })
+    block[0xc4..0xc6] == [0; 2] && block[..4] == super::checksums::crc32c(&block[0x20..]).to_le_bytes()
 }
 const SIGNATURE: &[u8; 8] = b"_BHRfS_M";
 const SUPER: u64 = 64 << 10;

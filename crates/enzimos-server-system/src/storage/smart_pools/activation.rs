@@ -1616,6 +1616,13 @@ impl Store {
                     );
                     continue;
                 }
+                match super::ssd_tier::read_sides_first(pool, fm, &present, &self.journal) {
+                    Ok(false) => {}
+                    Ok(true) => continue,
+                    Err(e) => {
+                        tracing::warn!(pool, home = %fm.home_id, %e, "marked areas not read yet");
+                    }
+                }
                 if let Some(job) = replacing.as_mut().filter(|j| j.home_id == fm.home_id) {
                     match super::ssd_tier::open_with_new_side(
                         pool,
