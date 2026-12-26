@@ -247,15 +247,17 @@ pub struct RecordDisk {
     file: File,
     /// Reads that take longer fail with `slow`.
     patience: Option<Duration>,
+    /// Nobody else can change the records meanwhile.
+    exclusive: bool,
 }
 
 impl RecordDisk {
     pub fn open(member: Member) -> Result<Self> {
-        Self::access(member, true)
+        Self::access(member, true, true)
     }
 
     pub(super) fn preview(member: Member) -> Result<Self> {
-        Self::access(member, false)
+        Self::access(member, false, true)
     }
 
     /// For reads that keep the storage of all pools waiting.
@@ -263,9 +265,10 @@ impl RecordDisk {
         member: Member,
         patience: Option<Duration>,
         writable: bool,
+        exclusive: bool,
     ) -> Result<Self> {
         let Some(patience) = patience else {
-            return Self::access(member, writable);
+            return Self::access(member, writable, exclusive);
         };
         let dev = std::fs::canonicalize(&member.disk.by_id).unwrap_or_default();
         let name = dev.file_name().unwrap_or_default().to_string_lossy();
@@ -273,7 +276,9 @@ impl RecordDisk {
             return Err(super::parity::slow());
         }
         let guid = member.records_guid.clone();
-        let disk = in_time(&guid, patience, move || Self::access(member, writable));
+        let disk = in_time(&guid, patience, move || {
+            Self::access(member, writable, exclusive)
+        });
         Ok(Self {
             patience: Some(patience),
             ..disk.unwrap_or_else(|| Err(super::parity::slow()))?
@@ -290,12 +295,13 @@ impl RecordDisk {
             member: self.member.clone(),
             file: self.file.try_clone().map_err(unavailable)?,
             patience: None,
+            exclusive: self.exclusive,
         };
         in_time(&self.member.records_guid, patience, move || read(disk))
             .unwrap_or_else(|| Err(super::parity::slow()))
     }
 
-    fn access(member: Member, writable: bool) -> Result<Self> {
+    fn access(member: Member, writable: bool, exclusive: bool) -> Result<Self> {
         member.validate()?;
         let file = erase::records_partition(
             &member.disk,
@@ -303,11 +309,13 @@ impl RecordDisk {
             &member.data_guid,
             member.luks.is_some(),
             writable,
+            exclusive,
         )?;
         Ok(Self {
             member,
             file,
             patience: None,
+            exclusive,
         })
     }
 
@@ -317,6 +325,7 @@ impl RecordDisk {
             member,
             file,
             patience: None,
+            exclusive: true,
         }
     }
 
@@ -358,7 +367,8 @@ impl RecordDisk {
             return Ok(true);
         }
         let empty = self.zero_range(OFFSETS[index], SLOT_BYTES)?;
-        if empty {
+        // Without the claim it may have been written to in the meantime.
+        if empty && self.exclusive {
             empty_slots().extend(seen);
         }
         Ok(empty)

@@ -1558,9 +1558,6 @@ pub(super) fn check_parity_set(
             || {
                 let mut journal = Journal::pin(mount.clone(), false)?;
                 journal.review = true;
-                // This holds the records of all disks, and others wait only
-                // 5 seconds for them.
-                journal.prompt = true;
                 Store::load(journal)?.records_readable(id)
             },
             || {

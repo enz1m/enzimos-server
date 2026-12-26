@@ -1433,13 +1433,15 @@ const PROBE_VALID: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Records are updated while the data partition may already be in use.
 /// Hold only the records partition exclusively. Whole-disk preparation
-/// continues to use the normal erase claim and handoff.
+/// continues to use the normal erase claim and handoff. Without `exclusive`
+/// nobody waits for this read, but what it reads may be only half written.
 pub(super) fn records_partition(
     disk: &PlannedDisk,
     records_guid: &str,
     data_guid: &str,
     encrypted: bool,
     writable: bool,
+    exclusive: bool,
 ) -> Result<File, Refusal> {
     super::burnin::guard([(disk.id.as_str(), disk.by_id.as_str())])?;
     let path = stable_path(disk)?;
@@ -1451,23 +1453,7 @@ pub(super) fn records_partition(
         .ok_or_else(|| unknown("missing kernel name".into()))?;
     let p1 = format!("/dev/disk/by-partuuid/{records_guid}");
     let p2 = format!("/dev/disk/by-partuuid/{data_guid}");
-    let mut options = std::fs::OpenOptions::new();
-    options
-        .read(true)
-        .write(writable)
-        .custom_flags(libc::O_CLOEXEC | libc::O_EXCL | libc::O_DIRECT);
-    // Another part of the server may be reading the records right now.
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let file = loop {
-        match options.open(&p1) {
-            Err(e)
-                if e.raw_os_error() == Some(libc::EBUSY) && std::time::Instant::now() < until =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            opened => break opened.map_err(io(&p1))?,
-        }
-    };
+    let file = open_records(&p1, writable, exclusive)?;
     let rdev = file.metadata().map_err(io(&p1))?.rdev();
     let first = verify_partition(&number_path(rdev)?, path, 1)?;
     let second = verify_partition(&p2, path, 2)?;
@@ -1549,9 +1535,54 @@ pub(super) fn records_partition(
     Ok(file)
 }
 
+fn open_records(path: &str, writable: bool, exclusive: bool) -> Result<File, Refusal> {
+    let alone = if exclusive { libc::O_EXCL } else { 0 };
+    let mut options = std::fs::OpenOptions::new();
+    options
+        .read(true)
+        .write(writable)
+        .custom_flags(libc::O_CLOEXEC | libc::O_DIRECT | alone);
+    // Another part of the server may be reading the records right now.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match options.open(path) {
+            Err(e)
+                if e.raw_os_error() == Some(libc::EBUSY) && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            opened => return opened.map_err(io(path)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "needs root and a loop device"]
+    fn a_shared_read_of_records_neither_waits_nor_blocks() {
+        let backing = tempfile::NamedTempFile::new().unwrap();
+        backing.as_file().set_len(MIB).unwrap();
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("losetup").args(args).output();
+            let out = out.unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let dev = run(&["--find", "--show", backing.path().to_str().unwrap()]);
+        let start = std::time::Instant::now();
+        let held = open_records(&dev, true, true);
+        let shared = open_records(&dev, false, false);
+        drop(held.unwrap());
+        let held = open_records(&dev, true, true);
+        let took = start.elapsed();
+        let refused = open_records(&dev, false, true);
+        run(&["--detach", &dev]);
+        assert!(shared.is_ok() && held.is_ok() && refused.is_err());
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    }
 
     fn disk(id: &str, by_id: &str, serial: &str) -> PlannedDisk {
         PlannedDisk {

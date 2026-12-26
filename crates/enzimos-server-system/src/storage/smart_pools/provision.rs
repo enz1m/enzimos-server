@@ -242,6 +242,7 @@ fn init_member(
         &m.data_guid,
         m.luks.is_some(),
         false,
+        true,
     )?;
     require(
         m.luks.is_some() == enrollment.is_some(),

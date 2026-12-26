@@ -402,7 +402,7 @@ impl Store {
             check_inventory(&head.retired)?;
             for m in head.required.iter().chain(head.kept()) {
                 if !gone(format!("/dev/disk/by-partuuid/{}", m.records_guid)) {
-                    devices.push(RecordDisk::in_time(m.clone(), self.patience(), true)?);
+                    devices.push(RecordDisk::in_time(m.clone(), self.patience(), true, true)?);
                 }
             }
         }
@@ -422,7 +422,8 @@ impl Store {
     }
 
     /// Reads the current pool records from the attached disks without taking
-    /// the storage lock or changing any journal entry.
+    /// the storage lock or changing any journal entry. It keeps nobody from
+    /// writing them, so a failure proves nothing.
     pub(super) fn records_readable(&self, pool: &str) -> Result<()> {
         let h = self.history(pool)?;
         require(
@@ -449,9 +450,9 @@ impl Store {
                     super::absence::attached(m)
                 }
             });
-            self.current(&h, there)?
+            self.current(&h, there, false)?
         } else {
-            self.current(&h, head.required.iter())?
+            self.current(&h, head.required.iter(), false)?
         };
         self.resolution(pool, &members)?;
         Ok(())
@@ -487,10 +488,11 @@ impl Store {
         &self,
         h: &super::store::History,
         members: impl Iterator<Item = &'a super::Member>,
+        exclusive: bool,
     ) -> Result<Vec<RecordDisk>> {
         let patience = self.patience();
         let read = |m: &super::Member| {
-            let disk = RecordDisk::in_time(m.clone(), patience, false)?;
+            let disk = RecordDisk::in_time(m.clone(), patience, false, exclusive)?;
             require(
                 super::assembly::inspect(h, &disk)?.state == super::MemberState::Current,
                 "a disk of the pool isn't current",
@@ -522,10 +524,10 @@ impl Store {
         let head = h.head.as_ref().ok_or_else(|| invalid("missing head"))?;
         check_inventory(&head.required)?;
         check_inventory(&head.retired)?;
-        let members = self.current(&h, head.required.iter())?;
+        let members = self.current(&h, head.required.iter(), true)?;
         for m in head.kept() {
             if !gone(format!("/dev/disk/by-partuuid/{}", m.records_guid)) {
-                let disk = RecordDisk::in_time(m.clone(), self.patience(), false)?;
+                let disk = RecordDisk::in_time(m.clone(), self.patience(), false, true)?;
                 require(
                     super::assembly::inspect(&h, &disk)?.state == super::MemberState::Stale,
                     "retired member conflict",

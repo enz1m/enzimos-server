@@ -1115,7 +1115,7 @@ impl Store {
                 attached(m)
             }
         });
-        let members = self.current(&h, there)?;
+        let members = self.current(&h, there, true)?;
         let (revision, mut layout) = self.resolution(pool, &members)?;
         layout.members.clone_from(&head.required);
         layout.retired.clone_from(&head.retired);
