@@ -65,7 +65,7 @@ pub fn folders(pool: &str) -> Vec<String> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.path().is_dir())
+        .filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir()))
         .filter_map(|e| e.file_name().to_str().map(str::to_owned))
         .filter(|n| folder_name(n))
         .map(|n| format!("{pool}/{n}"))
@@ -1172,6 +1172,8 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
     let mut taken = super::smart_pools::names::taken(state)?;
     taken.extend(durable.shares.iter().map(|s| s.name.clone()));
     let mut new_shares = Vec::new();
+    let root = crate::safe_fs::open_dir(Path::new(&merged))
+        .map_err(|e| Refusal("command-failed", e.to_string()))?;
     for dataset in folders(&name) {
         let folder = dataset.split_once('/').map_or(dataset.as_str(), |(_, f)| f);
         let Some(share) = super::import::share_name(folder, &taken) else {
@@ -1179,8 +1181,7 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
         };
         taken.push(share.clone());
         let path = format!("{POOL_ROOT}/{dataset}");
-        run("command-failed", "chgrp", &[shares::GROUP, &path])?;
-        run("command-failed", "chmod", &["2770", &path])?;
+        shares::prepare_adopted(&root, folder)?;
         new_shares.push(ShareConfig {
             name: share,
             path,

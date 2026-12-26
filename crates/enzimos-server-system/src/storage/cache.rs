@@ -272,10 +272,6 @@ fn record(
     taken.extend(state.durable_checked()?.shares.into_iter().map(|s| s.name));
     let root = safe_fs::open_dir(Path::new(&format!("{POOL_ROOT}/{}", pool.name)))
         .map_err(|e| Refusal("command-failed", e.to_string()))?;
-    let group = nix::unistd::Group::from_name(shares::GROUP)
-        .ok()
-        .flatten()
-        .ok_or_else(|| Refusal("share-config-failed", "Missing share group".into()))?;
     let mut new_shares = Vec::new();
     for folder in folders(&pool.name) {
         if PRIVATE.iter().any(|p| folder.eq_ignore_ascii_case(p)) {
@@ -290,13 +286,7 @@ fn record(
         let Some(share) = super::import::share_name(&base, &taken) else {
             continue;
         };
-        let fd = safe_fs::open_dir_beneath(&root, Path::new(&folder))
-            .map_err(|e| Refusal("command-failed", format!("{folder}: {e}")))?;
-        nix::unistd::fchown(&fd, None, Some(group.gid))
-            .and_then(|()| {
-                nix::sys::stat::fchmod(&fd, nix::sys::stat::Mode::from_bits_truncate(0o2770))
-            })
-            .map_err(|e| Refusal("share-config-failed", format!("{folder}: {e}")))?;
+        shares::prepare_adopted(&root, &folder)?;
         taken.push(share.clone());
         let source = format!("{}/{folder}", pool.name);
         new_shares.push(ShareConfig {

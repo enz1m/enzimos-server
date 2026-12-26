@@ -26,6 +26,20 @@ use super::{POOL_ROOT, param_str, run, try_run, valid_name};
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 
+pub(super) fn prepare_adopted(root: &std::os::fd::OwnedFd, folder: &str) -> Result<(), Refusal> {
+    let group = nix::unistd::Group::from_name(GROUP)
+        .ok()
+        .flatten()
+        .ok_or_else(|| Refusal("share-config-failed", "Missing share group".into()))?;
+    let fd = crate::safe_fs::open_dir_beneath(root, std::path::Path::new(folder))
+        .map_err(|e| Refusal("command-failed", format!("{folder}: {e}")))?;
+    nix::unistd::fchown(&fd, None, Some(group.gid))
+        .and_then(|()| {
+            nix::sys::stat::fchmod(&fd, nix::sys::stat::Mode::from_bits_truncate(0o2770))
+        })
+        .map_err(|e| Refusal("share-config-failed", format!("{folder}: {e}")))
+}
+
 /// The group of share logins, created by the package's sysusers file.
 pub const GROUP: &str = "enzimos-shares";
 /// The account password-free visitors act as; in the share group, so the
