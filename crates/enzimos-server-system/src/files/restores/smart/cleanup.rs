@@ -299,7 +299,7 @@ fn collect(
     Ok(())
 }
 
-pub fn recover_staged_restores(state: &StateFiles) {
+pub(crate) fn recover(state: &StateFiles) {
     let Ok(records) = std::fs::read_dir(state.restore_journal()) else {
         return;
     };

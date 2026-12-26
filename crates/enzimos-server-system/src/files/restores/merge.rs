@@ -542,13 +542,8 @@ impl Apply<'_> {
         let dir = as_restorer(*who, live, || open_beneath(&live.root, &parent, DIR, 0))?;
         if record.stage.as_ref().is_none_or(|(p, _, _)| *p != parent) {
             cleanup(account, live, record, stage.take().map(|(d, _)| d).as_ref());
-            let temp = stage_name()?;
-            let (work, ino) = as_restorer(*who, live, || {
-                let outer = enclose(&dir, &temp)?;
-                let work = privileged(|| New::folder(&outer, WORK, 0o700))?;
-                nix::unistd::fsync(&dir).map_err(errno)?;
-                Ok((work, fstat(&outer)?.st_ino))
-            })?;
+            let (temp, outer, work) = as_restorer(*who, live, || workspace(&dir, job))?;
+            let ino = fstat(&outer)?.st_ino;
             *stage = Some((dir.try_clone().map_err(io)?, work));
             record.stage = Some((parent.clone(), temp, ino));
             crate::storage::state::write(&marker(state, &job.source, &job.uid), record)?;

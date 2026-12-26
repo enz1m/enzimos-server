@@ -25,11 +25,14 @@ static SEEN: Mutex<Seen> = Mutex::new(Seen {
 });
 
 impl Seen {
-    fn look(&mut self, closed: BTreeSet<String>) {
+    /// Whether a pool opened since the last look.
+    fn look(&mut self, closed: BTreeSet<String>) -> bool {
         let opened: Vec<String> = self.closed.difference(&closed).cloned().collect();
+        let any = !opened.is_empty();
         self.opened.extend(opened);
         self.opened.retain(|pool| !closed.contains(pool));
         self.closed = closed;
+        any
     }
 
     /// Notes whether a VM is off. One whose pools aren't open, or only just
@@ -92,7 +95,9 @@ pub fn closed(state: &StateFiles) -> BTreeSet<String> {
 /// check, so that one with a wrong disk never counts as open.
 pub fn look(state: &StateFiles) {
     let closed = closed(state);
-    SEEN.lock().expect("seen pools").look(closed);
+    if SEEN.lock().expect("seen pools").look(closed) {
+        crate::files::retry_staged_restores();
+    }
 }
 
 /// The pool a folder or dataset path is on.

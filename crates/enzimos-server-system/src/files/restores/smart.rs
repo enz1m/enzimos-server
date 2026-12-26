@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 mod cleanup;
 pub(crate) mod cloud;
 use cleanup::Record;
-pub use cleanup::recover_staged_restores;
+pub(crate) use cleanup::recover;
 
 // One bounded step or stream part per command reserved by Request::restore.
 const BATCH: usize = 32;
@@ -24,8 +24,9 @@ pub(super) fn restore(
     job: &Job,
     state: &StateFiles,
 ) -> Result<Value, Refusal> {
-    restore_paths(job, |path| {
+    restore_paths(job, |paths| {
         job.check()?;
+        let path = &paths[0];
         let target = smart_file::Target {
             folder,
             uid: &job.uid,
@@ -34,9 +35,18 @@ pub(super) fn restore(
             relative: path,
             cancelled: job.cancelled.clone(),
         };
-        let item = as_caller(account, from, || Item::new(path, &live.root, &from.root))?;
-        item.publish(live, &target, job, state)
-            .map(|(path, _)| path)
+        let mut item = as_caller(account, from, || Item::new(path, &live.root, &from.root))?;
+        if item.missing.is_empty() {
+            return Ok(vec![item.publish(live, &target, job, state)?.0]);
+        }
+        // Once the folder is back, this person may not be able to add the others.
+        let paths = siblings(paths);
+        item.names = paths
+            .iter()
+            .map(|p| parent_and_name(p).map(|(_, name)| name))
+            .collect::<Result<_, _>>()?;
+        item.publish(live, &target, job, state)?;
+        Ok(paths.to_vec())
     })
 }
 
@@ -169,7 +179,8 @@ struct Item {
     tree: Stage,
     missing: Vec<(String, OwnedFd)>,
     source: OwnedFd,
-    name: String,
+    /// Several only when their folder is missing.
+    names: Vec<String>,
     stack: Vec<Work>,
     ready: bool,
     /// A merge brings several files back at once, staged by position.
@@ -221,7 +232,7 @@ impl Item {
             tree: Stage::new(way.existing, way.parent)?,
             missing: way.missing,
             source: way.source,
-            name,
+            names: vec![name],
             stack: Vec::new(),
             ready: false,
             files: Vec::new(),
@@ -260,8 +271,8 @@ impl Item {
             let (top, restored) = if let Some((top, _)) = self.missing.first() {
                 (top.clone(), self.path.clone())
             } else {
-                readable(parent, &self.name)?;
-                let free = free_name(parent, &self.name)?;
+                readable(parent, &self.names[0])?;
+                let free = free_name(parent, &self.names[0])?;
                 let path = if self.tree.ancestor.is_empty() {
                     free.clone()
                 } else {
@@ -303,13 +314,12 @@ impl Item {
                     self.stack.push(file);
                 }
                 Work::Begin { out, index } => {
-                    let dest = if index == 0 {
-                        "item"
-                    } else if index == self.missing.len() {
-                        &self.name
-                    } else {
-                        &self.missing[index].0
+                    // The missing folders, then what goes into the last one.
+                    let name = match index.checked_sub(self.missing.len()) {
+                        None => &self.missing[index].0,
+                        Some(i) => &self.names[i],
                     };
+                    let dest = if index == 0 { "item" } else { name };
                     if let Some((_, original)) = self.missing.get(index) {
                         let child = create_dir(&out, dest, 0o700, log)?;
                         if index == 0 {
@@ -324,7 +334,13 @@ impl Item {
                         });
                     } else {
                         let existing = self.missing.is_empty().then_some(parent);
-                        let work = start(&self.source, &self.name, &out, dest, existing, job, log)?
+                        if index + 1 < self.missing.len() + self.names.len() {
+                            self.stack.push(Work::Begin {
+                                out: out.try_clone().map_err(io)?,
+                                index: index + 1,
+                            });
+                        }
+                        let work = start(&self.source, name, &out, dest, existing, job, log)?
                             .ok_or_else(|| {
                                 refuse("request-invalid", "only files and folders can be restored")
                             })?;

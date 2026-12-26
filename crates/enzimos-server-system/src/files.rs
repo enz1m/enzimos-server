@@ -1032,9 +1032,9 @@ fn mkdir_mode(dir: &OwnedFd, name: &str, mode: u32) -> Result<(), Refusal> {
 }
 
 mod restores;
-pub(crate) use restores::restoring;
+pub use restores::recover_staged_restores;
 pub(crate) use restores::smart::cloud as smart_tree;
-pub use restores::smart::recover_staged_restores;
+pub(crate) use restores::{restoring, retry_staged_restores};
 pub(crate) mod smart_file;
 
 fn restore(
@@ -1044,17 +1044,22 @@ fn restore(
     job: &restores::Job,
 ) -> Result<Value, Refusal> {
     drop_privileges(who, true)?;
-    restore_paths(job, |path| restore_one(&live, &from, path, job))
+    restore_paths(job, |paths| restore_next(&live, &from, paths, job))
 }
 
+/// `next` restores the first of the paths left, or several that go together.
 fn restore_paths(
     job: &restores::Job,
-    mut one: impl FnMut(&str) -> Result<String, Refusal>,
+    mut next: impl FnMut(&[String]) -> Result<Vec<String>, Refusal>,
 ) -> Result<Value, Refusal> {
     let mut restored = Vec::new();
-    for path in &job.paths {
-        match one(path) {
-            Ok(name) => restored.push(name),
+    let mut left = &job.paths[..];
+    while !left.is_empty() {
+        match next(left) {
+            Ok(names) => {
+                left = &left[names.len()..];
+                restored.extend(names);
+            }
             Err(mut e) => {
                 if !restored.is_empty() {
                     e.1.push_str(&format!("; already restored {}", restored.join(", ")));
@@ -1066,23 +1071,34 @@ fn restore_paths(
     Ok(json!({"restored":restored}))
 }
 
-fn restore_one(
+/// The first paths that lie in the same folder.
+fn siblings(paths: &[String]) -> &[String] {
+    let parent = |p: &String| p.rsplit_once('/').map(|(parent, _)| parent.to_owned());
+    let same = paths.iter().take_while(|p| parent(p) == parent(&paths[0]));
+    &paths[..same.count()]
+}
+
+fn restore_next(
     live: &Place,
     from: &Place,
-    path: &str,
+    paths: &[String],
     job: &restores::Job,
-) -> Result<String, Refusal> {
+) -> Result<Vec<String>, Refusal> {
     job.check()?;
-    let (parent, name) = parent_and_name(path)?;
+    let (parent, name) = parent_and_name(&paths[0])?;
     let way = restores::Way::new(&live.root, &from.root, &parent)?;
-    let st = stat_at(&way.source, &name)?;
-    if !is_file(&st) && !is_dir(&st) {
-        return Err(refuse(
-            "request-invalid",
-            "only files and folders can be restored",
-        ));
-    }
+    let supported = |name: &str| {
+        let st = stat_at(&way.source, name)?;
+        if !is_file(&st) && !is_dir(&st) {
+            return Err(refuse(
+                "request-invalid",
+                "only files and folders can be restored",
+            ));
+        }
+        Ok(())
+    };
     let Some((top, _)) = way.missing.first() else {
+        supported(&name)?;
         let free = free_name(&way.parent, &name)?;
         let existing = readable(&way.parent, &name)?
             .filter(is_dir)
@@ -1091,12 +1107,14 @@ fn restore_one(
         publish(&way.parent, &free, job, |stage| {
             copy(&way.source, &name, stage, "item", job, existing.as_ref(), 0)
         })?;
-        return Ok(if parent.is_empty() {
+        return Ok(vec![if parent.is_empty() {
             free
         } else {
             format!("{parent}/{free}")
-        });
+        }]);
     };
+    // Once the folder is back, this person may not be able to add the others.
+    let paths = siblings(paths);
     publish(&way.parent, top, job, |stage| {
         let mut folders: Vec<New> = Vec::new();
         for (part, _) in &way.missing {
@@ -1107,7 +1125,11 @@ fn restore_one(
         }
         let made = folders[0].id()?;
         let inside = &folders[folders.len() - 1];
-        copy(&way.source, &name, inside, &name, job, None, 0)?;
+        for path in paths {
+            let (_, name) = parent_and_name(path)?;
+            supported(&name)?;
+            copy(&way.source, &name, inside, &name, job, None, 0)?;
+        }
         // Their owner may not let this person write into them.
         for (dir, (_, original)) in folders.iter().zip(&way.missing).rev() {
             same_access(original, dir)?;
@@ -1115,7 +1137,7 @@ fn restore_one(
         }
         Ok(Some(made))
     })?;
-    Ok(path.to_owned())
+    Ok(paths.to_vec())
 }
 
 /// Device and inode.
@@ -1231,6 +1253,19 @@ fn close(parent: &OwnedFd, temp: &str, outer: &OwnedFd) -> Result<(), Refusal> {
     })
 }
 
+/// An enclosed folder that is on record, and the one inside to work in.
+fn workspace(parent: &OwnedFd, job: &restores::Job) -> Result<(String, OwnedFd, New), Refusal> {
+    let temp = stage_name()?;
+    let outer = enclose(parent, &temp)?;
+    let work = job
+        .note(parent, &temp, &outer)
+        .and_then(|_| privileged(|| New::folder(&outer, WORK, 0o700)))
+        .inspect_err(|_| {
+            let _ = close(parent, &temp, &outer);
+        })?;
+    Ok((temp, outer, work))
+}
+
 /// Only what was made here may leave the working folder.
 fn still(stage: &OwnedFd, item: &str, made: Option<Id>) -> Result<(), Refusal> {
     if made.is_none() || made != Some(id(&stat_at(stage, item)?)) {
@@ -1246,23 +1281,18 @@ fn publish(
     job: &restores::Job,
     write: impl FnOnce(&OwnedFd) -> Result<Option<Id>, Refusal>,
 ) -> Result<(), Refusal> {
-    let temp = stage_name()?;
-    let outer = enclose(dir, &temp)?;
-    let result = (|| {
-        let stage = privileged(|| New::folder(&outer, WORK, 0o700))?;
-        let result = (|| {
-            let made = write(&stage)?;
-            job.check()?;
-            nix::unistd::fsync(&stage.0).map_err(errno)?;
-            still(&stage, "item", made)?;
-            // Moving a folder needs write access to the folder itself.
-            privileged(|| rename(&stage, "item", dir, name))
-        })();
-        if result.is_err() && stat_at(&stage, "item").is_ok() {
-            remove_tree(&stage, "item", Some(job), &AtomicBool::new(false))?;
-        }
-        result
+    let (temp, outer, stage) = workspace(dir, job)?;
+    let mut result = (|| {
+        let made = write(&stage)?;
+        job.check()?;
+        nix::unistd::fsync(&stage.0).map_err(errno)?;
+        still(&stage, "item", made)?;
+        // Moving a folder needs write access to the folder itself.
+        privileged(|| rename(&stage, "item", dir, name))
     })();
+    if result.is_err() && stat_at(&stage, "item").is_ok() {
+        result = remove_tree(&stage, "item", Some(job), &AtomicBool::new(false)).and(result);
+    }
     let closed = close(dir, &temp, &outer);
     result.and(closed)?;
     nix::unistd::fsync(dir).map_err(errno)

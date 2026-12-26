@@ -1,7 +1,10 @@
+mod journal;
 pub(super) mod merge;
 pub(super) mod smart;
 
 use super::*;
+pub use journal::recover_staged_restores;
+pub(crate) use journal::retry_staged_restores;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
@@ -91,6 +94,7 @@ pub(super) struct Job {
     files: AtomicU64,
     /// Folders this restore made and may take back while they are unfinished.
     made: Mutex<std::collections::BTreeSet<Id>>,
+    journal: Option<journal::Journal>,
     result: Mutex<Option<(Instant, Result<Value, Refusal>)>>,
 }
 
@@ -141,6 +145,17 @@ impl Job {
             return Err(swapped());
         }
         Ok(())
+    }
+    /// Remember a working folder, so that the next start can remove it.
+    pub(super) fn note(
+        &self,
+        parent: &OwnedFd,
+        temp: &str,
+        outer: &OwnedFd,
+    ) -> Result<(), Refusal> {
+        self.journal
+            .as_ref()
+            .map_or(Ok(()), |j| j.note(parent, temp, outer))
     }
     pub(super) fn copied(&self) {
         self.files.fetch_add(1, Relaxed);
@@ -243,10 +258,17 @@ pub(super) fn start(
     }
     let mut random = [0; 16];
     getrandom(&mut random)?;
+    let id = data_encoding::HEXLOWER.encode(&random);
+    // A review writes nothing. Single items of a Smart folder have their own.
+    let writes = approved.is_some() || (merge.is_none() && live.share.history.is_none());
+    let journal = writes
+        .then(|| journal::Journal::new(state, &id, &live))
+        .transpose()?;
     let job = Arc::new(Job {
         merge,
         scope: from.path.clone(),
-        id: data_encoding::HEXLOWER.encode(&random),
+        id,
+        journal,
         uid: uid.into(),
         source: live.share.source.clone(),
         snapshot: snapshot.into(),
@@ -294,6 +316,10 @@ pub(super) fn start(
                 copy.join()
                     .map_err(|_| refuse("internal", "restore stopped"))?
             });
+            if let Some(journal) = &worker.journal {
+                journal.finish();
+            }
+            worker.made.lock().unwrap().clear();
             *worker.result.lock().unwrap() = Some((Instant::now(), result));
         })
         .map_err(io)?;
