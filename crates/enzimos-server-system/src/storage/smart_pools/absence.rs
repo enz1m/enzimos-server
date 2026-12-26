@@ -1604,7 +1604,7 @@ impl Store {
         }
         // Disks that were all gone are not in use yet.
         for m in &layout.members {
-            open_volumes(&self.journal, pool, m)?;
+            open_volumes(&self.journal, pool, m, None)?;
         }
         if let Some(head) = self.history(pool)?.head {
             let gone = head.required.iter().filter(|m| !layout.members.contains(m));
@@ -2147,7 +2147,11 @@ impl Store {
                 .and_then(|()| ssd_tier::reset_copy_target(pool, fm, side, members))
         } else {
             self.release_all(pool, layout, &[&fm.fs_uuid])
-                .and_then(|()| sides.try_for_each(|m| open_volumes(&self.journal, pool, m)))
+                .and_then(|()| {
+                    sides.try_for_each(|m| {
+                        open_volumes(&self.journal, pool, m, Some((layout, &[&fm.fs_uuid])))
+                    })
+                })
         };
         let result = result.and_then(|()| {
             if !known {
@@ -2194,13 +2198,23 @@ impl Store {
             .filter(|a| layout.home_uses(a, |m| asked.contains(m)))
             .collect();
         self.release_all(pool, layout, &homes)?;
+        // A returning mirror disk may also hold ordinary Btrfs volumes.
+        // Opening whole groups would revive unrelated stale legs on the
+        // other side. Leave tiered and cached layouts to full activation.
+        let scoped = homes
+            .iter()
+            .any(|a| layout.fast_mirrors.iter().any(|f| f.fs_uuid == *a))
+            && homes.iter().all(|a| {
+                layout.caches(a).next().is_none()
+                    && !layout.parity_sets.iter().any(|p| p.fs_uuid == *a)
+            });
         let mut same = BTreeSet::new();
         for m in layout
             .members
             .iter()
             .filter(|m| !absent.contains(&m.records_guid))
         {
-            open_volumes(&self.journal, pool, m)?;
+            open_volumes(&self.journal, pool, m, scoped.then_some((layout, &homes)))?;
         }
         let mut moving = super::disk_move::open_job(self, pool)?;
         let changing = parity::rebuild::pending(&self.journal, pool)?.is_some();
@@ -2267,7 +2281,12 @@ impl Store {
     }
 }
 
-fn open_volumes(j: &Journal, pool: &str, m: &Member) -> Result<()> {
+fn open_volumes(
+    j: &Journal,
+    pool: &str,
+    m: &Member,
+    selected: Option<(&Layout, &[&str])>,
+) -> Result<()> {
     if m.luks.is_some() && crypto::verify_mapper(m).is_err() {
         crypto::discard_stale(m)?;
     }
@@ -2285,6 +2304,16 @@ fn open_volumes(j: &Journal, pool: &str, m: &Member) -> Result<()> {
         )?;
     }
     provision::report(pool, m)?;
+    if let Some((layout, homes)) = selected {
+        for area in homes {
+            if layout.home_stored_on(area, |id| id == m.records_guid) {
+                for lv in volumes(pool, layout, m, area) {
+                    lvm_on(m, "lvchange", &["-ay", "--activationmode", "complete", &lv])?;
+                }
+            }
+        }
+        return Ok(());
+    }
     let group = provision::vg(pool, m);
     lvm_on(
         m,
