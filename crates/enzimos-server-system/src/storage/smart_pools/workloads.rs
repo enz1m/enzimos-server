@@ -237,6 +237,28 @@ pub(crate) fn is_alias(name: &str) -> bool {
         .is_some_and(|suffix| suffix.len() == 24 && suffix.bytes().all(|c| c.is_ascii_hexdigit()))
 }
 
+/// Whether no enrolled, undestroyed Smart Pool can still own this alias.
+/// Returns `false` if any undestroyed pool's layout is unknown (absent is not destroyed).
+pub(crate) fn destroyed(name: &str) -> Result<bool> {
+    let Some(mount) = inventory::SMART.get() else {
+        return Ok(false);
+    };
+    let store = Store::review(mount.clone())?;
+    for pool in store.enrolled_pools()? {
+        let history = store.history(&pool)?;
+        if history.destroyed || history.head.is_none() {
+            continue;
+        }
+        let Some(layout) = super::absence::known_layout(&store.journal, &pool)? else {
+            return Ok(false);
+        };
+        if layout.homes().any(|area| alias(&pool, area) == name) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// An unclean process exit loses the in-memory gate. The service stop hook
 /// drains only mounts with both the private Btrfs root and an exact alias.
 pub fn cleanup() -> Result<()> {

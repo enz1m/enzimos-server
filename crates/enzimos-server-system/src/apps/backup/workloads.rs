@@ -5,6 +5,7 @@ use super::{
 };
 use crate::apps::{self, Definition, Installed, runtime};
 use crate::operation::Refusal;
+use crate::storage::smart_pools::workloads;
 use crate::storage::state::ManagedPool;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -177,9 +178,19 @@ impl Place {
     }
 
     fn remove(&self, apps: &Apps) -> Result<()> {
-        // A closed Smart pool isn't in this list either, but comes back.
-        let known = |p: &ManagedPool| p.name == self.pool;
-        if !self.pool.starts_with("smart-") && !apps.storage.durable().pools.iter().any(known) {
+        let gone = if workloads::is_alias(&self.pool) {
+            workloads::destroyed(&self.pool).map_err(reason)?
+        } else {
+            let known = |p: &ManagedPool| p.name == self.pool;
+            !apps
+                .storage
+                .durable_checked()
+                .map_err(reason)?
+                .pools
+                .iter()
+                .any(known)
+        };
+        if gone {
             return Ok(());
         }
         apps.storage.require_open(&self.pool).map_err(reason)?;
@@ -249,9 +260,9 @@ impl Moving {
     }
 }
 
-/// Removes what a move left that a crash or a power cut ended: before the apps
-/// start, the half copy at the new place, and once they are `started`, the
-/// earlier place of those that run at the new one.
+/// Removes what a move left that a crash or a power cut ended, once the apps are
+/// `started`: the half copy at the new place, or the earlier place of an app
+/// that is at the new one.
 fn settle_moves(apps: &Apps, started: bool, only: Option<&str>) {
     let notes = fs::read_dir(apps.state.join("moving"));
     for path in notes.into_iter().flatten().flatten().map(|e| e.path()) {
@@ -264,39 +275,54 @@ fn settle_moves(apps: &Apps, started: bool, only: Option<&str>) {
         if only.is_some_and(|wanted| wanted != id) {
             continue;
         }
-        let result = (|| {
+        let result: Result<bool> = (|| {
             let note: Moving = serde_json::from_slice(&fs::read(&path)?)?;
             let Some((app, template)) = apps.read(id) else {
-                return Ok(());
+                return Ok(true);
             };
             if app.dataset == note.from.dataset {
-                // Going back may have ended before the compose file was
-                // restored. Nothing may use the new place any more.
-                let compose = apps::render_for(apps, &template, &app).map_err(reason)?;
-                let compose = serde_json::to_vec_pretty(&compose)?;
-                write_private(&apps.compose_file(id), &compose).map_err(reason)?;
-                if !apps.stopped(id) && !apps.start_checked(id) {
+                if !started {
+                    // Going back may have ended before the compose file was
+                    // restored. Nothing may use the new place any more.
+                    let compose = apps::render_for(apps, &template, &app).map_err(reason)?;
+                    let compose = serde_json::to_vec_pretty(&compose)?;
+                    write_private(&apps.compose_file(id), &compose).map_err(reason)?;
+                    return Ok(false);
+                }
+                // With a note left it has just failed to start.
+                let failed = Paused::dir(apps).join(format!("{id}.json")).try_exists()?;
+                if !apps.stopped(id) && (failed || !apps.start_checked(id)) {
                     return Err("It does not run at the earlier place yet".into());
                 }
-                return note.to.remove(apps);
+                note.to.remove(apps)?;
+                return Ok(true);
             }
             if app.dataset != note.to.dataset {
-                return Ok(());
+                return Ok(true);
             }
             if !started {
-                return Err("The earlier place goes once it runs at the new one".into());
+                return Ok(false);
             }
-            let services: Vec<String> = template.services.keys().cloned().collect();
-            let file = apps.compose_file(id);
-            if runtime::status(id, &file, &services) != runtime::Status::Running {
-                return Err("It does not run at the new place yet".into());
+            if apps.stopped(id) {
+                apps.storage.require_open(&note.to.pool).map_err(reason)?;
+                if !Path::new(&note.to.path).try_exists().unwrap_or(false) {
+                    return Err("The new place is not open yet".into());
+                }
+            } else {
+                let services: Vec<String> = template.services.keys().cloned().collect();
+                let file = apps.compose_file(id);
+                if runtime::status(id, &file, &services) != runtime::Status::Running {
+                    return Err("It does not run at the new place yet".into());
+                }
+                runtime::wait_healthy(id, &file, &services, Duration::from_secs(30))
+                    .map_err(reason)?;
             }
-            runtime::wait_healthy(id, &file, &services, Duration::from_secs(30))
-                .map_err(reason)?;
-            note.from.remove(apps)
+            note.from.remove(apps)?;
+            Ok(true)
         })();
         match result {
-            Ok(()) => Moving::done(apps, id),
+            Ok(true) => Moving::done(apps, id),
+            Ok(false) => {}
             Err(e) => tracing::info!(id, %e, "an interrupted move is not settled yet"),
         }
     }
