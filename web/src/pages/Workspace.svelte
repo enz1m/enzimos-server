@@ -85,6 +85,7 @@
   let storage = $state<StorageOverview | null>(null);
   let accounts = $state<Account[]>([]);
   let accountsLoaded = $state(false);
+  let permissionsReady = $state(false);
   let accountsError = $state("");
   let error = $state("");
   let apps = $state<AppsOverview | null>(null);
@@ -116,21 +117,21 @@
   async function refresh(attempt = 0) {
     cancelRefresh();
     const request = generation;
-    accountsLoaded = false;
-    const people = page === "pools" ? undefined : loadAccounts().then((value) => {
-      if (request !== generation) return;
-      accounts = value;
-      accountsLoaded = true;
-      accountsError = "";
-    }, (reason) => {
-      if (request !== generation) return;
-      accountsLoaded = false;
-      accountsError = describe(reason);
-    });
-    const [storageRes] = await Promise.allSettled([loadStorage()]);
-    if (page !== "pools") await people;
+    permissionsReady = false;
+    const permissions = page === "shares" || page === "users";
+    const [storageRes, people] = await Promise.allSettled([
+      loadStorage(), page === "pools" ? undefined : loadAccounts(),
+    ]);
     if (request !== generation) return;
+    accountsError = people.status === "rejected" ? describe(people.reason) : "";
     if (storageRes.status === "fulfilled") {
+      if (people.status === "fulfilled" && people.value) {
+        accounts = people.value;
+        accountsLoaded = permissionsReady = true;
+      } else if (permissions) {
+        error = "";
+        return;
+      }
       storage = storageRes.value;
       starting = false;
       error = "";
@@ -189,13 +190,17 @@
   {:catch}
     <LoadError />
   {/await}
-{:else if page === "users" || (page === "shares" && !accountsLoaded)}
+{:else if page === "users" || (page === "shares" && !accountsLoaded && !error)}
   {#if accountsError && !accountsLoaded}
     <Section>
       <Row icon="triangle-alert" title={t("users-unavailable")} subtitle={accountsError}>
         {#snippet trailing()}<Button onclick={() => refresh()}>{t("startup-retry")}</Button>{/snippet}
       </Row>
     </Section>
+  {:else if !accountsLoaded && error}
+    <Section><Row icon="triangle-alert" title={t("storage-unavailable")} subtitle={error}>
+      {#snippet trailing()}<Button onclick={() => refresh()}>{t("startup-retry")}</Button>{/snippet}
+    </Row></Section>
   {:else if !accountsLoaded}
     <p class="loading" role="status">{t("loading")}</p>
   {:else}
@@ -208,7 +213,8 @@
         {accounts}
         shares={storage?.shares ?? []}
         groups={storage?.groups ?? []}
-        storageError={!storage ? error : ""}
+        storageError={error || accountsError}
+        {permissionsReady}
         onretrystorage={() => refresh()}
         onchanged={() => { refresh(); onaccount?.(); }}
         open={openUser}
@@ -259,7 +265,12 @@
   {#await pages.shares()}
     <p class="loading" role="status">{t("loading")}</p>
   {:then { default: Shares }}
-    <Shares openPools={onnavigate?()=>{poolTab="pools";onnavigate?.("pools")}:undefined} {storage} {accounts} {server} currentUser={me} onchanged={refresh} open={openShare} bind:restoreFolder />
+    {#if error || accountsError}
+      <Section><Row icon="triangle-alert" title={t(error ? "storage-unavailable" : "users-unavailable")} subtitle={error || accountsError}>
+        {#snippet trailing()}<Button onclick={() => refresh()}>{t("startup-retry")}</Button>{/snippet}
+      </Row></Section>
+    {/if}
+    <Shares {permissionsReady} openPools={onnavigate?()=>{poolTab="pools";onnavigate?.("pools")}:undefined} {storage} {accounts} {server} currentUser={me} onchanged={refresh} open={openShare} bind:restoreFolder />
   {:catch}
     <LoadError />
   {/await}

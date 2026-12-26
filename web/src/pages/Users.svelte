@@ -52,6 +52,7 @@
     storageError = "",
     onretrystorage,
     onchanged,
+    permissionsReady = true,
     open: initiallyOpen,
     preview,
   }: {
@@ -63,6 +64,7 @@
     storageError?: string;
     onretrystorage?: () => void;
     onchanged: () => void;
+    permissionsReady?: boolean;
     open?: string;
     preview?: "generated" | "change" | "off";
   } = $props();
@@ -90,7 +92,7 @@
   );
 
   $effect(() => {
-    if (initiallyOpen && ordered.some((a) => a.name === initiallyOpen)) {
+    if (initiallyOpen && !untrack(() => selectedName) && ordered.some((a) => a.name === initiallyOpen)) {
       untrack(() => {
         selectedName = initiallyOpen;
         mobileInspector = true;
@@ -512,6 +514,7 @@
                       <button
                         type="button"
                         class="mini-seg"
+                        disabled={!permissionsReady}
                         class:active={level === opt.value}
                         aria-pressed={level === opt.value}
                         onclick={() => changeShareAccess(share, selected.name, opt.value)}

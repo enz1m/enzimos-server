@@ -2135,7 +2135,7 @@ impl Operation {
         let same = match params.get("expectedGrants") {
             Some(expected) => expected == &json!(current),
             None => current.iter().all(|g| users.get(&g.account_uid) == Some(&g.name_at_grant)
-                && (g.edit != Some(true) || editors.as_ref().is_some_and(|e| e.contains(&g.name_at_grant)))),
+                && (g.edit == Some(true)) == editors.as_ref().is_some_and(|e| e.contains(&g.name_at_grant))),
         };
         if !same || params["keepGrants"].as_array().is_some_and(|ids|
             ids.iter().any(|id| !current.iter().any(|g| id == &g.account_uid)))

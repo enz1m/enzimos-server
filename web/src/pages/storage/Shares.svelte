@@ -59,6 +59,7 @@
     currentUser,
     openPools,
     onchanged,
+    permissionsReady = true,
     open: initiallyOpen,
     restoreFolder = $bindable(),
   }: {
@@ -68,6 +69,7 @@
     server: string;
     currentUser?: string;
     onchanged: () => void;
+    permissionsReady?: boolean;
     open?: string;
     restoreFolder?: string;
   } = $props();
@@ -154,7 +156,7 @@
   }
 
   $effect(() => {
-    if (initiallyOpen && storage.shares.some((s) => s.name === initiallyOpen)) {
+    if (initiallyOpen && !untrack(() => selectedName) && storage.shares.some((s) => s.name === initiallyOpen)) {
       untrack(() => {
         selectedFolder = null;
         selectedName = initiallyOpen;
@@ -218,14 +220,21 @@
   const createClients = $derived(parseNfsClients(createDraft.nfsClients));
   const createClientsOk = $derived(nfsClientsValid(createClients));
 
+  let creating = $state(false);
   function openCreate() {
+    creating = true;
+    onchanged();
+  }
+  $effect(() => {
+    if (!creating || !permissionsReady) return;
+    creating = false;
     const owner = currentUser || accounts.find((a) => a.role === "admin")?.name;
     createDraft = draftFromShare(null, accounts, unshared[0] ?? "", storage.groups, owner);
     createOpen = true;
-  }
+  });
 
   $effect(() => {
-    if (restoreFolder && unshared.includes(restoreFolder)) {
+    if (permissionsReady && restoreFolder && unshared.includes(restoreFolder)) {
       createDraft = draftFromShare(null, accounts, restoreFolder, storage.groups, currentUser);
       restoreFolder = undefined;
       createOpen = true;
@@ -235,6 +244,7 @@
   function selectShare(share: Share) {
     const pick = () => {
       selectedFolder = null;
+      if (!dirty || share.name !== selected?.name) onchanged();
       selectedName = share.name;
       mobileInspector = true;
     };
@@ -254,6 +264,7 @@
     const list = (event.currentTarget as HTMLElement).parentElement;
     switchTo(() => {
       selectedFolder = null;
+      onchanged();
       selectedName = visibleShares[next].name;
       (list?.children[next] as HTMLElement | undefined)?.focus();
     });
@@ -309,7 +320,7 @@
         <h1>{t("shares-title")}</h1>
         <p>{t("shares-description", { server })}</p>
       </div>
-      <Button variant="primary" size="lg" icon="plus" disabled={unshared.length === 0} onclick={openCreate}>
+      <Button variant="primary" size="lg" icon="plus" disabled={!permissionsReady || unshared.length === 0} onclick={openCreate}>
         {t("shares-new")}
       </Button>
     </div>
@@ -332,7 +343,7 @@
       <h2>{t("shares-none")}</h2>
       <p>{datasets.length ? t("shares-none-hint") : t("shares-none-no-datasets")}</p>
       <div class="empty-actions">
-        <Button variant="primary" size="lg" icon="plus" onclick={openCreate}>
+        <Button variant="primary" size="lg" icon="plus" disabled={!permissionsReady} onclick={openCreate}>
           {t("shares-new")}
         </Button>
         {#if openPools}
@@ -355,7 +366,7 @@
       <div class="list-head">
         <div class="list-title-row">
           <h1>{t("shares-title")}</h1>
-          <Button variant="primary" icon="plus" onclick={openCreate}>
+          <Button variant="primary" icon="plus" disabled={!permissionsReady} onclick={openCreate}>
             {t("shares-new")}
           </Button>
         </div>
@@ -507,7 +518,7 @@
         </Section>
       </section>
     {:else if selected}
-      <section class="inspector" aria-label={t("share-edit", { name: selected.name })}>
+      <section class="inspector" inert={!permissionsReady} aria-label={t("share-edit", { name: selected.name })}>
         <button type="button" class="mobile-back" onclick={() => (mobileInspector = false)}>
           <Icon name="chevron-left" size={16} />
           <span>{t("shares-title")}</span>
@@ -669,7 +680,7 @@
           </span>
           <div class="sticky-actions">
             <Button disabled={!dirty} onclick={() => syncDraft(selected)}>{t("ui-shares-reset")}</Button>
-            <Button variant="primary" disabled={!dirty || !draftRequest} onclick={() => (saveOpen = true)}>
+            <Button variant="primary" disabled={!permissionsReady || !dirty || !draftRequest} onclick={() => (saveOpen = true)}>
               {t("share-save")}
             </Button>
           </div>
