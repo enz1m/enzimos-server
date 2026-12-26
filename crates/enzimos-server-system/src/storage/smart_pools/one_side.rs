@@ -127,15 +127,19 @@ pub(super) fn review(
         !layout.home_held(&fm.fs_uuid),
         "This folder waits for a check of its disks. Check the pool first.",
     )?;
-    // A disk that never comes back must not keep the folder closed for saving.
-    if let Some(copy) = ssd_tier::newer_copy(pool, &fm.home_id, &layout.members, &s.journal)?
-        .filter(super::returned::is_back)
-    {
-        let disks: Vec<_> = copy.disks.iter().map(|m| m.disk.serial.as_str()).collect();
-        return Err(invalid(format!(
-            "Newer files of this folder are on another disk ({}). Copy them or let that disk go first.",
-            disks.join(", ")
-        )));
+    // Opening the older copy already recorded the owner's choice. A returned
+    // disk stays reserved for Copy newer files, outside the active mirror.
+    if let Some(copy) = ssd_tier::newer_copy(pool, &fm.home_id, &layout.members, &s.journal)? {
+        require(
+            copy.disks.iter().all(|disk| {
+                layout
+                    .retired
+                    .iter()
+                    .any(|m| m.records_guid == disk.records_guid)
+                    && !fm.side(side).contains(&disk.records_guid)
+            }),
+            "The disk holding newer files is not separate from this pool",
+        )?;
     }
     require(
         ssd_tier::newest_side(pool, fm, &s.journal)?.as_deref() == Some(side)

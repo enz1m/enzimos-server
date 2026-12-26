@@ -1335,7 +1335,7 @@
       {/snippet}
       <ProblemBox
         {action}
-        others={losesSide(fm) && (adds || fm.savesOn || (fm.mounted && !fm.olderCopy && !fm.newerConnected)) ? others : undefined}
+        others={losesSide(fm) && (adds || fm.savesOn || (fm.mounted && !fm.olderCopy)) ? others : undefined}
       >
         {@render mirrorText(fm)}
       </ProblemBox>
@@ -1972,7 +1972,7 @@
 {#snippet oneSideAction(fm: FastMirrorStatus)}
   {#if fm.savesOn}
     <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => void saveOnOneSide(fm, false)}>{t("smart-one-stop")}{joined.length > 1 ? ` · ${onlyCopy(fm).folder}` : ""}</Button>
-  {:else if fm.mounted && !fm.olderCopy && !fm.newerConnected}
+  {:else if fm.mounted && !fm.olderCopy}
     <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => askOneSide(fm)}>{t(`smart-one-${onlyCopy(fm).kind}`)}{joined.length > 1 ? ` · ${onlyCopy(fm).folder}` : ""}</Button>
   {/if}
 {/snippet}
