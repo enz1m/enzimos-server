@@ -1134,7 +1134,7 @@ fn listing(job: &Job, p: &Plan, dir: &Path, snapshot: &str, path: &str) -> Resul
 const FOLDER_DEST: &str = "Choose a new folder name in a writable share.";
 const UNSUPPORTED: &str = "Only regular files and folders can be recovered together. Choose a folder without links or special files.";
 
-const INCOMPLETE: &str = "The restored folder does not match the snapshot. No copy was saved. Verify the backup and try again.";
+const INCOMPLETE: &str = "The folder could not be restored in full. No copy was saved. Try another snapshot or restore individual files.";
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum Item {
