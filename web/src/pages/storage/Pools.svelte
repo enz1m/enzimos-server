@@ -316,10 +316,11 @@
             } catch {
               /* The original ID still resolves independently. */
             }
+            const report = (op.result as { checkSummary?: string } | null)?.checkSummary;
             terminal = expired
               ? t("ui-pools-this-plan-expired-nothing-was-changed")
               : op.state === "completed"
-                ? t(
+                ? report ?? t(
                     data.pools.some((p) => p.pool === (op.result as { pool?: string } | null)?.pool && p.recovery.action === "repairing")
                       ? "smart-repair-started"
                       : op.operation === "smart-pool-import"

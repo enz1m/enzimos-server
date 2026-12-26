@@ -2959,8 +2959,7 @@ impl Operation {
             "smart-pool-scrub" => {
                 drop(s);
                 drop(priority);
-                let checked = super::pool_check::check_pool(&self.mount, id, &digest, true)?;
-                return Ok(json!({"pool": id, "checked": checked}));
+                return super::pool_check::check_pool(&self.mount, id, &digest, true);
             }
             "smart-pool-destroy" => {
                 let writers = super::writers::cohort::Cohort::lookup_all(id);

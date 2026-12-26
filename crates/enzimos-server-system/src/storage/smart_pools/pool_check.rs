@@ -427,7 +427,7 @@ fn summary(problems: &BTreeMap<String, String>) -> Option<String> {
     }
     Some(problems.get("").cloned().unwrap_or_else(|| {
         let all: Vec<&str> = problems.values().map(String::as_str).collect();
-        format!("The check did not pass for all files. {}", all.join("; "))
+        format!("Some folders need attention. {}", all.join("; "))
     }))
 }
 
@@ -550,23 +550,23 @@ pub(super) fn damaged_folders(j: &Journal, pool: &str, layout: &Layout) -> Resul
     Ok(damaged.into_iter().map(|f| f.id.clone()).collect())
 }
 
-/// Returns the names of the folders it checked. Fails when anything was
-/// left out or damaged, and names it.
+/// A guided check can finish with folders still waiting for a disk. Keep
+/// those findings and the missed scrub just as for any incomplete check.
 pub(super) fn check_pool(
     mount: &IntentMount,
     pool: &str,
     review: &str,
     by_owner: bool,
-) -> Result<Vec<String>> {
+) -> Result<Value> {
     let _lease = super::acquire_pool_lease(pool, "smart-pool-scrub")?;
     let journal = Journal::pin(mount.clone(), false)?;
     let before = Findings::read(&journal, pool)?;
     let settled = Settled::read(&journal, pool)?;
     let mut problems = BTreeMap::new();
     let result = check_everything(mount, pool, review, by_owner, &mut problems);
-    if result.is_err() && super::writers::cohort::ended_by_stop() {
+    if (result.is_err() || !problems.is_empty()) && super::writers::cohort::ended_by_stop() {
         // Says nothing about the disks. The next start checks again.
-        return result;
+        return result.and_then(|_| Err(invalid("check interrupted")));
     }
     if let Err(e) = &result
         && problems.is_empty()
@@ -574,18 +574,19 @@ pub(super) fn check_pool(
         problems.insert(String::new(), e.1.clone());
     }
     let mut found = Findings::read(&journal, pool)?;
+    let complete = result.is_ok() && problems.is_empty();
     found.problems = problems;
-    if result.is_ok() && found.repaired == before.repaired {
+    if complete && found.repaired == before.repaired {
         found.repaired.clear();
     }
     found.save(&journal, pool)?;
     let mut now = Settled::read(&journal, pool)?;
-    if result.is_ok() && by_owner && now == settled {
+    if complete && by_owner && now == settled {
         // Reading says nothing about the files without checksums.
         now.failed.clear();
         now.save(&journal, pool)?;
     }
-    if result.is_err() {
+    if !complete {
         // Also stops a failing scheduled check from starting over at once.
         Store::open_wait(mount.clone(), STORE_WAIT)?.scrub_missed(pool, crate::storage::now())?;
     }
@@ -598,19 +599,34 @@ fn check_everything(
     review: &str,
     by_owner: bool,
     problems: &mut BTreeMap<String, String>,
-) -> Result<Vec<String>> {
+) -> Result<Value> {
     let layout = {
         let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
         s.check_pool_admitted(pool)?;
         s.verified_layout(pool)?
+    };
+    let mut checked_areas = BTreeSet::new();
+    let mut waiting = BTreeMap::new();
+    let mut guided = by_owner;
+    let mut record = |area: &str, result: Result<()>| {
+        if let Err(e) = &result {
+            if let Some(step) = next_step(e) {
+                waiting.insert(area.to_owned(), step);
+            } else {
+                guided = false;
+            }
+        } else {
+            checked_areas.insert(area.to_owned());
+        }
+        note(problems, &layout, area, result);
     };
     let mut done = BTreeSet::new();
     for area in &layout.local.damaged {
         let checked = check_damaged(mount, pool, area, by_owner);
         if !matches!(checked, Ok(false)) {
             done.insert(area.clone());
+            record(area, checked.map(drop));
         }
-        note(problems, &layout, area, checked.map(drop));
     }
     for set in layout
         .parity_sets
@@ -621,21 +637,25 @@ fn check_everything(
             ParitySetState::Ready if set.absent().is_empty() => {
                 check_parity_set(mount, pool, &set.home_id, review, false).map(drop)
             }
+            _ if !set.absent().is_empty() => Err(invalid("a disk of this storage is missing")),
             _ => Err(invalid("not checked, this storage needs repair first")),
         };
-        note(problems, &layout, &set.fs_uuid, checked);
+        record(&set.fs_uuid, checked);
     }
     let too_early: BTreeSet<_> = (layout.fast_mirrors.iter())
         .filter(|m| !done.contains(&m.fs_uuid) && super::first_pass::running(pool, m))
         .map(|m| m.fs_uuid.clone())
         .collect();
+    for area in &too_early {
+        record(area, Err(invalid(FIRST_PASS)));
+    }
     for mirror in layout
         .fast_mirrors
         .iter()
         .filter(|m| !done.contains(&m.fs_uuid) && !too_early.contains(&m.fs_uuid))
     {
         let checked = check_fast_mirror(mount, pool, &layout, mirror).map(drop);
-        note(problems, &layout, &mirror.fs_uuid, checked);
+        record(&mirror.fs_uuid, checked);
     }
     let mut scrubbed = BTreeSet::new();
     for area in layout
@@ -649,12 +669,48 @@ fn check_everything(
                 super::activation::home_writable(pool, &*s.verified_layout(pool)?, &area.fs_uuid)
             })
             .and_then(|()| read_area(mount, pool, &layout, &area.fs_uuid, by_owner));
-        note(problems, &layout, &area.fs_uuid, checked);
+        record(&area.fs_uuid, checked);
         scrubbed.insert(area.fs_uuid.clone());
     }
     scrubbed.extend(layout.local.damaged.iter().cloned());
     if let Some(problem) = summary(problems) {
-        return Err(invalid(problem));
+        if !guided || super::writers::cohort::ended_by_stop() {
+            return Err(invalid(problem));
+        }
+        let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
+        let current = s.verified_layout(pool)?;
+        let mut lines = Vec::new();
+        let mut open = Vec::new();
+        for area in checked_areas
+            .iter()
+            .chain(waiting.keys().filter(|a| !checked_areas.contains(*a)))
+        {
+            let names: Vec<_> = layout
+                .folders
+                .iter()
+                .filter(|f| f.retained_until.is_none() && &f.area == area)
+                .map(|f| f.name.as_str())
+                .collect();
+            let what = if names.is_empty() {
+                "Storage without folders".to_owned()
+            } else {
+                names.join(", ")
+            };
+            if let Some(step) = waiting.get(area) {
+                lines.push(format!("{what}: {step}"));
+            } else {
+                super::activation::home_writable(pool, &current, area)?;
+                require(
+                    !super::writers::awaits_check(pool, &current, area),
+                    "check again",
+                )?;
+                open.extend(names);
+            }
+        }
+        if !open.is_empty() {
+            lines.insert(0, format!("{}: checked and open.", open.join(", ")));
+        }
+        return Ok(json!({"pool": pool, "checked": open, "checkSummary": lines.join(" ")}));
     }
     let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;
     let base = s
@@ -669,12 +725,42 @@ fn check_everything(
         s.defer_maintenance(&job)?;
         return Err(e);
     }
-    Ok(layout
+    let checked: Vec<_> = layout
         .folders
         .iter()
         .filter(|f| f.retained_until.is_none() && !too_early.contains(&f.area))
         .map(|f| f.name.clone())
-        .collect())
+        .collect();
+    Ok(json!({"pool": pool, "checked": checked}))
+}
+
+const FIRST_PASS: &str = "wait for the first pass to finish, then check again.";
+
+fn next_step(error: &super::Refusal) -> Option<&'static str> {
+    match (error.0, error.1.as_str()) {
+        ("smart-record-invalid", FIRST_PASS) => Some(FIRST_PASS),
+        ("smart-record-invalid", "a disk of this storage is missing") => {
+            Some("a disk is missing. Reconnect or replace it, then check again.")
+        }
+        (
+            "smart-record-invalid",
+            super::ssd_tier::SIDE_BEHIND
+            | "not checked, one side of the Fast mirror is missing or being rebuilt"
+            | "not checked, one side of the Fast mirror is missing",
+        ) => Some(
+            "the Fast mirror needs both disks. Reconnect the missing disk or finish rebuilding the mirror, then check again.",
+        ),
+        _ => None,
+    }
+}
+
+#[test]
+fn missing_disks_and_mirrors_can_wait_but_damage_fails() {
+    assert_eq!(next_step(&invalid(FIRST_PASS)), Some(FIRST_PASS));
+    assert!(next_step(&invalid("a disk of this storage is missing")).is_some());
+    assert!(next_step(&invalid(super::ssd_tier::SIDE_BEHIND)).is_some());
+    assert!(next_step(&invalid("its file system is damaged")).is_none());
+    assert!(next_step(&unavailable("a disk of this storage is missing")).is_none());
 }
 
 /// Checks a home that Linux stopped writing to after a file system error, or
