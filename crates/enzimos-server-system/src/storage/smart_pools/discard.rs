@@ -293,6 +293,7 @@ impl Store {
         let mut next = j.layout.clone();
         next.areas.retain(|a| a.fs_uuid != *area);
         next.folders.retain(|f| f.area != *area);
+        next.clear_writer_home(area);
         let disks = next
             .members
             .iter()

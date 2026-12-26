@@ -2285,9 +2285,14 @@ impl Store {
             tracing::warn!(pool, %e, "disk errors not looked at");
         }
         layout.local.damaged = super::damage::recorded(&self.journal, pool)?;
-        if unmoved.is_none() && !super::pool_busy(pool) && !self.all_served(pool, &layout)? {
+        let mut sets = layout.parity_sets.iter();
+        let stuck = sets.any(|s| self.stuck(pool, &layout, s).unwrap_or(false));
+        if unmoved.is_none()
+            && !super::pool_busy(pool)
+            && (stuck || !self.all_served(pool, &layout)?)
+        {
             let key = (pool.to_owned(), "without".to_owned());
-            if super::writers::due(&key) {
+            if stuck || super::writers::due(&key) {
                 // A home that can't be opened again keeps no other folder from
                 // being shared. Each one is verified before it is published.
                 let opened = self.activate(pool, false).map(drop);

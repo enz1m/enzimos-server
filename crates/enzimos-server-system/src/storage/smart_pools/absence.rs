@@ -117,6 +117,9 @@ fn returned_path(pool: &str) -> String {
 fn unreliable_path(pool: &str) -> String {
     format!("pools/{pool}/unreliable-disks")
 }
+fn stopped_path(pool: &str) -> String {
+    format!("pools/{pool}/stopped-disks")
+}
 fn name_path(pool: &str) -> String {
     format!("pools/{pool}/name")
 }
@@ -195,6 +198,70 @@ pub(super) fn record(j: &Journal, pool: &str, lost: &BTreeSet<String>) -> Result
         &format!("pools/{pool}/loss-epoch"),
         &(super::nonce()?, members),
     )
+}
+
+#[derive(Default, Clone, Copy)]
+struct Stopped {
+    /// The others were read to have gone on without it.
+    proven: bool,
+    unreadable: bool,
+}
+
+/// Disks that md dropped while they were connected. A new start knows nothing
+/// of that and asks the owner.
+static STOPPED: Mutex<BTreeMap<(String, String), Stopped>> = Mutex::new(BTreeMap::new());
+
+fn stopped_now() -> std::sync::MutexGuard<'static, BTreeMap<(String, String), Stopped>> {
+    STOPPED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Remember connected disks that md dropped. Such a disk is never compared and
+/// taken back.
+pub(super) fn note_stopped(j: &Journal, pool: &str, disks: &BTreeSet<String>) -> Result<()> {
+    let mut all = stopped(j, pool)?;
+    let before = all.len();
+    all.extend(disks.iter().cloned());
+    if all.len() != before {
+        j.replace(&stopped_path(pool), &all)?;
+        tracing::warn!(pool, ?disks, "disks stopped working");
+    }
+    let mut now = stopped_now();
+    for disk in disks {
+        now.entry((pool.to_owned(), disk.clone())).or_default();
+    }
+    Ok(())
+}
+
+/// Whether every folder keeps its files without these disks.
+pub(super) fn can_leave(j: &Journal, pool: &str, disks: &BTreeSet<String>) -> Result<bool> {
+    let Some(layout) = known_layout(j, pool)? else {
+        return Ok(false);
+    };
+    all_readable(j, pool, layout, disks)
+}
+
+fn all_readable(
+    j: &Journal,
+    pool: &str,
+    mut layout: Layout,
+    disks: &BTreeSet<String>,
+) -> Result<bool> {
+    layout.local.outdated =
+        super::ssd_tier::outdated_without(pool, &layout.fast_mirrors, disks, j)?;
+    let lost = |m: &str| disks.contains(m) || layout.lost(m);
+    let mut stored = layout.folders.iter().map(|f| f.area.as_str());
+    Ok(stored.all(|home| {
+        !layout.home_uses(home, |m| disks.contains(m)) || layout.home_readable(home, lost)
+    }))
+}
+
+pub(super) fn stopped(j: &Journal, pool: &str) -> Result<BTreeSet<String>> {
+    let path = stopped_path(pool);
+    if j.exists(&path)? {
+        j.single(&path)
+    } else {
+        Ok(BTreeSet::new())
+    }
 }
 
 /// Mirrors that were read in full, with every bad block repaired from the other
@@ -846,7 +913,7 @@ pub(super) fn bring_together(
     Ok(())
 }
 
-fn close(pool: &str, layout: &Layout, area: &str) -> Result<()> {
+pub(super) fn close(pool: &str, layout: &Layout, area: &str) -> Result<()> {
     if let Some(c) = writers::cohort::Cohort::lookup_home(pool, area) {
         require(c.close_admission()?, "writer still executing")?;
         c.forget();
@@ -1509,6 +1576,19 @@ impl Store {
         if stay.iter().any(|m| crypto::verify_mapper(m).is_err()) {
             return Ok(());
         }
+        let stopped = stopped(&self.journal, pool)?;
+        let proven = |g: &String| {
+            let now = stopped_now();
+            now.get(&(pool.to_owned(), g.clone()))
+                .is_some_and(|s| s.proven)
+        };
+        let mut there = layout.members.iter().filter(|m| attached(m));
+        if there.any(|m| {
+            let g = &m.records_guid;
+            lost.contains(g) && stopped.contains(g) && !proven(g)
+        }) {
+            return Ok(());
+        }
         let key = (pool.to_owned(), "alone".to_owned());
         if !writers::due(&key) {
             return Ok(());
@@ -1871,6 +1951,7 @@ impl Store {
     /// as the others. Everything else waits for the owner.
     pub(super) fn take_back(&mut self, pool: &str) -> Result<()> {
         let Some((_, layout)) = self.without_missing(pool)? else {
+            self.keep_stopped(pool)?;
             let path = copy_path(pool);
             if incident(&self.journal, pool)?.is_empty() && self.journal.exists(&path)? {
                 self.journal.replace(&path, &None::<(String, String)>)?;
@@ -1879,12 +1960,28 @@ impl Store {
         };
         let known = self.returned(pool)?;
         let mut verdicts = known.clone();
+        let stopped = stopped(&self.journal, pool)?;
         let back: BTreeSet<String> = layout
             .members
             .iter()
             .filter(|m| layout.local.missing.contains(&m.records_guid) && attached(m))
             .map(|m| m.records_guid.clone())
             .collect();
+        let out: BTreeSet<String> = back.intersection(&stopped).cloned().collect();
+        if let Some(disk) = out.first() {
+            let alone = require(
+                layout.local.missing.len() == 1,
+                "another disk is affected as well",
+            );
+            if let Err(e) = alone.and_then(|()| self.went_on_without(pool, &layout, disk)) {
+                if parity::pending(&e) {
+                    return Err(e);
+                }
+                tracing::warn!(pool, disks = ?out, %e, "nothing proves that a stopped disk can go");
+                return self.doubt(pool, &layout, &out);
+            }
+            verdicts.insert(disk.clone(), Returned::Different);
+        }
         verdicts.retain(|g, _| back.contains(g));
         // A reconnected target gets fresh attempts, but a source with known
         // gaps still cannot be copied. Don't retry a disk that never left.
@@ -1936,7 +2033,7 @@ impl Store {
             let loss = losses.entry(pool.to_owned()).or_default();
             // Something else may have been in the way before the last start.
             if !back.is_empty() && !std::mem::replace(&mut loss.compared, true) && !copies {
-                verdicts.retain(|_, why| *why != Returned::Different);
+                verdicts.retain(|g, why| *why != Returned::Different || stopped.contains(g));
             }
             if loss.back != back {
                 loss.back.clone_from(&back);
@@ -1979,6 +2076,132 @@ impl Store {
         let moved = layout.local.missing == back && self.move_newest(pool, &layout, &verdicts)?;
         if compared || moved {
             self.activate(pool, false)?;
+        }
+        Ok(())
+    }
+
+    /// A stopped disk that the owner kept in the pool is one like the others.
+    fn keep_stopped(&self, pool: &str) -> Result<()> {
+        let mut stopped = stopped(&self.journal, pool)?;
+        if stopped.is_empty() || !incident(&self.journal, pool)?.is_empty() {
+            return Ok(());
+        }
+        let Some(head) = self.history(pool)?.head else {
+            return Ok(());
+        };
+        let before = stopped.len();
+        // One that stopped just now is not on record as lost yet.
+        let now = stopped_now();
+        stopped.retain(|g| {
+            !head.required.iter().any(|m| m.records_guid == *g)
+                || now.contains_key(&(pool.to_owned(), g.clone()))
+        });
+        drop(now);
+        if stopped.len() == before {
+            return Ok(());
+        }
+        self.journal.replace(&stopped_path(pool), &stopped)
+    }
+
+    /// Whether every set that used a stopped disk went on without it, or still
+    /// has it like the others.
+    fn went_on_without(&self, pool: &str, layout: &Layout, disk: &str) -> Result<()> {
+        let key = (pool.to_owned(), disk.to_owned());
+        let Some(mut state) = stopped_now().get(&key).copied() else {
+            return Err(super::invalid("the server was started since then"));
+        };
+        let sets = layout.parity_sets.iter().filter(|s| s.has_member(disk));
+        // Until a set was taken apart, another disk of it can fail as well.
+        let sets: Vec<_> = sets
+            .filter(|s| !state.proven || parity::session::runs(pool, s))
+            .collect();
+        if sets.is_empty() && state.proven {
+            return Ok(());
+        }
+        let proven = std::mem::take(&mut state.proven);
+        stopped_now().insert(key.clone(), state);
+        let mut read = || {
+            sets.iter().try_fold(proven, |gone, set| {
+                Ok(gone | parity::went_on_without(pool, set, disk, &mut state.unreadable)?)
+            })
+        };
+        // md may still be writing its headers.
+        let mut gone = read();
+        for _ in 0..3 {
+            if gone.as_ref().map_or_else(parity::pending, |gone| *gone) {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            gone = read();
+        }
+        state.proven = gone.as_ref().is_ok_and(|gone| *gone);
+        stopped_now().insert(key, state);
+        require(gone?, "no set went on without it")
+    }
+
+    /// Stopped disks may hold what the others don't. Their sets are opened
+    /// again, so that their headers tell and the owner decides.
+    fn doubt(&mut self, pool: &str, layout: &Layout, disks: &BTreeSet<String>) -> Result<()> {
+        self.journal.still()?;
+        // Whatever fails after this, the pool doesn't go on by itself.
+        let sets = layout.parity_sets.iter();
+        for set in sets.filter(|s| disks.iter().any(|d| s.has_member(d))) {
+            parity::session::doubt(&self.journal, pool, set)?;
+        }
+        let homes = layout.homes();
+        let homes: Vec<&str> = homes
+            .filter(|a| layout.home_uses(a, |m| disks.contains(m)))
+            .collect();
+        self.release_all(pool, layout, &homes)?;
+        let j = &self.journal;
+        let left: BTreeSet<&String> = layout.local.missing.difference(disks).collect();
+        for m in &layout.members {
+            if !left.contains(&m.records_guid) {
+                open_volumes(j, pool, m, None)?;
+            }
+        }
+        j.replace(
+            &format!("pools/{pool}/loss-epoch"),
+            &(super::nonce()?, left),
+        )?;
+        let mut stopped = stopped(j, pool)?;
+        stopped.retain(|g| !disks.contains(g));
+        stopped_now().retain(|(p, g), _| p != pool || !disks.contains(g));
+        j.replace(&stopped_path(pool), &stopped)?;
+        self.activate(pool, false).map(drop)
+    }
+
+    /// Disks that stopped before the others although another folder has its only
+    /// copy on them, and the folders that lose their files without them.
+    pub(super) fn only_copy_behind(
+        &self,
+        pool: &str,
+    ) -> Result<Option<(BTreeSet<String>, Vec<String>)>> {
+        let disks = held(pool).disks;
+        if disks.is_empty() || !incident(&self.journal, pool)?.is_empty() {
+            return Ok(None);
+        }
+        let layout = self.verified_layout(pool)?;
+        let left = self.left_with(pool, &layout, &disks)?;
+        let lost = |m: &str| disks.contains(m) || layout.lost(m);
+        let folders = folder_names(&layout, |home| {
+            layout.home_uses(home, |m| disks.contains(m)) && !left.home_readable(home, lost)
+        });
+        Ok((!folders.is_empty()).then_some((disks, folders)))
+    }
+
+    /// Close the healthy sets with the proof that they don't need these disks,
+    /// before the owner's decision takes them out.
+    pub(super) fn seal_without(&self, pool: &str, disks: &BTreeSet<String>) -> Result<()> {
+        let layout = self.verified_layout(pool)?;
+        let behind = left_behind(pool, &layout)?;
+        for area in behind.keys() {
+            let j = &self.journal;
+            let asked = ask(j, pool, &layout, &behind, area, disks, &BTreeSet::new());
+            require(
+                seal(j, pool, &layout, &asked, &mut false),
+                "A folder is still in use. Try again in a minute.",
+            )?;
         }
         Ok(())
     }
@@ -2397,4 +2620,29 @@ fn a_decided_loss_does_not_close_the_pool_before_its_layout_is_recorded() {
     // Another disk in the same moment still closes the whole pool.
     let (lost, layout) = still_lost(&s.journal, &pool, &ids.iter().cloned().collect()).unwrap();
     assert!(lost == BTreeSet::from([ids[0].clone()]) && layout.is_none());
+}
+
+#[test]
+fn a_disk_with_the_only_copy_of_a_folder_never_leaves_by_itself() {
+    let (_dir, s, pool, mut l, _disks, _files) = super::tests::setup();
+    let ids: Vec<_> = l.members.iter().map(|m| m.records_guid.clone()).collect();
+    l.folders.push(super::records::Folder {
+        id: super::nonce().unwrap(),
+        name: "docs".into(),
+        area: l.areas[0].fs_uuid.clone(),
+        subvolume_id: 257,
+        subvolume_uuid: String::new(),
+        grants: vec![],
+        snapshots: vec![],
+        previous_versions: None,
+        retained_until: None,
+        retained_from: None,
+    });
+    let can = |l: &Layout, id: &String| {
+        all_readable(&s.journal, &pool, l.clone(), &BTreeSet::from([id.clone()])).unwrap()
+    };
+    assert!(can(&l, &ids[1]));
+    l.areas[0].preset = enzimos_server_protocol::SmartPreset::Fast;
+    l.areas[0].legs.pop();
+    assert!(can(&l, &ids[1]) && !can(&l, &ids[0]));
 }

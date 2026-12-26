@@ -1523,6 +1523,15 @@ impl Store {
                     .cache_attachments
                     .iter()
                     .any(|c| c.home_id == set.home_id);
+                let key = stopped_key(pool, set);
+                if !super::parity::session::stuck(pool, set) {
+                    super::writers::settled(key, false);
+                } else if self.stuck(pool, &layout, set)? {
+                    super::writers::settled(key, true);
+                    if let Err(e) = super::absence::close(pool, &layout, &set.fs_uuid) {
+                        tracing::warn!(pool, home = %set.home_id, %e, "a set without a stopped disk stays closed");
+                    }
+                }
                 if let Some(ro) = super::parity::session::activate(
                     &self.journal,
                     pool,
@@ -2686,6 +2695,25 @@ impl Store {
     }
 }
 
+fn stopped_key(pool: &str, set: &super::records::ParitySet) -> (String, String) {
+    (pool.to_owned(), format!("stopped {}", set.home_id))
+}
+
+impl Store {
+    /// Whether this set only opens again once it was taken apart.
+    pub(super) fn stuck(
+        &self,
+        pool: &str,
+        layout: &Layout,
+        set: &super::records::ParitySet,
+    ) -> Result<bool> {
+        Ok(super::parity::session::stuck(pool, set)
+            && layout.local.missing.is_empty()
+            && super::writers::due(&stopped_key(pool, set))
+            && !self.has_other_job(pool)?)
+    }
+}
+
 /// Whether a log on these disks holds saves that a mount still has to replay.
 pub(super) fn unreplayed(paths: &[String]) -> bool {
     paths.iter().any(|lv| {
@@ -2699,6 +2727,9 @@ pub(super) fn unreplayed(paths: &[String]) -> bool {
 fn fence(j: &super::journal::Journal, pool: &str) -> Result<()> {
     if let Err(e) = super::ssd_tier::record_sole_writers(pool, j) {
         tracing::warn!(pool, %e, "remaining FastMirror side not recorded");
+    }
+    if let Err(e) = super::ssd_tier::note_stopped_sides(pool, j) {
+        tracing::warn!(pool, %e, "stopped side of a Fast mirror not recorded");
     }
     let (lost, home_result) = super::parity::session::observe_loss(j, pool, || {
         let dir = format!("/run/enzimos-server/pools/{pool}");

@@ -2813,6 +2813,9 @@ impl Operation {
                         .filter(|m| !layout.members.contains(m))
                         .map(|m| m.records_guid.clone())
                         .collect();
+                    if s.only_copy_behind(id)?.is_some() {
+                        s.seal_without(id, &excluded)?;
+                    }
                     s.release_homes(id, &excluded)?;
                 }
                 if let Some(job) = super::cache_replace::pending(&s, id)? {
@@ -6368,6 +6371,7 @@ fn inventory(
     s.snapshot_status(id, &mut folders);
     let replacing = s.fast_mirror_replacement(id)?;
     let moves = super::pool_busy(id) || s.fast_mirror_fills(id)?;
+    let stopped_sides = super::ssd_tier::stopped_sides(id, &s.journal)?;
     // Inventory must never grant authority to a surviving side.
     let fm_statuses: Vec<super::ssd_tier::FastMirrorRuntimeStatus> = layout
         .fast_mirrors
@@ -6398,6 +6402,15 @@ fn inventory(
                 && super::ssd_tier::held_whole(id, fm, &s.journal)
             {
                 status.waits_for_check();
+            }
+            if let Some(disks) = stopped_sides.get(&fm.home_id)
+                && status.rebuild_in_place
+                && (status.missing_side.as_ref()).is_some_and(|side| fm.side(side) == disks)
+            {
+                let names = layout.members.iter();
+                let names = names.filter(|m| disks.contains(&m.records_guid));
+                let names = names.map(|m| format!("{} ({})", m.disk.model.trim(), m.disk.serial));
+                status.needs_other_disk(names.collect());
             }
             if let Some(job) = &replacing
                 && job.home_id == fm.home_id
@@ -6574,8 +6587,10 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     let live = s.survivable(id, &h)?;
     // All disks stay in while the newest files are copied between them.
     let copy = if live { s.newest_copy(id)? } else { None };
-    let set_aside = if live && copy.is_none() && head.required.iter().any(super::absence::attached)
-    {
+    let only_copy = if live { s.only_copy_behind(id)? } else { None };
+    let set_aside = if let Some((disks, _)) = &only_copy {
+        disks.clone()
+    } else if live && copy.is_none() && head.required.iter().any(super::absence::attached) {
         s.set_aside(id)?
     } else {
         BTreeSet::new()
@@ -6590,7 +6605,9 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     if let Some(e) = super::news(id, "review", &waiting) {
         tracing::warn!(pool = id, %e, "missing disk not reviewed");
     }
-    let waiting = waiting.unwrap_or_default();
+    let waiting = waiting
+        .unwrap_or_default()
+        .or(only_copy.map(|(_, folders)| Waits::OnlyCopy(folders)));
     let needed = if live { s.needed(id)? } else { BTreeMap::new() };
     let mut older = BTreeMap::new();
     if let Some((_, layout)) = s.without_missing(id)? {
@@ -7071,6 +7088,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
             targets.push(&spare.records_guid)
         }
     }
+    let stopped = super::absence::stopped(&s.journal, pool)?.contains(&m.records_guid);
     let mut candidates = Vec::new();
     let mut needed = None;
     let mut returned = None;
@@ -7089,7 +7107,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
         let inventory = crate::storage::inventory::gather_with(&durable, Some(s))?;
         for entry in &inventory {
             if is_disk_of(&durable, entry, m) {
-                if !added_again(l, m) && reusable(s, pool, l, m, entry)? {
+                if !stopped && !added_again(l, m) && reusable(s, pool, l, m, entry)? {
                     candidates.push(entry.disk.id.clone());
                     returned = Some(entry.disk.id.clone());
                 }
@@ -7139,8 +7157,10 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
                 .count()
                 == 2
     });
+    let name = format!("{} ({})", m.disk.model.trim(), m.disk.serial);
     Ok(json!({
         "action": action,
+        "disk": name,
         "candidates": candidates,
         "needed": needed,
         "returned": returned,
@@ -7149,6 +7169,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
         "single": single,
         "mayBeDamaged": may_be_damaged,
         "unreliable": s.unreliable(pool)?.contains(&m.records_guid),
+        "stopped": stopped.then_some(&name),
         "offline": l
             .folders
             .iter()
@@ -7662,9 +7683,28 @@ fn guidance(v: &Value) -> Value {
         1 => ("its part of", "disk"),
         _ => ("their parts of", "disks"),
     };
+    let stopped = v["stopped"].as_array().is_some_and(|s| !s.is_empty());
+    let stopped_working = format!("{} stopped working.", behind.join(", "));
+    let gave_up = format!(
+        "{} stopped working, so the pool goes on without it.",
+        v["repair"]["stopped"].as_str().unwrap_or_default()
+    );
+    let missing_disk = format!(
+        "{} is missing.",
+        v["repair"]["disk"].as_str().unwrap_or("A disk")
+    );
     let stopped_early = format!(
         "{} stopped before the other disks, so {one} {waiting_folders} may be out of date.",
         behind.join(", ")
+    );
+    let only_on_it = format!(
+        "{} stopped before the other disks, but it has the only copy of {waiting_folders}.",
+        behind.join(", ")
+    );
+    let copy_first =
+        format!("You can still open {waiting_folders}. Copy those files somewhere else first.");
+    let given_up = format!(
+        "If you continue without the {them}, the files in {waiting_folders} are lost. The closed folders open again."
     );
     let affected = decision["affected"]
         .as_array()
@@ -7676,9 +7716,26 @@ fn guidance(v: &Value) -> Value {
         let mut folders = decision["folders"].as_array().into_iter().flatten();
         folders.any(|f| f["name"] == *name && f["layout"] == "fastMirror")
     });
+    let sets = v["inventory"]["paritySetStatus"].as_array();
+    let open = sets.into_iter().flatten().filter(|s| s["mounted"] == true);
+    let open: Vec<_> = open
+        .flat_map(|s| s["folders"].as_array().into_iter().flatten())
+        .collect();
+    let held = waiting["folders"].as_array();
+    let can_open = if held.is_some_and(|w| w.iter().all(|f| open.contains(&f))) {
+        format!("You can still open and copy the files in {waiting_folders}. ")
+    } else {
+        String::new()
+    };
+    let review_first = format!(
+        "{can_open}Review which disks to keep. Recent saves may be missing and some files may be damaged. Don't erase any disk."
+    );
+    let reconnect_first = format!(
+        "{can_open}Reconnect the disk if you can. Files being saved when the server stopped may be missing or damaged."
+    );
     let mut leave_out = if waiting["for"] == "cutOff" {
         format!(
-            "If you continue without the older {them}, these folders stay closed until the repair finishes. Keep the older {them} in case you need to recover files. After checking your files, reuse a disk only if Add disk offers it. Adding it back erases it. You can also use another disk."
+            "If you continue without the older {them}, these folders can only be read until the repair finishes. Keep the older {them} in case you need to recover files. After checking your files, reuse a disk only if Add disk offers it. Adding it back erases it. You can also use another disk."
         )
     } else {
         format!(
@@ -7745,6 +7802,8 @@ fn guidance(v: &Value) -> Value {
                     keep.as_str(),
                     "If you continue, all connected disks stay in the pool. Nothing is erased.",
                 )
+            } else if waiting["for"] == "onlyCopy" && !away && !behind.is_empty() {
+                (only_on_it.as_str(), copy_first.as_str(), given_up.as_str())
             } else if waiting["for"] == "older" && !away {
                 (
                     several.as_str(),
@@ -7760,14 +7819,20 @@ fn guidance(v: &Value) -> Value {
             } else if waiting["for"] == "cutOff" && !away && !behind.is_empty() {
                 (
                     stopped_early.as_str(),
-                    "Review which disks to keep. Recent saves may be missing and some files may be damaged. Don't erase any disk.",
+                    review_first.as_str(),
                     leave_out.as_str(),
                 )
             } else if waiting["for"] == "cutOff" {
                 (
                     cut_off.as_str(),
-                    "Reconnect the disk if you can. Files being saved when the server stopped may be missing or damaged.",
-                    "Continue without it only if the disk is broken. These folders then stay closed until a new disk is in and the repair has finished, so connect the new disk first. Some files may be damaged, also older ones. The repair names them.",
+                    reconnect_first.as_str(),
+                    "Continue without it only if the disk is broken. These folders can then only be read until a new disk is in and the repair has finished, so connect the new disk first. Some files may be damaged, also older ones. The repair names them.",
+                )
+            } else if !behind.is_empty() && !away && stopped {
+                (
+                    stopped_working.as_str(),
+                    "The pool goes on without it by itself in a moment. Then replace it.",
+                    "Continue without it now. It is then never used again as it is.",
                 )
             } else if back.clone().any(|why| why == "unreliable") {
                 (
@@ -7933,9 +7998,14 @@ fn guidance(v: &Value) -> Value {
             "No folder and no file is affected.",
         ),
         "discard-fast" => (
-            "Fast folders have lost a disk.",
-            "Check read-only rescue before discarding.",
-            "Remove the lost Fast folders permanently.",
+            "Folders without a second copy were on a disk that is gone.",
+            "Remove them to go on with the repair.",
+            "The files in them are lost. Other folders are not affected.",
+        ),
+        "add" | "replace" if v["repair"]["stopped"].is_string() => (
+            gave_up.as_str(),
+            "Replace it with another disk.",
+            "Everything on the disk you choose is erased. Its files are then rebuilt from the other disks.",
         ),
         "add" | "replace" if v["repair"]["unreliable"] == true => (
             "A disk of this pool disconnected three times within an hour, so the pool goes on without it.",
@@ -7953,9 +8023,9 @@ fn guidance(v: &Value) -> Value {
             "You will see which files are damaged before the new disk is filled.",
         ),
         "add" => (
-            "A replacement disk is needed.",
-            "Select an eligible empty disk.",
-            "Prepare a spare without growing a level.",
+            missing_disk.as_str(),
+            "Replace it with another disk.",
+            "Everything on the disk you choose is erased. Its files are then rebuilt from the other disks.",
         ),
         "scrub" => (
             "Saving to a folder failed, so nobody can change files there for now. Until the check is done, the newest files can look missing or older, and some files may not open.",
@@ -7975,9 +8045,9 @@ fn guidance(v: &Value) -> Value {
             "The copies are made again on this disk. No files are deleted.",
         ),
         "replace" => (
-            "A disk is missing.",
-            "Select a verified spare.",
-            "Rebuild one disk and check the remaining copies.",
+            missing_disk.as_str(),
+            "Replace it with another disk.",
+            "Everything on the disk you choose is erased. Its files are then rebuilt from the other disks.",
         ),
         "none" => ("", "", ""),
         "inspect" if v["job"]["damaged"] == true => (
@@ -8029,7 +8099,10 @@ fn guidance(v: &Value) -> Value {
         prerequisite = format!("{prerequisite} {keep}");
     }
     let next = &v["inventory"]["disksBehind"];
-    if matches!(action, "adjudicate" | "add" | "replace") && next.is_object() {
+    let expected = v["decision"]["expected"].as_array();
+    let connected = expected.is_some_and(|m| m.iter().all(|m| m["state"] != "missing"));
+    let asked_already = waiting["for"] == "onlyCopy" && connected;
+    if matches!(action, "adjudicate" | "add" | "replace") && next.is_object() && !asked_already {
         let names = |key: &str| {
             let all = next[key].as_array().into_iter().flatten();
             all.filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
@@ -8269,9 +8342,14 @@ impl Query for Status {
                     } else if let Some(job) = super::parity::reshape::pending_job(&s.journal, &id)?
                     {
                         value["reshape"] = super::parity::reshape::status(&id, &layout, &job);
-                    } else if !layout.local.missing.is_empty() {
+                    } else if !layout.local.missing.is_empty() || s.only_copy_behind(&id)?.is_some()
+                    {
                         value["decision"] = decision_inventory(&s, &id)?;
+                        let mut stopped = super::absence::stopped(&s.journal, &id)?;
+                        let lost = super::absence::incident(&s.journal, &id)?;
+                        stopped.retain(|g| lost.contains(g));
                         value["returned"] = json!(s.returned(&id)?);
+                        value["stopped"] = json!(stopped);
                         for m in &layout.members {
                             if layout.local.missing.contains(&m.records_guid)
                                 && super::absence::attached(m)

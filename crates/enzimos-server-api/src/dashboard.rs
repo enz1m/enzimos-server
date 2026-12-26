@@ -1782,14 +1782,43 @@ fn assess(pool: &serde_json::Value, known_name: Option<&str>) -> Option<SmartPoo
                 } else {
                     sentence(" Can't be saved to until then", folders("diskMissing"))
                 };
-                Some((
-                    NotificationLevel::Error,
-                    format!("A disk of {name} is missing"),
-                    format!("{detail}{closed}{exposed}{next}{}", held.trim_end()),
-                ))
+                let stopped = pool["stopped"].as_array().is_some_and(|s| !s.is_empty());
+                let behind = list(&inv["disksBehind"]["disks"]);
+                Some(if waiting["for"] == "onlyCopy" && !behind.is_empty() {
+                    (
+                        NotificationLevel::Error,
+                        format!("A disk of {name} stopped working"),
+                        format!(
+                            "{behind} stopped before the other disks, so some folders are closed. It has the only copy of {}. Copy those files somewhere else, then open Pools to continue without the disk.",
+                            list(&waiting["folders"])
+                        ),
+                    )
+                } else if waiting["for"] == "pause" && stopped {
+                    (
+                        NotificationLevel::Error,
+                        format!("A disk of {name} stopped working"),
+                        format!(
+                            "Folders that use it are read-only for a moment. Then {name} goes on without it by itself. {exposed}Replace it in Pools soon."
+                        ),
+                    )
+                } else {
+                    (
+                        NotificationLevel::Error,
+                        format!("A disk of {name} is missing"),
+                        format!("{detail}{closed}{exposed}{next}{}", held.trim_end()),
+                    )
+                })
             } else if !missing.is_empty() && health != "offline" && !parity_offline && !fm_offline {
                 let held = sentence("Read-only until then", folders("needsRepair"));
-                Some(if pool["repair"]["unreliable"] == true {
+                Some(if let Some(disk) = pool["repair"]["stopped"].as_str() {
+                    (
+                        NotificationLevel::Error,
+                        format!("A disk of {name} stopped working"),
+                        format!(
+                            "{disk} stopped working, so {name} goes on without it. {exposed}Replace it in Pools soon. {held}"
+                        ),
+                    )
+                } else if pool["repair"]["unreliable"] == true {
                     (
                         NotificationLevel::Error,
                         format!("A disk of {name} keeps disconnecting"),
@@ -1858,6 +1887,18 @@ fn assess(pool: &serde_json::Value, known_name: Option<&str>) -> Option<SmartPoo
                     format!("Smart Pool {name} is unavailable"),
                     format!(
                         "One or more storage areas in {name} are offline or missing disks. Check disk connections and open Pools to recover."
+                    ),
+                ))
+            } else if let Some(disks) = (inv["fastMirrorStatus"].as_array().into_iter().flatten())
+                .map(|fm| list(&fm["stopped"]))
+                .find(|disks| !disks.is_empty())
+            {
+                let folders = mirror_folders(|fm| fm["stopped"].is_array());
+                Some((
+                    NotificationLevel::Error,
+                    format!("A disk of {name} stopped working"),
+                    format!(
+                        "{disks} stopped working. Lost if another disk fails: {folders}. Replace it in Pools soon."
                     ),
                 ))
             } else if health.eq_ignore_ascii_case("degraded")

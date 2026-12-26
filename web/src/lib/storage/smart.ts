@@ -362,9 +362,9 @@ export const closedFolders = (pool: Pool) =>
 
 /** Every disk is connected, but some stopped before the others. */
 export const disksBehind = (pool: Pool) =>
-  pool.decision?.waiting?.for === "cutOff" &&
-  pool.decision.expected.some((m) => m.state === "returned") &&
-  !pool.decision.expected.some((m) => m.state === "missing");
+  ["cutOff", "onlyCopy"].includes(pool.decision?.waiting?.for ?? "") &&
+  pool.decision!.expected.some((m) => m.state === "returned") &&
+  !pool.decision!.expected.some((m) => m.state === "missing");
 
 /** The newest files have to be copied between two disks before the pool can go on. */
 export const copiesNewest = (pool: Pool) => pool.decision?.waiting?.for === "copy";

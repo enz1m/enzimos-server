@@ -515,6 +515,101 @@ pub(super) fn left_behind(
         .then(|| behind.iter().map(|(slot, _)| *slot).collect())
 }
 
+/// Whether the `others` recorded that the array went on without the member in
+/// `slot`, so that nothing newer can be on it. A disk that failed often can't be
+/// read itself.
+fn gave_up(
+    members: &[ParityMember],
+    md_uuid: &str,
+    offset: u64,
+    spare: usize,
+    slot: usize,
+    others: &[(usize, MemberExamine)],
+    own: Option<&MemberExamine>,
+) -> Result<bool> {
+    let mut whole: Vec<bool> = members.iter().map(|m| !m.absent.0).collect();
+    whole[slot] = true;
+    let mut left = whole.clone();
+    left[slot] = false;
+    require(
+        left.iter().filter(|l| !**l).count() <= spare,
+        "the set needs the dropped disk",
+    )?;
+    let Some((_, first)) = others.first() else {
+        return Err(invalid("no other parity member"));
+    };
+    let agree = others.iter().all(|(slot, m)| {
+        m.array_uuid == md_uuid
+            && m.data_offset_sectors == offset
+            && m.raid_devices as usize == members.len()
+            && m.device_role as usize == *slot
+            && m.events == first.events
+            && m.active == first.active
+    });
+    require(
+        agree && others.len() == left.iter().filter(|l| **l).count(),
+        "parity members of different age",
+    )?;
+    if first.active == whole {
+        return Ok(false);
+    }
+    require(
+        first.active == left
+            && own.is_none_or(|m| m.array_uuid == md_uuid && m.events < first.events),
+        "the dropped disk may hold newer data",
+    )?;
+    Ok(true)
+}
+
+/// The same for a running set. False if it still uses the member, which isn't
+/// read again once it was `unreadable`.
+pub(super) fn went_on_without(
+    pool: &str,
+    set: &ParitySet,
+    member: &str,
+    unreadable: &mut bool,
+) -> Result<bool> {
+    if session::runs(pool, set) {
+        require(
+            session::others_in_sync(pool, set, member),
+            "another disk is affected as well",
+        )?;
+    }
+    let mut gone = false;
+    for (tier, group) in set.groups() {
+        let Some(slot) = group.iter().position(|m| m.member_guid == member) else {
+            continue;
+        };
+        let extra = set.extra_tiers.iter().find(|t| t.tier_index == tier);
+        let read = |m: &ParityMember| {
+            let name = span::tier_dm_name(pool, &m.member_guid, &set.home_id, tier);
+            let args = ["--examine", &format!("/dev/mapper/{name}")];
+            let out = crate::storage::silent::output(None, "mdadm", &args).ok_or_else(|| {
+                crate::operation::Refusal(PENDING, "a disk doesn't answer".into())
+            })?;
+            require(out.status.success(), "a parity member can't be read")?;
+            let text = String::from_utf8_lossy(&out.stdout);
+            match extra {
+                None => parse_member_header(&text),
+                Some(t) => span::parse_tier_member_examine(&text, t.kind),
+            }
+        };
+        let others = group.iter().enumerate();
+        let others = others
+            .filter(|(i, m)| *i != slot && !m.absent.0)
+            .map(|(i, m)| Ok((i, read(m)?)))
+            .collect::<Result<Vec<_>>>()?;
+        let (md, offset) = extra.map_or((&set.md_uuid, set.data_offset_sectors), |t| {
+            (&t.md_uuid, t.data_offset_sectors)
+        });
+        let own = (!*unreadable).then(|| read(&group[slot]).ok()).flatten();
+        *unreadable = own.is_none();
+        let spare = if extra.is_none() && set.dual() { 2 } else { 1 };
+        gone |= gave_up(group, md, offset, spare, slot, &others, own.as_ref())?;
+    }
+    Ok(gone)
+}
+
 /// Whether a disk is missing and a write without a journal was cut off. The
 /// headers can disagree when the power failed while md wrote them.
 fn rebuild_may_damage(width: usize, headers: &[&str]) -> bool {
@@ -3857,6 +3952,44 @@ Consistency Policy : ppl
         assert_eq!(behind(&replaced), Some(vec![1]));
         let alone = [(9, "A.AA"), (7, ".AA."), (9, "A.AA"), (9, "A.AA")];
         assert_eq!(behind(&alone), None);
+    }
+
+    #[test]
+    fn a_stopped_disk_goes_only_if_the_others_went_on_without_it() {
+        let member = |guid: &str| ParityMember {
+            absent: Default::default(),
+            member_guid: guid.into(),
+            lv_uuid: guid.into(),
+            dm_uuid: guid.into(),
+            provided_data_sectors: 1024,
+            sector_size: 4096,
+            tag_size: 4,
+            journal_size: 8 << 20,
+            verified: true,
+        };
+        let members = ["a", "b", "c"].map(member);
+        let header = |slot: usize, events: u64, active: &str| {
+            parse_member_header(&hdr("u", slot as u32, events, "active", active)).unwrap()
+        };
+        let gone = |a: (u64, &str), c: (u64, &str), own: Option<(u64, &str)>| {
+            let others = [(0, header(0, a.0, a.1)), (2, header(2, c.0, c.1))];
+            let own = own.map(|(events, active)| header(1, events, active));
+            gave_up(&members, "u", 4096, 1, 1, &others, own.as_ref()).ok()
+        };
+        assert_eq!(gone((9, "A.A"), (9, "A.A"), Some((7, "AAA"))), Some(true));
+        // It can't be read any more.
+        assert_eq!(gone((9, "A.A"), (9, "A.A"), None), Some(true));
+        // Another set on the same disk still uses it.
+        assert_eq!(gone((9, "AAA"), (9, "AAA"), Some((9, "AAA"))), Some(false));
+        // It counts as many saves, or the others don't agree.
+        assert_eq!(gone((9, "A.A"), (9, "A.A"), Some((9, "AAA"))), None);
+        assert_eq!(gone((9, "A.A"), (8, "AAA"), Some((7, "AAA"))), None);
+        assert_eq!(gone((9, "A.."), (9, "A.."), Some((7, "AAA"))), None);
+        // Another disk is out already, and nothing is left to spare.
+        let mut two = members.clone();
+        two[2].absent.0 = true;
+        let others = [(0, header(0, 9, "A.."))];
+        assert!(gave_up(&two, "u", 4096, 1, 1, &others, None).is_err());
     }
 
     #[test]

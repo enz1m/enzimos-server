@@ -1588,6 +1588,9 @@ pub struct FastMirrorRuntimeStatus {
     /// writes, so nothing can be saved until they are gone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refusing: Vec<String>,
+    /// The disks of the side that stopped working while they were connected.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stopped: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1940,9 +1943,11 @@ pub fn validate_replace_preconditions(
             degraded.trim()
         ),
     )?;
-    let has_spare = members
-        .iter()
-        .any(|m| m.slot == "none" || m.state.split(',').any(|tok| tok.trim() == "spare"));
+    // A failed side has no slot either.
+    let has_spare = members.iter().any(|m| {
+        let is = |flag| m.state.split(',').any(|tok| tok.trim() == flag);
+        is("spare") || m.slot == "none" && !is("faulty")
+    });
     require(
         !has_spare,
         "FastMirror already has a spare or rebuilding device; wait for active rebuild instead of adding another",
@@ -2298,6 +2303,7 @@ pub fn probe_fast_mirror_status(
         saves_on: fm.saves_on.as_ref().map(|on| on.side.clone()),
         unchecked: false,
         refusing: Vec::new(),
+        stopped: Vec::new(),
         missing_side,
         warning,
         next_action,
@@ -2324,6 +2330,23 @@ impl FastMirrorRuntimeStatus {
         } else if !self.rebuild.rebuilding {
             self.warning = Some("The new disk is being added to the Fast mirror.".into());
         }
+    }
+
+    /// The side is there but its disk failed, so it needs another one.
+    pub(super) fn needs_other_disk(&mut self, disks: Vec<String>) {
+        let side = self.missing_side.as_deref().unwrap_or_default();
+        let note = if self.writable {
+            "You can go on saving"
+        } else {
+            "Files are read-only until a new disk is in"
+        };
+        self.warning = Some(format!(
+            "{} stopped working, so the {} side is not in use. {note}, but losing the other side will lose this folder. Replace the disk.",
+            disks.join(", "),
+            side.to_uppercase()
+        ));
+        self.rebuild_in_place = false;
+        self.stopped = disks;
     }
 
     /// Nothing is missing or out of date, so there is nothing to replace.
@@ -3122,6 +3145,63 @@ pub(super) fn record_sole_writers(pool: &str, journal: &super::journal::Journal)
         }
     }
     result
+}
+
+fn stopped_sides_path(pool: &str) -> String {
+    format!("pools/{pool}/stopped-sides")
+}
+
+type StoppedSides = BTreeMap<String, BTreeSet<String>>;
+
+/// The disks of mirror sides that failed while they were connected.
+pub(super) fn stopped_sides(pool: &str, journal: &super::journal::Journal) -> Result<StoppedSides> {
+    let path = stopped_sides_path(pool);
+    if journal.exists(&path)? {
+        journal.single(&path)
+    } else {
+        Ok(StoppedSides::new())
+    }
+}
+
+/// Remembers which side md dropped although its disks are there, until other
+/// disks take their place or the side is complete again.
+pub(super) fn note_stopped_sides(pool: &str, journal: &super::journal::Journal) -> Result<()> {
+    if super::pool_busy(pool) {
+        return Ok(());
+    }
+    let before = stopped_sides(pool, journal)?;
+    let mut now = before.clone();
+    let there = |disks: &BTreeSet<String>| {
+        let mut paths = disks.iter().map(|d| format!("/dev/disk/by-partuuid/{d}"));
+        !paths.any(crate::storage::silent::gone)
+    };
+    for (_, fm) in live_mirrors().into_iter().filter(|(p, _)| p == pool) {
+        let sides = [&fm.ssd_side, &fm.hdd_side];
+        if (now.get(&fm.home_id)).is_some_and(|disks| !sides.contains(&disks)) {
+            now.remove(&fm.home_id);
+        }
+        let md = fast_mirror_md_path(pool, &fm.home_id);
+        let Some(dir) = super::telemetry::md_dir(&md) else {
+            continue;
+        };
+        let degraded = std::fs::read_to_string(dir.join("degraded"));
+        if degraded.is_ok_and(|n| n.trim() == "0") {
+            now.remove(&fm.home_id);
+            continue;
+        }
+        let Some(side) = live_survivor(pool, &fm)?.map(other_side) else {
+            continue;
+        };
+        let map = fast_mirror_integrity_name(pool, &fm.home_id, side);
+        if md_calls_faulty(&md, &format!("/dev/mapper/{map}"))? && there(fm.side(side)) {
+            now.insert(fm.home_id.clone(), fm.side(side).clone());
+        }
+    }
+    if now != before {
+        tracing::warn!(pool, sides = ?now, "disks of a Fast mirror stopped working");
+        journal.replace(&stopped_sides_path(pool), &now)?;
+    }
+    Ok(())
 }
 
 /// What a lone side's superblock said. It can't change while it is offline.
@@ -6016,6 +6096,7 @@ pub(super) fn rebuild_fast_mirror_side(
     members: &[super::Member],
     save: &mut dyn FnMut(&FastMirrorReplaceJob) -> Result<()>,
 ) -> Result<()> {
+    take_out_failed(pool, fm, &job.side)?;
     let map = if job.in_place {
         clear_stale_side(pool, fm, job, members)?
     } else {
@@ -6029,6 +6110,33 @@ pub(super) fn rebuild_fast_mirror_side(
     let add: Vec<&str> = add.iter().map(String::as_str).collect();
     super::linux::command("mdadm", &add)?;
     super::failpoint("fast-mirror-replace-mid-rebuild")
+}
+
+/// md keeps a side that failed while it was connected until it is told to let
+/// go of it.
+fn take_out_failed(pool: &str, fm: &FastMirrorRecord, side: &str) -> Result<()> {
+    let md = fast_mirror_md_path(pool, &fm.home_id);
+    let map = format!(
+        "/dev/mapper/{}",
+        fast_mirror_integrity_name(pool, &fm.home_id, side)
+    );
+    if md_calls_faulty(&md, &map)? {
+        super::linux::command("mdadm", &["--manage", &md, "--remove", &map])?;
+    }
+    Ok(())
+}
+
+fn md_calls_faulty(md: &str, map: &str) -> Result<bool> {
+    let name = |path: &str| {
+        let path = std::fs::canonicalize(path).ok()?;
+        Some(path.file_name()?.to_str()?.to_owned())
+    };
+    let (Some(md), Some(dev)) = (name(md), name(map)) else {
+        return Ok(false);
+    };
+    Ok(read_md_members(&md)?
+        .iter()
+        .any(|m| m.kname == dev && m.state.split(',').any(|flag| flag.trim() == "faulty")))
 }
 
 /// Removes the superblock of a stale side that is rebuilt where it is, so md

@@ -1549,7 +1549,7 @@
       >
           <strong>{blockTitle.text}</strong>
           <span>
-            {#if action === "adjudicate" && live && !pool.job?.goBack && disksBehind(pool) && gone.back.length === 1 && !keepsOnlyCopy(pool)}
+            {#if action === "adjudicate" && live && !pool.job?.goBack && disksBehind(pool) && pool.decision?.waiting?.for === "cutOff" && gone.back.length === 1 && !keepsOnlyCopy(pool)}
               {blockReason} {t("smart-reuse-after-check")}
             {:else if action === "adjudicate" && allMembersCurrent(pool) && !keepsOnlyCopy(pool) && !copiesNewest(pool)}
               {t("smart-reconnected-hint")}

@@ -102,6 +102,13 @@ struct State {
     marked: bool,
     brief: bool,
     fits: bool,
+    /// A connected member that md dropped while the set was open with a proof.
+    dropped: Option<String>,
+    /// When a proven set stopped saving while md still used every member. It
+    /// can drop a failing one a moment later.
+    whole: Option<Instant>,
+    /// The pool gives up a connected member that this set can do without.
+    leaving: bool,
 }
 
 type Homes = BTreeMap<(String, String), Arc<Mutex<State>>>;
@@ -523,6 +530,9 @@ impl State {
         self.admitted = None;
         self.marked &= !verified;
         self.brief &= !verified;
+        self.leaving &= !verified;
+        self.whole = self.whole.filter(|_| !verified);
+        self.dropped = self.dropped.take().filter(|_| !verified);
         let record = Session {
             fs_uuid: set.fs_uuid.clone(),
             md_uuid: set.md_uuid.clone(),
@@ -555,8 +565,8 @@ impl State {
             self.paused = Some(Pause::Fault);
             self.faulted = Some(Instant::now());
             // A check may have found wrong parity before the disk went away.
-            self.intact =
-                lost_member(pool, set) && (!self.checking || no_mismatches(pool, set).is_ok());
+            self.intact = (lost_member(pool, set) || self.leaving)
+                && (!self.checking || no_mismatches(pool, set).is_ok());
         }
         self.brief = self.brief && !lost_member(pool, set);
         self.admitted = None;
@@ -617,6 +627,10 @@ impl State {
             tracing::error!(pool, %e, "file system error not recorded");
         }
         if self.admitted.is_some() {
+            let proven = self.admitted(j, pool, set);
+            self.dropped = dropped(pool, set).filter(|_| proven);
+            let whole = proven && !fault && !self.checking && whole(pool, set);
+            self.whole = whole.then(Instant::now);
             let why = if fault {
                 Some("reported as a fault".into())
             } else {
@@ -624,7 +638,7 @@ impl State {
             };
             match why {
                 None => self.leave_unproven(),
-                Some(_) if !fault && self.may_check_again(j, pool, set) => {
+                Some(_) if !fault && !self.leaving && self.may_check_again(j, pool, set) => {
                     self.check_again();
                     tracing::warn!(pool, home = %set.home_id, "saving stopped for a full check");
                 }
@@ -697,12 +711,42 @@ impl State {
         checked.is_ok()
     }
 
+    /// md dropped a member right after saving stopped. The set runs since then,
+    /// so the others have all that this one has.
+    fn dropped_late(&mut self, j: &Journal, pool: &str) -> Result<()> {
+        let Some(set) = self.set.clone() else {
+            return Ok(());
+        };
+        self.whole = self
+            .whole
+            .filter(|since| since.elapsed() < Duration::from_secs(60));
+        if self.whole.is_none() || self.running || self.checking {
+            return Ok(());
+        }
+        if faulty(pool, &set).is_none_or(|found| found.is_empty()) {
+            return Ok(());
+        }
+        self.whole = None;
+        let Some(member) = dropped(pool, &set) else {
+            return Err(invalid("another disk is affected as well"));
+        };
+        no_mismatches(pool, &set)?;
+        require(
+            !super::super::damage::recorded(j, pool)?.contains(&set.fs_uuid),
+            "errors on record",
+        )?;
+        self.dropped = Some(member);
+        self.intact = true;
+        self.write(j, pool, &set, false, true)
+    }
+
     /// The set waits for a full check, without a proof that it is intact.
     fn check_again(&mut self) {
         self.admitted = None;
         self.intact = false;
         self.brief = false;
         self.began = false;
+        self.whole = None;
         self.paused = Some(Pause::CheckInterrupted);
     }
 
@@ -710,6 +754,7 @@ impl State {
         self.paused = Some(Pause::Fault);
         self.faulted = Some(Instant::now());
         self.intact = false;
+        self.whole = None;
     }
 
     /// Nothing is known to be wrong, so the check starts by itself.
@@ -717,6 +762,7 @@ impl State {
         self.admitted = None;
         self.paused = Some(Pause::UncleanStop);
         self.intact = false;
+        self.whole = None;
         // An earlier check says nothing about this.
         self.began = false;
     }
@@ -811,6 +857,7 @@ impl State {
         let closed = j.single::<Session>(&key).ok();
         let consumed = j.consume(&key)?;
         self.set = Some(set.clone());
+        (self.whole, self.dropped) = (None, None);
         let Ok(record) = read(j, pool, &set.home_id) else {
             return Ok(false);
         };
@@ -867,6 +914,91 @@ pub(super) fn lost_member(pool: &str, set: &ParitySet) -> bool {
     })
 }
 
+/// The connected members that md gave up after an error, or None if md can't
+/// be asked.
+fn faulty(pool: &str, set: &ParitySet) -> Option<BTreeSet<String>> {
+    let mut found = BTreeSet::new();
+    for (tier, members) in set.groups() {
+        let name = |path: String| Some(std::fs::canonicalize(path).ok()?.file_name()?.to_owned());
+        let md = Path::new("/sys/block")
+            .join(name(span::tier_md_path(pool, &set.home_id, tier))?)
+            .join("md");
+        for m in members.iter().filter(|m| !m.absent.0) {
+            let dm = span::tier_dm_name(pool, &m.member_guid, &set.home_id, tier);
+            let dev = name(format!("/dev/mapper/{dm}"))?;
+            let state = std::fs::read_to_string(md.join(format!("dev-{}/state", dev.display())));
+            if state.ok()?.trim().split(',').any(|flag| flag == "faulty")
+                && !crate::storage::silent::gone(format!("/dev/disk/by-partuuid/{}", m.member_guid))
+            {
+                found.insert(m.member_guid.clone());
+            }
+        }
+    }
+    Some(found)
+}
+
+/// Whether no block of the members, besides `except`, failed its checksum since
+/// the set was opened.
+fn clean(pool: &str, set: &ParitySet, except: &str) -> bool {
+    set.groups().all(|(tier, members)| {
+        let mut others = members
+            .iter()
+            .filter(|m| !m.absent.0 && m.member_guid != except);
+        others.all(|m| {
+            let dm = span::tier_dm_name(pool, &m.member_guid, &set.home_id, tier);
+            super::super::ssd_tier::dm_integrity_mismatches(&dm).is_ok_and(|n| n == 0)
+        })
+    })
+}
+
+/// The only member that md dropped, while it uses all others.
+fn dropped(pool: &str, set: &ParitySet) -> Option<String> {
+    let mut found = faulty(pool, set)?;
+    let member = found.pop_first()?;
+    let others = others_in_sync(pool, set, &member) && clean(pool, set, &member);
+    (found.is_empty() && others).then_some(member)
+}
+
+/// Whether md uses every member and found nothing wrong.
+fn whole(pool: &str, set: &ParitySet) -> bool {
+    faulty(pool, set).is_some_and(|found| found.is_empty())
+        && others_in_sync(pool, set, "")
+        && clean(pool, set, "")
+        && no_mismatches(pool, set).is_ok()
+}
+
+pub(in super::super) fn runs(pool: &str, set: &ParitySet) -> bool {
+    Path::new(&span::tier_md_path(pool, &set.home_id, 0)).exists()
+}
+
+/// Whether this set is closed for saving but still runs without a connected
+/// member, and nothing shows that the pool can give that one up. Opened again,
+/// its headers tell which disk stopped first.
+pub(in super::super) fn stuck(pool: &str, set: &ParitySet) -> bool {
+    home(pool, &set.home_id).lock().is_ok_and(|s| {
+        s.admitted.is_none()
+            && !s.running
+            && !s.checking
+            && s.whole.is_none()
+            && !(s.intact && s.dropped.is_some())
+            && faulty(pool, set).is_some_and(|found| !found.is_empty())
+    })
+}
+
+/// Forget that a closed set can do without a member.
+pub(in super::super) fn doubt(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+    let h = home(pool, &set.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    (s.intact, s.dropped, s.whole) = (false, None, None);
+    let mut record = read(j, pool, &set.home_id)?;
+    if !record.intact {
+        return Ok(());
+    }
+    record.intact = false;
+    record.paused = Some(Pause::UncleanStop);
+    j.replace(&path(pool, &set.home_id), &record)
+}
+
 impl Session {
     /// Whether the parity of this set is known to be right although a member
     /// is gone, so that nothing needs that member.
@@ -918,7 +1050,7 @@ pub(in super::super) fn free(pool: &str, id: &str) -> bool {
     home(pool, id).try_lock().is_ok()
 }
 
-fn others_in_sync(pool: &str, set: &ParitySet, member: &str) -> bool {
+pub(super) fn others_in_sync(pool: &str, set: &ParitySet, member: &str) -> bool {
     set.groups().all(|(tier, members)| {
         let name = |path: String| Some(std::fs::canonicalize(path).ok()?.file_name()?.to_owned());
         let Some(md) = name(span::tier_md_path(pool, &set.home_id, tier)) else {
@@ -2028,17 +2160,43 @@ pub(in super::super) fn observe_loss(
             return result;
         }
     };
-    let lost = members
+    let mut lost = members
         .iter()
         .filter(|m| !super::super::absence::attached(m))
         .map(|m| m.records_guid.clone())
         .collect::<Vec<_>>();
     let mut result = Ok(());
     for s in &mut guards {
+        if let Err(e) = s.dropped_late(j, pool) {
+            tracing::warn!(pool, %e, "nothing proves that a stopped disk can go");
+        }
+    }
+    let dropped: BTreeSet<String> = guards
+        .iter()
+        .filter(|s| s.intact)
+        .filter_map(|s| s.dropped.clone())
+        .filter(|g| !lost.contains(g) && members.iter().any(|m| m.records_guid == *g))
+        .collect();
+    if !dropped.is_empty() {
+        let all = dropped.iter().chain(&lost).cloned().collect();
+        let leaves = super::super::absence::can_leave(j, pool, &all);
+        if leaves.as_ref().is_ok_and(|leaves| *leaves) {
+            match super::super::absence::note_stopped(j, pool, &dropped) {
+                Ok(()) => lost.extend(dropped),
+                Err(e) => result = Err(e),
+            }
+        } else {
+            // The disk stays in for the other folders, and the owner decides.
+            tracing::warn!(pool, ?dropped, ?leaves, "files are only on a stopped disk");
+            guards.iter_mut().for_each(|s| s.dropped = None);
+        }
+    }
+    for s in &mut guards {
         if let Some(set) = s.set.clone()
             && s.monitoring
             && set.has_member_in(&lost)
         {
+            s.leaving = s.admitted(j, pool, &set) && s.healthy(pool, &set).is_ok();
             result = s.incident(j, pool, &set).and(result);
         }
     }
