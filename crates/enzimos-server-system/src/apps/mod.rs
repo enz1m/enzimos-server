@@ -2844,9 +2844,15 @@ fn keep_stopped(
 fn update_snapshots_to_remove(names: impl Iterator<Item = String>, keep: usize) -> Vec<String> {
     let mut ours: Vec<(u64, String)> = names
         .filter_map(|name| {
-            let (_, stamp) = name.strip_prefix("update-")?.rsplit_once('-')?;
+            let (version, stamp) = name.strip_prefix("update-")?.rsplit_once('-')?;
             // A person's own names can also end in a number, such as a date.
-            let ours = stamp.len() == 10 && stamp.bytes().all(|b| b.is_ascii_digit());
+            let ours = !version.is_empty()
+                && version
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+                && stamp.len() == 10
+                && !stamp.starts_with('0')
+                && stamp.bytes().all(|b| b.is_ascii_digit());
             Some((ours.then(|| stamp.parse().ok())??, name))
         })
         .collect();
@@ -4385,6 +4391,8 @@ mod tests {
             "auto-daily-20261215T220000Z",
             "update-9.2-beta-1700000002",
             "update-mine",
+            "update-my_archive-1700000000",
+            "update--1700000000",
             "update-2026-12-24",
             "before-cleaning",
             "update-9.3-1700000004",

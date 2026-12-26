@@ -602,10 +602,11 @@ impl Provider for SnapshotCreate {
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let dataset = param_str(params, "dataset")?;
         let name = param_str(params, "name")?;
-        if !valid_name(name) || name.starts_with("auto-") {
+        if !valid_name(name) || name.starts_with("auto-") || name.starts_with("update-") {
             return Err(Refusal(
                 "request-invalid",
-                "snapshot names are lowercase letters, digits, - and _, not auto-".into(),
+                "snapshot names are lowercase letters, digits, - and _, not auto- or update-"
+                    .into(),
             ));
         }
         let durable = self.state.durable();
@@ -625,7 +626,7 @@ impl Provider for SnapshotCreate {
             tokio::task::spawn_blocking(move || {
                 let dataset = param_str(&plan, "dataset")?.to_owned();
                 let name = param_str(&plan, "name")?.to_owned();
-                if !valid_name(&name) || name.starts_with("auto-") {
+                if !valid_name(&name) || name.starts_with("auto-") || name.starts_with("update-") {
                     return Err(Refusal("plan-invalid", name));
                 }
                 let kind = known_dataset(&state.durable(), &dataset)?;

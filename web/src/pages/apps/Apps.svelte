@@ -1724,7 +1724,7 @@
 >
   {#snippet form()}
     <div class="line">
-      <span>{t("apps-keep-data")}<span class="hint">{t(keepData ? "apps-keep-data-hint" : "apps-delete-data-hint", { dataset: selected ? displayDataset(selected.dataset) : "" })}</span></span>
+      <span>{t("apps-keep-data")}<span class="hint">{t(keepData ? "apps-keep-data-hint" : "plan-app-delete-data", { dataset: selected ? displayDataset(selected.dataset) : "" })}</span></span>
       <Switch label={t("apps-keep-data")} bind:checked={keepData} />
     </div>
   {/snippet}
