@@ -23,6 +23,7 @@ holds-unknown = Data the installer doesn’t recognise
 ## Why a disk can’t be used
 
 disk-read-only = This disk is read-only.
+disk-silent = This disk isn’t answering. If it’s unused, shut down and disconnect it for faster startup.
 disk-in-use = Can’t be used: the installer is using it.
 disk-in-smart-pool = Can’t be used: it belongs to a Smart Pool.
 disk-same-identity = Can’t be used: another disk reports the same identity, so they can’t be told apart.

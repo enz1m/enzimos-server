@@ -15,6 +15,7 @@ holds-in-use = Sesuatu yang sedang dipakai
 holds-smart-pool = Bagian dari Smart Pool
 holds-unknown = Data yang tidak dikenali penginstal
 disk-read-only = Disk ini hanya dapat dibaca.
+disk-silent = Disk ini tidak merespons. Jika tidak digunakan, matikan server lalu cabut disk agar server lebih cepat menyala.
 disk-in-use = Tidak bisa dipakai: sedang digunakan penginstal.
 disk-in-smart-pool = Tidak bisa dipakai: disk ini milik sebuah Smart Pool.
 disk-same-identity = Tidak bisa dipakai: disk lain melaporkan identitas yang sama, jadi keduanya tidak bisa dibedakan.

@@ -62,6 +62,9 @@ pub fn holds(role: &DiskRole) -> Text {
 /// is mounted, such as the installer medium itself.
 pub fn eligibility(disk: &StorageDisk, mounted: bool) -> Eligibility {
     let refused = |key| Eligibility::Refused(Text::new(key));
+    if disk.silent && disk.role != DiskRole::System {
+        return refused("disk-silent");
+    }
     if mounted || disk.role == DiskRole::System {
         return refused("disk-in-use");
     }
@@ -585,6 +588,9 @@ mod tests {
         assert_eq!(refused(&disks(), "TINY"), "disk-too-small");
         assert_eq!(refused(&disks(), "NONE"), "problem-disk-gone");
         let mut changed = disks();
+        changed[0].0.silent = true;
+        assert_eq!(refused(&changed, "BOOT1"), "disk-silent");
+        changed[0].0.silent = false;
         changed[0].0.role = DiskRole::System;
         changed[1].0.identity_shared = true;
         assert_eq!(refused(&changed, "BOOT1"), "disk-in-use");

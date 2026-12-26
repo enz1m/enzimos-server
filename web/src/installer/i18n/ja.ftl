@@ -15,6 +15,7 @@ holds-in-use = 使用中のもの
 holds-smart-pool = Smart Pool の一部
 holds-unknown = インストーラーが認識できないデータ
 disk-read-only = このディスクは読み取り専用です。
+disk-silent = このディスクは応答していません。使っていない場合は、サーバーを停止してからディスクを外すと起動が速くなります。
 disk-in-use = 使えません: インストーラーが使用中です。
 disk-in-smart-pool = 使えません: Smart Pool のディスクです。
 disk-same-identity = 使えません: 別のディスクが同じ識別情報を返すため、区別できません。

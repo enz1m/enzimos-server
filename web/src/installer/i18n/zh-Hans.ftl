@@ -15,6 +15,7 @@ holds-in-use = 正在使用的内容
 holds-smart-pool = Smart Pool 的一部分
 holds-unknown = 安装程序无法识别的数据
 disk-read-only = 此磁盘为只读。
+disk-silent = 此磁盘无响应。如果未使用，请关闭服务器后断开该磁盘，以加快启动速度。
 disk-in-use = 无法使用：安装程序正在使用它。
 disk-in-smart-pool = 无法使用：它属于一个 Smart Pool。
 disk-same-identity = 无法使用：另一块磁盘报告了相同的标识，无法区分它们。
