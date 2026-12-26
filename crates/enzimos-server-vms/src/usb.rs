@@ -434,7 +434,14 @@ impl UsbSessionState {
                     serial: entry.serial.clone(),
                     port: entry.port.clone(),
                 };
-                let found = plugged.iter().find(|d| matcher.matches(d));
+                let mut matches = plugged.iter().filter(|d| matcher.matches(d));
+                let found = matches.next();
+                let available = |dev: &UsbDevice| {
+                    dev.host_use.is_none() && dev.used_by.iter().all(|owner| owner == vm)
+                };
+                if matches.next().is_some() {
+                    continue;
+                }
                 match (entry.connected, found) {
                     // Device was connected, now unplugged: mark disconnected
                     // and ask libvirt to clean up the stale hostdev.
@@ -465,7 +472,7 @@ impl UsbSessionState {
                                 name: entry.name.clone(),
                             });
                         }
-                        if dev.host_use.is_none() {
+                        if available(dev) {
                             entry.bus = dev.bus;
                             entry.device = dev.device;
                             entry.port = dev.port.clone();
@@ -480,7 +487,7 @@ impl UsbSessionState {
                         }
                     }
                     // Device was disconnected and has come back: auto-reconnect!
-                    (false, Some(dev)) if entry.auto_reconnect && dev.host_use.is_none() => {
+                    (false, Some(dev)) if entry.auto_reconnect && available(dev) => {
                         entry.bus = dev.bus;
                         entry.device = dev.device;
                         entry.port = dev.port.clone();
@@ -588,6 +595,16 @@ mod tests {
 
         // Plug back in on a different port & new devnum -> auto-reattaches!
         let dongle_back = dev("10c4", "ea60", "2-3", "ZIG123", 2, 11);
+        let mut blocked = dongle_back.clone();
+        blocked.host_use = Some("Cannot check disks".into());
+        assert!(
+            session
+                .reconcile(std::slice::from_ref(&blocked), &running)
+                .is_empty()
+        );
+        blocked.host_use = None;
+        blocked.used_by.push("other".into());
+        assert!(session.reconcile(&[blocked], &running).is_empty());
         let actions = session.reconcile(std::slice::from_ref(&dongle_back), &running);
         assert_eq!(
             actions,

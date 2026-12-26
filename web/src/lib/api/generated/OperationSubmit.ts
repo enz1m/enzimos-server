@@ -7,4 +7,4 @@ export type OperationSubmit = { planSha256: string,
 /**
  * The administrator's password, when the operation needs it.
  */
-password?: string, };
+password?: string, vmPoolWarning?: string, };

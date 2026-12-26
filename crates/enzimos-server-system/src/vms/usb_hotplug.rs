@@ -134,6 +134,12 @@ pub fn attach_live(vms: &Vms, vm: &str, matcher: &UsbMatcher) -> Result<VmUsbAtt
             ));
         }
     };
+    if let Some(owner) = dev.used_by.iter().find(|owner| *owner != vm) {
+        return Err(Refusal(
+            "device-busy",
+            format!("{} is assigned to {owner}", dev.name),
+        ));
+    }
     if let Some(why) = &dev.host_use {
         return Err(Refusal(
             "passthrough-refused",
@@ -146,6 +152,7 @@ pub fn attach_live(vms: &Vms, vm: &str, matcher: &UsbMatcher) -> Result<VmUsbAtt
             format!("{} has no active USB bus address", dev.name),
         ));
     }
+    reserve_disks(vms, vm)?;
     // Atomically reserve the device under the session lock before calling
     // virsh so concurrent attaches from two VMs cannot both succeed.
     let inserted_new = {
@@ -260,7 +267,13 @@ pub fn reconcile(vms: &Vms) {
                 name,
             } => {
                 tracing::info!(%vm, %name, bus, device, "USB device reconnected; re-attaching to running VM");
-                if let Err(e) = run_virsh_device("attach-device", &vm, bus, device) {
+                let lock = vms.guards.vm(&vm);
+                let _held = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Err(e) = reserve_disks(vms, &vm)
+                    .and_then(|_| run_virsh_device("attach-device", &vm, bus, device))
+                {
                     tracing::warn!(%vm, %name, %e, "USB auto-reconnect failed; will retry");
                     let mut s = vms.usb_sessions.state.lock().expect("usb session lock");
                     s.mark_attach_failed(&vm, bus, device);
@@ -332,4 +345,9 @@ pub fn spawn_monitor(vms: Vms) {
             let _ = tokio::task::spawn_blocking(move || reconcile(&v)).await;
         }
     });
+}
+
+fn reserve_disks(vms: &Vms, vm: &str) -> Result<(), Refusal> {
+    let (config, _) = vms.find(vm)?;
+    super::disks::publish(&vms.storage, &config, || Ok(()))
 }

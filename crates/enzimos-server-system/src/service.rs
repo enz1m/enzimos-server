@@ -976,6 +976,7 @@ impl Service {
                 &passphrase,
             ),
             None if target == "unraid" => {
+                let _change = crate::apps::backup::CHANGE.blocking_lock();
                 crate::storage::unraid::unlock_candidate(&state, &passphrase, writable)
             }
             None => Err(crate::operation::Refusal(
@@ -1005,9 +1006,12 @@ impl Service {
                 "request-invalid: nothing to lock named {target}"
             )));
         }
-        tokio::task::spawn_blocking(move || crate::storage::unraid::lock_candidate(&state))
-            .await
-            .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        tokio::task::spawn_blocking(move || {
+            let _change = crate::apps::backup::CHANGE.blocking_lock();
+            crate::storage::unraid::lock_candidate(&state)
+        })
+        .await
+        .map_err(|e| Error::Refused(format!("internal: {e}")))??;
         Ok(())
     }
 

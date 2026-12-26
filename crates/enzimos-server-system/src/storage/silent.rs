@@ -18,7 +18,7 @@ use super::state::ManagedPool;
 
 /// How long a command may wait for a disk. One that was resting needs up to
 /// 20 seconds.
-const LIMIT: Duration = Duration::from_secs(40);
+pub(super) const LIMIT: Duration = Duration::from_secs(40);
 const SILENT_AFTER: Duration = Duration::from_secs(35);
 /// A disk that needs longer than this for each request, all the time, is as
 /// good as silent: the kernel gives up on each request after a while.

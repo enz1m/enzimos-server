@@ -1257,7 +1257,9 @@ impl Provider for DiskErase {
 
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let id = super::param_str(params, "disk")?;
-        let inventory = inventory::gather(&self.state.durable_checked()?)?;
+        let state = self.state.durable_checked()?;
+        let warning = state.vm_warning()?;
+        let inventory = inventory::gather(&state)?;
         let (disk, role) = erasable(&inventory, id)?;
         crate::vms::refuse_vm_erase(&self.state, id)?;
         let device = inventory
@@ -1273,6 +1275,7 @@ impl Provider for DiskErase {
             "role": role,
             "erases": "disk",
             "stepIds": ["disk-erase"],
+            "vmPoolWarning": warning,
         }))
     }
 
@@ -1285,7 +1288,9 @@ impl Provider for DiskErase {
                         .map_err(|e| Refusal("plan-invalid", e.to_string()))?;
                 let role: DiskRole = serde_json::from_value(plan["role"].clone())
                     .map_err(|e| Refusal("plan-invalid", e.to_string()))?;
-                let inventory = inventory::gather(&state.durable_checked()?)?;
+                let durable = state.durable_checked()?;
+                durable.check_vm_warning(&plan["vmPoolWarning"])?;
+                let inventory = inventory::gather(&durable)?;
                 let (now, now_role) = erasable(&inventory, &confirmed.id)?;
                 crate::vms::refuse_vm_erase(&state, &confirmed.id)?;
                 if let Some(why) = identity_mismatch(&confirmed, &now) {

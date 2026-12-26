@@ -356,7 +356,13 @@ pub fn lower_devices(root: &Path, iface: &str) -> Vec<String> {
 
 /// The PCI addresses on the way to a disk (`sda`), its controller included.
 pub fn disk_controllers(root: &Path, disk: &str) -> Result<BTreeSet<String>, String> {
-    pci_addresses_of(&root.join("sys/block").join(disk).join("device"))
+    let block = root.join("sys/block").join(disk);
+    let path = std::fs::canonicalize(&block).map_err(|e| format!("{}: {e}", block.display()))?;
+    let device = path.join("device");
+    if !path.starts_with(root.join("sys/devices/virtual")) {
+        std::fs::symlink_metadata(&device).map_err(|e| format!("{}: {e}", device.display()))?;
+    }
+    pci_addresses_of(&device)
 }
 
 /// The PCI addresses on the way to a sysfs device path; nothing for
@@ -594,14 +600,20 @@ pub fn usb_devices(root: &Path) -> Vec<UsbDevice> {
 
 /// Block devices behind a USB device (`1-4`): a USB drive or a disk in a USB
 /// enclosure.
-pub fn usb_disks(root: &Path, port: &str) -> Vec<String> {
-    entries(root.join("sys/block"))
-        .into_iter()
-        .filter(|disk| {
-            std::fs::canonicalize(root.join("sys/block").join(disk).join("device"))
-                .is_ok_and(|p| p.components().any(|c| c.as_os_str() == port))
-        })
-        .collect()
+pub fn usb_disks(root: &Path, port: &str) -> std::io::Result<Vec<String>> {
+    let mut disks = Vec::new();
+    for entry in std::fs::read_dir(root.join("sys/block"))? {
+        let entry = entry?;
+        let path = std::fs::canonicalize(entry.path())?;
+        if path.starts_with(root.join("sys/devices/virtual")) {
+            continue;
+        }
+        let device = std::fs::canonicalize(path.join("device"))?;
+        if device.components().any(|c| c.as_os_str() == port) {
+            disks.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    Ok(disks)
 }
 
 /// The interface with the default IPv4 route, from `/proc/net/route`.
@@ -924,8 +936,11 @@ mod tests {
             "sys/block/sdb/device",
             "../../bus/usb/devices/1-4/1-4:1.0/host6/target6:0:0/6:0:0:0",
         );
-        assert_eq!(usb_disks(root, "1-4"), ["sdb"]);
-        assert!(usb_disks(root, "1-1").is_empty());
+        assert_eq!(usb_disks(root, "1-4").unwrap(), ["sdb"]);
+        assert!(usb_disks(root, "1-1").unwrap().is_empty());
+        fixture::link(root, "sys/block/sdc/device", "../../devices/gone");
+        assert!(usb_disks(root, "1-4").is_err());
+        assert!(disk_controllers(root, "sdc").is_err());
         // A USB network adapter carrying the server's network.
         std::fs::create_dir_all(root.join("sys/bus/usb/devices/2-1/2-1:1.0/net/enx001122"))
             .unwrap();

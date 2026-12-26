@@ -2,7 +2,7 @@
   // A VM's hardware. Every change is planned as `vm-update` with the whole
   // new configuration, so the review shows exactly what changes.
   import { untrack } from "svelte";
-  import { finished } from "../api/client";
+  import { ApiFailure, finished } from "../api/client";
   import type { IsoLibrary } from "../api/generated/IsoLibrary";
   import type { UsbDevice } from "../api/generated/UsbDevice";
   import type { VmConfig } from "../api/generated/VmConfig";
@@ -52,6 +52,8 @@
 
   // Live USB hot-plug dialog state (when VM is running).
   let liveUsbOpen = $state(false);
+  let reviewUsb = $state(false);
+  let pendingUsb = $state<UsbDevice>();
   let liveUsbBusy = $state("");
 
   const duplicateUsbIds = $derived.by(() => {
@@ -98,6 +100,12 @@
         showToast("error", t("vm-usb-live-failed"), describeOperationError(op.error, op.result));
       }
     } catch (e) {
+      if (e instanceof ApiFailure && e.code === "vm-pool-confirmation") {
+        pendingUsb = dev;
+        liveUsbOpen = false;
+        reviewUsb = true;
+        return;
+      }
       showToast("error", ...failure(t("vm-usb-live-failed"), e));
     } finally {
       liveUsbBusy = "";
@@ -594,6 +602,15 @@
     {/if}
   </div>
 {/snippet}
+
+<ChangeDialog
+  bind:open={reviewUsb}
+  title={t("vm-usb-live-title", { name: config.name })}
+  confirm={t("vm-usb-attach")}
+  done={t("vm-usb-live-attached", { name: pendingUsb?.name ?? "" })}
+  request={() => pendingUsb ? { operation: "vm-usb-attach", params: { name: config.name, vendorId: pendingUsb.vendorId, productId: pendingUsb.productId, serial: pendingUsb.serial, port: pendingUsb.port } } : null}
+  ondone={onchanged}
+/>
 
 <Dialog bind:open={liveUsbOpen} title={t("vm-usb-live-title", { name: config.name })}>
   <div class="vm-form">

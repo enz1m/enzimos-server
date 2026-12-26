@@ -18,8 +18,10 @@ use std::process::{Command, Stdio};
 use enzimos_server_protocol::{DiskRole, MissingDisk, StorageDisk};
 use serde_json::{Value, json};
 
-use super::inventory;
-use super::state::StateFiles;
+use super::import::{ImportDisk, check_import_identities};
+use super::pools::PlannedDisk;
+use super::state::{Durable, StateFiles};
+use super::{erase, inventory, silent};
 use crate::operation::Refusal;
 
 /// The disks `disk.cfg` assigns to the array, in slot order, and whether
@@ -170,6 +172,19 @@ fn with_secret(args: &[&str], secret: &[u8]) -> Result<std::process::Output, Ref
         .expect("piped stdin")
         .write_all(secret)
         .map_err(|e| Refusal("command-failed", e.to_string()))?;
+    // A task stuck in disk I/O may not exit even after SIGKILL. Reap
+    // it separately so it can't keep the storage change lock.
+    let start = std::time::Instant::now();
+    while !matches!(child.try_wait(), Ok(Some(_))) {
+        if start.elapsed() >= silent::LIMIT {
+            let _ = child.kill();
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            return Err(Refusal("command-failed", "cryptsetup timed out".into()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     child
         .wait_with_output()
         .map_err(|e| Refusal("command-failed", e.to_string()))
@@ -256,30 +271,90 @@ pub fn close(name: &str) -> Result<(), Refusal> {
     if !std::path::Path::new(&format!("/dev/mapper/{name}")).exists() {
         return Ok(());
     }
-    super::run("command-failed", "cryptsetup", &["close", name]).map(drop)
+    silent::output(None, "cryptsetup", &["close", name])
+        .filter(|o| o.status.success())
+        .map(drop)
+        .ok_or_else(|| Refusal("command-failed", format!("could not close {name}")))
 }
 
-/// The encrypted data and cache disks of a connected Unraid server, the data
-/// disks first, with how each is unlocked now.
-fn encrypted_disks(inventory: &[StorageDisk]) -> Vec<(&StorageDisk, &str)> {
-    let mut disks: Vec<(&StorageDisk, &str)> = inventory
+/// Encrypted Unraid data disks first, then the cache.
+fn encrypted_disks(inventory: &[StorageDisk]) -> Vec<&StorageDisk> {
+    let mut disks: Vec<_> = inventory
         .iter()
-        .filter_map(|d| match &d.role {
-            DiskRole::UnraidData {
-                encrypted: true,
-                unlocked,
-                ..
-            }
-            | DiskRole::UnraidCache { unlocked, .. } => Some((d, unlocked.as_str())),
-            _ => None,
+        .filter(|d| {
+            matches!(
+                d.role,
+                DiskRole::UnraidData {
+                    encrypted: true,
+                    ..
+                }
+            ) || is_cache(d)
         })
         .collect();
-    disks.sort_by_key(|(d, _)| is_cache(d));
+    disks.sort_by_key(|d| is_cache(d));
     disks
 }
 
 fn is_cache(disk: &StorageDisk) -> bool {
     matches!(disk.role, DiskRole::UnraidCache { .. })
+}
+
+/// ImportDisk alone cannot distinguish untouched parity from a VM disk.
+pub(super) fn check_adoption(
+    durable: &Durable,
+    inventory: &[StorageDisk],
+    data: &[ImportDisk],
+    parity: &[ImportDisk],
+) -> Result<(), Refusal> {
+    check_import_identities(data, inventory)?;
+    check_import_identities(parity, inventory)?;
+    for disk in inventory {
+        let is_data = data.iter().any(|d| d.id == disk.disk.id);
+        let is_parity = parity.iter().any(|d| d.id == disk.disk.id);
+        if !is_data && !is_parity {
+            continue;
+        }
+        if disk.identity_shared {
+            return Err(super::erase::shared_identity(disk));
+        }
+        durable.refuse_vm_disk(disk)?;
+        if (is_data && !matches!(disk.role, DiskRole::UnraidData { .. }))
+            || (is_parity && disk.role != DiskRole::UnraidParity)
+        {
+            return Err(Refusal("plan-stale", disk.disk.model.clone()));
+        }
+    }
+    Ok(())
+}
+
+// A WWN can distinguish two disks whose serials give the same mapper name.
+fn check_names(disks: &[&StorageDisk]) -> Result<(), Refusal> {
+    let mut names = std::collections::BTreeSet::new();
+    for disk in disks {
+        if disk.identity_shared {
+            return Err(erase::shared_identity(disk));
+        }
+        erase::stable_path(&PlannedDisk::of(disk))?;
+        if !names.insert(mapper_name(&disk.disk.serial)) {
+            return Err(Refusal(
+                "disk-no-identity",
+                "Two encrypted disks would use the same unlock name.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn mapped(disk: &StorageDisk) -> Result<bool, Refusal> {
+    let part = erase::verify_partition(&format!("{}-part1", disk.by_id), &disk.by_id, 1)?;
+    let path = format!("/dev/mapper/{}", mapper_name(&disk.disk.serial));
+    let exists = std::path::Path::new(&path)
+        .try_exists()
+        .map_err(|e| Refusal("disk-changed", e.to_string()))?;
+    if exists {
+        erase::verify_mapper(&path, &part)?;
+    }
+    Ok(exists)
 }
 
 /// Unlocks a connected Unraid array's encrypted disks with its passphrase:
@@ -296,41 +371,63 @@ pub fn unlock_candidate(
             "stop importing the array first".into(),
         ));
     }
-    let inventory = inventory::gather(&state.durable())?;
+    let durable = state.durable_checked()?;
+    let inventory = inventory::gather(&durable)?;
     let mut disks = encrypted_disks(&inventory);
+    check_names(&disks)?;
     if !writable {
         // A cache is only adopted.
-        disks.retain(|(d, _)| !is_cache(d));
+        disks.retain(|d| !is_cache(d));
     }
-    let has_data = disks.iter().any(|(d, _)| !is_cache(d));
+    for disk in &disks {
+        durable.refuse_vm_disk(disk)?;
+        mapped(disk)?;
+    }
+    let has_data = disks.iter().any(|d| !is_cache(d));
     if disks.is_empty() {
         return Err(Refusal(
             "request-invalid",
             "no encrypted Unraid disk is connected".into(),
         ));
     }
-    let want = if writable { "read-write" } else { "read-only" };
-    let mut opened: Vec<String> = Vec::new();
-    for (disk, unlocked) in disks {
-        if unlocked == want {
-            continue;
-        }
+    let want_ro = if writable { b"0" } else { b"1" };
+    let mut opened = Vec::new();
+    let result = disks.into_iter().try_for_each(|disk| {
         let name = mapper_name(&disk.disk.serial);
-        close(&name)?;
-        let partition = format!("{}-part1", disk.by_id);
-        if let Err(e) = open(&partition, &name, passphrase.as_bytes(), !writable) {
-            if is_cache(disk) && has_data {
-                // It can have another passphrase; the array is unlocked.
-                tracing::warn!(disk = disk.disk.model, code = e.0, "the cache did not open");
-                continue;
+        if mapped(disk)? {
+            let path = format!("/dev/mapper/{name}");
+            let mode = silent::output(None, "blockdev", &["--getro", &path])
+                .filter(|o| o.status.success())
+                .ok_or_else(|| Refusal("disk-changed", path.clone()))?;
+            if mode.stdout.trim_ascii() == want_ro {
+                return Ok(());
             }
-            for name in &opened {
-                let _ = close(name);
-            }
-            return Err(e);
+            close(&name)?;
         }
-        opened.push(name);
+        let partition = format!("{}-part1", disk.by_id);
+        // A timeout can arrive just after the kernel created the mapping.
+        opened.push(disk);
+        match open(&partition, &name, passphrase.as_bytes(), !writable) {
+            Ok(()) => {}
+            Err(e) if is_cache(disk) && has_data && e.0 == "passphrase-refused" => {
+                // A cache can have a different passphrase.
+                tracing::warn!(disk = disk.disk.model, "the cache did not open");
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    });
+    if let Err(e) = result {
+        for disk in opened {
+            if matches!(mapped(disk), Ok(true))
+                && let Err(error) = close(&mapper_name(&disk.disk.serial))
+            {
+                tracing::error!(%error, "could not roll back Unraid unlock");
+            }
+        }
+        return Err(e);
     }
+    let want = if writable { "read-write" } else { "read-only" };
     Ok(json!({ "unlocked": want }))
 }
 
@@ -365,9 +462,13 @@ pub fn lock_candidate(state: &StateFiles) -> Result<(), Refusal> {
             "stop importing the array first".into(),
         ));
     }
-    let inventory = inventory::gather(&state.durable())?;
-    for (disk, _) in encrypted_disks(&inventory) {
-        close(&mapper_name(&disk.disk.serial))?;
+    let inventory = inventory::gather(&state.durable_checked()?)?;
+    let disks = encrypted_disks(&inventory);
+    check_names(&disks)?;
+    for disk in disks {
+        if mapped(disk)? {
+            close(&mapper_name(&disk.disk.serial))?;
+        }
     }
     Ok(())
 }
@@ -399,6 +500,38 @@ mod tests {
             identity_shared: false,
             silent: false,
         }
+    }
+
+    #[test]
+    fn distinct_wwns_do_not_make_colliding_unlock_names_safe() {
+        let a = disk("A-B", "/dev/disk/by-id/wwn-1", DiskRole::UnraidParity);
+        let b = disk("A_B", "/dev/disk/by-id/wwn-2", DiskRole::UnraidParity);
+        assert!(check_names(&[&a]).is_ok());
+        assert_eq!(check_names(&[&a, &b]).unwrap_err().0, "disk-no-identity");
+    }
+
+    #[test]
+    fn old_parity_given_to_a_vm_invalidates_adoption() {
+        let mut inventory = [disk("P", "/dev/disk/by-id/ata-P", DiskRole::UnraidParity)];
+        let parity = [super::super::import::import_disk(&inventory[0])];
+        let durable = Durable::default();
+        check_adoption(&durable, &inventory, &[], &parity).unwrap();
+        inventory[0].role = DiskRole::Vm {
+            vm: "desk".into(),
+            pool: "cache".into(),
+            away: false,
+        };
+        assert!(check_adoption(&durable, &inventory, &[], &parity).is_err());
+    }
+
+    #[test]
+    fn writable_unlock_requires_readable_ownership_before_probing_disks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("storage.json");
+        std::fs::write(&path, b"{").unwrap();
+        let state = StateFiles::new(path, dir.path().join("runtime.json"));
+        let err = unlock_candidate(&state, "", true).unwrap_err();
+        assert_eq!(err.0, "state-unreadable");
     }
 
     #[test]

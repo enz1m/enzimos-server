@@ -714,6 +714,9 @@ pub struct OperationSubmit {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm_pool_warning: Option<String>,
 }
 
 /// A planned or running change, as the root service records it.

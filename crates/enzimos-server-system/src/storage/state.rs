@@ -36,6 +36,10 @@ pub struct VmDisks {
     pub pci: BTreeSet<String>,
     /// Ids of the disks last seen behind those.
     pub behind: BTreeSet<String>,
+    /// Retain absent drives only while their own controller is assigned.
+    pub by_controller: BTreeMap<String, BTreeSet<String>>,
+    /// Persistent USB selectors and all disk IDs seen for each selector.
+    pub usb: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// A pool created here.
@@ -221,6 +225,8 @@ pub struct Durable {
     /// What VMs are given. Kept here because a VM's own settings can't be
     /// read while its pool is locked or away.
     pub vm_disks: Vec<VmDisks>,
+    /// Missing on upgrade until we have enumerated every legacy VM home.
+    pub pending_vm_pools: Option<BTreeSet<String>>,
 }
 
 impl Durable {
@@ -245,19 +251,69 @@ impl Durable {
         controllers: &'a BTreeSet<String>,
     ) -> impl Iterator<Item = &'a VmDisks> {
         self.vm_disks.iter().filter(move |v| {
-            v.disks.contains(id) || v.behind.contains(id) || !v.pci.is_disjoint(controllers)
+            v.disks.contains(id)
+                || v.behind.contains(id)
+                || !v.pci.is_disjoint(controllers)
+                || v.usb
+                    .iter()
+                    .any(|(key, ids)| controllers.contains(key) || ids.contains(id))
         })
     }
 
     /// Whether a VM is given this disk. The disk's role doesn't say it for a
     /// member of a Smart Pool, which stays in use there.
     pub fn is_given_to_vm(&self, disk: &StorageDisk) -> bool {
-        self.vms_of(&disk.disk.id, &self.controllers(&disk.disk.name))
-            .next()
-            .is_some()
+        let Ok(controllers) = self.controllers(&disk.disk.name) else {
+            return true;
+        };
+        self.vms_of(&disk.disk.id, &controllers).next().is_some()
+    }
+
+    pub(crate) fn require_vm_scan(&self) -> Result<(), Refusal> {
+        if self.pending_vm_pools.is_none()
+            && (super::inventory::SMART.get().is_some()
+                || self.pools.iter().any(|p| p.kind != PoolKind::Array))
+        {
+            return Err(Refusal(
+                "vm-scan-incomplete",
+                "The server is still checking which disks belong to virtual machines.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn vm_warning(&self) -> Result<Option<String>, Refusal> {
+        self.require_vm_scan()?;
+        let Some(names) = self.pending_vm_pools.as_ref().filter(|n| !n.is_empty()) else {
+            return Ok(None);
+        };
+        if let Some(name) = names.iter().find(|p| super::pool_mounted(p)) {
+            return Err(Refusal(
+                "vm-scan-incomplete",
+                format!("Check the VM settings on {name} and wait for the disk scan to finish."),
+            ));
+        }
+        Ok(Some(format!(
+            "I understand that a VM on an unavailable pool ({}) may use this disk and its files could be lost.",
+            names.iter().cloned().collect::<Vec<_>>().join(", ")
+        )))
+    }
+
+    pub(crate) fn check_vm_warning(&self, reviewed: &serde_json::Value) -> Result<(), Refusal> {
+        if let Some(warning) = self.vm_warning()?
+            && reviewed.as_str() != Some(&warning)
+        {
+            return Err(Refusal("plan-stale", warning));
+        }
+        Ok(())
     }
 
     pub(super) fn refuse_vm_disk(&self, disk: &StorageDisk) -> Result<(), Refusal> {
+        // A recorded member can be repaired even during the first scan.
+        // For new uses wait for that scan, never for a locked pool to open.
+        if !matches!(disk.role, enzimos_server_protocol::DiskRole::Pool { .. }) {
+            self.require_vm_scan()?;
+        }
         if self.is_given_to_vm(disk) {
             return Err(Refusal(
                 "disk-not-empty",
@@ -267,12 +323,9 @@ impl Durable {
         Ok(())
     }
 
-    /// The PCI devices a disk is behind, if a VM has any at all.
-    pub fn controllers(&self, disk: &str) -> BTreeSet<String> {
-        if self.vm_disks.iter().all(|v| v.pci.is_empty()) {
-            return BTreeSet::new();
-        }
-        enzimos_server_vms::host::disk_controllers(Path::new("/"), disk).unwrap_or_default()
+    /// Match even a USB drive first connected while its VM is stopped.
+    pub fn controllers(&self, disk: &str) -> Result<BTreeSet<String>, Refusal> {
+        crate::vms::disks::controllers(&self.vm_disks, disk)
     }
 
     /// Forgets what a disk was before it is erased.
@@ -507,6 +560,10 @@ impl StateFiles {
         ))
     }
 
+    pub(crate) fn runtime_checked(&self) -> Result<Runtime, Refusal> {
+        read_checked(&self.runtime)
+    }
+
     pub fn runtime(&self) -> Runtime {
         read(&self.runtime)
     }
@@ -600,6 +657,34 @@ mod tests {
             std::fs::read(dir.path().join("storage.json")).unwrap(),
             b"{ broken"
         );
+    }
+
+    #[test]
+    fn legacy_vm_review_is_bound_to_the_unavailable_pools() {
+        let mut old: Durable = serde_json::from_value(serde_json::json!({
+            "pools": [{"name": "legacy-offline", "kind": PoolKind::Btrfs, "layout": PoolLayout::Single, "disks": []}]
+        })).unwrap();
+        assert!(old.vm_warning().is_err());
+        old.vm_disks.push(VmDisks {
+            vm: "desk".into(),
+            pool: "fast".into(),
+            disks: BTreeSet::from(["ssd".into()]),
+            ..Default::default()
+        });
+        old.pending_vm_pools = Some(BTreeSet::from(["legacy-offline".into()]));
+        assert!(old.vms_of("ssd", &BTreeSet::new()).next().is_some());
+        let warning = old.vm_warning().unwrap().unwrap();
+        assert!(warning.contains("legacy-offline"));
+        assert!(old.check_vm_warning(&serde_json::Value::Null).is_err());
+        let reviewed = serde_json::Value::String(warning);
+        old.check_vm_warning(&reviewed).unwrap();
+        old.pending_vm_pools
+            .as_mut()
+            .unwrap()
+            .insert("second-offline".into());
+        assert!(old.check_vm_warning(&reviewed).is_err());
+        old.pending_vm_pools.as_mut().unwrap().clear();
+        assert_eq!(old.vm_warning().unwrap(), None);
     }
 
     #[test]

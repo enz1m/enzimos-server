@@ -83,8 +83,14 @@ fn name_free(vms: &Vms, name: &str, pool: &str, held: bool) -> Result<(), Refusa
             "a VM's name is lowercase letters, digits and dashes, starting with a letter".into(),
         ));
     }
-    let listed =
-        vms.configs().iter().any(|(c, _)| c.name == name) || vms.states().contains_key(name);
+    let listed = vms
+        .storage
+        .durable_checked()?
+        .vm_disks
+        .iter()
+        .any(|v| v.vm == name)
+        || vms.configs().iter().any(|(c, _)| c.name == name)
+        || vms.states().contains_key(name);
     if taken(listed, vms.guards.reserved(name), held) {
         return Err(Refusal("name-taken", format!("a VM named {name} exists")));
     }
@@ -157,6 +163,37 @@ fn plan_pci(vms: &Vms, config: &mut VmConfig, before: &[VmPci]) -> Result<Vec<St
         .collect();
     media::bind_roms(&mut config.pci, before)?;
     Ok(plan.warnings)
+}
+
+// A reviewed PCI group must not grow silently between planning and applying.
+fn recheck_devices(
+    vms: &Vms,
+    config: &VmConfig,
+    old: Option<&VmConfig>,
+    plan: &Value,
+) -> Result<(), Refusal> {
+    if let Some(warning) = super::disks::warning(&vms.storage, config, old)?
+        && plan["vmPoolWarning"] != warning
+    {
+        return Err(Refusal("plan-stale", warning));
+    }
+    validate::check(config, &vms.host_view(&config.name)).map_err(refusal)?;
+    if old.is_none_or(|c| {
+        config.pci != c.pci || config.console_loss_accepted != c.console_loss_accepted
+    }) {
+        let mut live = config.clone();
+        plan_pci(vms, &mut live, old.map_or(&[], |c| c.pci.as_slice()))?;
+        if live.pci != config.pci {
+            return Err(Refusal(
+                "plan-stale",
+                "The PCI devices changed. Review them again.".into(),
+            ));
+        }
+    }
+    if old.is_none_or(|c| config.usb != c.usb) {
+        vms.usb_problem(&config.name, &config.usb)?;
+    }
+    Ok(())
 }
 
 /// The firmware and TPM files a VM needs.
@@ -305,13 +342,20 @@ pub fn build_staged(
     let staging = guard::staging_name();
     let stage = VmPaths::new(kind, &config.pool, &staging);
     let built = build(&stage)
-        .and_then(|()| vms.write_config(&stage, config))
+        .and_then(|()| {
+            super::write_private(
+                &stage.config(),
+                &serde_json::to_vec_pretty(config).expect("configs serialize"),
+            )
+        })
         .and_then(|()| seal(&stage));
     if let Err(e) = built {
         guard::discard(kind, &config.pool, &staging);
         return Err(e);
     }
-    if let Err(e) = guard::publish(kind, &config.pool, &staging, &config.name) {
+    if let Err(e) = super::disks::publish(&vms.storage, config, || {
+        guard::publish(kind, &config.pool, &staging, &config.name)
+    }) {
         guard::discard(kind, &config.pool, &staging);
         return Err(e);
     }
@@ -328,7 +372,6 @@ pub fn build_staged(
         }
         return Err(e);
     }
-    super::disks::remember(&vms.storage, true);
     Ok(paths)
 }
 
@@ -378,6 +421,7 @@ impl Provider for VmCreate {
         commands.extend(firmware_commands(&config, &paths));
         Ok(json!({
             "import": import,
+            "vmPoolWarning": super::disks::warning(&vms.storage, &config, None)?,
             "vm": { "name": config.name, "action": "create", "pool": config.pool },
             "config": config,
             "changes": summary(&config),
@@ -393,7 +437,7 @@ impl Provider for VmCreate {
             let _name = vms.guards.reserve(&config.name)?;
             name_free(&vms, &config.name, &config.pool, true)
                 .map_err(|e| Refusal("plan-stale", e.1))?;
-            validate::check(&config, &vms.host_view(&config.name)).map_err(refusal)?;
+            recheck_devices(&vms, &config, None, &plan)?;
             progress("creating");
             build_staged(&vms, &config, |stage| {
                 run_all(
@@ -815,6 +859,10 @@ impl Provider for VmUpdate {
             "hardware": d.hardware,
             "warnings": warnings,
         });
+        // Unchanged plans must still match the agent permission allowlist exactly.
+        if let Some(warning) = super::disks::warning(&vms.storage, &new, Some(&old))? {
+            plan["vmPoolWarning"] = json!(warning);
+        }
         if !d.erases.is_empty() {
             plan["erases"] = json!(d.erases.join(", "));
         }
@@ -829,6 +877,7 @@ impl Provider for VmUpdate {
             let _held = hold(&lock);
             let (mut current, paths) = same_vm(&vms, &plan)?;
             let config: VmConfig = from_plan(&plan, "config")?;
+            recheck_devices(&vms, &config, Some(&current), &plan)?;
             // The change is worked out again now: the VM may have started.
             let d = diff(&current, &config, &paths)?;
             let planned: Commands = from_plan(&plan, "commands")?;
@@ -1111,6 +1160,7 @@ pub fn start(vms: &Vms, name: &str) -> Result<(), Refusal> {
     let (mut config, paths) = vms.find(name)?;
     wait_for_drives(&config);
     start_checks(vms, &config, &paths)?;
+    super::disks::publish(&vms.storage, &config, || Ok(()))?;
     if media::verify(&mut config)? {
         vms.write_config(&paths, &config)?;
     }
@@ -1430,7 +1480,7 @@ impl Provider for VmDelete {
                 }
             }
             run_all("vm-delete-failed", &paths.destroy())?;
-            super::disks::remember(&vms.storage, false);
+            super::disks::deleted(&vms.storage, &config);
             let _ = std::fs::remove_file(labels_file(&paths));
             let _ = std::fs::remove_file(guard::rollback_journal(&paths));
             super::jobs::forget_tries(&name);
@@ -2962,6 +3012,7 @@ impl Provider for VmUsbAttach {
         let _ = self.0.find(name)?;
         Ok(json!({
             "vm": { "name": name, "action": "usb-attach" },
+            "vmPoolWarning": self.0.storage.durable_checked()?.vm_warning()?,
             "vendorId": vendor_id,
             "productId": product_id,
             "serial": serial,
@@ -2984,6 +3035,9 @@ impl Provider for VmUsbAttach {
             };
             let lock = vms.guards.vm(&name);
             let _held = hold(&lock);
+            vms.storage
+                .durable_checked()?
+                .check_vm_warning(&plan["vmPoolWarning"])?;
             progress("attaching");
             let att = super::usb_hotplug::attach_live(&vms, &name, &matcher)?;
             Ok(serde_json::to_value(att).expect("attachment serializes"))

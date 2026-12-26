@@ -219,6 +219,12 @@ pub fn plan(
     for address in &wanted {
         let d = find(address).expect("found above");
         let others: Vec<&String> = d.used_by.iter().filter(|u| *u != vm).collect();
+        if d.kind == PciKind::Storage && !others.is_empty() {
+            return Err(problem(
+                "device-busy",
+                format!("{} or its disk belongs to {}", d.name, others[0]),
+            ));
+        }
         if !others.is_empty() {
             out.warnings.push(format!(
                 "{} is also given to {}; only one of them can run at a time.",
@@ -378,6 +384,19 @@ mod tests {
             "device-busy"
         );
         assert!(check_start("win11", &p.devices, &devices, |_| None).is_ok());
+        let mut storage = devices.clone();
+        storage
+            .iter_mut()
+            .find(|d| d.address == "0000:02:00.0")
+            .unwrap()
+            .kind = PciKind::Storage;
+        assert_eq!(
+            plan("win11", &["0000:02:00.0".into()], &storage, &groups)
+                .unwrap_err()
+                .0,
+            "device-busy"
+        );
+        assert!(plan("gaming", &["0000:02:00.0".into()], &storage, &groups).is_ok());
         let mut moved = p.devices.clone();
         moved[0].device_id = "1111".into();
         assert_eq!(

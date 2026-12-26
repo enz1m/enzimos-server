@@ -377,6 +377,7 @@ const CODES: &[&str] = &[
     "graphics-helper-missing",
     "usb-ambiguous",
     "host-unknown",
+    "vm-scan-incomplete",
     "vm-state-unknown",
     "vm-root-untrusted",
 ];

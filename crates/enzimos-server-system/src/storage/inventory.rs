@@ -143,7 +143,7 @@ pub fn classify_all(disks: &[Block], context: &Context) -> Vec<DiskRole> {
     roles
 }
 
-const ENCRYPTED: &str = "Holds encrypted files this server can't read. They may belong to another system or a virtual machine";
+pub(crate) const ENCRYPTED: &str = "Holds encrypted files this server can't read. They may belong to another system or a virtual machine";
 
 /// Classifies one disk. `UnraidParity` here means "shaped like parity"; see
 /// [`classify_all`].
@@ -783,17 +783,21 @@ fn gather_by(
                 } else {
                     role
                 };
-                let role = match role {
-                    DiskRole::System | DiskRole::Pool { .. } | DiskRole::InUse { .. } => role,
-                    role => managed
-                        .vms_of(&disk.id, &managed.controllers(&block.name))
-                        .next()
-                        .map_or(role, |v| DiskRole::Vm {
-                            vm: v.vm.clone(),
-                            pool: v.pool.clone(),
-                            away: crate::vms::disks::away_last_seen(v),
-                        }),
-                };
+                let role =
+                    match role {
+                        DiskRole::System | DiskRole::Pool { .. } | DiskRole::InUse { .. } => role,
+                        role => match managed.controllers(&block.name) {
+                            Err(e) => DiskRole::InUse { reason: e.1 },
+                            Ok(controllers) => managed
+                                .vms_of(&disk.id, &controllers)
+                                .next()
+                                .map_or(role, |v| DiskRole::Vm {
+                                    vm: v.vm.clone(),
+                                    pool: v.pool.clone(),
+                                    away: crate::vms::disks::away_last_seen(v),
+                                }),
+                        },
+                    };
                 let silent = silent.contains(&block.name) || block.raw["silent"] == true;
                 let mut disk = StorageDisk {
                     disk,

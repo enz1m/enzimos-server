@@ -322,9 +322,13 @@ impl Vms {
     pub fn write_config(&self, paths: &VmPaths, config: &VmConfig) -> Result<(), Refusal> {
         let _guard = self.lock.lock().expect("vm lock");
         let bytes = serde_json::to_vec_pretty(config).expect("configs serialize");
-        write_private(&paths.config(), &bytes)?;
-        disks::remember(&self.storage, true);
-        Ok(())
+        disks::publish(&self.storage, config, || {
+            write_private(&paths.config(), &bytes)?;
+            // The old assignment may be released only after the rename is durable.
+            std::fs::File::open(paths.dir())
+                .and_then(|dir| dir.sync_all())
+                .map_err(|e| Refusal("state-write-failed", e.to_string()))
+        })
     }
 
     /// Library images by name, including ones still arriving.
@@ -366,11 +370,21 @@ impl Vms {
     /// and plain file systems that nothing has mounted or holds. System,
     /// pool, imported, importable and unrecognised disks never qualify.
     pub fn passthrough_disks(&self) -> Vec<PassthroughDisk> {
-        let durable = self.storage.durable();
+        let (Ok(durable), Ok(runtime)) = (
+            self.storage.durable_checked(),
+            self.storage.runtime_checked(),
+        ) else {
+            return Vec::new();
+        };
+        if durable.require_vm_scan().is_err() {
+            return Vec::new();
+        }
         let inventory = disks::gather(&durable).unwrap_or_default();
         inventory
             .into_iter()
-            .filter(|d| !d.by_id.is_empty())
+            .filter(|d| {
+                !d.by_id.is_empty() && !d.identity_shared && !d.disk.id.starts_with("name-")
+            })
             .filter_map(|d| {
                 let contents = match &d.role {
                     DiskRole::Empty => String::new(),
@@ -386,17 +400,12 @@ impl Vms {
                 if guard::disk_in_use(&d.disk.name).is_some() {
                     return None;
                 }
-                let imported = self
-                    .storage
-                    .runtime()
-                    .imports
-                    .iter()
-                    .any(|i| i.id.contains(&d.disk.id));
+                let imported = runtime.imports.iter().any(|i| i.id.contains(&d.disk.id));
                 if imported {
                     return None;
                 }
                 let used_by = durable
-                    .vms_of(&d.disk.id, &durable.controllers(&d.disk.name))
+                    .vms_of(&d.disk.id, &durable.controllers(&d.disk.name).ok()?)
                     .map(|v| v.vm.clone())
                     .collect();
                 Some(PassthroughDisk {
@@ -414,7 +423,11 @@ impl Vms {
 
     /// What the host itself needs. An incomplete picture is an error: a
     /// device must never be given away because a probe failed.
-    fn host_uses(&self) -> Result<HostUses, Refusal> {
+    fn host_uses(
+        &self,
+        mut usb: Option<&mut BTreeMap<String, Vec<String>>>,
+        mut pci: Option<&mut BTreeMap<String, Vec<String>>>,
+    ) -> Result<HostUses, Refusal> {
         let unknown = |e: String| {
             Refusal(
                 "host-unknown",
@@ -428,8 +441,44 @@ impl Vms {
             ..HostUses::default()
         };
         let smart = inventory::smart_pool_disks().map_err(|r| unknown(r.1))?;
+        if let Some(map) = pci.as_mut() {
+            for v in &durable.vm_disks {
+                for address in &v.pci {
+                    map.entry(address.clone()).or_default().push(v.vm.clone());
+                }
+            }
+        }
         for d in inventory {
-            if d.role == DiskRole::System {
+            let controllers = durable.controllers(&d.disk.name)?;
+            let owners: Vec<_> = durable
+                .vms_of(&d.disk.id, &controllers)
+                .map(|v| v.vm.clone())
+                .collect();
+            if let Err(e) = durable.require_vm_scan() {
+                uses.used_disks.push((d.disk.name, e.1));
+                continue;
+            }
+            if let Some(map) = pci.as_mut()
+                && !owners.is_empty()
+            {
+                for address in host::disk_controllers(&self.root, &d.disk.name).map_err(unknown)? {
+                    map.entry(address)
+                        .or_default()
+                        .extend(owners.iter().cloned());
+                }
+            }
+            if let Some(map) = usb.as_mut() {
+                if !(matches!(d.role, DiskRole::Empty | DiskRole::PlainData { .. })
+                    || disks::known_encrypted_usb(&durable, &d.disk.id, &controllers, &d.role))
+                    || d.disk.id.starts_with("name-")
+                {
+                    uses.used_disks
+                        .push((d.disk.name, "not available for USB passthrough".into()));
+                    continue;
+                }
+                map.insert(d.disk.name.clone(), owners);
+            }
+            if d.identity_shared || d.role == DiskRole::System {
                 uses.system_disks.push(d.disk.name);
             } else if let Some(why) =
                 storage_use(&d.role, smart.get(&d.disk.id).map(String::as_str), || {
@@ -437,7 +486,13 @@ impl Vms {
                     durable
                         .vm_disks
                         .iter()
-                        .find(|v| v.disks.contains(&d.disk.id))
+                        .find(|v| {
+                            v.disks.contains(&d.disk.id)
+                                || (usb.is_none()
+                                    && v.usb.iter().any(|(key, ids)| {
+                                        ids.contains(&d.disk.id) || controllers.contains(key)
+                                    }))
+                        })
                         .map(|v| format!("given to the VM {}", v.vm))
                         .or_else(|| guard::disk_in_use(&d.disk.name))
                 })
@@ -457,14 +512,18 @@ impl Vms {
     /// PCI devices with the VMs configured to use them, and what the host
     /// needs them for; an error when that cannot be told.
     pub fn pci_devices(&self, configs: &[(VmConfig, VmPaths)]) -> Result<Vec<PciDevice>, Refusal> {
-        let mut devices =
-            host::pci_devices(&self.root, &self.host_uses()?, &PciNames::load(&self.root))
-                .map_err(|e| {
-                    Refusal(
-                        "host-unknown",
-                        format!("cannot tell which devices the server needs: {e}"),
-                    )
-                })?;
+        let mut owners = BTreeMap::new();
+        let mut devices = host::pci_devices(
+            &self.root,
+            &self.host_uses(None, Some(&mut owners))?,
+            &PciNames::load(&self.root),
+        )
+        .map_err(|e| {
+            Refusal(
+                "host-unknown",
+                format!("cannot tell which devices the server needs: {e}"),
+            )
+        })?;
         let sriov_rules = std::fs::read_to_string(
             self.root
                 .join(bootopts::SRIOV_UDEV_RULES.trim_start_matches('/')),
@@ -477,7 +536,10 @@ impl Vms {
                 .iter()
                 .filter(|(c, _)| c.pci.iter().any(|p| p.address == d.address))
                 .map(|(c, _)| c.name.clone())
+                .chain(owners.remove(&d.address).unwrap_or_default())
                 .collect();
+            d.used_by.sort();
+            d.used_by.dedup();
         }
         Ok(devices)
     }
@@ -491,8 +553,7 @@ impl Vms {
         if usb.is_empty() {
             return Ok(());
         }
-        let plugged = host::usb_devices(&self.root);
-        let uses = self.host_uses()?;
+        let plugged = self.usb_devices(&self.configs());
         if let Err(i) = enzimos_server_vms::usb::assign(usb, &plugged) {
             let want = &usb[i];
             return Err(Refusal(
@@ -507,10 +568,16 @@ impl Vms {
             let matcher = enzimos_server_vms::usb::UsbMatcher::from_config(want);
             let matches: Vec<&UsbDevice> = plugged.iter().filter(|d| matcher.matches(d)).collect();
             for d in matches {
-                if let Some(why) = self.usb_host_use(d, &uses) {
+                if let Some(why) = &d.host_use {
                     return Err(Refusal(
                         "passthrough-refused",
                         format!("{} cannot be given to a VM: {why}", want.name),
+                    ));
+                }
+                if let Some(owner) = d.used_by.iter().find(|owner| *owner != vm) {
+                    return Err(Refusal(
+                        "device-busy",
+                        format!("{} is assigned to {owner}", want.name),
                     ));
                 }
                 if let Some(owner) = self.usb_sessions.owner_of(d)
@@ -526,7 +593,12 @@ impl Vms {
         Ok(())
     }
 
-    fn usb_host_use(&self, d: &UsbDevice, uses: &HostUses) -> Option<String> {
+    fn usb_host_use(
+        &self,
+        d: &mut UsbDevice,
+        uses: &HostUses,
+        owners: &BTreeMap<String, Vec<String>>,
+    ) -> Option<String> {
         let carried: Vec<String> = uses
             .uplinks
             .iter()
@@ -538,7 +610,15 @@ impl Vms {
         {
             return Some(format!("it carries the server's network ({iface})"));
         }
-        for disk in host::usb_disks(&self.root, &d.port) {
+        let disks = match host::usb_disks(&self.root, &d.port) {
+            Ok(disks) => disks,
+            Err(e) => return Some(format!("cannot check USB disks: {e}")),
+        };
+        for disk in disks {
+            let Some(vms) = owners.get(&disk) else {
+                return Some(format!("{disk} is not available for USB passthrough"));
+            };
+            d.used_by.extend(vms.iter().cloned());
             let host_disk = uses.system_disks.contains(&disk)
                 || uses.used_disks.iter().any(|(name, _)| *name == disk);
             if let Some(why) = host_disk
@@ -553,9 +633,9 @@ impl Vms {
 
     pub fn usb_devices(&self, configs: &[(VmConfig, VmPaths)]) -> Vec<UsbDevice> {
         let mut devices = host::usb_devices(&self.root);
-        let uses = self.host_uses().unwrap_or_default();
+        let mut owners = BTreeMap::new();
+        let uses = self.host_uses(Some(&mut owners), None);
         for d in &mut devices {
-            d.host_use = self.usb_host_use(d, &uses);
             d.used_by = configs
                 .iter()
                 .filter(|(c, _)| {
@@ -565,6 +645,12 @@ impl Vms {
                 })
                 .map(|(c, _)| c.name.clone())
                 .collect();
+            d.host_use = match &uses {
+                Ok(uses) => self.usb_host_use(d, uses, &owners),
+                Err(e) => Some(e.1.clone()),
+            };
+            d.used_by.sort();
+            d.used_by.dedup();
             d.live_vm = self.usb_sessions.owner_of(d);
         }
         devices

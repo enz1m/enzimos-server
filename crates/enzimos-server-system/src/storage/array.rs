@@ -1089,8 +1089,7 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
         return Err(Refusal("name-taken", name));
     }
     let inventory = inventory::gather(&durable)?;
-    check_import_identities(&disks, &inventory)?;
-    check_import_identities(&parity, &inventory)?;
+    super::unraid::check_adoption(&durable, &inventory, &disks, &parity)?;
     progress("mounting");
     for module in ["xfs", "btrfs", "fuse"] {
         let _ = try_run("modprobe", &[module]);
@@ -1636,6 +1635,29 @@ mod tests {
         let members = member_disks(&pools);
         assert_eq!(members.get("serial-D1").map(String::as_str), Some("tower"));
         assert_eq!(members.get("serial-D9").map(String::as_str), Some("tower"));
-        assert_eq!(largest(&pools[0].array.as_ref().unwrap().disks), 10);
+        let array = pools[0].array.as_ref().unwrap();
+        assert_eq!(largest(&array.disks), 10);
+        let inventory = [serde_json::from_value(json!({
+            "disk": {"name": "none", "id": "serial-D9", "serial": "D9", "model": "",
+                "sizeBytes": 20, "rotational": true, "transport": "", "health": "unknown",
+                "healthNotes": [], "temperatureCelsius": 0, "asleep": false, "slot": null},
+            "role": {"kind": "pool", "pool": "tower"},
+            "byId": "/dev/disk/by-id/ata-D9"
+        }))
+        .unwrap()];
+        let mut state = Durable {
+            pending_vm_pools: Some(["offline".into()].into()),
+            ..Default::default()
+        };
+        for chosen in [None, Some("serial-D9")] {
+            let member = parity_choice(array, &inventory, chosen).unwrap();
+            state.refuse_vm_disk(member).unwrap();
+            state.vm_disks.push(super::super::state::VmDisks {
+                disks: ["serial-D9".into()].into(),
+                ..Default::default()
+            });
+            assert!(state.refuse_vm_disk(member).is_err());
+            state.vm_disks.clear();
+        }
     }
 }

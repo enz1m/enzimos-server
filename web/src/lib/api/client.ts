@@ -307,8 +307,8 @@ export const api = {
   snapshots: (dataset: string) => request<SnapshotWithSize[]>("GET", `/storage/snapshots?dataset=${encodeURIComponent(dataset)}`),
   allSnapshots: () => request<SnapshotWithSize[]>("GET", "/storage/snapshots"),
   plan: (operation: string, params: Record<string, unknown>) => request<Operation>("POST", "/operations", { operation, params }),
-  submit: (id: string, planSha256: string, password?: string) =>
-    request<Operation>("POST", `/operations/${id}/submit`, { planSha256, password }),
+  submit: (id: string, planSha256: string, password?: string, vmPoolWarning?: string) =>
+    request<Operation>("POST", `/operations/${id}/submit`, { planSha256, password, vmPoolWarning }),
   operation: (id: string) => request<Operation>("GET", `/operations/${id}`),
   accounts: () => request<Account[]>("GET", "/accounts"),
   createAccount: (name: string, password: string, role: Role) => request<Account>("POST", "/accounts", { name, password, role }),
@@ -403,8 +403,8 @@ export async function finished(op: Operation, { onprogress, onlost, until }: Fol
 }
 
 /** Runs a reviewed operation and waits for it. A lost reply never runs it twice. */
-export async function runPlanned(op: Operation, { password, ...follow }: Follow & { password?: string } = {}): Promise<Operation> {
-  const submit = () => answered(api.submit(op.id, op.planSha256, password));
+export async function runPlanned(op: Operation, { password, vmPoolWarning, ...follow }: Follow & { password?: string; vmPoolWarning?: string } = {}): Promise<Operation> {
+  const submit = () => answered(api.submit(op.id, op.planSha256, password, vmPoolWarning));
   let current: Operation;
   try {
     current = await submit();

@@ -134,6 +134,11 @@ pub(crate) async fn submit(
     req: OperationSubmit,
 ) -> Result<Operation> {
     let planned = status(state, id.clone()).await?;
+    if let Some(warning) = planned.plan["vmPoolWarning"].as_str()
+        && req.vm_pool_warning.as_deref() != Some(warning)
+    {
+        return Err(Error::bad_request("vm-pool-confirmation", warning));
+    }
     if planned.needs_password {
         if !caller.signed_in.local {
             return Err(Error::password_unavailable());
@@ -197,6 +202,9 @@ pub(crate) async fn run(
             actor: actor.into(),
         })
         .await?;
+    if let Some(warning) = plan["plan"]["vmPoolWarning"].as_str() {
+        return Err(Error::bad_request("vm-pool-confirmation", warning));
+    }
     let record = state
         .system
         .call(Call::Submit {

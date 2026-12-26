@@ -74,6 +74,7 @@
   let stage = $state<Stage>({ kind: "form" });
   let error = $state("");
   let nothing = $state(false);
+  let riskAccepted = $state(false);
   let password = $state("");
   let passwordError = $state("");
   $effect(() => {
@@ -123,6 +124,7 @@
     error = "";
     nothing = false;
     outcome = "";
+    riskAccepted = false;
     stage = { kind: "planning" };
     try {
       if (prepare) req = await prepare();
@@ -146,6 +148,7 @@
   function follow(op: Operation) {
     const ip = (op.operation === "network-change" ? op.plan.ipv4 : undefined) as { address?: string } | undefined;
     return runPlanned(op, {
+      vmPoolWarning: riskAccepted && typeof op.plan.vmPoolWarning === "string" ? op.plan.vmPoolWarning : undefined,
       password: password || undefined,
       onprogress: (step) => (stage = { kind: "running", step }),
       onlost: (lost) => {
@@ -216,6 +219,9 @@
           <p class="error" role="alert">{describe(err)}</p>
         {/snippet}
       </svelte:boundary>
+      {#if typeof stage.op.plan.vmPoolWarning === "string"}
+        <label class="outcome"><input type="checkbox" bind:checked={riskAccepted} /> {stage.op.plan.vmPoolWarning}</label>
+      {/if}
       {#if stage.op.needsPassword && !outcome}<TextField label={t("server-password")} type="password" autocomplete="current-password" bind:value={password} error={passwordError} />{/if}
       {#if invalidated}<p role="alert">Disk ownership changed. Go back and review the disks again.</p>{/if}
     {:else if stage.kind === "running"}
@@ -238,7 +244,7 @@
       {#if outcome}
         <Button variant="primary" onclick={plan}>{t("change-review-again")}</Button>
       {:else}
-        <Button variant={destructive ? "destructive" : "primary"} disabled={invalidated||recorded!==guard||(op.needsPassword&&!password)} onclick={() => run(op)}>{confirmFor?.(op) ?? confirm}</Button>
+        <Button variant={destructive ? "destructive" : "primary"} disabled={(!!op.plan.vmPoolWarning&&!riskAccepted)||invalidated||recorded!==guard||(op.needsPassword&&!password)} onclick={() => run(op)}>{confirmFor?.(op) ?? confirm}</Button>
       {/if}
     {:else if busy}
       <Button disabled>{t("cancel")}</Button>
