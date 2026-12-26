@@ -734,7 +734,7 @@ pub async fn run_jobs(vms: Vms) {
         let v = vms.clone();
         let job = id.clone();
         let backup_vm = match &spec {
-            Spec::Backup { vm, .. } => Some(vm.clone()),
+            Spec::Backup { vm, scheduled, .. } => Some((vm.clone(), *scheduled)),
             Spec::Restore { .. } => None,
         };
         let outcome = tokio::task::spawn_blocking(move || match spec {
@@ -755,12 +755,12 @@ pub async fn run_jobs(vms: Vms) {
             Ok(result) => tracing::info!(id, result, "VM job finished"),
             Err(e) => tracing::warn!(id, %e, "VM job failed"),
         }
-        if let Some(vm) = backup_vm {
+        if let Some((vm, scheduled)) = backup_vm {
             {
                 let mut failed = vms.jobs.failed.lock().expect("jobs");
                 if outcome.is_ok() {
                     failed.remove(&vm);
-                } else {
+                } else if scheduled {
                     failed.insert(vm.clone(), super::now());
                 }
             }
