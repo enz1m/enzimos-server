@@ -989,10 +989,14 @@ fn check_reads(
     }
     let args = ["-rn", "-o", "SOURCE", "--mountpoint", &root];
     let dev = super::linux::command("findmnt", &args)?.trim().to_owned();
-    // The kernel refuses to open a mount for writing that left a log behind.
+    // The kernel refuses to open a mount for writing that left a log behind, or
+    // that was told to leave one, as while a disk was away.
     if super::activation::unreplayed(std::slice::from_ref(&dev)) {
         unmount(&s, pool, area)?;
         finish_saves(&mut s, pool, &layout, area, &dev)?;
+    } else if super::activation::option(&root, "rescue=nologreplay")? {
+        unmount(&s, pool, area)?;
+        s.activate(pool, false)?;
     }
     drop(s);
     read_and_repair(mount, pool, &layout, area, by_owner)?;
