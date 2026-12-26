@@ -4,6 +4,9 @@ use super::*;
 use std::collections::BTreeSet;
 use std::path::Path;
 
+// Rollback reserves a separate, smaller set of deletions.
+const BATCH: usize = 8;
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Record {
     folder: String,

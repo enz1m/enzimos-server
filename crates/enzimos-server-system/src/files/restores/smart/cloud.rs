@@ -121,18 +121,14 @@ impl Writer {
                         job.admit(&out, 0)?;
                         create_dir(&out, &name, 0o770, log)?;
                     }
-                    nix::unistd::fsync(&out).map_err(errno)?;
                 }
             }
             if let Some((file, 0, date)) = &self.pending {
                 file.set_modified(*date).map_err(io)?;
-                file.sync_all().map_err(io)?;
                 self.pending = None;
             }
         }
-        if let Some((file, ..)) = &self.pending {
-            file.sync_all().map_err(io)?;
-        }
+        // Cohort::complete syncs the entire home before the next turn.
         Ok(())
     }
 
@@ -176,13 +172,13 @@ impl smart_file::Target<'_> {
                 Ok(None)
             },
             |turn| {
-                journal.created(turn(Action::Begin)?.ok_or_else(changed)?)?;
+                journal.created(turn(Action::Begin, false)?.ok_or_else(changed)?)?;
                 // Create the top directory even for an empty snapshot.
-                turn(Action::Write(Batch::default()))?;
-                if let Err(e) = download(&mut |batch| turn(Action::Write(batch)).map(drop)) {
+                turn(Action::Write(Batch::default()), false)?;
+                if let Err(e) = download(&mut |batch| turn(Action::Write(batch), false).map(drop)) {
                     return Ok(Err(e));
                 }
-                turn(Action::Publish)?;
+                turn(Action::Publish, true)?;
                 Ok(Ok(()))
             },
         );
@@ -229,7 +225,7 @@ mod tests {
             batch
                 .push(Part::Directory("nested".into()), &mut sink)
                 .unwrap();
-            for i in 0..25 {
+            for i in 0..65 {
                 batch
                     .push(
                         Part::File(format!("nested/{i}"), 0, SystemTime::now()),
@@ -247,7 +243,7 @@ mod tests {
                 .push(Part::Data(vec![9; MAX_PAYLOAD]), &mut sink)
                 .unwrap();
         }
-        assert!(turns >= 4);
+        assert_eq!(turns, 3);
         assert!(writer.publish(&tree, "album", &job).is_err());
         batch.push(Part::Data(vec![8]), &mut |_| panic!()).unwrap();
         writer.apply(&mut tree, &job, batch).unwrap();
@@ -259,7 +255,7 @@ mod tests {
         assert!(writer.publish(&tree, "album", &job).is_err());
         fs::remove_dir(&target).unwrap();
         writer.publish(&tree, "album", &job).unwrap();
-        assert_eq!(fs::read_dir(target.join("nested")).unwrap().count(), 25);
+        assert_eq!(fs::read_dir(target.join("nested")).unwrap().count(), 65);
         let movie = fs::read(target.join("movie")).unwrap();
         assert_eq!(movie.len(), MAX_PAYLOAD + 1);
         assert_eq!(&movie[MAX_PAYLOAD - 1..], &[9, 8]);

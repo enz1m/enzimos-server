@@ -9,8 +9,8 @@ pub(crate) mod cloud;
 use cleanup::Record;
 pub use cleanup::recover_staged_restores;
 
-// Leave room for both metadata and sync operations in the writer's command budget.
-const BATCH: usize = 8;
+// One bounded step or stream part per command reserved by Request::restore.
+const BATCH: usize = 32;
 const DIR: i32 = libc::O_DIRECTORY | libc::O_RDONLY;
 
 pub(super) fn restore(
@@ -40,14 +40,17 @@ pub(super) fn restore(
                 }
                 item.step(&root, job)
             },
-            |turn| loop {
-                job.check()?;
-                match turn(())? {
-                    Progress::Created(ino) => {
-                        journal.created(ino)?;
+            |turn| {
+                let mut publish = false;
+                loop {
+                    job.check()?;
+                    match turn((), publish)? {
+                        Progress::Created(ino) => {
+                            journal.created(ino)?;
+                        }
+                        Progress::More(ready) => publish = ready,
+                        Progress::Published(path) => return Ok(path),
                     }
-                    Progress::More => (),
-                    Progress::Published(path) => return Ok(path),
                 }
             },
         );
@@ -63,7 +66,7 @@ fn changed() -> Refusal {
 
 enum Progress {
     Created(u64),
-    More,
+    More(bool),
     Published(String),
 }
 
@@ -306,7 +309,6 @@ impl Item {
                 Work::Seal(dir, mode) => {
                     let mask = fstat(&dir)?.st_mode & mode & 0o770;
                     nix::sys::stat::fchmod(&dir, Mode::from_bits_truncate(mask)).map_err(errno)?;
-                    nix::unistd::fsync(&dir).map_err(errno)?;
                 }
                 Work::Copy {
                     mut source,
@@ -325,9 +327,6 @@ impl Item {
                     }
                     if left == 0 {
                         keep_date(&source, &output)?;
-                    }
-                    output.sync_all().map_err(io)?;
-                    if left == 0 {
                         job.copied();
                     } else {
                         self.stack.push(Work::Copy {
@@ -343,7 +342,7 @@ impl Item {
             }
         }
         self.ready = self.stack.is_empty();
-        Ok(Progress::More)
+        Ok(Progress::More(self.ready))
     }
 }
 

@@ -43,10 +43,10 @@ impl Target<'_> {
                 file.apply(&dir, &name, data.as_deref(), &self.cancelled)
             },
             |turn| {
-                if let Err(e) = download(&mut |chunk| turn(Some(chunk.to_vec()))) {
+                if let Err(e) = download(&mut |chunk| turn(Some(chunk.to_vec()), false)) {
                     return Ok(Err(e));
                 }
-                turn(None)?;
+                turn(None, true)?;
                 Ok(Ok(()))
             },
         )
@@ -57,7 +57,7 @@ impl Target<'_> {
     pub(super) fn editor<D: Send, R: Send, T>(
         &self,
         mut apply: impl FnMut(OwnedFd, D) -> Result<R, Refusal> + Send,
-        run: impl FnOnce(&mut (dyn FnMut(D) -> Result<R, Refusal> + Send)) -> Result<T, Refusal>,
+        run: impl FnOnce(&mut (dyn FnMut(D, bool) -> Result<R, Refusal> + Send)) -> Result<T, Refusal>,
     ) -> Result<T, Refusal> {
         let who = owner(self.account)?;
         std::thread::scope(|scope| {
@@ -76,23 +76,18 @@ impl Target<'_> {
                     }
                 }
             });
-            let mut turn = move |data: D| {
-                readiness::restore(
-                    self.folder,
-                    self.uid,
-                    self.account,
-                    self.cancelled.clone(),
-                    || {
-                        let (reply, responses) = mpsc::sync_channel(0);
-                        send.send(Request {
-                            root: open_root(self.root)?,
-                            data,
-                            reply,
-                        })
-                        .map_err(|_| stopped())?;
-                        responses.recv().map_err(|_| stopped())?
-                    },
-                )
+            let mut grant = readiness::Restore::new(self.folder, self.uid, self.account)?;
+            let mut turn = move |data: D, publish| {
+                grant.turn(publish, self.cancelled.clone(), || {
+                    let (reply, responses) = mpsc::sync_channel(0);
+                    send.send(Request {
+                        root: open_root(self.root)?,
+                        data,
+                        reply,
+                    })
+                    .map_err(|_| stopped())?;
+                    responses.recv().map_err(|_| stopped())?
+                })
             };
             run(&mut turn)
         })

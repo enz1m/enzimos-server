@@ -26,7 +26,9 @@ fn large_file_uses_bounded_turns_and_never_replaces_a_late_collision() {
     let job = Job::default();
     let mut item = begin("video.mp4", &live, &snapshot, &job);
     for bytes in [MAX_PAYLOAD, 2 * MAX_PAYLOAD, data.len()] {
-        assert!(matches!(item.step(&live, &job).unwrap(), Progress::More));
+        assert!(
+            matches!(item.step(&live, &job).unwrap(), Progress::More(ready) if ready == item.ready)
+        );
         assert_eq!(job.bytes.load(Relaxed), bytes as u64);
         assert!(!dest.path().join("video.mp4").exists());
     }
@@ -56,14 +58,16 @@ fn album_spans_metadata_and_payload_budgets_and_appears_together() {
     while !item.ready {
         let before = job.bytes.load(Relaxed);
         let entries = job.entries.load(Relaxed);
-        assert!(matches!(item.step(&live, &job).unwrap(), Progress::More));
+        assert!(
+            matches!(item.step(&live, &job).unwrap(), Progress::More(ready) if ready == item.ready)
+        );
         assert!(job.bytes.load(Relaxed) - before <= MAX_PAYLOAD as u64);
         assert!(job.entries.load(Relaxed) - entries <= BATCH as u64);
         assert!(!dest.path().join("photos").exists());
         turns += 1;
         assert!(turns < 100);
     }
-    assert!(turns > 8);
+    assert!((2..=8).contains(&turns));
     assert!(matches!(
         item.step(&live, &job).unwrap(),
         Progress::Published(_)
@@ -100,19 +104,15 @@ fn missing_ancestors_are_published_only_with_the_finished_file() {
 }
 
 #[test]
-fn empty_file_sync_failure_stops_publication() {
+fn empty_file_log_sync_failure_stops_publication() {
     let (source, snapshot) = directory();
     let (dest, live) = directory();
     fs::write(source.path().join("blank"), b"").unwrap();
     let job = Job::default();
     let mut item = begin("blank", &live, &snapshot, &job);
-    // A pipe rejects fsync even when the file has no bytes to write.
+    // The creation intent must sync even for an empty file.
     let (_reader, writer) = nix::unistd::pipe().unwrap();
-    item.stack.push(Work::Copy {
-        source: File::open(source.path().join("blank")).unwrap(),
-        output: writer.into(),
-        left: 0,
-    });
+    item.tree.log = Some(writer.into());
     assert!(item.step(&live, &job).is_err());
     assert_eq!(job.files.load(Relaxed), 0);
     assert!(!dest.path().join("blank").exists());

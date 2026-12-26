@@ -2731,6 +2731,10 @@ pub(super) fn protect_exports(pool: &str, detach: bool) -> Result<()> {
 
 pub(crate) fn can_restore(f: &Folder, uid: &str, account: &str) -> bool {
     let Ok(b) = read(&f.id) else { return false };
+    editor(&b, f, uid, account)
+}
+
+fn editor(b: &Binding, f: &Folder, uid: &str, account: &str) -> bool {
     // A snapshot taken meanwhile doesn't end a restore.
     let same = Folder {
         snapshots: f.snapshots.clone(),
@@ -2742,21 +2746,76 @@ pub(crate) fn can_restore(f: &Folder, uid: &str, account: &str) -> bool {
         && super::writers::cohort::Cohort::lookup_home(&b.pool_id, &f.area)
             .is_some_and(|c| c.permits_folder(&f.id))
 }
-pub(crate) fn restore<T>(
-    f: &Folder,
-    uid: &str,
-    account: &str,
-    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    copy: impl FnOnce() -> Result<T>,
-) -> Result<T> {
-    let mount = super::super::inventory::SMART
-        .get()
-        .ok_or_else(|| invalid("Smart storage unavailable"))?;
-    let store = Store::open_wait(mount.clone(), std::time::Duration::from_secs(3))?;
-    let b = read(&f.id)?;
-    b.verify(&f.id)?;
-    require(can_restore(f, uid, account), "editor access required")?;
-    let cohort = super::writers::cohort::Cohort::lookup_home(&b.pool_id, &f.area)
-        .ok_or_else(|| invalid("writer fenced"))?;
-    cohort.restore(&store, &f.id, account, uid, cancelled, copy)
+// Keep the identity, never the global journal lock, across network reads.
+// Cohort::restore checks the live grant, mount and disk errors every turn.
+pub(crate) struct Restore<'a> {
+    folder: &'a Folder,
+    uid: &'a str,
+    account: &'a str,
+    request: super::writers::request::Request,
+    binding: Binding,
+    verified: std::time::Instant,
+}
+
+impl<'a> Restore<'a> {
+    pub(crate) fn new(folder: &'a Folder, uid: &'a str, account: &'a str) -> Result<Self> {
+        let binding = read(&folder.id)?;
+        binding.verify(&folder.id)?;
+        let request = super::writers::request::Request::restore(&folder.id, account)?;
+        Ok(Self {
+            folder,
+            uid,
+            account,
+            request,
+            binding,
+            verified: std::time::Instant::now(),
+        })
+    }
+
+    pub(crate) fn turn<T>(
+        &mut self,
+        publish: bool,
+        cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        copy: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let mount = super::super::inventory::SMART
+            .get()
+            .ok_or_else(|| invalid("Smart storage unavailable"))?;
+        // A scan of unrelated missing pools can outlast one admission wait.
+        // Only retry before dispatch, never replay a write.
+        let start = std::time::Instant::now();
+        let store = loop {
+            require(
+                !cancelled.load(std::sync::atomic::Ordering::Relaxed),
+                "restore cancelled",
+            )?;
+            match Store::open_wait(mount.clone(), Duration::from_secs(3)) {
+                Err(e) if e.1 == super::BUSY && start.elapsed() < Duration::from_secs(60) => {
+                    tracing::debug!("Smart restore waiting for the storage journal");
+                }
+                result => break result?,
+            }
+        };
+        let f = self.folder;
+        let b = read(&f.id)?;
+        require(
+            b.pool_id == self.binding.pool_id && b.mount_id == self.binding.mount_id,
+            "restore mount changed",
+        )?;
+        if publish || self.verified.elapsed() >= Duration::from_secs(5) {
+            b.verify(&f.id)?;
+            require(
+                self.request.matches_account(self.account)?,
+                "share account changed",
+            )?;
+            self.verified = std::time::Instant::now();
+        }
+        require(
+            editor(&b, f, self.uid, self.account),
+            "editor access required",
+        )?;
+        let cohort = super::writers::cohort::Cohort::lookup_home(&b.pool_id, &f.area)
+            .ok_or_else(|| invalid("writer fenced"))?;
+        cohort.restore(&store, &self.request, self.uid, publish, cancelled, copy)
+    }
 }

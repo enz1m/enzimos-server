@@ -149,7 +149,7 @@ impl Request {
 }
 
 impl Request {
-    pub(super) fn restore(folder: &str, account: &str) -> Result<Self> {
+    pub(in super::super) fn restore(folder: &str, account: &str) -> Result<Self> {
         require(
             valid_id(folder) && shares::valid_user(account),
             "invalid restore identity",

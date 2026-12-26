@@ -1398,29 +1398,43 @@ impl Cohort {
     pub(in super::super) fn restore<T>(
         &self,
         store: &Store,
-        folder: &str,
-        account: &str,
+        r: &Request,
         uid: &str,
+        publish: bool,
         cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
         copy: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
-        let r = Request::restore(folder, account)?;
-        let binding = self.authorize(store, &r)?;
+        let folder = &r.folder;
+        if publish {
+            self.check_all(store)?;
+        }
+        let binding = self.authorize(store, r)?;
         require(binding.0 == uid, "share account changed")?;
-        let layout = self.validate(store)?;
-        let charge = super::budget::reserve(&r, Some(0))?;
-        require(
-            super::budget::checked_assess(
-                store,
-                &self.revision.pool,
-                &layout,
-                &self.area,
-                charge,
-                0,
-                &BTreeMap::new(),
-            )? == super::Capacity::Ready,
-            "insufficient restore headroom",
-        )?;
+        let charge = super::budget::reserve(r, Some(0))?;
+        // Spend the same verified headroom as an SMB save. Fall back to the
+        // exact charge when there is too little space to grant credit.
+        if !self.covers(charge) {
+            let layout = self.validate(store)?;
+            let assess = |cost| {
+                super::budget::checked_assess(
+                    store,
+                    &self.revision.pool,
+                    &layout,
+                    &self.area,
+                    cost,
+                    0,
+                    &BTreeMap::new(),
+                )
+            };
+            if assess(Recent::ahead(charge))? == super::Capacity::Ready {
+                self.assessed()?;
+            } else {
+                require(
+                    assess(charge)? == super::Capacity::Ready,
+                    "insufficient restore headroom",
+                )?;
+            }
+        }
         let ticket = {
             let mut gate = self.gate.lock().map_err(|_| invalid("gate unavailable"))?;
             require(
@@ -1438,7 +1452,7 @@ impl Cohort {
             turn
         };
         let copied = copy();
-        let same = self.authorize(store, &r).is_ok_and(|v| v == binding);
+        let same = self.authorize(store, r).is_ok_and(|v| v == binding);
         self.complete(store, ticket, true, || {})?;
         require(same, "restore access changed")?;
         copied
