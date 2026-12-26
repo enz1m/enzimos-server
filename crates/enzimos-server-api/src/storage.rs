@@ -705,7 +705,16 @@ async fn unlock_unraid(
     Client(client): Client,
     Json(req): Json<UnlockRequest>,
 ) -> Result<(axum::http::StatusCode, Json<serde_json::Value>)> {
-    let body = unlock(&state, signed_in.account.name, client, "unraid".into(), req).await?;
+    let target = if req.writable {
+        format!(
+            "unraid:{}:{}",
+            data_encoding::HEXLOWER.encode(&signed_in.token_hash),
+            signed_in.account.name
+        )
+    } else {
+        "unraid".into()
+    };
+    let body = unlock(&state, signed_in.account.name, client, target, req).await?;
     let status = if body.0.get("code").is_some() {
         axum::http::StatusCode::CONFLICT
     } else {

@@ -975,9 +975,12 @@ impl Service {
                 target.trim_start_matches("dataset:"),
                 &passphrase,
             ),
-            None if target == "unraid" => {
+            None if target == "unraid" || target.starts_with("unraid:") => {
                 let _change = crate::apps::backup::CHANGE.blocking_lock();
-                crate::storage::unraid::unlock_candidate(&state, &passphrase, writable)
+                let login = target
+                    .strip_prefix("unraid:")
+                    .and_then(|s| s.split_once(':'));
+                crate::storage::unraid::unlock_candidate(&state, &passphrase, writable, login)
             }
             None => Err(crate::operation::Refusal(
                 "request-invalid",

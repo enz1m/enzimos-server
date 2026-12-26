@@ -112,6 +112,9 @@ impl Provider for CacheAdopt {
         usable(disk)?;
         Ok(json!({
             "candidate": id,
+            "prepId": params["prepId"],
+            "prepActor": params["prepActor"],
+            "prepSession": params["prepSession"],
             "name": name,
             "path": format!("{POOL_ROOT}/{name}"),
             "disks": [import_disk(disk)],
@@ -145,7 +148,7 @@ fn usable(disk: &StorageDisk) -> Result<(String, &str), Refusal> {
     if disk.identity_shared {
         return Err(super::erase::shared_identity(disk));
     }
-    if unlocked != "read-write" {
+    if unlocked != "read-only" {
         return Err(Refusal(
             "locked",
             "unlock the encrypted disks for adoption with the Unraid passphrase first".into(),
@@ -234,6 +237,7 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
         pool_guid: String::new(),
         luks_members: vec![member.clone()],
     };
+    super::unraid::promote(&inventory, &disks, plan)?;
     progress("cache-mount");
     run(
         "mount-failed",

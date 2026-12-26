@@ -682,6 +682,7 @@ pub struct LocalZfsKeyState {
 
 /// Volatile pre-commit secret entry held strictly in locked process RAM (never on disk).
 pub struct PendingSecret {
+    pub(super) unraid: HashMap<String, LockedString>,
     pub recovery_key: LockedString,
     pub passphrase: Option<LockedString>,
     pub admin: String,
@@ -742,7 +743,14 @@ impl PendingSecretStore {
         };
         let key = generate_recovery_key()?;
         let stored_key = LockedString::from_str_secret(&key)?;
-        let prep_id = self.keep(admin, session_id, stored_key, locked_pass, false)?;
+        let prep_id = self.keep(
+            admin,
+            session_id,
+            stored_key,
+            locked_pass,
+            false,
+            HashMap::new(),
+        )?;
         Ok((prep_id, key))
     }
 
@@ -755,7 +763,55 @@ impl PendingSecretStore {
         recovery_key: LockedString,
         passphrase: Option<LockedString>,
     ) -> Result<String, Refusal> {
-        self.keep(admin, session_id, recovery_key, passphrase, true)
+        self.keep(
+            admin,
+            session_id,
+            recovery_key,
+            passphrase,
+            true,
+            HashMap::new(),
+        )
+    }
+
+    // Continue a partial preview only in the same login. Consuming the
+    // preparation (or cancelling the preview) discards all the disk keys.
+    pub(super) fn preview_keys(&self, admin: &str, session: &str) -> HashMap<String, LockedString> {
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        Self::sweep(&mut map);
+        let id = map
+            .iter()
+            .find(|(_, e)| e.admin == admin && e.session_id == session && !e.unraid.is_empty())
+            .map(|(id, _)| id.clone());
+        id.and_then(|id| map.remove(&id))
+            .map(|e| e.unraid)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn hold_preview(
+        &self,
+        admin: &str,
+        session: &str,
+        keys: HashMap<String, LockedString>,
+    ) -> Result<String, Refusal> {
+        let first = keys
+            .values()
+            .next()
+            .ok_or_else(|| Refusal("not-found", "Preview expired.".into()))?;
+        self.keep(
+            admin,
+            session,
+            LockedString::from_str_secret(first)?,
+            None,
+            true,
+            keys,
+        )
+    }
+
+    pub(super) fn cancel_previews(&self) {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, e| e.unraid.is_empty());
     }
 
     fn keep(
@@ -765,6 +821,7 @@ impl PendingSecretStore {
         recovery_key: LockedString,
         passphrase: Option<LockedString>,
         confirmed: bool,
+        unraid: HashMap<String, LockedString>,
     ) -> Result<String, Refusal> {
         let mut id_bytes = [0u8; 16];
         getrandom::fill(&mut id_bytes).map_err(|e| Refusal("internal", format!("prep id: {e}")))?;
@@ -780,6 +837,7 @@ impl PendingSecretStore {
         map.insert(
             prep_id.clone(),
             PendingSecret {
+                unraid,
                 recovery_key,
                 passphrase,
                 admin: admin.to_owned(),

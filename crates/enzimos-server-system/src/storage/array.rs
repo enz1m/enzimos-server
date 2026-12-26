@@ -1003,7 +1003,7 @@ impl Provider for ImportAdopt {
                 ),
             ));
         }
-        if candidate.encrypted && candidate.unlocked != "read-write" {
+        if candidate.encrypted && candidate.unlocked != "read-only" {
             return Err(Refusal(
                 "locked",
                 "unlock the encrypted disks for adoption with the Unraid passphrase first".into(),
@@ -1039,6 +1039,9 @@ impl Provider for ImportAdopt {
             .unwrap_or_default();
         Ok(json!({
             "candidate": id,
+            "prepId": params["prepId"],
+            "prepActor": params["prepActor"],
+            "prepSession": params["prepSession"],
             "name": name,
             "path": format!("{POOL_ROOT}/{name}"),
             "disks": disks,
@@ -1090,6 +1093,7 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
     }
     let inventory = inventory::gather(&durable)?;
     super::unraid::check_adoption(&durable, &inventory, &disks, &parity)?;
+    super::unraid::promote(&inventory, &disks, plan)?;
     progress("mounting");
     for module in ["xfs", "btrfs", "fuse"] {
         let _ = try_run("modprobe", &[module]);
@@ -1414,12 +1418,18 @@ fn ready_for_parity(pool: &ManagedPool) -> Result<(), Refusal> {
             let entries = std::fs::read_dir(&disk.mount)
                 .map_err(|e| Refusal("command-failed", e.to_string()))?;
             for entry in entries {
-                let name = entry.map_err(|e| Refusal("command-failed", e.to_string()))?.file_name();
+                let name = entry
+                    .map_err(|e| Refusal("command-failed", e.to_string()))?
+                    .file_name();
                 if name.as_encoded_bytes().starts_with(b".snapraid.content") {
-                    return Err(Refusal("disk-in-use", format!(
-                        "{} on disk {} is in the way of parity. Keep a copy and move it before trying again.",
-                        name.to_string_lossy(), disk.id
-                    )));
+                    return Err(Refusal(
+                        "disk-in-use",
+                        format!(
+                            "{} on disk {} is in the way of parity. Keep a copy and move it before trying again.",
+                            name.to_string_lossy(),
+                            disk.id
+                        ),
+                    ));
                 }
             }
         }

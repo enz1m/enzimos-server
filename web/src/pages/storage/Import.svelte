@@ -48,12 +48,17 @@
   const importFacts = $derived(chosen ? [{ label: t("pool-name"), value: chosen.name }, { label: t("disks-title"), value: String(chosen.disks.length) }] : []);
   const disk = (id: string) => storage.disks.find((d) => d.disk.id === id);
 
-  // Encrypted Unraid disks are unlocked first: read-only for an import,
-  // read-write for adoption. Then the chosen dialog opens.
+  let prepId = $state<string>();
+  $effect(() => {
+    if (prepId && !adoptOpen && !unlockOpen) {
+      prepId = undefined;
+      void api.lockUnraid().then(() => onchanged()).catch((e) => showToast("error", describe(e)));
+    }
+  });
   let unlockOpen = $state(false);
   let unlockWritable = $state(false);
   function needsUnlock(candidate: ImportCandidate, writable: boolean): boolean {
-    return candidate.encrypted && (writable ? candidate.unlocked !== "read-write" : !candidate.unlocked);
+    return candidate.encrypted && (writable || !candidate.unlocked);
   }
   function startImport(candidate: ImportCandidate) {
     chosen = candidate;
@@ -266,7 +271,7 @@
   done={t(isCache ? "import-cache-adopted" : "import-adopted", { name: adoptName })}
   request={() =>
     chosen && adoptName && !nameError(adoptName) && (!adoptMissing.length || adoptWithout)
-      ? { operation: isCache ? "cache-adopt" : "import-adopt", params: { candidate: chosen.id, name: adoptName, access: [{ user: account, level: "write" }], ...(isCache ? {} : { without: adoptMissing }) } }
+      ? { operation: isCache ? "cache-adopt" : "import-adopt", params: { prepId, candidate: chosen.id, name: adoptName, access: [{ user: account, level: "write" }], ...(isCache ? {} : { without: adoptMissing }) } }
       : null}
   ondone={() => {
     adopted = adoptName;
@@ -316,7 +321,11 @@
   title={t("import-unlock-title", { name: chosen?.name ?? "" })}
   body={t(unlockWritable ? "import-unlock-adopt" : "import-unlock-import")}
   confirm={t("import-unlock")}
-  unlock={(passphrase) => api.unlockUnraid(passphrase, unlockWritable)}
+  unlock={async (passphrase) => {
+    const result = await api.unlockUnraid(passphrase, unlockWritable);
+    prepId = result.prepId;
+    return result;
+  }}
   ondone={unlocked}
 />
 

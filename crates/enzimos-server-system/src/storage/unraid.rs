@@ -389,13 +389,53 @@ fn unlock_one(disk: &StorageDisk, passphrase: &str, want: &str) -> Result<(), Re
     )
 }
 
-/// Unlocks a connected Unraid array's encrypted disks with its passphrase:
-/// read-only for an import, read-write for adoption. Disks unlocked the
-/// other way are locked again first.
+/// Only the confirmed data members may switch to a writable mapping.
+pub(super) fn promote(
+    inventory: &[StorageDisk],
+    data: &[ImportDisk],
+    plan: &Value,
+) -> Result<(), Refusal> {
+    let selected: Vec<_> = encrypted_disks(inventory)
+        .into_iter()
+        .filter(|d| data.iter().any(|m| m.encrypted && m.id == d.disk.id))
+        .collect();
+    if selected.len() != data.iter().filter(|d| d.encrypted).count() {
+        return Err(Refusal("plan-stale", "The encrypted disks changed.".into()));
+    }
+    if selected.is_empty() {
+        return Ok(());
+    }
+    check_names(&selected)?;
+    let part = |key: &str| plan[key].as_str().unwrap_or_default();
+    let secret = super::encryption::PENDING_SECRETS.consume(
+        part("prepId"),
+        part("prepActor"),
+        part("prepSession"),
+    )?;
+    for d in &selected {
+        if mode(d)? != "read-only" || !secret.unraid.contains_key(&d.disk.id) {
+            return Err(Refusal("plan-stale", "Unlock the disks again.".into()));
+        }
+    }
+    for d in &selected {
+        if let Err(e) = unlock_one(d, &secret.unraid[&d.disk.id], "read-write") {
+            for disk in &selected {
+                if mapped(disk).unwrap_or(false) {
+                    let _ = close(&mapper_name(&disk.disk.serial));
+                }
+            }
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// Both previews are read-only. Adoption also previews the cache.
 pub fn unlock_candidate(
     state: &StateFiles,
     passphrase: &str,
     writable: bool,
+    login: Option<(&str, &str)>,
 ) -> Result<Value, Refusal> {
     if state.runtime().imports.iter().any(|i| i.id == "unraid") {
         return Err(Refusal(
@@ -421,19 +461,49 @@ pub fn unlock_candidate(
             "no encrypted Unraid disk is connected".into(),
         ));
     }
-    let want = if writable { "read-write" } else { "read-only" };
+    let want = "read-only";
     // A cache may use another passphrase. Leave successful disks open so
     // retrying with the other passphrase only attempts the remaining disks.
+    use super::encryption::{LockedString, PENDING_SECRETS};
+    let mut keys = login
+        .map(|(session, actor)| PENDING_SECRETS.preview_keys(actor, session))
+        .unwrap_or_default();
+    keys.retain(|id, _| {
+        disks
+            .iter()
+            .any(|d| &d.disk.id == id && mode(d).is_ok_and(|m| m == want))
+    });
     let attempts: Vec<_> = disks
         .iter()
-        .map(|d| unlock_one(d, passphrase, want))
+        .map(|d| {
+            if login.is_some() && mode(d)? == want && !keys.contains_key(&d.disk.id) {
+                test(&format!("{}-part1", d.by_id), passphrase.as_bytes())?;
+            }
+            unlock_one(d, passphrase, want)?;
+            if login.is_some() && !keys.contains_key(&d.disk.id) {
+                keys.insert(
+                    d.disk.id.clone(),
+                    LockedString::from_str_secret(passphrase)?,
+                );
+            }
+            Ok(())
+        })
         .collect();
     let outcomes = disks.into_iter().zip(attempts).map(|(disk, attempt)| {
         let actual = mode(disk);
         let error = attempt.err().or_else(|| actual.as_ref().err().cloned());
         (disk, actual.unwrap_or("unknown"), error)
     });
-    Ok(unlock_report(want, outcomes))
+    let mut report = unlock_report(want, outcomes);
+    if let Some((session, actor)) = login
+        && !keys.is_empty()
+    {
+        let id = PENDING_SECRETS.hold_preview(actor, session, keys)?;
+        if report.get("code").is_none() {
+            report["prepId"] = id.into();
+        }
+    }
+    Ok(report)
 }
 
 fn unlock_report<'a>(
@@ -451,7 +521,7 @@ fn unlock_report<'a>(
         };
         let label = format!("{kind} {}", disk.disk.serial);
         let mut row = json!({"id": disk.disk.id, "mode": actual});
-        if actual == want {
+        if actual == want && error.is_none() {
             messages.push(format!("{label} is open ({actual})."));
         } else {
             let Refusal(code, reason) = error
@@ -499,6 +569,7 @@ pub fn open_others(state: &StateFiles, pool: &str, passphrase: &str) {
 
 /// Locks a connected Unraid array's encrypted disks again.
 pub fn lock_candidate(state: &StateFiles) -> Result<(), Refusal> {
+    super::encryption::PENDING_SECRETS.cancel_previews();
     if state.runtime().imports.iter().any(|i| i.id == "unraid") {
         return Err(Refusal(
             "already-imported",
@@ -611,7 +682,7 @@ mod tests {
         let path = dir.path().join("storage.json");
         std::fs::write(&path, b"{").unwrap();
         let state = StateFiles::new(path, dir.path().join("runtime.json"));
-        let err = unlock_candidate(&state, "", true).unwrap_err();
+        let err = unlock_candidate(&state, "", true, None).unwrap_err();
         assert_eq!(err.0, "state-unreadable");
     }
 

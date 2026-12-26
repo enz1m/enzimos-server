@@ -262,7 +262,7 @@ export const api = {
   prepareRecoveryKey: (password: string, recoveryKey: string) =>
     request<{ recoveryKey: string }>("POST", "/settings/recovery-key/prepare", { password, recoveryKey }),
   replaceRecoveryKey: (lastGroups: string) => request<void>("POST", "/settings/recovery-key/replace", { lastGroups }),
-  unlockUnraid: (passphrase: string, writable: boolean) => request<{ unlocked: string }>("POST", "/storage/unraid/unlock", { passphrase, writable }),
+  unlockUnraid: (passphrase: string, writable: boolean) => request<{ unlocked: string; prepId?: string }>("POST", "/storage/unraid/unlock", { passphrase, writable }),
   unlockDataset: (dataset: string, passphrase: string) => request<{ shares: string[] }>("POST", "/storage/datasets/unlock", { dataset, passphrase }),
   lockUnraid: () => request<void>("POST", "/storage/unraid/lock"),
   unlockPool: (pool: string, passphrase: string) => request<{ health: string }>("POST", `/storage/pools/${encodeURIComponent(pool)}/unlock`, { passphrase }),
