@@ -2565,13 +2565,24 @@ impl Operation {
                 // longer than this waits.
                 let _changing = super::access::Changing::begin(id)?;
                 for c in &live {
-                    require(c.close_admission()?, "writer still executing")?;
+                    require(
+                        c.close_admission()?,
+                        "Someone is still saving files. Wait a moment and try again.",
+                    )?;
                 }
                 drop(s);
                 drop(priority);
                 super::readiness::stop_pool(id)?;
                 (s, priority) = self.take_again()?;
-                super::writers::cohort::Cohort::retire_all(id, &mut s)?;
+                // The md check already waits for clean headers. Retrying here
+                // would keep writers on unrelated pools paused too.
+                super::writers::cohort::Cohort::retire_all(id, &mut s).map_err(|e| {
+                    if self.kind == "smart-pool-disk-rejoin" && super::parity::pending(&e) {
+                        crate::operation::Refusal(e.0, "The disks are still busy. Pause saving, then try rebuilding the copies again.".into())
+                    } else {
+                        e
+                    }
+                })?;
                 closed = self.review(&s, params)?;
                 require(closed["steps"] == plan["steps"], "reviewed plan changed")?;
                 plan = &closed;
