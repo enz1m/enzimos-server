@@ -5,7 +5,7 @@ Documentation=https://github.com/enz1m/enzimos-server
 # did not start, or one cut off) makes it the system again, before any
 # service uses it.
 DefaultDependencies=no
-After=local-fs.target
+After=local-fs.target systemd-tmpfiles-setup.service
 WantsMountsFor=/boot
 Before=sysinit.target shutdown.target
 Conflicts=shutdown.target
