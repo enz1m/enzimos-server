@@ -8067,10 +8067,15 @@ fn guidance(v: &Value) -> Value {
             reconnect.as_str(),
             "If it can't come back, you can continue without it. The pool then leaves that disk out.",
         ),
+        "adjudicate" if absent_disks > 0 => (
+            "A disk of this pool is missing.",
+            "Reconnect it if you can.",
+            "Or continue without it. The pool then leaves that disk out.",
+        ),
         "adjudicate" => (
-            "Member identities need review.",
-            "Take the pool offline and deactivate excluded disks.",
-            "Record the verified set. Excluded copies become stale.",
+            "A disk of this pool was disconnected.",
+            "Review the disks to open the pool again.",
+            "Nothing is erased. Disks that aren't used any more are left out.",
         ),
         "destroy" => (
             "No protection levels remain.",
