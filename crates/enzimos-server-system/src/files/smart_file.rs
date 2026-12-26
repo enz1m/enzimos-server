@@ -32,10 +32,11 @@ struct Request<D, R> {
 impl Target<'_> {
     pub fn restore<E>(
         &self,
+        modified: Option<std::time::SystemTime>,
         download: impl FnOnce(&mut Sink<'_>) -> Result<(), E>,
     ) -> Result<Result<(), E>, Refusal> {
         let (parent, name) = parent_and_name(self.relative)?;
-        let mut file = Pending::default();
+        let mut file = Pending(None, modified);
         self.editor(
             move |root, data: Option<Vec<u8>>| {
                 let dir = open_beneath(&root, &parent, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
@@ -99,7 +100,7 @@ impl Target<'_> {
 }
 
 #[derive(Default)]
-struct Pending(Option<(OwnedFd, File)>);
+struct Pending(Option<(OwnedFd, File)>, Option<std::time::SystemTime>);
 
 pub(super) fn identity(dir: &OwnedFd) -> Result<(u64, u32, u32, u64), Refusal> {
     let st = fs::statx(
@@ -154,6 +155,9 @@ impl Pending {
             file.write_all(chunk).map_err(io)?;
             return file.sync_all().map_err(io);
         }
+        if let Some(date) = self.1 {
+            file.set_modified(date).map_err(io)?;
+        }
         file.sync_all().map_err(io)?;
         if cancelled.load(Relaxed) {
             return Err(refuse("request-invalid", "Restore interrupted"));
@@ -173,13 +177,15 @@ mod tests {
         let dir = open_root(temp.path().to_str().unwrap()).unwrap();
         let path = temp.path().join("video");
         let cancel = AtomicBool::new(false);
-        let mut pending = Pending::default();
+        let date = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1562241600);
+        let mut pending = Pending(None, Some(date));
         pending
             .apply(&dir, "video", Some(&vec![1; MAX_PAYLOAD]), &cancel)
             .unwrap();
         pending.apply(&dir, "video", Some(b"end"), &cancel).unwrap();
         assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
         pending.apply(&dir, "video", None, &cancel).unwrap();
+        assert_eq!(path.metadata().unwrap().modified().unwrap(), date);
         let bytes = std::fs::read(path).unwrap();
         assert!(bytes[..MAX_PAYLOAD].iter().all(|b| *b == 1));
         assert_eq!(&bytes[MAX_PAYLOAD..], b"end");

@@ -1114,7 +1114,7 @@ fn listing(job: &Job, p: &Plan, dir: &Path, snapshot: &str, path: &str) -> Resul
             && directory(child)
             && matches!(v["type"].as_str(), Some("dir" | "file"))
         {
-            rows.push(json!({"path":child,"type":v["type"],"size":v["size"]}));
+            rows.push(json!({"path":child,"type":v["type"],"size":v["size"],"mtime":v["mtime"]}));
         }
     }
     Ok(rows)
@@ -1530,6 +1530,12 @@ fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Val
         let array = source.array.as_ref();
         return restore_folder(job, cmd, &source.path, array, &r.name, inventory);
     }
+    // Older listings can omit the date. Never substitute the time of the backup.
+    let modified = item["mtime"].as_str().and_then(|date| {
+        time::OffsetDateTime::parse(date, &time::format_description::well_known::Rfc3339)
+            .ok()
+            .map(SystemTime::from)
+    });
     let size = item["size"].as_u64().unwrap_or(0);
     job.total.store(size, Relaxed);
     let (source, rel) = if r.destination == "original" {
@@ -1567,7 +1573,7 @@ fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Val
             relative: rel.to_str().ok_or(DEST)?,
             cancelled: job.cancel.clone(),
         };
-        let result = target.restore(|sink| {
+        let result = target.restore(modified, |sink| {
             execute(job, cmd, "restore", Some(Output::Smart(sink)))?;
             job.check()
         });
@@ -1589,6 +1595,9 @@ fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Val
     execute(job, cmd, "restore", Some(Output::File(&mut out)))?;
     if job.bytes.load(Relaxed) != size {
         return Err(FAILED);
+    }
+    if let Some(date) = modified {
+        out.set_modified(date).map_err(|_| DEST)?;
     }
     let fd = out.into();
     safe_fs::own(&fd, info.st_uid, info.st_gid, 0o660).map_err(destination_error)?;
