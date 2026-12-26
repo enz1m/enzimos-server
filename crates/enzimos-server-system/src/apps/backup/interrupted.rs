@@ -324,5 +324,5 @@ pub fn settle_all(apps: &Apps) {
             tracing::warn!(item, %e, "an interrupted restore is not settled yet");
         }
     }
-    super::workloads::resume_paused(apps);
+    super::workloads::resume_paused(apps, None);
 }

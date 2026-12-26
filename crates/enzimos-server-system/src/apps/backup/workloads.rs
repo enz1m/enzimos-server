@@ -129,6 +129,9 @@ impl Paused {
         let dir = Self::dir(apps);
         private_dir(&dir).map_err(reason)?;
         let file = dir.join(format!("{id}.json"));
+        if file.try_exists()? {
+            return Err("The previous app restart is still pending".into());
+        }
         write_private(&file, &serde_json::to_vec(running)?).map_err(reason)?;
         File::open(&dir)?.sync_all()?;
         File::open(&apps.state)?.sync_all()?;
@@ -148,7 +151,7 @@ impl Drop for Paused {
 
 /// Starts the apps that a crash or a power cut left stopped. For a caller that
 /// holds [`super::CHANGE`], so none of them is stopped for a backup right now.
-pub(super) fn resume_paused(apps: &Apps) {
+pub(super) fn resume_paused(apps: &Apps, only: Option<&str>) {
     let notes = fs::read_dir(Paused::dir(apps)).into_iter().flatten();
     for path in notes.flatten().map(|e| e.path()) {
         let Some(id) = path
@@ -157,6 +160,9 @@ pub(super) fn resume_paused(apps: &Apps) {
         else {
             continue;
         };
+        if only.is_some_and(|wanted| wanted != id) {
+            continue;
+        }
         let note = Paused(path.clone());
         let Some((app, _)) = apps.read(id) else {
             if apps.known(id) {
@@ -210,6 +216,13 @@ fn start(apps: &Apps, id: &str, services: &[String]) -> Result<()> {
 }
 
 fn pause(apps: &Apps, id: &str, job: &Job) -> Result<(Vec<String>, Option<Paused>)> {
+    let pending = Paused::dir(apps).join(format!("{id}.json"));
+    if pending.try_exists()? {
+        resume_paused(apps, Some(id));
+        if pending.try_exists()? {
+            return Err("The previous app restart is still pending".into());
+        }
+    }
     let file = apps.compose_file(id);
     let list = runtime::compose(id, &file, &["ps", "--services", "--status", "running"])
         .map_err(|_| "Cannot check app state")?;
