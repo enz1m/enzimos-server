@@ -1399,6 +1399,49 @@ fn taken_or(e: rustix::io::Errno, other: &'static str) -> &'static str {
     }
 }
 
+const RESTORE_STAGE: &str = ".enzimos-restore-";
+
+// Cloud jobs run one at a time. Only the service can put a temporary tree
+// inside its private directory. Pin it before looking below the share.
+fn discard_restore_stages(base: &OwnedFd) -> std::io::Result<()> {
+    let temporary = |name: &OsStr, prefix: &str| {
+        name.to_str()
+            .and_then(|n| n.strip_prefix(prefix))
+            .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+    };
+    let root = format!("/proc/self/fd/{}", base.as_raw_fd());
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if !temporary(&name, RESTORE_STAGE) {
+            continue;
+        }
+        let Ok(dir) = safe_fs::open_dir_beneath(base, Path::new(&name)) else {
+            continue;
+        };
+        let info = fs::fstat(&dir)?;
+        if info.st_uid != rustix::process::geteuid().as_raw() || info.st_mode & 0o777 != 0o700 {
+            continue;
+        }
+        let mut children = std::fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))?;
+        if let Some(child) = children.next().transpose()? {
+            if children.next().is_some()
+                || !temporary(&child.file_name(), ".tmp")
+                || !child.file_type()?.is_dir()
+            {
+                continue;
+            }
+            std::fs::remove_dir_all(child.path())?;
+        }
+        if fs::statat(base, &name, AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|st| st.st_dev == info.st_dev && st.st_ino == info.st_ino)
+        {
+            std::fs::remove_dir(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 fn restore_folder(
     job: &Job,
     cmd: Command,
@@ -1411,12 +1454,13 @@ fn restore_folder(
         return Err(FOLDER_DEST);
     }
     let base = safe_fs::open_dir(root).map_err(|_| FOLDER_DEST)?;
+    discard_restore_stages(&base).map_err(|_| DEST)?;
     vacant(&base, name.as_ref())?;
     let owner = fs::fstat(&base).map_err(|_| DEST)?;
     // Keep the entire tree private until restic exits successfully. Pin the
     // staging directory so renaming it cannot redirect extraction or cleanup.
     let outer = tempfile::Builder::new()
-        .prefix(".enzimos-restore-")
+        .prefix(RESTORE_STAGE)
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir_in(format!("/proc/self/fd/{}", base.as_raw_fd()))
         .map_err(|_| DEST)?
@@ -2219,6 +2263,24 @@ mod tests {
             Reading::end("/proc");
             assert_eq!(copy.join().unwrap(), Err(GAVE_WAY));
         });
+    }
+
+    #[test]
+    fn interrupted_folder_cleanup_stays_in_the_private_stage() {
+        let share = tempfile::tempdir().unwrap();
+        let base = safe_fs::open_dir(share.path()).unwrap();
+        let stage = tempfile::Builder::new()
+            .prefix(RESTORE_STAGE)
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(share.path())
+            .unwrap();
+        let tree = tempfile::tempdir_in(stage.path()).unwrap();
+        let keep = share.path().join(".enzimos-restore-abcdef");
+        std::fs::create_dir(&keep).unwrap();
+        std::fs::write(keep.join("file"), b"keep").unwrap();
+        std::os::unix::fs::symlink(&keep, tree.path().join("link")).unwrap();
+        discard_restore_stages(&base).unwrap();
+        assert!(!stage.path().exists() && keep.join("file").exists());
     }
 
     #[test]
