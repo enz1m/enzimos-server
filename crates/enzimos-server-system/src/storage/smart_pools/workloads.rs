@@ -259,6 +259,23 @@ pub(crate) fn destroyed(name: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// The name of the Smart Pool that has this home, also while its disks are away.
+pub(crate) fn pool_of(name: &str) -> Result<Option<String>> {
+    let Some(mount) = inventory::SMART.get() else {
+        return Ok(None);
+    };
+    let store = Store::review(mount.clone())?;
+    for pool in store.enrolled_pools()? {
+        let layout = super::absence::known_layout(&store.journal, &pool);
+        if let Ok(Some(layout)) = layout
+            && layout.homes().any(|area| alias(&pool, area) == name)
+        {
+            return Ok(Some(layout.name.clone()));
+        }
+    }
+    Ok(None)
+}
+
 /// An unclean process exit loses the in-memory gate. The service stop hook
 /// drains only mounts with both the private Btrfs root and an exact alias.
 pub fn cleanup() -> Result<()> {

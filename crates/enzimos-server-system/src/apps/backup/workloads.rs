@@ -177,8 +177,9 @@ impl Place {
         }
     }
 
-    fn remove(&self, apps: &Apps) -> Result<()> {
-        let gone = if workloads::is_alias(&self.pool) {
+    /// Whether its pool was destroyed or removed, and not only disconnected.
+    fn gone(&self, apps: &Apps) -> Result<bool> {
+        Ok(if workloads::is_alias(&self.pool) {
             workloads::destroyed(&self.pool).map_err(reason)?
         } else {
             let known = |p: &ManagedPool| p.name == self.pool;
@@ -189,8 +190,11 @@ impl Place {
                 .pools
                 .iter()
                 .any(known)
-        };
-        if gone {
+        })
+    }
+
+    fn remove(&self, apps: &Apps) -> Result<()> {
+        if self.gone(apps)? {
             return Ok(());
         }
         apps.storage.require_open(&self.pool).map_err(reason)?;
@@ -209,6 +213,23 @@ impl Moving {
 
     pub(in crate::apps) fn pending(apps: &Apps, id: &str) -> bool {
         Self::file(apps, id).exists()
+    }
+
+    /// The pool with the copy that still has to go, while that pool is not open.
+    pub(in crate::apps) fn waits_for(apps: &Apps, app: &Installed) -> Option<String> {
+        let note: Self = serde_json::from_slice(&fs::read(Self::file(apps, &app.id)).ok()?).ok()?;
+        let unused = if app.dataset == note.from.dataset {
+            note.to
+        } else {
+            note.from
+        };
+        if apps.storage.require_open(&unused.pool).is_ok() || unused.gone(apps).unwrap_or(false) {
+            return None;
+        }
+        if !workloads::is_alias(&unused.pool) {
+            return Some(unused.pool);
+        }
+        workloads::pool_of(&unused.pool).ok().flatten()
     }
 
     /// Saves the note before anything is made at the new place.

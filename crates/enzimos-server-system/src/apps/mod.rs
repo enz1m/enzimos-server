@@ -3731,6 +3731,15 @@ impl Provider for AppMove {
         if to_pool_info.is_some_and(|p| p.kind == PoolKind::Array) {
             return Err(array_refusal());
         }
+        if let Some(pool) = backup::Moving::waits_for(apps, &installed) {
+            return Err(Refusal(
+                "app-storage",
+                format!(
+                    "The last move of {} left a copy on {pool} that still has to be removed. Make sure that {pool} is connected and open, then try again in a few minutes",
+                    installed.name
+                ),
+            ));
+        }
         if backup::Moving::pending(apps, id) {
             return Err(Refusal(
                 "app-storage",
@@ -4825,6 +4834,13 @@ mod tests {
         assert_eq!(move_plan["toDataset"], "nvme/app-uptime-kuma");
         assert_eq!(move_plan["downtimeNotice"], true);
         assert_eq!(move_plan["protectionWarning"], "unprotected");
+        // The earlier copy is on a pool that is away.
+        let mut old = installed.clone();
+        (old.pool, old.dataset) = ("nvme".into(), "nvme/app-uptime-kuma".into());
+        backup::Moving::note(&apps, &old, &installed).unwrap();
+        let again = move_op.plan(&json!({ "id": "uptime-kuma", "pool": "nvme" }));
+        assert!(again.unwrap_err().1.contains("a copy on nvme"));
+        backup::Moving::forget(&apps, "uptime-kuma").unwrap();
         assert_eq!(
             move_protection_warning(Some(PoolLayout::Raidz2), Some(PoolLayout::Mirror)),
             Some("less-protected")
