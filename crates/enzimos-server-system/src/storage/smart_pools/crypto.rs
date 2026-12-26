@@ -256,6 +256,19 @@ impl Keys {
             &self.active
         }
     }
+    fn renew_tpm(&mut self, j: &Journal, pool: &str, key: &LockedKey32) -> Result<()> {
+        // Leave manual-only pools and in-progress key rotations alone.
+        let g = &mut self.active;
+        if self.pending.is_some() || g.sealed.is_none() || g.tpm(pool).is_ok_and(|k| *k == **key) {
+            return Ok(());
+        }
+        g.sealed = Some(b18::seal_zfs_key_tpm(
+            &credential_name(pool, g.number()),
+            key,
+        )?);
+        require(*g.tpm(pool)? == **key, "TPM verification failed")?;
+        self.save(j, pool)
+    }
     fn save(&self, j: &Journal, pool: &str) -> Result<()> {
         j.replace(&path(pool), self)
     }
@@ -893,6 +906,9 @@ impl crate::query::Query for Control {
             if let Err(e) = result {
                 MANUAL.lock().map_err(unavailable)?.remove(pool);
                 return Err(e);
+            }
+            if let Err(e) = keys.renew_tpm(&s.journal, pool, &key) {
+                tracing::warn!(pool, error = %e, "unlocked manually but could not renew automatic unlock");
             }
             super::readiness::refresh_soon(&self.0);
         } else {
