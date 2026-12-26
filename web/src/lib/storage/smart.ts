@@ -391,6 +391,8 @@ export type Decision = {
   needed?: Record<string, string[]>;
   /** The disk that came back and only missed saves. */
   usableAgain?: string | null;
+  /** The disks that were connected last can be brought together. */
+  apart?: boolean;
   offlineReady: boolean;
   affected: string[] | null;
   poolName?: string | null;
@@ -681,7 +683,7 @@ export function allMembersCurrent(p: Pool) {
 }
 /** A disk that came back stays in, although other disks may have newer files. */
 export function keepsReturned(p: Pool) {
-  return Object.keys(p.decision?.needed ?? {}).length > 0 || Boolean(p.decision?.usableAgain);
+  return Object.keys(p.decision?.needed ?? {}).length > 0 || Boolean(p.decision?.usableAgain || p.decision?.apart);
 }
 export function status(raw: unknown): Status {
   const s = raw as Status;
@@ -1153,6 +1155,7 @@ export function actionLabel(kind: string, p: Pool | undefined, t: Text) {
   if (kind === "resume" && p?.job?.kind === "smart-pool-destroy") return t("smart-action-resume-destroy");
   if (kind === "adjudicate" && !ready(p!)) return t(labels.inspect);
   if (kind === "adjudicate" && copiesNewest(p!)) return t("smart-copy-newest");
+  if (kind === "adjudicate" && p?.decision?.apart) return t("smart-bring-together");
   if (kind === "adjudicate" && p?.decision?.usableAgain) return t("smart-use-disk-again");
   if (kind === "adjudicate" && p?.decision) {
     const count = p.decision.verified.length,

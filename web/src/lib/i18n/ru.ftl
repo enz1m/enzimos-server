@@ -3648,6 +3648,7 @@ ui-smart-pool-resume-cache-replacement = Продолжить замену кэ�
 smart-reconnected-hint = Все ожидаемые диски актуальны. Чтобы возобновить доступ, проверьте и подтвердите набор дисков.
 smart-reconnected-review = Проверить и возобновить доступ
 smart-use-disk-again = Снова использовать этот диск
+smart-bring-together = Снова собрать диски вместе
 smart-copy-newest = Скопировать новейшие файлы
 ui-smart-pool-review-surviving-disks = Просмотр оставшихся дисков
 ui-smart-pool-for = для

@@ -2800,6 +2800,11 @@ impl Operation {
                 super::readiness::refresh_soon(&self.mount);
                 return Ok(json!(base));
             }
+            "smart-pool-adjudicate" if s.apart(id)? => {
+                s.agree_to_bring_together(id)?;
+                super::readiness::refresh_soon(&self.mount);
+                return Ok(json!(base));
+            }
             "smart-pool-adjudicate" => {
                 // Only the reviewed survivors participate. Keep the existing
                 // phase authoritative until the new membership is durable.
@@ -6604,6 +6609,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     } else {
         vec![]
     };
+    let stopped_apart = s.stopped_apart(id)?;
     // Before the disks are held open below.
     let waiting = s.waiting(id);
     if let Some(e) = super::news(id, "review", &waiting) {
@@ -6611,7 +6617,8 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     }
     let waiting = waiting
         .unwrap_or_default()
-        .or(only_copy.map(|(_, folders)| Waits::OnlyCopy(folders)));
+        .or(only_copy.map(|(_, folders)| Waits::OnlyCopy(folders)))
+        .or((!stopped_apart.is_empty()).then_some(Waits::Unclear(stopped_apart)));
     let needed = if live { s.needed(id)? } else { BTreeMap::new() };
     let mut older = BTreeMap::new();
     if let Some((_, layout)) = s.without_missing(id)? {
@@ -6641,6 +6648,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
         Waits::Unfinished => json!({"for":"unfinished"}),
     });
     let waiting = copy.or(waiting);
+    let apart = live && s.apart(id)?;
     let mut verified = Vec::new();
     let mut members = Vec::new();
     for m in &head.required {
@@ -6731,7 +6739,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
         .filter(|_| {
             let blocked = |w: &Value| {
                 w["for"] == "oneSsd"
-                    || w["for"] == "unclear"
+                    || w["for"] == "unclear" && !apart
                     || w["for"] == "copy" && w["state"] != "ask"
             };
             !waiting.as_ref().is_some_and(blocked)
@@ -6801,7 +6809,7 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
         .as_ref()
         .is_some_and(|l| l.members.iter().any(|m| m.luks.is_some()));
     Ok(
-        json!({"expected":members,"retired":head.retired,"verified":keep,"review":choice,"waiting":waiting,"again":again,"usableAgain":usable,"needed":needed,"revision":head.revision,"offlineReady":offline,"affected":affected,"poolName":decision_pool_name,"encrypted":decision_encrypted,"folders":decision_folders}),
+        json!({"expected":members,"retired":head.retired,"verified":keep,"review":choice,"waiting":waiting,"again":again,"usableAgain":usable,"apart":apart,"needed":needed,"revision":head.revision,"offlineReady":offline,"affected":affected,"poolName":decision_pool_name,"encrypted":decision_encrypted,"folders":decision_folders}),
     )
 }
 
@@ -7829,6 +7837,12 @@ fn guidance(v: &Value) -> Value {
                 )
             } else if waiting["for"] == "onlyCopy" && !away && !behind.is_empty() {
                 (only_on_it.as_str(), copy_first.as_str(), given_up.as_str())
+            } else if decision["apart"] == true && !away {
+                (
+                    several.as_str(),
+                    "They disconnected one after the other. The server knows which ones were connected last and can bring those back together.",
+                    "The disk that disconnected first is not changed. Nobody can save until the server has read every file on the others. The last few seconds of saves before the first disk disconnected can be missing.",
+                )
             } else if !usable_again.is_empty() && others.iter().all(current) {
                 (
                     missed_saves.as_str(),
@@ -8373,7 +8387,9 @@ impl Query for Status {
                     } else if let Some(job) = super::parity::reshape::pending_job(&s.journal, &id)?
                     {
                         value["reshape"] = super::parity::reshape::status(&id, &layout, &job);
-                    } else if !layout.local.missing.is_empty() || s.only_copy_behind(&id)?.is_some()
+                    } else if !layout.local.missing.is_empty()
+                        || s.only_copy_behind(&id)?.is_some()
+                        || !s.stopped_apart(&id)?.is_empty()
                     {
                         value["decision"] = decision_inventory(&s, &id)?;
                         let mut stopped = super::absence::stopped(&s.journal, &id)?;

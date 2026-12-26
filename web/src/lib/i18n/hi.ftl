@@ -3607,6 +3607,7 @@ ui-smart-pool-resume-cache-replacement = कैश प्रतिस्था�
 smart-reconnected-hint = सभी अपेक्षित डिस्क अद्यतित हैं। फिर से पहुँच पाने के लिए डिस्क की सूची देखें और पुष्टि करें।
 smart-reconnected-review = फिर से पहुँच पाने के लिए समीक्षा करें
 smart-use-disk-again = इस डिस्क का फिर से उपयोग करें
+smart-bring-together = डिस्क को फिर से एक साथ लाएँ
 smart-copy-newest = सबसे नई फ़ाइलें कॉपी करें
 ui-smart-pool-review-surviving-disks = बचे हुए डिस्क की समीक्षा करें
 ui-smart-pool-for = के लिए

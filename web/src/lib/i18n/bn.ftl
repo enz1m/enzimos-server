@@ -3598,6 +3598,7 @@ ui-smart-pool-resume-cache-replacement = ক্যাশ প্রতিস্�
 smart-reconnected-hint = প্রত্যাশিত সব ডিস্ক হালনাগাদ আছে। আবার ব্যবহার শুরু করতে ডিস্কগুলো দেখে নিশ্চিত করুন।
 smart-reconnected-review = আবার ব্যবহার শুরু করতে দেখে নিন
 smart-use-disk-again = এই ডিস্ক আবার ব্যবহার করুন
+smart-bring-together = ডিস্কগুলো আবার একসাথে আনুন
 smart-copy-newest = সবচেয়ে নতুন ফাইলগুলো কপি করুন
 ui-smart-pool-review-surviving-disks = বাকি ডিস্ক পর্যালোচনা করুন
 ui-smart-pool-for = এর জন্য

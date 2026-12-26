@@ -1574,6 +1574,7 @@ pub(super) mod rebuild;
 pub(super) mod reshape;
 pub(super) mod session;
 pub(super) mod span;
+pub(super) mod together;
 
 pub use span::{
     ParityEvacuateJob, ParityEvacuatePhase, ParityExpandJob, ParityExpandPhase, all_tier_md_paths,
@@ -2502,7 +2503,9 @@ fn assemble_parity_set_ex(
             let spare = 1 + usize::from(dual(set));
             let together = |h: &Vec<_>| {
                 all_stopped(h, spare)
-                    || set.extra_tiers.is_empty() && stopped_at_loss(h, spare).is_some()
+                    || set.extra_tiers.is_empty()
+                        && (in_use_at_stop(h, spare).is_some()
+                            || stopped_at_loss(h, spare).is_some())
             };
             if headers.as_ref().is_some_and(together) {
                 session::note_stopped_together(pool, &set.home_id);
@@ -3136,10 +3139,15 @@ pub(super) fn dropped_out(
         let mut settled =
             !changing && matches!(state, ParitySetState::Ready | ParitySetState::Frozen);
         let result = (|| {
-            let mut headers = Vec::new();
-            for (slot, pm) in group.iter().enumerate().filter(|(_, m)| !m.absent.0) {
-                let name = open_closed(pool, set, members, extra, pm)?;
-                opened.push(name.clone());
+            for pm in there(group) {
+                opened.push(open_closed(pool, set, members, extra, pm)?);
+            }
+            if extra.is_none() {
+                together::undo(j, pool, &set.home_id)?;
+            }
+            let (mut headers, mut texts) = (Vec::new(), Vec::new());
+            let slots = group.iter().enumerate().filter(|(_, m)| !m.absent.0);
+            for ((slot, _), name) in slots.zip(&opened) {
                 let text = command("mdadm", &["--examine", &format!("/dev/mapper/{name}")])?;
                 settled &= !text.contains("Recovery Offset") && !text.contains("Reshape");
                 headers.push((
@@ -3149,6 +3157,7 @@ pub(super) fn dropped_out(
                         Some(t) => span::parse_tier_member_examine(&text, t.kind)?,
                     },
                 ));
+                texts.push(text);
             }
             let (md, offset) = extra.map_or((&set.md_uuid, set.data_offset_sectors), |t| {
                 (&t.md_uuid, t.data_offset_sectors)
@@ -3174,8 +3183,20 @@ pub(super) fn dropped_out(
             };
             let stopped = match &at_loss {
                 Some(_) => Some((0..group.len()).collect()),
-                None => in_use_at_stop(&headers, spare(extra)).filter(intact),
+                None => in_use_at_stop(&headers, spare(extra)),
             };
+            let halfway = stopped.as_ref().is_some_and(|slots| !intact(slots));
+            if halfway {
+                // Starting it again would repair from a log before anything
+                // was read.
+                let listed = set.extra_tiers.is_empty()
+                    && headers.iter().all(|(_, m)| m.protected && !m.has_ppl);
+                require(settled && listed, "parity members of different age")?;
+                require(
+                    together::agreed(j, pool, &set.home_id, &texts)?,
+                    together::APART,
+                )?;
+            }
             if let Some(slots) = stopped.filter(|_| settled) {
                 let md_dev = span::tier_md_path(pool, &set.home_id, tier);
                 let names: Vec<String> = slots
@@ -3189,12 +3210,17 @@ pub(super) fn dropped_out(
                     let lost = lost.map(|slot| group[*slot].member_guid.clone());
                     session::note_rejoined(j, pool, &set.home_id, lost.collect())?;
                 }
-                bring_together(
-                    &md_dev,
-                    &names,
-                    &opened.iter().cloned().collect(),
-                    unfinished,
-                )?;
+                let opened: BTreeSet<_> = opened.iter().cloned().collect();
+                if halfway {
+                    // The disk that was lost first can have good copies of what
+                    // comes out wrong.
+                    rebuild::note_forced(j, pool, &set.home_id)?;
+                    together::with_way_back(j, pool, &set.home_id, &names, || {
+                        bring_together(&md_dev, &names, &opened, false)
+                    })?;
+                } else {
+                    bring_together(&md_dev, &names, &opened, unfinished)?;
+                }
                 let older = headers.iter().map(|(slot, _)| *slot);
                 return Ok(older.filter(|slot| !slots.contains(slot)).collect());
             }

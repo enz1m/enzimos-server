@@ -3674,6 +3674,7 @@ ui-smart-pool-resume-cache-replacement = Resume cache replacement
 smart-reconnected-hint = All expected disks are current. Review and confirm the disk set to resume access.
 smart-reconnected-review = Review to resume access
 smart-use-disk-again = Use this disk again
+smart-bring-together = Bring the disks back together
 smart-copy-newest = Copy the newest files
 smart-disk-missing-title =
     { $count ->

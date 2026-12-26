@@ -288,6 +288,27 @@ fn only_older() -> std::sync::MutexGuard<'static, Older> {
     ONLY_OLDER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Disks that only wait for the owner to have them brought together. Each
+/// comparison finds that out anew.
+static ONLY_APART: Mutex<BTreeMap<String, BTreeSet<String>>> = Mutex::new(BTreeMap::new());
+
+fn only_apart() -> std::sync::MutexGuard<'static, BTreeMap<String, BTreeSet<String>>> {
+    ONLY_APART.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Homes that wait for the same, although no disk of the pool is missing.
+static STOPPED_APART: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
+
+pub(super) fn ask_to_bring_together(pool: &str, area: &str, asks: bool) {
+    let mut homes = STOPPED_APART.lock().unwrap_or_else(|e| e.into_inner());
+    let home = (pool.to_owned(), area.to_owned());
+    if asks {
+        homes.insert(home);
+    } else {
+        homes.remove(&home);
+    }
+}
+
 /// Disks that stopped before the others of a parity set, and the homes that
 /// keep them in the pool.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -1575,6 +1596,54 @@ impl Store {
         .then(|| (*m).clone()))
     }
 
+    /// Whether the owner can have disks brought together that disconnected one
+    /// after the other, so that every folder can be read again.
+    pub(super) fn apart(&self, pool: &str) -> Result<bool> {
+        let Some((_, layout)) = self.without_missing(pool)? else {
+            return Ok(!self.stopped_apart(pool)?.is_empty());
+        };
+        let unclear = self.undecided(pool, &layout, &self.returned(pool)?)?;
+        if unclear.is_empty() || self.has_other_job(pool)? {
+            return Ok(false);
+        }
+        let last = only_apart().get(pool).cloned().unwrap_or_default();
+        Ok((unclear.iter()).all(|home| layout.home_readable(home, |m| !last.contains(m))))
+    }
+
+    /// The folders whose disks stopped one after the other while all of them
+    /// stayed connected.
+    pub(super) fn stopped_apart(&self, pool: &str) -> Result<Vec<String>> {
+        let homes = STOPPED_APART
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if !homes.iter().any(|(p, _)| p == pool)
+            || !incident(&self.journal, pool)?.is_empty()
+            || self.has_other_job(pool)?
+        {
+            return Ok(vec![]);
+        }
+        let layout = self.verified_layout(pool)?;
+        Ok(folder_names(&layout, |area| {
+            homes.contains(&(pool.to_owned(), area.to_owned()))
+        }))
+    }
+
+    pub(super) fn agree_to_bring_together(&self, pool: &str) -> Result<()> {
+        let layout = match self.without_missing(pool)? {
+            Some((_, layout)) => layout,
+            None => self.verified_layout(pool)?,
+        };
+        for home in &layout.parity_sets {
+            parity::together::agree(&self.journal, pool, &home.home_id)?;
+        }
+        writers::settled((pool.to_owned(), "without".to_owned()), false);
+        // All of them are compared again.
+        losses().entry(pool.to_owned()).or_default().compared = false;
+        writers::settled((pool.to_owned(), "returned".to_owned()), false);
+        Ok(())
+    }
+
     /// Lost disks that may hold newer files of this home. The record of a Fast
     /// mirror's newest side settles that.
     pub(super) fn unproven(
@@ -2634,6 +2703,7 @@ impl Store {
                 super::disk_move::rejoin(self, job, guid)?;
             }
             let moves = moving.as_ref().map(|job| job.area_uuid.as_str());
+            let mut apart = None;
             let result = homes
                 .iter()
                 .filter(|a| layout.home_uses(a, |m| m == guid) && Some(**a) != moves)
@@ -2648,7 +2718,24 @@ impl Store {
                         &absent,
                         changing,
                     )
+                    .or_else(|e| {
+                        // The owner is asked once for all folders.
+                        if e.1 != parity::together::APART {
+                            return Err(e);
+                        }
+                        apart = Some(e);
+                        Ok(())
+                    })
                 });
+            let result = result.and(apart.map_or(Ok(()), Err));
+            {
+                let mut last = only_apart();
+                let last = last.entry(pool.to_owned()).or_default();
+                match &result {
+                    Err(e) if e.1 == parity::together::APART => last.insert(guid.clone()),
+                    _ => last.remove(guid),
+                };
+            }
             match result {
                 Ok(()) => {
                     same.insert(guid.clone());

@@ -1545,12 +1545,17 @@ impl Store {
                     layout.home_held(&set.fs_uuid),
                 )? {
                     parity_ro_homes.insert(set.home_id.clone(), ro);
+                    super::absence::ask_to_bring_together(pool, &set.fs_uuid, false);
                 }
                 if super::parity::session::take_stopped_together(pool, &set.home_id)
                     && layout.local.missing.is_empty()
                     && !self.has_other_job(pool)?
                 {
-                    match super::absence::bring_together(&self.journal, pool, &layout, set) {
+                    let together =
+                        super::absence::bring_together(&self.journal, pool, &layout, set);
+                    let asks = matches!(&together, Err(e) if e.1 == super::parity::together::APART);
+                    super::absence::ask_to_bring_together(pool, &set.fs_uuid, asks);
+                    match together {
                         Ok(()) => return self.activate_view(pool, rescue, recovered),
                         Err(e) => {
                             tracing::warn!(pool, home = %set.home_id, %e, "disks not brought together");
