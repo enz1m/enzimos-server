@@ -11,4 +11,9 @@ import type { AiUnitAssignment } from "./AiUnitAssignment";
 /**
  * `GET /api/v1/ai/overview`: complete state for the Local AI page.
  */
-export type AiOverview = { available: boolean, enabled: boolean, defaultModel?: string, hardware: AiHardware, defaultDecision: AiBackendDecision, models: Array<AiModelEntry>, units: Array<AiUnitAssignment>, limits: AiLimits, devices: Array<AiDeviceUsage>, lan: AiLanAccess, benchmarks: Array<AiBenchmarkResult>, syncNote?: string, };
+export type AiOverview = { available: boolean, enabled: boolean, defaultModel?: string, hardware: AiHardware, defaultDecision: AiBackendDecision, models: Array<AiModelEntry>, units: Array<AiUnitAssignment>, limits: AiLimits, devices: Array<AiDeviceUsage>, lan: AiLanAccess, benchmarks: Array<AiBenchmarkResult>, 
+/**
+ * Optional status note when a config change is deferred (409 busy) or
+ * saved while the inference service is stopped.
+ */
+syncNote?: string | null, };
