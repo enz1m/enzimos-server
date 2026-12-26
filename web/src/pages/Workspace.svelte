@@ -242,7 +242,7 @@
   {#await pages.pools()}
     <p class="loading" role="status">{t("loading")}</p>
   {:then { default: Pools }}
-    <Pools openShares={onnavigate ? () => onnavigate?.("shares") : undefined} openApps={onnavigate ? () => onnavigate?.("app-store") : undefined} openVms={onnavigate ? () => onnavigate?.("vms") : undefined} {storage} {accounts} {loadStorage} onchanged={refresh} bind:tab={poolTab} preview={poolPreview} openDisk={diskPreview} />
+    <Pools openBackups={onnavigate ? () => onnavigate?.("snapshots") : undefined} openShares={onnavigate ? () => onnavigate?.("shares") : undefined} openApps={onnavigate ? () => onnavigate?.("app-store") : undefined} openVms={onnavigate ? () => onnavigate?.("vms") : undefined} {storage} {accounts} {loadStorage} onchanged={refresh} bind:tab={poolTab} preview={poolPreview} openDisk={diskPreview} />
   {:catch}
     <LoadError />
   {/await}

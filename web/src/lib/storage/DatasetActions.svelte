@@ -6,11 +6,13 @@
   let {
     dataset,
     snapshot,
+    oldest = false,
     zfs,
     onchanged,
   }: {
     dataset: string;
     snapshot?: string;
+    oldest?: boolean;
     zfs: boolean;
     onchanged: () => void;
   } = $props();
@@ -60,9 +62,13 @@
 </script>
 
 <div class="tools">
-  {#each snapshot ? ["clone", "rollback", "snapshot-delete"] : zfs ? ["properties", "delete"] : ["delete"] as item}
-    <Button variant="ghost" onclick={() => start(item)}>{t("ops-" + item)}</Button>
-  {/each}
+  {#if oldest && snapshot}
+    <Button icon="trash-2" onclick={() => start("snapshot-delete")}>{t("smart-full-oldest")}</Button>
+  {:else}
+    {#each snapshot ? ["clone", "rollback", "snapshot-delete"] : zfs ? ["properties", "delete"] : ["delete"] as item}
+      <Button variant="ghost" onclick={() => start(item)}>{t("ops-" + item)}</Button>
+    {/each}
+  {/if}
 </div>
 {#if action}
   <ChangeDialog

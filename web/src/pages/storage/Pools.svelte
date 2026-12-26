@@ -1,6 +1,7 @@
 <script lang="ts">
   import { displayedPoolHealth, eligibleReplacementDisks } from "../../lib/storage/pools";
   import { lastUsed, olderCopy, olderState } from "../../lib/storage/older";
+  import { shareableDataset } from "../../lib/storage/shares";
   import DatasetActions from "../../lib/storage/DatasetActions.svelte";
   import MemberDisks from "../../lib/storage/MemberDisks.svelte";
   import { standingOf, type DiskEntry } from "../../lib/storage/standing";
@@ -50,7 +51,7 @@
   import type { StorageDisk } from "../../lib/api/generated/StorageDisk";
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
   import type { PoolCheck } from "../../lib/api/generated/PoolCheck";
-  import { api, ApiFailure, runPlanned, type BurnIn } from "../../lib/api/client";
+  import { api, ApiFailure, runPlanned, type BurnIn, type SnapshotWithSize } from "../../lib/api/client";
   import { describe, describeOperationError } from "../../lib/errors";
   import { poolAnswers, type Answer } from "../../lib/storage/answer";
   import UnlockDialog from "../../lib/storage/UnlockDialog.svelte";
@@ -81,6 +82,7 @@
     loadStorage,
     onchanged,
     openShares,
+    openBackups,
     openApps,
     openVms,
     tab = $bindable("pools"),
@@ -92,6 +94,7 @@
     loadStorage: typeof api.storage;
     onchanged: () => void;
     openShares?: () => void;
+    openBackups?: () => void;
     openApps?: () => void;
     openVms?: () => void;
     tab?: string;
@@ -921,6 +924,28 @@
 
   // Classic pool inspector derived helpers.
   const classicRebuild = $derived(selectedClassic ? classicRebuildInfo(selectedClassic, t) : null);
+  const fullPool = $derived(
+    selectedClassic && selectedClassic.kind !== "array" && selectedClassic.health === "online" &&
+    selectedClassic.sizeBytes > 0 && Math.round(100 * selectedClassic.usedBytes / selectedClassic.sizeBytes) >= 100
+      ? selectedClassic.name : null,
+  );
+  let snapshots = $state<SnapshotWithSize[]>([]);
+  let snapshotRefresh = $state(0);
+  $effect(() => {
+    snapshots = [];
+    if (!fullPool) return;
+    void snapshotRefresh;
+    let active = true;
+    void api.allSnapshots().then((rows) => {
+      if (active) snapshots = rows.sort((a, b) => a.createdAt - b.createdAt);
+    }).catch(() => {});
+    return () => { active = false; };
+  });
+  const oldest = $derived(snapshots.find((s) =>
+    s.createdAt > 0 && (s.automatic || /^[a-z][a-z0-9_-]{0,31}$/.test(s.name)) && !s.name.startsWith("replica-") && s.dataset !== storage.backups &&
+    shareableDataset(s.dataset) && !s.dataset.includes("/replica-") && s.dataset.split("/").length === 2 &&
+    selectedClassic?.datasets.some((d) => d.name === s.dataset),
+  ));
   const classicSegments = $derived(selectedClassic ? classicCapacitySegments(selectedClassic, t("overview-pool-other")) : []);
   const classicMemberDisks = $derived.by(() => {
     if (!selectedClassic) return [];
@@ -1666,6 +1691,18 @@
               {/if}
             {/if}
           </div>
+        {/if}
+
+        {#if fullPool && oldest}
+          {#key oldest.dataset + "@" + oldest.name}
+            <div class="callout warning">
+              <Icon name="triangle-alert" size={16} />
+              <div class="callout-body"><span>{t("smart-full-snapshots")}</span></div>
+              {#if openBackups}<Button variant="ghost" onclick={openBackups}>{t("overview-next-step-backups-action")}</Button>{/if}
+              <DatasetActions dataset={oldest.dataset} snapshot={oldest.name} oldest zfs={pool.kind === "zfs"}
+                onchanged={() => { snapshotRefresh++; onchanged(); }} />
+            </div>
+          {/key}
         {/if}
 
         <!-- Member Disks Card -->
