@@ -357,6 +357,38 @@ fn mapped(disk: &StorageDisk) -> Result<bool, Refusal> {
     Ok(exists)
 }
 
+fn mode(disk: &StorageDisk) -> Result<&'static str, Refusal> {
+    if !mapped(disk)? {
+        return Ok("locked");
+    }
+    let path = format!("/dev/mapper/{}", mapper_name(&disk.disk.serial));
+    let out = silent::output(None, "blockdev", &["--getro", &path])
+        .filter(|o| o.status.success())
+        .ok_or_else(|| Refusal("disk-changed", path.clone()))?;
+    match out.stdout.trim_ascii() {
+        b"0" => Ok("read-write"),
+        b"1" => Ok("read-only"),
+        _ => Err(Refusal("disk-changed", path)),
+    }
+}
+
+fn unlock_one(disk: &StorageDisk, passphrase: &str, want: &str) -> Result<(), Refusal> {
+    let current = mode(disk)?;
+    if current == want {
+        return Ok(());
+    }
+    let name = mapper_name(&disk.disk.serial);
+    if current != "locked" {
+        close(&name)?;
+    }
+    open(
+        &format!("{}-part1", disk.by_id),
+        &name,
+        passphrase.as_bytes(),
+        want == "read-only",
+    )
+}
+
 /// Unlocks a connected Unraid array's encrypted disks with its passphrase:
 /// read-only for an import, read-write for adoption. Disks unlocked the
 /// other way are locked again first.
@@ -383,52 +415,63 @@ pub fn unlock_candidate(
         durable.refuse_vm_disk(disk)?;
         mapped(disk)?;
     }
-    let has_data = disks.iter().any(|d| !is_cache(d));
     if disks.is_empty() {
         return Err(Refusal(
             "request-invalid",
             "no encrypted Unraid disk is connected".into(),
         ));
     }
-    let want_ro = if writable { b"0" } else { b"1" };
-    let mut opened = Vec::new();
-    let result = disks.into_iter().try_for_each(|disk| {
-        let name = mapper_name(&disk.disk.serial);
-        if mapped(disk)? {
-            let path = format!("/dev/mapper/{name}");
-            let mode = silent::output(None, "blockdev", &["--getro", &path])
-                .filter(|o| o.status.success())
-                .ok_or_else(|| Refusal("disk-changed", path.clone()))?;
-            if mode.stdout.trim_ascii() == want_ro {
-                return Ok(());
-            }
-            close(&name)?;
-        }
-        let partition = format!("{}-part1", disk.by_id);
-        // A timeout can arrive just after the kernel created the mapping.
-        opened.push(disk);
-        match open(&partition, &name, passphrase.as_bytes(), !writable) {
-            Ok(()) => {}
-            Err(e) if is_cache(disk) && has_data && e.0 == "passphrase-refused" => {
-                // A cache can have a different passphrase.
-                tracing::warn!(disk = disk.disk.model, "the cache did not open");
-            }
-            Err(e) => return Err(e),
-        }
-        Ok(())
-    });
-    if let Err(e) = result {
-        for disk in opened {
-            if matches!(mapped(disk), Ok(true))
-                && let Err(error) = close(&mapper_name(&disk.disk.serial))
-            {
-                tracing::error!(%error, "could not roll back Unraid unlock");
-            }
-        }
-        return Err(e);
-    }
     let want = if writable { "read-write" } else { "read-only" };
-    Ok(json!({ "unlocked": want }))
+    // A cache may use another passphrase. Leave successful disks open so
+    // retrying with the other passphrase only attempts the remaining disks.
+    let attempts: Vec<_> = disks
+        .iter()
+        .map(|d| unlock_one(d, passphrase, want))
+        .collect();
+    let outcomes = disks.into_iter().zip(attempts).map(|(disk, attempt)| {
+        let actual = mode(disk);
+        let error = attempt.err().or_else(|| actual.as_ref().err().cloned());
+        (disk, actual.unwrap_or("unknown"), error)
+    });
+    Ok(unlock_report(want, outcomes))
+}
+
+fn unlock_report<'a>(
+    want: &str,
+    outcomes: impl Iterator<Item = (&'a StorageDisk, &'static str, Option<Refusal>)>,
+) -> Value {
+    let mut disks = Vec::new();
+    let mut messages = Vec::new();
+    let mut failure = None;
+    for (disk, actual, error) in outcomes {
+        let kind = if is_cache(disk) {
+            "Cache disk"
+        } else {
+            "Array disk"
+        };
+        let label = format!("{kind} {}", disk.disk.serial);
+        let mut row = json!({"id": disk.disk.id, "mode": actual});
+        if actual == want {
+            messages.push(format!("{label} is open ({actual})."));
+        } else {
+            let Refusal(code, reason) = error
+                .unwrap_or_else(|| Refusal("disk-changed", "Check the disk and try again.".into()));
+            failure.get_or_insert(code);
+            row["code"] = json!(code);
+            if code == "passphrase-refused" && actual == "locked" {
+                messages.push(format!(
+                    "{label} stayed locked. It didn't accept this password."
+                ));
+            } else {
+                messages.push(format!("{label} ({actual}): {reason}"));
+            }
+        }
+        disks.push(row);
+    }
+    match failure {
+        Some(code) => json!({"code": code, "message": messages.join(" "), "disks": disks}),
+        None => json!({"unlocked": want, "disks": disks}),
+    }
 }
 
 /// Opens what else was adopted from another server with the passphrase that
@@ -500,6 +543,44 @@ mod tests {
             identity_shared: false,
             silent: false,
         }
+    }
+
+    #[test]
+    fn a_locked_cache_is_not_reported_as_an_unlocked_array() {
+        let data = disk(
+            "A",
+            "a",
+            DiskRole::UnraidData {
+                filesystem: "xfs".into(),
+                encrypted: true,
+                unlocked: "read-write".into(),
+            },
+        );
+        let cache = disk(
+            "B",
+            "b",
+            DiskRole::UnraidCache {
+                pool: "cache".into(),
+                uuid: String::new(),
+                unlocked: String::new(),
+            },
+        );
+        let report = unlock_report(
+            "read-write",
+            [
+                (&data, "read-write", None),
+                (
+                    &cache,
+                    "locked",
+                    Some(Refusal("passphrase-refused", String::new())),
+                ),
+            ]
+            .into_iter(),
+        );
+        assert!(report.get("unlocked").is_none());
+        assert_eq!(report["code"], "passphrase-refused");
+        assert_eq!(report["disks"][0]["mode"], "read-write");
+        assert_eq!(report["disks"][1]["mode"], "locked");
     }
 
     #[test]

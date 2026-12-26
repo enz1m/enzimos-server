@@ -653,6 +653,10 @@ fn gather_by(
     lsblk: impl FnOnce(&[&str]) -> Option<Vec<Value>>,
     records: impl FnOnce() -> Result<SmartDisks, Refusal>,
 ) -> Result<Vec<StorageDisk>, Refusal> {
+    // Another scan must not see our temporary flash mount in lsblk and
+    // skip the configuration that identifies the encrypted cache.
+    static FLASH_SCAN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let scan = FLASH_SCAN.lock().unwrap_or_else(|e| e.into_inner());
     let disks: Vec<Block> = lsblk(&[
         "--json",
         "--bytes",
@@ -674,11 +678,6 @@ fn gather_by(
         .iter()
         .flat_map(|disk| disk.all().into_iter().map(move |d| (disk, d)))
     {
-        if device.fstype == "zfs_member"
-            && let Some(label) = zfs_label(&disk.name, device)
-        {
-            context.zfs_labels.insert(device.name.clone(), label);
-        }
         if device.fstype == "vfat"
             && device.label == "UNRAID"
             && device.mountpoints.is_empty()
@@ -686,6 +685,17 @@ fn gather_by(
             && let Some(flash) = read_unraid_flash(&device.name)
         {
             context.unraid_flash.insert(device.name.clone(), flash);
+        }
+    }
+    drop(scan);
+    for (disk, device) in disks
+        .iter()
+        .flat_map(|disk| disk.all().into_iter().map(move |d| (disk, d)))
+    {
+        if device.fstype == "zfs_member"
+            && let Some(label) = zfs_label(&disk.name, device)
+        {
+            context.zfs_labels.insert(device.name.clone(), label);
         }
     }
     let open = super::silent::run("zpool", &["list", "-v", "-H", "-P", "-L"]);

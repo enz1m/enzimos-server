@@ -690,7 +690,11 @@ async fn unlock(
             writable: req.writable,
         })
         .await;
-    let outcome = if result.is_ok() { "ok" } else { "refused" };
+    let outcome = if result.as_ref().is_ok_and(|v| v.get("code").is_none()) {
+        "ok"
+    } else {
+        "refused"
+    };
     audit(state, Some(account), "disks-unlock", client, outcome).await;
     Ok(Json(result?))
 }
@@ -700,8 +704,14 @@ async fn unlock_unraid(
     Admin(signed_in): Admin,
     Client(client): Client,
     Json(req): Json<UnlockRequest>,
-) -> Result<Json<serde_json::Value>> {
-    unlock(&state, signed_in.account.name, client, "unraid".into(), req).await
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>)> {
+    let body = unlock(&state, signed_in.account.name, client, "unraid".into(), req).await?;
+    let status = if body.0.get("code").is_some() {
+        axum::http::StatusCode::CONFLICT
+    } else {
+        axum::http::StatusCode::OK
+    };
+    Ok((status, body))
 }
 
 async fn unlock_pool(
