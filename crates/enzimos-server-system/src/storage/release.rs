@@ -186,7 +186,7 @@ fn release(
     let durable = state.durable();
     array::close_unfinished(&durable, &pool);
     if let Err(e) = applied
-        .and_then(|_| keep_content(&pool))
+        .and_then(|_| keep_content(&pool, &lost(&durable, &pool)))
         .and_then(|_| close(&pool))
         .and_then(|_| disable(&pool))
     {
@@ -239,7 +239,7 @@ fn mounts(pool: &ManagedPool) -> Vec<String> {
 
 // Only move an exact copy of our private SnapRAID state. Leave foreign
 // content and partial syncs alone: a future setup will name the conflict.
-fn keep_content(pool: &ManagedPool) -> Result<(), Refusal> {
+fn keep_content(pool: &ManagedPool, lost: &[String]) -> Result<(), Refusal> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
@@ -252,20 +252,15 @@ fn keep_content(pool: &ManagedPool) -> Result<(), Refusal> {
     };
     let fail = |e: std::io::Error| Refusal("command-failed", e.to_string());
     'disk: for d in &a.disks {
-        if try_run(
-            "findmnt",
-            &[
-                "-n",
-                "--source",
-                &array::device(d),
-                "--mountpoint",
-                &d.mount,
-            ],
-        )
-        .is_none()
-        {
+        if lost.contains(&d.id) {
             continue;
         }
+        array::verify_mount(d).map_err(|_| {
+            Refusal("pool-not-mounted", format!(
+                "Unlock and open {} before you stop using it. If disk {} has failed, disconnect it and review the missing disk first.",
+                pool.name, d.id
+            ))
+        })?;
         let path = Path::new(&d.mount).join(".snapraid.content");
         let open = |path: &Path| {
             std::fs::File::options()
@@ -273,11 +268,20 @@ fn keep_content(pool: &ManagedPool) -> Result<(), Refusal> {
                 .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
                 .open(path)
         };
-        let (Ok(mut ours), Ok(mut copy)) = (
-            open(&Path::new(SNAPRAID_STATE).join("snapraid.content")),
-            open(&path),
-        ) else {
-            continue;
+        let mut copy = match open(&path) {
+            Ok(f) => f,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    || e.raw_os_error() == Some(nix::libc::ELOOP) =>
+            {
+                continue;
+            }
+            Err(e) => return Err(fail(e)),
+        };
+        let mut ours = match open(&Path::new(SNAPRAID_STATE).join("snapraid.content")) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(fail(e)),
         };
         let m = copy.metadata().map_err(fail)?;
         if !m.is_file() || m.len() == 0 || m.len() != ours.metadata().map_err(fail)?.len() {

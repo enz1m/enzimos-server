@@ -1460,6 +1460,72 @@ fn ready_for_parity(pool: &ManagedPool) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// Check the live mount, including what is below a LUKS mapping.
+pub(super) fn verify_mount(d: &ArrayDisk) -> Result<(), Refusal> {
+    let partition = super::erase::verify_partition(&format!("{}-part1", d.by_id), &d.by_id, 1)?;
+    let source = device(d);
+    if d.encrypted {
+        super::erase::verify_mapper(&source, &partition)?;
+    }
+    if try_run(
+        "findmnt",
+        &["-rn", "-o", "SOURCE", "--mountpoint", &d.mount],
+    )
+    .and_then(|s| std::fs::canonicalize(s.trim()).ok())
+    .is_some_and(|s| std::fs::canonicalize(&source).is_ok_and(|expected| s == expected))
+    {
+        return Ok(());
+    }
+    Err(Refusal(
+        "disk-changed",
+        format!("{} is not mounted from disk {}.", d.mount, d.id),
+    ))
+}
+
+// A service crash leaves the kernel mount alive. Only stop the exact
+// generated unit for the disk reserved by that interrupted operation.
+fn clear_preview_mount(a: &ArrayConfig, mount: &str) -> Result<(), Refusal> {
+    let busy = || {
+        Refusal(
+            "disk-in-use",
+            format!("Another disk is mounted at {mount}. Unmount it before setting up parity."),
+        )
+    };
+    let present = || {
+        std::fs::read_to_string("/proc/self/mountinfo")
+            .map(|s| {
+                s.lines()
+                    .any(|l| l.split_whitespace().nth(4) == Some(mount))
+            })
+            .map_err(|_| busy())
+    };
+    if !present()? {
+        return Ok(());
+    }
+    let mut d = a
+        .parity_disk
+        .clone()
+        .filter(|d| d.mount.is_empty())
+        .ok_or_else(busy)?;
+    d.mount = mount.into();
+    d.encrypted = encrypted(a);
+    d.mapper = new_mapper(&d.id);
+    let unit = unit_name(mount)?;
+    let text = std::fs::read_to_string(format!("{UNITS}/{unit}")).map_err(|_| busy())?;
+    if text != disk_unit(&device(&d), mount, "xfs", !d.encrypted) {
+        return Err(busy());
+    }
+    verify_mount(&d)?;
+    run("command-failed", "systemctl", &["stop", &unit])?;
+    if present()? {
+        return Err(busy());
+    }
+    if d.encrypted {
+        super::unraid::close(&d.mapper)?;
+    }
+    Ok(())
+}
+
 fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Value, Refusal> {
     let pool = param_str(plan, "pool")?.to_owned();
     let durable = state.durable_checked()?;
@@ -1493,8 +1559,9 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
     }
     let passphrase = held_passphrase(&array, plan)?;
     let block_size = array_block_size(&array.disks)?;
-    progress("erasing");
     let mount = format!("{ARRAY_ROOT}/{pool}/parity");
+    clear_preview_mount(&array, &mount)?;
+    progress("erasing");
     std::fs::create_dir_all(&mount).map_err(|e| Refusal("command-failed", e.to_string()))?;
     let target: super::pools::PlannedDisk = (&planned[0]).into();
     let reviewed = super::erase::reviewed(plan, &target)?;
@@ -1546,6 +1613,7 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
         SNAPRAID_CONF,
         &snapraid_conf(&pool, &mount, &array.disks, block_size),
     )?;
+    verify_mount(&disk)?;
     state.update_durable(|s| {
         if let Some(p) = s.pools.iter_mut().find(|p| p.name == pool)
             && let Some(a) = p.array.as_mut()

@@ -1184,7 +1184,7 @@ fn replace_array(
     write_unit(false)?;
     run("command-failed", "sync", &["-f", "/etc/systemd/system"])?;
     run("mount-failed", "systemctl", &["start", &unit_name])?;
-    if let Err(e) = rebuild_array(state, &pool.name, &slot, &disk, progress) {
+    if let Err(e) = rebuild_array(state, &pool.name, &slot, &disk, array_config, progress) {
         let _ = array::close(&disk.mount);
         if disk.encrypted {
             let _ = super::unraid::close(&disk.mapper);
@@ -1212,8 +1212,14 @@ fn rebuild_array(
     pool: &str,
     slot: &str,
     disk: &ArrayDisk,
+    config: &super::state::ArrayConfig,
     progress: &ProgressFn,
 ) -> Result<(), Refusal> {
+    let verify = || {
+        array::mounted_disks(config)
+            .try_for_each(|d| array::verify_mount(if d.mount == disk.mount { disk } else { d }))
+    };
+    verify()?;
     progress("replace-rebuild");
     let log = format!("/var/lib/enzimos-server-system/snapraid/fix-{slot}.log");
     // Written anew: an old one could speak for a rebuild that never ran.
@@ -1238,6 +1244,7 @@ fn rebuild_array(
     if !lost.is_empty() {
         health::keep_not_restored(state, pool, &lost)?;
     }
+    verify()?;
     array::parity("parity-sync-failed", &["sync"])
 }
 

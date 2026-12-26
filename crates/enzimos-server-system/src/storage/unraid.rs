@@ -417,6 +417,21 @@ pub(super) fn promote(
             return Err(Refusal("plan-stale", "Unlock the disks again.".into()));
         }
     }
+    // After a restart an array gets one password. A cache is adopted separately.
+    let first = &secret.unraid[&selected[0].disk.id];
+    for d in selected.iter().skip(1) {
+        if first.as_bytes() != secret.unraid[&d.disk.id].as_bytes()
+            && let Err(e) = test(&format!("{}-part1", d.by_id), first.as_bytes())
+        {
+            if e.0 != "passphrase-refused" {
+                return Err(e);
+            }
+            return Err(Refusal(
+                "passphrase-refused",
+                "These disks use different passwords. Set one password that opens every array disk before taking them over. The cache can use a different password.".into(),
+            ));
+        }
+    }
     for d in &selected {
         if let Err(e) = unlock_one(d, &secret.unraid[&d.disk.id], "read-write") {
             for disk in &selected {

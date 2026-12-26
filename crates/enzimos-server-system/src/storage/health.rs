@@ -668,7 +668,7 @@ fn unmounted(pool: &ManagedPool) -> Option<String> {
                 .iter()
                 .filter(|_| array.parity_mode == "snapraid"),
         )
-        .find(|d| try_run("findmnt", &["-n", "--mountpoint", &d.mount]).is_none())
+        .find(|d| super::array::verify_mount(d).is_err())
         .map(|d| d.id.strip_prefix("serial-").unwrap_or(&d.id).to_owned())
 }
 

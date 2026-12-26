@@ -88,7 +88,7 @@ pub enum Call {
     },
     UnlockDisks {
         target: String,
-        passphrase: String,
+        passphrase: Private<zeroize::Zeroizing<String>>,
         writable: bool,
     },
     LockDisks {
@@ -568,7 +568,7 @@ impl SystemClient for BusSystem {
                     target,
                     passphrase,
                     writable,
-                } => proxy.unlock_disks(&target, &passphrase, writable).await,
+                } => proxy.unlock_disks(&target, &passphrase.0, writable).await,
                 Call::LockDisks { target } => {
                     proxy.lock_disks(&target).await.map(|()| "null".to_owned())
                 }

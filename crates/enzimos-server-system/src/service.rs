@@ -961,6 +961,7 @@ impl Service {
         passphrase: String,
         writable: bool,
     ) -> Result<String, Error> {
+        let passphrase = zeroize::Zeroizing::new(passphrase);
         self.check_caller(&header, connection).await?;
         let state = self
             .storage

@@ -662,7 +662,7 @@ async fn restore_encrypted_replica(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UnlockRequest {
-    passphrase: String,
+    passphrase: zeroize::Zeroizing<String>,
     /// For an Unraid array: unlock for adoption rather than a read-only
     /// import.
     #[serde(default)]
@@ -686,7 +686,7 @@ async fn unlock(
         .system
         .call(Call::UnlockDisks {
             target,
-            passphrase: req.passphrase,
+            passphrase: crate::system::Private(req.passphrase),
             writable: req.writable,
         })
         .await;
@@ -750,7 +750,7 @@ async fn unlock_pool(
 #[derive(Deserialize)]
 struct DatasetUnlockRequest {
     dataset: String,
-    passphrase: String,
+    passphrase: zeroize::Zeroizing<String>,
 }
 
 /// Unlocks an encrypted dataset of an imported ZFS pool with its passphrase
