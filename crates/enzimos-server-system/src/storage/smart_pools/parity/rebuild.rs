@@ -573,7 +573,7 @@ pub(in super::super) fn may_be_damaged(j: &Journal, pool: &str, set: &ParitySet)
     Ok(dirty || marked || forced(j, pool, &set.home_id)?)
 }
 
-pub(super) fn is_dirty(pool: &str, home: &str) -> bool {
+pub(in super::super) fn is_dirty(pool: &str, home: &str) -> bool {
     (DIRTY.lock()).is_ok_and(|h| h.contains(&(pool.to_owned(), home.to_owned())))
 }
 
@@ -999,8 +999,14 @@ pub(in super::super) fn forget_unbegun(
 pub(in super::super) const OLDER: &str = "One of the connected disks has older files. Connect the missing disk, or shut the server down, take out the disk that failed first and start again.";
 
 /// Nobody goes on with a disk that the others saved without. One that was lost
-/// when the set stopped missed nothing.
-pub(in super::super) fn admit_returned(pool: &str, next: &Layout, set: &ParitySet) -> Result<()> {
+/// when the set stopped missed nothing. A disk that is left out may be the only
+/// one that knows.
+pub(in super::super) fn admit_returned(
+    pool: &str,
+    next: &Layout,
+    set: &ParitySet,
+    left_out: bool,
+) -> Result<()> {
     if set.state != ParitySetState::Ready {
         return Ok(());
     }
@@ -1010,8 +1016,14 @@ pub(in super::super) fn admit_returned(pool: &str, next: &Layout, set: &ParitySe
         }
         let spare = 1 + usize::from(tier.kind.is_none() && dual(set));
         let found = headers(pool, next, set, &tier)?;
-        let heads: Vec<_> = found.into_iter().map(|(_, head)| head).collect();
+        let heads: Vec<_> = found.iter().map(|(_, head)| head.clone()).collect();
         require(!super::outdated(&heads, spare), OLDER)?;
+        if left_out && super::unproven(&found, spare) {
+            let folders = next.folder_names(&set.fs_uuid);
+            return Err(invalid(format!(
+                "The newest files of {folders} can be on the missing disk. Connect it again. Nothing was changed. If it is broken, shut the server down, take out the disk that came back and start again. You can then continue without both, but {folders} stays closed.",
+            )));
+        }
     }
     Ok(())
 }

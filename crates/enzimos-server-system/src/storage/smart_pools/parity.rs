@@ -443,6 +443,15 @@ fn stopped_at_loss(headers: &[(usize, MemberExamine)], spare: usize) -> Option<B
     .then_some(lost)
 }
 
+/// Whether one of these members can have missed saves that only a disk that is
+/// not there knows about.
+fn unproven(headers: &[(usize, MemberExamine)], spare: usize) -> bool {
+    let slots = current(headers.iter().map(|(_, m)| m));
+    slots.is_none_or(|slots| slots.len() != headers.len())
+        && in_use_at_stop(headers, spare).is_none()
+        && stopped_at_loss(headers, spare).is_none()
+}
+
 /// Whether too many disks were gone at once and all of them are back.
 fn all_stopped(headers: &[(usize, MemberExamine)], spare: usize) -> bool {
     in_use_at_stop(headers, spare)
@@ -4135,10 +4144,20 @@ Consistency Policy : ppl
         assert!(!super::all_stopped(&headers(&first_older), 1));
         assert!(!super::all_stopped(&headers(&two_at_once[1..]), 1));
         // The one that was lost last is not back.
-        assert_eq!(
-            at_stop(&[first_older[0], first_older[2], first_older[3]]),
-            None
-        );
+        let last_away = [first_older[0], first_older[2], first_older[3]];
+        assert_eq!(at_stop(&last_away), None);
+        let unproven = |states| super::unproven(&headers(states), 1);
+        assert!(unproven(&last_away) && !outdated(&last_away));
+        assert!(!unproven(&first_older) && !unproven(&two_at_once));
+        // All are back, but one went away while md recorded the loss of another.
+        // No disk that is left out can know more.
+        let all_back = [
+            (0, 8, "AAAA"),
+            (1, 9, "AAAA"),
+            (2, 12, "..AA"),
+            (3, 12, "..AA"),
+        ];
+        assert!(unproven(&all_back));
     }
 
     #[test]

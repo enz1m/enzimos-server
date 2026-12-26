@@ -7973,7 +7973,7 @@ fn guidance(v: &Value) -> Value {
                 (
                     older.as_str(),
                     "Check its cable and power first. Once it is back, the newest files are used by themselves.",
-                    "If you continue without it, you go on with the older files. Until then, nothing on the disks is changed.",
+                    "If you continue without it, you go on with the older files. If the server can't open them without it, it says so and changes nothing. Until then, nothing on the disks is changed.",
                 )
             } else if waiting["for"] == "cutOff" && !away && !behind.is_empty() {
                 (

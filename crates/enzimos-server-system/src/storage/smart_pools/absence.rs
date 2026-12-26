@@ -1978,6 +1978,7 @@ impl Store {
             let back = |m: &Member| back_ids.contains(&m.records_guid);
             let mut again = BTreeMap::<String, Vec<String>>::new();
             for set in &layout.parity_sets {
+                let left_out = gone.iter().any(|m| set.has_member(m));
                 if !layout.filling(&set.fs_uuid)
                     && (layout.members.iter()).any(|m| back(m) && set.has_member(&m.records_guid))
                 {
@@ -1985,12 +1986,10 @@ impl Store {
                         Some(disk) => {
                             again.entry(disk).or_default().push(set.home_id.clone());
                         }
-                        None => parity::rebuild::admit_returned(pool, layout, set)?,
+                        None => parity::rebuild::admit_returned(pool, layout, set, left_out)?,
                     }
                 }
-                if gone.iter().any(|m| set.has_member(m))
-                    && !parity::session::goes_on(&self.journal, pool, set)
-                {
+                if left_out && !parity::session::goes_on(&self.journal, pool, set) {
                     parity::rebuild::admit_loss(pool, layout, set)?;
                 }
             }

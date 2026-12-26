@@ -811,7 +811,14 @@ pub(super) fn needed_from(
             });
             let unreadable =
                 l.home_uses(&f.area, |g| g == guid) && !l.home_readable(&f.area, |g| l.lost(g));
-            if newest || only_cache || unreadable {
+            let mut sets = l.parity_sets.iter().filter(|p| p.fs_uuid == f.area);
+            let closed = sets.try_fold(false, |closed, p| {
+                // A set that was cut off in a save only waits for a new disk.
+                let waits = super::parity::rebuild::is_dirty(pool, &p.home_id);
+                let needed = p.has_member(guid) && !waits;
+                Ok(closed || needed && !super::parity::opened(pool, p)?)
+            })?;
+            if newest || only_cache || unreadable || closed {
                 return Ok(Some(f.name.clone()));
             }
         }
