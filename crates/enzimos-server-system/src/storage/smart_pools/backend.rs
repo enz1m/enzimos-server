@@ -5815,6 +5815,7 @@ impl Operation {
         {
             let layout = serde_json::from_value(plan["layout"].clone()).map_err(invalid)?;
             let people = Self::requested(&s, pool(params)?, &layout, params)?;
+            super::readiness::just_verified(people.users.clone())?;
             drop(s);
             drop(priority);
             if plan["replacesWaiting"].is_null() {

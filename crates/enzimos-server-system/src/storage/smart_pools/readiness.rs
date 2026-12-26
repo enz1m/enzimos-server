@@ -1880,10 +1880,8 @@ fn pool_shares(pool: &str) -> Result<BTreeSet<String>> {
         .collect())
 }
 
-/// Publish the shares each pool's recorded grants call for. Storage is let go
-/// between pools so that writes to one never wait for the others.
-/// The accounts of the last refresh. Held during a refresh, so that none runs
-/// with accounts that have been changed since.
+/// Enabled share accounts by ID, from the last refresh and from the access
+/// changes planned since then.
 static CURRENT: std::sync::RwLock<BTreeMap<String, String>> =
     std::sync::RwLock::new(BTreeMap::new());
 
@@ -1897,6 +1895,23 @@ pub(super) fn check_enabled(users: &BTreeMap<String, String>) -> Result<()> {
     )
 }
 
+/// The API looks people up in the account store when a change is planned. A
+/// new account can get a folder before the next refresh names it.
+pub(super) fn just_verified(users: BTreeMap<String, String>) -> Result<()> {
+    CURRENT.write().map_err(unavailable)?.extend(users);
+    Ok(())
+}
+
+#[test]
+fn a_new_account_can_get_a_folder_before_the_next_refresh() {
+    let new = BTreeMap::from([(super::nonce().unwrap(), "new".to_owned())]);
+    assert!(check_enabled(&new).is_err());
+    just_verified(new.clone()).unwrap();
+    check_enabled(&new).unwrap();
+}
+
+/// The accounts of the last refresh. Held during a refresh, so that none runs
+/// with accounts that have been changed since.
 static ENABLED: std::sync::Mutex<Option<BTreeMap<String, String>>> = std::sync::Mutex::new(None);
 
 /// Refresh the shares now, in the background, instead of at the next regular
@@ -1928,9 +1943,11 @@ pub(super) fn refresh_soon(mount: &super::IntentMount) {
     }
 }
 
+/// Publish the shares each pool's recorded grants call for. Storage is let go
+/// between pools so that writes to one never wait for the others.
 pub fn refresh_shares(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Result<()> {
-    let mut last = ENABLED.lock().unwrap_or_else(|e| e.into_inner());
     *CURRENT.write().map_err(unavailable)? = enabled.clone();
+    let mut last = ENABLED.lock().unwrap_or_else(|e| e.into_inner());
     *last = Some(enabled.clone());
     refresh(mount, enabled)
 }
