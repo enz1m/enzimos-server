@@ -1530,6 +1530,8 @@ impl Store {
         let affected: Vec<&str> = layout
             .homes()
             .filter(|home| layout.home_uses(home, |m| lost.contains(m)))
+            // No answer brings this one back, so the others don't wait for it.
+            .filter(|home| !layout.home_given_up(home))
             .collect();
         // Nothing may be given up as long as one of them could be needed.
         let unsure = folder_names(layout, |area| {
@@ -1706,7 +1708,7 @@ impl Store {
             .cloned()
             .collect();
         let mut areas = BTreeSet::new();
-        for home in layout.homes() {
+        for home in layout.homes().filter(|h| !layout.home_given_up(h)) {
             if !self.unproven(pool, layout, home, lost)?.is_empty() {
                 areas.insert(home);
             }
@@ -2087,7 +2089,7 @@ impl Store {
     ) -> Result<BTreeSet<String>> {
         let mut found: BTreeSet<String> = layout
             .homes()
-            .filter(|home| undecided(layout, known, home))
+            .filter(|home| undecided(layout, known, home) && !layout.home_given_up(home))
             .map(str::to_owned)
             .collect();
         for fm in &layout.fast_mirrors {
@@ -2119,7 +2121,9 @@ impl Store {
             layout.local.missing.contains(g) || layout.retired.iter().any(|r| r.records_guid == g)
         };
         // Storage without a folder is nothing to keep a disk for.
-        let stored: BTreeSet<&str> = layout.folders.iter().map(|f| f.area.as_str()).collect();
+        let mut stored: BTreeSet<&str> = layout.folders.iter().map(|f| f.area.as_str()).collect();
+        // No disk brings these back. Their parts stay on it all the same.
+        stored.retain(|home| !layout.home_given_up(home));
         let undecided = self.undecided(pool, &layout, &known)?;
         // Older copies are the first to go.
         back.sort_by_key(|m| known.get(&m.records_guid) != Some(&Returned::Different));
@@ -2177,6 +2181,7 @@ impl Store {
             let left = self.left_with(pool, &layout, &lost)?;
             let folders = folder_names(&layout, |area| {
                 layout.home_uses(area, |m| m == g)
+                    && !layout.home_given_up(area)
                     && !left.home_readable(area, |m| lost.contains(m) || retired(m))
             });
             if !folders.is_empty() {
@@ -2881,6 +2886,7 @@ pub(super) fn only_copies(layout: &Layout, disk: &str) -> BTreeSet<(String, bool
     let lost = |m: &str| m == disk || layout.lost(m);
     let needed =
         |home: &str| layout.home_uses(home, |m| m == disk) && !layout.home_readable(home, lost);
+    let needed = |home: &str| needed(home) && !layout.home_given_up(home);
     let folders = layout.folders.iter().filter(|f| needed(&f.area));
     folders
         .map(|f| (f.name.clone(), f.retained_until.is_some()))

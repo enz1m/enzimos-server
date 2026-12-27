@@ -790,7 +790,8 @@ impl Operation {
                     && returned_disk(s, &self.state, id, &layout)
                         .unwrap_or_default()
                         .is_some_and(|disk| params["disk"] == disk);
-                if self.kind == "smart-pool-disk-add" && (mirror || returned) {
+                let closed = choice["closed"] == true;
+                if self.kind == "smart-pool-disk-add" && (mirror || returned || closed) {
                     require(
                         !super::pool_busy(id)
                             && !s.has_other_job(id)?
@@ -820,6 +821,7 @@ impl Operation {
                                     .as_array()
                                     .is_some_and(|ids| ids.contains(&params["disk"]))
                             || returned && choice["action"] != "repairing"
+                            || closed
                     }
                     "smart-pool-disk-replace" | "smart-pool-disk-rejoin" => {
                         choice["action"]
@@ -6902,6 +6904,7 @@ fn disks_needed(pool: &str, l: &super::Layout) -> Result<(usize, usize)> {
 pub(super) fn before_repair(l: &super::Layout, lost: &String) -> Option<&'static str> {
     if l.fast_mirrors
         .iter()
+        .filter(|f| !l.home_given_up(&f.fs_uuid))
         .any(|f| f.ssd_side.contains(lost) || f.hdd_side.contains(lost))
     {
         return Some("Repair the Fast mirror first, then the other folders on the lost disk.");
@@ -7026,6 +7029,42 @@ fn is_same_disk(a: &PlannedDisk, b: &PlannedDisk) -> bool {
     a.id == b.id && a.serial == b.serial && !a.serial.is_empty()
 }
 
+/// Folders that lost too many disks, with the disks that had their parts.
+fn given_up_folders(l: &super::Layout) -> Vec<[String; 2]> {
+    let homes: BTreeSet<&str> = l.homes().filter(|home| l.home_given_up(home)).collect();
+    let mut all = Vec::new();
+    for home in homes {
+        let names = l.folders.iter().filter(|f| f.area == home);
+        let names = names.map(|f| match f.retained_until {
+            Some(_) => format!("“{}” (deleted)", f.name),
+            None => format!("“{}”", f.name),
+        });
+        let mut folders = names.collect::<Vec<_>>().join(", ");
+        if folders.is_empty() {
+            folders = "A part of this pool without folders".into();
+        }
+        let gone = l.retired.iter().map(|m| m.records_guid.as_str());
+        let gone = gone.filter(|id| l.home_uses(home, |m| m == *id));
+        all.push([folders, l.disk_names(gone)]);
+    }
+    all
+}
+
+/// Says which folders no repair brings back, whatever else has to be done.
+fn tell_given_up(item: &Value, recovery: &mut Value) {
+    let told = item["repair"]["closed"] == true || item["repair"]["action"] == "discard-fast";
+    let Some(reason) = recovery["reason"].as_str().filter(|_| !told) else {
+        return;
+    };
+    let all = item["givenUp"].as_array().into_iter().flatten();
+    let all = all.filter_map(|f| {
+        let (folders, disks) = (f[0].as_str()?, f[1].as_str()?);
+        Some(format!(" {folders} can't be repaired with a new disk, because more of its disks are gone than it can do without: {disks}. It stays closed, and its other parts stay on the disks."))
+    });
+    let reason = reason.to_owned() + &all.collect::<String>();
+    recovery["reason"] = json!(reason);
+}
+
 fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -> Result<Value> {
     use super::parity::rebuild;
     if s.fast_mirror_fills(pool)?
@@ -7034,6 +7073,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
         return Ok(json!({"action":"repairing"}));
     }
     let mut empty = None;
+    let mut kept = None;
     for a in l.areas.iter().filter(|a| super::discard::is_lost(l, a)) {
         match super::discard::empty(s, pool, l, a) {
             Some(why) => empty = empty.or(Some((a, why))),
@@ -7053,7 +7093,9 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
                     let reason = format!(
                         "{disks} is connected again. The pool goes on without it, but it may still have the files of {folders}. To give these files up for good, take the disk out. This page then offers to remove the folders."
                     );
-                    return Ok(json!({"action":"inspect","reason":reason}));
+                    // The other folders can be repaired meanwhile.
+                    kept = kept.or(Some(json!({"action":"inspect","reason":reason})));
+                    continue;
                 }
                 let gone = a.legs.iter().map(String::as_str);
                 let gone = gone.filter(|id| l.retired.iter().any(|m| m.records_guid == *id));
@@ -7066,7 +7108,11 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
     }
     if let Some((a, why)) = empty {
         // Removing it closes the folders, so a mirror gets its new disk first.
-        let mirror = (l.fast_mirrors.iter()).any(|f| {
+        let mut mirrors = l
+            .fast_mirrors
+            .iter()
+            .filter(|f| !l.home_given_up(&f.fs_uuid));
+        let mirror = mirrors.any(|f| {
             a.legs
                 .iter()
                 .any(|id| l.lost(id) && (f.ssd_side.contains(id) || f.hdd_side.contains(id)))
@@ -7082,13 +7128,20 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
         );
     }
     let mut lost = l.retired.iter().filter(|m| {
-        l.areas.iter().any(|a| a.legs.contains(&m.records_guid))
+        l.areas
+            .iter()
+            .any(|a| a.legs.contains(&m.records_guid) && !l.home_given_up(&a.fs_uuid))
             || !rebuild::affected(l, &m.records_guid).is_empty()
     });
     // A folder that can't be saved must not keep the others from their repair.
     let repairable = |m: &&super::Member| rebuild::refusal(l, &m.records_guid).is_none();
     let Some(m) = lost.clone().find(repairable).or_else(|| lost.next()) else {
-        return Ok(Value::Null);
+        let closed = l.homes().any(|home| l.home_given_up(home));
+        let mut others = l.homes().filter(|home| !l.home_given_up(home));
+        let whole = !others.any(|home| l.home_degraded(home));
+        return Ok(kept
+            .or_else(|| closed.then(|| json!({"action":"inspect","closed":true,"whole":whole})))
+            .unwrap_or_default());
     };
     let inspect = |reason: &str| Ok(json!({"action":"inspect","reason":reason}));
     if m.disk.serial.is_empty() {
@@ -7214,6 +7267,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
     }
     let single = l.areas.iter().any(|a| {
         a.legs.contains(&m.records_guid)
+            && !l.home_given_up(&a.fs_uuid)
             && a.legs
                 .iter()
                 .filter(|id| l.retired.iter().any(|d| d.records_guid == **id))
@@ -7239,6 +7293,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
             .filter(|f| f.retained_until.is_none())
             .filter(|f| {
                 l.areas.iter().any(|a| a.fs_uuid == f.area && a.legs.contains(&m.records_guid))
+                    && !l.home_given_up(&f.area)
                     || parity.iter().any(|set| set.fs_uuid == f.area)
             })
             .map(|f| &f.name)
@@ -7885,6 +7940,18 @@ fn guidance(v: &Value) -> Value {
         "{} stopped working, so the pool goes on without it.",
         v["repair"]["stopped"].as_str().unwrap_or_default()
     );
+    let too_many = v["givenUp"].as_array().into_iter().flatten();
+    let too_many: Vec<_> = too_many
+        .map(|f| {
+            let text = |i: usize| f[i].as_str().unwrap_or_default();
+            format!(
+                "{} can't be opened any more, because more of its disks are gone than it can do without: {}.",
+                text(0),
+                text(1)
+            )
+        })
+        .collect();
+    let too_many = too_many.join(" ");
     let only = &v["repair"]["onlyReadable"];
     let only_part = |key: &str| only[key].as_str().unwrap_or_default();
     let only_reason = format!(
@@ -8311,6 +8378,15 @@ fn guidance(v: &Value) -> Value {
             "Check the files. If everything is fine, the folder can be edited again.",
             "The folder can't be opened at the start of the check. Nothing is erased.",
         ),
+        "inspect" if v["repair"]["closed"] == true => (
+            too_many.as_str(),
+            "Its parts stay on the disks that are left, and nothing of it is erased. Keep the old disks if you may still need these files.",
+            if v["repair"]["whole"] == true {
+                "The other folders have all their disks. You can still add a disk."
+            } else {
+                "Another folder isn't fully protected at the moment. You can still add a disk."
+            },
+        ),
         "inspect" if v["repair"].is_object() => (
             "Repair is paused.",
             v["repair"]["reason"]
@@ -8693,6 +8769,7 @@ impl Query for Status {
                         value["oldDisk"] =
                             json!(returned_disk(&s, &self.1, &id, &layout).unwrap_or_default());
                     }
+                    value["givenUp"] = json!(given_up_folders(&layout));
                     value["audit"] = json!(s.recent_scan(&id, &layout, crate::storage::now()));
                 }
                 Ok(value)
@@ -8714,6 +8791,9 @@ impl Query for Status {
                 status
             });
             item["recovery"] = guidance(&item);
+            let mut recovery = item["recovery"].take();
+            tell_given_up(&item, &mut recovery);
+            item["recovery"] = recovery;
             if let Err(e) = tell_stopped(&s, &id, &mut item["recovery"]) {
                 tracing::warn!(pool = id, %e, "stopped disks not named");
             }

@@ -197,13 +197,6 @@ fn by_cache(j: &Journal, pool: &str, layout: &Layout) -> Result<BTreeSet<String>
     Ok(homes)
 }
 
-/// Whether the disks that the owner gave up had files of this home that no
-/// other disk has. No check can help it.
-pub(super) fn given_up(layout: &Layout, area: &str) -> bool {
-    let retired = |m: &str| layout.retired.iter().any(|r| r.records_guid == m);
-    layout.home_readable(area, |_| false) && !layout.home_readable(area, retired)
-}
-
 #[test]
 fn a_home_whose_only_disk_was_given_up_waits_for_no_check() {
     let (_dir, s, pool, mut l, _d, _f) = super::tests::setup();
@@ -238,9 +231,9 @@ fn a_stopped_home_counts_as_reopened_until_it_is_opened_for_saving() {
 pub(super) fn waits_for_owner(j: &Journal, pool: &str, layout: &Layout) -> Result<bool> {
     let by_cache = by_cache(j, pool, layout)?;
     let mut errors = file_system_errors(j, pool)?;
-    errors.retain(|area| !given_up(layout, area));
+    errors.retain(|area| !layout.home_given_up(area));
     let mut reported = reported(j, pool)?;
-    reported.retain(|area, _| !given_up(layout, area));
+    reported.retain(|area, _| !layout.home_given_up(area));
     Ok(!errors.is_subset(&by_cache) || reported.values().any(|t| *t > 0))
 }
 

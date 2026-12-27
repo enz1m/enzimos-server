@@ -678,7 +678,7 @@ fn check_everything(
         note(problems, &layout, area, result);
     };
     let mut done = BTreeSet::new();
-    let given_up = |area: &str| super::damage::given_up(&layout, area);
+    let given_up = |area: &str| layout.home_given_up(area);
     for area in layout.local.damaged.iter().filter(|a| !given_up(a)) {
         let checked = check_damaged(mount, pool, area, by_owner);
         if !matches!(checked, Ok(false)) {

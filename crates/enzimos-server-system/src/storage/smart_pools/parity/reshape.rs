@@ -1073,11 +1073,12 @@ pub(super) fn remove_incoming_slice(
     layout: &Layout,
     disk: &Member,
     set: &ParitySet,
+    tier: u32,
     added: Option<&ParityMember>,
     progress: Option<&ZeroProofProgress>,
 ) -> Result<()> {
     let ids = BTreeSet::from([disk.records_guid.clone()]);
-    let lv = parity_lv_name(&set.home_id);
+    let lv = span::tier_lv_name(&set.home_id, tier);
     let binding = added
         .map(|m| (&m.lv_uuid, &m.dm_uuid))
         .or_else(|| progress.map(|p| (&p.lv_uuid, &p.dm_uuid)));
@@ -1092,7 +1093,7 @@ pub(super) fn remove_incoming_slice(
         .into_iter()
         .collect();
     let rows = guard::inventory_job_lvs(pool, &layout.members, &ids, &lv, None, &known)?;
-    let name = dm_name(pool, &disk.records_guid, &set.home_id);
+    let name = span::tier_dm_name(pool, &disk.records_guid, &set.home_id, tier);
     if rows.is_empty() {
         return require(
             !Path::new(&format!("/dev/mapper/{name}"))
@@ -1109,22 +1110,26 @@ pub(super) fn remove_incoming_slice(
                 .any(|p| p.members.iter().any(|m| m.lv_uuid == rows[0].lv_uuid)),
         "ambiguous incoming volume",
     )?;
+    let tag = match tier {
+        0 => format!("enz_pc_{}", set.home_id),
+        _ => span::tier_lv_tag(&set.home_id, tier),
+    };
     let plan = guard::validate_lv_removal_batch(
         pool,
         &layout.members,
         &ids,
         &lv,
-        Some(&format!("enz_pc_{}", set.home_id)),
+        Some(&tag),
         &known,
         &rows,
         Some(layout),
         None,
     )?;
-    guard::close_unfinished_format(&parity_lv_path(pool, disk, &set.home_id))?;
+    guard::close_unfinished_format(&span::tier_lv_path(pool, disk, &set.home_id, tier))?;
     guard::verified_dm_close(
         &name,
         binding.map(|(_, dm)| dm.as_str()),
-        Some(&parity_lv_path(pool, disk, &set.home_id)),
+        Some(&span::tier_lv_path(pool, disk, &set.home_id, tier)),
     )?;
     guard::execute_validated_lv_removals(&layout.members, &plan)?;
     require(
@@ -1143,7 +1148,7 @@ pub(super) fn prepare_slice(
     progress: Option<ZeroProofProgress>,
     save: &mut dyn FnMut(Option<&ZeroProofProgress>) -> Result<()>,
 ) -> Result<ParityMember> {
-    let clear = || remove_incoming_slice(pool, layout, disk, set, None, None);
+    let clear = || remove_incoming_slice(pool, layout, disk, set, 0, None, None);
     let prove = |progress, save: &mut dyn FnMut(Option<&ZeroProofProgress>) -> Result<()>| {
         provision_and_prove_member(
             pool,
@@ -1419,6 +1424,7 @@ fn remove_incoming(pool: &str, layout: &Layout, job: &Job) -> Result<()> {
         layout,
         disk,
         &job.before,
+        0,
         job.added.as_ref(),
         job.progress.as_ref(),
     )
@@ -1729,6 +1735,43 @@ pub(super) mod tests {
         l.parity_sets[0].policy.recipe = Recipe::Parity { p: 1 };
         l.retired.push(lost[1].clone());
         assert!(l.home_closed(&home));
+    }
+
+    #[test]
+    fn a_repair_leaves_out_only_a_folder_that_lost_too_many_disks() {
+        use super::super::rebuild;
+        let mut l = fixture(8);
+        let id = |n| sp::tests::member(n).records_guid;
+        let set = |home: &str, disks: [usize; 3]| {
+            let mut set = fixture(8).parity_sets.remove(0);
+            set.home_id = home.into();
+            set.fs_uuid = home.into();
+            for (m, n) in set.members.iter_mut().zip(disks) {
+                m.member_guid = id(n);
+            }
+            set
+        };
+        l.members = (1..=6).map(sp::tests::member).collect();
+        l.parity_sets = vec![set("lost", [1, 2, 3]), set("other", [1, 4, 5])];
+        l.retired = l.members.drain(..1).collect();
+        assert_eq!(rebuild::affected(&l, &id(1)).len(), 2);
+        l.retired.push(l.members.remove(0));
+
+        let homes: Vec<_> = rebuild::affected(&l, &id(1))
+            .iter()
+            .map(|s| &*s.home_id)
+            .collect();
+        assert_eq!(homes, ["other"]);
+        assert!(rebuild::refusal(&l, &id(1)).is_none());
+        assert!(rebuild::affected(&l, &id(2)).is_empty());
+        let mut request =
+            serde_json::json!({"member":id(1),"target":id(6),"confirm":l.retired[0].disk.serial});
+        assert!(sp::topology::plan(&l, &request, "smart-pool-disk-replace").is_ok());
+        // The last part of the lost folder never leaves the pool.
+        request["member"] = id(3).into();
+        request["confirm"] = l.members[0].disk.serial.clone().into();
+        let refused = sp::topology::plan(&l, &request, "smart-pool-disk-remove").unwrap_err();
+        assert!(refused.1.contains("Parity folder"));
     }
 
     #[test]

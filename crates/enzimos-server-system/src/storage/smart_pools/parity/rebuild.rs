@@ -466,6 +466,27 @@ impl Job {
             !slices(set, &self.source).is_empty()
         }
     }
+    /// The next set that gets a new part. One that lost too many disks can't. If
+    /// its old part should be filled again, it still stays on the list, because
+    /// nothing else says that the part is old.
+    fn next<'a>(&self, l: &'a Layout) -> Option<&'a ParitySet> {
+        let can = |set: &ParitySet| self.in_place() || !l.home_given_up(&set.fs_uuid);
+        l.parity_sets.iter().find(|set| self.fills(set) && can(set))
+    }
+    /// Whether this set lost too many disks during its repair. If the new part is
+    /// `full`, it can still take the place of the one on the lost disk.
+    fn lets_go(
+        &self,
+        l: &Layout,
+        set: &ParitySet,
+        full: impl FnOnce() -> Result<bool>,
+    ) -> Result<bool> {
+        if self.in_place() || !l.home_given_up(&set.fs_uuid) {
+            return Ok(false);
+        }
+        let gone = |m: &str| m != self.source && l.retired.iter().any(|r| r.records_guid == m);
+        Ok(!l.home_complete(&set.fs_uuid, gone) || !full()?)
+    }
     fn needs_review(&self) -> bool {
         self.home.as_ref().is_some_and(|h| h.found && !h.accepted)
     }
@@ -552,10 +573,12 @@ pub(in super::super) fn slices(set: &ParitySet, disk: &str) -> Vec<(u32, u64)> {
         .collect()
 }
 
+/// The sets with a part on this disk that can be made again. One that lost too
+/// many disks stays as it is.
 pub(in super::super) fn affected<'a>(l: &'a Layout, disk: &str) -> Vec<&'a ParitySet> {
     l.parity_sets
         .iter()
-        .filter(|s| !slices(s, disk).is_empty())
+        .filter(|s| !slices(s, disk).is_empty() && !l.home_given_up(&s.fs_uuid))
         .collect()
 }
 
@@ -1021,11 +1044,12 @@ impl Repair<'_> {
                 // The copies outside the parity storage come first.
                 return Ok(());
             }
+            if self.let_go(&mut job, &layout)? {
+                continue;
+            }
             let home = match &job.home {
                 Some(h) => Some(h.id.clone()),
-                None => (layout.parity_sets.iter())
-                    .find(|set| job.fills(set))
-                    .map(|s| s.home_id.clone()),
+                None => job.next(&layout).map(|s| s.home_id.clone()),
             };
             let Some(home) = home else {
                 return self.clear(&s);
@@ -1177,6 +1201,56 @@ impl Repair<'_> {
             && !super::super::pool_check::areas_with_problems(&s.journal, self.pool)?
                 .contains(&set.fs_uuid)
             && session::healthy_open(&s.journal, self.pool, set)?)
+    }
+
+    /// Leaves the current folder as it is if it lost too many disks meanwhile, so
+    /// that the others get their turn. Only its unfinished new part is removed:
+    /// everything in there was computed from the disks that had the folder.
+    fn let_go(&self, job: &mut Job, layout: &Layout) -> Result<bool> {
+        let Some(home) = &job.home else {
+            return Ok(false);
+        };
+        let Some(set) = layout.parity_sets.iter().find(|p| p.home_id == home.id) else {
+            return Ok(false);
+        };
+        if !job.lets_go(layout, set, || self.full(job, layout, set))? {
+            return Ok(false);
+        }
+        tracing::warn!(pool = self.pool, home = %set.home_id, "a folder lost too many disks during its repair");
+        self.stop(set, &job.target)?;
+        if !home.committed && !self.full(job, layout, set)? {
+            let disk = (layout.members.iter())
+                .find(|m| m.records_guid == job.target)
+                .ok_or_else(|| invalid("the new disk is missing"))?;
+            // Nobody may look for a part that is already gone.
+            self.home(job)?.slices.clear();
+            job.save(&self.journal, self.pool)?;
+            for (tier, _) in slices(set, &job.source) {
+                reshape::remove_incoming_slice(self.pool, layout, disk, set, tier, None, None)?;
+            }
+        }
+        job.home = None;
+        job.save(&self.journal, self.pool)?;
+        Ok(true)
+    }
+
+    /// Whether the new part of this set is complete, as md recorded it.
+    fn full(&self, job: &Job, layout: &Layout, set: &ParitySet) -> Result<bool> {
+        for (tier, _) in slices(set, &job.source) {
+            let slice = job.home.as_ref().and_then(|h| h.slices.get(&tier));
+            let Some(new) = slice.and_then(|s| s.added.as_ref()) else {
+                return Ok(false);
+            };
+            let dev = open(self.pool, layout, set, tier, new)?;
+            if blank_header(&dev)? {
+                return Ok(false);
+            }
+            let head = command("mdadm", &["--examine", &dev])?;
+            if head.contains("Device Role : spare") || head.contains("Recovery Offset") {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn clear(&self, s: &Store) -> Result<()> {
@@ -2456,6 +2530,65 @@ mod tests {
         assert!(job.unattended() && job.holds("h"));
         job.home.as_mut().unwrap().broken = true;
         assert!(job.resume(&j, "p").is_err());
+    }
+
+    /// Home x is on disks 1 to 3 and home y on 1, 4 and 5. Disk 6 is new.
+    fn two_homes() -> (Layout, impl Fn(usize) -> String) {
+        use super::super::super as sp;
+        let fixture = || super::super::reshape::tests::fixture(8);
+        let id = |n| sp::tests::member(n).records_guid;
+        let mut l = fixture();
+        l.members = (1..=6).map(sp::tests::member).collect();
+        l.parity_sets.clear();
+        for (home, disks) in [("x", [1, 2, 3]), ("y", [1, 4, 5])] {
+            let mut set = fixture().parity_sets.remove(0);
+            (set.home_id, set.fs_uuid) = (home.into(), home.into());
+            for (m, n) in set.members.iter_mut().zip(disks) {
+                m.member_guid = id(n);
+            }
+            l.parity_sets.push(set);
+        }
+        (l, id)
+    }
+
+    fn job(source: String, target: String, again: &[&str]) -> Job {
+        Job {
+            source,
+            target,
+            digest: String::new(),
+            accept_damage: false,
+            home: None,
+            failed: None,
+            again: again.iter().map(|h| h.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_folder_that_loses_a_second_disk_during_its_repair_makes_way() {
+        let (mut l, id) = two_homes();
+        let job = job(id(1), id(6), &[]);
+        l.retired = vec![l.members.remove(0)];
+        let x = l.parity_sets[0].clone();
+        assert_eq!(job.next(&l).unwrap().home_id, "x");
+        assert!(!job.lets_go(&l, &x, || Ok(false)).unwrap());
+        l.retired.push(l.members.remove(0));
+        assert!(job.lets_go(&l, &x, || Ok(false)).unwrap());
+        assert!(!job.lets_go(&l, &x, || Ok(true)).unwrap());
+        assert_eq!(job.next(&l).unwrap().home_id, "y");
+        // With a third disk gone, the new part alone is not enough.
+        l.retired.push(l.members.remove(0));
+        assert!(job.lets_go(&l, &x, || Ok(true)).unwrap());
+    }
+
+    #[test]
+    fn an_old_part_stays_on_record_until_it_is_filled_again() {
+        let (mut l, id) = two_homes();
+        let job = job(id(1), id(1), &["x"]);
+        l.local.filling.insert("x".into(), id(1));
+        l.retired = vec![l.members.remove(1)];
+        assert!(l.home_given_up("x"));
+        assert_eq!(job.next(&l).unwrap().home_id, "x");
+        assert!(!job.lets_go(&l, &l.parity_sets[0], || Ok(false)).unwrap());
     }
 
     #[test]

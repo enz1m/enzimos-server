@@ -437,7 +437,7 @@ export type Pool = {
   planSha256?: string;
   job?: { id: string; kind: string; name: string; members?: Member[]; folders?: [string, string][]; planSha256?: string; goBack?: object };
   provision?: { action: string; confirm: string; revision?: Revision };
-  repair?: { action: string; unreliable?: boolean; checkAfterMirror?: boolean; area?: string; empty?: boolean; unreadable?: boolean; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; returned?: string | null; stopped?: string | null; mayBeDamaged?: boolean; offline?: string[]; needed?: [number, number] | null };
+  repair?: { action: string; closed?: boolean; unreliable?: boolean; checkAfterMirror?: boolean; area?: string; empty?: boolean; unreadable?: boolean; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; returned?: string | null; stopped?: string | null; mayBeDamaged?: boolean; offline?: string[]; needed?: [number, number] | null };
   recovery: {
     action: string;
     pool: string;
@@ -495,13 +495,14 @@ export const folderWritable = (p: Pool, kind: string, area: string) =>
     !p.job &&
     !p.decision &&
     (["add", "replace", "rejoin", "scrub"].includes(p.recovery.action) ||
-      (p.recovery.action === "inspect" && p.repair?.checkAfterMirror === true)) &&
+      (p.recovery.action === "inspect" && (p.repair?.checkAfterMirror === true || p.repair?.closed === true))) &&
     (kind === "share" || (kind === "snapshot" && p.inventory?.degradedHomes?.includes(area) === false)));
 const awaitsRepair = (p: Pool) => p.recordState === "enrolled" && !p.job && !p.decision && !p.rebuild;
 /** A Fast mirror lost a disk. Only a disk that is in the pool can replace it. */
 export const mirrorWaits = (p: Pool) =>
   awaitsRepair(p) && Boolean(p.inventory?.fastMirrorStatus?.some((m) => m.nextAction === "replace-side"));
-export const takesDisk = (p: Pool) => mirrorWaits(p) || (awaitsRepair(p) && !!oldDisk(p));
+/** A pool that needs a repair still takes a disk for its mirror, or its own old disk. One where only a lost folder is left takes any. */
+export const takesDisk = (p: Pool) => mirrorWaits(p) || (awaitsRepair(p) && (!!oldDisk(p) || p.repair?.closed === true));
 export const partlyAffected = (p: Pool) =>
   p.recordState === "enrolled" &&
   !p.job &&

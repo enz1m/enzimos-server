@@ -895,7 +895,7 @@
       : [],
   );
   const mirrorLeads = $derived(joined.length > 0 && mirrorWaits(pool) && ["none", "inspect"].includes(action));
-  const oldDiskWaits = $derived(action !== "add" && !mirrorLeads && !!oldDisk(pool) && takesDisk(pool));
+  const oldDiskWaits = $derived(action !== "add" && !mirrorLeads && (!!oldDisk(pool) || !!pool.repair?.closed) && takesDisk(pool));
   const mirrorReady = $derived(mirrorLeads ? joined.find(spareFor) : undefined);
   const diskAway = $derived(joined.length > 0 || Boolean(pool.decision?.expected.some((e) => e.state === "missing")));
   const unsaved = $derived(
@@ -920,7 +920,7 @@
     const label = (d: (typeof gone.disks)[number]) => [driveName(d, t), driveTag(d, everyone, t)].filter(Boolean).join(" ");
     const disks = { count: goneCount, disks: firstOf([...gone.disks.map(label), ...gone.rest]) };
     const names = goneCount > 0;
-    if (copiesNewest(pool)) return { text: r.reason, reason: true };
+    if (copiesNewest(pool) || pool.repair?.closed) return { text: r.reason, reason: true };
     if (action === "scrub") return { text: `${t("smart-partly-read-only")}.` };
     if (i?.fastMirrorStatus?.some((fm) => fm.newDisk) && r.reason) return { text: r.reason, reason: true };
     if (givenUp.length && !held.length && !closed.length) return { text: t("smart-goes-on-title", disks), names };

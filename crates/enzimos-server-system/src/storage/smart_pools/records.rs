@@ -545,8 +545,8 @@ impl Layout {
             })
     }
 
-    /// Whether every file of this home can still be read without these members.
-    pub(super) fn home_readable(&self, fs_uuid: &str, lost: impl Fn(&str) -> bool) -> bool {
+    /// Whether the other disks have a part of everything in this home.
+    pub(super) fn home_complete(&self, fs_uuid: &str, lost: impl Fn(&str) -> bool) -> bool {
         self.groups(fs_uuid)
             .iter()
             .all(|(members, spare)| members.iter().filter(|m| lost(m)).count() <= *spare)
@@ -555,6 +555,19 @@ impl Layout {
                 .iter()
                 .filter(|f| f.fs_uuid == fs_uuid)
                 .all(|f| !f.ssd_side.iter().any(|m| lost(m)) || !f.hdd_side.iter().any(|m| lost(m)))
+    }
+
+    /// Whether the owner gave up more disks than this home can do without. No
+    /// repair brings it back, so it must not hold up the others.
+    pub(super) fn home_given_up(&self, fs_uuid: &str) -> bool {
+        !self.home_complete(fs_uuid, |m| {
+            self.retired.iter().any(|r| r.records_guid == m)
+        })
+    }
+
+    /// Whether every file of this home can still be read without these members.
+    pub(super) fn home_readable(&self, fs_uuid: &str, lost: impl Fn(&str) -> bool) -> bool {
+        self.home_complete(fs_uuid, lost)
             && !self
                 .caches(fs_uuid)
                 .any(|c| self.cache_lost(&c.home_id) && !c.exclusively_write_through())

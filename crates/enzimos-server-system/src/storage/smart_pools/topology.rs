@@ -56,13 +56,17 @@ pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation,
         Some(m.records_guid.clone())
     };
     require(
-        op == SmartPoolDiskReplace && retired
-            || super::parity::rebuild::affected(l, source).is_empty(),
+        if retired {
+            op == SmartPoolDiskReplace || super::parity::rebuild::affected(l, source).is_empty()
+        } else {
+            !l.parity_sets.iter().any(|set| set.has_member(source))
+        },
         "This disk holds part of a Parity folder, so it can't be taken out of the pool",
     )?;
     require(
         !l.fast_mirrors
             .iter()
+            .filter(|fm| !stays_closed(l, source, &fm.fs_uuid))
             .any(|fm| fm.ssd_side.contains(source) || fm.hdd_side.contains(source)),
         "disk participates in a Fast mirror; replace the Fast mirror side first",
     )?;
@@ -84,7 +88,11 @@ pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation,
         )?;
     }
     let mut steps = Vec::new();
-    for a in l.areas.iter().filter(|a| a.devices.contains_key(source)) {
+    for a in l
+        .areas
+        .iter()
+        .filter(|a| a.devices.contains_key(source) && !stays_closed(l, source, &a.fs_uuid))
+    {
         let n = a.legs.len() - usize::from(target.is_none());
         health::profiles(a.preset, n)?;
         require(
@@ -144,6 +152,11 @@ pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation,
     });
     Ok((op, steps))
 }
+/// Whether the repair of this lost disk leaves a home as it is, because it lost
+/// too many disks. The parts on its other disks are kept.
+fn stays_closed(l: &Layout, source: &str, area: &str) -> bool {
+    l.home_given_up(area) && l.retired.iter().any(|m| m.records_guid == source)
+}
 pub(super) fn fits(space: &placement::Space, mut legs: impl Iterator<Item = u64>) -> Result<()> {
     let need = legs.try_fold(0u64, |sum, n| {
         sum.checked_add(n.div_ceil(placement::EXTENT))
@@ -163,6 +176,7 @@ pub(super) fn replacement_legs(pool: &str, l: &Layout, source: &str) -> Result<V
         .areas
         .iter()
         .filter(|a| a.legs.iter().any(|id| id == source))
+        .filter(|a| !stays_closed(l, source, &a.fs_uuid))
     {
         let dir = activation::path(pool, &a.fs_uuid);
         require(mounted(&dir, &a.fs_uuid, 5)?, "relocation area offline")?;
