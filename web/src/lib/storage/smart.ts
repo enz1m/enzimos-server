@@ -190,6 +190,7 @@ export type FastMirrorStatus = {
   rebuildEtaSeconds?: number | null;
   rebuildHistory?: RebuildSample[];
   firstPass?: number;
+  fasterAfterRestart?: boolean;
   newDisk?: boolean;
   preparing?: number;
   failuresTolerated: number;

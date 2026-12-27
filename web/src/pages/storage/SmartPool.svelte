@@ -1233,6 +1233,15 @@
 {/snippet}
 
 {#snippet firstPasses()}
+  {#each (i?.fastMirrorStatus ?? []).filter((fm) => fm.fasterAfterRestart) as fm (fm.homeId)}
+    <div class="callout info">
+      <Icon name="hard-drive" size={16} />
+      <div class="callout-body">
+        <strong>{onlyCopy(fm).folder}</strong>
+        <span>{t("smart-parity-faster")}</span>
+      </div>
+    </div>
+  {/each}
   {#each (i?.fastMirrorStatus ?? []).filter((fm) => fm.writable && !fm.unchecked && fm.firstPass != null) as fm (fm.homeId)}
     <div class="callout info">
       <Icon name="hard-drive" size={16} />

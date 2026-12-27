@@ -6635,6 +6635,17 @@ fn inventory(
                         None
                     });
             status.unchecked = super::one_side::unchecked(&s.journal, id, fm).unwrap_or(true);
+            status.faster_after_restart = status.writable
+                && !status.degraded
+                && status.first_pass.is_none()
+                && !status.unchecked
+                && !status.new_disk
+                && status.newer_copy.is_none()
+                && layout.local.missing.is_empty()
+                && !activation::degraded(layout)
+                && super::checksums::can_mark_mirror(fm)
+                && super::checksums::chosen().is_some()
+                && matches!(super::ready::idle(s, id), Ok(Some(_)));
             status.newer_connected = status
                 .newer_copy
                 .as_ref()

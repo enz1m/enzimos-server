@@ -1502,6 +1502,8 @@ pub struct FastMirrorRuntimeStatus {
     /// after a power cut. All files are on both sides meanwhile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_pass: Option<u64>,
+    #[serde(default)]
+    pub faster_after_restart: bool,
     /// The disks of the missing side, if they were left out for being slow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slow_disk: Option<String>,
@@ -2270,6 +2272,7 @@ pub fn probe_fast_mirror_status(
         rereading,
         rebuild,
         first_pass,
+        faster_after_restart: false,
         slow_disk: None,
         unreadable: unreadable.into_iter().map(disks_of).collect(),
         loses_newer,
