@@ -1000,12 +1000,26 @@ async fn in_sandboxes(
     name: &str,
     said: &HashMap<&'static str, Value>,
 ) -> Result<Value> {
-    let _place = Place::take(state, asker)?;
+    let place = Place::take(state, asker)?;
+    if matches!(name, "run" | "job") {
+        let run = name == "run";
+        let asker = asker.clone();
+        let said = said.clone();
+        return tokio::spawn(async move {
+            let _place = place;
+            if run {
+                sandboxes::run(&asker, &said).await
+            } else {
+                sandboxes::job(&asker, &said).await
+            }
+        })
+        .await
+        .map_err(Error::internal)?;
+    }
+    let _place = place;
     match name {
         "create_sandbox" => sandboxes::create(state, asker, said).await,
         "list_sandboxes" => sandboxes::list(state, asker).await,
-        "run" => sandboxes::run(asker, said).await,
-        "job" => sandboxes::job(asker, said).await,
         "read_file" => sandboxes::read_file(asker, said).await,
         "write_file" => sandboxes::write_file(asker, said).await,
         "control_sandbox" => sandboxes::control(state, asker, said).await,
