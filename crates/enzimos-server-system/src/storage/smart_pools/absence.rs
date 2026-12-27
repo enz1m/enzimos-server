@@ -973,6 +973,9 @@ pub(super) fn part_again(
     }
     j.still()?;
     close(pool, layout, &set.fs_uuid)?;
+    if layout.home_given_up(&set.fs_uuid) {
+        return Ok(());
+    }
     // Rows that were being written then can be wrong, and the headers no longer
     // say so.
     parity::rebuild::note_forced(j, pool, &set.home_id)?;
@@ -1029,7 +1032,7 @@ fn all_newer_elsewhere(
     let caches =
         |c: &super::ssd_tier::CacheAttachmentRecord| c.cache_members.iter().any(|m| m == guid);
     let mut homes = layout.homes().collect::<Vec<_>>();
-    homes.retain(|h| layout.home_uses(h, |m| m == guid));
+    homes.retain(|h| !layout.home_given_up(h) && layout.home_uses(h, |m| m == guid));
     for home in homes {
         require(
             layout.home_stored_on(home, |m| m == guid) && !layout.caches(home).any(caches),
@@ -1955,6 +1958,9 @@ impl Store {
             let back = |m: &Member| back_ids.contains(&m.records_guid);
             let mut again = BTreeMap::<String, Vec<String>>::new();
             for set in &layout.parity_sets {
+                if layout.home_given_up(&set.fs_uuid) {
+                    continue;
+                }
                 let left_out = gone.iter().any(|m| set.has_member(m));
                 if !layout.filling(&set.fs_uuid)
                     && (layout.members.iter()).any(|m| back(m) && set.has_member(&m.records_guid))
@@ -2372,6 +2378,7 @@ impl Store {
         let sets = layout.parity_sets.iter().filter(|s| s.has_member(disk));
         // Until a set was taken apart, another disk of it can fail as well.
         let sets: Vec<_> = sets
+            .filter(|s| !layout.home_given_up(&s.fs_uuid))
             .filter(|s| !state.proven || parity::session::runs(pool, s))
             .collect();
         if sets.is_empty() && state.proven {
@@ -2716,6 +2723,7 @@ impl Store {
         let absent: BTreeSet<String> = layout.local.missing.difference(back).cloned().collect();
         let homes: Vec<&str> = layout
             .homes()
+            .filter(|a| !layout.home_given_up(a))
             .filter(|a| layout.home_uses(a, |m| asked.contains(m)))
             .collect();
         self.release_all(pool, layout, &homes)?;

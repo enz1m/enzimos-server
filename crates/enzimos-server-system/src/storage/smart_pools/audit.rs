@@ -257,7 +257,8 @@ pub(super) fn scan(
     let pool = &revision.pool;
     let mut folders = BTreeMap::new();
     let mut held = None;
-    for f in layout.folders.iter().filter(|f| f.retained_until.is_none()) {
+    let open = |f: &&super::Folder| f.retained_until.is_none() && !layout.home_given_up(&f.area);
+    for f in layout.folders.iter().filter(open) {
         // The last one stays until the next has begun.
         let reading = held.insert(Reading::begin(pool, layout, f)?);
         let counts = inspect(&root_in_layout(pool, Some(layout), f)?, || reading.going())?;

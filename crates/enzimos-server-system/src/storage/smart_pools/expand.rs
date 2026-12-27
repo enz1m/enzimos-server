@@ -538,7 +538,7 @@ fn prepare(s: &mut Store, layout: &Layout, job: &mut ParityExpandJob) -> Result<
 fn unchanged(s: &Store, set: &ParitySet, job: &ParityExpandJob) -> Result<()> {
     let layout = s.verified_layout(&job.pool)?;
     require(
-        !super::activation::degraded(&layout),
+        !layout.needs_repair(),
         "A disk of this pool is missing or failing. Replace it first.",
     )?;
     s.check_loss(&job.pool)?;

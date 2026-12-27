@@ -851,6 +851,7 @@ impl Store {
             layout
                 .areas
                 .iter()
+                .filter(|a| !layout.home_given_up(&a.fs_uuid))
                 .map(|a| Step::Scrub {
                     area: a.fs_uuid.clone(),
                 })
@@ -1124,7 +1125,8 @@ impl Store {
                 .get(&f.id)
                 .is_some_and(|(until, seen)| *until.max(&(seen + 7 * 86400)) <= now)
         };
-        Ok(layout.folders.iter().filter(due).collect())
+        let there = |f: &&Folder| !layout.home_given_up(&f.area);
+        Ok(layout.folders.iter().filter(due).filter(there).collect())
     }
     /// Whether a check is due.
     fn tick(&mut self, id: &str, now: i64, unseen: &mut Unseen) -> Result<bool> {

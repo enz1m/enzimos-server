@@ -414,6 +414,7 @@ impl Layout {
     /// Whether a folder waits for a disk to be replaced or to come back.
     pub(super) fn lacks_disk(&self) -> bool {
         self.homes()
+            .filter(|home| !self.home_given_up(home))
             .any(|home| self.home_stored_on(home, |member| self.lost(member)))
     }
 
@@ -562,6 +563,16 @@ impl Layout {
     pub(super) fn home_given_up(&self, fs_uuid: &str) -> bool {
         !self.home_complete(fs_uuid, |m| {
             self.retired.iter().any(|r| r.records_guid == m)
+        })
+    }
+
+    /// Whether anything is wrong besides folders that no repair brings back.
+    pub(super) fn needs_repair(&self) -> bool {
+        self.homes().any(|home| {
+            let settled = self.home_given_up(home)
+                && !self.filling(home)
+                && !self.home_uses(home, |m| self.local.missing.contains(m));
+            self.home_degraded(home) && !settled
         })
     }
 

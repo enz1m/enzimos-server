@@ -677,8 +677,13 @@ fn check_everything(
         }
         note(problems, &layout, area, result);
     };
-    let mut done = BTreeSet::new();
     let given_up = |area: &str| layout.home_given_up(area);
+    require(
+        layout.homes().any(|home| !given_up(home)),
+        "every folder of this pool lost more disks than it can do without",
+    )?;
+    let lost = layout.homes().filter(|home| given_up(home));
+    let mut done: BTreeSet<String> = lost.map(str::to_owned).collect();
     for area in layout.local.damaged.iter().filter(|a| !given_up(a)) {
         let checked = check_damaged(mount, pool, area, by_owner);
         if !matches!(checked, Ok(false)) {
@@ -719,7 +724,7 @@ fn check_everything(
     for area in layout
         .areas
         .iter()
-        .filter(|a| !layout.local.damaged.contains(&a.fs_uuid))
+        .filter(|a| !layout.local.damaged.contains(&a.fs_uuid) && !given_up(&a.fs_uuid))
     {
         // Homes grow while people save.
         let checked = Store::open_wait(mount.clone(), STORE_WAIT)
@@ -787,7 +792,7 @@ fn check_everything(
         .folders
         .iter()
         .filter(|f| f.retained_until.is_none() && !too_early.contains(&f.area))
-        .filter(|f| !(given_up(&f.area) && layout.local.damaged.contains(&f.area)))
+        .filter(|f| !given_up(&f.area))
         .map(|f| f.name.clone())
         .collect();
     Ok(json!({"pool": pool, "checked": checked}))
@@ -1126,6 +1131,7 @@ pub(super) fn remount_for_check(
     layout: &Layout,
     set: &super::records::ParitySet,
 ) -> Result<()> {
+    require(!layout.home_given_up(&set.fs_uuid), "lost parity set")?;
     let root = super::parity::mount_path(pool, &set.home_id);
     let cached = super::writers::home_has_attached_cache(layout, &set.fs_uuid);
     let unreplayed = super::activation::option(&root, "rescue=nologreplay").unwrap_or(false);

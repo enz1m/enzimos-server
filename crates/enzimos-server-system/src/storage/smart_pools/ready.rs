@@ -2,7 +2,7 @@
 use super::journal::Journal;
 use super::parity::{self, reshape::sys, session};
 use super::records::{Layout, ParitySet};
-use super::{IntentMount, Result, Store, activation, invalid, require, unavailable};
+use super::{IntentMount, Result, Store, invalid, require, unavailable};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -105,7 +105,10 @@ pub(super) fn covers(set: &ParitySet, sectors: Option<u64>) -> bool {
 /// Disks can only be changed when all of them are prepared.
 pub(super) fn require_done(layout: &Layout) -> Result<()> {
     require(
-        layout.parity_sets.iter().all(|set| set.ready.is_none()),
+        layout
+            .parity_sets
+            .iter()
+            .all(|set| set.ready.is_none() || layout.home_given_up(&set.fs_uuid)),
         NOT_YET,
     )
 }
@@ -250,7 +253,7 @@ pub(super) fn idle(s: &Store, pool: &str) -> Result<Option<Layout>> {
         return Ok(None);
     }
     let layout = *s.verified_layout(pool)?;
-    if activation::degraded(&layout)
+    if layout.needs_repair()
         || s.has_active_job(pool)?
         || parity::reshape::pending_job(&s.journal, pool)?.is_some()
         || parity::rebuild::current(&s.journal, pool, &layout)?.is_some()
@@ -266,7 +269,8 @@ pub(super) fn current(s: &Store, pool: &str, home: &str) -> Result<Option<(Layou
         return Ok(None);
     };
     let set = layout.parity_sets.iter().find(|p| p.home_id == home);
-    let set = set.filter(|p| p.absent().is_empty()).cloned();
+    let set = set.filter(|p| p.absent().is_empty() && !layout.home_given_up(&p.fs_uuid));
+    let set = set.cloned();
     Ok(set.map(|set| (layout, set)))
 }
 

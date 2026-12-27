@@ -632,7 +632,7 @@ pub(super) fn mark_sets(s: &mut Store, pool: &str) -> Result<()> {
         let Some(mut next) = super::ready::idle(s, pool)? else {
             continue;
         };
-        if !next.local.missing.is_empty() {
+        if !next.local.missing.is_empty() || super::activation::degraded(&next) {
             continue;
         }
         if let Some(set) = next.parity_sets.iter_mut().find(|p| p.home_id == home) {

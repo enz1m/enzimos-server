@@ -3868,6 +3868,7 @@ smart-add-later = Untuk memberikan ruangnya ke “{ $folder }” nanti, buka fol
 smart-add-grow = Setelah disk masuk ke pool, “{ $folder }” memindahkan filenya agar juga memakai disk ini. Ini bisa memakan waktu berjam-jam, dan selama itu tidak ada yang bisa menyimpan file di folder ini.
 smart-add-protected = Folder Terlindungi mendapat ruang dari disk ini. Ini bisa memakan waktu berjam-jam. Selama itu semua orang tetap bisa menyimpan.
 smart-add-waits = Folder Terlindungi bisa memakai ruang disk ini setelah ada disk kedua yang punya ruang kosong.
+smart-add-beside-lost = Karena ada folder yang hilang di pool ini, Anda tidak bisa memilih satu folder untuk diperluas ke disk ini. Folder Terlindungi yang memenuhi syarat tetap bisa diperluas secara otomatis.
 smart-add-full = Folder Terlindungi tidak bisa memakai ruang di disk ini.
 smart-expand = Berikan ruang kosong ke folder Terlindungi
 smart-expand-hint = Memakai ruang kosong di sedikitnya dua disk

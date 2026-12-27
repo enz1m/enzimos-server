@@ -4041,6 +4041,7 @@ smart-add-later = To give its space to “{ $folder }” later, open the folder 
 smart-add-grow = Once the disk is in the pool, “{ $folder }” moves its files so they use this disk too. This can take hours, and nobody can save files in the folder until it is done.
 smart-add-protected = Your Protected folders get the space of this disk. This can take hours. Everyone can keep saving meanwhile.
 smart-add-waits = Protected folders can use this disk’s space once a second disk has free space.
+smart-add-beside-lost = A folder in this pool is lost, so you can’t choose an individual folder to grow onto this disk. You can still grow eligible Protected folders automatically.
 smart-add-full = Protected folders can’t use the space on this disk.
 smart-expand = Give unused space to Protected folders
 smart-expand-hint = Uses the space that is free on at least two disks

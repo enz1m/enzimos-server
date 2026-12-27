@@ -90,6 +90,7 @@ fn wanting<'a>(pool: &str, layout: &'a Layout) -> Vec<Home<'a>> {
     areas
         .chain(parity)
         .chain(mirrors)
+        .filter(|(area, _)| !layout.home_given_up(area))
         .filter(|(area, dir)| wants(dir, area).unwrap_or(false))
         .map(|(area, dir)| Home { area, dir })
         .collect()
@@ -200,7 +201,7 @@ pub(super) fn maintain(mount: &IntentMount, pool: &str) -> Result<()> {
             return Ok(());
         }
         let layout = s.verified_layout(pool)?;
-        if activation::degraded(&layout) {
+        if layout.needs_repair() {
             return Ok(());
         }
         for Home { area, dir } in wanting(pool, &layout) {

@@ -1530,6 +1530,11 @@ impl Store {
                         tracing::warn!(pool, home = %set.home_id, %e, "a set without a stopped disk stays closed");
                     }
                 }
+                // No repair brings this one back. Opening what is left of it could
+                // already write to it.
+                if layout.home_given_up(&set.fs_uuid) {
+                    continue;
+                }
                 if let Some(ro) = super::parity::session::activate(
                     &self.journal,
                     pool,
@@ -2602,7 +2607,7 @@ pub(super) fn writable(pool: &str, l: &Layout) -> Result<()> {
     for m in &l.members {
         super::crypto::verify_mapper(m)?;
     }
-    for a in &l.areas {
+    for a in l.areas.iter().filter(|a| !l.home_given_up(&a.fs_uuid)) {
         let dir = path(pool, &a.fs_uuid);
         require(
             a.legs

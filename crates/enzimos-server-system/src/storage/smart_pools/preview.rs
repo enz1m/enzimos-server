@@ -1178,8 +1178,9 @@ pub fn plan_autogrow_for_new_disk(
     pool_degraded_or_recovering: bool,
     keep_as_spare: bool,
 ) -> AutoGrowPlan {
+    let lost = |ps: &super::records::ParitySet| layout.home_given_up(&ps.fs_uuid);
     if pool_degraded_or_recovering
-        || layout.parity_sets.iter().any(|ps| {
+        || layout.parity_sets.iter().filter(|ps| !lost(ps)).any(|ps| {
             ps.state != super::records::ParitySetState::Ready
                 || ps
                     .extra_tiers
@@ -1200,6 +1201,7 @@ pub fn plan_autogrow_for_new_disk(
         .iter()
         .filter(|ps| {
             ps.supports_spanning()
+                && !lost(ps)
                 && ps.ready.is_none()
                 && ps.state == super::records::ParitySetState::Ready
                 && !layout

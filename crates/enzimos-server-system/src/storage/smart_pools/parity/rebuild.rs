@@ -2581,6 +2581,51 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_folder_alone_needs_no_repair() {
+        let (mut l, id) = two_homes();
+        l.retired = vec![l.members.remove(1), l.members.remove(1)];
+        assert!(l.home_given_up("x") && l.home_degraded("x"));
+        assert!(!l.needs_repair() && !l.lacks_disk());
+        // A disk that is only missing can still come back with its part.
+        l.local.missing.insert(id(1));
+        assert!(l.needs_repair());
+        l.local.missing.clear();
+        l.local.filling.insert("x".into(), id(2));
+        assert!(l.needs_repair());
+        l.local.filling.clear();
+        l.retired.push(l.members.remove(1));
+        assert!(l.needs_repair() && l.lacks_disk());
+    }
+
+    #[test]
+    fn a_lost_folder_is_left_alone_when_the_others_change() {
+        use super::super::super::{backend::aims_at_lost, preview, ready};
+        let (mut l, _) = two_homes();
+        l.retired = vec![l.members.remove(1), l.members.remove(1)];
+        let free = |m: &Member| (m.records_guid.clone(), (preview::MediaKind::Hdd, 1 << 40));
+        let free = l.members.iter().map(free).collect();
+        let host = super::super::super::ledger::AdmissionLedger::default().budget();
+        // The smallest home comes first, and both are as large.
+        let plan = preview::plan_autogrow_for_new_disk(&l, &free, &host, l.needs_repair(), false);
+        assert!(
+            matches!(&plan, preview::AutoGrowPlan::ExpandParity { home_id, .. } if home_id == "y"),
+            "{plan:?}"
+        );
+        for (params, lost) in [
+            (serde_json::json!({"homeId": "x"}), true),
+            (serde_json::json!({"area": "x"}), true),
+            (serde_json::json!({"homeId": "y"}), false),
+            (serde_json::json!({"pool": "p"}), false),
+        ] {
+            assert_eq!(aims_at_lost(&l, &params), lost, "{params}");
+        }
+        l.parity_sets[0].ready = Some(ready::Ready::new(1 << 30));
+        assert!(ready::require_done(&l).is_ok());
+        l.parity_sets[1].ready = l.parity_sets[0].ready.clone();
+        assert!(ready::require_done(&l).is_err());
+    }
+
+    #[test]
     fn an_old_part_stays_on_record_until_it_is_filled_again() {
         let (mut l, id) = two_homes();
         let job = job(id(1), id(1), &["x"]);

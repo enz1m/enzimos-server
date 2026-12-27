@@ -1373,6 +1373,10 @@ impl Store {
         let cached = |home: &str| layout.cache_attachments.iter().any(|c| c.home_id == home);
         let mut statuses = Vec::new();
         for a in layout.areas.iter().filter(|a| !moving.contains(&a.fs_uuid)) {
+            if layout.home_given_up(&a.fs_uuid) {
+                super::absence::close(pool, layout, &a.fs_uuid)?;
+                continue;
+            }
             if cached(&a.fs_uuid) || cached(&a.fs_uuid.replace('-', "")) {
                 activation::protect(&activation::path(pool, &a.fs_uuid), &a.fs_uuid)?;
                 continue;
@@ -1386,6 +1390,10 @@ impl Store {
             }
         }
         for set in &layout.parity_sets {
+            if layout.home_given_up(&set.fs_uuid) {
+                super::absence::close(pool, layout, &set.fs_uuid)?;
+                continue;
+            }
             if set.state == super::records::ParitySetState::Initialising {
                 continue;
             }

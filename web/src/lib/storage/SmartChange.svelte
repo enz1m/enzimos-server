@@ -32,6 +32,8 @@
     holdMessage,
     takesDisk,
     folderWritable,
+    besideLost,
+    changeable,
     review,
     same,
     standing,
@@ -106,17 +108,19 @@
     risk = $state(false),
     agree = $state(false);
   let addChoice = $state<"autogrow" | "spare" | "attach">("spare");
+  const lostOnly = $derived(!!p && besideLost(p));
+  const lostHere = (area: string) => lostOnly && !!i?.degradedHomes?.includes(area);
   const poolDegradedOrRecovering = $derived(
     Boolean(
-      (i && i.health !== "ok") ||
+      (i && i.health !== "ok" && !lostOnly) ||
         (i?.paritySets ?? []).some(
-          (ps) => ps.state !== "ready" || (ps.extra_tiers ?? []).some((t) => t.state !== "ready"),
+          (ps) => !lostHere(ps.fs_uuid) && (ps.state !== "ready" || (ps.extra_tiers ?? []).some((t) => t.state !== "ready")),
         ) ||
-        (i?.fastMirrorStatus ?? []).some((fm) => fm.degraded || !fm.mounted) ||
+        (i?.fastMirrorStatus ?? []).some((fm) => !lostHere(fm.fsUuid) && (fm.degraded || !fm.mounted)) ||
         disks.some(
           (d) => i?.members.some((m) => m.disk.id === d.disk.id) && d.disk.health === "failing",
         ) ||
-        (p && p.recovery.action && p.recovery.action !== "none"),
+        (p && p.recovery.action && p.recovery.action !== "none" && !lostOnly),
     ),
   );
   const hasParity = $derived(
@@ -130,7 +134,7 @@
     ),
   );
   const attachableFolder = $derived.by(() => {
-    if (!i) return null;
+    if (!i || lostOnly) return null;
     for (const area of i.areas) {
       if (area.preset !== "safe" && area.preset !== "superSafe" && area.preset !== "fast") continue;
       if (i.cacheAttachments?.some((c) => c.homeId.replaceAll("-", "") === area.id.replaceAll("-", ""))) continue;
@@ -160,7 +164,7 @@
   });
   let area = $state(
     ["grow", "folder", "move"].includes(kind)
-      ? (untrack(() => draft.area) ?? i?.areas.find((a) => a.id !== f?.area)?.id ?? "")
+      ? (untrack(() => draft.area) ?? i?.areas.find((a) => a.id !== f?.area && !untrack(() => lostHere(a.id)))?.id ?? "")
       : "",
   );
   let source = $state(["replace", "rejoin"].includes(kind) ? (repair?.member ?? "") : ""),
@@ -279,7 +283,7 @@
     original === stamp &&
       originalPool === standing(current) &&
       originalUsers === JSON.stringify(accounts) &&
-      (!p || recover || (f ? folderWritable(p, kind, f.area) : writable(p)) || (kind === "add" && takesDisk(p)) || (kind === "destroy" && destroyable(p))),
+      (!p || recover || (f ? folderWritable(p, kind, f.area) : changeable(p, kind)) || (kind === "add" && takesDisk(p)) || (kind === "destroy" && destroyable(p))),
   );
   const available = $derived(enabled && unchanged);
   let estimates = $state<Record<string, string>>({});
@@ -600,6 +604,7 @@
           hint={t("name-hint")}
         />{/if}
       {#if kind === "expand"}<p>{t("smart-expand-help")}</p>{/if}
+      {#if kind === "add" && lostOnly}<p>{t("smart-add-beside-lost")}</p>{/if}
       {#if kind === "create" || kind === "add"}
         <fieldset>
           <legend>{kind === "create" ? "Choose disks" : "Choose a new disk"}</legend>
@@ -725,7 +730,7 @@
       {#if ["grow", "folder", "move"].includes(kind)}
         <fieldset>
           <legend>{kind === "move" ? "Move to" : "Protection level"}</legend>
-          {#each i?.areas.filter((a) => a.id !== f?.area) ?? [] as a}
+          {#each i?.areas.filter((a) => a.id !== f?.area && !lostHere(a.id)) ?? [] as a}
             <label class="choice">
               <input type="radio" name="level" value={a.id} bind:group={area} onchange={() => (risk = false)} /><span>
                 <strong>{t("smart-" + a.preset)} · {disksFor(a.id)}</strong>{t("smart-" + a.preset + "-help")}

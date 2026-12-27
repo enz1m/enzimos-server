@@ -233,6 +233,10 @@ impl Store {
             .quiet(pool)?
             .ok_or_else(|| invalid("pool changed, review the change again"))?;
         let (folder, snapshot) = chosen(&layout, params)?;
+        require(
+            !layout.home_given_up(&folder.area),
+            "a disk of this storage is missing",
+        )?;
         let mut plans = self.snapshot_plans(pool)?;
         let gone = vec![leaving(folder, snapshot)];
         self.retire_snapshots(&base, &layout, &mut plans, gone)?;
@@ -285,7 +289,7 @@ impl Store {
             return Ok(None);
         };
         let layout = self.verified_layout(pool)?;
-        if super::activation::degraded(&layout)
+        if layout.needs_repair()
             || super::adoption::unfinished(self, pool, &layout)?
             || super::activation::writable(pool, &layout).is_err()
         {
@@ -354,7 +358,7 @@ impl Store {
         let mut turns = AT_ONCE;
         let mut idle = BTreeMap::new();
         for item in std::mem::take(&mut plans.leaving) {
-            if recorded.contains(item.snapshot.id.as_str()) {
+            if recorded.contains(item.snapshot.id.as_str()) || layout.home_given_up(&item.area) {
                 continue;
             }
             // Without its home there is nothing left to delete.
@@ -577,6 +581,11 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
             return Ok(());
         };
         let ids: BTreeSet<&str> = layout.folders.iter().map(|f| f.id.as_str()).collect();
+        // A lost folder keeps its schedule and its records as they are.
+        let there = |f: &&Folder| !layout.home_given_up(&f.area);
+        for f in layout.folders.iter().filter(|f| !there(f)) {
+            wait(&f.id, None);
+        }
         for gone in policies.keys().filter(|id| !ids.contains(id.as_str())) {
             set_policy(state, pool, gone, SnapshotPolicy::default())?;
         }
@@ -594,7 +603,8 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
         policies.retain(|id, _| ids.contains(id.as_str()));
         plans.trimmed.retain(|id, _| ids.contains(id.as_str()));
         if !searched(pool) {
-            let areas: BTreeSet<&str> = layout.folders.iter().map(|f| f.area.as_str()).collect();
+            let folders = layout.folders.iter().filter(there);
+            let areas: BTreeSet<&str> = folders.map(|f| f.area.as_str()).collect();
             let mut all = true;
             for area in areas {
                 // A home that didn't open must not hold up the others.
@@ -621,7 +631,8 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
         s.delete_retired(pool, &layout, &mut plans)?;
 
         let mut gone = Vec::new();
-        for f in layout.folders.iter().filter(|f| f.retained_until.is_none()) {
+        let live = layout.folders.iter().filter(|f| f.retained_until.is_none());
+        for f in live.filter(there) {
             if plans.clearing.contains(&f.id) {
                 let automatic = f.snapshots.iter().filter(|s| kinds(s).next().is_some());
                 gone.extend(automatic.map(|s| leaving(f, s)));
@@ -639,7 +650,8 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
                 take.push((f.clone(), kinds));
             }
         }
-        let areas: BTreeSet<&str> = layout.folders.iter().map(|f| f.area.as_str()).collect();
+        let folders = layout.folders.iter().filter(there);
+        let areas: BTreeSet<&str> = folders.map(|f| f.area.as_str()).collect();
         let mut full = BTreeSet::new();
         let mut timeless = BTreeSet::new();
         let mut unknown = BTreeSet::new();

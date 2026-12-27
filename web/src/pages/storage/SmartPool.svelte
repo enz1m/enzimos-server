@@ -58,6 +58,8 @@
     oldDisk,
     parityOutlook,
     folderWritable,
+    besideLost,
+    changeable,
     partlyAffected,
     disksGivenUp,
     missingDisks,
@@ -110,6 +112,8 @@
     r = $derived(pool.recovery);
   const can = $derived(enabled && writable(pool));
   const blocked = $derived(!writable(pool));
+  const lostOnly = $derived(besideLost(pool));
+  const changes = $derived(can || (enabled && lostOnly));
   const recorded = $derived(recoveryFolders(pool));
   const needsRestart = $derived(r.action === "adjudicate" && pool.decision?.review && !pool.decision.offlineReady);
   const action = $derived(r.action === "adjudicate" && !ready(pool) ? "inspect" : r.action);
@@ -436,6 +440,7 @@
       }
       const wantSet = new Set(participatingMembers);
       const blockedExisting = i?.paritySets?.find((ps) => {
+        if (lostOnly && i.degradedHomes?.includes(ps.fs_uuid)) return false;
         const members = new Set(ps.members.map((m) => m.member_guid));
         if (members.size !== wantSet.size || ![...wantSet].every((g) => members.has(g))) return false;
         const st = i.paritySetStatus?.find((s) => s.homeId === ps.home_id);
@@ -1158,7 +1163,7 @@
   const estimate = (a: SmartArea) => {
     const entry = capacity.find((x) => x.capacity.preset === a.preset);
     const available = entry?.estimates?.[a.id];
-    return can && available != null
+    return changes && available != null
       ? bytes(available)
       : blocked
         ? t("ui-smart-pool-writes-blocked")
@@ -1765,8 +1770,8 @@
             {#if folders.length > 4}
               <Button variant="ghost" size="md" onclick={() => (activeTab = "folders")}>{t("pool-view-all")}</Button>
             {/if}
-            {#if !blocked}
-              <Button variant="ghost" size="md" icon="plus" disabled={!can} onclick={() => show("newFolder")}>{t("ui-smart-pool-new-folder")}</Button>
+            {#if !blocked || lostOnly}
+              <Button variant="ghost" size="md" icon="plus" disabled={!changes} onclick={() => show("newFolder")}>{t("ui-smart-pool-new-folder")}</Button>
             {/if}
           </div>
         </div>
@@ -1845,8 +1850,8 @@
     <div class="card">
       <div class="card-head-row">
         <h3>{t("pool-datasets")}</h3>
-        {#if !blocked}
-          <Button variant="primary" size="md" icon="plus" disabled={!can} onclick={() => show("newFolder")}>{t("ui-smart-pool-new-folder")}</Button>
+        {#if !blocked || lostOnly}
+          <Button variant="primary" size="md" icon="plus" disabled={!changes} onclick={() => show("newFolder")}>{t("ui-smart-pool-new-folder")}</Button>
         {/if}
       </div>
       {#if folders.length === 0}
@@ -1898,7 +1903,7 @@
     <div class="card">
       <div class="card-head-row">
         <h3>{t("smart-checks-recovery")}</h3>
-        {#if can}
+        {#if changes}
           <div class="btn-group">
             <Button size="md" onclick={() => begin("scrub")}>{t("smart-run-scrub")}</Button>
             <Button size="md" onclick={() => begin("schedule")}>{t("smart-schedule-open")}</Button>
@@ -1919,7 +1924,7 @@
             onclick={() => show("rescue")}
           />
         {/if}
-        {#if can}
+        {#if changes}
           <Row
             icon="sliders-horizontal"
             title={t("ui-smart-pool-change-pool")}
@@ -2322,7 +2327,7 @@
         </div>
       {/if}
     {/each}
-    {#if blocked}<p class="notice">{t("ui-smart-pool-changes-are-blocked-for")} {name}. {r.reason}</p>{/if}
+    {#if blocked && !lostOnly}<p class="notice">{t("ui-smart-pool-changes-are-blocked-for")} {name}. {r.reason}</p>{/if}
 {/snippet}
 {#if open && panel === "newFolder" && i}
   {#key panelSession}
@@ -2396,9 +2401,9 @@
         onCalibrate={calibratePoolDisks}
       />
       {/key}
-    {:else if panel === "change" && can}
+    {:else if panel === "change" && changes}
       {#each ["add", ...(i?.paritySets?.some((s) => (s.policy?.recipe?.p ?? 1) === 1) ? ["expand"] : []), "area", "grow", "replace", "remove", "scrub", "schedule", "audit", "destroy"] as kind}
-        {#if i}
+        {#if i && (can || kind === "add" || kind === "destroy" || changeable(pool, kind))}
           {@const why = reason(kind)}<Row
             title={kind === "expand" ? t("smart-expand") : t(labels[kind])}
             subtitle={why || hints[kind]}
@@ -2432,7 +2437,7 @@
         {/each}
         <p>{t("ui-smart-pool-levels-share-the-same-disks-their")}</p>
       {/each}
-      {#if can}<Row title={t(labels.grow)} onclick={() => begin("grow")} />{/if}
+      {#if can || (changes && !i?.degradedHomes?.includes(level.id))}<Row title={t(labels.grow)} onclick={() => begin("grow")} />{/if}
     {:else if panel === "folder" && folder}
       {@const layout = folderLayout(i, folder.area)}
       {@const folderLayoutLabel = t(layout.label)}
@@ -2467,7 +2472,7 @@
       {#if newer}
         <p>{t(newer.certain ? "smart-newer-kept" : "smart-newer-kept-maybe", { date: new Date(newer.opened * 1000).toLocaleDateString(dateLocale()), disks: diskNames(newer.disks) })}</p>
       {/if}
-      {#if can && !folder.retainedUntil && folder.history?.length}
+      {#if (can || (changes && !i?.degradedHomes?.includes(folder.area))) && !folder.retainedUntil && folder.history?.length}
         <SmartSnapshots pool={pool.pool} {folder} onchanged={() => void refresh(true)} />
       {/if}
       {#if can}

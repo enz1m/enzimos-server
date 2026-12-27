@@ -241,8 +241,8 @@ fn plan_growth(
             ),
         );
     }
-    let degraded = super::activation::degraded(layout)
-        || super::parity::reshape::pending_job(&s.journal, id)?.is_some();
+    let degraded =
+        layout.needs_repair() || super::parity::reshape::pending_job(&s.journal, id)?.is_some();
     Ok(super::preview::plan_autogrow_for_new_disk(
         layout,
         &free,
@@ -791,6 +791,7 @@ impl Operation {
                         .unwrap_or_default()
                         .is_some_and(|disk| params["disk"] == disk);
                 let closed = choice["closed"] == true;
+                require(params["growFolder"].is_null(), EXTENDS_LATER)?;
                 if self.kind == "smart-pool-disk-add" && (mirror || returned || closed) {
                     require(
                         !super::pool_busy(id)
@@ -810,6 +811,16 @@ impl Operation {
                         .iter()
                         .any(|f| params["folder"] == f.id && healthy(&f.area)),
                     "smart-folder-create" => params["area"].as_str().is_some_and(healthy),
+                    _ if self.beside_lost() && !layout.needs_repair() => {
+                        require(!aims_at_lost(&layout, params), LOST_FOLDER)?;
+                        super::activation::writable(id, &layout)?;
+                        let mut inventory = inventory(s, id, &layout, &revision)?;
+                        let areas: Vec<enzimos_server_protocol::SmartArea> =
+                            serde_json::from_value(inventory["areas"].take()).map_err(invalid)?;
+                        let mut areas = areas.iter().filter(|a| !layout.home_given_up(&a.id));
+                        require(areas.all(|a| a.writable), "pool not verified writable")?;
+                        true
+                    }
                     "smart-fast-discard" => {
                         choice["action"] == "discard-fast" && params["area"] == choice["area"]
                     }
@@ -842,13 +853,15 @@ impl Operation {
                     | "smart-parity-set-scrub"
                     | "smart-parity-set-maintenance" => true,
                     "smart-pool-scrub" => {
-                        !layout.local.damaged.is_empty()
+                        !layout.needs_repair()
+                            || !layout.local.damaged.is_empty()
                             || layout.homes().any(|area| {
                                 !layout.home_degraded(area) && awaits_check(s, id, &layout, area)
                             })
                     }
                     _ => false,
                 };
+                require(allowed || layout.needs_repair(), &only_lost(&layout))?;
                 require(
                     allowed,
                     if layout.lacks_disk() {
@@ -1570,11 +1583,13 @@ impl Operation {
                 ));
             }
             let matching = layout.parity_sets.iter().rev().find(|ps| {
-                ps.members
-                    .iter()
-                    .map(|pm| pm.member_guid.clone())
-                    .collect::<BTreeSet<_>>()
-                    == members
+                !layout.home_given_up(&ps.fs_uuid)
+                    && ps
+                        .members
+                        .iter()
+                        .map(|pm| pm.member_guid.clone())
+                        .collect::<BTreeSet<_>>()
+                        == members
             });
             if let Some(ps) = matching {
                 require(
@@ -2164,7 +2179,13 @@ impl Operation {
             require(
                 users.values().all(|name| had(name, false))
                     && editors.iter().flatten().all(|name| had(name, true)),
-                if degraded { NEEDS_DISK } else { AWAITS_CHECK },
+                if layout.home_given_up(&folder.area) {
+                    LOST
+                } else if degraded {
+                    NEEDS_DISK
+                } else {
+                    AWAITS_CHECK
+                },
             )?;
         }
         let issued = s.issued_filter()?;
@@ -2439,6 +2460,23 @@ impl Operation {
                 | "smart-pool-grow"
                 | "smart-pool-destroy"
         )
+    }
+
+    /// Changes that work beside a folder that no repair brings back. They leave
+    /// its disks and what is left of it alone.
+    fn beside_lost(&self) -> bool {
+        self.moves_folder() && self.kind != "smart-folder-accept-conversion"
+            || matches!(
+                self.kind,
+                "smart-folder-snapshot-policy-set"
+                    | "smart-folder-snapshot-delete"
+                    | "smart-pool-area-create"
+                    | "smart-pool-grow"
+                    | "smart-parity-expand"
+                    | "smart-parity-folder-create"
+                    | "smart-unsafe-folder-create"
+                    | "smart-fast-mirror-folder-create"
+            )
     }
 
     /// Closes homes that stayed open although nobody edits them any more, if
@@ -2871,7 +2909,7 @@ impl Operation {
                 let keep_as_spare = params["keepAsSpare"].as_bool().unwrap_or(false);
                 let check_autogrow_safety = |s: &Store, cur: &super::Layout| -> Result<()> {
                     let steer = "A disk in this pool is degraded, missing, failing, or pending recovery; use Replace instead of auto-growing folders";
-                    require(!super::activation::degraded(cur), steer)?;
+                    require(!cur.needs_repair(), steer)?;
                     require(
                         s.pending_job(id)?.is_none()
                             && !s.has_active_job(id)?
@@ -2904,12 +2942,13 @@ impl Operation {
                         require(deg.trim() == "0", steer)?;
                         Ok(())
                     };
-                    for ps in &cur.parity_sets {
+                    let there = |home: &str| !cur.home_given_up(home);
+                    for ps in cur.parity_sets.iter().filter(|p| there(&p.fs_uuid)) {
                         for md_path in super::parity::all_tier_md_paths(id, ps) {
                             check_md_healthy(&md_path)?;
                         }
                     }
-                    for fm in &cur.fast_mirrors {
+                    for fm in cur.fast_mirrors.iter().filter(|f| there(&f.fs_uuid)) {
                         let md_path = super::ssd_tier::fast_mirror_md_path(id, &fm.home_id);
                         check_md_healthy(&md_path)?;
                     }
@@ -4396,6 +4435,7 @@ impl Operation {
                     if let Some(ps) = next.parity_sets.iter().find(|p| p.home_id == home_id) {
                         if (ps.state == super::records::ParitySetState::Ready
                             || ps.state == super::records::ParitySetState::Frozen)
+                            && !next.home_given_up(&ps.fs_uuid)
                             && s.check_parity_admitted(id, &home_id).is_ok()
                         {
                             super::parity::session::activate(
@@ -4493,6 +4533,7 @@ impl Operation {
                     .find(|ps| {
                         params["useAvailable"] != true
                             && ps.state == super::records::ParitySetState::Ready
+                            && !layout.home_given_up(&ps.fs_uuid)
                             && ps
                                 .members
                                 .iter()
@@ -5658,6 +5699,9 @@ fn replaces(refused: &crate::operation::Refusal, params: &Value) -> bool {
     refused.0 == super::audit::OTHER_PEOPLE && params["replaceAccess"] == true
 }
 
+const LOST: &str = "This folder can't be opened any more, because more of its disks are gone than it can do without. You can only take access away.";
+const LOST_FOLDER: &str = "This folder can't be opened any more, because more of its disks are gone than it can do without. Its other parts stay on the disks, so it can't be changed or deleted for now.";
+const EXTENDS_LATER: &str = "An existing folder of this pool can't be extended onto a new disk for now. Add the disk first.";
 const NEEDS_DISK: &str = "This folder is read-only until its missing disk is replaced. Until then you can only take access away.";
 /// The people asked for, and what comparing them with the files needs. Many
 /// files take long to look through, so Store isn't held meanwhile.
@@ -7050,6 +7094,24 @@ fn given_up_folders(l: &super::Layout) -> Vec<[String; 2]> {
     all
 }
 
+/// Whether a change is about a folder that lost too many disks.
+pub(super) fn aims_at_lost(l: &super::Layout, params: &Value) -> bool {
+    let folder = l.folders.iter().find(|f| params["folder"] == f.id);
+    let set = (l.parity_sets.iter()).find(|p| params["homeId"] == p.home_id);
+    let area = (folder.map(|f| f.area.as_str()))
+        .or(set.map(|p| p.fs_uuid.as_str()))
+        .or(params["area"].as_str());
+    area.is_some_and(|area| l.home_given_up(area))
+}
+
+/// Why a pool can't be changed although no other folder needs a disk.
+fn only_lost(l: &super::Layout) -> String {
+    let lost = given_up_folders(l).into_iter().map(|[folders, disks]| {
+        format!("{folders} can't be opened any more, because more of its disks are gone than it can do without: {disks}. ")
+    });
+    lost.collect::<String>() + "In a pool with such a folder this can't be done for now."
+}
+
 /// Says which folders no repair brings back, whatever else has to be done.
 fn tell_given_up(item: &Value, recovery: &mut Value) {
     let told = item["repair"]["closed"] == true || item["repair"]["action"] == "discard-fast";
@@ -8382,7 +8444,7 @@ fn guidance(v: &Value) -> Value {
             too_many.as_str(),
             "Its parts stay on the disks that are left, and nothing of it is erased. Keep the old disks if you may still need these files.",
             if v["repair"]["whole"] == true {
-                "The other folders have all their disks. You can still add a disk."
+                "The other folders have all their disks. You can change them, make new ones and add a disk."
             } else {
                 "Another folder isn't fully protected at the moment. You can still add a disk."
             },
@@ -8978,7 +9040,7 @@ impl Query for LayoutPreviewQuery {
             pool_id: pool_id.to_owned(),
             generation: rev.generation,
             captured_at,
-            healthy: !super::activation::degraded(layout)
+            healthy: !layout.needs_repair()
                 && layout
                     .parity_sets
                     .iter()
@@ -8986,7 +9048,10 @@ impl Query for LayoutPreviewQuery {
             parity_storages: layout
                 .parity_sets
                 .iter()
-                .filter(|ps| ps.state == super::records::ParitySetState::Ready)
+                .filter(|ps| {
+                    ps.state == super::records::ParitySetState::Ready
+                        && !layout.home_given_up(&ps.fs_uuid)
+                })
                 .map(|ps| {
                     (
                         ps,

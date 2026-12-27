@@ -437,7 +437,7 @@ export type Pool = {
   planSha256?: string;
   job?: { id: string; kind: string; name: string; members?: Member[]; folders?: [string, string][]; planSha256?: string; goBack?: object };
   provision?: { action: string; confirm: string; revision?: Revision };
-  repair?: { action: string; closed?: boolean; unreliable?: boolean; checkAfterMirror?: boolean; area?: string; empty?: boolean; unreadable?: boolean; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; returned?: string | null; stopped?: string | null; mayBeDamaged?: boolean; offline?: string[]; needed?: [number, number] | null };
+  repair?: { action: string; closed?: boolean; whole?: boolean; unreliable?: boolean; checkAfterMirror?: boolean; area?: string; empty?: boolean; unreadable?: boolean; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; returned?: string | null; stopped?: string | null; mayBeDamaged?: boolean; offline?: string[]; needed?: [number, number] | null };
   recovery: {
     action: string;
     pool: string;
@@ -489,8 +489,20 @@ export const holdsFiles = (i: Inventory, guid: string) =>
   parityFolders(i, guid).length > 0 ||
   Boolean(i.fastMirrors?.some((m) => m.ssdSide?.includes(guid) || m.hddSide?.includes(guid))) ||
   Boolean(i.cacheAttachments?.some((c) => c.cacheMembers.includes(guid)));
+/** Nothing is wrong besides folders that no repair brings back. The rest of the pool can be changed. */
+export const besideLost = (p: Pool) =>
+  awaitsRepair(p) &&
+  p.recovery.action === "inspect" &&
+  p.repair?.closed === true &&
+  p.repair.whole === true &&
+  !!p.inventory?.areas.every((a) => (a.readable && a.writable) || p.inventory?.degradedHomes?.includes(a.id));
+const besideLostKinds = ["folder", "area", "grow", "expand", "scrub", "schedule"];
+/** Whether this change needs nothing of the folders that are lost. */
+export const changeable = (p: Pool, kind: string) => writable(p) || (besideLost(p) && besideLostKinds.includes(kind));
+/** Folders with all their disks stay usable while another folder waits for a replacement. */
 export const folderWritable = (p: Pool, kind: string, area: string) =>
   writable(p) ||
+  (besideLost(p) && ["delete", "restore", "purge"].includes(kind) && !p.inventory?.degradedHomes?.includes(area)) ||
   (p.recordState === "enrolled" &&
     !p.job &&
     !p.decision &&
