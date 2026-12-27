@@ -2422,9 +2422,8 @@ fn assemble_parity_set_ex(
             let spare = 1 + usize::from(dual(set));
             let together = |h: &Vec<_>| {
                 all_stopped(h, spare)
-                    || set.extra_tiers.is_empty()
-                        && (in_use_at_stop(h, spare).is_some()
-                            || stopped_at_loss(h, spare).is_some())
+                    || in_use_at_stop(h, spare).is_some()
+                    || set.extra_tiers.is_empty() && stopped_at_loss(h, spare).is_some()
             };
             if headers.as_ref().is_some_and(together) {
                 session::note_stopped_together(pool, &set.home_id);
@@ -2975,10 +2974,22 @@ pub(super) fn examine_closed(
     set: &ParitySet,
     members: &[Member],
 ) -> Result<Vec<Vec<u64>>> {
+    examine_except(pool, set, members, None)
+}
+
+fn examine_except(
+    pool: &str,
+    set: &ParitySet,
+    members: &[Member],
+    skip: Option<u32>,
+) -> Result<Vec<Vec<u64>>> {
     let groups = std::iter::once((None, &set.members))
         .chain(set.extra_tiers.iter().map(|t| (Some(t), &t.members)));
     let mut counts = Vec::new();
     for (tier, group) in groups {
+        if skip == Some(tier.map_or(0, |t| t.tier_index)) {
+            continue;
+        }
         let mut opened = Vec::new();
         let result = (|| {
             let mut found = Vec::new();
@@ -3056,9 +3067,7 @@ pub(super) fn dropped_out(
             for pm in there(group) {
                 opened.push(open_closed(pool, set, members, extra, pm)?);
             }
-            if extra.is_none() {
-                together::undo(j, pool, &set.home_id)?;
-            }
+            together::undo(j, pool, &set.home_id, &opened)?;
             let (mut headers, mut texts) = (Vec::new(), Vec::new());
             let slots = group.iter().enumerate().filter(|(_, m)| !m.absent.0);
             for ((slot, _), name) in slots.zip(&opened) {
@@ -3094,22 +3103,28 @@ pub(super) fn dropped_out(
                     && m.device_role as usize == *slot
             });
             require(known, "a different parity member came back")?;
-            // A row that was only written in part spoils what the others
-            // compute for a disk that is not there.
-            let intact = |slots: &BTreeSet<usize>| {
-                slots.len() == group.len() || headers.iter().all(|(_, m)| !m.state_dirty)
-            };
+            let dirty = headers.iter().any(|(_, m)| m.state_dirty);
             let stopped = match &at_loss {
                 Some(_) => Some((0..group.len()).collect()),
                 None => in_use_at_stop(&headers, spare(extra)),
             };
-            let halfway = stopped.as_ref().is_some_and(|slots| !intact(slots));
-            if halfway {
+            // Only a proven interruption with every slot current can be
+            // reunited automatically. Even a clean subset needs approval.
+            let subset = stopped
+                .as_ref()
+                .is_some_and(|slots| slots.len() < group.len());
+
+            if subset {
                 // Starting it again would repair from a log before anything
                 // was read.
-                let listed = set.extra_tiers.is_empty()
-                    && headers.iter().all(|(_, m)| m.protected && !m.has_ppl);
-                require(settled && listed, "parity members of different age")?;
+                let listed = headers.iter().all(|(_, m)| m.protected && !m.has_ppl);
+                require(
+                    settled && (!dirty || listed),
+                    "parity members of different age",
+                )?;
+                // Only this array may need intervention. Recheck all others
+                // both when offering the review and when using it.
+                examine_except(pool, set, members, Some(tier))?;
                 require(
                     together::agreed(j, pool, &set.home_id, &texts)?,
                     together::APART,
@@ -3122,22 +3137,23 @@ pub(super) fn dropped_out(
                     .map(|slot| &group[*slot].member_guid)
                     .map(|guid| span::tier_dm_name(pool, guid, &set.home_id, tier))
                     .collect();
-                let unfinished = headers.iter().any(|(_, m)| m.state_dirty);
+
                 if slots.len() == group.len() {
                     let lost = at_loss.iter().flatten();
                     let lost = lost.map(|slot| group[*slot].member_guid.clone());
                     session::note_rejoined(j, pool, &set.home_id, lost.collect())?;
                 }
                 let opened: BTreeSet<_> = opened.iter().cloned().collect();
-                if halfway {
-                    // The disk that was lost first can have good copies of what
-                    // comes out wrong.
-                    rebuild::note_forced(j, pool, &set.home_id)?;
+                if subset {
+                    if dirty {
+                        // The first disk lost can have good copies of what comes out wrong.
+                        rebuild::note_forced(j, pool, &set.home_id)?;
+                    }
                     together::with_way_back(j, pool, &set.home_id, &names, || {
                         bring_together(&md_dev, &names, &opened, false)
                     })?;
                 } else {
-                    bring_together(&md_dev, &names, &opened, unfinished)?;
+                    bring_together(&md_dev, &names, &opened, dirty)?;
                 }
                 let older = headers.iter().map(|(slot, _)| *slot);
                 return Ok(older.filter(|slot| !slots.contains(slot)).collect());

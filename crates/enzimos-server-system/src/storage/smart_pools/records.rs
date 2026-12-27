@@ -494,6 +494,29 @@ impl Layout {
         groups
     }
 
+    /// Keep a group that lost every copy in the same incident until its
+    /// last disk returns. An early arrival cannot speak for the others.
+    pub(super) fn lost_together(&self) -> impl Iterator<Item = Vec<&str>> {
+        let groups = self
+            .homes()
+            .filter(|home| !self.home_given_up(home))
+            .flat_map(|home| self.groups(home).into_iter().map(|(g, _)| g));
+        let mirrors = self
+            .fast_mirrors
+            .iter()
+            .filter(|fm| !self.home_given_up(&fm.fs_uuid))
+            .map(|fm| {
+                fm.ssd_side
+                    .iter()
+                    .chain(&fm.hdd_side)
+                    .map(String::as_str)
+                    .collect()
+            });
+        groups
+            .chain(mirrors)
+            .filter(|g| g.len() > 1 && g.iter().all(|m| self.local.missing.contains(*m)))
+    }
+
     /// Whether one more lost disk would take files of this home with it.
     pub(super) fn home_exposed(&self, fs_uuid: &str) -> bool {
         self.groups(fs_uuid).iter().any(|(members, spare)| {

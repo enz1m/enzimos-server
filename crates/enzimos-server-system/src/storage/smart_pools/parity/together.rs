@@ -47,12 +47,23 @@ fn record(j: &Journal, pool: &str, home: &str) -> Result<Record> {
     }
 }
 
+/// Bind the reviewed plan to this array and the exact headers on its disks.
+pub(in super::super) fn offer(j: &Journal, pool: &str, home: &str) -> Result<String> {
+    let r = record(j, pool, home)?;
+    require(
+        !r.seen.is_empty() && r.before.is_none(),
+        "the disks need another check",
+    )?;
+    Ok(r.seen)
+}
+
 /// Lets the headers that were found be changed, if this set needs that.
-pub(in super::super) fn agree(j: &Journal, pool: &str, home: &str) -> Result<()> {
+pub(in super::super) fn agree(j: &Journal, pool: &str, home: &str, seen: &str) -> Result<()> {
     let mut r = record(j, pool, home)?;
-    if r.seen.is_empty() {
-        return Ok(());
-    }
+    require(
+        r.seen == seen && !seen.is_empty() && r.before.is_none(),
+        "reviewed disks changed",
+    )?;
     r.agreed = true;
     j.replace(&path(pool, home), &r)
 }
@@ -94,7 +105,7 @@ pub(super) fn with_way_back(
     r.before = Some(saved.collect::<Result<_>>()?);
     j.replace(&path(pool, home), &r)?;
     if let Err(e) = write() {
-        undo(j, pool, home)?;
+        undo(j, pool, home, names)?;
         return Err(e);
     }
     forget(j, pool, home)
@@ -103,10 +114,13 @@ pub(super) fn with_way_back(
 /// Puts the headers back that a change left halfway. The mappings are open.
 /// Once all of them changed, the disks are together, and old ones would take
 /// them apart from what was saved since.
-pub(super) fn undo(j: &Journal, pool: &str, home: &str) -> Result<()> {
+pub(super) fn undo(j: &Journal, pool: &str, home: &str, opened: &[String]) -> Result<()> {
     let Some(before) = record(j, pool, home)?.before else {
         return Ok(());
     };
+    if !before.keys().any(|name| opened.contains(name)) {
+        return Ok(());
+    }
     let mut changed = Vec::new();
     for (name, old) in &before {
         if save(name)? != *old {

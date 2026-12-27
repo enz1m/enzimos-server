@@ -1701,6 +1701,20 @@ fn a_parity_folder_counts_as_proven_without_a_disk_only_after_its_check() {
         ready: None,
         marks: None,
     };
+    let mut waiting = l.clone();
+    waiting.areas.clear();
+    waiting.parity_sets.push(set("waiting"));
+    waiting
+        .local
+        .missing
+        .insert(l.members[0].records_guid.clone());
+    assert!(!absence::waits_for_whole(&waiting, &BTreeSet::new()));
+    waiting
+        .local
+        .missing
+        .insert(l.members[1].records_guid.clone());
+    assert!(absence::waits_for_whole(&waiting, &BTreeSet::new()));
+
     next.parity_sets = vec![set("checked"), set("cutoff")];
     for (set, intact) in next.parity_sets.iter().zip([true, false]) {
         parity::session::record_loss(&s.journal, &p, set, intact).unwrap();

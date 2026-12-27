@@ -326,11 +326,11 @@ fn only_older() -> std::sync::MutexGuard<'static, Older> {
     ONLY_OLDER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Disks that only wait for the owner to have them brought together. Each
-/// comparison finds that out anew.
-static ONLY_APART: Mutex<BTreeMap<String, BTreeSet<String>>> = Mutex::new(BTreeMap::new());
+/// Whole-array offers found by each comparison. An empty set records
+/// an ordinary copy veto, which never authorizes reuse of that disk.
+static ONLY_APART: Mutex<Older> = Mutex::new(BTreeMap::new());
 
-fn only_apart() -> std::sync::MutexGuard<'static, BTreeMap<String, BTreeSet<String>>> {
+fn only_apart() -> std::sync::MutexGuard<'static, Older> {
     ONLY_APART.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -1035,7 +1035,104 @@ fn commit_of(dev: &str, area: &str) -> Result<[u64; 5]> {
     Ok(found)
 }
 
-/// Whether every disk of a home came back and none is known to be current.
+fn returned_members(layout: &Layout) -> BTreeSet<String> {
+    layout
+        .members
+        .iter()
+        .filter(|m| layout.local.missing.contains(&m.records_guid) && attached(m))
+        .map(|m| m.records_guid.clone())
+        .collect()
+}
+
+// Only a group that lost every copy holds up the automatic decision.
+pub(super) fn waits_for_whole(layout: &Layout, back: &BTreeSet<String>) -> bool {
+    layout
+        .lost_together()
+        .any(|group| group.iter().any(|g| !back.contains(*g)))
+}
+
+// Overlapping groups must be checked together. A separate complete group
+// need not wait for a disk that holds none of its files.
+fn waiting_for_group<'a>(layout: &'a Layout, back: &BTreeSet<String>) -> BTreeSet<&'a str> {
+    let mut groups: Vec<_> = layout.lost_together().collect();
+    // Even when a survivor stayed, comparing a Parity return opens every
+    // tier. Defer just its returning members and any overlapping groups.
+    for set in &layout.parity_sets {
+        if !layout.home_given_up(&set.fs_uuid) {
+            groups.push(
+                layout
+                    .local
+                    .missing
+                    .iter()
+                    .filter(|g| set.has_member(g))
+                    .map(String::as_str)
+                    .collect(),
+            );
+        }
+    }
+    let mut waiting = BTreeSet::new();
+    loop {
+        let before = waiting.len();
+        for group in &groups {
+            if group
+                .iter()
+                .any(|g| !back.contains(*g) || waiting.contains(g))
+            {
+                waiting.extend(group.iter().copied());
+            }
+        }
+        if waiting.len() == before {
+            return waiting;
+        }
+    }
+}
+
+// A returned member outside the verdicts requested can still supply an
+// array header. Verify the entire set we will open before releasing homes.
+fn comparison_members<'a>(
+    layout: &'a Layout,
+    back: &BTreeSet<String>,
+    verify: impl FnOnce(&[&'a Member]) -> Result<()>,
+) -> Result<(BTreeSet<String>, Vec<&'a Member>)> {
+    let absent: BTreeSet<String> = layout.local.missing.difference(back).cloned().collect();
+    let present: Vec<_> = layout
+        .members
+        .iter()
+        .filter(|m| !absent.contains(&m.records_guid))
+        .collect();
+    verify(&present)?;
+    Ok((absent, present))
+}
+
+// A survivor never gets a return verdict. Count it only when the
+// comparison of this very array found an offer with its headers.
+fn offered(pool: &str, layout: &Layout, known: &BTreeMap<String, Returned>, home: &str) -> bool {
+    let last = only_apart();
+    let mut found = false;
+    for m in layout
+        .members
+        .iter()
+        .filter(|m| layout.home_stored_on(home, |g| g == m.records_guid))
+    {
+        let g = &m.records_guid;
+        if !attached(m) {
+            return false;
+        }
+        if layout.local.missing.contains(g) {
+            let Some(homes) = last.get(&(pool.to_owned(), g.clone())) else {
+                return false;
+            };
+            if known.get(g) != Some(&Returned::Different) {
+                return false;
+            }
+            // One offer covers every header. Another member may have
+            // failed its ordinary copy comparison before reaching Parity.
+            found |= homes.contains(home);
+        }
+    }
+    found
+}
+
 fn undecided(layout: &Layout, known: &BTreeMap<String, Returned>, home: &str) -> bool {
     let mut members = layout
         .members
@@ -1217,7 +1314,11 @@ fn unchanged(
             m.absent.0 |= stayed && m.member_guid != guid && back.contains(&m.member_guid);
         }
         return parity::same_age(pool, &set, &layout.members).or_else(|e| {
-            if e.0 == "storage-state-unavailable" || !absent.is_empty() {
+            if e.0 == "storage-state-unavailable"
+                || whole
+                    .groups()
+                    .any(|(_, members)| members.iter().any(|m| absent.contains(&m.member_guid)))
+            {
                 return Err(e);
             }
             let out = parity::dropped_out(j, pool, whole, &layout.members, changing)?;
@@ -1730,12 +1831,14 @@ impl Store {
         let Some((_, layout)) = self.without_missing(pool)? else {
             return Ok(!self.stopped_apart(pool)?.is_empty());
         };
-        let unclear = self.undecided(pool, &layout, &self.returned(pool)?)?;
+        let known = self.returned(pool)?;
+        let unclear = self.undecided(pool, &layout, &known)?;
         if unclear.is_empty() || self.has_other_job(pool)? {
             return Ok(false);
         }
-        let last = only_apart().get(pool).cloned().unwrap_or_default();
-        Ok((unclear.iter()).all(|home| layout.home_readable(home, |m| !last.contains(m))))
+        Ok(unclear
+            .iter()
+            .all(|home| offered(pool, &layout, &known, home)))
     }
 
     /// The folders whose disks stopped one after the other while all of them
@@ -1757,13 +1860,40 @@ impl Store {
         }))
     }
 
-    pub(super) fn agree_to_bring_together(&self, pool: &str) -> Result<()> {
+    pub(super) fn reunion_offers(&self, pool: &str) -> Result<BTreeMap<String, String>> {
+        let mut offers = BTreeMap::new();
         let layout = match self.without_missing(pool)? {
             Some((_, layout)) => layout,
             None => self.verified_layout(pool)?,
         };
+        let known = self.returned(pool)?;
+        let stopped = STOPPED_APART
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         for home in &layout.parity_sets {
-            parity::together::agree(&self.journal, pool, &home.home_id)?;
+            let area = &home.fs_uuid;
+            let shown = if layout.local.missing.is_empty() {
+                stopped.contains(&(pool.to_owned(), area.clone()))
+            } else {
+                offered(pool, &layout, &known, area)
+            };
+            if shown && !layout.home_given_up(area) {
+                let seen = parity::together::offer(&self.journal, pool, &home.home_id)?;
+                offers.insert(home.home_id.clone(), seen);
+            }
+        }
+        require(!offers.is_empty(), "reviewed disks changed")?;
+        Ok(offers)
+    }
+
+    pub(super) fn agree_to_bring_together(
+        &self,
+        pool: &str,
+        offers: BTreeMap<String, String>,
+    ) -> Result<()> {
+        for (home, seen) in offers {
+            parity::together::agree(&self.journal, pool, &home, &seen)?;
         }
         writers::settled((pool.to_owned(), "without".to_owned()), false);
         // All of them are compared again.
@@ -1920,6 +2050,10 @@ impl Store {
             return Ok(());
         };
         if self.waits_for_return(pool, &layout)? {
+            return Ok(());
+        }
+        let back = returned_members(&layout);
+        if waits_for_whole(&layout, &back) {
             return Ok(());
         }
         let lost = self.set_aside(pool)?;
@@ -2260,7 +2394,10 @@ impl Store {
     ) -> Result<BTreeSet<String>> {
         let mut found: BTreeSet<String> = layout
             .homes()
-            .filter(|home| undecided(layout, known, home) && !layout.home_given_up(home))
+            .filter(|home| {
+                !layout.home_given_up(home)
+                    && (undecided(layout, known, home) || offered(pool, layout, known, home))
+            })
             .map(str::to_owned)
             .collect();
         for fm in &layout.fast_mirrors {
@@ -2384,16 +2521,12 @@ impl Store {
         let mut known = self.returned(pool)?;
         let mut verdicts = known.clone();
         let stopped = stopped(&self.journal, pool)?;
-        let back: BTreeSet<String> = layout
-            .members
-            .iter()
-            .filter(|m| layout.local.missing.contains(&m.records_guid) && attached(m))
-            .map(|m| m.records_guid.clone())
-            .collect();
+        let back = returned_members(&layout);
         let failed = failing::left(&self.journal, pool)?;
         for disk in back.intersection(&failed) {
             verdicts.insert(disk.clone(), Returned::Different);
         }
+        only_apart().retain(|(p, g), _| p != pool || (!failed.contains(g) && !stopped.contains(g)));
         let out = back.intersection(&stopped).filter(|g| !failed.contains(*g));
         let out: BTreeSet<String> = out.cloned().collect();
         if let Some(disk) = out.first() {
@@ -2456,6 +2589,18 @@ impl Store {
         // Comparing closes the folders, which would end a copy between them.
         let copies =
             (layout.fast_mirrors.iter()).any(|fm| self.copies_newest(pool, &layout, &fm.fs_uuid));
+        let waiting = waiting_for_group(&layout, &back);
+        {
+            let mut losses = losses();
+            let loss = losses.entry(pool.to_owned()).or_default();
+            if loss.back != back {
+                if layout.lost_together().next().is_some() {
+                    loss.compared = false;
+                }
+                loss.back.clone_from(&back);
+                writers::settled(key.clone(), false);
+            }
+        }
         // A failed first read must not leave the previous process's verdict in place.
         if !back.is_empty() && !copies && !losses().entry(pool.to_owned()).or_default().compared {
             verdicts.retain(|g, why| {
@@ -2467,14 +2612,8 @@ impl Store {
             }
             losses().entry(pool.to_owned()).or_default().compared = true;
         }
-        {
-            let mut losses = losses();
-            let loss = losses.entry(pool.to_owned()).or_default();
-            if loss.back != back {
-                loss.back.clone_from(&back);
-                writers::settled(key.clone(), false);
-            }
-        }
+        let mut back = back;
+        back.retain(|g| !waiting.contains(g.as_str()));
         let asked: BTreeSet<String> = back
             .iter()
             .filter(|g| !copies && !verdicts.contains_key(*g))
@@ -2483,11 +2622,9 @@ impl Store {
         let compared = !asked.is_empty() && writers::due(&key);
         let automatic =
             compared && back == layout.local.missing && self.waits_for_return(pool, &layout)?;
-        if automatic {
-            self.history(pool)
-                .and_then(|h| self.current(&h, layout.members.iter(), true))
-                .inspect_err(|_| writers::settled(key.clone(), true))?;
-        }
+        let reunion = layout
+            .lost_together()
+            .any(|group| group.iter().any(|g| asked.contains(*g)));
         let same = if !compared {
             BTreeSet::new()
         } else {
@@ -2497,6 +2634,10 @@ impl Store {
                     .iter()
                     .all(|g| same.contains(g) || verdicts.contains_key(g))
             });
+            if reunion && !complete {
+                writers::settled(key, true);
+                return same.map(drop);
+            }
             if !automatic || !complete {
                 writers::settled(key.clone(), !complete);
             }
@@ -2924,7 +3065,10 @@ impl Store {
     ) -> Result<BTreeSet<String>> {
         self.journal.still()?;
         let layout = &super::disk_move::spread(self, pool, layout)?;
-        let absent: BTreeSet<String> = layout.local.missing.difference(back).cloned().collect();
+        let (absent, present) = comparison_members(layout, back, |members| {
+            self.current(&self.history(pool)?, members.iter().copied(), true)
+                .map(drop)
+        })?;
         let homes: Vec<&str> = layout
             .homes()
             .filter(|a| !layout.home_given_up(a))
@@ -2942,11 +3086,7 @@ impl Store {
                     && !layout.parity_sets.iter().any(|p| p.fs_uuid == *a)
             });
         let mut same = BTreeSet::new();
-        for m in layout
-            .members
-            .iter()
-            .filter(|m| !absent.contains(&m.records_guid))
-        {
+        for m in present {
             open_volumes(&self.journal, pool, m, scoped.then_some((layout, &homes)))?;
         }
         let mut moving = super::disk_move::open_job(self, pool)?;
@@ -2958,7 +3098,9 @@ impl Store {
                 super::disk_move::rejoin(self, job, guid)?;
             }
             let moves = moving.as_ref().map(|job| job.area_uuid.as_str());
+            let mut copy_differs = false;
             let mut apart = None;
+            let mut offers = BTreeSet::new();
             let result = homes
                 .iter()
                 .filter(|a| layout.home_uses(a, |m| m == guid) && Some(**a) != moves)
@@ -2976,8 +3118,11 @@ impl Store {
                     .or_else(|e| {
                         // The owner is asked once for all folders.
                         if e.1 != parity::together::APART {
+                            copy_differs = e.1 == "copies of different age"
+                                && layout.areas.iter().any(|a| a.fs_uuid == *area);
                             return Err(e);
                         }
+                        offers.insert((*area).to_owned());
                         apart = Some(e);
                         Ok(())
                     })
@@ -2985,11 +3130,12 @@ impl Store {
             let result = result.and(apart.map_or(Ok(()), Err));
             {
                 let mut last = only_apart();
-                let last = last.entry(pool.to_owned()).or_default();
-                match &result {
-                    Err(e) if e.1 == parity::together::APART => last.insert(guid.clone()),
-                    _ => last.remove(guid),
-                };
+                let k = (pool.to_owned(), guid.clone());
+                if copy_differs || matches!(&result, Err(e) if e.1 == parity::together::APART) {
+                    last.insert(k, offers);
+                } else {
+                    last.remove(&k);
+                }
             }
             match result {
                 Ok(()) => {
@@ -3218,4 +3364,42 @@ fn a_disk_the_owner_had_leave_is_never_offered_again() {
     let path = format!("pools/{pool}/failed-disks");
     s.journal.replace(&path, &failed).unwrap();
     assert_eq!(s.usable_again(&pool).unwrap(), None);
+}
+
+#[test]
+fn independent_returns_require_current_records_before_comparison() {
+    let (_dir, mut store, pool, mut layout, disks, _files) = super::tests::setup();
+    super::tests::create(&mut store, &pool, &layout, &disks).unwrap();
+    let first = layout.areas[0].legs.clone();
+    let mut second = layout.areas[0].clone();
+    second.fs_uuid = "second".into();
+    let c = super::tests::member(3);
+    let d = super::tests::member(4);
+    second.legs = vec![c.records_guid.clone(), d.records_guid.clone()];
+    layout.local.missing.extend(second.legs.clone());
+    layout.areas.push(second);
+    layout.local.missing.extend(first.clone());
+    let mut back = layout.local.missing.clone();
+    back.remove(&d.records_guid);
+    layout.members.extend([c, d]);
+    let waiting = waiting_for_group(&layout, &back);
+    back.retain(|g| !waiting.contains(g.as_str()));
+    assert_eq!(back, BTreeSet::from([first[0].clone(), first[1].clone()]));
+    record(&store.journal, &pool, &layout.local.missing).unwrap();
+    // Only the first disk is being judged. The other one's older record
+    // must stop the comparison before it reaches any volume.
+    let mut opened = false;
+    let result = comparison_members(&layout, &back, |members| {
+        require(
+            !members.iter().any(|m| m.records_guid == first[1]),
+            "old record",
+        )
+    })
+    .map(|_| opened = true);
+    assert_eq!(result.unwrap_err().1, "old record");
+    assert!(!opened);
+    assert_eq!(
+        incident(&store.journal, &pool).unwrap(),
+        layout.local.missing
+    );
 }

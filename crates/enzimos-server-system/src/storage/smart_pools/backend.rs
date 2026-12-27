@@ -2192,6 +2192,9 @@ impl Operation {
                 plan["cacheReplacement"] = json!(job);
             }
             plan["lossEpoch"] = json!(s.loss_epoch(id)?);
+            if s.apart(id)? {
+                plan["reunion"] = json!(s.reunion_offers(id)?);
+            }
             if layout.members.iter().any(|m| m.luks.is_some()) {
                 plan["encryption"] = super::crypto::status(&s.journal, id, &layout.members)?;
             }
@@ -2984,8 +2987,9 @@ impl Operation {
                 super::readiness::refresh_soon(&self.mount);
                 return Ok(json!(base));
             }
-            "smart-pool-adjudicate" if s.apart(id)? => {
-                s.agree_to_bring_together(id)?;
+            "smart-pool-adjudicate" if plan["reunion"].is_object() => {
+                let offers = serde_json::from_value(plan["reunion"].clone()).map_err(invalid)?;
+                s.agree_to_bring_together(id, offers)?;
                 super::readiness::refresh_soon(&self.mount);
                 return Ok(json!(base));
             }
@@ -8466,7 +8470,7 @@ fn guidance(v: &Value) -> Value {
         ),
         "inspect" if waiting["for"] == "unclear" => (
             several.as_str(),
-            "The server can't tell which disk has the newest files. If you know which disk failed or was disconnected first, shut the server down, take out only that disk and start again.",
+            "The server can't tell which disks have the newest files. Keep the original disks connected and contact support before changing the pool.",
             "Nothing on the disks is changed until then. Don't erase any disk of this pool.",
         ),
         "inspect" if waiting["for"] == "oneSsd" => (
