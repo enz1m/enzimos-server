@@ -101,9 +101,16 @@ fn member<'a>(layout: &'a Layout, disk: &str) -> Option<&'a Member> {
     layout.members.iter().find(|m| m.records_guid == disk)
 }
 
+fn live_mirrors(layout: &Layout) -> impl Iterator<Item = &Area> {
+    layout
+        .areas
+        .iter()
+        .filter(|a| a.legs.len() > 1 && !layout.home_given_up(&a.fs_uuid))
+}
+
 /// The mirrors on this disk.
 fn mirrors<'a>(layout: &'a Layout, disk: &str) -> impl Iterator<Item = &'a Area> {
-    let areas = layout.areas.iter().filter(|a| a.legs.len() > 1);
+    let areas = live_mirrors(layout);
     areas.filter(move |a| a.legs.iter().any(|g| g == disk))
 }
 
@@ -137,7 +144,7 @@ fn find(j: &Journal, pool: &str) -> Result<Option<(Layout, Member)>> {
         return Ok(None);
     };
     let mut found = BTreeSet::new();
-    for a in layout.areas.iter().filter(|a| a.legs.len() > 1) {
+    for a in live_mirrors(&layout) {
         let lost = recent::lost_writes(&a.fs_uuid).unwrap_or_default();
         let disks = a.devices.iter().filter(|(_, d)| lost.contains(&d.devid));
         found.extend(disks.map(|(disk, _)| disk.clone()));

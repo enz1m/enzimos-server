@@ -287,7 +287,9 @@ fn all_readable(
     let lost = |m: &str| disks.contains(m) || layout.lost(m);
     let mut stored = layout.folders.iter().map(|f| f.area.as_str());
     Ok(stored.all(|home| {
-        !layout.home_uses(home, |m| disks.contains(m)) || layout.home_readable(home, lost)
+        layout.home_given_up(home)
+            || !layout.home_uses(home, |m| disks.contains(m))
+            || layout.home_readable(home, lost)
     }))
 }
 
@@ -470,7 +472,10 @@ fn ask<'a>(
     let gone = out.union(members).cloned().collect();
     let mut asked = BTreeMap::new();
     for home in layout.homes() {
-        if home != area && layout.home_uses(home, |m| members.contains(m)) {
+        if home != area
+            && !layout.home_given_up(home)
+            && layout.home_uses(home, |m| members.contains(m))
+        {
             let verdict = without(j, pool, layout, behind, area, home, &gone);
             let verdict = verdict.unwrap_or_else(|e| {
                 tracing::warn!(pool, home, %e, "not known whether a folder needs a disk");

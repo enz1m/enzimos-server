@@ -2448,7 +2448,11 @@ pub(in super::super) fn observe_loss(
     // The owner decided to go on without it.
     let failing = failing::asked(pool).filter(|disk| {
         let layout = absence::known_layout(j, pool).unwrap_or_default();
-        let sets = layout.iter().flat_map(|l| &l.parity_sets);
+        let sets = layout.iter().flat_map(|l| {
+            l.parity_sets
+                .iter()
+                .filter(|set| !l.home_given_up(&set.fs_uuid))
+        });
         let mut sets = sets.filter(|set| set.has_member(disk));
         let others = guards.iter().filter_map(|s| Some(&s.dropped.as_ref()?.0));
         let free = (others.chain(&dropped).chain(&waiting)).all(|other| other == disk)

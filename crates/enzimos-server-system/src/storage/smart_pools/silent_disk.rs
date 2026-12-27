@@ -158,17 +158,18 @@ pub(super) fn can_go(
         && absence::incident(&s.journal, pool)?.is_empty()
         && layout.local.missing.is_empty();
     require(whole, "another disk of the pool is missing")?;
-    let preparing = layout.parity_sets.iter().any(|set| set.ready.is_some());
+    let mut sets = layout
+        .parity_sets
+        .iter()
+        .filter(|set| !layout.home_given_up(&set.fs_uuid));
+    let preparing = sets.clone().any(|set| set.ready.is_some());
     require(!preparing, "a folder is still being prepared")?;
-    for home in layout.homes() {
+    for home in layout.homes().filter(|h| !layout.home_given_up(h)) {
         let root = writers::home_mount_path(pool, &layout, home)?;
         require(mounted(&root, home, 5)?, "a folder is closed")?;
     }
     let free = |set: &ParitySet| parity::session::free(pool, &set.home_id);
-    require(
-        layout.parity_sets.iter().all(free),
-        "a check of a folder may be waiting for it",
-    )?;
+    require(sets.all(free), "a check of a folder may be waiting for it")?;
     let lost = BTreeSet::from([disk.records_guid.clone()]);
     let mut stay = layout
         .members
