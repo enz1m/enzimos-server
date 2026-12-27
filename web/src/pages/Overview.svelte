@@ -418,7 +418,21 @@
     Object.fromEntries((vmsOverview?.jobs ?? []).filter((j) => j.state === "running").map((j) => [j.vm, j])),
   );
 
-  // Backups & Activity items.
+  // Backups & Activity items (Concept 1).
+  const offerCheck = $derived(admin && updateStatus?.supported && !updateStatus.checking &&
+    (!updateStatus.lastCheck || !!updateStatus.lastCheck.error));
+
+  async function openActivity(item: OverviewActivityItem) {
+    if (item.id === "system-update" && offerCheck) {
+      try {
+        updateStatus = await api.checkUpdates();
+      } catch {
+        // Settings can show the error and offer another check.
+      }
+    }
+    if (item.route) onnavigate?.(item.route);
+  }
+
   const activityItems = $derived.by<OverviewActivityItem[]>(() => {
     if (activityOverride) return activityOverride;
     const list: OverviewActivityItem[] = [];
@@ -881,7 +895,7 @@
                 <button
                   type="button"
                   class="activity-row"
-                  onclick={() => item.route && onnavigate?.(item.route)}
+                  onclick={() => openActivity(item)}
                 >
                   <span class="act-icon {item.tone}">
                     <Icon name={item.icon} size={15} />
@@ -892,6 +906,9 @@
                       <span class="act-detail">{item.detail}</span>
                     {/if}
                   </div>
+                  {#if item.id === "system-update" && offerCheck}
+                    <span class="link-btn">{t("updates-check")} ›</span>
+                  {/if}
                 </button>
               {/each}
             </div>

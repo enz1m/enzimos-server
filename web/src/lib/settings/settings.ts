@@ -88,6 +88,14 @@ export function searchSettings(
   });
 }
 
+export function failedToStart(status: UpdateStatus | null): boolean {
+  const offered = status?.lastCheck?.release;
+  const attempted = status?.outcome?.attempted;
+  return !!offered && status?.outcome?.outcome === "failedToStart" &&
+    attempted?.channel === offered.channel && attempted.sequence === offered.sequence &&
+    attempted.released === offered.released;
+}
+
 export function isUpdateAvailable(status: UpdateStatus | null): boolean {
   const offered = status?.lastCheck?.release ?? null;
   return (

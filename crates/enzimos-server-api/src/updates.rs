@@ -215,7 +215,16 @@ async fn notify_outcome(state: &AppState) {
         return;
     }
     set(state, NOTIFIED, outcome.at.to_string()).await;
-    let (level, title, body) = message(&outcome);
+    let (level, title, mut body) = message(&outcome);
+    if outcome.outcome == UpdateOutcomeKind::Updated
+        && let Some(running) = outcome.running.as_ref()
+        && let Some(check) = status.last_check
+        && check.release.as_ref() == Some(running)
+        && !check.summary.trim().is_empty()
+    {
+        // The dashboard preview only shows the first two lines.
+        body = format!("{}\n{body}", check.summary.trim());
+    }
     let _ = crate::dashboard::condition(state, "updates", "update", level, title, body).await;
 }
 

@@ -45,6 +45,7 @@
     tabScrollEdges,
     canStartUpsSelfTest,
     computeTabBadges,
+    failedToStart,
     isUpdateAvailable,
     localeDisplayName,
     nextScheduledInstant,
@@ -1311,6 +1312,7 @@
           onCancelScheduledUpdate={cancelScheduledUpdate}
           onShowUpdateNotes={() => (notesOpen = true)}
           onCheckUpdates={checkUpdatesNow}
+          onUpdatePolicy={() => jumpToSetting("system", "setting-updates")}
           onTestUps={startUpsSelfTest}
           onConfigureUps={() => (upsOpen = true)}
           onDownloadBackup={() => (configBackupOpen = true)}
@@ -1412,7 +1414,7 @@
           updating = true;
         }}
       >
-        {t("settings-rail-install-restart")}
+        {t(failedToStart(updateStatus) ? "startup-retry" : "settings-rail-install-restart")}
       </Button>
     {/if}
   {/snippet}

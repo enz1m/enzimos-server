@@ -209,7 +209,7 @@
     <dl><dt>{t("plan-update-released")}</dt><dd>{day(String(plan.released ?? ""))}</dd></dl>
     {#if typeof plan.summary === "string" && plan.summary}<p class="hint">{plan.summary}</p>{/if}
     <p class="note safe"><Icon name="shield" size={16} /><span>{t(plan.replacesRestorePoint === true ? "plan-update-restore-point-replaced" : "plan-update-restore-point")}</span></p>
-    <p class="note warning"><Icon name="power" size={16} /><span>{stoppedApps.length ? t("plan-update-restart-apps", { apps: stoppedApps.join(", ") }) : t("plan-update-restart")}</span></p>
+    <p class="note warning"><Icon name="power" size={16} /><span>{stoppedApps.length ? t("plan-update-restart-apps", { apps: stoppedApps.join(", ") }) : t("plan-update-restart")} {t("plan-update-downtime")}</span></p>
     <details>
       <summary>{t("plan-update-packages", { count: changes.length })}</summary>
       <ul class="packages">

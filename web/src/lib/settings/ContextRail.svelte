@@ -14,6 +14,7 @@
     canStartUpsSelfTest,
     formatPoolSafetySummary,
     formatUptimeShort,
+    failedToStart,
     isUpdateAvailable,
   } from "./settings";
 
@@ -40,6 +41,7 @@
     onScheduleUpdateOnce,
     onCancelScheduledUpdate,
     onShowUpdateNotes,
+    onUpdatePolicy,
     onCheckUpdates,
     onTestUps,
     onConfigureUps,
@@ -71,6 +73,7 @@
     onScheduleUpdateOnce: () => void;
     onCancelScheduledUpdate: () => void;
     onShowUpdateNotes: () => void;
+    onUpdatePolicy: () => void;
     onCheckUpdates: () => void;
     onTestUps: () => void;
     onConfigureUps: () => void;
@@ -323,6 +326,9 @@
             {/if}
           </p>
           <ul class="bullets">
+            {#if failedToStart(updates)}
+              <li>{t("updates-start-failed")}</li>
+            {/if}
             {#if updates.lastCheck?.summary}
               <li>{updates.lastCheck.summary}</li>
             {/if}
@@ -345,7 +351,7 @@
 
           <div class="card-actions">
             <Button variant="primary" icon="download" onclick={onInstallUpdate}>
-              {t("settings-rail-install-restart")}
+              {t(failedToStart(updates) ? "startup-retry" : "settings-rail-install-restart")}
             </Button>
             <Button onclick={onShowUpdateNotes}>{t("settings-rail-notes")}</Button>
           </div>
@@ -389,6 +395,7 @@
             </Button>
           </div>
         {/if}
+        <button type="button" class="inline-link" onclick={onUpdatePolicy}>{t("settings-update-policy-title")} ›</button>
       </section>
     {/if}
 
