@@ -3884,6 +3884,7 @@ smart-growth-full = Folder Terlindungi tidak bisa memakai { $size } ruang kosong
 smart-parity-disks = Folder Paritas, Fast mirror, dan cache SSD bersama-sama bisa memakai { $max } tempat disk. { $used } sedang dipakai, dan ini memerlukan { $needed } lagi. Satu disk bisa memakai lebih dari satu tempat.
 smart-expanding = Folder Terlindungi sedang mendapat ruang tambahan ({ $percent }%)
 smart-expanding-help = Anda tetap bisa menyimpan. Setelah dimulai ulang, server melanjutkan secara otomatis. Folder ditutup sebentar saat ruang baru ditambahkan.
+smart-expand-retrying = Server gagal menyiapkan ruang baru dan akan mencoba lagi. Periksa kabel dan daya disk.
 smart-expand-pending = Server akan melanjutkan penambahan ruang setelah pool sehat dan pekerjaan lain selesai. Folder ditutup sebentar saat ruang baru ditambahkan.
 smart-expand-unreadable = Server tidak bisa membaca permintaan penambahan ruang. Ruang yang belum dipakai tetap dicadangkan. Hentikan perluasan untuk melepaskannya.
 smart-expand-changed = Disk atau ruang yang dicadangkan berubah. Hentikan perluasan dan periksa disk sebelum mencoba lagi.

@@ -3881,6 +3881,7 @@ smart-growth-full = 受保护的文件夹无法使用 { $size } 的可用空间
 smart-parity-disks = 奇偶校验文件夹、Fast mirror 和 SSD 缓存总共可使用 { $max } 个磁盘位置。目前已使用 { $used } 个，此操作还需要 { $needed } 个。同一块磁盘可能占用多个位置。
 smart-expanding = 受保护的文件夹正在获得更多空间（{ $percent }%）
 smart-expanding-help = 您可以继续保存。服务器重启后会自动继续。 添加空间时，文件夹会短暂关闭。
+smart-expand-retrying = 服务器未能准备好新增空间，将自动重试。请检查磁盘的数据线和电源。
 smart-expand-pending = 存储池恢复正常且其他任务完成后，服务器将继续添加空间。 添加空间时，文件夹会短暂关闭。
 smart-expand-unreadable = 服务器无法读取扩容请求。未使用的空间仍然保留。请选择停止扩容以释放空间。
 smart-expand-changed = 磁盘或预留空间已更改。请停止扩容，检查磁盘后重试。

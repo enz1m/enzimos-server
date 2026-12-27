@@ -334,45 +334,48 @@ pub fn verify_dm_identity(
         )?;
     }
     if let Some(backing) = expected_backing_dev {
-        let canon = std::fs::canonicalize(&mapper).map_err(unavailable)?;
-        let kname = canon
-            .file_name()
-            .and_then(|s| s.to_str())
-            .ok_or_else(|| unavailable("unparseable dm kernel name"))?;
-        let slaves_dir = format!("/sys/block/{kname}/slaves");
-        let mut slaves = Vec::new();
-        for entry in std::fs::read_dir(&slaves_dir).map_err(unavailable)? {
-            let entry = entry.map_err(unavailable)?;
-            let dev_file = entry.path().join("dev");
-            let maj_min = std::fs::read_to_string(&dev_file)
-                .map_err(unavailable)?
-                .trim()
-                .to_owned();
-            slaves.push(maj_min);
-        }
-        require(
-            slaves.len() == 1,
-            &format!(
-                "refusing dm-integrity action on '{name}': expected 1 backing slave, found {}",
-                slaves.len()
-            ),
-        )?;
-        require(
-            Path::new(backing).try_exists().map_err(unavailable)?,
-            &format!(
-                "refusing dm-integrity action on '{name}': expected backing device '{backing}' is absent"
-            ),
-        )?;
-        let expected_mm = block_dev_maj_min(backing)?;
-        require(
-            slaves[0] == expected_mm,
-            &format!(
-                "refusing dm-integrity action on '{name}': backing device mismatch (expected {backing} [{expected_mm}], found [{}])",
-                slaves[0]
-            ),
-        )?;
+        verify_backing(&mapper, backing)?;
     }
     Ok(true)
+}
+
+pub(super) fn verify_backing(mapper: &str, backing: &str) -> Result<()> {
+    let canon = std::fs::canonicalize(mapper).map_err(unavailable)?;
+    let kname = canon
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| unavailable("unparseable dm kernel name"))?;
+    let slaves_dir = format!("/sys/block/{kname}/slaves");
+    let mut slaves = Vec::new();
+    for entry in std::fs::read_dir(&slaves_dir).map_err(unavailable)? {
+        let entry = entry.map_err(unavailable)?;
+        let dev_file = entry.path().join("dev");
+        let maj_min = std::fs::read_to_string(&dev_file)
+            .map_err(unavailable)?
+            .trim()
+            .to_owned();
+        slaves.push(maj_min);
+    }
+    require(
+        slaves.len() == 1,
+        &format!(
+            "refusing action on '{mapper}': expected 1 backing slave, found {}",
+            slaves.len()
+        ),
+    )?;
+    require(
+        Path::new(backing).try_exists().map_err(unavailable)?,
+        &format!("refusing action on '{mapper}': expected backing device '{backing}' is absent"),
+    )?;
+    let expected_mm = block_dev_maj_min(backing)?;
+    require(
+        slaves[0] == expected_mm,
+        &format!(
+            "refusing action on '{mapper}': backing device mismatch (expected {backing} [{expected_mm}], found [{}])",
+            slaves[0]
+        ),
+    )?;
+    Ok(())
 }
 
 /// Pre-flight mount verification for teardown: verifies exact btrfs mount at `dir`

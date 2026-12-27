@@ -1176,11 +1176,11 @@
 
 {#snippet pendingGrowth()}
   {#if i?.growthRequest && !i.activeExpandJob && !i.creating}
-    {@const waiting = i.growthRequest === "waiting"}
+    {@const waiting = ["waiting", "disconnected", "retrying"].includes(i.growthRequest)}
     <div class="callout" class:warning={!waiting} class:info={waiting}>
       <Icon name="hard-drive" size={16} />
       <div class="callout-body">
-        {t(waiting ? "smart-expand-pending" : i.growthRequest === "unreadable" ? "smart-expand-unreadable" : i.growthRequest === "changed" ? "smart-expand-changed" : i.growthRequest === "space" ? "smart-expand-space" : "smart-expand-failed")}
+        {t(i.growthRequest === "disconnected" ? "smart-expand-disconnected" : i.growthRequest === "retrying" ? "smart-expand-retrying" : waiting ? "smart-expand-pending" : i.growthRequest === "unreadable" ? "smart-expand-unreadable" : i.growthRequest === "changed" ? "smart-expand-changed" : i.growthRequest === "space" ? "smart-expand-space" : "smart-expand-failed")}
       </div>
       {#if waiting || i.growthRequest === "unreadable" || i.growthRequest === "changed"}
         <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => (stopGrowOpen = true)}>{t("smart-expand-stop")}</Button>

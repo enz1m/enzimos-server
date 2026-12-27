@@ -410,6 +410,14 @@ pub(super) fn status(s: &Store, pool: &str, layout: &Layout) -> Option<String> {
         r.reason
     } else if !job.is_some_and(|j| r.matches(&j)) || !r.selected(layout) {
         "changed".into()
+    } else if layout
+        .members
+        .iter()
+        .any(|m| r.growth.members.contains(&m.records_guid) && !super::absence::attached(m))
+    {
+        "disconnected".into()
+    } else if r.failures > 0 {
+        "retrying".into()
     } else {
         "waiting".into()
     })
@@ -667,6 +675,54 @@ fn check_volume(
     Ok(None)
 }
 
+/// A reserved tier isn't in the serving layout yet. After a reconnect its LV
+/// can still refer to the departed partition even when the path exists.
+fn refresh_reserved(job: &ParityExpandJob, layout: &Layout) -> Result<()> {
+    use super::linux::{command, lvm_on, pv};
+    use super::unavailable;
+
+    for m in &layout.members {
+        if !job.progress.contains_key(&m.records_guid) {
+            continue;
+        }
+        crate::storage::erase::verify_partition(&super::crypto::raw(m), &m.disk.by_id, 2)?;
+        super::provision::report(&job.pool, m)?;
+        let Some(uuid) = check_volume(job, layout, m, false)? else {
+            // Preparation recreates a missing reservation.
+            continue;
+        };
+        let path = span::tier_lv_path(&job.pool, m, &job.home_id, job.tier_index);
+        let expected = format!(
+            "LVM-{}{}",
+            m.vg_uuid.replace('-', ""),
+            uuid.replace('-', "")
+        );
+        let verify = || {
+            let actual = command(
+                "dmsetup",
+                &["info", "-c", "--noheadings", "-o", "uuid", &path],
+            )?;
+            require(actual.trim() == expected, "The reserved volume changed.")
+        };
+        if std::path::Path::new(&path)
+            .try_exists()
+            .map_err(unavailable)?
+        {
+            verify()?;
+            lvm_on(m, "lvchange", &["--refresh", &path])?;
+        } else {
+            lvm_on(
+                m,
+                "lvchange",
+                &["-ay", "--activationmode", "complete", &path],
+            )?;
+        }
+        verify()?;
+        super::guard::verify_backing(&path, &pv(m))?;
+    }
+    Ok(())
+}
+
 /// Removes what was prepared for a growth that did not attach it. The record
 /// stays until that has worked.
 pub(super) fn discard(
@@ -764,6 +820,7 @@ fn run_inner(
             "The Protected folders are still getting space from another disk.",
         )?;
         if old.phase == ParityExpandPhase::Provisioning && retry.is_some_and(|r| r.matches(&old)) {
+            refresh_reserved(&old, &layout)?;
             continuing = true;
             progress = old.progress;
         } else {
@@ -964,7 +1021,18 @@ fn prepare(
 ) -> Result<()> {
     let pool = job.pool.clone();
     let path = record(&pool);
-    let go_on = |wiped| go_on(&pool, layout, wiped);
+    let members = job.members.clone();
+    let go_on = |wiped| {
+        go_on(&pool, layout, wiped)?;
+        require(
+            layout
+                .members
+                .iter()
+                .filter(|m| members.contains(&m.records_guid))
+                .all(super::absence::attached),
+            "Reconnect the disk being added so the server can continue.",
+        )
+    };
     let journal_bytes = u64::from(job.journal_mib) << 20;
     // Folders can grow while the lock is given up, so the space on all the
     // disks is taken first.

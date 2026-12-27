@@ -249,7 +249,7 @@ type Inventory = {
   fastMirrors?: { fsUuid: string; homeId: string; ssdSide?: string[]; hddSide?: string[]; exportedSectors?: number }[];
   writersActive?: boolean;
   paritySets?: ParitySetRecord[];
-  growthRequest?: "unreadable" | "changed" | "waiting" | "space" | "prepare" | null;
+  growthRequest?: "disconnected" | "retrying" | "unreadable" | "changed" | "waiting" | "space" | "prepare" | null;
   activeExpandJob?: ActiveExpandJob | null;
   creating?: { name: string | null; percent: number; canStop: boolean } | null;
   preparing?: { homeId: string; name: string | null; percent: number }[];

@@ -481,7 +481,7 @@ fn an_array_grows_to_its_full_size_and_never_past_what_is_erased() {
         marks: None,
     };
     let mut ready = front(set.member_bytes).unwrap();
-    let (mut size, mut steps) = (0, 0);
+    let mut size = 0;
     loop {
         set.ready = Some(Ready::new(ready));
         assert!(set.ready.as_ref().unwrap().valid(&set));
@@ -491,12 +491,13 @@ fn an_array_grows_to_its_full_size_and_never_past_what_is_erased() {
         if ready == whole(&set) {
             break;
         }
-        assert!(!covers(&set, Some(wanted_kib(&set, next(&set, ready)) * 2)));
-        ready = next(&set, ready);
-        steps += 1;
+        let more = next(&set, ready);
+        assert!(more == whole(&set) || more >= 2 * ready);
+        assert!(!covers(&set, Some(wanted_kib(&set, more) * 2)));
+        ready = more;
     }
     let left = whole(&set) - (size + set.data_offset_sectors) * 512;
-    assert!(left < parity::RAID5_CHUNK_BYTES && steps < 12);
+    assert!(left < parity::RAID5_CHUNK_BYTES);
     let raw = super::records::encode(&set).unwrap();
     assert!(super::records::is_newer(&raw));
     set.ready = None;

@@ -4055,6 +4055,7 @@ smart-growth-full = Protected folders can’t use { $size } of free space
 smart-parity-disks = Parity folders, Fast mirrors and SSD caches can use { $max } disk places together. { $used } are in use, and this needs { $needed } more. A disk can take more than one place.
 smart-expanding = Your Protected folders are getting more space ({ $percent }%)
 smart-expanding-help = You can keep saving. After a restart, the server continues automatically. Folders close briefly when the new space is added.
+smart-expand-retrying = The server couldn’t prepare the new space and will try again. Check the disk cables and power.
 smart-expand-pending = The server will continue adding space when the pool is healthy and other work has finished. Folders close briefly when the new space is added.
 smart-expand-unreadable = The server can’t read the request to add space. The unused space is still set aside. Choose Stop growing to release it.
 smart-expand-changed = The disks or the space set aside have changed. Stop growing, then review the disks before trying again.
