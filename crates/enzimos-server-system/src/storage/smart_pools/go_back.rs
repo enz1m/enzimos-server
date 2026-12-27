@@ -431,6 +431,12 @@ fn read_through(paths: &[String]) -> Result<()> {
     Err(failed)
 }
 
+/// Whether the disks passed their check and haven't changed since.
+fn known_sound(pool: &str, id: &str, now: &Checked) -> bool {
+    let all = SOUND.lock().unwrap_or_else(|e| e.into_inner());
+    all.get(&(pool.to_owned(), id.to_owned())) == Some(now)
+}
+
 impl Store {
     /// btrfs stops a file system that already misses one disk when the new disk
     /// fails too. The disks that are left still hold its last complete state, so
@@ -441,17 +447,11 @@ impl Store {
     pub(super) fn check_survivors_of(&mut self, job: &Job, id: &str) -> Result<()> {
         let pool = &job.pool;
         let before = last_state(job, id)?;
-        let key = (pool.clone(), id.to_owned());
-        let sound = |now: &Checked| {
-            let all = SOUND.lock().unwrap_or_else(|e| e.into_inner());
-            all.get(&key) == Some(now)
-        };
-        if sound(&before) {
+        if known_sound(pool, id, &before) {
             return Ok(());
         }
         let first = (CHECKING.lock().unwrap_or_else(|e| e.into_inner())).insert(pool.clone());
         require(first, STILL_CHECKING)?;
-        topology::tried(job, 1);
         let _checking = Checking(pool.clone());
         let state = |s: &Self| -> Result<_> {
             let tip = s.history(pool)?.tip().cloned();
@@ -488,7 +488,7 @@ impl Store {
             CHANGED,
         )?;
         let mut all = SOUND.lock().unwrap_or_else(|e| e.into_inner());
-        all.insert(key, before);
+        all.insert((pool.clone(), id.to_owned()), before);
         Ok(())
     }
 
@@ -498,9 +498,14 @@ impl Store {
         let areas: Vec<_> = moves(job).map(|(id, _)| id).collect();
         // btrfs can stop unnoticed while a folder closes.
         let unsure = |id: &&str| job.degraded_repair() || stopped.contains(*id);
+        let mut counted = false;
         for id in areas.into_iter().filter(unsure) {
             let _lease = super::acquire_pool_lease(&job.pool, super::REPLACING)
                 .map_err(|_| super::unavailable(super::POOL_BUSY))?;
+            if !counted && !known_sound(&job.pool, id, &last_state(job, id)?) {
+                topology::tried(job, 1);
+                counted = true;
+            }
             self.check_survivors_of(job, id)?;
         }
         Ok(())
