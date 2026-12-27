@@ -1961,6 +1961,10 @@ fn md_field(md: &Path, key: &str) -> Result<String> {
 /// The entry of the disk in a slot. The kernel's own link to it, `rdN`, is
 /// gone once a replacement has taken over from another disk.
 fn md_slot(md: &Path, slot: usize) -> Result<String> {
+    find_slot(md, slot)?.ok_or_else(|| unavailable(format!("no disk in place {slot} of the array")))
+}
+
+fn find_slot(md: &Path, slot: usize) -> Result<Option<String>> {
     let read = |key: &str| match std::fs::read_to_string(md.join(key)) {
         Ok(text) => Ok(Some(text.trim().to_owned())),
         // The disk was removed from the array since it was listed.
@@ -1990,7 +1994,7 @@ fn md_slot(md: &Path, slot: usize) -> Result<String> {
             "two disks in one place of the array",
         )?;
     }
-    found.ok_or_else(|| unavailable(format!("no disk in place {slot} of the array")))
+    Ok(found)
 }
 
 /// Every slot of the array holds its own mapping, given as name and UUID, and
@@ -2031,6 +2035,52 @@ fn all_in_place(
         )?;
     }
     Ok(())
+}
+
+/// During a copy only the original survivors prove access. md can finish
+/// between any two reads, before the layout names the new member.
+fn recovering(pool: &str, set: &ParitySet, spare: Option<&ParityMember>) -> Result<()> {
+    let md = md_dir(&md_device_path(pool, &set.home_id))?;
+    let field = |key: &str| md_field(&md, key);
+    let [slot] = absent_slots(&set.members)[..] else {
+        return Err(invalid("unexpected number of missing disks"));
+    };
+    let mut slots: Vec<_> = set
+        .members
+        .iter()
+        .map(|m| (!m.absent.0).then(|| (dm_name(pool, &m.member_guid, &set.home_id), &*m.dm_uuid)))
+        .collect();
+    let action = field("sync_action")?;
+    require(
+        field("consistency_policy")? == "ppl"
+            && field("chunk_size")? == set.chunk_bytes.to_string()
+            && (action == "idle" || spare.is_some() && action == "recover"),
+        "unexpected parity recovery",
+    )?;
+    if let Some(disk) = find_slot(&md, slot)? {
+        let member = spare.ok_or_else(|| invalid("unexpected disk in the empty slot"))?;
+        require(
+            field(&format!("{disk}/block/dm/name"))?
+                == dm_name(pool, &member.member_guid, &set.home_id)
+                && field(&format!("{disk}/block/dm/uuid"))? == member.dm_uuid,
+            "unexpected recovery disk",
+        )?;
+    }
+    let check = |slots| all_in_place(&md, "raid5", &set.md_uuid, slots);
+    if field("degraded")? == "1" {
+        match check(slots.clone()) {
+            Ok(()) => return no_mismatches(pool, set),
+            Err(e) if field("degraded")? != "0" => return Err(e),
+            Err(_) => (),
+        }
+    }
+    let member = spare.ok_or_else(|| invalid("unexpected disk in the empty slot"))?;
+    slots[slot] = Some((
+        dm_name(pool, &member.member_guid, &set.home_id),
+        &member.dm_uuid,
+    ));
+    check(slots)?;
+    no_mismatches(pool, set)
 }
 
 fn healthy(pool: &str, set: &ParitySet, examine: bool, checking: bool) -> Result<()> {
@@ -2081,6 +2131,10 @@ fn no_mismatches(pool: &str, set: &ParitySet) -> Result<()> {
 
 /// No array of the set lost another disk. Asks the kernel only.
 pub(super) fn protected_now(pool: &str, set: &ParitySet) -> Result<()> {
+    check_protection(pool, set, || session::filled(pool, set))
+}
+
+fn check_protection(pool: &str, set: &ParitySet, filled: impl Fn() -> Result<bool>) -> Result<()> {
     for (tier, members) in set.groups() {
         let dev = span::tier_md_path(pool, &set.home_id, tier);
         let absent = absent_slots(members).len();
@@ -2090,8 +2144,10 @@ pub(super) fn protected_now(pool: &str, set: &ParitySet) -> Result<()> {
             .ok_or_else(|| invalid("invalid md device name"))?;
         let md = Path::new("/sys/block").join(name).join("md");
         let field = |key| std::fs::read_to_string(md.join(key)).map_err(unavailable);
+        let degraded = field("degraded")?;
         require(
-            field("degraded")?.trim() == absent.to_string()
+            (degraded.trim() == absent.to_string()
+                || tier == 0 && absent == 1 && degraded.trim() == "0" && filled()?)
                 && matches!(
                     field("array_state")?.trim(),
                     "clean" | "active" | "active-idle" | "write-pending"

@@ -7603,9 +7603,7 @@ fn rebuild_guidance(r: &Value) -> (&'static str, &'static str, String, &'static 
         return (
             "continue-repair",
             "The repair has stopped.",
-            format!(
-                "{reason}{end} The files on the remaining disks were not changed. Check that all disks are connected, then continue."
-            ),
+            format!("{reason}{end} Check that all disks are connected, then continue."),
             "The repair goes on from where it stopped.",
         );
     }
@@ -7658,6 +7656,8 @@ fn rebuild_guidance(r: &Value) -> (&'static str, &'static str, String, &'static 
     };
     let offline = if folders.is_empty() {
         String::new()
+    } else if r["closedForRepair"] == true {
+        format!(" These folders are closed for the repair: {folders}.")
     } else {
         format!(" Folders being repaired: {folders}.")
     };

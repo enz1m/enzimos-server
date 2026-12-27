@@ -433,6 +433,9 @@ pub(in super::super) fn blocks(j: &Journal, pool: &str, l: &Layout, area: &str) 
         return Ok(false);
     };
     if let Some(h) = job.home.as_ref().filter(|h| h.id == set.home_id) {
+        if !h.committed && job.live(pool, set) {
+            return Ok(false);
+        }
         // A protected copy still needs a live admission. A restarted check
         // or a damaged set cannot grant it from the job record alone.
         return Ok(!(h.committed
@@ -507,8 +510,11 @@ impl Job {
         };
         Ok(self.failed.is_none() && !mounted(&mount_path(pool, &home.id), &set.fs_uuid, 5)?)
     }
-    /// A half-built home stays closed, or its members would drift apart. So does
-    /// one whose arrays have to be stopped once more.
+    pub(in super::super) fn live(&self, pool: &str, set: &ParitySet) -> bool {
+        self.unattended() && session::copying(pool, set, &self.digest, &self.target)
+    }
+
+    /// Activation must leave the array to the repair worker.
     pub(in super::super) fn holds(&self, home: &str) -> bool {
         match self.home.as_ref().filter(|h| h.id == home) {
             Some(h) => !h.protected && !self.needs_review(),
@@ -1082,7 +1088,8 @@ impl Repair<'_> {
                         job.accept_damage,
                     )?;
                 }
-                // A folder in the job stays closed until it is repaired.
+                // Record the same job for either path. Only an open session
+                // knows that the old membership can keep serving this copy.
                 reshape::reserve(&mut s, self.pool, &set, set.total_slice_count(), true)?;
                 job.home = Some(Home {
                     id: home.clone(),
@@ -1099,6 +1106,54 @@ impl Repair<'_> {
                     outdated: 0,
                     spare_superblock: false,
                 });
+                match self.begin_live(&s, &job, &layout, &set) {
+                    Ok(()) => {
+                        let saved = job.save(&s.journal, self.pool);
+                        drop(s);
+                        let copied = saved.and_then(|()| {
+                            if !self.fill_live(&mut job, &layout, &set)? {
+                                return Ok(None);
+                            }
+                            self.commit(&mut job, &set, true).map(Some)
+                        });
+                        session::end_copy(self.pool, &home);
+                        let complete = match copied {
+                            Ok(None) => return Ok(()),
+                            Ok(Some(set)) => set,
+                            Err(e) => {
+                                tracing::warn!(pool = self.pool, home, %e, "continuing the repair with the folder closed");
+                                let mut s = self.store()?;
+                                // Reload the durable job even if publication was interrupted.
+                                if pending(&s.journal, self.pool)?.is_none_or(|j| j.home.is_none())
+                                {
+                                    return Err(e);
+                                }
+                                let current = s.verified_layout(self.pool)?;
+                                s.withdraw_home(self.pool, &current, &set.fs_uuid)?;
+                                continue;
+                            }
+                        };
+                        if !self.check_in_use(&layout, &complete)? {
+                            continue;
+                        }
+                        let mut s = self.store()?;
+                        s.check_loss(self.pool)?;
+                        reshape::reserve(
+                            &mut s,
+                            self.pool,
+                            &complete,
+                            complete.total_slice_count(),
+                            true,
+                        )?;
+                        job.home = None;
+                        job.again.retain(|id| *id != home);
+                        job.save(&s.journal, self.pool)?;
+                        continue;
+                    }
+                    Err(e) => {
+                        tracing::info!(pool = self.pool, home, %e, "repairing with the folder closed")
+                    }
+                }
                 job.save(&s.journal, self.pool)?;
             }
             if job.needs_review() {
@@ -1167,7 +1222,7 @@ impl Repair<'_> {
                     }
                     set
                 } else {
-                    self.commit(&mut job, &set)?
+                    self.commit(&mut job, &set, false)?
                 }
             };
             // With another disk still missing there is nothing to check
@@ -1197,6 +1252,79 @@ impl Repair<'_> {
             job.again.retain(|id| *id != home);
             job.save(&s.journal, self.pool)?;
         }
+    }
+
+    fn begin_live(&self, s: &Store, job: &Job, layout: &Layout, set: &ParitySet) -> Result<()> {
+        require(
+            self.ordinary(s, job, set)?
+                && !layout
+                    .cache_attachments
+                    .iter()
+                    .any(|c| c.home_id == set.home_id)
+                && set.absent().len() == 1
+                && set.absent().contains(&job.source)
+                && !forced(&s.journal, self.pool, &set.home_id)?,
+            "the set needs an offline check",
+        )?;
+        let root = mount_path(self.pool, &set.home_id);
+        require(
+            mounted(&root, &set.fs_uuid, 5)? && super::super::activation::option(&root, "rw")?,
+            "no writable parity mount",
+        )?;
+        session::begin_copy(&s.journal, self.pool, set, &job.digest, &job.target)
+    }
+
+    fn fill_live(&self, job: &mut Job, layout: &Layout, set: &ParitySet) -> Result<bool> {
+        let tier = &tiers(self.pool, set)[0];
+        let target = layout
+            .members
+            .iter()
+            .find(|m| m.records_guid == job.target)
+            .ok_or_else(|| invalid("the new disk is missing"))?;
+        let new = self.slice(job, layout, set, tier, target)?;
+        let dev = self.device(set, 0, &new.member_guid);
+        require(blank_header(&dev)?, "the spare already has an array header")?;
+        let places = self.places(set, tier, None)?;
+        require(
+            places.len() + 1 == set.members.len() && away(&places, &set.members, &job.source) == 0,
+            "the survivors changed",
+        )?;
+        let _limits = RecoveryLimits::set(&tier.md)?;
+        super::super::failpoint("parity-rebuild-before-add")?;
+        session::add_spare(&self.journal, self.pool, set, &new, || {
+            command("mdadm", &["--manage", &tier.md, "--add", &dev])?;
+            Ok(())
+        })?;
+        let name = std::fs::canonicalize(&dev).map_err(unavailable)?;
+        let name = name
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| invalid("invalid md member"))?;
+        if let Err(e) = settle(&tier.md, 0, Some((name, false))) {
+            // A disconnected spare cannot be resumed after more saves. Leave
+            // only the original survivors and forget its recovery offset.
+            let state = reshape::sys(&tier.md, &format!("dev-{name}/state"));
+            if !state.is_ok_and(|s| s.split(',').any(|v| v == "faulty"))
+                || !crate::storage::silent::gone(format!("/dev/disk/by-partuuid/{}", job.target))
+            {
+                return Err(e);
+            }
+            let s = self.store()?;
+            session::require_in_use(&s.journal, self.pool, set)?;
+            command("mdadm", &["--manage", &tier.md, "--remove", &dev])?;
+            let places = self.places(set, tier, None)?;
+            require(
+                places.len() + 1 == set.members.len()
+                    && away(&places, &set.members, &job.source) == 0,
+                "the survivors changed",
+            )?;
+            recovering(self.pool, set, None)?;
+            self.clear(&s)?;
+            session::publish_copy(&s.journal, self.pool, set, set)?;
+            tracing::warn!(pool = self.pool, %e, "the failed spare was removed, saving continues on the remaining disks");
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     fn ordinary(&self, s: &Store, job: &Job, set: &ParitySet) -> Result<bool> {
@@ -1786,7 +1914,7 @@ impl Repair<'_> {
         Ok((found.list, found.broken))
     }
 
-    fn commit(&self, job: &mut Job, set: &ParitySet) -> Result<ParitySet> {
+    fn commit(&self, job: &mut Job, set: &ParitySet, live: bool) -> Result<ParitySet> {
         let mut s = self.store()?;
         let base = s
             .history(self.pool)?
@@ -1823,7 +1951,16 @@ impl Repair<'_> {
         {
             members.insert(target);
         }
+        let before = set;
         let set = slot.clone();
+        if live {
+            require(
+                session::copying(self.pool, before, &job.digest, &job.target),
+                "the open repair was interrupted",
+            )?;
+            session::require_in_use(&s.journal, self.pool, before)?;
+            self.whole(&set)?;
+        }
         super::super::policy::check_record_budget(&next, true)?;
         super::super::failpoint("parity-rebuild-before-commit")?;
         next.validate(s.installation())?;
@@ -1848,6 +1985,12 @@ impl Repair<'_> {
             Cohort::advance_pool_heads(self.pool, &head);
         }
         self.home(job)?.committed = true;
+        if live {
+            // Keep the log through the online check. The next offline start
+            // can switch back to a bitmap without breaking open handles.
+            session::publish_copy(&s.journal, self.pool, before, &set)?;
+            self.home(job)?.protected = true;
+        }
         job.save(&s.journal, self.pool)?;
         Ok(set)
     }
@@ -2327,6 +2470,34 @@ pub(super) fn derive(pool: &str, set: &ParitySet, lost: usize) -> Result<()> {
     Ok(())
 }
 
+/// Only change arrays that still use both system defaults.
+struct RecoveryLimits(PathBuf);
+impl RecoveryLimits {
+    fn set(md: &str) -> Result<Self> {
+        let path = md_dir(md)?;
+        for key in ["sync_speed_min", "sync_speed_max"] {
+            require(
+                md_field(&path, key)?.ends_with("(system)"),
+                "custom recovery limits",
+            )?;
+        }
+        let limits = Self(path);
+        for (key, value) in [("sync_speed_max", "131072"), ("sync_speed_min", "16384")] {
+            std::fs::write(limits.0.join(key), value).map_err(unavailable)?;
+        }
+        Ok(limits)
+    }
+}
+impl Drop for RecoveryLimits {
+    fn drop(&mut self) {
+        for key in ["sync_speed_min", "sync_speed_max"] {
+            if let Err(e) = std::fs::write(self.0.join(key), "system") {
+                tracing::warn!(%e, key, "could not restore the recovery speed");
+            }
+        }
+    }
+}
+
 fn settle(md: &str, lost: usize, new: Option<(&str, bool)>) -> Result<()> {
     let mut previous = String::new();
     let mut updated = Instant::now();
@@ -2426,6 +2597,8 @@ pub(in super::super) fn status(pool: &str, layout: &Layout, job: &Job) -> Value 
         "changed": job.source.is_empty(),
         "again": job.in_place(),
         "stage": stage,
+        "closedForRepair": home.is_some_and(|h| !h.protected)
+            && set.is_some_and(|s| !session::copying(pool, s, &job.digest, &job.target)),
         "percent": percent,
         "etaSeconds": eta,
         "failed": job.failed,
@@ -2502,6 +2675,12 @@ mod tests {
         assert!(!blocks(&j, "p", &l, &set.fs_uuid).unwrap());
         let home = job.home.as_mut().unwrap();
         home.id = set.home_id.clone();
+        home.committed = false;
+        home.protected = false;
+        job.save(&j, "p").unwrap();
+        assert!(blocks(&j, "p", &l, &set.fs_uuid).unwrap());
+        assert_eq!(status("p", &l, &job)["closedForRepair"], true);
+        let home = job.home.as_mut().unwrap();
         home.committed = true;
         home.protected = true;
         job.save(&j, "p").unwrap();

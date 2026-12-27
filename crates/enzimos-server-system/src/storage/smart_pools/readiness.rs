@@ -1212,7 +1212,9 @@ impl Store {
             // A repair mounts it to read the files, and stops the arrays later.
             let job = super::parity::rebuild::current(&self.journal, &revision.pool, layout)?;
             require(
-                !job.is_some_and(|job| job.unattended() && job.holds(&ps.home_id)),
+                !job.is_some_and(|job| {
+                    job.unattended() && job.holds(&ps.home_id) && !job.live(&revision.pool, ps)
+                }),
                 "the disks of this folder are being changed",
             )?;
         }

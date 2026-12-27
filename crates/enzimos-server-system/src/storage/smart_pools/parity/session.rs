@@ -84,6 +84,7 @@ struct State {
     generation: u64,
     admitted: Option<Session>,
     checking: bool,
+    copying: Option<Copying>,
     events: Vec<u64>,
     tier_events: BTreeMap<String, Vec<u64>>,
     monitoring: bool,
@@ -579,6 +580,11 @@ impl State {
     }
 
     fn healthy(&self, pool: &str, set: &ParitySet) -> Result<()> {
+        if self.in_use()
+            && let Some(copy) = &self.copying
+        {
+            return recovering(pool, set, copy.member.as_ref());
+        }
         // md can start to resync before the check itself does.
         healthy(pool, set, false, self.checking || self.running)?;
         if self.in_use() {
@@ -691,6 +697,9 @@ impl State {
         }
         self.brief = self.brief && !lost_member(pool, set);
         self.admitted = None;
+        if self.copying.take().is_some() {
+            self.checking = false;
+        }
         self.monitoring = false;
         self.apart = None;
         let first = self.set.is_none();
@@ -818,7 +827,7 @@ impl State {
             require(!self.running && !self.checking, "a check is running")?;
             require(self.admitted(j, pool, set), "no proof")?;
             self.sound(j, pool, set)?;
-            super::protected_now(pool, set)?;
+            super::check_protection(pool, set, || Ok(false))?;
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
             let now = now.map_err(invalid)?.as_secs();
             require(first_today(j, pool, &set.home_id, now)?, "checked today")
@@ -1831,6 +1840,123 @@ pub(in super::super) fn begin(j: &Journal, pool: &str, set: &ParitySet) -> Resul
     s.running = true;
     s.began = true;
     Ok(s.generation)
+}
+
+/// Only this admitted session can keep writing while md fills a spare. A
+/// restarted worker has no such proof and uses the ordinary closed recovery.
+struct Copying {
+    digest: String,
+    target: String,
+    member: Option<ParityMember>,
+}
+
+pub(super) fn begin_copy(
+    j: &Journal,
+    pool: &str,
+    set: &ParitySet,
+    digest: &str,
+    target: &str,
+) -> Result<()> {
+    let h = home(pool, &set.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    require(
+        s.admitted(j, pool, set) && !s.running && !s.checking && s.monitoring,
+        "no open parity session",
+    )?;
+    healthy(pool, set, true, false)?;
+    let md = md_dir(&md_device_path(pool, &set.home_id))?;
+    require(
+        md_field(&md, "consistency_policy")? == "ppl",
+        "missing partial parity log",
+    )?;
+    s.copying = Some(Copying {
+        digest: digest.into(),
+        target: target.into(),
+        member: None,
+    });
+    s.checking = true;
+    Ok(())
+}
+
+pub(super) fn copying(pool: &str, set: &ParitySet, digest: &str, target: &str) -> bool {
+    home(pool, &set.home_id).lock().is_ok_and(|s| {
+        s.in_use()
+            && s.set.as_ref() == Some(set)
+            && s.copying
+                .as_ref()
+                .is_some_and(|c| c.digest == digest && c.target == target)
+    })
+}
+
+/// mdadm briefly changes the sync action during the add. Do not let
+/// a health sample straddle that change.
+pub(super) fn add_spare(
+    j: &Journal,
+    pool: &str,
+    set: &ParitySet,
+    member: &ParityMember,
+    add: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let h = home(pool, &set.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    require(s.in_use() && s.admitted(j, pool, set), INTERRUPTED)?;
+    s.healthy(pool, set)?;
+    let copy = s.copying.as_mut().ok_or_else(|| invalid(INTERRUPTED))?;
+    require(copy.target == member.member_guid, "the spare changed")?;
+    copy.member = Some(member.clone());
+    add()
+}
+
+/// A batch can finish with the earlier layout even after publication.
+pub(super) fn filled(pool: &str, before: &ParitySet) -> Result<bool> {
+    let h = home(pool, &before.home_id);
+    let s = h.lock().map_err(unavailable)?;
+    let Some(set) = s.set.as_ref() else {
+        return Ok(false);
+    };
+    if s.admitted.is_none() || set.md_uuid != before.md_uuid || set.fs_uuid != before.fs_uuid {
+        return Ok(false);
+    }
+    if s.copying.is_some() || complete(&set.members) {
+        s.healthy(pool, set)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub(super) fn end_copy(pool: &str, id: &str) {
+    let h = home(pool, id);
+    let mut s = h.lock().unwrap_or_else(|e| e.into_inner());
+    if s.copying.take().is_some() {
+        s.checking = false;
+    }
+}
+
+pub(super) fn publish_copy(
+    j: &Journal,
+    pool: &str,
+    before: &ParitySet,
+    after: &ParitySet,
+) -> Result<()> {
+    let h = home(pool, &before.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    require(s.in_use() && s.admitted(j, pool, before), INTERRUPTED)?;
+    let member = s
+        .copying
+        .as_ref()
+        .and_then(|c| c.member.as_ref())
+        .ok_or_else(|| invalid(INTERRUPTED))?;
+    require(
+        before == after || after.members.contains(member),
+        "the spare changed",
+    )?;
+    healthy(pool, after, false, false)?;
+    s.count(pool, after)?;
+    s.write(j, pool, after, true, true)?;
+    s.set = Some(after.clone());
+    s.copying = None;
+    s.checking = false;
+    Ok(())
 }
 
 /// Starts a check that lets people go on saving. Returns false when the set
