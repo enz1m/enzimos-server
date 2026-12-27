@@ -1050,6 +1050,18 @@ impl Store {
         Ok(self.fast_mirror_replacement(pool)?.is_some() || self.has_other_job(pool)?)
     }
 
+    pub(super) fn cache_detach_job(
+        &self,
+        pool: &str,
+    ) -> Result<Option<super::ssd_tier::CacheDetachJob>> {
+        let path = format!("pools/{pool}/cache-detach-job");
+        if self.journal.exists(&path)? {
+            self.journal.single(&path)
+        } else {
+            Ok(None)
+        }
+    }
+
     pub(super) fn fast_mirror_replacement(
         &self,
         pool: &str,

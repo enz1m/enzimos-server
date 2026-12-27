@@ -2743,6 +2743,28 @@ impl Operation {
             }
             return Ok(json!({"pool":id}));
         }
+        // An interrupted removal keeps the folders closed for saving, also when
+        // the cache is no longer in the layout. Finish it as at a restart.
+        if self.kind == "smart-pool-disk-replace"
+            && let Some(job) = s.cache_detach_job(id)?
+        {
+            let lease = super::acquire_pool_lease(id, self.kind)?;
+            pending_guard.arm(id);
+            s.activate(id, false)?;
+            pending_guard.refresh_with(&s);
+            drop(lease);
+            require(
+                s.cache_detach_job(id)?.is_none(),
+                "Replacement has not started. The SSD cache could not be fully removed. Restart the server, then try again. If the SSD is failing, shut down the server and disconnect it first.",
+            )?;
+            let next = self.review(&s, params)?;
+            require(
+                same_without_cache(&current, &next, &job.home_id)
+                    || same_without_cache(&current, &next, ""),
+                "The SSD cache is off. The pool changed. Review the replacement again.",
+            )?;
+            current = next;
+        }
         // Drain each affected cache with the ordinary durable detach job.
         // Never start copying until its handoff and guarded cleanup have finished.
         if self.kind == "smart-pool-disk-replace" {
