@@ -1178,7 +1178,6 @@ impl Repair<'_> {
                             }
                             self.commit(&mut job, &set, true).map(Some)
                         });
-                        session::end_copy(self.pool, &home);
                         let complete = match copied {
                             Ok(None) => return Ok(()),
                             Ok(Some(set)) => set,
@@ -1193,6 +1192,8 @@ impl Repair<'_> {
                                 }
                                 let current = s.verified_layout(self.pool)?;
                                 s.withdraw_home(self.pool, &current, &set.fs_uuid)?;
+                                // Until withdrawal succeeds, shutdown must still skip the remount.
+                                session::end_copy(self.pool, &home);
                                 continue;
                             }
                         };
@@ -1547,7 +1548,8 @@ impl Repair<'_> {
                     command("mdadm", &["--zero-superblock", &dev])?;
                 }
                 super::super::failpoint("parity-rebuild-before-add")?;
-                command("mdadm", &["--manage", &tier.md, "--add", &dev])?;
+                session::manage_spare(self.pool, &tier.md, "--add", &dev)
+                    .ok_or_else(unknown_spare)??;
             }
             let name = std::fs::canonicalize(&dev).map_err(unavailable)?;
             let name = name.file_name().and_then(|n| n.to_str());

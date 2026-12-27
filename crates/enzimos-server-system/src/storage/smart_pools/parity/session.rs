@@ -1891,31 +1891,19 @@ pub(super) fn copying(pool: &str, set: &ParitySet, digest: &str, target: &str) -
     })
 }
 
-/// Keep checking the original members while mdadm changes the empty slot.
-pub(super) fn change_spare(
-    j: &Journal,
+/// No answer leaves the slot undecided until the next membership check.
+pub(super) fn manage_spare(
     pool: &str,
-    set: &ParitySet,
-    member: &ParityMember,
+    md: &str,
     action: &'static str,
     dev: &str,
-) -> Result<()> {
-    let h = home(pool, &set.home_id);
-    let mut s = h.lock().map_err(unavailable)?;
-    require(s.in_use() && s.admitted(j, pool, set), INTERRUPTED)?;
-    s.healthy(pool, set)?;
-    let copy = s.copying.as_mut().ok_or_else(|| invalid(INTERRUPTED))?;
-    require(copy.target == member.member_guid, "the spare changed")?;
-    copy.member = Some(member.clone());
-    copy.joining = true;
-    drop(s);
-
-    let md = md_device_path(pool, &set.home_id);
+) -> Option<Result<()>> {
+    let md = md.to_owned();
     let dev = dev.to_owned();
     // A task stuck in kernel I/O can outlive SIGKILL. Give it its own
     // scope so stopping the server never waits for the device to return.
     let unit = format!("--unit=enzimos-spare-{pool}.scope");
-    let result = media::in_time(&format!("spare {pool}"), media::AWAKE, move || {
+    media::in_time(&format!("spare {pool}"), media::AWAKE, move || {
         command(
             "systemd-run",
             &[
@@ -1937,7 +1925,31 @@ pub(super) fn change_spare(
                 &dev,
             ],
         )
-    });
+        .map(drop)
+    })
+}
+
+/// Keep checking the original members while mdadm changes the empty slot.
+pub(super) fn change_spare(
+    j: &Journal,
+    pool: &str,
+    set: &ParitySet,
+    member: &ParityMember,
+    action: &'static str,
+    dev: &str,
+) -> Result<()> {
+    let h = home(pool, &set.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    require(s.in_use() && s.admitted(j, pool, set), INTERRUPTED)?;
+    s.healthy(pool, set)?;
+    let copy = s.copying.as_mut().ok_or_else(|| invalid(INTERRUPTED))?;
+    require(copy.target == member.member_guid, "the spare changed")?;
+    copy.member = Some(member.clone());
+    copy.joining = true;
+    drop(s);
+
+    let md = md_device_path(pool, &set.home_id);
+    let result = manage_spare(pool, &md, action, dev);
     let mut s = h.lock().map_err(unavailable)?;
     let Some(result) = result else {
         super::super::writers::cohort::fence_home(pool, &set.fs_uuid);
