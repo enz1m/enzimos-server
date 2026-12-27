@@ -2247,6 +2247,11 @@ impl Store {
         {
             tracing::warn!(%pool, %e, "saving can't go on without the missing disk");
         }
+        if !super::pool_busy(pool)
+            && let Some(e) = super::news(pool, "leftovers", &self.release_leftovers(pool))
+        {
+            tracing::warn!(%pool, %e, "volumes of a lost disk still open");
+        }
         let assembly = self.reconcile(pool)?;
         let (unmoved, layout, moving) = match assembly {
             super::Assembly::Ready { layout, .. } => (None, layout, BTreeSet::new()),

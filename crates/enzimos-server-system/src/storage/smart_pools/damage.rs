@@ -725,11 +725,16 @@ fn read_all(home: &Home, paths: &[String]) -> Result<ErrorCounts> {
         layout,
         root,
     } = home;
+    // btrfs refuses to repair a file system that is mounted read-only.
+    let readonly = rustix::fs::statvfs(root)
+        .map_err(super::unavailable)?
+        .f_flag
+        .contains(rustix::fs::StatVfsMountFlags::RDONLY);
     for _ in 0..2 {
         let before = errors_of(root)?;
         let mut clean = true;
         for path in paths {
-            let status = scrub_status(path, false)?;
+            let status = scrub_status(path, readonly)?;
             if !clean_scrub(&status) {
                 if !every_block_has_a_copy(&status) {
                     return Err(invalid(unreadable_files(root, layout, area, &status)));

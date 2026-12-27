@@ -5,7 +5,7 @@
 use super::activation::{self, VerifiedArea, lv_path};
 use super::jobs::{Job, Step};
 use super::journal::Journal;
-use super::linux::{command, member, mounted};
+use super::linux::{command, lvm_on, member, mounted};
 use super::records::Device;
 use super::writers::recent::{ErrorCounts, errors_of};
 use super::{Area, Result, Store, damage, invalid, nonce, overlay, provision, require, topology};
@@ -221,6 +221,9 @@ pub(super) fn try_out(j: &Journal, job: &Job) -> Result<()> {
     for (id, source) in moves(job) {
         let a = area(job, id)?;
         let old = if job.degraded_repair() {
+            if damage::file_system_errors(j, &job.pool)?.contains(id) {
+                sound_survivors(job, id)?;
+            }
             None
         } else {
             let lv = lv_path(&job.pool, member(job, source)?, id);
@@ -315,6 +318,51 @@ pub(super) fn reopen(j: &Journal, job: &Job, id: &str, source: &str) -> Result<(
     }
     Ok(())
 }
+
+/// btrfs stops a file system that already misses one disk when the new disk
+/// fails too. The disks that are left still hold its last complete state, so
+/// the change can go on or go back if that is sound. Reads only.
+pub(super) fn sound_survivors(job: &Job, id: &str) -> Result<()> {
+    let retired = |source: &str| job.layout.retired.iter().any(|m| m.records_guid == source);
+    let back = job.goes_back();
+    require(
+        moves(job).any(|(area, source)| area == id && retired(source))
+            || back.is_some_and(|(areas, source)| areas.contains(id) && retired(source)),
+        "file system error while saving",
+    )?;
+    let a = area(job, id)?;
+    require(
+        !mounted(&super::linux::area_path(job, id)?, id, 5)?,
+        "folder still open",
+    )?;
+    let v = activation::probe(&job.pool, &job.layout, a)?;
+    require(
+        v.status.readable && v.bindings == a.devices,
+        "survivors changed",
+    )?;
+    let path = v.paths.first().ok_or_else(|| invalid("no survivor"))?;
+    // The check finds a half-copied disk by itself and would report its damage.
+    let mut target = None;
+    if let Some((_, new)) = job.replaced_by() {
+        let m = member(job, new)?;
+        let lv = lv_path(&job.pool, m, id);
+        if std::path::Path::new(&lv).exists() {
+            lvm_on(m, "lvchange", &["-an", &lv])?;
+            target = Some((m, lv));
+        }
+    }
+    let checked = command("btrfs", &["check", "--readonly", path]);
+    if let Some((m, lv)) = target {
+        lvm_on(m, "lvchange", &["-ay", "--activationmode", "complete", &lv])?;
+    }
+    checked.map_err(|e| {
+        tracing::warn!(pool = %job.pool, area = id, %e, "surviving disk not sound");
+        invalid(UNSOUND)
+    })?;
+    Ok(())
+}
+
+const UNSOUND: &str = "The disk that is left didn't pass its check, so nothing was changed. Check its cables, then try again. If this comes up again, keep all disks of this pool, also the old one, and copy your files back from a backup.";
 
 fn open(legs: &VerifiedArea, root: &str) -> Result<()> {
     const NORMAL: &str = "rw,nodev,nosuid,noexec,subvolid=5";

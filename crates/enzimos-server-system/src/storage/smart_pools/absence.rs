@@ -924,10 +924,11 @@ impl Layout {
             .iter()
             .chain(&self.retired)
             .filter(|m| self.lost(&m.records_guid))
-            // A part that is being filled again can be open as well.
+            // A part or a new disk that is being filled can be open as well.
             .filter(|m| {
                 let mut sets = self.parity_sets.iter().filter(|p| p.fs_uuid == area);
                 self.home_uses(area, |g| g == m.records_guid)
+                    || self.areas.iter().any(|a| a.fs_uuid == area)
                     || sets.any(|p| p.has_member(&m.records_guid))
             })
             .flat_map(|m| volumes(pool, self, m, area))
@@ -1666,6 +1667,22 @@ impl Store {
         layout.local.missing.extend(gone);
         let homes = layout.homes().collect::<Vec<_>>();
         self.release_all(pool, &layout, &homes)
+    }
+
+    /// A server that stopped or was updated after such a loss still finds the
+    /// volumes of the lost disk open, which refuses every decision.
+    pub(super) fn release_leftovers(&mut self, pool: &str) -> Result<()> {
+        let job = self.pending_job(pool)?;
+        let Some(job) = job.filter(super::jobs::Job::native_replacement) else {
+            return Ok(());
+        };
+        let mut layout = job.layout.clone();
+        layout.local.missing.extend(self.members_gone(pool)?);
+        let open = |area: &str| !layout.stale_volumes(pool, area).is_empty();
+        if layout.homes().any(open) {
+            self.release_after_loss(pool, &job.layout)?;
+        }
+        Ok(())
     }
 
     /// Nobody saves in these homes from the first step on. Those in the others

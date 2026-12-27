@@ -1350,8 +1350,17 @@ impl Store {
             // Errors of a disk don't hold it back: a new disk is the way out, and
             // everything is read before this change ends.
             for id in j.moving() {
-                super::damage::refuse_stopped(&self.journal, &j.pool, &area_path(j, &id)?, &id)
-                    .map_err(|_| refused())?;
+                let root = area_path(j, &id)?;
+                if super::damage::refuse_stopped(&self.journal, &j.pool, &root, &id).is_ok() {
+                    continue;
+                }
+                super::go_back::sound_survivors(j, &id).map_err(|e| {
+                    if j.degraded_repair() || j.goes_back().is_some() {
+                        e
+                    } else {
+                        refused()
+                    }
+                })?;
             }
             if !live(j) {
                 mount_maps(j, false)?;
