@@ -80,6 +80,16 @@ pub(super) fn hopeless(key: &(String, String)) -> bool {
     attempts().get(key).is_some_and(|a| a.failures >= 3)
 }
 
+/// Drops the attempts of this kind for homes that need none any more.
+pub(super) fn forget_attempts(pool: &str, kind: &str, still: &BTreeSet<String>) {
+    attempts().retain(|(p, key), _| {
+        p != pool
+            || key
+                .strip_prefix(kind)
+                .is_none_or(|home| still.contains(home))
+    });
+}
+
 /// Another attempt can't work, whatever changes.
 pub(super) fn pointless(key: &(String, String)) -> bool {
     attempts().get(key).is_some_and(|a| a.pointless)

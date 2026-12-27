@@ -9080,10 +9080,13 @@ pub fn teardown_aborted_fast_mirror(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn sample_record(mode: CacheMode, ownership: CacheOwnership) -> CacheAttachmentRecord {
+    pub(in super::super) fn sample_record(
+        mode: CacheMode,
+        ownership: CacheOwnership,
+    ) -> CacheAttachmentRecord {
         CacheAttachmentRecord {
             home_id: "00000000-0000-0000-0000-000000000001".into(),
             origin_uuid: "00000000-0000-0000-0000-000000000002".into(),

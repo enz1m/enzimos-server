@@ -183,7 +183,10 @@ fn interrupted(s: &Store, pool: &str) -> Result<bool> {
         return Ok(false);
     }
     // Until editing is restored the other folders would wait for this check too.
-    if layout.has_active_writers() && super::writers::cohort::Cohort::lookup_all(pool).is_empty() {
+    // A closed one may stay closed for long.
+    if !layout.unverified_homes().is_empty()
+        && super::writers::cohort::Cohort::lookup_all(pool).is_empty()
+    {
         return Ok(false);
     }
     Ok(
@@ -556,6 +559,16 @@ pub(super) fn findings(j: &Journal, pool: &str, layout: &Layout) -> Result<Optio
     })))
 }
 
+/// Lets go of what was noted about a part that was removed from the pool.
+pub(super) fn forget(j: &Journal, pool: &str, area: &str) -> Result<()> {
+    super::damage::clear(j, pool, area)?;
+    let mut found = Findings::read(j, pool)?;
+    if found.problems.remove(area).is_some() {
+        found.save(j, pool)?;
+    }
+    Ok(())
+}
+
 pub(super) fn areas_with_problems(j: &Journal, pool: &str) -> Result<BTreeSet<String>> {
     Ok(Findings::read(j, pool)?.problems.into_keys().collect())
 }
@@ -665,7 +678,8 @@ fn check_everything(
         note(problems, &layout, area, result);
     };
     let mut done = BTreeSet::new();
-    for area in &layout.local.damaged {
+    let given_up = |area: &str| super::damage::given_up(&layout, area);
+    for area in layout.local.damaged.iter().filter(|a| !given_up(a)) {
         let checked = check_damaged(mount, pool, area, by_owner);
         if !matches!(checked, Ok(false)) {
             done.insert(area.clone());
@@ -773,6 +787,7 @@ fn check_everything(
         .folders
         .iter()
         .filter(|f| f.retained_until.is_none() && !too_early.contains(&f.area))
+        .filter(|f| !(given_up(&f.area) && layout.local.damaged.contains(&f.area)))
         .map(|f| f.name.clone())
         .collect();
     Ok(json!({"pool": pool, "checked": checked}))
@@ -969,11 +984,14 @@ fn finish_saves(
     // Behind a cache, the disk alone lacks what only the cache holds.
     let cached = super::writers::cache_attachment_for_home(layout, area).is_some();
     if let Some(a) = layout.areas.iter().find(|a| a.fs_uuid == area && !cached) {
-        super::activation::probe(pool, layout, a)?.mount(options, &root)?;
+        super::activation::probe(pool, layout, a)?
+            .mount(options, &root)
+            .map_err(|e| saves_nothing(layout, area, e))?;
     } else {
         command("mount", &["-t", "btrfs", "-o", options, dev, &root])?;
     }
     let counts = command("btrfs", &["filesystem", "sync", &root])
+        .map_err(|e| saves_nothing(layout, area, e))
         .and_then(|_| super::writers::recent::errors_of(&root));
     super::guard::verified_unmount(&root, area)?;
     s.activate(pool, false)?;
@@ -1055,7 +1073,53 @@ fn unmount(s: &Store, pool: &str, area: &str) -> Result<()> {
     super::guard::verified_unmount(&root, area)
 }
 
-// Btrfs refuses writes to a device mounted read-only; remount read-only once the array allows writes.
+impl Store {
+    /// Opens homes again whose file system stopped, only for reading and as
+    /// they are on the disks. Nothing is written, not even what the log still
+    /// holds. The check of the home does that.
+    pub(super) fn reopen_stopped(&mut self, pool: &str, layout: &Layout) -> Result<()> {
+        let stopped = super::damage::file_system_errors(&self.journal, pool)?;
+        super::writers::forget_attempts(pool, "stopped/", &stopped);
+        if stopped.is_empty() || super::pool_busy(pool) {
+            return Ok(());
+        }
+        let moving = super::disk_move::open_job(self, pool)?.map(|job| job.area_uuid);
+        let mut result = Ok(());
+        for a in &layout.areas {
+            let area = a.fs_uuid.as_str();
+            let key = (pool.to_owned(), format!("stopped/{area}"));
+            // Without one of its disks or with an SSD cache, others decide.
+            if !stopped.contains(area)
+                || moving.as_deref() == Some(area)
+                || a.legs.iter().any(|leg| layout.lost(leg))
+                || layout.caches(area).next().is_some()
+                || !super::writers::due(&key)
+            {
+                continue;
+            }
+            let opened = self.reopen_for_reading(pool, layout, area);
+            super::writers::settled(key, opened.is_err());
+            result = result.and(opened);
+        }
+        result
+    }
+
+    fn reopen_for_reading(&mut self, pool: &str, layout: &Layout, area: &str) -> Result<()> {
+        let root = super::activation::path(pool, area);
+        let opened = || -> Result<bool> {
+            Ok(super::linux::mounted(&root, area, 5)?
+                && super::damage::reopened(pool, area, super::readiness::mount_id(&root)?))
+        };
+        if opened()? {
+            return Ok(());
+        }
+        super::readiness::require_closed(pool, layout, Some(area))?;
+        unmount(self, pool, area)?;
+        self.activate(pool, false)?;
+        require(opened()?, "this storage could not be opened for reading")
+    }
+}
+
 pub(super) fn remount_for_check(
     s: &mut Store,
     pool: &str,
@@ -1125,17 +1189,38 @@ fn read_and_repair(
 ) -> Result<()> {
     use super::linux::command;
     let root = super::activation::path(pool, area);
+    let journal = Journal::pin(mount.clone(), false)?;
+    super::damage::forget_reopened(pool, area);
     command("mount", &["-o", "remount,rw", &root])?;
-    let mut areas = layout.areas.iter();
-    let copies = areas.any(|a| a.fs_uuid == area && a.legs.len() > 1);
-    let checked = if copies { takes_writes(&root) } else { Ok(()) }
+    let checked = takes_writes(&root)
+        .map_err(|e| saves_nothing(layout, area, e))
         .and_then(|()| read_area(mount, pool, layout, area, by_owner));
+    let noted = super::damage::note_stopped(&journal, pool, &root, area);
     let closed = command("mount", &["-o", "remount,ro", &root]);
     if let Err(e) = &closed {
         tracing::error!(pool, area, %e, "storage still open for writing after its check");
     }
     checked?;
+    noted?;
     closed.map(drop)
+}
+
+const ONLY_READABLE: &str = "its disk doesn't save anything any more, so its files can only be read. Copy them to another place, then take the disk out";
+
+/// What the owner can do when nothing can be saved to a home. Only a home on one
+/// disk, without a cache, blames that disk.
+fn saves_nothing(
+    layout: &Layout,
+    area: &str,
+    e: crate::operation::Refusal,
+) -> crate::operation::Refusal {
+    let mut areas = layout.areas.iter();
+    let alone = areas.any(|a| a.fs_uuid == area && a.legs.len() == 1);
+    if !alone || layout.caches(area).next().is_some() {
+        return e;
+    }
+    tracing::warn!(area, %e, "still no new saves after an error");
+    invalid(ONLY_READABLE)
 }
 
 /// A disk that still loses writes would only fail the check at its end.

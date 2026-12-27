@@ -77,7 +77,7 @@ fn unit(id: &str) -> String {
 pub(super) fn target(pool: &str, name: &str) -> String {
     format!("/srv/pools/{pool}/{name}")
 }
-fn mount_id(path: &str) -> Result<u64> {
+pub(super) fn mount_id(path: &str) -> Result<u64> {
     let id = command("findmnt", &["-rn", "-o", "ID", "--mountpoint", path])?;
     id.trim().parse().map_err(invalid)
 }
@@ -1347,7 +1347,7 @@ impl Store {
             }
             self.journal.still()?;
             if editors.is_empty() && !same {
-                super::audit::check_readers(&revision.pool, layout, f, &users)?;
+                super::audit::check_readers(self, &revision.pool, layout, f, &users)?;
             }
             let settled = {
                 let lock = runtime()?;
@@ -1368,7 +1368,7 @@ impl Store {
         }
         super::app_folders::settle(&revision.pool, layout, f)?;
         if editors.is_empty() {
-            super::audit::check_readers(&revision.pool, layout, f, &users)?;
+            super::audit::check_readers(self, &revision.pool, layout, f, &users)?;
         }
         {
             let _lock = runtime()?;
@@ -1700,7 +1700,7 @@ impl Store {
             .ok_or_else(|| invalid("missing folder"))?
             .clone();
         if params.get("editors").is_none() {
-            super::audit::check_readers(&base.pool, &layout, &f_snap, users)?;
+            super::audit::check_readers(self, &base.pool, &layout, &f_snap, users)?;
         }
         let f = layout
             .folders
@@ -2250,6 +2250,11 @@ impl Store {
             tracing::warn!(pool, %e, "disk errors not looked at");
         }
         layout.local.damaged = super::damage::recorded(&self.journal, pool)?;
+        if unmoved.is_none()
+            && let Some(e) = super::news(pool, "stopped", &self.reopen_stopped(pool, &layout))
+        {
+            tracing::warn!(%pool, %e, "stopped storage not opened for reading yet");
+        }
         let mut sets = layout.parity_sets.iter();
         let stuck = sets.any(|s| self.stuck(pool, &layout, s).unwrap_or(false));
         if unmoved.is_none()

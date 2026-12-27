@@ -1605,7 +1605,7 @@
               {t("smart-reconnected-hint")}
             {:else if action === "discard-fast" && i}
               {@const lost = lostFast(i, pool.repair?.area)}
-              {t(pool.repair?.unreadable ? "smart-part-unreadable" : pool.repair?.empty ? "smart-fast-empty" : lost.folder ? "smart-fast-lost" : "smart-fast-unchecked", lost)}
+              {lost.folder && !pool.repair?.unreadable && lost.alone ? `${r.reason} ${r.prerequisite} ${r.effect}` : t(pool.repair?.unreadable ? "smart-part-unreadable" : pool.repair?.empty ? "smart-fast-empty" : lost.folder ? "smart-fast-lost" : "smart-fast-unchecked", lost)}
             {:else}
               {blockReason} {plainlyMissing ? t(`smart-reconnect-${reconnect}`, { count: goneCount }) : r.prerequisite}
             {/if}

@@ -38,6 +38,27 @@ pub(super) fn under_check(pool: &str, area: &str) -> bool {
     checked().contains(&(pool.to_owned(), area.to_owned()))
 }
 
+/// Mounts of homes that were opened for reading after their file system had
+/// stopped. A stopped one stays mounted, but not even its folders can be listed.
+static REOPENED: Mutex<BTreeMap<(String, String), u64>> = Mutex::new(BTreeMap::new());
+
+fn all_reopened() -> std::sync::MutexGuard<'static, BTreeMap<(String, String), u64>> {
+    REOPENED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(super) fn note_reopened(pool: &str, area: &str, mount: u64) {
+    all_reopened().insert((pool.to_owned(), area.to_owned()), mount);
+}
+
+pub(super) fn reopened(pool: &str, area: &str, mount: u64) -> bool {
+    all_reopened().get(&(pool.to_owned(), area.to_owned())) == Some(&mount)
+}
+
+/// Has to run before this mount becomes writable, because it can stop then.
+pub(super) fn forget_reopened(pool: &str, area: &str) {
+    all_reopened().remove(&(pool.to_owned(), area.to_owned()));
+}
+
 fn path(pool: &str) -> String {
     format!("pools/{pool}/damaged-homes")
 }
@@ -176,10 +197,51 @@ fn by_cache(j: &Journal, pool: &str, layout: &Layout) -> Result<BTreeSet<String>
     Ok(homes)
 }
 
+/// Whether the disks that the owner gave up had files of this home that no
+/// other disk has. No check can help it.
+pub(super) fn given_up(layout: &Layout, area: &str) -> bool {
+    let retired = |m: &str| layout.retired.iter().any(|r| r.records_guid == m);
+    layout.home_readable(area, |_| false) && !layout.home_readable(area, retired)
+}
+
+#[test]
+fn a_home_whose_only_disk_was_given_up_waits_for_no_check() {
+    let (_dir, s, pool, mut l, _d, _f) = super::tests::setup();
+    let area = l.areas[0].fs_uuid.clone();
+    add(&s.journal, &pool, BTreeSet::from([area.clone()])).unwrap();
+    let waits = |l: &Layout| waits_for_owner(&s.journal, &pool, l).unwrap();
+    l.areas[0].preset = enzimos_server_protocol::SmartPreset::Fast;
+    l.areas[0].legs.truncate(1);
+    let disk = l.areas[0].legs[0].clone();
+    l.local.missing.insert(disk.clone());
+    assert!(waits(&l));
+    l.local.missing.clear();
+    l.local.outdated.insert(area.clone());
+    assert!(waits(&l));
+    l.local.outdated.clear();
+    let at = l.members.iter().position(|m| m.records_guid == disk);
+    l.retired.push(l.members.remove(at.unwrap()));
+    assert!(!waits(&l));
+}
+
+#[test]
+fn a_stopped_home_counts_as_reopened_until_it_is_opened_for_saving() {
+    let (_dir, s, pool, l, _d, _f) = super::tests::setup();
+    let area = &l.areas[0].fs_uuid;
+    assert!(!reopened(&pool, area, 7));
+    note_reopened(&pool, area, 7);
+    assert!(reopened(&pool, area, 7) && !reopened(&pool, area, 8));
+    clear(&s.journal, &pool, area).unwrap();
+    assert!(!reopened(&pool, area, 7));
+}
+
 pub(super) fn waits_for_owner(j: &Journal, pool: &str, layout: &Layout) -> Result<bool> {
     let by_cache = by_cache(j, pool, layout)?;
-    Ok(!file_system_errors(j, pool)?.is_subset(&by_cache)
-        || reported(j, pool)?.values().any(|t| *t > 0))
+    let mut errors = file_system_errors(j, pool)?;
+    errors.retain(|area| !given_up(layout, area));
+    let mut reported = reported(j, pool)?;
+    reported.retain(|area, _| !given_up(layout, area));
+    Ok(!errors.is_subset(&by_cache) || reported.values().any(|t| *t > 0))
 }
 
 fn cache_faults_path(pool: &str) -> String {
@@ -254,6 +316,7 @@ pub(super) fn keep_unchecked(
 }
 
 pub(super) fn clear_reports(j: &Journal, pool: &str, area: &str) -> Result<()> {
+    forget_reopened(pool, area);
     change(j, &path(pool), |homes: &mut BTreeSet<String>| {
         homes.remove(area)
     })?;
@@ -377,6 +440,7 @@ pub(super) fn read_closed(j: &Journal, pool: &str, area: &str, root: &str) -> Re
             return scrub_status(root, true);
         }
         super::parity::session::before_repair(j, pool, area)?;
+        forget_reopened(pool, area);
         tracing::warn!(pool, area, "damaged blocks are repaired from their copies");
         let status =
             command("mount", &["-o", "remount,rw", root]).and_then(|_| scrub_status(root, false));

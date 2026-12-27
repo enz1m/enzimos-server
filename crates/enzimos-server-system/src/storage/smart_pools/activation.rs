@@ -1361,7 +1361,10 @@ impl Store {
                 )?;
             }
             verified.require_complete(a)?;
-            if !mounted(&dir, &a.fs_uuid, 5)? {
+            let unmounted = !mounted(&dir, &a.fs_uuid, 5)?;
+            // Mounted elsewhere, the kernel only gives the same one again.
+            let fresh = unmounted && !super::linux::in_use(&a.fs_uuid)?;
+            if unmounted {
                 mount_point(&dir)?;
                 require(
                     std::fs::read_dir(&dir)
@@ -1453,6 +1456,9 @@ impl Store {
                 }
             }
             require(mounted(&dir, &a.fs_uuid, 5)?, "area mount failed")?;
+            if fresh && readonly && layout.local.damaged.contains(&a.fs_uuid) {
+                super::damage::note_reopened(pool, &a.fs_uuid, super::readiness::mount_id(&dir)?);
+            }
             let opts = command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", &dir])?;
             require(
                 opts.trim()

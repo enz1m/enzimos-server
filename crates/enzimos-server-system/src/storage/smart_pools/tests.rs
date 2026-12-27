@@ -189,6 +189,45 @@ fn discard_requires_an_adjudicated_fast_loss() {
 }
 
 #[test]
+fn a_lost_folder_takes_only_its_own_ssd_cache_with_it() {
+    let (_dir, store, pool, mut layout, _, _) = setup();
+    let lost = layout.areas[0].fs_uuid.clone();
+    let mut other = layout.areas[0].clone();
+    other.fs_uuid = "30000000-0000-0000-0000-000000000002".into();
+    let ssd = layout.members[0].records_guid.clone();
+    layout.areas[0].preset = SmartPreset::Fast;
+    layout.areas[0].legs = vec![layout.members[1].records_guid.clone()];
+    layout.retired.push(layout.members.pop().unwrap());
+    layout.areas.push(other.clone());
+    let cache = |home: &str, uuids: &[(&str, &str)]| {
+        let mut c = ssd_tier::tests::sample_record(
+            policy::CacheMode::WriteThrough,
+            ssd_tier::CacheOwnership::CleanHandoff {
+                attachment_generation: 7,
+                origin_uuid: home.into(),
+            },
+        );
+        c.home_id = home.replace('-', "");
+        c.lv_tag = "tag".into();
+        c.cache_members = [ssd.clone()].into();
+        c.cache_lv_uuids = uuids
+            .iter()
+            .map(|(m, u)| ((*m).into(), (*u).into()))
+            .collect();
+        c
+    };
+    layout.cache_attachments = vec![cache(&lost, &[]), cache(&other.fs_uuid, &[])];
+    let params =
+        serde_json::json!({"area":lost,"confirm":layout.name,"discard":"Discard Fast data"});
+    assert!(discard::plan(&store, &pool, &layout, &params).is_err());
+    layout.cache_attachments[0] = cache(&lost, &[(&ssd, "lv")]);
+    discard::plan(&store, &pool, &layout, &params).unwrap();
+    let next = discard::without(&layout, &lost);
+    assert_eq!(next.areas, [other]);
+    assert_eq!(next.cache_attachments, layout.cache_attachments[1..]);
+}
+
+#[test]
 fn replay_finishes_only_a_durable_decision_and_waits_for_inventory() {
     for cut in ["prepare", "decide", "head", "finish"] {
         let (dir, mut s, p, l, d, _) = setup();

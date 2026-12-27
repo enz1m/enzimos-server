@@ -7038,7 +7038,28 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
         match super::discard::empty(s, pool, l, a) {
             Some(why) => empty = empty.or(Some((a, why))),
             None if a.preset == enzimos_server_protocol::SmartPreset::Fast => {
-                return Ok(json!({"action":"discard-fast","area":a.fs_uuid}));
+                let folders = l.folders.iter().filter(|f| f.area == a.fs_uuid);
+                let mut names: Vec<_> = folders.map(|f| f.name.as_str()).collect();
+                names.sort_unstable();
+                names.dedup();
+                let folders = names.join(", ");
+                let back = super::discard::back(l, a)?;
+                if !back.is_empty() {
+                    let disks = back
+                        .into_iter()
+                        .map(disk_name)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let reason = format!(
+                        "{disks} is connected again. The pool goes on without it, but it may still have the files of {folders}. To give these files up for good, take the disk out. This page then offers to remove the folders."
+                    );
+                    return Ok(json!({"action":"inspect","reason":reason}));
+                }
+                let gone = a.legs.iter().map(String::as_str);
+                let gone = gone.filter(|id| l.retired.iter().any(|m| m.records_guid == *id));
+                return Ok(
+                    json!({"action":"discard-fast","area":a.fs_uuid,"folders":folders,"disk":l.disk_names(gone),"last":l.homes().count() == 1}),
+                );
             }
             None => {}
         }
@@ -7505,6 +7526,39 @@ fn after_failed_save(inventory: &Value) -> Value {
     }
 }
 
+/// Folders whose file system stopped and that have no copy on another disk.
+fn only_readable(s: &Store, pool: &str, l: &super::Layout) -> Result<Option<Value>> {
+    let stopped = super::damage::file_system_errors(&s.journal, pool)?;
+    let alone = l.areas.iter().filter(|a| {
+        stopped.contains(&a.fs_uuid)
+            && a.legs.len() == 1
+            && !a.legs.iter().any(|id| l.lost(id))
+            // Nothing opens these again before a check.
+            && l.caches(&a.fs_uuid).next().is_none()
+    });
+    let (mut disks, mut folders) = (BTreeSet::new(), Vec::new());
+    let (mut open, mut unread) = (true, 0);
+    for a in alone {
+        let of = |f: &&super::Folder| f.area == a.fs_uuid && f.retained_until.is_none();
+        let own: Vec<_> = l.folders.iter().filter(of).collect();
+        if own.is_empty() {
+            continue;
+        }
+        let root = super::activation::path(pool, &a.fs_uuid);
+        open &= super::readiness::mount_id(&root)
+            .is_ok_and(|mount| super::damage::reopened(pool, &a.fs_uuid, mount))
+            && own.iter().all(|f| {
+                f.grants.is_empty() || super::readiness::published(&f.id).unwrap_or(false)
+            });
+        unread += own.iter().map(|f| super::audit::unread(&f.id)).sum::<u64>();
+        folders.extend(own.iter().map(|f| f.name.as_str()));
+        disks.insert(l.disk_names(a.legs.iter().map(String::as_str)));
+    }
+    let disks = disks.into_iter().collect::<Vec<_>>().join(", ");
+    Ok((!folders.is_empty())
+        .then(|| json!({"disk":disks,"folders":folders.join(", "),"open":open,"unread":unread})))
+}
+
 #[test]
 fn a_missing_mirror_side_is_repaired_before_the_check() {
     let mut v = json!({"recordState":"enrolled","inventory":{"fastMirrorStatus":[
@@ -7831,6 +7885,30 @@ fn guidance(v: &Value) -> Value {
         "{} stopped working, so the pool goes on without it.",
         v["repair"]["stopped"].as_str().unwrap_or_default()
     );
+    let only = &v["repair"]["onlyReadable"];
+    let only_part = |key: &str| only[key].as_str().unwrap_or_default();
+    let only_reason = format!(
+        "{} didn't save everything, and nothing else has the files of {}. {}{}",
+        only_part("disk"),
+        only_part("folders"),
+        if only["open"] == true {
+            "They can only be opened and copied for now, because of this disk. The newest files can be missing or older."
+        } else {
+            "They can't be opened at the moment. The server tries again by itself."
+        },
+        match only["unread"].as_u64() {
+            None | Some(0) => String::new(),
+            Some(1) => " One file or folder in them can't be read.".to_owned(),
+            Some(n) => format!(" {n} files or folders in them can't be read."),
+        }
+    );
+    let only_copy_gone = match v["repair"]["folders"].as_str() {
+        Some(folders) if !folders.is_empty() => format!(
+            "{} is gone, and it had the only copy of {folders}.",
+            v["repair"]["disk"].as_str().unwrap_or("A disk")
+        ),
+        _ => "Folders without a second copy were on a disk that is gone.".to_owned(),
+    };
     let missing_disk = format!(
         "{} is missing.",
         v["repair"]["disk"].as_str().unwrap_or("A disk")
@@ -8183,10 +8261,15 @@ fn guidance(v: &Value) -> Value {
             "Remove it to go on with the repair.",
             "No folder and no file is affected.",
         ),
+        "discard-fast" if v["repair"]["last"] == true => (
+            only_copy_gone.as_str(),
+            "Remove what was stored only there to go on. The pool is empty after that. Delete it then and create a new one.",
+            "Its files are lost for good.",
+        ),
         "discard-fast" => (
-            "Folders without a second copy were on a disk that is gone.",
-            "Remove them to go on with the repair.",
-            "The files in them are lost. Other folders are not affected.",
+            only_copy_gone.as_str(),
+            "Remove what was stored only there to go on. After that you can add another disk.",
+            "Its files are lost for good. Other folders are not affected.",
         ),
         "add" if v["repair"]["stopped"].is_string() && v["repair"]["returned"].is_string() => (
             gave_up.as_str(),
@@ -8217,6 +8300,11 @@ fn guidance(v: &Value) -> Value {
             missing_disk.as_str(),
             "Replace it with another disk.",
             "Everything on the disk you choose is erased. Its files are then rebuilt from the other disks.",
+        ),
+        "scrub" if only.is_object() => (
+            only_reason.as_str(),
+            "Copy these files to another place first. Then shut the server down, take this disk out and start again. This page then asks whether to go on without it. If only a cable was loose, check the files instead.",
+            "The check tries whether the disk saves again. These folders can't be opened at its start. Nothing is erased.",
         ),
         "scrub" => (
             "Saving to a folder failed, so nobody can change files there for now. Until the check is done, the newest files can look missing or older, and some files may not open.",
@@ -8594,6 +8682,11 @@ impl Query for Status {
                             json!({"stage": "check", "changed": true, "unattended": true});
                     } else if super::damage::waits_for_owner(&s.journal, &id, &layout)? {
                         value["repair"] = after_failed_save(&value["inventory"]);
+                        if value["repair"]["action"] == "scrub"
+                            && let Some(only) = only_readable(&s, &id, &layout)?
+                        {
+                            value["repair"]["onlyReadable"] = only;
+                        }
                     } else if super::activation::degraded(&layout) {
                         value["repair"] = repair_choice(&s, &self.1, &id, &layout)
                             .unwrap_or_else(|_| json!({"action":"inspect"}));

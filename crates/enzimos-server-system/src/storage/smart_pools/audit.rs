@@ -5,12 +5,14 @@ use super::{Layout, Result, Revision, Store, require, unavailable};
 use crate::storage::{shares::FIRST_UID, state::StateFiles};
 use rustix::fs::{self, Dir, FileType, IFlags, Mode, OFlags, ResolveFlags};
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,6 +110,28 @@ fn walk(
     seen: &mut BTreeSet<u64>,
     visit: &mut impl FnMut(&File, &std::fs::Metadata) -> Result<()>,
 ) -> Result<()> {
+    walk_past(file, depth, seen, visit, None)
+}
+
+fn count(n: &Cell<u64>) -> bool {
+    n.set(n.get() + 1);
+    true
+}
+
+/// Whether the disk can't give this entry back. Then nobody can open it.
+fn unreadable(e: rustix::io::Errno) -> bool {
+    matches!(e, rustix::io::Errno::IO | rustix::io::Errno::UCLEAN)
+}
+
+/// With `past`, what can't be read below the folder itself is only counted.
+fn walk_past(
+    file: &File,
+    depth: u32,
+    seen: &mut BTreeSet<u64>,
+    visit: &mut impl FnMut(&File, &std::fs::Metadata) -> Result<()>,
+    past: Option<&Cell<u64>>,
+) -> Result<()> {
+    let pass = |e| past.filter(|_| unreadable(e)).is_some_and(count);
     let m = file.metadata().map_err(unavailable)?;
     require(
         (depth <= 128 || m.is_file()) && (depth == 0 || m.ino() != 256),
@@ -122,8 +146,15 @@ fn walk(
     }
     visit(file, &m)?;
     if m.is_dir() {
-        for e in Dir::read_from(file).map_err(unavailable)? {
-            let e = e.map_err(unavailable)?;
+        let entries = match Dir::read_from(file) {
+            Err(e) if depth > 0 && pass(e) => return Ok(()),
+            entries => entries.map_err(unavailable)?,
+        };
+        for e in entries {
+            let e = match e {
+                Err(e) if depth > 0 && pass(e) => break,
+                e => e.map_err(unavailable)?,
+            };
             let n = e.file_name();
             if matches!(n.to_bytes(), b"." | b"..") || e.file_type() == FileType::Symlink {
                 continue;
@@ -141,9 +172,10 @@ fn walk(
             ) {
                 // Deleted or renamed meanwhile.
                 Err(rustix::io::Errno::NOENT) => continue,
+                Err(e) if pass(e) => continue,
                 fd => fd.map_err(unavailable)?,
             };
-            walk(&File::from(fd), depth + 1, seen, visit)?;
+            walk_past(&File::from(fd), depth + 1, seen, visit, past)?;
         }
     }
     Ok(())
@@ -667,7 +699,7 @@ pub(super) fn check_people(
     let Some(editors) = editors else {
         let ids = share_uids(users)?;
         let reading = Reading::begin(pool, layout, folder)?;
-        read_all(pool, layout, folder, &ids, || reading.going())?;
+        read_all(pool, layout, folder, &ids, None, || reading.going())?;
         READABLE
             .lock()
             .map_err(unavailable)?
@@ -887,6 +919,7 @@ fn share_uids(users: &BTreeMap<String, String>) -> Result<BTreeSet<u32>> {
 }
 
 pub(super) fn check_readers(
+    store: &Store,
     pool: &str,
     layout: &super::Layout,
     folder: &super::Folder,
@@ -901,7 +934,129 @@ pub(super) fn check_readers(
         return Ok(());
     }
     drop(checked);
-    read_all(pool, layout, folder, &ids, || Ok(()))
+    let Ok(mount) = super::readiness::mount_id(&home_path(pool, Some(layout), folder)) else {
+        return read_all(pool, layout, folder, &ids, None, || Ok(()));
+    };
+    if let Some(known) = looks()
+        .get(&folder.id)
+        .and_then(|look| look.answer(mount, &ids))
+    {
+        return known;
+    }
+    // Every read can wait long for a disk that fails, and all pools wait for
+    // the caller.
+    let start = Instant::now();
+    let read = if layout.local.damaged.contains(&folder.area) {
+        Err(unavailable(LOOKING))
+    } else {
+        read_all(pool, layout, folder, &ids, None, || {
+            require(start.elapsed() < Duration::from_secs(20), LOOKING)
+        })
+    };
+    if read.as_ref().is_err_and(|e| e.0 != OTHER_PEOPLE) {
+        look_aside(store, pool, layout, folder, Look::new(mount, ids))?;
+    }
+    read
+}
+
+const LOOKING: &str = "The server is still looking through this folder. Try again in a minute.";
+
+/// A look through a folder that goes on without Store.
+#[derive(Clone)]
+struct Look {
+    mount: u64,
+    ids: BTreeSet<u32>,
+    /// How many files and folders it could not read.
+    end: Option<(Instant, Result<u64>)>,
+}
+
+impl Look {
+    fn new(mount: u64, ids: BTreeSet<u32>) -> Self {
+        let end = None;
+        Self { mount, ids, end }
+    }
+
+    /// None when only a new look can tell.
+    fn answer(&self, mount: u64, ids: &BTreeSet<u32>) -> Option<Result<()>> {
+        let same = self.mount == mount && ids.is_subset(&self.ids);
+        match &self.end {
+            None => Some(Err(unavailable(LOOKING))),
+            Some((_, Ok(_))) if same => Some(Ok(())),
+            Some((at, Err(e))) if same && at.elapsed() < Duration::from_secs(60) => {
+                Some(Err(e.clone()))
+            }
+            Some(_) => None,
+        }
+    }
+}
+
+static LOOKS: Mutex<BTreeMap<String, Look>> = Mutex::new(BTreeMap::new());
+
+fn looks() -> std::sync::MutexGuard<'static, BTreeMap<String, Look>> {
+    LOOKS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn unread(folder: &str) -> u64 {
+    let looks = looks();
+    let end = looks.get(folder).and_then(|look| look.end.as_ref());
+    end.and_then(|(_, unread)| unread.as_ref().ok().copied())
+        .unwrap_or_default()
+}
+
+/// The refresh that follows shares the folder.
+fn look_aside(
+    store: &Store,
+    pool: &str,
+    layout: &Layout,
+    folder: &super::Folder,
+    mut look: Look,
+) -> Result<()> {
+    let intents = store.journal.intents().cloned();
+    let (pool, layout, folder) = (pool.to_owned(), layout.clone(), folder.clone());
+    let id = folder.id.clone();
+    looks().insert(id.clone(), look.clone());
+    let thread = std::thread::Builder::new().name("folder-look".into());
+    let started = thread.spawn(move || {
+        // A file that the disk can't give back must not keep the others closed.
+        // It stays closed for everybody, because its owner and access can't be
+        // read.
+        let past = Cell::new(0);
+        let read = Reading::begin(&pool, &layout, &folder).and_then(|reading| {
+            read_all(&pool, &layout, &folder, &look.ids, Some(&past), || {
+                reading.going()
+            })
+        });
+        match &read {
+            Err(e) => tracing::warn!(pool, folder = folder.id, %e, "folder not looked through"),
+            Ok(()) if past.get() > 0 => {
+                let unread = past.get();
+                tracing::warn!(pool, folder = folder.id, unread, "some of it can't be read");
+            }
+            Ok(()) => (),
+        }
+        look.end = Some((Instant::now(), read.map(|()| past.get())));
+        looks().insert(folder.id, look);
+        if let Some(intents) = intents {
+            super::readiness::refresh_soon(&intents);
+        }
+    });
+    started.map(drop).map_err(|e| {
+        looks().remove(&id);
+        unavailable(e)
+    })
+}
+
+#[test]
+fn a_look_through_a_folder_counts_only_for_the_same_mount_and_people() {
+    let (one, two) = (BTreeSet::from([1]), BTreeSet::from([1, 2]));
+    let mut look = Look::new(7, one.clone());
+    assert_eq!(look.answer(8, &two), Some(Err(unavailable(LOOKING))));
+    look.end = Some((Instant::now(), Ok(3)));
+    assert_eq!(look.answer(7, &one), Some(Ok(())));
+    assert_eq!(look.answer(8, &one), None);
+    assert_eq!(look.answer(7, &two), None);
+    look.end = Some((Instant::now(), Err(other_people())));
+    assert_eq!(look.answer(7, &one), Some(Err(other_people())));
 }
 
 fn read_all(
@@ -909,6 +1064,7 @@ fn read_all(
     layout: &super::Layout,
     folder: &super::Folder,
     ids: &BTreeSet<u32>,
+    past: Option<&Cell<u64>>,
     going: impl Fn() -> Result<()>,
 ) -> Result<()> {
     if ids.is_empty() {
@@ -916,11 +1072,14 @@ fn read_all(
     }
     let dir = root_in_layout(pool, Some(layout), folder)?;
     let mut buf = vec![0u8; 65536];
-    walk(&dir, 0, &mut BTreeSet::new(), &mut |fd, m| {
+    let mut visit = |fd: &File, m: &std::fs::Metadata| {
         going()?;
         let acl = match fs::fgetxattr(fd, "system.posix_acl_access", &mut buf[..]) {
             Ok(n) => Some(&buf[..n]),
             Err(rustix::io::Errno::NODATA) => None,
+            Err(e) if m.ino() != 256 && past.filter(|_| unreadable(e)).is_some_and(count) => {
+                return Ok(());
+            }
             Err(e) => return Err(unavailable(e)),
         };
         if ids
@@ -931,7 +1090,8 @@ fn read_all(
         } else {
             Err(other_people())
         }
-    })
+    };
+    walk_past(&dir, 0, &mut BTreeSet::new(), &mut visit, past)
 }
 
 #[test]

@@ -327,6 +327,8 @@ export function lostFast(inventory: Inventory, area: string | undefined) {
   return {
     folder: inventory.folders.filter((f) => f.area === area).map((f) => f.name).join(", "),
     disks: diskNames((inventory.retired ?? []).filter((m) => legs.includes(m.records_guid))),
+    /** It was on one disk, so nothing is left of it. */
+    alone: legs.length === 1,
   };
 }
 

@@ -94,18 +94,39 @@ fn nothing_recorded(store: &Store, pool: &str, l: &Layout, a: &Area) -> Result<b
 /// Whether no trace of the disk is left. One that is silent or gives errors can
 /// still have what the others lack.
 fn unplugged(m: &Member) -> Result<bool> {
-    if m.disk.serial.is_empty()
-        || Path::new(&format!("/dev/disk/by-partuuid/{}", m.records_guid)).exists()
+    Ok(!m.disk.serial.is_empty() && !connected(m)?)
+}
+/// The given-up disks of a lost area that are connected again. They may still
+/// have its files.
+pub(super) fn back<'a>(l: &'a Layout, a: &Area) -> Result<Vec<&'a Member>> {
+    let mut back = Vec::new();
+    for m in l
+        .retired
+        .iter()
+        .filter(|m| a.legs.contains(&m.records_guid))
     {
+        if connected(m)? {
+            back.push(m);
+        }
+    }
+    Ok(back)
+}
+fn connected(m: &Member) -> Result<bool> {
+    if Path::new(&format!("/dev/disk/by-partuuid/{}", m.records_guid)).exists()
+        || Path::new(&m.disk.by_id).exists()
+    {
+        return Ok(true);
+    }
+    if m.disk.serial.is_empty() {
         return Ok(false);
     }
     for link in std::fs::read_dir("/dev/disk/by-id").map_err(unavailable)? {
         let name = link.map_err(unavailable)?.file_name();
         if name.to_string_lossy().contains(&m.disk.serial) {
-            return Ok(false);
+            return Ok(true);
         }
     }
-    Ok(!Path::new(&m.disk.by_id).exists())
+    Ok(false)
 }
 fn field(text: &str, key: &str) -> Option<u64> {
     text.lines().find_map(|line| {
@@ -234,6 +255,36 @@ fn identity(store: &Store, pool: &str, m: &Member, a: &Area) -> Result<Option<St
     }
     Ok(found)
 }
+/// The SSD cache of a lost area goes with it. What is erased has to be recorded
+/// as the part of this cache alone.
+fn own_caches(store: &Store, pool: &str, l: &Layout, a: &Area) -> Result<()> {
+    use super::ssd_tier::cache_lv_name;
+    for cache in l.caches(&a.fs_uuid) {
+        let name = cache_lv_name(&cache.home_id);
+        let same = |c: &&super::ssd_tier::CacheAttachmentRecord| cache_lv_name(&c.home_id) == name;
+        let here = |id: &&String| l.members.iter().any(|m| m.records_guid == **id);
+        require(
+            !cache.lv_tag.is_empty()
+                && l.cache_attachments.iter().filter(same).count() == 1
+                && (cache.cache_members.iter().filter(here))
+                    .all(|id| cache.cache_lv_uuids.contains_key(id)),
+            "The SSD cache of this folder can't be told apart from other data, so nothing was removed.",
+        )?;
+        require(!store.has_other_job(pool)?, super::BUSY)?;
+    }
+    Ok(())
+}
+/// The records without this area and everything that belongs only to it.
+pub(super) fn without(l: &Layout, area: &str) -> Layout {
+    let mut next = l.clone();
+    let caches: BTreeSet<_> = l.caches(area).map(|c| c.home_id.clone()).collect();
+    next.cache_attachments
+        .retain(|c| !caches.contains(&c.home_id));
+    next.areas.retain(|a| a.fs_uuid != area);
+    next.folders.retain(|f| f.area != area);
+    next.clear_writer_home(area);
+    next
+}
 pub(super) fn plan(store: &Store, pool: &str, l: &Layout, p: &Value) -> Result<Vec<Step>> {
     let a = lost(l, p["area"].as_str().unwrap_or_default())?;
     require(
@@ -250,6 +301,7 @@ pub(super) fn plan(store: &Store, pool: &str, l: &Layout, p: &Value) -> Result<V
         "confirm permanent Fast data loss",
     )?;
     offline(&a.fs_uuid)?;
+    own_caches(store, pool, l, a)?;
     let mut volumes = std::collections::BTreeMap::new();
     for m in l
         .members
@@ -290,10 +342,7 @@ impl Store {
             "discard not fenced",
         )?;
         fenced(j, area)?;
-        let mut next = j.layout.clone();
-        next.areas.retain(|a| a.fs_uuid != *area);
-        next.folders.retain(|f| f.area != *area);
-        next.clear_writer_home(area);
+        let next = without(&j.layout, area);
         let disks = next
             .members
             .iter()
@@ -338,6 +387,17 @@ impl Store {
             super::failpoint("discard-flush")?;
             device.sync_all().map_err(super::unavailable)?;
         }
+        for cache in j.layout.caches(area) {
+            super::ssd_tier::reclaim_cache_lvs_guarded(
+                pool,
+                &cache.home_id,
+                &cache.lv_tag,
+                &cache.cache_members,
+                &cache.cache_lv_uuids,
+                &next,
+            )?;
+        }
+        super::pool_check::forget(&self.journal, pool, area)?;
         self.end_job(j)?;
         drop(disks);
         self.after_repair(pool)
