@@ -175,7 +175,7 @@ struct batch {
 };
 
 /* The first unconfirmed and the last batch that changed an open file. */
-enum age { ABSENT, BRAND_NEW, OLDER };
+enum age { ABSENT, BRAND_NEW, NEW_DIRECTORY, OLDER };
 struct changes {
     uint64_t from, upto;
     /* When the handle was first seen here. */
@@ -887,11 +887,13 @@ static enum age age_of(int dir, const char *name)
     int64_t age = (now.tv_sec - st.stx_btime.tv_sec) * 1000000000LL +
                   now.tv_nsec - (int64_t)st.stx_btime.tv_nsec;
     if (age < 0 || age >= (int64_t)NEW) return OLDER;
-    return S_ISREG(st.stx_mode) || empty(dir, name) ? BRAND_NEW : OLDER;
+    if (S_ISREG(st.stx_mode)) return BRAND_NEW;
+    return empty(dir, name) ? NEW_DIRECTORY : OLDER;
 }
 static bool brand_new(int dir, const char *name)
 {
-    return age_of(dir, name) == BRAND_NEW;
+    enum age age = age_of(dir, name);
+    return age == BRAND_NEW || age == NEW_DIRECTORY;
 }
 static bool may_lose_new(vfs_handle_struct *h)
 {
@@ -1259,6 +1261,11 @@ static int smart_mkdir(vfs_handle_struct *h, files_struct *dir, const struct smb
 {
     GUARDED(NULL, 0, checked_mkdir(h, dir, name, mode));
 }
+static bool fresh_rename(enum age age, bool waiting)
+{
+    return age == NEW_DIRECTORY || (!waiting && age == BRAND_NEW);
+}
+
 static int smart_rename(vfs_handle_struct *h, files_struct *src, const struct smb_filename *a,
         files_struct *dst, const struct smb_filename *b, const struct vfs_rename_how *how)
 {
@@ -1267,13 +1274,17 @@ static int smart_rename(vfs_handle_struct *h, files_struct *src, const struct sm
      * long, nothing is renamed, and trying again finds it done. */
     struct edit e;
     uint64_t until = monotonic() + WAIT;
-    if (may_lose_new(h) && brand_new(fsp_get_pathref_fd(src), a->base_name)) {
+    bool waiting = !may_lose_new(h);
+    if (waiting && h->data && exposed(h->data) && !barrier(h, until)) return -1;
+    /* Publishing an empty folder must not extend an earlier delete's wait.
+     * A file could be the replacement for the deleted one. */
+    if (fresh_rename(age_of(fsp_get_pathref_fd(src), a->base_name), waiting)) {
         const struct vfs_rename_how free = { .flags = how->flags | VFS_RENAME_HOW_NO_REPLACE };
         if (!begin_as(h, &e, "SP1", 0, until)) return -1;
         int done = over(&e, NULL, checked_rename(h, src, a, dst, b, &free));
         if (done == 0 || errno != EEXIST || how->flags == free.flags) return done;
     }
-    if (h->data && exposed(h->data) && !barrier(h, until)) return -1;
+    if (!waiting && h->data && exposed(h->data) && !barrier(h, until)) return -1;
     if (!begin_as(h, &e, "SP1", 0, until)) return -1;
     older_moved(h);
     return over(&e, NULL, checked_rename(h, src, a, dst, b, how));

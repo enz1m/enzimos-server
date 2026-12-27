@@ -16,7 +16,8 @@ int main(void)
         return 3;
     /* Samba renames each folder it makes. Only one without contents is new. */
     char folder[] = "/tmp/folder-XXXXXX";
-    if (!mkdtemp(folder) || age_of(AT_FDCWD, folder) != BRAND_NEW) return 4;
+    if (!mkdtemp(folder) || !fresh_rename(age_of(AT_FDCWD, folder), true)
+        || fresh_rename(BRAND_NEW, true)) return 4;
     int fd = open(folder, O_RDONLY | O_DIRECTORY);
     if (mkdirat(fd, "inside", 0700) || age_of(AT_FDCWD, folder) != OLDER) return 5;
     if (unlinkat(fd, "inside", AT_REMOVEDIR) || rmdir(folder)) return 6;
