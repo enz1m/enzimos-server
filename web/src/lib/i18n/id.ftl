@@ -6199,3 +6199,5 @@ smart-replace-close = Simpan berkas yang terbuka dahulu. Folder berikut ditutup 
 smart-replace-time = Perkiraan berdasarkan ruang terpakai dan kecepatan disk sekitar { $time }.
 smart-replace-growth = Folder ini tidak bisa mendapat ruang tambahan sampai penyalinan dan pemeriksaan selesai. Ruang kosong saat ini dipakai bersama oleh folder di setiap baris:
 smart-replace-vms = Hentikan mesin virtual ini dahulu: { $names }.
+
+smart-network-folders-opening = Folder jaringan masih dibuka

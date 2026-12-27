@@ -3771,6 +3771,7 @@ ui-smart-pool-readable = Readable
 ui-smart-pool-unavailable = Unavailable
 ui-smart-pool-writes-blocked = Writes blocked
 ui-smart-pool-writable = Writable
+smart-network-folders-opening = Network folders are still opening
 ui-smart-pool-changes-paused = Changes paused
 ui-smart-pool-recently-deleted-and-old-copies = Recently deleted and old copies
 ui-smart-pool-disks-in = Disks in

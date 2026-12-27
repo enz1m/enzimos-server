@@ -1,3 +1,4 @@
+import type { Account } from "../api/generated/Account";
 import type { SmartArea } from "../api/generated/SmartArea";
 import type { SmartGrant } from "../api/generated/SmartGrant";
 import type { SmartPreset } from "../api/generated/SmartPreset";
@@ -481,6 +482,17 @@ export const writable = (p: Pool) =>
   !p.job &&
   p.inventory?.health === "ok" &&
   p.inventory.areas.every((a) => a.readable === true && a.writable === true);
+export function networkFoldersOpening(p: Pool, accounts?: Account[]) {
+  return writable(p) && p.inventory!.folders.some((f) =>
+    !f.retainedUntil && !f.changingAccess &&
+    (!f.editingHold || f.editingHold === "opening" || f.editingHold === "reopening") &&
+    f.grants.some((g) =>
+      g.installationId === p.revision?.installation &&
+      (!accounts || accounts.some((a) => a.sharePassword && a.uid128 === g.accountUid && a.name === g.nameAtGrant)) &&
+      (!f.publication?.includes(g.nameAtGrant) || (g.edit && !f.editors?.includes(g.nameAtGrant)))
+    )
+  );
+}
 /** The pool, or a disk that came back, waits for the recovery key. */
 export const locked = (p: Pool) => p.recordState === "locked" || Object.values(p.returned ?? {}).includes("locked");
 /** A move that can't go on without a disk that may never come back. */

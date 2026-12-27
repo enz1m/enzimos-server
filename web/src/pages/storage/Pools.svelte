@@ -18,6 +18,7 @@
     status,
     takesDisk,
     writable,
+    networkFoldersOpening,
     destroyable,
     interruption,
     resolved,
@@ -119,6 +120,16 @@
   let latest = $state<StorageOverview>();
   let draft = $state<Draft>();
   let people = $state<Promise<Account[]>>();
+  let shareAccounts = $state<Account[]>();
+  $effect(() => {
+    let current = true;
+    void loadAccounts().then((loaded) => {
+      if (current) shareAccounts = loaded;
+    }).catch(() => {
+      // Until the accounts are available, use the server's issued grants.
+    });
+    return () => { current = false; };
+  });
   let choosing = $state(false);
   const pendingKey = location.pathname.endsWith("/demo.html") ? "smart-pending-demo" : "smart-pending";
   let pending = $state(localStorage.getItem(pendingKey) ?? "");
@@ -287,7 +298,7 @@
             (p) =>
               (p.inventory?.name ?? p.decision?.review?.confirm ?? p.job?.name ?? p.pool) +
               " · " +
-              (writable(p) ? t("ui-smart-pool-writable") : t("ui-pools-changes-blocked") + " " + p.recovery.reason),
+              (writable(p) ? t(networkFoldersOpening(p, shareAccounts) ? "smart-network-folders-opening" : "ui-smart-pool-writable") : t("ui-pools-changes-blocked") + " " + p.recovery.reason),
           )
           .join(". ");
         if (pending) {
@@ -1220,6 +1231,8 @@
                 <Badge tone="warning">{t("health-attention")}</Badge>
               {:else if answer !== "fresh"}
                 <Badge tone="neutral">{problem}</Badge>
+              {:else if networkFoldersOpening(item, shareAccounts)}
+                <Badge tone="neutral">{t("smart-network-folders-opening")}</Badge>
               {:else if reopeningFolders(item)}
                 <Badge tone="neutral">{t("smart-reopening")}</Badge>
               {:else}
@@ -1442,6 +1455,7 @@
       {#key selectedSmart.pool}
         <SmartPool
           pool={selectedSmart}
+          openingShares={networkFoldersOpening(selectedSmart, shareAccounts)}
           storageDisks={storage.disks}
           hostBudget={smart?.hostBudget ?? null}
           {enabled}

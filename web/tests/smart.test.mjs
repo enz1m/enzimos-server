@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { affected, closedFolders, holdMessage, recoveryFolders, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable } from "../src/lib/storage/smart.ts";
+import { affected, closedFolders, holdMessage, recoveryFolders, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable, networkFoldersOpening } from "../src/lib/storage/smart.ts";
 const t = (key) => key;
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
@@ -47,6 +47,22 @@ test("require v2, exact recovery binding and a healthy whole pool", () => {
       inventory: { ...pool.inventory, areas: [...pool.inventory.areas, { readable: false, writable: false }] },
     }),
   );
+});
+test("pool access waits for the live shares to open", () => {
+  const account = { name: "jo", uid128: "jo-uid", sharePassword: true };
+  const grant = { nameAtGrant: "jo", accountUid: "jo-uid", installationId: revision.installation, edit: true };
+  const opening = (folder) => networkFoldersOpening({
+    ...pool,
+    inventory: { ...pool.inventory, folders: [folder] },
+  }, [account]);
+  assert.ok(opening({ grants: [grant], publication: [], editors: [] }));
+  const withoutRoster = { ...pool, inventory: { ...pool.inventory, folders: [{ grants: [grant], publication: [] }] } };
+  assert.ok(networkFoldersOpening(withoutRoster));
+  assert.ok(!networkFoldersOpening(withoutRoster, []));
+  assert.ok(opening({ grants: [grant], publication: [account.name], editors: [] }));
+  assert.ok(!opening({ grants: [grant], publication: [account.name], editors: [account.name] }));
+  assert.ok(!opening({ grants: [grant], publication: [], editingHold: "openFailed" }));
+  assert.ok(!opening({ grants: [], publication: [] }));
 });
 test("a pool that only has a Parity folder left can still be changed", () => {
   const inventory = { ...pool.inventory, areas: [], bindings: [], folders: [{ id: "f", name: "docs", area: "p" }], paritySets: [{ fs_uuid: "p" }] };

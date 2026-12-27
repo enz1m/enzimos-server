@@ -6196,3 +6196,5 @@ smart-replace-close = 请先保存打开的文件。复制和检查磁盘期间�
 smart-replace-time = 根据已用空间和磁盘速度估算，约需 { $time }。
 smart-replace-growth = 复制和检查完成前，以下文件夹无法扩容。每行的文件夹共享所示的当前可用空间：
 smart-replace-vms = 请先停止这些虚拟机：{ $names }。
+
+smart-network-folders-opening = 网络文件夹仍在打开

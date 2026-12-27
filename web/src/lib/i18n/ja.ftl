@@ -6199,3 +6199,5 @@ smart-replace-close = 先に開いているファイルを保存してくださ�
 smart-replace-time = 使用量とディスク速度から見た所要時間は約 { $time } です。
 smart-replace-growth = コピーと確認が終わるまで、次のフォルダの容量は増やせません。各行のフォルダが共有する現在の空き容量は次のとおりです。
 smart-replace-vms = 先に次の仮想マシンを停止してください: { $names }。
+
+smart-network-folders-opening = ネットワークフォルダーを開いています

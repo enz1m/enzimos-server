@@ -76,6 +76,7 @@
   } from "../../lib/storage/smart";
   let {
     pool,
+    openingShares = false,
     storageDisks = [],
     hostBudget = null,
     enabled,
@@ -87,6 +88,7 @@
     previewRebuildPopup = false,
   }: {
     pool: Pool;
+    openingShares?: boolean;
     storageDisks?: StorageDisk[];
     hostBudget?: HostBudgetSummary | null;
     enabled: boolean;
@@ -1291,6 +1293,8 @@
         <Badge tone="warning">{t("health-attention")}</Badge>
       {:else if unsure}
         <Badge tone="neutral">{unsure}</Badge>
+      {:else if openingShares}
+        <Badge tone="neutral">{t("smart-network-folders-opening")}</Badge>
       {:else if reopeningFolders(pool)}
         <Badge tone="neutral">{t("smart-reopening")}</Badge>
       {:else}
