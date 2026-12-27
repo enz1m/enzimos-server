@@ -240,21 +240,37 @@ fn recheck(plan: &Plan) -> Result<(), String> {
 }
 
 fn release() -> Result<(), String> {
+    let closed = close_target();
+    match std::fs::remove_file(INSTALL_KEY) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            closed.and(Err(format!("{INSTALL_KEY}: {e}")))
+        }
+        _ => closed,
+    }
+}
+
+fn close_target() -> Result<(), String> {
     let mounts = std::fs::read_to_string("/proc/self/mountinfo").map_err(|e| e.to_string())?;
     let on_target = mounts
         .lines()
         .filter_map(|line| line.split(' ').nth(4))
         .any(|point| point == TARGET || point.starts_with(&format!("{TARGET}/")));
     if on_target {
-        run("umount", &["-R", TARGET])?;
+        // A helper can hold the target a little longer than the command that
+        // started it.
+        let mut tries = 0;
+        while let Err(e) = run("umount", &["-R", TARGET]) {
+            tries += 1;
+            if tries == 20 {
+                return Err(e);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
     }
     if Path::new("/dev/mapper").join(plan::ROOT_MAPPING).exists() {
         run("cryptsetup", &["close", plan::ROOT_MAPPING])?;
     }
-    match std::fs::remove_file(INSTALL_KEY) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{INSTALL_KEY}: {e}")),
-        _ => Ok(()),
-    }
+    Ok(())
 }
 
 pub fn install(
@@ -391,6 +407,16 @@ fn write_system(
                 signer,
             ],
         )?;
+        // The agent this started would keep the target busy.
+        let _ = run(
+            "gpgconf",
+            &[
+                "--homedir",
+                &format!("{TARGET}/etc/pacman.d/gnupg"),
+                "--kill",
+                "all",
+            ],
+        );
     }
     let uuid = |device: &str| {
         run("blkid", &["-s", "UUID", "-o", "value", device]).map(|u| u.trim().to_owned())
@@ -480,7 +506,11 @@ fn write_system(
         format!("{TARGET}/var/log/enzimos-server-installer.log"),
     );
     run("sync", &[])?;
-    release()?;
+    // Everything is written: the owner still needs the recovery key, and the
+    // restart lets go of the disk.
+    if let Err(e) = release() {
+        log(&format!("The disk stays mounted until the restart: {e}"));
+    }
     report(Step::Protect, 100);
     Ok(Installed {
         recovery_key,
