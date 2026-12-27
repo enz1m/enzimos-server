@@ -2759,14 +2759,13 @@ impl Operation {
                 )?;
                 drop(s);
                 drop(priority);
-                let result = detach.perform(&reviewed, progress).map_err(|e| {
+                detach.perform(&reviewed, progress).map_err(|e| {
                     invalid(format!("Replacement has not started. Check the SSD cache and reconnect any missing cache disks before trying again. The cache may contain the newest files. {}", e.1))
                 })?;
                 (s, priority) = self.take_again()?;
                 let next = self.review(&s, params)?;
                 require(
-                    next["revision"]["generation"] == result["generation"]
-                        && next["steps"] == current["steps"],
+                    same_without_cache(&current, &next, &home),
                     "The SSD cache is off. The pool changed. Review the replacement again.",
                 )?;
                 current = next;
@@ -5768,6 +5767,39 @@ fn same_scrub(reviewed: &Value, current: &Value) -> bool {
         Some(plan)
     }
     subject(reviewed).is_some_and(|s| subject(current) == Some(s))
+}
+
+/// Saving starts again once the cache is off, which records new writer epochs.
+/// Everything else has to be as reviewed.
+fn same_without_cache(reviewed: &Value, current: &Value, home: &str) -> bool {
+    let layout = |plan: &Value| -> Option<super::Layout> {
+        let mut layout: super::Layout = serde_json::from_value(plan["layout"].clone()).ok()?;
+        layout.writers_active = None;
+        layout.active_writer_homes.clear();
+        Some(layout)
+    };
+    let expected = layout(reviewed).map(|mut l| {
+        l.cache_attachments.retain(|c| c.home_id != home);
+        json!(l)
+    });
+    expected.is_some()
+        && expected == layout(current).map(|l| json!(l))
+        && reviewed["steps"] == current["steps"]
+}
+
+#[test]
+fn replacing_after_the_cache_is_off_ignores_only_new_writers() {
+    let mut before = json!({
+        "layout":{"name":"Pool","members":[],"retired":[],"areas":[],"folders":[]},
+        "steps":[],
+    });
+    let mut after = before.clone();
+    before["layout"]["writers_active"] = json!(["old", "home"]);
+    after["layout"]["writers_active"] = json!(["new", "home"]);
+    after["layout"]["active_writer_homes"] = json!({"home":"new"});
+    assert!(same_without_cache(&before, &after, "home"));
+    after["layout"]["name"] = json!("Other");
+    assert!(!same_without_cache(&before, &after, "home"));
 }
 
 #[test]
