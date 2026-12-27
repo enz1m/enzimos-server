@@ -1074,11 +1074,32 @@ pub(super) fn place_area(
         selected.is_none_or(|ids| ids.len() == candidates.len()),
         "unknown or repeated member",
     )?;
-    let legs = placement::place(preset, &candidates, bytes)?;
-    require(
-        selected.is_none() || legs.len() == candidates.len(),
-        "not enough space on all selected disks",
-    )?;
+    let space_refusal = |error| {
+        let count = candidates.len();
+        if count < placement::copies(preset)
+            || !placement::initial_capacity(preset, &candidates).is_ok_and(|limit| limit < bytes)
+        {
+            return error;
+        }
+        let overhead = l
+            .members
+            .iter()
+            .filter(|m| candidates.iter().any(|d| d.member == m.records_guid))
+            .map(member_overhead)
+            .max()
+            .unwrap_or_default();
+        let minimum = placement::minimum_blank_disk(preset, count, bytes, overhead);
+        invalid(format!(
+            "These disks have too little free space for this protection. Choose disks with more free space or add disks of at least {} GB each.",
+            minimum.div_ceil(1_000_000_000)
+        ))
+    };
+    let legs = placement::place(preset, &candidates, bytes).map_err(space_refusal)?;
+    if selected.is_some() && legs.len() != candidates.len() {
+        return Err(space_refusal(invalid(
+            "not enough space on all selected disks",
+        )));
+    }
     require(
         !l.areas.iter().any(|a| {
             a.preset == preset

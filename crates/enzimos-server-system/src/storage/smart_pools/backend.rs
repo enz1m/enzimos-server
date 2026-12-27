@@ -9154,7 +9154,7 @@ impl Query for LayoutPreviewQuery {
         let cached_perf = super::store::get_cached_disk_perf(pool_id);
         let cached_extents =
             super::store::get_cached_free_extents(pool_id, &rev.digest, rev.generation);
-        let active_members = layout
+        let (spaces, active_members): (Vec<_>, Vec<_>) = layout
             .members
             .iter()
             .map(|m| {
@@ -9205,19 +9205,22 @@ impl Query for LayoutPreviewQuery {
                         .map(|_| super::preview::MediaKind::Ssd)
                         .unwrap_or(super::preview::MediaKind::Hdd)
                 });
-                super::preview::DiskSnapshot {
-                    member_guid: m.records_guid.clone(),
-                    model: m.disk.model.clone(),
-                    serial: m.disk.serial.clone(),
-                    size_bytes: m.disk.size_bytes,
-                    allocatable_bytes: allocatable,
-                    reserved_bytes: recovery_reserve.saturating_add(allocated),
-                    media,
-                    perf,
-                    free_extents,
-                }
+                (
+                    space,
+                    super::preview::DiskSnapshot {
+                        member_guid: m.records_guid.clone(),
+                        model: m.disk.model.clone(),
+                        serial: m.disk.serial.clone(),
+                        size_bytes: m.disk.size_bytes,
+                        allocatable_bytes: allocatable,
+                        reserved_bytes: recovery_reserve.saturating_add(allocated),
+                        media,
+                        perf,
+                        free_extents,
+                    },
+                )
             })
-            .collect();
+            .unzip();
         let retired_members = layout
             .retired
             .iter()
@@ -9296,7 +9299,47 @@ impl Query for LayoutPreviewQuery {
             physical_units_cap: super::policy::MAX_PHYSICAL_UNITS,
             has_pending_allocations: super::pool_busy(pool_id) || snap.has_pending_job,
         };
-        let out = super::preview::preview(&snapshot, &host, &op, &policy, requested_bytes);
+        let mut out = super::preview::preview(&snapshot, &host, &op, &policy, requested_bytes);
+        if out.valid
+            && matches!(op, super::preview::PreviewOp::CreateFolder)
+            && matches!(policy.scope, super::policy::DiskScope::Auto)
+            && let super::policy::Recipe::Copies { n: n @ (2 | 3) } = policy.recipe
+        {
+            let preset = if n == 3 {
+                enzimos_server_protocol::SmartPreset::SuperSafe
+            } else {
+                enzimos_server_protocol::SmartPreset::Safe
+            };
+            let members = &out.participating_members;
+            let existing = layout.areas.iter().any(|a| {
+                a.preset == preset
+                    && a.exclusive_folder.is_none()
+                    && a.legs.len() == members.len()
+                    && a.legs.iter().all(|member| members.contains(member))
+            });
+            if !existing {
+                let initial_bytes = 1 << 30;
+                let selected: Vec<_> = spaces
+                    .into_iter()
+                    .filter(|d| members.contains(&d.member))
+                    .collect();
+                out.usable_bytes = super::placement::initial_capacity(preset, &selected)?;
+                out.initial_area_bytes = Some(initial_bytes);
+                if let Err(error) = super::provision::place_area(
+                    layout,
+                    preset,
+                    &selected,
+                    Some(members),
+                    initial_bytes,
+                ) {
+                    out.valid = false;
+                    out.refusals.push(super::policy::PolicyRefusal {
+                        code: "initial-area-capacity".into(),
+                        message: error.1,
+                    });
+                }
+            }
+        }
         serde_json::to_value(out).map_err(invalid)
     }
 }

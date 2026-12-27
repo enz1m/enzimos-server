@@ -91,11 +91,41 @@ pub(super) fn minimum_blank_disk(p: SmartPreset, count: usize, bytes: u64, overh
     with_floor.max(with_percent)
 }
 
+/// Maximum initial size across every selected disk, using the same rounded
+/// leg size as placement.
+pub(super) fn initial_capacity(p: SmartPreset, disks: &[Space]) -> Result<u64> {
+    let legs = ledger(disks)?;
+    let width = copies(p);
+    let count = legs.len();
+    if count < width {
+        return Ok(0);
+    }
+    let smallest = legs[count - 1].extents;
+    let bound = u128::from(smallest) * u128::from(EXTENT) * count as u128 / width as u128;
+    let mut lo = 0;
+    let mut hi = bound.min(u128::from(u64::MAX)) as u64;
+    while lo < hi {
+        let middle = lo + (hi - lo).div_ceil(2);
+        if initial_extents(middle, width, count) <= smallest {
+            lo = middle;
+        } else {
+            hi = middle - 1;
+        }
+    }
+    Ok(lo)
+}
+
 /// New areas start on distinct largest-free disks. Charge one metadata
 /// reserve per leg and round up to approved growth steps.
 pub fn place(p: SmartPreset, disks: &[Space], bytes: u64) -> Result<Vec<Leg>> {
     let mut legs = ledger(disks)?;
     let width = copies(p);
+    require(
+        legs.len() >= width,
+        &format!(
+            "This protection needs at least {width} separate disks. Select or add another disk."
+        ),
+    )?;
     // Prefer a striped Fast area when two suitable disks exist. A
     // smaller unrelated disk must not prevent a larger allocation.
     let max = legs.iter().filter(|l| l.extents >= STEP).count();
@@ -177,6 +207,34 @@ pub fn capacity(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn initial_capacity_agrees_with_placement_at_the_limit() {
+        let requested = 1 << 30;
+        let overhead = 80 << 20;
+        for preset in [SmartPreset::Safe, SmartPreset::SuperSafe] {
+            let count = copies(preset);
+            let minimum = minimum_blank_disk(preset, count, requested, overhead);
+            let disks = |size: u64| {
+                (0..count)
+                    .map(|index| Space {
+                        member: format!("00000000-0000-4000-8000-{index:012x}"),
+                        disk_bytes: size,
+                        free_extents: (size - overhead) / EXTENT,
+                        reserved_extents: 0,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let undersized = disks(minimum - 1);
+            assert_eq!(initial_capacity(preset, &undersized).unwrap(), 0);
+            assert!(place(preset, &undersized, requested).is_err());
+            let exact = disks(minimum);
+            let limit = initial_capacity(preset, &exact).unwrap();
+            assert!(limit >= requested);
+            assert_eq!(place(preset, &exact, limit).unwrap().len(), count);
+            assert!(place(preset, &exact, limit + 1).is_err());
+        }
+    }
+
     fn oracle(counts: &mut [u64], width: usize) -> u64 {
         let mut best = 0;
         for mask in 0u32..1 << counts.len() {

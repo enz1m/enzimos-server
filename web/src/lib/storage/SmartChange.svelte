@@ -290,9 +290,7 @@
   const available = $derived(enabled && unchanged);
   let estimates = $state<Record<string, string>>({});
   let free = $state<Record<string, number>>({});
-  const slices = $derived(protectedSlices(kind === "create"
-    ? empty.filter(d => selected.includes(d.disk.id)).map(d => d.disk.sizeBytes)
-    : [...(i?.members ?? []).filter(m => kind !== "replace" || m.records_guid !== source).map(m => m.disk.sizeBytes),
+  const slices = $derived(protectedSlices([...(i?.members ?? []).filter(m => kind !== "replace" || m.records_guid !== source).map(m => m.disk.sizeBytes),
        ...(kind === "add" && disk ? [disk.disk.sizeBytes] : [])]));
   function disksFor(id: string) {
     const legs = i?.bindings.find(b => b.fs_uuid === id)?.legs;
@@ -494,7 +492,8 @@
       busy = false;
       await tick();
       resetFocus();
-      changeFiles?.scrollIntoView({ block: "nearest" });
+      const notice = capacity && error ? stack?.querySelector('[role="alert"]') : changeFiles;
+      notice?.scrollIntoView({ block: "nearest" });
     }
   }
   let acceptedFor = $state("");
@@ -699,7 +698,7 @@
           {#if !poolDegradedOrRecovering && growth === "full" && parityDisks}<p>{t("smart-add-full")} {t("smart-parity-disks", { ...parityDisks, needed: 2 })}</p>{/if}
         {/if}
       {/if}
-      {#if (kind === "create" || (kind === "add" && disk) || (kind === "replace" && source && target)) && slices.tiers.length}
+      {#if ((kind === "add" && disk) || (kind === "replace" && source && target)) && slices.tiers.length}
         <p>Layout limits before reserves, overhead and existing allocations · Up to {bytes(slices.paired)} with two copies or {bytes(slices.parity)} with single parity and mirrored pairs.</p>
         {#each slices.tiers as tier}<p>{tier.width} disks × {bytes(tier.depth)} each</p>{/each}
         {#if slices.unusedByParity}

@@ -650,7 +650,7 @@
                 : "safe";
           const created = await runReviewedOp("smart-pool-area-create", {
             pool: pool.pool, preset,
-            members: previewRes.participatingMembers, bytes: 2 ** 30,
+            members: previewRes.participatingMembers, bytes: previewRes.initialAreaBytes ?? 2 ** 30,
           }, (msg) => (message = msg));
           if (!created?.area || created.pool !== pool.pool) throw new Error(t("smart-area-check"));
           await runReviewedOp("smart-folder-create", {

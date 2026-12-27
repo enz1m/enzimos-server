@@ -245,6 +245,7 @@ pub struct LayoutPreview {
     pub allocation_per_tb: Vec<DiskAllocation>,
     pub usable_bytes: u64,
     pub automatic_member_bytes: Option<u64>,
+    pub initial_area_bytes: Option<u64>,
     pub capacity_approximate: bool,
     #[serde(default)]
     pub free_extent_witness: Vec<FreeExtentWitness>,
@@ -840,6 +841,7 @@ pub fn preview(
         allocation_per_tb,
         usable_bytes,
         automatic_member_bytes,
+        initial_area_bytes: None,
         capacity_approximate,
         free_extent_witness,
         failures_tolerated,

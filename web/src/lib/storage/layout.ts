@@ -115,6 +115,7 @@ export interface LayoutPreviewResult {
   warnings: string[];
   participatingMembers: string[];
   allocationPerTb: DiskAllocation[];
+  initialAreaBytes?: number | null;
   usableBytes: number | null;
   automaticMemberBytes?: number | null;
   capacityApproximate: boolean;
