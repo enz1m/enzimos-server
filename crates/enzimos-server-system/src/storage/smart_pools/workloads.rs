@@ -362,9 +362,8 @@ pub(super) fn review_app_storage(store: &Store, pool: &str, l: &Layout) -> serde
                         }
                     }
                 }
-                (active || !apps.is_empty()).then(
-                    || serde_json::json!({"active": active, "apps": apps}),
-                )
+                (active || !apps.is_empty())
+                    .then(|| serde_json::json!({"active": active, "apps": apps}))
             })
             .collect::<Vec<_>>()
     )
