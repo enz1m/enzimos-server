@@ -1533,6 +1533,20 @@ impl Store {
         self.journal.still()?;
         let layout = self.verified_layout(pool)?;
         let mut layout = super::disk_move::spread(self, pool, &layout)?;
+        // A reviewed return keeps every member. Ordinary filesystems on
+        // that disk may still be mounted degraded and read-only from the
+        // comparison. Reopen them with all legs after the decision.
+        if lost.is_empty()
+            && let Some(back) = self.usable_again(pool)?
+        {
+            let homes = layout
+                .areas
+                .iter()
+                .filter(|a| a.legs.contains(&back))
+                .map(|a| a.fs_uuid.as_str())
+                .collect::<Vec<_>>();
+            return self.release_all(pool, &layout, &homes);
+        }
         layout.local.missing.extend(lost.iter().cloned());
         let homes: Vec<&str> = layout
             .homes()
