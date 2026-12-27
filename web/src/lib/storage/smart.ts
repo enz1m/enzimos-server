@@ -17,6 +17,7 @@ export type EditingHold =
   | "cutOff"
   | "needsRepair"
   | "checkFailed"
+  | "missingCopy"
   | "checking"
   | "moving"
   | "opening"
@@ -85,6 +86,8 @@ export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: 
       return [t(waitingForReplacement(i, folder.area) ? "smart-hold-repair" : "smart-hold-review"), ...copy].join(" ");
     case "checkFailed":
       return t("smart-hold-check-failed");
+    case "missingCopy":
+      return t("smart-missing-copy", { folders: folder.name });
     case "checking":
       return t("smart-hold-checking");
     case "moving":

@@ -132,6 +132,7 @@
     if (job.waitsFor) return t(job.foldersClosed ? "smart-expand-waits-closed" : "smart-expand-waits", { names: job.waitsFor });
     return t(job.foldersClosed ? "smart-expand-closed" : "smart-expanding-help");
   });
+  const missingCopy = $derived(folders.filter((f) => f.editingHold === "missingCopy").map((f) => f.name));
   const checked = $derived(folders.filter((f) => f.editingHold === "checking").map((f) => f.name));
   const givenUp = $derived(disksGivenUp(pool));
   const live = $derived(pool.decision?.review?.requiresOffline === false);
@@ -931,6 +932,7 @@
     if (r.movePaused || copiesNewest(pool) || pool.repair?.closed) return { text: r.reason, reason: true };
     if (action === "scrub") return { text: `${t("smart-partly-read-only")}.` };
     if (i?.fastMirrorStatus?.some((fm) => fm.newDisk) && r.reason) return { text: r.reason, reason: true };
+    if (missingCopy.length && !closed.length && !held.length) return { text: t("smart-missing-copy", { folders: missingCopy.join(", ") }), reason: true };
     if (givenUp.length && !held.length && !closed.length) return { text: t("smart-goes-on-title", disks), names };
     if (disksBehind(pool)) return { text: t("smart-disk-behind-title") };
     if (action === "changing" && checked.length) return { text: t("smart-parity-checking") };

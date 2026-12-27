@@ -4193,6 +4193,7 @@ smart-hold-unreliable = Read-only because a disk keeps disconnecting. Check its 
 smart-hold-unreadable = Can’t be opened because too many of its disks are missing. Reconnect them.
 smart-hold-cut-off = Several disks disconnected during a save. Some files may be missing or damaged. Review the disks in Pools. Don’t erase any disk.
 smart-hold-check-failed = Read-only because of a problem with its disks. Check the disks in Pools.
+smart-missing-copy = A copy is missing. You can open files in { $folders }. To save again, add a disk, then choose Replace disk. You can use the same disk if you erased it for reuse.
 smart-hold-checking = Read-only while the disks are checked. Editing returns by itself.
 smart-hold-rereading = The server stopped without shutting down. It first reads what was being saved at that time. This folder then opens by itself, usually within a minute.
 smart-task-title = Storage task in progress

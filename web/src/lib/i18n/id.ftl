@@ -4018,6 +4018,7 @@ smart-hold-unreliable = Hanya baca karena sebuah disk terus terputus. Periksa ka
 smart-hold-unreadable = Tidak bisa dibuka karena terlalu banyak disk yang hilang. Sambungkan kembali.
 smart-hold-cut-off = Beberapa disk terputus saat menyimpan. Sebagian file mungkin hilang atau rusak. Periksa disk di Pool. Jangan hapus isi disk mana pun.
 smart-hold-check-failed = Hanya baca karena ada masalah pada disknya. Periksa disk di Pool.
+smart-missing-copy = Satu salinan tidak tersedia. Anda dapat membuka file di { $folders }. Untuk menyimpan lagi, tambahkan disk lalu pilih Ganti disk. Disk lama bisa dipakai jika sudah dihapus untuk digunakan kembali.
 smart-hold-checking = Hanya baca selama disk diperiksa. Pengeditan akan kembali dengan sendirinya.
 smart-hold-rereading = Server berhenti tanpa dimatikan dengan benar. Server lebih dulu membaca apa yang sedang disimpan saat itu. Setelah itu folder ini terbuka sendiri, biasanya dalam satu menit.
 smart-task-title = Tugas penyimpanan berjalan

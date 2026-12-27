@@ -34,6 +34,7 @@ pub enum EditingHold {
     /// The pool goes on without the disk, but this folder has no full
     /// protection until it is replaced.
     NeedsRepair,
+    MissingCopy,
     CheckFailed,
     Checking,
     /// A folder's files move to other disks.
@@ -1436,6 +1437,18 @@ impl Store {
         }
         if layout.local.damaged.contains(&folder.area) {
             let itself = super::damage::checks_itself(&self.journal, pool, layout, &folder.area);
+            // The automatic check waits for every leg of an ordinary folder.
+            if matches!(itself, Ok(true))
+                && layout.areas.iter().any(|a| {
+                    a.fs_uuid == folder.area
+                        && layout
+                            .retired
+                            .iter()
+                            .any(|m| a.legs.contains(&m.records_guid))
+                })
+            {
+                return Some(EditingHold::MissingCopy);
+            }
             return Some(if itself.unwrap_or(false) || super::pool_busy(pool) {
                 EditingHold::Checking
             } else {

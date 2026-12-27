@@ -4015,6 +4015,7 @@ smart-hold-unreliable = 有磁盘反复断开，因此只能读取。请检查�
 smart-hold-unreadable = 缺失的磁盘过多，无法打开。请重新连接它们。
 smart-hold-cut-off = 保存时有多个磁盘断开连接。部分文件可能丢失或损坏。请在“存储池”中查看磁盘。请勿擦除任何磁盘。
 smart-hold-check-failed = 磁盘有问题，因此只能读取。请在“存储池”中检查磁盘。
+smart-missing-copy = 缺少一份副本。你可以打开 { $folders } 中的文件。要恢复保存，请添加磁盘，然后选择“更换磁盘”。如果已抹掉原来的磁盘以便重新使用，也可以使用它。
 smart-hold-checking = 正在检查磁盘，目前只能读取。之后会自动恢复编辑。
 smart-hold-rereading = 服务器未正常关机就停止了。它会先读取当时正在保存的内容。之后此文件夹会自动打开，通常在一分钟内。
 smart-task-title = 正在处理存储任务
