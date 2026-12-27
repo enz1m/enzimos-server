@@ -5957,6 +5957,9 @@ smart-continue-without =
 smart-go-back = পুরোনো ডিস্কে ফিরে যান
 smart-go-back-agree = আমি পুরোনো ডিস্কে ফিরে যেতে চাই। এরপর নতুন ডিস্কটি আর এই পুলের অংশ থাকবে না।
 smart-disk-missing = ডিস্ক পাওয়া যাচ্ছে না
+smart-unnamed-pool = স্টোরেজ পুল
+smart-no-disks-connected = { $count }টি ডিস্কের মধ্যে ০টি সংযুক্ত
+smart-no-disks-reconnect = এই পুলের আসল ডিস্কগুলো আবার সংযুক্ত করুন, তারপর আবার পরীক্ষা করুন। ডিস্কগুলো যেমন আছে তেমনই রাখুন।
 smart-goes-on-title =
     { $count ->
         [0] একটি ডিস্ক পাওয়া যাচ্ছে না। সেটি ছাড়াই সংরক্ষণ চলছে।

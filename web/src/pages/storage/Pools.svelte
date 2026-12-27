@@ -296,7 +296,7 @@
         live = items
           .map(
             (p) =>
-              (p.inventory?.name ?? p.decision?.review?.confirm ?? p.job?.name ?? p.pool) +
+              nameOf(p, t("smart-unnamed-pool")) +
               " · " +
               (writable(p) ? t(networkFoldersOpening(p, shareAccounts) ? "smart-network-folders-opening" : "ui-smart-pool-writable") : t("ui-pools-changes-blocked") + " " + p.recovery.reason),
           )
@@ -1217,7 +1217,7 @@
             <div class="pool-card-top">
               <span class="pool-card-name">
                 <Icon name="layers" size={14} />
-                <strong>{nameOf(item)}</strong>
+                <strong>{nameOf(item, t("smart-unnamed-pool"))}</strong>
               </span>
               {#if item.rebuild?.unattended && item.rebuild.stage === "check"}
                 <Badge tone="neutral">{t("smart-parity-checking")}</Badge>
@@ -1240,7 +1240,9 @@
               {/if}
             </div>
             <div class="pool-card-sub">
-              Smart Pool · {item.recovery.movePaused ? t("smart-move-paused") : t("plan-disks", { count: verifiedMembers.length })}
+              Smart Pool · {item.disconnectedDisks?.length
+                ? t("smart-no-disks-connected", { count: item.disconnectedDisks.length })
+                : item.recovery.movePaused ? t("smart-move-paused") : t("plan-disks", { count: verifiedMembers.length })}
             </div>
             {#if pct != null}
               <div class="mini-bar" aria-hidden="true">
@@ -1248,7 +1250,7 @@
               </div>
             {/if}
             <div class="pool-card-foot">
-              {#if !item.recovery.movePaused}<span>{usedBytes != null ? `${bytes(usedBytes)} / ${bytes(rawBytes)}` : t("pool-raw", { size: bytes(rawBytes) })}</span>{/if}
+              {#if !item.recovery.movePaused && !item.disconnectedDisks?.length}<span>{usedBytes != null ? `${bytes(usedBytes)} / ${bytes(rawBytes)}` : t("pool-raw", { size: bytes(rawBytes) })}</span>{/if}
               {#if folderCount != null}<span>{t("pool-folder-count", { count: folderCount })}</span>{/if}
             </div>
           </button>

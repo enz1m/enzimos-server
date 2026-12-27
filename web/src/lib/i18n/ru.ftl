@@ -6067,6 +6067,9 @@ smart-continue-without =
 smart-go-back = Вернуться к старому диску
 smart-go-back-agree = Я хочу вернуться к старому диску. После этого новый диск больше не входит в этот пул.
 smart-disk-missing = Диск отсутствует
+smart-unnamed-pool = Пул хранения
+smart-no-disks-connected = Подключено 0 из { $count } дисков
+smart-no-disks-reconnect = Подключите исходные диски этого пула и выберите «Проверить снова». Оставьте диски как есть.
 smart-goes-on-title =
     { $count ->
         [0] Одного диска не хватает. Сохранение продолжается без него.

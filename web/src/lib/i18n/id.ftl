@@ -5902,6 +5902,9 @@ smart-continue-without =
 smart-go-back = Kembali ke disk lama
 smart-go-back-agree = Saya ingin kembali ke disk lama. Setelah itu disk baru tidak lagi menjadi bagian dari pool ini.
 smart-disk-missing = Disk hilang
+smart-unnamed-pool = Pool penyimpanan
+smart-no-disks-connected = 0 dari { $count } disk terhubung
+smart-no-disks-reconnect = Sambungkan kembali disk asli pool ini, lalu pilih Periksa lagi. Biarkan disk sebagaimana adanya.
 smart-goes-on-title =
     { $count ->
         [0] Satu disk hilang. Penyimpanan tetap berjalan tanpanya.

@@ -5902,6 +5902,9 @@ smart-continue-without =
 smart-go-back = 元のディスクに戻す
 smart-go-back-agree = 元のディスクに戻します。その後、新しいディスクはこのプールに含まれなくなります。
 smart-disk-missing = ディスクが見つかりません
+smart-unnamed-pool = ストレージプール
+smart-no-disks-connected = { $count } 台中 0 台のディスクが接続されています
+smart-no-disks-reconnect = このプールの元のディスクを接続し直し、再確認を選んでください。ディスクには変更を加えないでください。
 smart-goes-on-title =
     { $count ->
         [0] ディスクが1台見つかりません。保存はそのディスクなしで続いています。

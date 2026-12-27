@@ -454,8 +454,10 @@ export type Pool = {
   };
   recordState: string;
   needsDiskKey?: boolean;
-  /** Set while an encrypted pool is locked. */
-  name?: string;
+  /** A known name used when the verified layout is unavailable. */
+  name?: string | null;
+  /** Verified current members whose device paths are all absent. */
+  disconnectedDisks?: Disk[];
   canAbortCacheReplacement?: boolean;
   reshape?: { canCancel: boolean; stopped?: string[]; behind?: string[] };
   revision: Revision | null;
@@ -497,8 +499,9 @@ export type Draft = { kind: string; folderName?: string; pool?: Pool; folder?: F
 export type Request = { operation: string; params: Params };
 export const presets: SmartPreset[] = ["safe", "superSafe", "fast"];
 export const minimum = { safe: 2, superSafe: 3, fast: 1 };
-export const nameOf = (p: Pool) =>
-  p.inventory?.name ?? p.decision?.review?.confirm ?? p.provision?.confirm ?? p.job?.name ?? p.decision?.poolName ?? p.pool;
+export const nameOf = (p: Pool, unnamed = "Storage pool") =>
+  p.inventory?.name ?? p.decision?.review?.confirm ?? p.provision?.confirm ?? p.job?.name ?? p.decision?.poolName ??
+  p.name ?? (p.disconnectedDisks?.length ? unnamed : p.pool);
 export const writable = (p: Pool) =>
   p.recordState === "enrolled" &&
   p.recovery.action === "none" &&

@@ -111,7 +111,8 @@
     storageDisks.find((d) => d.disk.id === diskId || d.byId === byId) ?? null;
   const id = $props.id();
   const i = $derived(pool.inventory),
-    name = $derived(nameOf(pool)),
+    name = $derived(nameOf(pool, t("smart-unnamed-pool"))),
+    disconnectedDisks = $derived(pool.disconnectedDisks ?? []),
     r = $derived(pool.recovery);
   const can = $derived(enabled && writable(pool));
   const blocked = $derived(!writable(pool));
@@ -933,6 +934,7 @@
     const label = (d: (typeof gone.disks)[number]) => [driveName(d, t), driveTag(d, everyone, t)].filter(Boolean).join(" ");
     const disks = { count: goneCount, disks: firstOf([...gone.disks.map(label), ...gone.rest]) };
     const names = goneCount > 0;
+    if (disconnectedDisks.length) return { text: t("smart-no-disks-connected", { count: disconnectedDisks.length }), reason: true };
     if (r.movePaused || copiesNewest(pool) || pool.repair?.closed) return { text: r.reason, reason: true };
     if (action === "scrub") return { text: `${t("smart-partly-read-only")}.` };
     if (i?.fastMirrorStatus?.some((fm) => fm.newDisk) && r.reason) return { text: r.reason, reason: true };
@@ -1607,7 +1609,9 @@
         <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => begin("destroy")}>{t(labels.destroy)}</Button>
       {/snippet}
       {#snippet nextStep()}
-        {#if locked(pool)}
+        {#if disconnectedDisks.length}
+          <Button size="md" variant="primary" onclick={() => refresh(true)}>{t("ui-smart-pool-check-again")}</Button>
+        {:else if locked(pool)}
           <Button size="md" variant="primary" disabled={!enabled} onclick={() => (unlockOpen = true)}>{t("pool-unlock")}</Button>
         {:else if mirrorReady}
           {@render replaceSide(mirrorReady, true)}
@@ -1636,19 +1640,25 @@
         {/if}
       {/snippet}
       {#snippet missingDetails()}
-        <span>{t("smart-missing-disks", { disks: goneNames })}</span>
-        {#if plainlyMissing && reconnect !== "pause"}<span>{t(`smart-reconnect-${reconnect}-more`)}</span>{/if}
-        {#if othersWork}<span>{t("smart-other-folders-work")}</span>{/if}
+        {#if disconnectedDisks.length}
+          <span>{t("ui-smart-pool-pool-id")} {pool.pool.slice(0, 8)}</span>
+        {:else}
+          <span>{t("smart-missing-disks", { disks: goneNames })}</span>
+          {#if plainlyMissing && reconnect !== "pause"}<span>{t(`smart-reconnect-${reconnect}-more`)}</span>{/if}
+          {#if othersWork}<span>{t("smart-other-folders-work")}</span>{/if}
+        {/if}
       {/snippet}
       <ProblemBox
         textId={id + "-warning"}
-        details={blockTitle.names ? missingDetails : undefined}
+        details={blockTitle.names || disconnectedDisks.length ? missingDetails : undefined}
         action={usual ? nextStep : destroys ? giveUp : undefined}
         others={(usual && locked(pool)) || joined.length || cancels || (usual && destroys) || aborts || oldDiskWaits ? otherOptions : undefined}
       >
           <strong>{blockTitle.text}</strong>
           <span>
-            {#if action === "adjudicate" && live && !pool.job?.goBack && disksBehind(pool) && pool.decision?.waiting?.for === "cutOff" && gone.back.length === 1 && !keepsReturned(pool)}
+            {#if disconnectedDisks.length}
+              {t("smart-no-disks-reconnect")}
+            {:else if action === "adjudicate" && live && !pool.job?.goBack && disksBehind(pool) && pool.decision?.waiting?.for === "cutOff" && gone.back.length === 1 && !keepsReturned(pool)}
               {blockReason} {t("smart-reuse-after-check")}
             {:else if action === "adjudicate" && allMembersCurrent(pool) && !keepsReturned(pool) && !copiesNewest(pool)}
               {t("smart-reconnected-hint")}
@@ -1659,6 +1669,9 @@
               {blockReason} {plainlyMissing ? t(`smart-reconnect-${reconnect}`, { count: goneCount }) : r.prerequisite}
             {/if}
           </span>
+          {#if disconnectedDisks.length}
+            <span class="banner-meta">{t("smart-missing-disks", { disks: disconnectedDisks.map((disk) => disk.serial ? `${disk.model} (${disk.serial})` : disk.model).join(", ") })}</span>
+          {/if}
           {#if pool.repair?.mayBeDamaged && !pool.checkFindings?.mayBeDamaged}<span class="banner-meta">{t("smart-may-be-damaged")}</span>{/if}
           {#if !blockTitle.names && !keepsReturned(pool) && !disksBehind(pool) && goneCount}<span class="banner-meta">{t("smart-missing-disks", { disks: goneNames })}</span>{/if}
           {#if i?.deviceChange}<span class="banner-meta">{t("smart-move-waits", { folder: i.deviceChange.folder ?? t("smart-move-folder") })}</span>{/if}

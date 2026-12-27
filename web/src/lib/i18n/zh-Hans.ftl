@@ -5899,6 +5899,9 @@ smart-continue-without =
 smart-go-back = 换回旧磁盘
 smart-go-back-agree = 我要换回旧磁盘。之后新磁盘将不再属于此存储池。
 smart-disk-missing = 缺少磁盘
+smart-unnamed-pool = 存储池
+smart-no-disks-connected = { $count } 块磁盘中有 0 块已连接
+smart-no-disks-reconnect = 重新连接此池原有的磁盘，然后选择“再次检查”。请保持磁盘原样。
 smart-goes-on-title =
     { $count ->
         [0] 缺少一块磁盘。保存会在没有它的情况下继续。

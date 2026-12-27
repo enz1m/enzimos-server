@@ -7944,6 +7944,12 @@ fn tell_stopped(s: &Store, id: &str, recovery: &mut Value) -> Result<()> {
 
 fn guidance(v: &Value) -> Value {
     let state = v["recordState"].as_str().unwrap_or("unknown");
+    if v["disconnectedDisks"].is_array() {
+        return json!({"pool":v["pool"],"revision":v["revision"],"job":null,"lifecycle":state,"action":"inspect",
+            "reason":"None of this pool's disks is connected.",
+            "prerequisite":"Reconnect this pool's original disks, then choose Check again. Leave the disks as they are.",
+            "effect":"The pool stays closed while its disks are disconnected."});
+    }
     if v["reshape"].is_object() {
         let (action, reason, prerequisite, effect) = reshape_guidance(&v["reshape"]);
         return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":action,"reason":reason,"prerequisite":prerequisite,"effect":effect});
@@ -8314,6 +8320,7 @@ fn guidance(v: &Value) -> Value {
             .into_iter()
             .flatten()
             .any(|m| m["state"] == "missing");
+    let expected = v["decision"]["expected"].as_array().into_iter().flatten();
     let (reason, prerequisite, effect) = match action {
         "resume-cache-replace" => (
             "Cache SSD replacement stopped.",
@@ -8691,14 +8698,34 @@ fn guidance(v: &Value) -> Value {
             "Nothing is erased. The folders come back by themselves once the disk is there.",
         ),
         _ if state == "needsReplay" => (
-            "Record replay is incomplete.",
-            "Check the storage service at the console with the original disks connected.",
-            "Recheck after service recovery.",
+            "The server hasn't finished the last change to this pool.",
+            "Keep the original disks connected. Choose Check again after the server finishes checking them.",
+            "The pool stays closed while the server checks the disks.",
+        ),
+        _ if expected.clone().any(|d| d["state"] == "ambiguous") => (
+            "The server found disks it can't tell apart.",
+            "Leave the disks as they are. Ask for help identifying the original disks before trying to open this pool.",
+            "The pool stays closed until its disks can be verified.",
+        ),
+        _ if expected
+            .clone()
+            .any(|d| d["state"] == "conflict" || d["state"] == "stale") =>
+        {
+            (
+                "The server couldn't verify the pool records on one or more disks.",
+                "Keep the original disks connected and choose Check again. Leave the disks as they are.",
+                "The pool stays closed until its disks can be verified.",
+            )
+        }
+        _ if expected.clone().any(|d| d["state"] == "missing") => (
+            "The server can't reach one or more disks in this pool.",
+            "Check that the original disks are connected, then choose Check again. Leave them as they are.",
+            "The pool stays closed until its disks can be verified.",
         ),
         _ => (
             "Access could not be verified.",
-            "Check disk identities and the intent mount at the server console.",
-            "Use read-only rescue before attempting any repair.",
+            "Make sure the original disks are connected, then choose Check again. Leave the disks as they are.",
+            "If the pool stays closed, choose Check recovery for more help.",
         ),
     };
     let needed = &v["repair"]["needed"];
@@ -8779,6 +8806,72 @@ fn providers_only_exist_with_a_trusted_mount() {
     assert!(r.get("pool-create").is_none());
 }
 
+// A failed read or an offline kernel device can still have a device node.
+fn device_path_missing(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn all_members_disconnected(required: &[super::Member], missing: impl Fn(&Path) -> bool) -> bool {
+    !required.is_empty()
+        && required.iter().all(|member| {
+            missing(Path::new(&member.disk.by_id))
+                && missing(Path::new(&format!(
+                    "/dev/disk/by-partuuid/{}",
+                    member.records_guid
+                )))
+                && missing(Path::new(&format!(
+                    "/dev/disk/by-partuuid/{}",
+                    member.data_guid
+                )))
+        })
+}
+
+fn disconnected_pool(s: &Store, pool: &str, head: &super::store::Decision) -> Option<Value> {
+    if !all_members_disconnected(&head.required, device_path_missing) {
+        return None;
+    }
+    let valid_name = |name: &String| crate::storage::valid_name(name);
+    let name = s.known_name(pool).filter(valid_name).or_else(|| {
+        let plan: Value = s.journal.single(&format!("pools/{pool}/provision")).ok()?;
+        plan["request"]["name"]
+            .as_str()
+            .map(str::to_owned)
+            .filter(valid_name)
+    });
+    let disks: Vec<_> = head.required.iter().map(|member| &member.disk).collect();
+    Some(json!({
+        "pool":pool,"recordState":"needsDecision","revision":head.revision,
+        "name":name,"disconnectedDisks":disks
+    }))
+}
+
+#[test]
+fn disconnected_status_requires_every_committed_disk_to_be_absent() {
+    let member = |disk: &str, records: &str, data: &str| -> super::Member {
+        serde_json::from_value(json!({
+            "disk":{"id":disk,"byId":format!("/dev/disk/by-id/{disk}"),"model":"Disk","serial":disk,"sizeBytes":1 << 30},
+            "records_guid":records,"data_guid":data,"pv_uuid":"","vg_uuid":""
+        })).unwrap()
+    };
+    let required = [
+        member("first", "first-record", "first-data"),
+        member("second", "second-record", "second-data"),
+    ];
+    assert!(!all_members_disconnected(&[], |_| true));
+    assert!(all_members_disconnected(&required, |_| true));
+    assert!(!all_members_disconnected(&required, |path| !path.ends_with("second")));
+    assert!(!all_members_disconnected(&required, |path| !path.ends_with("first-record")));
+
+    let status = guidance(
+        &json!({"pool":"p","recordState":"needsDecision","disconnectedDisks":[&required[0].disk]}),
+    );
+    assert_eq!(status["action"], "inspect");
+    assert_eq!(
+        status["prerequisite"],
+        "Reconnect this pool's original disks, then choose Check again. Leave the disks as they are."
+    );
+}
+
 /// What a pool's answer was based on, when it was read, and the answer.
 type Answer = (Basis, std::time::Instant, Value);
 type Basis = (u64, Option<std::time::SystemTime>);
@@ -8797,6 +8890,15 @@ fn answered(pool: &str) -> Option<Value> {
         .get(pool)
         .filter(|(then, at, value)| {
             value["leaving"].is_object() == leaving
+                && value["inventory"]["members"]
+                    .as_array()
+                    .is_none_or(|members| {
+                        members.iter().any(|member| {
+                            member["disk"]["byId"]
+                                .as_str()
+                                .is_none_or(|path| !device_path_missing(Path::new(path)))
+                        })
+                    })
                 && *then == basis()
                 && at.elapsed() < std::time::Duration::from_secs(15)
         })
@@ -8832,6 +8934,12 @@ impl Query for Status {
             let read_from = basis();
             let entry = (|| -> Result<Value> {
                 let h = s.history(&id)?;
+                if !h.destroyed
+                    && let Some(head) = &h.head
+                    && let Some(disconnected) = disconnected_pool(&s, &id, head)
+                {
+                    return Ok(disconnected);
+                }
                 let job = s.pending_job(&id)?;
                 let state = if h.destroyed {
                     "destroyed"
