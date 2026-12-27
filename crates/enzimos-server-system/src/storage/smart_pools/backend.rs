@@ -178,7 +178,7 @@ pub(super) struct PendingJobCacheGuard {
 }
 
 impl PendingJobCacheGuard {
-    fn new(mount: &IntentMount) -> Self {
+    pub(super) fn new(mount: &IntentMount) -> Self {
         Self {
             pool: None,
             mount: mount.clone(),
@@ -208,6 +208,71 @@ impl Drop for PendingJobCacheGuard {
             .unwrap_or(true);
         super::store::set_cached_pool_pending_job(&pool, pending);
     }
+}
+
+pub(super) fn check_autogrow_safety(
+    s: &Store,
+    id: &str,
+    state: &StateFiles,
+    resuming: bool,
+    cur: &super::Layout,
+) -> Result<()> {
+    let steer = "A disk in this pool is degraded, missing, failing, or pending recovery; use Replace instead of auto-growing folders";
+    require(!cur.needs_repair(), steer)?;
+    require(
+        s.pending_job(id)?.is_none()
+            && !s.has_active_job(id)?
+            && super::parity::reshape::pending_job(&s.journal, id)?.is_none()
+            && super::cache_replace::pending(s, id)?.is_none(),
+        steer,
+    )?;
+    for job_name in [
+        "parity-expand-job",
+        "parity-evacuate-job",
+        "fast-mirror-create-job",
+        "fast-mirror-replace-job",
+    ] {
+        if resuming && job_name == "parity-expand-job" {
+            continue;
+        }
+        let jp = format!("pools/{id}/{job_name}");
+        if s.journal.exists(&jp)? {
+            let val: Option<serde_json::Value> = s.journal.single(&jp)?;
+            require(val.is_none(), steer)?;
+        }
+    }
+    // Verify every runtime parity tier AND FastMirror md device is healthy (not degraded/missing).
+    let check_md_healthy = |md_path: &str| -> Result<()> {
+        let real = std::fs::canonicalize(md_path).map_err(|_| invalid(steer))?;
+        let kname = real
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| invalid(steer))?;
+        let deg = std::fs::read_to_string(format!("/sys/block/{kname}/md/degraded"))
+            .map_err(|_| invalid(steer))?;
+        require(deg.trim() == "0", steer)?;
+        Ok(())
+    };
+    let there = |home: &str| !cur.home_given_up(home);
+    for ps in cur.parity_sets.iter().filter(|p| there(&p.fs_uuid)) {
+        for md_path in super::parity::all_tier_md_paths(id, ps) {
+            check_md_healthy(&md_path)?;
+        }
+    }
+    for fm in cur.fast_mirrors.iter().filter(|f| there(&f.fs_uuid)) {
+        let md_path = super::ssd_tier::fast_mirror_md_path(id, &fm.home_id);
+        check_md_healthy(&md_path)?;
+    }
+    // Check live disk inventory for missing or SMART-failing pool members (fail closed on gather error).
+    let live_disks = crate::storage::inventory::gather_with(&state.durable_checked()?, Some(s))?;
+    for m in &cur.members {
+        let found = live_disks.iter().find(|d| d.disk.id == m.disk.id);
+        require(
+            found.is_some_and(|d| d.disk.health != enzimos_server_protocol::DiskHealth::Failing),
+            steer,
+        )?;
+    }
+    Ok(())
 }
 
 /// What unused space on the disks of this pool can be added to its Protected folders.
@@ -462,7 +527,7 @@ impl Operation {
         }
         if self.kind == "smart-pool-job-control" && params["action"] == "stop-growing" {
             require(
-                super::expand::running(id),
+                super::expand::running(id) || super::expand::can_stop(s, id),
                 "This can't be stopped any more. It has finished or is about to.",
             )?;
             return Ok(json!({"params":params}));
@@ -2650,12 +2715,12 @@ impl Operation {
         )?;
         if self.kind == "smart-pool-job-control" && params["action"] == "stop-growing" {
             // The growth needs the lock to put away what it prepared.
-            drop(s);
-            drop(priority);
             require(
-                super::expand::stop(id),
+                super::expand::stop(&mut s, id)?,
                 "This can't be stopped any more. It is about to finish.",
             )?;
+            drop(s);
+            drop(priority);
             let start = std::time::Instant::now();
             while super::pool_busy(id) {
                 require(
@@ -2914,69 +2979,9 @@ impl Operation {
                 let auto_grow = self.kind == "smart-pool-disk-add"
                     && params["autoGrow"].as_bool().unwrap_or(false);
                 let keep_as_spare = params["keepAsSpare"].as_bool().unwrap_or(false);
-                let check_autogrow_safety = |s: &Store, cur: &super::Layout| -> Result<()> {
-                    let steer = "A disk in this pool is degraded, missing, failing, or pending recovery; use Replace instead of auto-growing folders";
-                    require(!cur.needs_repair(), steer)?;
-                    require(
-                        s.pending_job(id)?.is_none()
-                            && !s.has_active_job(id)?
-                            && super::parity::reshape::pending_job(&s.journal, id)?.is_none()
-                            && super::cache_replace::pending(s, id)?.is_none(),
-                        steer,
-                    )?;
-                    for job_name in [
-                        "parity-expand-job",
-                        "parity-evacuate-job",
-                        "fast-mirror-create-job",
-                        "fast-mirror-replace-job",
-                    ] {
-                        let jp = format!("pools/{id}/{job_name}");
-                        if s.journal.exists(&jp)? {
-                            let val: Option<serde_json::Value> = s.journal.single(&jp)?;
-                            require(val.is_none(), steer)?;
-                        }
-                    }
-                    // Verify every runtime parity tier AND FastMirror md device is healthy (not degraded/missing).
-                    let check_md_healthy = |md_path: &str| -> Result<()> {
-                        let real = std::fs::canonicalize(md_path).map_err(|_| invalid(steer))?;
-                        let kname = real
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .ok_or_else(|| invalid(steer))?;
-                        let deg =
-                            std::fs::read_to_string(format!("/sys/block/{kname}/md/degraded"))
-                                .map_err(|_| invalid(steer))?;
-                        require(deg.trim() == "0", steer)?;
-                        Ok(())
-                    };
-                    let there = |home: &str| !cur.home_given_up(home);
-                    for ps in cur.parity_sets.iter().filter(|p| there(&p.fs_uuid)) {
-                        for md_path in super::parity::all_tier_md_paths(id, ps) {
-                            check_md_healthy(&md_path)?;
-                        }
-                    }
-                    for fm in cur.fast_mirrors.iter().filter(|f| there(&f.fs_uuid)) {
-                        let md_path = super::ssd_tier::fast_mirror_md_path(id, &fm.home_id);
-                        check_md_healthy(&md_path)?;
-                    }
-                    // Check live disk inventory for missing or SMART-failing pool members (fail closed on gather error).
-                    let live_disks = crate::storage::inventory::gather_with(
-                        &self.state.durable_checked()?,
-                        Some(s),
-                    )?;
-                    for m in &cur.members {
-                        let found = live_disks.iter().find(|d| d.disk.id == m.disk.id);
-                        require(
-                            found.is_some_and(|d| {
-                                d.disk.health != enzimos_server_protocol::DiskHealth::Failing
-                            }),
-                            steer,
-                        )?;
-                    }
-                    Ok(())
-                };
                 if auto_grow && !keep_as_spare {
-                    check_autogrow_safety(&s, &layout)?;
+                    super::expand::confirmed()?;
+                    check_autogrow_safety(&s, id, &self.state, false, &layout)?;
                 }
                 let (op, step) = super::provision::allocation(self.kind, &plan["reservation"])?;
                 // Resolve the short-lived credential before recording any work.
@@ -3001,7 +3006,8 @@ impl Operation {
                 }
                 if auto_grow && !keep_as_spare {
                     let post_layout = *s.verified_layout(id)?;
-                    check_autogrow_safety(&s, &post_layout)?;
+                    super::expand::confirmed()?;
+                    check_autogrow_safety(&s, id, &self.state, false, &post_layout)?;
                     let ag_plan = plan_growth(&s, id, &post_layout, keep_as_spare, None)?;
                     if let super::preview::AutoGrowPlan::ExpandParity {
                         home_id,
@@ -6633,7 +6639,7 @@ fn inventory(
                 .flatten()
                 // What an interrupted growth has left waits for its removal.
                 .filter(|j| {
-                    super::pool_busy(id)
+                    (super::expand::running(id) && !super::expand::creating(id))
                         || !matches!(
                             j.phase,
                             super::parity::ParityExpandPhase::Provisioning
@@ -6706,7 +6712,7 @@ fn inventory(
     let ledger = s.admission_ledger()?;
     let parity_closed = ledger.parity_quarantined_pools.get(id);
     Ok(
-        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"members":layout.members,"retired":retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"creating":creating,"preparing":preparing,"deviceChange":device_change,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"parityQuarantinedReason":parity_closed,"health":health,"opening":super::writers::opening(id, None),"exposed":exposed,"unguardedSaves":unguarded,"disksBehind":super::absence::held_names(&s.journal, id, layout),"disksMissing":disks_missing,"sparesMissing":spares_missing,"degradedHomes":layout.homes().filter(|h| layout.home_degraded(h)).collect::<Vec<_>>(),"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
+        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"members":layout.members,"retired":retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"growthRequest":super::expand::status(s, id, layout),"creating":creating,"preparing":preparing,"deviceChange":device_change,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"parityQuarantinedReason":parity_closed,"health":health,"opening":super::writers::opening(id, None),"exposed":exposed,"unguardedSaves":unguarded,"disksBehind":super::absence::held_names(&s.journal, id, layout),"disksMissing":disks_missing,"sparesMissing":spares_missing,"degradedHomes":layout.homes().filter(|h| layout.home_degraded(h)).collect::<Vec<_>>(),"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
     )
 }
 

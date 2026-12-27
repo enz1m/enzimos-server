@@ -197,14 +197,25 @@ pub(super) fn prepares(pool: &str, member: &str, volume: &str) -> bool {
 
 /// Asks the growth to give back what it has prepared. It will, unless it is
 /// already past that and this says no.
-pub(super) fn stop(pool: &str) -> bool {
-    RUNNING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_mut(pool)
-        .filter(|state| !state.finishing)
-        .map(|state| state.asked_to_stop = true)
-        .is_some()
+pub(super) fn stop(s: &mut Store, pool: &str) -> Result<bool> {
+    let mut jobs = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(state) = jobs.get_mut(pool).filter(|state| !state.finishing) {
+        state.asked_to_stop = true;
+        let growing = !state.creates;
+        drop(jobs);
+        if growing {
+            forget(s, pool)?;
+        }
+        return Ok(true);
+    }
+    drop(jobs);
+    if !super::pool_busy(pool) && can_stop(s, pool) {
+        let _lease = super::acquire_pool_lease(pool, "smart-parity-expand")?;
+        forget(s, pool)?;
+        release_unused(s, pool)?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// From here on the growth can't be stopped.
@@ -243,7 +254,8 @@ pub(super) fn folders_closed(pool: &str) -> bool {
 /// Every disk is erased and then read back.
 pub(super) fn percent(job: &ParityExpandJob) -> u64 {
     let read: u64 = job.progress.values().map(|p| p.next_offset).sum();
-    let erased = job.member_bytes * job.progress.len() as u64
+    let erased = job.member_bytes
+        * job.progress.values().filter(|p| p.size_bytes > 0).count() as u64
         + RUNNING
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -253,12 +265,217 @@ pub(super) fn percent(job: &ParityExpandJob) -> u64 {
     ((read + erased).saturating_mul(100) / all).min(100)
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Growth {
     pub(super) home_id: String,
     pub(super) tier_index: u32,
     pub(super) kind: TierKind,
     pub(super) members: Vec<String>,
     pub(super) member_bytes: u64,
+}
+
+// Older releases understand the work record and ignore this choice.
+// Only the two together can authorize an automatic continuation.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Request {
+    growth: Growth,
+    fs_uuid: String,
+    failures: u8,
+    reason: String,
+}
+
+fn request(pool: &str) -> String {
+    format!("pools/{pool}/parity-growth")
+}
+
+fn read(s: &Store, pool: &str) -> Result<Option<Request>> {
+    let path = request(pool);
+    if s.journal.exists(&path)? {
+        s.journal.single(&path)
+    } else {
+        Ok(None)
+    }
+}
+
+fn forget(s: &Store, pool: &str) -> Result<()> {
+    if s.journal.exists(&request(pool))? {
+        s.journal.replace(&request(pool), &None::<Request>)?;
+    }
+    Ok(())
+}
+
+pub(super) fn confirmed() -> Result<()> {
+    require(
+        crate::update::automation_ready(),
+        "Wait for the server to finish checking the update, then try again.",
+    )
+}
+
+pub(super) fn pending(s: &Store, pool: &str) -> Result<Option<ParityExpandJob>> {
+    let path = record(pool);
+    if !s.journal.exists(&path)? {
+        return Ok(None);
+    }
+    Ok(s.journal
+        .single::<Option<ParityExpandJob>>(&path)?
+        .filter(|j| {
+            j.pool == pool
+                && matches!(
+                    j.phase,
+                    ParityExpandPhase::Provisioning | ParityExpandPhase::ArrayCreating
+                )
+        }))
+}
+
+fn release_unused(s: &mut Store, pool: &str) -> Result<()> {
+    if let Some(job) = pending(s, pool)? {
+        let layout = s.verified_layout(pool)?;
+        discard(s, pool, &layout, &job)?;
+    }
+    Ok(())
+}
+
+pub(super) fn can_stop(s: &Store, pool: &str) -> bool {
+    match read(s, pool) {
+        Ok(Some(r)) if r.failures >= 2 => pending(s, pool).is_ok_and(|j| j.is_some()),
+        Ok(None) => false,
+        _ => true,
+    }
+}
+
+pub(super) fn status(s: &Store, pool: &str, layout: &Layout) -> Option<String> {
+    let r = match read(s, pool) {
+        Ok(Some(r)) => r,
+        Ok(None) => return None,
+        Err(_) => return Some("unreadable".into()),
+    };
+    let job = pending(s, pool).ok().flatten();
+    Some(if r.failures >= 2 && job.is_none() {
+        r.reason
+    } else if !job.is_some_and(|j| r.matches(&j)) || !r.selected(layout) {
+        "changed".into()
+    } else {
+        "waiting".into()
+    })
+}
+
+impl Request {
+    fn selected(&self, layout: &Layout) -> bool {
+        let g = &self.growth;
+        layout.parity_sets.iter().any(|set| {
+            set.home_id == g.home_id
+                && set.fs_uuid == self.fs_uuid
+                && set.next_tier_index() == g.tier_index
+                && !layout.home_given_up(&set.fs_uuid)
+                && set.supports_spanning()
+        }) && !layout
+            .cache_attachments
+            .iter()
+            .any(|c| c.home_id == g.home_id)
+            && g.members
+                .iter()
+                .all(|id| layout.members.iter().any(|m| m.records_guid == *id))
+    }
+
+    fn matches(&self, job: &ParityExpandJob) -> bool {
+        let g = &self.growth;
+        job.home_id == g.home_id
+            && job.tier_index == g.tier_index
+            && job.kind == g.kind
+            && job.members == g.members
+            && job.member_bytes == g.member_bytes
+    }
+}
+
+pub(super) fn resume(s: &Store, mount: &super::IntentMount, pool: &str) -> bool {
+    // Older versions discard unattached jobs. A leftover choice alone
+    // must not start work when the server is upgraded again.
+    match pending(s, pool) {
+        Ok(Some(_)) => (),
+        Ok(None) => return false,
+        Err(_) => return true,
+    }
+    if !super::pool_busy(pool) && !stopping() && crate::update::automation_ready() {
+        let mount = mount.clone();
+        let pool = pool.to_owned();
+        std::thread::spawn(move || {
+            if let Err(e) = retry(&mount, &pool) {
+                tracing::warn!(pool, %e, "protected growth deferred");
+            }
+        });
+    }
+    true
+}
+
+fn retry(mount: &super::IntentMount, pool: &str) -> Result<()> {
+    let mut guard = PendingJobCacheGuard::new(mount);
+    let mut s = Store::open_wait(mount.clone(), Duration::from_secs(5))?;
+    confirmed()?;
+    let Some(job) = pending(&s, pool)? else {
+        return Ok(());
+    };
+    let lease = super::acquire_pool_lease(pool, "smart-parity-expand")?;
+    if stopping() || s.has_active_job(pool)? || super::pool_checking(pool) {
+        return Ok(());
+    }
+    let Some(mut r) = read(&s, pool)?.filter(|r| r.failures < 2) else {
+        return release_unused(&mut s, pool);
+    };
+    if !r.matches(&job) {
+        return Ok(());
+    }
+    s.check_pool_admitted(pool)?;
+    s.check_loss(pool)?;
+    let layout = s.verified_layout(pool)?;
+    if layout.needs_repair() || !layout.local.missing.is_empty() {
+        return Ok(());
+    }
+    super::ready::require_done(&layout)?;
+    let g = &r.growth;
+    if !r.selected(&layout) {
+        return Ok(());
+    }
+    let set = layout
+        .parity_sets
+        .iter()
+        .find(|p| p.home_id == g.home_id)
+        .ok_or_else(|| invalid("unknown parity set"))?;
+    if set.state != super::records::ParitySetState::Ready
+        || super::backend::awaits_check(&s, pool, &layout, &set.fs_uuid)
+    {
+        return Ok(());
+    }
+    parity::session::writable(&s.journal, pool, set)?;
+    super::backend::check_autogrow_safety(
+        &s,
+        pool,
+        &crate::storage::state::StateFiles::system(),
+        true,
+        &layout,
+    )?;
+    let _changing = super::silent_disk::Changing::begin(pool);
+    let digest = super::records::digest(&super::records::encode(g)?);
+    let result = run_inner(&mut s, pool, g.clone(), &digest, &mut guard, Some(&r));
+    if let Err(e) = result {
+        tracing::warn!(pool, %e, "growth could not continue");
+        if !stopping() && read(&s, pool)?.is_some() {
+            r.failures += 1;
+            r.reason = if e.0 == super::keep::TOO_FULL || e.1 == "not enough unused space" {
+                "space"
+            } else {
+                "prepare"
+            }
+            .into();
+            s.journal.replace(&request(pool), &Some(&r))?;
+            if r.failures >= 2 {
+                release_unused(&mut s, pool)?;
+            }
+        }
+    }
+    drop(s);
+    drop(lease);
+    readiness::refresh_soon(mount);
+    Ok(())
 }
 
 /// What a Parity tier of so many disks holds. Two disks are copies.
@@ -304,6 +521,96 @@ fn with_tier(layout: &Layout, home: &str, tier: ParityTier) -> Result<Layout> {
     Ok(next)
 }
 
+fn unused(job: &ParityExpandJob, pool: &str, layout: &Layout) -> bool {
+    job.pool == pool
+        && job.tier_index > 0
+        && matches!(
+            job.phase,
+            ParityExpandPhase::Provisioning | ParityExpandPhase::ArrayCreating
+        )
+        && layout
+            .parity_sets
+            .iter()
+            .any(|set| set.home_id == job.home_id && set.next_tier_index() == job.tier_index)
+}
+
+// The fields come from the same LVM report as the normal inventory.
+pub(super) fn reserved(
+    job: &ParityExpandJob,
+    pool: &str,
+    layout: &Layout,
+    m: &super::Member,
+    f: &[&str],
+) -> bool {
+    let Some(bytes) = job
+        .member_bytes
+        .checked_add(u64::from(job.journal_mib) << 20)
+    else {
+        return false;
+    };
+    let extent = super::placement::EXTENT;
+    unused(job, pool, layout)
+        && job.members.contains(&m.records_guid)
+        && f.len() == 7
+        && f[0] == span::tier_lv_name(&job.home_id, job.tier_index)
+        && f[1] == "linear"
+        && f[3] == m.vg_uuid
+        && !f[6].is_empty()
+        && f[2].split(',').any(|t| t == "enz_lv")
+        && f[2]
+            .split(',')
+            .any(|t| t == span::tier_lv_tag(&job.home_id, job.tier_index))
+        && f[5]
+            .parse::<u64>()
+            .is_ok_and(|n| n % extent == 0 && n >= bytes && n - bytes < extent)
+        && job
+            .progress
+            .get(&m.records_guid)
+            .is_none_or(|p| p.lv_uuid == f[6])
+}
+
+fn check_volume(
+    job: &ParityExpandJob,
+    layout: &Layout,
+    m: &super::Member,
+    new: bool,
+) -> Result<Option<String>> {
+    let lv = span::tier_lv_path(&job.pool, m, &job.home_id, job.tier_index);
+    let name = span::tier_dm_name(&job.pool, &m.records_guid, &job.home_id, job.tier_index);
+    let proof = job.progress.get(&m.records_guid);
+    let dm = proof
+        .map(|p| p.dm_uuid.as_str())
+        .filter(|id| !id.is_empty());
+    super::guard::verify_dm_identity(&name, dm, Some(&lv))?;
+    let out = super::linux::lvm_on(
+        m,
+        "lvs",
+        &[
+            "--all",
+            "--noheadings",
+            "--separator",
+            "|",
+            "--units",
+            "b",
+            "--nosuffix",
+            "-o",
+            super::linux::LV_FIELDS,
+            &super::provision::vg(&job.pool, m),
+        ],
+    )?;
+    for row in out.lines() {
+        let f = row.split('|').map(str::trim).collect::<Vec<_>>();
+        if f[0] == span::tier_lv_name(&job.home_id, job.tier_index) {
+            require(
+                (new || proof.is_some()) && reserved(job, &job.pool, layout, m, &f),
+                "Cannot verify the new space on this disk.",
+            )?;
+            return Ok(Some(f[6].to_owned()));
+        }
+    }
+    Ok(None)
+}
+
 /// Removes what was prepared for a growth that did not attach it. The record
 /// stays until that has worked.
 pub(super) fn discard(
@@ -312,6 +619,25 @@ pub(super) fn discard(
     layout: &Layout,
     job: &ParityExpandJob,
 ) -> Result<()> {
+    require(
+        unused(job, pool, layout),
+        "The new space may already be in use.",
+    )?;
+    let mut names = std::collections::BTreeSet::new();
+    for guid in &job.members {
+        let m = layout
+            .members
+            .iter()
+            .find(|m| &m.records_guid == guid)
+            .ok_or_else(|| invalid("a selected disk was replaced"))?;
+        check_volume(job, layout, m, false)?;
+        names.insert(span::tier_dm_name(pool, guid, &job.home_id, job.tier_index));
+    }
+    super::guard::verified_md_stop(
+        &span::tier_md_path(pool, &job.home_id, job.tier_index),
+        job.md_uuid.as_deref(),
+        &names,
+    )?;
     span::cleanup_extra_tier_devices(
         pool,
         &job.home_id,
@@ -334,17 +660,35 @@ pub(super) fn run(
     digest: &str,
     guard: &mut PendingJobCacheGuard,
 ) -> Result<(ParityTier, Revision)> {
+    run_inner(s, pool, growth, digest, guard, None)
+}
+
+fn run_inner(
+    s: &mut Store,
+    pool: &str,
+    growth: Growth,
+    digest: &str,
+    guard: &mut PendingJobCacheGuard,
+    retry: Option<&Request>,
+) -> Result<(ParityTier, Revision)> {
+    confirmed()?;
+    if retry.is_none() {
+        // Only a reviewed Stop may clear an unreadable request.
+        read(s, pool)?;
+    }
     let layout = *s.verified_layout(pool)?;
     let set = layout
         .parity_sets
         .iter()
-        .find(|p| p.home_id == growth.home_id)
+        .find(|p| p.home_id == growth.home_id && !layout.home_given_up(&p.fs_uuid))
         .cloned()
         .ok_or_else(|| invalid("unknown parity set"))?;
     let dir = parity::mount_path(pool, &growth.home_id);
     let new = tier_bytes(growth.member_bytes, growth.members.len());
     super::keep::require_room_for_tier(&dir, new)?;
     let path = record(pool);
+    let mut progress = BTreeMap::new();
+    let mut continuing = false;
     if s.journal.exists(&path)?
         && let Some(old) = s.journal.single::<Option<ParityExpandJob>>(&path)?
     {
@@ -355,7 +699,12 @@ pub(super) fn run(
             ),
             "The Protected folders are still getting space from another disk.",
         )?;
-        discard(s, pool, &layout, &old)?;
+        if old.phase == ParityExpandPhase::Provisioning && retry.is_some_and(|r| r.matches(&old)) {
+            continuing = true;
+            progress = old.progress;
+        } else {
+            discard(s, pool, &layout, &old)?;
+        }
     }
     let mut ledger = s.admission_ledger()?;
     let journal_mib = set
@@ -363,6 +712,12 @@ pub(super) fn run(
         .first()
         .map(|m| (m.journal_size >> 20) as u32)
         .unwrap_or(ledger.default_journal_mib);
+    let choice = Request {
+        growth: growth.clone(),
+        fs_uuid: set.fs_uuid.clone(),
+        failures: 0,
+        reason: String::new(),
+    };
     let mut job = ParityExpandJob {
         pool: pool.to_owned(),
         home_id: growth.home_id,
@@ -372,12 +727,46 @@ pub(super) fn run(
         member_bytes: growth.member_bytes,
         journal_mib,
         phase: ParityExpandPhase::Provisioning,
-        progress: Default::default(),
+        progress,
         proved_members: Vec::new(),
         md_uuid: None,
         data_offset_sectors: None,
         devid: None,
     };
+    if retry.is_some() {
+        require(
+            set.supports_spanning()
+                && !layout
+                    .cache_attachments
+                    .iter()
+                    .any(|c| c.home_id == set.home_id),
+            "The layout changed during growth.",
+        )?;
+        for guid in &job.members {
+            let m = layout
+                .members
+                .iter()
+                .find(|m| &m.records_guid == guid)
+                .ok_or_else(|| invalid("a selected disk was replaced"))?;
+            let path = span::tier_lv_path(pool, m, &job.home_id, job.tier_index);
+            if !std::path::Path::new(&path)
+                .try_exists()
+                .map_err(super::unavailable)?
+            {
+                let (_, free_extents) = super::provision::report(pool, m)?;
+                let space = super::placement::Space {
+                    free_extents,
+                    ..super::provision::blank_space(m)
+                };
+                require(
+                    super::placement::available(&space)? * super::placement::EXTENT
+                        >= job.member_bytes,
+                    "not enough unused space",
+                )?;
+            }
+        }
+        ledger.release_slices(&reservation(pool, &job));
+    }
     ledger.admit_slices(
         reservation(pool, &job),
         super::ledger::MappingEntry {
@@ -388,11 +777,17 @@ pub(super) fn run(
             count: job.members.len(),
         },
     )?;
+    if retry.is_none() {
+        confirmed()?;
+        s.journal.replace(&request(pool), &Some(choice))?;
+        super::activation::resume_later();
+    }
     s.save_admission_ledger(&ledger)?;
     s.journal.replace(&path, &Some(&job))?;
     guard.arm(pool);
     let running = Running::begin(pool, State::of(&job));
-    let ready = prepare(s, &layout, &mut job).and_then(|()| close(s, &layout, &set, &job));
+    let ready =
+        prepare(s, &layout, &mut job, continuing).and_then(|()| close(s, &layout, &set, &job));
     let _attachment = Attaching(pool);
     if ready.is_ok() {
         ATTACHING.lock().unwrap_or_else(|e| e.into_inner()).insert(
@@ -410,6 +805,21 @@ pub(super) fn run(
         .and_then(|()| super::keep::require_room_for_tier(&dir, new));
     drop(running);
     if let Err(e) = ready {
+        super::activation::resume_later();
+        if e.0 != STOPPED && read(s, pool)?.is_some() {
+            if job.phase == ParityExpandPhase::Provisioning
+                && !super::writers::cohort::ended_by_stop()
+            {
+                // A failed device may have lost writes. Retain ownership only.
+                for proof in job.progress.values_mut() {
+                    proof.size_bytes = 0;
+                    proof.next_offset = 0;
+                    proof.verified = false;
+                }
+                s.journal.replace(&path, &Some(&job))?;
+            }
+            return Err(e);
+        }
         if let Err(e) = discard(s, pool, &layout, &job) {
             tracing::warn!(pool, %e, "unused new storage not forgotten");
         }
@@ -420,6 +830,7 @@ pub(super) fn run(
     // From here on an interruption is finished by the next activation.
     job.phase = ParityExpandPhase::AddingDevice;
     s.journal.replace(&path, &Some(&job))?;
+    forget(s, pool)?;
     let md = span::tier_md_path(pool, &job.home_id, job.tier_index);
     let devid = s.unlocked(|away| {
         span::attach_tier_to_btrfs(&dir, &md, &mut job, |j| away.record(&path, &Some(j)))
@@ -460,6 +871,8 @@ pub(super) fn run(
         s.save_admission_ledger(&ledger)?;
     }
     s.journal.replace(&path, &None::<ParityExpandJob>)?;
+    // A reopen during the switch may have backed off on the old layout.
+    super::writers::settled((pool.to_owned(), set.fs_uuid.clone()), false);
     guard.refresh_with(s);
     Ok((tier, revision))
 }
@@ -479,7 +892,12 @@ pub(super) fn go_on(pool: &str, layout: &Layout, wiped: u64) -> Result<()> {
 }
 
 /// The long part.
-fn prepare(s: &mut Store, layout: &Layout, job: &mut ParityExpandJob) -> Result<()> {
+fn prepare(
+    s: &mut Store,
+    layout: &Layout,
+    job: &mut ParityExpandJob,
+    continuing: bool,
+) -> Result<()> {
     let pool = job.pool.clone();
     let path = record(&pool);
     let go_on = |wiped| go_on(&pool, layout, wiped);
@@ -489,7 +907,36 @@ fn prepare(s: &mut Store, layout: &Layout, job: &mut ParityExpandJob) -> Result<
     for m in &layout.members {
         if job.members.contains(&m.records_guid) {
             let bytes = job.member_bytes.saturating_add(journal_bytes);
-            span::create_tier_volume(&pool, m, &job.home_id, job.tier_index, bytes)?;
+            let path = span::tier_lv_path(&pool, m, &job.home_id, job.tier_index);
+            if !continuing
+                || !std::path::Path::new(&path)
+                    .try_exists()
+                    .map_err(super::unavailable)?
+            {
+                span::create_tier_volume(&pool, m, &job.home_id, job.tier_index, bytes)?;
+                job.progress.remove(&m.records_guid);
+                let lv_uuid = check_volume(job, layout, m, true)?
+                    .ok_or_else(|| invalid("new volume missing"))?;
+                // Persist ownership before formatting or releasing the lock.
+                job.progress.insert(
+                    m.records_guid.clone(),
+                    parity::ZeroProofProgress {
+                        lv_uuid,
+                        dm_uuid: String::new(),
+                        size_bytes: 0,
+                        wiped: 0,
+                        next_offset: 0,
+                        verified: false,
+                        front: None,
+                    },
+                );
+                s.journal.replace(&record(&pool), &Some(&*job))?;
+            } else {
+                require(
+                    check_volume(job, layout, m, false)?.is_some(),
+                    "missing reserved volume",
+                )?;
+            }
             super::pause("expand-reserved");
         }
     }
@@ -512,7 +959,7 @@ fn prepare(s: &mut Store, layout: &Layout, job: &mut ParityExpandJob) -> Result<
                     .find(|p| p.home_id == home)
                     .and_then(|p| p.marks.as_ref()),
                 None,
-                None,
+                job.progress.get(&guid).cloned(),
                 go_on,
                 |progress| {
                     go_on(0)?;
@@ -544,6 +991,7 @@ fn unchanged(s: &Store, set: &ParitySet, job: &ParityExpandJob) -> Result<()> {
     s.check_loss(&job.pool)?;
     require(
         layout.parity_sets.contains(set)
+            && !layout.home_given_up(&set.fs_uuid)
             && !layout
                 .cache_attachments
                 .iter()

@@ -1493,8 +1493,7 @@ fn assess(pool: &serde_json::Value, known_name: Option<&str>) -> Option<SmartPoo
         ) {
         Some(
             mirrors.clone().any(|m| m["rebuilding"] == true)
-                || parity_sets.clone().any(|p| p["rebuilding"] == true)
-                || inv["activeExpandJob"].is_object(),
+                || parity_sets.clone().any(|p| p["rebuilding"] == true),
         )
     } else {
         None

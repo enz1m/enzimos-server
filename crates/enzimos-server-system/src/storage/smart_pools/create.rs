@@ -123,6 +123,7 @@ pub(super) fn resume(mount: &IntentMount) -> bool {
     };
     let mut left = false;
     for pool in pools {
+        left |= expand::resume(&s, mount, &pool);
         if matches!(pending(&s, &pool), Ok(None)) {
             continue;
         }

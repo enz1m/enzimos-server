@@ -902,19 +902,8 @@ impl Store {
                     super::parity::ParityExpandPhase::Provisioning
                         | super::parity::ParityExpandPhase::ArrayCreating
                 ) {
-                    // Nobody goes on with it after an interruption, and
-                    // nothing was attached yet.
-                    if !super::pool_busy(pool) {
-                        tracing::warn!(
-                            pool,
-                            home = %ejob.home_id,
-                            tier = ejob.tier_index,
-                            "removing the new space of an interrupted growth"
-                        );
-                        if let Err(e) = super::expand::discard(self, pool, &layout, &ejob) {
-                            tracing::warn!(pool, %e, "tried again at the next start");
-                        }
-                    }
+                    // The optional request must never gate existing mounts.
+                    resume_later();
                 } else if matches!(
                     ejob.phase,
                     super::parity::ParityExpandPhase::AddingDevice

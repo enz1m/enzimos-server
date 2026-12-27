@@ -496,7 +496,8 @@ pub(super) fn expected_member_lvs(layout: &super::Layout, member_guid: &str) -> 
     expected
 }
 
-fn check_lvs(j: &Job, m: &Member) -> Result<()> {
+pub(super) const LV_FIELDS: &str = "lv_name,segtype,lv_tags,vg_uuid,lv_device_open,lv_size,lv_uuid";
+fn check_lvs(j: &Job, m: &Member, kept: Option<&super::parity::ParityExpandJob>) -> Result<()> {
     let out = lvm_on(
         m,
         "lvs",
@@ -506,7 +507,10 @@ fn check_lvs(j: &Job, m: &Member) -> Result<()> {
             "--separator",
             "|",
             "-o",
-            "lv_name,segtype,lv_tags,vg_uuid,lv_device_open",
+            LV_FIELDS,
+            "--units",
+            "b",
+            "--nosuffix",
             &group(j, m),
         ],
     )?;
@@ -515,13 +519,16 @@ fn check_lvs(j: &Job, m: &Member) -> Result<()> {
     for row in out.lines() {
         let f = row.split('|').map(str::trim).collect::<Vec<_>>();
         require(
-            f.len() == 5
+            f.len() == 7
                 && f[1] == "linear"
                 && f[2].split(',').any(|v| v == "enz_lv")
                 && f[3] == m.vg_uuid,
             "unexpected logical volume",
         )?;
-        if super::expand::prepares(&j.pool, &m.records_guid, f[0]) {
+        if !expected.contains(f[0])
+            && (super::expand::prepares(&j.pool, &m.records_guid, f[0])
+                || kept.is_some_and(|job| super::expand::reserved(job, &j.pool, &j.layout, m, &f)))
+        {
             continue;
         }
         // An interrupted change can leave a volume behind. It goes with the pool.
@@ -668,7 +675,7 @@ impl Provider for Linux {
                 let disk = RecordDisk::open(m.clone())?;
                 if !locked(m) {
                     require(group_present(j, m)?, "group unavailable")?;
-                    check_lvs(j, m)?;
+                    check_lvs(j, m, None)?;
                 }
                 removed(disk.slots_clear()?)
             }
@@ -680,7 +687,7 @@ impl Provider for Linux {
                 if locked(m) || !group_present(j, m)? {
                     Observation::After
                 } else {
-                    check_lvs(j, m)?;
+                    check_lvs(j, m, None)?;
                     Observation::Before
                 }
             }
@@ -760,7 +767,7 @@ impl Provider for Linux {
                 let vg = group(j, m);
                 lvm_on(m, "vgchange", &["-an", &vg])?;
                 require(group_present(j, m)?, "missing volume group")?;
-                check_lvs(j, m)?;
+                check_lvs(j, m, None)?;
                 mutate_pv(m, "vgremove", &["--yes", &vg])?;
             }
             Step::Erase { member: id } => {
@@ -909,6 +916,7 @@ impl Store {
     }
 
     fn check_members(&self, j: &Job) -> Result<Vec<RecordDisk>> {
+        let kept = super::expand::pending(self, &j.pool)?;
         let history = self.history(&j.pool)?;
         let mut disks = Vec::new();
         for member in &j.layout.members {
@@ -918,7 +926,7 @@ impl Store {
                 "member no longer current",
             )?;
             require(group_present(j, member)?, "enrolled VG missing")?;
-            check_lvs(j, member)?;
+            check_lvs(j, member, kept.as_ref())?;
             disks.push(disk);
         }
         Ok(disks)

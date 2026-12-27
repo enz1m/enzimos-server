@@ -748,7 +748,7 @@ pub fn provision_and_prove_tier_member(
             .as_ref()
             .is_some_and(|p| p.lv_uuid == cur_uuid);
         require(
-            tag_matches || prog_matches,
+            tag_matches && (existing_progress.is_none() || prog_matches),
             &format!("refusing to overwrite unexplained pre-existing tier LV '{lv_path}'"),
         )?;
         let size = lvm_on(
@@ -791,6 +791,14 @@ pub fn provision_and_prove_tier_member(
     let lv_uuid = lvm_on(member, "lvs", &["--noheadings", "-o", "lv_uuid", &lv_path])?
         .trim()
         .to_owned();
+    if let Some(p) = &existing_progress {
+        require(p.lv_uuid == lv_uuid, "reserved volume changed")?;
+        super::super::guard::verify_dm_identity(
+            &name,
+            (!p.dm_uuid.is_empty()).then_some(p.dm_uuid.as_str()),
+            Some(&lv_path),
+        )?;
+    }
     if front.is_some() {
         return super::prepare_volume(
             member,
@@ -818,6 +826,10 @@ pub fn provision_and_prove_tier_member(
     if !Path::new(&mapper).try_exists().map_err(unavailable)? {
         checksums::open_marked(&lv_path, &name, marks)?;
     }
+    require(
+        super::super::guard::verify_dm_identity(&name, None, Some(&lv_path))?,
+        "missing integrity mapping",
+    )?;
     let dm_uuid = command(
         "dmsetup",
         &["info", "-c", "--noheadings", "-o", "uuid", &name],
@@ -1115,7 +1127,13 @@ pub(crate) fn resolve_zero_proof_progress(
     existing_progress: Option<ZeroProofProgress>,
 ) -> ZeroProofProgress {
     existing_progress
-        .filter(|p| already_formatted && p.lv_uuid == lv_uuid)
+        .filter(|p| {
+            already_formatted
+                && p.lv_uuid == lv_uuid
+                && p.dm_uuid == dm_uuid
+                && p.size_bytes == size_bytes
+                && p.front.is_none()
+        })
         .unwrap_or(ZeroProofProgress {
             lv_uuid: lv_uuid.to_owned(),
             dm_uuid: dm_uuid.to_owned(),
@@ -1363,7 +1381,12 @@ mod tests {
         assert_eq!(mismatch.next_offset, 0);
         assert!(!mismatch.verified);
 
-        // Already formatted + matching lv_uuid -> reuse saved progress.
+        for (dm, size) in [("changed", 1 << 30), ("dm-old", 2 << 30)] {
+            let reset = resolve_zero_proof_progress(true, "lv-old", dm, size, Some(saved.clone()));
+            assert!(!reset.verified && reset.next_offset == 0);
+        }
+
+        // Already formatted + matching identities and size -> reuse saved progress.
         let reused = resolve_zero_proof_progress(true, "lv-old", "dm-old", 1 << 30, Some(saved));
         assert_eq!(reused.lv_uuid, "lv-old");
         assert_eq!(reused.next_offset, 1 << 30);

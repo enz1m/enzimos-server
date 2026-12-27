@@ -1174,6 +1174,23 @@
   };
 </script>
 
+{#snippet pendingGrowth()}
+  {#if i?.growthRequest && !i.activeExpandJob && !i.creating}
+    {@const waiting = i.growthRequest === "waiting"}
+    <div class="callout" class:warning={!waiting} class:info={waiting}>
+      <Icon name="hard-drive" size={16} />
+      <div class="callout-body">
+        {t(waiting ? "smart-expand-pending" : i.growthRequest === "unreadable" ? "smart-expand-unreadable" : i.growthRequest === "changed" ? "smart-expand-changed" : i.growthRequest === "space" ? "smart-expand-space" : "smart-expand-failed")}
+      </div>
+      {#if waiting || i.growthRequest === "unreadable" || i.growthRequest === "changed"}
+        <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => (stopGrowOpen = true)}>{t("smart-expand-stop")}</Button>
+      {:else}
+        <Button size="md" disabled={!can || !!reason("expand")} onclick={() => begin("expand")}>{t("smart-expand")}</Button>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
 {#snippet cacheControls(homeId: string)}
   {@const attachment = i?.cacheAttachments?.find((a) => a.homeId === homeId)}
   {#if attachment}
@@ -1323,6 +1340,7 @@
     {/if}
     {@render newDisks()}
     {@render firstPasses()}
+    {@render pendingGrowth()}
     {#if i?.activeExpandJob}
       <div class="callout" class:warning={!!lostDuringGrowth.length} class:info={!lostDuringGrowth.length}>
         <Icon name="hard-drive" size={16} />
@@ -2222,6 +2240,7 @@
     {/if}
     {@render newDisks()}
     {@render firstPasses()}
+    {@render pendingGrowth()}
     {#if i?.activeExpandJob}
       <div class="callout" class:warning={!!lostDuringGrowth.length} class:info={!lostDuringGrowth.length}>
         <Icon name="hard-drive" size={16} />
