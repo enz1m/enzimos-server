@@ -557,7 +557,8 @@ fn places(apps: &Apps) -> Result<Value> {
             "free":stat.f_bavail.saturating_mul(stat.f_frsize)}))
     };
     let disk = |name: &str| {
-        let (path, _) = storage::mounts::mounted(&apps.storage, name.rsplit('/').next()?)?;
+        let name = name.strip_prefix(storage::mounts::PREFIX)?;
+        let (path, _) = storage::mounts::mounted(&apps.storage, name)?;
         place(path, true)
     };
     let disks = storage::mounts::destinations(&apps.storage);
