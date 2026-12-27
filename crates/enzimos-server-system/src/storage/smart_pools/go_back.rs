@@ -451,6 +451,7 @@ impl Store {
         }
         let first = (CHECKING.lock().unwrap_or_else(|e| e.into_inner())).insert(pool.clone());
         require(first, STILL_CHECKING)?;
+        topology::tried(job, 1);
         let _checking = Checking(pool.clone());
         let state = |s: &Self| -> Result<_> {
             let tip = s.history(pool)?.tip().cloned();
@@ -511,7 +512,7 @@ const SILENT: Duration = Duration::from_secs(120);
 pub(super) const CHANGED: &str = "The disks of this pool changed during the check. Try again.";
 pub(super) const STILL_CHECKING: &str =
     "The server is still checking the disk that is left. Nothing is changed until that is done.";
-const UNSOUND: &str = "The disk that is left didn't pass its check, so nothing was changed. Check its cables, then try again. If this comes up again, keep all disks of this pool, also the old one, and copy your files back from a backup.";
+pub(super) const UNSOUND: &str = "The disk that is left didn't pass its check, so nothing was changed. Check its cables, then try again. If this comes up again, keep all disks of this pool, also the old one, and copy your files back from a backup.";
 
 fn open(legs: &VerifiedArea, root: &str) -> Result<()> {
     const NORMAL: &str = "rw,nodev,nosuid,noexec,subvolid=5";

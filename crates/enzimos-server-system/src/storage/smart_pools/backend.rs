@@ -6900,7 +6900,7 @@ fn inventory(
 
 // Inventory never activates groups or authorizes a decision. Plan and
 // Submit both re-read the disks under the mutation lock.
-fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
+pub(super) fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     use super::absence::Waits;
     let h = s.history(id)?;
     let head = h.head.as_ref().ok_or_else(|| invalid("missing head"))?;
@@ -8349,6 +8349,10 @@ fn guidance(v: &Value) -> Value {
         "{} is missing.",
         v["repair"]["disk"].as_str().unwrap_or("A disk")
     );
+    let new_disk_lost = format!(
+        "{missing_disk} The new disk, {}, disconnected before it could take over, so the pool goes on without it.",
+        v["repair"]["newDisk"].as_str().unwrap_or_default()
+    );
     let stopped_early = format!(
         "{} stopped before the other disks, so {one} {waiting_folders} may be out of date.",
         behind.join(", ")
@@ -8744,6 +8748,11 @@ fn guidance(v: &Value) -> Value {
             "A disk is missing, and power was lost while files were being saved.",
             "Nothing can be saved to the parity folders for now. Replace the disk to repair them.",
             "You will see which files are damaged before the new disk is filled.",
+        ),
+        "add" | "replace" if v["repair"]["newDisk"].is_string() => (
+            new_disk_lost.as_str(),
+            "Replace the missing disk with another disk. You can also connect the new disk again, erase it on the Storage page and use that.",
+            "Everything on the disk you choose is erased. Its files are then rebuilt from the other disks.",
         ),
         "add" => (
             missing_disk.as_str(),
@@ -9281,6 +9290,8 @@ impl Query for Status {
                     } else if super::activation::degraded(&layout) {
                         value["repair"] = repair_choice(&s, &self.1, &id, &layout)
                             .unwrap_or_else(|_| json!({"action":"inspect"}));
+                        value["repair"]["newDisk"] =
+                            json!(s.lost_new_disk(&id)?.as_ref().map(disk_name));
                         value["oldDisk"] =
                             json!(returned_disk(&s, &self.1, &id, &layout).unwrap_or_default());
                     }

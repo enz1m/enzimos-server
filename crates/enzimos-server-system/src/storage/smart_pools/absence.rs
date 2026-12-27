@@ -82,7 +82,7 @@ fn losses() -> std::sync::MutexGuard<'static, BTreeMap<String, Loss>> {
 
 /// Whether these disks have been missing long enough. The pause starts again
 /// when others go missing or some come back.
-fn waited(pool: &str, lost: &BTreeSet<String>) -> bool {
+pub(super) fn waited(pool: &str, lost: &BTreeSet<String>) -> bool {
     let mut losses = losses();
     let loss = losses.entry(pool.to_owned()).or_default();
     if loss.since.as_ref().is_none_or(|(_, known)| known != lost) {
@@ -90,6 +90,13 @@ fn waited(pool: &str, lost: &BTreeSet<String>) -> bool {
         loss.told = false;
     }
     loss.over()
+}
+
+/// After a disk came or went unnoticed by `waited`.
+pub(super) fn pause_again(pool: &str) {
+    if let Some(loss) = losses().get_mut(pool) {
+        loss.since = None;
+    }
 }
 
 /// True once when the pause is over, so that nobody waits for the next refresh.
@@ -1667,6 +1674,20 @@ impl Store {
         layout.complete(self.local(pool, gone.clone())?);
         let homes = layout.homes().collect::<Vec<_>>();
         self.release_without(pool, &layout, &homes, &gone)
+    }
+
+    /// The disk of the last loss, if no folder was stored on it yet.
+    pub(super) fn lost_new_disk(&self, pool: &str) -> Result<Option<Member>> {
+        let path = format!("pools/{pool}/loss-epoch");
+        if !self.journal.exists(&path)? {
+            return Ok(None);
+        }
+        let (_, lost): (String, Vec<String>) = self.journal.single(&path)?;
+        let ([lost], Some(head)) = (lost.as_slice(), self.history(pool)?.head) else {
+            return Ok(None);
+        };
+        let mut unused = (head.retired.iter()).filter(|m| head.released.contains(&m.records_guid));
+        Ok(unused.find(|m| m.records_guid == *lost).cloned())
     }
 
     /// A server that stopped or was updated after such a loss still finds the

@@ -152,6 +152,20 @@ pub(super) fn interrupted(j: &Job) {
     }
 }
 
+/// How often the server starts a stopped replacement or a check again by itself.
+/// Both can take hours, and a bad cable or disk stops them every time.
+const TRIES: u32 = 4;
+static TRIED: std::sync::Mutex<std::collections::BTreeMap<String, u32>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Counts another try, or none, and returns how many there were.
+pub(super) fn tried(j: &Job, more: u32) -> u32 {
+    let mut all = TRIED.lock().unwrap_or_else(|e| e.into_inner());
+    let count = all.entry(j.id.clone()).or_default();
+    *count += more;
+    *count
+}
+
 fn defer(pool: String, id: String) {
     INTERRUPTED
         .lock()
@@ -195,6 +209,7 @@ fn resume_one(mount: super::IntentMount, pool: String, id: String) {
         super::parity::rebuild::unsaved_in(&s.journal, &pool, &j.moving()),
     ) {
         (Ok("resume"), Ok(false)) => {}
+        (Ok("adjudicate"), Ok(_)) => return decide_about_new_disk(mount, s, &j),
         (Err(_), _) | (_, Err(_)) => return defer(pool, id),
         _ => return,
     }
@@ -205,6 +220,99 @@ fn resume_one(mount: super::IntentMount, pool: String, id: String) {
     }
     drop(s);
     super::readiness::refresh_soon(&mount);
+}
+
+/// Does what the owner could choose on the page when only the new disk went
+/// missing: goes on without it once it stays away, and with it once it is back.
+/// The review and the check of the disks that are left are the same. If they
+/// find a problem, the owner decides.
+fn decide_about_new_disk(mount: super::IntentMount, s: Store, j: &Job) {
+    let later = || defer(j.pool.clone(), j.id.clone());
+    let tried_before = tried(j, 0);
+    if tried_before >= TRIES {
+        return;
+    }
+    let only_it = || -> Result<Option<BTreeSet<String>>> {
+        let gone = s.members_gone(&j.pool)?;
+        let mut lost = super::absence::incident(&s.journal, &j.pool)?;
+        lost.extend(super::absence::stopped_meanwhile(&s.journal, &j.pool)?);
+        lost.extend(gone.iter().cloned());
+        Ok(j.lost_target(lost.iter().map(String::as_str))
+            .then_some(gone))
+    };
+    let gone = match only_it() {
+        Ok(Some(gone)) => gone,
+        Ok(None) => return,
+        Err(_) => return later(),
+    };
+    if !gone.is_empty() && !super::absence::waited(&j.pool, &gone) {
+        return later();
+    }
+    let found = super::backend::decision_inventory(&s, &j.pool);
+    drop(s);
+    let choice = match found {
+        Ok(found) if matches!(found["waiting"]["for"].as_str(), Some("pause" | "return")) => {
+            return later();
+        }
+        Ok(found) if !found["waiting"].is_null() => return,
+        Ok(found) if found["offlineReady"] == true && leaves_out_at_most(&found, &gone) => {
+            found["review"].clone()
+        }
+        _ => return later(),
+    };
+    let state = crate::storage::state::StateFiles::system();
+    let change = super::backend::Operation::new("smart-pool-adjudicate", &mount, &state);
+    match change.run_now(&choice) {
+        Ok(_) => {
+            tracing::warn!(
+                pool = j.pool,
+                ?gone,
+                "the pool goes on after the new disk was lost"
+            );
+            later();
+        }
+        Err(e) if e.1 == super::go_back::UNSOUND => {
+            tracing::warn!(pool = j.pool, %e, "the owner decides about the new disk");
+        }
+        Err(e) => {
+            // The disk can come back or leave again during the check.
+            tracing::warn!(pool = j.pool, %e, "looking at the new disk again");
+            if e.0 != "storage-state-unavailable" && tried(j, 0) == tried_before {
+                tried(j, 1);
+            }
+            super::absence::pause_again(&j.pool);
+            return later();
+        }
+    }
+    super::readiness::refresh_soon(&mount);
+}
+
+/// Another disk can go missing after the first look.
+fn leaves_out_at_most(found: &serde_json::Value, gone: &BTreeSet<String>) -> bool {
+    let kept = found["review"]["keep"].as_array();
+    let members = found["expected"].as_array();
+    let (Some(kept), Some(members)) = (kept, members) else {
+        return false;
+    };
+    members.iter().all(|m| {
+        let id = &m["expected"]["records_guid"];
+        kept.contains(id) || id.as_str().is_some_and(|id| gone.contains(id))
+    })
+}
+
+#[test]
+fn only_the_disk_that_was_missing_is_left_out() {
+    let member = |id| serde_json::json!({"expected": {"records_guid": id}});
+    let found = |kept: &[&str]| {
+        serde_json::json!({
+            "review": {"keep": kept},
+            "expected": [member("old"), member("other"), member("new")],
+        })
+    };
+    let gone = BTreeSet::from(["new".to_owned()]);
+    assert!(leaves_out_at_most(&found(&["old", "other"]), &gone));
+    assert!(leaves_out_at_most(&found(&["old", "other", "new"]), &gone));
+    assert!(!leaves_out_at_most(&found(&["old"]), &gone));
 }
 
 /// Estimate the copy and subsequent scrub. Prefer measured sequential rates.
@@ -1255,6 +1363,9 @@ impl Store {
                 })?;
             }
             if replacing && self.pending_job(&j.pool)?.as_ref() == Some(j) {
+                if tried(j, 1) < TRIES {
+                    interrupted(j);
+                }
                 self.release_after_loss(&j.pool, &j.layout)?;
             }
             return Err(error);
