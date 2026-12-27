@@ -420,6 +420,10 @@ impl Store {
 
 impl Operation {
     fn review(&self, s: &Store, params: &Value) -> Result<Value> {
+        require(
+            self.kind != "smart-parity-set-reshape",
+            "This disk change is unavailable. Use the Storage page to add space or replace a disk.",
+        )?;
         if self.kind == "smart-pool-import" {
             return super::adoption::review(s, &self.state, params);
         }
