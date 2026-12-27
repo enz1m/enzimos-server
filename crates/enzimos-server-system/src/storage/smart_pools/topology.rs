@@ -2060,6 +2060,46 @@ mod parity_retirement_tests {
     }
 
     #[test]
+    fn only_a_cache_that_was_taken_out_of_use_can_go_missing_unasked() {
+        use super::super::{
+            policy::CacheMode,
+            ssd_tier::{CacheOwnership, tests::sample_record},
+        };
+        let mut layout = parity_layout();
+        let home = layout.parity_sets[0].home_id.clone();
+        let (ssd, disk) = (
+            &layout.members[3].records_guid,
+            &layout.members[0].records_guid,
+        );
+        let (ssd, both) = (
+            BTreeSet::from([ssd.clone()]),
+            BTreeSet::from([ssd.clone(), disk.clone()]),
+        );
+        let handoff = CacheOwnership::CleanHandoff {
+            attachment_generation: 7,
+            origin_uuid: String::new(),
+        };
+        let mut cache = sample_record(CacheMode::WriteThrough, handoff);
+        cache.home_id = home.clone();
+        cache.cache_members = ssd.clone();
+        layout.cache_attachments.push(cache);
+        assert!(layout.lost_only_unused_cache(&home, &ssd));
+        assert!(!layout.lost_only_unused_cache(&home, &both));
+        layout.local.missing = both;
+        assert!(!layout.lost_only_unused_cache(&home, &ssd));
+        layout.local.missing = ssd.clone();
+        layout.cache_attachments[0].mode = CacheMode::WriteBack;
+        assert!(!layout.lost_only_unused_cache(&home, &ssd));
+        layout.cache_attachments[0].mode = CacheMode::WriteThrough;
+        layout.cache_attachments[0].ownership = CacheOwnership::Attached {
+            attachment_generation: 7,
+            mode: CacheMode::WriteThrough,
+            exclusively_writethrough: true,
+        };
+        assert!(!layout.lost_only_unused_cache(&home, &ssd));
+    }
+
+    #[test]
     fn replacement_follows_only_surviving_copies() {
         let (_, _, pool, mut layout, _, _) = super::super::tests::setup();
         let source = layout.areas[0].legs[0].clone();

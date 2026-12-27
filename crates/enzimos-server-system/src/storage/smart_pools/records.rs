@@ -640,6 +640,22 @@ impl Layout {
         })
     }
 
+    /// Whether only the SSD of this cache is gone, after it was taken out of use
+    /// with every save on the other disks.
+    pub(super) fn lost_only_unused_cache(&self, home_id: &str, lost: &BTreeSet<String>) -> bool {
+        !self.lacks_disk()
+            && self.cache_attachments.iter().any(|c| {
+                c.home_id == home_id
+                    && c.mode == super::policy::CacheMode::WriteThrough
+                    && matches!(
+                        c.ownership,
+                        super::ssd_tier::CacheOwnership::CleanHandoff { .. }
+                            | super::ssd_tier::CacheOwnership::Bypassed { .. }
+                    )
+                    && lost.is_subset(&c.cache_members)
+            })
+    }
+
     /// Whether saves that only the cache holds would be gone without these members.
     pub(super) fn cached_saves_lost(&self, fs_uuid: &str, lost: impl Fn(&str) -> bool) -> bool {
         self.caches(fs_uuid).any(|c| {

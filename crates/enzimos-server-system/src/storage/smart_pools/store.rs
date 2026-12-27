@@ -1107,6 +1107,11 @@ impl Store {
 
     /// Whether anything but the replacement of a Fast mirror side is open.
     pub(super) fn has_other_job(&self, pool: &str) -> Result<bool> {
+        Ok(self.has_job_beside_cache_detach(pool)?
+            || !matches!(self.cache_detach_job(pool), Ok(None)))
+    }
+
+    pub(super) fn has_job_beside_cache_detach(&self, pool: &str) -> Result<bool> {
         if self.pending_job(pool)?.is_some() {
             return Ok(true);
         }
@@ -1188,17 +1193,6 @@ impl Store {
             match self
                 .journal
                 .single::<Option<super::ssd_tier::CacheAttachJob>>(&ca_path)
-            {
-                Ok(Some(_)) => return Ok(true),
-                Ok(None) => {}
-                Err(_) => return Ok(true),
-            }
-        }
-        let cd_path = format!("pools/{pool}/cache-detach-job");
-        if self.journal.exists(&cd_path)? {
-            match self
-                .journal
-                .single::<Option<super::ssd_tier::CacheDetachJob>>(&cd_path)
             {
                 Ok(Some(_)) => return Ok(true),
                 Ok(None) => {}

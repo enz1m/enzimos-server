@@ -1784,9 +1784,13 @@ impl Store {
         if !names.is_empty() {
             return Ok(Some(Waits::CutOff(names)));
         }
+        // Going on without the SSD finishes the removal of its cache.
+        let removal_ends = (self.cache_detach_job(pool))
+            .is_ok_and(|job| job.is_none_or(|j| layout.lost_only_unused_cache(&j.home_id, lost)));
         let ready = !super::pool_busy(pool)
             && !super::pool_held(pool)
-            && !self.has_other_job(pool)?
+            && !self.has_job_beside_cache_detach(pool)?
+            && removal_ends
             // One that lost its new disk can only be given up, unless that has
             // the newest files.
             && self
