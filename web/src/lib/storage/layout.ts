@@ -698,7 +698,7 @@ export function buildRecoveryBanners(opts: {
     banners.push({
       tone: "warning",
       title: t("smart-parity-closed-title"),
-      body: `${opts.parityQuarantinedReason} ${t("smart-parity-closed-body")}`,
+      body: opts.parityQuarantinedReason,
       actionLabel: t("smart-action-inspect"),
       actionKind: "inspect",
     });
