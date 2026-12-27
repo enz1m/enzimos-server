@@ -737,14 +737,19 @@ async fn main() -> ExitCode {
             })
             .await;
             // Docker or a pool can still be starting.
+            let mut failed_last_round = std::collections::BTreeSet::new();
             for pause in [5, 10, 20, 40, 80, 120, 120, 120, 120, 120] {
                 let apps = apps.clone();
-                let done = tokio::task::spawn_blocking(move || {
-                    update::start_apps(|id| apps.start_checked(id))
-                });
-                if !matches!(done.await, Ok(false)) {
+                let result = tokio::task::spawn_blocking(move || {
+                    let done =
+                        update::start_apps(&mut failed_last_round, |id| apps.start_checked(id));
+                    (done, failed_last_round)
+                })
+                .await;
+                let Ok((false, failed)) = result else {
                     break;
-                }
+                };
+                failed_last_round = failed;
                 tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
             }
         });

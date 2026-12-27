@@ -1,6 +1,7 @@
 //! Updates of the server's own system: packages from a signed channel, with one restore point and
 //! a boot that falls back to it.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -1638,12 +1639,44 @@ pub fn finish_restart() {
     }
 }
 
-/// After an update or a return to the restore point, starts the apps that were
-/// running before it. Returns false if some didn't start and stay on the list.
-/// A change that waits, such as the next update, has its turn after each app.
-pub fn start_apps(start_app: impl Fn(&str) -> bool) -> bool {
+const STARTS_AT_ONCE: usize = 2;
+
+fn start_order<'a>(
+    apps: &'a [String],
+    failed_last_round: &'a BTreeSet<String>,
+) -> impl Iterator<Item = &'a str> {
+    [false, true].into_iter().flat_map(move |failed| {
+        apps.iter()
+            .filter(move |id| failed_last_round.contains(*id) == failed)
+            .map(String::as_str)
+    })
+}
+
+fn start_batch<'a>(
+    ids: &'a [&str],
+    start_app: &(impl Fn(&str) -> bool + Sync),
+) -> Vec<(&'a str, bool)> {
+    std::thread::scope(|scope| {
+        let running: Vec<_> = ids
+            .iter()
+            .map(|&id| (id, scope.spawn(move || start_app(id))))
+            .collect();
+        running
+            .into_iter()
+            .map(|(id, task)| (id, task.join().expect("app start")))
+            .collect()
+    })
+}
+
+/// Restarts the apps recorded by an update. Each batch holds the existing
+/// workload guard so backups and manual app changes can't race a start.
+pub fn start_apps(
+    failed_last_round: &mut BTreeSet<String>,
+    start_app: impl Fn(&str) -> bool + Sync,
+) -> bool {
     let list = state("apps.json");
-    let mut tried = std::collections::BTreeSet::new();
+    let mut tried = BTreeSet::new();
+    let mut failed = BTreeSet::new();
     loop {
         let _turn = crate::apps::backup::CHANGE.blocking_lock();
         // Without a journal, an update was cut off before it changed the system.
@@ -1651,21 +1684,63 @@ pub fn start_apps(start_app: impl Fn(&str) -> bool) -> bool {
             return true;
         }
         let mut apps: Vec<String> = read_json(&list).unwrap_or_default();
-        let Some(id) = apps.iter().find(|id| !tried.contains(*id)).cloned() else {
+        let batch: Vec<_> = start_order(&apps, failed_last_round)
+            .filter(|id| tried.insert((*id).to_owned()))
+            .take(STARTS_AT_ONCE)
+            .collect();
+        if batch.is_empty() {
+            *failed_last_round = failed;
             return apps.is_empty();
-        };
-        if start_app(&id) {
-            apps.retain(|app| *app != id);
+        }
+
+        let mut complete = Vec::new();
+        for (id, up) in start_batch(&batch, &start_app) {
+            if up {
+                complete.push(id.to_owned());
+            } else {
+                failed.insert(id.to_owned());
+                tracing::warn!(id, "app did not start after the update");
+            }
+        }
+        if !complete.is_empty() {
+            apps.retain(|id| !complete.contains(id));
             let _ = if apps.is_empty() {
                 std::fs::remove_file(&list).map_err(|e| refuse("state-write-failed", e.to_string()))
             } else {
                 write_json(&list, &apps)
             };
-        } else {
-            tracing::warn!(id, "app did not start after the update");
         }
-        tried.insert(id);
     }
+}
+
+#[test]
+fn an_independent_app_can_start_while_another_is_waiting() {
+    let (ready, waiting) = std::sync::mpsc::channel();
+    let waiting = std::sync::Mutex::new(waiting);
+    let queued = ["slow", "ready", "another"].map(str::to_owned);
+    let failed = ["slow".to_owned()].into_iter().collect();
+    assert_eq!(
+        start_order(&queued, &failed).collect::<Vec<_>>(),
+        ["ready", "another", "slow"]
+    );
+
+    let results = start_batch(&["slow", "ready"], &|id| {
+        if id == "slow" {
+            waiting
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap();
+            false
+        } else {
+            ready.send(()).unwrap();
+            true
+        }
+    });
+    assert!(matches!(
+        results.as_slice(),
+        [("slow", false), ("ready", true)]
+    ));
 }
 
 /// The apps to start after a restart: those that run now, and those that
