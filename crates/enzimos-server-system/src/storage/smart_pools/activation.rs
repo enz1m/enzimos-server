@@ -1480,7 +1480,9 @@ impl Store {
             let mut ledger = self.admission_ledger()?;
             let mut rescue_guards = Vec::new();
             for set in &layout.parity_sets {
-                if set.state == super::records::ParitySetState::Initialising {
+                if layout.home_given_up(&set.fs_uuid)
+                    || set.state == super::records::ParitySetState::Initialising
+                {
                     continue;
                 }
                 let (_dir, guard) = super::parity::rescue_parity_set(
