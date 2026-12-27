@@ -1783,7 +1783,8 @@
                     </div>
                   {/each}
                   {#if !hasCache && !ps.extra_tiers?.length && ps.state === "ready"}
-                    {@const choices = diskInfos.filter((d) => d.media === "ssd" && !holdsFiles(i!, d.memberGuid))}
+                    {@const choices = diskInfos.filter((d) => d.media === "ssd" && !cacheDisks.has(d.memberGuid)
+                      && !ps.members.some((m) => m.member_guid === d.memberGuid))}
                     <p>{t("smart-cache-disabled")}</p>
                     {#if can && choices.length}
                       <div class="cache-swap">
