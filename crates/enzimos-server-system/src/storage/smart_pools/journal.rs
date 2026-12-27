@@ -772,7 +772,10 @@ impl Journal {
         let anchor = format!("{name}.head");
         let checkpoint: Checkpoint = self.single(&anchor)?;
         let mut seen = Checkpoint::initial(name);
-        self.read_frames(name, |event: T| {
+        // Pinned readers do not hold the journal lock. Only repair under
+        // a storage turn (or the exclusive lock of a test fixture).
+        let repair = !self.review && !self.rescue && (self.turn.is_some() || self.mount.is_none());
+        let tail = self.read_log(name, repair, |event: T| {
             if seen.generation == checkpoint.generation {
                 require(seen == checkpoint, "divergent log prefix")?;
             }
@@ -783,6 +786,18 @@ impl Journal {
             seen.extend(&frame(&event)?)?;
             accept(event)
         })?;
+        if let Some(file) = tail {
+            // append cannot acknowledge a frame before its final newline
+            // and sync. Never remove a byte covered by the checkpoint or
+            // skip a complete frame that could itself be awaiting replay.
+            require(seen == checkpoint, "incomplete journal entry")?;
+            self.still()?;
+            self.check()?;
+            let _change = Change;
+            file.set_len(checkpoint.length)
+                .and_then(|_| file.sync_all())
+                .map_err(unavailable)?;
+        }
         if seen != checkpoint {
             // Exactly one fully validated and synced frame can lead its
             // checkpoint. Complete that interrupted append before continuing.
@@ -801,11 +816,21 @@ impl Journal {
     pub(super) fn read_frames<T: Serialize + DeserializeOwned>(
         &self,
         name: &str,
-        mut accept: impl FnMut(T) -> Result<()>,
+        accept: impl FnMut(T) -> Result<()>,
     ) -> Result<()> {
+        self.read_log(name, false, accept).map(drop)
+    }
+
+    fn read_log<T: Serialize + DeserializeOwned>(
+        &self,
+        name: &str,
+        repair: bool,
+        mut accept: impl FnMut(T) -> Result<()>,
+    ) -> Result<Option<File>> {
         self.check()?;
         let f = OpenOptions::new()
             .read(true)
+            .write(repair)
             .custom_flags(libc::O_NOFOLLOW)
             .open(self.path(name))
             .map_err(unavailable)?;
@@ -822,6 +847,9 @@ impl Journal {
             {
                 break;
             }
+            if repair && line.len() < LIMIT && !line.ends_with(b"\n") && frame_prefix(&line) {
+                return Ok(Some(reader.into_inner()));
+            }
             require(
                 line.len() <= LIMIT && line.len() > 65 && line.pop() == Some(b'\n'),
                 "incomplete journal entry",
@@ -833,7 +861,7 @@ impl Journal {
         if !self.rescue {
             reader.get_ref().sync_all().map_err(unavailable)?;
         }
-        Ok(())
+        Ok(None)
     }
 
     pub fn exists(&self, name: &str) -> Result<bool> {
@@ -854,6 +882,21 @@ fn sync_parent(path: &Path) -> Result<()> {
     File::open(path.parent().unwrap())
         .and_then(|f| f.sync_all())
         .map_err(unavailable)
+}
+
+// The three append-only logs contain a lowercase digest and a JSON object.
+// Random trailing bytes are not evidence of an interrupted append.
+fn frame_prefix(line: &[u8]) -> bool {
+    let (sum, body) = line.split_at(line.len().min(64));
+    if !sum.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return false;
+    }
+    body.is_empty()
+        || (body.starts_with(b"{")
+            && match serde_json::from_slice::<serde::de::IgnoredAny>(body) {
+                Ok(_) => sum == digest(body).as_bytes(),
+                Err(e) => e.is_eof(),
+            })
 }
 
 fn frame<T: Serialize>(v: &T) -> Result<Vec<u8>> {
@@ -969,4 +1012,38 @@ fn edits_wait_only_once_something_changes() {
     assert!(journal.edits_go_on());
     journal.replace("installation", &nonce().unwrap()).unwrap();
     assert!(!journal.edits_go_on());
+}
+
+#[test]
+fn only_an_unfinished_frame_after_the_exact_checkpoint_can_be_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut j = Journal::fixture(dir.path());
+    let name = "jobs.log";
+    j.create(name).unwrap();
+    let event = serde_json::json!({"Start": "example"});
+    j.append(name, &event).unwrap();
+    let path = dir.path().join(name);
+    let prefix = std::fs::read(&path).unwrap();
+    let scan = |j: &Journal| j.scan(name, |_: serde_json::Value| Ok(()));
+    let tail = &prefix[..prefix.len() - 4];
+    let partial = [prefix.as_slice(), tail].concat();
+    std::fs::write(&path, &partial).unwrap();
+    j.review = true;
+    assert!(scan(&j).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), partial);
+    j.review = false;
+    scan(&j).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), prefix);
+    let mut wrong = prefix.clone();
+    wrong[0] ^= 1;
+    for damaged in [
+        [prefix.as_slice(), &wrong].concat(),
+        [wrong.as_slice(), tail].concat(),
+        tail.to_vec(),
+        [prefix.as_slice(), &partial].concat(),
+    ] {
+        std::fs::write(&path, &damaged).unwrap();
+        assert!(scan(&j).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), damaged);
+    }
 }
