@@ -2713,7 +2713,7 @@ impl Operation {
         if self.kind == "smart-pool-import" {
             require(
                 self.review(&s, &plan["params"])? == *plan,
-                "adoption plan changed",
+                super::PLAN_CHANGED,
             )?;
             return super::adoption::perform(&mut s, plan);
         }
@@ -2748,7 +2748,7 @@ impl Operation {
                 || ((self.everyday() || self.moves_folder()) && same_folder(plan, &current))
                 || (self.kind == "smart-pool-grow"
                     && ["params", "steps"].iter().all(|k| plan[k] == current[k])),
-            "reviewed plan changed",
+            super::PLAN_CHANGED,
         )?;
         if self.kind == "smart-pool-job-control" && params["action"] == "stop-growing" {
             // The growth needs the lock to put away what it prepared.
@@ -2867,7 +2867,7 @@ impl Operation {
             let closed = self.review(&s, params)?;
             require(
                 ["layout", "steps"].iter().all(|k| closed[k] == current[k]),
-                "reviewed plan changed",
+                super::PLAN_CHANGED,
             )?;
             closed
         } else {
@@ -2922,7 +2922,7 @@ impl Operation {
                     }
                 }
                 closed = self.review(&s, params)?;
-                require(closed["steps"] == plan["steps"], "reviewed plan changed")?;
+                require(closed["steps"] == plan["steps"], super::PLAN_CHANGED)?;
                 plan = &closed;
             }
         } else if matches!(self.kind, "smart-pool-disk-rejoin" | "smart-fast-discard") {
@@ -2952,7 +2952,7 @@ impl Operation {
                     }
                 })?;
                 closed = self.review(&s, params)?;
-                require(closed["steps"] == plan["steps"], "reviewed plan changed")?;
+                require(closed["steps"] == plan["steps"], super::PLAN_CHANGED)?;
                 plan = &closed;
             }
         }

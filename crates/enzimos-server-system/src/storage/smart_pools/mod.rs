@@ -274,6 +274,9 @@ pub(super) fn replacing(pool: &str) -> bool {
         .is_ok_and(|map| map.get(pool).is_some_and(|(owner, _)| owner == REPLACING))
 }
 
+pub(super) const PLAN_CHANGED: &str =
+    "The pool has changed since you opened this. Check the new plan, then try again.";
+
 pub(super) const POOL_BUSY: &str = "This pool is busy right now. Try again in a minute.";
 
 /// Owned by an operation that nothing else may run beside.
