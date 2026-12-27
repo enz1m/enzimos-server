@@ -2752,6 +2752,8 @@ impl Operation {
         let mut plan = &current;
         let closed;
         // Native replacement changes only the homes in the reviewed steps.
+        // The parity worker withdraws each set at its turn, including when
+        // there are no native steps. Neither needs a pool-wide stop.
         if self.kind == "smart-pool-disk-replace"
             && plan["steps"]
                 .as_array()
@@ -2793,10 +2795,7 @@ impl Operation {
             closed = self.review(&s, params)?;
             require(closed["steps"] == plan["steps"], "reviewed plan changed")?;
             plan = &closed;
-        } else if matches!(
-            self.kind,
-            "smart-pool-disk-replace" | "smart-pool-disk-rejoin" | "smart-fast-discard"
-        ) {
+        } else if matches!(self.kind, "smart-pool-disk-rejoin" | "smart-fast-discard") {
             let live = super::writers::cohort::Cohort::lookup_all(id);
             if !live.is_empty() {
                 // Samba drains while its workers may still wait for Store. The
