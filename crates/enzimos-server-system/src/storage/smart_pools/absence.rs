@@ -179,8 +179,22 @@ pub(super) fn changed(j: &Journal, pool: &str) -> Result<bool> {
     Ok(before.unwrap_or_default() != seen[pool])
 }
 
+// Serialize only the journal read-modify-write, never disk comparison.
+static INCIDENT: Mutex<()> = Mutex::new(());
+
+fn subtract(j: &Journal, pool: &str, returned: &BTreeSet<String>) -> Result<()> {
+    let _guard = INCIDENT.lock().map_err(unavailable)?;
+    let mut left = incident(j, pool)?;
+    left.retain(|g| !returned.contains(g));
+    j.replace(
+        &format!("pools/{pool}/loss-epoch"),
+        &(super::nonce()?, left),
+    )
+}
+
 /// Remember these members as missing, together with those of an open incident.
 pub(super) fn record(j: &Journal, pool: &str, lost: &BTreeSet<String>) -> Result<()> {
+    let _guard = INCIDENT.lock().map_err(unavailable)?;
     let mut members = incident(j, pool)?;
     if lost.is_subset(&members) {
         return Ok(());
@@ -781,7 +795,15 @@ fn still_lost(
             .filter(|id| lost.contains(*id))
             .cloned()
             .collect();
-        let layout = layout_of(j, pool, &now);
+        let layout = layout_of(j, pool, &now).or_else(|| {
+            // Taking back a disk can advance the head without changing the
+            // layout. While the cache catches up, isolate just its homes if
+            // the cached body still matches the new decision byte for byte.
+            let cached: super::store::CachedLayoutSnapshot =
+                j.single(&format!("pools/{pool}/layout-cache")).ok()?;
+            let bytes = super::records::encode(&cached.layout).ok()?;
+            (super::records::digest(&bytes) == now.revision.digest).then_some(cached.layout)
+        });
         if left.is_empty() || layout.is_some() {
             return Ok((left, layout));
         }
@@ -1228,6 +1250,46 @@ pub(super) fn spares_gone(j: &Journal, pool: &str) -> Result<Vec<String>> {
         .filter(|d| now - d.at < SPARES_SHOWN && crate::storage::silent::gone(&d.by_id))
         .map(|d| d.name)
         .collect())
+}
+
+/// Retiring a disk changes the entire pool. Wait only when none of its
+/// slices could resume saving as a result of that decision.
+pub(super) fn dual_only(layout: &Layout) -> Option<&str> {
+    let missing = &layout.local.missing;
+    let disk = missing.first()?;
+    if missing.len() != 1
+        || layout
+            .cache_attachments
+            .iter()
+            .any(|c| c.cache_members.contains(disk))
+        || layout.areas.iter().any(|a| a.legs.contains(disk))
+        || layout
+            .fast_mirrors
+            .iter()
+            .any(|m| m.hdd_side.contains(disk) || m.ssd_side.contains(disk))
+    {
+        return None;
+    }
+    let mut used = false;
+    for set in layout.parity_sets.iter().filter(|s| s.has_member(disk)) {
+        if !set.dual()
+            || set.state != super::records::ParitySetState::Ready
+            || !set.extra_tiers.is_empty()
+            || layout.caches(&set.fs_uuid).next().is_some()
+            || set.members.iter().any(|m| {
+                m.absent.0
+                    || layout
+                        .retired
+                        .iter()
+                        .any(|r| r.records_guid == m.member_guid)
+            })
+            || layout.local.damaged.contains(&set.fs_uuid)
+        {
+            return None;
+        }
+        used = true;
+    }
+    used.then_some(disk)
 }
 
 impl Store {
@@ -1755,6 +1817,52 @@ impl Store {
         ))
     }
 
+    pub(super) fn waits_for_return(&self, pool: &str, layout: &Layout) -> Result<bool> {
+        let Some(disk) = dual_only(layout) else {
+            return Ok(false);
+        };
+        let path = format!("pools/{pool}/failed-disks");
+        if self.journal.exists(&path)? {
+            let left: BTreeMap<String, BTreeSet<String>> = self.journal.single(&path)?;
+            if left.contains_key(disk) {
+                return Ok(false);
+            }
+        }
+        Ok(!stopped(&self.journal, pool)?.contains(disk)
+            && !self.unreliable(pool)?.contains(disk)
+            && self.returned(pool)?.get(disk) != Some(&Returned::Unreliable)
+            && !self.has_active_job(pool)?
+            && !crypto::changing(&self.journal, pool)?)
+    }
+
+    /// The comparison has closed these homes. Recheck the membership on
+    /// every disk before using the same decision as “Use disk again”.
+    fn catch_up(&mut self, pool: &str, layout: &Layout, disk: &str) -> Result<()> {
+        let history = self.history(pool)?;
+        let disks = self.current(&history, layout.members.iter(), true)?;
+        let (base, next) = self.resolution(pool, &disks)?;
+        drop(disks);
+        require(next.members == layout.members, "pool membership changed")?;
+        // compare closed the logical volumes. decide_without reopens them
+        // and checks overdue again before scheduling any rebuild.
+        require(
+            only_older()
+                .get(&(pool.to_owned(), disk.to_owned()))
+                .is_some_and(|homes| !homes.is_empty()),
+            "no older parity slice",
+        )?;
+        let epoch = self
+            .loss_epoch(pool)?
+            .ok_or_else(|| unavailable("loss not recorded"))?;
+        require(
+            incident(&self.journal, pool)? == layout.local.missing,
+            "another disk is missing",
+        )?;
+        let digest = super::records::digest(&super::records::encode(&next)?);
+        self.decide_without(pool, &base, &next, &digest, Some(&epoch), false)?;
+        Ok(())
+    }
+
     /// Once disks have been missing for a while, go on without them wherever
     /// every file is still there. Nobody has to confirm that.
     pub(super) fn go_on(&mut self, pool: &str) -> Result<()> {
@@ -1780,6 +1888,9 @@ impl Store {
             }
             return Ok(());
         };
+        if self.waits_for_return(pool, &layout)? {
+            return Ok(());
+        }
         let lost = self.set_aside(pool)?;
         let failed = failing::left(&self.journal, pool)?;
         // A disk that is back but was never found to be current may hold older
@@ -1834,7 +1945,7 @@ impl Store {
                 super::damage::blame_cache(&self.journal, pool, home)?;
             }
             let digest = super::records::digest(&super::records::encode(&next)?);
-            self.decide_without(pool, &base, &next, &digest, Some(&epoch))
+            self.decide_without(pool, &base, &next, &digest, Some(&epoch), false)
         })();
         // A disk that doesn't answer can do so any moment. That is no failure
         // to try again ever later.
@@ -1938,6 +2049,7 @@ impl Store {
         layout: &Layout,
         digest: &str,
         epoch: Option<&str>,
+        owner: bool,
     ) -> Result<Revision> {
         if let Some(job) = self.pending_job(pool)? {
             let keep = |id| layout.members.iter().any(|m| m.records_guid == id);
@@ -1967,6 +2079,10 @@ impl Store {
                 {
                     match parity::rebuild::overdue(pool, layout, set)? {
                         Some(disk) => {
+                            require(
+                                owner || parity::rebuild::safe_to_refill(&self.journal, pool, set),
+                                parity::rebuild::OLDER,
+                            )?;
                             again.entry(disk).or_default().push(set.home_id.clone());
                         }
                         None => parity::rebuild::admit_returned(pool, layout, set, left_out)?,
@@ -1989,7 +2105,7 @@ impl Store {
                 // One disk at a time, and nothing else may change the sets.
                 require(again.len() == 1 && !other, parity::rebuild::OLDER)?;
                 for (disk, homes) in again {
-                    parity::rebuild::fill_again(&self.journal, pool, &disk, homes, digest)?;
+                    parity::rebuild::fill_again(&self.journal, pool, &disk, homes, digest, owner)?;
                 }
             }
         }
@@ -2216,7 +2332,7 @@ impl Store {
             }
             return Ok(());
         };
-        let known = self.returned(pool)?;
+        let mut known = self.returned(pool)?;
         let mut verdicts = known.clone();
         let stopped = stopped(&self.journal, pool)?;
         let back: BTreeSet<String> = layout
@@ -2291,15 +2407,20 @@ impl Store {
         // Comparing closes the folders, which would end a copy between them.
         let copies =
             (layout.fast_mirrors.iter()).any(|fm| self.copies_newest(pool, &layout, &fm.fs_uuid));
+        // A failed first read must not leave the previous process's verdict in place.
+        if !back.is_empty() && !copies && !losses().entry(pool.to_owned()).or_default().compared {
+            verdicts.retain(|g, why| {
+                *why != Returned::Different || stopped.contains(g) || failed.contains(g)
+            });
+            if verdicts != known {
+                self.journal.replace(&returned_path(pool), &verdicts)?;
+                known.clone_from(&verdicts);
+            }
+            losses().entry(pool.to_owned()).or_default().compared = true;
+        }
         {
             let mut losses = losses();
             let loss = losses.entry(pool.to_owned()).or_default();
-            // Something else may have been in the way before the last start.
-            if !back.is_empty() && !std::mem::replace(&mut loss.compared, true) && !copies {
-                verdicts.retain(|g, why| {
-                    *why != Returned::Different || stopped.contains(g) || failed.contains(g)
-                });
-            }
             if loss.back != back {
                 loss.back.clone_from(&back);
                 writers::settled(key.clone(), false);
@@ -2311,31 +2432,67 @@ impl Store {
             .cloned()
             .collect();
         let compared = !asked.is_empty() && writers::due(&key);
+        let automatic =
+            compared && back == layout.local.missing && self.waits_for_return(pool, &layout)?;
+        if automatic {
+            self.history(pool)
+                .and_then(|h| self.current(&h, layout.members.iter(), true))
+                .inspect_err(|_| writers::settled(key.clone(), true))?;
+        }
         let same = if !compared {
             BTreeSet::new()
         } else {
-            let same = self.compare(pool, &layout, &back, &asked, &mut verdicts);
-            writers::settled(
-                key,
-                !same.as_ref().is_ok_and(|same| {
-                    asked
-                        .iter()
-                        .all(|g| same.contains(g) || verdicts.contains_key(g))
-                }),
-            );
+            let same = self.compare(pool, &layout, &back, &asked, &mut verdicts, automatic);
+            let complete = same.as_ref().is_ok_and(|same| {
+                asked
+                    .iter()
+                    .all(|g| same.contains(g) || verdicts.contains_key(g))
+            });
+            if !automatic || !complete {
+                writers::settled(key.clone(), !complete);
+            }
             same?
         };
+        // Publish Different only after a fresh comparison and any automatic
+        // reread. A failed reread must leave the disk eligible for comparison.
+        if automatic
+            && let Some(disk) = asked.first()
+            && verdicts.get(disk) == Some(&Returned::Different)
+        {
+            let older = only_older()
+                .get(&(pool.to_owned(), disk.clone()))
+                .cloned()
+                .unwrap_or_default();
+            if !older.is_empty()
+                && older.iter().all(|area| {
+                    layout.parity_sets.iter().any(|set| {
+                        set.fs_uuid == *area
+                            && parity::rebuild::safe_to_refill(&self.journal, pool, set)
+                    })
+                })
+            {
+                let result = self.catch_up(pool, &layout, disk);
+                if incident(&self.journal, pool)?.contains(disk) {
+                    only_older().remove(&(pool.to_owned(), disk.clone()));
+                    writers::settled(key, true);
+                    return result;
+                }
+                writers::settled(key, false);
+                returns.push((disk.clone(), now));
+                self.journal.replace(&path, &returns)?;
+                return result;
+            }
+        }
+        if automatic && (!same.is_empty() || !verdicts.is_empty()) {
+            writers::settled(key, false);
+        }
         if verdicts != known {
             self.journal.replace(&returned_path(pool), &verdicts)?;
         }
         if !same.is_empty() {
+            subtract(&self.journal, pool, &same)?;
             returns.extend(same.iter().map(|g| (g.clone(), now)));
             self.journal.replace(&path, &returns)?;
-            let left: Vec<&String> = layout.local.missing.difference(&same).collect();
-            self.journal.replace(
-                &format!("pools/{pool}/loss-epoch"),
-                &(super::nonce()?, left),
-            )?;
             tracing::info!(pool, disks = same.len(), "missing disks are back unchanged");
         }
         let moved = layout.local.missing == back && self.move_newest(pool, &layout, &verdicts)?;
@@ -2426,10 +2583,7 @@ impl Store {
                 open_volumes(j, pool, m, None)?;
             }
         }
-        j.replace(
-            &format!("pools/{pool}/loss-epoch"),
-            &(super::nonce()?, left),
-        )?;
+        subtract(j, pool, disks)?;
         let mut stopped = stopped(j, pool)?;
         stopped.retain(|g| !disks.contains(g));
         stopped_now().retain(|(p, g), _| p != pool || !disks.contains(g));
@@ -2717,6 +2871,7 @@ impl Store {
         back: &BTreeSet<String>,
         asked: &BTreeSet<String>,
         verdicts: &mut BTreeMap<String, Returned>,
+        automatic: bool,
     ) -> Result<BTreeSet<String>> {
         self.journal.still()?;
         let layout = &super::disk_move::spread(self, pool, layout)?;
@@ -2800,8 +2955,17 @@ impl Store {
                     match all_newer_elsewhere(&self.journal, pool, layout, guid) {
                         Ok(homes) => drop(only_older().insert(key, homes)),
                         Err(e) => {
-                            tracing::info!(pool, member = %guid, %e, "it can only be left out");
                             only_older().remove(&key);
+                            if automatic
+                                && matches!(
+                                    e.0,
+                                    "storage-state-unavailable" | "smart-provider-failed"
+                                )
+                            {
+                                tracing::warn!(pool, member = %guid, %e, "cannot yet prove which disk is older");
+                                continue;
+                            }
+                            tracing::info!(pool, member = %guid, %e, "it can only be left out");
                         }
                     }
                     verdicts.insert(guid.clone(), Returned::Different);
@@ -2913,6 +3077,35 @@ pub(super) fn close_volumes(pool: &str, m: &Member) -> Result<()> {
         lvm_on(m, "vgchange", &["-an", &provision::vg(pool, m)])?;
     }
     crypto::discard_stale(m)
+}
+
+#[test]
+fn returning_one_disk_preserves_a_loss_recorded_during_comparison() {
+    let (dir, mut s, pool, layout, disks, _files) = super::tests::setup();
+    super::tests::create(&mut s, &pool, &layout, &disks).unwrap();
+    let first = BTreeSet::from([layout.members[0].records_guid.clone()]);
+    let second = BTreeSet::from([layout.members[1].records_guid.clone()]);
+    record(&s.journal, &pool, &first).unwrap();
+    let comparing = incident(&s.journal, &pool).unwrap();
+    record(&s.journal, &pool, &second).unwrap();
+    subtract(&s.journal, &pool, &comparing).unwrap();
+    drop(s);
+    let reopened = Store::fixture(dir.path(), false).unwrap();
+    assert_eq!(incident(&reopened.journal, &pool).unwrap(), second);
+}
+
+#[test]
+fn taking_back_a_disk_keeps_unrelated_homes_open_during_commit() {
+    use super::tests::{create, setup};
+    let (_dir, mut s, pool, layout, disks, _files) = setup();
+    let first = create(&mut s, &pool, &layout, &disks).unwrap();
+    let pulled = BTreeSet::from([layout.members[1].records_guid.clone()]);
+    s.stop = Some("head");
+    let op = enzimos_server_protocol::SmartOperation::SmartPoolAdjudicate;
+    let decided = s.commit(&pool, Some(&first), op, &first.digest, &layout, &disks);
+    assert!(decided.is_err() && known_layout(&s.journal, &pool).unwrap().is_none());
+    let (lost, found) = still_lost(&s.journal, &pool, &pulled).unwrap();
+    assert!(lost == pulled && found == Some(layout));
 }
 
 #[test]

@@ -1849,11 +1849,11 @@ impl Operation {
             let home = params["homeId"]
                 .as_str()
                 .ok_or_else(|| invalid("missing homeId"))?;
-            let ps = layout
-                .parity_sets
-                .iter()
-                .find(|ps| ps.home_id == home && ps.state == super::records::ParitySetState::Ready)
-                .ok_or_else(|| invalid("unknown or non-ready parity set"))?;
+            let ps = super::pool_check::checkable_set(&layout, home)?;
+            require(
+                ps.state == super::records::ParitySetState::Ready,
+                "unknown or non-ready parity set",
+            )?;
             let dir = super::parity::mount_path(id, home);
             require(
                 super::linux::mounted(&dir, &ps.fs_uuid, 5)?,
@@ -2898,7 +2898,9 @@ impl Operation {
                     job.adjudicate(&s, &base, &layout)?;
                 }
                 let epoch = plan["lossEpoch"].as_str();
-                return Ok(json!(s.decide_without(id, &base, &layout, &digest, epoch)?));
+                return Ok(json!(
+                    s.decide_without(id, &base, &layout, &digest, epoch, true)?
+                ));
             }
             "smart-pool-area-create" | "smart-pool-disk-add" => {
                 let _lease = (self.kind == "smart-pool-disk-add")
@@ -6709,14 +6711,17 @@ fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
             }
         }
     }
+    let mut wait_return = false;
     let mut held = false;
     if let (Some(Waits::Pause), Some((_, layout))) = (&waiting, s.without_missing(id)?) {
+        wait_return = s.waits_for_return(id, &layout)?;
         held = layout.homes().any(|home| {
             layout.home_uses(home, |m| set_aside.contains(m))
                 && super::readiness::program_holds(id, &layout, home)
         });
     }
     let waiting = waiting.map(|w| match w {
+        Waits::Pause if wait_return => json!({"for":"return"}),
         Waits::Pause => json!({"for":"pause","held":held}),
         Waits::OnlyCopy(folders) => json!({"for":"onlyCopy","folders":folders}),
         Waits::Older(folders) => {
@@ -8249,6 +8254,18 @@ fn guidance(v: &Value) -> Value {
                     only_copy.as_str(),
                     connect_first.as_str(),
                     stay_closed.as_str(),
+                )
+            } else if waiting["for"] == "return" && !away {
+                (
+                    "The connected disk hasn't been verified. Its folders are read-only.",
+                    "Check that the original disk is connected and readable. If it can't be used, choose Replace disk.",
+                    "Confirm to leave this disk out permanently. Then add the new disk and repair the folders.",
+                )
+            } else if waiting["for"] == "return" {
+                (
+                    "The folders on the missing disk are read-only.",
+                    "Pool changes are paused until the disk is back. Plug it back in for automatic repair or choose Replace disk.",
+                    "Confirm to leave the missing disk out permanently. Then add the new disk and repair the folders.",
                 )
             } else if waiting["held"] == true {
                 (

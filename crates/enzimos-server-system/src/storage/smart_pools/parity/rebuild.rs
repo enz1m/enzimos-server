@@ -521,6 +521,10 @@ impl Job {
         self.save(j, pool)
     }
     pub(in super::super) fn resume(&mut self, j: &Journal, pool: &str) -> Result<()> {
+        if self.in_place() && self.failed.as_deref() == Some(CUT_OFF) {
+            // Only the owner's explicit Continue can authorize a forced start.
+            self.accept_damage = true;
+        }
         if let Some(home) = &mut self.home
             && home.found
         {
@@ -921,6 +925,12 @@ pub(in super::super) fn overdue(
     Ok(disk)
 }
 
+pub(in super::super) fn safe_to_refill(j: &Journal, pool: &str, set: &ParitySet) -> bool {
+    session::goes_on(j, pool, set)
+        && !session::marked(j, pool, set)
+        && matches!(forced(j, pool, &set.home_id), Ok(false))
+}
+
 /// Fills the part of a disk in these homes again once the pool goes on.
 pub(in super::super) fn fill_again(
     j: &Journal,
@@ -928,14 +938,14 @@ pub(in super::super) fn fill_again(
     disk: &str,
     homes: Vec<String>,
     digest: &str,
+    accept_damage: bool,
 ) -> Result<()> {
     let homes: BTreeSet<String> = homes.into_iter().collect();
     Job {
         source: disk.into(),
         target: disk.into(),
         digest: digest.into(),
-        // Its old part is no choice, so the repair only names such files.
-        accept_damage: true,
+        accept_damage,
         home: None,
         failed: None,
         again: homes.into_iter().collect(),
@@ -1627,6 +1637,7 @@ impl Repair<'_> {
             let uuid = format!("--uuid={}", tier.uuid);
             let mut args = vec!["--assemble", "--run", &tier.md, &uuid];
             if start.force || start.parted {
+                require(job.accept_damage, CUT_OFF)?;
                 args.push("--force");
             }
             args.extend(start.devices.iter().map(String::as_str));
@@ -1687,6 +1698,7 @@ impl Repair<'_> {
         // One of them dropped out while the part was filled. Nothing was saved
         // meanwhile, so it still fits the others, but the part starts again.
         let parted = job.in_place() && counts.len() > 1;
+        require(!parted || job.accept_damage, CUT_OFF)?;
         let added = (job.home.as_ref())
             .and_then(|home| home.slices.get(&tier.index))
             .and_then(|s| s.added.clone());
@@ -2436,11 +2448,12 @@ mod tests {
         let layout = super::super::reshape::tests::fixture(8);
         let set = layout.parity_sets[0].clone();
         let disk = &set.members[0].member_guid;
-        fill_again(&j, "p", disk, vec!["other".into()], "").unwrap();
+        fill_again(&j, "p", disk, vec!["other".into()], "", false).unwrap();
         let job = pending(&j, "p").unwrap().unwrap();
+        assert!(!job.accept_damage);
         assert!(job.unattended() && job.holds("other") && !job.holds(&set.home_id));
         assert!(!blocks(&j, "p", &layout, &set.fs_uuid).unwrap());
-        fill_again(&j, "p", disk, vec![set.home_id.clone()], "").unwrap();
+        fill_again(&j, "p", disk, vec![set.home_id.clone()], "", false).unwrap();
         assert!(blocks(&j, "p", &layout, &set.fs_uuid).unwrap());
         // Until its part is full, the set can't do without the others.
         let mut layout = layout;

@@ -1713,6 +1713,37 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn only_a_disk_dedicated_to_dual_parity_can_wait_for_return() {
+        let mut layout = fixture(8);
+        let id = layout.members[0].records_guid.clone();
+        layout.local.missing.insert(id.clone());
+        assert_eq!(sp::absence::dual_only(&layout), None);
+        layout.parity_sets[0].policy.recipe = Recipe::Parity { p: 2 };
+        assert_eq!(sp::absence::dual_only(&layout), Some(id.as_str()));
+        layout
+            .local
+            .missing
+            .insert(layout.members[1].records_guid.clone());
+        assert_eq!(sp::absence::dual_only(&layout), None);
+        layout.local.missing.remove(&layout.members[1].records_guid);
+        layout.parity_sets.push(fixture(8).parity_sets.remove(0));
+        assert_eq!(sp::absence::dual_only(&layout), None);
+    }
+
+    #[test]
+    fn a_parity_check_waits_only_for_its_own_disks() {
+        let mut layout = fixture(8);
+        let id = layout.parity_sets[0].home_id.clone();
+        layout
+            .local
+            .missing
+            .insert(layout.members[3].records_guid.clone());
+        assert!(sp::pool_check::checkable_set(&layout, &id).is_ok());
+        layout.parity_sets[0].members[0].absent.0 = true;
+        assert!(sp::pool_check::checkable_set(&layout, &id).is_err());
+    }
+
+    #[test]
     fn a_lost_disk_closes_a_home_only_if_saving_is_not_safe_without_it() {
         let mut l = fixture(8);
         let home = l.parity_sets[0].fs_uuid.clone();

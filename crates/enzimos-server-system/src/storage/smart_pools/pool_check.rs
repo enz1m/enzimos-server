@@ -1369,6 +1369,24 @@ fn leave_out_behind(mount: &IntentMount, pool: &str) -> Result<()> {
     Ok(())
 }
 
+/// A full check needs every slot. Refuse before closing shares or starting
+/// a check that would try to read a deliberately absent integrity mapping.
+pub(super) fn checkable_set<'a>(
+    layout: &'a Layout,
+    home_id: &str,
+) -> Result<&'a super::records::ParitySet> {
+    let set = layout
+        .parity_sets
+        .iter()
+        .find(|ps| ps.home_id == home_id)
+        .ok_or_else(|| invalid("unknown parity set"))?;
+    require(
+        set.absent().is_empty() && !layout.home_stored_on(&set.fs_uuid, |m| layout.lost(m)),
+        "A disk is missing. Reconnect or replace it, then check again.",
+    )?;
+    Ok(set)
+}
+
 /// Closes the shares of one parity set before its check. Samba finishes the
 /// writes it already accepted, and they need the store.
 fn close_shares(mount: &IntentMount, id: &str, home_id: &str) -> Result<(Store, Box<Layout>)> {
@@ -1379,11 +1397,7 @@ fn close_shares(mount: &IntentMount, id: &str, home_id: &str) -> Result<(Store, 
             "the server is stopping",
         )?;
         let layout = s.verified_layout(id)?;
-        let set = layout
-            .parity_sets
-            .iter()
-            .find(|ps| ps.home_id == home_id)
-            .ok_or_else(|| invalid("unknown parity set"))?;
+        let set = checkable_set(&layout, home_id)?;
         let writers = super::writers::cohort::Cohort::lookup_home(id, &set.fs_uuid);
         require(
             !writers.as_ref().is_some_and(|c| c.hosts_workloads()),
@@ -1430,11 +1444,7 @@ pub(super) fn begin_in_use(
         "the server is stopping",
     )?;
     let layout = s.verified_layout(id)?;
-    let set = layout
-        .parity_sets
-        .iter()
-        .find(|ps| ps.home_id == home_id)
-        .ok_or_else(|| invalid("unknown parity set"))?;
+    let set = checkable_set(&layout, home_id)?;
     s.check_parity_admitted(id, home_id)?;
     // Damaged files are looked up while nobody saves.
     let ready = !super::parity::rebuild::has_known_damage(&s.journal, id, set)?
@@ -1456,9 +1466,7 @@ pub(super) fn check_parity_set(
         let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
         let layout = s.verified_layout(id)?;
         drop(s);
-        let mut sets = layout.parity_sets.iter();
-        let set = sets.find(|ps| ps.home_id == home_id);
-        let set = set.ok_or_else(|| invalid("unknown parity set"))?;
+        let set = checkable_set(&layout, home_id)?;
         read_newest(mount, id, &layout, set)?;
     }
     let in_use = begin_in_use(mount, id, home_id)?;
