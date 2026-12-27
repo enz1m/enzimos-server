@@ -393,7 +393,7 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
         return Ok(Value::Array(
             inventory(&apps, &vms, &mut req, &mut Vec::new())?
                 .iter()
-                .map(|s| json!({"id":s.id,"path":s.path,"writable":s.writable,"name":s.name,"bytes":size(s)}))
+                .map(|s| json!({"id":s.id,"path":s.path,"writable":s.writable,"name":s.smart.as_ref().map(|f| &f.name).or(s.name.as_ref()),"bytes":size(s)}))
                 .collect(),
         ));
     }

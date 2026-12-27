@@ -11,7 +11,7 @@
 
   const label = (source: Source) =>
     source.id.startsWith("smart:")
-      ? `Smart · ${source.path}`
+      ? `Smart · ${sources.some((s) => s !== source && s.name === source.name) ? source.path : name(source)}`
       : source.id
           .replace("share:", t("ui-cloud-share-prefix") + " · ")
           .replace("folder:", t("ui-cloud-folder-prefix") + " · ")
