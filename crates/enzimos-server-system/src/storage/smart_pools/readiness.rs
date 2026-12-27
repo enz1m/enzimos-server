@@ -2583,6 +2583,7 @@ pub(super) fn catch_up_writers(tip: &Revision, layout: &Layout) -> Result<()> {
         cohorts.iter().all(|c| c.recorded_in(layout)),
         "writer epoch changed",
     )?;
+    let mut lost = Vec::new();
     {
         let _lock = runtime()?;
         let mut updates = Vec::new();
@@ -2591,12 +2592,21 @@ pub(super) fn catch_up_writers(tip: &Revision, layout: &Layout) -> Result<()> {
             if !is_writer_binding_for_pool(&b, &tip.pool) || b.generation == tip.generation {
                 continue;
             }
-            b.verify(&id)?;
+            if let Err(e) = b.verify(&id) {
+                // The others must not wait for a folder that can't be saved to.
+                tracing::warn!(pool = %tip.pool, folder = %id, %e, "folder closed until its storage is back");
+                mark_closing(&id)?;
+                lost.push(id);
+                continue;
+            }
             require(b.generation < tip.generation, "live folder changed")?;
             let folder = current(&b, layout)?;
             updates.push((id, b, folder));
         }
         store_writers(updates, tip.generation)?;
+    }
+    for id in &lost {
+        cohorts.iter().for_each(|c| c.unprepare_folder(id));
     }
     refresh_history();
     Cohort::advance_pool_heads(&tip.pool, tip);

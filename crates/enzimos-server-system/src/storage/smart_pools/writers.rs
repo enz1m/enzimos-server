@@ -1524,6 +1524,13 @@ impl Store {
             }
         }
         let (revision, layout) = self.ready(pool)?;
+        if cohort::Cohort::lookup_all(pool)
+            .iter()
+            .any(|c| c.head().is_ok_and(|head| head != revision))
+            && let Err(e) = super::readiness::catch_up_writers(&revision, &layout)
+        {
+            tracing::warn!(pool, %e, "open folders not moved to the latest record");
+        }
         if !super::readiness::editing_available()
             || super::pool_held(pool)
             || (!layout.unverified_homes().is_empty() && !self.in_use(pool)?)
