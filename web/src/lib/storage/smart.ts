@@ -424,6 +424,8 @@ export type Pool = {
     unused?: boolean;
   };
   recordState: string;
+  needsDiskKey?: boolean;
+  /** Set while an encrypted pool is locked. */
   name?: string;
   canAbortCacheReplacement?: boolean;
   reshape?: { canCancel: boolean };

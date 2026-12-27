@@ -1111,8 +1111,9 @@ pub(super) fn allocation(kind: &str, res: &Value) -> Result<(SmartOperation, Ste
         ))
     }
 }
+type Permission<'a> = (&'a StateFiles, &'a Value, Option<super::crypto::Enrollment>);
 struct Allocation<'a> {
-    permission: Option<(&'a StateFiles, &'a Value)>,
+    permission: Option<Permission<'a>>,
     verified: bool,
 }
 fn enrolled(pool: &str, m: &Member) -> Result<Member> {
@@ -1161,7 +1162,7 @@ impl Provider for Allocation<'_> {
                 self.verified = true;
             }
             Step::NewDisk { member } => {
-                let (state, plan) = self
+                let (state, plan, keys) = self
                     .permission
                     .take()
                     .ok_or_else(|| invalid("erase cannot be retried"))?;
@@ -1170,17 +1171,7 @@ impl Provider for Allocation<'_> {
                     m.luks.is_some() == j.layout.members[0].luks.is_some(),
                     "incoming disk protection changed",
                 )?;
-                let keys = m
-                    .luks
-                    .is_some()
-                    .then(|| {
-                        super::crypto::Enrollment::existing(
-                            &store.journal,
-                            &j.pool,
-                            &j.layout.members,
-                        )
-                    })
-                    .transpose()?;
+                require(m.luks.is_some() == keys.is_some(), "disk key missing")?;
                 let sector = command("blockdev", &["--getss", &m.disk.by_id])?
                     .trim()
                     .parse()
@@ -1291,7 +1282,7 @@ impl Store {
     pub(super) fn run_allocation(
         &mut self,
         j: &Job,
-        permission: Option<(&StateFiles, &Value)>,
+        permission: Option<Permission<'_>>,
     ) -> Result<()> {
         require(
             matches!(self.reconcile(&j.pool)?,super::Assembly::Fenced(ref id) if id==&j.id),

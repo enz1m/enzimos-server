@@ -225,6 +225,8 @@
   );
   // These ask for the password instead of the name.
   const asksPassword = kind === "destroy" || kind === "purge" || kind === "discard-fast";
+  let diskKey = $state("");
+  const needsDiskKey = $derived(kind === "add" && current?.needsDiskKey);
   let password = $state("");
   const required = $derived(
     asksPassword || goBack
@@ -497,7 +499,7 @@
   }
   let acceptedFor = $state("");
   const warning = $derived((planned?.op.plan as {vmPoolWarning?: string} | undefined)?.vmPoolWarning);
-  const agreed = $derived((!warning || acceptedFor === planned?.op.id) && (planned?.op.needsPassword ? !!password : agree));
+  const agreed = $derived((!needsDiskKey || !!diskKey.trim()) && (!warning || acceptedFor === planned?.op.id) && (planned?.op.needsPassword ? !!password : agree));
   async function run() {
     if (!planned || !agreed || busy || invalid || submitted || !available) return;
     busy = true;
@@ -512,6 +514,18 @@
       }
       ensure(available && !invalid && request && same(req, request));
       review(op, req, p, disks, accounts);
+      if (needsDiskKey && p) {
+        if (!diskKey.trim()) return;
+        try {
+          await api.unlockSmartPool(p.pool, diskKey.trim());
+        } catch (e) {
+          error = describe(e);
+          return;
+        } finally {
+          diskKey = "";
+        }
+        ensure(available && !invalid && request && same(req, request));
+      }
       remember(op.id, preset);
       let refused: unknown;
       const reply = api.submit(op.id, op.planSha256, password || undefined, warning || undefined).catch((e) => (refused = e));
@@ -1033,6 +1047,9 @@
   {#if planned && warning}
     <label class="choice approval"><input type="checkbox" checked={acceptedFor === planned.op.id} onchange={(e) => acceptedFor = e.currentTarget.checked ? planned!.op.id : ""} />{warning}</label>
   {/if}
+  {#if planned && needsDiskKey}
+    <TextField label={t("pool-key-or-passphrase")} type="password" autocomplete="off" bind:value={diskKey} />
+  {/if}
   {#if planned?.op.needsPassword}
     <TextField label={t("server-password")} type="password" autocomplete="current-password" bind:value={password} />
   {:else if planned}
@@ -1049,6 +1066,7 @@
         disabled={busy}
         onclick={() => {
           if (planned && !invalid) {
+            diskKey = "";
             planned = undefined;
             agree = false;
             password = "";

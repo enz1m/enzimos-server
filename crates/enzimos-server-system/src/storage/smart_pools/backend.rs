@@ -2974,8 +2974,14 @@ impl Operation {
                     check_autogrow_safety(&s, &layout)?;
                 }
                 let (op, step) = super::provision::allocation(self.kind, &plan["reservation"])?;
+                // Resolve the short-lived credential before recording any work.
+                let keys = (self.kind == "smart-pool-disk-add" && layout.members[0].luks.is_some())
+                    .then(|| super::crypto::Enrollment::existing(&s.journal, id, &layout.members))
+                    .transpose()?;
                 let j = s.begin_job(&base, &layout, op, &digest, vec![step])?;
-                if let Err(e) = s.run_allocation(&j, Some((&self.state, &plan["reservation"]))) {
+                if let Err(e) =
+                    s.run_allocation(&j, Some((&self.state, &plan["reservation"], keys)))
+                {
                     if self.kind == "smart-pool-area-create" {
                         s.give_up_area(id)?;
                     } else {
@@ -8713,6 +8719,9 @@ impl Query for Status {
                     && head.required.iter().any(|m| m.luks.is_some())
                 {
                     value["encryption"] = super::crypto::status(&s.journal, &id, &head.required)?;
+                    // Ticket expiry is live state and must never change a reviewed plan.
+                    value["needsDiskKey"] =
+                        json!(super::crypto::needs_disk_key(&id, &value["encryption"]));
                     if value["encryption"]["locked"] == true && state == "enrolled" {
                         // Missing/conflicting media or a loss incident needs
                         // owner review even when no mapper survived the reboot.

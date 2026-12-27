@@ -414,6 +414,10 @@ pub(super) fn unlock_found(pool: &str, members: &[Member], secret: &str) -> Resu
     Err(refused)
 }
 
+pub(super) fn needs_disk_key(pool: &str, status: &Value) -> bool {
+    status["tpmAutoUnlock"] == false && entered(pool) != status["generation"].as_u64()
+}
+
 fn entered(pool: &str) -> Option<u64> {
     let tickets = MANUAL.lock().ok()?;
     let t = tickets.get(pool)?;
