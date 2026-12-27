@@ -91,7 +91,8 @@ fn look(mount: &IntentMount, disk: &str) -> Result<()> {
         let name = Path::new(&m.disk.by_id).file_name().unwrap_or_default();
         let done = Path::new(DONE).join(name);
         require(!done.exists(), "it was let go of before")?;
-        can_go(&s, &pool, m)?;
+        require(!Changing::active(&pool), "a job works on this pool")?;
+        can_go(&s, &pool, m, &BTreeSet::new())?;
         std::fs::create_dir_all(DONE).map_err(unavailable)?;
         std::fs::write(&done, "").map_err(unavailable)?;
         if !silent::disconnect(disk, AFTER) {
@@ -134,19 +135,25 @@ fn only_use(disk: &str, m: &Member) -> bool {
     unused && own.is_some_and(|own| own.len() == 2 && own == parts)
 }
 
-/// Fails unless every folder of the pool stays open without this disk.
-fn can_go(s: &Store, pool: &str, disk: &Member) -> Result<()> {
+/// Fails unless every folder of the pool stays open without this disk. The
+/// `closed` homes only wait for a check because of its errors.
+pub(super) fn can_go(
+    s: &Store,
+    pool: &str,
+    disk: &Member,
+    closed: &BTreeSet<String>,
+) -> Result<()> {
     let h = s.history(pool)?;
     let head = h.head.as_ref().ok_or_else(|| invalid("no decision"))?;
     let alone = s.survivable(pool, &h)?
         && !super::pool_shared(pool)
-        && !Changing::active(pool)
         && disk_move::open_job(s, pool)?.is_none()
         && s.fast_mirror_replacement(pool)?.is_none()
         && parity::rebuild::pending(&s.journal, pool)?.is_none();
     require(alone, "a job works on this pool")?;
-    let layout = absence::known_layout(&s.journal, pool)?
+    let mut layout = absence::known_layout(&s.journal, pool)?
         .ok_or_else(|| invalid("the layout of the pool is not known"))?;
+    layout.local.damaged.retain(|home| !closed.contains(home));
     let whole = head.required.iter().all(absence::attached)
         && absence::incident(&s.journal, pool)?.is_empty()
         && layout.local.missing.is_empty();

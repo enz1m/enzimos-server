@@ -486,6 +486,10 @@ impl Operation {
         if self.kind == "smart-pool-job-control" && params["action"] == "forget-unchecked" {
             return Ok(json!({"params":params,"revision":h.tip()}));
         }
+        if self.kind == "smart-pool-job-control" && params["action"] == "leave-disk" {
+            super::failing::may_leave(s, &self.state, id, params)?;
+            return Ok(json!({"params":params,"revision":h.tip()}));
+        }
         if self.kind == "smart-pool-job-control" && params["action"] == "forget-findings" {
             require(
                 super::parity::rebuild::pending(&s.journal, id)?.is_none(),
@@ -2583,7 +2587,7 @@ impl Operation {
         }
         let params = &plan["params"];
         let id = pool(params)?;
-        let _changing = (!self.everyday() && !self.moves_folder())
+        let changing = (!self.everyday() && !self.moves_folder())
             .then(|| super::silent_disk::Changing::begin(id));
         let current = self.review(&s, params)?;
         let mut reviewed = plan.clone();
@@ -2718,6 +2722,15 @@ impl Operation {
                     .ok_or_else(|| invalid("no pending disk repair"))?
                     .resume(&s.journal, id)?;
                 super::parity::rebuild::spawn(&self.mount, id)?;
+                return Ok(json!({"pool":id}));
+            }
+            if params["action"] == "leave-disk" {
+                // The disk can keep this waiting, and nothing else may wait.
+                drop(s);
+                drop(priority);
+                drop(changing);
+                let param = |k: &str| params[k].as_str().unwrap_or_default();
+                super::failing::leave(&self.mount, id, param("member"), param("seq"))?;
                 return Ok(json!({"pool":id}));
             }
             if params["action"] == "open-older-copy" {
@@ -7584,6 +7597,12 @@ fn guidance(v: &Value) -> Value {
         let (action, reason, prerequisite, effect) = reshape_guidance(&v["reshape"]);
         return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":action,"reason":reason,"prerequisite":prerequisite,"effect":effect});
     }
+    if let Some(disk) = v["leaving"]["name"].as_str() {
+        return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":"changing",
+            "reason":format!("The pool is going on without {disk}."),
+            "prerequisite":"The server saves once more to the other disks first and then goes on by itself. This can take a few minutes while the disk doesn't answer. Leave it connected until then. Other pools work as usual.",
+            "effect":"The server goes on by itself."});
+    }
     if v["rebuild"].is_object() {
         let (action, reason, prerequisite, effect) = rebuild_guidance(&v["rebuild"]);
         return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":action,"reason":reason,"prerequisite":prerequisite,"effect":effect});
@@ -7984,6 +8003,12 @@ fn guidance(v: &Value) -> Value {
                     reconnect_first.as_str(),
                     "Continue without it only if the disk is broken. These folders can then only be read until a new disk is in and the repair has finished, so connect the new disk first. Some files may be damaged, also older ones. The repair names them.",
                 )
+            } else if waiting["for"] == "unfinished" && !behind.is_empty() && !away && stopped {
+                (
+                    stopped_working.as_str(),
+                    "Another repair or check has to finish first. Then the pool goes on without this disk by itself.",
+                    "Or continue without it now. It is then never used again as it is.",
+                )
             } else if !behind.is_empty() && !away && stopped {
                 (
                     stopped_working.as_str(),
@@ -8343,10 +8368,13 @@ static ANSWERS: std::sync::Mutex<BTreeMap<String, Answer>> = std::sync::Mutex::n
 /// figures such as free space can differ, and those may be a little old.
 fn answered(pool: &str) -> Option<Value> {
     let answers = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
+    let leaving = super::failing::leaving(pool).is_some();
     answers
         .get(pool)
-        .filter(|(then, at, _)| {
-            *then == basis() && at.elapsed() < std::time::Duration::from_secs(15)
+        .filter(|(then, at, value)| {
+            value["leaving"].is_object() == leaving
+                && *then == basis()
+                && at.elapsed() < std::time::Duration::from_secs(15)
         })
         .map(|(_, _, value)| value.clone())
 }
@@ -8487,6 +8515,18 @@ impl Query for Status {
                     value["inventory"] = inventory(&s, &id, &layout, revision)?;
                     if let Some(found) = super::pool_check::findings(&s.journal, &id, &layout)? {
                         value["checkFindings"] = found;
+                    }
+                    let leaving = super::failing::leaving(&id);
+                    let mut known = layout.members.iter().chain(&layout.retired);
+                    if let Some(m) = known.find(|m| Some(&m.records_guid) == leaving.as_ref()) {
+                        value["leaving"] = json!({"member":m.records_guid,"name":disk_name(m)});
+                    }
+                    match super::failing::offer(&s, &self.1, &id) {
+                        Ok(Some(offer)) => value["leaveDisk"] = offer,
+                        Ok(None) => {}
+                        Err(e) => {
+                            tracing::warn!(pool = %id, %e, "a failing disk was not looked at")
+                        }
                     }
                     value["damagedFolders"] = json!(super::pool_check::damaged_folders(
                         &s.journal, &id, &layout

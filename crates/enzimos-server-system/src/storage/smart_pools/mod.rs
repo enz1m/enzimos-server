@@ -21,6 +21,7 @@ mod damage;
 mod discard;
 mod disk_move;
 mod expand;
+mod failing;
 pub(crate) use expand::refresh_growth;
 mod first_pass;
 mod folders;
@@ -185,9 +186,18 @@ pub(super) fn pool_checking(pool: &str) -> bool {
         )
 }
 
-/// An operation prepares this pool's disks for hours. Other changes go on.
+/// Only a check of its files has this pool.
+pub(super) fn pool_reading(pool: &str) -> bool {
+    pool_owners().lock().is_ok_and(|map| {
+        map.get(pool)
+            .is_some_and(|(owner, _)| owner == "smart-pool-scrub")
+    })
+}
+
+/// An operation prepares this pool's disks for hours, or waits for a failing
+/// one. Other changes go on.
 pub(crate) fn preparing_disks(pool: &str) -> bool {
-    expand::running(pool) || refilling(pool)
+    expand::running(pool) || refilling(pool) || failing::leaving(pool).is_some()
 }
 
 pub(super) fn refilling(pool: &str) -> bool {

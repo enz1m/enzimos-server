@@ -8,6 +8,7 @@ use super::{Layout, Result, Store, invalid, require, unavailable};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 use std::time::Duration;
 
 /// Giving up on a busy store wastes hours of checking and leaves parity
@@ -16,6 +17,40 @@ pub(super) const STORE_WAIT: Duration = Duration::from_secs(15 * 60);
 
 /// The time until a home is read again whose check did not pass.
 const RETRY: i64 = 24 * 60 * 60;
+
+/// Pools whose check ends because one of their disks leaves.
+static ENDING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+pub(super) struct Ending(String);
+
+impl Ending {
+    pub(super) fn begin(pool: &str) -> Self {
+        let mut all = ENDING.lock().unwrap_or_else(|e| e.into_inner());
+        all.insert(pool.to_owned());
+        Self(pool.to_owned())
+    }
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        let mut all = ENDING.lock().unwrap_or_else(|e| e.into_inner());
+        all.remove(&self.0);
+    }
+}
+
+fn ending(pool: &str) -> bool {
+    let all = ENDING.lock().unwrap_or_else(|e| e.into_inner());
+    all.contains(pool)
+}
+
+fn goes_on(pool: &str) -> Result<()> {
+    require(!ending(pool), "the check ended because a disk leaves")
+}
+
+/// Whether a check only failed because it had to end.
+fn cut_short(pool: &str) -> bool {
+    ending(pool) || super::writers::cohort::ended_by_stop()
+}
 
 /// Runs what is due on every pool. Checks take hours and get their own
 /// threads, so other pools stay maintained.
@@ -267,7 +302,7 @@ fn check_reported(mount: &IntentMount, pool: &str, now: i64) -> Result<()> {
             Some(set) => check_parity_set(mount, pool, &set.home_id, &review, false).map(drop),
             None => Ok(()),
         });
-        if checked.is_err() && super::writers::cohort::ended_by_stop() {
+        if checked.is_err() && cut_short(pool) {
             return checked;
         }
         super::damage::tried(&journal, pool, area, now)?;
@@ -563,7 +598,11 @@ pub(super) fn check_pool(
     let mut problems = BTreeMap::new();
     let reminder = manual_check(pool);
     let result = check_everything(mount, pool, review, by_owner, &mut problems);
-    if (result.is_err() || !problems.is_empty()) && super::writers::cohort::ended_by_stop() {
+    if (result.is_err() || !problems.is_empty()) && cut_short(pool) {
+        require(
+            !ending(pool),
+            "The check ended, so that the pool can go on without a disk.",
+        )?;
         // A stopped check says nothing about the disks.
         return result.and_then(|_| Err(invalid("check interrupted")));
     }
@@ -773,6 +812,7 @@ fn missing_disks_and_mirrors_can_wait_but_damage_fails() {
 /// again. Returns whether everything was read, or the usual check has to follow.
 fn check_damaged(mount: &IntentMount, pool: &str, area: &str, by_owner: bool) -> Result<bool> {
     use super::linux::command;
+    goes_on(pool)?;
     let journal = Journal::pin(mount.clone(), false)?;
     let mirror = {
         let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
@@ -1086,13 +1126,26 @@ fn read_and_repair(
     use super::linux::command;
     let root = super::activation::path(pool, area);
     command("mount", &["-o", "remount,rw", &root])?;
-    let checked = read_area(mount, pool, layout, area, by_owner);
+    let mut areas = layout.areas.iter();
+    let copies = areas.any(|a| a.fs_uuid == area && a.legs.len() > 1);
+    let checked = if copies { takes_writes(&root) } else { Ok(()) }
+        .and_then(|()| read_area(mount, pool, layout, area, by_owner));
     let closed = command("mount", &["-o", "remount,ro", &root]);
     if let Err(e) = &closed {
         tracing::error!(pool, area, %e, "storage still open for writing after its check");
     }
     checked?;
     closed.map(drop)
+}
+
+/// A disk that still loses writes would only fail the check at its end.
+fn takes_writes(root: &str) -> Result<()> {
+    let before = super::writers::recent::errors_of(root)?;
+    super::failing::commit(root)?;
+    require(
+        super::writers::recent::errors_of(root)? == before,
+        "a disk still reports errors",
+    )
 }
 
 fn read_area(
@@ -1102,6 +1155,7 @@ fn read_area(
     area: &str,
     by_owner: bool,
 ) -> Result<()> {
+    goes_on(pool)?;
     let journal = Journal::pin(mount.clone(), false)?;
     let root = super::activation::path(pool, area);
     let devices = layout.areas.iter().find(|a| a.fs_uuid == area);
@@ -1185,6 +1239,7 @@ fn check_fast_mirror(
     layout: &Layout,
     mirror: &super::ssd_tier::FastMirrorRecord,
 ) -> Result<super::writers::recent::ErrorCounts> {
+    goes_on(pool)?;
     let journal = Journal::pin(mount.clone(), false)?;
     super::ssd_tier::check_fast_mirror(pool, mirror, layout, &journal)
 }
@@ -1305,6 +1360,7 @@ pub(super) fn check_parity_set(
     digest: &str,
     after_stop: bool,
 ) -> Result<u64> {
+    goes_on(id)?;
     if super::parity::session::unread(id, home_id) {
         let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
         let layout = s.verified_layout(id)?;

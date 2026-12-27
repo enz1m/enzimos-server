@@ -73,10 +73,7 @@ impl Drop for EarlierReport {
 }
 
 fn plain_report(j: &Journal, pool: &str, area: &str) -> Result<bool> {
-    Ok(reported(j, pool)?.get(area) == Some(&0)
-        && !file_system_errors(j, pool)?.contains(area)
-        && !cache_faults(j, pool)?.contains(area)
-        && !unproven(j, pool, area)?)
+    Ok(reported(j, pool)?.get(area) == Some(&0) && only_disk_errors(j, pool, area)?)
 }
 
 impl EarlierReport {
@@ -233,6 +230,13 @@ pub(super) fn clear(j: &Journal, pool: &str, area: &str) -> Result<()> {
 
 fn unproven(j: &Journal, pool: &str, area: &str) -> Result<bool> {
     Ok(saved::<BTreeSet<String>>(j, &unproven_path(pool))?.contains(area))
+}
+
+/// Whether nothing but errors of its disks keeps this home closed.
+pub(super) fn only_disk_errors(j: &Journal, pool: &str, area: &str) -> Result<bool> {
+    Ok(!file_system_errors(j, pool)?.contains(area)
+        && !cache_faults(j, pool)?.contains(area)
+        && !unproven(j, pool, area)?)
 }
 
 pub(super) fn keep_unchecked(

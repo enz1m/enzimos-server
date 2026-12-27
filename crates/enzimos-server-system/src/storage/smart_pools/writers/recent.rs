@@ -427,6 +427,56 @@ fn read_errors(area: &str) -> Result<ErrorCounts> {
     Ok(counts)
 }
 
+/// The devices that lost writes since the last clean check. The kernel counts
+/// a write once it gave up on it, not one that was only slow.
+pub(in super::super) fn lost_writes(area: &str) -> Result<BTreeSet<u64>> {
+    let settled = SETTLED.lock().map_err(unavailable)?;
+    let known = settled.get(&journal::uuid_bytes(area)?);
+    Ok(lost_since(known, &shown_errors(area)?))
+}
+
+fn lost_since(known: Option<&ErrorCounts>, now: &ErrorCounts) -> BTreeSet<u64> {
+    let before = |id: &u64| known.and_then(|k| k.get(id)).copied().unwrap_or_default();
+    let more = |(id, n): &(&u64, &[u64; 5])| n[0] > before(id)[0] || n[2] > before(id)[2];
+    now.iter().filter(more).map(|(id, _)| *id).collect()
+}
+
+/// Whether all of `devices` are in use and none but `own` has a new error of
+/// any kind.
+pub(in super::super) fn others_clean(
+    area: &str,
+    own: u64,
+    devices: &BTreeSet<u64>,
+) -> Result<bool> {
+    let settled = SETTLED.lock().map_err(unavailable)?;
+    let known = settled.get(&journal::uuid_bytes(area)?);
+    let now = shown_errors(area)?;
+    Ok(now.keys().eq(devices) && same_besides(own, known, &now))
+}
+
+/// The same for a device that left. It isn't shown any more once its home was
+/// opened again without it.
+pub(in super::super) fn rest_clean(area: &str, own: u64, devices: &BTreeSet<u64>) -> Result<bool> {
+    let settled = SETTLED.lock().map_err(unavailable)?;
+    let known = settled.get(&journal::uuid_bytes(area)?);
+    Ok(rest_same(own, devices, known, &shown_errors(area)?))
+}
+
+fn rest_same(
+    own: u64,
+    devices: &BTreeSet<u64>,
+    known: Option<&ErrorCounts>,
+    now: &ErrorCounts,
+) -> bool {
+    let shown = now.keys().filter(|id| **id != own);
+    shown.eq(devices.iter().filter(|id| **id != own)) && same_besides(own, known, now)
+}
+
+fn same_besides(own: u64, known: Option<&ErrorCounts>, now: &ErrorCounts) -> bool {
+    let before = |id: &u64| known.and_then(|k| k.get(id)).copied().unwrap_or_default();
+    now.iter().all(|(id, n)| *id == own || *n == before(id))
+}
+
 fn parse_errors(text: &str) -> Option<[u64; 5]> {
     let mut lines = text.lines();
     let mut errors = [0; 5];
@@ -457,6 +507,36 @@ fn known_damage_hides_no_other_error() {
     let shown = "write_errs 1\nread_errs 2\nflush_errs 3\ncorruption_errs 4\ngeneration_errs 5\n";
     assert_eq!(parse_errors(shown), Some([1, 2, 3, 4, 5]));
     assert_eq!(parse_errors("invalid\n"), None);
+}
+
+#[test]
+fn only_a_disk_that_lost_writes_alone_can_go() {
+    let known = ErrorCounts::from([(1, [4, 0, 0, 0, 0])]);
+    let lost = |now: &ErrorCounts| lost_since(Some(&known), now);
+    let alone = ErrorCounts::from([(1, [4, 0, 0, 0, 0]), (2, [0, 3, 1, 0, 0])]);
+    assert_eq!(lost(&alone), BTreeSet::from([2]));
+    assert!(same_besides(2, Some(&known), &alone));
+    // Failed reads and damaged blocks are not lost writes, but on the other
+    // disk they are a reason to check first.
+    let both = ErrorCounts::from([(1, [4, 1, 0, 0, 0]), (2, [1, 0, 0, 0, 0])]);
+    assert_eq!(lost(&both), BTreeSet::from([2]));
+    assert!(!same_besides(2, Some(&known), &both));
+    let other = ErrorCounts::from([(1, [4, 0, 0, 5, 0]), (2, [0, 9, 0, 9, 0])]);
+    assert!(lost(&other).is_empty());
+}
+
+#[test]
+fn a_device_that_left_may_be_gone_but_no_other() {
+    let known = ErrorCounts::from([(1, [4, 0, 0, 0, 0])]);
+    let clean = |now: &[(u64, [u64; 5])]| {
+        let now = now.iter().copied().collect();
+        rest_same(2, &BTreeSet::from([1, 2, 3]), Some(&known), &now)
+    };
+    let (first, third) = ((1, [4, 0, 0, 0, 0]), (3, [0; 5]));
+    assert!(clean(&[first, third]));
+    assert!(clean(&[first, (2, [9, 0, 0, 0, 0]), third]));
+    assert!(!clean(&[first]) && !clean(&[first, (2, [0; 5])]));
+    assert!(!clean(&[first, (3, [0, 1, 0, 0, 0])]));
 }
 
 /// The mounted filesystem accepts writes and none of the devices it was mounted

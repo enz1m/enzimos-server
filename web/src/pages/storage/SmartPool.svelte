@@ -134,6 +134,7 @@
   const readable = $derived(folders.filter((f) => i?.areas.find((a) => a.id === f.area)?.readable || i?.fastMirrorStatus?.some(m => m.fsUuid === f.area && m.mounted) || i?.paritySetStatus?.some((s) => s.mounted && s.folders?.includes(f.name))).map((f) => f.name));
   const cacheDisks = $derived(new Set(i?.cacheAttachments?.flatMap((a) => a.cacheMembers)));
   const missing = $derived(i?.retired.filter((m) => holdsFiles(i, m.records_guid)) ?? []);
+  const lostSaves = (m: { records_guid: string }) => [pool.leaveDisk?.member, pool.leaving?.member].includes(m.records_guid);
   const memberDisks = $derived<DiskEntry[]>(
     i
       ? [...i.members, ...missing.filter((m) => !i.members.includes(m))].map((m) => {
@@ -142,7 +143,9 @@
           const again = missing.includes(m) && i.members.some((o) => o !== m && (o.disk.id === m.disk.id || o.disk.byId === m.disk.byId));
           const phys = again || lostDuringGrowth.includes(m.records_guid) ? null : memberStorageDisk(m.disk.id, m.disk.byId);
           const flash = cacheDisks.has(m.records_guid) || !!i.fastMirrors?.some((fm) => fm.ssdSide?.includes(m.records_guid));
-          const standing = gone ? "missing" : standingOf(phys?.disk, phys?.silent);
+          const found = gone ? "missing" : standingOf(phys?.disk, phys?.silent);
+          const unsaved = !gone && lostSaves(m);
+          const standing = unsaved && ["good", "unknown"].includes(found) ? "attention" : found;
           return {
             key: m.records_guid,
             diskId: phys?.disk.id,
@@ -151,7 +154,7 @@
             tag: formatDiskSlot(phys?.disk, t) || (standing === "good" ? driveTag(m.disk, i.members.map((other) => other.disk), t) : m.disk.serial),
             sizeBytes: m.disk.sizeBytes,
             look: phys?.disk ?? { rotational: !flash, transport: "" },
-            notes: again ? [t("smart-disk-added-back")] : gone && phys ? [t("ui-smart-pool-retired-data-may-remain")] : phys?.disk.healthNotes,
+            notes: again ? [t("smart-disk-added-back")] : gone && phys ? [t("ui-smart-pool-retired-data-may-remain")] : [...(unsaved ? [t("smart-disk-lost-saves")] : []), ...(phys?.disk.healthNotes ?? [])],
             temperatureCelsius: gone ? undefined : phys?.disk.temperatureCelsius,
             powerOnHours: phys?.disk.powerOnHours,
             asleep: phys?.disk.asleep,
@@ -1034,6 +1037,25 @@
     disks: diskNames(fm.newerCopy?.disks ?? []),
     target: fm.newerCopy?.copied ?? "",
   });
+  let leaveOpen = $state(false);
+  async function leaveDisk() {
+    const leaving = pool.leaveDisk;
+    if (!enabled || layoutSubmitting || !leaving) return;
+    layoutSubmitting = true;
+    try {
+      await runReviewedOp(
+        "smart-pool-job-control",
+        { pool: pool.pool, action: "leave-disk", member: leaving.member, seq: leaving.seq },
+        (msg) => (poolNotice = msg),
+        600_000,
+      );
+      poolNotice = "";
+    } catch (e) {
+      trouble(e);
+    } finally {
+      layoutSubmitting = false;
+    }
+  }
   let newerMirror = $state<FastMirrorStatus>();
   let newerOpen = $state(false);
   async function handleNewerFiles(fm: FastMirrorStatus, action: "copy-newer-files" | "release-newer-files") {
@@ -1423,6 +1445,19 @@
         </div>
       </div>
     {/if}
+    {#if pool.leaveDisk}
+      {@const { name, needed, cache } = pool.leaveDisk}
+      <div class="callout warning">
+        <Icon name="triangle-alert" size={16} />
+        <div class="callout-body">
+          <strong>{t("smart-leave-title", { disk: name })}</strong>
+          <span>{t(needed.length ? "smart-leave-needed" : cache ? "smart-leave-cache" : "smart-leave-body", { folders: needed.map((f) => (f.deleted ? `${f.name} (${t("ui-smart-pool-recently-deleted-and-old-copies")})` : f.name)).join(", ") })}</span>
+        </div>
+        {#if !needed.length && !cache && pool.leaveDisk.seq}
+          <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => (leaveOpen = true)}>{t("smart-leave")}</Button>
+        {/if}
+      </div>
+    {/if}
     {#if diskErrors}
       <div class="callout warning">
         <Icon name="triangle-alert" size={16} />
@@ -1796,6 +1831,8 @@
                 <Badge tone="warning">{t("import-missing")}</Badge>
               {:else if i.retired.includes(m)}
                 <Badge tone="warning">{t(missing.includes(m) ? "import-missing" : "smart-retired")}</Badge>
+              {:else if lostSaves(m)}
+                <Badge tone="warning">{t("smart-disk-lost-saves")}</Badge>
               {:else if phys}
                 <Badge tone={diskState(phys).tone}>{diskState(phys).label}</Badge>
               {/if}
@@ -2076,6 +2113,24 @@
   {/if}
   <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => { newerMirror = fm; newerOpen = true; }}>{t("smart-newer-release")}</Button>
 {/snippet}
+{#if pool.leaveDisk}
+  {@const { name, vms, apps } = pool.leaveDisk}
+  <Dialog bind:open={leaveOpen} title={t("smart-leave-confirm", { disk: name })}>
+    <p>{t("smart-leave-effect")}</p>
+    <p>{t("smart-leave-risk")}</p>
+    {#if vms.length + apps.length}<p>{t("smart-leave-stops", { names: [...vms, ...apps].join(", ") })}</p>{/if}
+    {#snippet actions()}
+      <Button autofocus onclick={() => (leaveOpen = false)}>{t("cancel")}</Button>
+      <Button
+        variant="destructive"
+        onclick={() => {
+          leaveOpen = false;
+          void leaveDisk();
+        }}
+      >{t("smart-leave")}</Button>
+    {/snippet}
+  </Dialog>
+{/if}
 {#if newerMirror}
   {@const mirror = newerMirror}
   <Dialog bind:open={newerOpen} title={t("smart-newer-release-confirm", newerText(mirror))}>

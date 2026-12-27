@@ -1,9 +1,9 @@
 use super::*;
-use crate::storage::smart_pools::absence;
 use crate::storage::smart_pools::app_folders::Still;
 use crate::storage::smart_pools::journal::{IntentMount, Journal};
 use crate::storage::smart_pools::media;
 use crate::storage::smart_pools::ssd_tier;
+use crate::storage::smart_pools::{absence, failing};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, TryLockError};
 
@@ -554,6 +554,12 @@ impl State {
         self.admitted.as_ref().is_some_and(|s| {
             s.open && s.proves(set) && read(j, pool, &set.home_id).is_ok_and(|record| record == *s)
         })
+    }
+
+    /// Whether this is the open set, and it would leave with a proof.
+    fn can_leave(&self, j: &Journal, pool: &str, set: &ParitySet) -> bool {
+        let same = self.set.as_ref().is_some_and(|s| s.fs_uuid == set.fs_uuid);
+        same && self.monitoring && self.admitted(j, pool, set) && self.healthy(pool, set).is_ok()
     }
 
     /// Whether the set is closed in the middle of a switch. An incident would
@@ -2433,11 +2439,30 @@ pub(in super::super) fn observe_loss(
     } else {
         dropped.append(&mut out);
     }
+    // The owner decided to go on without it.
+    let failing = failing::asked(pool).filter(|disk| {
+        let layout = absence::known_layout(j, pool).unwrap_or_default();
+        let sets = layout.iter().flat_map(|l| &l.parity_sets);
+        let mut sets = sets.filter(|set| set.has_member(disk));
+        let others = guards.iter().filter_map(|s| Some(&s.dropped.as_ref()?.0));
+        let free = (others.chain(&dropped).chain(&waiting)).all(|other| other == disk)
+            && !super::super::jobs::any_open(j, pool).unwrap_or(true)
+            && sets.all(|set| guards.iter().any(|s| s.can_leave(j, pool, set)));
+        if !free {
+            failing::refuse(pool);
+        }
+        free
+    });
+    dropped.extend(failing.clone());
     if !dropped.is_empty() {
         let all = dropped.iter().chain(&lost).cloned().collect();
         let leaves = absence::can_leave(j, pool, &all);
         if leaves.as_ref().is_ok_and(|leaves| *leaves) {
-            match absence::note_stopped(j, pool, &dropped) {
+            // First, as a stopped disk alone could be taken back after a restart.
+            let noted = failing
+                .as_ref()
+                .map_or(Ok(()), |disk| failing::note(j, pool, disk));
+            match noted.and_then(|()| absence::note_stopped(j, pool, &dropped)) {
                 Ok(()) => {
                     waiting.retain(|disk| !dropped.contains(disk));
                     lost.extend(dropped);
@@ -2449,6 +2474,7 @@ pub(in super::super) fn observe_loss(
             // decides.
             tracing::warn!(pool, ?dropped, ?leaves, "a stopped disk can't leave yet");
             guards.iter_mut().for_each(|s| s.dropped = None);
+            failing::refuse(pool);
             waiting.retain(|disk| !dropped.contains(disk));
         }
     }

@@ -135,8 +135,8 @@ impl Record {
         )
     }
 
-    /// New room or a new disk is being prepared for this pool. That takes
-    /// hours too and keeps only this pool busy.
+    /// New room or a new disk is being prepared for this pool, or a failing
+    /// disk leaves it. That can take long too and keeps only this pool busy.
     pub(crate) fn is_preparing_disks(&self) -> bool {
         matches!(
             self.operation.as_str(),
@@ -145,6 +145,7 @@ impl Record {
                 | "smart-parity-folder-create"
                 | "smart-parity-set-create"
                 | "smart-fast-mirror-replace"
+                | "smart-pool-job-control"
         ) && self.plan["params"]["pool"]
             .as_str()
             .is_some_and(crate::storage::smart_pools::preparing_disks)

@@ -4556,6 +4556,17 @@ pub(super) fn other_cache_ssd_works(pool: &str, ca: &CacheAttachmentRecord, ssd:
         || broken_cache_ssd(pool, ca) == Some(ssd)
 }
 
+/// Whether this connected SSD can hold saves that the server can't prove to be
+/// on the other one as well. Its mirror proves that only once it left this SSD
+/// out, which it does if the SSD fails or is taken out.
+pub(super) fn holds_cached_saves(
+    ca: &CacheAttachmentRecord,
+    ssd: &str,
+    left_out: Option<&str>,
+) -> bool {
+    ca.cache_members.contains(ssd) && !ca.exclusively_write_through() && left_out != Some(ssd)
+}
+
 /// Whether a cache lost an SSD, by `gone` or by its mirror, and what is left
 /// has every save. Anything unclear counts as no.
 pub(super) fn complete_without(
@@ -9095,6 +9106,25 @@ mod tests {
             lv_tag: "ezca-00000000-000-g7".into(),
             cache_lv_uuids: std::collections::BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn a_connected_cache_ssd_only_goes_if_its_mirror_left_it_out() {
+        let holds = |mode, left_out| {
+            let owned = CacheOwnership::Attached {
+                attachment_generation: 7,
+                mode,
+                exclusively_writethrough: mode == CacheMode::WriteThrough,
+            };
+            let ca = sample_record(mode, owned);
+            let mut ssds = ca.cache_members.iter().map(String::as_str);
+            let (a, b) = (ssds.next().unwrap(), ssds.next().unwrap());
+            let left_out = [None, Some(a), Some(b)][left_out];
+            assert!(!holds_cached_saves(&ca, "another disk", left_out));
+            holds_cached_saves(&ca, a, left_out)
+        };
+        assert!(holds(CacheMode::WriteBack, 0) && holds(CacheMode::WriteBack, 2));
+        assert!(!holds(CacheMode::WriteBack, 1) && !holds(CacheMode::WriteThrough, 0));
     }
 
     #[test]

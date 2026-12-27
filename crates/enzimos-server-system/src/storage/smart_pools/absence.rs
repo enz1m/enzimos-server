@@ -3,8 +3,8 @@
 //! to them until the disk is proven unchanged or the owner continues without it.
 use super::linux::{command, lvm, lvm_on, mounted};
 use super::{
-    Layout, Member, RecordDisk, Result, Revision, Store, activation, crypto, growth, invalid,
-    journal::Journal, parity, provision, readiness, require, unavailable, writers,
+    Layout, Member, RecordDisk, Result, Revision, Store, activation, crypto, failing, growth,
+    invalid, journal::Journal, parity, provision, readiness, require, unavailable, writers,
 };
 use crate::storage::silent::gone;
 use serde::{Deserialize, Serialize};
@@ -1292,10 +1292,11 @@ impl Store {
         };
         let mut missing = incident(&self.journal, pool)?;
         missing.retain(|g| head.required.iter().any(|m| m.records_guid == *g));
+        let failed = failing::left(&self.journal, pool)?;
         let absent: BTreeSet<String> = head
             .required
             .iter()
-            .filter(|m| !attached(m))
+            .filter(|m| !attached(m) || failed.contains(&m.records_guid))
             .map(|m| m.records_guid.clone())
             .collect();
         if !absent.is_empty() {
@@ -1617,7 +1618,8 @@ impl Store {
         let [m] = &missing.iter().collect::<Vec<_>>()[..] else {
             return Ok(None);
         };
-        let known = only_older().contains_key(&(pool.to_owned(), (*m).clone()));
+        let known = only_older().contains_key(&(pool.to_owned(), (*m).clone()))
+            && !failing::left(&self.journal, pool)?.contains(*m);
         Ok((known
             && self.returned(pool)?.get(*m) == Some(&Returned::Different)
             && !self.has_other_job(pool)?)
@@ -1751,6 +1753,7 @@ impl Store {
     /// Once disks have been missing for a while, go on without them wherever
     /// every file is still there. Nobody has to confirm that.
     pub(super) fn go_on(&mut self, pool: &str) -> Result<()> {
+        failing::settle(&self.journal, pool)?;
         let h = self.history(pool)?;
         let Some((_, layout)) = self.without_missing(pool)? else {
             if self.survivable(pool, &h)? {
@@ -1773,13 +1776,14 @@ impl Store {
             return Ok(());
         };
         let lost = self.set_aside(pool)?;
+        let failed = failing::left(&self.journal, pool)?;
         // A disk that is back but was never found to be current may hold older
         // files than one that is still away.
         if !layout.local.missing.is_subset(&lost) {
             return Ok(());
         }
         if lost.is_empty()
-            || !waited(pool, &lost)
+            || !waited(pool, &lost) && !lost.is_subset(&failed)
             || self.waits_for(pool, &layout, &lost)?.is_some()
         {
             return Ok(());
@@ -1795,8 +1799,8 @@ impl Store {
         let stopped = stopped(&self.journal, pool)?;
         let proven = |g: &String| {
             let now = stopped_now();
-            now.get(&(pool.to_owned(), g.clone()))
-                .is_some_and(|s| s.proven)
+            let known = now.get(&(pool.to_owned(), g.clone()));
+            failed.contains(g) || known.is_some_and(|s| s.proven)
         };
         let mut there = layout.members.iter().filter(|m| attached(m));
         if there.any(|m| {
@@ -2210,7 +2214,12 @@ impl Store {
             .filter(|m| layout.local.missing.contains(&m.records_guid) && attached(m))
             .map(|m| m.records_guid.clone())
             .collect();
-        let out: BTreeSet<String> = back.intersection(&stopped).cloned().collect();
+        let failed = failing::left(&self.journal, pool)?;
+        for disk in back.intersection(&failed) {
+            verdicts.insert(disk.clone(), Returned::Different);
+        }
+        let out = back.intersection(&stopped).filter(|g| !failed.contains(*g));
+        let out: BTreeSet<String> = out.cloned().collect();
         if let Some(disk) = out.first() {
             let alone = require(
                 layout.local.missing.len() == 1,
@@ -2276,7 +2285,9 @@ impl Store {
             let loss = losses.entry(pool.to_owned()).or_default();
             // Something else may have been in the way before the last start.
             if !back.is_empty() && !std::mem::replace(&mut loss.compared, true) && !copies {
-                verdicts.retain(|g, why| *why != Returned::Different || stopped.contains(g));
+                verdicts.retain(|g, why| {
+                    *why != Returned::Different || stopped.contains(g) || failed.contains(g)
+                });
             }
             if loss.back != back {
                 loss.back.clone_from(&back);
@@ -2864,6 +2875,18 @@ fn open_volumes(
     Ok(())
 }
 
+/// The folders that nobody can read without this disk, and whether each is
+/// deleted or an old copy.
+pub(super) fn only_copies(layout: &Layout, disk: &str) -> BTreeSet<(String, bool)> {
+    let lost = |m: &str| m == disk || layout.lost(m);
+    let needed =
+        |home: &str| layout.home_uses(home, |m| m == disk) && !layout.home_readable(home, lost);
+    let folders = layout.folders.iter().filter(|f| needed(&f.area));
+    folders
+        .map(|f| (f.name.clone(), f.retained_until.is_some()))
+        .collect()
+}
+
 fn folder_names(layout: &Layout, on: impl Fn(&str) -> bool) -> Vec<String> {
     let folders = layout.folders.iter();
     let names: BTreeSet<&String> = folders.filter(|f| on(&f.area)).map(|f| &f.name).collect();
@@ -2922,4 +2945,21 @@ fn a_disk_with_the_only_copy_of_a_folder_never_leaves_by_itself() {
     l.areas[0].preset = enzimos_server_protocol::SmartPreset::Fast;
     l.areas[0].legs.pop();
     assert!(can(&l, &ids[1]) && !can(&l, &ids[0]));
+}
+
+#[test]
+fn a_disk_the_owner_had_leave_is_never_offered_again() {
+    use super::tests::{create, setup};
+    let (_dir, mut s, pool, l, d, _files) = setup();
+    create(&mut s, &pool, &l, &d).unwrap();
+    let disk = l.members[1].records_guid.clone();
+    record(&s.journal, &pool, &BTreeSet::from([disk.clone()])).unwrap();
+    let returned = BTreeMap::from([(disk.clone(), Returned::Different)]);
+    s.journal.replace(&returned_path(&pool), &returned).unwrap();
+    only_older().insert((pool.clone(), disk.clone()), BTreeSet::new());
+    assert_eq!(s.usable_again(&pool).unwrap(), Some(disk.clone()));
+    let failed = BTreeMap::from([(disk, BTreeSet::<String>::new())]);
+    let path = format!("pools/{pool}/failed-disks");
+    s.journal.replace(&path, &failed).unwrap();
+    assert_eq!(s.usable_again(&pool).unwrap(), None);
 }

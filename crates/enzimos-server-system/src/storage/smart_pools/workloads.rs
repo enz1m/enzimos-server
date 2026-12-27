@@ -372,6 +372,41 @@ pub(super) fn review_vms(
     }
     Ok(())
 }
+/// The VMs and apps that stop when a disk leaves, because it closes their home
+/// or a folder they use for a moment.
+pub(super) fn on_disk(
+    state: &StateFiles,
+    pool: &str,
+    l: &Layout,
+    disk: &str,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (mut vms, mut apps) = (BTreeSet::new(), BTreeSet::new());
+    let installed = crate::apps::Apps::system(state.clone());
+    let closed = |area: &str| l.local.damaged.contains(area);
+    for area in l
+        .homes()
+        .filter(|area| !closed(area) && l.home_uses(area, |m| m == disk))
+    {
+        let folders: Vec<&str> = (l.folders.iter())
+            .filter(|f| f.area == area && f.retained_until.is_none())
+            .map(|f| f.id.as_str())
+            .collect();
+        apps.extend(installed.using_folders(&folders));
+        if !Cohort::lookup_home(pool, area).is_some_and(|c| c.hosts_workloads()) {
+            continue;
+        }
+        let own = alias(pool, area);
+        let here = installed.installed().into_iter().map(|(app, _)| app);
+        apps.extend(here.filter(|app| app.pool == own).map(|app| app.name));
+        let root = writers::home_mount_path(pool, l, area).map(|r| Path::new(&r).join(WORKLOADS));
+        let found = root.and_then(|root| on_pool::in_folder(&root));
+        let found = found.map(|found| found.vms).unwrap_or_default();
+        let runs = |vm: &String| crate::vms::guard::require_stopped(vm).is_err();
+        vms.extend(found.into_iter().filter(runs));
+    }
+    (vms, apps)
+}
+
 /// Frees the names of the VMs of a pool that was deleted.
 pub(super) fn forget_vms(state: &StateFiles, pool: &str, l: &Layout) {
     let mirrors = l.fast_mirrors.iter().map(|m| &m.fs_uuid);
