@@ -2777,7 +2777,11 @@ impl Operation {
                         c.close_admission()?,
                         "Someone is still saving files. Wait a moment and try again.",
                     )?;
-                    s.close_home_folders(id, area)?;
+                    s.close_folders(id, || super::readiness::stop_replacing(id, &layout, area))?;
+                    require(
+                        !super::pool_busy_for_others(id),
+                        super::writers::CHANGED_MEANWHILE,
+                    )?;
                     c.retire_scope(&mut s, true)?;
                 }
             }

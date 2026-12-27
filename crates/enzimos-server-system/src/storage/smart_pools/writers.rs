@@ -818,7 +818,7 @@ impl Store {
         for folder in layout.folders.iter().filter(|f| f.area == area) {
             require(
                 super::linux::inactive(&folder.id)?,
-                "folder in retiring home still published",
+                "Someone is still saving files. Wait a moment and try again.",
             )?;
         }
         let root = home_mount_path(&base.pool, &layout, area)?;

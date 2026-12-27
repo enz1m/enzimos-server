@@ -854,6 +854,26 @@ pub(super) fn stop_area_folders(pool: &str, area: &str) -> Result<()> {
     result
 }
 
+// A share can lose its .closing marker before its systemd unit stops.
+// Finish that withdrawal for the reviewed home only, outside the Store lock.
+pub(super) fn stop_replacing(pool: &str, layout: &Layout, area: &str) -> Result<()> {
+    stop_area_folders(pool, area)?;
+    for f in undeleted(layout).filter(|f| f.area == area) {
+        if !super::linux::inactive(&f.id)? {
+            let b = read(&f.id)?;
+            b.validate(&f.id)?;
+            require(
+                b.pool_id == pool && b.folder.area == area,
+                "binding changed",
+            )?;
+            withdraw(&f.id)?;
+            command("systemctl", &["stop", &unit(&f.id)])?;
+            require(!published(&f.id)?, STILL_SHARED)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn stop_pool(pool: &str) -> Result<()> {
     let ids = {
         let _lock = runtime()?;
