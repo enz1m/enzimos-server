@@ -455,6 +455,7 @@ mod tests {
             plain_url: None,
             needs_https: None,
             dataset: format!("tank/app-{id}"),
+            pool_destroyed: None,
             gpu: false,
             coral: None,
             lan_address: None,

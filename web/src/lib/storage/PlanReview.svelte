@@ -386,7 +386,9 @@
   {#if typeof plan.keeps === "string"}
     <p class="note safe"><Icon name="shield" size={16} /><span>{t("plan-keeps-files")}</span></p>
   {/if}
-  {#if plan.keepData === false}
+  {#if plan.removeLocalOnly === true}
+    <p class="note"><Icon name="info" size={16} /><span>{t("plan-app-remove-local")}</span></p>
+  {:else if plan.keepData === false}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-app-delete-data", { dataset: datasetName(String(plan.dataset ?? "")) })}</span></p>
   {:else if plan.keepData === true}
     <p class="note safe"><Icon name="shield" size={16} /><span>{t("plan-app-keep-data", { dataset: datasetName(String(plan.dataset ?? "")) })}</span></p>

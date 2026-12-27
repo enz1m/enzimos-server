@@ -1155,6 +1155,7 @@ plan-app-host-network = Ia menggunakan jaringan server secara langsung. Alasan y
 plan-app-expansions = Versi baru juga diperbolehkan untuk:
 plan-app-migrations = Pembaruan ini dapat mengubah database aplikasi. Datanya diambil terlebih dahulu.
 plan-app-own-image = Aplikasi tetap memakai image pilihan Anda: { $image }. Pilih yang lebih baru di pengaturannya.
+plan-app-remove-local = Ini menghapus aplikasi dari server ini. Berkas pada disk dari pool yang sudah dihancurkan dibiarkan apa adanya.
 plan-app-delete-data = Datanya di { $dataset } dihapus, beserta snapshot-nya.
 plan-app-keep-data = Datanya di { $dataset } disimpan.
 plan-step-app-dataset = Buat foldernya

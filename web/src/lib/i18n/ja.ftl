@@ -1155,6 +1155,7 @@ plan-app-host-network = サーバーのネットワークを直接使用しま�
 plan-app-expansions = 新しいバージョンでは次のことも許可されます。
 plan-app-migrations = この更新により、アプリのデータベースが変更される可能性があります。そのデータは最初にスナップショットを作成されます。
 plan-app-own-image = アプリは選択したイメージ（{ $image }）を使い続けます。新しいものはアプリの設定で選べます。
+plan-app-remove-local = このサーバーからアプリを削除します。破棄されたプールのディスク上にあるファイルには変更を加えません。
 plan-app-delete-data = { $dataset } 内のデータはスナップショットとともに削除されます。
 plan-app-keep-data = { $dataset } 内のデータは保持されます。
 plan-step-app-dataset = フォルダーを作成する

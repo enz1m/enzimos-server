@@ -1052,6 +1052,9 @@ impl Query for AppsQuery {
         let catalogue = catalogue.unwrap_or_default();
         let entries = &catalogue.apps;
         let installs = apps.installed();
+        let destroyed = crate::storage::smart_pools::workloads::destroyed_homes(
+            installs.iter().map(|(app, _)| app.pool.as_str()),
+        );
         let inventory = if params["dashboard"] == true && installs.len() > 1 {
             runtime::Inventory::load()
         } else {
@@ -1097,6 +1100,7 @@ impl Query for AppsQuery {
                     },
                     needs_https: enzimos_server_apps::needs_https(&app.id).then_some(true),
                     dataset: installed.dataset.clone(),
+                    pool_destroyed: Some(destroyed.contains(&installed.pool)),
                     gpu: installed.gpu,
                     coral: installed.coral.then_some(true),
                     lan_address: installed.lan_address.clone(),
@@ -3445,12 +3449,63 @@ fn stop_and_forget_images(apps: &Apps, id: &str) -> Result<(), Refusal> {
 /// forgets it. Its data is left to the caller.
 pub fn uninstall(apps: &Apps, id: &str) -> Result<(), Refusal> {
     stop_and_forget_images(apps, id)?;
+    forget_installation(apps, id)
+}
+
+fn forget_installation(apps: &Apps, id: &str) -> Result<(), Refusal> {
     backup::Moving::forget(apps, id)?;
     std::fs::remove_dir_all(apps.dir(id))
         .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
     backup::forget(apps, &format!("app:{id}"));
     sync_firewall(apps);
     Ok(())
+}
+
+pub(crate) fn docker_home(root: &str) -> Option<&str> {
+    root.strip_prefix(POOL_ROOT)?
+        .strip_prefix('/')?
+        .strip_suffix("/docker")
+}
+
+// If the destroyed home held Docker itself, its containers are inaccessible
+// with that engine. Retire the local configuration so installs can start again.
+fn no_docker_after_destroy() -> Result<bool, Refusal> {
+    let root = Apps::docker_root();
+    if root
+        .as_deref()
+        .and_then(docker_home)
+        .is_some_and(crate::storage::smart_pools::workloads::destroyed_home)
+    {
+        crate::storage::run(
+            "docker-unavailable",
+            "systemctl",
+            &["disable", "--now", "docker.service", "docker.socket"],
+        )?;
+        match std::fs::remove_file(DOCKER_CONFIG) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(Refusal("state-write-failed", e.to_string())),
+        }
+    }
+    if Path::new(DOCKER_CONFIG).exists() {
+        return Ok(false);
+    }
+    // A stopped socket unit can leave its socket file behind.
+    let states = try_run(
+        "systemctl",
+        &[
+            "show",
+            "--property=ActiveState",
+            "--value",
+            "docker.service",
+            "docker.socket",
+        ],
+    );
+    Ok(states.is_some_and(|states| {
+        let mut states = states.split_whitespace();
+        let stopped = |state| matches!(state, Some("inactive" | "failed"));
+        stopped(states.next()) && stopped(states.next()) && states.next().is_none()
+    }))
 }
 
 /// `app-remove`: `{id, keepData}`.
@@ -3468,13 +3523,21 @@ impl Provider for AppRemove {
             .read(id)
             .ok_or_else(|| Refusal("not-found", format!("{id} is not installed")))?;
         let keep = params["keepData"] != false;
+        let local = crate::storage::smart_pools::workloads::destroyed_home(&installed.pool);
         Ok(json!({
             "id": id,
             "name": installed.name,
-            "keepData": keep,
+            "keepData": (!local).then_some(keep),
+            "removeLocalOnly": local,
             "dataset": installed.dataset,
             "installation": self.0.installation(id),
-            "stepIds": if keep { json!(["app-remove-stop", "app-keep-data"]) } else { json!(["app-remove-stop", "app-delete-data"]) },
+            "stepIds": if local {
+                json!(["app-remove-stop"])
+            } else if keep {
+                json!(["app-remove-stop", "app-keep-data"])
+            } else {
+                json!(["app-remove-stop", "app-delete-data"])
+            },
         }))
     }
 
@@ -3495,6 +3558,22 @@ impl Provider for AppRemove {
                         "plan-stale",
                         "the app was moved or installed again since the review".into(),
                     ));
+                }
+                let local = crate::storage::smart_pools::workloads::destroyed_home(&installed.pool);
+                if local != (plan["removeLocalOnly"] == true) {
+                    return Err(Refusal("plan-stale", "Review the app removal again".into()));
+                }
+                if local {
+                    progress("app-remove-stop");
+                    if !no_docker_after_destroy()? {
+                        runtime::compose(
+                            &id,
+                            &apps.compose_file(&id),
+                            &["down", "--remove-orphans"],
+                        )?;
+                    }
+                    forget_installation(&apps, &id)?;
+                    return Ok(json!({ "removed": id, "removeLocalOnly": true }));
                 }
                 if plan["keepData"] != false
                     && (crate::storage::smart_pools::workloads::is_alias(&installed.pool)
@@ -3524,11 +3603,7 @@ impl Provider for AppRemove {
                     progress("app-delete-data");
                     delete_data(&apps, &installed)?;
                 }
-                backup::Moving::forget(&apps, &id)?;
-                std::fs::remove_dir_all(apps.dir(&id))
-                    .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
-                backup::forget(&apps, &format!("app:{id}"));
-                sync_firewall(&apps);
+                forget_installation(&apps, &id)?;
                 Ok(json!({ "removed": id, "dataKept": plan["keepData"] != false }))
             })
             .await

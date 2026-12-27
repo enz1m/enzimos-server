@@ -195,7 +195,7 @@ impl Apps {
             let Ok(_turn) = super::backup::CHANGE.try_lock() else {
                 return;
             };
-            if !self.known(id) || self.stopped(id) {
+            if !self.known(id) || self.stopped(id) || Self::docker_root().is_none() {
                 continue;
             }
             let file = self.compose_file(id);

@@ -1330,6 +1330,7 @@ plan-app-host-network = It uses the server's network directly. Reviewed reason: 
 plan-app-expansions = The new version would also be allowed to:
 plan-app-migrations = This update can change the app's database. Its data is snapshotted first.
 plan-app-own-image = The app keeps the image you chose: { $image }. Choose a newer one in its settings.
+plan-app-remove-local = This app’s pool was destroyed. Only the app is removed from this server.
 plan-app-delete-data = Its data in { $dataset } is deleted, with its snapshots.
 plan-app-keep-data = Its data in { $dataset } is kept.
 plan-step-app-dataset = Create its folder

@@ -259,6 +259,70 @@ pub(crate) fn destroyed(name: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Positive local proof for forgetting an app without opening its data.
+pub(crate) fn destroyed_home(name: &str) -> bool {
+    destroyed_homes([name]).contains(name)
+}
+
+pub(crate) fn destroyed_homes<'a>(names: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
+    let names = names
+        .into_iter()
+        .filter(|name| is_alias(name))
+        .collect::<BTreeSet<_>>();
+    inventory::SMART
+        .get()
+        .filter(|_| !names.is_empty())
+        .and_then(|mount| Store::review(mount.clone()).ok())
+        .and_then(|store| recorded_destroyed_homes(&store, &names).ok())
+        .unwrap_or_default()
+}
+
+fn recorded_destroyed_homes(store: &Store, names: &BTreeSet<&str>) -> Result<BTreeSet<String>> {
+    let mut destroyed = BTreeSet::new();
+    for pool in store.enrolled_pools()? {
+        let Ok(Some(layout)) = super::absence::known_layout(&store.journal, &pool) else {
+            continue;
+        };
+        let matching: Vec<_> = layout
+            .homes()
+            .map(|area| alias(&pool, area))
+            .filter(|home| names.contains(home.as_str()))
+            .collect();
+        if !matching.is_empty() && store.history(&pool).is_ok_and(|h| h.destroyed) {
+            destroyed.extend(matching);
+        }
+    }
+    Ok(destroyed)
+}
+
+#[test]
+fn app_home_needs_a_matching_local_destruction_record() {
+    let (_dir, mut store, pool, mut layout, disks, _) = super::tests::setup();
+    let mut second = layout.areas[0].clone();
+    second.fs_uuid = "20000000-0000-0000-0000-000000000002".into();
+    for (i, device) in second.devices.values_mut().enumerate() {
+        device.uuid = format!("40000000-0000-0000-0000-{i:012x}");
+    }
+    layout.areas.push(second);
+    let revision = super::tests::create(&mut store, &pool, &layout, &disks).unwrap();
+    let app = alias(&pool, &layout.areas[0].fs_uuid);
+    let engine = alias(&pool, &layout.areas[1].fs_uuid);
+    let root = format!("{POOL_ROOT}/{engine}/docker");
+    let docker = crate::apps::docker_home(&root).unwrap();
+    let unknown = alias(&pool, "another home");
+    let names = BTreeSet::from([app.as_str(), docker, unknown.as_str()]);
+    assert_ne!(app, docker);
+    assert!(recorded_destroyed_homes(&store, &names).unwrap().is_empty());
+    store
+        .tombstone(&revision, &records::digest(b"destroy"))
+        .unwrap();
+    assert_eq!(
+        recorded_destroyed_homes(&store, &names).unwrap(),
+        BTreeSet::from([app, engine])
+    );
+    assert_eq!(crate::apps::docker_home("/var/lib/docker"), None);
+}
+
 /// The name of the Smart Pool that has this home, also while its disks are away.
 pub(crate) fn pool_of(name: &str) -> Result<Option<String>> {
     let Some(mount) = inventory::SMART.get() else {

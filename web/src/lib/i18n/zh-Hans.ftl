@@ -1155,6 +1155,7 @@ plan-app-host-network = 它直接使用服务器的网络。审核原因：{ $re
 plan-app-expansions = 新版本还将被允许：
 plan-app-migrations = 此更新可能会更改应用程序的数据库。首先对其数据进行快照。
 plan-app-own-image = 应用会继续使用您选择的镜像：{ $image }。可在其设置中选择更新的镜像。
+plan-app-remove-local = 此操作会从这台服务器移除应用。已销毁的存储池磁盘上的文件不会被改动。
 plan-app-delete-data = { $dataset } 中的数据及其快照将被删除。
 plan-app-keep-data = 其数据保留在 { $dataset } 中。
 plan-step-app-dataset = 创建其文件夹

@@ -176,6 +176,9 @@ pub struct InstalledApp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_https: Option<bool>,
     pub dataset: String,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_destroyed: Option<bool>,
     pub gpu: bool,
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]

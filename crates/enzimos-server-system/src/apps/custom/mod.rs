@@ -622,13 +622,16 @@ fn answer(actor: &str, session: &str, raw: &str) -> Result<Value> {
                 .workloads_checked()
                 .map_err(|_| "Storage unavailable")?;
             let closed = crate::resume::closed(&StateFiles::system());
+            let destroyed = crate::storage::smart_pools::workloads::destroyed_homes(
+                db.apps.values().map(|r| r.plan.stack.pool.as_str()),
+            );
             let apps: Vec<_> = db.apps.values().map(|r| {
                 let state = if (r.desired || r.waits) && pool_away(&r.plan, &closed) {
                     json!({"code":"paused"})
                 } else {
                     status::state(&r.status, r.cleanup_pending)
                 };
-                json!({"id":r.plan.id,"revision":r.revision,"plan":visible(&r.plan),"state":state,"desired":r.desired,"snapshot":r.snapshot,"previousDefinition":r.prior.is_some(),"log":r.last_logs.as_deref().map(runtime::last_lines)})
+                json!({"id":r.plan.id,"revision":r.revision,"plan":visible(&r.plan),"state":state,"desired":r.desired,"poolDestroyed":destroyed.contains(&r.plan.stack.pool),"snapshot":r.snapshot,"previousDefinition":r.prior.is_some(),"log":r.last_logs.as_deref().map(runtime::last_lines)})
             }).collect();
             Ok(
                 json!({"apps":apps,"kept":kept::count(&db),"enabled":lock()?.state.enabled(),"pools":storage.pools.iter().filter(|p|p.kind!=enzimos_server_protocol::PoolKind::Array).map(|p|&p.name).collect::<Vec<_>>(),"shares":storage.shares.iter().map(|s|&s.name).collect::<Vec<_>>() }),
@@ -653,7 +656,18 @@ fn answer(actor: &str, session: &str, raw: &str) -> Result<Value> {
             let _work = change_guard()?;
             let mut db = State::read()?;
             let current = checked_record(&db, &req)?;
-            if delete {
+            let pool = &current.plan.stack.pool;
+            let removing = req.action == "custom-remove";
+            let local = removing && crate::storage::smart_pools::workloads::destroyed_home(pool);
+            let _change = local
+                .then(|| {
+                    super::backup::CHANGE
+                        .try_lock()
+                        .map_err(|_| "App change in progress")
+                })
+                .transpose()?;
+            let no_engine = local && super::no_docker_after_destroy().map_err(|e| e.1)?;
+            if delete && !local {
                 // Nothing stops when the data has to stay.
                 runtime::check_delete(current, &db)?;
             }
@@ -665,15 +679,18 @@ fn answer(actor: &str, session: &str, raw: &str) -> Result<Value> {
             stopping.cleanup_pending = true;
             runtime::persist(&lock()?, &db.apps[id])?;
             let old = &db.apps[id];
-            runtime::stop(old)?;
-            if req.action == "custom-remove" {
-                runtime::remove(old, &db, delete)?;
+            if !no_engine {
+                runtime::stop(old)?;
+                if removing {
+                    runtime::remove(old, &db, delete && !local)?;
+                }
             }
             let g = lock()?;
             let mut db = State::read()?;
             checked_record(&db, &req)?;
-            if req.action == "custom-remove" {
+            if removing {
                 if let Some(removed) = db.apps.remove(id)
+                    && !local
                     && !delete
                     && !removed.storage_id.is_empty()
                 {

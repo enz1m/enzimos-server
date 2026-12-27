@@ -1705,10 +1705,14 @@
   ondone={() => onchanged()}
 >
   {#snippet form()}
-    <div class="line">
-      <span>{t("apps-keep-data")}<span class="hint">{t(keepData ? "apps-keep-data-hint" : "plan-app-delete-data", { dataset: selected ? displayDataset(selected.dataset) : "" })}</span></span>
-      <Switch label={t("apps-keep-data")} bind:checked={keepData} />
-    </div>
+    {#if selected?.poolDestroyed}
+      <p class="hint">{t("plan-app-remove-local")}</p>
+    {:else}
+      <div class="line">
+        <span>{t("apps-keep-data")}<span class="hint">{t(keepData ? "apps-keep-data-hint" : "plan-app-delete-data", { dataset: selected ? displayDataset(selected.dataset) : "" })}</span></span>
+        <Switch label={t("apps-keep-data")} bind:checked={keepData} />
+      </div>
+    {/if}
   {/snippet}
 </ChangeDialog>
 
@@ -1729,14 +1733,14 @@
   bind:open={removeCustomOpen}
   icon="trash-2"
   title={t("apps-remove-title", { name: customApp?.plan.stack.name ?? "" })}
-  text={t("ui-custom-apps-stop-and-remove-the-containers-and")}
+  text={t(customApp?.poolDestroyed ? "plan-app-remove-local" : "ui-custom-apps-stop-and-remove-the-containers-and")}
   confirm={t("apps-remove")}
   destructive
   busy={changing}
   error={changeError}
   onconfirm={() => changeCustom("remove")}
 >
-  {#if customApp}
+  {#if customApp && !customApp.poolDestroyed}
     <div class="line">
       <span>{t("apps-keep-data")}<span class="hint">{keepCustomData ? t("custom-app-keep-data-hint", { pool: homeLabel(homes, customApp.plan.stack.pool) }) : t("custom-app-delete-data-hint")}</span></span>
       <Switch label={t("apps-keep-data")} bind:checked={keepCustomData} disabled={changing} />
