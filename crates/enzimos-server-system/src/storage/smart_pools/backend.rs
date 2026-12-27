@@ -2974,7 +2974,11 @@ impl Operation {
                 let (op, step) = super::provision::allocation(self.kind, &plan["reservation"])?;
                 let j = s.begin_job(&base, &layout, op, &digest, vec![step])?;
                 if let Err(e) = s.run_allocation(&j, Some((&self.state, &plan["reservation"]))) {
-                    s.rollback_enrollment(id)?;
+                    if self.kind == "smart-pool-area-create" {
+                        s.give_up_area(id)?;
+                    } else {
+                        s.rollback_enrollment(id)?;
+                    }
                     return Err(e);
                 }
                 s.advance_live(&base)?;

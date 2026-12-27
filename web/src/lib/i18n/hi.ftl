@@ -4105,6 +4105,7 @@ smart-run-scrub = डेटा जाँच चलाएँ
 smart-schedule-open = समय तय करें…
 smart-change-hint = डिस्क जोड़ें, बदलें या हटाएँ, जगह बढ़ाएँ या पूल नष्ट करें
 smart-folder-name-taken = फ़ोल्डर का कोई दूसरा नाम चुनें। यह नाम पहले से इस्तेमाल में है।
+smart-folder-create-failed = फ़ोल्डर नहीं बनाया जा सका।
 smart-area-check = दोबारा कोशिश करने से पहले नई जगह की जाँच करें।
 smart-disk-state-current = अप-टू-डेट
 smart-disk-state-missing = जुड़ी नहीं है

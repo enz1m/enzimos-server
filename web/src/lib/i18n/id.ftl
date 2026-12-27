@@ -4066,6 +4066,7 @@ smart-run-scrub = Jalankan pemeriksaan
 smart-schedule-open = Jadwalkan…
 smart-change-hint = Tambah, perluas, ganti, lepas disk, atau hancurkan pool
 smart-folder-name-taken = Pilih nama folder lain. Nama ini sudah dipakai.
+smart-folder-create-failed = Folder tidak dapat dibuat.
 smart-area-check = Periksa area baru sebelum mencoba lagi.
 smart-disk-state-current = Terbaru
 smart-disk-state-missing = Tidak tersambung

@@ -4157,6 +4157,7 @@ smart-run-scrub = Запустить проверку
 smart-schedule-open = Расписание…
 smart-change-hint = Добавить, заменить или убрать диски, увеличить место или уничтожить пул
 smart-folder-name-taken = Выберите другое имя папки. Это имя уже занято.
+smart-folder-create-failed = Не удалось создать папку.
 smart-area-check = Проверьте новую область, прежде чем повторить попытку.
 smart-disk-state-current = Актуален
 smart-disk-state-missing = Не подключён

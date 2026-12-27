@@ -145,6 +145,7 @@ enum Change {
     Schedule(u32, i64),
     Cancel(String),
     CancelAdd(String),
+    GiveUpArea(String),
     /// A folder or snapshot that could not be added is given up.
     Discard(String),
     Survivors(String, Box<Revision>, Vec<String>),
@@ -440,6 +441,15 @@ impl Log {
             {
                 self.active = None
             }
+            Change::GiveUpArea(id)
+                if id == j.id
+                    && self.entered
+                    && self.cursor == 0
+                    && j.operation == SmartOperation::SmartPoolAreaCreate
+                    && matches!(j.steps.as_slice(), [Step::NewArea { .. }]) =>
+            {
+                self.active = None
+            }
             Change::CancelAdd(id)
                 if id == j.id
                     && j.operation == SmartOperation::SmartPoolDiskAdd
@@ -606,6 +616,62 @@ impl Store {
 
     pub(super) fn given_up(&self, pool: &str) -> Result<Vec<String>> {
         Ok(self.job_log(pool)?.given_up)
+    }
+
+    /// The area is published only by Decide. Never finish a partial format
+    /// on restart, or wait for a missing disk to undo an unpublished addition.
+    pub(super) fn give_up_area(&mut self, pool: &str) -> Result<bool> {
+        self.abandon_unpublished_area(pool, crate::update::automation_ready)
+    }
+
+    fn abandon_unpublished_area(
+        &mut self,
+        pool: &str,
+        confirmed: impl FnOnce() -> bool,
+    ) -> Result<bool> {
+        let mut log = self.job_log(pool)?;
+        let Some(j) = log
+            .active
+            .take()
+            .filter(|j| j.operation == SmartOperation::SmartPoolAreaCreate)
+        else {
+            return Ok(false);
+        };
+        let [Step::NewArea { area, legs }] = j.steps.as_slice() else {
+            return Err(invalid("unexpected area job"));
+        };
+        if self.history(pool)?.preparing() {
+            self.assemble(pool, &[])?;
+        }
+        let h = self.history(pool)?;
+        if h.tip() != j.base.as_ref() {
+            return Ok(false);
+        }
+        require(
+            h.settled()
+                && !h.destroyed
+                && super::records::guid(&area.fs_uuid)
+                && !j.layout.homes().any(|a| a == area.fs_uuid)
+                && area.legs.iter().eq(legs.iter().map(|l| &l.member)),
+            "area reservation changed",
+        )?;
+        let event = if log.entered {
+            // Previous readers reject this event. During a trial boot leave
+            // the job intact for automatic rollback. Share refresh retries.
+            require(confirmed(), "waiting for boot confirmation")?;
+            Change::GiveUpArea(j.id.clone())
+        } else if log.cursor == 0 {
+            Change::Cancel(j.id.clone())
+        } else {
+            Change::End(j.id.clone(), crate::storage::now())
+        };
+        log.active = Some(j.clone());
+        self.record_job(pool, &mut log, event)?;
+        // A crash from here can cost unused space but never replays mkfs.
+        if let Err(e) = self.reclaim_area(&j, area) {
+            tracing::warn!(pool, area = %area.fs_uuid, %e, "unused space left reserved");
+        }
+        Ok(true)
     }
 
     // A disk add never writes existing pool data. Until Decide, abort
@@ -1209,4 +1275,41 @@ fn deleted_since(
 pub(super) fn clock_synchronized() -> bool {
     let mut state: libc::timex = unsafe { std::mem::zeroed() };
     (unsafe { libc::adjtimex(&mut state) }) >= 0 && state.maxerror < 16_000_000
+}
+
+#[test]
+fn interrupted_area_waits_for_confirmation_and_leaves_the_base_unchanged() {
+    use super::tests::{create, setup};
+    let (dir, mut s, pool, layout, disks, _files) = setup();
+    let base = create(&mut s, &pool, &layout, &disks).unwrap();
+    let mut area = layout.areas[0].clone();
+    area.fs_uuid = "20000000-0000-0000-0000-000000000002".into();
+    area.devices.clear();
+    let legs = area
+        .legs
+        .iter()
+        .map(|member| super::placement::Leg {
+            member: member.clone(),
+            extents: 128,
+        })
+        .collect();
+    let job = s
+        .begin_job(
+            &base,
+            &layout,
+            SmartOperation::SmartPoolAreaCreate,
+            &digest(b"area"),
+            vec![Step::NewArea { area, legs }],
+        )
+        .unwrap();
+    let mut log = s.job_log(&pool).unwrap();
+    s.record_job(&pool, &mut log, Change::Enter(job.id, 0))
+        .unwrap();
+    assert!(s.abandon_unpublished_area(&pool, || false).is_err());
+    assert!(s.pending_job(&pool).unwrap().is_some());
+    assert!(s.abandon_unpublished_area(&pool, || true).unwrap());
+    drop(s);
+    let s = Store::fixture(dir.path(), false).unwrap();
+    assert!(s.pending_job(&pool).unwrap().is_none());
+    assert_eq!(s.history(&pool).unwrap().tip(), Some(&base));
 }

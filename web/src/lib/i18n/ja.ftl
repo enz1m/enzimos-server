@@ -4066,6 +4066,7 @@ smart-run-scrub = スクラブを実行
 smart-schedule-open = スケジュール…
 smart-change-hint = ディスクの追加、拡張、交換、取り外し、プールの破棄
 smart-folder-name-taken = 別のフォルダー名を選んでください。この名前はすでに使われています。
+smart-folder-create-failed = フォルダーを作成できませんでした。
 smart-area-check = 再試行する前に、新しい領域を確認してください。
 smart-disk-state-current = 最新
 smart-disk-state-missing = 未接続

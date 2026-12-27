@@ -4096,6 +4096,7 @@ smart-run-scrub = স্ক্রাব চালান
 smart-schedule-open = সময়সূচি…
 smart-change-hint = ডিস্ক যোগ, প্রতিস্থাপন বা সরানো, জায়গা বাড়ানো বা পুল ধ্বংস করা
 smart-folder-name-taken = ফোল্ডারের অন্য নাম দিন। এই নামটি আগে থেকেই ব্যবহার হচ্ছে।
+smart-folder-create-failed = ফোল্ডার তৈরি করা যায়নি।
 smart-area-check = আবার চেষ্টা করার আগে নতুন জায়গাটি দেখুন।
 smart-disk-state-current = হালনাগাদ
 smart-disk-state-missing = সংযুক্ত নেই

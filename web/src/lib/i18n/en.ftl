@@ -4258,6 +4258,7 @@ smart-run-scrub = Run scrub
 smart-schedule-open = Schedule…
 smart-change-hint = Add, grow, replace, remove disks, or destroy pool
 smart-folder-name-taken = Choose a different folder name. This name is already in use.
+smart-folder-create-failed = The folder could not be created.
 smart-area-check = Check the new area before retrying.
 smart-disk-state-current = Current
 smart-disk-state-missing = Not connected

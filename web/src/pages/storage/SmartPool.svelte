@@ -309,6 +309,9 @@
       throw new StillRunning(t("smart-still-running"));
     }
     if (op.state !== "completed") {
+      if (operation === "smart-pool-area-create" && op.state === "failed") {
+        throw new Error(t("smart-folder-create-failed"));
+      }
       throw new Error(describeOperationError(op.error, op.result));
     }
     return op.result && typeof op.result === "object" ? (op.result as Record<string, unknown>) : null;

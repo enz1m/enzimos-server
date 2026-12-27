@@ -2216,6 +2216,9 @@ impl Store {
         live: &mut Option<BTreeSet<String>>,
         round: &mut Round,
     ) -> Result<()> {
+        if !super::pool_busy(pool) && self.give_up_area(pool)? {
+            self.activate_at_start(pool)?;
+        }
         if !super::pool_busy(pool)
             && let Some(e) = super::news(pool, "return", &self.take_back(pool))
         {

@@ -9,7 +9,7 @@ use crate::storage::{erase, inventory, pools, state::StateFiles, valid_name};
 use enzimos_server_protocol::{SmartOperation, SmartPreset};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -596,7 +596,7 @@ impl Store {
         for d in &disks {
             d.check_new(&h)?;
         }
-        ensure_area(pool, &layout, area, &legs, Some(self))?;
+        ensure_area(pool, &layout, area, &legs, Some(self), None)?;
         layout.areas[0].devices = super::activation::probe(pool, &layout, area)?.bindings;
         self.commit(
             pool,
@@ -639,6 +639,7 @@ fn ensure_area(
     area: &Area,
     legs: &[placement::Leg],
     initial: Option<&Store>,
+    receipt: Option<(&Store, &str)>,
 ) -> Result<()> {
     require(
         area.legs.iter().eq(legs.iter().map(|l| &l.member)),
@@ -673,6 +674,7 @@ fn ensure_area(
         }
         paths.push(path);
     }
+    let mut created = BTreeMap::new();
     for (m, group, size) in create {
         super::linux::mutate_pv(
             m,
@@ -693,6 +695,20 @@ fn ensure_area(
                 &group,
             ],
         )?;
+        if receipt.is_some() {
+            let uuid = lvm_on(
+                m,
+                "lvs",
+                &["--noheadings", "-o", "lv_uuid", &format!("{group}/{lv}")],
+            )?;
+            created.insert(m.records_guid.clone(), uuid.trim().to_owned());
+        }
+    }
+    if let Some((store, id)) = receipt {
+        require(created.len() == legs.len(), "new volume already existed")?;
+        store
+            .journal
+            .replace(&format!("pools/{pool}/new-area-legs"), &(id, created))?;
     }
     super::boundary("allocated", 0);
     let mut formatted = 0;
@@ -1141,7 +1157,7 @@ impl Provider for Allocation<'_> {
     fn apply(&mut self, store: &Store, j: &Job, step: &Step) -> Result<()> {
         match step {
             Step::NewArea { area, legs } => {
-                ensure_area(&j.pool, &j.layout, area, legs, None)?;
+                ensure_area(&j.pool, &j.layout, area, legs, None, Some((store, &j.id)))?;
                 self.verified = true;
             }
             Step::NewDisk { member } => {
@@ -1224,6 +1240,54 @@ impl Provider for Allocation<'_> {
     }
 }
 impl Store {
+    /// Never infer ownership from a name, or erase a formatted volume.
+    /// Old jobs and interrupted allocations may have no receipt at all.
+    pub(super) fn reclaim_area(&self, job: &Job, area: &Area) -> Result<()> {
+        let pool = &job.pool;
+        let path = format!("pools/{pool}/new-area-legs");
+        let (id, ids): (String, BTreeMap<String, String>) = self.journal.single(&path)?;
+        require(
+            id == job.id && ids.len() == area.legs.len(),
+            "no allocation receipt",
+        )?;
+        let name = format!("a{}", area.fs_uuid);
+        let rows = super::guard::query_lvs_select(&format!("lv_name={name}"))?;
+        let members = &job.layout.members;
+        let plan = super::guard::validate_lv_removal_batch(
+            pool,
+            members,
+            &area.legs.iter().cloned().collect(),
+            &name,
+            Some("enz_lv"),
+            &ids,
+            &rows,
+            Some(&job.layout),
+            None,
+        )?;
+        for item in &plan {
+            require(
+                ids.get(&item.disk_guid) == Some(&item.lv_uuid),
+                "unrecorded volume",
+            )?;
+            let m = members
+                .iter()
+                .find(|m| m.records_guid == item.disk_guid)
+                .ok_or_else(|| invalid("missing member"))?;
+            report(pool, m)?;
+            let lv = format!("/dev/{}/{name}", item.vg_name);
+            require(
+                command(
+                    "wipefs",
+                    &["--no-act", "--noheadings", "--output", "TYPE", &lv],
+                )?
+                .trim()
+                .is_empty(),
+                "new area already formatted",
+            )?;
+        }
+        super::guard::execute_validated_lv_removals(members, &plan)
+    }
+
     pub(super) fn run_allocation(
         &mut self,
         j: &Job,

@@ -4063,6 +4063,7 @@ smart-run-scrub = 运行校验
 smart-schedule-open = 计划…
 smart-change-hint = 添加、扩展、更换、移除磁盘或销毁存储池
 smart-folder-name-taken = 请换一个文件夹名称。此名称已被使用。
+smart-folder-create-failed = 无法创建文件夹。
 smart-area-check = 重试前请检查新区域。
 smart-disk-state-current = 最新
 smart-disk-state-missing = 未连接
