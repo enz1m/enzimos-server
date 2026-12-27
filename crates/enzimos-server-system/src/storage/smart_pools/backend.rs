@@ -2642,6 +2642,7 @@ impl Operation {
         }
         require(
             current == reviewed
+                || (self.kind == "smart-parity-set-scrub" && same_scrub(&reviewed, &current))
                 || ((self.everyday() || self.moves_folder()) && same_folder(plan, &current))
                 || (self.kind == "smart-pool-grow"
                     && ["params", "steps"].iter().all(|k| plan[k] == current[k])),
@@ -5652,6 +5653,45 @@ impl Operation {
         s.resume_linux(id)?;
         Ok(json!({"pool":id}))
     }
+}
+
+/// A checksum fault can retire the folder's writers while the owner starts
+/// the check. Keep the fresh review and ignore only writer and revision churn.
+fn same_scrub(reviewed: &Value, current: &Value) -> bool {
+    fn subject(plan: &Value) -> Option<Value> {
+        let mut plan = plan.clone();
+        let layout = plan["layout"].as_object_mut()?;
+        layout.remove("writers_active");
+        layout.remove("active_writer_homes");
+        let revision = plan["revision"].as_object_mut()?;
+        for key in ["generation", "writer_epoch", "txid", "parent", "digest"] {
+            revision.remove(key);
+        }
+        Some(plan)
+    }
+    subject(reviewed).is_some_and(|s| subject(current) == Some(s))
+}
+
+#[test]
+fn checking_after_a_writer_stops_still_requires_the_same_disks() {
+    let mut plan = json!({
+        "params":{"pool":"pool","homeId":"home"},
+        "layout":{"writers_active":["epoch","home"],"active_writer_homes":{"home":"epoch"},"members":["one","two"]},
+        "revision":{"installation":"server","generation":1}
+    });
+    let before = plan.clone();
+    plan["layout"]
+        .as_object_mut()
+        .unwrap()
+        .remove("writers_active");
+    plan["layout"]
+        .as_object_mut()
+        .unwrap()
+        .remove("active_writer_homes");
+    plan["revision"]["generation"] = json!(2);
+    assert!(same_scrub(&before, &plan));
+    plan["layout"]["members"][1] = json!("three");
+    assert!(!same_scrub(&before, &plan));
 }
 
 /// Saving, snapshots and checks move a pool to new revisions all the time. The
