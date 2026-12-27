@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { affected, closedFolders, holdMessage, recoveryFolders, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable, networkFoldersOpening } from "../src/lib/storage/smart.ts";
+import { affected, closedFolders, holdMessage, recoveryFolders, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable, networkFoldersOpening, reviewedLossAccess } from "../src/lib/storage/smart.ts";
 const t = (key) => key;
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
@@ -285,4 +285,27 @@ test("only folders that can save without a disk promise it", () => {
   Object.assign(i.fastMirrorStatus[0], { mounted: false, nextAction: "choose-copy", keepSides: ["ssd"] });
   assert.equal(holdMessage({ area: "m", name: "c", editingHold: "needsRepair" }, i, (key) => key), "smart-closed-title");
   assert.deepEqual(closedFolders({ recordState: "enrolled", inventory: { ...i, folders: [{ name: "c", area: "m" }] } }), []);
+
+  const degraded = { homeId: "1", mounted: true, writable: false, unresolvedScrub: true, paused: "uncleanStop", groups: [{ missing: 1 }] };
+  const photos = { name: "Photos", area: "one", editingHold: "reopening" };
+  const inventory = {
+    ...i,
+    areas: [{ id: "plain", readable: true, writable: true }],
+    folders: [photos, { name: "Music", area: "plain" }, { name: "Deleted", area: "two", retainedUntil: 100 }],
+    paritySetStatus: [degraded],
+  };
+  assert.deepEqual(reviewedLossAccess(inventory), {
+    allWritable: false, readOnly: [], awaitingParityReplacement: ["Photos"],
+  });
+  photos.editingHold = "unreadable";
+  assert.deepEqual(reviewedLossAccess(inventory).awaitingParityReplacement, []);
+  photos.editingHold = "reopening";
+  degraded.unresolvedScrub = false;
+  degraded.paused = null;
+  assert.deepEqual(reviewedLossAccess(inventory), {
+    allWritable: false, readOnly: ["Photos"], awaitingParityReplacement: [],
+  });
+  degraded.writable = true;
+  photos.editingHold = null;
+  assert.equal(reviewedLossAccess(inventory).allWritable, true);
 });

@@ -5911,6 +5911,7 @@ smart-goes-on-title =
 smart-missing-disks = 見つからないディスク: { $disks }
 smart-exposed-folders = もう1台ディスクが故障すると、ファイルが失われます: { $folders }
 smart-nothing-saved = 今は新しく保存できません: { $folders }
+smart-read-only-until-parity-replaced = { $folders } のファイルは開けます。保存を再開するには、不足しているディスクを交換してサーバーがファイルを確認できるようにしてください。
 smart-held-folders = 停電でファイルが破損しないように、ディスクを交換するまで読み取り専用です: { $folders }
 smart-left-out = 除外したディスクは、再び接続してもプールに戻りません。一部のフォルダーが使えなくなることがあります。この操作でファイルが再構築されることはありません。
 smart-left-out-live = 一部のフォルダーは読み取り専用のままになることがあります。開けるファイルを確認し、必要なものをコピーしてください。ディスクを追加し直すと中身が消去されます。

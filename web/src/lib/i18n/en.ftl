@@ -3755,6 +3755,7 @@ smart-goes-on-title =
 smart-missing-disks = Missing: { $disks }
 smart-exposed-folders = Files are lost if another disk fails: { $folders }
 smart-nothing-saved = Nothing new can be saved for now: { $folders }
+smart-read-only-until-parity-replaced = You can open files in { $folders }. Replace the missing disk so the server can check those files and allow saving again.
 smart-held-folders =
     { $count ->
         [one] Read-only until the disk is replaced, so that a power cut can’t damage files: { $folders }

@@ -5908,6 +5908,7 @@ smart-goes-on-title =
 smart-missing-disks = 缺少：{ $disks }
 smart-exposed-folders = 如果再有一块磁盘出现故障，文件会丢失：{ $folders }
 smart-nothing-saved = 暂时无法保存新内容：{ $folders }
+smart-read-only-until-parity-replaced = 可以打开 { $folders } 中的文件。请更换缺失的磁盘，让服务器检查文件后恢复保存。
 smart-held-folders = 在更换磁盘之前仅可读取，以免断电损坏文件：{ $folders }
 smart-left-out = 被排除的磁盘重新接上后不会再加入存储池。部分文件夹可能无法使用。此操作不会重建文件。
 smart-left-out-live = 部分文件夹可能仍为只读。请检查能打开的文件并复制所需内容。重新添加磁盘会擦除该磁盘。

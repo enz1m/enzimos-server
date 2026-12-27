@@ -59,6 +59,29 @@ export function waitingForReplacement(i: Inventory | null | undefined, area: str
   return !set || parityGroups(i, set).some((g) => g.missing > 0 && !g.filling);
 }
 
+/** Show only access that the inventory confirms after a disk was left out. */
+export function reviewedLossAccess(i: Inventory | null | undefined) {
+  let allWritable = Boolean(i);
+  const readOnly: string[] = [];
+  const awaitingParityReplacement: string[] = [];
+  for (const folder of i?.folders ?? []) {
+    if (folder.retainedUntil) continue;
+    const set = i?.paritySets?.find((p) => p.fs_uuid === folder.area);
+    const parity = set && i?.paritySetStatus?.find((p) => p.homeId === set.home_id);
+    const mirror = i?.fastMirrorStatus?.find((m) => m.fsUuid === folder.area);
+    const area = i?.areas.find((a) => a.id === folder.area);
+    const writable = (set ? parity?.writable && !parity.unresolvedScrub : (mirror ?? area)?.writable) === true;
+    const readable = folderLayout(i, folder.area).readable;
+    if (writable && readable && !folder.editingHold && folder.canEdit !== false && !folder.full && !folder.changingAccess) continue;
+    allWritable = false;
+    if (!readable || folder.editingHold === "unreadable" || folder.editingHold === "opening") continue;
+    if (parity?.mounted && !parity.writable && parity.unresolvedScrub && waitingForReplacement(i, folder.area))
+      awaitingParityReplacement.push(folder.name);
+    else readOnly.push(folder.name);
+  }
+  return { allWritable, readOnly, awaitingParityReplacement };
+}
+
 /** The page asks which copy of this mirror to keep. */
 const asksForCopy = (i: Inventory | null | undefined, area: string) =>
   Boolean(i?.fastMirrorStatus?.some((m) => m.fsUuid === area && !m.mounted && m.nextAction === "choose-copy" && m.keepSides?.length));

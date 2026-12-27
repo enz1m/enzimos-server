@@ -6076,6 +6076,7 @@ smart-goes-on-title =
 smart-missing-disks = Отсутствуют: { $disks }
 smart-exposed-folders = Если откажет ещё один диск, файлы будут потеряны: { $folders }
 smart-nothing-saved = Пока нельзя сохранить ничего нового: { $folders }
+smart-read-only-until-parity-replaced = Файлы в { $folders } можно открывать. Замените отсутствующий диск, чтобы сервер проверил файлы и снова разрешил сохранение.
 smart-held-folders =
     { $count ->
         [1] Только чтение, пока диск не заменён, чтобы отключение питания не повредило файлы: { $folders }

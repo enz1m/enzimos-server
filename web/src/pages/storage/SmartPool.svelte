@@ -62,6 +62,7 @@
     changeable,
     partlyAffected,
     disksGivenUp,
+    reviewedLossAccess,
     missingDisks,
     review,
     same,
@@ -137,6 +138,7 @@
   const missingCopy = $derived(folders.filter((f) => f.editingHold === "missingCopy").map((f) => f.name));
   const checked = $derived(folders.filter((f) => f.editingHold === "checking").map((f) => f.name));
   const givenUp = $derived(disksGivenUp(pool));
+  const lossAccess = $derived(reviewedLossAccess(i));
   const live = $derived(pool.decision?.review?.requiresOffline === false);
   const readable = $derived(folders.filter((f) => i?.areas.find((a) => a.id === f.area)?.readable || i?.fastMirrorStatus?.some(m => m.fsUuid === f.area && m.mounted) || i?.paritySetStatus?.some((s) => s.mounted && s.folders?.includes(f.name))).map((f) => f.name));
   const cacheDisks = $derived(new Set(i?.cacheAttachments?.flatMap((a) => a.cacheMembers)));
@@ -935,7 +937,7 @@
     if (action === "scrub") return { text: `${t("smart-partly-read-only")}.` };
     if (i?.fastMirrorStatus?.some((fm) => fm.newDisk) && r.reason) return { text: r.reason, reason: true };
     if (missingCopy.length && !closed.length && !held.length) return { text: t("smart-missing-copy", { folders: missingCopy.join(", ") }), reason: true };
-    if (givenUp.length && !held.length && !closed.length) return { text: t("smart-goes-on-title", disks), names };
+    if (givenUp.length) return { text: t(lossAccess.allWritable ? "smart-goes-on-title" : "smart-missing-title", disks), names };
     if (disksBehind(pool)) return { text: t("smart-disk-behind-title") };
     if (action === "changing" && checked.length) return { text: t("smart-parity-checking") };
     if (gone.back.length && !goneCount) {
@@ -1660,8 +1662,13 @@
           {#if pool.repair?.mayBeDamaged && !pool.checkFindings?.mayBeDamaged}<span class="banner-meta">{t("smart-may-be-damaged")}</span>{/if}
           {#if !blockTitle.names && !keepsReturned(pool) && !disksBehind(pool) && goneCount}<span class="banner-meta">{t("smart-missing-disks", { disks: goneNames })}</span>{/if}
           {#if i?.deviceChange}<span class="banner-meta">{t("smart-move-waits", { folder: i.deviceChange.folder ?? t("smart-move-folder") })}</span>{/if}
-          {#if unsaved.length}<span class="banner-meta">{t("smart-nothing-saved", { folders: firstOf(unsaved) })}</span>{/if}
-          {#if held.length}<span class="banner-meta">{t("smart-held-folders", { count: goneCount || 1, folders: held.join(", ") })}</span>{/if}
+          {@const paused = givenUp.length ? lossAccess.readOnly.filter((name) => !held.includes(name)) : unsaved}
+          {#if paused.length}<span class="banner-meta">{t("smart-nothing-saved", { folders: paused.join(", ") })}</span>{/if}
+          {#if givenUp.length && lossAccess.awaitingParityReplacement.length}
+            <span class="banner-meta">{t("smart-read-only-until-parity-replaced", { folders: lossAccess.awaitingParityReplacement.join(", ") })}</span>
+          {/if}
+          {@const heldNotice = givenUp.length ? held.filter((name) => !lossAccess.awaitingParityReplacement.includes(name)) : held}
+          {#if heldNotice.length}<span class="banner-meta">{t("smart-held-folders", { count: goneCount || 1, folders: heldNotice.join(", ") })}</span>{/if}
           {#if closed.length}<span class="banner-meta">{t("smart-folders-closed", { count: goneCount || 1, folders: closed.join(", ") })}</span>{/if}
           {#each joined.filter((fm) => fm.savesOn) as fm (fm.homeId)}<span class="banner-meta">{t(`smart-one-${onlyCopy(fm).kind}-title`, onlyCopy(fm))}. {t(`smart-one-${onlyCopy(fm).kind}-body`, onlyCopy(fm))}</span>{/each}
           {#if exposed.length}<span class="banner-meta">{t("smart-exposed-folders", { folders: exposed.join(", ") })}</span>{/if}

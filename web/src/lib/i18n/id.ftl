@@ -5911,6 +5911,7 @@ smart-goes-on-title =
 smart-missing-disks = Hilang: { $disks }
 smart-exposed-folders = Berkas akan hilang jika satu disk lagi rusak: { $folders }
 smart-nothing-saved = Untuk saat ini tidak ada yang bisa disimpan: { $folders }
+smart-read-only-until-parity-replaced = Anda bisa membuka berkas di { $folders }. Ganti disk yang hilang agar server bisa memeriksa berkas dan mengizinkan penyimpanan kembali.
 smart-held-folders = Hanya baca sampai disk diganti, agar listrik padam tidak merusak berkas: { $folders }
 smart-left-out = Disk yang ditinggalkan tidak akan bergabung lagi saat dicolokkan kembali. Beberapa folder mungkin tidak tersedia. Tindakan ini tidak membangun ulang berkas.
 smart-left-out-live = Beberapa folder mungkin tetap hanya bisa dibaca. Periksa file yang bisa dibuka dan salin yang Anda perlukan. Menambahkan kembali disk akan menghapus isinya.

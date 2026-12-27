@@ -5966,6 +5966,7 @@ smart-goes-on-title =
 smart-missing-disks = পাওয়া যাচ্ছে না: { $disks }
 smart-exposed-folders = আরেকটি ডিস্ক নষ্ট হলে ফাইল হারিয়ে যাবে: { $folders }
 smart-nothing-saved = এখন নতুন কিছু সেভ করা যাচ্ছে না: { $folders }
+smart-read-only-until-parity-replaced = { $folders }-এর ফাইল খোলা যায়। হারানো ডিস্কটি বদলান, যাতে সার্ভার ফাইল পরীক্ষা করে আবার সেভ করার অনুমতি দিতে পারে।
 smart-held-folders =
     { $count ->
         [one] ডিস্কটি বদলানো পর্যন্ত শুধু পড়া যাবে, যাতে বিদ্যুৎ চলে গেলে ফাইল ক্ষতিগ্রস্ত না হয়: { $folders }

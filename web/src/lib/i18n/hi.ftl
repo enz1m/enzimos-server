@@ -5979,6 +5979,7 @@ smart-goes-on-title =
 smart-missing-disks = गायब: { $disks }
 smart-exposed-folders = एक और डिस्क खराब हुई तो फ़ाइलें खो जाएँगी: { $folders }
 smart-nothing-saved = अभी कुछ नया सहेजा नहीं जा सकता: { $folders }
+smart-read-only-until-parity-replaced = आप { $folders } की फ़ाइलें खोल सकते हैं। लापता डिस्क बदलें ताकि सर्वर फ़ाइलें जाँचकर फिर से सहेजने दे सके।
 smart-held-folders =
     { $count ->
         [one] डिस्क बदले जाने तक केवल पढ़ा जा सकता है, ताकि बिजली जाने से फ़ाइलें खराब न हों: { $folders }
