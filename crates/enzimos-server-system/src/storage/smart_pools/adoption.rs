@@ -58,18 +58,35 @@ pub(super) fn review(s: &Store, state: &StateFiles, p: &Value) -> Result<Value> 
         found.revision == base,
         "The disks of this pool changed. Look for pools again",
     )?;
+    require(
+        p["recovery"] == found.review(),
+        "Review the connected disks and folders again",
+    )?;
+    let required = found
+        .members
+        .iter()
+        .map(|(m, _)| m.clone())
+        .collect::<Vec<_>>();
     let mut layout = found.layout;
+    let mut retired = layout.retired.clone();
+    retired.retain(|m| !required.contains(m));
+    let origin = Decision {
+        revision: base.clone(),
+        required,
+        retired: retired.clone(),
+        released: retired.iter().map(|m| m.records_guid.clone()).collect(),
+    };
     let h = if s.enrolled_pools()?.contains(&base.pool) {
         let h = s.history(&base.pool)?;
         require(
-            h.settled() && h.origin.as_ref().is_some_and(|o| o.revision == base),
+            h.settled() && h.origin.as_ref() == Some(&origin),
             "pool already local",
         )?;
         Some(h)
     } else {
         None
     };
-    activation::check_inventory(&layout.members)?;
+    activation::check_inventory(&origin.required)?;
     let disks = layout
         .members
         .iter()
@@ -77,9 +94,12 @@ pub(super) fn review(s: &Store, state: &StateFiles, p: &Value) -> Result<Value> 
         .map(RecordDisk::preview)
         .collect::<Result<Vec<_>>>()?;
     assembly::unique(&disks)?;
+    for f in &mut layout.folders {
+        f.grants.clear();
+    }
     for d in &disks {
         require(
-            foreign(d, &base, h.as_ref())?.1 == layout,
+            super::found::project(&foreign(d, &base, h.as_ref())?.1, &layout.members)? == layout,
             "incomplete foreign pool",
         )?;
     }
@@ -102,9 +122,6 @@ pub(super) fn review(s: &Store, state: &StateFiles, p: &Value) -> Result<Value> 
             && (h.is_some() || s.check_new_name(&layout.name).is_ok()),
         "Another pool on this server already has this name",
     )?;
-    for f in &mut layout.folders {
-        f.grants.clear();
-    }
     layout.validate(s.installation())?;
     // Enforce host-wide admission caps against transient combined ledger (persistent + live `/run` rescue).
     // (persistent ledger + live `/run` rescue entries) before import plan succeeds.
@@ -114,7 +131,9 @@ pub(super) fn review(s: &Store, state: &StateFiles, p: &Value) -> Result<Value> 
         0,
         &layout,
     )?;
-    Ok(json!({"params":p,"layout":layout,"installation":s.installation(),"unmapped":true}))
+    Ok(
+        json!({"params":p,"origin":origin,"layout":layout,"installation":s.installation(),"unmapped":true}),
+    )
 }
 fn valid_system(id: &str) -> bool {
     !id.is_empty()
@@ -224,12 +243,7 @@ pub(super) fn perform(s: &mut Store, plan: &Value) -> Result<Value> {
         serde_json::from_value(plan["params"]["revision"].clone()).map_err(invalid)?;
     let pool = revision.pool.clone();
     let layout: Layout = serde_json::from_value(plan["layout"].clone()).map_err(invalid)?;
-    let origin = Decision {
-        revision,
-        required: layout.members.clone(),
-        retired: layout.retired.clone(),
-        released: layout.released(),
-    };
+    let origin: Decision = serde_json::from_value(plan["origin"].clone()).map_err(invalid)?;
     // Admit against transient combined ledger (persistent + live `/run` rescue).
     // and persist ONLY durable imported pool obligations BEFORE enrolling or committing.
     let mut ledger = s.admission_ledger()?;

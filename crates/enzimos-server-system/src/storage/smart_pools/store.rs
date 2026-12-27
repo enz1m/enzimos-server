@@ -75,6 +75,7 @@ pub(super) struct History {
     pub origin: Option<Decision>,
     pub destroyed: bool,
     pending: Option<Intent>,
+    import_excluded: Vec<Member>,
     // Retain the last data decision across owner-only membership changes.
     last_change: Option<(SmartOperation, String, Revision)>,
     unfinished: bool,
@@ -85,6 +86,30 @@ pub(super) struct History {
 }
 
 impl History {
+    fn excluded(&self) -> impl Iterator<Item = &Member> {
+        self.import_excluded.iter().filter(|m| {
+            !self.destroyed
+                && self
+                    .head
+                    .as_ref()
+                    .is_some_and(|head| head.kept().any(|kept| kept == *m))
+        })
+    }
+
+    pub(super) fn has_excluded(&self) -> bool {
+        self.excluded().next().is_some()
+    }
+
+    pub(super) fn check_excluded(&self) -> Result<()> {
+        if let Some(m) = self.excluded().find(|m| !super::found::disconnected(m)) {
+            return Err(invalid(format!(
+                "Turn the server off and disconnect {} ({}). Keep it unplugged until replacement is complete.",
+                m.disk.model, m.disk.serial
+            )));
+        }
+        Ok(())
+    }
+
     pub(super) fn decided_job(&self, job: &super::jobs::Job) -> bool {
         let Some(base) = job.base.as_ref() else {
             return false;
@@ -196,6 +221,16 @@ impl History {
                     .take()
                     .ok_or_else(|| invalid("decision without intent"))?;
                 require(intent.decision.revision.txid == id, "wrong decision")?;
+                if intent.operation == SmartOperation::SmartPoolImport
+                    && let Some(origin) = &self.origin
+                {
+                    self.import_excluded = origin
+                        .required
+                        .iter()
+                        .filter(|m| intent.decision.retired.contains(m))
+                        .cloned()
+                        .collect();
+                }
                 self.decisions.insert(id, intent.decision.revision.clone());
                 if intent.operation != SmartOperation::SmartPoolAdjudicate {
                     self.last_change = Some((
@@ -851,6 +886,7 @@ impl Store {
         require(
             match operation {
                 SmartPoolCreate => true,
+                SmartPoolImport => added == 0,
                 SmartPoolDiskAdd => added > 0 && removed == 0,
                 SmartPoolDiskRemove | SmartPoolAdjudicate => added == 0,
                 SmartPoolDiskReplace | SmartPoolDiskRejoin => added <= 1 && removed <= 1,
@@ -862,6 +898,7 @@ impl Store {
         // in the layout, because they are rebuilt from there.
         require(
             owner
+                || operation == SmartPoolImport
                 || layout
                     .retired
                     .iter()
@@ -873,6 +910,14 @@ impl Store {
             devices.len() == layout.members.len(),
             "required disk count differs",
         )?;
+        if operation == SmartPoolImport {
+            require(
+                old.iter()
+                    .filter(|m| !layout.members.contains(m))
+                    .all(super::found::disconnected),
+                "A disk left out of the import is connected",
+            )?;
+        }
         let mut targets = Vec::new();
         for m in &layout.members {
             let d = devices
@@ -881,12 +926,13 @@ impl Store {
                 .ok_or_else(|| invalid("missing required disk"))?;
             if operation == SmartPoolImport {
                 let origin = h.origin.as_ref().ok_or_else(|| invalid("missing origin"))?;
-                let (index, mut original) =
-                    super::adoption::foreign(d, &origin.revision, Some(&h))?;
-                for f in &mut original.folders {
-                    f.grants.clear();
-                }
-                require(original == *layout, "import differs from disk")?;
+                let (index, original) = super::adoption::foreign(d, &origin.revision, Some(&h))?;
+                require(
+                    original.members == origin.required
+                        && original.retired == origin.retired
+                        && super::found::project(&original, &layout.members)? == *layout,
+                    "import differs from disk",
+                )?;
                 targets.push((d, 1 - index));
                 continue;
             }

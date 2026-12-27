@@ -970,6 +970,68 @@ fn relocation_preserves_the_profile_minimum_and_requires_an_independent_target()
 }
 
 #[test]
+fn only_import_can_leave_a_foreign_leg_for_repair() {
+    let (_dir, mut old, p, mut l, d, _files) = setup();
+    let uid = nonce().unwrap();
+    let id = nonce().unwrap();
+    let grant = old.issue(&id, &uid, "anna").unwrap();
+    l.folders.push(Folder {
+        previous_versions: None,
+        snapshots: vec![],
+        id: id.clone(),
+        name: "docs".into(),
+        area: l.areas[0].fs_uuid.clone(),
+        subvolume_id: 257,
+        subvolume_uuid: "30000000-0000-0000-0000-000000000033".into(),
+        grants: vec![grant.clone()],
+        retained_until: None,
+        retained_from: None,
+    });
+    let base = create(&mut old, &p, &l, &d).unwrap();
+    let survivors = &d[..1];
+    let projected = found::project(&l, &l.members[..1]).unwrap();
+    assert!(
+        old.commit(
+            &p,
+            Some(&base),
+            SmartPoolDiskRemove,
+            &digest(b"remove"),
+            &projected,
+            survivors
+        )
+        .is_err()
+    );
+    let dir = tempdir().unwrap();
+    let mut local = Store::fixture(dir.path(), true).unwrap();
+    local
+        .enroll_import(
+            &store::Decision {
+                revision: base.clone(),
+                required: l.members.clone(),
+                retired: vec![],
+                released: vec![],
+            },
+            &l.name,
+        )
+        .unwrap();
+    let r = local
+        .commit(
+            &p,
+            None,
+            SmartPoolImport,
+            &digest(b"import"),
+            &projected,
+            survivors,
+        )
+        .unwrap();
+    assert_eq!(r.parent.as_ref(), Some(&base.digest));
+    assert!(
+        matches!(local.assemble(&p, survivors).unwrap(), Assembly::Ready {layout,..} if *layout == projected)
+    );
+    assert_eq!(adoption::foreign(&d[1], &base, None).unwrap().1, l);
+}
+
+#[test]
 fn adoption_advances_foreign_history_and_permanently_excludes_prior_grants() {
     let (_dir, mut old, p, mut l, mut d, _files) = setup();
     let uid = nonce().unwrap();

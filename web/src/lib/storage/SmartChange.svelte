@@ -397,7 +397,7 @@
       case "finish-import":
         return make("pool-job-control", { pool, confirm, action: kind, ...(discard ? { discard } : {}) });
       case "import":
-        return found ? make("pool-import", { revision: found.revision, confirm }) : undefined;
+        return found ? make("pool-import", { revision: found.revision, confirm, ...(found.recovery ? { recovery: found.recovery } : {}) }) : undefined;
       case "schedule":
         return /^\d+$/.test(days) && Number(days) <= 365 ? make("pool-schedule-set", { pool, days: Number(days) }) : undefined;
       case "scrub":
@@ -439,6 +439,7 @@
     }
   });
   const button = $derived(
+    kind === "import" && found?.recovery?.missing.length ? t(found.recovery.missing.length === 1 ? "smart-found-without" : "smart-found-without-many") :
     kind === "create"
       ? "Erase " + selected.length + " disks and create pool"
       : kind === "add"
@@ -952,7 +953,29 @@
       {/if}
       {#if kind === "import" && found}
         <p>{t("smart-found-review", { name: found.name ?? "" })}</p>
-        {#each found.disks as m}<p>{m.model} · {bytes(m.sizeBytes)} · {m.serial}</p>{/each}
+        {#if found.recovery?.changing}<p>{t("smart-found-changing")}</p>{/if}
+        {#if found.recovery?.missing.length}
+          {#each found.disks.filter((m) => m.state === "missing") as m}
+            <strong>{t("smart-found-state-missing")} · {m.model} · {m.serial}</strong>
+          {/each}
+          <p>{t("smart-found-open", { names: found.recovery.open.join(", ") })}</p>
+          {#if found.recovery.older.length}
+            <p>{t("smart-found-older", { names: found.recovery.older.join(", ") })}</p>
+          {/if}
+          {@const uncertain = found.recovery.closed.filter((name) => !found?.beyondRepair?.includes(name))}
+          {#if found.beyondRepair?.length}
+            <p>{t("smart-found-beyond", { names: found.beyondRepair.join(", ") })}</p>
+          {/if}
+          {#if uncertain.length}
+            <p>{t("smart-found-closed", { names: uncertain.join(", ") })}</p>
+          {/if}
+          <p>{t("smart-found-save-time")}</p>
+          <strong>{t("smart-found-newer")}</strong>
+          <p>{t("smart-found-keep-away")}</p>
+          <strong>{t("smart-found-old-server")}</strong>
+        {:else}
+          {#each found.disks as m}<p>{m.model} · {bytes(m.sizeBytes)} · {m.serial}</p>{/each}
+        {/if}
         {#if found.left?.length}<p>{t("smart-found-left")} {found.left.map((d) => d.serial).join(", ")}</p>{/if}
         <strong>{t("smart-found-after")}</strong>
         <ul>

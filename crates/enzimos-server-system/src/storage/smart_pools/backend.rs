@@ -493,6 +493,7 @@ impl Operation {
             return super::adoption::review(s, &self.state, params);
         }
         let id = pool(params)?;
+        s.history(id)?.check_excluded()?;
         require(!super::replacing(id), super::POOL_BUSY)?;
         require(
             self.kind == "smart-pool-adjudicate" || !super::crypto::changing(&s.journal, id)?,
@@ -7944,6 +7945,11 @@ fn tell_stopped(s: &Store, id: &str, recovery: &mut Value) -> Result<()> {
 
 fn guidance(v: &Value) -> Value {
     let state = v["recordState"].as_str().unwrap_or("unknown");
+    if let Some(reason) = v["unplug"].as_str() {
+        return json!({"pool":v["pool"],"revision":null,"job":null,"lifecycle":state,"action":"inspect","reason":reason,
+            "prerequisite":"Start the server again with that disk disconnected.",
+            "effect":"The server can continue if the remaining pool disks are connected."});
+    }
     if v["disconnectedDisks"].is_array() {
         return json!({"pool":v["pool"],"revision":v["revision"],"job":null,"lifecycle":state,"action":"inspect",
             "reason":"None of this pool's disks is connected.",
@@ -8944,8 +8950,14 @@ impl Query for Status {
             }
             let s = review()?;
             let read_from = basis();
+            let mut watch_return = false;
             let entry = (|| -> Result<Value> {
                 let h = s.history(&id)?;
+                // Reconnecting a foreign disk changes no local records.
+                watch_return = h.has_excluded();
+                if let Err(e) = h.check_excluded() {
+                    return Ok(json!({"pool":id,"recordState":"needsDecision","unplug":e.1}));
+                }
                 if !h.destroyed
                     && let Some(head) = &h.head
                     && let Some(disconnected) = disconnected_pool(&s, &id, head)
@@ -9206,7 +9218,7 @@ impl Query for Status {
             item["recovery"] = recovery;
             item["space"] = pool_space(&item);
             item["strayFiles"] = json!(super::activation::stray(&id));
-            if item["recordState"] == "enrolled" {
+            if !watch_return && item["recordState"] == "enrolled" {
                 ANSWERS
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())

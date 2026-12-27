@@ -13,6 +13,9 @@
     left?: Disk[];
     states?: { newest: number | null; disks: Disk[] }[];
     folders?: string[];
+    needed?: string[];
+    beyondRepair?: string[];
+    recovery?: { missing: string[]; open: string[]; closed: string[]; older: string[]; changing: boolean } | null;
   };
 </script>
 
@@ -86,7 +89,24 @@
           <small>{[t("smart-found-disks", { count: p.disks.length }), p.encrypted ? t("pool-encrypted-badge") : ""].filter(Boolean).join(" · ")}</small>
         </span>
       </label>
-      {#if p.problem}<p class="problem">{t("smart-found-problem-" + p.problem)}</p>{/if}
+      {#if p.problem === "missing"}
+        <div class="problem">
+          {t(p.disks.filter((d) => d.state === "missing").length === 1 ? "smart-found-no-folder" : "smart-found-no-folders")}
+          {#if p.needed?.length}
+            <p>{t("smart-found-needed", { names: p.needed.join(", ") })}</p>
+          {/if}
+          <p>{t("smart-found-keep-older")}</p>
+        </div>
+      {:else if p.problem}
+        <p class="problem">{t(p.problem === "conflict" && !p.states?.length ? "smart-found-single-conflict" : "smart-found-problem-" + p.problem)}</p>
+      {/if}
+      {#if p.problem === "behind"}
+        {#each p.disks.filter((d) => d.state === "behind") as disk}
+          <p class="problem"><strong>{diskText(disk)}</strong> {t("smart-found-disconnect")}</p>
+        {/each}
+      {:else if !p.problem && p.recovery?.missing.length}
+        <strong>{t(p.recovery.missing.length === 1 ? "smart-found-without" : "smart-found-without-many")}</strong>
+      {/if}
       {#if !p.states?.length}
         <ul>
           {#each p.disks as d}

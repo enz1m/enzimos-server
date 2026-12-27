@@ -389,6 +389,7 @@ impl Store {
         if h.destroyed {
             return Ok(Assembly::Destroyed);
         }
+        h.check_excluded()?;
         if h.preparing() {
             self.assemble(pool, &[])?;
         }
@@ -515,6 +516,7 @@ impl Store {
     fn read_layout(&self, pool: &str, home: Option<&str>) -> Result<Box<Layout>> {
         super::parity::session::answers(&self.journal, pool)?;
         let h = self.history(pool)?;
+        h.check_excluded()?;
         require(
             !h.destroyed
                 && h.settled()

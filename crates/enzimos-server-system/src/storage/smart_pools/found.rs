@@ -31,6 +31,7 @@ pub(super) struct Seen {
     pub slots: Vec<Slot>,
     /// It is the disk its records name.
     pub genuine: bool,
+    damaged: bool,
     newer: Option<Option<String>>,
 }
 
@@ -111,6 +112,7 @@ pub(super) struct Choice {
     /// Disks the pool no longer uses.
     pub left: Vec<usize>,
     pub problem: Option<Problem>,
+    pub changing: bool,
 }
 
 /// Takes the newest revision that was decided on any disk. A power cut during a
@@ -178,11 +180,46 @@ pub(super) fn choose(disks: &[Seen]) -> Option<Choice> {
             problems.insert(Problem::Conflict);
         }
     }
+    // A surviving member may have only the current slot, or a preparation
+    // may have overwritten the previous one. Reject a visible broken link.
+    if problems.contains(&Problem::Missing) {
+        for d in disks.iter().filter(|d| d.holds(&revision)) {
+            for slot in &d.slots {
+                let r = &slot.header.revision;
+                if r.pool != revision.pool
+                    || r.generation == revision.generation
+                        && (*r != revision || slot.layout.is_none())
+                    || r.generation < revision.generation
+                        && (r.generation + 1 != revision.generation
+                            || revision.parent.as_ref() != Some(&r.digest))
+                {
+                    problems.insert(Problem::Conflict);
+                }
+            }
+        }
+    }
+    let mut changing = false;
+    let mut child = None;
     for s in disks.iter().flat_map(|d| &d.slots) {
         let r = &s.header.revision;
         let prepared = !s.header.decided
             && r.generation == revision.generation + 1
             && r.parent.as_ref() == Some(&revision.digest);
+        if prepared {
+            changing = true;
+            if problems.contains(&Problem::Missing)
+                && (child.replace(r).is_some_and(|prior| prior != r)
+                    // Prepare writes the body before its header. A retry can
+                    // find the previous server's undecided child header over
+                    // a torn body. Never take membership from that slot.
+                    || match &s.layout {
+                        Some(next) => next.members != layout.members || next.retired != layout.retired,
+                        None => r.installation != revision.installation,
+                    })
+            {
+                problems.insert(Problem::Conflict);
+            }
+        }
         if r.generation > revision.generation && !prepared
             || r.generation == revision.generation && s.header.decided && *r != revision
         {
@@ -192,13 +229,126 @@ pub(super) fn choose(disks: &[Seen]) -> Option<Choice> {
     if layout.released().len() != layout.retired.len() {
         problems.insert(Problem::Degraded);
     }
+    let mut problem = problems.first().copied();
+    if problem == Some(Problem::Missing) {
+        problem = problems.iter().copied().find(|p| *p != Problem::Missing);
+        if problem.is_none() {
+            let present = members
+                .iter()
+                .filter(|(_, state)| *state == "ready")
+                .map(|(m, _)| m.clone())
+                .collect::<Vec<_>>();
+            if project(&layout, &present).is_err() {
+                problem = Some(Problem::Missing);
+            }
+        }
+    }
     Some(Choice {
-        problem: problems.first().copied(),
+        changing,
+        problem,
         revision,
         layout,
         members,
         left,
     })
+}
+
+/// Keep the bindings of lost parts so a replacement can reconstruct them.
+pub(super) fn project(original: &Layout, present: &[Member]) -> Result<Layout> {
+    let mut next = original.clone();
+    for f in &mut next.folders {
+        f.grants.clear();
+    }
+    next.members.retain(|m| {
+        if present.contains(m) {
+            true
+        } else {
+            next.retired.push(m.clone());
+            false
+        }
+    });
+    require(
+        !present.is_empty() && next.members == present,
+        "invalid import members",
+    )?;
+    if next.members != original.members {
+        require(
+            original.released().len() == original.retired.len() && !folders(&next).0.is_empty(),
+            "No folder can open without these disks",
+        )?;
+    }
+    Ok(next)
+}
+
+fn folders(layout: &Layout) -> (Vec<&str>, Vec<&str>) {
+    let (mut open, mut closed) = (vec![], vec![]);
+    for f in layout.folders.iter().filter(|f| f.retained_until.is_none()) {
+        if !layout.home_given_up(&f.area)
+            && !layout.caches(&f.area).any(|c| {
+                !c.exclusively_write_through() && c.cache_members.iter().any(|g| layout.lost(g))
+            })
+        {
+            open.push(f.name.as_str())
+        } else {
+            closed.push(f.name.as_str())
+        }
+    }
+    (open, closed)
+}
+
+pub(super) fn disconnected(m: &Member) -> bool {
+    [&m.disk.by_id, &crypto::raw(m), &format!("/dev/disk/by-partuuid/{}",m.records_guid)]
+        .iter().all(|p| matches!(std::fs::symlink_metadata(p), Err(e) if e.kind()==std::io::ErrorKind::NotFound))
+}
+
+impl Choice {
+    fn select(&mut self) -> Result<()> {
+        if let Some(p) = self.problem {
+            return Err(p.refusal());
+        }
+        let mut present = Vec::new();
+        for (m, state) in &self.members {
+            if *state == "missing" {
+                require(
+                    disconnected(m),
+                    "A disk with unreadable records is connected",
+                )?;
+            } else {
+                present.push(m.clone());
+            }
+        }
+        if present.len() != self.members.len() {
+            self.layout = project(&self.layout, &present)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn review(&self) -> Value {
+        let missing: Vec<_> = self
+            .members
+            .iter()
+            .filter(|(_, state)| *state == "missing")
+            .map(|(m, _)| &m.records_guid)
+            .collect();
+        if missing.is_empty() && !self.changing {
+            return Value::Null;
+        }
+        let (open, closed) = folders(&self.layout);
+        let older: Vec<_> = self
+            .layout
+            .folders
+            .iter()
+            .filter(|f| {
+                open.contains(&f.name.as_str())
+                    && self.layout.fast_mirrors.iter().any(|fm| {
+                        fm.fs_uuid == f.area
+                            && self.layout.home_stored_on(&f.area, |g| self.layout.lost(g))
+                    })
+            })
+            .map(|f| &f.name)
+            .collect();
+        json!({"missing":missing,"open":open,"closed":closed,"older":older,"changing":self.changing})
+    }
 }
 
 fn snapshot(l: &Layout) -> Option<i64> {
@@ -248,10 +398,12 @@ fn scan() -> Result<Vec<Seen>> {
             serial: text(disk, "serial"),
             size: disk["size"].as_u64().unwrap_or(0),
             slots: Vec::new(),
+            damaged: false,
             genuine: false,
             newer: None,
         };
         if let Err(e) = read(&format!("/dev/{name}"), &mut found) {
+            found.damaged = true;
             tracing::warn!(disk = found.serial, %e, "pool records unreadable");
         }
         seen.push(found);
@@ -299,16 +451,30 @@ pub(super) fn unknown(s: &Store, pool: &str) -> Result<bool> {
 
 /// The disks named by a record are compared with the real ones here, before
 /// anything else uses what the record says.
-fn verify(disks: &mut [Seen]) {
+fn verify(s: &Store, pool: &str, disks: &mut [Seen]) -> Result<()> {
+    let history = s
+        .enrolled_pools()?
+        .iter()
+        .any(|id| id == pool)
+        .then(|| s.history(pool))
+        .transpose()?;
     for d in disks {
+        if let Some(h) = &history {
+            d.slots
+                .retain(|slot| slot.header.decided || !h.aborted(&slot.header.revision));
+        }
         let Some(member) = d.slots.first().map(|s| s.header.disk.clone()) else {
             continue;
         };
+        if d.damaged {
+            continue;
+        }
         match RecordDisk::preview(member) {
             Ok(_) => d.genuine = true,
             Err(e) => tracing::warn!(disk = d.serial, %e, "pool disk not accepted"),
         }
     }
+    Ok(())
 }
 
 /// What the volumes on the disks say beyond the records.
@@ -323,8 +489,16 @@ enum Volumes {
 
 fn volumes(pool: &str, layout: &Layout) -> Result<Volumes> {
     let mut commits = BTreeMap::<&str, Vec<(&str, (u64, u64))>>::new();
+    let mut owner = None;
+    let degraded = layout.retired.len() != layout.released().len();
     for m in &layout.members {
-        super::adoption::group_owner(pool, m)?;
+        let current = super::adoption::group_owner(pool, m)?;
+        if degraded {
+            require(
+                owner.replace(current.clone()).is_none_or(|o| o == current),
+                "The disks have different volume group owners",
+            )?;
+        }
         let dev = pv(m);
         let show = |program: &str, fields: &str, of: &str| {
             command(
@@ -425,19 +599,18 @@ fn unlocked(s: &Store, pool: &str, layout: &Layout) -> bool {
 pub(super) fn complete(s: &Store, pool: &str) -> Result<Choice> {
     require(unknown(s, pool)?, "pool already local")?;
     let mut disks = scan()?;
-    if disks
-        .iter()
-        .any(|d| d.newer.as_ref().is_some_and(|p| p.as_deref() == Some(pool)))
-    {
+    if disks.iter().any(|d| {
+        d.newer
+            .as_ref()
+            .is_some_and(|p| p.as_deref() == Some(pool) || pool_of(d) == Some(pool))
+    }) {
         return Err(newer());
     }
     disks.retain(|d| pool_of(d) == Some(pool));
-    verify(&mut disks);
-    let choice = choose(&disks).ok_or_else(|| invalid("This pool is not connected"))?;
-    match choice.problem {
-        Some(p) => Err(p.refusal()),
-        None => Ok(choice),
-    }
+    verify(s, pool, &mut disks)?;
+    let mut choice = choose(&disks).ok_or_else(|| invalid("This pool is not connected"))?;
+    choice.select()?;
+    Ok(choice)
 }
 
 /// Opens an encrypted pool that is about to be imported.
@@ -463,6 +636,9 @@ fn describe(s: &Store, pool: &str, disks: &[Seen]) -> Result<Option<Value>> {
                 "disks": disks.iter().map(Seen::shown).collect::<Vec<_>>()})
         }));
     };
+    if c.problem.is_none() && c.select().is_err() {
+        c.problem = Some(Problem::Unusable);
+    }
     let encrypted = c.layout.members.iter().any(|m| m.luks.is_some());
     let open = !encrypted || unlocked(s, pool, &c.layout);
     let mut problem = c.problem;
@@ -512,10 +688,35 @@ fn describe(s: &Store, pool: &str, disks: &[Seen]) -> Result<Option<Value>> {
         .map(|f| f.name.as_str())
         .collect::<Vec<_>>();
     folders.sort_unstable();
+    // Display only. The reviewed import parameters remain unchanged.
+    let mut needed = Vec::new();
+    let mut beyond_repair = Vec::new();
+    for f in c
+        .layout
+        .folders
+        .iter()
+        .filter(|f| f.retained_until.is_none())
+    {
+        if problem == Some(Problem::Missing) {
+            for (m, state) in &c.members {
+                if *state == "missing"
+                    && c.layout.home_uses(&f.area, |g| g == m.records_guid)
+                    && !needed.contains(&m.disk.serial)
+                {
+                    needed.push(m.disk.serial.clone());
+                }
+            }
+        } else if problem.is_none() && c.layout.home_given_up(&f.area) {
+            beyond_repair.push(&f.name);
+        }
+    }
     Ok(Some(json!({
+        "needed": needed,
+        "beyondRepair": beyond_repair,
         "pool": pool,
         "name": c.layout.name,
         "revision": c.revision,
+        "recovery": c.review(),
         "encrypted": encrypted,
         "locked": !open,
         "problem": problem.map(Problem::code),
@@ -550,7 +751,7 @@ impl crate::query::Query for Found {
             if !unknown(&s, &pool)? {
                 continue;
             }
-            verify(&mut disks);
+            verify(&s, &pool, &mut disks)?;
             found.extend(describe(&s, &pool, &disks)?);
         }
         if !unnamed.is_empty() {
@@ -617,8 +818,88 @@ mod tests {
                     layout: Some((*l).clone()),
                 })
                 .collect(),
+            damaged: false,
             genuine: true,
             newer: None,
+        }
+    }
+
+    #[test]
+    fn retry_after_overwriting_part_of_the_alternate_body() {
+        use super::super::{records::Folder, store::Decision, tests::setup};
+        use enzimos_server_protocol::SmartOperation::SmartPoolImport;
+        use std::os::unix::fs::FileExt;
+        let (_dir, _store, _, mut l, devices, files) = setup();
+        l.folders.push(Folder {
+            previous_versions: None,
+            snapshots: vec![],
+            id: "c".repeat(32),
+            name: "docs".into(),
+            area: l.areas[0].fs_uuid.clone(),
+            subvolume_id: 257,
+            subvolume_uuid: "30000000-0000-0000-0000-000000000033".into(),
+            grants: vec![],
+            retained_until: None,
+            retained_from: None,
+        });
+        let body = encode(&l).unwrap();
+        let mut first = revision(&l, None);
+        first.digest = digest(&body);
+        let mut head = revision(&l, Some(&first));
+        head.digest = digest(&body);
+        let mut child = revision(&l, Some(&head));
+        child.digest = digest(&body);
+        let d = &devices[0];
+        d.prepare(1, &head, &body).unwrap();
+        d.finish(1, &head).unwrap();
+        for r in [&first, &child] {
+            d.prepare(0, r, &body).unwrap();
+            if r == &first {
+                d.finish(0, r).unwrap();
+            }
+            files[0].write_all_at(&[0; 512], (1 << 20) + 4096).unwrap();
+            let mut seen = disk(1, &[]);
+            for index in 0..2 {
+                let Claim::Record { header, layout } = claim(&files[0], index).unwrap() else {
+                    panic!("missing header")
+                };
+                seen.slots.push(Slot {
+                    header: *header,
+                    layout: layout.map(|l| *l),
+                });
+            }
+            assert!(seen.slots[0].layout.is_none());
+            let mut choice = choose(std::slice::from_ref(&seen)).unwrap();
+            choice.select().unwrap();
+            assert_eq!(choice.revision, head);
+            assert_eq!(choice.changing, r == &child);
+            let dir = tempfile::tempdir().unwrap();
+            let mut local = Store::fixture(dir.path(), true).unwrap();
+            local
+                .enroll_import(
+                    &Decision {
+                        revision: head.clone(),
+                        required: l.members.clone(),
+                        retired: vec![],
+                        released: vec![],
+                    },
+                    &l.name,
+                )
+                .unwrap();
+            let imported = local
+                .commit(
+                    &head.pool,
+                    None,
+                    SmartPoolImport,
+                    &digest(b"retry"),
+                    &choice.layout,
+                    &devices[..1],
+                )
+                .unwrap();
+            assert_eq!(imported.parent.as_ref(), Some(&head.digest));
+            seen.slots[0].header.decided = true;
+            seen.slots[0].header.revision = child.clone();
+            assert!(choose(&[seen]).is_none());
         }
     }
 
