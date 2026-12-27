@@ -377,6 +377,16 @@ export const closedFolders = (pool: Pool) =>
         .map((f) => f.name)
     : [];
 
+/** Whether these folders are closed only because of a repair that is running well. */
+export const closedByRepair = (pool: Pool, shut: string[]) => {
+  const { rebuild, recovery, inventory, findings, decision } = pool;
+  return Boolean(
+    recovery?.action === "repairing" && rebuild?.closedForRepair && !rebuild.failed && !rebuild.review && !rebuild.broken &&
+      !inventory?.disksBehind && !decision?.review && !findings?.damaged && !findings?.unlisted &&
+      inventory?.folders.filter((f) => shut.includes(f.name)).every((f) => rebuild.folders?.includes(f.name) && filesOnDisks(inventory, f.area)),
+  );
+};
+
 export const disksBehind = (pool: Pool) =>
   ["cutOff", "onlyCopy"].includes(pool.decision?.waiting?.for ?? "") &&
   pool.decision!.expected.some((m) => m.state === "returned") &&
@@ -424,7 +434,7 @@ export type DiskErrors = {
 export type Pool = {
   pool: string;
   settling?: boolean;
-  rebuild?: { stage?: string; unattended?: boolean } | null;
+  rebuild?: { stage?: string; unattended?: boolean; folders?: string[]; closedForRepair?: boolean; failed?: unknown; review?: boolean; broken?: boolean } | null;
   checkFindings?: {
     problem: string | null;
     mayBeDamaged?: boolean;

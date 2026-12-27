@@ -46,6 +46,7 @@
     ensure,
     labels,
     nameOf,
+    closedByRepair,
     closedFolders,
     disksBehind,
     recoveryFolders,
@@ -1570,7 +1571,15 @@
         <Button size="md" onclick={showFindings}>{t("smart-findings-show")}</Button>
       </div>
     {/if}
-    {#if shut.length}
+    {#if shut.length && closedByRepair(pool, shut)}
+      <div class="callout info">
+        <Icon name="info" size={16} />
+        <div class="callout-body">
+          <strong>{t("smart-closed-repair-title", { folders: shut.join(", ") })}</strong>
+          <span>{t("smart-closed-repair")}</span>
+        </div>
+      </div>
+    {:else if shut.length}
       <div class="callout danger">
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body">

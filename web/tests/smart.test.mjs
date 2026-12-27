@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { affected, closedFolders, holdMessage, recoveryFolders, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable, networkFoldersOpening, reviewedLossAccess } from "../src/lib/storage/smart.ts";
+import { affected, closedByRepair, closedFolders, holdMessage, recoveryFolders, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable, networkFoldersOpening, reviewedLossAccess } from "../src/lib/storage/smart.ts";
 const t = (key) => key;
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
@@ -281,6 +281,14 @@ test("only folders that can save without a disk promise it", () => {
     assert.equal(closed(), text);
   }
   assert.deepEqual(closedFolders({ recordState: "enrolled", inventory: { ...i, folders: [{ name: "a", area: "one" }, { name: "b", area: "two" }] } }), ["a"]);
+  const repair = { recovery: { action: "repairing" }, rebuild: { folders: ["a"], closedForRepair: true }, inventory: { ...i, folders: [{ name: "a", area: "one" }] } };
+  i.paritySetStatus[0].groups = [{ missing: 1 }];
+  assert.equal(closedByRepair(repair, ["a"]), true);
+  for (const trouble of [{ recovery: { action: "continue-repair" } }, { rebuild: { folders: ["a"], closedForRepair: true, broken: true } }, { rebuild: { folders: ["b"], closedForRepair: true } }, { findings: { damaged: 1 } }]) {
+    assert.equal(closedByRepair({ ...repair, ...trouble }, ["a"]), false);
+  }
+  i.paritySetStatus[0].groups = [{ missing: 2 }];
+  assert.equal(closedByRepair(repair, ["a"]), false);
   // A mirror that asks which copy to keep has its own box.
   Object.assign(i.fastMirrorStatus[0], { mounted: false, nextAction: "choose-copy", keepSides: ["ssd"] });
   assert.equal(holdMessage({ area: "m", name: "c", editingHold: "needsRepair" }, i, (key) => key), "smart-closed-title");

@@ -423,11 +423,7 @@
     const key = `step-${trimmed}`;
     const translated = t(key);
     if (translated !== key) return translated;
-    if (/^[a-z0-9]+(-[a-z0-9]+)+$/.test(trimmed)) {
-      const words = trimmed.replace(/^smart-pool-/, "").replace(/^smart-/, "").replace(/-/g, " ");
-      return `${words.charAt(0).toUpperCase()}${words.slice(1)}…`;
-    }
-    return trimmed;
+    return /^[a-z0-9]+(-[a-z0-9]+)+$/.test(trimmed) ? t("ui-smart-pool-working") : trimmed;
   }
 
   const totalPools = $derived(items.length + storage.pools.length);
