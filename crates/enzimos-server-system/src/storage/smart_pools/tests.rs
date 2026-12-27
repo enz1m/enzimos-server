@@ -461,10 +461,18 @@ fn only_the_immediate_predecessor_may_lag_a_decision() {
     let mut s = Store::fixture(dir.path(), false).unwrap();
     assert!(s.assemble(&p, &d).is_err());
     assert!(!slot(&d[0], 1).decided);
-    std::fs::write(&head, prior).unwrap();
-    assert!(
-        matches!(s.assemble(&p,&d).unwrap(),Assembly::Ready{revision,..} if revision.generation==2)
-    );
+    std::fs::write(&head, &prior).unwrap();
+    assert!(matches!(
+        s.assemble(&p, &d[..1]).unwrap(),
+        Assembly::NeedsDecision(_)
+    ));
+    assert_eq!(std::fs::read(&head).unwrap(), prior);
+    assert!(!slot(&d[0], 1).decided);
+    for _ in 0..2 {
+        assert!(
+            matches!(s.assemble(&p,&d).unwrap(),Assembly::Ready{revision,..} if revision.generation==2)
+        );
+    }
 }
 
 #[test]

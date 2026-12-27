@@ -8692,15 +8692,15 @@ fn guidance(v: &Value) -> Value {
             "Install the update again.",
             "Nothing in the pool is changed until then.",
         ),
+        _ if state == "needsReplay" => (
+            "The server hasn't finished updating the pool records.",
+            "Keep the original disks connected. Choose Check again after the server finishes checking them.",
+            "Folders stay closed until the server can verify the pool.",
+        ),
         "inspect" if newest_missing => (
             "The disk with the newest files is missing.",
             "Reconnect it. The disk that is connected has older files, so it is not used.",
             "Nothing is erased. The folders come back by themselves once the disk is there.",
-        ),
-        _ if state == "needsReplay" => (
-            "The server hasn't finished the last change to this pool.",
-            "Keep the original disks connected. Choose Check again after the server finishes checking them.",
-            "The pool stays closed while the server checks the disks.",
         ),
         _ if expected.clone().any(|d| d["state"] == "ambiguous") => (
             "The server found disks it can't tell apart.",
@@ -8742,6 +8742,18 @@ fn guidance(v: &Value) -> Value {
     }
     let next = &v["inventory"]["disksBehind"];
     let expected = v["decision"]["expected"].as_array();
+    if state == "needsReplay" {
+        let missing: Vec<_> = expected
+            .into_iter()
+            .flatten()
+            .filter(|m| m["state"] == "missing")
+            .filter_map(|m| serde_json::from_value(m["expected"].clone()).ok())
+            .map(|m| disk_name(&m))
+            .collect();
+        if !missing.is_empty() {
+            prerequisite = format!("Reconnect {} and restart the server.", missing.join(", "));
+        }
+    }
     let connected = expected.is_some_and(|m| m.iter().all(|m| m["state"] != "missing"));
     let asked_already = waiting["for"] == "onlyCopy" && connected;
     if matches!(action, "adjudicate" | "add" | "replace") && next.is_object() && !asked_already {

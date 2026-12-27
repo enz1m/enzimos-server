@@ -1310,6 +1310,16 @@ impl Store {
                 None
             };
 
+            // Finish a durable decision before testing coverage. Otherwise
+            // the first share refresh finishes it after admission has already
+            // fenced this pool. Active jobs keep their own resume path.
+            if !h.settled()
+                && !h.preparing()
+                && matches!(self.has_active_job(&pool), Ok(false))
+                && let Err(e) = self.reconcile(&pool)
+            {
+                tracing::warn!(%pool, %e, "could not finish the recorded pool change");
+            }
             match self.verified_layout(&pool) {
                 Ok(layout) => {
                     let tip = h.tip().cloned().unwrap_or_else(|| super::Revision {

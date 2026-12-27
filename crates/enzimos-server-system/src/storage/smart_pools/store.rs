@@ -704,9 +704,6 @@ impl Store {
             self.journal.close_intent(&tx)?;
             h.apply(Event::Abort(tx))?;
         }
-        if h.unfinished {
-            self.journal.replace(&head(pool), &h.head)?;
-        }
         if !h.destroyed {
             let grants = self.grants()?;
             require(
@@ -721,6 +718,11 @@ impl Store {
             for disk in devices {
                 disk.sync()?;
             }
+            // The previous head remains valid until every required slot
+            // agrees. A cut on either side of this write can replay Decide.
+            super::boundary("reconciled", revision.generation);
+            self.journal.replace(&head(pool), &h.head)?;
+            super::boundary("replay-head", revision.generation);
             self.journal
                 .append(&log(pool), &Event::Done(revision.txid.clone()))?;
             self.journal.close_intent(&revision.txid)?;
