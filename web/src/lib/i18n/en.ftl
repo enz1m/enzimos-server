@@ -4298,6 +4298,8 @@ smart-action-stop-remove = Stop moving files
 smart-action-cancel-move = Cancel the move
 smart-action-destroy-release = Erase and release disks
 smart-action-keep-pool = Keep the pool
+smart-move-paused = Move paused
+smart-action-resume-move = Resume the move
 smart-action-resume-destroy = Resume erasing
 smart-action-use = { $count ->
     [one] Use { $count } verified disk

@@ -7746,10 +7746,40 @@ fn name_stopped(recovery: &mut Value, names: &[String], removable: bool) {
     } else {
         String::new()
     };
+    if recovery["action"] == "resume" && recovery["movePaused"] == true {
+        recovery["reason"] = json!(format!(
+            "The disk move paused. {} stopped working.",
+            names.join(", ")
+        ));
+        return;
+    }
     recovery["reason"] = json!(format!("{} stopped working.", names.join(", ")));
     recovery["prerequisite"] = json!(format!(
         "{first} the interrupted change first, with {it} still connected. The pool then goes on without {it}.{or}"
     ));
+}
+
+fn paused_move(recovery: &mut Value, read_only: &[&str]) {
+    recovery["movePaused"] = json!(true);
+    if !read_only.is_empty() {
+        let next = recovery["prerequisite"].as_str().unwrap_or_default();
+        recovery["prerequisite"] = json!(format!(
+            "You can read files in {} but cannot save there. {next}",
+            read_only.join(", ")
+        ));
+    }
+}
+
+#[test]
+fn a_paused_move_keeps_the_read_only_folders_visible_when_a_disk_stops() {
+    let mut r = guidance(&json!({"nextAction":"resume","recordState":"fenced",
+        "job":{"kind":"smart-pool-disk-replace"}}));
+    paused_move(&mut r, &["movies", "photos"]);
+    name_stopped(&mut r, &["Disk A".into()], false);
+    assert_eq!(r["movePaused"], true);
+    assert!(r["reason"].as_str().unwrap().contains("Disk A"));
+    let text = r["prerequisite"].as_str().unwrap();
+    assert!(text.contains("movies, photos") && text.contains("move must finish"));
 }
 
 fn tell_stopped(s: &Store, id: &str, recovery: &mut Value) -> Result<()> {
@@ -7931,8 +7961,9 @@ fn guidance(v: &Value) -> Value {
     let new_needed = format!(
         "Reconnect it to go on. The server can't prove that the old disk {old} still has every file, so it can't open the pool without the new disk."
     );
-    let reconnect = format!(
-        "Reconnect the disk with serial number {absent}. No files were deleted, and you can resume once it is back."
+    let reconnect = format!("Plug the missing disk back in ({absent}) to resume the move.");
+    let replace_later = format!(
+        "{reconnect} If it cannot come back, review the disks to continue without it, then choose Replace."
     );
     let missing =
         |what: &str| format!("A disk of this pool is missing. It {what} {waiting_folders}.");
@@ -8192,7 +8223,7 @@ fn guidance(v: &Value) -> Value {
             } else if !usable_again.is_empty() && others.iter().all(current) {
                 (
                     missed_saves.as_str(),
-                    "The server compared all disks: the others went on without it and have the newer files. You can use this disk again.",
+                    "The server will bring this disk up to date using the newer copies on the other disks.",
                     use_again.as_str(),
                 )
             } else if waiting["for"] == "older" && !away {
@@ -8314,8 +8345,8 @@ fn guidance(v: &Value) -> Value {
         ),
         "adjudicate" if !absent.is_empty() => (
             "A disk went missing during a disk change.",
-            reconnect.as_str(),
-            "If it can't come back, you can continue without it. The pool then leaves that disk out.",
+            replace_later.as_str(),
+            "Continuing without the disk leaves it out of the pool.",
         ),
         "adjudicate" if absent_disks > 0 => (
             "A disk of this pool is missing.",
@@ -8351,8 +8382,8 @@ fn guidance(v: &Value) -> Value {
             ) =>
         {
             (
-                "Relocation stopped. Folders and shares may be offline.",
-                "Keep the original disks connected until verified removal.",
+                "The disk move paused.",
+                "Keep the disks connected. The move must finish before saving can resume. You may then need to review a disk.",
                 "Resume starts the interrupted copy again from the beginning. Completed moves cannot be undone. Data may remain on a removed disk.",
             )
         }
@@ -8874,12 +8905,30 @@ impl Query for Status {
                 status
             });
             item["recovery"] = guidance(&item);
-            let mut recovery = item["recovery"].take();
-            tell_given_up(&item, &mut recovery);
-            item["recovery"] = recovery;
+            if item["recovery"]["action"] == "resume"
+                && matches!(
+                    item["job"]["kind"].as_str(),
+                    Some(
+                        "smart-pool-disk-remove"
+                            | "smart-pool-disk-replace"
+                            | "smart-pool-disk-rejoin"
+                    )
+                )
+            {
+                let shares = super::readiness::published_shares(&id).unwrap_or_default();
+                let names: Vec<_> = shares
+                    .iter()
+                    .filter(|s| !s.editing && !s.users.is_empty())
+                    .map(|s| s.folder.name.as_str())
+                    .collect();
+                paused_move(&mut item["recovery"], &names);
+            }
             if let Err(e) = tell_stopped(&s, &id, &mut item["recovery"]) {
                 tracing::warn!(pool = id, %e, "stopped disks not named");
             }
+            let mut recovery = item["recovery"].take();
+            tell_given_up(&item, &mut recovery);
+            item["recovery"] = recovery;
             item["space"] = pool_space(&item);
             item["strayFiles"] = json!(super::activation::stray(&id));
             if item["recordState"] == "enrolled" {

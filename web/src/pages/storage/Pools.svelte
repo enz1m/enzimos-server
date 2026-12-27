@@ -285,7 +285,7 @@
         live = items
           .map(
             (p) =>
-              (p.inventory?.name ?? p.decision?.review?.confirm ?? p.pool) +
+              (p.inventory?.name ?? p.decision?.review?.confirm ?? p.job?.name ?? p.pool) +
               " · " +
               (writable(p) ? t("ui-smart-pool-writable") : t("ui-pools-changes-blocked") + " " + p.recovery.reason),
           )
@@ -1227,7 +1227,7 @@
               {/if}
             </div>
             <div class="pool-card-sub">
-              Smart Pool · {t("plan-disks", { count: verifiedMembers.length })}
+              Smart Pool · {item.recovery.movePaused ? t("smart-move-paused") : t("plan-disks", { count: verifiedMembers.length })}
             </div>
             {#if pct != null}
               <div class="mini-bar" aria-hidden="true">
@@ -1235,7 +1235,7 @@
               </div>
             {/if}
             <div class="pool-card-foot">
-              <span>{usedBytes != null ? `${bytes(usedBytes)} / ${bytes(rawBytes)}` : t("pool-raw", { size: bytes(rawBytes) })}</span>
+              {#if !item.recovery.movePaused}<span>{usedBytes != null ? `${bytes(usedBytes)} / ${bytes(rawBytes)}` : t("pool-raw", { size: bytes(rawBytes) })}</span>{/if}
               {#if folderCount != null}<span>{t("pool-folder-count", { count: folderCount })}</span>{/if}
             </div>
           </button>

@@ -928,7 +928,7 @@
     const label = (d: (typeof gone.disks)[number]) => [driveName(d, t), driveTag(d, everyone, t)].filter(Boolean).join(" ");
     const disks = { count: goneCount, disks: firstOf([...gone.disks.map(label), ...gone.rest]) };
     const names = goneCount > 0;
-    if (copiesNewest(pool) || pool.repair?.closed) return { text: r.reason, reason: true };
+    if (r.movePaused || copiesNewest(pool) || pool.repair?.closed) return { text: r.reason, reason: true };
     if (action === "scrub") return { text: `${t("smart-partly-read-only")}.` };
     if (i?.fastMirrorStatus?.some((fm) => fm.newDisk) && r.reason) return { text: r.reason, reason: true };
     if (givenUp.length && !held.length && !closed.length) return { text: t("smart-goes-on-title", disks), names };
@@ -1258,7 +1258,7 @@
       {:else if i?.deviceChange || (action === "discard-fast" && pool.repair?.empty && !pool.repair.unreadable && !shut.length && !held.length)}
         <Badge tone="warning">{t("health-attention")}</Badge>
       {:else if blocked}
-        <Badge tone="warning">{givenUp.length && !held.length && !closed.length ? t("smart-disk-missing") : partlyAffected(pool) ? t("smart-partly-read-only") : i?.areas.some((a) => a.readable) ? t("ui-smart-pool-read-only") : t("ui-smart-pool-access-paused")}</Badge>
+        <Badge tone="warning">{r.movePaused ? t("smart-move-paused") : givenUp.length && !held.length && !closed.length ? t("smart-disk-missing") : partlyAffected(pool) ? t("smart-partly-read-only") : i?.areas.some((a) => a.readable) ? t("ui-smart-pool-read-only") : t("ui-smart-pool-access-paused")}</Badge>
       {:else if smartNeedsAttention(pool)}
         <Badge tone="warning">{t("health-attention")}</Badge>
       {:else if unsure}

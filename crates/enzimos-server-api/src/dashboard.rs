@@ -1523,7 +1523,24 @@ fn assess(pool: &serde_json::Value, known_name: Option<&str>) -> Option<SmartPoo
                     .any(|f| f["canEdit"] == false))
     });
 
+    let recovery = &pool["recovery"];
     let problem = match record_state {
+        _ if recovery["movePaused"] == true
+            || (recovery["action"] == "adjudicate"
+                && pool["decision"]["usableAgain"].is_string())
+            || (record_state == Some("fenced")
+                && pool["job"]["absent"]
+                    .as_array()
+                    .is_some_and(|a| !a.is_empty())) =>
+        {
+            let reason = recovery["reason"].as_str().unwrap_or_default();
+            let next = recovery["prerequisite"].as_str().unwrap_or_default();
+            Some((
+                NotificationLevel::Error,
+                format!("Smart Pool {name} needs attention"),
+                format!("{reason} {next} Open Pools to continue."),
+            ))
+        }
         Some("needsDecision") => {
             let detail = format_missing_members(&pool["decision"]);
             Some((

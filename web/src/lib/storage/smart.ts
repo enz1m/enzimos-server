@@ -439,6 +439,7 @@ export type Pool = {
   provision?: { action: string; confirm: string; revision?: Revision };
   repair?: { action: string; closed?: boolean; whole?: boolean; unreliable?: boolean; checkAfterMirror?: boolean; area?: string; empty?: boolean; unreadable?: boolean; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; returned?: string | null; stopped?: string | null; mayBeDamaged?: boolean; offline?: string[]; needed?: [number, number] | null };
   recovery: {
+    movePaused?: boolean;
     action: string;
     pool: string;
     job: string | null;
@@ -1126,6 +1127,7 @@ export function actionLabel(kind: string, p: Pool | undefined, t: Text) {
   if (kind === "cancel" && p?.job?.kind === "smart-folder-preset-set") return t("smart-action-cancel-move");
   if (kind === "destroy" && p?.recovery.action === "destroy") return t("smart-action-destroy-release");
   if (kind === "cancel" && p?.job?.kind === "smart-pool-destroy") return t("smart-action-keep-pool");
+  if (kind === "resume" && p?.recovery.movePaused) return t("smart-action-resume-move");
   if (kind === "resume" && p?.job?.kind === "smart-pool-destroy") return t("smart-action-resume-destroy");
   if (kind === "adjudicate" && !ready(p!)) return t(labels.inspect);
   if (kind === "adjudicate" && copiesNewest(p!)) return t("smart-copy-newest");
