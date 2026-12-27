@@ -1092,8 +1092,14 @@
       layoutSubmitting = false;
     }
   }
+  const reshapeWaitsForRemoval = $derived(
+    r.action === "resume-reshape" && (
+      ((pool.reshape?.stopped?.length ?? 0) === 1 && (pool.reshape?.behind?.length ?? 0) !== 1) ||
+      ((pool.reshape?.behind?.length ?? 0) === 1 && (pool.reshape?.stopped?.length ?? 0) !== 1)
+    )
+  );
   async function controlJob(action: "continue-repair" | "resume-reshape" | "cancel-reshape" | "stop-growing") {
-    if (!enabled || layoutSubmitting) return;
+    if (!enabled || layoutSubmitting || (reshapeWaitsForRemoval && (action === "resume-reshape" || action === "cancel-reshape"))) return;
     layoutSubmitting = true;
     try {
       await runReviewedOp("smart-pool-job-control", { pool: pool.pool, action });
@@ -1591,7 +1597,7 @@
       {@const destroys = destroyable(pool) && action !== "destroy" && !cancels}
       {@const aborts = action === "resume-cache-replace" && pool.canAbortCacheReplacement}
       {#snippet usualAction(primary: boolean)}
-        <Button size="md" variant={primary ? "primary" : undefined} disabled={!enabled || layoutSubmitting} onclick={() => action === "resume-cache-replace" ? replaceCache() : action === "continue-repair" || action === "resume-reshape" ? controlJob(action) : begin(action)}>
+        <Button size="md" variant={primary ? "primary" : undefined} disabled={!enabled || layoutSubmitting || reshapeWaitsForRemoval} onclick={() => action === "resume-cache-replace" ? replaceCache() : action === "continue-repair" || action === "resume-reshape" ? controlJob(action) : begin(action)}>
           {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-reshape" ? t("smart-change-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(pool.job?.goBack ? "smart-go-back" : copiesNewest(pool) ? "smart-copy-newest" : pool.decision?.apart ? "smart-bring-together" : pool.decision?.usableAgain ? "smart-use-disk-again" : allMembersCurrent(pool) ? "smart-reconnected-review" : pool.decision?.waiting?.for === "return" ? "smart-action-replace" : live ? "smart-continue-without" : "ui-smart-pool-review-surviving-disks", { count: goneCount || 1 }) : actionLabel(action, pool, t)}
         </Button>
       {/snippet}
@@ -1619,7 +1625,7 @@
           {#if locked(pool) || fm !== mirrorReady}{@render replaceSide(fm)}{/if}
         {/each}
         {#if cancels}
-          <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => controlJob("cancel-reshape")}>{t("smart-change-cancel")}</Button>
+          <Button size="md" disabled={!enabled || layoutSubmitting || reshapeWaitsForRemoval} onclick={() => controlJob("cancel-reshape")}>{t("smart-change-cancel")}</Button>
         {:else if destroys && usual}
           {@render giveUp()}
         {/if}

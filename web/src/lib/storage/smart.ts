@@ -434,7 +434,7 @@ export type Pool = {
   /** Set while an encrypted pool is locked. */
   name?: string;
   canAbortCacheReplacement?: boolean;
-  reshape?: { canCancel: boolean };
+  reshape?: { canCancel: boolean; stopped?: string[]; behind?: string[] };
   revision: Revision | null;
   space?: { sizeBytes: number | null; usedBytes: number | null };
   inventory?: Inventory;
