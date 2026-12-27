@@ -921,6 +921,8 @@ type Plan = {
   replacement?: Replacement;
   apps?: string[];
   appStorage?: { active: boolean; apps: string[] }[];
+  /** Apps and VMs that stop before the pool is deleted. */
+  stops?: string[];
   vms?: string[];
   libraryVms?: string[];
   libraryUnknown?: boolean;
@@ -931,6 +933,7 @@ export type Replacement = { files: number; deletedAccounts: number; gains: strin
 export type Review = {
   apps?: string[];
   appStorage?: { active: boolean; apps: string[] }[];
+  stops?: string[];
   /** VMs deleted with the pool, and those elsewhere that lose their images. */
   vms?: string[];
   libraryVms?: string[];
@@ -961,7 +964,7 @@ export function review(
   const plan = op.plan as unknown as Plan,
     q = req.params,
     kind = req.operation;
-  const result: Review = { erase: [], allocation: [], total: 0, apps: plan.apps, appStorage: plan.appStorage, vms: plan.vms, libraryVms: plan.libraryVms, libraryUnknown: plan.libraryUnknown, vmsUnreadable: plan.vmsUnreadable };
+  const result: Review = { erase: [], allocation: [], total: 0, apps: plan.apps, appStorage: plan.appStorage, stops: plan.stops, vms: plan.vms, libraryVms: plan.libraryVms, libraryUnknown: plan.libraryUnknown, vmsUnreadable: plan.vmsUnreadable };
   const create = kind === "smart-pool-create",
     add = kind === "smart-pool-disk-add";
   const echo = create ? plan.request : plan.params;

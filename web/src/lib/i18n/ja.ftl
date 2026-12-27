@@ -6246,4 +6246,4 @@ smart-network-folders-opening = ネットワークフォルダーを開いてい
 
 smart-destroy-app-storage = このプールのアプリストレージにある { $names } のデータは消去されます。残すデータはバックアップしてください。
 smart-destroy-app-storage-unnamed = このプールのアプリストレージは消去されます。
-smart-destroy-pause-app-storage = Apps または VMs で使用中のストレージを一時停止してから、プールをもう一度確認してください。
+smart-destroy-stops = 先に停止するもの: { $names }。プールを削除できない場合は、もう一度起動します。

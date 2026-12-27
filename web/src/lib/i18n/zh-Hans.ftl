@@ -6243,4 +6243,4 @@ smart-network-folders-opening = 网络文件夹仍在打开
 
 smart-destroy-app-storage = 此池的应用存储中 { $names } 的数据将被擦除。请备份要保留的数据。
 smart-destroy-app-storage-unnamed = 此池的应用存储将被擦除。
-smart-destroy-pause-app-storage = 在 Apps 或 VMs 中暂停使用中的存储，然后重新查看池。
+smart-destroy-stops = 以下项目会先停止：{ $names }。如果池无法删除，它们会重新启动。

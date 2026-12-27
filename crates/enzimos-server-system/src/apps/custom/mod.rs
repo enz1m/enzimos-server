@@ -1088,6 +1088,15 @@ pub(super) fn kept_running() -> Result<Vec<String>> {
         .map(|r| r.plan.stack.name)
         .collect())
 }
+/// The apps that run and need one of these pools.
+pub(crate) fn running_on(pools: &std::collections::BTreeSet<String>) -> Result<Vec<String>> {
+    Ok(State::read()?
+        .apps
+        .into_values()
+        .filter(|r| r.desired && !r.plan.pools().is_disjoint(pools))
+        .map(|r| r.plan.stack.name)
+        .collect())
+}
 pub(super) fn confirm_pool(selected: &str, installed: &str) -> Result<()> {
     if selected.is_empty() || selected != installed {
         return Err("Choose the installed custom stack’s storage home or review a new stack on the selected home".into());

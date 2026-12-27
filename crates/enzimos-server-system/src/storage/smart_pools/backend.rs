@@ -845,10 +845,21 @@ impl Operation {
         if !owner {
             let degraded = super::activation::degraded(&layout);
             // A repair goes on beside homes that a lost disk has fenced.
-            let idle = !degraded && homes_idle(id, &layout);
+            // Deleting the pool stops its apps and VMs itself.
+            let deletes = self.kind == "smart-pool-destroy";
+            let idle = !degraded
+                && if deletes {
+                    without_editors(id, &layout)
+                } else {
+                    homes_idle(id, &layout)
+                };
             require(
                 layout.writers_active.is_none() || degraded || self.beside_writers() || idle,
-                writers_refusal(id),
+                if deletes {
+                    EDITORS_ACTIVE_REFUSAL
+                } else {
+                    writers_refusal(id)
+                },
             )?;
             if self.kind == "smart-pool-destroy" {
                 s.check_erasable(&revision, &layout)?;
@@ -2679,6 +2690,7 @@ impl Operation {
     fn perform(&self, plan: &Value, progress: &ProgressFn) -> Result<Value> {
         // Declare the guard first so the store lock drops before the guard reopens it.
         let mut pending_guard = PendingJobCacheGuard::new(&self.mount);
+        let mut stopped = super::workloads::Stopped::none(&self.mount);
         let mut priority = super::writers::priority::policy(self.kind)?;
         let mut s = if priority.is_some() {
             Store::for_dispatch(self.mount.clone())?
@@ -2716,6 +2728,7 @@ impl Operation {
             fields.remove("outage");
             fields.remove("damaged");
             fields.remove("caches");
+            fields.remove("stops");
         }
         require(
             current == reviewed
@@ -2792,6 +2805,25 @@ impl Operation {
                 )?;
                 current = next;
             }
+        }
+        if self.kind == "smart-pool-destroy"
+            && super::writers::cohort::Cohort::lookup_all(id)
+                .iter()
+                .any(|c| c.hosts_workloads())
+        {
+            let layout: super::Layout =
+                serde_json::from_value(current["layout"].clone()).map_err(invalid)?;
+            super::readiness::require_closed(id, &layout, None)?;
+            drop(s);
+            drop(priority);
+            stopped.stop(id)?;
+            (s, priority) = self.take_again()?;
+            let next = self.review(&s, params)?;
+            require(
+                same_without_cache(&current, &next, ""),
+                "The pool changed while its apps and VMs stopped. Nothing was erased. Review it again.",
+            )?;
+            current = next;
         }
         let current = if self.close_homes(&mut s, id, &current)? {
             let closed = self.review(&s, params)?;
@@ -5877,6 +5909,12 @@ fn homes_idle(pool: &str, layout: &super::Layout) -> bool {
             .all(|area| Cohort::lookup_home(pool, area).is_some_and(|c| c.idle()))
 }
 
+fn without_editors(pool: &str, layout: &super::Layout) -> bool {
+    use super::writers::cohort::Cohort;
+    (layout.active_writer_home_ids().iter())
+        .all(|area| Cohort::lookup_home(pool, area).is_some_and(|c| !c.has_editors()))
+}
+
 /// Editing needs the home open. The first editor of a home opens it.
 fn open_home(
     s: &mut Store,
@@ -6153,6 +6191,9 @@ impl Operation {
             };
             if !apps.is_empty() {
                 plan["apps"] = json!(apps);
+            }
+            if self.kind == "smart-pool-destroy" {
+                plan["stops"] = json!(super::workloads::running_on(&self.state, pool(params)?));
             }
             if self.kind == "smart-pool-adjudicate" {
                 // Everything else in the pool goes on while the disks are read.

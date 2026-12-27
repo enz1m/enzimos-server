@@ -6246,4 +6246,4 @@ smart-network-folders-opening = Folder jaringan masih dibuka
 
 smart-destroy-app-storage = Data { $names } di penyimpanan aplikasi pool ini akan dihapus. Cadangkan data yang ingin disimpan.
 smart-destroy-app-storage-unnamed = Penyimpanan aplikasi pool ini akan dihapus.
-smart-destroy-pause-app-storage = Jeda penyimpanan yang aktif di Apps atau VMs, lalu tinjau kembali pool.
+smart-destroy-stops = Ini dihentikan lebih dulu: { $names }. Jika pool tidak dapat dihapus, semuanya dimulai lagi.

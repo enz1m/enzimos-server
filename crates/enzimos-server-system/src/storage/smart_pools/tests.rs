@@ -835,6 +835,8 @@ fn jobs_fence_until_verified_and_do_not_repeat_completed_steps() {
         .unwrap();
     assert_eq!(s.stopped_action(&given_up).unwrap(), "cancel");
     s.cancel_job(&p, &given_up.id).unwrap();
+    let home = super::workloads::alias(&p, &l.areas[0].fs_uuid);
+    super::workloads::want(&s.journal, &home, true).unwrap();
     let job = s
         .schedule_destroy(&r, &l, &digest(b"destroy"), &l.name)
         .unwrap();
@@ -846,6 +848,7 @@ fn jobs_fence_until_verified_and_do_not_repeat_completed_steps() {
     assert_eq!(s.assemble(&p, &d).unwrap(), Assembly::Destroyed);
     assert_eq!(s.stopped_action(&job).unwrap(), "resume");
     assert!(s.cancel_job(&p, &job.id).is_err());
+    assert!(super::workloads::wanted(&s.journal).unwrap().is_empty());
     fake.ambiguous = false;
     for _ in &job.steps {
         assert!(s.run_destroy(&job, &mut fake).is_err());

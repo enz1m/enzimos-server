@@ -6314,4 +6314,4 @@ smart-network-folders-opening = নেটওয়ার্ক ফোল্ড�
 
 smart-destroy-app-storage = এই পুলের অ্যাপ স্টোরেজ থেকে { $names }-এর ডেটা মুছে যাবে। রাখতে চাইলে ব্যাকআপ নিন।
 smart-destroy-app-storage-unnamed = এই পুলের অ্যাপ স্টোরেজ মুছে যাবে।
-smart-destroy-pause-app-storage = Apps বা VMs থেকে সক্রিয় স্টোরেজ থামিয়ে আবার পুলটি পর্যালোচনা করুন।
+smart-destroy-stops = এগুলো আগে থামবে: { $names }। পুলটি মুছে ফেলা না গেলে এগুলো আবার চালু হবে।

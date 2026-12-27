@@ -93,7 +93,7 @@ struct Attempt {
 static ATTEMPTS: Mutex<BTreeMap<String, Attempt>> = Mutex::new(BTreeMap::new());
 static ADMITTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-fn wanted(journal: &Journal) -> Result<BTreeSet<String>> {
+pub(super) fn wanted(journal: &Journal) -> Result<BTreeSet<String>> {
     if journal.exists(WANTED)? {
         journal.single(WANTED)
     } else {
@@ -101,7 +101,7 @@ fn wanted(journal: &Journal) -> Result<BTreeSet<String>> {
     }
 }
 
-fn want(journal: &Journal, name: &str, wants: bool) -> Result<()> {
+pub(super) fn want(journal: &Journal, name: &str, wants: bool) -> Result<()> {
     let mut names = wanted(journal)?;
     let changed = if wants {
         names.insert(name.to_owned())
@@ -112,6 +112,100 @@ fn want(journal: &Journal, name: &str, wants: bool) -> Result<()> {
         journal.replace(WANTED, &names)?;
     }
     Ok(())
+}
+
+/// Homes of a deleted pool never return.
+pub(super) fn unwant(journal: &Journal, pool: &str, l: &Layout) -> Result<()> {
+    l.homes()
+        .try_for_each(|area| want(journal, &alias(pool, area), false))
+}
+
+/// Homes that must stay closed because their pool is about to be deleted.
+static HELD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// The homes that [`Stopped::stop`] closed. When this is dropped and their pool
+/// still exists, they open again for the apps and VMs that ran there.
+pub(super) struct Stopped {
+    mount: super::IntentMount,
+    homes: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Stopped {
+    pub(super) fn none(mount: &super::IntentMount) -> Self {
+        Self {
+            mount: mount.clone(),
+            homes: BTreeMap::new(),
+        }
+    }
+
+    /// The caller holds [`crate::apps::backup::CHANGE`], but not the store.
+    pub(super) fn stop(&mut self, pool: &str) -> Result<()> {
+        let homes: Vec<Home> = {
+            let all = HOMES.lock().unwrap_or_else(|e| e.into_inner());
+            let of = |h: &&Home| h.pool == pool && (h.active || h.withdrawal.is_some());
+            all.values().filter(of).cloned().collect()
+        };
+        let start = Instant::now();
+        for home in homes {
+            let vms = running_vms(&home.dest()).unwrap_or_default();
+            self.homes.insert(home.name.clone(), vms);
+            let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+            held.insert(home.name.clone());
+            drop(held);
+            while let Err(e) = drain(&home, self.mount.clone()) {
+                tracing::warn!(name = %home.name, %e, "apps and VMs still stopping");
+                require(
+                    start.elapsed() < Duration::from_secs(60),
+                    "The apps and VMs of this pool are still stopping. Nothing was erased. Try again in a minute.",
+                )?;
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        if self.homes.is_empty() {
+            return;
+        }
+        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        held.retain(|name| !self.homes.contains_key(name));
+        drop(held);
+        if writers::cohort::stopping() {
+            return;
+        }
+        let wanted = Store::open_wait(self.mount.clone(), Duration::from_secs(20))
+            .and_then(|store| wanted(&store.journal));
+        let mut off = Vec::new();
+        for (home, vms) in std::mem::take(&mut self.homes) {
+            if wanted.as_ref().is_ok_and(|all| !all.contains(&home)) {
+                continue;
+            }
+            // A home that can't open yet is tried again, but its VMs aren't.
+            let opened = request(Some(&home)).inspect_err(|e| {
+                tracing::warn!(%home, %e, "storage for apps not open again");
+            });
+            off.extend(vms.into_iter().filter(|vm| {
+                opened.is_err() || crate::vms::virsh("vm-start-failed", &["start", vm]).is_err()
+            }));
+        }
+        crate::resume::report(&StateFiles::system(), off);
+    }
+}
+
+/// The apps and VMs that stop before a pool is deleted.
+pub(super) fn running_on(state: &StateFiles, pool: &str) -> BTreeSet<String> {
+    let homes: Vec<Home> = active().into_iter().filter(|h| h.pool == pool).collect();
+    let names: BTreeSet<String> = homes.iter().map(|h| h.name.clone()).collect();
+    let apps = crate::apps::Apps::system(state.clone());
+    let own = apps.installed().into_iter().map(|(app, _)| app);
+    own.filter(|app| !apps.stopped(&app.id) && !apps.pools_of(app).is_disjoint(&names))
+        .map(|app| app.name)
+        .chain(crate::apps::custom::running_on(&names).unwrap_or_default())
+        .chain((homes.iter()).flat_map(|h| running_vms(&h.dest()).unwrap_or_default()))
+        .collect()
 }
 
 /// Wanted homes that apps and VMs can't use yet.
@@ -189,9 +283,11 @@ pub(crate) fn kept() -> Result<(BTreeMap<String, String>, Vec<String>)> {
 /// tried less often.
 pub(crate) fn readmit() -> Result<()> {
     for name in waiting()? {
-        if pending(&name).is_some() {
+        let held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        if pending(&name).is_some() || held.contains(&name) {
             continue;
         }
+        drop(held);
         let now = Instant::now();
         {
             let mut attempts = ATTEMPTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1047,27 +1143,36 @@ fn attached(dir: &str) -> Result<bool> {
     )
 }
 
+fn detached(dir: &str, program: &str, args: &[&str]) -> Result<String> {
+    super::linux::command_timeout_detached(
+        &format!("{dir}-{program}-{}", super::nonce()?),
+        program,
+        args,
+        Duration::from_secs(20),
+    )
+}
+
+fn virsh(dir: &str, args: &[&str]) -> Result<String> {
+    let all = [&["-c", "qemu:///system"][..], args].concat();
+    detached(dir, "virsh", &all)
+}
+
+/// The VMs that run with a disk or an image in this home.
+fn running_vms(dir: &str) -> Result<BTreeSet<String>> {
+    let inside = |vm: &&str| {
+        enzimos_server_vms::names::valid_vm_name(vm)
+            && virsh(dir, &["domblklist", vm]).is_ok_and(|s| s.contains(&format!("{dir}/")))
+    };
+    let names = virsh(dir, &["list", "--name"])?;
+    Ok(names.lines().filter(inside).map(str::to_owned).collect())
+}
+
 fn withdraw(dir: &str, backup: bool) -> Result<()> {
     let custom = crate::apps::custom::storage_guard();
-    let command = |program: &str, args: &[&str]| {
-        super::linux::command_timeout_detached(
-            &format!("{dir}-{program}-{}", super::nonce()?),
-            program,
-            args,
-            Duration::from_secs(20),
-        )
-    };
+    let command = |program: &str, args: &[&str]| detached(dir, program, args);
 
-    let virsh = |args: &[&str]| command("virsh", &[&["-c", "qemu:///system"][..], args].concat());
-    if let Ok(names) = virsh(&["list", "--name"]) {
-        for vm in names
-            .lines()
-            .filter(|v| enzimos_server_vms::names::valid_vm_name(v))
-        {
-            if virsh(&["domblklist", vm]).is_ok_and(|s| s.contains(&format!("{dir}/"))) {
-                virsh(&["destroy", vm])?;
-            }
-        }
+    for vm in running_vms(dir).unwrap_or_default() {
+        virsh(dir, &["destroy", &vm])?;
     }
     if crate::apps::Apps::docker_root().is_some_and(|d| d == format!("{dir}/docker")) {
         // At shutdown systemd completes these jobs only after this service.

@@ -1093,6 +1093,7 @@ impl Store {
             super::failpoint("destroy-intent")?;
             self.tombstone_for_job(base, &job.plan_digest)?;
         }
+        super::workloads::unwant(&self.journal, &job.pool, &job.layout)?;
         self.execute(job, provider)?;
         provider.forget(job);
         let mut ledger = self.admission_ledger()?;

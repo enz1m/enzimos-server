@@ -1037,8 +1037,8 @@
             ? t("smart-destroy-app-storage", { names: new Intl.ListFormat(currentLocale()).format(apps) })
             : t("smart-destroy-app-storage-unnamed")}
         </p>
-        {#if summary.appStorage.some((home) => home.active)}
-          <p class="warning">{t("smart-destroy-pause-app-storage")}</p>
+        {#if summary.stops?.length}
+          <p class="warning">{t("smart-destroy-stops", { names: new Intl.ListFormat(currentLocale()).format(summary.stops) })}</p>
         {/if}
         {#if openApps}
           <div class="writers-links destroy-storage-link">
