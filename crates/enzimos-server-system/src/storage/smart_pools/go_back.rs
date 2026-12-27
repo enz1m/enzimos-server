@@ -495,7 +495,9 @@ impl Store {
     pub(super) fn check_survivors_first(&mut self, job: &Job) -> Result<()> {
         let stopped = damage::file_system_errors(&self.journal, &job.pool)?;
         let areas: Vec<_> = moves(job).map(|(id, _)| id).collect();
-        for id in areas.into_iter().filter(|id| stopped.contains(*id)) {
+        // btrfs can stop unnoticed while a folder closes.
+        let unsure = |id: &&str| job.degraded_repair() || stopped.contains(*id);
+        for id in areas.into_iter().filter(unsure) {
             let _lease = super::acquire_pool_lease(&job.pool, super::REPLACING)
                 .map_err(|_| super::unavailable(super::POOL_BUSY))?;
             self.check_survivors_of(job, id)?;
