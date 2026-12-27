@@ -254,6 +254,10 @@ fn reviewed(s: &Store, pool: &str, disk: &str, connected: &str) -> Result<(Layou
 /// Has the pool go on without this disk. The caller holds no lock: the disk
 /// can keep everything here waiting.
 pub(super) fn leave(mount: &IntentMount, pool: &str, disk: &str, connected: &str) -> Result<()> {
+    require(
+        crate::update::automation_ready(),
+        "The server is still confirming the update. Try again in a few minutes.",
+    )?;
     let _leaving = Leaving::begin(pool, disk)?;
     let open = || Store::open_wait(mount.clone(), Duration::from_secs(60));
     let j = Journal::pin(mount.clone(), false)?;
