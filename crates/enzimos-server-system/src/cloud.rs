@@ -968,14 +968,23 @@ fn execute(
     let restore_failed = &AtomicBool::new(false);
     std::thread::scope(|scope| {
         let errors = scope.spawn(move || {
-            let (mut tail, mut buf) = (Vec::new(), [0; 4096]);
-            if let Some(mut err) = err {
-                while let Ok(n @ 1..) = err.read(&mut buf) {
-                    tail.extend_from_slice(&buf[..n]);
+            let (mut tail, mut line) = (Vec::new(), Vec::new());
+            let (mut gone, mut unread) = (false, false);
+            if let Some(mut err) = err.map(BufReader::new) {
+                while let Ok(1..) = err.read_until(b'\n', &mut line) {
+                    if phase == "backup" {
+                        match vanished(&line) {
+                            Some(true) => gone = true,
+                            Some(false) => unread = true,
+                            None => {}
+                        }
+                    }
+                    tail.append(&mut line);
                     tail.drain(..tail.len().saturating_sub(16 * 1024));
                 }
             }
-            String::from_utf8_lossy(&tail).into_owned()
+            let errors = String::from_utf8_lossy(&tail).into_owned();
+            (errors, gone && !unread)
         });
         let reader = scope.spawn(move || {
             let mut input = BufReader::new(out);
@@ -1102,15 +1111,26 @@ fn execute(
             std::thread::sleep(Duration::from_millis(100));
         };
         let result = reader.join().map_err(|_| FAILED)?;
-        let errors = errors.join().map_err(|_| FAILED)?;
+        let (errors, only_gone) = errors.join().map_err(|_| FAILED)?;
         job.check()?;
         match result {
             Err(e) if e != FAILED => Err(e),
             _ if stop.is_some() && timeout == 300 => Err(UNREACHABLE),
             _ if stop.is_none() && status.signal() == Some(9) => Err(NO_MEMORY),
+            _ if status.code() == Some(3) && only_gone => result,
             _ if !status.success() => Err(reason(status.code(), &errors)),
             result => result,
         }
+    })
+}
+
+/// Whether an error is only about a file that was deleted or renamed while
+/// restic read its folder. None if the line is about no file.
+fn vanished(line: &[u8]) -> Option<bool> {
+    let v: Value = serde_json::from_slice(line).ok()?;
+    (v["message_type"] == "error").then(|| {
+        let message = v["error"]["message"].as_str().unwrap_or_default();
+        message.ends_with(": no such file or directory")
     })
 }
 
@@ -2428,6 +2448,25 @@ mod tests {
             let date = path.metadata().unwrap().modified().unwrap();
             assert_eq!(date, UNIX_EPOCH + Duration::from_secs(1562241600));
         }
+    }
+
+    #[test]
+    fn only_files_that_vanished_may_be_missing() {
+        let run = |kinds: &[&str]| {
+            let mut script = String::new();
+            for kind in kinds {
+                let line = json!({"message_type":"error","error":{"message":format!("open /a/b: {kind}")},"during":"archival","item":"/a/b"});
+                script += &format!("echo '{line}' >&2\n");
+            }
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", &(script + "exit 3")]);
+            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+            execute(&Job::default(), cmd, "backup", None).map(drop)
+        };
+        let (gone, broken) = ("no such file or directory", "input/output error");
+        assert_eq!(run(&[gone, gone]), Ok(()));
+        assert_eq!(run(&[broken, gone]), Err(UNREADABLE));
+        assert_eq!(run(&[]), Err(UNREADABLE));
     }
 
     #[test]
