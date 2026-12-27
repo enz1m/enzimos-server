@@ -6404,3 +6404,7 @@ smart-replace-growth = До завершения копирования и пр�
 smart-replace-vms = Сначала остановите эти виртуальные машины: { $names }.
 
 smart-network-folders-opening = Сетевые папки ещё открываются
+
+smart-destroy-app-storage = Данные { $names } в хранилище приложений этого пула будут удалены. Сделайте резервную копию нужных данных.
+smart-destroy-app-storage-unnamed = Хранилище приложений этого пула будет удалено.
+smart-destroy-pause-app-storage = Приостановите активное хранилище в разделе Apps или VMs, затем снова проверьте пул.

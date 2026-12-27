@@ -6198,3 +6198,7 @@ smart-replace-growth = 复制和检查完成前，以下文件夹无法扩容。
 smart-replace-vms = 请先停止这些虚拟机：{ $names }。
 
 smart-network-folders-opening = 网络文件夹仍在打开
+
+smart-destroy-app-storage = 此池的应用存储中 { $names } 的数据将被擦除。请备份要保留的数据。
+smart-destroy-app-storage-unnamed = 此池的应用存储将被擦除。
+smart-destroy-pause-app-storage = 在 Apps 或 VMs 中暂停使用中的存储，然后重新查看池。

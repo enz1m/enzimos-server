@@ -2184,6 +2184,7 @@ impl Operation {
             plan["automaticMemberBytes"] = json!(bytes);
         }
         if self.kind == "smart-pool-destroy" {
+            plan["appStorage"] = super::workloads::review_app_storage(s, id, &layout);
             super::workloads::review_vms(s, &self.state, id, &layout, &mut plan)?;
         }
         if owner {

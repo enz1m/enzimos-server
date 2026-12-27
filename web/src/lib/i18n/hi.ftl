@@ -6286,3 +6286,7 @@ smart-replace-growth = कॉपी और जाँच पूरी होन�
 smart-replace-vms = पहले ये वर्चुअल मशीनें रोकें: { $names }।
 
 smart-network-folders-opening = नेटवर्क फ़ोल्डर अभी खुल रहे हैं
+
+smart-destroy-app-storage = इस पूल के ऐप स्टोरेज में { $names } का डेटा मिट जाएगा। जो डेटा रखना है उसका बैकअप लें।
+smart-destroy-app-storage-unnamed = इस पूल का ऐप स्टोरेज मिट जाएगा।
+smart-destroy-pause-app-storage = Apps या VMs में सक्रिय स्टोरेज रोकें, फिर पूल की समीक्षा करें।

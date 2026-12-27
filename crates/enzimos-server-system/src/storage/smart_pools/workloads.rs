@@ -341,6 +341,35 @@ fn homes(store: &Store, pool: &str, l: &Layout) -> Vec<Home> {
     }
     result
 }
+pub(super) fn review_app_storage(store: &Store, pool: &str, l: &Layout) -> serde_json::Value {
+    serde_json::json!(
+        homes(store, pool, l)
+            .into_iter()
+            .filter_map(|home| {
+                let active = Cohort::lookup_home(pool, &home.area)
+                    .is_some_and(|cohort| cohort.hosts_workloads());
+                let mut apps = BTreeSet::new();
+                if mounted(&home.root, &home.area, 5).ok() == Some(true)
+                    && let Ok(entries) = fs::read_dir(Path::new(&home.root).join(WORKLOADS))
+                {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name();
+                        if let Some(app) = name.to_str().and_then(|name| name.strip_prefix("app-"))
+                            && !app.is_empty()
+                            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                        {
+                            apps.insert(app.to_owned());
+                        }
+                    }
+                }
+                (active || !apps.is_empty()).then(
+                    || serde_json::json!({"active": active, "apps": apps}),
+                )
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
 /// The VMs that deleting the pool takes with it, for its review.
 pub(super) fn review_vms(
     store: &Store,

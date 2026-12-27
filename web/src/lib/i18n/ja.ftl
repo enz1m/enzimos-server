@@ -6201,3 +6201,7 @@ smart-replace-growth = コピーと確認が終わるまで、次のフォルダ
 smart-replace-vms = 先に次の仮想マシンを停止してください: { $names }。
 
 smart-network-folders-opening = ネットワークフォルダーを開いています
+
+smart-destroy-app-storage = このプールのアプリストレージにある { $names } のデータは消去されます。残すデータはバックアップしてください。
+smart-destroy-app-storage-unnamed = このプールのアプリストレージは消去されます。
+smart-destroy-pause-app-storage = Apps または VMs で使用中のストレージを一時停止してから、プールをもう一度確認してください。

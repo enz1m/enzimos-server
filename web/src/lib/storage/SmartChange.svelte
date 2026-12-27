@@ -8,7 +8,7 @@
   import type { Operation } from "../api/generated/Operation";
   import { Button, Dialog, showToast, TextField } from "../ui";
   import { bytes } from "../format";
-  import { t } from "../i18n";
+  import { currentLocale, t } from "../i18n";
   import { describe, describeOperationError } from "../errors";
   import {
     diskNames,
@@ -1004,6 +1004,22 @@
         {#if outage.vms.length}<p>{t("smart-replace-vms", { names: outage.vms.join(", ") })}</p>{/if}
       {/if}
       {#if summary.apps?.length && kind !== "snapshot"}<p>{t("smart-used-by-apps", { apps: summary.apps.join(", ") })}</p>{/if}
+      {#if kind === "destroy" && summary.appStorage?.length}
+        {@const apps = [...new Set(summary.appStorage.flatMap((home) => home.apps))].sort()}
+        <p class="danger">
+          {apps.length
+            ? t("smart-destroy-app-storage", { names: new Intl.ListFormat(currentLocale()).format(apps) })
+            : t("smart-destroy-app-storage-unnamed")}
+        </p>
+        {#if summary.appStorage.some((home) => home.active)}
+          <p class="warning">{t("smart-destroy-pause-app-storage")}</p>
+        {/if}
+        {#if openApps}
+          <div class="writers-links destroy-storage-link">
+            <Button onclick={() => { close(); openApps(); }}>{t("smart-open-apps-storage")}</Button>
+          </div>
+        {/if}
+      {/if}
       {#if summary.vms?.length}<p class="danger">{t("plan-removes-vms", { vms: summary.vms.join(", ") })}</p>{/if}
       {#if summary.libraryVms?.length}<p>{t("plan-removes-vm-images", { vms: summary.libraryVms.join(", ") })}</p>{/if}
       {#if summary.libraryUnknown}<p>{t("plan-vm-images-unknown")}</p>{/if}
@@ -1206,5 +1222,6 @@
     display: block;
     font-size: 15px;
   }
+  .destroy-storage-link :global(button) { min-height: 36px; }
   .writers-links { display: flex; flex-wrap: wrap; gap: var(--enz-space-4); }
 </style>
