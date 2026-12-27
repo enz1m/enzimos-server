@@ -178,7 +178,8 @@ pub(in super::super) fn write_out(
     patience: Duration,
     write: impl FnOnce() -> Result<()> + Send + 'static,
 ) -> Result<()> {
-    if !lost_member(pool, set) {
+    // A spare can stall a flush before it belongs to the saved set.
+    if complete(&set.members) && !lost_member(pool, set) {
         return write();
     }
     media::in_time(&closing(&set.home_id), patience, write).unwrap_or_else(|| Err(slow()))
@@ -583,7 +584,7 @@ impl State {
         if self.in_use()
             && let Some(copy) = &self.copying
         {
-            return recovering(pool, set, copy.member.as_ref());
+            return recovering(pool, set, copy.member.as_ref(), copy.joining);
         }
         // md can start to resync before the check itself does.
         healthy(pool, set, false, self.checking || self.running)?;
@@ -1848,6 +1849,7 @@ struct Copying {
     digest: String,
     target: String,
     member: Option<ParityMember>,
+    joining: bool,
 }
 
 pub(super) fn begin_copy(
@@ -1873,6 +1875,7 @@ pub(super) fn begin_copy(
         digest: digest.into(),
         target: target.into(),
         member: None,
+        joining: false,
     });
     s.checking = true;
     Ok(())
@@ -1888,14 +1891,14 @@ pub(super) fn copying(pool: &str, set: &ParitySet, digest: &str, target: &str) -
     })
 }
 
-/// mdadm briefly changes the sync action during the add. Do not let
-/// a health sample straddle that change.
-pub(super) fn add_spare(
+/// Keep checking the original members while mdadm changes the empty slot.
+pub(super) fn change_spare(
     j: &Journal,
     pool: &str,
     set: &ParitySet,
     member: &ParityMember,
-    add: impl FnOnce() -> Result<()>,
+    action: &'static str,
+    dev: &str,
 ) -> Result<()> {
     let h = home(pool, &set.home_id);
     let mut s = h.lock().map_err(unavailable)?;
@@ -1904,7 +1907,49 @@ pub(super) fn add_spare(
     let copy = s.copying.as_mut().ok_or_else(|| invalid(INTERRUPTED))?;
     require(copy.target == member.member_guid, "the spare changed")?;
     copy.member = Some(member.clone());
-    add()
+    copy.joining = true;
+    drop(s);
+
+    let md = md_device_path(pool, &set.home_id);
+    let dev = dev.to_owned();
+    // A task stuck in kernel I/O can outlive SIGKILL. Give it its own
+    // scope so stopping the server never waits for the device to return.
+    let unit = format!("--unit=enzimos-spare-{pool}.scope");
+    let result = media::in_time(&format!("spare {pool}"), media::AWAKE, move || {
+        command(
+            "systemd-run",
+            &[
+                "--scope",
+                "--quiet",
+                "--collect",
+                &unit,
+                "-p",
+                "PartOf=enzimos-server-system.service",
+                "-p",
+                "RuntimeMaxSec=25s",
+                "-p",
+                "KillSignal=SIGKILL",
+                "--",
+                "mdadm",
+                "--manage",
+                &md,
+                action,
+                &dev,
+            ],
+        )
+    });
+    let mut s = h.lock().map_err(unavailable)?;
+    let Some(result) = result else {
+        super::super::writers::cohort::fence_home(pool, &set.fs_uuid);
+        if let Err(e) = s.invalidate(j, pool, set) {
+            tracing::warn!(pool, %e, "could not record the interrupted disk change");
+        }
+        return Err(rebuild::unknown_spare());
+    };
+    let copy = s.copying.as_mut().ok_or_else(|| invalid(INTERRUPTED))?;
+    copy.joining = false;
+    result?;
+    s.healthy(pool, set)
 }
 
 /// A batch can finish with the earlier layout even after publication.
@@ -2717,6 +2762,11 @@ pub(in super::super) fn shutdown(
         let Some(set) = s.set.clone() else { continue };
         if s.admitted.is_none() {
             s.excuse(&j, &pool, super::super::writers::cohort::failed_by_stop)?;
+            continue;
+        }
+        // The job already requires a check on restart. A spare that stopped
+        // answering must not hold shutdown in a second, unbounded remount.
+        if s.copying.is_some() {
             continue;
         }
         let settled = s.settle_down(&pool, &set);

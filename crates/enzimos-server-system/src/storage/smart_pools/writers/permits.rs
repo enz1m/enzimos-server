@@ -346,31 +346,99 @@ impl Inner {
     }
 }
 
+// A spare can leave syncfs asleep in the kernel. Keep one process outside
+// the service for this home while it is under repair.
+struct Flusher {
+    socket: UnixStream,
+    child: std::process::Child,
+}
+
+impl Flusher {
+    fn start(dir: &File) -> std::io::Result<Self> {
+        let (socket, other) = UnixStream::pair()?;
+        let child = std::process::Command::new("systemd-run")
+            .args(["--scope", "--quiet", "--collect", "--"])
+            .arg(std::env::current_exe()?)
+            .arg("--sync-smart-root")
+            .stdin(dir.try_clone()?)
+            .stdout(OwnedFd::from(other))
+            .spawn()?;
+        Ok(Self { socket, child })
+    }
+
+    fn flush(&mut self) -> Option<bool> {
+        use std::io::{Read, Write};
+        let mut reply = [0];
+        if self.socket.write_all(&[1]).is_ok()
+            && self.socket.read_exact(&mut reply).is_ok()
+            && reply == [super::super::SYNC_DONE]
+        {
+            return Some(true);
+        }
+        let _ = self.socket.shutdown(std::net::Shutdown::Both);
+        (self.child.wait().ok()?.code()? == i32::from(super::super::SYNC_FAILED)).then_some(false)
+    }
+}
+
+impl Drop for Flusher {
+    fn drop(&mut self) {
+        let _ = self.socket.shutdown(std::net::Shutdown::Both);
+        let _ = self.child.wait();
+    }
+}
+
+#[derive(Default)]
+struct FlushState {
+    helper: Option<Flusher>,
+    failed: bool,
+}
+
 /// The open root of a home, which remembers write errors. The kernel tells an
 /// open file only once about each, so all barriers share what they learned.
 struct Root {
     dir: File,
-    failed: Mutex<bool>,
+    state: Mutex<FlushState>,
 }
 
 impl Root {
     fn open(path: &str) -> Result<Self> {
         Ok(Self {
             dir: File::open(path).map_err(unavailable)?,
-            failed: Mutex::new(false),
+            state: Mutex::default(),
         })
     }
-    fn sync(&self) -> Result<()> {
-        let mut failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
-        if !*failed && rustix::fs::syncfs(&self.dir).is_ok() {
-            return Ok(());
+
+    fn sync(&self, separate: bool) -> Result<()> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.failed {
+            if !separate {
+                state.helper = None;
+            } else if state.helper.is_none() {
+                state.helper = Flusher::start(&self.dir).ok();
+            }
+            let result = state.helper.as_mut().and_then(Flusher::flush);
+            if result.is_none() {
+                state.helper = None;
+            }
+            if result.unwrap_or_else(|| rustix::fs::syncfs(&self.dir).is_ok()) {
+                return Ok(());
+            }
+            state.failed = true;
         }
-        *failed = true;
         Err(unavailable("the disks reported a write error"))
     }
 }
 
 impl Home {
+    fn repairing(&self, pool: &str, area: &str) -> bool {
+        super::super::pool_repairing(pool)
+            && self
+                .layout
+                .parity_sets
+                .iter()
+                .any(|s| s.fs_uuid == area && !s.absent().is_empty())
+    }
+
     /// Whether a Parity folder needs longer than others for the same data.
     fn slow_parity(&self, area: &str) -> bool {
         let mut sets = self.layout.parity_sets.iter();
@@ -517,8 +585,11 @@ impl Permits {
         };
         let root = home.root.clone();
         match home.layout.parity_sets.iter().find(|s| s.fs_uuid == area) {
-            Some(set) => session::write_out(pool, set, media::PROMPT, move || root.sync()),
-            None => root.sync(),
+            Some(set) => {
+                let separate = home.repairing(pool, area);
+                session::write_out(pool, set, media::PROMPT, move || root.sync(separate))
+            }
+            None => root.sync(false),
         }
     }
 
@@ -846,7 +917,7 @@ impl Cohort {
             let result = home
                 .ok_or_else(|| invalid("writer home not verified"))
                 .and_then(|h| {
-                    h.root.sync()?;
+                    h.root.sync(h.repairing(&self.revision.pool, &self.area))?;
                     took = started.elapsed();
                     synced = true;
                     self.calm(&h)?;

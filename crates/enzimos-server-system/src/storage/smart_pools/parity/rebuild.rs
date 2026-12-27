@@ -1,12 +1,12 @@
 //! Rebuilds the parity slices of a lost disk on a spare. The surviving disks
 //! are the only source: the new slice always starts empty and is added as a new
 //! member, so md can never trust old blocks on it.
-use super::super::damage;
 use super::super::journal::{IntentMount, Journal};
 use super::super::records::{Snapshot, TierKind};
 use super::super::writers::recent::errors_of;
 use super::super::writers::stripes::Stripes;
 use super::super::{Layout, RecordDisk, Store, guard, policy::DiskScope};
+use super::super::{damage, media};
 use super::*;
 use enzimos_server_protocol::{SmartOperation, SmartPreset};
 use serde_json::Value;
@@ -592,6 +592,43 @@ pub(in super::super) fn affected<'a>(l: &'a Layout, disk: &str) -> Vec<&'a Parit
         .collect()
 }
 
+fn open_set(s: &Store, pool: &str, set: &ParitySet) -> Result<bool> {
+    Ok(set.state == ParitySetState::Ready
+        && !dual(set)
+        && set.ready.is_none()
+        && set.extra_tiers.is_empty()
+        && !may_be_damaged(&s.journal, pool, set)?
+        && !all_findings(&s.journal, pool)?.contains_key(&set.home_id)
+        && !super::super::pool_check::areas_with_problems(&s.journal, pool)?.contains(&set.fs_uuid)
+        && session::healthy_open(&s.journal, pool, set)?)
+}
+
+fn candidate(
+    s: &Store,
+    pool: &str,
+    layout: &Layout,
+    set: &ParitySet,
+    source: &str,
+) -> Result<bool> {
+    Ok(!layout
+        .cache_attachments
+        .iter()
+        .any(|c| c.home_id == set.home_id)
+        && set.absent().len() == 1
+        && set.absent().contains(source)
+        && !forced(&s.journal, pool, &set.home_id)?)
+}
+
+pub(in super::super) fn may_stay_open(
+    s: &Store,
+    pool: &str,
+    layout: &Layout,
+    set: &ParitySet,
+    source: &str,
+) -> Result<bool> {
+    Ok(open_set(s, pool, set)? && candidate(s, pool, layout, set, source)?)
+}
+
 fn missing(l: &Layout, members: &[ParityMember], except: &str) -> usize {
     members
         .iter()
@@ -688,8 +725,27 @@ pub(in super::super) fn start(
     .save(&s.journal, pool)
 }
 
+const UNKNOWN_SPARE: &str = "smart-spare-unanswered";
+
+pub(super) fn unknown_spare() -> crate::operation::Refusal {
+    crate::operation::Refusal(
+        UNKNOWN_SPARE,
+        "The new disk is not responding. Check its connection before continuing.".into(),
+    )
+}
+
 // Caller holds the pool lease, not the store.
 pub(super) fn run(mount: &IntentMount, pool: &str) -> Result<()> {
+    // Closed recovery reads the actual slots before deciding whether to add.
+    if media::unanswered(&format!("spare {pool}"))
+        || Path::new(&format!(
+            "/sys/fs/cgroup/system.slice/enzimos-spare-{pool}.scope"
+        ))
+        .try_exists()
+        .map_err(unavailable)?
+    {
+        return Err(unknown_spare());
+    }
     let repair = Repair {
         journal: Journal::pin(mount.clone(), false)?,
         mount,
@@ -705,11 +761,17 @@ pub(super) fn run(mount: &IntentMount, pool: &str) -> Result<()> {
         if let Some(mut job) = pending(&s.journal, pool)? {
             // No record names the new member yet, so nothing else could close
             // the array for a disk that is gone.
-            if let Err(e) = repair.close(&s, &job) {
+            if e.0 != UNKNOWN_SPARE
+                && let Err(e) = repair.close(&s, &job)
+            {
                 tracing::warn!(pool, %e, "array of a stopped repair not closed");
             }
             job.failed = Some(e.1.clone());
             job.save(&s.journal, pool)?;
+        }
+        if e.0 == UNKNOWN_SPARE {
+            // Do not probe a suspended volume during activation.
+            return result;
         }
     }
     let shown = Store::open_wait(mount.clone(), STORE_WAIT)?.after_repair(pool);
@@ -1120,6 +1182,7 @@ impl Repair<'_> {
                         let complete = match copied {
                             Ok(None) => return Ok(()),
                             Ok(Some(set)) => set,
+                            Err(e) if e.0 == UNKNOWN_SPARE => return Err(e),
                             Err(e) => {
                                 tracing::warn!(pool = self.pool, home, %e, "continuing the repair with the folder closed");
                                 let mut s = self.store()?;
@@ -1256,14 +1319,7 @@ impl Repair<'_> {
 
     fn begin_live(&self, s: &Store, job: &Job, layout: &Layout, set: &ParitySet) -> Result<()> {
         require(
-            self.ordinary(s, job, set)?
-                && !layout
-                    .cache_attachments
-                    .iter()
-                    .any(|c| c.home_id == set.home_id)
-                && set.absent().len() == 1
-                && set.absent().contains(&job.source)
-                && !forced(&s.journal, self.pool, &set.home_id)?,
+            self.ordinary(s, job, set)? && candidate(s, self.pool, layout, set, &job.source)?,
             "the set needs an offline check",
         )?;
         let root = mount_path(self.pool, &set.home_id);
@@ -1291,10 +1347,7 @@ impl Repair<'_> {
         )?;
         let _limits = RecoveryLimits::set(&tier.md)?;
         super::super::failpoint("parity-rebuild-before-add")?;
-        session::add_spare(&self.journal, self.pool, set, &new, || {
-            command("mdadm", &["--manage", &tier.md, "--add", &dev])?;
-            Ok(())
-        })?;
+        session::change_spare(&self.journal, self.pool, set, &new, "--add", &dev)?;
         let name = std::fs::canonicalize(&dev).map_err(unavailable)?;
         let name = name
             .file_name()
@@ -1309,16 +1362,16 @@ impl Repair<'_> {
             {
                 return Err(e);
             }
+            session::change_spare(&self.journal, self.pool, set, &new, "--remove", &dev)?;
             let s = self.store()?;
             session::require_in_use(&s.journal, self.pool, set)?;
-            command("mdadm", &["--manage", &tier.md, "--remove", &dev])?;
             let places = self.places(set, tier, None)?;
             require(
                 places.len() + 1 == set.members.len()
                     && away(&places, &set.members, &job.source) == 0,
                 "the survivors changed",
             )?;
-            recovering(self.pool, set, None)?;
+            recovering(self.pool, set, None, false)?;
             self.clear(&s)?;
             session::publish_copy(&s.journal, self.pool, set, set)?;
             tracing::warn!(pool = self.pool, %e, "the failed spare was removed, saving continues on the remaining disks");
@@ -1328,17 +1381,7 @@ impl Repair<'_> {
     }
 
     fn ordinary(&self, s: &Store, job: &Job, set: &ParitySet) -> Result<bool> {
-        Ok(!job.in_place()
-            && !job.accept_damage
-            && set.state == ParitySetState::Ready
-            && !dual(set)
-            && set.ready.is_none()
-            && set.extra_tiers.is_empty()
-            && !may_be_damaged(&s.journal, self.pool, set)?
-            && !all_findings(&s.journal, self.pool)?.contains_key(&set.home_id)
-            && !super::super::pool_check::areas_with_problems(&s.journal, self.pool)?
-                .contains(&set.fs_uuid)
-            && session::healthy_open(&s.journal, self.pool, set)?)
+        Ok(!job.in_place() && !job.accept_damage && open_set(s, self.pool, set)?)
     }
 
     /// Leaves the current folder as it is if it lost too many disks meanwhile, so
@@ -2522,7 +2565,7 @@ fn settle(md: &str, lost: usize, new: Option<(&str, bool)>) -> Result<()> {
                 "Another disk disconnected during the rebuild. Check its cable and power.",
             )?;
         }
-        let progress = progress(md)?;
+        let progress = reshape::sys(md, "sync_completed")?;
         if progress != previous {
             previous = progress;
             updated = Instant::now();

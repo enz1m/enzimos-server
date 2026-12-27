@@ -163,6 +163,10 @@ pub(super) fn pool_busy(pool: &str) -> bool {
 /// A lock was not free in time. The pools themselves are fine.
 pub(crate) const BUSY: &str = "Smart storage is busy. Try again shortly.";
 
+// Distinguish the result of syncfs from failure to start its helper.
+pub const SYNC_DONE: u8 = 41;
+pub const SYNC_FAILED: u8 = 42;
+
 /// The repair of parity storage after a disk was lost. Only the storage that
 /// is being rebuilt is closed for writing.
 pub(super) const REPAIR: &str = "smart-parity-repair";

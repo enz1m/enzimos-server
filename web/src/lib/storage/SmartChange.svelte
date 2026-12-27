@@ -949,6 +949,7 @@
         </p>{/if}
         {#if !outage && i?.bindings.some((a) => a.legs.includes(source))}<p>{t("smart-repair-shares")}</p>{/if}
         {#if kind !== "remove" && repair?.offline?.length}<p class="warning">{t("smart-repair-offline", { folders: repair.offline.join(", ") })}</p>{/if}
+        {#if kind !== "remove" && repair?.mayClose?.length}<p class="warning">{t("smart-repair-may-close", { folders: repair.mayClose.join(", ") })}</p>{/if}
         {#if single}<p>Only one copy remains. Another failure during rebuilding can lose these files.</p>{/if}
       {/if}
       {#if kind === "import" && found}

@@ -29,8 +29,30 @@ fn uid_of(name: &str) -> Option<u32> {
         .map(|user| user.uid.as_raw())
 }
 
+fn main() -> ExitCode {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--sync-smart-root")
+    {
+        use enzimos_server_system::storage::smart_pools::{SYNC_DONE, SYNC_FAILED};
+        // The socket on stdout carries one request and one result at a time.
+        // Stdin shares the writer's original file description and error cursor.
+        let socket = std::io::stdout();
+        while matches!(rustix::io::read(&socket, &mut [0u8]), Ok(1)) {
+            if rustix::fs::syncfs(std::io::stdin()).is_err() {
+                return ExitCode::from(SYNC_FAILED);
+            }
+            if rustix::io::write(&socket, &[SYNC_DONE]).is_err() {
+                break;
+            }
+        }
+        return ExitCode::from(SYNC_DONE);
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn serve() -> ExitCode {
     if enzimos_server_system::disable_dumps().is_err() {
         return ExitCode::FAILURE;
     }

@@ -7486,6 +7486,29 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
                 .count()
                 == 2
     });
+    let mut offline = Vec::new();
+    let mut may_close = Vec::new();
+    for f in l
+        .folders
+        .iter()
+        .filter(|f| f.retained_until.is_none() && !l.home_given_up(&f.area))
+    {
+        if let Some(set) = parity.iter().find(|set| set.fs_uuid == f.area) {
+            if action != "rejoin"
+                && rebuild::may_stay_open(s, pool, l, set, &m.records_guid).unwrap_or(false)
+            {
+                may_close.push(&f.name);
+            } else {
+                offline.push(&f.name);
+            }
+        } else if l
+            .areas
+            .iter()
+            .any(|a| a.fs_uuid == f.area && a.legs.contains(&m.records_guid))
+        {
+            offline.push(&f.name);
+        }
+    }
     let name = format!("{} ({})", m.disk.model.trim(), m.disk.serial);
     Ok(json!({
         "action": action,
@@ -7499,17 +7522,8 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
         "mayBeDamaged": may_be_damaged,
         "unreliable": s.unreliable(pool)?.contains(&m.records_guid),
         "stopped": stopped.then_some(&name),
-        "offline": l
-            .folders
-            .iter()
-            .filter(|f| f.retained_until.is_none())
-            .filter(|f| {
-                l.areas.iter().any(|a| a.fs_uuid == f.area && a.legs.contains(&m.records_guid))
-                    && !l.home_given_up(&f.area)
-                    || parity.iter().any(|set| set.fs_uuid == f.area)
-            })
-            .map(|f| &f.name)
-            .collect::<Vec<_>>(),
+        "offline": offline,
+        "mayClose": may_close,
     }))
 }
 
@@ -7596,15 +7610,15 @@ fn rebuild_guidance(r: &Value) -> (&'static str, &'static str, String, &'static 
             return (
                 "continue-repair",
                 "The disks were changed, but the check of the files has stopped.",
-                format!("{reason}{end} Check that all disks are connected, then continue."),
+                format!("{reason}{end} Check the new disk and the remaining disks, then continue."),
                 "Saving is possible again after the check.",
             );
         }
         return (
             "continue-repair",
             "The repair has stopped.",
-            format!("{reason}{end} Check that all disks are connected, then continue."),
-            "The repair goes on from where it stopped.",
+            format!("{reason}{end} Check the new disk and the remaining disks, then continue."),
+            "The server checks what still needs to be done.",
         );
     }
     if r["stage"] == "check" && r["again"] != true && (r["changed"] != true || folders.is_empty()) {

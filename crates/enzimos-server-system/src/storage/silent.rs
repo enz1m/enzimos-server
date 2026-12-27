@@ -659,8 +659,24 @@ pub fn parts(disk: &str) -> BTreeSet<String> {
 pub fn lvm(program: &str, args: &[&str]) -> Option<String> {
     scan(program, |silent| {
         let mut all: Vec<String> = args.iter().map(|&a| a.to_owned()).collect();
-        if !silent.is_empty() {
-            let out: Vec<String> = silent
+        // A parity mapping and its array are never physical volumes.
+        // Probing either can wait forever for a spare during recovery.
+        let mut skip = silent.clone();
+        for entry in std::fs::read_dir("/dev/mapper")
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if entry.file_name().as_encoded_bytes().starts_with(b"ezp-")
+                && let Ok(path) = entry.path().canonicalize()
+                && let Some(name) = path.file_name().and_then(|n| n.to_str())
+                && name.starts_with("dm-")
+            {
+                skip.insert(name.to_owned());
+            }
+        }
+        if !skip.is_empty() {
+            let out: Vec<String> = skip
                 .iter()
                 .flat_map(|d| parts(d))
                 .map(|p| format!("\"r|^/dev/{p}$|\""))

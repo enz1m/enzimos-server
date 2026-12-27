@@ -2039,7 +2039,12 @@ fn all_in_place(
 
 /// During a copy only the original survivors prove access. md can finish
 /// between any two reads, before the layout names the new member.
-fn recovering(pool: &str, set: &ParitySet, spare: Option<&ParityMember>) -> Result<()> {
+fn recovering(
+    pool: &str,
+    set: &ParitySet,
+    spare: Option<&ParityMember>,
+    joining: bool,
+) -> Result<()> {
     let md = md_dir(&md_device_path(pool, &set.home_id))?;
     let field = |key: &str| md_field(&md, key);
     let [slot] = absent_slots(&set.members)[..] else {
@@ -2054,7 +2059,8 @@ fn recovering(pool: &str, set: &ParitySet, spare: Option<&ParityMember>) -> Resu
     require(
         field("consistency_policy")? == "ppl"
             && field("chunk_size")? == set.chunk_bytes.to_string()
-            && (action == "idle" || spare.is_some() && action == "recover"),
+            && (action == "idle"
+                || spare.is_some() && (action == "recover" || joining && action == "frozen")),
         "unexpected parity recovery",
     )?;
     if let Some(disk) = find_slot(&md, slot)? {
