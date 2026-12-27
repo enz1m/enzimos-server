@@ -1802,7 +1802,7 @@ fn past_locks<T>(job: &Job, p: &Plan, dir: &Path, work: impl Fn() -> Result<T>) 
     work()
 }
 
-fn mount_root(folder: &impl std::os::fd::AsFd) -> bool {
+pub(crate) fn mount_root(folder: &impl std::os::fd::AsFd) -> bool {
     use rustix::fs::{AtFlags, StatxAttributes, StatxFlags, statx};
     statx(folder, c"", AtFlags::EMPTY_PATH, StatxFlags::BASIC_STATS)
         .is_ok_and(|s| s.stx_attributes.contains(StatxAttributes::MOUNT_ROOT))
@@ -1857,6 +1857,13 @@ fn show_closed(at: &Path, path: &Path, pinned: &OwnedFd) -> std::io::Result<()> 
     };
     let source = safe_fs::open_dir(path)?;
     same(&source)?;
+    if let Err(e) = storage::smart_pools::readiness::keep_empty(at) {
+        tracing::warn!(at = %at.display(), %e, "mountpoint not protected");
+    }
+    // Shared since the job started.
+    if safe_fs::open_dir(at).is_ok_and(|f| same(&f).is_ok()) {
+        return Ok(());
+    }
     let target = safe_fs::ensure_dirs(&safe_fs::open_dir(root)?, &rel, 0o755)?;
     let fd = |f: &OwnedFd| format!("/proc/self/fd/{}", f.as_raw_fd());
     mount(

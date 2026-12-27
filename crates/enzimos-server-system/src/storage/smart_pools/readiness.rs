@@ -1122,6 +1122,16 @@ pub(crate) fn revoke_account(mount: super::IntentMount, uid: &str) -> Result<()>
     result
 }
 
+/// Keeps programs from writing below the path of a folder that isn't shared.
+pub(crate) fn keep_empty(at: &Path) -> Result<()> {
+    let _lock = runtime()?;
+    // Never protect the shared folder itself.
+    if crate::safe_fs::open_dir(at).is_ok_and(|dir| crate::cloud::mount_root(&dir)) {
+        return Ok(());
+    }
+    guard_mountpoint(at.to_str().ok_or_else(|| invalid("invalid path"))?)
+}
+
 fn guard_mountpoint(path: &str) -> Result<()> {
     let root = crate::safe_fs::open_dir(Path::new("/srv")).map_err(unavailable)?;
     let rel = Path::new(path).strip_prefix("/srv").map_err(invalid)?;
