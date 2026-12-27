@@ -291,7 +291,7 @@ export const api = {
     request<void>("POST", "/auth/password", { currentPassword, newPassword }),
   totpSetup: () => request<TotpSetup>("POST", "/auth/totp/setup", {}),
   totpEnable: (code: string) => request<RecoveryCodes>("POST", "/auth/totp/enable", { code }),
-  totpDisable: (code: string) => request<void>("POST", "/auth/totp/disable", { code }),
+  totpDisable: (code: string, password?: string) => request<void>("POST", "/auth/totp/disable", { code, password }),
   disks: () => request<Disk[]>("GET", "/disks"),
   notifications: () => request<Notification[]>("GET", "/notifications"),
   markRead: (upTo: number) => request<void>("POST", "/notifications/read", { upTo }),

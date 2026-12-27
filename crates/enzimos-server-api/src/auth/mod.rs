@@ -124,6 +124,7 @@ pub(crate) fn account_view(row: &AccountRow) -> Account {
         name: row.name.clone(),
         role: row.role,
         totp_enabled: row.totp_secret.is_some(),
+        local_password: row.password_hash.is_empty().then_some(false),
         share_password: row.share_password_at.is_some(),
     }
 }
@@ -900,6 +901,15 @@ async fn totp_disable(
     let Some(secret) = signed_in.account.totp_secret.clone() else {
         return Ok(StatusCode::NO_CONTENT);
     };
+    if !signed_in.account.password_hash.is_empty() {
+        confirm_password(
+            &state,
+            &signed_in,
+            &client,
+            req.password.unwrap_or_default(),
+        )
+        .await?;
+    }
     let id = signed_in.account.id;
     let keys = vec![
         format!("account:{}", signed_in.account.name),
@@ -920,6 +930,14 @@ async fn totp_disable(
         .await?;
     if !accepted {
         state.limiter.fail(&keys, now);
+        audit(
+            &state,
+            Some(signed_in.account.name.clone()),
+            "two-factor-disable",
+            client,
+            "wrong",
+        )
+        .await;
         return Err(Error::bad_request("wrong-code", "wrong code"));
     }
     state

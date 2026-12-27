@@ -64,6 +64,9 @@ pub struct Account {
     pub role: Role,
     /// Whether sign-in asks for an authenticator code.
     pub totp_enabled: bool,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_password: Option<bool>,
     /// Whether the account has a share password; without one it has no SMB access.
     pub share_password: bool,
     pub uid128: String,
@@ -178,6 +181,9 @@ api_type! {
 /// `POST /api/v1/auth/totp/enable` and `/api/v1/auth/totp/disable`.
 pub struct TotpCodeRequest {
     pub code: String,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
 }
 }
 

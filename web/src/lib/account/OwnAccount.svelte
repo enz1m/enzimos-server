@@ -71,7 +71,7 @@
         mode = { kind: "totp-codes", codes: reply.codes };
         onchanged();
       } else if (m.kind === "totp-off") {
-        await api.totpDisable(code.trim());
+        await api.totpDisable(code.trim(), account.localPassword === false ? undefined : current);
         showToast("success", t("account-totp-off-done"));
         close();
         onchanged();
@@ -89,7 +89,10 @@
           : t("account-totp-off-title"),
   );
   const valid = $derived(
-    mode?.kind === "password" ? current.length > 0 && next.length >= 12 : code.trim().length >= 6,
+    mode?.kind === "password"
+      ? current.length > 0 && next.length >= 12
+      : code.trim().length >= 6 &&
+        (mode?.kind !== "totp-off" || account.localPassword === false || current.length > 0),
   );
 </script>
 
@@ -130,6 +133,9 @@
       <ul class="codes">{#each mode.codes as c (c)}<li><code>{c}</code></li>{/each}</ul>
     {:else if mode?.kind === "totp-off"}
       <p>{t("account-totp-off-body")}</p>
+      {#if account.localPassword !== false}
+        <TextField label={t("account-password-current")} type="password" autocomplete="current-password" bind:value={current} />
+      {/if}
       <TextField label={t("login-code")} autocomplete="one-time-code" bind:value={code} />
     {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}

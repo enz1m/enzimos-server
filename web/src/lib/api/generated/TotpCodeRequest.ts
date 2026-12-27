@@ -3,4 +3,4 @@
 /**
  * `POST /api/v1/auth/totp/enable` and `/api/v1/auth/totp/disable`.
  */
-export type TotpCodeRequest = { code: string, };
+export type TotpCodeRequest = { code: string, password?: string, };
