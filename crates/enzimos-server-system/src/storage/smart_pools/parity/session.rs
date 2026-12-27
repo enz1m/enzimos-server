@@ -2917,6 +2917,39 @@ mod tests {
     }
 
     #[test]
+    fn a_set_that_misses_a_disk_opens_with_its_proof() {
+        let (_dir, j, mut set) = fixture();
+        set.members = (0..3)
+            .map(|slot| ParityMember {
+                absent: Absent(slot == 0),
+                member_guid: format!("member-{slot}"),
+                lv_uuid: String::new(),
+                dm_uuid: String::new(),
+                provided_data_sectors: 1,
+                sector_size: 512,
+                tag_size: 4,
+                journal_size: 1,
+                verified: true,
+            })
+            .collect();
+        let close = || {
+            let mut s = State {
+                events: vec![7, 7],
+                ..Default::default()
+            };
+            s.invalidate(&j, "p", &set).unwrap();
+            s.events = vec![7, 7];
+            s.write(&j, "p", &set, true, false).unwrap();
+        };
+        close();
+        assert!(State::default().open(&j, "p", &set).unwrap());
+        close();
+        let mut fewer = set.clone();
+        fewer.members[1].absent = Absent(true);
+        assert!(!State::default().open(&j, "p", &fewer).unwrap());
+    }
+
+    #[test]
     fn a_set_brought_together_needs_a_full_check() {
         let (_dir, j, mut set) = fixture();
         set.home_id = "rejoined".into();

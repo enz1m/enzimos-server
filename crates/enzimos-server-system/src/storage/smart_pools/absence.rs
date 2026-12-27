@@ -1664,9 +1664,9 @@ impl Store {
             return Ok(());
         }
         let mut layout = layout.clone();
-        layout.local.missing.extend(gone);
+        layout.complete(self.local(pool, gone.clone())?);
         let homes = layout.homes().collect::<Vec<_>>();
-        self.release_all(pool, &layout, &homes)
+        self.release_without(pool, &layout, &homes, &gone)
     }
 
     /// A server that stopped or was updated after such a loss still finds the
@@ -1685,9 +1685,21 @@ impl Store {
         Ok(())
     }
 
-    /// Nobody saves in these homes from the first step on. Those in the others
-    /// need not wait for Samba.
     fn release_all(&mut self, pool: &str, layout: &Layout, homes: &[&str]) -> Result<()> {
+        self.release_without(pool, layout, homes, &BTreeSet::new())
+    }
+
+    /// Nobody saves in these homes from the first step on. Those in the others
+    /// need not wait for Samba. After a loss, healthy parity sets without the
+    /// `lost` disks close with their proof, since one that misses another disk
+    /// could not be checked again.
+    fn release_without(
+        &mut self,
+        pool: &str,
+        layout: &Layout,
+        homes: &[&str],
+        lost: &BTreeSet<String>,
+    ) -> Result<()> {
         if homes.is_empty() {
             return Ok(());
         }
@@ -1711,6 +1723,19 @@ impl Store {
             self.loss_epoch(pool)? == before.0 && (before.1 || !super::pool_busy_for_others(pool)),
             writers::CHANGED_MEANWHILE,
         )?;
+        let j = &self.journal;
+        let uses_lost = |set: &super::records::ParitySet| {
+            lost.iter().any(|m| set.has_member(m))
+                || layout.home_uses(&set.fs_uuid, |m| lost.contains(m))
+        };
+        for set in layout.parity_sets.iter().filter(|_| !lost.is_empty()) {
+            if !uses_lost(set)
+                && parity::session::healthy_open(j, pool, set)?
+                && let Err(e) = parity::session::seal_healthy(j, pool, set)
+            {
+                tracing::warn!(pool, home = %set.home_id, %e, "parity set closed without its proof");
+            }
+        }
         writers.iter().for_each(|c| c.forget());
         homes
             .iter()
