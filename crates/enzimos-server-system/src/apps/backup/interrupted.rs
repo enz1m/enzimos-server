@@ -281,7 +281,10 @@ fn settle_app(apps: &Apps, id: &str, mark: &mut Mark) -> Result<bool> {
         return Ok(true);
     }
     docker_storage(apps, &mark.pool).map_err(reason)?;
-    runtime::start_docker("60s").map_err(reason)?;
+    runtime::start_docker("60s").map_err(|error| {
+        tracing::warn!(id, detail = %error.1, "Docker was not ready for restore recovery");
+        "Docker isn't ready yet. This restore hasn't changed any files. Try again in a few minutes."
+    })?;
     let compose = apps.compose_file(id);
     if compose.exists() {
         runtime::backup_compose(id, &compose, &["down", "--remove-orphans"]).map_err(reason)?;
