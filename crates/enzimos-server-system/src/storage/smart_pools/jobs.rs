@@ -204,7 +204,7 @@ impl Job {
             && self.base.is_some()
             && self.base.as_ref() == head
             && self.layout.writer_epoch_for(area).is_some()
-            && !self.moving().contains(area)
+            && (!self.moving().contains(area) || super::topology::live(self))
     }
 
     /// The areas a relocation changes. Empty for any other job.

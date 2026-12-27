@@ -324,6 +324,9 @@ pub(in super::super) fn paths_to_read(root: &str) -> Result<Vec<String>> {
     let mut paths = Vec::new();
     let mut lost = false;
     for devid in error_devices(&dir, &fs_info(&dir)?)?.into_keys() {
+        if devid == 0 {
+            continue;
+        }
         match device_path(&dir, devid)? {
             Some(path) => paths.push(path),
             None => lost = true,
@@ -338,7 +341,11 @@ pub(in super::super) fn paths_to_read(root: &str) -> Result<Vec<String>> {
 )]
 fn error_devices(dir: &File, info: &FsInfo) -> Result<ErrorCounts> {
     let mut counts = ErrorCounts::new();
-    for devid in 1..=info.max_id {
+    // Btrfs includes the temporary replace target in num_devices as device zero.
+    for devid in (1..=info.max_id).chain([0]) {
+        if devid == 0 && counts.len() as u64 == info.num_devices {
+            break;
+        }
         // SAFETY: zero-initialized kernel UAPI integer struct, exclusively borrowed for the ioctl.
         let mut stats: DevStats = unsafe { std::mem::zeroed() };
         stats.devid = devid;

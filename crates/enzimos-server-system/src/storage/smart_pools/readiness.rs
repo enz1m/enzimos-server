@@ -2254,6 +2254,25 @@ impl Store {
                 let Some((revision, layout, moving)) = self.unmoved(pool)? else {
                     return Ok(());
                 };
+                // Keep the existing bindings on pinned mounts until publication.
+                // The old layout cannot authorize a fresh mount of the target.
+                if self
+                    .pending_job(pool)?
+                    .as_ref()
+                    .is_some_and(super::topology::live)
+                {
+                    keep.extend(
+                        layout
+                            .folders
+                            .iter()
+                            .filter(|f| {
+                                moving.contains(&f.area)
+                                    && f.retained_until.is_none()
+                                    && !f.grants.is_empty()
+                            })
+                            .map(|f| f.id.clone()),
+                    );
+                }
                 (Some(revision), Box::new(layout), moving)
             }
             super::Assembly::Destroyed => {

@@ -2751,6 +2751,7 @@ impl Operation {
         };
         let mut plan = &current;
         let closed;
+        let _live;
         // Native replacement changes only the homes in the reviewed steps.
         // The parity worker withdraws each set at its turn, including when
         // there are no native steps. Neither needs a pool-wide stop.
@@ -2774,27 +2775,36 @@ impl Operation {
                     )?;
                 }
             }
-            for step in &steps {
-                let super::jobs::Step::Reconfigure { area, .. } = step else {
-                    continue;
-                };
-                if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, area) {
-                    require(!c.hosts_workloads(), WRITERS_ACTIVE_REFUSAL)?;
-                    require(
-                        c.close_admission()?,
-                        "Someone is still saving files. Wait a moment and try again.",
-                    )?;
-                    s.close_folders(id, || super::readiness::stop_replacing(id, &layout, area))?;
-                    require(
-                        !super::pool_busy_for_others(id),
-                        super::writers::CHANGED_MEANWHILE,
-                    )?;
-                    c.retire_scope(&mut s, true)?;
+            _live = super::topology::borrow_mounts(&s, id, &steps)
+                .map_err(|e| {
+                    tracing::info!(pool=id,%e,"replacing the disk with the folders closed");
+                })
+                .ok();
+            if _live.is_none() {
+                for step in &steps {
+                    let super::jobs::Step::Reconfigure { area, .. } = step else {
+                        continue;
+                    };
+                    if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, area) {
+                        require(!c.hosts_workloads(), WRITERS_ACTIVE_REFUSAL)?;
+                        require(
+                            c.close_admission()?,
+                            "Someone is still saving files. Wait a moment and try again.",
+                        )?;
+                        s.close_folders(id, || {
+                            super::readiness::stop_replacing(id, &layout, area)
+                        })?;
+                        require(
+                            !super::pool_busy_for_others(id),
+                            super::writers::CHANGED_MEANWHILE,
+                        )?;
+                        c.retire_scope(&mut s, true)?;
+                    }
                 }
+                closed = self.review(&s, params)?;
+                require(closed["steps"] == plan["steps"], "reviewed plan changed")?;
+                plan = &closed;
             }
-            closed = self.review(&s, params)?;
-            require(closed["steps"] == plan["steps"], "reviewed plan changed")?;
-            plan = &closed;
         } else if matches!(self.kind, "smart-pool-disk-rejoin" | "smart-fast-discard") {
             let live = super::writers::cohort::Cohort::lookup_all(id);
             if !live.is_empty() {
@@ -7506,7 +7516,11 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
             .iter()
             .any(|a| a.fs_uuid == f.area && a.legs.contains(&m.records_guid))
         {
-            offline.push(&f.name);
+            if action != "rejoin" && super::topology::may_stay_open(l, &m.records_guid) {
+                may_close.push(&f.name);
+            } else {
+                offline.push(&f.name);
+            }
         }
     }
     let name = format!("{} ({})", m.disk.model.trim(), m.disk.serial);

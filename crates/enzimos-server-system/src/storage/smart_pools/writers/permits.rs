@@ -735,6 +735,25 @@ pub(in super::super) fn quiet(limit: Duration) -> Result<Quiet> {
     }
 }
 
+pub(in super::super) fn quiet_replacement(j: &super::super::jobs::Job) -> Result<Quiet> {
+    let mut quiet = Quiet {
+        homes: Vec::new(),
+        changes: super::super::journal::changes().into(),
+    };
+    let end = Instant::now() + Duration::from_secs(3);
+    for area in j.moving() {
+        let c = Cohort::lookup_home(&j.pool, &area)
+            .ok_or_else(|| invalid("the mirror writer stopped"))?;
+        let still = c
+            .permits
+            .pause(end.saturating_duration_since(Instant::now()));
+        quiet.homes.push(c.permits.clone());
+        require_quiet(still)?;
+        c.permits.sync(&j.pool, &area)?;
+    }
+    Ok(quiet)
+}
+
 fn quiet_once(limit: Duration) -> Result<Quiet> {
     let mut quiet = Quiet {
         homes: Vec::new(),

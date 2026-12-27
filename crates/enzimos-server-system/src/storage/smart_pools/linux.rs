@@ -656,6 +656,9 @@ impl Provider for Linux {
                 require(mounted(&area_path(j, area)?, area, 5)?, "area unavailable")?;
                 removed(self.scrubbed.contains(area))
             }
+            Step::Fence { .. } | Step::UnmountFolder { .. } if super::topology::live(j) => {
+                Observation::After
+            }
             Step::Fence { folder } => {
                 removed(inactive(folder)? && !super::readiness::published(folder)?)
             }
