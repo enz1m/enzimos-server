@@ -2709,7 +2709,7 @@ impl Operation {
         let id = pool(params)?;
         let changing = (!self.everyday() && !self.moves_folder())
             .then(|| super::silent_disk::Changing::begin(id));
-        let current = self.review(&s, params)?;
+        let mut current = self.review(&s, params)?;
         let mut reviewed = plan.clone();
         if let Some(fields) = reviewed.as_object_mut() {
             fields.remove("apps");
@@ -2742,6 +2742,35 @@ impl Operation {
                 std::thread::sleep(std::time::Duration::from_millis(500));
             }
             return Ok(json!({"pool":id}));
+        }
+        // Drain each affected cache with the ordinary durable detach job.
+        // Never start copying until its handoff and guarded cleanup have finished.
+        if self.kind == "smart-pool-disk-replace" {
+            let layout: super::Layout =
+                serde_json::from_value(current["layout"].clone()).map_err(invalid)?;
+            let source = params["member"].as_str().unwrap_or_default();
+            for home in super::parity::rebuild::cached(&layout, source) {
+                let detach = Self::new("smart-cache-detach", &self.mount, &self.state);
+                let request = json!({"pool":id,"homeId":home});
+                let reviewed = detach.review(&s, &request)?;
+                require(
+                    reviewed["revision"] == current["revision"],
+                    "pool changed before cache removal",
+                )?;
+                drop(s);
+                drop(priority);
+                let result = detach.perform(&reviewed, progress).map_err(|e| {
+                    invalid(format!("Replacement has not started. Check the SSD cache and reconnect any missing cache disks before trying again. The cache may contain the newest files. {}", e.1))
+                })?;
+                (s, priority) = self.take_again()?;
+                let next = self.review(&s, params)?;
+                require(
+                    next["revision"]["generation"] == result["generation"]
+                        && next["steps"] == current["steps"],
+                    "The SSD cache is off. The pool changed. Review the replacement again.",
+                )?;
+                current = next;
+            }
         }
         let current = if self.close_homes(&mut s, id, &current)? {
             let closed = self.review(&s, params)?;

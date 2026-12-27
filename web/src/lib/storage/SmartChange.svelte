@@ -14,6 +14,7 @@
     diskNames,
     protectedSlices,
     holdsFiles,
+    paritySetsOn,
     sourceRefusal,
     actionLabel,
     allMembersCurrent,
@@ -946,6 +947,9 @@
           Folders and shares below will go offline during relocation and checks. Moves may become irreversible once started. Keep
           the disk attached until removal is verified. Data may remain on the old disk.
         </p>{/if}
+        {#if kind === "replace" && i && paritySetsOn(i, source).some((ps) => i?.cacheAttachments?.some((c) => c.homeId === ps.home_id))}
+          <p class="warning">{t("smart-replace-cache")}</p>
+        {/if}
         {#if !outage && i?.bindings.some((a) => a.legs.includes(source))}<p>{t("smart-repair-shares")}</p>{/if}
         {#if kind !== "remove" && repair?.offline?.length}<p class="warning">{t("smart-repair-offline", { folders: repair.offline.join(", ") })}</p>{/if}
         {#if kind !== "remove" && repair?.mayClose?.length}<p class="warning">{t("smart-repair-may-close", { folders: repair.mayClose.join(", ") })}</p>{/if}

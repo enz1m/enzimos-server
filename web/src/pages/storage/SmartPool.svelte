@@ -1135,6 +1135,13 @@
     lostCache = ca.homeId;
     discardingCache = true;
   }
+  async function enableCache(homeId: string, member: string) {
+    try {
+      await runReviewedOp("smart-cache-attach", { pool: pool.pool, homeId, mode: "writeThrough", cacheMembers: [member] });
+    } catch (e) {
+      trouble(e);
+    }
+  }
   async function detachSsdCache(ca: { homeId: string }) {
     try {
       await runReviewedOp("smart-cache-detach", {
@@ -1775,6 +1782,21 @@
                       <span>{bytes(tUsable)} · {t(`smart-parity-state-${tier.state}`)}</span>
                     </div>
                   {/each}
+                  {#if !hasCache && !ps.extra_tiers?.length && ps.state === "ready"}
+                    {@const choices = diskInfos.filter((d) => d.media === "ssd" && !holdsFiles(i!, d.memberGuid))}
+                    <p>{t("smart-cache-disabled")}</p>
+                    {#if can && choices.length}
+                      <div class="cache-swap">
+                        <select aria-label={t("ui-smart-pool-choose-an-ssd")} bind:value={spares[ps.home_id]}>
+                          <option value="">{t("ui-smart-pool-choose-an-ssd")}</option>
+                          {#each choices as d}
+                            <option value={d.memberGuid}>{d.model} · {d.serial || d.memberGuid}</option>
+                          {/each}
+                        </select>
+                        <Button size="md" disabled={working || layoutSubmitting || !choices.some((d) => d.memberGuid === spares[ps.home_id])} onclick={() => enableCache(ps.home_id, spares[ps.home_id])}>{t("smart-cache-enable")}</Button>
+                      </div>
+                    {/if}
+                  {/if}
                   {#if outlook}<p class="parity-failure-note">{t(outlook)}</p>{/if}
                 </div>
               </details>

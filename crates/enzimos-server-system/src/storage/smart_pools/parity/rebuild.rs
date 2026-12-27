@@ -646,6 +646,14 @@ fn away(places: &BTreeMap<String, Option<usize>>, members: &[ParityMember], exce
         .count()
 }
 
+pub(in super::super) fn cached(l: &Layout, source: &str) -> Vec<String> {
+    affected(l, source)
+        .into_iter()
+        .filter(|set| l.cache_attachments.iter().any(|c| c.home_id == set.home_id))
+        .map(|set| set.home_id.clone())
+        .collect()
+}
+
 /// Why the parity storage on a lost disk can't be rebuilt yet.
 pub(in super::super) fn refusal(l: &Layout, source: &str) -> Option<&'static str> {
     let sets = affected(l, source);
@@ -656,11 +664,6 @@ fn refused(l: &Layout, set: &ParitySet, source: &str) -> Option<&'static str> {
     if set.state != ParitySetState::Ready {
         return Some(
             "The parity storage reported damage. Copy the files you can still open to another place first.",
-        );
-    }
-    if l.cache_attachments.iter().any(|c| c.home_id == set.home_id) {
-        return Some(
-            "Turn off the SSD cache of the parity folders first, then repair the disk. The SSD can hold the only good copy of some data, so copy your important files to another place before that.",
         );
     }
     let lost = missing(l, &set.members, source) > usize::from(dual(set))
@@ -713,6 +716,10 @@ pub(in super::super) fn start(
             .map(str::to_owned)
             .ok_or_else(|| invalid("missing disk"))
     };
+    require(
+        cached(l, &disk("member")?).is_empty(),
+        "SSD cache is still attached",
+    )?;
     Job {
         source: disk("member")?,
         target: disk("target")?,
@@ -988,7 +995,14 @@ pub(in super::super) fn overdue(
     }
     if let Some(disk) = &disk {
         // Its other sets may need it as it is. They are not filled.
-        require(refused(next, set, disk).is_none(), OLDER)?;
+        require(
+            refused(next, set, disk).is_none()
+                && next
+                    .cache_attachments
+                    .iter()
+                    .all(|c| c.home_id != set.home_id),
+            OLDER,
+        )?;
     }
     Ok(disk)
 }
