@@ -1275,37 +1275,35 @@ impl Store {
         };
 
         for pool in self.enrolled_pools()? {
-            let h = match self.history(&pool) {
-                Ok(h) => h,
-                Err(e) => {
-                    let reason = e.to_string();
-                    tracing::error!(%pool, %reason, "quarantining pool with unreadable history");
-                    let iso_ok = super::activation::isolate_pool(&pool).is_ok();
-                    retain_charges_if_live(&pool, iso_ok, &mut ledger);
-                    quarantined_pools.insert(pool, reason);
-                    continue;
-                }
-            };
-            if h.destroyed && self.pending_job(&pool)?.is_none() {
+            // A damaged job is not proof of an idle pool. Fence this pool
+            // just like an unreadable history and keep checking the others.
+            macro_rules! pool_record {
+                ($read:expr) => {
+                    match $read {
+                        Ok(value) => value,
+                        Err(e) => {
+                            tracing::error!(%pool, %e, "quarantining pool with unreadable records");
+                            #[cfg(not(test))]
+                            let isolated = super::activation::isolate_pool(&pool).is_ok();
+                            #[cfg(test)]
+                            let isolated = false;
+                            retain_charges_if_live(&pool, isolated, &mut ledger);
+                            quarantined_pools.insert(pool, e.to_string());
+                            continue;
+                        }
+                    }
+                };
+            }
+            let h = pool_record!(self.history(&pool));
+            if h.destroyed && pool_record!(self.pending_job(&pool)).is_none() {
                 continue;
             }
-            // Check parity-create-job strictly FIRST (corrupt job quarantines this pool).
             let create_job_path = format!("pools/{pool}/parity-create-job");
-            let active_pjob = if self.journal.exists(&create_job_path)? {
-                match self
-                    .journal
-                    .single::<Option<super::parity::ParityCreateJob>>(&create_job_path)
-                {
-                    Ok(j) => j,
-                    Err(e) => {
-                        let reason = format!("corrupt parity-create-job: {e}");
-                        tracing::error!(%pool, %reason, "quarantining pool");
-                        let iso_ok = super::activation::isolate_pool(&pool).is_ok();
-                        retain_charges_if_live(&pool, iso_ok, &mut ledger);
-                        quarantined_pools.insert(pool, reason);
-                        continue;
-                    }
-                }
+            let active_pjob = if pool_record!(self.journal.exists(&create_job_path)) {
+                pool_record!(
+                    self.journal
+                        .single::<Option<super::parity::ParityCreateJob>>(&create_job_path)
+                )
             } else {
                 None
             };
@@ -1315,7 +1313,7 @@ impl Store {
             // fenced this pool. Active jobs keep their own resume path.
             if !h.settled()
                 && !h.preparing()
-                && matches!(self.has_active_job(&pool), Ok(false))
+                && !pool_record!(self.has_active_job(&pool))
                 && let Err(e) = self.reconcile(&pool)
             {
                 tracing::warn!(%pool, %e, "could not finish the recorded pool change");
@@ -1605,7 +1603,7 @@ impl Store {
                         continue;
                     }
                     // Allow pools with an active intent job to reach reconciliation, retaining prior charges while pending.
-                    if self.has_active_job(&pool)? {
+                    if pool_record!(self.has_active_job(&pool)) {
                         let mut copied = 0usize;
                         for (k, v) in &prev.mappings {
                             if v.pool == pool && !is_rescue_session_key(k) {
@@ -1679,6 +1677,7 @@ impl Store {
             }
         }
         // Keep rescue-session charges exclusively under `/run` (never in persistent `admission-ledger`).
+        #[cfg(not(test))]
         let _ = reconcile_host_rescue_ledger();
         restore_non_session_temporary_obligations(&prev, &quarantined_pools, &mut ledger)?;
         ledger.quarantined_pools = quarantined_pools.clone();

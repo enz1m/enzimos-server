@@ -1952,3 +1952,23 @@ fn replacing_a_disk_keeps_only_the_other_homes_existing_writers() {
     assert!(!job.permits_sibling(Some(&base), &moving));
     assert!(!job.permits_sibling(None, &other));
 }
+
+#[test]
+fn an_incomplete_job_log_quarantines_only_its_pool() {
+    let (dir, mut s, p, l, d, _) = setup();
+    create(&mut s, &p, &l, &d).unwrap();
+    let other = s.new_pool().unwrap();
+    let (other_disks, _files): (Vec<_>, Vec<_>) = l.members.iter().map(disk).unzip();
+    let revision = create(&mut s, &other, &l, &other_disks).unwrap();
+    let log = dir.path().join(jobs::path(&p));
+    std::fs::write(&log, b"partial").unwrap();
+    let result = s.reconstruct_ledger().unwrap();
+    assert_eq!(result.quarantined_pools.len(), 1);
+    assert!(s.check_pool_admitted(&p).is_err());
+    s.check_pool_admitted(&other).unwrap();
+    assert_eq!(
+        result.ledger.pool_coverage[&other].decision_txid,
+        revision.txid
+    );
+    assert_eq!(std::fs::read(log).unwrap(), b"partial");
+}
