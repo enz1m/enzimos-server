@@ -78,6 +78,19 @@ fn ledger(disks: &[Space]) -> Result<Vec<Leg>> {
     Ok(legs)
 }
 
+fn initial_extents(bytes: u64, width: usize, count: usize) -> u64 {
+    let per = (bytes.div_ceil(EXTENT) * width as u64).div_ceil(count as u64);
+    (per + METADATA).div_ceil(STEP) * STEP
+}
+
+pub(super) fn minimum_blank_disk(p: SmartPreset, count: usize, bytes: u64, overhead: u64) -> u64 {
+    let initial = initial_extents(bytes, copies(p), count);
+    // The reserve is the larger of the fixed floor and 1% of the disk.
+    let with_floor = (initial + FLOOR.div_ceil(EXTENT)) * EXTENT + overhead;
+    let with_percent = (100 * initial + overhead.div_ceil(EXTENT)).div_ceil(99) * EXTENT + overhead;
+    with_floor.max(with_percent)
+}
+
 /// New areas start on distinct largest-free disks. Charge one metadata
 /// reserve per leg and round up to approved growth steps.
 pub fn place(p: SmartPreset, disks: &[Space], bytes: u64) -> Result<Vec<Leg>> {
@@ -88,8 +101,7 @@ pub fn place(p: SmartPreset, disks: &[Space], bytes: u64) -> Result<Vec<Leg>> {
     let max = legs.iter().filter(|l| l.extents >= STEP).count();
     let mut chosen = None;
     for count in (width..=max).rev() {
-        let per = (bytes.div_ceil(EXTENT) * width as u64).div_ceil(count as u64);
-        let needed = (per + METADATA).div_ceil(STEP) * STEP;
+        let needed = initial_extents(bytes, width, count);
         if legs[count - 1].extents >= needed {
             chosen = Some((count, needed));
             break;

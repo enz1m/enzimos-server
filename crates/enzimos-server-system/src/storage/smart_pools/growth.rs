@@ -239,7 +239,7 @@ pub(super) fn exact_steps(
         let (from, fs) = sizes(pool, m, &a.fs_uuid, devid)?;
         require(
             from == fs && from % EXTENT == 0 && delta / EXTENT <= free,
-            "resize pending or insufficient free extents",
+            "The folder may already be growing, or the disks may not have enough room. Wait for any growth to finish, then try a smaller increase.",
         )?;
         let to = from
             .checked_add(delta)

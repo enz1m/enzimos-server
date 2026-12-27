@@ -63,16 +63,16 @@ fn lvm_id() -> Result<String> {
     ))
 }
 
+fn member_overhead(m: &Member) -> u64 {
+    (80 << 20) + m.luks.as_ref().map_or(0, |c| c.offset_bytes)
+}
+
 pub(super) fn blank_space(m: &Member) -> Space {
     // Allow room for GPT, both metadata areas and PE alignment.
     Space {
         member: m.records_guid.clone(),
         disk_bytes: m.disk.size_bytes,
-        free_extents: m
-            .disk
-            .size_bytes
-            .saturating_sub((80 << 20) + m.luks.as_ref().map_or(0, |c| c.offset_bytes))
-            / EXTENT,
+        free_extents: m.disk.size_bytes.saturating_sub(member_overhead(m)) / EXTENT,
         reserved_extents: 0,
     }
 }
@@ -138,7 +138,22 @@ impl Create {
             self.preset,
             &members.iter().map(blank_space).collect::<Vec<_>>(),
             self.bytes,
-        )?;
+        )
+        .map_err(|error| {
+            let count = members.len();
+            if count < placement::copies(self.preset) {
+                return error;
+            }
+            let overhead = members.iter().map(member_overhead).max().unwrap_or_default();
+            let minimum = placement::minimum_blank_disk(self.preset, count, self.bytes, overhead);
+            if !members.iter().any(|m| m.disk.size_bytes < minimum) {
+                return error;
+            }
+            invalid(format!(
+                "The selected disks are too small for this pool. For this starting size, use disks of at least {} GB each.",
+                minimum.div_ceil(1_000_000_000)
+            ))
+        })?;
         let area = Area {
             devices: Default::default(),
             fs_uuid: guid()?,
