@@ -520,9 +520,22 @@ fn redact_line(line: &str) -> String {
             // A quoted value ends at its closing quote, spaces and all. It can
             // be in a list, or be bytes as Python writes them.
             let quoted = |rest: &str| rest.trim_start_matches('\\').starts_with(['"', '\'']);
-            let list = lower[i..].starts_with('[') && quoted(&lower[i + 1..]);
-            if list || lower[i..].starts_with('b') && quoted(&lower[i + 1..]) {
-                i += 1;
+            let mut value = i;
+            let mut list = false;
+            while let Some(&next) = bytes.get(value) {
+                match next {
+                    b' ' | b'\t' | b'b' => value += 1,
+                    b'[' => {
+                        list = true;
+                        value += 1;
+                    }
+                    _ => break,
+                }
+            }
+            if quoted(&lower[value..]) {
+                i = value;
+            } else {
+                list = false;
             }
             let escapes = bytes[i..].iter().take_while(|b| **b == b'\\').count();
             let quote = bytes
