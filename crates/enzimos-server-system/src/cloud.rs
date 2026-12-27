@@ -146,7 +146,7 @@ struct Source {
 fn inventory(
     apps: &Apps,
     vms: &Vms,
-    req: &Request,
+    req: &mut Request,
     missed: &mut Vec<String>,
 ) -> Result<Vec<Source>> {
     let mut sources = Vec::new();
@@ -199,10 +199,11 @@ fn inventory(
         own => own.map_err(|_| UNAVAILABLE)?,
     };
     for app in own {
+        let id = format!("custom:{}", app.id);
         if storage::mounted_exactly_in(&pools.pools, &app.dataset, &app.root) {
             let kind = pools.pools.iter().find(|p| p.name == app.pool);
             sources.push(Source {
-                id: format!("custom:{}", app.id),
+                id,
                 path: app.root.into(),
                 writable: true,
                 live: kind.map(|p| (p.kind, app.dataset)),
@@ -210,6 +211,8 @@ fn inventory(
                 definition: Some(app.definition),
                 ..Source::default()
             });
+        } else if backup {
+            req.names.insert(id, app.name);
         }
     }
     let known: Vec<_> = sources.iter().map(|s| s.path.clone()).collect();
@@ -388,7 +391,7 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
             sizes.get(dataset.to_str()?).copied()
         };
         return Ok(Value::Array(
-            inventory(&apps, &vms, &req, &mut Vec::new())?
+            inventory(&apps, &vms, &mut req, &mut Vec::new())?
                 .iter()
                 .map(|s| json!({"id":s.id,"path":s.path,"writable":s.writable,"name":s.name,"bytes":size(s)}))
                 .collect(),
@@ -443,19 +446,20 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
                 let mut sources = if matches!(req.action.as_str(), "backup" | "restore" | "try")
                     || local && matches!(req.action.as_str(), "init" | "connect")
                 {
-                    inventory(&apps, &vms, &req, &mut missed)?
+                    inventory(&apps, &vms, &mut req, &mut missed)?
                 } else {
                     vec![]
                 };
                 if req.plan.all {
-                    (req.plan.sources, req.names) =
-                        everything::sources(&apps, &req, &sources, &missed);
+                    let (ids, names) = everything::sources(&apps, &req, &sources, &missed);
+                    req.plan.sources = ids;
+                    req.names.extend(names);
                 }
                 if req.action == "backup" {
                     req.resting = everything::resting(&apps, &req, &sources, &missed);
                 }
                 for s in &mut sources {
-                    if req.plan.all && s.live.is_some() {
+                    if s.live.is_some() && (req.plan.all || s.id.starts_with("custom:")) {
                         s.stop = Some(apps.clone());
                     }
                     if ["app:", "custom:", "vm:"]
