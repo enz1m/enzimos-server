@@ -204,6 +204,7 @@ pub(super) fn pool_busy(pool: &str) -> bool {
         .lock()
         .map(|map| map.get(pool).is_some_and(|by| !asks(by)))
         .unwrap_or(true)
+        || between_parts(pool)
 }
 
 /// A lock was not free in time. The pools themselves are fine.
@@ -254,7 +255,12 @@ pub(crate) fn refilling(pool: &str) -> bool {
     pool_owners()
         .lock()
         .is_ok_and(|map| map.get(pool).is_some_and(|(owner, _)| owner == REFILL))
-        || more_parts().get(pool) == Some(&true)
+        || between_parts(pool)
+}
+
+/// The Fast mirror half of a lost disk is repaired, and its other parts follow.
+fn between_parts(pool: &str) -> bool {
+    more_parts().get(pool) == Some(&true)
 }
 
 pub(super) fn pool_repairing(pool: &str) -> bool {

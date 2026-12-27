@@ -850,6 +850,8 @@ mod tests {
         assert!(super::super::pool_held("pool-a"));
         assert!(super::super::acquire_pool_lease("pool-a", "smart-fast-mirror-replace").is_err());
         drop(lease_a);
+        // No check of the pool may get in before the next part.
+        assert!(super::super::pool_busy("pool-a"));
         assert!(super::super::refilling("pool-a"));
         drop(more);
         assert!(!super::super::refilling("pool-a"));
