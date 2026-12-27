@@ -44,6 +44,7 @@
       {#if phase.fingerprint}<li>{t("done-next-secure")} <span class="mono">{phase.fingerprint}</span></li>{/if}
       <li>{t("done-next-open")}{#each now.addresses as address (address)}<strong class="address">{address}</strong>{/each}</li>
       <li>{t("done-next-code")}</li>
+      <li>{t("done-next-update")}</li>
     </ol>
   </section>
   {#if now.here && now.way === "web" && now.sign}<Again sign={now.sign} about={t("screen-page")} />{/if}

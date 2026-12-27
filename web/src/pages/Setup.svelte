@@ -2,7 +2,8 @@
   import LoadError from "../lib/LoadError.svelte";
   import { USER_NAME } from "../lib/account/users";
   import { setupCode, watchConsoleSetup } from "../lib/account/setup";
-  import { ApiFailure, api, type RestoreReport, type RestoreSummary } from "../lib/api/client";
+  import FirstUpdate from "./FirstUpdate.svelte";
+  import { ApiFailure, api, setCsrfToken, type RestoreReport, type RestoreSummary } from "../lib/api/client";
   import type { Session } from "../lib/api/generated/Session";
   import { describe } from "../lib/errors";
   import { t } from "../lib/i18n";
@@ -36,11 +37,13 @@
   const zones = browserTimeZones().map((z) => ({ value: z, label: zoneLabel(z) }));
   let errors = $state<{ code?: string; name?: string; password?: string; confirm?: string; form?: string }>({});
   let busy = $state(false);
-  // A restore that didn't finish holds off a fresh setup until it is restored again or discarded.
+  let created = $state<Session | null>(null);
+  // A restore that didn't finish holds off a fresh setup until it is
+  // restored again or discarded.
   let interrupted = $state(false);
 
   $effect(() => {
-    if (initialCode && !busy && !restore) return watchConsoleSetup(api.health, onrestored);
+    if (initialCode && !created && !busy && !restore) return watchConsoleSetup(api.health, onrestored);
   });
 
   async function discard() {
@@ -70,7 +73,11 @@
     busy = true;
     try {
       const result = await api.setup(token, name.trim(), password, timeZone);
-      if (result.status === "signedIn") onsignedin(result.session);
+      if (result.status === "signedIn") {
+        password = confirm = code = "";
+        setCsrfToken(result.session.csrfToken);
+        created = result.session;
+      }
     } catch (e) {
       // Field problems show under their field; the rest above the actions.
       const code = e instanceof ApiFailure ? e.code : "";
@@ -86,7 +93,9 @@
   }
 </script>
 
-{#if restore}
+{#if created}
+  <FirstUpdate finish={() => created && onsignedin(created)} />
+{:else if restore}
   {#await import("./RestoreSetup.svelte")}
     <p role="status">{t("loading")}</p>
   {:then { default: RestoreSetup }}

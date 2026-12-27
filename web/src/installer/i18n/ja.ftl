@@ -178,3 +178,5 @@ text-review-wrong = INSTALL と入力するか、Esc を押して戻ってくだ
 text-type-key = 回復キーを書き留めたら YES と入力してください:
 text-no-graphics = この画面ではグラフィック版インストーラーを表示できないため、テキスト版を表示しています。
 text-log-place = ログ全体: { $path }
+
+done-next-update = 設定後、サーバーは自動で最新版を取得します。

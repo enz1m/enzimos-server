@@ -294,8 +294,14 @@
       if (!data && answer !== "failed") return;
       if (!smartBusy || data?.pools.length) smartPools = data?.pools.filter((p) => p.recordState !== "destroyed" || p.job) ?? null;
     });
-    const stopUsage = pollVisible(refreshUsage, 15_000);
+    const stopUsage = pollVisible(() => {
+      // Later can open the dashboard before the first check has an answer.
+      if (updateStatus?.checking) loadUpdates().then((u) => (updateStatus = u)).catch(() => {});
+      return refreshUsage();
+    }, 15_000);
     const refreshActivity = () => {
+      // The dashboard may reconnect before the apps have finished starting.
+      loadApps().then((a) => (apps = a)).catch(() => {});
       nowTick = Date.now();
       if (!activityOverride) {
         loadCloudStatus()

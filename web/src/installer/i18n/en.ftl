@@ -231,3 +231,5 @@ text-review-wrong = Type the word INSTALL, or press Esc to go back.
 text-type-key = Type YES when you have written down the recovery key:
 text-no-graphics = This screen can’t show the graphical installer, so here is the text installer.
 text-log-place = The whole log: { $path }
+
+done-next-update = After setup, the server gets the newest version by itself.

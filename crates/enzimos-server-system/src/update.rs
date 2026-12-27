@@ -1052,7 +1052,7 @@ fn transaction_size(planned: &str) -> Result<(String, u64), Refusal> {
     Ok((packages, total))
 }
 
-fn plan_changes(channel: &Channel, dir: &Path) -> Result<(Vec<Change>, u64), Refusal> {
+fn plan_changes(channel: &Channel, dir: &Path, setup: bool) -> Result<(Vec<Change>, u64), Refusal> {
     let db = dir.join("db");
     let _ = std::fs::remove_dir_all(&db);
     std::fs::create_dir_all(&db).map_err(|e| refuse("state-write-failed", e.to_string()))?;
@@ -1076,7 +1076,16 @@ fn plan_changes(channel: &Channel, dir: &Path) -> Result<(Vec<Change>, u64), Ref
     )
     .map_err(|e| refuse("state-write-failed", e.to_string()))?;
     let conf = conf.to_string_lossy();
-    run("pacman", &["--config", &conf, "-Sy", "--noconfirm"]).map_err(|e| {
+    let args = ["--config", &conf, "-Sy", "--noconfirm"];
+    if setup {
+        run(
+            "timeout",
+            &[&["-k", "5", "120", "pacman"][..], &args].concat(),
+        )
+    } else {
+        run("pacman", &args)
+    }
+    .map_err(|e| {
         let untrusted = [
             "signature",
             "PGP",
@@ -1133,14 +1142,80 @@ pub struct LastCheck {
     pub error: Option<String>,
 }
 
-fn check_now() -> LastCheck {
+// Keep only a cache, never a second install plan. The normal update still
+// verifies the channel, resolves the transaction and verifies its packages.
+enum SetupDownload {
+    Checking,
+    Downloading,
+    Ready(u64, tempfile::TempDir),
+    Failed,
+}
+static SETUP_DOWNLOAD: std::sync::Mutex<Option<SetupDownload>> = std::sync::Mutex::new(None);
+
+fn setup_status() -> Option<&'static str> {
+    match SETUP_DOWNLOAD.lock().ok()?.as_ref()? {
+        SetupDownload::Checking => Some("checking"),
+        SetupDownload::Downloading => Some("downloading"),
+        SetupDownload::Ready(..) if !automation_ready() => Some("starting"),
+        SetupDownload::Ready(..) => Some("ready"),
+        SetupDownload::Failed => Some("failed"),
+    }
+}
+
+fn download_for_setup(check: &LastCheck) -> Option<SetupDownload> {
+    let Some(channel) = &check.channel else {
+        return Some(SetupDownload::Failed);
+    };
+    let current = installed()?;
+    if channel.sequence <= current.sequence || check.changes.is_empty() {
+        return None;
+    }
+    *SETUP_DOWNLOAD.lock().ok()? = Some(SetupDownload::Downloading);
+    let fetch = || -> Option<tempfile::TempDir> {
+        std::fs::create_dir_all(STAGES).ok()?;
+        let cache = tempfile::Builder::new()
+            .prefix("setup-")
+            .tempdir_in(STAGES)
+            .ok()?;
+        let fs = rustix::fs::statvfs(cache.path()).ok()?;
+        if fs.f_bavail.saturating_mul(fs.f_frsize)
+            < check.size_bytes?.saturating_add(1024 * 1024 * 1024)
+        {
+            return None;
+        }
+        let conf = state("check").join("pacman.conf");
+        run(
+            "timeout",
+            &[
+                "-k",
+                "5",
+                "300",
+                "pacman",
+                "--config",
+                &conf.to_string_lossy(),
+                "-Suw",
+                "--noconfirm",
+                "--cachedir",
+                &cache.path().to_string_lossy(),
+            ],
+        )
+        .ok()?;
+        Some(cache)
+    };
+    Some(match fetch() {
+        Some(cache) => SetupDownload::Ready(channel.sequence, cache),
+        None => SetupDownload::Failed,
+    })
+}
+
+fn check_now(setup: bool) -> LastCheck {
     let dir = state("check");
     let result = fetch_channel(&dir).and_then(|channel| {
         let current = installed().map(|i| i.sequence);
         let (changes, size) = if Some(channel.sequence) == current {
             (Vec::new(), 0)
         } else {
-            plan_changes(&channel, &dir)?
+            plan_changes(&channel, &dir, setup)?
         };
         Ok((channel, changes, size))
     });
@@ -1729,6 +1804,7 @@ impl Query for UpdateStatus {
         let supported = fstype() == "btrfs";
         Ok(json!({
             "supported": supported,
+            "setupUpdate": setup_status(),
             "checking": CHECKING.load(std::sync::atomic::Ordering::SeqCst),
             "installed": installed(),
             "lastCheck": read_json::<LastCheck>(&state("last-check.json")).map(|c| json!({
@@ -1777,8 +1853,14 @@ impl Query for UpdateCheck {
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
-            std::thread::spawn(|| {
-                check_now();
+            let setup = params["setup"] == true && installed().is_some();
+            *SETUP_DOWNLOAD.lock().unwrap() = setup.then_some(SetupDownload::Checking);
+            std::thread::spawn(move || {
+                let check = check_now(setup);
+                if setup {
+                    let result = download_for_setup(&check);
+                    *SETUP_DOWNLOAD.lock().unwrap() = result;
+                }
                 CHECKING.store(false, Ordering::SeqCst);
             });
         }
@@ -1807,6 +1889,9 @@ impl Provider for SystemUpdate {
             ));
         }
         check_update_boot()?;
+        if params["setup"] == true && setup_status() != Some("ready") {
+            return Err(refuse("check-first", "the setup update is not ready"));
+        }
         let wanted = params["sequence"]
             .as_u64()
             .ok_or_else(|| refuse("request-invalid", "sequence"))?;
@@ -1958,6 +2043,15 @@ fn apply(
             "plan-stale",
             "the channel changed; check for updates again",
         ));
+    }
+    let cached = SETUP_DOWNLOAD.lock().ok().and_then(|mut slot| slot.take());
+    if let Some(SetupDownload::Ready(sequence, cache)) = cached
+        && sequence == wanted
+        && let Ok(files) = std::fs::read_dir(cache.path())
+    {
+        for file in files.flatten() {
+            let _ = std::fs::rename(file.path(), downloads.path().join(file.file_name()));
+        }
     }
     let from = installed();
     let to = Installed {

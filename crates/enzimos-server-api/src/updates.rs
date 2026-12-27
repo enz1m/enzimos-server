@@ -385,6 +385,21 @@ async fn attempt(state: &AppState, once: bool) -> Result<(), &'static str> {
 
 /// Notifications for update outcomes, and automatic updates.
 pub fn spawn(state: AppState) {
+    if !state.is_configured() {
+        let setup = state.clone();
+        tokio::spawn(async move {
+            if let Err(e) = setup
+                .system
+                .call(Call::Query {
+                    name: "update-check".into(),
+                    params: json!({"setup": true}),
+                })
+                .await
+            {
+                tracing::warn!(code = e.code, "could not check for updates during setup");
+            }
+        });
+    }
     tokio::spawn(async move {
         // Give the root service time to finish what a restart left to do.
         tokio::time::sleep(Duration::from_secs(20)).await;

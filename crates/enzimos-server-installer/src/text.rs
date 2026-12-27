@@ -769,6 +769,7 @@ impl TextInstaller {
             next.push(format!("     {address}"));
         }
         next.push(format!("{}. {}", number + 1, self.t("done-next-code")));
+        next.push(format!("{}. {}", number + 2, self.t("done-next-update")));
         let items = [item(self.t("done-restart")), item(self.t("done-off"))];
         let title = self.t("done-next-title");
         let mut chosen = 0;

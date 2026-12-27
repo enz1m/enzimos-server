@@ -6353,3 +6353,10 @@ share-unknown-account = Unknown account
 smart-expand-disconnected = A disk disconnected while the server was adding space. Check the disk cables and power.
 smart-changing-access = Access is still being changed.
 smart-expand-closed = The affected folders are closed until the server finishes adding space.
+
+setup-update-title = Newest version
+setup-update-ready = Update { $sequence } is ready.
+setup-update-install = Install and restart (about a minute)
+setup-update-later = Later
+setup-update-failed = The newest version could not be fetched. Updates are under Settings.
+setup-update-starting = Waiting for the server to finish starting…

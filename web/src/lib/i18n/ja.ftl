@@ -6179,3 +6179,10 @@ share-unknown-account = 不明なアカウント
 smart-expand-disconnected = 容量の追加中にディスクが切断されました。ディスクのケーブルと電源を確認してください。
 smart-changing-access = アクセス権を変更中です。
 smart-expand-closed = 容量を追加する間、対象のフォルダは利用できません。
+
+setup-update-title = 最新バージョン
+setup-update-ready = 更新 { $sequence } の準備ができました。
+setup-update-install = インストールして再起動（約1分）
+setup-update-later = 後で
+setup-update-failed = 最新版を取得できませんでした。「設定」から更新できます。
+setup-update-starting = サーバーの起動を待っています…

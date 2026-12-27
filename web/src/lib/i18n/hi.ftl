@@ -6264,3 +6264,10 @@ share-unknown-account = अज्ञात खाता
 smart-expand-disconnected = जगह बढ़ाते समय एक डिस्क का कनेक्शन टूट गया। डिस्क के केबल और बिजली की जाँच करें।
 smart-changing-access = ऐक्सेस अभी बदला जा रहा है।
 smart-expand-closed = जगह बढ़ाते समय संबंधित फ़ोल्डर बंद हैं।
+
+setup-update-title = नवीनतम संस्करण
+setup-update-ready = अपडेट { $sequence } तैयार है।
+setup-update-install = इंस्टॉल करके रीस्टार्ट करें (लगभग एक मिनट)
+setup-update-later = बाद में
+setup-update-failed = नवीनतम संस्करण नहीं मिल सका। अपडेट सेटिंग्स में हैं।
+setup-update-starting = सर्वर के शुरू होने की प्रतीक्षा है…

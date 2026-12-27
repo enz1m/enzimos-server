@@ -140,5 +140,8 @@ pub struct UpdateStatus {
     pub outcome: Option<UpdateOutcome>,
     pub schedule: UpdateSchedule,
     pub source: UpdateSource,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_update: Option<String>,
 }
 }

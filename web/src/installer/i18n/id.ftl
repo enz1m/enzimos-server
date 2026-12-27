@@ -178,3 +178,5 @@ text-review-wrong = Ketik kata INSTALL, atau tekan Esc untuk kembali.
 text-type-key = Ketik YES setelah Anda mencatat kunci pemulihan:
 text-no-graphics = Layar ini tidak bisa menampilkan penginstal grafis, jadi ini penginstal teksnya.
 text-log-place = Seluruh log: { $path }
+
+done-next-update = Setelah penyiapan, server otomatis mengambil versi terbaru.

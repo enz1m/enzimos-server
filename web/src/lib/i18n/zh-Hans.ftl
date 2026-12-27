@@ -6176,3 +6176,10 @@ share-unknown-account = 未知账户
 smart-expand-disconnected = 扩容时有磁盘断开连接。请检查磁盘的数据线和电源。
 smart-changing-access = 仍在更改访问权限。
 smart-expand-closed = 扩容期间暂停访问相关文件夹。
+
+setup-update-title = 最新版本
+setup-update-ready = 更新 { $sequence } 已就绪。
+setup-update-install = 安装并重启（约一分钟）
+setup-update-later = 稍后
+setup-update-failed = 未能获取最新版本。可在设置中更新。
+setup-update-starting = 正在等待服务器启动完成…

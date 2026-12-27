@@ -178,3 +178,5 @@ text-review-wrong = 请输入单词 INSTALL，或按 Esc 返回。
 text-type-key = 抄下恢复密钥后，请输入 YES：
 text-no-graphics = 此屏幕无法显示图形安装程序，因此改用文本安装程序。
 text-log-place = 完整日志：{ $path }
+
+done-next-update = 设置完成后，服务器会自动获取最新版本。

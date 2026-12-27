@@ -6247,3 +6247,10 @@ share-unknown-account = অজানা অ্যাকাউন্ট
 smart-expand-disconnected = জায়গা বাড়ানোর সময় একটি ডিস্ক বিচ্ছিন্ন হয়েছে। ডিস্কের তার ও বিদ্যুৎ সংযোগ দেখুন।
 smart-changing-access = এখনও প্রবেশাধিকার পরিবর্তন করা হচ্ছে।
 smart-expand-closed = জায়গা বাড়ানোর সময় সংশ্লিষ্ট ফোল্ডারগুলো বন্ধ আছে।
+
+setup-update-title = সর্বশেষ সংস্করণ
+setup-update-ready = আপডেট { $sequence } প্রস্তুত।
+setup-update-install = ইনস্টল করে আবার চালু করুন (প্রায় এক মিনিট)
+setup-update-later = পরে
+setup-update-failed = সর্বশেষ সংস্করণ পাওয়া যায়নি। সেটিংসে আপডেট পাবেন।
+setup-update-starting = সার্ভার চালু হওয়ার অপেক্ষায়…

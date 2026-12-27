@@ -6382,3 +6382,10 @@ share-unknown-account = Неизвестная учётная запись
 smart-expand-disconnected = При расширении отключился диск. Проверьте кабели и питание диска.
 smart-changing-access = Права доступа ещё меняются.
 smart-expand-closed = На время расширения доступ к затронутым папкам приостановлен.
+
+setup-update-title = Последняя версия
+setup-update-ready = Обновление { $sequence } готово.
+setup-update-install = Установить и перезапустить (около минуты)
+setup-update-later = Позже
+setup-update-failed = Не удалось получить последнюю версию. Обновления доступны в настройках.
+setup-update-starting = Ожидание запуска сервера…

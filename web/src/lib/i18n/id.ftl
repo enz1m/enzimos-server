@@ -6179,3 +6179,10 @@ share-unknown-account = Akun tidak dikenal
 smart-expand-disconnected = Satu disk terputus saat ruang ditambah. Periksa kabel dan daya disk.
 smart-changing-access = Akses masih diubah.
 smart-expand-closed = Akses ke folder terkait dijeda selama penambahan ruang.
+
+setup-update-title = Versi terbaru
+setup-update-ready = Pembaruan { $sequence } siap.
+setup-update-install = Pasang dan mulai ulang (sekitar satu menit)
+setup-update-later = Nanti
+setup-update-failed = Versi terbaru tidak dapat diambil. Pembaruan ada di Pengaturan.
+setup-update-starting = Menunggu server selesai dimulai…
