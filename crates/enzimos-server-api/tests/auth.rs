@@ -446,14 +446,18 @@ async fn two_factor_sign_in_with_replay_protection_and_recovery_codes() {
         .await;
     assert_eq!(late.status, StatusCode::UNAUTHORIZED);
 
+    let alone = json!({"code": recovery[1]});
+    let refused = server.post("/auth/totp/disable", alone, &auth).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+
     let mut last = StatusCode::OK;
     for _ in 0..6 {
-        let guess = json!({"code": "000000"});
+        let guess = json!({"password": "a new long password", "code": "000000"});
         last = server.post("/auth/totp/disable", guess, &auth).await.status;
     }
     assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
     server.advance(3600);
-    let code = json!({"code": recovery[1]});
+    let code = json!({"password": "a new long password", "code": recovery[1]});
     let off = server.post("/auth/totp/disable", code, &auth).await;
     assert_eq!(off.status, StatusCode::NO_CONTENT);
 }
