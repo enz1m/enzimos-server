@@ -11,7 +11,9 @@ use nix::mount::{MsFlags, mount, umount};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use state::{load, save};
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -60,6 +62,38 @@ fn mount_id(info: &str, path: &str) -> Option<String> {
         let id = parts.next()?;
         (parts.nth(3)? == path).then(|| id.to_owned())
     })
+}
+const SILENT: &str =
+    "The other server doesn't answer. Check that it is on and working. This server keeps trying.";
+/// The kernel can wait minutes for a server that takes the connection and then
+/// says nothing, and everything else waits with it.
+fn answers(mut server: TcpStream, hello: &[u8], seconds: u64) -> bool {
+    let limit = Some(Duration::from_secs(seconds));
+    server.set_read_timeout(limit).is_ok()
+        && server.set_write_timeout(limit).is_ok()
+        && server.write_all(hello).is_ok()
+        && server.read(&mut [0; 64]).is_ok_and(|n| n > 0)
+}
+/// An NFS 4 call that does nothing.
+fn nfs_hello() -> Vec<u8> {
+    let call = [1u32, 0, 2, 100_003, 4, 0, 0, 0, 0, 0];
+    let last_part = 1 << 31 | 40;
+    std::iter::once(last_part)
+        .chain(call)
+        .flat_map(u32::to_be_bytes)
+        .collect()
+}
+/// An SMB 2 request for the version to use.
+fn smb_hello() -> Vec<u8> {
+    let mut hello = vec![0; 4 + 64 + 38];
+    hello[3] = 64 + 38;
+    hello[4..10].copy_from_slice(b"\xfeSMB\x40\0");
+    hello[18] = 1; // credits
+    hello[68] = 36; // size of the request
+    hello[70] = 1; // number of versions
+    hello[72] = 1; // signing
+    hello[104..106].copy_from_slice(&[0x02, 0x03]);
+    hello
 }
 fn gid() -> Result<u32> {
     Ok(nix::unistd::Group::from_name(shares::GROUP)?
@@ -167,12 +201,24 @@ impl Profile {
             && self.current().ok().flatten().as_ref() == Some(&self.mount_id)
     }
     fn connected(&self) -> bool {
+        self.connected_within(2)
+    }
+    /// A folder that is already mounted can work although a new connection is slow.
+    fn connected_or_slow(&self) -> bool {
+        self.connected() || self.connected_within(5)
+    }
+    fn connected_within(&self, seconds: u64) -> bool {
         if self.local() {
             return local::present(self);
         }
-        let port = if self.kind == "smb" { 445 } else { 2049 };
+        let (port, hello) = if self.kind == "smb" {
+            (445, smb_hello())
+        } else {
+            (2049, nfs_hello())
+        };
         self.server.parse::<Ipv4Addr>().is_ok_and(|ip| {
-            TcpStream::connect_timeout(&(ip, port).into(), Duration::from_millis(450)).is_ok()
+            TcpStream::connect_timeout(&(ip, port).into(), Duration::from_millis(450))
+                .is_ok_and(|server| answers(server, &hello, seconds))
         })
     }
     fn failed(&mut self, error: &(dyn std::error::Error + Send + Sync + 'static), at: u64) {
@@ -229,7 +275,7 @@ impl Profile {
             return Err("Mount path already in use".into());
         }
         if !self.local() && !self.connected() {
-            return Err("Remote service unreachable. Retrying automatically.".into());
+            return Err(SILENT.into());
         }
         let path = self.path();
         fs::create_dir_all(ROOT)?;
@@ -266,23 +312,18 @@ impl Profile {
             let source = format!("{}:{}", self.server, self.share);
             let mode = if self.write { "rw" } else { "ro" };
             let opts = format!("{mode},nosuid,noexec,nodev,vers=4,proto=tcp,retry=0");
-            try_run(
+            let done = try_run(
                 "timeout",
                 &[
-                    "--foreground",
-                    "-k",
-                    "3",
-                    "18",
-                    "mount",
-                    "-t",
-                    "nfs",
-                    &source,
-                    &path,
-                    "-o",
-                    &opts,
+                    "-k", "3", "18", "mount", "-t", "nfs", &source, &path, "-o", &opts,
                 ],
-            )
-            .ok_or("NFS mount failed. Check the export path and client permission.")?;
+            );
+            // Stopped at the limit, it can have mounted the folder already.
+            if done.is_none() && self.current()?.is_none() {
+                return Err(
+                    "NFS mount failed. Check the export path and client permission.".into(),
+                );
+            }
         }
         self.mount_id = self.current()?.ok_or("Mount did not appear")?;
         self.error.clear();
@@ -365,7 +406,7 @@ pub(crate) fn destination(state: &StateFiles, name: &str) -> Result<Option<File>
         .into_iter()
         .find(|p| p.name == name && p.write && !p.shared() && !p.withdrawn)
         .ok_or("Select a writable, unshared mount")?;
-    if !p.owns() || !p.connected() {
+    if !p.owns() || !p.connected_or_slow() {
         return Err("Backup mount unavailable".into());
     }
     let file = File::from(crate::safe_fs::open_dir(Path::new(&p.path()))?);
@@ -552,9 +593,12 @@ fn change(state: &StateFiles, raw: &str) -> Result<Value> {
     let action = req["action"].as_str().unwrap_or_default().to_owned();
     let mut list = load(state)?;
     if action == "list" {
-        return Ok(
-            json!({"identities":local::identities()?,"mounts":list.iter().map(Profile::view).collect::<Vec<_>>()}),
-        );
+        // Each one that doesn't answer takes a while.
+        let views: Vec<_> = std::thread::scope(|all| {
+            let asked: Vec<_> = list.iter().map(|p| all.spawn(|| p.view())).collect();
+            asked.into_iter().filter_map(|v| v.join().ok()).collect()
+        });
+        return Ok(json!({"identities":local::identities()?,"mounts":views}));
     }
     let name = req["name"].as_str().unwrap_or_default().to_owned();
     if action == "eject" {
@@ -695,7 +739,25 @@ pub(crate) fn request(state: &StateFiles, raw: &str) -> Result<Value> {
     change(state, raw)
 }
 
+/// The servers of folders to reconnect that say nothing.
+fn silent_servers(state: &StateFiles) -> HashSet<(String, String)> {
+    let mut asked = HashMap::new();
+    for p in load(state).unwrap_or_default() {
+        if !p.local() && p.retry_due(now()) && p.current().ok() == Some(None) {
+            asked.insert((p.kind.clone(), p.server.clone()), p);
+        }
+    }
+    std::thread::scope(|all| {
+        let asked: Vec<_> = asked
+            .into_iter()
+            .map(|(server, p)| all.spawn(move || (!p.connected()).then_some(server)))
+            .collect();
+        asked.into_iter().filter_map(|a| a.join().ok()?).collect()
+    })
+}
 pub fn reconnect(state: &StateFiles) {
+    // Other storage and backup jobs wait for the lock below.
+    let mut silent = silent_servers(state);
     let Ok(_guard) = crate::apps::backup::CHANGE.try_lock() else {
         return;
     };
@@ -723,7 +785,16 @@ pub fn reconnect(state: &StateFiles) {
             continue;
         }
         changed = true;
-        if let Err(e) = p.attach(state) {
+        let server = (p.kind.clone(), p.server.clone());
+        let result = if silent.contains(&server) {
+            Err(SILENT.into())
+        } else {
+            p.attach(state)
+        };
+        if let Err(e) = result {
+            if e.to_string() == SILENT {
+                silent.insert(server);
+            }
             p.failed(e.as_ref(), now());
         } else {
             refresh |= p.shared();
@@ -767,6 +838,18 @@ mod tests {
         remove_unmounted_in(root, &info);
         let left = |name| dir.path().join(name).exists();
         assert!(!left("away") && left("nas") && left("files/one"));
+    }
+
+    #[test]
+    fn a_server_that_says_nothing_is_not_connected() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let connect = || TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        assert!(!answers(connect(), &nfs_hello(), 2));
+        let server = connect();
+        let _silent = listener.accept().unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.write_all(b"yes").unwrap();
+        assert!(answers(server, &nfs_hello(), 2));
     }
 
     #[test]

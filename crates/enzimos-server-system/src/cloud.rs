@@ -556,16 +556,21 @@ fn places(apps: &Apps) -> Result<Value> {
             "total":stat.f_blocks.saturating_mul(stat.f_frsize),
             "free":stat.f_bavail.saturating_mul(stat.f_frsize)}))
     };
-    let disks = storage::mounts::destinations(&apps.storage).into_iter();
-    let disks = disks.filter_map(|name| {
+    let disk = |name: &str| {
         let (path, _) = storage::mounts::mounted(&apps.storage, name.rsplit('/').next()?)?;
         place(path, true)
+    };
+    let disks = storage::mounts::destinations(&apps.storage);
+    // Each one that doesn't answer takes a while.
+    let disks: Vec<_> = std::thread::scope(|all| {
+        let asked: Vec<_> = disks.iter().map(|name| all.spawn(|| disk(name))).collect();
+        asked.into_iter().filter_map(|a| a.join().ok()?).collect()
     });
     let pools = apps.storage.workloads_checked().map_err(|_| NO_POOL)?.pools;
     let pools = pools
         .iter()
         .filter_map(|p| place(format!("{}/{}", storage::POOL_ROOT, p.name), false));
-    Ok(Value::Array(disks.chain(pools).collect()))
+    Ok(Value::Array(disks.into_iter().chain(pools).collect()))
 }
 
 /// Opens the disk or dataset a local repository is on, so that it can't be
