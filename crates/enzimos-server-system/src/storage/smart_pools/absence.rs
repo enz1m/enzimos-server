@@ -326,10 +326,11 @@ pub(super) fn note_checked(pool: &str, area: &str) {
 /// Disks that came back older, while the others are proven to have everything
 /// that is on them, with the homes that miss something there. Each comparison
 /// finds that out anew.
-static ONLY_OLDER: Mutex<Older> = Mutex::new(BTreeMap::new());
+type Compared = BTreeMap<(String, String), (String, BTreeSet<String>)>;
+static ONLY_OLDER: Mutex<Compared> = Mutex::new(BTreeMap::new());
 type Older = BTreeMap<(String, String), BTreeSet<String>>;
 
-fn only_older() -> std::sync::MutexGuard<'static, Older> {
+fn only_older() -> std::sync::MutexGuard<'static, Compared> {
     ONLY_OLDER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -1917,12 +1918,27 @@ impl Store {
             .map(|set| set.fs_uuid.clone())
             .collect();
         for m in late {
-            if let Some(homes) = only_older().get(&(pool.to_owned(), m.clone())) {
-                areas.clone_from(homes);
+            if let Some(homes) = self.older_now(pool, m)? {
+                areas = homes;
                 areas.retain(|home| !layout.fast_mirrors.iter().any(|f| f.fs_uuid == *home));
             }
         }
         Ok(folder_names(&layout, |area| areas.contains(area)))
+    }
+
+    fn older_now(&self, pool: &str, disk: &str) -> Result<Option<BTreeSet<String>>> {
+        let Some(epoch) = self.loss_epoch(pool)? else {
+            return Ok(None);
+        };
+        if stopped(&self.journal, pool)?.contains(disk)
+            || failing::left(&self.journal, pool)?.contains(disk)
+        {
+            return Ok(None);
+        }
+        Ok(only_older()
+            .get(&(pool.to_owned(), disk.to_owned()))
+            .filter(|(loss, _)| *loss == epoch)
+            .map(|(_, homes)| homes.clone()))
     }
 
     /// The disk that only missed saves, if nothing else keeps the pool waiting.
@@ -1931,8 +1947,7 @@ impl Store {
         let [m] = &missing.iter().collect::<Vec<_>>()[..] else {
             return Ok(None);
         };
-        let known = only_older().contains_key(&(pool.to_owned(), (*m).clone()))
-            && !failing::left(&self.journal, pool)?.contains(*m);
+        let known = self.older_now(pool, m)?.is_some();
         Ok((known
             && self.returned(pool)?.get(*m) == Some(&Returned::Different)
             && !self.has_other_job(pool)?)
@@ -2114,6 +2129,33 @@ impl Store {
             && !crypto::changing(&self.journal, pool)?)
     }
 
+    /// Whether the others are known to be right wherever this disk is older, and
+    /// can bring it up to date without filling all of it. One that keeps missing
+    /// saves is left to the owner.
+    fn can_catch_up(&self, pool: &str, layout: &Layout, disk: &str) -> Result<bool> {
+        let older = self.older_now(pool, disk)?.unwrap_or_default();
+        let returns = self.returns(pool)?;
+        if older.is_empty() || returns.iter().filter(|(g, _)| g == disk).count() >= RETURNS_PER_HOUR
+        {
+            return Ok(false);
+        }
+        let mut sets = layout.parity_sets.iter();
+        Ok(!sets.any(|set| older.contains(&set.fs_uuid)))
+    }
+
+    /// When disks of this pool came back during the last hour.
+    fn returns(&self, pool: &str) -> Result<Vec<(String, i64)>> {
+        let path = returns_path(pool);
+        let mut returns: Vec<(String, i64)> = if self.journal.exists(&path)? {
+            self.journal.single(&path)?
+        } else {
+            Vec::new()
+        };
+        let now = crate::storage::now();
+        returns.retain(|(_, at)| (now - HOUR..=now).contains(at));
+        Ok(returns)
+    }
+
     /// The comparison has closed these homes. Recheck the membership on
     /// every disk before using the same decision as “Use disk again”.
     fn catch_up(&mut self, pool: &str, layout: &Layout, disk: &str) -> Result<()> {
@@ -2124,20 +2166,27 @@ impl Store {
         require(next.members == layout.members, "pool membership changed")?;
         // compare closed the logical volumes. decide_without reopens them
         // and checks overdue again before scheduling any rebuild.
-        require(
-            only_older()
-                .get(&(pool.to_owned(), disk.to_owned()))
-                .is_some_and(|homes| !homes.is_empty()),
-            "no older copy",
-        )?;
         let epoch = self
             .loss_epoch(pool)?
             .ok_or_else(|| unavailable("loss not recorded"))?;
+        require(
+            self.older_now(pool, disk)?
+                .is_some_and(|homes| !homes.is_empty()),
+            "no older copy",
+        )?;
         require(
             incident(&self.journal, pool)? == layout.local.missing,
             "another disk is missing",
         )?;
         let digest = super::records::digest(&super::records::encode(&next)?);
+        // An interrupted repair counts too.
+        let mut returns = self.returns(pool)?;
+        require(
+            returns.iter().filter(|(g, _)| g == disk).count() < RETURNS_PER_HOUR,
+            "it keeps missing saves",
+        )?;
+        returns.push((disk.to_owned(), crate::storage::now()));
+        self.journal.replace(&returns_path(pool), &returns)?;
         self.decide_without(pool, &base, &next, &digest, Some(&epoch), false)?;
         Ok(())
     }
@@ -2172,6 +2221,30 @@ impl Store {
         }
         let back = returned_members(&layout);
         if waits_for_whole(&layout, &back) {
+            return Ok(());
+        }
+        if let Some(disk) = self.usable_again(pool)?
+            && self.newest_copy(pool)?.is_none()
+            && (single_and_mirrors(&layout, &layout.local.missing).is_none()
+                || self.can_reuse(pool, &disk)?)
+        {
+            let key = (pool.to_owned(), "caught-up".to_owned());
+            if !writers::due(&key) {
+                return Ok(());
+            }
+            if !self.can_catch_up(pool, &layout, &disk)? {
+                writers::settled(key, true);
+                return Ok(());
+            }
+            let done = self
+                .release_homes(pool, &BTreeSet::new())
+                .and_then(|()| self.catch_up(pool, &layout, &disk));
+            writers::settled(key, done.is_err());
+            done?;
+            if let Some(mount) = self.journal.intents() {
+                parity::rebuild::spawn(mount, pool)?;
+            }
+            tracing::info!(pool, member = %disk, "a disk that missed saves gets them from the others");
             return Ok(());
         }
         let lost = self.set_aside(pool)?;
@@ -2655,6 +2728,9 @@ impl Store {
         for disk in back.intersection(&failed) {
             verdicts.insert(disk.clone(), Returned::Different);
         }
+        only_older().retain(|(p, g), _| {
+            p != pool || (back.contains(g) && !failed.contains(g) && !stopped.contains(g))
+        });
         only_apart().retain(|(p, g), _| p != pool || (!failed.contains(g) && !stopped.contains(g)));
         let out = back.intersection(&stopped).filter(|g| !failed.contains(*g));
         let out: BTreeSet<String> = out.cloned().collect();
@@ -2690,12 +2766,7 @@ impl Store {
         }
         let now = crate::storage::now();
         let path = returns_path(pool);
-        let mut returns: Vec<(String, i64)> = if self.journal.exists(&path)? {
-            self.journal.single(&path)?
-        } else {
-            Vec::new()
-        };
-        returns.retain(|(_, at)| (now - HOUR..=now).contains(at));
+        let mut returns = self.returns(pool)?;
         // Files that can't be opened without these disks need every one that is
         // current, however often it came and went.
         let gone = |g: &str| layout.local.missing.contains(g);
@@ -2728,6 +2799,7 @@ impl Store {
                 }
                 loss.back.clone_from(&back);
                 writers::settled(key.clone(), false);
+                writers::settled((pool.to_owned(), "caught-up".to_owned()), false);
             }
         }
         // A failed first read must not leave the previous process's verdict in place.
@@ -2753,7 +2825,10 @@ impl Store {
         let automatic = compared
             && back == layout.local.missing
             && match single {
-                Some(disk) => self.can_reuse(pool, disk)?,
+                Some(disk) => {
+                    self.can_reuse(pool, disk)?
+                        && returns.iter().filter(|(g, _)| g == disk).count() < RETURNS_PER_HOUR
+                }
                 None => self.waits_for_return(pool, &layout)?,
             };
         let reunion = layout
@@ -2783,10 +2858,7 @@ impl Store {
             && let Some(disk) = asked.first()
             && verdicts.get(disk) == Some(&Returned::Different)
         {
-            let older = only_older()
-                .get(&(pool.to_owned(), disk.clone()))
-                .cloned()
-                .unwrap_or_default();
+            let older = self.older_now(pool, disk)?.unwrap_or_default();
             if !older.is_empty()
                 && (single.is_some()
                     || older.iter().all(|area| {
@@ -2803,8 +2875,6 @@ impl Store {
                     return result;
                 }
                 writers::settled(key, false);
-                returns.push((disk.clone(), now));
-                self.journal.replace(&path, &returns)?;
                 return result;
             }
         }
@@ -3198,6 +3268,7 @@ impl Store {
         verdicts: &mut BTreeMap<String, Returned>,
         automatic: bool,
     ) -> Result<BTreeSet<String>> {
+        let epoch = self.loss_epoch(pool)?;
         self.journal.still()?;
         let layout = &super::disk_move::spread(self, pool, layout)?;
         let (absent, present) = comparison_members(layout, back, |members| {
@@ -3283,7 +3354,11 @@ impl Store {
                     tracing::warn!(pool, member = %guid, %e, "returned disk not taken back");
                     let key = (pool.to_owned(), guid.clone());
                     match all_newer_elsewhere(&self.journal, pool, layout, guid) {
-                        Ok(homes) => drop(only_older().insert(key, homes)),
+                        Ok(homes) => {
+                            if let Some(loss) = &epoch {
+                                only_older().insert(key, (loss.clone(), homes));
+                            }
+                        }
                         Err(e) => {
                             only_older().remove(&key);
                             if automatic
@@ -3531,8 +3606,22 @@ fn a_disk_the_owner_had_leave_is_never_offered_again() {
     record(&s.journal, &pool, &BTreeSet::from([disk.clone()])).unwrap();
     let returned = BTreeMap::from([(disk.clone(), Returned::Different)]);
     s.journal.replace(&returned_path(&pool), &returned).unwrap();
-    only_older().insert((pool.clone(), disk.clone()), BTreeSet::new());
+    let compare = || {
+        let epoch = s.loss_epoch(&pool).unwrap().unwrap();
+        only_older().insert((pool.clone(), disk.clone()), (epoch, BTreeSet::new()));
+    };
+    compare();
     assert_eq!(s.usable_again(&pool).unwrap(), Some(disk.clone()));
+    subtract(&s.journal, &pool, &BTreeSet::from([disk.clone()])).unwrap();
+    record(&s.journal, &pool, &BTreeSet::from([disk.clone()])).unwrap();
+    assert_eq!(s.usable_again(&pool).unwrap(), None);
+    compare();
+    assert_eq!(s.usable_again(&pool).unwrap(), Some(disk.clone()));
+    note_stopped(&s.journal, &pool, &BTreeSet::from([disk.clone()])).unwrap();
+    assert_eq!(s.usable_again(&pool).unwrap(), None);
+    s.journal
+        .replace(&stopped_path(&pool), &BTreeSet::<String>::new())
+        .unwrap();
     let failed = BTreeMap::from([(disk, BTreeSet::<String>::new())]);
     let path = format!("pools/{pool}/failed-disks");
     s.journal.replace(&path, &failed).unwrap();

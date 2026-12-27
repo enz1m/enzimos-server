@@ -8447,7 +8447,7 @@ fn guidance(v: &Value) -> Value {
         && !checking.is_empty()
         && v["decision"]["waiting"]["for"] != "copy"
         && v["job"].is_null()
-        && v["repair"].is_null()
+        && v["repair"]["action"].is_null()
     {
         return json!({"pool":v["pool"],"revision":v["revision"],"job":v["job"]["id"],"lifecycle":state,"action":"changing",
             "reason":format!("The server is checking the disks of {checking}."),

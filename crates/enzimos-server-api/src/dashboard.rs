@@ -1616,7 +1616,9 @@ fn assess(pool: &serde_json::Value, known_name: Option<&str>) -> Option<SmartPoo
                 } else {
                     NotificationLevel::Error
                 },
-                if running {
+                if running && pool["rebuild"]["again"] == true {
+                    format!("A disk of Smart Pool {name} missed saves and is being updated")
+                } else if running {
                     format!("A lost disk in Smart Pool {name} is being replaced")
                 } else {
                     format!("The disk repair in Smart Pool {name} needs you")
