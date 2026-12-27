@@ -791,18 +791,29 @@ mod tests {
         let svc = Arc::new(Service::new(dir.path().join("acme"), false));
         state.trusted = Some(svc.clone());
         let key = rcgen::KeyPair::generate().unwrap();
-        let cert = rcgen::CertificateParams::new(vec!["box.example.com".into(), "*.box.example.com".into()])
-            .unwrap()
-            .self_signed(&key)
-            .unwrap();
-        let key = serve::certified_key(cert.pem().as_bytes(), key.serialize_pem().as_bytes()).unwrap();
+        let cert = rcgen::CertificateParams::new(vec![
+            "box.example.com".into(),
+            "*.box.example.com".into(),
+        ])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap();
+        let key =
+            serve::certified_key(cert.pem().as_bytes(), key.serialize_pem().as_bytes()).unwrap();
         let certs = Arc::new(serve::Certificates::new(key.clone()));
         state = state.with_certificates(certs.clone());
         let mut c = super::super::tests::config();
         c.method = "cloudflare".into();
         c.secret = "test".into();
         c.wildcard = true;
-        svc.save(&state.sealer, &Record { config: Some(c), ..Default::default() }).unwrap();
+        svc.save(
+            &state.sealer,
+            &Record {
+                config: Some(c),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let now = state.now();
         state
             .store
@@ -810,13 +821,23 @@ mod tests {
                 use enzimos_server_protocol::Role;
                 for (name, role) in [("owner", Role::Admin), ("member", Role::Member)] {
                     let id = store::insert_account(db, name, role, "unusable", now)?;
-                    store::insert_session(db, &Sha256::digest(name.as_bytes()).into(), id, "csrf", now, "local")?;
+                    store::insert_session(
+                        db,
+                        &Sha256::digest(name.as_bytes()).into(),
+                        id,
+                        "csrf",
+                        now,
+                        "local",
+                    )?;
                 }
                 Ok(())
             })
             .await
             .unwrap();
-        let mut policy = Policy { enabled: true, ..Default::default() };
+        let mut policy = Policy {
+            enabled: true,
+            ..Default::default()
+        };
         policy.save(&svc).unwrap();
         let logout = Request::post("/api/v1/settings/app-access")
             .header("Host", "localhost")
@@ -825,7 +846,14 @@ mod tests {
             .header("Content-Type", "application/json")
             .body(Body::from(r#"{"action":"tailscale","enabled":false}"#))
             .unwrap();
-        assert_eq!(crate::router(state.clone()).oneshot(logout).await.unwrap().status(), 400);
+        assert_eq!(
+            crate::router(state.clone())
+                .oneshot(logout)
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
         assert!(Policy::load(&svc).unwrap().enabled);
         policy.enabled = false;
         policy.save(&svc).unwrap();
@@ -835,7 +863,9 @@ mod tests {
                 .header("Cookie", format!("{COOKIE}={name}"))
                 .header("X-CSRF-Token", csrf)
                 .header("Content-Type", "application/json")
-                .body(Body::from(json!({"action":"public","app":app,"enabled":enabled}).to_string()))
+                .body(Body::from(
+                    json!({"action":"public","app":app,"enabled":enabled}).to_string(),
+                ))
                 .unwrap();
             let router = crate::router(state.clone());
             async move { router.oneshot(req).await.unwrap().status() }
@@ -858,14 +888,19 @@ mod tests {
         };
         install("box.example.com", true, super::now() + 600);
         assert_eq!(change("owner", "csrf", "demo", true).await, 204);
-        assert_eq!(Policy::load(&svc).unwrap().public["demo"].domain, "box.example.com");
+        assert_eq!(
+            Policy::load(&svc).unwrap().public["demo"].domain,
+            "box.example.com"
+        );
         let expose = |mode: &str| {
             let req = Request::post("/api/v1/settings/app-access")
                 .header("Host", "localhost")
                 .header("Cookie", format!("{COOKIE}=owner"))
                 .header("X-CSRF-Token", "csrf")
                 .header("Content-Type", "application/json")
-                .body(Body::from(json!({"action":"exposure","app":"demo","exposure":mode}).to_string()))
+                .body(Body::from(
+                    json!({"action":"exposure","app":"demo","exposure":mode}).to_string(),
+                ))
                 .unwrap();
             let router = crate::router(state.clone());
             async move { router.oneshot(req).await.unwrap().status() }
@@ -874,7 +909,9 @@ mod tests {
         assert_eq!(expose("tailnet").await, 400);
         assert!(Policy::load(&svc).unwrap().public.contains_key("demo"));
         let mut policy = Policy::load(&svc).unwrap();
-        policy.tailnet.insert("demo".into(), policy.public.remove("demo").unwrap());
+        policy
+            .tailnet
+            .insert("demo".into(), policy.public.remove("demo").unwrap());
         policy.save(&svc).unwrap();
         for (domain, wildcard, until) in [
             ("other.example.com", true, super::now() + 600),
@@ -917,9 +954,18 @@ mod tests {
         policy.tailnet.insert(app.id.clone(), app.grant(""));
         policy.save(&svc).unwrap();
         app.port += 1;
-        Runtime::default().apply(&state, &svc, policy, &[app]).await.unwrap();
+        Runtime::default()
+            .apply(&state, &svc, policy, &[app])
+            .await
+            .unwrap();
         assert!(Policy::load(&svc).unwrap().tailnet.is_empty());
         assert!(Policy::load(&svc).unwrap().netbird.is_empty());
-        assert!(login_url(&json!({"AuthURL":"https://login.tailscale.com.evil.example/a"}), None).is_none());
+        assert!(
+            login_url(
+                &json!({"AuthURL":"https://login.tailscale.com.evil.example/a"}),
+                None
+            )
+            .is_none()
+        );
     }
 }

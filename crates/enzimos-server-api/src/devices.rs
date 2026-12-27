@@ -1993,7 +1993,10 @@ mod share_protection_tests {
         assert_eq!(vault.level, ShareProtectionLevel::SuperSafe);
         assert_eq!(vault.failures_tolerated, 2);
         assert_eq!(vault.health, ShareHealth::Rebuilding);
-        assert_eq!(vault.rebuild_progress.as_deref(), Some("resilver in progress 42%"));
+        assert_eq!(
+            vault.rebuild_progress.as_deref(),
+            Some("resilver in progress 42%")
+        );
         assert_eq!(vault.access, ShareAccessState::ReadOnly);
         assert!(!vault.previous_versions);
 

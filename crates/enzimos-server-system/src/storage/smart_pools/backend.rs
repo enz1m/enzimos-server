@@ -2162,18 +2162,34 @@ impl Operation {
             )?;
         }
         let issued = s.issued_filter()?;
-        let current: Vec<_> = folder.grants.iter().filter(|g| issued(&folder.id, g)).collect();
+        let current: Vec<_> = folder
+            .grants
+            .iter()
+            .filter(|g| issued(&folder.id, g))
+            .collect();
         let same = match params.get("expectedGrants") {
             Some(expected) => expected == &json!(current),
-            None => current.iter().all(|g| users.get(&g.account_uid) == Some(&g.name_at_grant)
-                && (g.edit == Some(true)) == editors.as_ref().is_some_and(|e| e.contains(&g.name_at_grant))),
+            None => current.iter().all(|g| {
+                users.get(&g.account_uid) == Some(&g.name_at_grant)
+                    && (g.edit == Some(true))
+                        == editors
+                            .as_ref()
+                            .is_some_and(|e| e.contains(&g.name_at_grant))
+            }),
         };
-        if !same || params["keepGrants"].as_array().is_some_and(|ids|
-            ids.iter().any(|id| !current.iter().any(|g| id == &g.account_uid)))
+        if !same
+            || params["keepGrants"].as_array().is_some_and(|ids| {
+                ids.iter()
+                    .any(|id| !current.iter().any(|g| id == &g.account_uid))
+            })
         {
-            return Err(crate::operation::Refusal("share-changed", "This share was changed somewhere else. Reload and try again.".into()));
+            return Err(crate::operation::Refusal(
+                "share-changed",
+                "This share was changed somewhere else. Reload and try again.".into(),
+            ));
         }
-        let had = current.into_iter()
+        let had = current
+            .into_iter()
             .map(|g| (g.account_uid.clone(), g.name_at_grant.clone()))
             .collect();
         Ok(People {
@@ -6404,7 +6420,9 @@ fn inventory(
                 status.waits_for_check();
             }
             if let Some(disks) = stopped_sides.get(&fm.home_id)
-                && replacing.as_ref().is_none_or(|job| job.home_id != fm.home_id)
+                && replacing
+                    .as_ref()
+                    .is_none_or(|job| job.home_id != fm.home_id)
                 && status.rebuild_in_place
                 && (status.missing_side.as_ref()).is_some_and(|side| fm.side(side) == disks)
             {

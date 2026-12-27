@@ -505,14 +505,27 @@ mod tests {
         std::fs::create_dir_all(root.join("win11/tpm")).unwrap();
         std::fs::write(root.join("win11/vm.json"), b"{}").unwrap();
         std::fs::create_dir_all(root.join(".snapshots/win11/vm-20261218-101500/tpm")).unwrap();
-        std::fs::write(root.join(".snapshots/win11/vm-20261218-101500/vm.json"), b"{}").unwrap();
+        std::fs::write(
+            root.join(".snapshots/win11/vm-20261218-101500/vm.json"),
+            b"{}",
+        )
+        .unwrap();
         std::fs::write(root.join(".snapshots/win11.json"), b"{}").unwrap();
-        let targets: Vec<PathBuf> = adopt_targets(root).unwrap().into_iter().map(|(p, _)| p).collect();
+        let targets: Vec<PathBuf> = adopt_targets(root)
+            .unwrap()
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect();
         assert!(targets.contains(&root.join("win11/vm.json")));
-        assert!(targets.contains(&root.join(".snapshots")) && targets.contains(&root.join(".snapshots/win11")));
+        assert!(
+            targets.contains(&root.join(".snapshots"))
+                && targets.contains(&root.join(".snapshots/win11"))
+        );
         assert!(targets.contains(&root.join(".snapshots/win11.json")));
         assert!(
-            !targets.iter().any(|p| p.starts_with(root.join(".snapshots/win11/vm-20261218-101500"))),
+            !targets
+                .iter()
+                .any(|p| p.starts_with(root.join(".snapshots/win11/vm-20261218-101500"))),
             "{targets:?}"
         );
     }
@@ -531,7 +544,10 @@ mod tests {
         assert!(std::fs::symlink_metadata(d.path().join(ROOT_MARKER)).is_err());
         assert!(target.exists());
         std::fs::create_dir(d.path().join(ROOT_MARKER)).unwrap();
-        assert!(invalidate_marker(d.path()).is_err(), "a folder named like the marker is refused");
+        assert!(
+            invalidate_marker(d.path()).is_err(),
+            "a folder named like the marker is refused"
+        );
     }
 
     #[test]
@@ -569,14 +585,21 @@ mod tests {
             assert!(!first.is_empty() && first != "legacy");
             retire_roots(root).unwrap();
             assert_ne!(owner(root), first);
-            assert_eq!(std::fs::read_to_string(root.join("etc/machine-id")).unwrap(), "legacy");
+            assert_eq!(
+                std::fs::read_to_string(root.join("etc/machine-id")).unwrap(),
+                "legacy"
+            );
         }
     }
 
     #[test]
     fn vm_files_require_private_ownership_and_no_writable_links() {
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(root_mode(VMS), 0o710, "nobody outside the VM group enters vms");
+        assert_eq!(
+            root_mode(VMS),
+            0o710,
+            "nobody outside the VM group enters vms"
+        );
         assert_eq!(root_mode(BACKUPS), 0o700);
         let d = tempfile::tempdir().unwrap();
         let vm = d.path().join("win11");
@@ -605,8 +628,16 @@ mod tests {
         std::os::unix::fs::symlink(d.join("f"), d.join("l")).unwrap();
         // Tests do not run as root: the owner check refuses everything,
         // and the link and type checks come first.
-        assert!(untrusted(&d.join("l"), false).unwrap().contains("not a plain"));
-        assert!(untrusted(&d.join("f"), true).unwrap().contains("not a plain directory"));
+        assert!(
+            untrusted(&d.join("l"), false)
+                .unwrap()
+                .contains("not a plain")
+        );
+        assert!(
+            untrusted(&d.join("f"), true)
+                .unwrap()
+                .contains("not a plain directory")
+        );
         let owner = untrusted(&d.join("f"), false);
         if nix::unistd::getuid().is_root() {
             assert_eq!(owner, None);

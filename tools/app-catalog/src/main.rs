@@ -694,7 +694,8 @@ mod tests {
         let apps = dir.path().join("apps");
         std::fs::create_dir_all(apps.join("gallery")).unwrap();
         std::fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/enzimos-server-apps/tests/apps/gallery.toml"),
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../crates/enzimos-server-apps/tests/apps/gallery.toml"),
             apps.join("gallery/app.toml"),
         )
         .unwrap();
@@ -707,11 +708,13 @@ mod tests {
         std::fs::set_permissions(&online, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::rename(keys.join("timestamp"), online.join("timestamp")).unwrap();
         let version = |repo: &Path| {
-            serde_json::from_slice::<Signed<Timestamp>>(&std::fs::read(repo.join("metadata/timestamp.json")).unwrap())
-                .unwrap()
-                .signed
-                .version
-                .get()
+            serde_json::from_slice::<Signed<Timestamp>>(
+                &std::fs::read(repo.join("metadata/timestamp.json")).unwrap(),
+            )
+            .unwrap()
+            .signed
+            .version
+            .get()
         };
         let published = version(&repo);
         renew_timestamp(&repo, &online, 2).await.unwrap();
@@ -719,15 +722,24 @@ mod tests {
         renew_timestamp(&repo, &online, 7).await.unwrap();
         expiry(&repo.join("metadata")).unwrap();
         assert!(renew_timestamp(&repo, &online, 30).await.is_err());
-        assert_eq!(std::fs::read(repo.join("metadata/snapshot.json")).unwrap(), before);
+        assert_eq!(
+            std::fs::read(repo.join("metadata/snapshot.json")).unwrap(),
+            before
+        );
         assert!(version(&repo) > published);
         let url = |p: &str| url::Url::from_directory_path(repo.join(p)).unwrap();
         let root = repo.join("metadata/root.json");
         let (metadata, targets) = (url("metadata"), url("targets"));
-        verify(&root, metadata.as_str(), targets.as_str(), 1).await.unwrap();
+        verify(&root, metadata.as_str(), targets.as_str(), 1)
+            .await
+            .unwrap();
         let icon = File::of(b"<svg/>").sha256;
         std::fs::remove_file(repo.join(format!("targets/{icon}.svg"))).unwrap();
-        assert!(verify(&root, metadata.as_str(), targets.as_str(), 1).await.is_err());
+        assert!(
+            verify(&root, metadata.as_str(), targets.as_str(), 1)
+                .await
+                .is_err()
+        );
     }
 
     fn app(apps: &Path, id: &str, version: &str) {
@@ -755,7 +767,11 @@ mod tests {
     async fn catalogue_updates_require_a_newer_version_and_a_trusted_timestamp() {
         let dir = tempfile::tempdir().unwrap();
         let path = |p: &str| dir.path().join(p);
-        let url = |p: &str| url::Url::from_directory_path(dir.path().join(p)).unwrap().to_string();
+        let url = |p: &str| {
+            url::Url::from_directory_path(dir.path().join(p))
+                .unwrap()
+                .to_string()
+        };
         let (apps, repo, keys) = (path("apps"), path("repo"), path("keys"));
         app(&apps, "gallery", "1.0");
         build_copy(&apps, 1, &path("installed")).unwrap();
@@ -773,7 +789,11 @@ mod tests {
         );
         let shown = || {
             let held = client.held().unwrap();
-            let apps: Vec<_> = held.apps.iter().map(|a| format!("{} {}", a.id, a.version)).collect();
+            let apps: Vec<_> = held
+                .apps
+                .iter()
+                .map(|a| format!("{} {}", a.id, a.version))
+                .collect();
             (held.sequence, apps.join(", "))
         };
         assert!(client.check().await.is_err(), "nothing is published yet");
@@ -809,7 +829,8 @@ mod tests {
         let text = std::fs::read_to_string(&timestamp).unwrap();
         let old: Signed<Timestamp> = serde_json::from_str(&text).unwrap();
         let root: Signed<Root> =
-            serde_json::from_slice(&std::fs::read(repo.join("metadata/root.json")).unwrap()).unwrap();
+            serde_json::from_slice(&std::fs::read(repo.join("metadata/root.json")).unwrap())
+                .unwrap();
         copy(&path("good"), &repo);
         let mut expired = old.signed;
         expired.expires = in_days(-1).unwrap();
@@ -829,7 +850,11 @@ mod tests {
         let gallery = build(&apps).unwrap().apps[0].template.sha256.clone();
         std::fs::write(repo.join(format!("targets/{gallery}.toml")), "damaged").unwrap();
         assert!(client.check().await.is_err(), "incomplete");
-        assert_eq!(shown(), (3, "gallery 2.0, notes 1.0".into()), "only the damaged app stays behind");
+        assert_eq!(
+            shown(),
+            (3, "gallery 2.0, notes 1.0".into()),
+            "only the damaged app stays behind"
+        );
         let held = client.held().unwrap();
         assert_eq!(held.get("gallery").unwrap().sequence, 2);
         copy(&path("good"), &repo);

@@ -350,7 +350,12 @@ mod tests {
     #[test]
     fn the_fallback_stays_until_the_previous_options_are_back() {
         use std::cell::Cell;
-        let previous = Files { cmdline: "root=x".into(), udev: None, sriov_udev: None, mkinitcpio: None };
+        let previous = Files {
+            cmdline: "root=x".into(),
+            udev: None,
+            sriov_udev: None,
+            mkinitcpio: None,
+        };
         let fail = || Err(Refusal("boot-update-failed", "x".into()));
         let released = Cell::new(false);
         let release = || released.set(true);

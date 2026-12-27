@@ -3324,8 +3324,10 @@ mod tests {
         let mut snap = before.clone();
         snap.pool = "oldpool".into();
         snap.autostart.enabled = true;
-        snap.shared_folders
-            .push(serde_json::from_value(json!({"share": "media", "tag": "media", "readOnly": false})).unwrap());
+        snap.shared_folders.push(
+            serde_json::from_value(json!({"share": "media", "tag": "media", "readOnly": false}))
+                .unwrap(),
+        );
         // Interrupted after: 1 the journal, 2 the restored files, 3 the
         // merged configuration; then rolled back again.
         for step in 1..=3 {
@@ -3348,9 +3350,14 @@ mod tests {
             let done = keep_host_side(&snap, &again);
             assert_eq!(done.autostart, before.autostart, "step {step}");
             assert!(done.shared_folders.is_empty(), "step {step}");
-            assert_eq!((done.pool.as_str(), done.name.as_str()), ("tank", "deb"), "step {step}");
+            assert_eq!(
+                (done.pool.as_str(), done.name.as_str()),
+                ("tank", "deb"),
+                "step {step}"
+            );
         }
-        let foreign = json!({"server": "another", "name": "deb", "uuid": snap.uuid, "hostSide": snap});
+        let foreign =
+            json!({"server": "another", "name": "deb", "uuid": snap.uuid, "hostSide": snap});
         std::fs::write(&journal, foreign.to_string()).unwrap();
         assert!(pending_host_side(&journal, "deb").is_none());
     }
@@ -3360,12 +3367,18 @@ mod tests {
         let (current, _) = base();
         let mut renamed = current.clone();
         renamed.pool = "oldpool".into();
-        assert!(same_identity(&current, &renamed).is_ok(), "a pool renamed since is fine");
+        assert!(
+            same_identity(&current, &renamed).is_ok(),
+            "a pool renamed since is fine"
+        );
         let merged = keep_host_side(&renamed, &current);
         assert_eq!(merged.pool, "tank", "bound to the pool it is on now");
         let mut other = current.clone();
         other.uuid = "0f1b1e0a-8f3c-4d2e-9a7b-0c1d2e3f4a5c".into();
-        assert_eq!(same_identity(&current, &other).unwrap_err().0, "snapshot-foreign");
+        assert_eq!(
+            same_identity(&current, &other).unwrap_err().0,
+            "snapshot-foreign"
+        );
         {
             let (old, paths) = base();
             let mut new = old.clone();
@@ -3386,15 +3399,20 @@ mod tests {
             serial: String::new(),
             port: String::new(),
         });
-        old.shared_folders
-            .push(serde_json::from_value(json!({"share": "media", "tag": "media", "readOnly": false})).unwrap());
+        old.shared_folders.push(
+            serde_json::from_value(json!({"share": "media", "tag": "media", "readOnly": false}))
+                .unwrap(),
+        );
         old.backup_schedule = None;
         old.memory.max_bytes *= 2;
         let merged = keep_host_side(&old, &current);
         assert_eq!(merged.autostart, current.autostart);
         assert!(merged.usb.is_empty() && merged.shared_folders.is_empty());
         assert_eq!(merged.networks, current.networks);
-        assert_eq!(merged.memory, old.memory, "the machine itself is the snapshot's");
+        assert_eq!(
+            merged.memory, old.memory,
+            "the machine itself is the snapshot's"
+        );
     }
 
     #[test]
@@ -3412,8 +3430,16 @@ mod tests {
         let gpu = card("10de", "2504");
         assert!(same_binding(std::slice::from_ref(&gpu), Ok(vec![gpu.clone()])).is_ok());
         let other = card("1002", "73bf");
-        assert_eq!(same_binding(std::slice::from_ref(&gpu), Ok(vec![other])).unwrap_err().0, "plan-stale");
-        let refused = Err(Refusal("passthrough-refused", "carries the server's network (enp2s0)".into()));
+        assert_eq!(
+            same_binding(std::slice::from_ref(&gpu), Ok(vec![other]))
+                .unwrap_err()
+                .0,
+            "plan-stale"
+        );
+        let refused = Err(Refusal(
+            "passthrough-refused",
+            "carries the server's network (enp2s0)".into(),
+        ));
         let e = same_binding(&[gpu], refused).unwrap_err();
         assert_eq!(e.0, "plan-stale");
         assert!(e.1.contains("server's network"));
@@ -3427,41 +3453,80 @@ mod tests {
             "tank/vms/win11@autosnap_2026-12-01".to_owned(),
             "tank/vms/win11/disk0@manual".to_owned(),
         ];
-        assert_eq!(snapshot_summary(PoolKind::Zfs, &inventory), "3 snapshots (2 not made by this server)");
-        assert_eq!(snapshot_summary(PoolKind::Btrfs, &["vm-20261218-101500".to_owned()]), "1 snapshot");
+        assert_eq!(
+            snapshot_summary(PoolKind::Zfs, &inventory),
+            "3 snapshots (2 not made by this server)"
+        );
+        assert_eq!(
+            snapshot_summary(PoolKind::Btrfs, &["vm-20261218-101500".to_owned()]),
+            "1 snapshot"
+        );
         assert_eq!(snapshot_summary(PoolKind::Zfs, &[]), "0 snapshots");
         let btrfs = ["daily@Sunday".to_owned(), "weekly@Sunday".to_owned()];
-        assert_eq!(snapshot_summary(PoolKind::Btrfs, &btrfs), "2 snapshots (2 not made by this server)");
+        assert_eq!(
+            snapshot_summary(PoolKind::Btrfs, &btrfs),
+            "2 snapshots (2 not made by this server)"
+        );
     }
 
     #[test]
     fn deletion_counts_and_erases_only_reviewed_snapshots() {
         let planned = json!(["tank/vms/win11/disk0@vm-1", "tank/vms/win11@vm-1"]);
-        let same = vec!["tank/vms/win11/disk0@vm-1".to_owned(), "tank/vms/win11@vm-1".to_owned()];
+        let same = vec![
+            "tank/vms/win11/disk0@vm-1".to_owned(),
+            "tank/vms/win11@vm-1".to_owned(),
+        ];
         assert!(same_inventory(&planned, Ok(same.clone())).is_ok());
         let mut taken = same.clone();
         taken.push("tank/vms/win11@vm-2".into());
-        assert_eq!(same_inventory(&planned, Ok(taken)).unwrap_err().0, "plan-stale");
+        assert_eq!(
+            same_inventory(&planned, Ok(taken)).unwrap_err().0,
+            "plan-stale"
+        );
         let failed = Err(Refusal("vm-state-unknown", "zfs list failed".into()));
-        assert_eq!(same_inventory(&planned, failed).unwrap_err().0, "vm-state-unknown");
-        assert_eq!(same_inventory(&json!(null), Ok(same)).unwrap_err().0, "plan-invalid");
+        assert_eq!(
+            same_inventory(&planned, failed).unwrap_err().0,
+            "vm-state-unknown"
+        );
+        assert_eq!(
+            same_inventory(&json!(null), Ok(same)).unwrap_err().0,
+            "plan-invalid"
+        );
         a_deletion_counts_every_snapshot_it_erases();
     }
 
     #[test]
     fn rollback_refuses_ambiguous_inventories() {
         let v = |xs: &[&str]| xs.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
-        let (back, remove) = rollback_volumes(&v(&["disk0"]), &v(&["disk0", "disk1"]), &v(&["disk0"])).unwrap();
+        let (back, remove) =
+            rollback_volumes(&v(&["disk0"]), &v(&["disk0", "disk1"]), &v(&["disk0"])).unwrap();
         assert_eq!((back, remove), (v(&["disk0"]), v(&["disk1"])));
         // A volume the snapshot needs but whose snapshot lookup found
         // nothing is never treated as added later.
         assert_eq!(
-            rollback_volumes(&v(&["disk0", "disk1"]), &v(&["disk0", "disk1"]), &v(&["disk0"])).unwrap_err().0,
+            rollback_volumes(
+                &v(&["disk0", "disk1"]),
+                &v(&["disk0", "disk1"]),
+                &v(&["disk0"])
+            )
+            .unwrap_err()
+            .0,
             "snapshot-incomplete"
         );
-        assert_eq!(rollback_volumes(&v(&["disk0"]), &v(&[]), &v(&[])).unwrap_err().0, "snapshot-incomplete");
         assert_eq!(
-            rollback_volumes(&v(&["disk0"]), &v(&["disk0", "disk2"]), &v(&["disk0", "disk2"])).unwrap_err().0,
+            rollback_volumes(&v(&["disk0"]), &v(&[]), &v(&[]))
+                .unwrap_err()
+                .0,
+            "snapshot-incomplete"
+        );
+        assert_eq!(
+            rollback_volumes(
+                &v(&["disk0"]),
+                &v(&["disk0", "disk2"]),
+                &v(&["disk0", "disk2"])
+            )
+            .unwrap_err()
+            .0,
             "snapshot-incomplete"
         );
     }
@@ -3488,7 +3553,12 @@ mod tests {
         c.console_loss_accepted = true;
         c.autostart.enabled = true;
         let copy = clone_config(&c, "copy", true, 5, "u".into());
-        assert!(copy.usb.is_empty() && copy.pci.is_empty() && !copy.console_loss_accepted && !copy.autostart.enabled);
+        assert!(
+            copy.usb.is_empty()
+                && copy.pci.is_empty()
+                && !copy.console_loss_accepted
+                && !copy.autostart.enabled
+        );
         assert!(copy.template && copy.networks.iter().all(|n| n.mac.is_empty()));
         assert_eq!((copy.uuid.as_str(), copy.created_at), ("u", 5));
     }
@@ -3506,7 +3576,11 @@ mod tests {
             let r = import_all(
                 &both,
                 |c| {
-                    if c.name == fail_at { Err(Refusal("vm-define-failed", "x".into())) } else { Ok(()) }
+                    if c.name == fail_at {
+                        Err(Refusal("vm-define-failed", "x".into()))
+                    } else {
+                        Ok(())
+                    }
                 },
                 |n| undefined.borrow_mut().push(n.to_owned()),
                 || {
@@ -3516,8 +3590,16 @@ mod tests {
             );
             assert!(r.is_err());
             assert!(!*trusted.borrow(), "the folder stays untrusted");
-            let expect: Vec<String> = if fail_at == "b" { vec!["a".into()] } else { vec![] };
-            assert_eq!(*undefined.borrow(), expect, "VMs defined before the failure are undefined");
+            let expect: Vec<String> = if fail_at == "b" {
+                vec!["a".into()]
+            } else {
+                vec![]
+            };
+            assert_eq!(
+                *undefined.borrow(),
+                expect,
+                "VMs defined before the failure are undefined"
+            );
         }
         let undefined = RefCell::new(Vec::new());
         let r = import_all(
@@ -3527,7 +3609,11 @@ mod tests {
             || Err(Refusal("state-write-failed", "x".into())),
         );
         assert!(r.is_err());
-        assert_eq!(*undefined.borrow(), ["a", "b"], "nothing stays defined when the marker cannot be written");
+        assert_eq!(
+            *undefined.borrow(),
+            ["a", "b"],
+            "nothing stays defined when the marker cannot be written"
+        );
         assert!(import_all(&both, |_| Ok(()), |_| panic!("undefined"), || Ok(())).is_ok());
     }
 
@@ -3557,8 +3643,18 @@ mod tests {
 
     #[test]
     fn library_names_stay_in_the_library() {
-        assert_eq!(media_key(&json!({"name": "a.iso", "kind": "iso"})).unwrap().1, "a.iso");
-        assert_eq!(media_key(&json!({"name": "gpu.rom", "kind": "rom"})).unwrap().1, "vbios/gpu.rom");
+        assert_eq!(
+            media_key(&json!({"name": "a.iso", "kind": "iso"}))
+                .unwrap()
+                .1,
+            "a.iso"
+        );
+        assert_eq!(
+            media_key(&json!({"name": "gpu.rom", "kind": "rom"}))
+                .unwrap()
+                .1,
+            "vbios/gpu.rom"
+        );
         for bad in [
             json!({"name": "../x.iso", "kind": "iso"}),
             json!({"name": "a/b.rom", "kind": "rom"}),
@@ -3573,10 +3669,15 @@ mod tests {
     fn mdev_cleanup_writes_remove_file_for_valid_uuids_only() {
         let dir = tempfile::tempdir().unwrap();
         let uuid = "11111111-2222-4333-8444-555555555555";
-        let remove = dir.path().join(format!("sys/bus/mdev/devices/{uuid}/remove"));
+        let remove = dir
+            .path()
+            .join(format!("sys/bus/mdev/devices/{uuid}/remove"));
         std::fs::create_dir_all(remove.parent().unwrap()).unwrap();
         std::fs::write(&remove, "").unwrap();
-        remove_mdev_instances(dir.path(), &[uuid.into(), "../escape".into(), String::new()]);
+        remove_mdev_instances(
+            dir.path(),
+            &[uuid.into(), "../escape".into(), String::new()],
+        );
         assert_eq!(std::fs::read_to_string(&remove).unwrap(), "1\n");
     }
 }

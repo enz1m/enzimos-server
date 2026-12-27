@@ -198,8 +198,14 @@ mod tests {
             super::arguments(program, &super::parse(line.as_bytes())?, "/x")?.pop()
         };
         assert_eq!(sign_in("claude", "").unwrap(), "--claudeai");
-        assert_eq!(sign_in("claude", r#","kind":"subscription""#).unwrap(), "--claudeai");
-        assert_eq!(sign_in("claude", r#","kind":"console""#).unwrap(), "--console");
+        assert_eq!(
+            sign_in("claude", r#","kind":"subscription""#).unwrap(),
+            "--claudeai"
+        );
+        assert_eq!(
+            sign_in("claude", r#","kind":"console""#).unwrap(),
+            "--console"
+        );
         assert_eq!(sign_in("claude", r#","kind":"sso""#).unwrap(), "--sso");
         assert!(sign_in("claude", r#","kind":"--sso""#).is_none());
         assert!(sign_in("codex", r#","kind":"sso""#).is_none());

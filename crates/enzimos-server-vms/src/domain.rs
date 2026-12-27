@@ -507,7 +507,13 @@ mod tests {
     }
 
     fn windows() -> VmConfig {
-        let mut c = preset(VmOs::Windows11, "win11", "tank", "Win11_x64.iso", &["virtio-win.iso".into()]);
+        let mut c = preset(
+            VmOs::Windows11,
+            "win11",
+            "tank",
+            "Win11_x64.iso",
+            &["virtio-win.iso".into()],
+        );
         c.uuid = "6f1b1e0a-8f3c-4d2e-9a7b-0c1d2e3f4a5b".into();
         c.networks[0].mac = "52:54:00:12:34:56".into();
         c
@@ -526,7 +532,10 @@ mod tests {
         assert!(x.contains("<source file='/srv/vm-library/Win11_x64.iso'>"));
         assert!(x.contains("<source file='/srv/vm-library/virtio-win.iso'>"));
         assert_eq!(x.matches("relabel='no'").count(), 2);
-        assert!(x.contains("<target dev='sda' bus='sata'/>") && x.contains("<target dev='sdb' bus='sata'/>"));
+        assert!(
+            x.contains("<target dev='sda' bus='sata'/>")
+                && x.contains("<target dev='sdb' bus='sata'/>")
+        );
         assert!(x.contains("<boot order='3'/>"));
         assert!(x.contains("<source network='enzimos-nat'/>"));
         assert!(x.contains("<mac address='52:54:00:12:34:56'/>"));
@@ -539,7 +548,10 @@ mod tests {
     fn domain_devices_match_the_guest_and_boot_mode() {
         let mut c = preset(VmOs::Linux, "deb", "fast", "", &[]);
         c.uuid = "6f1b1e0a-8f3c-4d2e-9a7b-0c1d2e3f4a5b".into();
-        c.disks[0].source = VmDiskSource::Volume { size_bytes: crate::GIB * 10, format: VmImageFormat::Qcow2 };
+        c.disks[0].source = VmDiskSource::Volume {
+            size_bytes: crate::GIB * 10,
+            format: VmImageFormat::Qcow2,
+        };
         c.disks.push(enzimos_server_protocol::VmDisk {
             id: "disk1".into(),
             bus: VmDiskBus::Scsi,
@@ -555,8 +567,14 @@ mod tests {
         c.memory.balloon = false;
         c.memory.current_bytes = c.memory.max_bytes;
         c.memory.hugepages = true;
-        c.networks[0].mode = VmNetworkMode::Lan { interface: "enp3s0".into() };
-        c.shared_folders = vec![VmSharedFolder { share: "media".into(), tag: "media".into(), read_only: true }];
+        c.networks[0].mode = VmNetworkMode::Lan {
+            interface: "enp3s0".into(),
+        };
+        c.shared_folders = vec![VmSharedFolder {
+            share: "media".into(),
+            tag: "media".into(),
+            read_only: true,
+        }];
         c.pci = vec![VmPci {
             address: "0000:02:00.1".into(),
             vendor_id: "10de".into(),
@@ -580,14 +598,20 @@ mod tests {
             "<loader readonly='yes' secure='no' type='pflash' format='raw'>/usr/share/edk2/x64/OVMF_CODE.4m.fd</loader>"
         ));
         assert!(!x.contains("<tpm"));
-        assert!(x.contains("<driver name='qemu' type='qcow2' cache='none' io='native' discard='unmap'/>"));
+        assert!(x.contains(
+            "<driver name='qemu' type='qcow2' cache='none' io='native' discard='unmap'/>"
+        ));
         assert!(x.contains("<source file='/srv/pools/fast/vms/deb/disk0.qcow2'/>"));
         assert!(x.contains("<source dev='/dev/disk/by-id/wwn-0x5'/>"));
         assert!(x.contains("<controller type='scsi' model='virtio-scsi'/>"));
         assert!(x.contains("<vcpupin vcpu='1' cpuset='3'/>"));
-        assert!(x.contains("<memoryBacking>\n    <hugepages/>\n    <access mode='shared'/>\n  </memoryBacking>"));
+        assert!(x.contains(
+            "<memoryBacking>\n    <hugepages/>\n    <access mode='shared'/>\n  </memoryBacking>"
+        ));
         assert!(x.contains("<source dev='enp3s0' mode='bridge'/>"));
-        assert!(x.contains("<source dir='/srv/pools/tank/media'/>\n      <target dir='media'/>\n      <readonly/>"));
+        assert!(x.contains(
+            "<source dir='/srv/pools/tank/media'/>\n      <target dir='media'/>\n      <readonly/>"
+        ));
         assert!(x.contains("<address domain='0x0000' bus='0x02' slot='0x00' function='0x1'/>"));
         assert!(x.contains("<rom file='/srv/vm-library/vbios/rtx3060.rom'/>"));
         assert!(x.contains("<kvm>\n      <hidden state='on'/>"));
@@ -611,12 +635,17 @@ mod tests {
             path: String::new(),
             serial: String::new(),
         };
-        c.pci = vec![device("0000:00:02.0", "8086", "4680"), device("0000:01:00.0", "15b7", "5030")];
+        c.pci = vec![
+            device("0000:00:02.0", "8086", "4680"),
+            device("0000:01:00.0", "15b7", "5030"),
+        ];
         let x = render_for(&c, PoolKind::Btrfs);
         let hostdevs: Vec<&str> = x.split("<hostdev").skip(1).collect();
         assert!(hostdevs[0].contains("managed='no'"));
         assert!(hostdevs[0].contains(crate::igd::HELPER_ROM));
-        assert!(hostdevs[0].contains("<address type='pci' domain='0x0000' bus='0x00' slot='0x02' function='0x0'/>"));
+        assert!(hostdevs[0].contains(
+            "<address type='pci' domain='0x0000' bus='0x00' slot='0x02' function='0x0'/>"
+        ));
         assert!(hostdevs[1].contains("<boot order='1'/>"));
         assert_eq!(x.matches("<boot order='1'/>").count(), 1);
         assert!(x.contains("name='x-igd-gms' type='unsigned' value='2'"));

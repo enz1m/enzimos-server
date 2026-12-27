@@ -1317,5 +1317,4 @@ pub(super) mod fixture {
         assert!(m3_lvs.contains(&super::super::parity::parity_lv_name("home01")));
         assert!(m3_lvs.contains(&super::super::parity::span::tier_lv_name("home01", 1)));
     }
-
 }

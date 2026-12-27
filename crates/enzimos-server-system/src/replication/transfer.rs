@@ -811,9 +811,18 @@ mod tests {
     fn begin_revalidates_snapshot_received_before_crash() {
         assert_eq!(begin_plan(true, false, None, true), BeginPlan::Revalidate);
         assert_eq!(begin_plan(true, true, None, false), BeginPlan::Revalidate);
-        assert_eq!(begin_plan(true, false, Some("1-tok".into()), false), BeginPlan::Receive(Some("1-tok".into())));
-        assert_eq!(begin_plan(true, false, None, false), BeginPlan::Receive(None));
-        assert_eq!(begin_plan(false, false, None, true), BeginPlan::Receive(None));
+        assert_eq!(
+            begin_plan(true, false, Some("1-tok".into()), false),
+            BeginPlan::Receive(Some("1-tok".into()))
+        );
+        assert_eq!(
+            begin_plan(true, false, None, false),
+            BeginPlan::Receive(None)
+        );
+        assert_eq!(
+            begin_plan(false, false, None, true),
+            BeginPlan::Receive(None)
+        );
     }
 
     fn fence_job(permitted: bool) -> (Job, Transfer) {

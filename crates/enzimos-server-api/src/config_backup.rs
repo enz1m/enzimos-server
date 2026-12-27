@@ -498,7 +498,12 @@ fn import_api(
     }
     for s in api["settings"].as_array().into_iter().flatten() {
         if let (Some(k), Some(v)) = (s["key"].as_str(), s["value"].as_str()) {
-            if k.starts_with("locale:") || matches!(k, "update-install-at" | "last-config-backup" | "agents-enabled") {
+            if k.starts_with("locale:")
+                || matches!(
+                    k,
+                    "update-install-at" | "last-config-backup" | "agents-enabled"
+                )
+            {
                 continue;
             }
             tx.execute(
@@ -891,7 +896,10 @@ mod tests {
         let probe = {
             use argon2::password_hash::{PasswordHasher, SaltString};
             Argon2::default()
-                .hash_password(b"not the password", &SaltString::encode_b64(b"somesalt12345678").unwrap())
+                .hash_password(
+                    b"not the password",
+                    &SaltString::encode_b64(b"somesalt12345678").unwrap(),
+                )
                 .unwrap()
                 .to_string()
         };
@@ -903,7 +911,8 @@ mod tests {
         codes["recoveryCodes"] = json!(["%%%"]);
         assert!(check(codes, &logins).is_err());
         assert!(check(account(HASH), &json!({"users": []})).is_err());
-        let extra = json!({"users": [{"name": "anna", "uid": 20001}, {"name": "ben", "uid": 20002}]});
+        let extra =
+            json!({"users": [{"name": "anna", "uid": 20001}, {"name": "ben", "uid": 20002}]});
         assert!(check(account(HASH), &extra).is_err());
     }
 
@@ -914,19 +923,35 @@ mod tests {
         system.set("restore-finish", json!({"apps": {}}));
         let api = json!({"accounts": [{"name": "anna", "role": "admin", "passwordHash": HASH, "sharePassword": "anna share password"}]});
         let sealer = state.sealer.clone();
-        state.store.run(move |conn| import_api(conn, &api, 1, "r1", &sealer)).await.unwrap().unwrap();
+        state
+            .store
+            .run(move |conn| import_api(conn, &api, 1, "r1", &sealer))
+            .await
+            .unwrap()
+            .unwrap();
         settle_setup(&state).await.unwrap();
         let calls = system.calls();
         assert!(
-            calls.contains(&Call::SetShareUser { name: "anna".into(), password: "anna share password".into() }),
+            calls.contains(&Call::SetShareUser {
+                name: "anna".into(),
+                password: "anna share password".into()
+            }),
             "{calls:?}"
         );
-        let finish = calls.iter().position(|c| *c == Call::RestoreFinish { id: "r1".into() });
+        let finish = calls
+            .iter()
+            .position(|c| *c == Call::RestoreFinish { id: "r1".into() });
         assert!(finish.is_some(), "{calls:?}");
         assert_eq!(calls.last(), Some(&Call::CloseSetup));
         settle_setup(&state).await.unwrap();
         let again = system.calls();
-        assert_eq!(again.iter().filter(|c| matches!(c, Call::RestoreFinish { .. })).count(), 1);
+        assert_eq!(
+            again
+                .iter()
+                .filter(|c| matches!(c, Call::RestoreFinish { .. }))
+                .count(),
+            1
+        );
         assert_eq!(again.last(), Some(&Call::CloseSetup));
     }
 
@@ -939,7 +964,9 @@ mod tests {
         let bundle = json!({"format": FORMAT, "version": VERSION, "system": {"users": [{"name": "anna", "uid": 20001}]},
             "api": {"accounts": [{"name": "anna", "role": "admin", "passwordHash": HASH}]}});
         let file = encrypt("a long backup passphrase", bundle.to_string().as_bytes()).unwrap();
-        state.restoring.store(true, std::sync::atomic::Ordering::SeqCst);
+        state
+            .restoring
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let post = |path: &str, body: Value| {
             Request::post(format!("/api/v1{path}"))
                 .header(header::CONTENT_TYPE, "application/json")
@@ -948,7 +975,10 @@ mod tests {
         };
         let code = |r: Response| async move {
             let status = r.status();
-            let body = http_body_util::BodyExt::collect(r.into_body()).await.unwrap().to_bytes();
+            let body = http_body_util::BodyExt::collect(r.into_body())
+                .await
+                .unwrap()
+                .to_bytes();
             let body: Value = serde_json::from_slice(&body).unwrap_or_default();
             (status, body["code"].as_str().unwrap_or_default().to_owned())
         };
@@ -958,22 +988,34 @@ mod tests {
             "passphrase": "a long backup passphrase", "data": BASE64.encode(&file), "apply": true}),
         );
         let r = crate::router(state.clone()).oneshot(restore).await.unwrap();
-        assert_eq!(code(r).await, (StatusCode::CONFLICT, "restore-running".to_owned()));
+        assert_eq!(
+            code(r).await,
+            (StatusCode::CONFLICT, "restore-running".to_owned())
+        );
         let setup = post(
             "/setup",
             json!({"setupToken": "test-setup-code", "name": "eve",
             "password": "a long enough password"}),
         );
         let r = crate::router(state.clone()).oneshot(setup).await.unwrap();
-        assert_eq!(code(r).await, (StatusCode::CONFLICT, "restore-running".to_owned()));
+        assert_eq!(
+            code(r).await,
+            (StatusCode::CONFLICT, "restore-running".to_owned())
+        );
     }
 
     #[test]
     fn a_backup_opens_only_with_its_passphrase() {
         let file = encrypt("correct horse battery", b"{\"a\":1}").unwrap();
         assert_eq!(&file[..8], MAGIC);
-        assert_eq!(decrypt("correct horse battery", &file).unwrap(), b"{\"a\":1}");
-        assert_eq!(decrypt("wrong horse battery", &file).unwrap_err().code, "backup-unreadable");
+        assert_eq!(
+            decrypt("correct horse battery", &file).unwrap(),
+            b"{\"a\":1}"
+        );
+        assert_eq!(
+            decrypt("wrong horse battery", &file).unwrap_err().code,
+            "backup-unreadable"
+        );
         let mut tampered = file.clone();
         tampered[10] ^= 1;
         assert!(decrypt("correct horse battery", &tampered).is_err());
@@ -997,7 +1039,12 @@ mod tests {
             })
             .await
             .unwrap();
-        let res = store.run(move |conn| export_api(conn, |s| sealer.open_sealed(s))).await;
-        assert!(res.is_err(), "tampered sealed_secrets must fail export closed");
+        let res = store
+            .run(move |conn| export_api(conn, |s| sealer.open_sealed(s)))
+            .await;
+        assert!(
+            res.is_err(),
+            "tampered sealed_secrets must fail export closed"
+        );
     }
 }

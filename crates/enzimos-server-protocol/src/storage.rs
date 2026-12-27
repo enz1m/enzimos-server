@@ -14,7 +14,9 @@ pub enum DiskRole {
     /// No partitions and no file system signature.
     Empty,
     System,
-    Pool { pool: String },
+    Pool {
+        pool: String,
+    },
     /// Was a member of this pool until it was replaced. It may hold files the pool doesn't have.
     Replaced {
         pool: String,
@@ -31,7 +33,9 @@ pub enum DiskRole {
     },
     /// Was being copied to for a replacement in this pool that stopped. It
     /// can be used for another try, or erased.
-    Unfinished { pool: String },
+    Unfinished {
+        pool: String,
+    },
     /// A member of a ZFS pool this server does not manage, such as one from TrueNAS or Proxmox.
     #[serde(rename_all = "camelCase")]
     ZfsMember {
@@ -82,13 +86,22 @@ pub enum DiskRole {
         cached_shares: Vec<String>,
     },
     #[serde(rename_all = "camelCase")]
-    ProxmoxLvmThin { volume_group: String },
+    ProxmoxLvmThin {
+        volume_group: String,
+    },
     /// An ordinary file system, such as a single ext4 or NTFS disk.
     #[serde(rename_all = "camelCase")]
-    PlainData { filesystem: String, label: String },
+    PlainData {
+        filesystem: String,
+        label: String,
+    },
     /// Mounted or otherwise in use outside the server's pools; never offered for erasing.
-    InUse { reason: String },
-    Unknown { reason: String },
+    InUse {
+        reason: String,
+    },
+    Unknown {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

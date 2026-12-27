@@ -194,10 +194,20 @@ mod tests {
         assert!(!outside.path().join("db").exists());
         assert!(open_dir(&base.path().join("data")).is_err());
         assert!(ensure_dirs(&dir, Path::new("../x"), 0o700).is_err());
-        std::os::unix::fs::symlink(outside.path().join("sentinel"), base.path().join("marker")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("sentinel"), base.path().join("marker"))
+            .unwrap();
         replace_file(&dir, "marker", 0o600).unwrap();
-        assert_eq!(std::fs::read_to_string(outside.path().join("sentinel")).unwrap(), "untouched");
-        assert!(base.path().join("marker").symlink_metadata().unwrap().is_file());
+        assert_eq!(
+            std::fs::read_to_string(outside.path().join("sentinel")).unwrap(),
+            "untouched"
+        );
+        assert!(
+            base.path()
+                .join("marker")
+                .symlink_metadata()
+                .unwrap()
+                .is_file()
+        );
         let file = Path::new("data/sentinel");
         assert!(open_file_beneath(&dir, file).is_err());
         assert!(remove_file_beneath(&dir, file).is_err());

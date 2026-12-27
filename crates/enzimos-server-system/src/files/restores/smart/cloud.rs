@@ -223,12 +223,26 @@ mod tests {
                 assert_eq!(tree.prepare(&live)?, None);
                 writer.apply(&mut tree, &job, data)
             };
-            batch.push(Part::Directory("nested".into()), &mut sink).unwrap();
+            batch
+                .push(Part::Directory("nested".into()), &mut sink)
+                .unwrap();
             for i in 0..65 {
-                batch.push(Part::File(format!("nested/{i}"), 0, SystemTime::now()), &mut sink).unwrap();
+                batch
+                    .push(
+                        Part::File(format!("nested/{i}"), 0, SystemTime::now()),
+                        &mut sink,
+                    )
+                    .unwrap();
             }
-            batch.push(Part::File("movie".into(), MAX_PAYLOAD as u64 + 1, SystemTime::now()), &mut sink).unwrap();
-            batch.push(Part::Data(vec![9; MAX_PAYLOAD]), &mut sink).unwrap();
+            batch
+                .push(
+                    Part::File("movie".into(), MAX_PAYLOAD as u64 + 1, SystemTime::now()),
+                    &mut sink,
+                )
+                .unwrap();
+            batch
+                .push(Part::Data(vec![9; MAX_PAYLOAD]), &mut sink)
+                .unwrap();
         }
         assert_eq!(turns, 3);
         assert!(writer.publish(&tree, "album", &job).is_err());

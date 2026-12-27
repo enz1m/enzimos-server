@@ -381,7 +381,10 @@ mod tests {
     use super::*;
     #[test]
     fn only_a_single_plain_key_is_accepted() {
-        assert_eq!(public_key("ssh-ed25519 AAAA label\r\n").unwrap(), "ssh-ed25519 AAAA\n");
+        assert_eq!(
+            public_key("ssh-ed25519 AAAA label\r\n").unwrap(),
+            "ssh-ed25519 AAAA\n"
+        );
         for bad in [
             "command=whoami ssh-ed25519 AAAA",
             "ssh-ed25519 AAAA\nssh-ed25519 BBBB",
@@ -398,7 +401,11 @@ mod tests {
         assert!(!Settings::default().enabled);
         assert!(daemon(&[]).is_err());
         assert!(socket("lan\nListenStream=23").is_err());
-        assert!(socket("enzimos-vpn").unwrap().contains("BindToDevice=enzimos-vpn\n"));
+        assert!(
+            socket("enzimos-vpn")
+                .unwrap()
+                .contains("BindToDevice=enzimos-vpn\n")
+        );
         let config = daemon(&["ez-account".into()]).unwrap();
         for line in [
             "PermitRootLogin no",

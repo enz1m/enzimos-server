@@ -1248,12 +1248,18 @@ mod tests {
             {"ifname": "enp3s0", "addr_info": []}
         ]);
         let protected = protected_from(&json, Some("enp3s0".into()));
-        assert!(protected.contains(&"br-mgmt".into()), "a management bridge with another name");
+        assert!(
+            protected.contains(&"br-mgmt".into()),
+            "a management bridge with another name"
+        );
         assert!(protected.contains(&"enp3s0".into()), "the default route");
         assert!(!protected.contains(&"lo".into()));
         let nat = uplinks_from(&json);
         assert!(nat.contains(&"br-mgmt".into()) && nat.contains(&"br0".into()));
-        assert!(!nat.iter().any(|n| n == "docker0" || n == "br-0a1b2c3d4e5f" || n == "virbr-enzim"));
+        assert!(
+            !nat.iter()
+                .any(|n| n == "docker0" || n == "br-0a1b2c3d4e5f" || n == "virbr-enzim")
+        );
         every_disk_the_server_uses_keeps_its_controller();
         {
             let result = check_erase_scan("wwn-1", &[], Some("VM desk on pool fast"));
@@ -1265,10 +1271,19 @@ mod tests {
     }
 
     fn every_disk_the_server_uses_keeps_its_controller() {
-        let member = DiskRole::InUse { reason: "Smart Pool member or recovery disk".into() };
-        let data = DiskRole::PlainData { filesystem: "ext4".into(), label: String::new() };
-        let used = |role, pool, open: Option<&str>| storage_use(role, pool, || open.map(str::to_owned));
-        assert_eq!(used(&member, Some("tank"), None).as_deref(), Some("in the pool tank"));
+        let member = DiskRole::InUse {
+            reason: "Smart Pool member or recovery disk".into(),
+        };
+        let data = DiskRole::PlainData {
+            filesystem: "ext4".into(),
+            label: String::new(),
+        };
+        let used =
+            |role, pool, open: Option<&str>| storage_use(role, pool, || open.map(str::to_owned));
+        assert_eq!(
+            used(&member, Some("tank"), None).as_deref(),
+            Some("in the pool tank")
+        );
         assert!(used(&member, None, None).is_some());
         assert!(used(&data, None, Some("sdb is in use at /mnt/usb")).is_some());
         assert_eq!(used(&data, None, None), None);
@@ -1302,9 +1317,15 @@ mod tests {
             device("0000:04:00.0", "nouveau", &[]),
             vf,
         ];
-        let states = BTreeMap::from([("win11".to_string(), VmState::Running), ("linux".to_string(), VmState::Stopped)]);
+        let states = BTreeMap::from([
+            ("win11".to_string(), VmState::Running),
+            ("linux".to_string(), VmState::Stopped),
+        ]);
         // A binding removed from the configuration still shows as active, so
         // the restart it needs stays visible. Idle SR-IOV VFs are excluded.
-        assert_eq!(bound_at_boot(&devices, &states, igd::Held::Server), ["0000:01:00.0", "0000:03:00.0"]);
+        assert_eq!(
+            bound_at_boot(&devices, &states, igd::Held::Server),
+            ["0000:01:00.0", "0000:03:00.0"]
+        );
     }
 }

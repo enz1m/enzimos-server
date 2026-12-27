@@ -145,12 +145,19 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         };
-        for name in
-            [".credentials.json", chat, "settings.json", "plugins/x.json", "projects/-tmp-work/memory/MEMORY.md"]
-        {
+        for name in [
+            ".credentials.json",
+            chat,
+            "settings.json",
+            "plugins/x.json",
+            "projects/-tmp-work/memory/MEMORY.md",
+        ] {
             put(name, "{}");
         }
-        put(".claude.json", r#"{"mcpServers":{"x":{}},"oauthAccount":{"name":"anna","more":{}}}"#);
+        put(
+            ".claude.json",
+            r#"{"mcpServers":{"x":{}},"oauthAccount":{"name":"anna","more":{}}}"#,
+        );
         let outside = tempfile::tempdir().unwrap();
         fs::write(outside.path().join("kept"), "").unwrap();
         std::os::unix::fs::symlink(outside.path(), home.path().join("projects/link")).unwrap();
@@ -158,16 +165,27 @@ mod tests {
         assert!(super::clean("claude", home.path()).is_ok());
         assert_eq!(
             super::sweep("claude", home.path(), "").unwrap(),
-            4 + fs::metadata(home.path().join(".claude.json")).unwrap().len()
+            4 + fs::metadata(home.path().join(".claude.json"))
+                .unwrap()
+                .len()
         );
         assert!(home.path().join(".credentials.json").exists() && home.path().join(chat).exists());
-        for gone in ["settings.json", "plugins", "projects/-tmp-work/memory", "sessions"] {
+        for gone in [
+            "settings.json",
+            "plugins",
+            "projects/-tmp-work/memory",
+            "sessions",
+        ] {
             assert!(!home.path().join(gone).exists(), "{gone}");
         }
         assert!(fs::symlink_metadata(home.path().join("projects/link")).is_err());
         assert!(outside.path().join("kept").exists());
         let account = fs::read_to_string(home.path().join(".claude.json")).unwrap();
-        assert!(account.contains("anna") && !account.contains("mcpServers") && !account.contains("more"));
+        assert!(
+            account.contains("anna")
+                && !account.contains("mcpServers")
+                && !account.contains("more")
+        );
         assert!(super::clean("claude", &home.path().join("missing")).is_err());
     }
 }

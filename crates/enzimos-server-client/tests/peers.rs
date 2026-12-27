@@ -29,8 +29,15 @@ async fn link(from: &Server, to: &Server) -> Peer {
         .await;
     let (_, code) = to.pending_code().await;
     let join = started["joinId"].as_str().unwrap();
-    serde_json::from_value(from.admin("POST", &format!("/api/v1/peers/join/{join}"), Some(json!({"code": code}))).await)
-        .unwrap()
+    serde_json::from_value(
+        from.admin(
+            "POST",
+            &format!("/api/v1/peers/join/{join}"),
+            Some(json!({"code": code})),
+        )
+        .await,
+    )
+    .unwrap()
 }
 
 async fn peers(server: &Server) -> PeerList {
@@ -70,7 +77,10 @@ async fn two_servers_link_see_each_other_and_unlink() {
 
     // Each server sees the other; neither lists it as a device, and the code
     // made for the link back was never shown.
-    for (server, this, other) in [(&demo1, "demo1", "backup-box"), (&backup, "backup-box", "demo1")] {
+    for (server, this, other) in [
+        (&demo1, "demo1", "backup-box"),
+        (&backup, "backup-box", "demo1"),
+    ] {
         let list = peers(server).await;
         assert_eq!(list.this.name, this);
         assert_eq!(list.peers.len(), 1, "{this}");
@@ -92,7 +102,9 @@ async fn two_servers_link_see_each_other_and_unlink() {
     assert_eq!(status, 409, "{}", String::from_utf8_lossy(&body));
 
     let id = peers(&demo1).await.peers[0].id.clone();
-    demo1.admin("DELETE", &format!("/api/v1/peers/{id}"), None).await;
+    demo1
+        .admin("DELETE", &format!("/api/v1/peers/{id}"), None)
+        .await;
     assert!(peers(&demo1).await.peers.is_empty());
     assert!(peers(&backup).await.peers.is_empty());
 }
@@ -108,7 +120,11 @@ async fn a_wrong_code_links_nothing() {
         )
         .await;
     let (_, code) = demo1.pending_code().await;
-    let wrong = if code.starts_with('0') { "111111" } else { "000000" };
+    let wrong = if code.starts_with('0') {
+        "111111"
+    } else {
+        "000000"
+    };
     let (status, _) = other
         .admin_raw(
             "POST",
@@ -126,26 +142,67 @@ async fn a_wrong_code_links_nothing() {
 async fn a_desktop_cannot_pair_as_a_server() {
     let demo1 = Server::start_named("demo1").await;
     let port = demo1.addr.port();
-    let pairing = enzimos_server_client::start("localhost", port, "anna", PASSWORD, None, "laptop").await.unwrap();
+    let pairing = enzimos_server_client::start("localhost", port, "anna", PASSWORD, None, "laptop")
+        .await
+        .unwrap();
     let (_, code) = demo1.pending_code().await;
     let refused = enzimos_server_client::finish(pairing, &code, &[DeviceFeature::Peer]).await;
-    assert!(matches!(refused, Err(enzimos_server_client::Error::Refused { status: 403, .. })), "{refused:?}");
-    let pairing =
-        enzimos_server_client::start_with("localhost", port, "anna", PASSWORD, None, "nas", Some(&fingerprint(&demo1)))
-            .await
-            .unwrap();
+    assert!(
+        matches!(
+            refused,
+            Err(enzimos_server_client::Error::Refused { status: 403, .. })
+        ),
+        "{refused:?}"
+    );
+    let pairing = enzimos_server_client::start_with(
+        "localhost",
+        port,
+        "anna",
+        PASSWORD,
+        None,
+        "nas",
+        Some(&fingerprint(&demo1)),
+    )
+    .await
+    .unwrap();
     let (_, code) = demo1.pending_code().await;
     let refused = enzimos_server_client::finish(pairing, &code, &[DeviceFeature::Backups]).await;
-    assert!(matches!(refused, Err(enzimos_server_client::Error::Refused { status: 403, .. })), "{refused:?}");
-    let pairing = enzimos_server_client::start("localhost", port, "anna", PASSWORD, None, "laptop").await.unwrap();
+    assert!(
+        matches!(
+            refused,
+            Err(enzimos_server_client::Error::Refused { status: 403, .. })
+        ),
+        "{refused:?}"
+    );
+    let pairing = enzimos_server_client::start("localhost", port, "anna", PASSWORD, None, "laptop")
+        .await
+        .unwrap();
     let (_, code) = demo1.pending_code().await;
-    let desktop = enzimos_server_client::finish(pairing, &code, &[DeviceFeature::Backups]).await.unwrap();
+    let desktop = enzimos_server_client::finish(pairing, &code, &[DeviceFeature::Backups])
+        .await
+        .unwrap();
     let client = desktop.client().unwrap();
-    let summary = client.json::<serde_json::Value>("GET", "/api/v1/peer/summary", None::<&()>).await;
-    assert!(matches!(summary, Err(enzimos_server_client::Error::Refused { status: 403, .. })), "{summary:?}");
-    let offers =
-        client.json::<serde_json::Value>("POST", "/api/v1/peer/replication", Some(&json!({"action":"offers"}))).await;
-    assert!(matches!(offers, Err(enzimos_server_client::Error::Refused { status: 403, .. })));
+    let summary = client
+        .json::<serde_json::Value>("GET", "/api/v1/peer/summary", None::<&()>)
+        .await;
+    assert!(
+        matches!(
+            summary,
+            Err(enzimos_server_client::Error::Refused { status: 403, .. })
+        ),
+        "{summary:?}"
+    );
+    let offers = client
+        .json::<serde_json::Value>(
+            "POST",
+            "/api/v1/peer/replication",
+            Some(&json!({"action":"offers"})),
+        )
+        .await;
+    assert!(matches!(
+        offers,
+        Err(enzimos_server_client::Error::Refused { status: 403, .. })
+    ));
     let back = client
         .json::<serde_json::Value>(
             "POST",
@@ -153,6 +210,12 @@ async fn a_desktop_cannot_pair_as_a_server() {
             Some(&json!({"host": "localhost", "port": port, "pairingId": "x", "caFingerprint":fingerprint(&demo1), "code": "123456"})),
         )
         .await;
-    assert!(matches!(back, Err(enzimos_server_client::Error::Refused { status: 403, .. })), "{back:?}");
+    assert!(
+        matches!(
+            back,
+            Err(enzimos_server_client::Error::Refused { status: 403, .. })
+        ),
+        "{back:?}"
+    );
     assert!(peers(&demo1).await.peers.is_empty());
 }

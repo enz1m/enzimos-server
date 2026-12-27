@@ -1435,7 +1435,8 @@ impl Store {
             return Some(EditingHold::Checking);
         }
         let overdue = attempts().iter().any(|((p, area), a)| {
-            p == pool && (area.is_empty() || *area == folder.area)
+            p == pool
+                && (area.is_empty() || *area == folder.area)
                 && a.since.elapsed() >= Duration::from_secs(180)
         });
         let failures = attempts()

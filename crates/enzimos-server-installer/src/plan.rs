@@ -48,7 +48,8 @@ pub fn holds(role: &DiskRole) -> Text {
         }
         DiskRole::InUse { reason } if reason == "read-only" => Text::new("disk-read-only"),
         DiskRole::InUse { reason }
-            if reason == "Smart Pool member or recovery disk" || reason.starts_with("was part of ") =>
+            if reason == "Smart Pool member or recovery disk"
+                || reason.starts_with("was part of ") =>
         {
             Text::new("holds-smart-pool")
         }
@@ -509,7 +510,11 @@ mod tests {
                     "sdb",
                     "DATA1",
                     4000 * GB,
-                    DiskRole::ZfsMember { pool: "tank".into(), guid: "1".into(), last_host: "truenas".into() },
+                    DiskRole::ZfsMember {
+                        pool: "tank".into(),
+                        guid: "1".into(),
+                        last_host: "truenas".into(),
+                    },
                 ),
                 false,
             ),
@@ -577,9 +582,13 @@ mod tests {
         changed[0].0.role = DiskRole::System;
         changed[1].0.identity_shared = true;
         assert_eq!(refused(&changed, "BOOT1"), "disk-in-use");
-        changed[0].0.role = DiskRole::InUse { reason: "Smart Pool member or recovery disk".into() };
+        changed[0].0.role = DiskRole::InUse {
+            reason: "Smart Pool member or recovery disk".into(),
+        };
         assert_eq!(refused(&changed, "BOOT1"), "disk-in-smart-pool");
-        changed[0].0.role = DiskRole::InUse { reason: "read-only".into() };
+        changed[0].0.role = DiskRole::InUse {
+            reason: "read-only".into(),
+        };
         assert_eq!(refused(&changed, "BOOT1"), "disk-read-only");
         assert_eq!(refused(&changed, "DATA1"), "disk-same-identity");
     }

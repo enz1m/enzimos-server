@@ -2884,7 +2884,16 @@ mod tests {
         );
         let state = AppState::for_tests(None).0.with_system(system.clone());
         for (event, key) in [("apps", "app:photos"), ("vms", "vm:storage")] {
-            condition(&state, event, key, NotificationLevel::Error, "Failed".into(), String::new()).await.unwrap();
+            condition(
+                &state,
+                event,
+                key,
+                NotificationLevel::Error,
+                "Failed".into(),
+                String::new(),
+            )
+            .await
+            .unwrap();
         }
         check_workloads(&state).await.unwrap();
         assert!(!crate::inbox::active(&state, "app:photos").await.unwrap());
@@ -2905,7 +2914,10 @@ mod tests {
         let state = AppState::for_tests(None).0.with_system(system.clone());
         check_workloads(&state).await.unwrap();
         check_workloads(&state).await.unwrap();
-        system.set("app-backup", serde_json::json!({"photos":{"at":2,"action":"backup","status":"complete"}}));
+        system.set(
+            "app-backup",
+            serde_json::json!({"photos":{"at":2,"action":"backup","status":"complete"}}),
+        );
         check_workloads(&state).await.unwrap();
         state
             .store
@@ -2915,7 +2927,10 @@ mod tests {
                 assert_eq!(notes[0].level, NotificationLevel::Success);
                 assert_eq!(notes[1].level, NotificationLevel::Error);
                 assert!(!notes[1].body.contains("private error"));
-                assert!(!db.prepare("SELECT 1 FROM notifications WHERE condition IS NOT NULL")?.exists([])?);
+                assert!(
+                    !db.prepare("SELECT 1 FROM notifications WHERE condition IS NOT NULL")?
+                        .exists([])?
+                );
                 Ok(())
             })
             .await
@@ -2970,7 +2985,8 @@ mod tests {
     #[test]
     fn pool_alerts_reflect_health_and_check_results() {
         assert_eq!(pool_health_message(None, &pool("online", &[]), 0), None);
-        let (level, title, body) = pool_health_message(Some("online"), &pool("degraded", &["d"]), 0).unwrap();
+        let (level, title, body) =
+            pool_health_message(Some("online"), &pool("degraded", &["d"]), 0).unwrap();
         assert_eq!(level, NotificationLevel::Error);
         assert_eq!(title, "Pool tank is degraded");
         assert!(body.contains("Replace it"));
@@ -2988,7 +3004,10 @@ mod tests {
         let mut older = pool("degraded", &["d", "old"]);
         older.kind = PoolKind::Btrfs;
         older.unproven_disk = Some("old".into());
-        older.older = Some(enzimos_server_protocol::OlderState { last_change: None, split: None });
+        older.older = Some(enzimos_server_protocol::OlderState {
+            last_change: None,
+            split: None,
+        });
         let (_, _, body) = pool_health_message(Some("online"), &older, 1).unwrap();
         assert!(body.starts_with("1 disk is missing, and newer files may be on it."));
         let mut unchecked = pool("degraded", &["old"]);
@@ -2998,12 +3017,29 @@ mod tests {
         let (_, title, _) = pool_health_message(Some("degraded"), &unchecked, 0).unwrap();
         assert_eq!(title, "Pool tank needs a full check");
         assert_eq!(
-            pool_health_message(Some("degraded"), &pool("online", &[]), 0).unwrap().0,
+            pool_health_message(Some("degraded"), &pool("online", &[]), 0)
+                .unwrap()
+                .0,
             NotificationLevel::Success
         );
-        assert_eq!(pool_health_message(None, &pool("unavailable", &[]), 0).unwrap().0, NotificationLevel::Error);
-        assert_eq!(pool_health_message(None, &pool("faulted", &[]), 0).unwrap().0, NotificationLevel::Error);
-        assert_eq!(pool_health_message(Some("online"), &pool("locked", &[]), 0).unwrap().0, NotificationLevel::Warning);
+        assert_eq!(
+            pool_health_message(None, &pool("unavailable", &[]), 0)
+                .unwrap()
+                .0,
+            NotificationLevel::Error
+        );
+        assert_eq!(
+            pool_health_message(None, &pool("faulted", &[]), 0)
+                .unwrap()
+                .0,
+            NotificationLevel::Error
+        );
+        assert_eq!(
+            pool_health_message(Some("online"), &pool("locked", &[]), 0)
+                .unwrap()
+                .0,
+            NotificationLevel::Warning
+        );
         smart_pool_assessment_covers_paused_degraded_frozen_rebuild_and_healthy();
         only_bad_check_results_are_told();
     }
@@ -3024,7 +3060,10 @@ mod tests {
         check.detail = "Disk 'd2' is missing.".into();
         let (level, title, body) = check_message("demo1", &check).unwrap();
         assert_eq!(level, NotificationLevel::Error);
-        assert!(title.contains("Parity update") && title.contains("demo1"), "{title}");
+        assert!(
+            title.contains("Parity update") && title.contains("demo1"),
+            "{title}"
+        );
         assert!(body.contains("Disk 'd2' is missing."), "{body}");
         check.kind = "scrub".into();
         check.last_result = Some("repaired".into());
@@ -3054,8 +3093,14 @@ mod tests {
         assert_eq!(a.rebuilding, None);
         let (level, title, body) = a.problem.unwrap();
         assert_eq!(level, NotificationLevel::Error);
-        assert!(title.contains("home") && title.contains("access paused"), "{title}");
-        assert!(body.contains("2 disks are missing") && body.contains("DiskB"), "{body}");
+        assert!(
+            title.contains("home") && title.contains("access paused"),
+            "{title}"
+        );
+        assert!(
+            body.contains("2 disks are missing") && body.contains("DiskB"),
+            "{body}"
+        );
 
         let mut lost = json!({
             "pool": "pool-1",
@@ -3067,12 +3112,17 @@ mod tests {
             }
         });
         let body = assess_smart_pool(&lost).unwrap().problem.unwrap().2;
-        assert!(body.contains("DiskB") && body.contains("only copy of photos"), "{body}");
+        assert!(
+            body.contains("DiskB") && body.contains("only copy of photos"),
+            "{body}"
+        );
         lost.as_object_mut().unwrap().remove("decision");
-        lost["inventory"] =
-            json!({"name": "home", "health": "degraded", "disksMissing": ["DiskB (S2)"], "exposed": ["photos"]});
+        lost["inventory"] = json!({"name": "home", "health": "degraded", "disksMissing": ["DiskB (S2)"], "exposed": ["photos"]});
         let body = assess_smart_pool(&lost).unwrap().problem.unwrap().2;
-        assert!(body.contains("DiskB (S2)") && body.contains("another disk fails: photos"), "{body}");
+        assert!(
+            body.contains("DiskB (S2)") && body.contains("another disk fails: photos"),
+            "{body}"
+        );
 
         let degraded = json!({
             "pool": "pool-1",
@@ -3095,7 +3145,10 @@ mod tests {
         damaged["findings"] = json!({"damaged": 1, "unlisted": 0});
         let (level, title, body) = assess_smart_pool(&damaged).unwrap().problem.unwrap();
         assert_eq!(level, NotificationLevel::Warning);
-        assert!(title.contains("damaged") && body.starts_with("1 file "), "{body}");
+        assert!(
+            title.contains("damaged") && body.starts_with("1 file "),
+            "{body}"
+        );
 
         let frozen = json!({
             "pool": "pool-1",
@@ -3119,7 +3172,11 @@ mod tests {
         unclean["pool"] = json!("unclean");
         unclean["inventory"]["paritySetStatus"][0]["paused"] = json!("uncleanStop");
         let start = std::time::Instant::now();
-        let after = |s| assess(&unclean, None).unwrap().settle(start + Duration::from_secs(s));
+        let after = |s| {
+            assess(&unclean, None)
+                .unwrap()
+                .settle(start + Duration::from_secs(s))
+        };
         for soon in [0, 59] {
             let a = after(soon);
             assert!(a.problem.is_none() && a.checking && a.settling);

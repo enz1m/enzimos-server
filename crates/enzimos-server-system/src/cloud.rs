@@ -2231,14 +2231,22 @@ mod tests {
                 "subprocess ssh: u@198.51.100.7: Permission denied (publickey).\nFatal: unable to open repository at sftp://u@198.51.100.7:22/x: unexpected EOF",
                 KEY,
             ),
-            (1, "subprocess ssh: ssh: connect to host 198.51.100.7 port 22: Connection refused", UNREACHABLE),
+            (
+                1,
+                "subprocess ssh: ssh: connect to host 198.51.100.7 port 22: Connection refused",
+                UNREACHABLE,
+            ),
             (
                 1,
                 "Load(<key/1>) returned error, retrying: connection reset\nFatal: write /x: no space left on device",
                 NO_SPACE,
             ),
             (1, "Fatal: open /x/keys: permission denied", NOT_ALLOWED),
-            (1, "rclone: signal: killed\nFatal: unexpected EOF", NO_MEMORY),
+            (
+                1,
+                "rclone: signal: killed\nFatal: unexpected EOF",
+                NO_MEMORY,
+            ),
             (3, "error: open /home/a: permission denied", UNREADABLE),
             (12, "", PASSWORD),
             (1, "Fatal: repository contains errors", DAMAGED),
@@ -2279,8 +2287,11 @@ mod tests {
         use storage::smart_pools::backup::{Reading, hold};
         let job = Job::default();
         let folder = json!({"id":"a","name":"docs","area":"b","subvolume_id":256,"subvolume_uuid":"c","grants":[]});
-        let shared =
-            Source { path: "/proc".into(), smart: Some(serde_json::from_value(folder).unwrap()), ..Source::default() };
+        let shared = Source {
+            path: "/proc".into(),
+            smart: Some(serde_json::from_value(folder).unwrap()),
+            ..Source::default()
+        };
         let reading = hold(shared.on_loan().unwrap()).unwrap();
         job.readings.lock().unwrap().push(reading);
         let mut cmd = Command::new("sleep");
@@ -2367,8 +2378,12 @@ mod tests {
         let mut tar = tar::Builder::new(File::create(&archive).unwrap());
         let long = format!("{}/K\u{e4}se.txt", "long".repeat(40));
         let rights = &b"user::rw-\nuser:20000:rwx\ngroup::---\n"[..];
-        for (path, kind, data) in [(long.split_once('/').unwrap().0, b'5', ""), (&*long, b'0', "cheese")] {
-            tar.append_pax_extensions([("SCHILY.acl.access", rights), ("path", path.as_bytes())]).unwrap();
+        for (path, kind, data) in [
+            (long.split_once('/').unwrap().0, b'5', ""),
+            (&*long, b'0', "cheese"),
+        ] {
+            tar.append_pax_extensions([("SCHILY.acl.access", rights), ("path", path.as_bytes())])
+                .unwrap();
             let mut header = tar::Header::new_ustar();
             header.set_path("short").unwrap();
             header.set_entry_type(tar::EntryType::new(kind));
@@ -2399,7 +2414,8 @@ mod tests {
         let mut tar = tar::Builder::new(File::create(&archive).unwrap());
         let mut header = tar::Header::new_gnu();
         header.set_size(5);
-        tar.append_data(&mut header, "photo", &b"image"[..]).unwrap();
+        tar.append_data(&mut header, "photo", &b"image"[..])
+            .unwrap();
         tar.finish().unwrap();
         let job = Job::default();
         let restore = |extra: &str| {
@@ -2410,17 +2426,43 @@ mod tests {
 {extra}"#
             );
             let mut inventory = Inventory::default();
-            read_inventory(&job, listing.as_bytes(), Path::new("/album"), &mut inventory, false)?;
-            restore_folder(&job, archive_command(&archive), tmp.path(), None, "copy", inventory)
+            read_inventory(
+                &job,
+                listing.as_bytes(),
+                Path::new("/album"),
+                &mut inventory,
+                false,
+            )?;
+            restore_folder(
+                &job,
+                archive_command(&archive),
+                tmp.path(),
+                None,
+                "copy",
+                inventory,
+            )
         };
-        for missing in [r#"{"type":"dir","path":"/album/empty"}"#, r#"{"type":"file","path":"/album/zero","size":0}"#] {
+        for missing in [
+            r#"{"type":"dir","path":"/album/empty"}"#,
+            r#"{"type":"file","path":"/album/zero","size":0}"#,
+        ] {
             assert_eq!(restore(missing), Err(INCOMPLETE));
             assert!(!tmp.path().join("copy").exists());
         }
-        assert_eq!(restore(r#"{"type":"fifo","path":"/album/pipe"}"#), Err(UNSUPPORTED));
+        assert_eq!(
+            restore(r#"{"type":"fifo","path":"/album/pipe"}"#),
+            Err(UNSUPPORTED)
+        );
         let wrong_size = Inventory::from([("photo".into(), Item::File(4))]);
         assert_eq!(
-            restore_folder(&job, archive_command(&archive), tmp.path(), None, "copy", wrong_size),
+            restore_folder(
+                &job,
+                archive_command(&archive),
+                tmp.path(),
+                None,
+                "copy",
+                wrong_size
+            ),
             Err(INCOMPLETE)
         );
         assert!(!tmp.path().join("copy").exists());
@@ -2436,9 +2478,20 @@ mod tests {
         header.set_size(0);
         tar.append_link(&mut header, "link", "../outside").unwrap();
         tar.finish().unwrap();
-        let job = Job { id: "job".into(), ..Job::default() };
-        let recover =
-            || restore_folder(&job, archive_command(&archive), tmp.path(), None, "copy", Inventory::default());
+        let job = Job {
+            id: "job".into(),
+            ..Job::default()
+        };
+        let recover = || {
+            restore_folder(
+                &job,
+                archive_command(&archive),
+                tmp.path(),
+                None,
+                "copy",
+                Inventory::default(),
+            )
+        };
         assert_eq!(recover(), Err(UNSUPPORTED));
         std::fs::write(&archive, b"truncated").unwrap();
         assert_eq!(recover(), Err(FAILED));
@@ -2468,7 +2521,15 @@ mod tests {
         }
         assert!(directory("/a/b c"));
         {
-            let names = ["photos", "papers", "app-immich", "docker", "vms", "vm-backups", "laptops"];
+            let names = [
+                "photos",
+                "papers",
+                "app-immich",
+                "docker",
+                "vms",
+                "vm-backups",
+                "laptops",
+            ];
             let state = serde_json::from_value(json!({
                 "pools": [{"name": "tank", "kind": "zfs", "layout": "single", "disks": [],
                     "datasets": names.map(|name| format!("tank/{name}"))}],
@@ -2487,8 +2548,14 @@ mod tests {
         assert!(repository(&p, dir.path()).is_err());
         p.host_key = "ssh-ed25519 test".into();
         let cmd = repository(&p, dir.path()).unwrap();
-        assert!(cmd.get_args().any(|a| a.to_string_lossy().contains("StrictHostKeyChecking=yes")));
-        assert!(!cmd.get_args().any(|a| a.to_string_lossy().contains(&p.secret)));
+        assert!(
+            cmd.get_args()
+                .any(|a| a.to_string_lossy().contains("StrictHostKeyChecking=yes"))
+        );
+        assert!(
+            !cmd.get_args()
+                .any(|a| a.to_string_lossy().contains(&p.secret))
+        );
         assert_eq!(
             std::fs::read_to_string(dir.path().join("known_hosts")).unwrap(),
             "[archive.example]:2222 ssh-ed25519 test\n"
@@ -2522,11 +2589,24 @@ mod tests {
         let image = photos.join("image");
         std::fs::write(&image, b"only copy").unwrap();
         let sources = [
-            Source { id: "share:Photos".into(), path: photos, writable: true, ..Source::default() },
-            Source { id: "share:Docs".into(), path: path.clone(), writable: true, ..Source::default() },
+            Source {
+                id: "share:Photos".into(),
+                path: photos,
+                writable: true,
+                ..Source::default()
+            },
+            Source {
+                id: "share:Docs".into(),
+                path: path.clone(),
+                writable: true,
+                ..Source::default()
+            },
         ];
-        let mut req =
-            Request { plan: example(), config: data_encoding::BASE64.encode(b"ENZSCFG1fixture"), ..Request::default() };
+        let mut req = Request {
+            plan: example(),
+            config: data_encoding::BASE64.encode(b"ENZSCFG1fixture"),
+            ..Request::default()
+        };
         let call = |action: &str, r: &mut Request| {
             r.action = action.into();
             go(&Job::default(), r, &sources, &vms)
@@ -2599,7 +2679,12 @@ mod tests {
         req.snapshot = after[0]["id"].as_str().unwrap().into();
         req.path = "/".into();
         assert!(
-            call("browse", &mut req).unwrap().as_array().unwrap().iter().any(|v| v["path"] == format!("/{CONFIG}"))
+            call("browse", &mut req)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["path"] == format!("/{CONFIG}"))
         );
         req.path = file.to_str().unwrap().into();
         req.destination = "original".into();
@@ -2628,7 +2713,13 @@ mod tests {
         call("backup", &mut req).unwrap();
         let retained = call("snapshots", &mut req).unwrap();
         assert_eq!(retained.as_array().unwrap().len(), 2);
-        assert!(retained.as_array().unwrap().iter().any(|v| v["id"] == req.snapshot));
+        assert!(
+            retained
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["id"] == req.snapshot)
+        );
         req.path = image.to_str().unwrap().into();
         req.destination = "share:Docs".into();
         req.name = "recovered/image".into();
@@ -2638,7 +2729,10 @@ mod tests {
         req.path = sources[0].path.to_str().unwrap().into();
         req.name = "album".into();
         call("restore", &mut req).unwrap();
-        assert_eq!(std::fs::read(path.join("album/image")).unwrap(), b"only copy");
+        assert_eq!(
+            std::fs::read(path.join("album/image")).unwrap(),
+            b"only copy"
+        );
         eprintln!("DESELECTED_SOURCE_RECOVERY_OK");
 
         req.folder = false;
@@ -2650,7 +2744,12 @@ mod tests {
         }
         let kept = call("snapshots", &mut req).unwrap();
         assert_eq!(kept.as_array().unwrap().len(), 2);
-        assert!(kept.as_array().unwrap().iter().any(|v| v["id"] == req.snapshot));
+        assert!(
+            kept.as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["id"] == req.snapshot)
+        );
         req.plan.sources = vec!["share:Photos".into()];
         req.action = "backup".into();
         assert_eq!(go(&Job::default(), &req, &[], &vms), Err(NOTHING));
@@ -2685,9 +2784,11 @@ mod tests {
             kept.find(|c| c["kept"] == json!(["Photos, all"])).cloned()
         };
         let photos = sources[0].path.as_path();
-        for (copy, back, settled) in
-            [("an ID from before other marks", false, true), ("", false, false), ("", true, true)]
-        {
+        for (copy, back, settled) in [
+            ("an ID from before other marks", false, true),
+            ("", false, false),
+            ("", true, true),
+        ] {
             if back {
                 let stage = bring::stage_name("run", "share:Photos");
                 bring::mark(photos, &json!({"stage":stage})).unwrap();
@@ -2700,7 +2801,10 @@ mod tests {
                 run: "run".into(),
             }];
             let done = call("backup", &mut req).unwrap();
-            assert_eq!(done["settled"].as_array().unwrap().len(), usize::from(settled));
+            assert_eq!(
+                done["settled"].as_array().unwrap().len(),
+                usize::from(settled)
+            );
             assert_eq!(kept(&mut req).is_some(), !back);
         }
         req.owed.clear();
@@ -2709,7 +2813,10 @@ mod tests {
         req.plan.sources.push("config".into());
         call("backup", &mut req).unwrap();
         let tried = call("try", &mut req).unwrap()["tried"].take();
-        assert_eq!((&tried["badCount"], &tried["settings"]), (&json!(0), &json!(true)));
+        assert_eq!(
+            (&tried["badCount"], &tried["settings"]),
+            (&json!(0), &json!(true))
+        );
         assert!(tried["folders"]["good"].as_u64() > Some(1));
         let image = sources[0].path.join("image");
         let at = std::fs::metadata(&image).unwrap().modified().unwrap();
@@ -2747,8 +2854,14 @@ mod tests {
         assert!(rustix::fs::getxattr(&stage, mark, &mut [0; 8][..]).is_ok());
         let was = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode();
         assert_eq!(was(&stage), was(&path));
-        assert_eq!(std::fs::read(stage.join("note")).unwrap(), std::fs::read(path.join("note")).unwrap());
-        assert_eq!(std::fs::read_link(stage.join("out")).unwrap(), Path::new("/etc"));
+        assert_eq!(
+            std::fs::read(stage.join("note")).unwrap(),
+            std::fs::read(path.join("note")).unwrap()
+        );
+        assert_eq!(
+            std::fs::read_link(stage.join("out")).unwrap(),
+            Path::new("/etc")
+        );
         eprintln!("FOLDER_BROUGHT_BACK_OK");
     }
 
@@ -2756,7 +2869,11 @@ mod tests {
     fn rclone_and_local_repository_validation() {
         let dir = tempfile::tempdir().unwrap();
         let token = r#"{"access_token":"tok123","token_type":"Bearer","refresh_token":"ref456"}"#;
-        for (kind, rclone_type) in [("gdrive", "drive"), ("onedrive", "onedrive"), ("dropbox", "dropbox")] {
+        for (kind, rclone_type) in [
+            ("gdrive", "drive"),
+            ("onedrive", "onedrive"),
+            ("dropbox", "dropbox"),
+        ] {
             let sub = dir.path().join(kind);
             std::fs::create_dir(&sub).unwrap();
             let mut plan = example();
@@ -2779,16 +2896,30 @@ mod tests {
                 assert!(conf.contains("drive_id = drv-12345\n"));
                 assert!(conf.contains("drive_type = personal\n"));
             }
-            assert_eq!(std::fs::metadata(sub.join("rclone.conf")).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(sub.join("rclone.conf"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
 
             // Simulate rclone rotating the refresh token mid-job: a second repository()
             // call in the same dir must not overwrite it, and read_refreshed_rclone_token
             // must pick up the new token.
-            let rotated = r#"{"access_token":"tok999","token_type":"Bearer","refresh_token":"ref999"}"#;
-            std::fs::write(sub.join("rclone.conf"), format!("[remote]\ntype = {rclone_type}\ntoken = {rotated}\n"))
-                .unwrap();
+            let rotated =
+                r#"{"access_token":"tok999","token_type":"Bearer","refresh_token":"ref999"}"#;
+            std::fs::write(
+                sub.join("rclone.conf"),
+                format!("[remote]\ntype = {rclone_type}\ntoken = {rotated}\n"),
+            )
+            .unwrap();
             let _cmd2 = repository(&plan, &sub).expect(kind);
-            assert_eq!(read_refreshed_rclone_token(&sub, token).as_deref(), Some(rotated));
+            assert_eq!(
+                read_refreshed_rclone_token(&sub, token).as_deref(),
+                Some(rotated)
+            );
             assert_eq!(read_refreshed_rclone_token(&sub, rotated), None);
 
             let mut bad_token = plan.clone();
@@ -2810,8 +2941,14 @@ mod tests {
             dir.path().join("storage.json"),
             dir.path().join("imports.json"),
         ));
-        assert_eq!(hold_destination(&apps.storage, &local.endpoint).err(), Some(NO_DISK));
-        assert_eq!(hold_destination(&apps.storage, "/srv/pools/tank/backup").err(), Some(NO_POOL));
+        assert_eq!(
+            hold_destination(&apps.storage, &local.endpoint).err(),
+            Some(NO_DISK)
+        );
+        assert_eq!(
+            hold_destination(&apps.storage, "/srv/pools/tank/backup").err(),
+            Some(NO_POOL)
+        );
 
         local.endpoint = "/srv/mounts/usb-backup/server-repo".into();
         assert!(repository(&local, dir.path()).is_err());

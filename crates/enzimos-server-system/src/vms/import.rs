@@ -258,9 +258,15 @@ mod tests {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let path = tmp.path().to_str().unwrap();
-        tmp.as_file().set_permissions(std::fs::Permissions::from_mode(0o640)).unwrap();
+        tmp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o640))
+            .unwrap();
         let before = tmp.as_file().metadata().unwrap();
-        let uid = if before.uid() == 0 { 65534 } else { before.uid() };
+        let uid = if before.uid() == 0 {
+            65534
+        } else {
+            before.uid()
+        };
         let mut ran = false;
         assert!(
             with_output(path, uid, || {
@@ -273,6 +279,9 @@ mod tests {
         );
         assert!(ran);
         let after = tmp.as_file().metadata().unwrap();
-        assert_eq!((after.uid(), after.gid(), after.mode()), (before.uid(), before.gid(), before.mode()));
+        assert_eq!(
+            (after.uid(), after.gid(), after.mode()),
+            (before.uid(), before.gid(), before.mode())
+        );
     }
 }

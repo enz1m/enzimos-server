@@ -145,7 +145,12 @@ mod tests {
         let hasher = Hasher::for_tests();
         let hash = hasher.hash("correct horse battery".into()).await.unwrap();
         assert!(hash.starts_with("$argon2id$"));
-        assert!(hasher.verify("correct horse battery".into(), Some(hash.clone())).await.unwrap());
+        assert!(
+            hasher
+                .verify("correct horse battery".into(), Some(hash.clone()))
+                .await
+                .unwrap()
+        );
         assert!(!hasher.verify("wrong".into(), Some(hash)).await.unwrap());
         assert!(!hasher.verify("anything".into(), None).await.unwrap());
         work_given_up_on_keeps_its_slot_until_it_ends().await;
@@ -170,7 +175,9 @@ mod tests {
         given_up.await.unwrap();
         assert_eq!(hasher.permits.available_permits(), 0);
         finish.send(()).unwrap();
-        tokio::task::spawn_blocking(move || ended.recv().unwrap()).await.unwrap();
+        tokio::task::spawn_blocking(move || ended.recv().unwrap())
+            .await
+            .unwrap();
         for _ in 0..100 {
             if hasher.permits.available_permits() == 1 {
                 return;

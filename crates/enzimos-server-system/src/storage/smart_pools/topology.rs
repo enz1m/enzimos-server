@@ -375,7 +375,8 @@ pub(super) fn restore_signature(
 /// Whether the checksum of this superblock is right. The filesystems of the
 /// pools use crc32c, which is type 0.
 fn sound(block: &[u8; 4096]) -> bool {
-    block[0xc4..0xc6] == [0; 2] && block[..4] == super::checksums::crc32c(&block[0x20..]).to_le_bytes()
+    block[0xc4..0xc6] == [0; 2]
+        && block[..4] == super::checksums::crc32c(&block[0x20..]).to_le_bytes()
 }
 const SIGNATURE: &[u8; 8] = b"_BHRfS_M";
 const SUPER: u64 = 64 << 10;
@@ -1403,13 +1404,9 @@ impl Store {
             {
                 continue;
             }
-            if let Err(e) = super::ssd_tier::open_fast_mirror(
-                pool,
-                fm,
-                layout,
-                &layout.members,
-                &self.journal,
-            ) {
+            if let Err(e) =
+                super::ssd_tier::open_fast_mirror(pool, fm, layout, &layout.members, &self.journal)
+            {
                 tracing::warn!(pool, home = %fm.home_id, %e, "FastMirror stays offline");
             }
         }

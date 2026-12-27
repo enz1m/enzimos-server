@@ -853,17 +853,29 @@ mod tests {
         assert_eq!(revoke(&mut s, Some("other"), |_| false), 0);
         assert!(s.revoked.contains("other"));
         assert!(parse_settings(&json!({"port":70716}), &s).is_err());
-        assert_eq!(private_net("192.168.1.5/24").as_deref(), Some("192.168.1.0/24"));
+        assert_eq!(
+            private_net("192.168.1.5/24").as_deref(),
+            Some("192.168.1.0/24")
+        );
         assert!(private_net("192.168.1.5/8").is_none());
     }
     #[test]
     fn settings_and_keys_are_checked() {
         let old = Settings::default();
         assert!(parse_settings(&json!({"enabled": true, "endpoint": ""}), &old).is_err());
-        assert!(parse_settings(&json!({"enabled": true, "endpoint": "home.example.net", "port": 80}), &old).is_err());
+        assert!(
+            parse_settings(
+                &json!({"enabled": true, "endpoint": "home.example.net", "port": 80}),
+                &old
+            )
+            .is_err()
+        );
         assert!(parse_settings(&json!({"enabled": true, "endpoint": "bad host!"}), &old).is_err());
-        let s =
-            parse_settings(&json!({"enabled": true, "endpoint": "home.example.net", "lanAccess": true}), &old).unwrap();
+        let s = parse_settings(
+            &json!({"enabled": true, "endpoint": "home.example.net", "lanAccess": true}),
+            &old,
+        )
+        .unwrap();
         assert!(s.enabled && s.lan_access && s.port == 51820);
         assert!(valid_key(KEY_A) && !valid_key("short") && !valid_key(&KEY_A.replace('=', "A")));
         let view = settings().view();

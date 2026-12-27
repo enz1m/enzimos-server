@@ -67,8 +67,14 @@ pub fn routes() -> Router<AppState> {
         .route("/auth/login", post(login))
         .route("/auth/login/totp", post(login_totp))
         .route("/auth/login/new-password", post(way_back::finish))
-        .route("/settings/way-back", get(way_back::read).put(way_back::switch))
-        .route("/accounts/{name}/two-step-off", post(way_back::two_step_off))
+        .route(
+            "/settings/way-back",
+            get(way_back::read).put(way_back::switch),
+        )
+        .route(
+            "/accounts/{name}/two-step-off",
+            post(way_back::two_step_off),
+        )
         .route("/auth/logout", post(logout))
         .route("/auth/password", post(change_password))
         .route("/auth/totp/setup", post(totp_setup))
@@ -938,7 +944,10 @@ mod tests {
     #[test]
     fn an_http2_request_from_another_origin_is_refused() {
         let uri = "https://demo1.local/auth/logout".parse().unwrap();
-        for (origin, ok) in [("https://demo1.local", true), ("https://evil.example", false)] {
+        for (origin, ok) in [
+            ("https://demo1.local", true),
+            ("https://evil.example", false),
+        ] {
             let headers = HeaderMap::from_iter([(header::ORIGIN, origin.parse().unwrap())]);
             assert_eq!(check_same_origin(&headers, &uri).is_ok(), ok, "{origin}");
         }

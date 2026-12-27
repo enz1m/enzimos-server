@@ -120,7 +120,13 @@ mod tests {
         assert!(is_allowed_outbound_ip(ip("2606:4700:4700::1111"), false));
 
         // Private LAN addresses require explicit opt-in.
-        for lan in ["10.0.0.5", "172.16.0.10", "192.168.1.50", "fd12:3456:789a::1", "::ffff:192.168.1.50"] {
+        for lan in [
+            "10.0.0.5",
+            "172.16.0.10",
+            "192.168.1.50",
+            "fd12:3456:789a::1",
+            "::ffff:192.168.1.50",
+        ] {
             assert!(!is_allowed_outbound_ip(ip(lan), false), "{lan} default");
             assert!(is_allowed_outbound_ip(ip(lan), true), "{lan} opt-in");
         }
@@ -154,11 +160,20 @@ mod tests {
     fn choose_outbound_ip_fails_closed_if_any_address_is_blocked() {
         assert!(choose_outbound_ip(std::iter::empty(), false).is_err());
         assert!(choose_outbound_ip([ip("1.1.1.1"), ip("127.0.0.1")].into_iter(), true).is_err());
-        assert!(choose_outbound_ip([ip("1.1.1.1"), ip("192.168.1.10")].into_iter(), false).is_err());
+        assert!(
+            choose_outbound_ip([ip("1.1.1.1"), ip("192.168.1.10")].into_iter(), false).is_err()
+        );
         assert_eq!(
-            choose_outbound_ip([ip("2606:4700:4700::1111"), ip("1.1.1.1")].into_iter(), false).unwrap(),
+            choose_outbound_ip(
+                [ip("2606:4700:4700::1111"), ip("1.1.1.1")].into_iter(),
+                false
+            )
+            .unwrap(),
             ip("1.1.1.1")
         );
-        assert_eq!(choose_outbound_ip([ip("192.168.1.10")].into_iter(), true).unwrap(), ip("192.168.1.10"));
+        assert_eq!(
+            choose_outbound_ip([ip("192.168.1.10")].into_iter(), true).unwrap(),
+            ip("192.168.1.10")
+        );
     }
 }

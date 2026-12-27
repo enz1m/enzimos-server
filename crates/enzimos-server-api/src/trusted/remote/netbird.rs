@@ -219,7 +219,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let svc = Service::new(dir.path().join("acme"), false);
         let mut old = Policy::default();
-        old.public.insert("demo".into(), Grant { port: 9000, dataset: "data".into(), domain: "apps.example".into() });
+        old.public.insert(
+            "demo".into(),
+            Grant {
+                port: 9000,
+                dataset: "data".into(),
+                domain: "apps.example".into(),
+            },
+        );
         old.save(&svc).unwrap();
         let mut next = old.clone();
         let grant = next.public.remove("demo").unwrap();
@@ -236,9 +243,16 @@ mod tests {
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        let mut node = Node { child: Some(child), ..Default::default() };
+        let mut node = Node {
+            child: Some(child),
+            ..Default::default()
+        };
         assert!(node.stage(9000).await.unwrap());
-        assert!(save_exposure(&svc, &old, &next, &mut node, Some(9000)).await.is_err());
+        assert!(
+            save_exposure(&svc, &old, &next, &mut node, Some(9000))
+                .await
+                .is_err()
+        );
         let restored = Policy::load(&svc).unwrap();
         assert!(restored.public.contains_key("demo") && restored.netbird.is_empty());
         assert!(node.child.is_none());
@@ -253,14 +267,22 @@ mod tests {
             remove_profile(&svc, CLOUD).unwrap();
             remove_profile(&svc, CLOUD).unwrap();
             assert!(!profile_dir(&svc, CLOUD).join("profile.json").exists());
-            assert!(profile_dir(&svc, "https://other.example").join("profile.json").exists());
+            assert!(
+                profile_dir(&svc, "https://other.example")
+                    .join("profile.json")
+                    .exists()
+            );
         }
     }
 
     #[test]
     fn device_login_allows_external_identity_providers_only_over_https() {
         assert!(safe_login("https://id.example/device?code=123"));
-        for url in ["http://id.example", "https://user@id.example", "javascript:void(0)"] {
+        for url in [
+            "http://id.example",
+            "https://user@id.example",
+            "javascript:void(0)",
+        ] {
             assert!(!safe_login(url));
         }
     }

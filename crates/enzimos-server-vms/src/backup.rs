@@ -265,7 +265,11 @@ mod tests {
     }
 
     fn file(name: &str) -> VmBackupFile {
-        VmBackupFile { name: name.into(), size_bytes: 1, sha256: "a".repeat(64) }
+        VmBackupFile {
+            name: name.into(),
+            size_bytes: 1,
+            sha256: "a".repeat(64),
+        }
     }
 
     fn manifest(c: &VmConfig, names: &[&str]) -> Manifest {
@@ -283,11 +287,29 @@ mod tests {
         let mut c = config();
         c.tpm = true;
         c.firmware = VmFirmware::UefiSecureBoot;
-        assert_eq!(carried(&c, true), Carried { nvram: true, tpm: true });
-        assert_eq!(carried(&c, false), Carried { nvram: false, tpm: false });
+        assert_eq!(
+            carried(&c, true),
+            Carried {
+                nvram: true,
+                tpm: true
+            }
+        );
+        assert_eq!(
+            carried(&c, false),
+            Carried {
+                nvram: false,
+                tpm: false
+            }
+        );
         c.firmware = VmFirmware::Bios;
         c.tpm = false;
-        assert_eq!(carried(&c, true), Carried { nvram: false, tpm: false });
+        assert_eq!(
+            carried(&c, true),
+            Carried {
+                nvram: false,
+                tpm: false
+            }
+        );
     }
 
     #[test]
@@ -296,12 +318,21 @@ mod tests {
         for names in [
             &[][..],
             &["vm.json", "nvram.fd", "disk0.qcow2"][..],
-            &["vm.json", "nvram.fd", "tpm.tar", "disk0.qcow2", "disk1.qcow2"][..],
+            &[
+                "vm.json",
+                "nvram.fd",
+                "tpm.tar",
+                "disk0.qcow2",
+                "disk1.qcow2",
+            ][..],
         ] {
             let e = check_manifest(&manifest(&c, names), "win11", &c).unwrap_err();
             assert_eq!(e.0, "backup-damaged", "{names:?}");
         }
-        let dup = manifest(&c, &["vm.json", "vm.json", "nvram.fd", "tpm.tar", "disk0.qcow2"]);
+        let dup = manifest(
+            &c,
+            &["vm.json", "vm.json", "nvram.fd", "tpm.tar", "disk0.qcow2"],
+        );
         assert!(check_manifest(&dup, "win11", &c).is_err());
         let traversal = manifest(&c, &["vm.json", "nvram.fd", "tpm.tar", "../disk0.qcow2"]);
         assert!(check_manifest(&traversal, "win11", &c).is_err());
@@ -309,7 +340,12 @@ mod tests {
         {
             assert!(check_image_info(&serde_json::json!({"format": "qcow2"})).is_ok());
             assert!(check_image_info(&serde_json::json!({"format": "raw"})).is_err());
-            assert!(check_image_info(&serde_json::json!({"format": "qcow2", "backing-filename": "/dev/sda"})).is_err());
+            assert!(
+                check_image_info(
+                    &serde_json::json!({"format": "qcow2", "backing-filename": "/dev/sda"})
+                )
+                .is_err()
+            );
             assert!(
                 check_image_info(
                     &serde_json::json!({"format": "qcow2", "format-specific": {"data": {"data-file": "/etc/shadow"}}})
@@ -326,13 +362,27 @@ mod tests {
         stored.disks.push(VmDisk {
             id: "disk1".into(),
             bus: VmDiskBus::Virtio,
-            source: VmDiskSource::Volume { size_bytes: 1 << 30, format: VmImageFormat::Raw },
+            source: VmDiskSource::Volume {
+                size_bytes: 1 << 30,
+                format: VmImageFormat::Raw,
+            },
         });
-        assert!(check_manifest(&m, "win11", &stored).unwrap_err().1.contains("differs"));
-        assert!(check_manifest(&m, "other", &c).is_err(), "a backup filed under another VM");
+        assert!(
+            check_manifest(&m, "win11", &stored)
+                .unwrap_err()
+                .1
+                .contains("differs")
+        );
+        assert!(
+            check_manifest(&m, "other", &c).is_err(),
+            "a backup filed under another VM"
+        );
         let mut evil = c.clone();
         evil.disks[0].id = "../../etc/x".into();
-        let m = manifest(&evil, &["vm.json", "nvram.fd", "tpm.tar", "../../etc/x.qcow2"]);
+        let m = manifest(
+            &evil,
+            &["vm.json", "nvram.fd", "tpm.tar", "../../etc/x.qcow2"],
+        );
         assert!(check_manifest(&m, "win11", &evil).is_err());
         let mut other_schema = manifest(&c, &["vm.json", "nvram.fd", "tpm.tar", "disk0.qcow2"]);
         other_schema.schema = 2;
@@ -344,13 +394,34 @@ mod tests {
         let good = "drwx------ tss/tss 0 2031-05-04 08:09 tpm/\n-rw------- tss/tss 9300 2031-05-04 08:09 tpm/tpm2-00.permall\n";
         assert!(check_tpm_listing(good, "tpm/\ntpm/tpm2-00.permall\n").is_ok());
         for (verbose, names) in [
-            ("-rw-r--r-- root/root 1 2031-05-04 08:09 etc/passwd\n", "etc/passwd\n"),
-            ("lrwxrwxrwx root/root 0 2031-05-04 08:09 tpm/x -> /etc/shadow\n", "tpm/x\n"),
-            ("hrw-r--r-- root/root 0 2031-05-04 08:09 tpm/x link to tpm/y\n", "tpm/x\n"),
-            ("-rw-r--r-- root/root 1 2031-05-04 08:09 tpm/../../etc/x\n", "tpm/../../etc/x\n"),
-            ("brw-r--r-- root/root 8,0 2031-05-04 08:09 tpm/sda\n", "tpm/sda\n"),
-            ("-rw-r--r-- root/root 1 2031-05-04 08:09 other tpm/file\n", "other tpm/file\n"),
-            ("-rw-r--r-- root/root 1 2031-05-04 08:09 tpm/a\\nb\n", "tpm/a\\nb\n"),
+            (
+                "-rw-r--r-- root/root 1 2031-05-04 08:09 etc/passwd\n",
+                "etc/passwd\n",
+            ),
+            (
+                "lrwxrwxrwx root/root 0 2031-05-04 08:09 tpm/x -> /etc/shadow\n",
+                "tpm/x\n",
+            ),
+            (
+                "hrw-r--r-- root/root 0 2031-05-04 08:09 tpm/x link to tpm/y\n",
+                "tpm/x\n",
+            ),
+            (
+                "-rw-r--r-- root/root 1 2031-05-04 08:09 tpm/../../etc/x\n",
+                "tpm/../../etc/x\n",
+            ),
+            (
+                "brw-r--r-- root/root 8,0 2031-05-04 08:09 tpm/sda\n",
+                "tpm/sda\n",
+            ),
+            (
+                "-rw-r--r-- root/root 1 2031-05-04 08:09 other tpm/file\n",
+                "other tpm/file\n",
+            ),
+            (
+                "-rw-r--r-- root/root 1 2031-05-04 08:09 tpm/a\\nb\n",
+                "tpm/a\\nb\n",
+            ),
             (good, "tpm/\n"),
         ] {
             assert!(check_tpm_listing(verbose, names).is_err(), "{names}");
@@ -366,7 +437,10 @@ mod tests {
         c.cdroms[0].sha256 = "a".repeat(64);
         c.cdroms[1].iso = "drivers.iso".into();
         c.cdroms[1].transfer = "download".into();
-        c.disks[0].source = VmDiskSource::Volume { size_bytes: 1 << 30, format: VmImageFormat::Qcow2 };
+        c.disks[0].source = VmDiskSource::Volume {
+            size_bytes: 1 << 30,
+            format: VmImageFormat::Qcow2,
+        };
         c.disks.push(VmDisk {
             id: "disk1".into(),
             bus: VmDiskBus::Sata,
@@ -396,23 +470,62 @@ mod tests {
             port: String::new(),
         }];
         c.autostart.enabled = true;
-        let r = restore_config(&c, "copy", "tank", PoolKind::Zfs, false, || "u".into(), || "52:54:00:00:00:09".into());
-        assert_eq!((r.name.as_str(), r.pool.as_str(), r.uuid.as_str()), ("copy", "tank", "u"));
+        let r = restore_config(
+            &c,
+            "copy",
+            "tank",
+            PoolKind::Zfs,
+            false,
+            || "u".into(),
+            || "52:54:00:00:00:09".into(),
+        );
+        assert_eq!(
+            (r.name.as_str(), r.pool.as_str(), r.uuid.as_str()),
+            ("copy", "tank", "u")
+        );
         assert_eq!(r.disks.len(), 1);
         assert!(
-            matches!(r.disks[0].source, VmDiskSource::Volume { format: VmImageFormat::Raw, .. }),
+            matches!(
+                r.disks[0].source,
+                VmDiskSource::Volume {
+                    format: VmImageFormat::Raw,
+                    ..
+                }
+            ),
             "qcow2 becomes a raw zvol"
         );
         assert!(r.pci.is_empty() && r.usb.is_empty() && !r.autostart.enabled);
         assert_eq!(r.networks[0].mac, "52:54:00:00:00:09");
-        let same = restore_config(&c, "win11", "fast", PoolKind::Btrfs, true, || unreachable!(), || unreachable!());
-        assert!(matches!(same.disks[0].source, VmDiskSource::Volume { format: VmImageFormat::Qcow2, .. }));
+        let same = restore_config(
+            &c,
+            "win11",
+            "fast",
+            PoolKind::Btrfs,
+            true,
+            || unreachable!(),
+            || unreachable!(),
+        );
+        assert!(matches!(
+            same.disks[0].source,
+            VmDiskSource::Volume {
+                format: VmImageFormat::Qcow2,
+                ..
+            }
+        ));
         for restored in [&r, &same] {
             assert_eq!(restored.cdroms.len(), c.cdroms.len());
-            assert!(restored.cdroms.iter().all(|d| d.iso.is_empty() && d.sha256.is_empty() && d.transfer.is_empty()));
+            assert!(
+                restored
+                    .cdroms
+                    .iter()
+                    .all(|d| d.iso.is_empty() && d.sha256.is_empty() && d.transfer.is_empty())
+            );
         }
         assert_eq!(same.uuid, c.uuid);
         assert!(same.pci.is_empty(), "passthrough devices are chosen again");
-        assert!(same.usb.is_empty(), "USB devices are chosen again, also for the same VM");
+        assert!(
+            same.usb.is_empty(),
+            "USB devices are chosen again, also for the same VM"
+        );
     }
 }

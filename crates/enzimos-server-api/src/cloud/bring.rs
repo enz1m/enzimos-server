@@ -461,12 +461,20 @@ mod tests {
         let wanted = json!([{"id":"vm:web","beside":true},{"id":"app:notes"},{"id":"share:Docs"},{"id":"folder:tank/films","beside":true},{"id":"folder:old/x"}]);
         let mut bring = Bring::new(&list, &wanted, &Value::Null, 10).unwrap();
         assert!(Bring::new(&list, &json!([{"id":"share:Other"}]), &Value::Null, 10).is_err());
-        let apps = Bring::new(&list, &json!([{"id":"app:web","agreed":"x"},{"id":"app:tunnel"}]), &Value::Null, 10);
+        let apps = Bring::new(
+            &list,
+            &json!([{"id":"app:web","agreed":"x"},{"id":"app:tunnel"}]),
+            &Value::Null,
+            10,
+        );
         let apps = apps.unwrap().items;
         assert_eq!((&*apps[0].id, &*apps[1].agreed), ("app:tunnel", "x"));
         let next = |bring: &Bring, now| {
             let next = bring.next(now)?;
-            Some((next["item"].as_str()?.to_owned(), next["destination"].clone()))
+            Some((
+                next["item"].as_str()?.to_owned(),
+                next["destination"].clone(),
+            ))
         };
         let docs = Some(("share:Docs".to_owned(), json!("tank/docs")));
         assert_eq!(next(&bring, 10), docs);
@@ -476,14 +484,19 @@ mod tests {
         bring.finish(&films.0, &json!({"error":"There","refused":true}), 10);
         bring.finish("folder:old/x", &json!({"error":"No room","missing":5}), 10);
         assert_eq!(bring.view()["items"][2]["missing"], 5);
-        for (id, place) in [("app:notes", "tank/app-notes"), ("vm:web", "tank/vms/web-2026-01-31")] {
+        for (id, place) in [
+            ("app:notes", "tank/app-notes"),
+            ("vm:web", "tank/vms/web-2026-01-31"),
+        ] {
             assert_eq!(next(&bring, 10), Some((id.to_owned(), json!(place))));
             if id == "app:notes" {
                 bring.finish(id, &json!({"data":{"badCount":1,"needsChoice":true}}), 10);
                 assert!(bring.again(&json!({"item":id}), &mut vec![]).is_ok());
                 assert_eq!(next(&bring, 10).unwrap().0, id);
                 bring.finish(id, &json!({"data":{"badCount":1,"needsChoice":true}}), 10);
-                bring.again(&json!({"item":id,"acceptPartial":true}), &mut vec![]).unwrap();
+                bring
+                    .again(&json!({"item":id,"acceptPartial":true}), &mut vec![])
+                    .unwrap();
                 assert_eq!(bring.next(10).unwrap()["acceptPartial"], true);
                 bring.finish(id, &json!({"data":{"badCount":1}}), 10);
                 continue;
@@ -495,7 +508,12 @@ mod tests {
         bring.finish("share:Docs", &json!({"data":{"files":3,"badCount":1}}), 100);
         assert!(bring.running());
         let mut record = Record::default();
-        bring.again(&json!({"item":"folder:old/x","place":"tank/x"}), &mut record.litter).unwrap();
+        bring
+            .again(
+                &json!({"item":"folder:old/x","place":"tank/x"}),
+                &mut record.litter,
+            )
+            .unwrap();
         let left = record.sweep(100).unwrap();
         assert_eq!(left["left"], json!([["folder:old/x", "old"]]));
         assert!(record.sweep(100).is_none());
@@ -509,8 +527,18 @@ mod tests {
 
         record.bring = Some(bring);
         record.settle();
-        assert!(record.owed.iter().any(|o| o.item == "share:Docs" && o.copy == "a"));
-        assert!(record.owed.iter().any(|o| o.item == "app:notes" && o.copy == "a"));
+        assert!(
+            record
+                .owed
+                .iter()
+                .any(|o| o.item == "share:Docs" && o.copy == "a")
+        );
+        assert!(
+            record
+                .owed
+                .iter()
+                .any(|o| o.item == "app:notes" && o.copy == "a")
+        );
 
         let mut record = Record {
             bring: Some(Bring::new(&list, &wanted, &Value::Null, 10).unwrap()),

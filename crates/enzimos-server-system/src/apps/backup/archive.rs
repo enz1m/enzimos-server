@@ -118,7 +118,10 @@ mod tests {
     use super::*;
     #[test]
     fn encrypted_roundtrip_requires_the_key_and_complete_stream() {
-        let point = Point { config: serde_json::json!({"secret":"not public"}), ..Default::default() };
+        let point = Point {
+            config: serde_json::json!({"secret":"not public"}),
+            ..Default::default()
+        };
         let mut data = vec![];
         let job = Job::default();
         let body = vec![9; BLOCK + 1];
@@ -126,15 +129,28 @@ mod tests {
         assert!(!data.windows(10).any(|s| s == b"not public"));
         assert!(Reader::open(&data[..], &[0; 32]).is_err());
         let mut recovered = vec![];
-        Reader::open(&data[..], &[4; 32]).unwrap().extract(&mut recovered, &job).unwrap();
+        Reader::open(&data[..], &[4; 32])
+            .unwrap()
+            .extract(&mut recovered, &job)
+            .unwrap();
         assert_eq!(body, recovered);
         data.pop();
-        assert!(Reader::open(&data[..], &[4; 32]).unwrap().extract(std::io::sink(), &job).is_err());
+        assert!(
+            Reader::open(&data[..], &[4; 32])
+                .unwrap()
+                .extract(std::io::sink(), &job)
+                .is_err()
+        );
         let mut newer = data.clone();
         newer[7] = b'2';
         let refused = Reader::open(&newer[..], &[4; 32]).err().unwrap();
         assert_eq!(refused.to_string(), NEWER);
         data[200] ^= 1;
-        assert!(Reader::open(&data[..], &[4; 32]).unwrap().extract(std::io::sink(), &job).is_err());
+        assert!(
+            Reader::open(&data[..], &[4; 32])
+                .unwrap()
+                .extract(std::io::sink(), &job)
+                .is_err()
+        );
     }
 }

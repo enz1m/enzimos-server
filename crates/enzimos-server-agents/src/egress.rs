@@ -349,10 +349,19 @@ mod tests {
             [&length[4 - size..], data].concat()
         }
         fn record(extensions: &[Vec<u8>]) -> Vec<u8> {
-            let hello =
-                [vec![3; 34], part(1, &[7; 32]), part(2, &[0x13, 1]), part(1, &[0]), part(2, &extensions.concat())]
-                    .concat();
-            [vec![22, 3, 1], part(2, &[vec![1], part(3, &hello)].concat())].concat()
+            let hello = [
+                vec![3; 34],
+                part(1, &[7; 32]),
+                part(2, &[0x13, 1]),
+                part(1, &[0]),
+                part(2, &extensions.concat()),
+            ]
+            .concat();
+            [
+                vec![22, 3, 1],
+                part(2, &[vec![1], part(3, &hello)].concat()),
+            ]
+            .concat()
         }
         let named = |name: &[u8]| {
             let list = part(2, &[vec![0], part(2, name)].concat());
@@ -364,11 +373,21 @@ mod tests {
 
         let good = record(&[other.clone(), site.clone()]);
         let read = hello(&mut [&good[..], b"more"].concat().as_slice()).unwrap();
-        assert_eq!((greeted(&read, false), read == good), (Some(&b"chatgpt.com"[..]), true));
-        assert_eq!(greeted(&record(&[named(b"example.com")]), false), Some(&b"example.com"[..]));
+        assert_eq!(
+            (greeted(&read, false), read == good),
+            (Some(&b"chatgpt.com"[..]), true)
+        );
+        assert_eq!(
+            greeted(&record(&[named(b"example.com")]), false),
+            Some(&b"example.com"[..])
+        );
         let placeholder = record(&[site.clone(), hidden.clone()]);
         assert_eq!(greeted(&placeholder, true), Some(&b"chatgpt.com"[..]));
-        for refused in [record(&[other]), record(&[site.clone(), hidden]), record(&[site.clone(), site])] {
+        for refused in [
+            record(&[other]),
+            record(&[site.clone(), hidden]),
+            record(&[site.clone(), site]),
+        ] {
             assert_eq!(greeted(&refused, false), None);
         }
         for end in 0..good.len() {
@@ -409,9 +428,14 @@ mod tests {
         }
         assert_eq!(wanted("CONNECT chatgpt.com:443 HTTP/1.1\r\n", names), None);
 
-        let own = [("93.184.216.0".parse().unwrap(), 24), ("2a00:1:2:3::".parse().unwrap(), 64)];
+        let own = [
+            ("93.184.216.0".parse().unwrap(), 24),
+            ("2a00:1:2:3::".parse().unwrap(), 64),
+        ];
         let may = |ip: &str| allowed(ip.parse().unwrap(), &own);
-        assert!(may("1.1.1.1") && may("172.64.0.1") && may("2606:4700::1111") && may("2a00:1:2:4::1"));
+        assert!(
+            may("1.1.1.1") && may("172.64.0.1") && may("2606:4700::1111") && may("2a00:1:2:4::1")
+        );
         for refused in [
             "0.0.0.0",
             "10.0.0.1",

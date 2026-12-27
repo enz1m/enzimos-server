@@ -41,8 +41,12 @@ impl Server {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let dir = tempfile::tempdir().unwrap();
         let pki = Arc::new(Pki::new(dir.path().join("tls")));
-        let identity = Identity { hostname: "demo1".into(), addresses: vec![] };
-        pki.ensure_current(&identity, time::OffsetDateTime::now_utc()).unwrap();
+        let identity = Identity {
+            hostname: "demo1".into(),
+            addresses: vec![],
+        };
+        pki.ensure_current(&identity, time::OffsetDateTime::now_utc())
+            .unwrap();
         let https = enzimos_server_api::serve::https_config(&pki, &identity).unwrap();
         let system = Arc::new(FixedSystem::default());
         system.set("vpn-forget-device", json!({"removed":1}));
@@ -60,7 +64,11 @@ impl Server {
         let backups = dir.path().join("backups");
         std::fs::create_dir_all(&backups).unwrap();
         std::fs::write(backups.join(enzimos_server_api::restic::MARKER), "").unwrap();
-        let state = AppState::for_tests(None).0.with_pki(pki.clone()).with_system(system.clone()).with_backups(backups);
+        let state = AppState::for_tests(None)
+            .0
+            .with_pki(pki.clone())
+            .with_system(system.clone())
+            .with_backups(backups);
         let state = match ai {
             Some(socket) => state.with_ai(socket),
             None => state,
@@ -81,15 +89,34 @@ impl Server {
         ));
         let certificates = https.certificates.clone();
         let served = state.clone();
-        tokio::spawn(enzimos_server_api::serve::serve(listener, https.browser, router(state), std::future::pending()));
-        let mut server =
-            Self { addr, pki, dir, cookie: String::new(), csrf: String::new(), system, state: served, certificates };
+        tokio::spawn(enzimos_server_api::serve::serve(
+            listener,
+            https.browser,
+            router(state),
+            std::future::pending(),
+        ));
+        let mut server = Self {
+            addr,
+            pki,
+            dir,
+            cookie: String::new(),
+            csrf: String::new(),
+            system,
+            state: served,
+            certificates,
+        };
         server.set_up().await;
         server
     }
 
     pub fn client(&self) -> Client {
-        Client::pinned("localhost", self.addr.port(), &self.pki.ca_pem().unwrap(), None).unwrap()
+        Client::pinned(
+            "localhost",
+            self.addr.port(),
+            &self.pki.ca_pem().unwrap(),
+            None,
+        )
+        .unwrap()
     }
 
     /// Creates the administrator `anna` and keeps her session.
@@ -117,8 +144,16 @@ impl Server {
 
     pub async fn admin(&self, method: &str, path: &str, body: Option<Value>) -> Value {
         let (status, bytes) = self.admin_raw(method, path, body).await;
-        assert!(status < 300, "{method} {path}: {status} {}", String::from_utf8_lossy(&bytes));
-        if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap() }
+        assert!(
+            status < 300,
+            "{method} {path}: {status} {}",
+            String::from_utf8_lossy(&bytes)
+        );
+        if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        }
     }
 
     pub async fn admin_raw(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Vec<u8>) {
@@ -126,20 +161,28 @@ impl Server {
         let tcp = tokio::net::TcpStream::connect(self.addr).await.unwrap();
         let mut roots = rustls::RootCertStore::empty();
         roots
-            .add(rustls::pki_types::pem::PemObject::from_pem_slice(self.pki.ca_pem().unwrap().as_bytes()).unwrap())
+            .add(
+                rustls::pki_types::pem::PemObject::from_pem_slice(
+                    self.pki.ca_pem().unwrap().as_bytes(),
+                )
+                .unwrap(),
+            )
             .unwrap();
-        let config =
-            rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
         let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
             .connect("localhost".try_into().unwrap(), tcp)
             .await
             .unwrap();
         let (mut sender, conn) =
-            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tls)).await.unwrap();
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tls))
+                .await
+                .unwrap();
         tokio::spawn(conn);
         let request = hyper::Request::builder()
             .method(method)
@@ -148,15 +191,27 @@ impl Server {
             .header("cookie", &self.cookie)
             .header("x-csrf-token", &self.csrf)
             .header("content-type", "application/json")
-            .body(http_body_util::Full::new(bytes::Bytes::from(body.map(|b| b.to_string()).unwrap_or_default())))
+            .body(http_body_util::Full::new(bytes::Bytes::from(
+                body.map(|b| b.to_string()).unwrap_or_default(),
+            )))
             .unwrap();
         let response = sender.send_request(request).await.unwrap();
         let status = response.status().as_u16();
-        (status, response.into_body().collect().await.unwrap().to_bytes().to_vec())
+        (
+            status,
+            response
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
     }
 
     pub async fn pending_code(&self) -> (String, String) {
-        let list: DeviceList = serde_json::from_value(self.admin("GET", "/api/v1/devices", None).await).unwrap();
+        let list: DeviceList =
+            serde_json::from_value(self.admin("GET", "/api/v1/devices", None).await).unwrap();
         let p = list.pending.first().expect("a code is showing");
         (p.id.clone(), p.code.clone())
     }

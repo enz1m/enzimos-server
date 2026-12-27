@@ -290,8 +290,11 @@ mod tests {
         let xml = "<domain id='3'><uuid>abc</uuid><devices><channel type='pty'><source path='/dev/pts/9'/></channel><serial type='pty'><source path='/dev/pts/7'/><target port='0'/></serial></devices></domain>";
         assert_eq!(serial_device(xml, "abc"), Some((3, "/dev/pts/7".into())));
         assert!(serial_device(xml, "other").is_none());
-        for bad in [xml.replace(" id='3'", ""), xml.replace("port='0'", "port='1'"), xml.replace("pts/7", "pts/../tty")]
-        {
+        for bad in [
+            xml.replace(" id='3'", ""),
+            xml.replace("port='0'", "port='1'"),
+            xml.replace("pts/7", "pts/../tty"),
+        ] {
             assert!(serial_device(&bad, "abc").is_none());
         }
     }
@@ -299,6 +302,9 @@ mod tests {
     #[test]
     fn raw_screens_are_private() {
         let dir = capture_dir().unwrap();
-        assert_eq!(dir.path().metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            dir.path().metadata().unwrap().permissions().mode() & 0o777,
+            0o700
+        );
     }
 }

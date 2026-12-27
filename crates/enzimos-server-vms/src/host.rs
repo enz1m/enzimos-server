@@ -824,10 +824,22 @@ mod tests {
         let dir = tree();
         let root = dir.path();
         std::fs::create_dir_all(root.join("sys/class/net/eno9")).unwrap();
-        std::os::unix::fs::symlink("../../../devices/missing", root.join("sys/class/net/eno9/device")).unwrap();
-        let uses = HostUses { system_disks: vec![], used_disks: vec![], uplinks: vec!["eno9".into()] };
+        std::os::unix::fs::symlink(
+            "../../../devices/missing",
+            root.join("sys/class/net/eno9/device"),
+        )
+        .unwrap();
+        let uses = HostUses {
+            system_disks: vec![],
+            used_disks: vec![],
+            uplinks: vec!["eno9".into()],
+        };
         assert!(pci_devices(root, &uses, &PciNames::load(root)).is_err());
-        let uses = HostUses { system_disks: vec![], used_disks: vec![], uplinks: vec!["lo".into()] };
+        let uses = HostUses {
+            system_disks: vec![],
+            used_disks: vec![],
+            uplinks: vec!["lo".into()],
+        };
         assert!(pci_devices(root, &uses, &PciNames::load(root)).is_ok());
         {
             let dir = tree();
@@ -850,44 +862,92 @@ mod tests {
 
     fn pci_devices_know_what_the_host_needs() {
         let dir = tree();
-        let uses = HostUses { system_disks: vec!["nvme0n1".into()], used_disks: vec![], uplinks: vec!["br0".into()] };
+        let uses = HostUses {
+            system_disks: vec!["nvme0n1".into()],
+            used_disks: vec![],
+            uplinks: vec!["br0".into()],
+        };
         let names = PciNames::load(dir.path());
         let devices = pci_devices(dir.path(), &uses, &names).unwrap();
         let get = |a: &str| devices.iter().find(|d| d.address == a).unwrap();
-        assert_eq!(get("0000:02:00.0").name, "GA106 [GeForce RTX 3060 Lite Hash Rate]");
+        assert_eq!(
+            get("0000:02:00.0").name,
+            "GA106 [GeForce RTX 3060 Lite Hash Rate]"
+        );
         assert_eq!(get("0000:02:00.0").vendor, "NVIDIA Corporation");
         assert_eq!(get("0000:02:00.0").kind, PciKind::Gpu);
         assert_eq!(get("0000:02:00.1").kind, PciKind::Audio);
         assert_eq!(get("0000:02:00.0").iommu_group, Some(12));
         assert_eq!(get("0000:02:00.0").host_use, None);
-        assert!(get("0000:01:00.0").host_use.as_deref().unwrap().contains("system disk"));
-        assert!(get("0000:03:00.0").host_use.as_deref().unwrap().contains("network"));
-        assert!(get("0000:00:02.0").host_use.as_deref().unwrap().contains("screen"));
+        assert!(
+            get("0000:01:00.0")
+                .host_use
+                .as_deref()
+                .unwrap()
+                .contains("system disk")
+        );
+        assert!(
+            get("0000:03:00.0")
+                .host_use
+                .as_deref()
+                .unwrap()
+                .contains("network")
+        );
+        assert!(
+            get("0000:00:02.0")
+                .host_use
+                .as_deref()
+                .unwrap()
+                .contains("screen")
+        );
         assert_eq!(get("0000:00:1c.0").host_use, None, "bridges are shared");
         assert_eq!(get("0000:05:00.0").kind, PciKind::Usb);
-        assert_eq!(get("0000:04:00.0").name, "1b21:1166", "unknown names fall back to ids");
+        assert_eq!(
+            get("0000:04:00.0").name,
+            "1b21:1166",
+            "unknown names fall back to ids"
+        );
     }
 
     #[test]
     fn usb_drives_are_recognised_and_bridges_expand_to_their_ports() {
         let dir = tree();
         let root = dir.path();
-        std::fs::create_dir_all(root.join("sys/bus/usb/devices/1-4/1-4:1.0/host6/target6:0:0/6:0:0:0")).unwrap();
-        fixture::link(root, "sys/block/sdb/device", "../../bus/usb/devices/1-4/1-4:1.0/host6/target6:0:0/6:0:0:0");
+        std::fs::create_dir_all(
+            root.join("sys/bus/usb/devices/1-4/1-4:1.0/host6/target6:0:0/6:0:0:0"),
+        )
+        .unwrap();
+        fixture::link(
+            root,
+            "sys/block/sdb/device",
+            "../../bus/usb/devices/1-4/1-4:1.0/host6/target6:0:0/6:0:0:0",
+        );
         assert_eq!(usb_disks(root, "1-4").unwrap(), ["sdb"]);
         assert!(usb_disks(root, "1-1").unwrap().is_empty());
         fixture::link(root, "sys/block/sdc/device", "../../devices/gone");
         assert!(usb_disks(root, "1-4").is_err());
         assert!(disk_controllers(root, "sdc").is_err());
-        std::fs::create_dir_all(root.join("sys/bus/usb/devices/2-1/2-1:1.0/net/enx001122")).unwrap();
+        std::fs::create_dir_all(root.join("sys/bus/usb/devices/2-1/2-1:1.0/net/enx001122"))
+            .unwrap();
         std::fs::create_dir_all(root.join("sys/class/net/enx001122")).unwrap();
-        fixture::link(root, "sys/class/net/enx001122/device", "../../../bus/usb/devices/2-1/2-1:1.0");
+        fixture::link(
+            root,
+            "sys/class/net/enx001122/device",
+            "../../../bus/usb/devices/2-1/2-1:1.0",
+        );
         assert_eq!(usb_interfaces(root, "2-1"), ["enx001122"]);
         assert!(usb_interfaces(root, "1-4").is_empty());
         std::fs::create_dir_all(root.join("sys/class/net/enx999")).unwrap();
-        std::os::unix::fs::symlink("../../../devices/gone", root.join("sys/class/net/enx999/device")).unwrap();
+        std::os::unix::fs::symlink(
+            "../../../devices/gone",
+            root.join("sys/class/net/enx999/device"),
+        )
+        .unwrap();
         assert!(usb_interfaces(root, "1-4").contains(&"enx999".to_owned()));
         let lower = lower_devices(root, "br0");
-        assert!(lower.contains(&"br0".to_owned()) && lower.contains(&"enp3s0".to_owned()), "{lower:?}");
+        assert!(
+            lower.contains(&"br0".to_owned()) && lower.contains(&"enp3s0".to_owned()),
+            "{lower:?}"
+        );
     }
 }

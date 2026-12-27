@@ -407,7 +407,8 @@ mod tests {
             .unwrap();
         let response = crate::router(state.clone()).oneshot(request).await.unwrap();
         let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-        serde_json::from_slice(&bytes).unwrap_or_else(|_| panic!("{path}: {}", String::from_utf8_lossy(&bytes)))
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| panic!("{path}: {}", String::from_utf8_lossy(&bytes)))
     }
 
     async fn sign_in(state: &AppState, password: &str) -> Value {
@@ -452,9 +453,15 @@ mod tests {
         assert_eq!(sign_in(&state, old).await["status"], "totpRequired");
         let own = |password: &str| json!({"pendingToken": chosen["pendingToken"], "newPassword": password});
         let path = "/auth/login/new-password";
-        assert_eq!(post(&state, path, own("short")).await["code"], "password-too-short");
+        assert_eq!(
+            post(&state, path, own("short")).await["code"],
+            "password-too-short"
+        );
         assert_eq!(post(&state, path, own(new)).await["status"], "signedIn");
-        assert_eq!(post(&state, path, own(new)).await["code"], "sign-in-expired");
+        assert_eq!(
+            post(&state, path, own(new)).await["code"],
+            "sign-in-expired"
+        );
         assert_eq!(sign_in(&state, old).await["code"], "wrong-credentials");
         assert_eq!(sign_in(&state, new).await["status"], "signedIn");
         a_way_back_that_was_turned_off_makes_no_password().await;
@@ -468,7 +475,8 @@ mod tests {
         post(&state, "/setup", setup).await;
         let open = make(&state, false).await;
         let account = state.store.run(|c| store::account_by_id(c, 1)).await;
-        let session = |c: &mut rusqlite::Connection| store::insert_session(c, &[0; 32], 1, "", 0, "");
+        let session =
+            |c: &mut rusqlite::Connection| store::insert_session(c, &[0; 32], 1, "", 0, "");
         state.store.run(session).await.unwrap();
         let admin = || {
             LocalAdmin(SignedIn {
@@ -479,8 +487,16 @@ mod tests {
             })
         };
         let switch_to = |enabled, password: &str| {
-            let request = WayBackSwitch { enabled, password: password.into() };
-            switch(State(state.clone()), admin(), Client("test".into()), Json(request))
+            let request = WayBackSwitch {
+                enabled,
+                password: password.into(),
+            };
+            switch(
+                State(state.clone()),
+                admin(),
+                Client("test".into()),
+                Json(request),
+            )
         };
         assert!(switch_to(false, "wrong").await.is_err());
         switch_to(false, password).await.unwrap();

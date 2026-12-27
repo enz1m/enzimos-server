@@ -1077,9 +1077,18 @@ mod tests {
     }
 
     fn vms_with_devices_wait_for_the_hosts_network() {
-        let mut c =
-            enzimos_server_vms::presets::preset(enzimos_server_protocol::VmOs::Linux, "win11", "tank", "x.iso", &[]);
-        assert_eq!(held_for_network(&c, false), None, "no devices, nothing to wait for");
+        let mut c = enzimos_server_vms::presets::preset(
+            enzimos_server_protocol::VmOs::Linux,
+            "win11",
+            "tank",
+            "x.iso",
+            &[],
+        );
+        assert_eq!(
+            held_for_network(&c, false),
+            None,
+            "no devices, nothing to wait for"
+        );
         c.usb.push(enzimos_server_protocol::VmUsb {
             vendor_id: "0bda".into(),
             product_id: "8153".into(),
@@ -1110,33 +1119,60 @@ mod tests {
             Err(Refusal("vm-backup-failed", "disk full".into()))
         });
         assert!(failed.is_err());
-        assert_eq!(std::fs::read(format!("{dir}/manifest.json")).unwrap(), b"complete");
+        assert_eq!(
+            std::fs::read(format!("{dir}/manifest.json")).unwrap(),
+            b"complete"
+        );
         let taken = write_backup(&dir, |stage| {
             std::fs::write(format!("{stage}/manifest.json"), b"newer").unwrap();
             Ok(())
         });
         assert_eq!(taken.unwrap_err().0, "name-taken");
-        assert_eq!(std::fs::read(format!("{dir}/manifest.json")).unwrap(), b"complete");
-        let left: Vec<_> = std::fs::read_dir(root.path().join("win11")).unwrap().collect();
+        assert_eq!(
+            std::fs::read(format!("{dir}/manifest.json")).unwrap(),
+            b"complete"
+        );
+        let left: Vec<_> = std::fs::read_dir(root.path().join("win11"))
+            .unwrap()
+            .collect();
         assert_eq!(left.len(), 1, "staging directories are removed");
         std::fs::create_dir(root.path().join("win11/Stage-0123456789ab")).unwrap();
         remove_partial(root.path());
         let left = std::fs::read_dir(root.path().join("win11")).unwrap();
         assert_eq!(left.count(), 1);
         assert!(Path::new(&dir).exists());
-        let fresh = root.path().join("win11/20261218-101501").to_string_lossy().into_owned();
+        let fresh = root
+            .path()
+            .join("win11/20261218-101501")
+            .to_string_lossy()
+            .into_owned();
         write_backup(&fresh, |stage| {
             std::fs::write(format!("{stage}/manifest.json"), b"new").unwrap();
             Ok(())
         })
         .unwrap();
-        assert_eq!(std::fs::read(format!("{fresh}/manifest.json")).unwrap(), b"new");
+        assert_eq!(
+            std::fs::read(format!("{fresh}/manifest.json")).unwrap(),
+            b"new"
+        );
     }
 
     fn manifests_round_trip_and_hash() {
         let dir = tempfile::tempdir().unwrap();
-        let config = enzimos_server_vms::presets::preset(enzimos_server_protocol::VmOs::Linux, "deb", "tank", "", &[]);
-        let m = Manifest { schema: 1, config, files: vec![], created_at: 1, scheduled: true };
+        let config = enzimos_server_vms::presets::preset(
+            enzimos_server_protocol::VmOs::Linux,
+            "deb",
+            "tank",
+            "",
+            &[],
+        );
+        let m = Manifest {
+            schema: 1,
+            config,
+            files: vec![],
+            created_at: 1,
+            scheduled: true,
+        };
         // A backup from before the mark existed, and one of an earlier VM of
         // the same name, are not the schedule's to remove.
         let mut old = serde_json::to_value(&m).unwrap();
@@ -1145,8 +1181,18 @@ mod tests {
         let mut vm = m.config.clone();
         vm.uuid = "a".into();
         assert!(!is_of(&m, &vm));
-        std::fs::write(dir.path().join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
-        assert_eq!(read_manifest(dir.path().to_str().unwrap()).unwrap().config.name, "deb");
+        std::fs::write(
+            dir.path().join("manifest.json"),
+            serde_json::to_vec(&m).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            read_manifest(dir.path().to_str().unwrap())
+                .unwrap()
+                .config
+                .name,
+            "deb"
+        );
         assert!(read_manifest("/nonexistent").is_none());
         std::fs::write(dir.path().join("x"), b"abc").unwrap();
         assert_eq!(
@@ -1159,19 +1205,34 @@ mod tests {
     fn backup_manifests_match_the_snapshot_and_digest() {
         let dir = tempfile::tempdir().unwrap();
         let paths = VmPaths::new(PoolKind::Btrfs, "tank", "deb");
-        let mut config =
-            enzimos_server_vms::presets::preset(enzimos_server_protocol::VmOs::Linux, "deb", "tank", "", &[]);
+        let mut config = enzimos_server_vms::presets::preset(
+            enzimos_server_protocol::VmOs::Linux,
+            "deb",
+            "tank",
+            "",
+            &[],
+        );
         config.disks.push(enzimos_server_protocol::VmDisk {
             id: "disk1".into(),
             bus: enzimos_server_protocol::VmDiskBus::Virtio,
-            source: VmDiskSource::Volume { size_bytes: 1 << 30, format: VmImageFormat::Raw },
+            source: VmDiskSource::Volume {
+                size_bytes: 1 << 30,
+                format: VmImageFormat::Raw,
+            },
         });
         let snap = dir.path().join("snap");
         std::fs::create_dir_all(&snap).unwrap();
         std::fs::write(snap.join("vm.json"), serde_json::to_vec(&config).unwrap()).unwrap();
         let read = config_in(snap.to_str().unwrap(), "deb").unwrap();
-        assert_eq!(backup::expected_files(&read).len(), 4, "vm.json, nvram, disk0 and disk1");
-        assert!(config_in(snap.to_str().unwrap(), "other").is_err(), "a snapshot of another VM");
+        assert_eq!(
+            backup::expected_files(&read).len(),
+            4,
+            "vm.json, nvram, disk0 and disk1"
+        );
+        assert!(
+            config_in(snap.to_str().unwrap(), "other").is_err(),
+            "a snapshot of another VM"
+        );
         assert!(snapshot_config(&paths, "vm-missing").is_err());
         manifests_round_trip_and_hash();
     }

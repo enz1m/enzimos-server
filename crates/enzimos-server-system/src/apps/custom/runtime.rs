@@ -193,7 +193,9 @@ pub(super) fn remove(r: &Record, db: &State, delete: bool) -> Result<()> {
             .apps
             .values()
             .any(|other| other.plan.id != r.plan.id && other.network_id.as_ref() == Some(net))
-        && engine(&["network", "ls", "--no-trunc", "-q"])?.lines().any(|id| id == net)
+        && engine(&["network", "ls", "--no-trunc", "-q"])?
+            .lines()
+            .any(|id| id == net)
     {
         lan::ensure(r.plan.parent.as_ref().ok_or("No parent")?, Some(net))?;
         engine(&["network", "rm", net])?;
@@ -819,8 +821,21 @@ mod tests {
 
     #[test]
     fn only_reviewed_root_services_have_capabilities() {
-        let root = json!(["CAP_SETUID", "CAP_CHOWN", "CAP_FOWNER", "CAP_SETGID", "CAP_DAC_OVERRIDE"]);
-        let more = json!(["CHOWN", "DAC_OVERRIDE", "FOWNER", "MKNOD", "SETGID", "SETUID"]);
+        let root = json!([
+            "CAP_SETUID",
+            "CAP_CHOWN",
+            "CAP_FOWNER",
+            "CAP_SETGID",
+            "CAP_DAC_OVERRIDE"
+        ]);
+        let more = json!([
+            "CHOWN",
+            "DAC_OVERRIDE",
+            "FOWNER",
+            "MKNOD",
+            "SETGID",
+            "SETUID"
+        ]);
         assert!(capabilities_match(&root, true));
         assert!(capabilities_match(&Value::Null, false));
         assert!(!capabilities_match(&root, false));
@@ -862,7 +877,10 @@ mod tests {
             });
             started.recv().unwrap();
             let disable = File::open(root.path()).unwrap();
-            assert!(matches!(disable.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+            assert!(matches!(
+                disable.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
             ack.send(()).unwrap();
             disable.lock().unwrap();
             assert!(!super::grant(true, true, false, "4", 5));

@@ -154,7 +154,8 @@ pub(super) fn bridge_rule(wanted: bool) -> Result<(), Refusal> {
 mod tests {
     #[test]
     fn stopped_vm_still_owns_its_bridge() {
-        let vm = serde_json::json!({"networks":[{"mode":{"kind":"bridge","bridge":"enzimos-lan"}}]});
+        let vm =
+            serde_json::json!({"networks":[{"mode":{"kind":"bridge","bridge":"enzimos-lan"}}]});
         assert!(super::references(&vm, "enzimos-lan").unwrap());
         assert!(!super::references(&vm, "bond0").unwrap());
     }

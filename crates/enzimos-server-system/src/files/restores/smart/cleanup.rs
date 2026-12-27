@@ -363,7 +363,8 @@ mod tests {
                     if folder {
                         mkdir_mode(&parent, &temp, 0o770).unwrap();
                     } else {
-                        File::create_new(dest.path().join(&record.temp).join("item").join(temp)).unwrap();
+                        File::create_new(dest.path().join(&record.temp).join("item").join(temp))
+                            .unwrap();
                     }
                     log.write_all(br#"{"Created":"#).unwrap();
                 }
@@ -393,7 +394,11 @@ mod tests {
                 foreign.push("keep");
             }
             fs::write(&foreign, b"preserve").unwrap();
-            assert!(record.batch(&live, &entries(&path).unwrap(), &|_| Ok(())).is_err());
+            assert!(
+                record
+                    .batch(&live, &entries(&path).unwrap(), &|_| Ok(()))
+                    .is_err()
+            );
             assert_eq!(fs::read(foreign).unwrap(), b"preserve");
         }
     }
@@ -458,12 +463,20 @@ mod tests {
         fs::rename(&stage, &other).unwrap();
         mkdir_mode(&live, &item.tree.temp, 0o700).unwrap();
         fs::write(stage.join("keep"), b"safe").unwrap();
-        assert!(record.batch(&live, &Entries::default(), &|_| panic!()).is_err());
+        assert!(
+            record
+                .batch(&live, &Entries::default(), &|_| panic!())
+                .is_err()
+        );
         assert_eq!(fs::read(stage.join("keep")).unwrap(), b"safe");
         fs::rename(&stage, dest.path().join("keep")).unwrap();
         fs::rename(&other, &stage).unwrap();
         std::os::unix::fs::symlink(dest.path().join("keep"), stage.join("link")).unwrap();
-        assert!(record.batch(&live, &Entries::default(), &|_| panic!()).is_err());
+        assert!(
+            record
+                .batch(&live, &Entries::default(), &|_| panic!())
+                .is_err()
+        );
         assert_eq!(fs::read(dest.path().join("keep/keep")).unwrap(), b"safe");
         moved_in_data_and_unadmitted_entries_survive_rollback();
     }

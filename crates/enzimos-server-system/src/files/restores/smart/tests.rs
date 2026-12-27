@@ -10,7 +10,10 @@ pub(super) fn directory() -> (tempfile::TempDir, OwnedFd) {
 pub(super) fn begin(path: &str, live: &OwnedFd, snapshot: &OwnedFd, job: &Job) -> Item {
     let mut item = Item::new(path, live, snapshot).unwrap();
     item.tree.log = Some(tempfile::tempfile().unwrap());
-    assert!(matches!(item.step(live, job).unwrap(), Progress::Created(_)));
+    assert!(matches!(
+        item.step(live, job).unwrap(),
+        Progress::Created(_)
+    ));
     item
 }
 
@@ -23,12 +26,16 @@ fn file_publication_requires_log_sync_and_no_collision() {
     let job = Job::default();
     let mut item = begin("video.mp4", &live, &snapshot, &job);
     for bytes in [MAX_PAYLOAD, 2 * MAX_PAYLOAD, data.len()] {
-        assert!(matches!(item.step(&live, &job).unwrap(), Progress::More(ready) if ready == item.ready));
+        assert!(
+            matches!(item.step(&live, &job).unwrap(), Progress::More(ready) if ready == item.ready)
+        );
         assert_eq!(job.bytes.load(Relaxed), bytes as u64);
         assert!(!dest.path().join("video.mp4").exists());
     }
     fs::write(dest.path().join("video.mp4"), b"new").unwrap();
-    let Progress::Published(path) = item.step(&live, &job).unwrap() else { panic!() };
+    let Progress::Published(path) = item.step(&live, &job).unwrap() else {
+        panic!()
+    };
     assert_eq!(path, "video (2).mp4");
     assert_eq!(fs::read(dest.path().join(path)).unwrap(), data);
     assert_eq!(fs::read(dest.path().join("video.mp4")).unwrap(), b"new");
@@ -64,7 +71,9 @@ fn album_spans_metadata_and_payload_budgets_and_appears_together() {
     while !item.ready {
         let before = job.bytes.load(Relaxed);
         let entries = job.entries.load(Relaxed);
-        assert!(matches!(item.step(&live, &job).unwrap(), Progress::More(ready) if ready == item.ready));
+        assert!(
+            matches!(item.step(&live, &job).unwrap(), Progress::More(ready) if ready == item.ready)
+        );
         assert!(job.bytes.load(Relaxed) - before <= MAX_PAYLOAD as u64);
         assert!(job.entries.load(Relaxed) - entries <= BATCH as u64);
         assert!(!dest.path().join("photos").exists());
@@ -72,14 +81,20 @@ fn album_spans_metadata_and_payload_budgets_and_appears_together() {
         assert!(turns < 100);
     }
     assert!((2..=8).contains(&turns));
-    assert!(matches!(item.step(&live, &job).unwrap(), Progress::Published(_)));
+    assert!(matches!(
+        item.step(&live, &job).unwrap(),
+        Progress::Published(_)
+    ));
     let restored = dest.path().join("photos");
     assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 1);
     assert_eq!(fs::read_dir(&restored).unwrap().count(), 67);
     assert!(restored.join("empty").is_dir());
     assert_eq!(fs::metadata(restored.join("blank")).unwrap().len(), 0);
     for i in 0..65 {
-        assert_eq!(fs::read(restored.join(i.to_string())).unwrap(), vec![i; 150_000]);
+        assert_eq!(
+            fs::read(restored.join(i.to_string())).unwrap(),
+            vec![i; 150_000]
+        );
     }
 }
 

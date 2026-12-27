@@ -23,7 +23,10 @@ pub enum Error {
     Unreachable(String),
     /// TLS failed, for example a certificate that does not match the pinned CA.
     Tls(String),
-    Refused { status: u16, code: String },
+    Refused {
+        status: u16,
+        code: String,
+    },
     CodeMismatch,
     Protocol(String),
     /// The server's link version is older than this program supports.

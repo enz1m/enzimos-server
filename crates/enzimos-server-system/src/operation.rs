@@ -528,21 +528,45 @@ mod tests {
     ];
 
     fn name(state: State) -> String {
-        serde_json::to_value(state).unwrap().as_str().unwrap().to_owned()
+        serde_json::to_value(state)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_owned()
     }
 
     #[test]
     fn review_and_digest_rules_match_operation_transitions() {
-        let ours: Vec<(String, String)> = TRANSITIONS.iter().map(|&(a, b)| (name(a), name(b))).collect();
-        let theirs: Vec<(String, String)> =
-            SYSTEM1_TRANSITIONS.iter().map(|&(a, b)| (a.to_owned(), b.to_owned())).collect();
+        let ours: Vec<(String, String)> = TRANSITIONS
+            .iter()
+            .map(|&(a, b)| (name(a), name(b)))
+            .collect();
+        let theirs: Vec<(String, String)> = SYSTEM1_TRANSITIONS
+            .iter()
+            .map(|&(a, b)| (a.to_owned(), b.to_owned()))
+            .collect();
         for pair in &theirs {
-            assert!(ours.contains(pair), "System1 allows {pair:?} and ServerSystem1 does not");
+            assert!(
+                ours.contains(pair),
+                "System1 allows {pair:?} and ServerSystem1 does not"
+            );
         }
         let extra: Vec<_> = ours.iter().filter(|p| !theirs.contains(p)).collect();
-        assert_eq!(extra, [&("running".to_owned(), "failed".to_owned())], "only the documented addition");
-        for terminal in [State::Completed, State::Failed, State::Cancelled, State::Uncertain] {
-            assert!(TRANSITIONS.iter().all(|&(from, _)| from != terminal), "{terminal:?}");
+        assert_eq!(
+            extra,
+            [&("running".to_owned(), "failed".to_owned())],
+            "only the documented addition"
+        );
+        for terminal in [
+            State::Completed,
+            State::Failed,
+            State::Cancelled,
+            State::Uncertain,
+        ] {
+            assert!(
+                TRANSITIONS.iter().all(|&(from, _)| from != terminal),
+                "{terminal:?}"
+            );
         }
         review_rules_match_system1();
         {
@@ -557,15 +581,28 @@ mod tests {
     fn review_rules_match_system1() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(dir.path(), 0).unwrap();
-        let first = store.plan(ID, "noop", "anna", json!({"disk": "A"}), 0).unwrap();
-        let again = store.plan(ID, "noop", "anna", json!({"disk": "B"}), 1).unwrap();
+        let first = store
+            .plan(ID, "noop", "anna", json!({"disk": "A"}), 0)
+            .unwrap();
+        let again = store
+            .plan(ID, "noop", "anna", json!({"disk": "B"}), 1)
+            .unwrap();
         assert_eq!(again.plan_sha256, first.plan_sha256);
-        assert_eq!(store.submit(ID, &plan_digest(&json!({"disk": "B"})), 2).unwrap_err().0, "plan-changed");
+        assert_eq!(
+            store
+                .submit(ID, &plan_digest(&json!({"disk": "B"})), 2)
+                .unwrap_err()
+                .0,
+            "plan-changed"
+        );
         store.submit(ID, &first.plan_sha256, 2).unwrap();
         store.start(ID, 3).unwrap();
         drop(store);
         let mut store = Store::open(dir.path(), 4).unwrap();
-        assert_eq!(store.submit(ID, &first.plan_sha256, 5).unwrap_err().0, "operation-uncertain");
+        assert_eq!(
+            store.submit(ID, &first.plan_sha256, 5).unwrap_err().0,
+            "operation-uncertain"
+        );
         assert_eq!(store.start(ID, 5).unwrap_err().0, "transition-refused");
     }
 
@@ -579,15 +616,34 @@ mod tests {
             planned,
             "a repeated id returns the first plan"
         );
-        assert_eq!(store.plan(ID, "other", "anna", json!({}), 11).unwrap_err().0, "request-id-reused");
-        assert_eq!(store.submit(ID, "0".repeat(64).as_str(), 12).unwrap_err().0, "plan-changed");
+        assert_eq!(
+            store
+                .plan(ID, "other", "anna", json!({}), 11)
+                .unwrap_err()
+                .0,
+            "request-id-reused"
+        );
+        assert_eq!(
+            store.submit(ID, "0".repeat(64).as_str(), 12).unwrap_err().0,
+            "plan-changed"
+        );
         let queued = store.submit(ID, &planned.plan_sha256, 12).unwrap();
         assert_eq!(queued.state, State::Queued);
-        assert_eq!(store.submit(ID, &planned.plan_sha256, 13).unwrap().state, State::Queued);
+        assert_eq!(
+            store.submit(ID, &planned.plan_sha256, 13).unwrap().state,
+            State::Queued
+        );
 
         let reopened = Store::open(dir.path(), 20).unwrap();
-        assert_eq!(reopened.queued(), vec![ID.to_owned()], "queued work resumes after a restart");
-        let mode = std::fs::metadata(dir.path().join(format!("{ID}.json"))).unwrap().permissions().mode();
+        assert_eq!(
+            reopened.queued(),
+            vec![ID.to_owned()],
+            "queued work resumes after a restart"
+        );
+        let mode = std::fs::metadata(dir.path().join(format!("{ID}.json")))
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o600);
     }
 
@@ -602,9 +658,15 @@ mod tests {
 
         let mut store = Store::open(dir.path(), 100).unwrap();
         let record = store.get(ID).unwrap().clone();
-        assert_eq!((record.state, record.error.as_deref()), (State::Uncertain, Some("interrupted")));
+        assert_eq!(
+            (record.state, record.error.as_deref()),
+            (State::Uncertain, Some("interrupted"))
+        );
         assert!(store.queued().is_empty());
-        assert_eq!(store.submit(ID, &planned.plan_sha256, 101).unwrap_err().0, "operation-uncertain");
+        assert_eq!(
+            store.submit(ID, &planned.plan_sha256, 101).unwrap_err().0,
+            "operation-uncertain"
+        );
         assert_eq!(store.cancel(ID, 101).unwrap().state, State::Uncertain);
         interrupted_work_stays_uncertain_until_the_record_can_be_written();
     }
@@ -621,8 +683,11 @@ mod tests {
         assert_eq!(store.get(ID).unwrap().state, State::Uncertain);
         assert!(!store.busy());
         std::fs::remove_dir(tmp).unwrap();
-        store.plan("a".repeat(32).as_str(), "noop", "anna", json!({}), 4).unwrap();
-        let saved: Record = serde_json::from_slice(&std::fs::read(store.path(ID)).unwrap()).unwrap();
+        store
+            .plan("a".repeat(32).as_str(), "noop", "anna", json!({}), 4)
+            .unwrap();
+        let saved: Record =
+            serde_json::from_slice(&std::fs::read(store.path(ID)).unwrap()).unwrap();
         assert_eq!(saved.state, State::Uncertain);
     }
 
@@ -640,7 +705,10 @@ mod tests {
         let other = "fedcba9876543210fedcba9876543210";
         let planned = store.plan(other, "noop", "anna", json!({}), 0).unwrap();
         store.submit(other, &planned.plan_sha256, 10).unwrap();
-        assert_eq!(store.start(other, PLAN_LIFETIME_SECONDS).unwrap().state, State::Running);
+        assert_eq!(
+            store.start(other, PLAN_LIFETIME_SECONDS).unwrap().state,
+            State::Running
+        );
         unsubmitted_expiry_is_terminal_even_after_restart_and_clock_rollback();
     }
 
@@ -648,11 +716,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(dir.path(), 0).unwrap();
         let plan = store.plan(ID, "noop", "anna", json!({}), 0).unwrap();
-        assert_eq!(store.status(ID, PLAN_LIFETIME_SECONDS).unwrap().state, State::Planned);
-        assert_eq!(store.status(ID, PLAN_LIFETIME_SECONDS + 1).unwrap().state, State::Cancelled);
+        assert_eq!(
+            store.status(ID, PLAN_LIFETIME_SECONDS).unwrap().state,
+            State::Planned
+        );
+        assert_eq!(
+            store.status(ID, PLAN_LIFETIME_SECONDS + 1).unwrap().state,
+            State::Cancelled
+        );
         drop(store);
         let mut store = Store::open(dir.path(), 0).unwrap();
-        assert_eq!(store.submit(ID, &plan.plan_sha256, 0).unwrap_err().0, "plan-expired");
+        assert_eq!(
+            store.submit(ID, &plan.plan_sha256, 0).unwrap_err().0,
+            "plan-expired"
+        );
     }
 
     #[test]
@@ -660,14 +737,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(dir.path(), 0).unwrap();
         let planned = store.plan(ID, "noop", "anna", json!({}), 0).unwrap();
-        assert_eq!(store.submit(ID, &planned.plan_sha256, PLAN_LIFETIME_SECONDS + 1).unwrap_err().0, "plan-expired");
+        assert_eq!(
+            store
+                .submit(ID, &planned.plan_sha256, PLAN_LIFETIME_SECONDS + 1)
+                .unwrap_err()
+                .0,
+            "plan-expired"
+        );
         let other = "fedcba9876543210fedcba9876543210";
         let planned = store.plan(other, "noop", "anna", json!({}), 0).unwrap();
         store.submit(other, &planned.plan_sha256, 1).unwrap();
         store.start(other, 2).unwrap();
         assert_eq!(store.cancel(other, 3).unwrap_err().0, "operation-running");
-        let done = store.finish(other, Err(Refusal("disk-busy", "in use".into())), 4).unwrap();
-        assert_eq!((done.state, done.error.as_deref()), (State::Failed, Some("disk-busy")));
+        let done = store
+            .finish(other, Err(Refusal("disk-busy", "in use".into())), 4)
+            .unwrap();
+        assert_eq!(
+            (done.state, done.error.as_deref()),
+            (State::Failed, Some("disk-busy"))
+        );
         {
             let dir = tempfile::tempdir().unwrap();
             let mut store = Store::open(dir.path(), 0).unwrap();

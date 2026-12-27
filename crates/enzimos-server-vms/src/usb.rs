@@ -527,14 +527,30 @@ mod tests {
             serial: String::new(),
             port: port.into(),
         };
-        let plugged = [dev("18d1", "4ee7", "1-1", "", 1, 4), dev("18d1", "4ee7", "1-2", "", 1, 5)];
+        let plugged = [
+            dev("18d1", "4ee7", "1-1", "", 1, 4),
+            dev("18d1", "4ee7", "1-2", "", 1, 5),
+        ];
         let ports = |entries: &[VmUsb]| {
-            assign(entries, &plugged).map(|a| a.iter().map(|d| d.map(|d| d.port.clone())).collect::<Vec<_>>())
+            assign(entries, &plugged).map(|a| {
+                a.iter()
+                    .map(|d| d.map(|d| d.port.clone()))
+                    .collect::<Vec<_>>()
+            })
         };
         let port = |p: &str| Some(p.to_owned());
-        assert_eq!(ports(&[want(""), want("")]), Ok(vec![port("1-1"), port("1-2")]));
-        assert_eq!(ports(&[want(""), want("1-1")]), Ok(vec![port("1-2"), port("1-1")]));
-        assert_eq!(ports(&[want(""), want(""), want("")]), Ok(vec![port("1-1"), port("1-2"), None]));
+        assert_eq!(
+            ports(&[want(""), want("")]),
+            Ok(vec![port("1-1"), port("1-2")])
+        );
+        assert_eq!(
+            ports(&[want(""), want("1-1")]),
+            Ok(vec![port("1-2"), port("1-1")])
+        );
+        assert_eq!(
+            ports(&[want(""), want(""), want("")]),
+            Ok(vec![port("1-1"), port("1-2"), None])
+        );
         assert_eq!(ports(&[want("")]), Err(0));
     }
 
@@ -550,18 +566,38 @@ mod tests {
         assert!(session.attachments_for("ha")[0].connected);
 
         let actions = session.reconcile(&[], &running);
-        assert_eq!(actions, vec![UsbAction::Detach { vm: "ha".into(), bus: 1, device: 8, name: dongle.name.clone() }]);
+        assert_eq!(
+            actions,
+            vec![UsbAction::Detach {
+                vm: "ha".into(),
+                bus: 1,
+                device: 8,
+                name: dongle.name.clone()
+            }]
+        );
         assert!(!session.attachments_for("ha")[0].connected);
 
         let dongle_back = dev("10c4", "ea60", "2-3", "ZIG123", 2, 11);
         let mut blocked = dongle_back.clone();
         blocked.host_use = Some("Cannot check disks".into());
-        assert!(session.reconcile(std::slice::from_ref(&blocked), &running).is_empty());
+        assert!(
+            session
+                .reconcile(std::slice::from_ref(&blocked), &running)
+                .is_empty()
+        );
         blocked.host_use = None;
         blocked.used_by.push("other".into());
         assert!(session.reconcile(&[blocked], &running).is_empty());
         let actions = session.reconcile(std::slice::from_ref(&dongle_back), &running);
-        assert_eq!(actions, vec![UsbAction::Attach { vm: "ha".into(), bus: 2, device: 11, name: dongle.name.clone() }]);
+        assert_eq!(
+            actions,
+            vec![UsbAction::Attach {
+                vm: "ha".into(),
+                bus: 2,
+                device: 11,
+                name: dongle.name.clone()
+            }]
+        );
         assert!(session.attachments_for("ha")[0].connected);
         assert_eq!(session.attachments_for("ha")[0].device, 11);
 
@@ -591,7 +627,10 @@ mod tests {
 
         let inserted = session.try_reserve_live("vm-a", &dongle).unwrap();
         assert!(inserted);
-        assert_eq!(session.try_reserve_live("vm-b", &dongle).unwrap_err(), "vm-a");
+        assert_eq!(
+            session.try_reserve_live("vm-b", &dongle).unwrap_err(),
+            "vm-a"
+        );
         session.rollback_live_reservation("vm-a", &dongle, inserted);
         assert_eq!(session.owner_of(&dongle), None);
         assert!(session.try_reserve_live("vm-b", &dongle).is_ok());
@@ -610,6 +649,14 @@ mod tests {
         session.mark_attach_failed("ha", 1, 9);
         assert!(!session.attachments_for("ha")[0].connected);
         let retry = session.reconcile(&[back], &running);
-        assert_eq!(retry, vec![UsbAction::Attach { vm: "ha".into(), bus: 1, device: 9, name: dongle.name }]);
+        assert_eq!(
+            retry,
+            vec![UsbAction::Attach {
+                vm: "ha".into(),
+                bus: 1,
+                device: 9,
+                name: dongle.name
+            }]
+        );
     }
 }

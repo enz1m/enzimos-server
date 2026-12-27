@@ -2432,21 +2432,46 @@ mod container_tests {
     use super::*;
 
     fn only_this_machine_and_its_container_networks() {
-        let networks = [("172.17.0.1".parse().unwrap(), 16), ("172.20.0.1".parse().unwrap(), 16)];
-        for ok in ["127.0.0.1", "172.17.0.2", "172.20.5.9", "::1", "::ffff:172.17.0.3"] {
+        let networks = [
+            ("172.17.0.1".parse().unwrap(), 16),
+            ("172.20.0.1".parse().unwrap(), 16),
+        ];
+        for ok in [
+            "127.0.0.1",
+            "172.17.0.2",
+            "172.20.5.9",
+            "::1",
+            "::ffff:172.17.0.3",
+        ] {
             assert!(from_container(ok.parse().unwrap(), &networks), "{ok}");
         }
-        for refused in ["192.168.1.20", "172.18.0.2", "10.0.0.5", "fd00::5", "::ffff:192.168.1.20"] {
-            assert!(!from_container(refused.parse().unwrap(), &networks), "{refused}");
+        for refused in [
+            "192.168.1.20",
+            "172.18.0.2",
+            "10.0.0.5",
+            "fd00::5",
+            "::ffff:192.168.1.20",
+        ] {
+            assert!(
+                !from_container(refused.parse().unwrap(), &networks),
+                "{refused}"
+            );
         }
-        assert!(!from_container("192.168.1.20".parse().unwrap(), &[("0.0.0.0".parse().unwrap(), 0)]));
+        assert!(!from_container(
+            "192.168.1.20".parse().unwrap(),
+            &[("0.0.0.0".parse().unwrap(), 0)]
+        ));
     }
 
     #[tokio::test]
     async fn lan_access_requires_a_local_network_and_a_valid_key() {
         let (state, time) = AppState::for_tests(None);
         let headers = HeaderMap::new();
-        assert!(verify_lan_key(&state, "192.168.1.50", &headers).await.is_err());
+        assert!(
+            verify_lan_key(&state, "192.168.1.50", &headers)
+                .await
+                .is_err()
+        );
 
         let raw_key = format!("enz_sk_{}", random::token());
         save_lan(
@@ -2462,16 +2487,26 @@ mod container_tests {
         .unwrap();
 
         let mut good = HeaderMap::new();
-        good.insert(header::AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {raw_key}")).unwrap());
+        good.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {raw_key}")).unwrap(),
+        );
         assert!(verify_lan_key(&state, "192.168.1.50", &good).await.is_ok());
 
         let mut bad = HeaderMap::new();
-        bad.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer enz_sk_wrong"));
+        bad.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer enz_sk_wrong"),
+        );
         for _ in 0..5 {
-            let err = verify_lan_key(&state, "192.168.1.50", &bad).await.unwrap_err();
+            let err = verify_lan_key(&state, "192.168.1.50", &bad)
+                .await
+                .unwrap_err();
             assert_eq!(err.status, StatusCode::UNAUTHORIZED);
         }
-        let limited = verify_lan_key(&state, "192.168.1.50", &bad).await.unwrap_err();
+        let limited = verify_lan_key(&state, "192.168.1.50", &bad)
+            .await
+            .unwrap_err();
         assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(limited.code, "rate-limited");
 
@@ -2565,10 +2600,17 @@ mod container_tests {
         assert_eq!(meta.name.as_deref(), Some("Qwen3.5 Test"));
     }
 
-    async fn make_session(state: &AppState, name: &str, role: enzimos_server_protocol::Role) -> (String, String) {
+    async fn make_session(
+        state: &AppState,
+        name: &str,
+        role: enzimos_server_protocol::Role,
+    ) -> (String, String) {
         let name_s = name.to_owned();
-        let account_id =
-            state.store.run(move |conn| store::insert_account(conn, &name_s, role, "hash", 0)).await.unwrap();
+        let account_id = state
+            .store
+            .run(move |conn| store::insert_account(conn, &name_s, role, "hash", 0))
+            .await
+            .unwrap();
         let token = random::token();
         let csrf = random::token();
         let hash: [u8; 32] = sha2::Sha256::digest(token.as_bytes()).into();
@@ -2576,7 +2618,9 @@ mod container_tests {
         let now = state.now();
         state
             .store
-            .run(move |conn| store::insert_session(conn, &hash, account_id, &csrf_c, now, "127.0.0.1"))
+            .run(move |conn| {
+                store::insert_session(conn, &hash, account_id, &csrf_c, now, "127.0.0.1")
+            })
             .await
             .unwrap();
         (format!("{}={token}", crate::auth::COOKIE), csrf)
@@ -2588,10 +2632,19 @@ mod container_tests {
         use tower::ServiceExt;
 
         let (state, _) = AppState::for_tests(None);
-        let (member_cookie, member_csrf) = make_session(&state, "bob", enzimos_server_protocol::Role::Member).await;
+        let (member_cookie, member_csrf) =
+            make_session(&state, "bob", enzimos_server_protocol::Role::Member).await;
         let app = crate::router(state);
 
-        let r = app.clone().oneshot(Request::get("/api/v1/ai/overview").body(Body::empty()).unwrap()).await.unwrap();
+        let r = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/ai/overview")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 
         for (method, uri, body) in [
@@ -2608,7 +2661,11 @@ mod container_tests {
             if !body.is_empty() {
                 req = req.header(header::CONTENT_TYPE, "application/json");
             }
-            let resp = app.clone().oneshot(req.body(Body::from(body.to_owned())).unwrap()).await.unwrap();
+            let resp = app
+                .clone()
+                .oneshot(req.body(Body::from(body.to_owned())).unwrap())
+                .await
+                .unwrap();
             assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{method} {uri}");
         }
     }
@@ -2662,9 +2719,13 @@ mod container_tests {
         });
 
         let (base_state, _) = AppState::for_tests(None);
-        let state =
-            base_state.with_ai_paths(Some(sock_path.clone()), Some(config_path.clone()), Some(models_dir.clone()));
-        let (admin_cookie, admin_csrf) = make_session(&state, "admin", enzimos_server_protocol::Role::Admin).await;
+        let state = base_state.with_ai_paths(
+            Some(sock_path.clone()),
+            Some(config_path.clone()),
+            Some(models_dir.clone()),
+        );
+        let (admin_cookie, admin_csrf) =
+            make_session(&state, "admin", enzimos_server_protocol::Role::Admin).await;
         let app = crate::router(state.clone());
 
         let external_dir = tempfile::tempdir().unwrap();
@@ -2692,15 +2753,31 @@ mod container_tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&imported_file).unwrap().permissions().mode() & 0o777, 0o640);
+            assert_eq!(
+                std::fs::metadata(&imported_file)
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o640
+            );
         }
 
         // Narrow RPC payload must register ext-model inside models_dir with a 64-hex sha256 and NEVER send runtimes.
         let last = applied_payloads.lock().unwrap().last().cloned().unwrap();
-        assert!(last.get("runtimes").is_none(), "server must never send runtimes");
+        assert!(
+            last.get("runtimes").is_none(),
+            "server must never send runtimes"
+        );
         let reg_path = last["models"]["ext-model"]["path"].as_str().unwrap();
         assert!(Path::new(reg_path).starts_with(&models_dir));
-        assert_eq!(last["models"]["ext-model"]["sha256"].as_str().unwrap().len(), 64);
+        assert_eq!(
+            last["models"]["ext-model"]["sha256"]
+                .as_str()
+                .unwrap()
+                .len(),
+            64
+        );
 
         let resp = app
             .clone()
@@ -2722,7 +2799,10 @@ mod container_tests {
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
             .collect();
-        assert!(left_parts.is_empty(), "temp .part file must be deleted on error");
+        assert!(
+            left_parts.is_empty(),
+            "temp .part file must be deleted on error"
+        );
 
         let resp = app
             .clone()
@@ -2759,7 +2839,10 @@ mod container_tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert!(!imported_file.exists());
-        assert!(external_file.is_file(), "external source must never be deleted");
+        assert!(
+            external_file.is_file(),
+            "external source must never be deleted"
+        );
         gguf_probe_rejects_malicious_headers_and_parses_valid();
     }
 }

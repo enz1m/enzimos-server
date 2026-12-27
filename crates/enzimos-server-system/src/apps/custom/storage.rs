@@ -776,15 +776,28 @@ mod tests {
     #[test]
     fn data_goes_only_with_snapshots_the_server_took_for_it() {
         let own = BTreeSet::from(["custom-1".to_owned(), "custom-2".to_owned()]);
-        let plan = |rows: &[&str]| deletable(&["tank/app\t-\t-", &rows.join("\n")].join("\n"), "tank/app", &own);
-        assert_eq!(plan(&["tank/app@custom-1\t0\t", "tank/app@custom-2\t0"]).unwrap(), ["custom-1", "custom-2"]);
+        let plan = |rows: &[&str]| {
+            deletable(
+                &["tank/app\t-\t-", &rows.join("\n")].join("\n"),
+                "tank/app",
+                &own,
+            )
+        };
+        assert_eq!(
+            plan(&["tank/app@custom-1\t0\t", "tank/app@custom-2\t0"]).unwrap(),
+            ["custom-1", "custom-2"]
+        );
         for (row, words) in [
             ("tank/app@custom-3\t0\t", refusal::DATA_SNAPSHOTS),
             ("tank/app@custom-1\t1\t", refusal::DATA_HELD),
             ("tank/app@custom-1\t0\ttank/copy", refusal::DATA_HELD),
             ("tank/app/inner\t-\t-", refusal::DATA_CHILDREN),
         ] {
-            assert!(plan(&["tank/app@custom-2\t0\t", row]).unwrap_err().starts_with(words));
+            assert!(
+                plan(&["tank/app@custom-2\t0\t", row])
+                    .unwrap_err()
+                    .starts_with(words)
+            );
         }
     }
 
@@ -798,13 +811,17 @@ mod tests {
         let btrfs_ok = "102 20 0:51 / /srv/pools/fast rw - btrfs /dev/sda1 rw\n";
         assert!(check_no_nested_mounts(btrfs_root, "fast/app-custom-1", btrfs_ok).is_ok());
 
-        let nested = format!("{zfs_ok}103 101 0:99 /etc /srv/pools/vault/app-custom-1/web rw - ext4 /dev/vda1 rw\n");
+        let nested = format!(
+            "{zfs_ok}103 101 0:99 /etc /srv/pools/vault/app-custom-1/web rw - ext4 /dev/vda1 rw\n"
+        );
         assert!(check_no_nested_mounts(root, "vault/app-custom-1", &nested).is_err());
 
-        let bind_at_root = "104 20 0:50 /sub /srv/pools/vault/app-custom-1 rw - zfs vault/app-custom-1 rw\n";
+        let bind_at_root =
+            "104 20 0:50 /sub /srv/pools/vault/app-custom-1 rw - zfs vault/app-custom-1 rw\n";
         assert!(check_no_nested_mounts(root, "vault/app-custom-1", bind_at_root).is_err());
 
-        let foreign_at_root = "105 20 0:52 / /srv/pools/vault/app-custom-1 rw - zfs vault/other rw\n";
+        let foreign_at_root =
+            "105 20 0:52 / /srv/pools/vault/app-custom-1 rw - zfs vault/other rw\n";
         assert!(check_no_nested_mounts(root, "vault/app-custom-1", foreign_at_root).is_err());
 
         assert!(check_data_identity((50, 10), (50, 11)).is_ok());
@@ -871,7 +888,11 @@ mod tests {
         );
         let rev1_plan = make_plan(rev1_stack.clone(), cur_uid, "web", BTreeSet::new());
         let empty = BTreeMap::new();
-        assert!(retained_reuses(root, &rev1_stack, &empty).unwrap().is_empty());
+        assert!(
+            retained_reuses(root, &rev1_stack, &empty)
+                .unwrap()
+                .is_empty()
+        );
         prepare_folders(root, &rev1_plan, &empty).unwrap();
         let sentinel = root.join("uploads/sentinel.txt");
         std::fs::write(&sentinel, b"web-retained-data").unwrap();
@@ -881,7 +902,11 @@ mod tests {
         let rev2_stack = make_stack("web", vec![]);
         let rev2_plan = make_plan(rev2_stack.clone(), cur_uid, "web", BTreeSet::new());
         let rev1_mounts = owned_data_mounts(&rev1_stack);
-        assert!(retained_reuses(root, &rev2_stack, &rev1_mounts).unwrap().is_empty());
+        assert!(
+            retained_reuses(root, &rev2_stack, &rev1_mounts)
+                .unwrap()
+                .is_empty()
+        );
         prepare_folders(root, &rev2_plan, &rev1_mounts).unwrap();
 
         let rev3_stack = make_stack(
@@ -897,14 +922,30 @@ mod tests {
         let reuses = retained_reuses(root, &rev3_stack, &rev2_mounts).unwrap();
         assert_eq!(reuses, BTreeSet::from(["uploads".into()]));
 
-        let rev3_unconfirmed = make_plan(rev3_stack.clone(), cur_uid.saturating_add(1), "worker", BTreeSet::new());
+        let rev3_unconfirmed = make_plan(
+            rev3_stack.clone(),
+            cur_uid.saturating_add(1),
+            "worker",
+            BTreeSet::new(),
+        );
         let err = prepare_folders(root, &rev3_unconfirmed, &rev2_mounts).unwrap_err();
         assert!(err.contains("uploads") && err.contains("confirmation"));
-        assert_eq!(std::fs::metadata(root.join("uploads")).unwrap().uid(), dir_meta_before.uid());
-        assert_eq!(std::fs::metadata(&sentinel).unwrap().uid(), file_meta_before.uid());
+        assert_eq!(
+            std::fs::metadata(root.join("uploads")).unwrap().uid(),
+            dir_meta_before.uid()
+        );
+        assert_eq!(
+            std::fs::metadata(&sentinel).unwrap().uid(),
+            file_meta_before.uid()
+        );
         assert_eq!(std::fs::read(&sentinel).unwrap(), b"web-retained-data");
 
-        let rev3_confirmed = make_plan(rev3_stack, cur_uid, "worker", BTreeSet::from(["uploads".into()]));
+        let rev3_confirmed = make_plan(
+            rev3_stack,
+            cur_uid,
+            "worker",
+            BTreeSet::from(["uploads".into()]),
+        );
         prepare_folders(root, &rev3_confirmed, &rev2_mounts).unwrap();
         assert_eq!(std::fs::read(&sentinel).unwrap(), b"web-retained-data");
     }

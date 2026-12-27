@@ -32,9 +32,19 @@ async fn signed_in(state: &AppState) -> (String, String) {
         )
         .await
         .unwrap();
-    let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_owned();
-    let body: Value = serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    (cookie, body["session"]["csrfToken"].as_str().unwrap().to_owned())
+    let cookie = response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let body: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    (
+        cookie,
+        body["session"]["csrfToken"].as_str().unwrap().to_owned(),
+    )
 }
 
 async fn get(state: &AppState, path: &str, cookie: Option<&str>) -> (StatusCode, Value) {
@@ -42,10 +52,16 @@ async fn get(state: &AppState, path: &str, cookie: Option<&str>) -> (StatusCode,
     if let Some(cookie) = cookie {
         req = req.header(header::COOKIE, cookie);
     }
-    let response = router(state.clone()).oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+    let response = router(state.clone())
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 async fn mark(state: &AppState, session: &(String, String), path: &str) -> StatusCode {
@@ -74,25 +90,62 @@ async fn inbox_uses_session_permissions_for_lists_counts_and_writes() {
         .store
         .run(move |db| {
             let id = store::insert_account(db, "viewer", Role::Admin, "", now)?;
-            store::insert_session(db, &Sha256::digest(b"viewer").into(), id, "token", now, "local")?;
-            db.execute("UPDATE sessions SET oidc_role='member' WHERE account_id=?", [id])?;
+            store::insert_session(
+                db,
+                &Sha256::digest(b"viewer").into(),
+                id,
+                "token",
+                now,
+                "local",
+            )?;
+            db.execute(
+                "UPDATE sessions SET oidc_role='member' WHERE account_id=?",
+                [id],
+            )?;
             Ok(())
         })
         .await
         .unwrap();
     let member = (format!("{COOKIE}=viewer"), "token".to_string());
-    let private = notify(&state, NotificationLevel::Info, "Private".into(), "".into()).await.unwrap();
-    notify_about(&state, "apps", NotificationLevel::Info, "App".into(), "".into()).await.unwrap();
+    let private = notify(&state, NotificationLevel::Info, "Private".into(), "".into())
+        .await
+        .unwrap();
+    notify_about(
+        &state,
+        "apps",
+        NotificationLevel::Info,
+        "App".into(),
+        "".into(),
+    )
+    .await
+    .unwrap();
     let (_, page) = get(&state, "/api/v1/notifications?state=all", Some(&member.0)).await;
     assert_eq!(page["unread"], 1);
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
-    assert_eq!(mark(&state, &member, &format!("{}/dismiss", private.id)).await, StatusCode::NOT_FOUND);
-    assert_eq!(mark(&state, &member, "read-all").await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        mark(&state, &member, &format!("{}/dismiss", private.id)).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        mark(&state, &member, "read-all").await,
+        StatusCode::NO_CONTENT
+    );
     let summary = "/api/v1/notifications/summary";
     assert_eq!(get(&state, summary, Some(&member.0)).await.1["unread"], 0);
     assert_eq!(get(&state, summary, Some(&admin.0)).await.1["unread"], 2);
-    assert_eq!(get(&state, "/api/v1/activity", Some(&member.0)).await.0, StatusCode::FORBIDDEN);
-    assert_eq!(get(&state, "/api/v1/activity?limit=1", Some(&admin.0)).await.1.as_array().unwrap().len(), 1);
+    assert_eq!(
+        get(&state, "/api/v1/activity", Some(&member.0)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        get(&state, "/api/v1/activity?limit=1", Some(&admin.0))
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -115,29 +168,64 @@ async fn disk_notices_track_valid_disk_identities() {
             "checks": []
         }]
     });
-    let system = FixedSystem::default().with("disks", json!([disk("wwn-1", "good", &[]), disk("wwn-2", "good", &[])]));
+    let system = FixedSystem::default().with(
+        "disks",
+        json!([disk("wwn-1", "good", &[]), disk("wwn-2", "good", &[])]),
+    );
     system.set("storage", pool_storage);
-    let state = AppState::for_tests(None).0.with_system(system.clone() as Arc<_>);
+    let state = AppState::for_tests(None)
+        .0
+        .with_system(system.clone() as Arc<_>);
     let session = signed_in(&state).await;
 
     check_disks(&state).await.unwrap();
-    assert!(state.store.run(|c| enzimos_server_api::store::notifications(c, 50)).await.unwrap().is_empty());
+    assert!(
+        state
+            .store
+            .run(|c| enzimos_server_api::store::notifications(c, 50))
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     system.set("disks", json!([disk("wwn-1", "good", &[])]));
     check_disks(&state).await.unwrap();
     check_disks(&state).await.unwrap();
-    let (_, active) = get(&state, "/api/v1/notifications?state=active", Some(&session.0)).await;
+    let (_, active) = get(
+        &state,
+        "/api/v1/notifications?state=active",
+        Some(&session.0),
+    )
+    .await;
     let items = active["items"].as_array().unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0]["severity"], "critical");
     assert_eq!(items[0]["category"], "disks");
     assert!(items[0]["title"].as_str().unwrap().contains("disconnected"));
 
-    system.set("disks", json!([disk("wwn-1", "good", &[]), disk("wwn-2", "good", &[])]));
+    system.set(
+        "disks",
+        json!([disk("wwn-1", "good", &[]), disk("wwn-2", "good", &[])]),
+    );
     check_disks(&state).await.unwrap();
-    let (_, active) = get(&state, "/api/v1/notifications?state=active", Some(&session.0)).await;
-    assert!(active["items"].as_array().unwrap().iter().all(|i| i["active"] == false));
-    let notes = state.store.run(|c| enzimos_server_api::store::notifications(c, 50)).await.unwrap();
+    let (_, active) = get(
+        &state,
+        "/api/v1/notifications?state=active",
+        Some(&session.0),
+    )
+    .await;
+    assert!(
+        active["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["active"] == false)
+    );
+    let notes = state
+        .store
+        .run(|c| enzimos_server_api::store::notifications(c, 50))
+        .await
+        .unwrap();
     assert_eq!(notes[0].level, NotificationLevel::Success);
     assert!(notes[0].title.contains("connected again"));
     forget_and_expect_reject_invalid_disk_ids().await;
@@ -148,7 +236,10 @@ async fn pool_notices_survive_incomplete_reads_and_end_on_deletion() {
     use enzimos_server_api::dashboard::{STORAGE_REALERT_INTERVAL, check_pools};
     use std::sync::atomic::Ordering;
 
-    let storage_json = |health: &str, activity: Option<&str>, scrub_result: Option<&str>, finished: Option<i64>| {
+    let storage_json = |health: &str,
+                        activity: Option<&str>,
+                        scrub_result: Option<&str>,
+                        finished: Option<i64>| {
         json!({
             "disks": [],
             "shares": [],
@@ -202,41 +293,72 @@ async fn pool_notices_survive_incomplete_reads_and_end_on_deletion() {
 
     let (mut rebooted, reboot_clock) = AppState::for_tests(None);
     rebooted.store = state.store.clone();
-    reboot_clock.store(clock.load(Ordering::SeqCst) + STORAGE_REALERT_INTERVAL, Ordering::SeqCst);
+    reboot_clock.store(
+        clock.load(Ordering::SeqCst) + STORAGE_REALERT_INTERVAL,
+        Ordering::SeqCst,
+    );
     let rebooted = rebooted.with_system(system.clone() as Arc<_>);
     let mut reboot_events = rebooted.updates.subscribe();
     check_pools(&rebooted).await.unwrap();
-    assert!(matches!(reboot_events.try_recv(), Ok(Update::Notification(n)) if n.level == NotificationLevel::Error));
+    assert!(
+        matches!(reboot_events.try_recv(), Ok(Update::Notification(n)) if n.level == NotificationLevel::Error)
+    );
 
     system.set("storage", storage_json("faulted", None, None, None));
     check_pools(&rebooted).await.unwrap();
-    assert!(matches!(reboot_events.try_recv(), Ok(Update::Notification(n)) if n.title.contains("faulted")));
+    assert!(
+        matches!(reboot_events.try_recv(), Ok(Update::Notification(n)) if n.title.contains("faulted"))
+    );
 
-    system.set("storage", storage_json("degraded", Some("resilvering 10%"), None, None));
+    system.set(
+        "storage",
+        storage_json("degraded", Some("resilvering 10%"), None, None),
+    );
     check_pools(&rebooted).await.unwrap();
     let _ = reboot_events.try_recv();
     let _ = reboot_events.try_recv();
-    system.set("storage", storage_json("degraded", Some("resilvering 60%"), None, None));
+    system.set(
+        "storage",
+        storage_json("degraded", Some("resilvering 60%"), None, None),
+    );
     check_pools(&rebooted).await.unwrap();
-    assert!(reboot_events.try_recv().is_err(), "rebuild progress must not spam");
+    assert!(
+        reboot_events.try_recv().is_err(),
+        "rebuild progress must not spam"
+    );
 
-    system.set("storage", storage_json("online", None, Some("failed"), Some(100)));
+    system.set(
+        "storage",
+        storage_json("online", None, Some("failed"), Some(100)),
+    );
     check_pools(&rebooted).await.unwrap();
     let mut titles = Vec::new();
     while let Ok(Update::Notification(n)) = reboot_events.try_recv() {
         titles.push((n.level, n.title));
     }
-    assert!(titles.iter().any(|(l, t)| *l == NotificationLevel::Success && t.contains("healthy again")), "{titles:?}");
     assert!(
-        titles.iter().any(|(l, t)| *l == NotificationLevel::Success && t.contains("rebuild finished")),
+        titles
+            .iter()
+            .any(|(l, t)| *l == NotificationLevel::Success && t.contains("healthy again")),
         "{titles:?}"
     );
     assert!(
-        titles.iter().any(|(l, t)| *l == NotificationLevel::Error && t.contains("Scrub of tank failed")),
+        titles
+            .iter()
+            .any(|(l, t)| *l == NotificationLevel::Success && t.contains("rebuild finished")),
+        "{titles:?}"
+    );
+    assert!(
+        titles
+            .iter()
+            .any(|(l, t)| *l == NotificationLevel::Error && t.contains("Scrub of tank failed")),
         "{titles:?}"
     );
 
-    system.set("storage", storage_json("online", None, Some("ok"), Some(200)));
+    system.set(
+        "storage",
+        storage_json("online", None, Some("ok"), Some(200)),
+    );
     check_pools(&rebooted).await.unwrap();
     assert!(
         matches!(reboot_events.try_recv(), Ok(Update::Notification(n)) if n.level == NotificationLevel::Success && n.title.contains("Scrub of tank succeeded"))
@@ -261,8 +383,13 @@ async fn a_deleted_pool_takes_its_notice_along() {
     let system = FixedSystem::default().with("storage", storage(Some("unavailable")));
     let (state, _) = AppState::for_tests(None);
     let state = state.with_system(system.clone() as Arc<_>);
-    let notices =
-        || state.store.run(|db| Ok(db.query_row("SELECT count(*) FROM notifications", [], |r| r.get::<_, i64>(0))?));
+    let notices = || {
+        state.store.run(|db| {
+            Ok(db.query_row("SELECT count(*) FROM notifications", [], |r| {
+                r.get::<_, i64>(0)
+            })?)
+        })
+    };
 
     check_pools(&state).await.unwrap();
     assert_eq!(notices().await.unwrap(), 1);
@@ -308,25 +435,56 @@ async fn incomplete_pool_inventory_never_retires_missing_pool_disks() {
         }]
     });
 
-    let system = FixedSystem::default()
-        .with("disks", json!([disk("wwn-c1", "good", &[]), disk("wwn-c2", "good", &[]), disk("wwn-s1", "good", &[])]));
+    let system = FixedSystem::default().with(
+        "disks",
+        json!([
+            disk("wwn-c1", "good", &[]),
+            disk("wwn-c2", "good", &[]),
+            disk("wwn-s1", "good", &[])
+        ]),
+    );
     system.set("storage", classic.clone());
     system.set("smart-pool-status", smart.clone());
-    let state = AppState::for_tests(None).0.with_system(system.clone() as Arc<_>);
+    let state = AppState::for_tests(None)
+        .0
+        .with_system(system.clone() as Arc<_>);
     let session = signed_in(&state).await;
 
     check_disks(&state).await.unwrap();
 
     system.set("disks", json!([disk("wwn-c1", "good", &[])]));
     check_disks(&state).await.unwrap();
-    let (_, active) = get(&state, "/api/v1/notifications?state=active", Some(&session.0)).await;
-    assert_eq!(active["items"].as_array().unwrap().iter().filter(|i| i["active"] == true).count(), 2);
+    let (_, active) = get(
+        &state,
+        "/api/v1/notifications?state=active",
+        Some(&session.0),
+    )
+    .await;
+    assert_eq!(
+        active["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["active"] == true)
+            .count(),
+        2
+    );
 
     system.set("smart-pool-status", json!(null));
     check_disks(&state).await.unwrap();
-    let (_, active) = get(&state, "/api/v1/notifications?state=active", Some(&session.0)).await;
+    let (_, active) = get(
+        &state,
+        "/api/v1/notifications?state=active",
+        Some(&session.0),
+    )
+    .await;
     assert_eq!(
-        active["items"].as_array().unwrap().iter().filter(|i| i["active"] == true).count(),
+        active["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["active"] == true)
+            .count(),
         2,
         "missing smart pool inventory must not retire smart pool missing-disk alert"
     );
@@ -334,9 +492,19 @@ async fn incomplete_pool_inventory_never_retires_missing_pool_disks() {
     system.set("smart-pool-status", smart);
     system.set("storage", json!(null));
     check_disks(&state).await.unwrap();
-    let (_, active) = get(&state, "/api/v1/notifications?state=active", Some(&session.0)).await;
+    let (_, active) = get(
+        &state,
+        "/api/v1/notifications?state=active",
+        Some(&session.0),
+    )
+    .await;
     assert_eq!(
-        active["items"].as_array().unwrap().iter().filter(|i| i["active"] == true).count(),
+        active["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["active"] == true)
+            .count(),
         2,
         "missing classic storage inventory must not retire classic pool missing-disk alert"
     );

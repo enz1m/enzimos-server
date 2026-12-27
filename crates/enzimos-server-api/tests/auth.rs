@@ -38,7 +38,10 @@ struct Reply {
 impl Server {
     fn new() -> Self {
         let (state, time) = AppState::for_tests(None);
-        Self { state: state.with_identity("demo1", "demo1.local", 443), time }
+        Self {
+            state: state.with_identity("demo1", "demo1.local", 443),
+            time,
+        }
     }
 
     fn advance(&self, seconds: i64) {
@@ -54,16 +57,28 @@ impl Server {
             .method(method)
             .uri(format!("/api/v1{path}"))
             .header(header::HOST, "demo1.local")
-            .header(header::COOKIE, format!("{COOKIE}={}", auth.cookie.as_deref().unwrap()))
+            .header(
+                header::COOKIE,
+                format!("{COOKIE}={}", auth.cookie.as_deref().unwrap()),
+            )
             .header("x-csrf-token", auth.csrf.as_deref().unwrap())
             .body(body)
             .unwrap();
         router(self.state.clone()).oneshot(req).await.unwrap()
     }
 
-    async fn send(&self, method: &str, path: &str, body: Option<Value>, auth: &Auth, extra: &[(&str, &str)]) -> Reply {
-        let mut req =
-            Request::builder().method(method).uri(format!("/api/v1{path}")).header(header::HOST, "demo1.local");
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        auth: &Auth,
+        extra: &[(&str, &str)],
+    ) -> Reply {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(format!("/api/v1{path}"))
+            .header(header::HOST, "demo1.local");
         if let Some(cookie) = &auth.cookie {
             req = req.header(header::COOKIE, format!("{COOKIE}={cookie}"));
         }
@@ -74,7 +89,9 @@ impl Server {
             req = req.header(*k, *v);
         }
         let req = match body {
-            Some(b) => req.header(header::CONTENT_TYPE, "application/json").body(Body::from(b.to_string())),
+            Some(b) => req
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(b.to_string())),
             None => req.body(Body::empty()),
         }
         .unwrap();
@@ -83,7 +100,11 @@ impl Server {
         let headers = response.headers().clone();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        Reply { status, headers, json }
+        Reply {
+            status,
+            headers,
+            json,
+        }
     }
 
     async fn post(&self, path: &str, body: Value, auth: &Auth) -> Reply {
@@ -108,16 +129,45 @@ impl Server {
     }
 
     async fn login(&self, name: &str, password: &str) -> Reply {
-        self.post("/auth/login", json!({"name": name, "password": password}), &Auth::default()).await
+        self.post(
+            "/auth/login",
+            json!({"name": name, "password": password}),
+            &Auth::default(),
+        )
+        .await
     }
 }
 
 fn signed_in(reply: &Reply) -> Auth {
     assert_eq!(reply.json["status"], "signedIn", "{}", reply.json);
-    let set_cookie = reply.headers.get(header::SET_COOKIE).unwrap().to_str().unwrap();
-    assert!(set_cookie.contains("HttpOnly") && set_cookie.contains("Secure") && set_cookie.contains("SameSite=Strict"));
-    let cookie = set_cookie.split(';').next().unwrap().split_once('=').unwrap().1.to_owned();
-    Auth { cookie: Some(cookie), csrf: Some(reply.json["session"]["csrfToken"].as_str().unwrap().to_owned()) }
+    let set_cookie = reply
+        .headers
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        set_cookie.contains("HttpOnly")
+            && set_cookie.contains("Secure")
+            && set_cookie.contains("SameSite=Strict")
+    );
+    let cookie = set_cookie
+        .split(';')
+        .next()
+        .unwrap()
+        .split_once('=')
+        .unwrap()
+        .1
+        .to_owned();
+    Auth {
+        cookie: Some(cookie),
+        csrf: Some(
+            reply.json["session"]["csrfToken"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        ),
+    }
 }
 
 #[tokio::test]
@@ -132,11 +182,19 @@ async fn setup_requires_a_single_console_code() {
     *server.state.setup_token.lock().unwrap() = code;
     assert_eq!(health().await, (true, false));
     let wrong = server
-        .post("/setup", json!({"setupToken": "0000-0000-0000", "name": "anna", "password": PASSWORD}), &Auth::default())
+        .post(
+            "/setup",
+            json!({"setupToken": "0000-0000-0000", "name": "anna", "password": PASSWORD}),
+            &Auth::default(),
+        )
         .await;
     assert_eq!(wrong.status, StatusCode::FORBIDDEN);
     let short = server
-        .post("/setup", json!({"setupToken": "test-setup-code", "name": "anna", "password": "short"}), &Auth::default())
+        .post(
+            "/setup",
+            json!({"setupToken": "test-setup-code", "name": "anna", "password": "short"}),
+            &Auth::default(),
+        )
         .await;
     assert_eq!(short.json["code"], "password-too-short");
     let bad_name = server
@@ -158,7 +216,11 @@ async fn setup_requires_a_single_console_code() {
     );
     assert_eq!(health().await, (false, false));
     let again = server
-        .post("/setup", json!({"setupToken": "test-setup-code", "name": "eve", "password": PASSWORD}), &Auth::default())
+        .post(
+            "/setup",
+            json!({"setupToken": "test-setup-code", "name": "eve", "password": PASSWORD}),
+            &Auth::default(),
+        )
         .await;
     assert_eq!(again.status, StatusCode::CONFLICT);
     the_setup_code_reaches_only_the_console_and_goes_away_after_setup().await;
@@ -169,7 +231,10 @@ async fn wrong_passwords_back_off_without_locking_out() {
     let server = Server::new();
     server.set_up().await;
     for _ in 0..5 {
-        assert_eq!(server.login("anna", "nope nope nope").await.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            server.login("anna", "nope nope nope").await.status,
+            StatusCode::UNAUTHORIZED
+        );
     }
     let blocked = server.login("anna", PASSWORD).await;
     assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
@@ -177,22 +242,57 @@ async fn wrong_passwords_back_off_without_locking_out() {
     server.advance(1);
     signed_in(&server.login("anna", PASSWORD).await);
     let unknown = server.login("nobody", PASSWORD).await;
-    assert_eq!((unknown.status, unknown.json["code"].clone()), (StatusCode::UNAUTHORIZED, json!("wrong-credentials")));
+    assert_eq!(
+        (unknown.status, unknown.json["code"].clone()),
+        (StatusCode::UNAUTHORIZED, json!("wrong-credentials"))
+    );
 }
 
 #[tokio::test]
 async fn changes_need_csrf_and_same_origin() {
     let server = Server::new();
     let auth = server.set_up().await;
-    let no_csrf = Auth { csrf: None, ..auth.clone() };
-    assert_eq!(server.post("/auth/logout", json!({}), &no_csrf).await.status, StatusCode::FORBIDDEN);
-    let wrong_csrf = Auth { csrf: Some("x".into()), ..auth.clone() };
-    assert_eq!(server.post("/auth/logout", json!({}), &wrong_csrf).await.status, StatusCode::FORBIDDEN);
-    let cross_site =
-        server.send("POST", "/auth/logout", Some(json!({})), &auth, &[("sec-fetch-site", "cross-site")]).await;
+    let no_csrf = Auth {
+        csrf: None,
+        ..auth.clone()
+    };
+    assert_eq!(
+        server
+            .post("/auth/logout", json!({}), &no_csrf)
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    let wrong_csrf = Auth {
+        csrf: Some("x".into()),
+        ..auth.clone()
+    };
+    assert_eq!(
+        server
+            .post("/auth/logout", json!({}), &wrong_csrf)
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    let cross_site = server
+        .send(
+            "POST",
+            "/auth/logout",
+            Some(json!({})),
+            &auth,
+            &[("sec-fetch-site", "cross-site")],
+        )
+        .await;
     assert_eq!(cross_site.status, StatusCode::FORBIDDEN);
-    let other_origin =
-        server.send("POST", "/auth/logout", Some(json!({})), &auth, &[("origin", "https://evil.example")]).await;
+    let other_origin = server
+        .send(
+            "POST",
+            "/auth/logout",
+            Some(json!({})),
+            &auth,
+            &[("origin", "https://evil.example")],
+        )
+        .await;
     assert_eq!(other_origin.status, StatusCode::FORBIDDEN);
     let same_origin = server
         .send(
@@ -200,11 +300,17 @@ async fn changes_need_csrf_and_same_origin() {
             "/auth/logout",
             Some(json!({})),
             &auth,
-            &[("origin", "https://demo1.local"), ("sec-fetch-site", "same-origin")],
+            &[
+                ("origin", "https://demo1.local"),
+                ("sec-fetch-site", "same-origin"),
+            ],
         )
         .await;
     assert_eq!(same_origin.status, StatusCode::NO_CONTENT);
-    assert_eq!(server.get("/session", &auth).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        server.get("/session", &auth).await.status,
+        StatusCode::UNAUTHORIZED
+    );
 }
 
 async fn idle_sessions_expire() {
@@ -213,13 +319,22 @@ async fn idle_sessions_expire() {
     server.advance(IDLE_SECONDS - 10);
     assert_eq!(server.get("/session", &auth).await.status, StatusCode::OK);
     server.advance(IDLE_SECONDS - 10);
-    assert_eq!(server.get("/session", &auth).await.status, StatusCode::OK, "use keeps a session alive");
+    assert_eq!(
+        server.get("/session", &auth).await.status,
+        StatusCode::OK,
+        "use keeps a session alive"
+    );
     server.advance(IDLE_SECONDS + 1);
-    assert_eq!(server.get("/session", &auth).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        server.get("/session", &auth).await.status,
+        StatusCode::UNAUTHORIZED
+    );
 }
 
 fn code(secret_b32: &str, now: i64) -> String {
-    let secret = data_encoding::BASE32_NOPAD.decode(secret_b32.as_bytes()).unwrap();
+    let secret = data_encoding::BASE32_NOPAD
+        .decode(secret_b32.as_bytes())
+        .unwrap();
     format!("{:06}", totp::code_at(&secret, now / totp::STEP_SECONDS))
 }
 
@@ -229,9 +344,26 @@ async fn two_factor_sign_in_with_replay_protection_and_recovery_codes() {
     let auth = server.set_up().await;
     let setup = server.post("/auth/totp/setup", json!({}), &auth).await;
     let secret = setup.json["secret"].as_str().unwrap().to_owned();
-    assert!(setup.json["uri"].as_str().unwrap().starts_with("otpauth://totp/"));
-    assert_eq!(server.post("/auth/totp/enable", json!({"code": "000000"}), &auth).await.json["code"], "wrong-code");
-    let enabled = server.post("/auth/totp/enable", json!({"code": code(&secret, server.now())}), &auth).await;
+    assert!(
+        setup.json["uri"]
+            .as_str()
+            .unwrap()
+            .starts_with("otpauth://totp/")
+    );
+    assert_eq!(
+        server
+            .post("/auth/totp/enable", json!({"code": "000000"}), &auth)
+            .await
+            .json["code"],
+        "wrong-code"
+    );
+    let enabled = server
+        .post(
+            "/auth/totp/enable",
+            json!({"code": code(&secret, server.now())}),
+            &auth,
+        )
+        .await;
     let recovery: Vec<String> = serde_json::from_value(enabled.json["codes"].clone()).unwrap();
     assert_eq!(recovery.len(), 10);
 
@@ -249,28 +381,58 @@ async fn two_factor_sign_in_with_replay_protection_and_recovery_codes() {
     server.advance(totp::STEP_SECONDS);
     let fresh = code(&secret, server.now());
     signed_in(
-        &server.post("/auth/login/totp", json!({"pendingToken": pending, "code": fresh}), &Auth::default()).await,
+        &server
+            .post(
+                "/auth/login/totp",
+                json!({"pendingToken": pending, "code": fresh}),
+                &Auth::default(),
+            )
+            .await,
     );
 
     let second = server.login("anna", PASSWORD).await;
     let pending = second.json["pendingToken"].as_str().unwrap().to_owned();
-    let replay =
-        server.post("/auth/login/totp", json!({"pendingToken": pending, "code": fresh}), &Auth::default()).await;
+    let replay = server
+        .post(
+            "/auth/login/totp",
+            json!({"pendingToken": pending, "code": fresh}),
+            &Auth::default(),
+        )
+        .await;
     assert_eq!(replay.json["code"], "wrong-code", "a code works once");
     let upper = recovery[0].to_uppercase();
     signed_in(
-        &server.post("/auth/login/totp", json!({"pendingToken": pending, "code": upper}), &Auth::default()).await,
+        &server
+            .post(
+                "/auth/login/totp",
+                json!({"pendingToken": pending, "code": upper}),
+                &Auth::default(),
+            )
+            .await,
     );
 
     let third = server.login("anna", PASSWORD).await;
     let pending = third.json["pendingToken"].as_str().unwrap().to_owned();
-    let reused =
-        server.post("/auth/login/totp", json!({"pendingToken": pending, "code": recovery[0]}), &Auth::default()).await;
-    assert_eq!(reused.json["code"], "wrong-code", "a recovery code works once");
+    let reused = server
+        .post(
+            "/auth/login/totp",
+            json!({"pendingToken": pending, "code": recovery[0]}),
+            &Auth::default(),
+        )
+        .await;
+    assert_eq!(
+        reused.json["code"], "wrong-code",
+        "a recovery code works once"
+    );
 
     server.advance(5 * 60);
-    let expired =
-        server.post("/auth/login/totp", json!({"pendingToken": pending, "code": recovery[1]}), &Auth::default()).await;
+    let expired = server
+        .post(
+            "/auth/login/totp",
+            json!({"pendingToken": pending, "code": recovery[1]}),
+            &Auth::default(),
+        )
+        .await;
     assert_eq!(expired.json["code"], "sign-in-expired");
 
     let started = server.login("anna", PASSWORD).await;
@@ -279,7 +441,9 @@ async fn two_factor_sign_in_with_replay_protection_and_recovery_codes() {
     let changed = server.post("/auth/password", change, &auth).await;
     assert_eq!(changed.status, StatusCode::NO_CONTENT);
     let late = json!({"pendingToken": pending, "code": recovery[1]});
-    let late = server.post("/auth/login/totp", late, &Auth::default()).await;
+    let late = server
+        .post("/auth/login/totp", late, &Auth::default())
+        .await;
     assert_eq!(late.status, StatusCode::UNAUTHORIZED);
 
     let mut last = StatusCode::OK;
@@ -308,12 +472,22 @@ async fn sessions_expire_after_inactivity_or_password_change() {
         .await;
     assert_eq!(wrong.json["code"], "wrong-password");
     let ok = server
-        .post("/auth/password", json!({"currentPassword": PASSWORD, "newPassword": "a new long password"}), &first)
+        .post(
+            "/auth/password",
+            json!({"currentPassword": PASSWORD, "newPassword": "a new long password"}),
+            &first,
+        )
         .await;
     assert_eq!(ok.status, StatusCode::NO_CONTENT);
     assert_eq!(server.get("/session", &first).await.status, StatusCode::OK);
-    assert_eq!(server.get("/session", &second).await.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(server.login("anna", PASSWORD).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        server.get("/session", &second).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        server.login("anna", PASSWORD).await.status,
+        StatusCode::UNAUTHORIZED
+    );
     signed_in(&server.login("anna", "a new long password").await);
     idle_sessions_expire().await;
 }
@@ -372,7 +546,8 @@ async fn the_setup_code_reaches_only_the_console_and_goes_away_after_setup() {
             Request::post("/api/v1/setup")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    json!({"setupToken": "1234-5678-9012", "name": "anna", "password": PASSWORD}).to_string(),
+                    json!({"setupToken": "1234-5678-9012", "name": "anna", "password": PASSWORD})
+                        .to_string(),
                 ))
                 .unwrap(),
         )
@@ -381,7 +556,14 @@ async fn the_setup_code_reaches_only_the_console_and_goes_away_after_setup() {
     assert_eq!(early.status(), StatusCode::SERVICE_UNAVAILABLE);
     std::fs::write(&shared, "1234-5678-9012\n").unwrap();
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o640)).unwrap();
-    assert_eq!(std::fs::metadata(dir.path().join("state")).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(
+        std::fs::metadata(dir.path().join("state"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
     let code = std::fs::read_to_string(&shared).unwrap().trim().to_owned();
     assert_eq!(code.len(), 14, "four-digit groups: {code}");
 
@@ -389,7 +571,9 @@ async fn the_setup_code_reaches_only_the_console_and_goes_away_after_setup() {
         .oneshot(
             Request::post("/api/v1/setup")
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({"setupToken": code, "name": "anna", "password": PASSWORD}).to_string()))
+                .body(Body::from(
+                    json!({"setupToken": code, "name": "anna", "password": PASSWORD}).to_string(),
+                ))
                 .unwrap(),
         )
         .await
@@ -398,7 +582,9 @@ async fn the_setup_code_reaches_only_the_console_and_goes_away_after_setup() {
     assert!(!shared.exists());
 
     nix::sys::stat::umask(previous);
-    AppState::open_with(&config, Hasher::for_tests()).await.unwrap();
+    AppState::open_with(&config, Hasher::for_tests())
+        .await
+        .unwrap();
     assert!(!shared.exists());
 }
 
@@ -413,8 +599,24 @@ async fn access_keys_enforce_scope_account_expiry_and_limits() {
     let bearer = format!("Bearer {secret}");
     let h = [("authorization", bearer.as_str())];
     let none = Auth::default();
-    assert_eq!(s.send("GET", "/notifications", None, &none, &h).await.status, 200);
-    assert_eq!(s.send("POST", "/notifications/read", Some(json!({"upTo":1})), &a, &h).await.status, 403);
+    assert_eq!(
+        s.send("GET", "/notifications", None, &none, &h)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        s.send(
+            "POST",
+            "/notifications/read",
+            Some(json!({"upTo":1})),
+            &a,
+            &h
+        )
+        .await
+        .status,
+        403
+    );
     assert_eq!(s.send("GET", "/session", None, &a, &h).await.status, 403);
     let list = s.get("/keys", &a).await.json;
     assert_eq!(list[0]["lastUsed"], s.now());
@@ -422,20 +624,64 @@ async fn access_keys_enforce_scope_account_expiry_and_limits() {
     let admin = s.post("/keys", create("admin"), &a).await;
     let token = format!("Bearer {}", admin.json["token"].as_str().unwrap());
     let ah = [("authorization", token.as_str())];
-    assert_eq!(s.send("POST", "/notifications/read", Some(json!({"upTo":1})), &none, &ah).await.status, 204);
-    assert_eq!(s.send("POST", "/keys", Some(create("admin")), &none, &ah).await.status, 403);
+    assert_eq!(
+        s.send(
+            "POST",
+            "/notifications/read",
+            Some(json!({"upTo":1})),
+            &none,
+            &ah
+        )
+        .await
+        .status,
+        204
+    );
+    assert_eq!(
+        s.send("POST", "/keys", Some(create("admin")), &none, &ah)
+            .await
+            .status,
+        403
+    );
     let path = format!("/keys/{}", issued.json["id"].as_str().unwrap());
     assert_eq!(s.send("DELETE", &path, None, &a, &[]).await.status, 204);
-    assert_eq!(s.send("GET", "/notifications", None, &a, &h).await.status, 401);
+    assert_eq!(
+        s.send("GET", "/notifications", None, &a, &h).await.status,
+        401
+    );
     for _ in 0..118 {
-        assert_eq!(s.send("GET", "/notifications", None, &none, &ah).await.status, 200);
+        assert_eq!(
+            s.send("GET", "/notifications", None, &none, &ah)
+                .await
+                .status,
+            200
+        );
     }
-    assert_eq!(s.send("GET", "/notifications", None, &none, &ah).await.status, 429);
+    assert_eq!(
+        s.send("GET", "/notifications", None, &none, &ah)
+            .await
+            .status,
+        429
+    );
     s.advance(61);
-    assert_eq!(s.send("GET", "/notifications", None, &none, &ah).await.status, 200);
+    assert_eq!(
+        s.send("GET", "/notifications", None, &none, &ah)
+            .await
+            .status,
+        200
+    );
     s.advance(86400);
-    assert_eq!(s.send("GET", "/notifications", None, &none, &ah).await.status, 401);
-    let audit = s.state.store.run(|db| store::audit_actions(db)).await.unwrap();
+    assert_eq!(
+        s.send("GET", "/notifications", None, &none, &ah)
+            .await
+            .status,
+        401
+    );
+    let audit = s
+        .state
+        .store
+        .run(|db| store::audit_actions(db))
+        .await
+        .unwrap();
     assert!(audit.iter().any(|(a, _)| a.starts_with("api-key-revoke")));
     assert!(!format!("{audit:?}").contains(secret));
     println!("ACCESS_KEY_OK");
@@ -448,7 +694,9 @@ async fn access_key_cannot_outgrow_or_cross_accounts() {
     let hash = s.state.hasher.hash(PASSWORD.into()).await.unwrap();
     s.state
         .store
-        .run(move |db| store::insert_account(db, "ben", enzimos_server_protocol::Role::Member, &hash, 0))
+        .run(move |db| {
+            store::insert_account(db, "ben", enzimos_server_protocol::Role::Member, &hash, 0)
+        })
         .await
         .unwrap();
     let member = signed_in(&s.login("ben", PASSWORD).await);
@@ -459,25 +707,67 @@ async fn access_key_cannot_outgrow_or_cross_accounts() {
     let path = format!("/keys/{}", key["id"].as_str().unwrap());
     assert_eq!(s.send("DELETE", &path, None, &admin, &[]).await.status, 404);
     let token = format!("Bearer {}", key["token"].as_str().unwrap());
-    assert_eq!(s.send("GET", "/settings", None, &Auth::default(), &[("authorization", &token)]).await.status, 403);
+    assert_eq!(
+        s.send(
+            "GET",
+            "/settings",
+            None,
+            &Auth::default(),
+            &[("authorization", &token)]
+        )
+        .await
+        .status,
+        403
+    );
 }
 
 #[tokio::test]
 async fn oidc_configuration_is_private_and_opt_in() {
     let s = Server::new();
     let a = s.set_up().await;
-    assert_eq!(s.get("/auth/oidc", &Auth::default()).await.json["enabled"], false);
+    assert_eq!(
+        s.get("/auth/oidc", &Auth::default()).await.json["enabled"],
+        false
+    );
     assert_eq!(s.get("/settings/oidc", &Auth::default()).await.status, 401);
     let mut invalid = provider(false);
     invalid["issuer"] = json!("http://example.test");
-    assert_eq!(s.send("PUT", "/settings/oidc", Some(invalid), &a, &[]).await.status, 400);
-    assert_eq!(s.send("PUT", "/settings/oidc", Some(provider(false)), &a, &[]).await.status, 204);
-    assert!(!s.get("/settings/oidc", &a).await.json.to_string().contains("guest-only"));
-    assert_eq!(s.get("/auth/oidc", &Auth::default()).await.json["enabled"], true);
-    let bytes: Vec<u8> =
-        s.state.store.run(|db| Ok(db.query_row("SELECT sealed FROM oidc_config", [], |r| r.get(0))?)).await.unwrap();
+    assert_eq!(
+        s.send("PUT", "/settings/oidc", Some(invalid), &a, &[])
+            .await
+            .status,
+        400
+    );
+    assert_eq!(
+        s.send("PUT", "/settings/oidc", Some(provider(false)), &a, &[])
+            .await
+            .status,
+        204
+    );
+    assert!(
+        !s.get("/settings/oidc", &a)
+            .await
+            .json
+            .to_string()
+            .contains("guest-only")
+    );
+    assert_eq!(
+        s.get("/auth/oidc", &Auth::default()).await.json["enabled"],
+        true
+    );
+    let bytes: Vec<u8> = s
+        .state
+        .store
+        .run(|db| Ok(db.query_row("SELECT sealed FROM oidc_config", [], |r| r.get(0))?))
+        .await
+        .unwrap();
     assert!(!bytes.windows(10).any(|w| w == b"guest-only"));
-    assert_eq!(s.send("PUT", "/settings/oidc", Some(Value::Null), &a, &[]).await.status, 204);
+    assert_eq!(
+        s.send("PUT", "/settings/oidc", Some(Value::Null), &a, &[])
+            .await
+            .status,
+        204
+    );
     assert_eq!(s.login("anna", PASSWORD).await.status, 200);
 }
 
@@ -488,10 +778,22 @@ fn provider(auto: bool) -> Value {
 fn provider_get(url: &str) -> Option<String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .max_redirects(0)
-        .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
         .build()
         .into();
-    agent.get(url).call().ok()?.headers().get("location")?.to_str().ok().map(str::to_owned)
+    agent
+        .get(url)
+        .call()
+        .ok()?
+        .headers()
+        .get("location")?
+        .to_str()
+        .ok()
+        .map(str::to_owned)
 }
 
 #[tokio::test]
@@ -500,26 +802,58 @@ async fn oidc_guest() {
     let s = Server::new();
     let admin = s.set_up().await;
     let none = Auth::default();
-    assert_eq!(s.send("PUT", "/settings/oidc", Some(provider(false)), &admin, &[]).await.status, 204);
+    assert_eq!(
+        s.send("PUT", "/settings/oidc", Some(provider(false)), &admin, &[])
+            .await
+            .status,
+        204
+    );
     let mut previous_admin = String::new();
-    for mode in ["nonce", "iss", "aud", "signature", "expiry", "unknown", "unmapped", "ok", "member", "auto"] {
+    for mode in [
+        "nonce",
+        "iss",
+        "aud",
+        "signature",
+        "expiry",
+        "unknown",
+        "unmapped",
+        "ok",
+        "member",
+        "auto",
+    ] {
         if mode == "auto" {
-            assert_eq!(s.send("PUT", "/settings/oidc", Some(provider(true)), &admin, &[]).await.status, 204);
+            assert_eq!(
+                s.send("PUT", "/settings/oidc", Some(provider(true)), &admin, &[])
+                    .await
+                    .status,
+                204
+            );
         }
         let start = s.get("/auth/oidc/start", &none).await;
         assert_eq!(start.status, 303, "start {}", start.json);
         let location = start.headers["location"].to_str().unwrap();
         assert!(location.contains("code_challenge_method=S256"));
-        let cookie = start.headers["set-cookie"].to_str().unwrap().split(';').next().unwrap();
+        let cookie = start.headers["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
         let test = if mode == "auto" { "unknown" } else { mode };
         let redirect = provider_get(&format!("{location}&test={test}")).expect("authorization");
         let path = redirect.strip_prefix("https://demo1.local/api/v1").unwrap();
         let h = [("cookie", cookie)];
         let wrong = path.replace("state=", "state=changed");
-        assert_eq!(s.send("GET", &wrong, None, &none, &h).await.headers["location"], "/?sso=failed");
+        assert_eq!(
+            s.send("GET", &wrong, None, &none, &h).await.headers["location"],
+            "/?sso=failed"
+        );
         assert_eq!(s.get(path, &none).await.headers["location"], "/?sso=failed");
         let callback = s.send("GET", path, None, &none, &h).await;
-        assert_eq!(s.send("GET", path, None, &none, &h).await.headers["location"], "/?sso=failed");
+        assert_eq!(
+            s.send("GET", path, None, &none, &h).await.headers["location"],
+            "/?sso=failed"
+        );
         if !matches!(mode, "ok" | "member" | "auto") {
             assert_eq!(callback.headers["location"], "/?sso=failed", "{mode}");
             continue;
@@ -540,22 +874,44 @@ async fn oidc_guest() {
             previous_admin = session.to_owned();
         } else if mode == "member" {
             let old = [("cookie", previous_admin.as_str())];
-            assert_eq!(s.send("GET", "/session", None, &none, &old).await.status, 401);
+            assert_eq!(
+                s.send("GET", "/session", None, &none, &old).await.status,
+                401
+            );
             assert_eq!(s.get("/keys", &admin).await.status, 200);
         }
         assert_eq!(s.send("GET", "/keys", None, &none, &auth).await.status, 403);
         let view = s.send("GET", "/session", None, &none, &auth).await.json;
-        assert_eq!(view["account"]["role"], if mode == "member" { "member" } else { "admin" });
+        assert_eq!(
+            view["account"]["role"],
+            if mode == "member" { "member" } else { "admin" }
+        );
         assert_eq!(view["account"]["name"] == "anna", mode != "auto");
-        assert_eq!(s.send("GET", "/settings/oidc", None, &none, &auth).await.status, 403);
+        assert_eq!(
+            s.send("GET", "/settings/oidc", None, &none, &auth)
+                .await
+                .status,
+            403
+        );
         if mode == "auto" {
-            assert_eq!(s.send("PUT", "/settings/oidc", Some(provider(false)), &admin, &[]).await.status, 204);
-            assert_eq!(s.send("GET", "/session", None, &none, &auth).await.status, 401);
+            assert_eq!(
+                s.send("PUT", "/settings/oidc", Some(provider(false)), &admin, &[])
+                    .await
+                    .status,
+                204
+            );
+            assert_eq!(
+                s.send("GET", "/session", None, &none, &auth).await.status,
+                401
+            );
         }
         println!("OIDC_OK {mode}");
     }
     let _ = provider_get("https://id.example.test:9444/stop");
-    assert_eq!(s.get("/auth/oidc/start", &none).await.headers["location"], "/?sso=failed");
+    assert_eq!(
+        s.get("/auth/oidc/start", &none).await.headers["location"],
+        "/?sso=failed"
+    );
     assert_eq!(s.login("anna", PASSWORD).await.status, 200);
     println!("LOCAL_FALLBACK_OK");
 }
@@ -564,7 +920,13 @@ async fn oidc_guest() {
 async fn account_controls_are_scoped_and_role_changes_end_sessions() {
     let s = Server::new();
     let admin = s.set_up().await;
-    let account = s.post("/accounts", json!({"name":"ben","password":PASSWORD,"role":"member"}), &admin).await;
+    let account = s
+        .post(
+            "/accounts",
+            json!({"name":"ben","password":PASSWORD,"role":"member"}),
+            &admin,
+        )
+        .await;
     assert_eq!(account.status, 201);
     let first = signed_in(&s.login("ben", PASSWORD).await);
     s.advance(1);
@@ -574,17 +936,44 @@ async fn account_controls_are_scoped_and_role_changes_end_sessions() {
     let sessions = s.get(list, &admin).await.json;
     assert_eq!(sessions.as_array().unwrap().len(), 2);
     let id = sessions[0]["id"].as_str().unwrap();
-    assert_eq!(s.send("DELETE", &format!("/accounts/anna/sessions/{id}"), None, &admin, &[]).await.status, 404);
-    assert_eq!(s.send("DELETE", &format!("{list}/{id}"), None, &admin, &[]).await.status, 204);
+    assert_eq!(
+        s.send(
+            "DELETE",
+            &format!("/accounts/anna/sessions/{id}"),
+            None,
+            &admin,
+            &[]
+        )
+        .await
+        .status,
+        404
+    );
+    assert_eq!(
+        s.send("DELETE", &format!("{list}/{id}"), None, &admin, &[])
+            .await
+            .status,
+        204
+    );
     assert_eq!(s.get("/session", &second).await.status, 401);
     assert_eq!(s.get("/session", &first).await.status, 200);
     let role = "/accounts/ben/role";
     let promote = json!({"uid128":account.json["uid128"],"role":"admin"});
     assert_eq!(s.post(role, promote.clone(), &first).await.status, 403);
-    assert_eq!(s.post(role, json!({"uid128":"changed","role":"admin"}), &admin).await.status, 404);
+    assert_eq!(
+        s.post(role, json!({"uid128":"changed","role":"admin"}), &admin)
+            .await
+            .status,
+        404
+    );
     let me = s.get("/session", &admin).await.json;
     assert_eq!(
-        s.post("/accounts/anna/role", json!({"uid128":me["account"]["uid128"],"role":"member"}), &admin).await.status,
+        s.post(
+            "/accounts/anna/role",
+            json!({"uid128":me["account"]["uid128"],"role":"member"}),
+            &admin
+        )
+        .await
+        .status,
         403
     );
     assert_eq!(s.post(role, promote, &admin).await.status, 204);
@@ -595,7 +984,16 @@ async fn account_controls_are_scoped_and_role_changes_end_sessions() {
         assert_eq!(s.post("/keys", key, &elevated).await.status, 200);
     }
     assert_eq!(s.get(list, &elevated).await.status, 200);
-    assert_eq!(s.post(role, json!({"uid128":account.json["uid128"],"role":"member"}), &admin).await.status, 204);
+    assert_eq!(
+        s.post(
+            role,
+            json!({"uid128":account.json["uid128"],"role":"member"}),
+            &admin
+        )
+        .await
+        .status,
+        204
+    );
     assert_eq!(s.get("/session", &elevated).await.status, 401);
     let left = s.get("/accounts/ben/access", &admin).await.json;
     assert_eq!(left["keys"], json!(["read"]));
@@ -604,7 +1002,9 @@ async fn account_controls_are_scoped_and_role_changes_end_sessions() {
 async fn drain(mut body: Body) -> (Vec<u8>, bool) {
     let mut bytes = Vec::new();
     loop {
-        let frame = tokio::time::timeout(Duration::from_secs(5), body.frame()).await.expect("the response must end");
+        let frame = tokio::time::timeout(Duration::from_secs(5), body.frame())
+            .await
+            .expect("the response must end");
         match frame {
             None => return (bytes, true),
             Some(Err(_)) => return (bytes, false),
@@ -620,10 +1020,19 @@ async fn drain(mut body: Body) -> (Vec<u8>, bool) {
 async fn event_streams_close_when_the_session_ends() {
     let s = Server::new();
     let admin = s.set_up().await;
-    let bob = s.post("/accounts", json!({"name":"bob","password":PASSWORD,"role":"admin"}), &admin).await;
+    let bob = s
+        .post(
+            "/accounts",
+            json!({"name":"bob","password":PASSWORD,"role":"admin"}),
+            &admin,
+        )
+        .await;
     for (path, change) in [
         ("/accounts/bob/password", json!({"password": PASSWORD})),
-        ("/accounts/bob/role", json!({"uid128":bob.json["uid128"],"role":"member"})),
+        (
+            "/accounts/bob/role",
+            json!({"uid128":bob.json["uid128"],"role":"member"}),
+        ),
     ] {
         let auth = signed_in(&s.login("bob", PASSWORD).await);
         let events = s.open("GET", "/events", Body::empty(), &auth).await;
@@ -638,7 +1047,12 @@ async fn password_reset_keeps_devices_and_keys_unless_asked() {
     let mut s = Server::new();
     s.state.system = Arc::new(Files::default());
     let admin = s.set_up().await;
-    s.post("/accounts", json!({"name":"bob","password":PASSWORD,"role":"admin"}), &admin).await;
+    s.post(
+        "/accounts",
+        json!({"name":"bob","password":PASSWORD,"role":"admin"}),
+        &admin,
+    )
+    .await;
     let bob = signed_in(&s.login("bob", PASSWORD).await);
     let key = json!({"label":"ci","scope":"admin","days":7});
     assert_eq!(s.post("/keys", key, &bob).await.status, 200);
@@ -656,8 +1070,12 @@ async fn password_reset_keeps_devices_and_keys_unless_asked() {
         .await
         .unwrap();
 
-    let mut events = Request::get("/api/v1/device/events").body(Body::empty()).unwrap();
-    events.extensions_mut().insert(PeerCertificate(Some([7; 32])));
+    let mut events = Request::get("/api/v1/device/events")
+        .body(Body::empty())
+        .unwrap();
+    events
+        .extensions_mut()
+        .insert(PeerCertificate(Some([7; 32])));
     let events = router(s.state.clone()).oneshot(events).await.unwrap();
     assert_eq!(events.status(), StatusCode::OK);
     drop(events);
@@ -697,7 +1115,11 @@ const LARGE: usize = 4 * 1024 * 1024;
 /// What is under `endless` can't arrive before a sign-out stops it.
 fn size(params: &Value) -> usize {
     let path = params["path"].as_str().unwrap_or_default();
-    if path.starts_with("endless") { 1 << 40 } else { LARGE }
+    if path.starts_with("endless") {
+        1 << 40
+    } else {
+        LARGE
+    }
 }
 
 impl SystemClient for Files {
@@ -723,7 +1145,10 @@ impl SystemClient for Files {
             if mode == "read" {
                 file.set_len(size(&params) as u64).unwrap();
             }
-            Ok((file.into(), json!({"name":"large.bin","size":size(&params),"temp":".enzimos-upload-1"})))
+            Ok((
+                file.into(),
+                json!({"name":"large.bin","size":size(&params),"temp":".enzimos-upload-1"}),
+            ))
         })
     }
 }
@@ -736,8 +1161,14 @@ async fn signing_out_stops_transfers_and_event_streams() {
     s.state.system = Arc::new(files);
     s.set_up().await;
     for (path, endless) in [
-        ("/files/photos/download?path=large.bin", "/files/photos/download?path=endless.bin"),
-        ("/files/photos/archive?path=album", "/files/photos/archive?path=endless"),
+        (
+            "/files/photos/download?path=large.bin",
+            "/files/photos/download?path=endless.bin",
+        ),
+        (
+            "/files/photos/archive?path=album",
+            "/files/photos/archive?path=endless",
+        ),
     ] {
         let auth = signed_in(&s.login("anna", PASSWORD).await);
         let whole = s.open("GET", path, Body::empty(), &auth).await;
@@ -764,7 +1195,12 @@ async fn signing_out_stops_transfers_and_event_streams() {
     let auth = signed_in(&s.login("anna", PASSWORD).await);
     let (chunks, body) = tokio::sync::mpsc::channel::<std::io::Result<Vec<u8>>>(1);
     let body = Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(body));
-    let upload = s.open("POST", "/files/photos/upload?path=album&name=new.bin", body, &auth);
+    let upload = s.open(
+        "POST",
+        "/files/photos/upload?path=album&name=new.bin",
+        body,
+        &auth,
+    );
     let sign_out = async {
         for _ in 0..3 {
             chunks.send(Ok(vec![1; 1024])).await.unwrap();
@@ -789,7 +1225,12 @@ async fn devices_cannot_widen_their_own_features() {
     let mut s = Server::new();
     s.state.system = Arc::new(Files::default());
     let admin = s.set_up().await;
-    s.post("/accounts", json!({"name":"ben","password":PASSWORD,"role":"member"}), &admin).await;
+    s.post(
+        "/accounts",
+        json!({"name":"ben","password":PASSWORD,"role":"member"}),
+        &admin,
+    )
+    .await;
     s.state
         .store
         .run(|conn| {
@@ -815,7 +1256,8 @@ async fn devices_cannot_widen_their_own_features() {
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(json!({ "features": features }).to_string()))
             .unwrap();
-        req.extensions_mut().insert(PeerCertificate(Some([cert; 32])));
+        req.extensions_mut()
+            .insert(PeerCertificate(Some([cert; 32])));
         let status = router(s.state.clone()).oneshot(req).await.unwrap().status();
         status.as_u16()
     };
@@ -831,7 +1273,14 @@ async fn devices_cannot_widen_their_own_features() {
     assert_eq!(device(1, "PUT", path, json!(["ai"])).await, 200);
     let access = "/ai/devices/laptop";
     for (allowed, status) in [(false, 403), (true, 200)] {
-        s.send("PUT", access, Some(json!({ "allowed": allowed })), &admin, &[]).await;
+        s.send(
+            "PUT",
+            access,
+            Some(json!({ "allowed": allowed })),
+            &admin,
+            &[],
+        )
+        .await;
         assert_eq!(device(1, "PUT", path, json!(["ai"])).await, status);
     }
 }

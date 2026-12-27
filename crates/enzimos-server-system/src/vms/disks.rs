@@ -747,7 +747,11 @@ mod tests {
         let given = vm(&["hdd"], &["0000:04:00.0"]);
         let both = vm(&[], &["gpu", "0000:04:00.0"]);
         let with_gpu = merge(&[], &[both], &ssd, |_| false);
-        assert!(merge(&with_gpu, &[vm(&[], &["gpu"])], &[], |_| false)[0].behind.is_empty());
+        assert!(
+            merge(&with_gpu, &[vm(&[], &["gpu"])], &[], |_| false)[0]
+                .behind
+                .is_empty()
+        );
         let known = merge(&[], std::slice::from_ref(&given), &ssd, |_| false);
         assert_eq!(known[0].behind, set(&["ssd"]));
         let second = [("other".to_owned(), set(&["0000:04:00.0"]))];
@@ -764,34 +768,76 @@ mod tests {
         std::os::unix::fs::symlink(&device, root.path().join("sys/block/sdb")).unwrap();
         let probe = || controllers_at(root.path(), std::slice::from_ref(&usb), "sdb");
         assert!(probe().is_err());
-        for (attr, value) in [("idVendor", "1234"), ("idProduct", "0001"), ("serial", "abc")] {
+        for (attr, value) in [
+            ("idVendor", "1234"),
+            ("idProduct", "0001"),
+            ("serial", "abc"),
+        ] {
             std::fs::write(port.join(attr), value).unwrap();
         }
         let keys = probe().unwrap();
         assert!(keys.contains(&key));
-        let attached = merge(&[], std::slice::from_ref(&usb), &[("drive".into(), keys)], |_| false);
+        let attached = merge(
+            &[],
+            std::slice::from_ref(&usb),
+            &[("drive".into(), keys)],
+            |_| false,
+        );
         assert!(attached[0].usb[&key].contains("drive"));
         assert_eq!(merge(&attached, &[usb], &[], |_| false), attached);
-        let stopped = Durable { vm_disks: attached, ..Default::default() };
+        let stopped = Durable {
+            vm_disks: attached,
+            ..Default::default()
+        };
         assert!(stopped.vms_of("drive", &set(&[])).next().is_some());
 
-        let encrypted = DiskRole::Unknown { reason: inventory::ENCRYPTED.into() };
-        assert!(known_encrypted_usb(&stopped, "drive", &set(&[&key]), &encrypted));
-        assert!(!known_encrypted_usb(&stopped, "new", &set(&[&key]), &encrypted));
-        assert!(!known_encrypted_usb(&stopped, "drive", &set(&["other"]), &encrypted));
-        assert!(!known_encrypted_usb(&stopped, "drive", &set(&[&key]), &DiskRole::System));
+        let encrypted = DiskRole::Unknown {
+            reason: inventory::ENCRYPTED.into(),
+        };
+        assert!(known_encrypted_usb(
+            &stopped,
+            "drive",
+            &set(&[&key]),
+            &encrypted
+        ));
+        assert!(!known_encrypted_usb(
+            &stopped,
+            "new",
+            &set(&[&key]),
+            &encrypted
+        ));
+        assert!(!known_encrypted_usb(
+            &stopped,
+            "drive",
+            &set(&["other"]),
+            &encrypted
+        ));
+        assert!(!known_encrypted_usb(
+            &stopped,
+            "drive",
+            &set(&[&key]),
+            &DiskRole::System
+        ));
 
         assert_eq!(merge(&known, &[given], &[], |_| false), known);
         let mut lost = merge(&known, &[], &[], |_| false);
         assert_eq!(lost, known);
 
-        let state = Durable { vm_disks: known.clone(), ..Durable::default() };
+        let state = Durable {
+            vm_disks: known.clone(),
+            ..Durable::default()
+        };
         let of = |id: &str, at: &[&str]| state.vms_of(id, &set(at)).next().is_some();
         assert!(of("hdd", &[]) && of("ssd", &[]) && of("new", &["0000:04:00.0"]));
         assert!(!of("new", &["0000:05:00.0"]));
 
         let other = [("server".to_owned(), set(&["0000:04:00.0"]))];
-        let shifted = merge(&known, &[vm(&["hdd"], &["moved:0000:04:00.0"])], &other, |_| false);
+        let shifted = merge(
+            &known,
+            &[vm(&["hdd"], &["moved:0000:04:00.0"])],
+            &other,
+            |_| false,
+        );
         assert_eq!(shifted[0].behind, set(&["ssd"]));
 
         let moved = merge(&known, &[vm(&[], &["0000:05:00.0"])], &[], |_| false);

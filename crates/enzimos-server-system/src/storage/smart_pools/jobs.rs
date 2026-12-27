@@ -1055,13 +1055,16 @@ impl Store {
     }
     pub(super) fn remember_manual_check(&self, pool: &str) -> Result<()> {
         let previous = self.job_log(pool)?.last_scrub;
-        self.journal.replace(&super::pool_check::manual_check(pool), &previous)
+        self.journal
+            .replace(&super::pool_check::manual_check(pool), &previous)
     }
 
     pub(super) fn schedule(&self, pool: &str) -> Result<serde_json::Value> {
         let log = self.job_log(pool)?;
         let interrupted = !super::pool_busy(pool)
-            && self.journal.single::<Option<i64>>(&super::pool_check::manual_check(pool))
+            && self
+                .journal
+                .single::<Option<i64>>(&super::pool_check::manual_check(pool))
                 .is_ok_and(|previous| previous == log.last_scrub);
         Ok(serde_json::json!({
             "days": log.days,

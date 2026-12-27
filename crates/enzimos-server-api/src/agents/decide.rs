@@ -378,7 +378,10 @@ mod tests {
         for (name, confirm) in OPERATIONS {
             let rules: Vec<_> = RULES.iter().filter(|(rule, _)| rule == name).collect();
             assert_eq!(rules.len(), 1, "{name} needs one rule for agents");
-            assert!(matches!(confirm, Confirm::Session) || matches!(rules[0].1, Never), "{name}");
+            assert!(
+                matches!(confirm, Confirm::Session) || matches!(rules[0].1, Never),
+                "{name}"
+            );
         }
         assert_eq!(RULES.len(), OPERATIONS.len());
     }
@@ -406,7 +409,10 @@ mod tests {
         };
         assert_eq!(power("start", json!([])), Decision::Run);
         assert_eq!(power("start", json!(["Something new"])), Decision::Never);
-        assert_eq!(power("force-off", json!(["Like pulling the plug"])), Decision::Ask);
+        assert_eq!(
+            power("force-off", json!(["Like pulling the plug"])),
+            Decision::Ask
+        );
         let params = json!({"id": "a", "storage": {"photos": "Photos"}, "gpu": true,
             "coral": false, "lanAddress": "", "advanced": {"memoryMb": 512}});
         let plan = json!({"id": "a", "name": "A", "storage": [], "choices": {},
@@ -481,6 +487,9 @@ mod tests {
         let mut warned = plan.clone();
         warned["warnings"] = json!(["Something new"]);
         assert_eq!(update(&warned), Decision::Ask);
-        assert_eq!(decide(AgentLevel::Manage, "no-such-change", &json!({}), &json!({})), Decision::Never);
+        assert_eq!(
+            decide(AgentLevel::Manage, "no-such-change", &json!({}), &json!({})),
+            Decision::Never
+        );
     }
 }

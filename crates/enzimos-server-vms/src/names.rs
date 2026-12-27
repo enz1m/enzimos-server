@@ -216,11 +216,25 @@ mod tests {
         for good in ["win11", "ubuntu-24", "a", "home-assistant"] {
             assert!(valid_vm_name(good), "{good}");
         }
-        for bad in ["", "1vm", "Win", "a_b", "a.b", "trailing-", &"x".repeat(33), "a/b"] {
+        for bad in [
+            "",
+            "1vm",
+            "Win",
+            "a_b",
+            "a.b",
+            "trailing-",
+            &"x".repeat(33),
+            "a/b",
+        ] {
             assert!(!valid_vm_name(bad), "{bad}");
         }
         {
-            for reserved in ["tank/vms", "tank/vms/win11/disk0", "fast/vm-library", "tank/vm-backups"] {
+            for reserved in [
+                "tank/vms",
+                "tank/vms/win11/disk0",
+                "fast/vm-library",
+                "tank/vm-backups",
+            ] {
                 assert!(is_reserved_dataset(reserved), "{reserved}");
             }
             for free in ["tank", "tank/media", "tank/vmsx", "tank/media/vms"] {
@@ -243,7 +257,14 @@ mod tests {
             assert!(!valid_iso_name(bad), "{bad}");
         }
         assert!(valid_rom_name("RTX-3060.rom") && valid_rom_name("a.ROM"));
-        for bad in ["../../etc/x.rom", "a/b.rom", ".hidden.rom", ".rom", "x.iso", ""] {
+        for bad in [
+            "../../etc/x.rom",
+            "a/b.rom",
+            ".hidden.rom",
+            ".rom",
+            "x.iso",
+            "",
+        ] {
             assert!(!valid_rom_name(bad), "{bad}");
         }
         assert!(valid_pci_address("0000:01:00.0"));

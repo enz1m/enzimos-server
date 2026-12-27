@@ -350,13 +350,20 @@ mod tests {
     use super::*;
     #[test]
     fn cancellation_and_progress_require_the_same_account_and_dataset() {
-        let job =
-            Arc::new(Job { id: "job".into(), uid: "original".into(), source: "pool/docs".into(), ..Job::default() });
+        let job = Arc::new(Job {
+            id: "job".into(),
+            uid: "original".into(),
+            source: "pool/docs".into(),
+            ..Job::default()
+        });
         JOBS.lock().unwrap().push(job.clone());
         assert!(status("reused", "pool/docs", "job", true).is_err());
         assert!(status("original", "pool/other", "job", true).is_err());
         assert!(job.check().is_ok());
-        assert_eq!(status("original", "pool/docs", "job", true).unwrap()["bytes"], 0);
+        assert_eq!(
+            status("original", "pool/docs", "job", true).unwrap()["bytes"],
+            0
+        );
         assert!(job.check().is_err());
     }
 }

@@ -907,18 +907,39 @@ mod tests {
                 ..Default::default()
             })
             .collect();
-        points.push(Point { id: "manual".into(), item: "app:a".into(), ..Default::default() });
-        points.push(Point { id: "other".into(), item: "vm:a".into(), scheduled: true, ..Default::default() });
-        let policy = Schedule { target: "pool/copies".into(), daily: 2, weekly: 3, hour: 3 };
+        points.push(Point {
+            id: "manual".into(),
+            item: "app:a".into(),
+            ..Default::default()
+        });
+        points.push(Point {
+            id: "other".into(),
+            item: "vm:a".into(),
+            scheduled: true,
+            ..Default::default()
+        });
+        let policy = Schedule {
+            target: "pool/copies".into(),
+            daily: 2,
+            weekly: 3,
+            hour: 3,
+        };
         let expired = expired(&points, "app:a", &policy, &TimeZone::UTC);
-        let kept: Vec<_> = points.iter().filter(|p| !expired.contains(&p.id.as_str())).map(|p| p.id.as_str()).collect();
+        let kept: Vec<_> = points
+            .iter()
+            .filter(|p| !expired.contains(&p.id.as_str()))
+            .map(|p| p.id.as_str())
+            .collect();
         assert_eq!(kept, ["17", "16", "10", "3", "manual", "other"]);
     }
     #[test]
     fn archive_cleanup_checks_ownership_and_completeness() {
         let dir = tempfile::tempdir().unwrap();
         let target = Target(File::open(dir.path()).unwrap());
-        let mut part = tempfile::Builder::new().prefix(".partial-").tempfile_in(dir.path()).unwrap();
+        let mut part = tempfile::Builder::new()
+            .prefix(".partial-")
+            .tempfile_in(dir.path())
+            .unwrap();
         let point = Point {
             id: "1".repeat(32),
             item: "app:notes".into(),
@@ -927,7 +948,14 @@ mod tests {
             config: Value::Null,
             bytes: None,
         };
-        archive::write(part.as_file_mut(), &[1; 32], &point, std::io::empty(), &Job::default()).unwrap();
+        archive::write(
+            part.as_file_mut(),
+            &[1; 32],
+            &point,
+            std::io::empty(),
+            &Job::default(),
+        )
+        .unwrap();
         let len = part.as_file().metadata().unwrap().len();
         part.as_file().set_len(len - 1).unwrap();
         let other = dir.path().join(".partial-abcdef");
@@ -943,23 +971,51 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let target = Target(File::open(dir.path()).unwrap());
-        let policy = Schedule { target: "pool/copies".into(), hour: 0, daily: 1, weekly: 0 };
+        let policy = Schedule {
+            target: "pool/copies".into(),
+            hour: 0,
+            daily: 1,
+            weekly: 0,
+        };
         let key = [1; 32];
         let make = |n: u8| {
-            let job = Job { id: format!("{n:032x}"), item: "custom:stack".into(), ..Job::default() };
-            let point =
-                Point { id: job.id.clone(), item: job.item.clone(), at: n.into(), scheduled: true, ..Point::default() };
+            let job = Job {
+                id: format!("{n:032x}"),
+                item: "custom:stack".into(),
+                ..Job::default()
+            };
+            let point = Point {
+                id: job.id.clone(),
+                item: job.item.clone(),
+                at: n.into(),
+                scheduled: true,
+                ..Point::default()
+            };
             let mut out = File::create(target.path(&job.id).unwrap()).unwrap();
-            workloads::pack(data.path(), &job, |input| archive::write(&mut out, &key, &point, input, &job)).unwrap();
+            workloads::pack(data.path(), &job, |input| {
+                archive::write(&mut out, &key, &point, input, &job)
+            })
+            .unwrap();
             job
         };
         let old = make(1);
         let points = target.points(&key).unwrap().0;
-        assert_eq!(points[0].bytes, Some(fs::metadata(target.path(&old.id).unwrap()).unwrap().len()));
+        assert_eq!(
+            points[0].bytes,
+            Some(fs::metadata(target.path(&old.id).unwrap()).unwrap().len())
+        );
         verify_and_retain(&target, &key, &old, Some(&policy)).unwrap();
         let pipe = data.path().join("pipe");
-        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
-        assert!(workloads::pack(data.path(), &Job::default(), |_| panic!("pipe accepted")).is_err());
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            workloads::pack(data.path(), &Job::default(), |_| panic!("pipe accepted")).is_err()
+        );
         fs::remove_file(pipe).unwrap();
         let broken = make(2);
         let path = target.path(&broken.id).unwrap();
@@ -968,7 +1024,11 @@ mod tests {
         assert!(target.reader(&broken.id, &key).is_ok());
         assert!(verify_and_retain(&target, &key, &broken, Some(&policy)).is_err());
         assert!(!path.exists());
-        target.reader(&old.id, &key).unwrap().extract(std::io::sink(), &Job::default()).unwrap();
+        target
+            .reader(&old.id, &key)
+            .unwrap()
+            .extract(std::io::sink(), &Job::default())
+            .unwrap();
         let good = make(3);
         verify_and_retain(&target, &key, &good, Some(&policy)).unwrap();
         assert!(!target.path(&old.id).unwrap().exists());
@@ -978,14 +1038,20 @@ mod tests {
         {
             let apps = Apps::system(storage::state::StateFiles::system());
             let _guard = CHANGE.blocking_lock();
-            let (snapshot, running) =
-                hold_still::<()>(&apps, "app:notes", "tank", || panic!("must not snapshot a busy app"));
+            let (snapshot, running) = hold_still::<()>(&apps, "app:notes", "tank", || {
+                panic!("must not snapshot a busy app")
+            });
             assert!(snapshot.is_err() && running);
         }
         let dir = tempfile::tempdir().unwrap();
         let mut apps = Apps::system(storage::state::StateFiles::system());
         apps.state = dir.path().join("apps");
-        let schedule = Schedule { target: "pool/copies".into(), hour: 0, daily: 1, weekly: 0 };
+        let schedule = Schedule {
+            target: "pool/copies".into(),
+            hour: 0,
+            daily: 1,
+            weekly: 0,
+        };
         edit(&apps, |s| {
             for item in ["app:gone", "app:kept"] {
                 s.schedules.insert(item.into(), schedule.clone());
@@ -1021,13 +1087,27 @@ mod tests {
         assert!(target.reader(&id, &[0; 32]).is_err());
         let job = Job::default();
         job.cancelled.store(true, Relaxed);
-        assert!(archive::write(&mut vec![], &[0; 32], &Point::default(), std::io::empty(), &job).is_err());
+        assert!(
+            archive::write(
+                &mut vec![],
+                &[0; 32],
+                &Point::default(),
+                std::io::empty(),
+                &job
+            )
+            .is_err()
+        );
         {
             let share = |name: &str, path: &str| -> ShareConfig {
-                serde_json::from_value(json!({"name":name,"path":path,"source":"","readOnly":false,"access":[]}))
-                    .unwrap()
+                serde_json::from_value(
+                    json!({"name":name,"path":path,"source":"","readOnly":false,"access":[]}),
+                )
+                .unwrap()
             };
-            let shares = [share("photos", "/srv/pools/tank/photos"), share("trips", "/srv/pools/tank/docs/trips")];
+            let shares = [
+                share("photos", "/srv/pools/tank/photos"),
+                share("trips", "/srv/pools/tank/docs/trips"),
+            ];
             assert_eq!(shares_of(&shares, "tank/photos"), ["photos"]);
             assert_eq!(shares_of(&shares, "tank/photos/raw"), ["photos"]);
             assert!(shares_of(&shares, "tank/docs").is_empty());
@@ -1043,7 +1123,10 @@ mod tests {
         apps.state = dir.path().join("first");
         let first = key(&apps, "").unwrap();
         assert_eq!(key(&apps, "").unwrap(), first);
-        let saved = Settings { saved_key: key_print(&apps), ..Settings::default() };
+        let saved = Settings {
+            saved_key: key_print(&apps),
+            ..Settings::default()
+        };
         assert!(key_saved(&apps, &saved));
         apps.state = dir.path().join("second");
         let second = key(&apps, "").unwrap();

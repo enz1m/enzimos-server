@@ -1646,29 +1646,58 @@ mod tests {
 
     #[test]
     fn destination_secrets_are_hidden_and_not_carried_over() {
-        let old = agent("gotify", json!({ "server": "https://gotify.home", "token": "keep" }));
-        let same =
-            merge(request("gotify", json!({ "server": "https://gotify.home/", "token": "" })), Some(old.clone()))
-                .unwrap();
+        let old = agent(
+            "gotify",
+            json!({ "server": "https://gotify.home", "token": "keep" }),
+        );
+        let same = merge(
+            request(
+                "gotify",
+                json!({ "server": "https://gotify.home/", "token": "" }),
+            ),
+            Some(old.clone()),
+        )
+        .unwrap();
         assert_eq!(same.text("token"), Some("keep"));
         // A path that differs only in case is another destination: a
         // reverse proxy can route /Team and /team to different tenants.
-        let tenant = agent("gotify", json!({ "server": "https://gotify.home/Team", "token": "keep" }));
+        let tenant = agent(
+            "gotify",
+            json!({ "server": "https://gotify.home/Team", "token": "keep" }),
+        );
         let other = merge(
-            request("gotify", json!({ "server": "https://gotify.home/team", "token": "" })),
+            request(
+                "gotify",
+                json!({ "server": "https://gotify.home/team", "token": "" }),
+            ),
             Some(tenant.clone()),
         );
         assert!(other.unwrap_err().message.contains("again"));
-        let host_case =
-            merge(request("gotify", json!({ "server": "HTTPS://Gotify.Home/Team/", "token": "" })), Some(tenant))
-                .unwrap();
+        let host_case = merge(
+            request(
+                "gotify",
+                json!({ "server": "HTTPS://Gotify.Home/Team/", "token": "" }),
+            ),
+            Some(tenant),
+        )
+        .unwrap();
         assert_eq!(host_case.text("token"), Some("keep"));
-        let moved =
-            merge(request("gotify", json!({ "server": "https://evil.example", "token": "" })), Some(old.clone()));
+        let moved = merge(
+            request(
+                "gotify",
+                json!({ "server": "https://evil.example", "token": "" }),
+            ),
+            Some(old.clone()),
+        );
         assert!(moved.unwrap_err().message.contains("again"));
-        let entered =
-            merge(request("gotify", json!({ "server": "https://evil.example", "token": "new" })), Some(old.clone()))
-                .unwrap();
+        let entered = merge(
+            request(
+                "gotify",
+                json!({ "server": "https://evil.example", "token": "new" }),
+            ),
+            Some(old.clone()),
+        )
+        .unwrap();
         assert_eq!(entered.text("token"), Some("new"));
         let smtp = agent(
             "smtp",
@@ -1689,10 +1718,16 @@ mod tests {
             ),
             Some(smtp),
         );
-        assert!(downgraded.is_err(), "a change of security is a new destination");
+        assert!(
+            downgraded.is_err(),
+            "a change of security is a new destination"
+        );
         let mut clear = request("gotify", json!({ "server": "https://gotify.home" }));
         clear.clear = Some(vec!["token".into()]);
-        assert!(merge(clear, Some(old.clone())).is_err(), "gotify needs its token");
+        assert!(
+            merge(clear, Some(old.clone())).is_err(),
+            "gotify needs its token"
+        );
         assert_eq!(
             without_secrets(&old, "403 for https://gotify.home/message?token=keep"),
             "403 for https://gotify.home/message?token=[hidden]"
@@ -1729,17 +1764,77 @@ mod tests {
         lan_hook.allow_local_network = true;
         assert!(build(&lan_hook, &m).is_ok());
 
-        assert!(build(&agent("discord", json!({ "url": "https://discord.com/api/webhooks/1/tok" })), &m).is_ok());
-        assert!(build(&agent("discord", json!({ "url": "https://evil.example/api/webhooks/1/tok" })), &m).is_err());
-        assert!(build(&agent("slack", json!({ "url": "https://hooks.slack.com/services/T/B/X" })), &m).is_ok());
-        assert!(build(&agent("slack", json!({ "url": "https://evil.example/services/T/B/X" })), &m).is_err());
-        let mut bad_discord = request("discord", json!({ "url": "https://discord.com/api/webhooks/1/tok" }));
+        assert!(
+            build(
+                &agent(
+                    "discord",
+                    json!({ "url": "https://discord.com/api/webhooks/1/tok" })
+                ),
+                &m
+            )
+            .is_ok()
+        );
+        assert!(
+            build(
+                &agent(
+                    "discord",
+                    json!({ "url": "https://evil.example/api/webhooks/1/tok" })
+                ),
+                &m
+            )
+            .is_err()
+        );
+        assert!(
+            build(
+                &agent(
+                    "slack",
+                    json!({ "url": "https://hooks.slack.com/services/T/B/X" })
+                ),
+                &m
+            )
+            .is_ok()
+        );
+        assert!(
+            build(
+                &agent(
+                    "slack",
+                    json!({ "url": "https://evil.example/services/T/B/X" })
+                ),
+                &m
+            )
+            .is_err()
+        );
+        let mut bad_discord = request(
+            "discord",
+            json!({ "url": "https://discord.com/api/webhooks/1/tok" }),
+        );
         bad_discord.allow_local_network = true;
         assert!(merge(bad_discord, None).is_err());
 
-        assert!(build(&agent("ntfy", json!({ "server": "https://ntfy.sh", "topic": "../admin" })), &m).is_err());
-        assert!(build(&agent("telegram", json!({ "token": "123:abc/../../x", "chat": "42" })), &m).is_err());
-        let mut bad_smtp = agent("smtp", json!({ "host": "127.0.0.1", "from": "a@b.c", "to": "d@e.f" }));
+        assert!(
+            build(
+                &agent(
+                    "ntfy",
+                    json!({ "server": "https://ntfy.sh", "topic": "../admin" })
+                ),
+                &m
+            )
+            .is_err()
+        );
+        assert!(
+            build(
+                &agent(
+                    "telegram",
+                    json!({ "token": "123:abc/../../x", "chat": "42" })
+                ),
+                &m
+            )
+            .is_err()
+        );
+        let mut bad_smtp = agent(
+            "smtp",
+            json!({ "host": "127.0.0.1", "from": "a@b.c", "to": "d@e.f" }),
+        );
         bad_smtp.allow_local_network = true;
         assert!(build(&bad_smtp, &m).is_err());
         smtp_pins_resolved_ip_against_dns_rebinding_and_rejects_alternate_ipv4_literals();
@@ -1750,47 +1845,76 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(SCHEMA).unwrap();
         let sealer = Sealer::for_tests();
-        let mut a = agent("webhook", json!({ "url": "https://hook.example/x", "secret": "super-secret-hmac-key" }));
+        let mut a = agent(
+            "webhook",
+            json!({ "url": "https://hook.example/x", "secret": "super-secret-hmac-key" }),
+        );
         a.id = 0;
         let id = save(&conn, &a, &sealer).unwrap();
         let (raw_config, raw_sealed): (String, Vec<u8>) = conn
-            .query_row("SELECT config, sealed_secrets FROM notification_agents WHERE id = ?1", [id], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+            .query_row(
+                "SELECT config, sealed_secrets FROM notification_agents WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
         assert!(!raw_config.contains("super-secret-hmac-key"));
         assert!(!raw_sealed.is_empty());
-        assert!(!raw_sealed.windows("super-secret-hmac-key".len()).any(|w| w == b"super-secret-hmac-key"));
+        assert!(
+            !raw_sealed
+                .windows("super-secret-hmac-key".len())
+                .any(|w| w == b"super-secret-hmac-key")
+        );
         let loaded = one(&conn, id, &sealer).unwrap().unwrap();
         assert_eq!(loaded.text("secret"), Some("super-secret-hmac-key"));
         let wrong_sealer = Sealer::for_tests();
         assert!(one(&conn, id, &wrong_sealer).is_err());
         let mut tampered = raw_sealed;
         *tampered.last_mut().unwrap() ^= 1;
-        conn.execute("UPDATE notification_agents SET sealed_secrets = ?2 WHERE id = ?1", params![id, tampered])
-            .unwrap();
+        conn.execute(
+            "UPDATE notification_agents SET sealed_secrets = ?2 WHERE id = ?1",
+            params![id, tampered],
+        )
+        .unwrap();
         assert!(one(&conn, id, &sealer).is_err());
     }
 
     fn smtp_pins_resolved_ip_against_dns_rebinding_and_rejects_alternate_ipv4_literals() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let calls = AtomicUsize::new(0);
-        let rebinding_resolver = |_h: &str, p: u16| -> std::result::Result<Vec<SocketAddr>, String> {
-            let n = calls.fetch_add(1, Ordering::SeqCst);
-            if n == 0 {
-                Ok(vec![SocketAddr::new("93.184.216.34".parse().unwrap(), p)])
-            } else {
-                Ok(vec![SocketAddr::new("127.0.0.1".parse().unwrap(), p)])
-            }
-        };
-        let (pinned, _builder) =
-            build_smtp_transport("mail.example.com", 587, "starttls", false, rebinding_resolver).unwrap();
+        let rebinding_resolver =
+            |_h: &str, p: u16| -> std::result::Result<Vec<SocketAddr>, String> {
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    Ok(vec![SocketAddr::new("93.184.216.34".parse().unwrap(), p)])
+                } else {
+                    Ok(vec![SocketAddr::new("127.0.0.1".parse().unwrap(), p)])
+                }
+            };
+        let (pinned, _builder) = build_smtp_transport(
+            "mail.example.com",
+            587,
+            "starttls",
+            false,
+            rebinding_resolver,
+        )
+        .unwrap();
         assert_eq!(pinned, "93.184.216.34".parse::<IpAddr>().unwrap());
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "resolver must be called exactly once");
-        assert!(build_smtp_transport("mail.example.com", 587, "none", true, rebinding_resolver,).is_err());
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "resolver must be called exactly once"
+        );
+        assert!(
+            build_smtp_transport("mail.example.com", 587, "none", true, rebinding_resolver,)
+                .is_err()
+        );
         let m = message(NotificationLevel::Warning);
         for encoded in ["2130706433", "0x7f000001", "127.1"] {
-            let mut bad = agent("smtp", json!({ "host": encoded, "from": "a@b.c", "to": "d@e.f" }));
+            let mut bad = agent(
+                "smtp",
+                json!({ "host": encoded, "from": "a@b.c", "to": "d@e.f" }),
+            );
             bad.allow_local_network = true;
             assert!(build(&bad, &m).is_err(), "{encoded} should fail save check");
         }

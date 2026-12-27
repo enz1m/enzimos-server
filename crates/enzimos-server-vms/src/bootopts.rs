@@ -396,7 +396,8 @@ pub fn acs_override_supported(kernel_release: &str) -> bool {
 mod tests {
     use super::*;
 
-    const BASE: &str = "rd.luks.name=abc=enzimos-root root=/dev/mapper/enzimos-root rootflags=subvol=@ rw quiet";
+    const BASE: &str =
+        "rd.luks.name=abc=enzimos-root root=/dev/mapper/enzimos-root rootflags=subvol=@ rw quiet";
 
     fn command_line_round_trip_keeps_other_parameters() {
         let options = BootOptions {
@@ -439,13 +440,22 @@ mod tests {
             let _ = std::fs::remove_dir_all(dir.path().join("sys"));
             for (a, slot) in [(bus, "1c.0"), ("02", "1b.4")] {
                 let real = format!("sys/devices/pci0000:00/0000:00:{slot}/0000:{a}:00.0");
-                for (f, v) in [("vendor", "0x10de"), ("device", "0x2504"), ("class", "0x030000")] {
+                for (f, v) in [
+                    ("vendor", "0x10de"),
+                    ("device", "0x2504"),
+                    ("class", "0x030000"),
+                ] {
                     host::fixture::write(dir.path(), &format!("{real}/{f}"), v);
                 }
                 let link = format!("sys/bus/pci/devices/0000:{a}:00.0");
                 host::fixture::link(dir.path(), &link, &format!("../../../../{real}"));
             }
-            host::pci_devices(dir.path(), &HostUses::default(), &PciNames::load(dir.path())).unwrap()
+            host::pci_devices(
+                dir.path(),
+                &HostUses::default(),
+                &PciNames::load(dir.path()),
+            )
+            .unwrap()
         };
         let before = at("03");
         let chosen = before.iter().find(|d| d.address == "0000:03:00.0").unwrap();
@@ -461,7 +471,11 @@ mod tests {
             serial: String::new(),
         }])
         .unwrap();
-        assert!(rules.contains("DEVPATH==\"/devices/pci0000:00/0000:00:1c.0/0000:[0-9a-f][0-9a-f]:00.0\""));
+        assert!(
+            rules.contains(
+                "DEVPATH==\"/devices/pci0000:00/0000:00:1c.0/0000:[0-9a-f][0-9a-f]:00.0\""
+            )
+        );
         assert_eq!(parse_udev_rules(&rules, &before), ["0000:03:00.0"]);
         assert_eq!(parse_udev_rules(&rules, &at("04")), ["0000:04:00.0"]);
         command_line_round_trip_keeps_other_parameters();

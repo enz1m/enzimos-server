@@ -1050,7 +1050,10 @@ mod tests {
         let create = || insert_account(&db, "anna", Role::Member, "hash", 0).unwrap();
         let id = create();
         let first = account_by_id(&db, id).unwrap().unwrap().uid128;
-        assert!(db.execute("UPDATE accounts SET uid128=?1", [new_account_uid()]).is_err());
+        assert!(
+            db.execute("UPDATE accounts SET uid128=?1", [new_account_uid()])
+                .is_err()
+        );
         delete_account(&db, id).unwrap();
         assert_eq!(create(), id);
         let second = account_by_id(&db, id).unwrap().unwrap().uid128;
@@ -1058,8 +1061,10 @@ mod tests {
         assert_eq!(second.len(), 32);
         {
             let c = Connection::open_in_memory().unwrap();
-            c.execute_batch("CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT); PRAGMA user_version=6;")
-                .unwrap();
+            c.execute_batch(
+                "CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT); PRAGMA user_version=6;",
+            )
+            .unwrap();
             assert!(Store::init(c).is_err());
         }
     }
@@ -1095,9 +1100,12 @@ mod tests {
             .run(|db| {
                 assert_eq!(disk_health(db, "disk1")?, None);
                 assert_eq!(setting(db, "temperature:disk1")?, None);
-                let mut rows = db.prepare("SELECT critical,condition FROM notifications ORDER BY id")?;
+                let mut rows =
+                    db.prepare("SELECT critical,condition FROM notifications ORDER BY id")?;
                 let items = rows
-                    .query_map([], |r| Ok((r.get::<_, bool>(0)?, r.get::<_, Option<String>>(1)?)))?
+                    .query_map([], |r| {
+                        Ok((r.get::<_, bool>(0)?, r.get::<_, Option<String>>(1)?))
+                    })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 assert_eq!(items, [(true, None), (true, Some("pool:data".into()))]);
                 Ok(())
@@ -1113,16 +1121,22 @@ mod tests {
         let path = dir.path().join("server.db");
         {
             let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(&format!("BEGIN; {SCHEMA} PRAGMA user_version = 1; COMMIT;")).unwrap();
+            conn.execute_batch(&format!("BEGIN; {SCHEMA} PRAGMA user_version = 1; COMMIT;"))
+                .unwrap();
             insert_account(&conn, "anna", Role::Admin, "hash", 0).unwrap();
         }
         let store = Store::open(&path).unwrap();
         let conn = store.conn.lock().unwrap();
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
         let anna = account_by_name(&conn, "anna").unwrap().unwrap();
         assert_eq!(anna.share_password_at, None);
         insert_notification(&conn, 1, NotificationLevel::Info, "t", "b").unwrap();
-        assert_eq!(setting(&conn, CLEAR_SHARE_LOGINS).unwrap().as_deref(), Some("1"));
+        assert_eq!(
+            setting(&conn, CLEAR_SHARE_LOGINS).unwrap().as_deref(),
+            Some("1")
+        );
     }
 }

@@ -1262,13 +1262,24 @@ mod tests {
             ("IMMICH_LOG_LEVEL".to_owned(), "log".to_owned()),
             ("TZ".to_owned(), "Europe/Dublin".to_owned()),
         ]);
-        assert!(check_install_overrides(&app, Some(2285), &[8096], &good_env, Some(4096), 16384).is_ok());
+        assert!(
+            check_install_overrides(&app, Some(2285), &[8096], &good_env, Some(4096), 16384)
+                .is_ok()
+        );
 
-        assert!(check_install_overrides(&app, Some(80), &[], &BTreeMap::new(), None, 16384).is_err());
+        assert!(
+            check_install_overrides(&app, Some(80), &[], &BTreeMap::new(), None, 16384).is_err()
+        );
         for port in [5353, 8443] {
-            assert!(check_install_overrides(&app, Some(port), &[], &BTreeMap::new(), None, 16384).is_err());
+            assert!(
+                check_install_overrides(&app, Some(port), &[], &BTreeMap::new(), None, 16384)
+                    .is_err()
+            );
         }
-        assert!(check_install_overrides(&app, Some(8096), &[8096], &BTreeMap::new(), None, 16384).is_err());
+        assert!(
+            check_install_overrides(&app, Some(8096), &[8096], &BTreeMap::new(), None, 16384)
+                .is_err()
+        );
 
         let bad_ld = BTreeMap::from([("LD_PRELOAD".to_owned(), "/tmp/x.so".to_owned())]);
         assert!(check_install_overrides(&app, None, &[], &bad_ld, None, 16384).is_err());
@@ -1277,11 +1288,17 @@ mod tests {
         let bad_newline = BTreeMap::from([("LOG_LEVEL".to_owned(), "info\nBAD=1".to_owned())]);
         assert!(check_install_overrides(&app, None, &[], &bad_newline, None, 16384).is_err());
 
-        assert!(check_install_overrides(&app, None, &[], &BTreeMap::new(), Some(16), 16384).is_err());
-        assert!(check_install_overrides(&app, None, &[], &BTreeMap::new(), Some(65536), 16384).is_err());
+        assert!(
+            check_install_overrides(&app, None, &[], &BTreeMap::new(), Some(16), 16384).is_err()
+        );
+        assert!(
+            check_install_overrides(&app, None, &[], &BTreeMap::new(), Some(65536), 16384).is_err()
+        );
         {
             let app = crate::parse(include_str!("../tests/apps/gitea.toml")).unwrap();
-            let error = check_install_overrides(&app, Some(2222), &[], &BTreeMap::new(), None, 65536).unwrap_err();
+            let error =
+                check_install_overrides(&app, Some(2222), &[], &BTreeMap::new(), None, 65536)
+                    .unwrap_err();
             assert!(error.contains("Git over SSH"));
         }
     }
@@ -1295,7 +1312,11 @@ mod tests {
             service: "server".into(),
             reason: "Host networking should never be allowed alongside vpn_tunnel".into(),
         });
-        assert!(check(&app).iter().any(|p| p.contains("vpn_tunnel cannot be combined with host")));
+        assert!(
+            check(&app)
+                .iter()
+                .any(|p| p.contains("vpn_tunnel cannot be combined with host"))
+        );
         app.network.host = None;
 
         let install = crate::render::Install {
@@ -1317,10 +1338,23 @@ mod tests {
     #[test]
     fn command_and_healthcheck_placeholders_are_validated_and_escaped() {
         let mut app = crate::parse(include_str!("../tests/apps/kopia.toml")).unwrap();
-        app.services.get_mut("server").unwrap().command.as_mut().unwrap().push("--bad={{unknown_var}}".into());
-        assert!(check(&app).iter().any(|p| p.contains("command:") && p.contains("unknown_var")));
+        app.services
+            .get_mut("server")
+            .unwrap()
+            .command
+            .as_mut()
+            .unwrap()
+            .push("--bad={{unknown_var}}".into());
+        assert!(
+            check(&app)
+                .iter()
+                .any(|p| p.contains("command:") && p.contains("unknown_var"))
+        );
         {
-            assert_eq!(placeholders("{{time_zone}}x{{secret:db}}").unwrap(), ["time_zone", "secret:db"]);
+            assert_eq!(
+                placeholders("{{time_zone}}x{{secret:db}}").unwrap(),
+                ["time_zone", "secret:db"]
+            );
             assert!(placeholders("{{home}}").is_err());
             assert!(placeholders("{{secret:../x}}").is_err());
             assert!(placeholders("{{time_zone").is_err());
@@ -1370,7 +1404,12 @@ mod tests {
             labels: BTreeMap::from([("com.example.team".into(), "media".into())]),
             healthcheck: Some(HealthcheckOverride {
                 disabled: false,
-                test: Some(vec!["CMD".into(), "curl".into(), "-f".into(), "http://127.0.0.1:7878/ping".into()]),
+                test: Some(vec![
+                    "CMD".into(),
+                    "curl".into(),
+                    "-f".into(),
+                    "http://127.0.0.1:7878/ping".into(),
+                ]),
                 interval_seconds: Some(30),
                 timeout_seconds: Some(5),
                 retries: Some(3),
@@ -1382,7 +1421,10 @@ mod tests {
         };
         assert!(check_advanced_config(&app, &good, &[8080], 16384, &vpn_apps).is_ok());
 
-        let bad = AdvancedConfig { network_mode: Some(NetworkModeOverride::Host), ..Default::default() };
+        let bad = AdvancedConfig {
+            network_mode: Some(NetworkModeOverride::Host),
+            ..Default::default()
+        };
         let err = check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).unwrap_err();
         assert!(err.contains("host networking is not permitted"), "{err}");
 
@@ -1398,17 +1440,36 @@ mod tests {
         bad.web_port = Some(7878);
         assert!(check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).is_err());
 
-        let bad = AdvancedConfig { uid: Some(0), ..Default::default() };
+        let bad = AdvancedConfig {
+            uid: Some(0),
+            ..Default::default()
+        };
         let err = check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).unwrap_err();
         assert!(err.contains("non-root"), "{err}");
 
-        let bad = AdvancedConfig { extra_capabilities: vec!["SYS_ADMIN".into()], ..Default::default() };
+        let bad = AdvancedConfig {
+            extra_capabilities: vec!["SYS_ADMIN".into()],
+            ..Default::default()
+        };
         let err = check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).unwrap_err();
-        assert!(err.contains("SYS_ADMIN") && err.contains("allowed:"), "{err}");
+        assert!(
+            err.contains("SYS_ADMIN") && err.contains("allowed:"),
+            "{err}"
+        );
 
-        for dev in ["/dev/sda", "/dev/dri/$HOST_VAR", "/dev/dri/${VAR:-renderD128}"] {
-            let bad = AdvancedConfig { extra_devices: vec![dev.into()], ..Default::default() };
-            assert!(check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).is_err(), "{dev}");
+        for dev in [
+            "/dev/sda",
+            "/dev/dri/$HOST_VAR",
+            "/dev/dri/${VAR:-renderD128}",
+        ] {
+            let bad = AdvancedConfig {
+                extra_devices: vec![dev.into()],
+                ..Default::default()
+            };
+            assert!(
+                check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).is_err(),
+                "{dev}"
+            );
         }
 
         let bad = AdvancedConfig {
@@ -1429,10 +1490,16 @@ mod tests {
         };
         assert!(check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).is_err());
 
-        let bad = AdvancedConfig { image: Some("radarr:latest".into()), ..Default::default() };
+        let bad = AdvancedConfig {
+            image: Some("radarr:latest".into()),
+            ..Default::default()
+        };
         assert!(check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).is_err());
 
-        let bad = AdvancedConfig { image: Some("docker.io/library/alpine:3.20".into()), ..Default::default() };
+        let bad = AdvancedConfig {
+            image: Some("docker.io/library/alpine:3.20".into()),
+            ..Default::default()
+        };
         let err = check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).unwrap_err();
         assert!(err.contains("verified repository"), "{err}");
 
@@ -1497,10 +1564,24 @@ mod tests {
             }
         });
         let problems = check_rendered_with_overrides(&app, &compose, &allowed, &adv, None);
-        assert!(problems.iter().any(|p| p.contains("root user")), "{problems:?}");
-        assert!(problems.iter().any(|p| p.contains("volume /srv/pools/tank/movies/..")), "{problems:?}");
-        assert!(problems.iter().any(|p| p.contains("port 80")), "{problems:?}");
-        assert!(problems.iter().any(|p| p.contains("deploy")), "{problems:?}");
+        assert!(
+            problems.iter().any(|p| p.contains("root user")),
+            "{problems:?}"
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("volume /srv/pools/tank/movies/..")),
+            "{problems:?}"
+        );
+        assert!(
+            problems.iter().any(|p| p.contains("port 80")),
+            "{problems:?}"
+        );
+        assert!(
+            problems.iter().any(|p| p.contains("deploy")),
+            "{problems:?}"
+        );
 
         for root_spec in ["00:1000", "+0:1000", "1000:+0"] {
             assert!(is_root_user(root_spec), "{root_spec}");
@@ -1515,9 +1596,16 @@ mod tests {
                 }
             }
         });
-        let dev_adv = AdvancedConfig { extra_devices: vec!["/dev/dri/$HOST_VAR".into()], ..Default::default() };
-        let dev_problems = check_rendered_with_overrides(&app, &dev_compose, &allowed, &dev_adv, None);
-        assert!(dev_problems.iter().any(|p| p.contains("device")), "{dev_problems:?}");
+        let dev_adv = AdvancedConfig {
+            extra_devices: vec!["/dev/dri/$HOST_VAR".into()],
+            ..Default::default()
+        };
+        let dev_problems =
+            check_rendered_with_overrides(&app, &dev_compose, &allowed, &dev_adv, None);
+        assert!(
+            dev_problems.iter().any(|p| p.contains("device")),
+            "{dev_problems:?}"
+        );
     }
 
     #[test]
@@ -1551,7 +1639,10 @@ mod tests {
         let env_d = diff.iter().find(|d| d.field == "env").expect("env diff");
         assert!(!env_d.from.contains("secret-1") && !env_d.to.contains("secret-2"));
         assert!(env_d.to.contains("API_KEY"));
-        let hc_d = diff.iter().find(|d| d.field == "healthcheck").expect("hc diff");
+        let hc_d = diff
+            .iter()
+            .find(|d| d.field == "healthcheck")
+            .expect("hc diff");
         assert!(hc_d.from.contains("interval=30s") && hc_d.to.contains("interval=15s"));
     }
 
@@ -1581,6 +1672,9 @@ mod tests {
             ..Default::default()
         };
         let compose = crate::render::render(&app, &install).unwrap();
-        assert_eq!(compose["services"]["server"]["healthcheck"]["test"][1], "echo $$SECRET_ENV");
+        assert_eq!(
+            compose["services"]["server"]["healthcheck"]["test"][1],
+            "echo $$SECRET_ENV"
+        );
     }
 }

@@ -185,7 +185,10 @@ impl Apps {
             .map_err(|e| Refusal("state-unreadable", e.to_string()))?;
         let key = format!("{dataset}:{}:{}", meta.ino(), birth.as_nanos());
         let digest = sha2::Sha256::digest(key);
-        Ok(self.state.join("kept").join(data_encoding::HEXLOWER.encode(&digest)))
+        Ok(self
+            .state
+            .join("kept")
+            .join(data_encoding::HEXLOWER.encode(&digest)))
     }
 
     fn compose_file(&self, id: &str) -> PathBuf {
@@ -665,7 +668,8 @@ fn pin_image(
     if let Some(image) = &mut advanced.image
         && !image.contains('@')
     {
-        let digest = digest(image).map_err(|e| Refusal("request-invalid", format!("{image}: {e}")))?;
+        let digest =
+            digest(image).map_err(|e| Refusal("request-invalid", format!("{image}: {e}")))?;
         *image = format!("{image}@{digest}");
     }
     Ok(())
@@ -729,7 +733,9 @@ fn sweep_staged_env(dir: &Path, ttl: Duration) {
     let now = std::time::SystemTime::now();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let Ok(meta) = entry.metadata() else { continue };
-        let Ok(modified) = meta.modified() else { continue };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
         if now.duration_since(modified).is_ok_and(|age| age >= ttl) {
             let _ = std::fs::remove_file(entry.path());
         }
@@ -771,8 +777,12 @@ fn take_staged_env(apps: &Apps, plan: &Value) -> Result<BTreeMap<String, String>
         return Err(Refusal("plan-invalid", "invalid envToken".into()));
     }
     let path = dir.join(token);
-    let bytes = std::fs::read(&path)
-        .map_err(|_| Refusal("plan-expired", "staged environment values expired; review again".into()))?;
+    let bytes = std::fs::read(&path).map_err(|_| {
+        Refusal(
+            "plan-expired",
+            "staged environment values expired; review again".into(),
+        )
+    })?;
     let _ = std::fs::remove_file(&path);
     serde_json::from_slice(&bytes).map_err(|e| Refusal("plan-invalid", e.to_string()))
 }
@@ -829,14 +839,13 @@ fn resolve_extra_mounts(
                     }
                 }
             }
-            MountSourceKind::External => {
-                crate::storage::mounts::mounted(&apps.storage, &m.source).ok_or_else(|| {
+            MountSourceKind::External => crate::storage::mounts::mounted(&apps.storage, &m.source)
+                .ok_or_else(|| {
                     Refusal(
                         "not-found",
                         format!("external mount '{}' is not mounted", m.source),
                     )
-                })?
-            }
+                })?,
         };
         if base_ro && !m.read_only {
             return Err(Refusal(
@@ -1214,7 +1223,9 @@ impl Query for DetailsQuery {
                     .workloads()
                     .pools
                     .iter()
-                    .filter(|p| Path::new(&format!("{POOL_ROOT}/{}/app-{}", p.name, app.id)).exists())
+                    .filter(|p| {
+                        Path::new(&format!("{POOL_ROOT}/{}/app-{}", p.name, app.id)).exists()
+                    })
                     .map(|p| p.name.clone())
                     .collect(),
             ),
@@ -1328,7 +1339,9 @@ fn secrets_in_arguments(args: &[&str]) -> Vec<String> {
         }
         named = option && parts.is_none() && names_secret(&word);
     }
-    let whole = args.iter().filter(|arg| arg.len() >= 8 && !arg.starts_with('-'));
+    let whole = args
+        .iter()
+        .filter(|arg| arg.len() >= 8 && !arg.starts_with('-'));
     found.extend(whole.map(|arg| arg.to_string()));
     found
 }
@@ -1340,7 +1353,9 @@ fn by_time(log: &str) -> String {
     let mut lines: Vec<(&str, &str)> = log
         .split_inclusive('\n')
         .map(|line| {
-            let time = line.split_once("| ").and_then(|(_, rest)| rest.split(' ').next());
+            let time = line
+                .split_once("| ")
+                .and_then(|(_, rest)| rest.split(' ').next());
             last = time.filter(|time| time.starts_with("20")).unwrap_or(last);
             (last, line)
         })
@@ -1352,7 +1367,11 @@ fn by_time(log: &str) -> String {
 /// Takes out of an app's log what the server knows to be secret there, then what looks like it.
 fn without_secrets(installed: &Installed, log: &str) -> String {
     let advanced = installed.effective_advanced();
-    let args = advanced.command.iter().flatten().chain(&advanced.extra_args);
+    let args = advanced
+        .command
+        .iter()
+        .flatten()
+        .chain(&advanced.extra_args);
     let args: Vec<&str> = args.map(String::as_str).collect();
     let typed = secrets_in_arguments(&args);
     let env = &advanced.env;
@@ -1367,7 +1386,11 @@ fn without_secrets(installed: &Installed, log: &str) -> String {
         .flat_map(|value| {
             let quoted = json!(value).to_string();
             let escaped = quoted[1..quoted.len() - 1].to_owned();
-            value.lines().map(str::to_owned).chain([escaped]).collect::<Vec<_>>()
+            value
+                .lines()
+                .map(str::to_owned)
+                .chain([escaped])
+                .collect::<Vec<_>>()
         })
         .filter(|part| part.trim().len() >= 4)
         .collect();
@@ -1801,7 +1824,13 @@ fn install_step_ids(has_existing: bool, mode: &str) -> Vec<&'static str> {
     if !has_existing {
         vec!["app-dataset", "app-pull", "app-start", "app-health"]
     } else if mode == "fresh" {
-        vec!["app-reset-data", "app-dataset", "app-pull", "app-start", "app-health"]
+        vec![
+            "app-reset-data",
+            "app-dataset",
+            "app-pull",
+            "app-start",
+            "app-health",
+        ]
     } else {
         vec!["app-reuse-data", "app-pull", "app-start", "app-health"]
     }
@@ -2052,9 +2081,8 @@ fn render_for(apps: &Apps, app: &App, installed: &Installed) -> Result<Value, Re
     Ok(compose)
 }
 
-static INSTALLING_APPS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::BTreeSet<String>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeSet::new()));
+static INSTALLING_APPS: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeSet<String>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeSet::new()));
 
 struct InstallGuard(String);
 
@@ -2793,8 +2821,8 @@ impl Provider for AppUpdate {
             tokio::task::spawn_blocking(move || {
                 keep_stopped(&apps, &plan, || update(&apps, &plan, &progress))
             })
-                .await
-                .map_err(|e| Refusal("internal", e.to_string()))?
+            .await
+            .map_err(|e| Refusal("internal", e.to_string()))?
         })
     }
 }
@@ -3275,8 +3303,8 @@ impl Provider for AppConfigure {
             tokio::task::spawn_blocking(move || {
                 keep_stopped(&apps, &plan, || configure(&apps, &plan, &progress))
             })
-                .await
-                .map_err(|e| Refusal("internal", e.to_string()))?
+            .await
+            .map_err(|e| Refusal("internal", e.to_string()))?
         })
     }
 }
@@ -3748,8 +3776,8 @@ impl Provider for AppMove {
             tokio::task::spawn_blocking(move || {
                 keep_stopped(&apps, &plan, || move_app(&apps, &plan, &progress))
             })
-                .await
-                .map_err(|e| Refusal("internal", e.to_string()))?
+            .await
+            .map_err(|e| Refusal("internal", e.to_string()))?
         })
     }
 }
@@ -4156,7 +4184,8 @@ mod tests {
     #[test]
     fn apps_that_carry_the_way_in_are_known() {
         let app = |id: &str| {
-            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../enzimos-server-apps/tests/apps");
+            let dir =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../enzimos-server-apps/tests/apps");
             let text = std::fs::read_to_string(dir.join(format!("{id}.toml"))).unwrap();
             toml::from_str::<App>(&text).unwrap()
         };
@@ -4170,7 +4199,10 @@ mod tests {
                 "advanced": {"networkMode": "vpn-container", "vpnApp": vpn}});
             [(serde_json::from_value(installed).unwrap(), app(id))]
         };
-        assert!(carries_way_in("gluetun", &through("cloudflared", "gluetun")));
+        assert!(carries_way_in(
+            "gluetun",
+            &through("cloudflared", "gluetun")
+        ));
         assert!(!carries_way_in("other", &through("cloudflared", "gluetun")));
         assert!(!carries_way_in("gluetun", &through("immich", "gluetun")));
     }
@@ -4190,7 +4222,10 @@ mod tests {
             "app | opening [REDACTED]\napp | {\"got\":\"[REDACTED]\"} is true\n"
         );
         let started = without_secrets(&installed, "app --db made-up-1 --password sh0rt t0ken\n");
-        assert_eq!(started, "app --db [REDACTED] --password [REDACTED] [REDACTED]\n");
+        assert_eq!(
+            started,
+            "app --db [REDACTED] --password [REDACTED] [REDACTED]\n"
+        );
         let log = "a  | 2026-01-01T00:00:02Z x\nb  | 2026-01-01T00:00:01Z y\n";
         assert!(by_time(log).starts_with("b "));
     }
@@ -4199,7 +4234,10 @@ mod tests {
 
     #[test]
     fn lifecycle_guards_track_installation_and_external_changes() {
-        assert_eq!(guard_script(&[]), "add table inet enzimos-server-apps\ndelete table inet enzimos-server-apps\n");
+        assert_eq!(
+            guard_script(&[]),
+            "add table inet enzimos-server-apps\ndelete table inet enzimos-server-apps\n"
+        );
         let script = guard_script(&[8123, 8971]);
         assert!(script.contains("tcp dport { 8123, 8971 } drop"));
         let lo = script.find("iifname \"lo\" accept").unwrap();
@@ -4219,8 +4257,10 @@ mod tests {
 
     #[test]
     fn restore_rechecks_credentials_resources_and_overrides() {
-        let app =
-            enzimos_server_apps::parse(include_str!("../../../enzimos-server-apps/tests/apps/immich.toml")).unwrap();
+        let app = enzimos_server_apps::parse(include_str!(
+            "../../../enzimos-server-apps/tests/apps/immich.toml"
+        ))
+        .unwrap();
         let mut backed: Installed = serde_json::from_value(json!({
             "id":"immich","name":"Immich","version":"1","sha256":"","pool":"tank",
             "dataset":"tank/app-immich","dataPath":"","storage":{},"shares":{},
@@ -4252,10 +4292,15 @@ mod tests {
         let template = include_bytes!("../../../enzimos-server-apps/tests/apps/immich.toml");
         apps.save(&installed, template, &json!({})).unwrap();
         let remove = AppRemove(apps.clone());
-        let plan = remove.plan(&json!({"id":"immich","keepData":false})).unwrap();
+        let plan = remove
+            .plan(&json!({"id":"immich","keepData":false}))
+            .unwrap();
         std::fs::rename(apps.dir("immich"), dir.path().join("earlier")).unwrap();
         apps.save(&installed, template, &json!({})).unwrap();
-        let refusal = remove.run(plan, std::sync::Arc::new(|_| {})).await.unwrap_err();
+        let refusal = remove
+            .run(plan, std::sync::Arc::new(|_| {}))
+            .await
+            .unwrap_err();
         assert_eq!(refusal.0, "plan-stale");
         assert!(apps.dir("immich").exists());
     }
@@ -4278,14 +4323,29 @@ mod tests {
         std::fs::create_dir(&data).unwrap();
         assert_ne!(first, record("tank/app-notes"));
         {
-            assert_eq!(install_step_ids(false, "reuse"), vec!["app-dataset", "app-pull", "app-start", "app-health"]);
-            assert_eq!(install_step_ids(true, "reuse"), vec!["app-reuse-data", "app-pull", "app-start", "app-health"]);
+            assert_eq!(
+                install_step_ids(false, "reuse"),
+                vec!["app-dataset", "app-pull", "app-start", "app-health"]
+            );
+            assert_eq!(
+                install_step_ids(true, "reuse"),
+                vec!["app-reuse-data", "app-pull", "app-start", "app-health"]
+            );
             assert_eq!(
                 install_step_ids(true, "fresh"),
-                vec!["app-reset-data", "app-dataset", "app-pull", "app-start", "app-health"]
+                vec![
+                    "app-reset-data",
+                    "app-dataset",
+                    "app-pull",
+                    "app-start",
+                    "app-health"
+                ]
             );
             assert_eq!(parse_existing_data_mode(&json!({})), "reuse");
-            assert_eq!(parse_existing_data_mode(&json!({"existingData": "fresh"})), "fresh");
+            assert_eq!(
+                parse_existing_data_mode(&json!({"existingData": "fresh"})),
+                "fresh"
+            );
         }
         {
             let dir = tempfile::tempdir().unwrap();
@@ -4306,8 +4366,14 @@ mod tests {
         assert_eq!(choose_port(443, &[]), 30000);
         assert_eq!(choose_port(8096, &[8096, 30000]), 30001);
         {
-            assert_eq!(url_for("demo1", "paperless-ngx", "/"), "https://demo1-paperless-ngx.local");
-            assert_eq!(url_for("demo1", "jellyfin", "/web/"), "https://demo1-jellyfin.local/web/");
+            assert_eq!(
+                url_for("demo1", "paperless-ngx", "/"),
+                "https://demo1-paperless-ngx.local"
+            );
+            assert_eq!(
+                url_for("demo1", "jellyfin", "/web/"),
+                "https://demo1-jellyfin.local/web/"
+            );
             assert_eq!(plain_url_for("demo1", 8000, "/"), "http://demo1.local:8000");
             let template = include_str!("../../../enzimos-server-apps/tests/apps/gitea.toml");
             let mut app = enzimos_server_apps::parse(template).unwrap();
@@ -4320,7 +4386,10 @@ mod tests {
 
     #[test]
     fn catalogue_bindings_survive_withdrawn_templates() {
-        let path = format!("{}/../enzimos-server-apps/tests/apps/gitea.toml", env!("CARGO_MANIFEST_DIR"));
+        let path = format!(
+            "{}/../enzimos-server-apps/tests/apps/gitea.toml",
+            env!("CARGO_MANIFEST_DIR")
+        );
         let template = std::fs::read_to_string(path).unwrap();
         let saved = |template: &str| {
             json!({"template": template, "installed": {
@@ -4330,14 +4399,20 @@ mod tests {
         };
         let good = saved(&template);
         let backed = crate::config_backup::backed_app(&good).unwrap();
-        let held = |sequence| Catalogue { sequence, ..Catalogue::default() };
+        let held = |sequence| Catalogue {
+            sequence,
+            ..Catalogue::default()
+        };
         let refusal = |saved: &Value, held: Catalogue| {
             let found = Definition::withdrawn(&backed, saved, &held);
             found.map(|d| d.app.id).map_err(|e| e.0)
         };
         assert_eq!(refusal(&good, held(6)), Ok("gitea".into()));
         assert_eq!(refusal(&good, held(4)), Err("app-catalogue-older"));
-        let listed = Catalogue { unavailable: vec!["gitea".into()], ..held(6) };
+        let listed = Catalogue {
+            unavailable: vec!["gitea".into()],
+            ..held(6)
+        };
         assert_eq!(refusal(&good, listed), Err("catalogue-unavailable"));
         let mut old = good.clone();
         old["template"].take();
@@ -4345,7 +4420,10 @@ mod tests {
         let mut changed = good.clone();
         changed["template"] = json!(format!("{template}\n"));
         assert_eq!(refusal(&changed, held(6)), Err("policy"));
-        let greedy = template.replace("[services.server]", "[services.server]\ncapabilities = [\"SYS_ADMIN\"]");
+        let greedy = template.replace(
+            "[services.server]",
+            "[services.server]\ncapabilities = [\"SYS_ADMIN\"]",
+        );
         assert_ne!(greedy, template);
         let greedy = saved(&greedy);
         assert_eq!(refusal(&greedy, held(6)), Err("policy"));
@@ -4356,7 +4434,10 @@ mod tests {
     fn update_snapshot_names_and_pruning_are_scoped_to_the_app() {
         let name = snapshot_name("v2.4.1+build/1");
         assert!(name.starts_with("update-v2.4.1-build-1-"), "{name}");
-        assert!(name.chars().all(|c| c.is_ascii_alphanumeric() || "-.".contains(c)));
+        assert!(
+            name.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-.".contains(c))
+        );
         {
             let names = [
                 "update-10.0-1700000005",
@@ -4427,19 +4508,39 @@ mod tests {
         )
         .unwrap();
         for change in [None, Some("/data/tank/other")] {
-            assert_eq!(apps.check_bindings(Some(("pictures", change)), None).unwrap_err().0, "app-storage");
+            assert_eq!(
+                apps.check_bindings(Some(("pictures", change)), None)
+                    .unwrap_err()
+                    .0,
+                "app-storage"
+            );
         }
-        apps.check_bindings(Some(("pictures", Some("/data/tank/docs/images"))), None).unwrap();
-        assert_eq!(apps.check_bindings(None, Some(Path::new("/data/tank/docs"))).unwrap_err().0, "app-storage");
-        apps.check_bindings(None, Some(Path::new("/data/tank/doc"))).unwrap();
+        apps.check_bindings(Some(("pictures", Some("/data/tank/docs/images"))), None)
+            .unwrap();
+        assert_eq!(
+            apps.check_bindings(None, Some(Path::new("/data/tank/docs")))
+                .unwrap_err()
+                .0,
+            "app-storage"
+        );
+        apps.check_bindings(None, Some(Path::new("/data/tank/doc")))
+            .unwrap();
         std::fs::write(record, b"broken").unwrap();
-        assert_eq!(apps.check_bindings(None, Some(Path::new("/data/tank/docs"))).unwrap_err().0, "state-unreadable");
+        assert_eq!(
+            apps.check_bindings(None, Some(Path::new("/data/tank/docs")))
+                .unwrap_err()
+                .0,
+            "state-unreadable"
+        );
     }
 
     #[test]
     fn app_share_binds_to_fast_mirror_folder() {
         let dir = tempfile::tempdir().unwrap();
-        let storage = StateFiles::new(dir.path().join("durable.json"), dir.path().join("runtime.json"));
+        let storage = StateFiles::new(
+            dir.path().join("durable.json"),
+            dir.path().join("runtime.json"),
+        );
         let fm_path = "/srv/smart-pools/sp1/folders/fast-recordings";
         storage
             .update_durable(|d| {
@@ -4472,14 +4573,19 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let apps = Apps { state: dir.path().join("apps"), storage: storage.clone() };
+        let apps = Apps {
+            state: dir.path().join("apps"),
+            storage: storage.clone(),
+        };
         let frigate_toml = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../enzimos-server-apps/tests/apps/frigate.toml"),
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../enzimos-server-apps/tests/apps/frigate.toml"),
         )
         .unwrap();
         let frigate = enzimos_server_apps::parse(&frigate_toml).unwrap();
         let choices = BTreeMap::from([("recordings".into(), "fast-recordings".into())]);
-        let placement = place(&apps, &frigate, "tank", &choices, &[]).expect("bind FastMirror share");
+        let placement =
+            place(&apps, &frigate, "tank", &choices, &[]).expect("bind FastMirror share");
         assert_eq!(placement.storage["recordings"], fm_path);
         assert_eq!(placement.shares["recordings"], "fast-recordings");
 
@@ -4504,7 +4610,12 @@ mod tests {
             },
         )
         .unwrap();
-        let allowed: Vec<String> = placement.storage.values().cloned().chain([placement.data_path.clone()]).collect();
+        let allowed: Vec<String> = placement
+            .storage
+            .values()
+            .cloned()
+            .chain([placement.data_path.clone()])
+            .collect();
         assert!(policy::check_rendered(&frigate, &compose, &allowed).is_empty());
 
         storage
@@ -4513,8 +4624,9 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let err =
-            place(&apps, &frigate, "tank", &choices, &[]).err().expect("read-only FastMirror share refused for rw app");
+        let err = place(&apps, &frigate, "tank", &choices, &[])
+            .err()
+            .expect("read-only FastMirror share refused for rw app");
         assert_eq!(err.0, "read-only");
     }
 
@@ -4544,10 +4656,18 @@ mod tests {
         std::fs::write(other_sys.join("idProduct"), "beef\n").unwrap();
         std::fs::write(other_sys.join("busnum"), "1\n").unwrap();
         std::fs::write(other_sys.join("devnum"), "5\n").unwrap();
-        assert_eq!(detect_coral_in(&dev, &usb), vec!["/dev/apex_0", "/dev/bus/usb/001/004"]);
+        assert_eq!(
+            detect_coral_in(&dev, &usb),
+            vec!["/dev/apex_0", "/dev/bus/usb/001/004"]
+        );
 
-        let dup =
-            custom::ensure_catalogue_lan("home-assistant", "server", "192.168.1.55", &["192.168.1.55".into()], false);
+        let dup = custom::ensure_catalogue_lan(
+            "home-assistant",
+            "server",
+            "192.168.1.55",
+            &["192.168.1.55".into()],
+            false,
+        );
         assert_eq!(dup.unwrap_err().0, "network-invalid");
     }
 
@@ -4564,14 +4684,27 @@ mod tests {
 
         copy_app_data(src.to_str().unwrap(), dst.to_str().unwrap(), None).unwrap();
         assert_eq!(std::fs::read(dst.join(".hidden")).unwrap(), b"secret");
-        assert_eq!(std::fs::read(dst.join("db/sub/data.bin")).unwrap(), b"hello-world");
-        assert!(dst.join("db/sub/link").symlink_metadata().unwrap().is_symlink());
+        assert_eq!(
+            std::fs::read(dst.join("db/sub/data.bin")).unwrap(),
+            b"hello-world"
+        );
+        assert!(
+            dst.join("db/sub/link")
+                .symlink_metadata()
+                .unwrap()
+                .is_symlink()
+        );
 
         let empty_src = root.path().join("empty_src");
         let empty_dst = root.path().join("empty_dst");
         std::fs::create_dir_all(&empty_src).unwrap();
         std::fs::create_dir_all(&empty_dst).unwrap();
-        copy_app_data(empty_src.to_str().unwrap(), empty_dst.to_str().unwrap(), None).unwrap();
+        copy_app_data(
+            empty_src.to_str().unwrap(),
+            empty_dst.to_str().unwrap(),
+            None,
+        )
+        .unwrap();
     }
 
     #[tokio::test]
@@ -4580,29 +4713,43 @@ mod tests {
         use enzimos_server_protocol::PoolLayout;
 
         let dir = tempfile::tempdir().unwrap();
-        let storage = StateFiles::new(dir.path().join("durable.json"), dir.path().join("runtime.json"));
-        let pool = |name: &str, kind: PoolKind, layout: PoolLayout, datasets: Vec<String>| ManagedPool {
-            name: name.into(),
-            kind,
-            layout,
-            disks: vec!["wwn-test".into()],
-            uuid: String::new(),
-            datasets,
-            array: None,
-            encrypted: false,
-            tpm_auto_unlock: false,
-            pool_guid: String::new(),
-            luks_members: Vec::new(),
-        };
+        let storage = StateFiles::new(
+            dir.path().join("durable.json"),
+            dir.path().join("runtime.json"),
+        );
+        let pool =
+            |name: &str, kind: PoolKind, layout: PoolLayout, datasets: Vec<String>| ManagedPool {
+                name: name.into(),
+                kind,
+                layout,
+                disks: vec!["wwn-test".into()],
+                uuid: String::new(),
+                datasets,
+                array: None,
+                encrypted: false,
+                tpm_auto_unlock: false,
+                pool_guid: String::new(),
+                luks_members: Vec::new(),
+            };
         storage
             .update_durable(|d| {
-                d.pools.push(pool("tank", PoolKind::Zfs, PoolLayout::Mirror, vec!["tank/app-uptime-kuma".into()]));
-                d.pools.push(pool("nvme", PoolKind::Btrfs, PoolLayout::Single, vec![]));
-                d.pools.push(pool("arr", PoolKind::Array, PoolLayout::Single, vec![]));
+                d.pools.push(pool(
+                    "tank",
+                    PoolKind::Zfs,
+                    PoolLayout::Mirror,
+                    vec!["tank/app-uptime-kuma".into()],
+                ));
+                d.pools
+                    .push(pool("nvme", PoolKind::Btrfs, PoolLayout::Single, vec![]));
+                d.pools
+                    .push(pool("arr", PoolKind::Array, PoolLayout::Single, vec![]));
                 Ok(())
             })
             .unwrap();
-        let apps = Apps { state: dir.path().join("apps"), storage };
+        let apps = Apps {
+            state: dir.path().join("apps"),
+            storage,
+        };
         let toml_bytes = include_bytes!("../../../enzimos-server-apps/tests/apps/uptime-kuma.toml");
         let app = enzimos_server_apps::parse(std::str::from_utf8(toml_bytes).unwrap()).unwrap();
         let installed = Installed {
@@ -4614,7 +4761,10 @@ mod tests {
             pool: "tank".into(),
             dataset: "tank/app-uptime-kuma".into(),
             data_path: format!("{POOL_ROOT}/tank/app-uptime-kuma"),
-            storage: BTreeMap::from([("data".into(), format!("{POOL_ROOT}/tank/app-uptime-kuma/data"))]),
+            storage: BTreeMap::from([(
+                "data".into(),
+                format!("{POOL_ROOT}/tank/app-uptime-kuma/data"),
+            )]),
             shares: BTreeMap::new(),
             gpu: false,
             coral: false,
@@ -4630,15 +4780,43 @@ mod tests {
         apps.save(&installed, toml_bytes, &json!({})).unwrap();
 
         let policy_op = AppUpdatePolicySet(apps.clone());
-        assert_eq!(policy_op.plan(&json!({ "id": "uptime-kuma", "policy": "bad" })).unwrap_err().0, "request-invalid");
-        let plan = policy_op.plan(&json!({ "id": "uptime-kuma", "policy": "auto" })).unwrap();
-        policy_op.run(plan, std::sync::Arc::new(|_| {})).await.expect("policy saved");
-        assert_eq!(apps.read("uptime-kuma").unwrap().0.update_policy, AppUpdatePolicy::Auto);
+        assert_eq!(
+            policy_op
+                .plan(&json!({ "id": "uptime-kuma", "policy": "bad" }))
+                .unwrap_err()
+                .0,
+            "request-invalid"
+        );
+        let plan = policy_op
+            .plan(&json!({ "id": "uptime-kuma", "policy": "auto" }))
+            .unwrap();
+        policy_op
+            .run(plan, std::sync::Arc::new(|_| {}))
+            .await
+            .expect("policy saved");
+        assert_eq!(
+            apps.read("uptime-kuma").unwrap().0.update_policy,
+            AppUpdatePolicy::Auto
+        );
 
         let move_op = AppMove(apps.clone());
-        assert_eq!(move_op.plan(&json!({ "id": "uptime-kuma", "pool": "tank" })).unwrap_err().0, "unchanged");
-        assert_eq!(move_op.plan(&json!({ "id": "uptime-kuma", "pool": "arr" })).unwrap_err().0, "pool-unsupported");
-        let move_plan = move_op.plan(&json!({ "id": "uptime-kuma", "pool": "nvme" })).unwrap();
+        assert_eq!(
+            move_op
+                .plan(&json!({ "id": "uptime-kuma", "pool": "tank" }))
+                .unwrap_err()
+                .0,
+            "unchanged"
+        );
+        assert_eq!(
+            move_op
+                .plan(&json!({ "id": "uptime-kuma", "pool": "arr" }))
+                .unwrap_err()
+                .0,
+            "pool-unsupported"
+        );
+        let move_plan = move_op
+            .plan(&json!({ "id": "uptime-kuma", "pool": "nvme" }))
+            .unwrap();
         assert_eq!(move_plan["fromPool"], "tank");
         assert_eq!(move_plan["toPool"], "nvme");
         assert_eq!(move_plan["toDataset"], "nvme/app-uptime-kuma");
@@ -4673,7 +4851,10 @@ mod tests {
         std::fs::create_dir_all(share_root.join("real")).unwrap();
         std::os::unix::fs::symlink(&outside, share_root.join("escape")).unwrap();
 
-        let storage = StateFiles::new(dir.path().join("durable.json"), dir.path().join("runtime.json"));
+        let storage = StateFiles::new(
+            dir.path().join("durable.json"),
+            dir.path().join("runtime.json"),
+        );
         storage
             .update_durable(|s| {
                 s.shares.push(crate::storage::state::ShareConfig {
@@ -4692,7 +4873,10 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let apps = Apps { state: dir.path().join("apps"), storage };
+        let apps = Apps {
+            state: dir.path().join("apps"),
+            storage,
+        };
 
         let ok_mount = ExtraMount {
             source_kind: MountSourceKind::Share,
@@ -4716,13 +4900,21 @@ mod tests {
         }
         {
             let dir = tempfile::tempdir().unwrap();
-            let storage = StateFiles::new(dir.path().join("durable.json"), dir.path().join("runtime.json"));
-            let apps = Apps { state: dir.path().join("apps"), storage };
+            let storage = StateFiles::new(
+                dir.path().join("durable.json"),
+                dir.path().join("runtime.json"),
+            );
+            let apps = Apps {
+                state: dir.path().join("apps"),
+                storage,
+            };
             for bad in ["app-immich", "docker", "etc", "custom-evil"] {
                 assert!(parse_create_shares(&json!({ "createShares": [bad] })).is_err());
                 assert!(ensure_media_share(&apps, "tank", bad).is_err());
             }
-            assert!(parse_create_shares(&json!({ "createShares": ["downloads", "movies"] })).is_ok());
+            assert!(
+                parse_create_shares(&json!({ "createShares": ["downloads", "movies"] })).is_ok()
+            );
         }
     }
 
@@ -4734,7 +4926,11 @@ mod tests {
             vec![],
         )
         .unwrap();
-        let entry = |sequence, version: &str| Entry { sequence, version: version.into(), ..entry.clone() };
+        let entry = |sequence, version: &str| Entry {
+            sequence,
+            version: version.into(),
+            ..entry.clone()
+        };
         let installed = |catalogue| {
             serde_json::from_value::<Installed>(json!({
                 "id": app.id, "name": app.name, "version": "3.10.0", "sha256": "abc",
@@ -4754,7 +4950,10 @@ mod tests {
         assert!(!unknown.updated_by(&entry(7, "latest")));
         assert!(unknown.ahead_of(&entry(7, "3.9")));
         {
-            let mut adv = AdvancedConfig { image: Some("ghcr.io/org/app:1.2".into()), ..Default::default() };
+            let mut adv = AdvancedConfig {
+                image: Some("ghcr.io/org/app:1.2".into()),
+                ..Default::default()
+            };
             let pinned = format!("ghcr.io/org/app:1.2@sha256:{}", "a".repeat(64));
             pin_image(&mut adv, |_| Ok(format!("sha256:{}", "a".repeat(64)))).unwrap();
             assert_eq!(adv.image.as_deref(), Some(pinned.as_str()));
@@ -4764,8 +4963,10 @@ mod tests {
     }
 
     fn malicious_backup_restore_advanced_overrides_are_rejected() {
-        let radarr =
-            enzimos_server_apps::parse(include_str!("../../../enzimos-server-apps/tests/apps/radarr.toml")).unwrap();
+        let radarr = enzimos_server_apps::parse(include_str!(
+            "../../../enzimos-server-apps/tests/apps/radarr.toml"
+        ))
+        .unwrap();
         let mk = |advanced: AdvancedConfig| Installed {
             id: "radarr".into(),
             name: "Radarr".into(),
@@ -4790,12 +4991,12 @@ mod tests {
         };
 
         assert!(
-            check_restored_overrides(&radarr, &mk(AdvancedConfig { uid: Some(0), ..Default::default() }), &[]).is_err()
-        );
-        assert!(
             check_restored_overrides(
                 &radarr,
-                &mk(AdvancedConfig { extra_capabilities: vec!["SYS_ADMIN".into()], ..Default::default() }),
+                &mk(AdvancedConfig {
+                    uid: Some(0),
+                    ..Default::default()
+                }),
                 &[]
             )
             .is_err()
@@ -4803,7 +5004,21 @@ mod tests {
         assert!(
             check_restored_overrides(
                 &radarr,
-                &mk(AdvancedConfig { image: Some("docker.io/library/alpine:3.20".into()), ..Default::default() }),
+                &mk(AdvancedConfig {
+                    extra_capabilities: vec!["SYS_ADMIN".into()],
+                    ..Default::default()
+                }),
+                &[]
+            )
+            .is_err()
+        );
+        assert!(
+            check_restored_overrides(
+                &radarr,
+                &mk(AdvancedConfig {
+                    image: Some("docker.io/library/alpine:3.20".into()),
+                    ..Default::default()
+                }),
                 &[]
             )
             .is_err()
@@ -4832,7 +5047,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let apps = Apps {
             state: dir.path().join("apps"),
-            storage: StateFiles::new(dir.path().join("durable.json"), dir.path().join("runtime.json")),
+            storage: StateFiles::new(
+                dir.path().join("durable.json"),
+                dir.path().join("runtime.json"),
+            ),
         };
         let env = BTreeMap::from([("VPN_PASS".into(), "super-secret-value".into())]);
         let token = stage_env_secrets(&apps, &env).unwrap().unwrap();
@@ -4861,7 +5079,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let apps = Apps {
             state: dir.path().into(),
-            storage: StateFiles::new(dir.path().join("durable.json"), dir.path().join("runtime.json")),
+            storage: StateFiles::new(
+                dir.path().join("durable.json"),
+                dir.path().join("runtime.json"),
+            ),
         };
         let marker = apps.dir("gotify").join(runtime::STOPPED);
         std::fs::create_dir_all(apps.dir("gotify")).unwrap();

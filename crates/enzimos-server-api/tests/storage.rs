@@ -18,10 +18,20 @@ struct Auth {
     csrf: String,
 }
 
-async fn send(state: &AppState, method: &str, path: &str, body: Option<Value>, auth: &Auth) -> (StatusCode, Value) {
-    let mut req = Request::builder().method(method).uri(format!("/api/v1{path}"));
+async fn send(
+    state: &AppState,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    auth: &Auth,
+) -> (StatusCode, Value) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(format!("/api/v1{path}"));
     if !auth.cookie.is_empty() {
-        req = req.header(header::COOKIE, &auth.cookie).header("x-csrf-token", &auth.csrf);
+        req = req
+            .header(header::COOKIE, &auth.cookie)
+            .header("x-csrf-token", &auth.csrf);
     }
     let body = match body {
         Some(b) => {
@@ -30,10 +40,15 @@ async fn send(state: &AppState, method: &str, path: &str, body: Option<Value>, a
         }
         None => Body::empty(),
     };
-    let response = router(state.clone()).oneshot(req.body(body).unwrap()).await.unwrap();
+    let response = router(state.clone())
+        .oneshot(req.body(body).unwrap())
+        .await
+        .unwrap();
     let status = response.status();
-    let cookie =
-        response.headers().get(header::SET_COOKIE).map(|c| c.to_str().unwrap().split(';').next().unwrap().to_owned());
+    let cookie = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .map(|c| c.to_str().unwrap().split(';').next().unwrap().to_owned());
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     let mut json: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     if let Some(cookie) = cookie {
@@ -99,18 +114,35 @@ async fn operations_are_for_administrators_and_carry_the_actor() {
     system.set("submit", record("queued"));
 
     let request = json!({"operation": "pool-create", "params": {"kind": "zfs", "name": "tank"}});
-    let (status, _) = send(&state, "POST", "/operations", Some(request.clone()), &Auth::default()).await;
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/operations",
+        Some(request.clone()),
+        &Auth::default(),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     let (status, body) = send(&state, "POST", "/operations", Some(request), &anna).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["state"], "planned");
-    let Some(Call::Plan { operation, params, actor, id }) =
-        system.calls().into_iter().find(|c| matches!(c, Call::Plan { .. }))
+    let Some(Call::Plan {
+        operation,
+        params,
+        actor,
+        id,
+    }) = system
+        .calls()
+        .into_iter()
+        .find(|c| matches!(c, Call::Plan { .. }))
     else {
         panic!("no plan call");
     };
-    assert_eq!((operation.as_str(), actor.as_str()), ("pool-create", "anna"));
+    assert_eq!(
+        (operation.as_str(), actor.as_str()),
+        ("pool-create", "anna")
+    );
     assert_eq!(params["name"], "tank");
     assert_eq!(id.len(), 32);
 
@@ -125,18 +157,38 @@ async fn operations_are_for_administrators_and_carry_the_actor() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["state"], "queued");
 
-    let (status, body) =
-        send(&state, "POST", "/operations", Some(json!({"operation": "rm-rf", "params": {}})), &anna).await;
-    assert_eq!((status, body["code"].as_str()), (StatusCode::BAD_REQUEST, Some("unknown-operation")));
+    let (status, body) = send(
+        &state,
+        "POST",
+        "/operations",
+        Some(json!({"operation": "rm-rf", "params": {}})),
+        &anna,
+    )
+    .await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("unknown-operation"))
+    );
     let (status, _) = send(&state, "GET", "/operations/..%2f..%2fetc", None, &anna).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    let (status, _) =
-        send(&state, "POST", "/accounts", Some(json!({"name": "ben", "password": PASSWORD, "role": "member"})), &anna)
-            .await;
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/accounts",
+        Some(json!({"name": "ben", "password": PASSWORD, "role": "member"})),
+        &anna,
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED);
-    let (_, reply) =
-        send(&state, "POST", "/auth/login", Some(json!({"name": "ben", "password": PASSWORD})), &Auth::default()).await;
+    let (_, reply) = send(
+        &state,
+        "POST",
+        "/auth/login",
+        Some(json!({"name": "ben", "password": PASSWORD})),
+        &Auth::default(),
+    )
+    .await;
     let ben = auth_of(&reply);
     for (method, path) in [
         ("POST", "/settings/factory-reset"),
@@ -144,16 +196,48 @@ async fn operations_are_for_administrators_and_carry_the_actor() {
         ("PUT", "/updates/install-at"),
         ("DELETE", "/updates/install-at"),
     ] {
-        assert_eq!(send(&state, method, path, Some(json!({})), &ben).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            send(&state, method, path, Some(json!({})), &ben).await.0,
+            StatusCode::FORBIDDEN
+        );
     }
-    assert_eq!(send(&state, "PUT", "/settings/locale", Some(json!({"locale":"bn"})), &ben).await.0, StatusCode::OK);
+    assert_eq!(
+        send(
+            &state,
+            "PUT",
+            "/settings/locale",
+            Some(json!({"locale":"bn"})),
+            &ben
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
     assert!(send(&state, "GET", "/session", None, &anna).await.1["locale"].is_null());
-    let (status, _) =
-        send(&state, "POST", "/operations", Some(json!({"operation": "share-set", "params": {}})), &ben).await;
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/operations",
+        Some(json!({"operation": "share-set", "params": {}})),
+        &ben,
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    for auth in [&ben, &Auth { cookie: anna.cookie.clone(), csrf: "wrong".into() }] {
-        let (status, _) =
-            send(&state, "POST", "/automation", Some(json!({"action":"terminal-open","mode":"root"})), auth).await;
+    for auth in [
+        &ben,
+        &Auth {
+            cookie: anna.cookie.clone(),
+            csrf: "wrong".into(),
+        },
+    ] {
+        let (status, _) = send(
+            &state,
+            "POST",
+            "/automation",
+            Some(json!({"action":"terminal-open","mode":"root"})),
+            auth,
+        )
+        .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
     system.set("smart-pool-status", json!({"pools":[]}));
@@ -162,10 +246,18 @@ async fn operations_are_for_administrators_and_carry_the_actor() {
     let (status, reply) = send(&state, "GET", "/storage/smart-pools", None, &anna).await;
     assert_eq!((status, reply), (StatusCode::OK, json!({"pools":[]})));
     for path in ["/apps/usage", "/apps/custom-id/logs"] {
-        assert_eq!(send(&state, "GET", path, None, &ben).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            send(&state, "GET", path, None, &ben).await.0,
+            StatusCode::FORBIDDEN
+        );
     }
     let console = json!({"action":"terminal-open","mode":"root","container":"a".repeat(64)});
-    assert_eq!(send(&state, "POST", "/automation", Some(console), &ben).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        send(&state, "POST", "/automation", Some(console), &ben)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
     for operation in [
         "dataset-change",
         "smb-options",
@@ -182,8 +274,18 @@ async fn operations_are_for_administrators_and_carry_the_actor() {
         "smart-pool-adjudicate",
     ] {
         let request = json!({"operation":operation,"params":{"pool":"test"}});
-        assert_eq!(send(&state, "POST", "/operations", Some(request.clone()), &ben).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(send(&state, "POST", "/operations", Some(request), &anna).await.0, StatusCode::OK);
+        assert_eq!(
+            send(&state, "POST", "/operations", Some(request.clone()), &ben)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(&state, "POST", "/operations", Some(request), &anna)
+                .await
+                .0,
+            StatusCode::OK
+        );
     }
     let (status, _) = send(&state, "GET", "/storage", None, &ben).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -221,18 +323,36 @@ async fn destructive_actions_require_confirmation() {
 async fn accounts_and_their_share_passwords() {
     let (state, system) = fixture();
     let anna = admin(&state).await;
-    let (status, _) =
-        send(&state, "POST", "/accounts", Some(json!({"name": "ben", "password": PASSWORD, "role": "member"})), &anna)
-            .await;
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/accounts",
+        Some(json!({"name": "ben", "password": PASSWORD, "role": "member"})),
+        &anna,
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED);
-    assert!(system.calls().contains(&Call::SetShareUser { name: "ben".into(), password: String::new() }));
-    let (status, _) =
-        send(&state, "POST", "/accounts", Some(json!({"name": "ben", "password": PASSWORD, "role": "member"})), &anna)
-            .await;
+    assert!(system.calls().contains(&Call::SetShareUser {
+        name: "ben".into(),
+        password: String::new()
+    }));
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/accounts",
+        Some(json!({"name": "ben", "password": PASSWORD, "role": "member"})),
+        &anna,
+    )
+    .await;
     assert_eq!(status, StatusCode::CONFLICT);
-    let (status, refused) =
-        send(&state, "POST", "/accounts", Some(json!({"name": "root", "password": PASSWORD, "role": "member"})), &anna)
-            .await;
+    let (status, refused) = send(
+        &state,
+        "POST",
+        "/accounts",
+        Some(json!({"name": "root", "password": PASSWORD, "role": "member"})),
+        &anna,
+    )
+    .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(refused["code"], "name-reserved");
 
@@ -241,17 +361,32 @@ async fn accounts_and_their_share_passwords() {
     assert_eq!(list[1]["sharePassword"], false);
 
     let before = system.calls().len();
-    let (status, _) =
-        send(&state, "POST", "/accounts/ben/password", Some(json!({"password": "another long passphrase"})), &anna)
-            .await;
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/accounts/ben/password",
+        Some(json!({"password": "another long passphrase"})),
+        &anna,
+    )
+    .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(system.calls().len(), before);
 
-    let (status, reply) = send(&state, "POST", "/accounts/ben/share-password", Some(json!({})), &anna).await;
+    let (status, reply) = send(
+        &state,
+        "POST",
+        "/accounts/ben/share-password",
+        Some(json!({})),
+        &anna,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{reply}");
     let generated = reply["generated"].as_str().unwrap().to_owned();
     assert_eq!(generated.len(), 29);
-    assert!(system.calls().contains(&Call::SetShareUser { name: "ben".into(), password: generated.clone() }));
+    assert!(system.calls().contains(&Call::SetShareUser {
+        name: "ben".into(),
+        password: generated.clone()
+    }));
     let (_, list) = send(&state, "GET", "/accounts", None, &anna).await;
     assert_eq!(list[1]["sharePassword"], true);
 
@@ -264,21 +399,44 @@ async fn accounts_and_their_share_passwords() {
     )
     .await;
     let ben = auth_of(&reply);
-    let (status, reply) =
-        send(&state, "POST", "/accounts/ben/share-password", Some(json!({"password": "bens own share pass"})), &ben)
-            .await;
+    let (status, reply) = send(
+        &state,
+        "POST",
+        "/accounts/ben/share-password",
+        Some(json!({"password": "bens own share pass"})),
+        &ben,
+    )
+    .await;
     assert_eq!((status, reply.get("generated")), (StatusCode::OK, None));
-    let (status, _) = send(&state, "POST", "/accounts/anna/share-password", Some(json!({})), &ben).await;
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/accounts/anna/share-password",
+        Some(json!({})),
+        &ben,
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) =
-        send(&state, "POST", "/accounts/ben/share-password", Some(json!({"password": "short"})), &ben).await;
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/accounts/ben/share-password",
+        Some(json!({"password": "short"})),
+        &ben,
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     for kind in ["space", "failure-preview"] {
         let path = format!("/storage/smart-pools/{kind}");
         let params = json!({"pool":"example","lost":["disk"]});
         system.set(&format!("smart-pool-{kind}"), json!({"forecast":true}));
-        assert_eq!(send(&state, "POST", &path, Some(params.clone()), &ben).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            send(&state, "POST", &path, Some(params.clone()), &ben)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
         let (status, result) = send(&state, "POST", &path, Some(params.clone()), &anna).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(result["forecast"], true);
@@ -289,31 +447,58 @@ async fn accounts_and_their_share_passwords() {
     let request = json!({"operation":"smart-folder-share","params":{"users":["ben"],"principals":{"fake":"ben"}}});
     let (status, _) = send(&state, "POST", "/operations", Some(request), &anna).await;
     assert_eq!(status, StatusCode::OK);
-    let Some(Call::Plan { params, .. }) = system.calls().last().cloned() else { panic!("missing reviewed share plan") };
+    let Some(Call::Plan { params, .. }) = system.calls().last().cloned() else {
+        panic!("missing reviewed share plan")
+    };
     let principals = params["principals"].as_object().unwrap();
     assert_eq!(principals.len(), 1);
     assert!(!principals.contains_key("fake"));
-    assert!(principals.iter().any(|(uid, name)| uid.len() == 32 && name == "ben"));
+    assert!(
+        principals
+            .iter()
+            .any(|(uid, name)| uid.len() == 32 && name == "ben")
+    );
 
     let (status, _) = send(&state, "DELETE", "/accounts/ben/share-password", None, &ben).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(system.calls().last(), Some(&Call::SetShareUser { name: "ben".into(), password: String::new() }));
+    assert_eq!(
+        system.calls().last(),
+        Some(&Call::SetShareUser {
+            name: "ben".into(),
+            password: String::new()
+        })
+    );
 
     system.set("share-user", json!("refused:user-failed: smbpasswd failed"));
-    let (status, _) = send(&state, "POST", "/accounts/ben/share-password", Some(json!({})), &anna).await;
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/accounts/ben/share-password",
+        Some(json!({})),
+        &anna,
+    )
+    .await;
     assert_eq!(status, StatusCode::CONFLICT);
     let (_, list) = send(&state, "GET", "/accounts", None, &anna).await;
     assert_eq!(list[1]["sharePassword"], false);
     system.set("share-user", Value::Null);
 
     let (status, body) = send(&state, "DELETE", "/accounts/anna", None, &anna).await;
-    assert_eq!((status, body["code"].as_str()), (StatusCode::CONFLICT, Some("self")));
-    system.set("smart-revoke", json!("refused:storage-state-unavailable: journal missing"));
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("self"))
+    );
+    system.set(
+        "smart-revoke",
+        json!("refused:storage-state-unavailable: journal missing"),
+    );
     let (status, _) = send(&state, "DELETE", "/accounts/ben", None, &anna).await;
     assert_eq!(status, StatusCode::CONFLICT);
     let (_, accounts) = send(&state, "GET", "/accounts", None, &anna).await;
     assert_eq!(accounts[1]["name"], "ben");
-    assert!(matches!(system.calls().last(),Some(Call::RevokeSmartAccount{uid}) if accounts[1]["uid128"]==*uid));
+    assert!(
+        matches!(system.calls().last(),Some(Call::RevokeSmartAccount{uid}) if accounts[1]["uid128"]==*uid)
+    );
     system.set("smart-revoke", Value::Null);
     system.set("share-user", json!("refused:user-failed: userdel failed"));
     let (status, _) = send(&state, "DELETE", "/accounts/ben", None, &anna).await;
@@ -336,9 +521,15 @@ async fn accounts_and_their_share_passwords() {
 async fn files_go_to_the_root_service_as_the_signed_in_account() {
     let (state, system) = fixture();
     let anna = admin(&state).await;
-    system.set("files-shares", json!([{"name": "photos", "level": "write", "readOnly": false, "snapshots": true}]));
+    system.set(
+        "files-shares",
+        json!([{"name": "photos", "level": "write", "readOnly": false, "snapshots": true}]),
+    );
     let (status, body) = send(&state, "GET", "/files", None, &anna).await;
-    assert_eq!((status, body[0]["name"].as_str()), (StatusCode::OK, Some("photos")));
+    assert_eq!(
+        (status, body[0]["name"].as_str()),
+        (StatusCode::OK, Some("photos"))
+    );
     let (status, _) = send(&state, "GET", "/files", None, &Auth::default()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
@@ -376,26 +567,53 @@ async fn files_go_to_the_root_service_as_the_signed_in_account() {
         params: json!({"share":"photos","uid":uid,"job":"pending"}),
     }));
     system.set("files-list", json!({"entries":[],"next":null}));
-    let (status, _) = send(&state, "GET", "/files/photos/list?cursor=fOld%20name&snapshot=first", None, &anna).await;
+    let (status, _) = send(
+        &state,
+        "GET",
+        "/files/photos/list?cursor=fOld%20name&snapshot=first",
+        None,
+        &anna,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert!(system.calls().contains(&Call::Files {
         account: "anna".into(),
         action: "list".into(),
         params: json!({"share":"photos","uid":uid,"path":"","snapshot":"first","cursor":"fOld name"}),
     }));
-    let (status, _) = send(&state, "GET", "/files/photos/snapshots", None, &Auth::default()).await;
+    let (status, _) = send(
+        &state,
+        "GET",
+        "/files/photos/snapshots",
+        None,
+        &Auth::default(),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     system.set("files-delete", json!({"deleted": 1}));
-    let (status, _) =
-        send(&state, "POST", "/files/photos/delete", Some(json!({"paths": ["a.jpg"], "share": "other"})), &anna).await;
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/files/photos/delete",
+        Some(json!({"paths": ["a.jpg"], "share": "other"})),
+        &anna,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert!(system.calls().contains(&Call::Files {
         account: "anna".into(),
         action: "delete".into(),
         params: json!({"paths": ["a.jpg"], "share": "photos","uid":uid}),
     }));
-    let (status, _) = send(&state, "POST", "/files/photos/chmod", Some(json!({})), &anna).await;
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/files/photos/chmod",
+        Some(json!({})),
+        &anna,
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
@@ -410,11 +628,28 @@ async fn reset_requires_both_confirmations_and_defaults_to_preview() {
         (host.as_str(), "wrong", StatusCode::FORBIDDEN),
         (host.as_str(), PASSWORD, StatusCode::OK),
     ] {
-        let (code, _) = send(&state, "POST", path, Some(json!({"hostname":name,"password":password})), &anna).await;
+        let (code, _) = send(
+            &state,
+            "POST",
+            path,
+            Some(json!({"hostname":name,"password":password})),
+            &anna,
+        )
+        .await;
         assert_eq!(code, status);
     }
-    assert_eq!(system.calls().iter().filter(|c| matches!(c, Call::FactoryReset { .. })).count(), 1);
-    assert!(system.calls().contains(&Call::FactoryReset { hostname: host.trim().into(), apply: false }));
+    assert_eq!(
+        system
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, Call::FactoryReset { .. }))
+            .count(),
+        1
+    );
+    assert!(system.calls().contains(&Call::FactoryReset {
+        hostname: host.trim().into(),
+        apply: false
+    }));
 }
 
 async fn download(state: &AppState, body: Value, auth: &Auth) -> (StatusCode, Vec<u8>) {
@@ -428,7 +663,16 @@ async fn download(state: &AppState, body: Value, auth: &Auth) -> (StatusCode, Ve
         .unwrap();
     let response = router(state.clone()).oneshot(req).await.unwrap();
     let status = response.status();
-    (status, response.into_body().collect().await.unwrap().to_bytes().to_vec())
+    (
+        status,
+        response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
 }
 
 #[tokio::test]
@@ -438,14 +682,35 @@ async fn a_configuration_backup_sets_up_a_new_server() {
     let root_part = json!({"version": 2, "storage": {"pools": [{"name": "tank"}], "shares": [{"name": "media"}]}, "apps": [], "ups": {"mode": "usb"}, "users": [{"name": "anna", "uid": 20001}]});
     system.set("export-config", root_part.clone());
     let passphrase = "a long backup passphrase";
-    let (status, _) = download(&state, json!({"passphrase": "short", "currentPassword": PASSWORD}), &anna).await;
+    let (status, _) = download(
+        &state,
+        json!({"passphrase": "short", "currentPassword": PASSWORD}),
+        &anna,
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, _) =
-        download(&state, json!({"passphrase": passphrase, "currentPassword": "not the password"}), &anna).await;
+    let (status, _) = download(
+        &state,
+        json!({"passphrase": passphrase, "currentPassword": "not the password"}),
+        &anna,
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = send(&state, "PUT", "/settings/locale", Some(json!({"locale":"hi"})), &anna).await;
+    let (status, _) = send(
+        &state,
+        "PUT",
+        "/settings/locale",
+        Some(json!({"locale":"hi"})),
+        &anna,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
-    let (status, file) = download(&state, json!({"passphrase": passphrase, "currentPassword": PASSWORD}), &anna).await;
+    let (status, file) = download(
+        &state,
+        json!({"passphrase": passphrase, "currentPassword": PASSWORD}),
+        &anna,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     system.set("time-zone", json!({"timeZone":"UTC","timeZones":["UTC"]}));
     let (_, settings) = send(&state, "GET", "/settings", None, &anna).await;
@@ -455,16 +720,41 @@ async fn a_configuration_backup_sets_up_a_new_server() {
 
     let (fresh, fresh_system) = fixture();
     let restore = |apply: bool, passphrase: &str| json!({"setupToken": "test-setup-code", "passphrase": passphrase, "data": data, "apply": apply});
-    let (status, reply) =
-        send(&fresh, "POST", "/setup/restore", Some(restore(false, "wrong passphrase!!")), &Auth::default()).await;
-    assert_eq!((status, reply["code"].as_str()), (StatusCode::BAD_REQUEST, Some("backup-unreadable")));
-    fresh_system.set("restore-check", json!({"poolStates": {"tank": "found"}, "appsWaiting": []}));
-    let (status, reply) =
-        send(&fresh, "POST", "/setup/restore", Some(restore(false, passphrase)), &Auth::default()).await;
-    assert_eq!(status, StatusCode::OK, "{reply}");
-    assert_eq!(reply["accounts"], json!([{"name": "anna", "role": "admin"}]));
+    let (status, reply) = send(
+        &fresh,
+        "POST",
+        "/setup/restore",
+        Some(restore(false, "wrong passphrase!!")),
+        &Auth::default(),
+    )
+    .await;
     assert_eq!(
-        (reply["pools"].clone(), reply["shares"].clone(), reply["ups"].clone()),
+        (status, reply["code"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("backup-unreadable"))
+    );
+    fresh_system.set(
+        "restore-check",
+        json!({"poolStates": {"tank": "found"}, "appsWaiting": []}),
+    );
+    let (status, reply) = send(
+        &fresh,
+        "POST",
+        "/setup/restore",
+        Some(restore(false, passphrase)),
+        &Auth::default(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        reply["accounts"],
+        json!([{"name": "anna", "role": "admin"}])
+    );
+    assert_eq!(
+        (
+            reply["pools"].clone(),
+            reply["shares"].clone(),
+            reply["ups"].clone()
+        ),
         (json!(["tank"]), json!(["media"]), json!("usb"))
     );
     assert_eq!(reply["poolStates"], json!({"tank": "found"}));
@@ -472,10 +762,19 @@ async fn a_configuration_backup_sets_up_a_new_server() {
     assert!(fresh_system.calls().iter().all(|c| matches!(c,
         Call::Query { name, params } if name == "restore-check" && params["code"] == "test-setup-code")));
 
-    fresh_system.set("restore-config", json!({"id": "r1", "pools": ["tank"], "missing": []}));
+    fresh_system.set(
+        "restore-config",
+        json!({"id": "r1", "pools": ["tank"], "missing": []}),
+    );
     fresh_system.set("restore-finish", json!({"apps": {}}));
-    let (status, reply) =
-        send(&fresh, "POST", "/setup/restore", Some(restore(true, passphrase)), &Auth::default()).await;
+    let (status, reply) = send(
+        &fresh,
+        "POST",
+        "/setup/restore",
+        Some(restore(true, passphrase)),
+        &Auth::default(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{reply}");
     assert_eq!(reply["accounts"], json!(["anna"]));
     assert_eq!(reply["system"]["pools"], json!(["tank"]));
@@ -488,29 +787,64 @@ async fn a_configuration_backup_sets_up_a_new_server() {
             && { let mut b = bundle.clone(); b.as_object_mut().unwrap().remove("apiSha256"); b == root_part }
             && code == "test-setup-code")
     });
-    let finish = calls.iter().position(|c| *c == Call::RestoreFinish { id: "r1".into() });
-    assert!(first.is_some() && finish.is_some() && first < finish, "{calls:?}");
+    let finish = calls
+        .iter()
+        .position(|c| *c == Call::RestoreFinish { id: "r1".into() });
+    assert!(
+        first.is_some() && finish.is_some() && first < finish,
+        "{calls:?}"
+    );
     assert_eq!(calls.last(), Some(&Call::CloseSetup), "{calls:?}");
-    let (status, restored) =
-        send(&fresh, "POST", "/auth/login", Some(json!({"name": "anna", "password": PASSWORD})), &Auth::default())
-            .await;
+    let (status, restored) = send(
+        &fresh,
+        "POST",
+        "/auth/login",
+        Some(json!({"name": "anna", "password": PASSWORD})),
+        &Auth::default(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(restored["session"]["locale"], "hi");
-    let (status, _) = send(&fresh, "POST", "/setup/restore", Some(restore(true, passphrase)), &Auth::default()).await;
+    let (status, _) = send(
+        &fresh,
+        "POST",
+        "/setup/restore",
+        Some(restore(true, passphrase)),
+        &Auth::default(),
+    )
+    .await;
     assert_eq!(status, StatusCode::CONFLICT);
 }
 
 #[tokio::test]
 async fn setup_and_restore_exclude_each_other() {
     let (state, system) = fixture();
-    system.set("begin-setup", json!("refused:restore-interrupted: a settings restore didn't finish"));
+    system.set(
+        "begin-setup",
+        json!("refused:restore-interrupted: a settings restore didn't finish"),
+    );
     let setup = json!({"setupToken": "test-setup-code", "name": "eve", "password": PASSWORD});
-    let (status, reply) = send(&state, "POST", "/setup", Some(setup.clone()), &Auth::default()).await;
-    assert_eq!((status, reply["code"].as_str()), (StatusCode::CONFLICT, Some("restore-interrupted")));
+    let (status, reply) = send(
+        &state,
+        "POST",
+        "/setup",
+        Some(setup.clone()),
+        &Auth::default(),
+    )
+    .await;
+    assert_eq!(
+        (status, reply["code"].as_str()),
+        (StatusCode::CONFLICT, Some("restore-interrupted"))
+    );
     assert!(!system.calls().contains(&Call::CloseSetup));
-    let (status, _) =
-        send(&state, "POST", "/setup/restore/abandon", Some(json!({"setupToken": "wrong-code"})), &Auth::default())
-            .await;
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/setup/restore/abandon",
+        Some(json!({"setupToken": "wrong-code"})),
+        &Auth::default(),
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     system.set("abandon-restore", Value::Null);
     let (status, _) = send(
@@ -522,7 +856,9 @@ async fn setup_and_restore_exclude_each_other() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(system.calls().contains(&Call::AbandonRestore { code: "test-setup-code".into() }));
+    assert!(system.calls().contains(&Call::AbandonRestore {
+        code: "test-setup-code".into()
+    }));
     system.set("begin-setup", Value::Null);
     let (status, _) = send(&state, "POST", "/setup", Some(setup), &Auth::default()).await;
     assert_eq!(status, StatusCode::OK);
@@ -533,18 +869,33 @@ async fn a_setup_whose_request_goes_away_still_finishes() {
     let (state, system) = fixture();
     let request = Request::post("/api/v1/setup")
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({"setupToken": "test-setup-code", "name": "anna", "password": PASSWORD}).to_string()))
+        .body(Body::from(
+            json!({"setupToken": "test-setup-code", "name": "anna", "password": PASSWORD})
+                .to_string(),
+        ))
         .unwrap();
-    let _ = tokio::time::timeout(std::time::Duration::ZERO, router(state.clone()).oneshot(request)).await;
+    let _ = tokio::time::timeout(
+        std::time::Duration::ZERO,
+        router(state.clone()).oneshot(request),
+    )
+    .await;
     for _ in 0..200 {
         if system.calls().contains(&Call::CloseSetup) {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    let count = state.store.run(|conn| enzimos_server_api::store::account_count(conn)).await.unwrap();
+    let count = state
+        .store
+        .run(|conn| enzimos_server_api::store::account_count(conn))
+        .await
+        .unwrap();
     assert_eq!(count, 1, "{:?}", system.calls());
-    assert!(system.calls().contains(&Call::CloseSetup), "{:?}", system.calls());
+    assert!(
+        system.calls().contains(&Call::CloseSetup),
+        "{:?}",
+        system.calls()
+    );
     // The slot is free again: a restore is now turned away as set up, not as running.
     let (status, reply) = send(
         &state,
@@ -564,7 +915,13 @@ async fn accounts_already_written_turn_restore_and_discard_away() {
     state
         .store
         .run(|conn| {
-            enzimos_server_api::store::insert_account(conn, "anna", enzimos_server_protocol::Role::Admin, "x", 1)?;
+            enzimos_server_api::store::insert_account(
+                conn,
+                "anna",
+                enzimos_server_protocol::Role::Admin,
+                "x",
+                1,
+            )?;
             Ok(())
         })
         .await
@@ -578,8 +935,16 @@ async fn accounts_already_written_turn_restore_and_discard_away() {
         &Auth::default(),
     )
     .await;
-    assert_eq!((status, reply["code"].as_str()), (StatusCode::CONFLICT, Some("already-set-up")));
-    assert!(!system.calls().iter().any(|c| matches!(c, Call::AbandonRestore { .. })));
+    assert_eq!(
+        (status, reply["code"].as_str()),
+        (StatusCode::CONFLICT, Some("already-set-up"))
+    );
+    assert!(
+        !system
+            .calls()
+            .iter()
+            .any(|c| matches!(c, Call::AbandonRestore { .. }))
+    );
     for _ in 0..200 {
         if system.calls().contains(&Call::CloseSetup) {
             return;
@@ -595,57 +960,137 @@ async fn private_controls_require_admin_and_csrf() {
     let anna = admin(&state).await;
     let path = "/apps/backup";
     let key = Some(json!({"action":"key"}));
-    assert_eq!(send(&state, "POST", path, key.clone(), &Auth::default()).await.0, StatusCode::UNAUTHORIZED);
-    let no_token = Auth { cookie: anna.cookie.clone(), csrf: String::new() };
-    assert_eq!(send(&state, "POST", path, key.clone(), &no_token).await.0, StatusCode::FORBIDDEN);
-    let (status, _) =
-        send(&state, "POST", "/accounts", Some(json!({"name":"bob","role":"member","password":PASSWORD})), &anna).await;
+    assert_eq!(
+        send(&state, "POST", path, key.clone(), &Auth::default())
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let no_token = Auth {
+        cookie: anna.cookie.clone(),
+        csrf: String::new(),
+    };
+    assert_eq!(
+        send(&state, "POST", path, key.clone(), &no_token).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/accounts",
+        Some(json!({"name":"bob","role":"member","password":PASSWORD})),
+        &anna,
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED);
-    let (_, reply) =
-        send(&state, "POST", "/auth/login", Some(json!({"name":"bob","password":PASSWORD})), &Auth::default()).await;
+    let (_, reply) = send(
+        &state,
+        "POST",
+        "/auth/login",
+        Some(json!({"name":"bob","password":PASSWORD})),
+        &Auth::default(),
+    )
+    .await;
     let bob = auth_of(&reply);
     for auth in [&bob, &no_token] {
-        let request = json!({"action":"update-credentials","access":"new-id","secret":"new-secret"});
-        assert_eq!(send(&state, "POST", "/settings/cloud-backup", Some(request), auth).await.0, StatusCode::FORBIDDEN);
+        let request =
+            json!({"action":"update-credentials","access":"new-id","secret":"new-secret"});
+        assert_eq!(
+            send(
+                &state,
+                "POST",
+                "/settings/cloud-backup",
+                Some(request),
+                auth
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
     }
-    assert!(!system.calls().iter().any(|c| matches!(c, Call::CloudBackup(_))));
+    assert!(
+        !system
+            .calls()
+            .iter()
+            .any(|c| matches!(c, Call::CloudBackup(_)))
+    );
     let ssh = "/settings/ssh";
     for action in ["list", "configure", "add", "remove"] {
         let body = Some(json!({"action":action}));
-        assert_eq!(send(&state, "POST", ssh, body.clone(), &Auth::default()).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            send(&state, "POST", ssh, body.clone(), &Auth::default())
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
         for auth in [&bob, &no_token] {
-            assert_eq!(send(&state, "POST", ssh, body.clone(), auth).await.0, StatusCode::FORBIDDEN);
+            assert_eq!(
+                send(&state, "POST", ssh, body.clone(), auth).await.0,
+                StatusCode::FORBIDDEN
+            );
         }
     }
-    assert_eq!(send(&state, "GET", "/sensors", None, &bob).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        send(&state, "GET", "/sensors", None, &bob).await.0,
+        StatusCode::FORBIDDEN
+    );
     assert!(!system.calls().iter().any(|c| matches!(c, Call::Ssh(_))));
     system.set("ssh", json!({"keys":[]}));
     let grant = Some(json!({"action":"add","user":"bob","uid":"forged","key":"public"}));
-    assert_eq!(send(&state, "POST", ssh, grant, &anna).await.0, StatusCode::OK);
+    assert_eq!(
+        send(&state, "POST", ssh, grant, &anna).await.0,
+        StatusCode::OK
+    );
     assert!(
-        system.calls().iter().any(|c| matches!(c,Call::Ssh(v) if v["uid"].as_str().is_some_and(|id| id.len()==32)))
+        system
+            .calls()
+            .iter()
+            .any(|c| matches!(c,Call::Ssh(v) if v["uid"].as_str().is_some_and(|id| id.len()==32)))
     );
     let mounts = "/storage/mounts";
     let profile = Some(json!({"action":"mount","password":"private-test-string"}));
-    assert_eq!(send(&state, "POST", mounts, profile.clone(), &Auth::default()).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        send(&state, "POST", mounts, profile.clone(), &Auth::default())
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
     for auth in [&bob, &no_token] {
         for action in ["list", "mount", "eject"] {
             assert_eq!(
-                send(&state, "POST", mounts, Some(json!({"action":action})), auth).await.0,
+                send(&state, "POST", mounts, Some(json!({"action":action})), auth)
+                    .await
+                    .0,
                 StatusCode::FORBIDDEN
             );
         }
     }
     assert!(!system.calls().iter().any(|c| matches!(c, Call::Mounts(_))));
     system.set("mounts", json!({}));
-    assert_eq!(send(&state, "POST", mounts, profile, &anna).await.0, StatusCode::OK);
+    assert_eq!(
+        send(&state, "POST", mounts, profile, &anna).await.0,
+        StatusCode::OK
+    );
     assert!(!format!("{:?}", system.calls()).contains("private-test-string"));
     for action in ["list", "key", "definition", "restore", "cancel", "schedule"] {
-        assert_eq!(send(&state, "POST", path, Some(json!({"action":action})), &bob).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            send(&state, "POST", path, Some(json!({"action":action})), &bob)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
     }
-    assert!(!system.calls().iter().any(|c| matches!(c, Call::AppBackup(_))));
+    assert!(
+        !system
+            .calls()
+            .iter()
+            .any(|c| matches!(c, Call::AppBackup(_)))
+    );
     system.set("app-backup", json!({"key":"available"}));
-    assert_eq!(send(&state, "POST", path, key, &anna).await.0, StatusCode::OK);
+    assert_eq!(
+        send(&state, "POST", path, key, &anna).await.0,
+        StatusCode::OK
+    );
 }
 
 #[tokio::test]
@@ -654,7 +1099,12 @@ async fn smart_encryption_binds_preparation_and_keeps_keys_out_of_operations() {
     let anna = admin(&state).await;
     system.set("plan", record("planned"));
     let request = json!({"operation":"smart-pool-create","params":{"encrypted":true,"prepId":"confirmed","prepActor":"forged","prepSession":"forged"}});
-    assert_eq!(send(&state, "POST", "/operations", Some(request), &anna).await.0, StatusCode::OK);
+    assert_eq!(
+        send(&state, "POST", "/operations", Some(request), &anna)
+            .await
+            .0,
+        StatusCode::OK
+    );
     let params = system
         .calls()
         .into_iter()
@@ -667,15 +1117,35 @@ async fn smart_encryption_binds_preparation_and_keeps_keys_out_of_operations() {
     assert_ne!(params["prepSession"], "forged");
     let id = "0123456789abcdef0123456789abcdef";
     for (action, query, body) in [
-        ("unlock", "smart-pool-unlock", json!({"secret":"fixture-only"})),
-        ("rotate-key", "smart-pool-rotate-key", json!({"recoveryKey":"fixture-only","prepId":"replacement"})),
+        (
+            "unlock",
+            "smart-pool-unlock",
+            json!({"secret":"fixture-only"}),
+        ),
+        (
+            "rotate-key",
+            "smart-pool-rotate-key",
+            json!({"recoveryKey":"fixture-only","prepId":"replacement"}),
+        ),
     ] {
         let url = format!("/storage/smart-pools/{id}/{action}");
         system.set(query, json!({"generation":2}));
-        assert_eq!(send(&state, "POST", &url, Some(body.clone()), &Auth::default()).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            send(&state, "POST", &url, Some(body.clone()), &Auth::default())
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
         let (status, response) = send(&state, "POST", &url, Some(body), &anna).await;
         assert_eq!(status, StatusCode::OK, "{response}");
         assert!(system.calls().iter().any(|c|matches!(c,Call::Query{name,params:p} if name==query && p["pool"]==id && (action=="unlock" || p["prepSession"]==params["prepSession"]))));
     }
-    assert_eq!(system.calls().iter().filter(|c| matches!(c, Call::Plan { .. })).count(), 1);
+    assert_eq!(
+        system
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, Call::Plan { .. }))
+            .count(),
+        1
+    );
 }

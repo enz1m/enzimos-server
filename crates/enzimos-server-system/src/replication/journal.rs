@@ -244,7 +244,12 @@ mod tests {
                 let challenge = task.lock().unwrap().validated(&live, &tx).unwrap();
                 done.send(()).unwrap();
                 wait.recv().unwrap();
-                assert!(task.lock().unwrap().publish(&live, &tx, &challenge).is_err());
+                assert!(
+                    task.lock()
+                        .unwrap()
+                        .publish(&live, &tx, &challenge)
+                        .is_err()
+                );
             });
             completed.recv().unwrap();
             let mut r = receiver.lock().unwrap();

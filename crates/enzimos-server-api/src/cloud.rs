@@ -1377,7 +1377,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let svc = service(&dir);
         let key = Sealer::for_tests();
-        let record = Record { plan: Some(example()), pending: Some(example()), ..Record::default() };
+        let record = Record {
+            plan: Some(example()),
+            pending: Some(example()),
+            ..Record::default()
+        };
         svc.save(&key, &record).unwrap();
         let bytes = fs::read(svc.dir.join("plan.sealed")).unwrap();
         let view = svc.load(&key).unwrap().view();
@@ -1395,18 +1399,28 @@ mod tests {
     async fn scheduled_backups_preserve_deadlines_and_record_failed_dispatch_once() {
         let dir = tempfile::tempdir().unwrap();
         let svc = service(&dir);
-        let system = crate::system::FixedSystem::default()
-            .with("cloud-backup", json!({"action":"update-credentials","done":false}));
+        let system = crate::system::FixedSystem::default().with(
+            "cloud-backup",
+            json!({"action":"update-credentials","done":false}),
+        );
         let state = AppState::for_tests(None).0.with_system(system.clone());
-        let mut r = Record { plan: Some(example()), last: Some(10), due: Some(50), ..Default::default() };
-        let args =
-            json!({"access":"replacement-id","secret":"replacement-secret","endpoint":"other","password":"ignored"});
+        let mut r = Record {
+            plan: Some(example()),
+            last: Some(10),
+            due: Some(50),
+            ..Default::default()
+        };
+        let args = json!({"access":"replacement-id","secret":"replacement-secret","endpoint":"other","password":"ignored"});
         for (failed, cancelled) in [(true, false), (false, true), (false, false)] {
-            svc.begin(&state, &mut r, "update-credentials", &args, Trigger::Manual).await.unwrap();
+            svc.begin(&state, &mut r, "update-credentials", &args, Trigger::Manual)
+                .await
+                .unwrap();
             let saved = svc.load(&state.sealer).unwrap();
             assert_eq!(saved.plan.unwrap().secret, "private-token");
             let calls = system.calls();
-            let Some(Call::CloudBackup(crate::system::CloudRequest(request))) = calls.last() else { panic!() };
+            let Some(Call::CloudBackup(crate::system::CloudRequest(request))) = calls.last() else {
+                panic!()
+            };
             assert_eq!(request["plan"]["access"], "replacement-id");
             assert_eq!(request["plan"]["password"], "private-password");
             assert_eq!(request["plan"]["endpoint"], example().endpoint);
@@ -1416,7 +1430,11 @@ mod tests {
             r = svc.load(&state.sealer).unwrap();
             assert_eq!(
                 r.plan.as_ref().unwrap().secret,
-                if failed || cancelled { "private-token" } else { "replacement-secret" }
+                if failed || cancelled {
+                    "private-token"
+                } else {
+                    "replacement-secret"
+                }
             );
             if cancelled {
                 assert_eq!(r.job["error"], "Cancelled");
@@ -1434,7 +1452,11 @@ mod tests {
         let svc = service(&dir);
         let system = Arc::new(crate::system::FixedSystem::default());
         let state = AppState::for_tests(None).0.with_system(system.clone());
-        let record = Record { plan: Some(example()), due: Some(state.now()), ..Record::default() };
+        let record = Record {
+            plan: Some(example()),
+            due: Some(state.now()),
+            ..Record::default()
+        };
         svc.save(&state.sealer, &record).unwrap();
         for _ in 0..3 {
             assert!(!svc.tick(&state).await.unwrap());
@@ -1444,8 +1466,18 @@ mod tests {
         assert_eq!(saved.history[0]["result"], "failed");
         assert!(saved.due.unwrap() > state.now());
         assert_eq!(system.calls().len(), 1);
-        let notices = state.store.run(|db| crate::store::notifications(db, 100)).await.unwrap();
-        assert_eq!(notices.iter().filter(|n| n.title == "Off-site backup").count(), 1);
+        let notices = state
+            .store
+            .run(|db| crate::store::notifications(db, 100))
+            .await
+            .unwrap();
+        assert_eq!(
+            notices
+                .iter()
+                .filter(|n| n.title == "Off-site backup")
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]
@@ -1453,11 +1485,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let svc = service(&dir);
         let state = AppState::for_tests(None).0;
-        let mut r = Record { plan: Some(example()), ..Record::default() };
+        let mut r = Record {
+            plan: Some(example()),
+            ..Record::default()
+        };
         for (refused, alerts) in [(true, 0), (false, 1)] {
             let job = json!({"action":"restore","done":true,"error":"x","refused":refused});
             svc.finish(&state, &mut r, job).await.unwrap();
-            let notices = state.store.run(|db| crate::store::notifications(db, 100)).await.unwrap();
+            let notices = state
+                .store
+                .run(|db| crate::store::notifications(db, 100))
+                .await
+                .unwrap();
             assert_eq!(notices.len(), alerts);
         }
     }
@@ -1466,18 +1505,25 @@ mod tests {
     async fn settings_use_the_existing_encrypted_restore_format() {
         let dir = tempfile::tempdir().unwrap();
         let svc = service(&dir);
-        let system = crate::system::FixedSystem::default().with("cloud-backup", json!({"done":false}));
+        let system =
+            crate::system::FixedSystem::default().with("cloud-backup", json!({"done":false}));
         system.set("export-config", json!({"shares":["Docs"]}));
         let state = AppState::for_tests(None).0.with_system(system.clone());
         let mut plan = example();
         plan.policy.sources = vec!["config".into()];
-        let record = Record { plan: Some(plan), job: json!({"action":"backup","id":"settings"}), ..Default::default() };
+        let record = Record {
+            plan: Some(plan),
+            job: json!({"action":"backup","id":"settings"}),
+            ..Default::default()
+        };
         svc.dispatch(&state, &record, &Value::Null).await.unwrap();
         let calls = system.calls();
         let Some(Call::CloudBackup(crate::system::CloudRequest(request))) = calls.last() else {
             panic!("missing cloud job")
         };
-        let data = data_encoding::BASE64.decode(request["config"].as_str().unwrap().as_bytes()).unwrap();
+        let data = data_encoding::BASE64
+            .decode(request["config"].as_str().unwrap().as_bytes())
+            .unwrap();
         let plain = crate::config_backup::decrypt("private-password", &data).unwrap();
         let bundle: Value = serde_json::from_slice(&plain).unwrap();
         assert_eq!(bundle["system"]["shares"][0], "Docs");
@@ -1533,8 +1579,11 @@ mod tests {
         plan.secret = r#"{"access_token":"old-tok","refresh_token":"old-ref"}"#.into();
         plan.drive_id = "drv-1".into();
         plan.drive_type = "personal".into();
-        let mut record =
-            Record { plan: Some(plan), job: json!({"action":"backup","id":"j1","done":false}), ..Default::default() };
+        let mut record = Record {
+            plan: Some(plan),
+            job: json!({"action":"backup","id":"j1","done":false}),
+            ..Default::default()
+        };
         let rotated = r#"{"access_token":"new-tok","refresh_token":"new-ref"}"#;
         svc.finish_target(
             &state,
@@ -1564,8 +1613,14 @@ mod tests {
         let svc = service(&dir);
         let state = AppState::for_tests(None).0;
         let mut plan = example();
-        plan.policy = serde_json::from_value(json!({"all":true,"except":["vm:toy"],"limit":0,"hour":3})).unwrap();
-        let mut record = Record { key: new_key(), pending: Some(plan), ..Default::default() };
+        plan.policy =
+            serde_json::from_value(json!({"all":true,"except":["vm:toy"],"limit":0,"hour":3}))
+                .unwrap();
+        let mut record = Record {
+            key: new_key(),
+            pending: Some(plan),
+            ..Default::default()
+        };
         let made = json!({"action":"init","done":true});
         svc.finish(&state, &mut record, made).await.unwrap();
         assert!(record.queued);
@@ -1584,7 +1639,10 @@ mod tests {
         assert_eq!(written_key(&typed), Some(record.key.clone()));
         let mut plan = record.plan.clone().unwrap();
         plan.password = record.key.clone();
-        let mut again = Record { pending: Some(plan), ..Default::default() };
+        let mut again = Record {
+            pending: Some(plan),
+            ..Default::default()
+        };
         let made = json!({"action":"connect","done":true});
         svc.finish(&state, &mut again, made).await.unwrap();
         assert_eq!(again.key, record.key);
@@ -1596,7 +1654,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let svc = service(&dir);
         let state = AppState::for_tests(None).0;
-        let mut record = Record { plan: Some(example()), ..Default::default() };
+        let mut record = Record {
+            plan: Some(example()),
+            ..Default::default()
+        };
         let found = json!({"badCount":1,"bad":["Photos: a"],"again":["/photos/a"]});
         for job in [
             json!({"action":"try","done":true,"data":{"tried":found}}),
@@ -1631,7 +1692,10 @@ mod tests {
         let state = AppState::for_tests(None).0;
         let mut plan = example();
         plan.policy.sources = vec!["share:Docs".into(), "smart:0f".into()];
-        let mut record = Record { plan: Some(plan), ..Default::default() };
+        let mut record = Record {
+            plan: Some(plan),
+            ..Default::default()
+        };
         let names = json!({"share:Docs":"Docs","smart:0f":"Photos"});
         for data in [
             json!({"saved":["share:Docs","smart:0f"],"missed":[],"names":names}),
@@ -1645,7 +1709,13 @@ mod tests {
                 record.saved.insert("smart:0f".into(), 5);
             }
         }
-        record.plan.as_mut().unwrap().policy.sources.push("share:New".into());
+        record
+            .plan
+            .as_mut()
+            .unwrap()
+            .policy
+            .sources
+            .push("share:New".into());
         svc.save(&state.sealer, &record).unwrap();
         assert_eq!(record.last, Some(5));
         assert_eq!(record.history[0]["result"], "partial");
@@ -1654,7 +1724,11 @@ mod tests {
         assert_eq!(index.status("share:New"), (true, None));
         assert_eq!(index.status("smart:0f"), (true, Some(5)));
         assert_eq!(index.status("share:Docs"), (true, Some(state.now())));
-        let notices = state.store.run(|db| crate::store::notifications(db, 100)).await.unwrap();
+        let notices = state
+            .store
+            .run(|db| crate::store::notifications(db, 100))
+            .await
+            .unwrap();
         assert_eq!(notices[0].title, "Backup incomplete");
         assert!(notices[0].body.contains("Photos"));
     }

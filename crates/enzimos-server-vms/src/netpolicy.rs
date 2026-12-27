@@ -133,22 +133,34 @@ mod tests {
         let rules = docker_user_rules(&nat());
         assert_eq!(rules.len(), 2);
         let out = rules[0].join(" ");
-        assert!(out.starts_with("-i virbr-enzim -s 192.168.123.0/24 -o enp3s0"), "{out}");
+        assert!(
+            out.starts_with("-i virbr-enzim -s 192.168.123.0/24 -o enp3s0"),
+            "{out}"
+        );
         let back = rules[1].join(" ");
         assert!(
-            back.contains("-o virbr-enzim -d 192.168.123.0/24 -m conntrack --ctstate RELATED,ESTABLISHED"),
+            back.contains(
+                "-o virbr-enzim -d 192.168.123.0/24 -m conntrack --ctstate RELATED,ESTABLISHED"
+            ),
             "{back}"
         );
         // Nothing accepts new connections into the guests, nothing reaches
         // Docker's bridges, nothing matches every bridged frame.
         assert!(rules.iter().all(|r| !r.contains(&"NEW".to_owned())));
-        assert!(rules.iter().all(|r| { !r.iter().any(|w| w.starts_with("docker") || w.starts_with("br-")) }));
+        assert!(rules.iter().all(|r| {
+            !r.iter()
+                .any(|w| w.starts_with("docker") || w.starts_with("br-"))
+        }));
         assert!(rules.iter().all(|r| r.contains(&RULE_TAG.to_owned())));
     }
 
     #[test]
     fn bridged_frames_only_on_vm_bridges() {
-        let f = Forwarding { nat: None, uplinks: vec!["enp3s0".into()], bridges: vec!["br0".into()] };
+        let f = Forwarding {
+            nat: None,
+            uplinks: vec!["enp3s0".into()],
+            bridges: vec!["br0".into()],
+        };
         let rules = docker_user_rules(&f);
         assert_eq!(
             rules,
@@ -168,14 +180,25 @@ mod tests {
                 "ACCEPT"
             ])]
         );
-        assert!(docker_user_rules(&Forwarding::default()).is_empty(), "no VMs, no exceptions");
+        assert!(
+            docker_user_rules(&Forwarding::default()).is_empty(),
+            "no VMs, no exceptions"
+        );
     }
 
     #[test]
     fn rules_go_after_the_administrators_and_are_recognised() {
-        let listing = "-N DOCKER-USER\n-A DOCKER-USER -s 10.0.0.5/32 -j DROP\n-A DOCKER-USER -j RETURN\n";
-        assert_eq!(insert_position(listing), 2, "before the trailing RETURN, after the DROP");
-        assert_eq!(insert_position("-N DOCKER-USER\n-A DOCKER-USER -s 10.0.0.5/32 -j DROP\n"), 2);
+        let listing =
+            "-N DOCKER-USER\n-A DOCKER-USER -s 10.0.0.5/32 -j DROP\n-A DOCKER-USER -j RETURN\n";
+        assert_eq!(
+            insert_position(listing),
+            2,
+            "before the trailing RETURN, after the DROP"
+        );
+        assert_eq!(
+            insert_position("-N DOCKER-USER\n-A DOCKER-USER -s 10.0.0.5/32 -j DROP\n"),
+            2
+        );
         assert_eq!(insert_position("-N DOCKER-USER\n"), 1);
         let ours = format!(
             "-N DOCKER-USER\n-A DOCKER-USER -i br0 -o br0 -m physdev --physdev-is-bridged -m comment --comment \"{RULE_TAG}\" -j ACCEPT\n-A DOCKER-USER -j DROP\n"
@@ -184,7 +207,11 @@ mod tests {
         assert_eq!(tagged.len(), 1);
         assert_eq!(
             tagged[0],
-            docker_user_rules(&Forwarding { nat: None, uplinks: vec![], bridges: vec!["br0".into()] })[0]
+            docker_user_rules(&Forwarding {
+                nat: None,
+                uplinks: vec![],
+                bridges: vec!["br0".into()]
+            })[0]
         );
     }
 
@@ -195,6 +222,10 @@ mod tests {
         assert_eq!(total, 1024 + 2048);
         assert_eq!(kept, BTreeMap::from([("games".to_owned(), 2048u64)]));
         let (total, kept) = release_hugepages(1024, &BTreeMap::new(), &[]);
-        assert_eq!((total, kept.len()), (1024, 0), "a VM's force-off never drops others' pages");
+        assert_eq!(
+            (total, kept.len()),
+            (1024, 0),
+            "a VM's force-off never drops others' pages"
+        );
     }
 }

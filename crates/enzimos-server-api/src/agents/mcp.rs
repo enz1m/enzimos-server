@@ -1086,8 +1086,17 @@ mod tests {
         assert!(allows(sandboxes, sandboxes));
         assert_eq!(TOOLS.iter().filter(|e| e.needs.sandboxes).count(), 7);
         assert!(!allows(server(AgentLevel::Manage), sandboxes));
-        assert_eq!(introduction(sandboxes).server_info.name, "enzimos-sandboxes");
-        assert!(!allows(server(AgentLevel::Look), server(AgentLevel::Everyday)));
-        assert!(!allows(server(AgentLevel::Manage), server(AgentLevel::None)));
+        assert_eq!(
+            introduction(sandboxes).server_info.name,
+            "enzimos-sandboxes"
+        );
+        assert!(!allows(
+            server(AgentLevel::Look),
+            server(AgentLevel::Everyday)
+        ));
+        assert!(!allows(
+            server(AgentLevel::Manage),
+            server(AgentLevel::None)
+        ));
     }
 }

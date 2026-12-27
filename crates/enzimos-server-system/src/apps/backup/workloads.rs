@@ -268,10 +268,7 @@ impl Moving {
     }
 
     /// Before an app is removed: installed again, it could use either place.
-    pub(in crate::apps) fn forget(
-        apps: &Apps,
-        id: &str,
-    ) -> std::result::Result<(), Refusal> {
+    pub(in crate::apps) fn forget(apps: &Apps, id: &str) -> std::result::Result<(), Refusal> {
         match fs::remove_file(Self::file(apps, id)) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             result => result.and_then(|()| File::open(apps.state.join("moving"))?.sync_all()),
@@ -797,11 +794,22 @@ mod tests {
         let mut mark = Mark::new(state.path(), "app:a", &job);
         fs::create_dir(live.path().join(".restore-old")).unwrap();
         pack(source.path(), &job, |input| {
-            archive::write(&mut archive.as_file(), &[2; 32], &super::super::Point::default(), input, &job)
+            archive::write(
+                &mut archive.as_file(),
+                &[2; 32],
+                &super::super::Point::default(),
+                input,
+                &job,
+            )
         })
         .unwrap();
         let read = || archive::Reader::open(archive.reopen().unwrap(), &[2; 32]).unwrap();
-        assert!(replace(live.path(), read(), &job, &[], &mut mark, |_| { Err("Failed health check".into()) }).is_err());
+        assert!(
+            replace(live.path(), read(), &job, &[], &mut mark, |_| {
+                Err("Failed health check".into())
+            })
+            .is_err()
+        );
         assert_eq!(fs::read(live.path().join("current")).unwrap(), b"after");
         assert!(!live.path().join("data").exists());
         let cut = replace(live.path(), read(), &job, &[], &mut mark, |safe| {
@@ -812,8 +820,11 @@ mod tests {
         });
         assert!(cut.is_err() && mark.stuck && live.path().join("data").exists());
         assert!(super::super::unsettled(state.path(), "app:a"));
-        let stage =
-            fs::read_dir(live.path()).unwrap().map(|e| e.unwrap().path()).find(|p| p.join("new").exists()).unwrap();
+        let stage = fs::read_dir(live.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.join("new").exists())
+            .unwrap();
         fs::write(stage.join("new/current"), b"").unwrap();
         assert!(mark.put_back().is_err() && live.path().join("both").exists());
         fs::remove_file(stage.join("new/current")).unwrap();
@@ -828,7 +839,10 @@ mod tests {
         mark.clear().unwrap();
         replace(live.path(), read(), &job, &[], &mut mark, |_| Ok(())).unwrap();
         assert!(live.path().join(".restore-old").exists());
-        assert_eq!(fs::read(live.path().join("data/report")).unwrap(), b"before");
+        assert_eq!(
+            fs::read(live.path().join("data/report")).unwrap(),
+            b"before"
+        );
         assert!(!live.path().join("current").exists());
     }
 }

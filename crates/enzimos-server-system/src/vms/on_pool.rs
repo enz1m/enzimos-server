@@ -188,7 +188,10 @@ mod tests {
         for dir in ["vms/router", "vms/desk", "vms/.snapshots", LIBRARY] {
             std::fs::create_dir_all(pool.path().join(dir)).unwrap();
         }
-        let both = OnPool { vms: ["desk", "router"].map(String::from).into(), library: true };
+        let both = OnPool {
+            vms: ["desk", "router"].map(String::from).into(),
+            library: true,
+        };
         assert_eq!(in_folder(pool.path()).unwrap(), both);
         let names = "tank\ntank/vms\ntank/vms/desk\ntank/vms/router\ntank/vm-library\ntank/vms2/no";
         assert_eq!(in_datasets("tank", names), both);

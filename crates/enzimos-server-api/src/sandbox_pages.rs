@@ -544,7 +544,10 @@ mod tests {
         let request = axum::http::Request::builder()
             .uri(format!("{ORIGIN}/a?b=1"))
             .header(header::COOKIE, format!("a=1; {COOKIE}=secret"))
-            .header(header::COOKIE, format!("{}=session; b=2", crate::auth::COOKIE))
+            .header(
+                header::COOKIE,
+                format!("{}=session; b=2", crate::auth::COOKIE),
+            )
             .header(header::ORIGIN, ORIGIN)
             .body(Body::empty())
             .unwrap();

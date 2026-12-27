@@ -213,7 +213,10 @@ mod tests {
         assert_eq!(tpm_unlock(&metadata("[7]", "[11]"), false), "sealed");
         assert_eq!(tpm_unlock(&metadata("[]", "[11]"), true), "first-start");
         assert_eq!(tpm_unlock(&metadata("[0, 7]", "[]"), false), "custom");
-        assert_eq!(tpm_unlock(&serde_json::json!({"tokens": {}}), false), "none");
+        assert_eq!(
+            tpm_unlock(&serde_json::json!({"tokens": {}}), false),
+            "none"
+        );
         assert!(recovery_key(&metadata("[7]", "[11]")));
         assert!(!recovery_key(&serde_json::json!({"tokens": {}})));
     }

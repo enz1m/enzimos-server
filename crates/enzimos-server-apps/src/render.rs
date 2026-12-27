@@ -557,12 +557,18 @@ mod tests {
             secrets: [("db".to_owned(), "s3cret".to_owned())].into(),
             ..Install::default()
         };
-        assert_eq!(substitute("{{time_zone}}", &install).unwrap(), "Europe/Dublin");
+        assert_eq!(
+            substitute("{{time_zone}}", &install).unwrap(),
+            "Europe/Dublin"
+        );
         assert_eq!(
             substitute("postgres://u:{{secret:db}}@{{service:db}}/x", &install).unwrap(),
             "postgres://u:s3cret@db/x"
         );
-        assert_eq!(substitute("{{uid}}:{{gid}}", &install).unwrap(), "20100:961");
+        assert_eq!(
+            substitute("{{uid}}:{{gid}}", &install).unwrap(),
+            "20100:961"
+        );
         assert!(substitute("{{secret:other}}", &install).is_err());
     }
 
@@ -590,9 +596,17 @@ mod tests {
             ..Install::default()
         };
         let compose = render(&app, &install).unwrap();
-        let cmd = compose["services"]["server"]["command"].as_array().expect("command array");
-        assert!(cmd.iter().any(|v| v.as_str() == Some("--server-password=s3cr3t-pass")));
-        assert!(!cmd.iter().any(|v| v.as_str().is_some_and(|s| s.contains("{{secret:"))));
+        let cmd = compose["services"]["server"]["command"]
+            .as_array()
+            .expect("command array");
+        assert!(
+            cmd.iter()
+                .any(|v| v.as_str() == Some("--server-password=s3cr3t-pass"))
+        );
+        assert!(
+            !cmd.iter()
+                .any(|v| v.as_str().is_some_and(|s| s.contains("{{secret:")))
+        );
         substitution();
     }
 
@@ -614,12 +628,17 @@ mod tests {
         assert!(server.get("network_mode").is_none());
         assert_eq!(server["cap_add"], json!(["NET_ADMIN"]));
         assert_eq!(server["devices"], json!(["/dev/net/tun:/dev/net/tun"]));
-        assert!(crate::policy::check_rendered(&app, &compose, &["/tank/apps/gluetun".to_owned()]).is_empty());
+        assert!(
+            crate::policy::check_rendered(&app, &compose, &["/tank/apps/gluetun".to_owned()])
+                .is_empty()
+        );
         advanced_overrides_render_and_pass_policy();
     }
 
     fn advanced_overrides_render_and_pass_policy() {
-        use crate::overrides::{ExtraMount, HealthcheckOverride, MountSourceKind, PortMapping, RestartPolicy};
+        use crate::overrides::{
+            ExtraMount, HealthcheckOverride, MountSourceKind, PortMapping, RestartPolicy,
+        };
         let app = crate::parse(include_str!("../tests/apps/qbittorrent.toml")).unwrap();
         let advanced = AdvancedConfig {
             env: BTreeMap::from([("UMASK".into(), "002".into())]),
@@ -670,8 +689,14 @@ mod tests {
             gid: 1000,
             web_port: Some(8080),
             storage: [
-                ("data".to_owned(), "/srv/enzimos/tank/app-qbittorrent/data".to_owned()),
-                ("downloads".to_owned(), "/srv/enzimos/tank/downloads".to_owned()),
+                (
+                    "data".to_owned(),
+                    "/srv/enzimos/tank/app-qbittorrent/data".to_owned(),
+                ),
+                (
+                    "downloads".to_owned(),
+                    "/srv/enzimos/tank/downloads".to_owned(),
+                ),
             ]
             .into(),
             extra_mounts: vec![ResolvedMount {
@@ -695,7 +720,12 @@ mod tests {
         assert_eq!(server["labels"]["com.example.role"], "downloader");
         assert_eq!(server["command"], json!(["--confirm-legal-notice"]));
         assert!(server["deploy"]["resources"]["reservations"]["devices"].is_array());
-        let movies = server["volumes"].as_array().unwrap().iter().find(|v| v["target"] == "/movies").unwrap();
+        let movies = server["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["target"] == "/movies")
+            .unwrap();
         assert_eq!(movies["volume"]["subpath"], "kids");
         let volume = &compose["volumes"][movies["source"].as_str().unwrap()];
         assert_eq!(volume["driver_opts"]["device"], "/srv/enzimos/tank/movies");
@@ -704,10 +734,20 @@ mod tests {
             "/srv/enzimos/tank/downloads".to_owned(),
             "/srv/enzimos/tank/movies".to_owned(),
         ];
-        assert!(crate::policy::check_rendered_with_overrides(&app, &compose, &allowed, &advanced, None).is_empty());
+        assert!(
+            crate::policy::check_rendered_with_overrides(&app, &compose, &allowed, &advanced, None)
+                .is_empty()
+        );
 
         assert_eq!(
-            crate::policy::check_rendered_with_overrides(&app, &compose, &allowed[..2], &advanced, None).len(),
+            crate::policy::check_rendered_with_overrides(
+                &app,
+                &compose,
+                &allowed[..2],
+                &advanced,
+                None
+            )
+            .len(),
             2
         );
 
@@ -724,7 +764,10 @@ mod tests {
         };
         let vpn_compose = render(&app, &vpn_install).unwrap();
         let vpn_server = &vpn_compose["services"]["server"];
-        assert_eq!(vpn_server["network_mode"], "container:enzimos-app-gluetun-server-1");
+        assert_eq!(
+            vpn_server["network_mode"],
+            "container:enzimos-app-gluetun-server-1"
+        );
         assert!(vpn_server.get("ports").is_none());
         assert!(
             crate::policy::check_rendered_with_overrides(

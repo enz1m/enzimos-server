@@ -634,7 +634,9 @@ mod tests {
             "vm-state-unknown"
         );
         assert_eq!(
-            stopped_from(false, "", "error: failed to connect to the hypervisor").unwrap_err().0,
+            stopped_from(false, "", "error: failed to connect to the hypervisor")
+                .unwrap_err()
+                .0,
             "vm-state-unknown"
         );
     }
@@ -665,11 +667,21 @@ mod tests {
             || step("clear"),
         );
         assert_eq!(r.unwrap(), (1, true));
-        assert_eq!(*log.borrow(), ["mark", "freeze", "snapshot", "thaw", "clear"]);
+        assert_eq!(
+            *log.borrow(),
+            ["mark", "freeze", "snapshot", "thaw", "clear"]
+        );
 
         for work in [Ok(()), Err(Refusal("vm-snapshot-failed", "x".into()))] {
             let cleared = Cell::new(false);
-            let r = with_frozen(|| Ok(()), || Freeze::Frozen, || work, || false, Duration::ZERO, || cleared.set(true));
+            let r = with_frozen(
+                || Ok(()),
+                || Freeze::Frozen,
+                || work,
+                || false,
+                Duration::ZERO,
+                || cleared.set(true),
+            );
             assert_eq!(r.unwrap_err().0, "guest-frozen");
             assert!(!cleared.get());
         }
@@ -722,9 +734,20 @@ mod tests {
             || {},
         );
         assert!(thawed.get());
-        assert_eq!(r.unwrap(), ((), false), "a lost answer is not a consistent snapshot");
+        assert_eq!(
+            r.unwrap(),
+            ((), false),
+            "a lost answer is not a consistent snapshot"
+        );
         let cleared = Cell::new(false);
-        let r = with_frozen(|| Ok(()), || Freeze::Unknown, || Ok(()), || false, Duration::ZERO, || cleared.set(true));
+        let r = with_frozen(
+            || Ok(()),
+            || Freeze::Unknown,
+            || Ok(()),
+            || false,
+            Duration::ZERO,
+            || cleared.set(true),
+        );
         assert_eq!(r.unwrap_err().0, "guest-frozen");
         assert!(!cleared.get());
     }
@@ -755,15 +778,28 @@ mod tests {
     #[test]
     fn only_a_request_that_never_left_counts_as_not_frozen() {
         assert_eq!(freeze_outcome(Some(0), ""), Freeze::Frozen);
-        assert_eq!(freeze_outcome(Some(1), "error: Guest agent is not responding: timed out"), Freeze::Unknown);
-        assert_eq!(freeze_outcome(Some(124), ""), Freeze::Unknown, "the deadline stopped it");
+        assert_eq!(
+            freeze_outcome(Some(1), "error: Guest agent is not responding: timed out"),
+            Freeze::Unknown
+        );
+        assert_eq!(
+            freeze_outcome(Some(124), ""),
+            Freeze::Unknown,
+            "the deadline stopped it"
+        );
         assert_eq!(freeze_outcome(None, ""), Freeze::Unknown, "killed");
         assert_eq!(
-            freeze_outcome(Some(1), "error: argument unsupported: QEMU guest agent is not connected"),
+            freeze_outcome(
+                Some(1),
+                "error: argument unsupported: QEMU guest agent is not connected"
+            ),
             Freeze::NotFrozen
         );
         assert_eq!(
-            freeze_outcome(Some(1), "error: Requested operation is not valid: domain is not running"),
+            freeze_outcome(
+                Some(1),
+                "error: Requested operation is not valid: domain is not running"
+            ),
             Freeze::NotFrozen
         );
     }
@@ -772,6 +808,12 @@ mod tests {
     fn a_disk_that_cannot_be_checked_is_in_use() {
         assert!(listing_in_use("sdb", None).is_some());
         assert!(listing_in_use("sdb", Some("not json")).is_some());
-        assert_eq!(listing_in_use("sdb", Some(r#"{"blockdevices": [{"name": "sdb", "mountpoints": [null]}]}"#)), None);
+        assert_eq!(
+            listing_in_use(
+                "sdb",
+                Some(r#"{"blockdevices": [{"name": "sdb", "mountpoints": [null]}]}"#)
+            ),
+            None
+        );
     }
 }

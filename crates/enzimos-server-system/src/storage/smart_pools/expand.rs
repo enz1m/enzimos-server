@@ -17,14 +17,23 @@ struct Attaching<'a>(&'a str);
 
 impl Drop for Attaching<'_> {
     fn drop(&mut self) {
-        ATTACHING.lock().unwrap_or_else(|e| e.into_inner()).remove(self.0);
+        ATTACHING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(self.0);
     }
 }
 
 pub(crate) fn refresh_growth(status: &mut serde_json::Value) {
     for pool in status["pools"].as_array_mut().into_iter().flatten() {
-        let Some(id) = pool["pool"].as_str() else { continue };
-        let attaching = ATTACHING.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned();
+        let Some(id) = pool["pool"].as_str() else {
+            continue;
+        };
+        let attaching = ATTACHING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned();
         let inv = &mut pool["inventory"];
         if !inv.is_object() {
             continue;
@@ -39,9 +48,17 @@ pub(crate) fn refresh_growth(status: &mut serde_json::Value) {
         if inv["activeExpandJob"].is_object() {
             // The inventory can predate the unplug. Check the device links
             // on each request without taking the pool's storage lock.
-            let missing: Vec<_> = inv["members"].as_array().into_iter().flatten()
-                .filter(|m| m["disk"]["byId"].as_str().is_some_and(crate::storage::silent::gone))
-                .filter_map(|m| m["records_guid"].as_str()).collect();
+            let missing: Vec<_> = inv["members"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|m| {
+                    m["disk"]["byId"]
+                        .as_str()
+                        .is_some_and(crate::storage::silent::gone)
+                })
+                .filter_map(|m| m["records_guid"].as_str())
+                .collect();
             let ids = serde_json::json!(missing);
             inv["activeExpandJob"]["missingMembers"] = ids;
         }
@@ -61,7 +78,8 @@ fn attachment_refreshes_missing_members_on_a_cached_inventory() {
     }}]});
     let _attachment = Attaching(id);
     ATTACHING.lock().unwrap().insert(
-        id.into(), json!({"phase":"addingDevice","foldersClosed":true,
+        id.into(),
+        json!({"phase":"addingDevice","foldersClosed":true,
             "members":[{"records_guid":"left","disk":{"byId":path}}]}),
     );
     let mut before = cached.clone();
@@ -374,8 +392,7 @@ pub(super) fn run(
     s.journal.replace(&path, &Some(&job))?;
     guard.arm(pool);
     let running = Running::begin(pool, State::of(&job));
-    let ready = prepare(s, &layout, &mut job)
-        .and_then(|()| close(s, &layout, &set, &job));
+    let ready = prepare(s, &layout, &mut job).and_then(|()| close(s, &layout, &set, &job));
     let _attachment = Attaching(pool);
     if ready.is_ok() {
         ATTACHING.lock().unwrap_or_else(|e| e.into_inner()).insert(

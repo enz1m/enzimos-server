@@ -1563,9 +1563,33 @@ mod tests {
         let mut view = place(&state, "reader", &json!({"share":"docs"}), false).unwrap();
         // A managed share must never fall back to the service identity
         // when a permitted account has no corresponding Unix login.
-        assert!(open(&state, "reader", "read", &json!({"share":"docs","path":"report"})).is_err());
-        assert!(handle(&state, "editor", "rename", &json!({"share":"docs","path":"report","name":"moved"})).is_err());
-        assert!(handle(&state, "editor", "mkdir", &json!({"share":"docs","name":"hidden"})).is_err());
+        assert!(
+            open(
+                &state,
+                "reader",
+                "read",
+                &json!({"share":"docs","path":"report"})
+            )
+            .is_err()
+        );
+        assert!(
+            handle(
+                &state,
+                "editor",
+                "rename",
+                &json!({"share":"docs","path":"report","name":"moved"})
+            )
+            .is_err()
+        );
+        assert!(
+            handle(
+                &state,
+                "editor",
+                "mkdir",
+                &json!({"share":"docs","name":"hidden"})
+            )
+            .is_err()
+        );
         assert!(open(&state, "editor", "upload", &json!({"share":"docs"})).is_err());
         view.live = Some(view.root);
         view.root = open_root(root.join(".zfs/snapshot/before").to_str().unwrap()).unwrap();
@@ -1578,7 +1602,13 @@ mod tests {
         assert!(handle(&state, "stranger", "list", &params).is_err());
         assert!(open(&state, "stranger", "read", &file).is_err());
         assert!(
-            handle(&state, "editor", "restore", &json!({"share":"docs","snapshot":"","paths":["report"]})).is_err()
+            handle(
+                &state,
+                "editor",
+                "restore",
+                &json!({"share":"docs","snapshot":"","paths":["report"]})
+            )
+            .is_err()
         );
         state
             .update_runtime(|r| {

@@ -176,7 +176,10 @@ mod tests {
             "5-15/5 0 * * 7",
             "0 3 1-31/10 * 1,3,5",
         ] {
-            assert!(Schedule::parse(expr, "UTC").is_some(), "expected valid: {expr}");
+            assert!(
+                Schedule::parse(expr, "UTC").is_some(),
+                "expected valid: {expr}"
+            );
         }
         for expr in [
             "not a cron",
@@ -200,7 +203,10 @@ mod tests {
             "1-2-3 * * * *",
             "* * * * *\n",
         ] {
-            assert!(Schedule::parse(expr, "UTC").is_none(), "expected invalid: {expr:?}");
+            assert!(
+                Schedule::parse(expr, "UTC").is_none(),
+                "expected invalid: {expr:?}"
+            );
         }
     }
 }

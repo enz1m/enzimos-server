@@ -812,7 +812,10 @@ Dec 18 10:00 zfs[4]: pool tank guid 1234567890123456789 ONLINE sha256:0f1e2d3c4b
         ] {
             assert!(!clean.contains(secret), "{secret} survived:\n{clean}");
         }
-        assert!(clean.contains("[PRIVATE KEY]") && clean.contains("https://[CREDENTIALS]@mirror.example"));
+        assert!(
+            clean.contains("[PRIVATE KEY]")
+                && clean.contains("https://[CREDENTIALS]@mirror.example")
+        );
         assert_eq!(clean.matches("\"next\":\"stays\"").count(), 2, "{clean}");
         assert!(clean.contains("https://hooks.example/[PATH]"), "{clean}");
         assert!(clean.contains("pool tank guid 1234567890123456789 ONLINE"));
@@ -841,12 +844,18 @@ Dec 18 10:00 zfs[4]: pool tank guid 1234567890123456789 ONLINE sha256:0f1e2d3c4b
                 "wg0\npeer 10.20.30.40 api_key=SecretApiKey42 privateKey=WgPrivKey88 presharedKey=WgPsk77 password=\"my secret=123 ümlaut\" serial S3R1AL999\n".to_owned(),
             ),
         ];
-        let scrubbed: Vec<(String, String)> = raw_files.into_iter().map(|(n, t)| (n, scrubber.scrub(&t))).collect();
+        let scrubbed: Vec<(String, String)> = raw_files
+            .into_iter()
+            .map(|(n, t)| (n, scrubber.scrub(&t)))
+            .collect();
         let archive = build_archive(&scrubbed, tmp.path()).unwrap();
         let archive_path = tmp.path().join("bundle.tar.gz");
         std::fs::write(&archive_path, &archive).unwrap();
 
-        let extracted = Command::new("tar").args(["-xOzf", &archive_path.to_string_lossy()]).output().unwrap();
+        let extracted = Command::new("tar")
+            .args(["-xOzf", &archive_path.to_string_lossy()])
+            .output()
+            .unwrap();
         assert!(extracted.status.success());
         let text = String::from_utf8_lossy(&extracted.stdout);
         for forbidden in [
@@ -863,7 +872,10 @@ Dec 18 10:00 zfs[4]: pool tank guid 1234567890123456789 ONLINE sha256:0f1e2d3c4b
             "S3R1AL999",
             "10.20.30.40",
         ] {
-            assert!(!text.contains(forbidden), "forbidden string {forbidden} survived in diagnostics archive:\n{text}");
+            assert!(
+                !text.contains(forbidden),
+                "forbidden string {forbidden} survived in diagnostics archive:\n{text}"
+            );
         }
         assert!(text.contains("[PRIVATE KEY]"));
         assert!(text.contains("[REDACTED]"));

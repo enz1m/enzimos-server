@@ -1055,27 +1055,54 @@ mod tests {
 
     #[test]
     fn the_rules_decide_when_to_shut_down() {
-        let s = Settings { charge: 30, runtime_minutes: 5, after_minutes: 10, ..Settings::default() };
+        let s = Settings {
+            charge: 30,
+            runtime_minutes: 5,
+            after_minutes: 10,
+            ..Settings::default()
+        };
         let vars = |status: &str, charge: &str, runtime: &str| -> Value {
             summary(
-                &[("ups.status", status), ("battery.charge", charge), ("battery.runtime", runtime)]
-                    .iter()
-                    .map(|(k, v)| (k.to_string(), v.to_string()))
-                    .collect(),
+                &[
+                    ("ups.status", status),
+                    ("battery.charge", charge),
+                    ("battery.runtime", runtime),
+                ]
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
             )
         };
         assert!(should_shut_down(&s, &vars("OL", "20", "60"), None, 0).is_none());
         assert!(should_shut_down(&s, &vars("OB DISCHRG", "80", "3000"), Some(0), 60).is_none());
-        assert!(should_shut_down(&s, &vars("OB DISCHRG", "29", "3000"), Some(0), 60).unwrap().contains("29%"));
-        assert!(should_shut_down(&s, &vars("OB DISCHRG", "80", "240"), Some(0), 60).unwrap().contains("4 minutes"));
-        assert!(should_shut_down(&s, &vars("OB DISCHRG", "80", "3000"), Some(0), 600).unwrap().contains("10 minutes"));
-        assert!(should_shut_down(&s, &vars("OB LB", "80", "3000"), Some(0), 1).unwrap().contains("low"));
+        assert!(
+            should_shut_down(&s, &vars("OB DISCHRG", "29", "3000"), Some(0), 60)
+                .unwrap()
+                .contains("29%")
+        );
+        assert!(
+            should_shut_down(&s, &vars("OB DISCHRG", "80", "240"), Some(0), 60)
+                .unwrap()
+                .contains("4 minutes")
+        );
+        assert!(
+            should_shut_down(&s, &vars("OB DISCHRG", "80", "3000"), Some(0), 600)
+                .unwrap()
+                .contains("10 minutes")
+        );
+        assert!(
+            should_shut_down(&s, &vars("OB LB", "80", "3000"), Some(0), 1)
+                .unwrap()
+                .contains("low")
+        );
         assert_eq!(vars("OL CHRG RB", "100", "3000")["replaceBattery"], true);
     }
 
     #[test]
     fn only_home_addresses_are_shared_on() {
-        assert!(home_address("192.168.1.20") && home_address("10.0.0.5") && home_address("fd12::5"));
+        assert!(
+            home_address("192.168.1.20") && home_address("10.0.0.5") && home_address("fd12::5")
+        );
         assert!(
             !home_address("203.0.113.7")
                 && !home_address("2001:db8::1")
@@ -1086,19 +1113,42 @@ mod tests {
 
     #[test]
     fn shutdown_deadlines_survive_self_tests_and_unresponsive_nut() {
-        let s = Settings { mode: "usb".into(), charge: 50, runtime_minutes: 0, ..Settings::default() };
+        let s = Settings {
+            mode: "usb".into(),
+            charge: 50,
+            runtime_minutes: 0,
+            ..Settings::default()
+        };
         let battery = json!({"state": "battery", "charge": 40.0});
         let (start, cancel, due) = decide(&s, &battery, Some(0), None, 100);
         let start = start.unwrap();
-        assert_eq!((start.at, start.emergency, cancel, due), (160, false, false, false));
-        assert_eq!(decide(&s, &battery, Some(0), Some(&start), 159), (None, false, false));
-        assert_eq!(decide(&s, &battery, Some(0), Some(&start), 160), (None, false, true));
-        assert_eq!(decide(&s, &battery, Some(0), Some(&start), 175), (None, false, true));
-        assert_eq!(decide(&s, &json!({"state": "mains"}), None, Some(&start), 130), (None, true, false));
+        assert_eq!(
+            (start.at, start.emergency, cancel, due),
+            (160, false, false, false)
+        );
+        assert_eq!(
+            decide(&s, &battery, Some(0), Some(&start), 159),
+            (None, false, false)
+        );
+        assert_eq!(
+            decide(&s, &battery, Some(0), Some(&start), 160),
+            (None, false, true)
+        );
+        assert_eq!(
+            decide(&s, &battery, Some(0), Some(&start), 175),
+            (None, false, true)
+        );
+        assert_eq!(
+            decide(&s, &json!({"state": "mains"}), None, Some(&start), 130),
+            (None, true, false)
+        );
         let (low, _, _) = decide(&s, &json!({"state": "low"}), Some(0), Some(&start), 140);
         let low = low.unwrap();
         assert!(low.emergency && low.at == 145);
-        assert_eq!(decide(&s, &json!({"state": "low"}), Some(0), Some(&low), 200), (None, false, false));
+        assert_eq!(
+            decide(&s, &json!({"state": "low"}), Some(0), Some(&low), 200),
+            (None, false, false)
+        );
         {
             assert_eq!(power_action(true, false, None, 100), PowerOff::Fsd);
             assert_eq!(power_action(true, false, Some(100), 159), PowerOff::Wait);
@@ -1115,14 +1165,36 @@ mod tests {
         let kept = Kept {
             boot: "b1".into(),
             target: "apc@nas:3493".into(),
-            shutdown: Shutdown { reason: "battery at 40%".into(), at: 160, emergency: false },
+            shutdown: Shutdown {
+                reason: "battery at 40%".into(),
+                at: 160,
+                emergency: false,
+            },
             on_battery_since: Some(100),
             fsd_at: None,
         };
         assert!(kept_applies(&kept, "b1", Some("apc@nas:3493")));
         let s = Settings::default();
-        assert_eq!(decide(&s, &json!({"state": "unknown"}), None, Some(&kept.shutdown), 160), (None, false, true));
-        assert_eq!(decide(&s, &json!({"state": "mains"}), None, Some(&kept.shutdown), 150), (None, true, false));
+        assert_eq!(
+            decide(
+                &s,
+                &json!({"state": "unknown"}),
+                None,
+                Some(&kept.shutdown),
+                160
+            ),
+            (None, false, true)
+        );
+        assert_eq!(
+            decide(
+                &s,
+                &json!({"state": "mains"}),
+                None,
+                Some(&kept.shutdown),
+                150
+            ),
+            (None, true, false)
+        );
         assert!(!kept_applies(&kept, "b2", Some("apc@nas:3493")));
         assert!(!kept_applies(&kept, "b1", Some("ups@localhost")));
         assert!(!kept_applies(&kept, "b1", None));
@@ -1141,22 +1213,41 @@ mod tests {
             Saved::Found(Kept {
                 boot: "b1".into(),
                 target: "ups@localhost".into(),
-                shutdown: Shutdown { reason: "battery at 10%".into(), at: 60, emergency: false },
+                shutdown: Shutdown {
+                    reason: "battery at 10%".into(),
+                    at: 60,
+                    emergency: false,
+                },
                 on_battery_since: Some(1),
                 fsd_at: None,
             })
         };
         let fine = Ok(Settings::default());
-        assert!(matches!(judgeable(found(), Some("b1"), &fine), Saved::Found(_)));
-        assert!(matches!(judgeable(found(), None, &fine), Saved::Unreadable(_)));
-        assert!(matches!(judgeable(found(), Some("b1"), &broken), Saved::Unreadable(_)));
-        assert!(matches!(judgeable(Saved::Missing, None, &broken), Saved::Missing));
+        assert!(matches!(
+            judgeable(found(), Some("b1"), &fine),
+            Saved::Found(_)
+        ));
+        assert!(matches!(
+            judgeable(found(), None, &fine),
+            Saved::Unreadable(_)
+        ));
+        assert!(matches!(
+            judgeable(found(), Some("b1"), &broken),
+            Saved::Unreadable(_)
+        ));
+        assert!(matches!(
+            judgeable(Saved::Missing, None, &broken),
+            Saved::Missing
+        ));
     }
 
     fn testing_does_not_mask_a_power_failure() {
         let mut vars = BTreeMap::from([
             ("ups.status".to_string(), "OL".to_string()),
-            ("ups.test.result".to_string(), "Test in progress".to_string()),
+            (
+                "ups.test.result".to_string(),
+                "Test in progress".to_string(),
+            ),
         ]);
         let s = Settings::default();
         vars.insert("ups.status".into(), "OB LB".into());
@@ -1180,16 +1271,46 @@ mod tests {
 
     #[test]
     fn a_shutdown_happens_even_when_the_ups_goes_quiet() {
-        let s = Settings { mode: "network".into(), charge: 50, ..Settings::default() };
-        let start = Shutdown { reason: "battery at 40%".into(), at: 160, emergency: false };
+        let s = Settings {
+            mode: "network".into(),
+            charge: 50,
+            ..Settings::default()
+        };
+        let start = Shutdown {
+            reason: "battery at 40%".into(),
+            at: 160,
+            emergency: false,
+        };
         let unknown = json!({"state": "unknown"});
-        assert_eq!(decide(&s, &unknown, None, Some(&start), 150), (None, false, false));
-        assert_eq!(decide(&s, &unknown, None, Some(&start), 160), (None, false, true));
+        assert_eq!(
+            decide(&s, &unknown, None, Some(&start), 150),
+            (None, false, false)
+        );
+        assert_eq!(
+            decide(&s, &unknown, None, Some(&start), 160),
+            (None, false, true)
+        );
         assert_eq!(decide(&s, &unknown, None, None, 160).0, None);
-        let low = Shutdown { reason: "low".into(), at: 145, emergency: true };
-        assert_eq!(decide(&s, &unknown, None, Some(&low), 204), (None, false, false));
-        assert_eq!(decide(&s, &unknown, None, Some(&low), 205), (None, false, true));
-        assert_eq!(decide(&s, &json!({"state": "low"}), Some(0), Some(&low), 205), (None, false, true));
-        assert_eq!(decide(&s, &json!({"state": "mains"}), None, Some(&low), 150), (None, true, false));
+        let low = Shutdown {
+            reason: "low".into(),
+            at: 145,
+            emergency: true,
+        };
+        assert_eq!(
+            decide(&s, &unknown, None, Some(&low), 204),
+            (None, false, false)
+        );
+        assert_eq!(
+            decide(&s, &unknown, None, Some(&low), 205),
+            (None, false, true)
+        );
+        assert_eq!(
+            decide(&s, &json!({"state": "low"}), Some(0), Some(&low), 205),
+            (None, false, true)
+        );
+        assert_eq!(
+            decide(&s, &json!({"state": "mains"}), None, Some(&low), 150),
+            (None, true, false)
+        );
     }
 }

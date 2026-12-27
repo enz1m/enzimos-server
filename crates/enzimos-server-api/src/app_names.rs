@@ -538,8 +538,16 @@ mod tests {
             requested_host(&builder.body(Body::empty()).unwrap())
         };
         assert_eq!(request(&[]).as_deref(), Some("demo1.local"));
-        assert_eq!(request(&["Demo1.local:443"]).as_deref(), Some("demo1.local"));
-        for bad in ["elsewhere.local", "demo1.local:444", "demo1.local:bad", "user@demo1.local"] {
+        assert_eq!(
+            request(&["Demo1.local:443"]).as_deref(),
+            Some("demo1.local")
+        );
+        for bad in [
+            "elsewhere.local",
+            "demo1.local:444",
+            "demo1.local:bad",
+            "user@demo1.local",
+        ] {
             assert_eq!(request(&[bad]), None);
         }
         assert_eq!(request(&["demo1.local", "demo1.local"]), None);
@@ -547,7 +555,10 @@ mod tests {
             assert!(is_local_interface_ip("127.0.0.1"));
             assert!(!is_local_interface_ip("203.0.113.99"));
             assert!(!is_local_interface_ip("evil.example.com"));
-            assert_eq!(parse_host_ip("[fd00::77]"), Some("fd00::77".parse().unwrap()));
+            assert_eq!(
+                parse_host_ip("[fd00::77]"),
+                Some("fd00::77".parse().unwrap())
+            );
         }
     }
 }

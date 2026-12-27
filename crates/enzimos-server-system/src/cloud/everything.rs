@@ -338,18 +338,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let apps = Apps {
             state: dir.path().into(),
-            storage: storage::state::StateFiles::new(dir.path().join("state"), dir.path().join("runtime")),
+            storage: storage::state::StateFiles::new(
+                dir.path().join("state"),
+                dir.path().join("runtime"),
+            ),
         };
         apps.storage
             .update_runtime(|state| {
-                state.locked_pools.insert("vault".into(), "manual-unlock-required".into());
+                state
+                    .locked_pools
+                    .insert("vault".into(), "manual-unlock-required".into());
                 Ok(())
             })
             .unwrap();
         let mut req = Request::default();
         req.names.insert("pool:vault".into(), "vault".into());
         req.plan.sources = vec!["vm:broken".into(), "vm:away".into()];
-        assert_eq!(resting(&apps, &req, &[], &["vm:broken".into()]), ["vm:away"]);
+        assert_eq!(
+            resting(&apps, &req, &[], &["vm:broken".into()]),
+            ["vm:away"]
+        );
     }
 
     #[test]

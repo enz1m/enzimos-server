@@ -424,7 +424,10 @@ mod tests {
             let sent = sent.build(&()).unwrap();
             failure(zbus::Error::MethodError(name, Some(message.into()), sent)).code
         };
-        assert_eq!(refused("memory-short: not enough free memory"), "memory-short");
+        assert_eq!(
+            refused("memory-short: not enough free memory"),
+            "memory-short"
+        );
         assert_eq!(refused("command-failed: /var/lib/secret"), "internal");
     }
 }

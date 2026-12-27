@@ -1386,10 +1386,24 @@ mod tests {
         };
         // Cut off after the journal but before the storage was written, or after: the same backup
         // runs its storage phase again, even though the server now has pools.
-        assert_eq!(resume_point(Some(&j("a", "started")), "a", false).unwrap(), None);
-        assert_eq!(resume_point(Some(&j("a", "storage")), "a", false).unwrap(), Some(json!({"pools": ["tank"]})));
-        assert_eq!(resume_point(Some(&j("a", "started")), "b", true).unwrap_err().0, "restore-running");
-        assert_eq!(resume_point(None, "a", false).unwrap_err().0, "already-set-up");
+        assert_eq!(
+            resume_point(Some(&j("a", "started")), "a", false).unwrap(),
+            None
+        );
+        assert_eq!(
+            resume_point(Some(&j("a", "storage")), "a", false).unwrap(),
+            Some(json!({"pools": ["tank"]}))
+        );
+        assert_eq!(
+            resume_point(Some(&j("a", "started")), "b", true)
+                .unwrap_err()
+                .0,
+            "restore-running"
+        );
+        assert_eq!(
+            resume_point(None, "a", false).unwrap_err().0,
+            "already-set-up"
+        );
         assert_eq!(resume_point(None, "a", true).unwrap(), None);
         // A restart keeps shares off the network until the restore is done,
         // then resumes its apps.
@@ -1405,10 +1419,21 @@ mod tests {
         TEST_JOURNAL.with(|d| *d.borrow_mut() = Some(dir.path().to_owned()));
         assert!(setup_allowed(journal().as_ref()).is_ok());
         for phase in ["started", "storage"] {
-            save_journal(&Journal { id: "r1".into(), phase: phase.into(), report: Value::Null, apps: BTreeMap::new() })
-                .unwrap();
-            assert_eq!(setup_allowed(journal().as_ref()).unwrap_err().0, "restore-interrupted");
-            assert_eq!(resume_point(journal().as_ref(), "r1", false).map(|r| r.is_some()), Ok(phase == "storage"));
+            save_journal(&Journal {
+                id: "r1".into(),
+                phase: phase.into(),
+                report: Value::Null,
+                apps: BTreeMap::new(),
+            })
+            .unwrap();
+            assert_eq!(
+                setup_allowed(journal().as_ref()).unwrap_err().0,
+                "restore-interrupted"
+            );
+            assert_eq!(
+                resume_point(journal().as_ref(), "r1", false).map(|r| r.is_some()),
+                Ok(phase == "storage")
+            );
         }
         std::fs::write(journal_path(), b"{not json").unwrap();
         assert_eq!(journal().unwrap().phase, "unreadable");
@@ -1425,7 +1450,10 @@ mod tests {
         {
             let mut gate = Gate::default();
             gate.start_restore(100).unwrap();
-            assert_eq!(gate.start_setup(None, 101).unwrap_err().0, "restore-running");
+            assert_eq!(
+                gate.start_setup(None, 101).unwrap_err().0,
+                "restore-running"
+            );
             assert_eq!(gate.may_discard().unwrap_err().0, "restore-running");
             assert!(gate.start_restore(101).is_err());
             gate.restoring = false;
@@ -1463,8 +1491,13 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        save_journal(&Journal { id: "r1".into(), phase: "storage".into(), report: Value::Null, apps: BTreeMap::new() })
-            .unwrap();
+        save_journal(&Journal {
+            id: "r1".into(),
+            phase: "storage".into(),
+            report: Value::Null,
+            apps: BTreeMap::new(),
+        })
+        .unwrap();
         discard_unfinished(&state).unwrap();
         assert!(state.durable().shares.is_empty() && state.durable().groups.is_empty());
         assert!(journal().is_none());
@@ -1481,18 +1514,32 @@ mod tests {
         let code = std::fs::read_to_string(dir.path().join(SETUP_CODE)).unwrap();
         assert_eq!(std::fs::read_to_string(&display).unwrap(), code);
         assert!(check_setup_code_in(dir.path(), &code).is_ok());
-        assert_eq!(check_setup_code_in(dir.path(), "0000-0000-0000").unwrap_err().0, "forbidden");
+        assert_eq!(
+            check_setup_code_in(dir.path(), "0000-0000-0000")
+                .unwrap_err()
+                .0,
+            "forbidden"
+        );
         open_setup_grant_in(dir.path(), &display).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.path().join(SETUP_CODE)).unwrap(), code);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(SETUP_CODE)).unwrap(),
+            code
+        );
         // After setup, whatever the API writes into the console folder is
         // not a grant: not the old code, not a new one.
         close_setup_in(dir.path(), &display).unwrap();
         std::fs::write(&display, &code).unwrap();
-        assert_eq!(check_setup_code_in(dir.path(), &code).unwrap_err().0, "already-set-up");
+        assert_eq!(
+            check_setup_code_in(dir.path(), &code).unwrap_err().0,
+            "already-set-up"
+        );
         // Not even a code file left behind (by an older version, or a
         // restore of the root folder) reopens it.
         std::fs::write(dir.path().join(SETUP_CODE), &code).unwrap();
-        assert_eq!(check_setup_code_in(dir.path(), &code).unwrap_err().0, "already-set-up");
+        assert_eq!(
+            check_setup_code_in(dir.path(), &code).unwrap_err().0,
+            "already-set-up"
+        );
         std::fs::remove_file(dir.path().join(SETUP_CODE)).unwrap();
         std::fs::write(dir.path().join("planted"), "1111-2222-3333").unwrap();
         assert!(check_setup_code_in(dir.path(), "1111-2222-3333").is_err());
@@ -1509,7 +1556,12 @@ mod tests {
             std::os::unix::fs::symlink(&target, &display).unwrap();
             open_setup_grant_in(dir.path(), &display).unwrap();
             assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
-            assert!(!std::fs::symlink_metadata(&display).unwrap().file_type().is_symlink());
+            assert!(
+                !std::fs::symlink_metadata(&display)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
         }
     }
 
@@ -1542,15 +1594,39 @@ mod tests {
             devices: Vec::new(),
         };
         let tank = pool("tank");
-        assert_eq!(pool_state(&tank, Some("1"), &[], &[scan("tank", "1", "")]), PoolState::Found);
         assert_eq!(
-            pool_state(&tank, Some("1"), &[], &[scan("tank", "1", "The pool was last accessed by another system.")]),
+            pool_state(&tank, Some("1"), &[], &[scan("tank", "1", "")]),
+            PoolState::Found
+        );
+        assert_eq!(
+            pool_state(
+                &tank,
+                Some("1"),
+                &[],
+                &[scan(
+                    "tank",
+                    "1",
+                    "The pool was last accessed by another system."
+                )]
+            ),
             PoolState::OtherSystem
         );
-        assert_eq!(pool_state(&tank, Some("1"), &[], &[scan("tank", "2", "")]), PoolState::Conflict);
-        assert_eq!(pool_state(&tank, Some("1"), &[("tank".into(), "2".into())], &[]), PoolState::Conflict);
-        assert_eq!(pool_state(&tank, Some("1"), &[("tank".into(), "1".into())], &[]), PoolState::Imported);
+        assert_eq!(
+            pool_state(&tank, Some("1"), &[], &[scan("tank", "2", "")]),
+            PoolState::Conflict
+        );
+        assert_eq!(
+            pool_state(&tank, Some("1"), &[("tank".into(), "2".into())], &[]),
+            PoolState::Conflict
+        );
+        assert_eq!(
+            pool_state(&tank, Some("1"), &[("tank".into(), "1".into())], &[]),
+            PoolState::Imported
+        );
         assert_eq!(pool_state(&tank, Some("1"), &[], &[]), PoolState::Missing);
-        assert_eq!(pool_state(&tank, None, &[], &[scan("tank", "1", "")]), PoolState::Missing);
+        assert_eq!(
+            pool_state(&tank, None, &[], &[scan("tank", "1", "")]),
+            PoolState::Missing
+        );
     }
 }

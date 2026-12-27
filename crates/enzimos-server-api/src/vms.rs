@@ -1651,7 +1651,14 @@ mod tests {
         let session = [7u8; 32];
         let ticket = |vm: &str, expires: Instant| {
             let t = random::token();
-            TICKETS.lock().unwrap().insert(t.clone(), Ticket { vm: vm.into(), session, expires });
+            TICKETS.lock().unwrap().insert(
+                t.clone(),
+                Ticket {
+                    vm: vm.into(),
+                    session,
+                    expires,
+                },
+            );
             t
         };
         let t = ticket("win11", Instant::now() + TICKET_LIFETIME);
@@ -1709,22 +1716,47 @@ mod tests {
         ] {
             assert!(!public_ip(private.parse::<IpAddr>().unwrap()), "{private}");
         }
-        for public in ["1.1.1.1", "151.101.1.140", "2a04:4e42::644", "::ffff:1.1.1.1", "64:ff9b::101:101"] {
+        for public in [
+            "1.1.1.1",
+            "151.101.1.140",
+            "2a04:4e42::644",
+            "::ffff:1.1.1.1",
+            "64:ff9b::101:101",
+        ] {
             assert!(public_ip(public.parse::<IpAddr>().unwrap()), "{public}");
         }
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         rt.block_on(async {
             let refused = |u: &str| {
                 let u = url::Url::parse(u).unwrap();
                 async move { resolve_hop(&u).await.unwrap_err() }
             };
-            assert!(refused("http://10.0.2.2:48091/x.iso").await.contains("private"));
+            assert!(
+                refused("http://10.0.2.2:48091/x.iso")
+                    .await
+                    .contains("private")
+            );
             assert!(refused("http://[::1]/x.iso").await.contains("private"));
-            assert!(refused("http://169.254.169.254/latest/meta-data").await.contains("private"));
+            assert!(
+                refused("http://169.254.169.254/latest/meta-data")
+                    .await
+                    .contains("private")
+            );
             assert!(refused("file:///etc/shadow").await.contains("http"));
             assert!(refused("ftp://example.org/x.iso").await.contains("http"));
-            assert!(refused("https://user:pass@example.org/x.iso").await.contains("password"));
-            assert!(refused("http://localhost:8080/x.iso").await.contains("private"));
+            assert!(
+                refused("https://user:pass@example.org/x.iso")
+                    .await
+                    .contains("password")
+            );
+            assert!(
+                refused("http://localhost:8080/x.iso")
+                    .await
+                    .contains("private")
+            );
         });
         assert!(valid_sha256("") && valid_sha256(&"a".repeat(64)) && !valid_sha256("xyz"));
         assert_eq!(
@@ -1739,8 +1771,15 @@ mod tests {
     fn transfers_are_limited_and_cleaned_up() {
         let free = 10 << 30;
         let (_, limit) = begin_transfer("limit-a.iso", "upload", None, "", free).unwrap();
-        assert_eq!(limit, free - SPACE_MARGIN, "an unknown size reserves what the pool can spare");
-        assert!(begin_transfer("limit-a.iso", "upload", None, "", free).is_err(), "the same name twice");
+        assert_eq!(
+            limit,
+            free - SPACE_MARGIN,
+            "an unknown size reserves what the pool can spare"
+        );
+        assert!(
+            begin_transfer("limit-a.iso", "upload", None, "", free).is_err(),
+            "the same name twice"
+        );
         let e = begin_transfer("limit-b.iso", "upload", Some(1 << 30), "", free).unwrap_err();
         assert_eq!(e.code, "no-space", "the first transfer holds the space");
         end_transfer("limit-a.iso");
@@ -1765,26 +1804,49 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".transfers")).unwrap();
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let (partial, file) = open_partial(dir.path(), "big.iso", "t").unwrap();
         let path = partial.path.clone();
         let e = rt
-            .block_on(receive(Body::from(vec![7u8; 4096]), tokio::fs::File::from_std(file), "big.iso", 1024))
+            .block_on(receive(
+                Body::from(vec![7u8; 4096]),
+                tokio::fs::File::from_std(file),
+                "big.iso",
+                1024,
+            ))
             .unwrap_err();
         assert_eq!(e.code, "no-space");
         assert!(path.exists());
         drop(partial);
-        assert!(!path.exists(), "a dropped transfer removes its partial file");
+        assert!(
+            !path.exists(),
+            "a dropped transfer removes its partial file"
+        );
         let (partial, file) = open_partial(dir.path(), "ok.iso", "t").unwrap();
-        let sum =
-            rt.block_on(receive(Body::from(b"abc".to_vec()), tokio::fs::File::from_std(file), "ok.iso", 1024)).unwrap();
-        assert_eq!(sum, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let sum = rt
+            .block_on(receive(
+                Body::from(b"abc".to_vec()),
+                tokio::fs::File::from_std(file),
+                "ok.iso",
+                1024,
+            ))
+            .unwrap();
+        assert_eq!(
+            sum,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
         drop(partial);
     }
 
     fn consoles_close_when_the_session_ends() {
         let (state, _) = AppState::for_tests(None);
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         rt.block_on(async {
             let token = [9u8; 32];
             let now = state.now();
@@ -1797,9 +1859,16 @@ mod tests {
                 .await
                 .unwrap();
             assert!(session_allows_console(&state, token).await);
-            state.store.run(move |conn| crate::store::delete_session(conn, &token)).await.unwrap();
+            state
+                .store
+                .run(move |conn| crate::store::delete_session(conn, &token))
+                .await
+                .unwrap();
             assert!(!session_allows_console(&state, token).await, "signed out");
-            assert!(!session_allows_console(&state, [1u8; 32]).await, "never existed");
+            assert!(
+                !session_allows_console(&state, [1u8; 32]).await,
+                "never existed"
+            );
         });
     }
 }

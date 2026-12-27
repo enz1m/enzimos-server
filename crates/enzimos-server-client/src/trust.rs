@@ -229,14 +229,22 @@ pub fn names_host(checked: &Checked, host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rcgen::{BasicConstraints, CertificateParams, CidrSubnet, GeneralSubtree, IsCa, KeyPair, NameConstraints};
+    use rcgen::{
+        BasicConstraints, CertificateParams, CidrSubnet, GeneralSubtree, IsCa, KeyPair,
+        NameConstraints,
+    };
 
     fn ca(constraints: Option<Vec<GeneralSubtree>>) -> String {
         let mut params = CertificateParams::default();
         params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
-        params.name_constraints =
-            constraints.map(|permitted| NameConstraints { permitted_subtrees: permitted, excluded_subtrees: vec![] });
-        params.self_signed(&KeyPair::generate().unwrap()).unwrap().pem()
+        params.name_constraints = constraints.map(|permitted| NameConstraints {
+            permitted_subtrees: permitted,
+            excluded_subtrees: vec![],
+        });
+        params
+            .self_signed(&KeyPair::generate().unwrap())
+            .unwrap()
+            .pem()
     }
 
     fn own() -> Vec<GeneralSubtree> {
@@ -262,7 +270,10 @@ mod tests {
         assert!(names_host(&checked, "demo1.local"));
         assert!(names_host(&checked, "192.168.2.20"));
         assert!(!names_host(&checked, "nas.local"));
-        assert_eq!(check(&checked.pem).unwrap().fingerprint, checked.fingerprint);
+        assert_eq!(
+            check(&checked.pem).unwrap().fingerprint,
+            checked.fingerprint
+        );
         {
             assert!(check(&ca(None)).is_err());
         }
@@ -287,7 +298,10 @@ mod tests {
             assert!(check(&ca(Some(subtrees))).is_err(), "{broad:?}");
         }
         assert!(
-            check(&ca(Some(vec![GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix([10, 0, 0, 0], 8))]))).is_err()
+            check(&ca(Some(vec![GeneralSubtree::IpAddress(
+                CidrSubnet::from_v4_prefix([10, 0, 0, 0], 8)
+            )])))
+            .is_err()
         );
     }
 }

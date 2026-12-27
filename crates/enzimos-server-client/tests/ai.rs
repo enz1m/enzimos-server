@@ -33,12 +33,20 @@ fn inference(socket: &std::path::Path) -> tokio::task::JoinHandle<()> {
 }
 
 async fn pair(server: &Server, features: &[DeviceFeature]) -> Paired {
-    let pairing =
-        enzimos_server_client::start("localhost", server.addr.port(), "anna", "correct horse battery", None, "laptop")
-            .await
-            .unwrap();
+    let pairing = enzimos_server_client::start(
+        "localhost",
+        server.addr.port(),
+        "anna",
+        "correct horse battery",
+        None,
+        "laptop",
+    )
+    .await
+    .unwrap();
     let (_, code) = server.pending_code().await;
-    enzimos_server_client::finish(pairing, &code, features).await.unwrap()
+    enzimos_server_client::finish(pairing, &code, features)
+        .await
+        .unwrap()
 }
 
 async fn chat(paired: &Paired) -> Result<String, Error> {
@@ -76,17 +84,28 @@ async fn completes_through_the_server_and_fails_without_falling_back() {
     let reply = chat(&device).await.unwrap();
     assert!(reply.contains("answer to two plus two"), "{reply}");
     assert!(reply.contains("[DONE]"));
-    let models: Value = device.client().unwrap().json("GET", "/api/v1/device/ai/v1/models", None::<&()>).await.unwrap();
+    let models: Value = device
+        .client()
+        .unwrap()
+        .json("GET", "/api/v1/device/ai/v1/models", None::<&()>)
+        .await
+        .unwrap();
     assert_eq!(models["data"][0]["id"], "qwen-32b");
 
     let list = server.devices().await;
     assert_eq!(list.devices[0].ai_requests_today, 1);
 
     let other = pair(&server, &[DeviceFeature::Files]).await;
-    assert!(matches!(chat(&other).await, Err(Error::Refused { status: 403, .. })));
+    assert!(matches!(
+        chat(&other).await,
+        Err(Error::Refused { status: 403, .. })
+    ));
 
     service.abort();
     let _ = std::fs::remove_file(&socket);
     let failed = chat(&device).await;
-    assert!(matches!(&failed, Err(Error::Refused { status: 503, code }) if code == "ai-unavailable"), "{failed:?}");
+    assert!(
+        matches!(&failed, Err(Error::Refused { status: 503, code }) if code == "ai-unavailable"),
+        "{failed:?}"
+    );
 }

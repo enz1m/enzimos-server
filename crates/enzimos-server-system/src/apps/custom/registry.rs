@@ -343,9 +343,19 @@ mod tests {
     fn only_a_verified_blob_request_can_follow_public_cdn_redirects() {
         use super::*;
         let reg = "registry-1.docker.io";
-        let permitted = |s: &str, kind, redirect| destination(reg, &Url::parse(s).unwrap(), kind, redirect).is_ok();
-        assert!(permitted("https://registry-1.docker.io/v2/library/busybox/blobs/sha256:abc", Request::Blob, false));
-        assert!(permitted("https://auth.docker.io/token", Request::Token, false));
+        let permitted = |s: &str, kind, redirect| {
+            destination(reg, &Url::parse(s).unwrap(), kind, redirect).is_ok()
+        };
+        assert!(permitted(
+            "https://registry-1.docker.io/v2/library/busybox/blobs/sha256:abc",
+            Request::Blob,
+            false
+        ));
+        assert!(permitted(
+            "https://auth.docker.io/token",
+            Request::Token,
+            false
+        ));
         for url in [
             "https://production.cloudfront.docker.com/b",
             "https://docker-images-prod.s3.dualstack.us-east-1.amazonaws.com/b",
@@ -356,13 +366,38 @@ mod tests {
             assert!(!permitted(url, Request::Token, true));
             assert!(!permitted(url, Request::Manifest, true));
         }
-        assert!(!permitted("http://production.cloudflare.docker.com/b", Request::Blob, true));
-        assert!(!permitted("https://user@cdn.example/b", Request::Blob, true));
-        assert!(!permitted("https://other.invalid/token", Request::Token, true));
-        assert!(destination("lscr.io", &Url::parse("https://ghcr.io/token").unwrap(), Request::Token, true).is_ok());
+        assert!(!permitted(
+            "http://production.cloudflare.docker.com/b",
+            Request::Blob,
+            true
+        ));
+        assert!(!permitted(
+            "https://user@cdn.example/b",
+            Request::Blob,
+            true
+        ));
+        assert!(!permitted(
+            "https://other.invalid/token",
+            Request::Token,
+            true
+        ));
         assert!(
-            destination("mirror.example", &Url::parse("https://other.invalid/b").unwrap(), Request::Blob, true)
-                .is_err()
+            destination(
+                "lscr.io",
+                &Url::parse("https://ghcr.io/token").unwrap(),
+                Request::Token,
+                true
+            )
+            .is_ok()
+        );
+        assert!(
+            destination(
+                "mirror.example",
+                &Url::parse("https://other.invalid/b").unwrap(),
+                Request::Blob,
+                true
+            )
+            .is_err()
         );
     }
     #[test]

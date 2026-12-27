@@ -224,19 +224,25 @@ mod tests {
     use super::*;
     #[test]
     fn requires_separate_authority_on_system_disk() {
-        let info =
-            format!("1 0 0:40 /@ / rw - btrfs /dev/dm-0 rw\n2 1 0:42 /@automation {DIR} rw - btrfs /dev/dm-0 rw");
+        let info = format!(
+            "1 0 0:40 /@ / rw - btrfs /dev/dm-0 rw\n2 1 0:42 /@automation {DIR} rw - btrfs /dev/dm-0 rw"
+        );
         assert!(mounted(&info));
         assert!(!mounted(&info.replace("/@automation", "/@")));
         assert!(!mounted(&info.replace("/@ /", "/@restore /")));
-        assert!(!mounted(&format!("{info}\n3 1 0:80 / {DIR} rw - tmpfs tmpfs rw")));
+        assert!(!mounted(&format!(
+            "{info}\n3 1 0:80 / {DIR} rw - tmpfs tmpfs rw"
+        )));
         assert!(!mounted(&info.replacen("dm-0", "dm-1", 1)));
         assert!(!mounted(&info.replace("rw -", "ro -")));
     }
     #[test]
     fn replay_and_throttle_survive_reload() {
         let seed = [9; 20];
-        let mut a = Authority { seed: Some(seed), ..Default::default() };
+        let mut a = Authority {
+            seed: Some(seed),
+            ..Default::default()
+        };
         let code = |step| format!("{:06}", totp::code_at(&seed, step));
         assert!(a.verify(&code(100), 3000));
         assert!(!a.verify(&code(100), 3001));

@@ -135,9 +135,24 @@ mod tests {
         assert!(snapshot_mount("tank/docs", path, "/", line));
         assert!(!snapshot_mount("tank/other", path, "/", line));
         assert!(!snapshot_mount("tank/docs", path, "/sub", line));
-        assert!(!snapshot_mount("tank/docs", path, "/", &line.replace("ro,", "rw,")));
-        assert!(!snapshot_mount("tank/docs", Path::new("other/earlier"), "/", line));
-        assert!(!snapshot_mount("tank/docs", &path.join("nested"), "/", line));
+        assert!(!snapshot_mount(
+            "tank/docs",
+            path,
+            "/",
+            &line.replace("ro,", "rw,")
+        ));
+        assert!(!snapshot_mount(
+            "tank/docs",
+            Path::new("other/earlier"),
+            "/",
+            line
+        ));
+        assert!(!snapshot_mount(
+            "tank/docs",
+            &path.join("nested"),
+            "/",
+            line
+        ));
     }
 
     #[test]

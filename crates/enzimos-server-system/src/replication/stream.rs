@@ -178,10 +178,24 @@ impl Filter {
 mod tests {
     use super::*;
     fn fixture() -> (Filter, Vec<u8>) {
-        let s =
-            Expected { name: "tank/docs@r".into(), base: Some(6), end: 7, raw: false, resume: false, max_bytes: 4096 };
+        let s = Expected {
+            name: "tank/docs@r".into(),
+            base: Some(6),
+            end: 7,
+            raw: false,
+            resume: false,
+            max_bytes: 4096,
+        };
         let mut data = vec![0; HEADER * 2];
-        for (off, value) in [(8, 0x2f5bacbacu64), (16, 1), (32, 2), (40, 7), (48, 6), (HEADER, 5), (HEADER + 40, 7)] {
+        for (off, value) in [
+            (8, 0x2f5bacbacu64),
+            (16, 1),
+            (32, 2),
+            (40, 7),
+            (48, 6),
+            (HEADER, 5),
+            (HEADER + 40, 7),
+        ] {
             data[off..off + 8].copy_from_slice(&value.to_le_bytes());
         }
         data[56..56 + s.name.len()].copy_from_slice(s.name.as_bytes());
@@ -192,7 +206,12 @@ mod tests {
         for off in [0, 4, 8, 16, 19, 32, 36, 40, 48, 56, HEADER, HEADER + 40] {
             let (mut f, mut bytes) = fixture();
             bytes[off] ^= if off == 19 { 4 } else { 1 };
-            assert!(f.push(&bytes, &mut io::sink()).and_then(|_| f.finish(&mut io::sink())).is_err(), "{off}");
+            assert!(
+                f.push(&bytes, &mut io::sink())
+                    .and_then(|_| f.finish(&mut io::sink()))
+                    .is_err(),
+                "{off}"
+            );
         }
         let (mut f, bytes) = fixture();
         f.push(&bytes[..HEADER + 12], &mut io::sink()).unwrap();

@@ -318,10 +318,16 @@ mod tests {
         let p = dir.path().join("a.iso");
         std::fs::write(&p, b"abc").unwrap();
         let sum = || hash(File::open(&p).unwrap()).unwrap();
-        assert_eq!(sum(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(
+            sum(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
         std::fs::remove_file(&p).unwrap();
         std::fs::write(&p, b"abd").unwrap();
-        assert_ne!(sum(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_ne!(
+            sum(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
         let first = sum();
         std::fs::OpenOptions::new()
             .write(true)

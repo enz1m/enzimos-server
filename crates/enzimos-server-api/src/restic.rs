@@ -588,7 +588,13 @@ mod tests {
         assert!(!valid_name("../config"));
         let repo = Path::new("/r");
         let name = format!("ab{}", "c".repeat(62));
-        assert_eq!(file_path(repo, "data", &name), Path::new("/r/data/ab").join(&name));
-        assert_eq!(file_path(repo, "index", &name), Path::new("/r/index").join(&name));
+        assert_eq!(
+            file_path(repo, "data", &name),
+            Path::new("/r/data/ab").join(&name)
+        );
+        assert_eq!(
+            file_path(repo, "index", &name),
+            Path::new("/r/index").join(&name)
+        );
     }
 }

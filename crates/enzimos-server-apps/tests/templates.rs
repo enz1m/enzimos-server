@@ -58,12 +58,32 @@ fn the_policy_rejects() {
             "access = \"rw\"\nlabel = \"Photos folder\"",
             "access = \"ro\"\nlabel = \"Photos folder\"",
         ),
-        ("a path that climbs out", r#"path = "upload""#, r#"path = "../../etc""#),
-        ("the GPU without declaring it", "[devices]\ngpu = \"optional\"", "[devices]\ngpu = \"none\""),
+        (
+            "a path that climbs out",
+            r#"path = "upload""#,
+            r#"path = "../../etc""#,
+        ),
+        (
+            "the GPU without declaring it",
+            "[devices]\ngpu = \"optional\"",
+            "[devices]\ngpu = \"none\"",
+        ),
         ("an unknown placeholder", "{{web_url}}", "{{home}}"),
-        ("explicit root", r#"user = "{{uid}}:{{gid}}""#, r#"user = "0:0""#),
-        ("an unknown dependency", r#"depends_on = ["db"]"#, r#"depends_on = ["cache"]"#),
-        ("an unknown key", "manual_migrations = true", "manual_migrations = true\nprivileged = true"),
+        (
+            "explicit root",
+            r#"user = "{{uid}}:{{gid}}""#,
+            r#"user = "0:0""#,
+        ),
+        (
+            "an unknown dependency",
+            r#"depends_on = ["db"]"#,
+            r#"depends_on = ["cache"]"#,
+        ),
+        (
+            "an unknown key",
+            "manual_migrations = true",
+            "manual_migrations = true\nprivileged = true",
+        ),
         (
             "host network without a reason",
             "[integrations]",
@@ -84,15 +104,28 @@ fn the_policy_rejects() {
 #[test]
 fn permission_expansion_on_update() {
     let old = parse(GALLERY).unwrap().permissions();
-    let same = parse(&GALLERY.replace("2.4.1", "2.5.0")).unwrap().permissions();
-    assert!(old.expansions(&same).is_empty());
-    let wider = parse(&GALLERY.replace(r#"capabilities = ["CHOWN","#, r#"capabilities = ["KILL", "CHOWN","#))
+    let same = parse(&GALLERY.replace("2.4.1", "2.5.0"))
         .unwrap()
         .permissions();
-    let kill = enzimos_server_apps::schema::Expansion { kind: "capability".into(), value: "KILL".into() };
+    assert!(old.expansions(&same).is_empty());
+    let wider = parse(&GALLERY.replace(
+        r#"capabilities = ["CHOWN","#,
+        r#"capabilities = ["KILL", "CHOWN","#,
+    ))
+    .unwrap()
+    .permissions();
+    let kill = enzimos_server_apps::schema::Expansion {
+        kind: "capability".into(),
+        value: "KILL".into(),
+    };
     assert_eq!(old.expansions(&wider), [kill]);
-    let gpu_required = parse(&GALLERY.replace("gpu = \"optional\"", "gpu = \"required\"")).unwrap().permissions();
-    let gpu = enzimos_server_apps::schema::Expansion { kind: "gpu".into(), value: "required".into() };
+    let gpu_required = parse(&GALLERY.replace("gpu = \"optional\"", "gpu = \"required\""))
+        .unwrap()
+        .permissions();
+    let gpu = enzimos_server_apps::schema::Expansion {
+        kind: "gpu".into(),
+        value: "required".into(),
+    };
     assert_eq!(old.expansions(&gpu_required), [gpu]);
     assert!(gpu_required.expansions(&old).is_empty());
 }
@@ -137,7 +170,10 @@ fn coral_shm_and_macvlan_policy_are_enforced() {
         address: "192.168.1.55".into(),
     });
     let compose = render(&app, &inst).unwrap();
-    let allowed = vec!["/srv/pools/tank/photos".to_owned(), "/srv/pools/tank/app-gallery".to_owned()];
+    let allowed = vec![
+        "/srv/pools/tank/photos".to_owned(),
+        "/srv/pools/tank/app-gallery".to_owned(),
+    ];
     assert!(
         policy::check_rendered(&app, &compose, &allowed).is_empty(),
         "{:?}",
@@ -146,10 +182,19 @@ fn coral_shm_and_macvlan_policy_are_enforced() {
     assert_eq!(compose["services"]["ml"]["shm_size"], "256m");
     assert_eq!(
         compose["services"]["ml"]["devices"],
-        serde_json::json!(["/dev/apex_0:/dev/apex_0", "/dev/bus/usb/001/002:/dev/bus/usb/001/002"])
+        serde_json::json!([
+            "/dev/apex_0:/dev/apex_0",
+            "/dev/bus/usb/001/002:/dev/bus/usb/001/002"
+        ])
     );
-    assert_eq!(compose["services"]["server"]["networks"]["lan"]["ipv4_address"], "192.168.1.55");
-    assert_eq!(compose["networks"]["lan"]["name"], "enzimos-mac-0123456789abcdef");
+    assert_eq!(
+        compose["services"]["server"]["networks"]["lan"]["ipv4_address"],
+        "192.168.1.55"
+    );
+    assert_eq!(
+        compose["networks"]["lan"]["name"],
+        "enzimos-mac-0123456789abcdef"
+    );
 
     let mut bad_host = compose.clone();
     bad_host["services"]["server"]["network_mode"] = serde_json::json!("host");

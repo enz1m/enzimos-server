@@ -381,9 +381,15 @@ mod tests {
 
     #[tokio::test]
     async fn final_write_failure_stops_upload_before_commit() {
-        let file = tokio::fs::OpenOptions::new().write(true).open("/dev/full").await.unwrap();
+        let file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .await
+            .unwrap();
         let mut file = lent::Lent::new(file, &Value::Null);
-        let error = write_upload(&mut file, Body::from("last chunk")).await.unwrap_err();
+        let error = write_upload(&mut file, Body::from("last chunk"))
+            .await
+            .unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
     }
 
@@ -392,7 +398,14 @@ mod tests {
         assert_eq!(preview_type("Beach.JPG"), Some("image/jpeg"));
         assert_eq!(preview_type("film.mp4"), Some("video/mp4"));
         assert_eq!(preview_type("notes.txt"), Some("text/plain; charset=utf-8"));
-        for active in ["page.html", "logo.svg", "doc.pdf", "x.htm", "x.xhtml", "noext"] {
+        for active in [
+            "page.html",
+            "logo.svg",
+            "doc.pdf",
+            "x.htm",
+            "x.xhtml",
+            "noext",
+        ] {
             assert_eq!(preview_type(active), None, "{active}");
         }
     }

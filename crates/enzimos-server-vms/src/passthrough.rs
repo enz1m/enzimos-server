@@ -300,8 +300,11 @@ mod tests {
     fn host() -> (Vec<PciDevice>, Result<Vec<IommuGroup>, String>) {
         let dir = tempfile::tempdir().unwrap();
         host::fixture::desktop(dir.path());
-        let uses =
-            HostUses { system_disks: vec!["nvme0n1".into()], used_disks: vec![], uplinks: vec!["enp3s0".into()] };
+        let uses = HostUses {
+            system_disks: vec!["nvme0n1".into()],
+            used_disks: vec![],
+            uplinks: vec!["enp3s0".into()],
+        };
         let devices = host::pci_devices(dir.path(), &uses, &PciNames::load(dir.path())).unwrap();
         let groups = host::iommu_groups(dir.path(), "intel");
         (devices, groups)
@@ -323,8 +326,18 @@ mod tests {
         assert!(e.1.contains("system disk"), "{}", e.1);
         let e = plan("x", &["0000:00:1c.0".into()], &devices, &groups).unwrap_err();
         assert!(e.1.contains("bridge"), "{}", e.1);
-        assert_eq!(plan("x", &["0000:09:00.0".into()], &devices, &groups).unwrap_err().0, "device-not-found");
-        assert_eq!(plan("x", &["nonsense".into()], &devices, &groups).unwrap_err().0, "request-invalid");
+        assert_eq!(
+            plan("x", &["0000:09:00.0".into()], &devices, &groups)
+                .unwrap_err()
+                .0,
+            "device-not-found"
+        );
+        assert_eq!(
+            plan("x", &["nonsense".into()], &devices, &groups)
+                .unwrap_err()
+                .0,
+            "request-invalid"
+        );
     }
 
     #[test]
@@ -332,7 +345,12 @@ mod tests {
         let (devices, _) = host();
         let e = plan("x", &["0000:02:00.0".into()], &devices, &Err("off".into())).unwrap_err();
         assert_eq!(e, Problem("no-iommu", "off".into()));
-        assert!(plan("x", &[], &devices, &Err("off".into())).unwrap().devices.is_empty());
+        assert!(
+            plan("x", &[], &devices, &Err("off".into()))
+                .unwrap()
+                .devices
+                .is_empty()
+        );
     }
 
     #[test]
@@ -342,21 +360,54 @@ mod tests {
             d.used_by = vec!["gaming".into()];
         }
         let p = plan("win11", &["0000:02:00.0".into()], &devices, &groups).unwrap();
-        assert!(p.warnings.iter().any(|w| w.contains("also given to gaming")));
+        assert!(
+            p.warnings
+                .iter()
+                .any(|w| w.contains("also given to gaming"))
+        );
         let running = |a: &str| (a == "0000:02:00.0").then(|| "gaming".to_owned());
-        assert_eq!(check_start("win11", &p.devices, &devices, running).unwrap_err().0, "device-busy");
+        assert_eq!(
+            check_start("win11", &p.devices, &devices, running)
+                .unwrap_err()
+                .0,
+            "device-busy"
+        );
         assert!(check_start("win11", &p.devices, &devices, |_| None).is_ok());
         let mut storage = devices.clone();
-        storage.iter_mut().find(|d| d.address == "0000:02:00.0").unwrap().kind = PciKind::Storage;
-        assert_eq!(plan("win11", &["0000:02:00.0".into()], &storage, &groups).unwrap_err().0, "device-busy");
+        storage
+            .iter_mut()
+            .find(|d| d.address == "0000:02:00.0")
+            .unwrap()
+            .kind = PciKind::Storage;
+        assert_eq!(
+            plan("win11", &["0000:02:00.0".into()], &storage, &groups)
+                .unwrap_err()
+                .0,
+            "device-busy"
+        );
         assert!(plan("gaming", &["0000:02:00.0".into()], &storage, &groups).is_ok());
         let mut moved = p.devices.clone();
         moved[0].device_id = "1111".into();
-        assert_eq!(check_start("win11", &moved, &devices, |_| None).unwrap_err().0, "device-changed");
+        assert_eq!(
+            check_start("win11", &moved, &devices, |_| None)
+                .unwrap_err()
+                .0,
+            "device-changed"
+        );
         moved = p.devices.clone();
         moved[0].path = "pci0000:00/1c.0/00.0".into();
-        assert_eq!(check_start("win11", &moved, &devices, |_| None).unwrap_err().0, "device-changed");
+        assert_eq!(
+            check_start("win11", &moved, &devices, |_| None)
+                .unwrap_err()
+                .0,
+            "device-changed"
+        );
         moved[0].address = "0000:0f:00.0".into();
-        assert_eq!(check_start("win11", &moved, &devices, |_| None).unwrap_err().0, "device-missing");
+        assert_eq!(
+            check_start("win11", &moved, &devices, |_| None)
+                .unwrap_err()
+                .0,
+            "device-missing"
+        );
     }
 }

@@ -436,14 +436,22 @@ mod tests {
 2 0 0:1 / /srv/pools/tank/docker/volumes/enzimos-app-a_folder-12/_data rw - zfs tank/media rw
 3 0 0:2 / /srv/pools/tank/docker/volumes/enzimos-app-a_folder-12/_data/sub rw - zfs tank/media/sub rw
 4 0 0:1 / /srv/pools/tank/docker/volumes/other/_data rw - zfs tank/media rw";
-        assert_eq!(folder_mounts(info), ["/srv/pools/tank/docker/volumes/enzimos-app-a_folder-12/_data"]);
+        assert_eq!(
+            folder_mounts(info),
+            ["/srv/pools/tank/docker/volumes/enzimos-app-a_folder-12/_data"]
+        );
     }
 
     #[test]
     fn parse_object_ids_accepts_only_hex_ids() {
         let out = "  58f83153abcdef0123456789  \n\nnot-a-hex-id\n--flag\n0123456789abcdef\n";
-        assert_eq!(parse_object_ids(out), vec!["58f83153abcdef0123456789".to_owned(), "0123456789abcdef".to_owned(),]);
+        assert_eq!(
+            parse_object_ids(out),
+            vec![
+                "58f83153abcdef0123456789".to_owned(),
+                "0123456789abcdef".to_owned(),
+            ]
+        );
         assert!(parse_object_ids("").is_empty());
     }
-
 }

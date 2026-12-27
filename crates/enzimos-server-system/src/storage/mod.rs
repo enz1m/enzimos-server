@@ -59,7 +59,10 @@ pub fn run(code: &'static str, program: &str, args: &[&str]) -> Result<String, R
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else if matches!(program, "zpool" | "zfs") && !zfs_loaded() {
-        Err(Refusal(ZFS_NOT_LOADED, "the kernel module is missing".into()))
+        Err(Refusal(
+            ZFS_NOT_LOADED,
+            "the kernel module is missing".into(),
+        ))
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);
         Err(Refusal(

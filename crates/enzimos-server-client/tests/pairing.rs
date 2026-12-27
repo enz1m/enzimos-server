@@ -13,26 +13,51 @@ async fn pairs_and_uses_the_device_certificate() {
     let features = [DeviceFeature::Files, DeviceFeature::Notifications];
     let mut paired = pair(&server, None, &features).await.unwrap();
     assert_eq!(paired.info.credentials.share_user, "anna");
-    let password = paired.info.credentials.share_password.clone().expect("share password delivered");
+    let password = paired
+        .info
+        .credentials
+        .share_password
+        .clone()
+        .expect("share password delivered");
     assert_eq!(password.len(), 29);
-    let shares: Vec<(String, bool)> =
-        paired.info.credentials.shares.iter().map(|s| (s.name.clone(), s.read_only)).collect();
+    let shares: Vec<(String, bool)> = paired
+        .info
+        .credentials
+        .shares
+        .iter()
+        .map(|s| (s.name.clone(), s.read_only))
+        .collect();
     assert_eq!(shares, [("photos".into(), false), ("media".into(), true)]);
     let calls = server.system.calls();
     assert!(calls.iter().any(|c| matches!(c, enzimos_server_api::system::Call::SetShareUser { name, password: p } if name == "anna" && *p == password)));
 
     paired.refresh().await.unwrap();
     assert_eq!(paired.info.device.name, "anna-laptop");
-    assert_eq!(paired.info.device.features, [DeviceFeature::Files, DeviceFeature::Notifications]);
+    assert_eq!(
+        paired.info.device.features,
+        [DeviceFeature::Files, DeviceFeature::Notifications]
+    );
     let list = server.devices().await;
     assert_eq!(list.devices.len(), 1);
     assert!(list.pending.is_empty());
 
     let anonymous = server.client();
-    let refused = anonymous.json::<Value>("GET", "/api/v1/device", None::<&()>).await;
-    assert!(matches!(refused, Err(Error::Refused { status: 401, .. })), "{refused:?}");
-    let refused = paired.client().unwrap().json::<Value>("GET", "/api/v1/accounts", None::<&()>).await;
-    assert!(matches!(refused, Err(Error::Refused { status: 401, .. })), "{refused:?}");
+    let refused = anonymous
+        .json::<Value>("GET", "/api/v1/device", None::<&()>)
+        .await;
+    assert!(
+        matches!(refused, Err(Error::Refused { status: 401, .. })),
+        "{refused:?}"
+    );
+    let refused = paired
+        .client()
+        .unwrap()
+        .json::<Value>("GET", "/api/v1/accounts", None::<&()>)
+        .await;
+    assert!(
+        matches!(refused, Err(Error::Refused { status: 401, .. })),
+        "{refused:?}"
+    );
 }
 
 #[tokio::test]
@@ -51,12 +76,22 @@ async fn pairing_requires_the_password_and_allows_one_guess() {
     assert!(shown.devices.is_empty());
     assert!(shown.pending.is_empty(), "the code was used up");
 
-    let pairing =
-        enzimos_server_client::start("localhost", server.addr.port(), "anna", "correct horse battery", None, "rogue")
-            .await
-            .unwrap();
+    let pairing = enzimos_server_client::start(
+        "localhost",
+        server.addr.port(),
+        "anna",
+        "correct horse battery",
+        None,
+        "rogue",
+    )
+    .await
+    .unwrap();
     let (_, code) = server.pending_code().await;
-    let wrong = if code.replace(' ', "") == "123456" { "654321" } else { "123456" };
+    let wrong = if code.replace(' ', "") == "123456" {
+        "654321"
+    } else {
+        "123456"
+    };
     let start = enzimos_pairing::DeviceStart::new(
         enzimos_server_protocol::PAIRING_CONTEXT,
         wrong,
@@ -74,7 +109,9 @@ async fn pairing_requires_the_password_and_allows_one_guess() {
         )
         .await
         .unwrap();
-    let message = data_encoding::BASE64.decode(answer["message"].as_str().unwrap().as_bytes()).unwrap();
+    let message = data_encoding::BASE64
+        .decode(answer["message"].as_str().unwrap().as_bytes())
+        .unwrap();
     let keys = start.keys_without_checking(&message).unwrap();
     let request = "not even a request";
     let refused = client
@@ -84,16 +121,25 @@ async fn pairing_requires_the_password_and_allows_one_guess() {
             Some(&json!({"request": request, "tag": data_encoding::BASE64.encode(&keys.confirm(request.as_bytes())), "features": []})),
         )
         .await;
-    assert!(matches!(&refused, Err(Error::Refused { status: 403, code }) if code == "code-mismatch"), "{refused:?}");
+    assert!(
+        matches!(&refused, Err(Error::Refused { status: 403, code }) if code == "code-mismatch"),
+        "{refused:?}"
+    );
     assert!(server.devices().await.devices.is_empty());
 }
 
 async fn one_guess_per_code() {
     let server = Server::start().await;
-    let pairing =
-        enzimos_server_client::start("localhost", server.addr.port(), "anna", "correct horse battery", None, "laptop")
-            .await
-            .unwrap();
+    let pairing = enzimos_server_client::start(
+        "localhost",
+        server.addr.port(),
+        "anna",
+        "correct horse battery",
+        None,
+        "laptop",
+    )
+    .await
+    .unwrap();
     let client = server.client();
     let path = format!("/api/v1/pairing/{}/exchange", pairing.pairing_id);
     for expected in [200u16, 404] {
@@ -105,18 +151,33 @@ async fn one_guess_per_code() {
         )
         .unwrap();
         let result = client
-            .json::<Value>("POST", &path, Some(&json!({"message": data_encoding::BASE64.encode(start.message())})))
+            .json::<Value>(
+                "POST",
+                &path,
+                Some(&json!({"message": data_encoding::BASE64.encode(start.message())})),
+            )
             .await;
         match expected {
             200 => assert!(result.is_ok(), "{result:?}"),
-            _ => assert!(matches!(result, Err(Error::Refused { status: 404, .. })), "{result:?}"),
+            _ => assert!(
+                matches!(result, Err(Error::Refused { status: 404, .. })),
+                "{result:?}"
+            ),
         }
     }
 }
 
 async fn wrong_password_starts_nothing() {
     let server = Server::start().await;
-    let result = enzimos_server_client::start("localhost", server.addr.port(), "anna", "wrong", None, "laptop").await;
+    let result = enzimos_server_client::start(
+        "localhost",
+        server.addr.port(),
+        "anna",
+        "wrong",
+        None,
+        "laptop",
+    )
+    .await;
     assert!(
         matches!(&result, Err(Error::Refused { status: 401, code }) if code == "wrong-credentials"),
         "{:?}",
@@ -131,19 +192,40 @@ async fn removing_a_device_revokes_it_and_rotates_the_share_password() {
     let laptop = pair(&server, None, &[DeviceFeature::Files]).await.unwrap();
     let mut desktop = pair(&server, None, &[DeviceFeature::Files]).await.unwrap();
     let before = desktop.info.credentials.share_password.clone().unwrap();
-    assert_eq!(laptop.info.credentials.share_password.as_deref(), Some(before.as_str()));
+    assert_eq!(
+        laptop.info.credentials.share_password.as_deref(),
+        Some(before.as_str())
+    );
 
-    let events = desktop.client().unwrap().send("GET", "/api/v1/device/events", None).await.unwrap();
+    let events = desktop
+        .client()
+        .unwrap()
+        .send("GET", "/api/v1/device/events", None)
+        .await
+        .unwrap();
     assert_eq!(events.status(), 200);
     let mut body = events.into_body();
 
-    server.admin("DELETE", &format!("/api/v1/devices/{}", laptop.info.device.id), None).await;
+    server
+        .admin(
+            "DELETE",
+            &format!("/api/v1/devices/{}", laptop.info.device.id),
+            None,
+        )
+        .await;
 
     assert!(server.system.calls().iter().any(
         |c| matches!(c,enzimos_server_api::system::Call::VpnForgetDevice{device} if device==&laptop.info.device.id)
     ));
-    let refused = laptop.client().unwrap().json::<Value>("GET", "/api/v1/device", None::<&()>).await;
-    assert!(matches!(refused, Err(Error::Refused { status: 401, .. })), "{refused:?}");
+    let refused = laptop
+        .client()
+        .unwrap()
+        .json::<Value>("GET", "/api/v1/device", None::<&()>)
+        .await;
+    assert!(
+        matches!(refused, Err(Error::Refused { status: 401, .. })),
+        "{refused:?}"
+    );
 
     use http_body_util::BodyExt;
     let frame = tokio::time::timeout(std::time::Duration::from_secs(5), body.frame())

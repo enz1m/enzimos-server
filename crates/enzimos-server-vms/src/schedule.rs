@@ -101,15 +101,22 @@ mod tests {
     }
 
     fn daily(hour: u32) -> VmBackupSchedule {
-        VmBackupSchedule { frequency: VmBackupFrequency::Daily, hour, weekday: 0, pool: "tank".into(), keep: 3 }
+        VmBackupSchedule {
+            frequency: VmBackupFrequency::Daily,
+            hour,
+            weekday: 0,
+            pool: "tank".into(),
+            keep: 3,
+        }
     }
 
     #[test]
     fn daily_slots_run_once_across_clock_changes() {
         let tz = TimeZone::get("Europe/Berlin").unwrap();
-        for (from, until, nights) in
-            [("2031-03-28T12:00:00Z", "2031-04-01T12:00:00Z", 4), ("2031-10-24T12:00:00Z", "2031-10-28T12:00:00Z", 4)]
-        {
+        for (from, until, nights) in [
+            ("2031-03-28T12:00:00Z", "2031-04-01T12:00:00Z", 4),
+            ("2031-10-24T12:00:00Z", "2031-10-28T12:00:00Z", 4),
+        ] {
             let (mut now, until) = (at(from), at(until));
             let (mut last, mut next) = (now, next_daily(2, now, &tz).unwrap());
             let (mut by_last, mut by_next) = (0, 0);
@@ -127,7 +134,10 @@ mod tests {
         {
             let tz = TimeZone::get("Europe/Dublin").unwrap();
             let now = at("2031-07-10T01:30:00Z");
-            assert_eq!(last_slot(&daily(3), now, &tz), Some(at("2031-07-09T02:00:00Z")));
+            assert_eq!(
+                last_slot(&daily(3), now, &tz),
+                Some(at("2031-07-09T02:00:00Z"))
+            );
             assert!(due(&daily(3), Some(at("2031-07-08T02:00:00Z")), now, &tz));
             assert!(!due(&daily(3), Some(at("2031-07-09T02:05:00Z")), now, &tz));
             assert!(due(&daily(3), None, now, &tz));

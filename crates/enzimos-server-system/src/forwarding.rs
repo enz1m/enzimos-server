@@ -94,7 +94,10 @@ mod tests {
     #[test]
     fn an_interface_forwards_until_nobody_needs_it() {
         let dir = tempfile::tempdir().unwrap();
-        let f = Forwarding { sysctl: dir.path().into(), record: dir.path().join("record.json") };
+        let f = Forwarding {
+            sysctl: dir.path().into(),
+            record: dir.path().join("record.json"),
+        };
         for (interface, value) in [("lan0", "0"), ("admin0", "1")] {
             let conf = dir.path().join("conf").join(interface);
             std::fs::create_dir_all(&conf).unwrap();

@@ -471,14 +471,44 @@ mod tests {
 
     fn host() -> HostView {
         HostView {
-            cpus: (0..8).map(|id| HostCpu { id, core: id / 2, socket: 0, online: id != 7 }).collect(),
-            memory: Memory { total: 32 * GIB, available: 20 * GIB, hugepage_size: 2 * MIB, ..Memory::default() },
+            cpus: (0..8)
+                .map(|id| HostCpu {
+                    id,
+                    core: id / 2,
+                    socket: 0,
+                    online: id != 7,
+                })
+                .collect(),
+            memory: Memory {
+                total: 32 * GIB,
+                available: 20 * GIB,
+                hugepage_size: 2 * MIB,
+                ..Memory::default()
+            },
             interfaces: vec![
-                HostInterface { name: "enp3s0".into(), kind: "ethernet".into(), up: true, default_route: true },
-                HostInterface { name: "wlan0".into(), kind: "wifi".into(), up: true, default_route: false },
-                HostInterface { name: "br0".into(), kind: "bridge".into(), up: true, default_route: false },
+                HostInterface {
+                    name: "enp3s0".into(),
+                    kind: "ethernet".into(),
+                    up: true,
+                    default_route: true,
+                },
+                HostInterface {
+                    name: "wlan0".into(),
+                    kind: "wifi".into(),
+                    up: true,
+                    default_route: false,
+                },
+                HostInterface {
+                    name: "br0".into(),
+                    kind: "bridge".into(),
+                    up: true,
+                    default_route: false,
+                },
             ],
-            pools: vec![("tank".into(), PoolKind::Zfs), ("fast".into(), PoolKind::Btrfs)],
+            pools: vec![
+                ("tank".into(), PoolKind::Zfs),
+                ("fast".into(), PoolKind::Btrfs),
+            ],
             shares: vec![("media".into(), false), ("archive".into(), true)],
             library: vec!["debian.iso".into()],
             disks: vec![PassthroughDisk {
@@ -524,11 +554,17 @@ mod tests {
     #[test]
     fn disks() {
         let mut c = linux();
-        c.disks[0].source = VmDiskSource::Volume { size_bytes: 10 * GIB, format: VmImageFormat::Qcow2 };
+        c.disks[0].source = VmDiskSource::Volume {
+            size_bytes: 10 * GIB,
+            format: VmImageFormat::Qcow2,
+        };
         assert!(check(&c, &host()).unwrap_err().1.contains("btrfs"));
         c.pool = "fast".into();
         assert!(check(&c, &host()).is_ok());
-        c.disks[0].source = VmDiskSource::Volume { size_bytes: MIB, format: VmImageFormat::Raw };
+        c.disks[0].source = VmDiskSource::Volume {
+            size_bytes: MIB,
+            format: VmImageFormat::Raw,
+        };
         assert_eq!(code(&c, &host()), "request-invalid");
         let mut c = linux();
         c.disks.push(c.disks[0].clone());
@@ -546,7 +582,12 @@ mod tests {
         };
         let mut c = linux();
         c.disks.push(physical("wwn-0x5", "/dev/disk/by-id/wwn-0x5"));
-        assert!(check(&c, &host()).unwrap().iter().any(|w| w.contains("Games")));
+        assert!(
+            check(&c, &host())
+                .unwrap()
+                .iter()
+                .any(|w| w.contains("Games"))
+        );
         c.disks[1] = physical("wwn-0x6", "/dev/disk/by-id/wwn-0x6");
         assert_eq!(code(&c, &host()), "disk-unavailable");
         c.disks[1] = physical("wwn-0x5", "/dev/disk/by-id/ata-moved");
@@ -559,15 +600,32 @@ mod tests {
 
     #[test]
     fn networks() {
-        let nic = |mode| VmNetwork { mode, mac: String::new(), model: VmNicModel::Virtio };
+        let nic = |mode| VmNetwork {
+            mode,
+            mac: String::new(),
+            model: VmNicModel::Virtio,
+        };
         let mut c = linux();
-        c.networks.push(nic(VmNetworkMode::Lan { interface: "wlan0".into() }));
+        c.networks.push(nic(VmNetworkMode::Lan {
+            interface: "wlan0".into(),
+        }));
         assert_eq!(code(&c, &host()), "interface-unsuitable");
-        c.networks[1] = nic(VmNetworkMode::Lan { interface: "enp3s0".into() });
-        assert!(check(&c, &host()).unwrap().iter().any(|w| w.contains("cannot reach it")));
-        c.networks[1] = nic(VmNetworkMode::Bridge { bridge: "br9".into() });
+        c.networks[1] = nic(VmNetworkMode::Lan {
+            interface: "enp3s0".into(),
+        });
+        assert!(
+            check(&c, &host())
+                .unwrap()
+                .iter()
+                .any(|w| w.contains("cannot reach it"))
+        );
+        c.networks[1] = nic(VmNetworkMode::Bridge {
+            bridge: "br9".into(),
+        });
         assert_eq!(code(&c, &host()), "interface-not-found");
-        c.networks[1] = nic(VmNetworkMode::Bridge { bridge: "br0".into() });
+        c.networks[1] = nic(VmNetworkMode::Bridge {
+            bridge: "br0".into(),
+        });
         assert!(check(&c, &host()).is_ok());
         c.networks[0].mac = "52:54:00:00:00:01".into();
         c.networks[1].mac = "52:54:00:00:00:01".into();
@@ -592,7 +650,11 @@ mod tests {
         c.usb = vec![usb.clone(), usb];
         assert!(check(&c, &host()).unwrap_err().1.contains("twice"));
         let mut c = linux();
-        c.shared_folders = vec![VmSharedFolder { share: "media".into(), tag: "media".into(), read_only: true }];
+        c.shared_folders = vec![VmSharedFolder {
+            share: "media".into(),
+            tag: "media".into(),
+            read_only: true,
+        }];
         assert!(check(&c, &host()).is_ok());
         c.shared_folders[0].share = "nope".into();
         assert_eq!(code(&c, &host()), "share-not-found");
@@ -612,7 +674,12 @@ mod tests {
             pool: "tank".into(),
             keep: 7,
         });
-        assert!(check(&c, &host()).unwrap().iter().any(|w| w.contains("own pool")));
+        assert!(
+            check(&c, &host())
+                .unwrap()
+                .iter()
+                .any(|w| w.contains("own pool"))
+        );
         c.backup_schedule.as_mut().unwrap().keep = 0;
         assert_eq!(code(&c, &host()), "request-invalid");
         let mut c = linux();

@@ -1614,9 +1614,8 @@ fn wait_for_records<T>(
 ) -> Result<T> {
     use std::time::Instant;
     let go_on = || !super::writers::cohort::stopping() && still_protected();
-    let next = |since: Instant| {
-        super::writers::permits::next_check(since.elapsed()).filter(|_| go_on())
-    };
+    let next =
+        |since: Instant| super::writers::permits::next_check(since.elapsed()).filter(|_| go_on());
     let mut since = Instant::now();
     let mut waited = false;
     loop {

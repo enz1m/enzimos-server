@@ -405,7 +405,10 @@ mod tests {
         VmDisk {
             id: id.into(),
             bus: VmDiskBus::Virtio,
-            source: VmDiskSource::Volume { size_bytes: gib * crate::GIB, format },
+            source: VmDiskSource::Volume {
+                size_bytes: gib * crate::GIB,
+                format,
+            },
         }
     }
 
@@ -414,7 +417,10 @@ mod tests {
         let p = VmPaths::new(PoolKind::Zfs, "tank", "win11");
         assert_eq!(p.dataset(), "tank/vms/win11");
         assert_eq!(p.config(), "/srv/pools/tank/vms/win11/vm.json");
-        assert_eq!(p.volume_path("disk0", VmImageFormat::Raw), "/dev/zvol/tank/vms/win11/disk0");
+        assert_eq!(
+            p.volume_path("disk0", VmImageFormat::Raw),
+            "/dev/zvol/tank/vms/win11/disk0"
+        );
         let cmds = p.create_commands(&[volume("disk0", 64, VmImageFormat::Raw)], false);
         assert_eq!(cmds[0], ["zfs", "create", "tank/vms"]);
         assert_eq!(cmds[1], ["zfs", "create", "tank/vms/win11"]);
@@ -433,12 +439,30 @@ mod tests {
                 "tank/vms/win11/disk0"
             ]
         );
-        assert_eq!(p.snapshot_create("vm-1"), [["zfs", "snapshot", "-r", "tank/vms/win11@vm-1"]]);
+        assert_eq!(
+            p.snapshot_create("vm-1"),
+            [["zfs", "snapshot", "-r", "tank/vms/win11@vm-1"]]
+        );
         let rollback = p.snapshot_rollback("vm-1", &["disk0".into()]);
         assert_eq!(rollback.len(), 2);
-        assert_eq!(rollback[1], ["zfs", "rollback", "-r", "tank/vms/win11/disk0@vm-1"]);
-        let clone = p.clone_to(&VmPaths::new(PoolKind::Zfs, "tank", "win11-b"), "vm-1", &["disk0".into()]);
-        assert_eq!(clone[1], ["zfs", "clone", "tank/vms/win11/disk0@vm-1", "tank/vms/win11-b/disk0"]);
+        assert_eq!(
+            rollback[1],
+            ["zfs", "rollback", "-r", "tank/vms/win11/disk0@vm-1"]
+        );
+        let clone = p.clone_to(
+            &VmPaths::new(PoolKind::Zfs, "tank", "win11-b"),
+            "vm-1",
+            &["disk0".into()],
+        );
+        assert_eq!(
+            clone[1],
+            [
+                "zfs",
+                "clone",
+                "tank/vms/win11/disk0@vm-1",
+                "tank/vms/win11-b/disk0"
+            ]
+        );
         assert_eq!(p.destroy(), [["zfs", "destroy", "-r", "tank/vms/win11"]]);
         btrfs_layout_keeps_checksummed_files();
         {
@@ -470,20 +494,40 @@ mod tests {
                 && c.windows(3).any(|w| w == ["btrfs", "subvolume", "delete"])),
             "{cmds:?}"
         );
-        assert!(!cmds.iter().any(|c| c[0] == "rm"), "rm stops at subvolumes, which are other devices: {cmds:?}");
+        assert!(
+            !cmds.iter().any(|c| c[0] == "rm"),
+            "rm stops at subvolumes, which are other devices: {cmds:?}"
+        );
         assert_eq!(cmds.last().unwrap(), &["rmdir", "--", snaps]);
     }
 
     fn btrfs_layout_keeps_checksummed_files() {
         let p = VmPaths::new(PoolKind::Btrfs, "fast", "debian");
         let cmds = p.create_commands(
-            &[volume("disk0", 20, VmImageFormat::Raw), volume("disk1", 10, VmImageFormat::Qcow2)],
+            &[
+                volume("disk0", 20, VmImageFormat::Raw),
+                volume("disk1", 10, VmImageFormat::Qcow2),
+            ],
             true,
         );
-        assert_eq!(cmds[0], ["btrfs", "subvolume", "create", "/srv/pools/fast/vms/debian"]);
-        assert_eq!(cmds[1], ["truncate", "-s", "21474836480", "/srv/pools/fast/vms/debian/disk0.raw"]);
+        assert_eq!(
+            cmds[0],
+            ["btrfs", "subvolume", "create", "/srv/pools/fast/vms/debian"]
+        );
+        assert_eq!(
+            cmds[1],
+            [
+                "truncate",
+                "-s",
+                "21474836480",
+                "/srv/pools/fast/vms/debian/disk0.raw"
+            ]
+        );
         assert_eq!(cmds[2][0..5], ["qemu-img", "create", "-q", "-f", "qcow2"]);
-        assert_eq!(p.snapshot_path("vm-1"), "/srv/pools/fast/vms/.snapshots/debian/vm-1");
+        assert_eq!(
+            p.snapshot_path("vm-1"),
+            "/srv/pools/fast/vms/.snapshots/debian/vm-1"
+        );
         let rollback = p.snapshot_rollback("vm-1", &[]);
         assert_eq!(rollback[0][4], p.rollback_stage().dir());
         assert_eq!(rollback[1][..3], ["mv", "--exchange", "--no-copy"]);
@@ -496,12 +540,22 @@ mod tests {
     #[test]
     fn backup_ids() {
         let id = backup_id("tank", "win11", "20310504-080910");
-        assert_eq!(parse_backup_id(&id), Some(("tank", "win11", "20310504-080910")));
+        assert_eq!(
+            parse_backup_id(&id),
+            Some(("tank", "win11", "20310504-080910"))
+        );
         assert_eq!(parse_backup_id("tank:win11:../../x"), None);
         assert_eq!(parse_backup_id("tank:Win:20310504-080910"), None);
-        for bad in ["../etc:win11:20310504-080910", "tank/media:win11:20310504-080910", ":win11:20310504-080910"] {
+        for bad in [
+            "../etc:win11:20310504-080910",
+            "tank/media:win11:20310504-080910",
+            ":win11:20310504-080910",
+        ] {
             assert_eq!(parse_backup_id(bad), None, "{bad}");
         }
-        assert_eq!(backup_dir("tank", "win11", "20310504-080910"), "/srv/pools/tank/vm-backups/win11/20310504-080910");
+        assert_eq!(
+            backup_dir("tank", "win11", "20310504-080910"),
+            "/srv/pools/tank/vm-backups/win11/20310504-080910"
+        );
     }
 }

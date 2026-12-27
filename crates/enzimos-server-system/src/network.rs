@@ -1372,7 +1372,10 @@ mod tests {
     fn ip_settings_are_checked() {
         let fixed = |a: &str, g: &str| json!({"ipv4": {"method": "manual", "address": a, "gateway": g, "dns": ["1.1.1.1"]}, "ipv6": {"method": "off"}});
         let args = ip_args(&fixed("192.168.1.20/24", "192.168.1.1")).unwrap();
-        let pairs: BTreeMap<&str, &str> = args.chunks(2).map(|c| (c[0].as_str(), c[1].as_str())).collect();
+        let pairs: BTreeMap<&str, &str> = args
+            .chunks(2)
+            .map(|c| (c[0].as_str(), c[1].as_str()))
+            .collect();
         assert_eq!(pairs["ipv4.method"], "manual");
         assert_eq!(pairs["ipv4.addresses"], "192.168.1.20/24");
         assert_eq!(pairs["ipv4.ignore-auto-dns"], "yes");

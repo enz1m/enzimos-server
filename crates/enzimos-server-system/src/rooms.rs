@@ -437,7 +437,12 @@ mod tests {
         assert_eq!((rooms.users.len(), first), (3, 40002));
         rooms.choose(&anna, &["codex"]).unwrap();
         assert_eq!(rooms.last, first);
-        let open: Vec<_> = rooms.users.iter().filter(|u| u.open).map(|u| u.role.as_str()).collect();
+        let open: Vec<_> = rooms
+            .users
+            .iter()
+            .filter(|u| u.open)
+            .map(|u| u.role.as_str())
+            .collect();
         assert_eq!(open, ["codex", "harness"]);
         rooms.users.clear();
         rooms.choose(&ben, &["codex"]).unwrap();

@@ -174,7 +174,9 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let date = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1562241600);
         let mut pending = Pending(None, Some(date));
-        pending.apply(&dir, "video", Some(&vec![1; MAX_PAYLOAD]), &cancel).unwrap();
+        pending
+            .apply(&dir, "video", Some(&vec![1; MAX_PAYLOAD]), &cancel)
+            .unwrap();
         pending.apply(&dir, "video", Some(b"end"), &cancel).unwrap();
         assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
         pending.apply(&dir, "video", None, &cancel).unwrap();
@@ -182,8 +184,13 @@ mod tests {
         let bytes = std::fs::read(path).unwrap();
         assert!(bytes[..MAX_PAYLOAD].iter().all(|b| *b == 1));
         assert_eq!(&bytes[MAX_PAYLOAD..], b"end");
-        Pending::default().apply(&dir, "empty", None, &cancel).unwrap();
-        assert_eq!(std::fs::metadata(temp.path().join("empty")).unwrap().len(), 0);
+        Pending::default()
+            .apply(&dir, "empty", None, &cancel)
+            .unwrap();
+        assert_eq!(
+            std::fs::metadata(temp.path().join("empty")).unwrap().len(),
+            0
+        );
     }
 
     #[test]
@@ -194,8 +201,14 @@ mod tests {
         let replacement = open_root(other.path().to_str().unwrap()).unwrap();
         let cancel = AtomicBool::new(false);
         let mut pending = Pending::default();
-        assert!(pending.apply(&dir, "video", Some(&vec![0; MAX_PAYLOAD + 1]), &cancel).is_err());
-        pending.apply(&dir, "video", Some(b"part"), &cancel).unwrap();
+        assert!(
+            pending
+                .apply(&dir, "video", Some(&vec![0; MAX_PAYLOAD + 1]), &cancel)
+                .is_err()
+        );
+        pending
+            .apply(&dir, "video", Some(b"part"), &cancel)
+            .unwrap();
         assert!(pending.apply(&replacement, "video", None, &cancel).is_err());
         cancel.store(true, Relaxed);
         assert!(pending.apply(&dir, "video", None, &cancel).is_err());
@@ -204,7 +217,10 @@ mod tests {
         std::fs::write(temp.path().join("video"), b"existing").unwrap();
         assert!(pending.apply(&dir, "video", None, &cancel).is_err());
         drop(pending);
-        assert_eq!(std::fs::read(temp.path().join("video")).unwrap(), b"existing");
+        assert_eq!(
+            std::fs::read(temp.path().join("video")).unwrap(),
+            b"existing"
+        );
         assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
     }
 }

@@ -2524,7 +2524,8 @@ mod tests {
         assert!(!confirmed_boot(boot));
         std::fs::write(&stable, b"old").unwrap();
         assert!(!confirmed_boot(boot));
-        let mut trial: Journal = serde_json::from_value(json!({"phase":"restarting","at":1})).unwrap();
+        let mut trial: Journal =
+            serde_json::from_value(json!({"phase":"restarting","at":1})).unwrap();
         assert!(!needs_updater(boot, Some(trial.clone())));
         trial.updater_worked = true;
         trial.phase = Phase::Done;
@@ -2547,8 +2548,14 @@ mod tests {
             let conf = pacman_conf(Some(Path::new("/tmp/db")), "/r", "/a");
             assert!(conf.contains("DBPath = /tmp/db\n"));
             let repo = conf.find("[enzimos-server]").unwrap();
-            assert!(repo < conf.find("[core]").unwrap(), "our repository comes first");
-            assert!(conf[repo..].starts_with("[enzimos-server]\nSigLevel = Required DatabaseRequired\n"));
+            assert!(
+                repo < conf.find("[core]").unwrap(),
+                "our repository comes first"
+            );
+            assert!(
+                conf[repo..]
+                    .starts_with("[enzimos-server]\nSigLevel = Required DatabaseRequired\n")
+            );
         }
     }
 
@@ -2569,8 +2576,14 @@ mod tests {
         assert!(channel().check(Some(2), 1_000).is_ok());
         assert!(channel().check(Some(3), 1_000).is_ok());
         assert!(channel().check(None, 1_000).is_ok());
-        assert_eq!(channel().check(Some(4), 1_000).unwrap_err().0, "channel-older");
-        assert_eq!(channel().check(Some(2), 2_000).unwrap_err().0, "channel-expired");
+        assert_eq!(
+            channel().check(Some(4), 1_000).unwrap_err().0,
+            "channel-older"
+        );
+        assert_eq!(
+            channel().check(Some(2), 2_000).unwrap_err().0,
+            "channel-expired"
+        );
         let mut bad = channel();
         bad.repository = "https://x/\"\nServer = evil".into();
         assert_eq!(bad.check(None, 1_000).unwrap_err().0, "channel-invalid");
@@ -2587,37 +2600,69 @@ mod tests {
     fn kernel_update_is_held_without_matching_signed_zfs_module() {
         let local = "linux 7.3.8.arch1-1\nenzimos-driver-zfs 2.4.5-1\nbash 5.3-1\n";
         let matching = vec![
-            Change { name: "linux".into(), from: Some("7.3.8.arch1-1".into()), to: "7.3.9.arch1-1".into() },
-            Change { name: "enzimos-driver-zfs".into(), from: Some("2.4.5-1".into()), to: "2.4.5-2".into() },
+            Change {
+                name: "linux".into(),
+                from: Some("7.3.8.arch1-1".into()),
+                to: "7.3.9.arch1-1".into(),
+            },
+            Change {
+                name: "enzimos-driver-zfs".into(),
+                from: Some("2.4.5-1".into()),
+                to: "2.4.5-2".into(),
+            },
         ];
-        let ok_desc =
-            parse_sync_desc("%NAME%\nenzimos-driver-zfs\n\n%VERSION%\n2.4.5-2\n\n%DEPENDS%\nlinux=7.3.9.arch1-1\n")
-                .unwrap();
-        let old_desc =
-            parse_sync_desc("%NAME%\nenzimos-driver-zfs\n\n%VERSION%\n2.4.5-1\n\n%DEPENDS%\nlinux=7.3.8.arch1-1\n")
-                .unwrap();
-        assert!(check_kernel_zfs_plan(&matching, local, &DescLookup::Found(ok_desc.clone())).is_ok());
+        let ok_desc = parse_sync_desc(
+            "%NAME%\nenzimos-driver-zfs\n\n%VERSION%\n2.4.5-2\n\n%DEPENDS%\nlinux=7.3.9.arch1-1\n",
+        )
+        .unwrap();
+        let old_desc = parse_sync_desc(
+            "%NAME%\nenzimos-driver-zfs\n\n%VERSION%\n2.4.5-1\n\n%DEPENDS%\nlinux=7.3.8.arch1-1\n",
+        )
+        .unwrap();
+        assert!(
+            check_kernel_zfs_plan(&matching, local, &DescLookup::Found(ok_desc.clone())).is_ok()
+        );
         assert_eq!(
-            check_kernel_zfs_plan(&matching, local, &DescLookup::Found(old_desc.clone())).unwrap_err().0,
+            check_kernel_zfs_plan(&matching, local, &DescLookup::Found(old_desc.clone()))
+                .unwrap_err()
+                .0,
             "kernel-zfs-held"
         );
         assert_eq!(
-            check_kernel_zfs_plan(&matching[..1], local, &DescLookup::Found(ok_desc.clone())).unwrap_err().0,
+            check_kernel_zfs_plan(&matching[..1], local, &DescLookup::Found(ok_desc.clone()))
+                .unwrap_err()
+                .0,
             "kernel-zfs-held"
         );
         assert_eq!(
-            check_kernel_zfs_plan(&matching, local, &DescLookup::Unreadable).unwrap_err().0,
+            check_kernel_zfs_plan(&matching, local, &DescLookup::Unreadable)
+                .unwrap_err()
+                .0,
             "update-verify-failed"
         );
-        let driver_only =
-            vec![Change { name: "enzimos-driver-zfs".into(), from: Some("2.4.5-1".into()), to: "2.4.5-2".into() }];
+        let driver_only = vec![Change {
+            name: "enzimos-driver-zfs".into(),
+            from: Some("2.4.5-1".into()),
+            to: "2.4.5-2".into(),
+        }];
         assert!(check_kernel_zfs_plan(&driver_only, local, &DescLookup::Found(old_desc)).is_ok());
         assert_eq!(
-            check_kernel_zfs_plan(&driver_only, local, &DescLookup::Found(ok_desc.clone())).unwrap_err().0,
+            check_kernel_zfs_plan(&driver_only, local, &DescLookup::Found(ok_desc.clone()))
+                .unwrap_err()
+                .0,
             "kernel-zfs-held"
         );
-        let extra = vec![Change { name: "linux-lts".into(), from: None, to: "6.18.68-2".into() }];
-        assert_eq!(check_kernel_zfs_plan(&extra, local, &DescLookup::Missing).unwrap_err().0, "kernel-zfs-held");
+        let extra = vec![Change {
+            name: "linux-lts".into(),
+            from: None,
+            to: "6.18.68-2".into(),
+        }];
+        assert_eq!(
+            check_kernel_zfs_plan(&extra, local, &DescLookup::Missing)
+                .unwrap_err()
+                .0,
+            "kernel-zfs-held"
+        );
         // Structured sync-db classification holds when core advances linux without a ZFS rebuild,
         // and preserves the underlying error when sync metadata is unreadable/corrupt.
         let repo_linux = parse_sync_desc("%NAME%\nlinux\n\n%VERSION%\n7.3.10.arch1-1\n").unwrap();
@@ -2632,10 +2677,15 @@ mod tests {
             "kernel-zfs-held"
         );
         assert!(
-            classify_repo_kernel_zfs(Some("7.3.9.arch1-1"), &DescLookup::Found(repo_linux), &DescLookup::Unreadable)
-                .is_ok()
+            classify_repo_kernel_zfs(
+                Some("7.3.9.arch1-1"),
+                &DescLookup::Found(repo_linux),
+                &DescLookup::Unreadable
+            )
+            .is_ok()
         );
-        let matching_linux = parse_sync_desc("%NAME%\nlinux\n\n%VERSION%\n7.3.9.arch1-1\n").unwrap();
+        let matching_linux =
+            parse_sync_desc("%NAME%\nlinux\n\n%VERSION%\n7.3.9.arch1-1\n").unwrap();
         assert!(
             classify_repo_kernel_zfs(
                 Some("7.3.8.arch1-1"),
@@ -2649,13 +2699,18 @@ mod tests {
     #[test]
     fn failed_apply_queries_and_staged_pinned_install_ignore_post_verify_sync_changes() {
         assert_eq!(
-            resolve_apply_queries(Err(refuse("x", "sup failed")), Ok("linux 7.3.9-1\n".into())).unwrap_err().0,
+            resolve_apply_queries(Err(refuse("x", "sup failed")), Ok("linux 7.3.9-1\n".into()))
+                .unwrap_err()
+                .0,
             "update-verify-failed"
         );
         assert_eq!(
-            resolve_apply_queries(Ok("linux 7.3.9-1 file:///a.pkg.tar.zst\n".into()), Err(refuse("x", "q failed")))
-                .unwrap_err()
-                .0,
+            resolve_apply_queries(
+                Ok("linux 7.3.9-1 file:///a.pkg.tar.zst\n".into()),
+                Err(refuse("x", "q failed"))
+            )
+            .unwrap_err()
+            .0,
             "update-verify-failed"
         );
         let base = PinnedTransaction {
@@ -2670,7 +2725,12 @@ mod tests {
         assert!(verify_pinned_transaction(&base, &base).is_ok());
         let mut changed_ver = base.clone();
         changed_ver.packages[0].version = "7.3.10.arch1-1".into();
-        assert_eq!(verify_pinned_transaction(&base, &changed_ver).unwrap_err().0, "update-transaction-changed");
+        assert_eq!(
+            verify_pinned_transaction(&base, &changed_ver)
+                .unwrap_err()
+                .0,
+            "update-transaction-changed"
+        );
 
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -2680,15 +2740,37 @@ mod tests {
         std::fs::create_dir_all(&cache_dir).unwrap();
         std::fs::write(sync_dir.join("core.db"), b"sync-v1").unwrap();
         std::fs::write(sync_dir.join("enzimos-server.db"), b"srv-v1").unwrap();
-        std::fs::write(cache_dir.join("linux-7.3.9.arch1-1-x86_64.pkg.tar.zst"), b"verified-linux-7.3.9").unwrap();
-        std::fs::write(cache_dir.join("enzimos-driver-zfs-2.4.5-1-x86_64.pkg.tar.zst"), b"verified-zfs-2.4.5").unwrap();
-        std::fs::write(cache_dir.join("enzimos-driver-zfs-2.4.5-1-x86_64.pkg.tar.zst.sig"), b"sig-bytes").unwrap();
+        std::fs::write(
+            cache_dir.join("linux-7.3.9.arch1-1-x86_64.pkg.tar.zst"),
+            b"verified-linux-7.3.9",
+        )
+        .unwrap();
+        std::fs::write(
+            cache_dir.join("enzimos-driver-zfs-2.4.5-1-x86_64.pkg.tar.zst"),
+            b"verified-zfs-2.4.5",
+        )
+        .unwrap();
+        std::fs::write(
+            cache_dir.join("enzimos-driver-zfs-2.4.5-1-x86_64.pkg.tar.zst.sig"),
+            b"sig-bytes",
+        )
+        .unwrap();
         let planned = "linux 7.3.9.arch1-1 file:///cache/linux-7.3.9.arch1-1-x86_64.pkg.tar.zst\n\
                        enzimos-driver-zfs 2.4.5-1 file:///cache/enzimos-driver-zfs-2.4.5-1-x86_64.pkg.tar.zst\n";
         let staged_tx = stage_planned_packages(planned, &sync_dir, &cache_dir, dir.path()).unwrap();
-        let mode = std::fs::metadata(staged_tx.stage_dir.path()).unwrap().permissions().mode() & 0o777;
+        let mode = std::fs::metadata(staged_tx.stage_dir.path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o700);
-        assert!(staged_tx.stage_dir.path().join("enzimos-driver-zfs-2.4.5-1-x86_64.pkg.tar.zst.sig").is_file());
+        assert!(
+            staged_tx
+                .stage_dir
+                .path()
+                .join("enzimos-driver-zfs-2.4.5-1-x86_64.pkg.tar.zst.sig")
+                .is_file()
+        );
         let conf_text = std::fs::read_to_string(&staged_tx.closed_conf).unwrap();
         assert!(conf_text.contains("[options]"));
         assert!(!conf_text.contains("[core]"));
@@ -2696,9 +2778,16 @@ mod tests {
         assert!(!conf_text.contains("[enzimos-server]"));
 
         std::fs::write(sync_dir.join("core.db"), b"sync-v2-different-kernel").unwrap();
-        std::fs::write(sync_dir.join("enzimos-server.db"), b"srv-v2-unverified-driver").unwrap();
-        std::fs::write(cache_dir.join("enzimos-driver-zfs-2.4.5-1-x86_64.pkg.tar.zst"), b"mutated-cache-bytes")
-            .unwrap();
+        std::fs::write(
+            sync_dir.join("enzimos-server.db"),
+            b"srv-v2-unverified-driver",
+        )
+        .unwrap();
+        std::fs::write(
+            cache_dir.join("enzimos-driver-zfs-2.4.5-1-x86_64.pkg.tar.zst"),
+            b"mutated-cache-bytes",
+        )
+        .unwrap();
 
         assert!(verify_staged_packages(&staged_tx.pinned, &staged_tx.staged).is_ok());
         let args = pacman_u_args(&staged_tx.closed_conf, &staged_tx.staged);
@@ -2709,39 +2798,60 @@ mod tests {
         assert!(!args.iter().any(|a| a == "-d" || a == "--nodeps"));
         assert_eq!(args[4], "--ask=4");
         assert_eq!(args.len(), 7);
-        assert!(args[5..].iter().all(|p| p.starts_with(staged_tx.stage_dir.path().to_str().unwrap())));
+        assert!(
+            args[5..]
+                .iter()
+                .all(|p| p.starts_with(staged_tx.stage_dir.path().to_str().unwrap()))
+        );
 
         let pre_local = "bash 5.3-1\nlinux 7.3.8.arch1-1\nenzimos-driver-zfs 2.4.5-0\n";
         let post_ok = "bash 5.3-1\nlinux 7.3.9.arch1-1\nenzimos-driver-zfs 2.4.5-1\n";
-        assert!(verify_installed_matches_pinned(&staged_tx.pinned, pre_local, post_ok, &[], "").is_ok());
+        assert!(
+            verify_installed_matches_pinned(&staged_tx.pinned, pre_local, post_ok, &[], "").is_ok()
+        );
         let post_missing = "bash 5.3-1\nlinux 7.3.9.arch1-1\n";
         assert_eq!(
-            verify_installed_matches_pinned(&staged_tx.pinned, pre_local, post_missing, &[], "").unwrap_err().0,
+            verify_installed_matches_pinned(&staged_tx.pinned, pre_local, post_missing, &[], "")
+                .unwrap_err()
+                .0,
             "update-transaction-changed"
         );
-        let post_extra = "bash 5.3-1\nlinux 7.3.9.arch1-1\nenzimos-driver-zfs 2.4.5-1\nunpinned-dep 1.0-1\n";
+        let post_extra =
+            "bash 5.3-1\nlinux 7.3.9.arch1-1\nenzimos-driver-zfs 2.4.5-1\nunpinned-dep 1.0-1\n";
         assert_eq!(
-            verify_installed_matches_pinned(&staged_tx.pinned, pre_local, post_extra, &[], "").unwrap_err().0,
+            verify_installed_matches_pinned(&staged_tx.pinned, pre_local, post_extra, &[], "")
+                .unwrap_err()
+                .0,
             "update-transaction-changed"
         );
         let post_unplanned_removal = "linux 7.3.9.arch1-1\nenzimos-driver-zfs 2.4.5-1\n";
         assert_eq!(
-            verify_installed_matches_pinned(&staged_tx.pinned, pre_local, post_unplanned_removal, &[], "")
-                .unwrap_err()
-                .0,
+            verify_installed_matches_pinned(
+                &staged_tx.pinned,
+                pre_local,
+                post_unplanned_removal,
+                &[],
+                ""
+            )
+            .unwrap_err()
+            .0,
             "update-transaction-changed"
         );
 
         let renamed = format!("{pre_local}old-package 1-1\n");
         let allowed = ["old-package".to_owned()];
-        let verify = |removed| verify_installed_matches_pinned(&staged_tx.pinned, &renamed, post_ok, &allowed, removed);
+        let verify = |removed| {
+            verify_installed_matches_pinned(&staged_tx.pinned, &renamed, post_ok, &allowed, removed)
+        };
         assert!(verify("old-package\n").is_ok());
         assert!(verify("").is_err());
         assert!(verify("old-package\nbash\n").is_err());
 
         std::fs::write(&staged_tx.staged[0], b"tampered").unwrap();
         assert_eq!(
-            verify_staged_packages(&staged_tx.pinned, &staged_tx.staged).unwrap_err().0,
+            verify_staged_packages(&staged_tx.pinned, &staged_tx.staged)
+                .unwrap_err()
+                .0,
             "update-transaction-changed"
         );
         let stage_path = staged_tx.stage_dir.path().to_path_buf();
@@ -2783,7 +2893,9 @@ mod tests {
 
         let sign_ko = |vermagic: &str, key: &Path, cert: &Path, pad_bytes: usize| -> Vec<u8> {
             let mut payload = vec![0u8; pad_bytes];
-            payload.extend_from_slice(format!("\0vermagic={vermagic} SMP preempt mod_unload \0").as_bytes());
+            payload.extend_from_slice(
+                format!("\0vermagic={vermagic} SMP preempt mod_unload \0").as_bytes(),
+            );
             let mod_path = dir.path().join("tmp.ko");
             std::fs::write(&mod_path, &payload).unwrap();
             let sig = Command::new("openssl")
@@ -2825,16 +2937,31 @@ mod tests {
             let root = dir.path().join(name);
             let mod_dir = root.join(format!("usr/lib/modules/{release}/extra"));
             std::fs::create_dir_all(&mod_dir).unwrap();
-            std::fs::write(root.join(".PKGINFO"), format!("depend = linux={dep_linux}\n")).unwrap();
+            std::fs::write(
+                root.join(".PKGINFO"),
+                format!("depend = linux={dep_linux}\n"),
+            )
+            .unwrap();
             for (mname, raw) in modules {
                 let raw_path = mod_dir.join(mname);
                 std::fs::write(&raw_path, raw).unwrap();
-                let st = Command::new("zstd").args(["-q", "-1", "--rm", &raw_path.to_string_lossy()]).status().unwrap();
+                let st = Command::new("zstd")
+                    .args(["-q", "-1", "--rm", &raw_path.to_string_lossy()])
+                    .status()
+                    .unwrap();
                 assert!(st.success());
             }
             let pkg_path = dir.path().join(format!("{name}.pkg.tar.zst"));
             let st = Command::new("tar")
-                .args(["--zstd", "-cf", &pkg_path.to_string_lossy(), "-C", &root.to_string_lossy(), ".PKGINFO", "usr"])
+                .args([
+                    "--zstd",
+                    "-cf",
+                    &pkg_path.to_string_lossy(),
+                    "-C",
+                    &root.to_string_lossy(),
+                    ".PKGINFO",
+                    "usr",
+                ])
                 .status()
                 .unwrap();
             assert!(st.success());
@@ -2849,26 +2976,50 @@ mod tests {
             "7.3.9-arch1-1",
             &[("zfs.ko", zfs_ok.clone()), ("spl.ko", spl_ok.clone())],
         );
-        assert!(verify_zfs_package(&good_pkg, "7.3.9.arch1-1", "7.3.9-arch1-1", &good_cert).is_ok());
+        assert!(
+            verify_zfs_package(&good_pkg, "7.3.9.arch1-1", "7.3.9-arch1-1", &good_cert).is_ok()
+        );
 
         assert_eq!(
-            verify_zfs_package(&good_pkg, "7.3.9.arch1-1", "7.3.10-arch1-1", &good_cert).unwrap_err().0,
+            verify_zfs_package(&good_pkg, "7.3.9.arch1-1", "7.3.10-arch1-1", &good_cert)
+                .unwrap_err()
+                .0,
             "kernel-zfs-held"
         );
         let wrong_vermagic = make_pkg(
             "wrong-vermagic",
             "7.3.9.arch1-1",
             "7.3.9-arch1-1",
-            &[("zfs.ko", sign_ko("7.3.8-arch1-1", &good_key, &good_cert, 4096)), ("spl.ko", spl_ok.clone())],
+            &[
+                (
+                    "zfs.ko",
+                    sign_ko("7.3.8-arch1-1", &good_key, &good_cert, 4096),
+                ),
+                ("spl.ko", spl_ok.clone()),
+            ],
         );
         assert_eq!(
-            verify_zfs_package(&wrong_vermagic, "7.3.9.arch1-1", "7.3.9-arch1-1", &good_cert).unwrap_err().0,
+            verify_zfs_package(
+                &wrong_vermagic,
+                "7.3.9.arch1-1",
+                "7.3.9-arch1-1",
+                &good_cert
+            )
+            .unwrap_err()
+            .0,
             "kernel-zfs-held"
         );
 
-        let missing_spl = make_pkg("missing-spl", "7.3.9.arch1-1", "7.3.9-arch1-1", &[("zfs.ko", zfs_ok)]);
+        let missing_spl = make_pkg(
+            "missing-spl",
+            "7.3.9.arch1-1",
+            "7.3.9-arch1-1",
+            &[("zfs.ko", zfs_ok)],
+        );
         assert_eq!(
-            verify_zfs_package(&missing_spl, "7.3.9.arch1-1", "7.3.9-arch1-1", &good_cert).unwrap_err().0,
+            verify_zfs_package(&missing_spl, "7.3.9.arch1-1", "7.3.9-arch1-1", &good_cert)
+                .unwrap_err()
+                .0,
             "kernel-zfs-held"
         );
 
@@ -2877,12 +3028,20 @@ mod tests {
             "7.3.9.arch1-1",
             "7.3.9-arch1-1",
             &[
-                ("zfs.ko", sign_ko("7.3.9-arch1-1", &bad_key, &bad_cert, 4096)),
-                ("spl.ko", sign_ko("7.3.9-arch1-1", &bad_key, &bad_cert, 4096)),
+                (
+                    "zfs.ko",
+                    sign_ko("7.3.9-arch1-1", &bad_key, &bad_cert, 4096),
+                ),
+                (
+                    "spl.ko",
+                    sign_ko("7.3.9-arch1-1", &bad_key, &bad_cert, 4096),
+                ),
             ],
         );
         assert_eq!(
-            verify_zfs_package(&untrusted, "7.3.9.arch1-1", "7.3.9-arch1-1", &good_cert).unwrap_err().0,
+            verify_zfs_package(&untrusted, "7.3.9.arch1-1", "7.3.9-arch1-1", &good_cert)
+                .unwrap_err()
+                .0,
             "kernel-zfs-held"
         );
 
@@ -2895,18 +3054,24 @@ mod tests {
         let cached_zfs = cache_dir.join(pkg_name);
         std::fs::copy(&good_pkg, &cached_zfs).unwrap();
         let planned = format!("enzimos-driver-zfs 2.4.5-1 file:///cache/{pkg_name}\n");
-        let staged_tx = stage_planned_packages(&planned, &sync_dir, &cache_dir, dir.path()).unwrap();
+        let staged_tx =
+            stage_planned_packages(&planned, &sync_dir, &cache_dir, dir.path()).unwrap();
         std::fs::copy(&untrusted, &cached_zfs).unwrap();
         assert_eq!(
-            verify_zfs_package(&cached_zfs, "7.3.9.arch1-1", "7.3.9-arch1-1", &good_cert).unwrap_err().0,
+            verify_zfs_package(&cached_zfs, "7.3.9.arch1-1", "7.3.9-arch1-1", &good_cert)
+                .unwrap_err()
+                .0,
             "kernel-zfs-held"
         );
         let staged_zfs = staged_tx.staged_path("enzimos-driver-zfs").unwrap();
-        assert!(verify_zfs_package(staged_zfs, "7.3.9.arch1-1", "7.3.9-arch1-1", &good_cert).is_ok());
+        assert!(
+            verify_zfs_package(staged_zfs, "7.3.9.arch1-1", "7.3.9-arch1-1", &good_cert).is_ok()
+        );
         assert!(verify_staged_packages(&staged_tx.pinned, &staged_tx.staged).is_ok());
         staged_tx.cleanup().unwrap();
 
-        let staged_bad = stage_planned_packages(&planned, &sync_dir, &cache_dir, dir.path()).unwrap();
+        let staged_bad =
+            stage_planned_packages(&planned, &sync_dir, &cache_dir, dir.path()).unwrap();
         assert_eq!(
             verify_zfs_package(
                 staged_bad.staged_path("enzimos-driver-zfs").unwrap(),
@@ -2922,7 +3087,12 @@ mod tests {
     }
 
     fn images() {
-        for good in ["enzimos-server.efi", "enzimos-server+3.efi", "enzimos-server+2-1.efi", "enzimos-server+0-3.efi"] {
+        for good in [
+            "enzimos-server.efi",
+            "enzimos-server+3.efi",
+            "enzimos-server+2-1.efi",
+            "enzimos-server+0-3.efi",
+        ] {
             assert!(is_main_image(good), "{good}");
         }
         for other in [
@@ -2949,13 +3119,20 @@ mod tests {
             ID 271 gen 41 top level 5 path @old-70\n";
         let mounts = "30 1 0:27 /@ / rw shared:1 - btrfs /dev/mapper/root rw\n\
             31 30 0:27 /@old-70 /mnt rw shared:2 - btrfs /dev/mapper/root rw\n";
-        let check = |listing: &str, mounts: &str, empty: bool| replaced_system("@old-7", listing, mounts, |_| empty);
+        let check = |listing: &str, mounts: &str, empty: bool| {
+            replaced_system("@old-7", listing, mounts, |_| empty)
+        };
         assert_eq!(check(listing, mounts, true), Ok(vec![262, 256]));
         assert!(check(listing, mounts, false).is_err());
         let own = format!("{listing}ID 280 gen 41 top level 256 path @old-7/srv/my data\n");
-        assert!(check(&own, mounts, true).unwrap_err().ends_with("srv/my data"));
+        assert!(
+            check(&own, mounts, true)
+                .unwrap_err()
+                .ends_with("srv/my data")
+        );
         for mounted in ["/@old-7", "/@old-7/var/lib/portables"] {
-            let mounts = format!("{mounts}32 30 0:27 {mounted} /x rw - btrfs /dev/mapper/root rw\n");
+            let mounts =
+                format!("{mounts}32 30 0:27 {mounted} /x rw - btrfs /dev/mapper/root rw\n");
             assert!(check(listing, &mounts, true).is_err());
         }
         assert!(check("", mounts, true).is_err());
