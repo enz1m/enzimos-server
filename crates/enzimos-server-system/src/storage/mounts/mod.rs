@@ -262,6 +262,21 @@ impl Profile {
          "write":self.write,"filesystem":self.filesystem,"smb":self.smb,"nfs":self.nfs,"path":self.path(),
          "generation":self.generation,"needsCredentials":self.needs_credentials,"retryAt":self.retry_at,"mounted":mounted,"online":online,"error":self.error})
     }
+    /// The kernel waits for the other server before it lets go. That goes on
+    /// in the background, and unsaved files are still sent if it answers again.
+    fn detach(&self) -> Result<()> {
+        let mut args = vec!["--quiet", "--collect", "--no-block"];
+        let path = self.path();
+        args.extend(["umount", "-l", "-i", "-c", &path]);
+        super::run("command-failed", "systemd-run", &args).map_err(|e| e.1)?;
+        for _ in 0..50 {
+            if !self.owns() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Err("The network folder could not be removed. Try again.".into())
+    }
     fn attach(&mut self, state: &StateFiles) -> Result<()> {
         let result = self.mount(state);
         if result.is_err() && self.current().is_ok_and(|mount| mount.is_none()) {
@@ -517,6 +532,13 @@ fn holds(info: &str, device: &str) -> bool {
     info.lines()
         .any(|line| line.split_whitespace().nth(2) == Some(device))
 }
+/// Whether this service has the folder open, as it does during a backup to it.
+fn held(path: &str) -> bool {
+    fs::read_dir("/proc/self/fd").is_ok_and(|open| {
+        open.flatten()
+            .any(|fd| fs::read_link(fd.path()).is_ok_and(|to| to.starts_with(path)))
+    })
+}
 /// A running container that has `p` mounted. Containers keep their own copy
 /// of a mount, so the server could unmount the disk while an app still uses it.
 fn used_by(p: &Profile) -> Result<Option<String>> {
@@ -615,6 +637,9 @@ fn change(state: &StateFiles, raw: &str) -> Result<Value> {
         {
             return Err(format!("An app is using it ({app}). Stop the app, then eject.").into());
         }
+        if held(&p.path()) {
+            return Err("A backup is using it. Stop the backup, then try again.".into());
+        }
         if p.current()?.is_some() && !p.owns() {
             return Err("Mount identity changed. Nothing was unmounted.".into());
         }
@@ -632,9 +657,11 @@ fn change(state: &StateFiles, raw: &str) -> Result<Value> {
                 verify_withdrawal(&p, try_run)?;
             }
         }
-        let release = || -> Result<()> {
+        let release = || -> Result<Value> {
+            let mut result = json!({});
             if p.owns() {
-                if p.write && p.connected() {
+                let answers = p.connected_or_slow();
+                if p.write && answers {
                     rustix::fs::syncfs(File::open(p.path())?)?;
                 }
                 // A disconnected disk can leave a dead mount. Only detach
@@ -642,19 +669,29 @@ fn change(state: &StateFiles, raw: &str) -> Result<Value> {
                 if !p.owns() {
                     return Err("Mount changed during eject".into());
                 }
-                umount(p.path().as_str())
-                    .map_err(|_| "Still in use. Close open files and try again.")?;
+                if answers || p.local() {
+                    umount(p.path().as_str())
+                        .map_err(|_| "Still in use. Close open files and try again.")?;
+                } else {
+                    p.detach()?;
+                    if p.write {
+                        result["note"] = "Disconnected. The other server didn't answer, so files that were not sent yet may be missing there.".into();
+                    }
+                }
             }
-            Ok(())
+            Ok(result)
         };
-        if let Err(e) = release() {
-            list[i].withdrawn = false;
-            save(state, &list)?;
-            if p.shared() {
-                update_exports(state)?
+        let result = match release() {
+            Ok(result) => result,
+            Err(e) => {
+                list[i].withdrawn = false;
+                save(state, &list)?;
+                if p.shared() {
+                    update_exports(state)?
+                }
+                return Err(e);
             }
-            return Err(e);
-        }
+        };
         list.remove(i);
         save(state, &list)?;
         // Samba refuses clients at the name as long as the mount is listed.
@@ -662,7 +699,7 @@ fn change(state: &StateFiles, raw: &str) -> Result<Value> {
             tracing::warn!(name = p.name, %e, "shares not applied");
         }
         remove_folder(&p.path());
-        return Ok(json!({}));
+        return Ok(result);
     }
     if action != "mount" || list.len() >= 16 {
         return Err("Choose a mount operation. Up to 16 mounts are supported.".into());

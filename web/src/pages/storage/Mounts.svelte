@@ -67,8 +67,8 @@
     message = error = "";
     try {
       if (remove) {
-        await api.mounts("eject", {name: remove.name, generation: remove.generation});
-        message = t(remove.kind === "local" ? "mount-released" : "mount-removed");
+        const { note } = await api.mounts<{note?: string}>("eject", {name: remove.name, generation: remove.generation});
+        message = note ?? t(remove.kind === "local" ? "mount-released" : "mount-removed");
       } else {
         const source = kind === "local" ? {disk:device, identity:identities[device], nfs} : {server, share, ...(kind === "smb" ? {username,password} : {})};
         await api.mounts("mount", {name,kind,smb,write,...source});
