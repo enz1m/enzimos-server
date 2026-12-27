@@ -311,20 +311,76 @@ pub(super) fn confirmed() -> Result<()> {
     )
 }
 
-pub(super) fn pending(s: &Store, pool: &str) -> Result<Option<ParityExpandJob>> {
+fn work(s: &Store, pool: &str) -> Result<Option<ParityExpandJob>> {
     let path = record(pool);
     if !s.journal.exists(&path)? {
         return Ok(None);
     }
-    Ok(s.journal
-        .single::<Option<ParityExpandJob>>(&path)?
-        .filter(|j| {
-            j.pool == pool
-                && matches!(
-                    j.phase,
-                    ParityExpandPhase::Provisioning | ParityExpandPhase::ArrayCreating
-                )
-        }))
+    s.journal.single(&path)
+}
+
+fn preparing(phase: ParityExpandPhase) -> bool {
+    matches!(
+        phase,
+        ParityExpandPhase::Provisioning | ParityExpandPhase::ArrayCreating
+    )
+}
+
+pub(super) fn pending(s: &Store, pool: &str) -> Result<Option<ParityExpandJob>> {
+    Ok(work(s, pool)?.filter(|j| j.pool == pool && preparing(j.phase)))
+}
+
+// A sibling can keep writing, but cannot commit a second layout while
+// Btrfs is attaching the new tier. Check under Store before logging a resize.
+pub(super) fn allow_resize(s: &Store, pool: &str) -> Result<()> {
+    if work(s, pool)?.is_some_and(|job| !preparing(job.phase)) {
+        return Err(Refusal(
+            parity::PENDING,
+            "New space is being attached. This folder can’t grow yet. Try again shortly.".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn sibling_resize_waits_only_while_attaching() {
+    use ParityExpandPhase::*;
+    let (_dir, s, pool, _, _, _) = super::tests::setup();
+    let mut job = ParityExpandJob {
+        pool: pool.clone(),
+        home_id: "protected".into(),
+        tier_index: 1,
+        kind: TierKind::Raid1Mirror,
+        members: vec![],
+        member_bytes: 0,
+        journal_mib: 0,
+        phase: Provisioning,
+        progress: Default::default(),
+        proved_members: vec![],
+        md_uuid: None,
+        data_offset_sectors: None,
+        devid: None,
+    };
+    for phase in [
+        Provisioning,
+        ArrayCreating,
+        AddingDevice,
+        ConvertingMetadata,
+        Committing,
+    ] {
+        job.phase = phase;
+        s.journal.replace(&record(&pool), &Some(&job)).unwrap();
+        let decision = allow_resize(&s, &pool);
+        if matches!(phase, Provisioning | ArrayCreating) {
+            decision.unwrap()
+        } else {
+            assert!(parity::pending(&decision.unwrap_err()));
+        }
+    }
+    s.journal
+        .replace(&record(&pool), &None::<ParityExpandJob>)
+        .unwrap();
+    allow_resize(&s, &pool).unwrap();
 }
 
 fn release_unused(s: &mut Store, pool: &str) -> Result<()> {
@@ -630,7 +686,15 @@ pub(super) fn discard(
             .iter()
             .find(|m| &m.records_guid == guid)
             .ok_or_else(|| invalid("a selected disk was replaced"))?;
-        check_volume(job, layout, m, false)?;
+        let present = check_volume(job, layout, m, false)?.is_some();
+        let lv = span::tier_lv_path(pool, m, &job.home_id, job.tier_index);
+        require(
+            present
+                == std::path::Path::new(&lv)
+                    .try_exists()
+                    .map_err(super::unavailable)?,
+            "Cannot confirm whether the new volume is still present.",
+        )?;
         names.insert(span::tier_dm_name(pool, guid, &job.home_id, job.tier_index));
     }
     super::guard::verified_md_stop(

@@ -480,6 +480,7 @@ impl Store {
             });
             (job, delta.ok_or_else(|| invalid("missing growth target"))?)
         } else {
+            super::expand::allow_resize(self, pool)?;
             // The disks can't grow before this is gone.
             super::compact::forget_interrupted(&activation::path(pool, area), area)?;
             let steps = growth::exact_steps(pool, l, a, delta, held_extents)?;

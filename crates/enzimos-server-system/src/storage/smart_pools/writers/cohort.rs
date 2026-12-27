@@ -1014,6 +1014,8 @@ impl Cohort {
             }
             let mut decision = assess(charge)?;
             if let Capacity::Grow(delta) = decision {
+                // Defer before entering the part that fences on a failed resize.
+                super::super::expand::allow_resize(store, pool)?;
                 // A scheduled turn has no permit yet. All earlier completions
                 // have completed their VFS callbacks. No waiting under Store.
                 require(

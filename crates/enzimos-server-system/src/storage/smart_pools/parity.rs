@@ -1736,7 +1736,7 @@ fn read_settled_events(pool: &str, set: &ParitySet) -> Result<Counts<u64>> {
     Ok((base, extra))
 }
 
-const PENDING: &str = "smart-parity-active";
+pub(super) const PENDING: &str = "smart-parity-active";
 
 /// Such a disk proves nothing, neither that all is well nor that it failed.
 pub(super) fn slow() -> crate::operation::Refusal {
