@@ -438,7 +438,10 @@ fn write_system(
     let _ = std::fs::remove_file(format!("{TARGET}/etc/localtime"));
     std::os::unix::fs::symlink("/usr/share/zoneinfo/UTC", format!("{TARGET}/etc/localtime"))
         .map_err(|e| e.to_string())?;
-    if let Some(profile) = plan::connection(&plan.network) {
+    if let plan::Network::Fixed { gateway, .. } = &plan.network
+        && let Some(profile) = plan::connection(&plan.network)
+    {
+        let profile = enzimos_server_system::network::bind_install_profile(profile, gateway);
         write(
             "/etc/NetworkManager/system-connections/enzimos-server.nmconnection",
             &profile,

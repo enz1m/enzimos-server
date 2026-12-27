@@ -13,7 +13,7 @@ const RECORD: &str = "/var/lib/enzimos-server-system/network-pending.json";
 fn failed(e: io::Error) -> Refusal {
     Refusal("network-state", e.to_string())
 }
-fn atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path.parent().unwrap();
     let tmp = dir.join(".enzimos-transaction.tmp");
     let mut f = OpenOptions::new()

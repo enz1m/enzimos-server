@@ -4,6 +4,8 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 pub mod discovery;
+mod fixed_uplink;
+pub use fixed_uplink::bind_install_profile;
 mod journal;
 mod topology;
 use journal::{pending, saved};
@@ -536,6 +538,9 @@ pub fn recover_boot() -> Result<(), Refusal> {
     if let Some(p) = pending()? {
         journal::restore_files(&p)?;
         journal::clear()?;
+    }
+    if let Err(error) = fixed_uplink::restore_binding() {
+        tracing::warn!(%error, "could not adjust the fixed address port");
     }
     Ok(())
 }
