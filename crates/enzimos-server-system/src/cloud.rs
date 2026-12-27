@@ -1839,9 +1839,10 @@ fn run(
     res
 }
 
-// Only inside the backup worker's mount namespace. Pin both ends and check
-// what restic will see, even if the share opened while the job was starting.
-fn show_closed(at: &Path, source: &OwnedFd) -> std::io::Result<()> {
+// Only inside the backup worker's mount namespace. The kernel can't bind a
+// folder that was opened in another one, so it is opened again here. `pinned`
+// proves that it is the same, even if the share opened while the job started.
+fn show_closed(at: &Path, path: &Path, pinned: &OwnedFd) -> std::io::Result<()> {
     use nix::mount::{MsFlags, mount};
     let root = Path::new("/srv");
     let pools = Path::new(storage::POOL_ROOT);
@@ -1849,20 +1850,23 @@ fn show_closed(at: &Path, source: &OwnedFd) -> std::io::Result<()> {
         .strip_prefix(root)
         .map_err(std::io::Error::other)?
         .join(at.strip_prefix(pools).map_err(std::io::Error::other)?);
+    let identity = |f: &OwnedFd| fs::fstat(f).map(|s| (s.st_dev, s.st_ino));
+    let same = |f: &OwnedFd| match identity(f)? == identity(pinned)? {
+        true => Ok(()),
+        false => Err(std::io::Error::other("folder changed")),
+    };
+    let source = safe_fs::open_dir(path)?;
+    same(&source)?;
     let target = safe_fs::ensure_dirs(&safe_fs::open_dir(root)?, &rel, 0o755)?;
     let fd = |f: &OwnedFd| format!("/proc/self/fd/{}", f.as_raw_fd());
     mount(
-        Some(fd(source).as_str()),
+        Some(fd(&source).as_str()),
         fd(&target).as_str(),
         None::<&str>,
         MsFlags::MS_BIND,
         None::<&str>,
     )?;
-    let identity = |f: &OwnedFd| fs::fstat(f).map(|s| (s.st_dev, s.st_ino));
-    if identity(source)? != identity(&safe_fs::open_dir(at)?)? {
-        return Err(std::io::Error::other("folder changed"));
-    }
-    Ok(())
+    same(&safe_fs::open_dir(at)?)
 }
 
 /// Copies app data and VMs from snapshots, as one moment of something that keeps running. They
@@ -1872,7 +1876,7 @@ fn copy_frozen<'a>(
     job: &Job,
     frozen: &[(&'a String, storage::snapshots::Frozen)],
     machines: &[(&'a String, vm::Frozen)],
-    closed: &[(&'a String, &Path, &OwnedFd)],
+    closed: &[(&'a String, &Path, &Path, &OwnedFd)],
     backup: impl FnOnce(&[&'a String]) -> Result<Command> + Send,
 ) -> Result<Vec<&'a String>> {
     use nix::{mount, sched};
@@ -1889,8 +1893,8 @@ fn copy_frozen<'a>(
                 let none = None::<&str>;
                 mount::mount(none, "/", none, flags, none).map_err(|_| FAILED)?;
                 let mut lost = Vec::new();
-                for &(id, at, source) in closed {
-                    if let Err(e) = show_closed(at, source) {
+                for &(id, at, path, pinned) in closed {
+                    if let Err(e) = show_closed(at, path, pinned) {
                         tracing::error!(%id, %e, "Smart folder unavailable for backup");
                         lost.push(id);
                     }
@@ -2045,7 +2049,9 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
             // exactly the same, so it can't push out copies of the rest.
             let closed: Vec<_> = pinned
                 .iter()
-                .filter_map(|(id, s, fd)| s.published.as_deref().map(|at| (*id, at, fd)))
+                .filter_map(|(id, s, fd)| {
+                    Some((*id, s.published.as_deref()?, s.path.as_path(), fd))
+                })
                 .collect();
             let lost = copy_frozen(job, &frozen, &machines, &closed, |lost| {
                 saved.retain(|id| !lost.contains(&id));
