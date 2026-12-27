@@ -61,7 +61,9 @@ fn main() {
     witness.sync_all().unwrap();
     drop(witness);
     let mut ack = false;
-    cohort.complete(&store, ticket, || ack = true).unwrap();
+    cohort
+        .complete(&store, ticket, req.edits > 0, || ack = true)
+        .unwrap();
     assert!(ack);
     println!(
         "writer admission generation {} synced and acknowledged",
