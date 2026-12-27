@@ -5649,7 +5649,6 @@ backups-only-settings = Only the server settings are saved. Your files are not.
 backups-place-pool = Pool { $name }
 backups-app-removed = Removed app
 backups-apps-left-out = Not in this backup: { $names }
-backups-folders-unshared = Not shared yet, so not in this backup: { $names }. Share a folder first to back it up.
 backups-off-site = Off-site
 backups-restore-from = Backup place
 backups-restore-point = Backup from

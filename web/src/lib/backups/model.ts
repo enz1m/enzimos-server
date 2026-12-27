@@ -237,9 +237,6 @@ export function withPicked(policy: CloudPolicy, picked: string[], sources: Sourc
   return { ...policy, sources: [], except: [...hidden, ...all.filter((id) => !picked.includes(id))] };
 }
 
-export const unsharedFolders = (folders: Folder[]): string[] =>
-  folders.filter((f) => !f.retainedUntil && f.publication?.length === 0).map((f) => f.name);
-
 export function missedNames(run?: CloudHistoryEntry): string[] {
   return run?.result === "partial" ? (run.missed ?? []).map((m) => m.name) : [];
 }

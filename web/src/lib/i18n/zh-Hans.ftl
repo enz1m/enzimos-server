@@ -5440,7 +5440,6 @@ backups-only-settings = 只保存服务器设置，不保存您的文件。
 backups-place-pool = 存储池 { $name }
 backups-app-removed = 已移除的应用
 backups-apps-left-out = 不在此备份中：{ $names }
-backups-folders-unshared = 尚未共享，因此不在此备份中：{ $names }。要备份文件夹，请先共享它。
 backups-off-site = 异地备份
 backups-restore-from = 备份位置
 backups-restore-point = 备份时间

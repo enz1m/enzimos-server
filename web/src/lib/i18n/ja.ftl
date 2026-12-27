@@ -5443,7 +5443,6 @@ backups-only-settings = 保存されるのはサーバーの設定だけです�
 backups-place-pool = プール { $name }
 backups-app-removed = 削除されたアプリ
 backups-apps-left-out = このバックアップに含まれないもの: { $names }
-backups-folders-unshared = まだ共有されていないため、このバックアップに含まれません: { $names }。バックアップするには、先にフォルダーを共有してください。
 backups-off-site = 外部のバックアップ
 backups-restore-from = バックアップの保存先
 backups-restore-point = バックアップの日時

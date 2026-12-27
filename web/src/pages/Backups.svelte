@@ -13,7 +13,6 @@
     isReplicationJobFailing,
     sharedAppBackups,
     snapshotFolders,
-    unsharedFolders,
     type AppBackupInventory,
     type AppBackupJob,
     type AppBackupPoint,
@@ -302,7 +301,6 @@
     (["folders", "apps", "vms", "server"] as const).map((id) => ({ id, items: list.filter((i) => i.group === id) })).filter((g) => g.items.length),
   );
   const joins = $derived(all.length > 0 && all.every((p) => p.dest.plan!.policy.all));
-  const unshared = $derived(unsharedFolders(smartFolders.map((s) => s.folder)));
   const versions = $derived(snapshotState(storage, datasetSnapshots, smartFolders, nowSec));
   const apps = $derived(appTrouble(appInventory, appPoints, nowSec));
   const failedCopies = $derived((replication?.jobs ?? []).filter(isReplicationJobFailing));
@@ -638,7 +636,6 @@
     <Row icon="folder-plus" title={t("backups-join")} subtitle={joins ? undefined : t("backups-join-help")}>
       {#snippet trailing()}<Switch size="row" label={t("backups-join")} disabled={switching || cloudSourcesFailed} bind:checked={() => joins, (on) => void join(on)} />{/snippet}
     </Row>
-    {#if unshared.length}<p class="fine">{t("backups-folders-unshared", { names: unshared.join(", ") })}</p>{/if}
   </Section>
 {/if}
 

@@ -5568,7 +5568,6 @@ backups-only-settings = Сохраняются только настройки �
 backups-place-pool = Пул { $name }
 backups-app-removed = Удалённое приложение
 backups-apps-left-out = Не входит в эту копию: { $names }
-backups-folders-unshared = Ещё нет общего доступа, поэтому не входят в эту копию: { $names }. Чтобы сохранить папку, сначала откройте к ней доступ.
 backups-off-site = Внешние копии
 backups-restore-from = Место копии
 backups-restore-point = Копия от

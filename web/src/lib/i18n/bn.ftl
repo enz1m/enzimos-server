@@ -5479,7 +5479,6 @@ backups-only-settings = শুধু সার্ভারের সেটিং
 backups-place-pool = পুল { $name }
 backups-app-removed = সরানো অ্যাপ
 backups-apps-left-out = এই ব্যাকআপে নেই: { $names }
-backups-folders-unshared = এখনও শেয়ার করা হয়নি, তাই এই ব্যাকআপে নেই: { $names }। ব্যাকআপ নিতে আগে ফোল্ডারটি শেয়ার করুন।
 backups-off-site = বাইরের ব্যাকআপ
 backups-restore-from = ব্যাকআপের জায়গা
 backups-restore-point = ব্যাকআপের সময়

@@ -5443,7 +5443,6 @@ backups-only-settings = Hanya pengaturan server yang disimpan. File Anda tidak.
 backups-place-pool = Pool { $name }
 backups-app-removed = Aplikasi yang dihapus
 backups-apps-left-out = Tidak ada di cadangan ini: { $names }
-backups-folders-unshared = Belum dibagikan, jadi tidak ada di cadangan ini: { $names }. Bagikan folder dulu untuk mencadangkannya.
 backups-off-site = Cadangan luar
 backups-restore-from = Tempat cadangan
 backups-restore-point = Cadangan dari

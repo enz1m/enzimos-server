@@ -5488,7 +5488,6 @@ backups-only-settings = सिर्फ़ सर्वर की सेटि�
 backups-place-pool = पूल { $name }
 backups-app-removed = हटाया गया ऐप
 backups-apps-left-out = इस बैकअप में नहीं है: { $names }
-backups-folders-unshared = अभी साझा नहीं किए गए, इसलिए इस बैकअप में नहीं हैं: { $names }। बैकअप लेने के लिए पहले फ़ोल्डर साझा करें।
 backups-off-site = बाहरी बैकअप
 backups-restore-from = बैकअप की जगह
 backups-restore-point = बैकअप का समय

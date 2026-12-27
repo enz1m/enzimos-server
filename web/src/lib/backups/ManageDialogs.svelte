@@ -25,7 +25,6 @@
     type CloudPolicy,
     type CloudStatus,
     type SmartFolderSnapshots,
-    unsharedFolders,
   } from "./model";
   import { appDisplayName, cloudTitle } from "./names";
 
@@ -299,7 +298,7 @@
 
     {#if cloudStatus?.plan}
       <div class="endpoint-pill">{cloudStatus.plan.endpoint}</div>
-      <SourceList bind:selected={() => cSelected, (ids) => (cPicked = ids)} sources={cloudSources} unshared={unsharedFolders(smartFolders.map((sf) => sf.folder))} failed={cloudSourcesFailed} stops={cloudStatus.plan.policy.all} />
+      <SourceList bind:selected={() => cSelected, (ids) => (cPicked = ids)} sources={cloudSources} failed={cloudSourcesFailed} stops={cloudStatus.plan.policy.all} />
 
       <div class="grid three">
         <SelectField label={t("backups-daily-time")} bind:value={cHour} options={cloudHours} />
