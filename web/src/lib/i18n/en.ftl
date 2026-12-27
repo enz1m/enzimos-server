@@ -6368,3 +6368,7 @@ setup-update-install = Install and restart (about a minute)
 setup-update-later = Later
 setup-update-failed = The newest version could not be fetched. Updates are under Settings.
 setup-update-starting = Waiting for the server to finish starting…
+smart-replace-close = Save open files first. The folders listed below close while the disk is copied and checked, then reopen with the same access. Other folders stay open.
+smart-replace-time = Estimated time based on space used and disk speed: about { $time }.
+smart-replace-growth = These folders can’t get more space until the copy and check finish. Free space now, shared by the folders on each line:
+smart-replace-vms = Stop these virtual machines first: { $names }.

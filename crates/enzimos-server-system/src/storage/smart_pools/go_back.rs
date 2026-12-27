@@ -78,9 +78,14 @@ pub(super) fn field(text: &str, key: &str) -> Result<u64> {
         .ok_or_else(|| invalid(format!("missing {key}")))
 }
 
-fn supers(job: &Job, a: &Area) -> Result<BTreeMap<String, Super>> {
+pub(super) fn evidence_legs<'a>(job: &'a Job, a: &'a Area) -> impl Iterator<Item = &'a String> {
     a.legs
         .iter()
+        .filter(|id| !job.layout.retired.iter().any(|m| m.records_guid == **id))
+}
+
+fn supers(job: &Job, a: &Area) -> Result<BTreeMap<String, Super>> {
+    evidence_legs(job, a)
         .map(|id| {
             let lv = lv_path(&job.pool, member(job, id)?, &a.fs_uuid);
             let recorded = a
@@ -193,7 +198,18 @@ fn area<'a>(job: &'a Job, id: &str) -> Result<&'a Area> {
 pub(super) fn check(j: &Journal, job: &Job) -> Result<()> {
     let started = started(j, job)?;
     for (id, source) in moves(job) {
-        check_area(job, area(job, id)?, source, started.areas.get(id))?;
+        let a = area(job, id)?;
+        if job.degraded_repair() {
+            // The original disk was already gone. The destination of this
+            // repair was never published, so it cannot be a source of data.
+            let v = activation::probe(&job.pool, &job.layout, a)?;
+            require(
+                v.status.readable && v.bindings == a.devices,
+                "no verified surviving copy",
+            )?;
+        } else {
+            check_area(job, a, source, started.areas.get(id))?;
+        }
     }
     Ok(())
 }
@@ -204,21 +220,29 @@ pub(super) fn try_out(j: &Journal, job: &Job) -> Result<()> {
     check(j, job)?;
     for (id, source) in moves(job) {
         let a = area(job, id)?;
-        let lv = lv_path(&job.pool, member(job, source)?, id);
-        let old = overlay::snapshot(&lv)?;
-        if topology::signature(&old.path(), id)?.is_none() {
-            require(
-                topology::restore_signature(&old.path(), id, &a.devices[source])?,
-                "the old disk can't be opened",
-            )?;
-        }
-        command("btrfs", &["device", "scan", "--forget", &lv])?;
+        let old = if job.degraded_repair() {
+            None
+        } else {
+            let lv = lv_path(&job.pool, member(job, source)?, id);
+            let old = overlay::snapshot(&lv)?;
+            if topology::signature(&old.path(), id)?.is_none() {
+                require(
+                    topology::restore_signature(&old.path(), id, &a.devices[source])?,
+                    "the old disk can't be opened",
+                )?;
+            }
+            command("btrfs", &["device", "scan", "--forget", &lv])?;
+            Some(old)
+        };
         let dir = format!("/run/enzimos-server/go-back-{}", nonce()?);
         let paths = a
             .legs
             .iter()
+            .filter(|leg| !job.layout.lost(leg))
             .map(|leg| {
-                if leg == source {
+                if let Some(old) = &old
+                    && leg == source
+                {
                     Ok(old.path())
                 } else {
                     Ok(lv_path(&job.pool, member(job, leg)?, id))
@@ -235,7 +259,7 @@ pub(super) fn try_out(j: &Journal, job: &Job) -> Result<()> {
         });
         let _ = std::fs::remove_dir(&dir);
         drop(old);
-        for leg in &a.legs {
+        for leg in a.legs.iter().filter(|leg| !job.layout.lost(leg)) {
             let lv = lv_path(&job.pool, member(job, leg)?, id);
             command("blockdev", &["--setrw", &lv])?;
         }
@@ -251,6 +275,21 @@ pub(super) fn reopen(j: &Journal, job: &Job, id: &str, source: &str) -> Result<(
     let root = super::linux::area_path(job, id)?;
     if mounted(&root, id, 5)? {
         command("umount", &[&root])?;
+    }
+    if job.layout.retired.iter().any(|m| m.records_guid == source) {
+        let v = activation::probe(&job.pool, &job.layout, a)?;
+        require(
+            v.status.readable && v.bindings == a.devices,
+            "survivors changed",
+        )?;
+        activation::mount_point(&root)?;
+        topology::forget_replace(&v, &root)?;
+        v.mount("ro,degraded,nodev,nosuid,noexec,subvolid=5", &root)?;
+        require(
+            topology::matching(job, a, &root)?,
+            "surviving device map changed",
+        )?;
+        return damage::drop_copies(j, &job.pool, id);
     }
     let lv = lv_path(&job.pool, member(job, source)?, id);
     let recorded = &a.devices[source];
@@ -335,7 +374,8 @@ impl Job {
         }
         self.replaced_by().is_some_and(|(source, target)| {
             lost.collect::<Vec<_>>() == [target]
-                && self.layout.members.iter().any(|m| m.records_guid == source)
+                && (self.layout.members.iter().any(|m| m.records_guid == source)
+                    || self.degraded_repair() && !topology::member_in_use(&self.layout, target))
         })
     }
 

@@ -699,12 +699,12 @@ impl Provider for Linux {
         })
     }
 
-    fn apply(&mut self, store: &Store, j: &Job, step: &Step) -> Result<()> {
+    fn apply(&mut self, store: &mut Store, j: &Job, step: &Step) -> Result<()> {
         match step {
             Step::Reassign { .. } => {
                 super::audit::reassign(j, step, true)?;
             }
-            Step::Reconfigure { .. } => super::topology::apply(&store.journal, j, step)?,
+            Step::Reconfigure { .. } => super::topology::apply(store, j, step)?,
 
             Step::Extend { .. } | Step::Resize { .. } => {
                 super::growth::run(j, step, true)?;
@@ -721,13 +721,7 @@ impl Provider for Linux {
                 };
                 let member = |devid| super::topology::member_with(j, area, devid);
                 if j.moving().contains(area) {
-                    let read = super::damage::read_after_change(
-                        &store.journal,
-                        &j.id,
-                        &home,
-                        &paths,
-                        member,
-                    );
+                    let read = super::damage::read_after_change(store, j, &home, &paths, member);
                     if j.goes_back().is_some() {
                         // There is no other disk to copy a damaged file from.
                         super::pool_check::keep_problem(&store.journal, &home, read)?;

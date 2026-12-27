@@ -6194,3 +6194,7 @@ setup-update-install = インストールして再起動（約1分）
 setup-update-later = 後で
 setup-update-failed = 最新版を取得できませんでした。「設定」から更新できます。
 setup-update-starting = サーバーの起動を待っています…
+smart-replace-close = 先に開いているファイルを保存してください。ディスクのコピーと確認の間、以下のフォルダは閉じられ、完了後に同じアクセス権で再び開きます。他のフォルダは引き続き使えます。
+smart-replace-time = 使用量とディスク速度から見た所要時間は約 { $time } です。
+smart-replace-growth = コピーと確認が終わるまで、次のフォルダの容量は増やせません。各行のフォルダが共有する現在の空き容量は次のとおりです。
+smart-replace-vms = 先に次の仮想マシンを停止してください: { $names }。

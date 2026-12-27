@@ -6194,3 +6194,7 @@ setup-update-install = Pasang dan mulai ulang (sekitar satu menit)
 setup-update-later = Nanti
 setup-update-failed = Versi terbaru tidak dapat diambil. Pembaruan ada di Pengaturan.
 setup-update-starting = Menunggu server selesai dimulai…
+smart-replace-close = Simpan berkas yang terbuka dahulu. Folder berikut ditutup saat disk disalin dan diperiksa, lalu dibuka kembali dengan akses yang sama. Folder lain tetap terbuka.
+smart-replace-time = Perkiraan berdasarkan ruang terpakai dan kecepatan disk sekitar { $time }.
+smart-replace-growth = Folder ini tidak bisa mendapat ruang tambahan sampai penyalinan dan pemeriksaan selesai. Ruang kosong saat ini dipakai bersama oleh folder di setiap baris:
+smart-replace-vms = Hentikan mesin virtual ini dahulu: { $names }.

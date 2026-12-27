@@ -214,7 +214,14 @@ pub(super) fn pool_repairing(pool: &str) -> bool {
 
 /// Owned by an operation that lets people go on saving in other folders.
 pub(super) fn pool_shared(pool: &str) -> bool {
-    pool_checking(pool) || disk_move::running(pool)
+    pool_checking(pool) || disk_move::running(pool) || replacing(pool)
+}
+
+pub(super) const REPLACING: &str = "smart-native-replace";
+pub(super) fn replacing(pool: &str) -> bool {
+    pool_owners()
+        .lock()
+        .is_ok_and(|map| map.get(pool).is_some_and(|(owner, _)| owner == REPLACING))
 }
 
 pub(super) const POOL_BUSY: &str = "This pool is busy right now. Try again in a minute.";

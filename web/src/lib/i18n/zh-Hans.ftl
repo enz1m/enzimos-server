@@ -6191,3 +6191,7 @@ setup-update-install = 安装并重启（约一分钟）
 setup-update-later = 稍后
 setup-update-failed = 未能获取最新版本。可在设置中更新。
 setup-update-starting = 正在等待服务器启动完成…
+smart-replace-close = 请先保存打开的文件。复制和检查磁盘期间，下列文件夹将关闭，完成后会按原来的权限重新开放。其他文件夹仍可使用。
+smart-replace-time = 根据已用空间和磁盘速度估算，约需 { $time }。
+smart-replace-growth = 复制和检查完成前，以下文件夹无法扩容。每行的文件夹共享所示的当前可用空间：
+smart-replace-vms = 请先停止这些虚拟机：{ $names }。

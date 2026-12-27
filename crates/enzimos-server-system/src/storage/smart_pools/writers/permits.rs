@@ -1379,6 +1379,7 @@ impl Cohort {
         let small =
             budget::checked_assess(store, pool, &layout, &self.area, smallest, preferred, &none)?;
         if let Capacity::Grow(delta) = small {
+            super::allow_resize(store, pool)?;
             layout = self.extend(store, &layout, delta, &none)?;
         }
         let path = super::home_mount_path(pool, &layout, &self.area)?;

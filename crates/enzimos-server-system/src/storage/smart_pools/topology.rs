@@ -10,6 +10,123 @@ use enzimos_server_protocol::{SmartArea, SmartOperation, SmartOperation::*, Smar
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+// Queue only the jobs found during startup. A failed operation must not
+// retry by itself indefinitely or replace a later decision by the owner.
+static INTERRUPTED: std::sync::Mutex<std::collections::BTreeMap<String, String>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+pub(super) fn interrupted(j: &Job) {
+    if j.native_replacement() {
+        INTERRUPTED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(j.pool.clone(), j.id.clone());
+        activation::resume_later();
+    }
+}
+
+fn defer(pool: String, id: String) {
+    INTERRUPTED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(pool)
+        .or_insert(id);
+    activation::resume_later();
+}
+
+pub(super) fn resume_replacements(mount: &super::IntentMount) {
+    let pending = std::mem::take(&mut *INTERRUPTED.lock().unwrap_or_else(|e| e.into_inner()));
+    for (pool, id) in pending {
+        let task = (mount.clone(), pool.clone(), id.clone());
+        if std::thread::Builder::new()
+            .name("disk-replacement".into())
+            .spawn(move || resume_one(task.0, task.1, task.2))
+            .is_err()
+        {
+            defer(pool, id);
+        }
+    }
+}
+
+fn resume_one(mount: super::IntentMount, pool: String, id: String) {
+    if !crate::update::automation_ready() || super::pool_busy(&pool) {
+        return defer(pool, id);
+    }
+    let Ok(mut s) = Store::open_wait(mount.clone(), std::time::Duration::from_secs(10)) else {
+        return defer(pool, id);
+    };
+    if super::pool_busy(&pool) || s.check_pool_admitted(&pool).is_err() {
+        return defer(pool, id);
+    }
+    let j = match s.pending_job(&pool) {
+        Ok(Some(j)) if j.id == id && j.native_replacement() => j,
+        Ok(_) => return,
+        Err(_) => return defer(pool, id),
+    };
+    match (
+        s.stopped_action(&j),
+        super::parity::rebuild::unsaved_in(&s.journal, &pool, &j.moving()),
+    ) {
+        (Ok("resume"), Ok(false)) => {}
+        (Err(_), _) | (_, Err(_)) => return defer(pool, id),
+        _ => return,
+    }
+    if let Err(e) = s.resume_linux(&pool) {
+        tracing::warn!(pool,%e,"could not finish the interrupted disk replacement");
+    } else if let Err(e) = s.activate_at_start(&pool) {
+        tracing::warn!(pool,%e,"could not reopen the repaired pool");
+    }
+    drop(s);
+    super::readiness::refresh_soon(&mount);
+}
+
+/// Estimate the copy and subsequent scrub. Prefer measured sequential rates.
+/// For uncalibrated disks use conservative rates for the actual media class.
+pub(super) fn estimate(pool: &str, l: &Layout, source: &str, target: &str) -> Option<u64> {
+    let speeds = super::store::get_cached_disk_perf(pool);
+    let rate = |guid: &str| {
+        if let Some(p) = speeds.get(guid) {
+            return p.seq_read_mb_s.min(p.seq_write_mb_s).max(1);
+        }
+        let solid = l
+            .members
+            .iter()
+            .find(|m| m.records_guid == guid)
+            .and_then(|m| std::fs::canonicalize(&m.disk.by_id).ok())
+            .and_then(|p| {
+                std::fs::read_to_string(
+                    std::path::Path::new("/sys/block")
+                        .join(p.file_name()?)
+                        .join("queue/rotational"),
+                )
+                .ok()
+            })
+            .is_some_and(|s| s.trim() == "0");
+        if solid { 250 } else { 80 }
+    };
+    let mut seconds = 0u64;
+    for a in l
+        .areas
+        .iter()
+        .filter(|a| a.devices.contains_key(source) && !stays_closed(l, source, &a.fs_uuid))
+    {
+        let root = activation::path(pool, &a.fs_uuid);
+        let used =
+            super::telemetry::add_usage(Some(0), mounted(&root, &a.fs_uuid, 5).ok()?, &root)?;
+        let speed = a
+            .legs
+            .iter()
+            .filter(|id| l.members.iter().any(|m| m.records_guid == **id))
+            .map(|id| rate(id))
+            .fold(rate(target), u64::min);
+        seconds = seconds.saturating_add(
+            used.saturating_mul(2)
+                .div_ceil(speed.saturating_mul(1_000_000)),
+        );
+    }
+    Some(seconds.div_ceil(60).max(1))
+}
+
 pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation, Vec<Step>)> {
     let source = p["member"]
         .as_str()
@@ -579,6 +696,46 @@ fn missing_ids(j: &Job, a: &Area) -> BTreeSet<u64> {
         .map(|id| a.devices[id].devid)
         .collect()
 }
+/// Check a bystander's surviving copies against the reviewed record. A
+/// switch that already completed has the same devid on a different volume.
+pub(super) fn check_survivors(j: &Job, layout: &Layout, lost: &str) -> Result<()> {
+    for a in layout.areas.iter().filter(|a| a.devices.contains_key(lost)) {
+        let map = survivor_map(j, a, lost, |target, devid| {
+            target_state(j, &a.fs_uuid, target, devid)
+        })?;
+        let verified = activation::probe(&j.pool, layout, &map)?;
+        require(
+            verified.status.readable && verified.bindings == map.devices,
+            "The remaining disks don't have a verified copy of every file.",
+        )?;
+    }
+    Ok(())
+}
+
+fn survivor_map(
+    j: &Job,
+    a: &Area,
+    lost: &str,
+    observe: impl FnOnce(&str, u64) -> Result<Target>,
+) -> Result<Area> {
+    let mut map = a.clone();
+    if let Some((source, target)) = j.replaced_by()
+        && let Some(old) = a.devices.get(source)
+        && let Target::Done(found) = observe(target, old.devid)?
+    {
+        map = projected(a, source, Some(target))?;
+        map.devices
+            .get_mut(target)
+            .ok_or_else(|| invalid("missing target"))?
+            .uuid = found.uuid;
+    }
+    require(
+        map.preset != SmartPreset::Fast || !map.devices.contains_key(lost),
+        "The replacement disk does not have a complete copy yet.",
+    )?;
+    Ok(map)
+}
+
 fn outcome(j: &Job, a: &Area, source: &str, target: Option<&str>) -> Result<Option<Area>> {
     let mut next = projected(a, source, target)?;
     let dir = area_path(j, &a.fs_uuid)?;
@@ -617,6 +774,17 @@ pub(super) fn scrub_paths(j: &Job, id: &str) -> Result<Vec<String>> {
                 .legs
                 .iter()
                 .filter(|m| !missing.contains(&after.devices[*m].devid))
+                .map(|m| Ok(activation::lv_path(&j.pool, member(j, m)?, id)))
+                .collect();
+        }
+    }
+    if j.goes_back().is_some() {
+        let a = area(j, id)?;
+        if !missing_ids(j, a).is_empty() {
+            return a
+                .legs
+                .iter()
+                .filter(|m| !j.layout.lost(m))
                 .map(|m| Ok(activation::lv_path(&j.pool, member(j, m)?, id)))
                 .collect();
         }
@@ -712,7 +880,8 @@ pub(super) fn verify_stop(j: &Job, cursor: usize) -> Result<()> {
         "original profile unavailable",
     )
 }
-pub(super) fn apply(journal: &super::journal::Journal, j: &Job, step: &Step) -> Result<()> {
+pub(super) fn apply(store: &mut Store, j: &Job, step: &Step) -> Result<()> {
+    let journal = &store.journal;
     let Step::Reconfigure {
         area: id,
         source,
@@ -737,7 +906,11 @@ pub(super) fn apply(journal: &super::journal::Journal, j: &Job, step: &Step) -> 
             let legs = activation::probe(&j.pool, &j.layout, a)?;
             command("umount", &[&root])?;
             drop_copy(j, id, t, devid, &legs, &root)?;
-            let degraded = if missing { ",degraded" } else { "" };
+            let degraded = if !missing_ids(j, a).is_empty() {
+                ",degraded"
+            } else {
+                ""
+            };
             legs.mount(
                 &format!("rw{degraded},nodev,nosuid,noexec,subvolid=5"),
                 &root,
@@ -810,7 +983,7 @@ pub(super) fn apply(journal: &super::journal::Journal, j: &Job, step: &Step) -> 
             if !missing {
                 super::go_back::note_start(journal, j, a, &root)?;
             }
-            super::damage::copy_to(journal, &j.pool, id, t, || {
+            super::damage::copy_to(store, j, id, t, || {
                 super::failpoint("repair")?;
                 command("btrfs", &["replace", "start", "-B", &devid, &lv, &root]).map(drop)
             })?;
@@ -888,13 +1061,72 @@ fn close_source(j: &Job) {
     }
 }
 impl Store {
+    /// Only the copy and the read-back may run without Store. Do not mark
+    /// either complete if the job or its source revision changed meanwhile.
+    pub(super) fn during_replacement<T>(
+        &mut self,
+        job: &Job,
+        work: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        if !job.native_replacement() {
+            return work();
+        }
+        require(super::replacing(&job.pool), "replacement lease missing")?;
+        let done = self.unlocked(|_| work())?;
+        let history = self.history(&job.pool)?;
+        require(
+            history.settled()
+                && !history.destroyed
+                && history.tip() == job.base.as_ref()
+                && self.pending_job(&job.pool)?.as_ref() == Some(job),
+            "disk replacement changed",
+        )?;
+        self.check_loss(&job.pool)?;
+        Ok(done)
+    }
+
     pub(super) fn run_topology(
         &mut self,
         j: &Job,
         provider: &mut (impl Provider + Send),
     ) -> Result<()> {
+        let replacing = j.native_replacement();
+        let lease = replacing
+            .then(|| super::acquire_pool_lease(&j.pool, super::REPLACING))
+            .transpose()?;
+        if let Err(error) = self.move_areas(j, provider) {
+            // A stopped replacement needs an offline decision after loss.
+            // Drain the surviving mounts only once the copy has stopped.
+            // Loss notification can already be withdrawing Samba shares.
+            // Let it reacquire Store before taking the same per-pool guard.
+            if replacing && super::access::Changing::active(&j.pool) {
+                self.unlocked(|_| {
+                    for _ in 0..300 {
+                        if !super::access::Changing::active(&j.pool) {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    Ok(())
+                })?;
+            }
+            if replacing && self.pending_job(&j.pool)?.as_ref() == Some(j) {
+                self.release_after_loss(&j.pool, &j.layout)?;
+            }
+            return Err(error);
+        }
+        if lease.is_some()
+            && let Some(base) = &j.base
+            && !super::writers::cohort::Cohort::lookup_all(&j.pool).is_empty()
+        {
+            self.advance_live(base)?;
+        }
+        Ok(())
+    }
+
+    fn move_areas(&mut self, j: &Job, provider: &mut (impl Provider + Send)) -> Result<()> {
         let encrypted = j.layout.members.iter().any(|m| m.luks.is_some());
-        if !j.degraded_repair() && !encrypted {
+        if !j.degraded_repair() && !encrypted && !j.native_replacement() {
             self.relocate(j, provider).map_err(|e| explained(j, e))?;
             close_source(j);
             return Ok(());
@@ -904,20 +1136,27 @@ impl Store {
             matches!(self.reconcile(pool)?,super::Assembly::Fenced(ref id) if id==&j.id),
             "unverified repair",
         )?;
-        if encrypted && self.history(pool)?.tip() == j.base.as_ref() {
+        if self.history(pool)?.tip() == j.base.as_ref() {
             let base = j
                 .base
                 .as_ref()
                 .ok_or_else(|| invalid("missing relocation base"))?;
             super::jobs::verify_layout(base, &j.layout)?;
-            super::crypto::open_members(&self.journal, pool, &j.layout.members)?;
+            if encrypted {
+                super::crypto::open_members(&self.journal, pool, &j.layout.members)?;
+            }
         }
         let moving = j.moving();
         let ids = moving.iter().map(String::as_str).collect::<Vec<_>>();
         // A folder left mounted keeps the file system open, and btrfs then
         // refuses the half-copied disk.
-        super::readiness::stop_pool(pool)?;
+        if !super::replacing(pool) {
+            super::readiness::stop_pool(pool)?;
+        }
         for id in &ids {
+            if super::replacing(pool) {
+                self.close_home_folders(pool, id)?;
+            }
             super::readiness::detach_area_folders(&j.layout, id).map_err(|e| {
                 tracing::warn!(pool = %pool, area = %id, %e, "folder not detached");
                 crate::storage::Refusal(
@@ -929,7 +1168,13 @@ impl Store {
         let result = activation::isolated(pool, &ids, || self.relocate(j, provider));
         if result.is_ok() {
             close_source(j);
-            self.after_repair(pool)?;
+            if j.native_replacement() {
+                // Only the moving areas were unmounted. Keep unrelated
+                // read-only shares and their open files in place.
+                self.activate(pool, false)?;
+            } else {
+                self.after_repair(pool)?;
+            }
         } else if j.degraded_repair()
             && self.history(pool)?.tip() == j.base.as_ref()
             && let Err(e) = mount_maps(j, true)
@@ -1524,12 +1769,11 @@ mod parity_retirement_tests {
         );
     }
 
-    #[test]
-    fn member_in_use_blocks_retiring_parity_members_and_exact_pins() {
-        let m1 = super::super::tests::member(1);
-        let m2 = super::super::tests::member(2);
-        let m3 = super::super::tests::member(3);
-        let m4 = super::super::tests::member(4);
+    fn parity_layout() -> Layout {
+        let m1 = super::super::tests::member(11);
+        let m2 = super::super::tests::member(12);
+        let m3 = super::super::tests::member(13);
+        let m4 = super::super::tests::member(14);
         let parity_policy = LayoutPolicy {
             recipe: Recipe::Parity { p: 1 },
             scope: DiskScope::Exact {
@@ -1553,8 +1797,8 @@ mod parity_retirement_tests {
             journal_size: 8 << 20,
             verified: true,
         };
-        let m5 = super::super::tests::member(5);
-        let layout = Layout {
+        let m5 = super::super::tests::member(15);
+        Layout {
             local: Default::default(),
             writers_active: None,
             active_writer_homes: Default::default(),
@@ -1589,12 +1833,88 @@ mod parity_retirement_tests {
                 }],
             }],
             folders: vec![],
+        }
+    }
+
+    #[test]
+    fn replacement_follows_only_surviving_copies() {
+        let (_, _, pool, mut layout, _, _) = super::super::tests::setup();
+        let source = layout.areas[0].legs[0].clone();
+        let peer = layout.areas[0].legs[1].clone();
+        let spare = super::super::tests::member(6);
+        let target = spare.records_guid.clone();
+        layout.members.push(spare);
+        let other = parity_layout();
+        let parity = other.members[2].records_guid.clone();
+        layout.members.extend(other.members);
+        layout.parity_sets = other.parity_sets;
+        let params = serde_json::json!({"member":source,"target":target,"confirm":layout.members[0].disk.serial});
+        let (operation, steps) = plan(&layout, &params, "smart-pool-disk-replace").unwrap();
+        let mut j = Job {
+            id: "copy".into(),
+            pool,
+            base: None,
+            layout,
+            operation,
+            plan_digest: String::new(),
+            steps,
+        };
+        assert!(j.outlives([parity.as_str()].into_iter()));
+        use super::super::{
+            policy::CacheMode,
+            ssd_tier::{CacheOwnership, tests::sample_record},
+        };
+        let mut cache = sample_record(
+            CacheMode::WriteThrough,
+            CacheOwnership::Attached {
+                mode: CacheMode::WriteThrough,
+                attachment_generation: 1,
+                exclusively_writethrough: true,
+            },
+        );
+        cache.home_id = j.layout.parity_sets[0].home_id.clone();
+        let ssd = super::super::tests::member(14).records_guid;
+        cache.cache_members = BTreeSet::from([ssd.clone()]);
+        j.layout.cache_attachments.push(cache);
+        assert!(j.outlives([parity.as_str()].into_iter()));
+        assert!(!j.outlives([ssd.as_str()].into_iter()));
+        j.layout.cache_attachments[0].mode = CacheMode::WriteBack;
+        assert!(!j.outlives([parity.as_str()].into_iter()));
+        j.layout.cache_attachments.clear();
+        assert!(j.outlives([peer.as_str()].into_iter()));
+        let mut a = j.layout.areas[0].clone();
+        assert!(survivor_map(&j, &a, &peer, |_, _| Ok(Target::Copying)).is_ok());
+        j.layout.retired.push(j.layout.members.remove(1));
+        assert!(super::super::go_back::evidence_legs(&j, &a).eq([&source]));
+        a.legs.retain(|m| m != &peer);
+        a.devices.remove(&peer);
+        a.preset = SmartPreset::Fast;
+        j.layout.areas[0] = a.clone();
+
+        assert!(j.outlives([source.as_str()].into_iter()));
+        assert!(survivor_map(&j, &a, &source, |_, _| Ok(Target::Copying)).is_err());
+        let next = survivor_map(&j, &a, &source, |_, devid| {
+            Ok(Target::Done(activation::Super {
+                devid,
+                uuid: "new".into(),
+                generation: 1,
+            }))
+        })
+        .unwrap();
+        assert_eq!(next.legs, [target]);
+    }
+
+    #[test]
+    fn member_in_use_blocks_retiring_parity_members_and_exact_pins() {
+        let layout = parity_layout();
+        let [m1, _, _, m4, m5] = layout.members.as_slice() else {
+            unreachable!()
         };
         assert!(member_in_use(&layout, &m1.records_guid));
         assert!(!member_in_use(&layout, &m4.records_guid));
         let home = &layout.parity_sets[0].home_id;
         assert!(super::super::ssd_tier::check_cacheable(&layout, home).is_err());
-        for (m, allowed) in [(&m1, false), (&m4, true), (&m5, false)] {
+        for (m, allowed) in [(m1, false), (m4, true), (m5, false)] {
             let params = serde_json::json!({"member": m.records_guid, "confirm": m.disk.serial});
             assert_eq!(
                 plan(&layout, &params, "smart-pool-disk-remove").is_ok(),

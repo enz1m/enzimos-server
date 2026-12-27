@@ -1555,6 +1555,18 @@ impl Store {
         self.release_all(pool, &layout, &homes)
     }
 
+    /// A pending job requires offline adjudication, including stale mappings.
+    pub(super) fn release_after_loss(&mut self, pool: &str, layout: &Layout) -> Result<()> {
+        let gone = self.members_gone(pool)?;
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let mut layout = layout.clone();
+        layout.local.missing.extend(gone);
+        let homes = layout.homes().collect::<Vec<_>>();
+        self.release_all(pool, &layout, &homes)
+    }
+
     /// Nobody saves in these homes from the first step on. Those in the others
     /// need not wait for Samba.
     fn release_all(&mut self, pool: &str, layout: &Layout, homes: &[&str]) -> Result<()> {
@@ -2071,6 +2083,9 @@ impl Store {
         owner: bool,
     ) -> Result<Revision> {
         if let Some(job) = self.pending_job(pool)? {
+            if job.native_replacement() {
+                super::expand::confirmed()?;
+            }
             let keep = |id| layout.members.iter().any(|m| m.records_guid == id);
             let members = job.layout.members.iter().map(|m| m.records_guid.as_str());
             let lost: Vec<_> = members.filter(|id| !keep(*id)).collect();
@@ -2081,6 +2096,21 @@ impl Store {
         // Disks that were all gone are not in use yet.
         for m in &layout.members {
             open_volumes(&self.journal, pool, m, None)?;
+        }
+        if let Some(job) = self.pending_job(pool)?
+            && job.native_replacement()
+            && let Some((_, target)) = job.replaced_by()
+        {
+            for m in job
+                .layout
+                .members
+                .iter()
+                .filter(|m| !layout.members.contains(m))
+            {
+                if m.records_guid != target {
+                    super::topology::check_survivors(&job, layout, &m.records_guid)?;
+                }
+            }
         }
         if let Some(head) = self.history(pool)?.head {
             let gone = head.required.iter().filter(|m| !layout.members.contains(m));

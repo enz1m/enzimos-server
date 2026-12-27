@@ -407,6 +407,21 @@ pub fn capacity(available: u64, required: u64, preferred: u64, extendable: [u64;
     capacity_for_legs(available, required, preferred, &extendable)
 }
 
+// A second job cannot publish a larger home under the replacement's base.
+// Return the normal temporary hold before draining permits or fencing writers.
+fn allow_resize(s: &Store, pool: &str) -> Result<()> {
+    if super::replacing(pool)
+        || s.pending_job(pool)?
+            .is_some_and(|job| job.native_replacement())
+    {
+        return Err(crate::operation::Refusal(
+            super::parity::PENDING,
+            "This folder can grow again after the disk replacement finishes.".into(),
+        ));
+    }
+    super::expand::allow_resize(s, pool)
+}
+
 impl Store {
     /// Called only after draining mutations. The caller must measure a fresh
     /// budget after this returns and reauthorize against the new generation.
@@ -480,7 +495,7 @@ impl Store {
             });
             (job, delta.ok_or_else(|| invalid("missing growth target"))?)
         } else {
-            super::expand::allow_resize(self, pool)?;
+            allow_resize(self, pool)?;
             // The disks can't grow before this is gone.
             super::compact::forget_interrupted(&activation::path(pool, area), area)?;
             let steps = growth::exact_steps(pool, l, a, delta, held_extents)?;
@@ -1228,6 +1243,9 @@ impl Store {
         }
         // Starting over would withdraw storage from under its owner.
         require(!super::pool_busy_for_others(pool), super::POOL_BUSY)?;
+        if let Some(job) = self.pending_job(pool)? {
+            super::topology::interrupted(&job);
+        }
         let result = self.recover_writers(pool);
         note_opened(&(pool.to_owned(), String::new()), &result);
         if result.is_err() {

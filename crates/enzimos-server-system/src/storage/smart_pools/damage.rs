@@ -527,13 +527,14 @@ pub(super) fn note_before_change(
 /// Runs the copy to a new disk. It stays on record unless every block was read
 /// from some disk. The disk that leaves takes its error counts along.
 pub(super) fn copy_to(
-    j: &Journal,
-    pool: &str,
+    store: &mut super::Store,
+    job: &super::jobs::Job,
     area: &str,
     target: &str,
     copy: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    let note = |open: bool| -> Result<()> {
+    let pool = &job.pool;
+    let note = |j: &Journal, open: bool| -> Result<()> {
         let mut all: BTreeMap<String, BeforeChange> = saved(j, &before_change_path(pool))?;
         let before = all
             .get_mut(area)
@@ -545,9 +546,10 @@ pub(super) fn copy_to(
         }
         j.replace(&before_change_path(pool), &all)
     };
-    note(true)?;
-    if all_read(copy)? {
-        note(false)?;
+    note(&store.journal, true)?;
+    let read = store.during_replacement(job, || all_read(copy))?;
+    if read {
+        note(&store.journal, false)?;
     }
     Ok(())
 }
@@ -782,13 +784,15 @@ pub(super) fn read_clean(
 /// about files without checksums. Their check goes on waiting and names them.
 /// They are also named when a block could not be read during the change.
 pub(super) fn read_after_change(
-    j: &Journal,
-    job: &str,
+    store: &mut super::Store,
+    job: &super::jobs::Job,
     home: &Home,
     paths: &[String],
     member: impl Fn(u64) -> Option<String>,
 ) -> Result<()> {
-    let counts = read_all(home, paths)?;
+    let counts = store.during_replacement(job, || read_all(home, paths))?;
+    let job = &job.id[..];
+    let j = &store.journal;
     if !home.unchecked(j, &counts)?.is_empty() {
         return Ok(());
     }

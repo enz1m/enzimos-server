@@ -789,7 +789,7 @@ impl jobs::Provider for FakeProvider {
             jobs::Observation::Before
         })
     }
-    fn apply(&mut self, _: &Store, _: &jobs::Job, step: &jobs::Step) -> Result<()> {
+    fn apply(&mut self, _: &mut Store, _: &jobs::Job, step: &jobs::Step) -> Result<()> {
         self.done.push(step.clone());
         require(!self.interrupt, "cut after side effect")
     }
@@ -1893,4 +1893,40 @@ fn an_empty_access_decision_supersedes_an_earlier_withdrawal() {
     assert_eq!(store.access_revision(&folder).unwrap(), withdrawn);
     clear(&mut store, &folder);
     assert!(store.access_revision(&folder).unwrap() > withdrawn);
+}
+
+#[test]
+fn replacing_a_disk_keeps_only_the_other_homes_existing_writers() {
+    let (_dir, mut store, pool, mut layout, disks, _files) = setup();
+    let base = create(&mut store, &pool, &layout, &disks).unwrap();
+    let source = layout.members[0].records_guid.clone();
+    let target = member(3);
+    let moving = layout.areas[0].fs_uuid.clone();
+    let mut sibling = layout.areas[0].clone();
+    sibling.fs_uuid = "20000000-0000-0000-0000-000000000002".into();
+    sibling.legs.remove(0);
+    sibling.devices.remove(&source);
+    sibling.preset = SmartPreset::Fast;
+    let other = sibling.fs_uuid.clone();
+    layout.areas.push(sibling);
+    layout.members.push(target.clone());
+    layout.set_writer_home(other.clone(), nonce().unwrap());
+    let params = serde_json::json!({"member":source,"target":target.records_guid,"confirm":layout.members[0].disk.serial});
+    let (operation, steps) = topology::plan(&layout, &params, "smart-pool-disk-replace").unwrap();
+    let job = jobs::Job {
+        id: nonce().unwrap(),
+        pool,
+        base: Some(base.clone()),
+        layout,
+        operation,
+        plan_digest: digest(b"replace"),
+        steps,
+    };
+    assert_eq!(
+        job.moving(),
+        std::collections::BTreeSet::from([moving.clone()])
+    );
+    assert!(job.permits_sibling(Some(&base), &other));
+    assert!(!job.permits_sibling(Some(&base), &moving));
+    assert!(!job.permits_sibling(None, &other));
 }

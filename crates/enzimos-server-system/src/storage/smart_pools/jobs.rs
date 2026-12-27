@@ -128,7 +128,7 @@ pub enum Observation {
 
 pub trait Provider {
     fn observe(&mut self, job: &Job, step: &Step) -> Result<Observation>;
-    fn apply(&mut self, store: &Store, job: &Job, step: &Step) -> Result<()>;
+    fn apply(&mut self, store: &mut Store, job: &Job, step: &Step) -> Result<()>;
     fn persist(&mut self, _: &Job, _: &Step) -> Result<()> {
         Ok(())
     }
@@ -183,6 +183,30 @@ impl Job {
                 | SmartOperation::SmartFolderSnapshot
         )
     }
+    pub(super) fn native_replacement(&self) -> bool {
+        self.operation == SmartOperation::SmartPoolDiskReplace
+            && self.goes_back().is_none()
+            && self.steps.iter().any(|s| {
+                matches!(
+                    s,
+                    Step::Reconfigure {
+                        target: Some(_),
+                        ..
+                    }
+                )
+            })
+    }
+
+    /// Only the exact layout with which the copy started can still authorize
+    /// existing writers. Opening another home or changing its size stays fenced.
+    pub(super) fn permits_sibling(&self, head: Option<&Revision>, area: &str) -> bool {
+        self.native_replacement()
+            && self.base.is_some()
+            && self.base.as_ref() == head
+            && self.layout.writer_epoch_for(area).is_some()
+            && !self.moving().contains(area)
+    }
+
     /// The areas a relocation changes. Empty for any other job.
     pub(super) fn moving(&self) -> std::collections::BTreeSet<String> {
         if let Some((areas, _)) = self.goes_back() {
@@ -196,6 +220,25 @@ impl Job {
             })
             .collect()
     }
+    pub(super) fn cache_blocks_loss(&self, lost: &str) -> bool {
+        self.layout.homes().any(|home| {
+            self.layout.home_uses(home, |m| m == lost)
+                && self.layout.caches(home).any(|c| {
+                    !self
+                        .layout
+                        .parity_sets
+                        .iter()
+                        .any(|p| p.fs_uuid == home && p.has_member(lost))
+                        || c.mode != super::policy::CacheMode::WriteThrough
+                        || !c.exclusively_write_through()
+                        || c.cache_members.is_empty()
+                        || c.cache_members.iter().any(|id| {
+                            id == lost || !self.layout.members.iter().any(|m| m.records_guid == *id)
+                        })
+                })
+        })
+    }
+
     /// A replacement goes on without its source: the other copies are read
     /// instead. An area without copies needs the source until its copy ends.
     pub(super) fn outlives<'a>(&self, mut lost: impl Iterator<Item = &'a str> + Clone) -> bool {
@@ -206,6 +249,23 @@ impl Job {
             Step::Reconfigure { source, .. } => Some(source.as_str()),
             _ => None,
         });
+        // Eligibility only. Decide checks the actual native map, Parity
+        // sessions and surviving Fast mirror side before changing membership.
+        if self.native_replacement()
+            && let Some((source, target)) = self.replaced_by()
+            && let [other] = lost.clone().collect::<Vec<_>>().as_slice()
+            && *other != target
+        {
+            return !self.cache_blocks_loss(other)
+                && self.layout.homes().all(|home| {
+                    !self.layout.home_uses(home, |m| m == *other)
+                        || ((*other == source && self.moving().contains(home))
+                            || self.layout.home_complete(home, |m| {
+                                m == *other
+                                    || self.layout.retired.iter().any(|r| r.records_guid == m)
+                            }))
+                });
+        }
         self.recoverable()
             || self.operation == SmartOperation::SmartPoolDiskReplace
                 && lost.all(|id| Some(id) == source)
@@ -531,6 +591,9 @@ impl Store {
                 head.required == j.layout.members,
                 "unexpected membership change",
             );
+        }
+        if j.native_replacement() {
+            super::expand::confirmed()?;
         }
         let mut log = self.job_log(pool)?;
         self.record_job(

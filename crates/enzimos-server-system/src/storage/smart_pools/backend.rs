@@ -493,6 +493,7 @@ impl Operation {
             return super::adoption::review(s, &self.state, params);
         }
         let id = pool(params)?;
+        require(!super::replacing(id), super::POOL_BUSY)?;
         require(
             self.kind == "smart-pool-adjudicate" || !super::crypto::changing(&s.journal, id)?,
             "finish key rotation before changing this pool",
@@ -2510,6 +2511,7 @@ impl Operation {
                 | "smart-folder-accept-conversion"
                 | "smart-pool-area-create"
                 | "smart-pool-disk-add"
+                | "smart-pool-disk-replace"
                 | "smart-parity-expand"
                 | "smart-parity-set-create"
                 | "smart-unsafe-folder-create"
@@ -2702,6 +2704,7 @@ impl Operation {
         let mut reviewed = plan.clone();
         if let Some(fields) = reviewed.as_object_mut() {
             fields.remove("apps");
+            fields.remove("outage");
             fields.remove("damaged");
             fields.remove("caches");
         }
@@ -2743,8 +2746,45 @@ impl Operation {
         };
         let mut plan = &current;
         let closed;
-        // Repairs move the whole pool through a job that nobody may write during.
-        if matches!(
+        // Native replacement changes only the homes in the reviewed steps.
+        if self.kind == "smart-pool-disk-replace"
+            && plan["steps"]
+                .as_array()
+                .is_some_and(|steps| steps.iter().any(|s| s.get("Reconfigure").is_some()))
+        {
+            let _changing = super::access::Changing::begin(id)?;
+            let layout: super::Layout =
+                serde_json::from_value(plan["layout"].clone()).map_err(invalid)?;
+            let steps: Vec<super::jobs::Step> =
+                serde_json::from_value(plan["steps"].clone()).map_err(invalid)?;
+            for step in &steps {
+                if let super::jobs::Step::Reconfigure { area, .. } = step {
+                    super::readiness::require_closed(id, &layout, Some(area))?;
+                    require(
+                        !super::writers::cohort::Cohort::lookup_home(id, area)
+                            .is_some_and(|c| c.hosts_workloads()),
+                        WRITERS_ACTIVE_REFUSAL,
+                    )?;
+                }
+            }
+            for step in &steps {
+                let super::jobs::Step::Reconfigure { area, .. } = step else {
+                    continue;
+                };
+                if let Some(c) = super::writers::cohort::Cohort::lookup_home(id, area) {
+                    require(!c.hosts_workloads(), WRITERS_ACTIVE_REFUSAL)?;
+                    require(
+                        c.close_admission()?,
+                        "Someone is still saving files. Wait a moment and try again.",
+                    )?;
+                    s.close_home_folders(id, area)?;
+                    c.retire_scope(&mut s, true)?;
+                }
+            }
+            closed = self.review(&s, params)?;
+            require(closed["steps"] == plan["steps"], "reviewed plan changed")?;
+            plan = &closed;
+        } else if matches!(
             self.kind,
             "smart-pool-disk-replace" | "smart-pool-disk-rejoin" | "smart-fast-discard"
         ) {
@@ -5979,7 +6019,32 @@ impl Operation {
             super::readiness::await_files(folder, std::time::Duration::ZERO)?;
         }
         if let Ok(layout) = serde_json::from_value(plan["layout"].clone()) {
-            let apps = self.apps(&layout, params);
+            let apps = if self.kind == "smart-pool-disk-replace"
+                && let Some(source) = params["member"].as_str()
+                && let Some(target) = params["target"].as_str()
+                && super::parity::rebuild::affected(&layout, source).is_empty()
+            {
+                let id = pool(params)?;
+                let (vms, apps) = super::workloads::on_disk(&self.state, id, &layout, source);
+                let minutes = super::topology::estimate(id, &layout, source, target);
+                let room = layout
+                    .homes()
+                    .filter_map(|home| {
+                        let names = layout.folder_names(home);
+                        if names.is_empty() || layout.home_uses(home, |m| m == source) {
+                            return None;
+                        }
+                        let path = super::writers::home_mount_path(id, &layout, home).ok()?;
+                        let open = super::linux::mounted(&path, home, 5).ok()?;
+                        let (_, free) = super::telemetry::fs_space(open, &path)?;
+                        Some(json!({"names":names,"free":free}))
+                    })
+                    .collect::<Vec<_>>();
+                plan["outage"] = json!({"minutes":minutes, "vms":vms, "room":room});
+                apps.into_iter().collect()
+            } else {
+                self.apps(&layout, params)
+            };
             if !apps.is_empty() {
                 plan["apps"] = json!(apps);
             }
@@ -8585,6 +8650,11 @@ fn guidance(v: &Value) -> Value {
             "Unlock it with its recovery key to use its folders.",
             "Nothing is changed.",
         ),
+        "inspect" if v["job"]["cacheBlocked"] == true => (
+            "A cache disk is missing or the server can’t verify that all changes reached the folder.",
+            reconnect.as_str(),
+            "Keep the cache and all pool disks connected.",
+        ),
         "inspect" if !absent.is_empty() => (
             "A disk went missing during a disk change.",
             reconnect.as_str(),
@@ -8816,8 +8886,14 @@ impl Query for Status {
                                 .map(|m| m.disk.serial.clone())
                                 .collect::<Vec<_>>()
                         );
+                        if action == "inspect"
+                            && j.native_replacement()
+                            && head.absent().any(|m| j.cache_blocks_loss(&m.records_guid))
+                        {
+                            value["job"]["cacheBlocked"] = json!(true);
+                        }
                         let lost = head.absent().map(|m| m.records_guid.as_str());
-                        if j.lost_target(lost) {
+                        if j.lost_target(lost) && !j.degraded_repair() {
                             value["job"]["goBack"] = json!(j.replaced_by().map(|(old, new)| {
                                 let disk = |id: &str| {
                                     let m = j.layout.members.iter().find(|m| m.records_guid == id);

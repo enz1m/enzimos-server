@@ -81,7 +81,7 @@ pub(in super::super) fn check_no_blocking_intent_jobs(
         "offline parity change in progress",
     )?;
     if super::super::parity::rebuild::pending(&store.journal, pool)?.is_some() {
-        let l = store.verified_layout(pool)?;
+        let l = store.layout_for_home(pool, Some(area))?;
         require(
             !super::super::parity::rebuild::blocks(&store.journal, pool, &l, area)?,
             "disk repair in progress",
@@ -524,7 +524,7 @@ impl Cohort {
     fn verify(&self, store: &Store) -> Result<Box<Layout>> {
         let pool = &self.revision.pool;
         check_no_blocking_intent_jobs(store, pool, &self.area)?;
-        let l = store.verified_layout(pool)?;
+        let l = store.layout_for_home(pool, Some(&self.area))?;
         super::super::jobs::verify_layout(&self.head()?, &l)?;
         store.check_home_loss(pool, &l, &self.area)?;
         require(
@@ -647,7 +647,8 @@ impl Cohort {
                     .recent()
                     .as_ref()
                     .and_then(|r| r.layout(&head, &self.area));
-                let layout = known.map_or_else(|| store.verified_layout(pool), Ok)?;
+                let layout =
+                    known.map_or_else(|| store.layout_for_home(pool, Some(&self.area)), Ok)?;
                 recent::sync(&super::home_mount_path(pool, &layout, &self.area)?)
                     .map_err(|e| crate::operation::Refusal(NOT_WRITTEN, e.1))?;
             }
@@ -732,6 +733,14 @@ impl Cohort {
     }
     /// Verifies only this home's replicas before clearing its durable epoch, leaving sibling cohorts intact.
     pub fn retire_home(self: &Arc<Self>, store: &mut Store) -> Result<()> {
+        self.retire_scope(store, false)
+    }
+
+    pub(in super::super) fn retire_scope(
+        self: &Arc<Self>,
+        store: &mut Store,
+        only_home: bool,
+    ) -> Result<()> {
         require(self.close_admission()?, "writer still executing")?;
         let pool = &self.revision.pool;
         require(
@@ -743,7 +752,7 @@ impl Cohort {
             return Ok(());
         }
         let has_siblings = Self::lookup_all(pool).len() > 1;
-        if has_siblings {
+        if only_home || has_siblings {
             let head = self.head()?;
             let observed = pool_loss_version(pool)?;
             let next = store.close_writer_home_epoch(&head, &self.area, observed)?;
@@ -1015,7 +1024,7 @@ impl Cohort {
             let mut decision = assess(charge)?;
             if let Capacity::Grow(delta) = decision {
                 // Defer before entering the part that fences on a failed resize.
-                super::super::expand::allow_resize(store, pool)?;
+                super::allow_resize(store, pool)?;
                 // A scheduled turn has no permit yet. All earlier completions
                 // have completed their VFS callbacks. No waiting under Store.
                 require(

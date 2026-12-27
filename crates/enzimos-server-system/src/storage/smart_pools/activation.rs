@@ -461,14 +461,18 @@ impl Store {
     /// A disk being pulled can fail its reads before the kernel removes it. Only
     /// then can the homes on the other disks be told apart.
     pub(super) fn verified_layout(&self, pool: &str) -> Result<Box<Layout>> {
+        self.layout_for_home(pool, None)
+    }
+
+    pub(super) fn layout_for_home(&self, pool: &str, home: Option<&str>) -> Result<Box<Layout>> {
         let start = std::time::Instant::now();
         loop {
-            let e = match self.read_layout(pool) {
+            let e = match self.read_layout(pool, home) {
                 Err(e) if !self.journal.rescue => e,
                 result => return result,
             };
             if self.member_gone(pool)? {
-                return self.read_layout(pool);
+                return self.read_layout(pool, home);
             }
             if e.0 != "storage-state-unavailable" || start.elapsed() > LEAVING {
                 return Err(e);
@@ -508,11 +512,15 @@ impl Store {
         })
     }
 
-    fn read_layout(&self, pool: &str) -> Result<Box<Layout>> {
+    fn read_layout(&self, pool: &str, home: Option<&str>) -> Result<Box<Layout>> {
         super::parity::session::answers(&self.journal, pool)?;
         let h = self.history(pool)?;
         require(
-            !h.destroyed && h.settled() && self.pending_job(pool)?.is_none(),
+            !h.destroyed
+                && h.settled()
+                && self.pending_job(pool)?.is_none_or(|job| {
+                    super::replacing(pool) && home.is_some_and(|a| job.permits_sibling(h.tip(), a))
+                }),
             "unsettled history",
         )?;
         if !self.journal.rescue {
@@ -2537,7 +2545,9 @@ pub(super) fn isolated(
     areas: &[&str],
     run: impl FnOnce() -> Result<()> + Send,
 ) -> Result<()> {
-    super::readiness::stop_pool(pool)?;
+    if !super::replacing(pool) {
+        super::readiness::stop_pool(pool)?;
+    }
     for id in areas {
         let dir = path(pool, id);
         protect(&dir, id)?;
@@ -2929,6 +2939,7 @@ pub fn resume_fast_mirrors(mount: super::IntentMount) {
     if !RESUME_FAST_MIRRORS.swap(false, std::sync::atomic::Ordering::AcqRel) {
         return;
     }
+    super::topology::resume_replacements(&mount);
     let creating = resume_pending_fast_mirror_jobs(mount.clone());
     let homes = super::create::resume(&mount);
     if resume_fast_mirror_replacements(&mount) | creating | homes {

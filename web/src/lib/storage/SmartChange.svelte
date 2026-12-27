@@ -878,6 +878,7 @@
         />{/if}
       {#if discard && !asksPassword}<TextField label={"Type “" + discard + "”"} bind:value={phrase} autocomplete="off" />{/if}
     {:else}
+      {@const outage = (planned.op.plan as { outage?: { minutes: number | null; vms: string[]; room?: { names: string; free: number }[] } }).outage}
       {@const summary = planned.summary}
       {@const q = planned.req.params}
       {#each (planned.op.plan as { caches?: { folders: string[]; alone: string }[] }).caches ?? [] as cache}
@@ -946,7 +947,7 @@
           Folders and shares below will go offline during relocation and checks. Moves may become irreversible once started. Keep
           the disk attached until removal is verified. Data may remain on the old disk.
         </p>{/if}
-        {#if i?.bindings.some((a) => a.legs.includes(source))}<p>{t("smart-repair-shares")}</p>{/if}
+        {#if !outage && i?.bindings.some((a) => a.legs.includes(source))}<p>{t("smart-repair-shares")}</p>{/if}
         {#if kind !== "remove" && repair?.offline?.length}<p class="warning">{t("smart-repair-offline", { folders: repair.offline.join(", ") })}</p>{/if}
         {#if single}<p>Only one copy remains. Another failure during rebuilding can lose these files.</p>{/if}
       {/if}
@@ -988,6 +989,19 @@
         </p>
         <p>{t("smart-people-closed")}</p>
         {#if f?.snapshots && previousVersions}<p>{t("smart-people-versions")}</p>{/if}
+      {/if}
+      {#if outage}
+        <p>{t("smart-replace-close")}</p>
+        {#if outage.minutes}
+          <p>{t("smart-replace-time", { time: outage.minutes >= 120 ? t("disk-hours-short", { count: Math.ceil(outage.minutes / 60) }) : t("uptime-minutes", { minutes: outage.minutes }) })}</p>
+        {/if}
+        {#if outage.room?.length}
+          <p>{t("smart-replace-growth")}</p>
+          {#each outage.room as home}
+            <p>{home.names} · {bytes(home.free)}</p>
+          {/each}
+        {/if}
+        {#if outage.vms.length}<p>{t("smart-replace-vms", { names: outage.vms.join(", ") })}</p>{/if}
       {/if}
       {#if summary.apps?.length && kind !== "snapshot"}<p>{t("smart-used-by-apps", { apps: summary.apps.join(", ") })}</p>{/if}
       {#if summary.vms?.length}<p class="danger">{t("plan-removes-vms", { vms: summary.vms.join(", ") })}</p>{/if}

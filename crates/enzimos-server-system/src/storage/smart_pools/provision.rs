@@ -1155,7 +1155,7 @@ impl Provider for Allocation<'_> {
             _ => Observation::Ambiguous,
         })
     }
-    fn apply(&mut self, store: &Store, j: &Job, step: &Step) -> Result<()> {
+    fn apply(&mut self, store: &mut Store, j: &Job, step: &Step) -> Result<()> {
         match step {
             Step::NewArea { area, legs } => {
                 ensure_area(&j.pool, &j.layout, area, legs, None, Some((store, &j.id)))?;
