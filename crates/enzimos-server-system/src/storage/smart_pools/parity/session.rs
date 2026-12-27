@@ -792,7 +792,7 @@ impl State {
         require(!lost_member(pool, set), "a disk of the set is gone")?;
         self.healthy(pool, set)?;
         if !self.in_use() {
-            match self.undisturbed(pool, set) {
+            match self.undisturbed(pool, set, LIVE_TIMEOUT) {
                 Err(e) if pending(&e) => (),
                 same => require(same?, "parity events changed")?,
             }
@@ -928,16 +928,22 @@ impl State {
     fn kept_count(&mut self, pool: &str, set: &ParitySet) -> Result<bool> {
         events(pool, set)?;
         span::all_extra_tier_events(pool, set)?;
-        self.undisturbed(pool, set)
+        self.undisturbed(pool, set, OPEN_TIMEOUT)
     }
 
     /// Whether nothing but saves happened to the set since it was last counted.
     /// Goes on from the counts it finds then. The record needs those only after
     /// a clean stop, which writes them.
-    fn undisturbed(&mut self, pool: &str, set: &ParitySet) -> Result<bool> {
+    fn undisturbed(&mut self, pool: &str, set: &ParitySet, timeout: Duration) -> Result<bool> {
         // md can move on between the headers of two disks.
         for wait in [50, 50, 0] {
-            let (base, tiers) = read_events(pool, set)?;
+            let (base, tiers) = match read_events(pool, set, timeout) {
+                Err(_) if wait != 0 => {
+                    std::thread::sleep(Duration::from_millis(wait));
+                    continue;
+                }
+                result => result?,
+            };
             let same = only_saves(complete(&set.members), &self.events, &base)
                 && tiers.len() == self.tier_events.len()
                 && set.extra_tiers.iter().all(|tier| {
@@ -1134,7 +1140,7 @@ pub(in super::super) fn unused_members(pool: &str, set: &ParitySet) -> BTreeMap<
 }
 
 /// Whether no block of the members, besides `except`, failed its checksum since
-/// the set was opened.
+/// the last successful check.
 fn clean(pool: &str, set: &ParitySet, except: &str) -> bool {
     set.groups().all(|(tier, members)| {
         let mut others = members
@@ -1142,7 +1148,7 @@ fn clean(pool: &str, set: &ParitySet, except: &str) -> bool {
             .filter(|m| !m.absent.0 && m.member_guid != except);
         others.all(|m| {
             let dm = span::tier_dm_name(pool, &m.member_guid, &set.home_id, tier);
-            super::super::ssd_tier::dm_integrity_mismatches(&dm).is_ok_and(|n| n == 0)
+            verify_checksums(None, &dm).is_ok()
         })
     })
 }
@@ -1731,7 +1737,7 @@ pub(in super::super) fn validate<T>(
         )?;
         s.healthy(pool, set)?;
         require(
-            s.in_use() || s.undisturbed(pool, set)?,
+            s.in_use() || s.undisturbed(pool, set, LIVE_TIMEOUT)?,
             "md events changed since parity check",
         )?;
         check()
@@ -2537,7 +2543,7 @@ pub(in super::super) fn watch(j: Option<&Journal>) -> Result<()> {
                 require(s.admitted(j, pool, &set), "parity proof unavailable")?;
                 // The next round looks again when a disk answers too slowly.
                 if !s.in_use() {
-                    match s.undisturbed(pool, &set) {
+                    match s.undisturbed(pool, &set, LIVE_TIMEOUT) {
                         Err(e) if pending(&e) => (),
                         same => require(same?, "parity events changed")?,
                     }

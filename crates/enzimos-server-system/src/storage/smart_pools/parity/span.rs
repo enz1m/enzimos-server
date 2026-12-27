@@ -209,45 +209,13 @@ pub fn sample_tier_events(pool: &str, home_id: &str, tier: &ParityTier) -> Resul
         _ => Err(invalid("unexpected tier md state")),
     };
     settled()?;
-    let counts = running_tier_events(tier, |slot| {
-        let member = &tier.members[slot].member_guid;
-        let mapper = tier_dm_name(pool, member, home_id, tier.tier_index);
-        command("mdadm", &["--examine", &format!("/dev/mapper/{mapper}")])
-    })?;
-    if counts.iter().any(|seen| seen.dirty) {
-        return Err(pending_clean());
-    }
-    let counts: Vec<u64> = counts.into_iter().map(|seen| seen.count).collect();
-    require(
-        counts.windows(2).all(|pair| pair[0] == pair[1]),
-        "running tier member event counts differ",
-    )?;
+    let counts = super::agreed_events(super::header::tier(
+        pool,
+        home_id,
+        tier,
+        super::OPEN_TIMEOUT,
+    )?)?;
     settled()?;
-    Ok(counts)
-}
-
-/// The same for a further group as `running_events` for the first one.
-pub(super) fn running_tier_events(
-    tier: &ParityTier,
-    examine: impl Fn(usize) -> Result<String>,
-) -> Result<super::Running> {
-    let width = tier.members.len();
-    let mut counts = Vec::with_capacity(width);
-    let absent = super::absent_slots(&tier.members);
-    for slot in (0..width).filter(|slot| !absent.contains(slot)) {
-        let m = parse_tier_member_examine(&examine(slot)?, tier.kind)?;
-        require(
-            m.protected
-                && (tier.kind == TierKind::Raid1Mirror || m.has_ppl || absent.is_empty())
-                && m.array_uuid == tier.md_uuid
-                && m.data_offset_sectors == tier.data_offset_sectors
-                && m.raid_devices as usize == width
-                && m.device_role as usize == slot
-                && (!m.array_degraded || !absent.is_empty()),
-            "unexpected running tier parity member",
-        )?;
-        counts.push(super::Seen::of(&m));
-    }
     Ok(counts)
 }
 
@@ -312,7 +280,7 @@ pub fn verify_tier_healthy(
     if !checking {
         for pm in tier.members.iter().filter(|m| !m.absent.0) {
             let dm = tier_dm_name(pool, &pm.member_guid, home_id, tier.tier_index);
-            super::verify_checksums(&dm)?;
+            super::verify_checksums(Some(&md), &dm)?;
         }
     }
     if examine {

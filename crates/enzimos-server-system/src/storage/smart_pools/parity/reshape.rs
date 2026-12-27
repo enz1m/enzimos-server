@@ -519,7 +519,7 @@ fn open_member(
         marks: set.marks.clone(),
     }])?;
     if strict {
-        super::verify_checksums(&name)?;
+        super::verify_checksums(None, &name)?;
     }
     Ok(())
 }

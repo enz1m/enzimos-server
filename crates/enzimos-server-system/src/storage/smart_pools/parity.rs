@@ -1553,6 +1553,7 @@ pub(super) fn restore_bitmap(pool: &str, set: &ParitySet) -> Result<bool> {
 
 mod damaged;
 mod flush;
+mod header;
 mod protection;
 pub(super) mod rebuild;
 pub(super) mod reshape;
@@ -1619,6 +1620,10 @@ fn check_running_events(
     examine: impl Fn(usize) -> Result<String>,
 ) -> Result<Vec<u64>> {
     let counts = running_events(dual, uuid, offset, width, absent, examine)?;
+    agreed_events(counts)
+}
+
+fn agreed_events(counts: Running) -> Result<Vec<u64>> {
     if counts.iter().any(|seen| seen.dirty) {
         return Err(pending_clean());
     }
@@ -1702,41 +1707,16 @@ fn only_saves(complete: bool, known: &[u64], now: &[Seen]) -> bool {
 
 type Counts<T> = (Vec<T>, BTreeMap<String, Vec<T>>);
 
+const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+const LIVE_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// What md counted on every disk of a set. Doesn't wait for a
 /// pause between the saves, and not long for a disk that hangs.
-fn read_events(pool: &str, set: &ParitySet) -> Result<Counts<Seen>> {
-    let extra = set.extra_tiers.iter().flat_map(|tier| {
-        let name = move |m: &ParityMember| {
-            span::tier_dm_name(pool, &m.member_guid, &set.home_id, tier.tier_index)
-        };
-        there(&tier.members).map(name)
-    });
-    let names: Vec<String> = there(&set.members)
-        .map(|m| dm_name(pool, &m.member_guid, &set.home_id))
-        .chain(extra)
-        .collect();
-    let mut headers = read_headers(&names)?.into_iter();
-    let mut next = |members: &[ParityMember]| -> Vec<String> {
-        let header = |m: &ParityMember| (!m.absent.0).then(|| headers.next()).flatten();
-        members
-            .iter()
-            .map(header)
-            .map(Option::unwrap_or_default)
-            .collect()
-    };
-    let base = next(&set.members);
-    let base = running_events(
-        dual(set),
-        &set.md_uuid,
-        set.data_offset_sectors,
-        set.members.len(),
-        &absent_slots(&set.members),
-        |slot| Ok(base[slot].clone()),
-    )?;
+fn read_events(pool: &str, set: &ParitySet, timeout: Duration) -> Result<Counts<Seen>> {
+    let base = header::base(pool, set, timeout)?;
     let mut tiers = BTreeMap::new();
     for tier in &set.extra_tiers {
-        let read = next(&tier.members);
-        let now = span::running_tier_events(tier, |slot| Ok(read[slot].clone()))?;
+        let now = header::tier(pool, &set.home_id, tier, timeout)?;
         tiers.insert(tier.md_uuid.clone(), now);
     }
     Ok((base, tiers))
@@ -1745,58 +1725,15 @@ fn read_events(pool: &str, set: &ParitySet) -> Result<Counts<Seen>> {
 fn read_settled_events(pool: &str, set: &ParitySet) -> Result<Counts<u64>> {
     let arrays = span::all_tier_md_paths(pool, set);
     let settled = || arrays.iter().try_for_each(|md| array_settled(md));
-    let agreed = |counts: Running| {
-        if counts.iter().any(|seen| seen.dirty) {
-            return Err(pending_clean());
-        }
-        let counts: Vec<u64> = counts.into_iter().map(|seen| seen.count).collect();
-        require(
-            counts.windows(2).all(|pair| pair[0] == pair[1]),
-            "running parity member event counts differ",
-        )?;
-        Ok(counts)
-    };
     settled()?;
-    let (base, extra) = read_events(pool, set)?;
-    let base = agreed(base)?;
+    let (base, extra) = read_events(pool, set, LIVE_TIMEOUT)?;
+    let base = agreed_events(base)?;
     let extra = extra
         .into_iter()
-        .map(|(md, counts)| Ok((md, agreed(counts)?)))
+        .map(|(md, counts)| Ok((md, agreed_events(counts)?)))
         .collect::<Result<_>>()?;
     settled()?;
     Ok((base, extra))
-}
-
-/// Reads md's header on every mapping. A disk that takes too long proves
-/// nothing, neither that all is well nor that it failed.
-fn read_headers(mappings: &[String]) -> Result<Vec<String>> {
-    let read = |name: &String| {
-        super::linux::command_timeout_detached(
-            &format!("md-header-{name}"),
-            "mdadm",
-            &["--examine", &format!("/dev/mapper/{name}")],
-            Duration::from_secs(2),
-        )
-        .map_err(|e| match e.0 {
-            "smart-provider-failed" => e,
-            _ => slow(),
-        })
-    };
-    let mut headers = Vec::with_capacity(mappings.len());
-    for some in mappings.chunks(8) {
-        let read: Result<Vec<_>> = std::thread::scope(|s| {
-            let reads: Vec<_> = some
-                .iter()
-                .map(|name| s.spawn(move || read(name)))
-                .collect();
-            reads
-                .into_iter()
-                .map(|r| r.join().map_err(|_| unavailable("md header not read"))?)
-                .collect()
-        });
-        headers.extend(read?);
-    }
-    Ok(headers)
 }
 
 const PENDING: &str = "smart-parity-active";
@@ -1917,20 +1854,10 @@ pub(super) fn absent_slots(members: &[ParityMember]) -> Vec<usize> {
     members.iter().enumerate().filter_map(absent).collect()
 }
 fn clean_events(pool: &str, set: &ParitySet) -> Result<Vec<u64>> {
-    check_running_events(
-        dual(set),
-        &set.md_uuid,
-        set.data_offset_sectors,
-        set.members.len(),
-        &absent_slots(&set.members),
-        |slot| {
-            let mapper = dm_name(pool, &set.members[slot].member_guid, &set.home_id);
-            command("mdadm", &["--examine", &format!("/dev/mapper/{mapper}")])
-        },
-    )
+    agreed_events(header::base(pool, set, OPEN_TIMEOUT)?)
 }
 
-/// Checksum errors that a later full check proved repaired. Kept outside the
+/// Checksum errors covered by a full check or confined to md metadata. Kept outside the
 /// process, because the mappings and their counts survive a service restart.
 static REPAIRED: LazyLock<Mutex<Repaired>> = LazyLock::new(|| {
     let saved = std::fs::read(REPAIRED_FILE)
@@ -1971,17 +1898,33 @@ impl Repaired {
     }
 }
 
-/// Refuses a mapping with checksum errors that no full check has covered. The
-/// kernel keeps counting them after md has written the blocks again.
-fn verify_checksums(dm: &str) -> Result<()> {
+fn verify_checksums(md: Option<&Path>, dm: &str) -> Result<()> {
     let n = super::ssd_tier::dm_integrity_mismatches(dm)?;
     if n == 0 {
         return Ok(());
     }
     let known = REPAIRED.lock().map_err(unavailable)?.of(dm)?;
+    if n > known
+        && let Some(md) = md
+        && let Some(seq) = flush::metadata_sequence(md, dm, n)?
+        && super::ssd_tier::dm_integrity_mismatches(dm)? == n
+        && Repaired::sequence(dm)? == seq
+    {
+        tracing::warn!(dm, n, known, "checksum failures confined to md metadata");
+        let mut repaired = REPAIRED.lock().map_err(unavailable)?;
+        require(
+            repaired.of(dm)? == known,
+            "checksum count changed during verification",
+        )?;
+        repaired.0.insert(dm.to_owned(), (seq, n));
+        if let Err(e) = repaired.save() {
+            tracing::warn!(%e, "a restart of the service will ask for another check");
+        }
+        return Ok(());
+    }
     require(
         n == known,
-        &format!("dm-integrity {dm} has {n} mismatches, {known} of them repaired"),
+        &format!("dm-integrity {dm} has {n} mismatches, {known} accounted for"),
     )
 }
 
@@ -2111,7 +2054,7 @@ fn healthy(pool: &str, set: &ParitySet, examine: bool, checking: bool) -> Result
     // A check finds errors and repairs them, and judges them at its end.
     if !checking {
         for pm in set.members.iter().filter(|m| !m.absent.0) {
-            verify_checksums(&dm_name(pool, &pm.member_guid, &set.home_id))?;
+            verify_checksums(Some(&md), &dm_name(pool, &pm.member_guid, &set.home_id))?;
         }
     }
     for tier in &set.extra_tiers {
@@ -2284,10 +2227,7 @@ fn assemble_parity_set_ex(
             healthy(pool, set, false, false)?;
             // The session counts a home in use again once this is over.
             let sample = || -> Result<EventProof> {
-                Ok((
-                    sample_events(pool, set)?,
-                    span::all_extra_tier_events(pool, set)?,
-                ))
+                Ok((events(pool, set)?, span::all_extra_tier_events(pool, set)?))
             };
             !live
                 && match sample() {
