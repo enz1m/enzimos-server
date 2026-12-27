@@ -198,7 +198,7 @@ function fixture(mode: string): Pool {
         mode === "intent"
           ? "Destruction stopped before erasure."
           : decision
-            ? "Disk identities need review."
+            ? "The pool is waiting for you to review its disks."
             : resume
               ? "Erasure is incomplete."
               : mixed
@@ -212,7 +212,7 @@ function fixture(mode: string): Pool {
           : resume
             ? "Reconnect the original disks."
             : decision
-              ? "Review connected and excluded disks."
+              ? "Check which disks to keep."
               : mixed
                 ? "Check read-only rescue before discarding."
                 : repair
@@ -224,7 +224,7 @@ function fixture(mode: string): Pool {
           : resume
             ? "Remaining partitions must be erased. This cannot be undone."
             : decision
-              ? "Excluded disks become stale."
+              ? "A disk left out won’t rejoin when you plug it back in."
               : mixed
                 ? "Discard all Fast files."
                 : "Rebuild one disk and check protection.",

@@ -936,7 +936,7 @@
     const names = goneCount > 0;
     if (disconnectedDisks.length) return { text: t("smart-no-disks-connected", { count: disconnectedDisks.length }), reason: true };
     if (r.movePaused || copiesNewest(pool) || pool.repair?.closed) return { text: r.reason, reason: true };
-    if (action === "scrub") return { text: `${t("smart-partly-read-only")}.` };
+    if (action === "scrub") return { text: t("smart-partly-read-only") };
     if (i?.fastMirrorStatus?.some((fm) => fm.newDisk) && r.reason) return { text: r.reason, reason: true };
     if (missingCopy.length && !closed.length && !held.length) return { text: t("smart-missing-copy", { folders: missingCopy.join(", ") }), reason: true };
     if (givenUp.length) return { text: t(lossAccess.allWritable ? "smart-goes-on-title" : "smart-missing-title", disks), names };
@@ -1691,7 +1691,7 @@
           {#if !blockTitle.names && othersWork}<span class="banner-meta">{t("smart-other-folders-work")}</span>{/if}
           {#if needsRestart}
             <span class="banner-meta">{t("smart-restart-review")}</span>
-          {:else if pool.decision && !ready(pool) && !["oneSsd", "unclear", "copy"].includes(pool.decision.waiting?.for ?? "")}<span class="banner-meta">{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</span>{/if}
+          {:else if pool.decision && !ready(pool) && goneCount > 0 && !["oneSsd", "unclear", "copy"].includes(pool.decision.waiting?.for ?? "")}<span class="banner-meta">{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</span>{/if}
       </ProblemBox>
     {/if}
 
@@ -1936,6 +1936,9 @@
       <div class="kv-grid">
         <div class="kv"><span>{t("smart-fact-type")}</span><strong>Smart Pool</strong></div>
         <div class="kv"><span>{t("smart-fact-id")}</span><strong class="mono">{pool.pool.slice(0, 12)}…</strong></div>
+        {#if pool.decision}
+          <div class="kv"><span>Generation</span><strong class="mono" title={pool.decision.revision.digest}>{pool.decision.revision.generation} · {pool.decision.revision.digest.slice(0, 12)}</strong></div>
+        {/if}
         {#if i}
           <div class="kv"><span>{t("smart-fact-connected")}</span><strong>{missing.length + lostDuringGrowth.length ? t("smart-fact-connected-missing", { count: i.members.length - lostDuringGrowth.length, missing: missing.length + lostDuringGrowth.length }) : i.members.length}</strong></div>
           <div class="kv"><span>{t("smart-fact-protection")}</span><strong>{[...new Set(folders.map((f) => t(folderLayout(i, f.area).label)))].join(", ") || t("smart-fact-none")}</strong></div>

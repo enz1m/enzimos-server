@@ -3673,7 +3673,7 @@ ui-smart-pool-mounted-and-healthy = Mounted and healthy
 ui-smart-pool-changes-are-blocked-for = Changes are blocked for
 ui-smart-pool-reconnect-missing-disks-and-check-the = Reconnect missing disks and check the pool at the console.
 ui-smart-pool-resume-cache-replacement = Resume cache replacement
-smart-reconnected-hint = The disks are connected. Check which disks to keep and what will be rebuilt before you open the folders again.
+smart-reconnected-hint = The disks are connected. Check which disks to keep and which folders may need rebuilding.
 smart-reconnected-review = Review to resume access
 smart-use-disk-again = Use this disk again
 smart-bring-together = Bring the disks back together
@@ -3819,7 +3819,7 @@ ui-smart-pool-no-verified-history-is-available-here = No verified history is ava
 ui-smart-pool-take-the-pool-offline-and-deactivate = Take the pool offline and deactivate excluded disks at the console.
 ui-smart-pool-no-verified-history-is-available-do = No verified history is available. Do not initialize these disks.
 ui-smart-pool-read-only-rescue-at-the-server = Read-only rescue at the server console
-ui-smart-pool-take-the-pool-offline-use-the = Take the pool offline. Use the pool ID and verified storage mount with the console rescue tool. The “Before recovery” view skips log replay and can omit recent changes. Recovered view needs every disk and temporary overlay space. Copy files to separate storage. Never replay on the originals.
+ui-smart-pool-take-the-pool-offline-use-the = Take the pool offline. Use the pool ID and verified storage mount with the console rescue tool. “Before recovery” may leave out recent saves. “Recovered” needs every disk and temporary space. Copy files to another drive. Keep the original disks unchanged.
 ui-smart-pool-download-recovery-kit = Download recovery kit
 smart-kit-hint = This file is an extra copy of the pool's description. A new server also finds the pool from its disks alone. The file has no file data, but keep it private.
 ui-smart-pool-simulate-losing-disks = Simulate losing disks
@@ -4234,7 +4234,7 @@ smart-new-disk-prepare-help = The new disk is erased and checked first. After th
 smart-new-disk-copy = Copying files to the new disk
 smart-new-disk-copy-help = You can open “{ $folder }”, but not save there until that is done. On large disks this can take a day or more.
 smart-new-disk-body = You can open the files, but not save new ones until all files are on the new disk.
-smart-restart-review = Reconnect the missing disk if possible. Otherwise, stop workloads and restart the server from Settings. Return here to review surviving disks before resuming access.
+smart-restart-review = Stop running apps and virtual machines, then restart the server from Settings. Return here to review the disks.
 smart-tolerates = { $count ->
     [one] { $count } more disk failure tolerated
    *[other] { $count } more disk failures tolerated

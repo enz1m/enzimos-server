@@ -569,22 +569,21 @@
 <Dialog bind:open wide dismissible={!busy} title={planned && kind !== "adjudicate" ? "Review · " + title : title}>
   <div class="stack" bind:this={stack} class:creating={kind === "create"}>
     {#if invalid}<p class="danger" role="alert" id={alertId}>
-        This change is blocked. The pool, accounts or disks changed. Close this dialog and check again.
+        The pool, accounts or disks changed. Close this window and review the current choices.
       </p>{:else if !enabled && !submitted}<p class="warning" role="status">{t("error-storage-state-unavailable")}</p>{/if}
     {#if kind === "destroy" && p && !recover && (!writable(p) || i?.paritySetStatus?.some((x) => x.state === "frozen" || x.state === "dirtyDegraded"))}<p class="warning">{t("smart-destroy-damaged")}</p>{/if}
     {#if recover && p && (!reconnected || keepsReturned(p))}<p class="warning">{p.recovery.reason} {p.recovery.prerequisite} {p.recovery.effect}</p>{/if}
     {#if kind === "adjudicate" && d?.review && !goBack && !copies}
-      <strong>{d.usableAgain || d.apart ? `${button}?` : `${button} of ${d.review.confirm}?`}</strong>
-      <p title={d.revision.digest}>Generation {d.revision.generation} · {d.revision.digest.slice(0, 12)}</p>
+      <strong>{button + "?"}</strong>
       {#each d.expected as row}
         <div class="line">
-          <strong>{d.verified.includes(row.expected.records_guid) ? "Keep" : "Leave out"} · {row.state}</strong>
+          <strong>{d.verified.includes(row.expected.records_guid) ? "Keep" : "Leave out"} · {row.state === "current" ? "Disk record matches" : row.state === "prepared" ? "Ready" : row.state === "returned" ? "Reconnected" : row.state === "stale" ? "Older disk record" : row.state === "missing" ? "Missing" : "Needs checking"}</strong>
           <span>
             {[row.expected.disk.model, bytes(row.expected.disk.sizeBytes), row.expected.disk.serial, row.expected.disk.id === `serial-${row.expected.disk.serial}` || row.expected.disk.id === row.expected.disk.serial ? "" : row.expected.disk.id].filter(Boolean).join(" · ")}
           </span>
         </div>
       {/each}
-      {#each d.retired as m}<p>Previously retired · {[m.disk.model, m.disk.serial, m.disk.id === `serial-${m.disk.serial}` || m.disk.id === m.disk.serial ? "" : m.disk.id].filter(Boolean).join(" · ")}</p>{/each}
+      {#each d.retired as m}<p>Already left out · {[m.disk.model, m.disk.serial, m.disk.id === `serial-${m.disk.serial}` || m.disk.id === m.disk.serial ? "" : m.disk.id].filter(Boolean).join(" · ")}</p>{/each}
       {#if reconnected && !keepsReturned(p)}
         <p>{t("smart-reconnected-hint")}</p>
       {:else if !reconnected}
@@ -603,7 +602,7 @@
           disks: diskNames(d.expected.map((row) => row.expected).filter((m) => f.moving?.lost.includes(m.records_guid))),
         })}</p>
       {/each}
-      <p>Folders affected · {d.affected?.join(", ") || (d.affected ? "None identified" : "Unknown")}</p>
+      <p>{d.affected?.length ? "Folders affected · " + d.affected.join(", ") : d.affected ? "The server found no affected folders." : "The server could not tell which folders are affected."}</p>
     {/if}
     {#if kind === "discard-fast" && repair?.empty}<p>Access may pause during this change.</p>
       {#if repair.unreadable}<p class="warning">{t("smart-unreadable-confirm")}</p>{/if}
@@ -1107,7 +1106,7 @@
     <TextField label={t("server-password")} type="password" autocomplete="current-password" bind:value={password} />
   {:else if planned}
     <label class="choice approval">
-      <input type="checkbox" bind:checked={agree} disabled={invalid || busy} />{goBack ? t("smart-go-back-agree") : "I reviewed the identities and effects of this change."}
+      <input type="checkbox" bind:checked={agree} disabled={invalid || busy} />{goBack ? t("smart-go-back-agree") : "I checked the disks and what will happen."}
     </label>
   {:else if kind === "create"}
     <p class="hint">Review protection and initial size below the disk list.</p>
