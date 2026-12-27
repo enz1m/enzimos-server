@@ -878,6 +878,7 @@
         />{/if}
       {#if discard && !asksPassword}<TextField label={"Type “" + discard + "”"} bind:value={phrase} autocomplete="off" />{/if}
     {:else}
+      {@const both = (planned.op.plan as { newDisk?: { total: number; mirror: number } }).newDisk}
       {@const outage = (planned.op.plan as { outage?: { minutes: number | null; vms: string[]; room?: { names: string; free: number }[] } }).outage}
       {@const summary = planned.summary}
       {@const q = planned.req.params}
@@ -950,6 +951,7 @@
         {#if kind === "replace" && i && paritySetsOn(i, source).some((ps) => i?.cacheAttachments?.some((c) => c.homeId === ps.home_id))}
           <p class="warning">{t("smart-replace-cache")}</p>
         {/if}
+        {#if both}<p>{t("smart-replace-both", { total: bytes(both.total), mirror: bytes(both.mirror) })}</p>{/if}
         {#if !outage && i?.bindings.some((a) => a.legs.includes(source))}<p>{t("smart-repair-shares")}</p>{/if}
         {#if kind !== "remove" && repair?.offline?.length}<p class="warning">{t("smart-repair-offline", { folders: repair.offline.join(", ") })}</p>{/if}
         {#if kind !== "remove" && repair?.mayClose?.length}<p class="warning">{t("smart-repair-may-close", { folders: repair.mayClose.join(", ") })}</p>{/if}
@@ -1018,7 +1020,7 @@
       {/if}
       {#if outage}
         <p>{t("smart-replace-close")}</p>
-        {#if outage.minutes}
+        {#if outage.minutes && !both}
           <p>{t("smart-replace-time", { time: outage.minutes >= 120 ? t("disk-hours-short", { count: Math.ceil(outage.minutes / 60) }) : t("uptime-minutes", { minutes: outage.minutes }) })}</p>
         {/if}
         {#if outage.room?.length}

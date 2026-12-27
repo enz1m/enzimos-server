@@ -984,8 +984,17 @@ impl Operation {
             );
         }
         if self.kind.starts_with("smart-pool-disk-") && self.kind != "smart-pool-disk-add" {
-            let (op, steps) = super::topology::plan(&layout, params, self.kind)?;
-            super::topology::capacity(id, &layout, params, &steps)?;
+            let mut half = None;
+            if self.kind == "smart-pool-disk-replace"
+                && let Some(request) = half_request(id, &layout, params)
+            {
+                Self::new("smart-fast-mirror-replace", &self.mount, &self.state)
+                    .review(s, &request)?;
+                half = Some(lost_half(s, id, &layout, &params["member"])?);
+            }
+            let rest = without_half(&layout, &params["member"]);
+            let (op, steps) = super::topology::plan(&rest, params, self.kind)?;
+            let total = super::topology::capacity(id, &layout, params, &steps, half)?;
             if op == enzimos_server_protocol::SmartOperation::SmartPoolDiskReplace {
                 super::parity::rebuild::admit(
                     &s.journal,
@@ -996,9 +1005,11 @@ impl Operation {
                     params["acceptDamage"] == true,
                 )?;
             }
-            return Ok(
-                json!({"params":params,"revision":revision,"layout":layout,"operation":op,"steps":steps}),
-            );
+            let mut plan = json!({"params":params,"revision":revision,"layout":layout,"operation":op,"steps":steps});
+            if let Some(half) = half {
+                plan["newDisk"] = json!({"total":total,"mirror":half});
+            }
+            return Ok(plan);
         }
         if self.kind == "smart-pool-schedule-set" {
             require(
@@ -2688,6 +2699,7 @@ impl Operation {
     }
 
     fn perform(&self, plan: &Value, progress: &ProgressFn) -> Result<Value> {
+        let _turn;
         // Declare the guard first so the store lock drops before the guard reopens it.
         let mut pending_guard = PendingJobCacheGuard::new(&self.mount);
         let mut stopped = super::workloads::Stopped::none(&self.mount);
@@ -2755,6 +2767,32 @@ impl Operation {
                 std::thread::sleep(std::time::Duration::from_millis(500));
             }
             return Ok(json!({"pool":id}));
+        }
+        // The Fast mirror half goes first. What it copies can take hours, and the
+        // rest of the pool goes on meanwhile.
+        if self.kind == "smart-pool-disk-replace"
+            && let Ok(layout) = serde_json::from_value(current["layout"].clone())
+            && let Some(request) = half_request(id, &layout, params)
+        {
+            let half = Self::new("smart-fast-mirror-replace", &self.mount, &self.state);
+            let reviewed = half.review(&s, &request)?;
+            require(
+                reviewed["revision"] == current["revision"],
+                "pool changed before the repair of its Fast mirror",
+            )?;
+            without_workloads(id, &current["steps"])?;
+            drop(s);
+            drop(priority);
+            let more = super::MoreParts::after_refill(id);
+            half.perform(&reviewed, progress)?;
+            _turn = more.take_turn()?;
+            (s, priority) = self.take_again()?;
+            let next = self.review(&s, params)?;
+            require(
+                same_beside_half(&current, &next, &request),
+                "The Fast mirror is repaired. The pool changed meanwhile. Review the replacement for the other folders again.",
+            )?;
+            current = next;
         }
         // An interrupted removal keeps the folders closed for saving, also when
         // the cache is no longer in the layout. Finish it as at a restart.
@@ -2854,13 +2892,9 @@ impl Operation {
             for step in &steps {
                 if let super::jobs::Step::Reconfigure { area, .. } = step {
                     super::readiness::require_closed(id, &layout, Some(area))?;
-                    require(
-                        !super::writers::cohort::Cohort::lookup_home(id, area)
-                            .is_some_and(|c| c.hosts_workloads()),
-                        WRITERS_ACTIVE_REFUSAL,
-                    )?;
                 }
             }
+            without_workloads(id, &plan["steps"])?;
             _live = super::topology::borrow_mounts(&s, id, &steps)
                 .map_err(|e| {
                     tracing::info!(pool=id,%e,"replacing the disk with the folders closed");
@@ -4087,6 +4121,11 @@ impl Operation {
                     super::ssd_tier::forget_slow_disk(id, &home_id, &s.journal)?;
                 }
                 s.journal.replace(&fmrjob_path, &Some(&fmrjob))?;
+                if let [new] = rep.iter().collect::<Vec<_>>()[..] {
+                    let old = side_of(&fm, &side);
+                    s.journal
+                        .replace(&format!("pools/{id}/{HALF_MOVED}"), &(old, new))?;
+                }
                 pending_guard.arm(id);
                 drop(priority);
                 lease.refill();
@@ -5915,6 +5954,23 @@ fn without_editors(pool: &str, layout: &super::Layout) -> bool {
         .all(|area| Cohort::lookup_home(pool, area).is_some_and(|c| !c.has_editors()))
 }
 
+#[test]
+fn the_other_folders_follow_only_when_nothing_but_the_fast_half_changed() {
+    let half = |hdd: &str| {
+        json!({"homeId":"home","ssdSide":["ssd"],"hddSide":[hdd],"mdUuid":"md",
+            "fsUuid":"fs","exportedSectors":8,"degradedWriterEpoch":false})
+    };
+    let plan = |hdd: &str, name: &str| {
+        json!({"steps":[],"layout":{"name":name,"members":[],"retired":[],"areas":[],
+            "folders":[],"fast_mirrors":[half(hdd)]}})
+    };
+    let request = json!({"homeId":"home","side":"hdd","replacementMembers":["new"]});
+    let before = plan("old", "Pool");
+    assert!(same_beside_half(&before, &plan("new", "Pool"), &request));
+    assert!(!same_beside_half(&before, &plan("old", "Pool"), &request));
+    assert!(!same_beside_half(&before, &plan("new", "Other"), &request));
+}
+
 /// Editing needs the home open. The first editor of a home opens it.
 fn open_home(
     s: &mut Store,
@@ -7196,12 +7252,16 @@ fn fast_mirror<'a>(
 
 /// How many lost disks a new disk can still replace, and how many of them have
 /// no spare of their own in the pool.
-fn disks_needed(pool: &str, l: &super::Layout) -> Result<(usize, usize)> {
+fn disks_needed(s: &Store, pool: &str, l: &super::Layout) -> Result<(usize, usize)> {
     let mut lost: Vec<Vec<u64>> = l
         .retired
         .iter()
         .filter(|m| super::parity::rebuild::refusal(l, &m.records_guid).is_none())
-        .filter_map(|m| super::topology::replacement_legs(pool, l, &m.records_guid).ok())
+        .filter_map(|m| {
+            let mut legs = super::topology::replacement_legs(pool, l, &m.records_guid).ok()?;
+            legs.extend(lost_half(s, pool, l, &json!(m.records_guid)).ok());
+            Some(legs)
+        })
         .collect();
     let mut spares = Vec::new();
     for m in l
@@ -7230,6 +7290,116 @@ fn disks_needed(pool: &str, l: &super::Layout) -> Result<(usize, usize)> {
         })
         .count();
     Ok((lost.len(), needed))
+}
+
+/// The disks of the Fast mirror half that was replaced last, and the new one.
+const HALF_MOVED: &str = "fast-half-moved";
+
+/// The disk that already took over the Fast mirror half of this lost disk.
+fn half_moved_to(s: &Store, pool: &str, lost: &str) -> Result<Option<String>> {
+    let path = format!("pools/{pool}/{HALF_MOVED}");
+    if !s.journal.exists(&path)? {
+        return Ok(None);
+    }
+    let (old, new): (BTreeSet<String>, String) = s.journal.single(&path)?;
+    Ok(old.contains(lost).then_some(new))
+}
+
+fn side_of<'a>(f: &'a super::ssd_tier::FastMirrorRecord, side: &str) -> &'a BTreeSet<String> {
+    if side == "ssd" {
+        &f.ssd_side
+    } else {
+        &f.hdd_side
+    }
+}
+
+/// The Fast mirror half that was on this lost disk alone. One new disk can
+/// take it over together with the other parts of the lost disk.
+fn half_on<'a>(
+    l: &'a super::Layout,
+    lost: &str,
+) -> Option<(&'a super::ssd_tier::FastMirrorRecord, &'static str)> {
+    if !l.retired.iter().any(|m| m.records_guid == lost) {
+        return None;
+    }
+    let open = |f: &&super::ssd_tier::FastMirrorRecord| !l.home_given_up(&f.fs_uuid);
+    let mut halves = (l.fast_mirrors.iter().filter(open))
+        .flat_map(|f| [(f, "ssd"), (f, "hdd")])
+        .filter(|(f, side)| side_of(f, side).contains(lost));
+    let (f, side) = halves.next()?;
+    (halves.next().is_none() && side_of(f, side).len() == 1).then_some((f, side))
+}
+
+/// The layout as it is once [`half_on`] has a new disk.
+fn without_half(l: &super::Layout, lost: &Value) -> super::Layout {
+    let mut rest = l.clone();
+    if let Some((half, side)) = lost.as_str().and_then(|lost| half_on(l, lost)) {
+        for f in (rest.fast_mirrors.iter_mut()).filter(|f| f.home_id == half.home_id) {
+            if side == "ssd" {
+                f.ssd_side.clear();
+            } else {
+                f.hdd_side.clear();
+            }
+        }
+    }
+    rest
+}
+
+/// The room that the half on this lost disk needs, if it can be replaced now.
+fn lost_half(s: &Store, pool: &str, l: &super::Layout, lost: &Value) -> Result<u64> {
+    let (f, side) = (lost.as_str())
+        .and_then(|lost| half_on(l, lost))
+        .ok_or_else(|| invalid("no Fast mirror half on this disk"))?;
+    super::ssd_tier::verify_degraded_fast_mirror_for_replace(pool, f, side, false)?;
+    let journal_mib = s.admission_ledger()?.default_journal_mib;
+    super::ssd_tier::replacement_side_bytes(pool, f, side, journal_mib, &l.members)
+}
+
+/// The repair of the Fast mirror half that comes before this replacement.
+fn half_request(pool: &str, l: &super::Layout, params: &Value) -> Option<Value> {
+    let (f, side) = half_on(l, params["member"].as_str()?)?;
+    Some(json!({
+        "pool": pool,
+        "homeId": f.home_id,
+        "side": side,
+        "replacementMembers": [params["target"]],
+    }))
+}
+
+/// Whether nothing but the repaired half differs from what the owner confirmed.
+fn same_beside_half(reviewed: &Value, current: &Value, request: &Value) -> bool {
+    let with = |plan: &Value, half: &super::ssd_tier::FastMirrorRecord| {
+        let mut plan = plan.clone();
+        let mut l: super::Layout = serde_json::from_value(plan["layout"].take()).ok()?;
+        let f = (l.fast_mirrors.iter_mut()).find(|f| request["homeId"] == f.home_id)?;
+        *f = half.clone();
+        plan["layout"] = json!(l);
+        Some(plan)
+    };
+    let half = |plan: &Value| {
+        let l: super::Layout = serde_json::from_value(plan["layout"].clone()).ok()?;
+        (l.fast_mirrors.into_iter()).find(|f| request["homeId"] == f.home_id)
+    };
+    let (Some(old), Some(new)) = (half(reviewed), half(current)) else {
+        return false;
+    };
+    let side = request["side"].as_str().unwrap_or_default();
+    let other = if side == "ssd" { "hdd" } else { "ssd" };
+    json!(side_of(&new, side)) == request["replacementMembers"]
+        && side_of(&new, other) == side_of(&old, other)
+        && new.fs_uuid == old.fs_uuid
+        && with(reviewed, &new).is_some_and(|plan| same_without_cache(&plan, current, ""))
+}
+
+/// Apps and VMs have no storage in the homes that these steps change.
+fn without_workloads(pool: &str, steps: &Value) -> Result<()> {
+    let steps: Vec<super::jobs::Step> = serde_json::from_value(steps.clone()).map_err(invalid)?;
+    let used = steps.iter().any(|step| {
+        matches!(step, super::jobs::Step::Reconfigure { area, .. }
+            if super::writers::cohort::Cohort::lookup_home(pool, area)
+                .is_some_and(|c| c.hosts_workloads()))
+    });
+    require(!used, WRITERS_ACTIVE_REFUSAL)
 }
 
 /// What has to happen before the copies on this lost disk can be made again.
@@ -7419,6 +7589,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
     use super::parity::rebuild;
     if s.fast_mirror_fills(pool)?
         || s.fast_mirror_replacement(pool)?.is_some() && super::pool_busy(pool)
+        || super::refilling(pool)
     {
         return Ok(json!({"action":"repairing"}));
     }
@@ -7503,14 +7674,31 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
     if let Some(reason) = rebuild::refusal(l, &m.records_guid) {
         return inspect(reason);
     }
-    if let Some(reason) = before_repair(l, &m.records_guid) {
+    let mut rest = std::borrow::Cow::Borrowed(l);
+    let mut half = None;
+    if let Some((_, side)) = half_on(l, &m.records_guid)
+        && let Ok(bytes) = lost_half(s, pool, l, &json!(m.records_guid))
+    {
+        half = Some((side, bytes));
+        rest = std::borrow::Cow::Owned(without_half(l, &json!(m.records_guid)));
+    }
+    if let Some(reason) = before_repair(&rest, &m.records_guid) {
         return inspect(reason);
     }
-    let Ok(legs) = super::topology::replacement_legs(pool, l, &m.records_guid) else {
+    let of_kind = |d: &super::Member| {
+        half.is_none_or(|(side, _)| {
+            (detect_member_media(d) == super::preview::MediaKind::Ssd) == (side == "ssd")
+        })
+    };
+    let moved_to = half_moved_to(s, pool, &m.records_guid)?;
+    let in_mirror = (l.fast_mirrors.iter())
+        .any(|f| f.ssd_side.contains(&m.records_guid) || f.hdd_side.contains(&m.records_guid));
+    let Ok(mut legs) = super::topology::replacement_legs(pool, l, &m.records_guid) else {
         return inspect(
             "The surviving filesystems or their disk mappings could not be verified. Check mounts at the console.",
         );
     };
+    legs.extend(half.map(|(_, bytes)| bytes));
     let mut targets = Vec::new();
     let mut rejoin = Vec::new();
     let holds_a_copy = |d: &super::Member| {
@@ -7525,8 +7713,12 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
     // The lost disk itself can have been added again for another part already.
     for spare in l.members.iter().filter(|d| {
         !super::topology::member_in_use(l, &d.records_guid)
-            || is_same_disk(&d.disk, &m.disk) && !holds_a_copy(d)
+            || (is_same_disk(&d.disk, &m.disk) || moved_to.as_ref() == Some(&d.records_guid))
+                && !holds_a_copy(d)
     }) {
+        if !of_kind(spare) {
+            continue;
+        }
         let (_, free) = super::provision::report(pool, spare)?;
         let space = super::placement::Space {
             member: spare.records_guid.clone(),
@@ -7537,10 +7729,13 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
         if super::topology::fits(&space, legs.iter().copied()).is_err() {
             continue;
         }
-        let same = parity.is_empty() && spare.disk.id == m.disk.id;
+        let same = parity.is_empty()
+            && half.is_none()
+            && moved_to.as_ref() != Some(&spare.records_guid)
+            && spare.disk.id == m.disk.id;
         let params = json!({"member":m.records_guid,"target":spare.records_guid,"confirm":m.disk.serial,"acceptSingleSurvivor":true});
         super::topology::plan(
-            l,
+            &rest,
             &params,
             if same {
                 "smart-pool-disk-rejoin"
@@ -7592,6 +7787,9 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
             // Only size and the validated GUID enter the blank extent ledger.
             let mut prospective = m.clone();
             prospective.disk = disk.clone();
+            if !of_kind(&prospective) {
+                continue;
+            }
             if super::topology::fits(
                 &super::provision::blank_space(&prospective),
                 legs.iter().copied(),
@@ -7601,7 +7799,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
                 candidates.push(disk.id.clone());
             }
         }
-        needed = Some(disks_needed(pool, l)?);
+        needed = Some(disks_needed(s, pool, l)?);
         if candidates.is_empty() {
             return Ok(json!({
                 "action": "inspect",
@@ -7664,6 +7862,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
         "mayBeDamaged": may_be_damaged,
         "unreliable": s.unreliable(pool)?.contains(&m.records_guid),
         "stopped": stopped.then_some(&name),
+        "mirrorDone": moved_to.filter(|to| !in_mirror && targets.contains(&to)),
         "offline": offline,
         "mayClose": may_close,
     }))
@@ -8770,6 +8969,15 @@ fn guidance(v: &Value) -> Value {
             "Replace it with another disk. If only its cable or power was the problem, you can also use it again.",
             "Everything on the disk you choose is erased. Its files are then rebuilt from the other disks.",
         ),
+        "replace"
+            if v["repair"]["mirrorDone"].is_string() && v["repair"]["mayBeDamaged"] != true =>
+        {
+            (
+                "The Fast mirror is repaired. The other folders on the missing disk aren't yet.",
+                "Use the same new disk for them.",
+                "Their files are rebuilt from the other disks. The Fast folders on the new disk stay as they are.",
+            )
+        }
         "add" | "replace" if v["repair"]["stopped"].is_string() => (
             gave_up.as_str(),
             "Replace it with another disk.",

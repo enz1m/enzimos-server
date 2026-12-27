@@ -4196,6 +4196,7 @@ smart-repair-shares = Network access to all folders in this pool may pause while
 smart-repair-offline = The repair will close these folders: { $folders }.
 smart-repair-may-close = These folders may close if the server can’t safely keep them open: { $folders }.
 smart-replace-cache = The server will save any pending files to the pool before turning off the SSD cache. After the repair, you can turn it back on in the Parity folder details.
+smart-replace-both = The Fast mirror is repaired first, then the other folders. Together they take { $total } on the new disk, { $mirror } of it for the Fast mirror. If the server restarts in between, start the second part on this page.
 smart-cache-disabled = SSD cache is off.
 smart-cache-enable = Enable write-through cache
 smart-cache-off = The SSD cache is off. Check your files after the disk is repaired.

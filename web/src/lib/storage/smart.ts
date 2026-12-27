@@ -480,7 +480,7 @@ export type Pool = {
   planSha256?: string;
   job?: { id: string; kind: string; name: string; members?: Member[]; folders?: [string, string][]; planSha256?: string; goBack?: object };
   provision?: { action: string; confirm: string; revision?: Revision };
-  repair?: { action: string; closed?: boolean; whole?: boolean; unreliable?: boolean; checkAfterMirror?: boolean; area?: string; empty?: boolean; unreadable?: boolean; member?: string; candidates?: string[]; targets?: string[]; single?: boolean; returned?: string | null; stopped?: string | null; mayBeDamaged?: boolean; offline?: string[]; mayClose?: string[]; needed?: [number, number] | null };
+  repair?: { action: string; closed?: boolean; whole?: boolean; unreliable?: boolean; checkAfterMirror?: boolean; area?: string; empty?: boolean; unreadable?: boolean; member?: string; candidates?: string[]; targets?: string[]; mirrorDone?: string | null; single?: boolean; returned?: string | null; stopped?: string | null; mayBeDamaged?: boolean; offline?: string[]; mayClose?: string[]; needed?: [number, number] | null };
   recovery: {
     movePaused?: boolean;
     action: string;
@@ -814,7 +814,7 @@ export function status(raw: unknown): Status {
                 i.members.some(
                   (m) =>
                     m.records_guid === t &&
-                    ((p.repair?.action === "replace" && !holdsFiles(i, t)) ||
+                    ((p.repair?.action === "replace" && (!holdsFiles(i, t) || t === p.repair.mirrorDone)) ||
                       m.disk.id === i.retired.find((old) => old.records_guid === p.repair?.member)?.disk.id),
                 ),
               ) &&

@@ -567,11 +567,20 @@ fn parity_legs<'a>(l: &'a Layout, source: &'a str) -> impl Iterator<Item = u64> 
         .map(|(_, bytes)| bytes)
 }
 
-pub(super) fn capacity(pool: &str, l: &Layout, p: &Value, steps: &[Step]) -> Result<()> {
+/// Refuses a new disk without room for all parts of the old one. `half` is the
+/// size of its Fast mirror half. Returns what the parts take together.
+pub(super) fn capacity(
+    pool: &str,
+    l: &Layout,
+    p: &Value,
+    steps: &[Step],
+    half: Option<u64>,
+) -> Result<u64> {
     let mut legs: Vec<u64> = p["member"]
         .as_str()
         .into_iter()
         .flat_map(|source| parity_legs(l, source))
+        .chain(half)
         .collect();
     let mut spare = l.members.iter().find(|m| p["target"] == m.records_guid);
     for step in steps {
@@ -612,6 +621,7 @@ pub(super) fn capacity(pool: &str, l: &Layout, p: &Value, steps: &[Step]) -> Res
             }
         }
     }
+    let total = legs.iter().sum();
     if let Some(m) = spare {
         let (_, free) = provision::report(pool, m)?;
         fits(
@@ -624,7 +634,7 @@ pub(super) fn capacity(pool: &str, l: &Layout, p: &Value, steps: &[Step]) -> Res
             legs.into_iter(),
         )?;
     }
-    Ok(())
+    Ok(total)
 }
 
 #[test]

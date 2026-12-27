@@ -111,6 +111,11 @@ impl Drop for PoolLease {
         if let Ok(mut map) = pool_owners().lock()
             && map.get(&self.pool).is_some_and(|(v, _)| v == &self.owner)
         {
+            if self.owner == REFILL
+                && let Some(done) = more_parts().get_mut(&self.pool)
+            {
+                *done = true;
+            }
             map.remove(&self.pool);
         }
     }
@@ -128,6 +133,46 @@ impl PoolLease {
             *owner = REFILL.to_owned();
             self.owner = REFILL.to_owned();
         }
+    }
+}
+
+/// Pools whose lost disk has other parts to repair after its Fast mirror half,
+/// and whether that half is done.
+static MORE_PARTS: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+
+fn more_parts() -> std::sync::MutexGuard<'static, BTreeMap<String, bool>> {
+    MORE_PARTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Keeps other changes away from the pool between the refill of its Fast
+/// mirror half and the next part.
+pub(super) struct MoreParts(String);
+
+impl MoreParts {
+    pub(super) fn after_refill(pool: &str) -> Self {
+        more_parts().insert(pool.to_owned(), false);
+        Self(pool.to_owned())
+    }
+
+    /// The queue went on during the refill. The next part takes its turn again.
+    pub(super) fn take_turn(self) -> Result<tokio::sync::MutexGuard<'static, ()>> {
+        let queue = tokio::runtime::Handle::current();
+        while !writers::cohort::stopping() {
+            let turn = async {
+                let turn = crate::apps::backup::CHANGE.lock();
+                tokio::time::timeout(std::time::Duration::from_secs(1), turn).await
+            };
+            if let Ok(turn) = queue.block_on(turn) {
+                return Ok(turn);
+            }
+        }
+        Err(unavailable("the server is stopping"))
+    }
+}
+
+impl Drop for MoreParts {
+    fn drop(&mut self) {
+        more_parts().remove(&self.0);
     }
 }
 
@@ -204,10 +249,11 @@ pub(crate) fn preparing_disks(pool: &str) -> bool {
     expand::running(pool) || refilling(pool) || failing::leaving(pool).is_some()
 }
 
-pub(super) fn refilling(pool: &str) -> bool {
+pub(crate) fn refilling(pool: &str) -> bool {
     pool_owners()
         .lock()
         .is_ok_and(|map| map.get(pool).is_some_and(|(owner, _)| owner == REFILL))
+        || more_parts().get(pool) == Some(&true)
 }
 
 pub(super) fn pool_repairing(pool: &str) -> bool {

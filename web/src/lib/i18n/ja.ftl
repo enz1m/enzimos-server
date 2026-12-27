@@ -4011,6 +4011,7 @@ smart-repair-shares = ファイルのコピー中は、このプールのすべ�
 smart-repair-offline = 修復中は次のフォルダーを開けません：{ $folders }。
 smart-repair-may-close = 安全に利用できない場合、次のフォルダーは一時的に開けなくなることがあります：{ $folders }。
 smart-replace-cache = サーバーは未書き込みのファイルをプールに保存してから SSD キャッシュをオフにします。修復後、パリティフォルダーの詳細で再び有効にできます。
+smart-replace-both = 先に Fast mirror を修復し、その後でほかのフォルダーを修復します。新しいディスクでは合計 { $total } を使い、そのうち { $mirror } は Fast mirror 用です。途中でサーバーが再起動した場合は、このページで後半を開始してください。
 smart-cache-disabled = SSD キャッシュはオフです。
 smart-cache-enable = ライトスルーキャッシュを有効にする
 smart-cache-off = SSD キャッシュはオフです。ディスクの修復後にファイルを確認してください。
