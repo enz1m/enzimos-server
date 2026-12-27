@@ -309,6 +309,14 @@ fn projected(a: &Area, source: &str, target: Option<&str>) -> Result<Area> {
             "target already present",
         )?;
     }
+    // Publication and replay must project the same pinned membership.
+    if let Some(pol) = &mut next.policy
+        && let super::policy::DiskScope::Exact { members } = &mut pol.scope
+        && members.remove(source)
+        && let Some(t) = target
+    {
+        members.insert(t.into());
+    }
     health::profiles(a.preset, next.legs.len())?;
     Ok(next)
 }
@@ -1020,16 +1028,8 @@ impl Store {
                     .iter_mut()
                     .find(|a| a.fs_uuid == *id)
                     .ok_or_else(|| invalid("unknown area"))?;
-                let mut updated = outcome(j, a, source, target.as_deref())?
+                *a = outcome(j, a, source, target.as_deref())?
                     .ok_or_else(|| invalid("relocation not verified"))?;
-                if let Some(pol) = &mut updated.policy
-                    && let super::policy::DiskScope::Exact { members } = &mut pol.scope
-                    && members.remove(source)
-                    && let Some(t) = target
-                {
-                    members.insert(t.clone());
-                }
-                *a = updated;
             }
         }
         if !keep && let Some(index) = next.members.iter().position(|m| m.records_guid == *source) {
@@ -1501,6 +1501,28 @@ mod parity_retirement_tests {
         ParityMember, ParitySet, ParitySetState, ParityTier, TierKind,
     };
     use std::collections::BTreeSet;
+
+    #[test]
+    fn replay_projects_exact_membership_after_replacement() {
+        let (_, _, _, mut layout, _, _) = super::super::tests::setup();
+        let area = &mut layout.areas[0];
+        area.policy = Some(LayoutPolicy {
+            recipe: Recipe::Copies { n: 2 },
+            scope: DiskScope::Exact {
+                members: area.legs.iter().cloned().collect(),
+            },
+            media: MediaFilter::Any,
+            cache: None,
+        });
+        let target = super::super::tests::member(3).records_guid;
+        let after = projected(area, &area.legs[0], Some(&target)).unwrap();
+        assert_eq!(
+            after.policy.unwrap().scope,
+            DiskScope::Exact {
+                members: BTreeSet::from([area.legs[1].clone(), target]),
+            }
+        );
+    }
 
     #[test]
     fn member_in_use_blocks_retiring_parity_members_and_exact_pins() {
