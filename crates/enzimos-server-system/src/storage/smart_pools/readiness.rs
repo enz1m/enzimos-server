@@ -1021,14 +1021,10 @@ fn shared(id: &str) -> Result<bool> {
 
 pub fn stop(id: &str) -> Result<()> {
     require(valid_id(id), "bad readiness ID")?;
-    let (present, retry) = {
-        let _lock = runtime()?;
-        (active()?.contains(id), markers(".closing")?.contains(id))
-    };
-    if retry {
+    if shared(id)? {
+        // Revoke admission and drain the share here. A failed stop or an
+        // already inactive unit may never run ExecStop.
         withdraw(id)?;
-    }
-    if present || retry {
         command("systemctl", &["stop", &unit(id)])?;
         let _lock = runtime()?;
         require(!tracked()?.contains(id), STILL_SHARED)?;
