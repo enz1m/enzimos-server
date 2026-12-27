@@ -7962,6 +7962,17 @@ fn rebuild_guidance(r: &Value) -> (&'static str, &'static str, String, &'static 
             "The server checks what still needs to be done.",
         );
     }
+    if let Some(by) = r["usedBy"].as_str() {
+        let by = if by.is_empty() { "A program" } else { by };
+        return (
+            "repairing",
+            "The new disk is filled, but the repair has to wait.",
+            format!(
+                "{by} still has files in {folders} open on the server. The repair continues by itself when they are closed, or after a restart."
+            ),
+            "Saving is possible again after the repair.",
+        );
+    }
     if r["stage"] == "check" && r["again"] != true && (r["changed"] != true || folders.is_empty()) {
         return (
             "repairing",
@@ -8009,13 +8020,24 @@ fn rebuild_guidance(r: &Value) -> (&'static str, &'static str, String, &'static 
         _ if again => "Preparing the disk.".into(),
         _ => "Preparing the new disk.".into(),
     };
-    let offline = if folders.is_empty() {
-        String::new()
-    } else if r["closedForRepair"] == true {
-        format!(" These folders are closed for the repair: {folders}.")
-    } else {
-        format!(" Folders being repaired: {folders}.")
-    };
+    let readable = names(&r["readable"]);
+    let mut offline = String::new();
+    if !readable.is_empty() {
+        offline = format!(
+            " You can open {} now, but only save there again after the repair.",
+            readable.join(", ")
+        );
+    }
+    let mut others = names(&r["folders"]);
+    others.retain(|f| !readable.contains(f));
+    if !others.is_empty() {
+        offline += if r["closedForRepair"] == true {
+            " These folders are closed for the repair: "
+        } else {
+            " Folders being repaired: "
+        };
+        offline += &format!("{}.", others.join(", "));
+    }
     (
         "repairing",
         if again {

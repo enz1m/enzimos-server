@@ -947,7 +947,9 @@ pub(super) fn check_readers(
     // Every read can wait long for a disk that fails, and all pools wait for
     // the caller.
     let start = Instant::now();
-    let read = if layout.local.damaged.contains(&folder.area) {
+    let read = if layout.local.damaged.contains(&folder.area)
+        || super::parity::rebuild::reading(pool, &folder.area).is_some()
+    {
         Err(unavailable(LOOKING))
     } else {
         read_all(pool, layout, folder, &ids, None, || {

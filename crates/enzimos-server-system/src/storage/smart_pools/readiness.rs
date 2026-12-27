@@ -909,6 +909,22 @@ pub(super) fn detach_area_folders(layout: &Layout, area: &str) -> Result<()> {
     Ok(())
 }
 
+/// Only for folders that nobody can save to. The caller waits until nothing uses
+/// their disks any more.
+pub(super) fn detach_readers(layout: &Layout, area: &str) -> Result<()> {
+    for f in undeleted(layout).filter(|f| f.area == area) {
+        let path = target(&layout.name, &f.name);
+        if mounted(&path, &f.area, f.subvolume_id)? {
+            require(
+                super::activation::option(&path, "ro")?,
+                "folder not read-only",
+            )?;
+            command("umount", &["-l", &path])?;
+        }
+    }
+    Ok(())
+}
+
 /// Never use a lazy unmount. An old consumer pinning a folder blocks
 /// verification even after Samba accepted a close-share request.
 pub(super) fn detach_folders(layout: &Layout) -> Result<()> {
@@ -1205,15 +1221,21 @@ impl Store {
         }
         super::activation::check_mappers(layout, &f.area)?;
         // Storage that nobody may write to can still be read.
-        let saving = super::activation::home_writable(&revision.pool, layout, &f.area).is_ok();
+        let reading = super::parity::rebuild::reading(&revision.pool, &f.area);
+        let saving = reading.is_none()
+            && super::activation::home_writable(&revision.pool, layout, &f.area).is_ok();
         let publish = || self.publish_home(revision, layout, f, users, turn, saving);
         let parity = layout.parity_sets.iter().find(|p| p.fs_uuid == f.area);
         if let Some(ps) = parity {
-            // A repair mounts it to read the files, and stops the arrays later.
+            // A repair can mount it only to look at the files, and stops the
+            // arrays later.
             let job = super::parity::rebuild::current(&self.journal, &revision.pool, layout)?;
             require(
                 !job.is_some_and(|job| {
-                    job.unattended() && job.holds(&ps.home_id) && !job.live(&revision.pool, ps)
+                    job.unattended()
+                        && job.holds(&ps.home_id)
+                        && !job.live(&revision.pool, ps)
+                        && reading != Some(super::parity::rebuild::Reading::Open)
                 }),
                 "the disks of this folder are being changed",
             )?;
@@ -1384,7 +1406,11 @@ impl Store {
         if users.is_empty() {
             return Ok(());
         }
-        super::app_folders::settle(&revision.pool, layout, f)?;
+        // Nothing can be written during a repair, and its newest files are not
+        // there yet. This follows before the folder opens for saving again.
+        if super::parity::rebuild::reading(&revision.pool, &f.area).is_none() {
+            super::app_folders::settle(&revision.pool, layout, f)?;
+        }
         if editors.is_empty() {
             super::audit::check_readers(self, &revision.pool, layout, f, &users)?;
         }

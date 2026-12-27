@@ -11,7 +11,7 @@ use super::*;
 use enzimos_server_protocol::{SmartOperation, SmartPreset};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::sync::Mutex;
 
 const STORE_WAIT: Duration = Duration::from_secs(15 * 60);
@@ -545,6 +545,52 @@ impl Job {
     }
 }
 
+/// A folder that can be read while the new disk is filled.
+#[derive(Clone, PartialEq)]
+pub(in super::super) enum Reading {
+    Open,
+    /// Who still has files open, once that holds up the repair.
+    Ending(Option<String>),
+}
+static READING: Mutex<BTreeMap<(String, String), Reading>> = Mutex::new(BTreeMap::new());
+
+pub(in super::super) fn reading(pool: &str, area: &str) -> Option<Reading> {
+    let all = READING.lock().unwrap_or_else(|e| e.into_inner());
+    all.get(&(pool.to_owned(), area.to_owned())).cloned()
+}
+
+fn note_reading(pool: &str, area: &str, now: Option<Reading>) {
+    let mut all = READING.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (pool.to_owned(), area.to_owned());
+    match now {
+        Some(now) => all.insert(key, now),
+        None => all.remove(&key),
+    };
+}
+
+/// Whether nothing uses the array, not even a file system that was detached.
+fn unused(md: &str) -> Result<bool> {
+    let mut open = std::fs::File::options();
+    match open.read(true).custom_flags(libc::O_EXCL).open(md) {
+        Err(e) if e.raw_os_error() == Some(libc::EBUSY) => Ok(false),
+        open => open.map(|_| true).map_err(unavailable),
+    }
+}
+
+/// Readers would otherwise slow the repair down to a crawl. The unusual value
+/// tells it from an owner's own setting, also after a restart.
+fn before_readers(md: &str, on: bool) -> Result<()> {
+    let (from, to) = if on {
+        ("(system)", "199999")
+    } else {
+        ("199999 (local)", "system")
+    };
+    if reshape::sys(md, "sync_speed_min")?.ends_with(from) {
+        std::fs::write(sysfs(md, "sync_speed_min")?, to).map_err(unavailable)?;
+    }
+    Ok(())
+}
+
 /// Homes whose surviving members were left in the middle of a write.
 static DIRTY: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
 
@@ -592,15 +638,19 @@ pub(in super::super) fn affected<'a>(l: &'a Layout, disk: &str) -> Vec<&'a Parit
         .collect()
 }
 
-fn open_set(s: &Store, pool: &str, set: &ParitySet) -> Result<bool> {
+/// Nothing is known or suspected to be wrong with the files of this set.
+fn sound(s: &Store, pool: &str, set: &ParitySet) -> Result<bool> {
     Ok(set.state == ParitySetState::Ready
         && !dual(set)
         && set.ready.is_none()
         && set.extra_tiers.is_empty()
         && !may_be_damaged(&s.journal, pool, set)?
         && !all_findings(&s.journal, pool)?.contains_key(&set.home_id)
-        && !super::super::pool_check::areas_with_problems(&s.journal, pool)?.contains(&set.fs_uuid)
-        && session::healthy_open(&s.journal, pool, set)?)
+        && !super::super::pool_check::areas_with_problems(&s.journal, pool)?.contains(&set.fs_uuid))
+}
+
+fn open_set(s: &Store, pool: &str, set: &ParitySet) -> Result<bool> {
+    Ok(sound(s, pool, set)? && session::healthy_open(&s.journal, pool, set)?)
 }
 
 fn candidate(
@@ -759,6 +809,7 @@ pub(super) fn run(mount: &IntentMount, pool: &str) -> Result<()> {
         pool,
     };
     let result = repair.run();
+    (READING.lock().unwrap_or_else(|e| e.into_inner())).retain(|(p, _), _| p != pool);
     if let Err(e) = &result {
         if super::super::writers::cohort::ended_by_stop() {
             // The next start goes on by itself.
@@ -1250,8 +1301,14 @@ impl Repair<'_> {
             // The new part takes the place of the one on the lost disk.
             reshape::reserve(&mut s, self.pool, &set, set.total_slice_count(), true)?;
             if !committed {
-                s.withdraw_home(self.pool, &layout, &set.fs_uuid)?;
+                s.withdraw_home(self.pool, &layout, &set.fs_uuid)
+                    .or_else(|e| self.detach_reading(&layout, &set, e))?;
             }
+            let readable = !committed
+                && self.readable(&s, &job, &layout, &set).unwrap_or_else(|e| {
+                    tracing::warn!(pool = self.pool, home, %e, "folder stays closed during the repair");
+                    false
+                });
             let healthy = self.ordinary(&s, &job, &set)?;
             // A clean stop keeps the proof of a rebuilt set, so the next start
             // opens it before its check is over.
@@ -1284,7 +1341,7 @@ impl Repair<'_> {
                 set
             } else {
                 drop(s);
-                if !self.rebuild(&mut job, &layout, &set)? {
+                if !self.rebuild(&mut job, &layout, &set, readable)? {
                     return Ok(());
                 }
                 if job.in_place() {
@@ -1490,9 +1547,105 @@ impl Repair<'_> {
         Ok(options.contains("nologreplay"))
     }
 
-    fn rebuild(&self, job: &mut Job, layout: &Layout, set: &ParitySet) -> Result<bool> {
+    /// Whether the files can be read while the new disk is filled. Any doubt
+    /// about them keeps the folder closed.
+    fn readable(&self, s: &Store, job: &Job, layout: &Layout, set: &ParitySet) -> Result<bool> {
+        Ok(!job.in_place()
+            && !job.accept_damage
+            && sound(s, self.pool, set)?
+            && !damage::recorded(&s.journal, self.pool)?.contains(&set.fs_uuid)
+            && candidate(s, self.pool, layout, set, &job.source)?)
+    }
+
+    fn open_reading(&self, set: &ParitySet, md: &str) {
         let dir = mount_path(self.pool, &set.home_id);
-        guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), None)?;
+        let opened =
+            before_readers(md, true).and_then(|()| mount_root(md, &dir, "ro,rescue=nologreplay"));
+        if let Err(e) = opened {
+            tracing::warn!(pool = self.pool, %e, "folder stays closed during the repair");
+            let _ = before_readers(md, false);
+            return;
+        }
+        note_reading(self.pool, &set.fs_uuid, Some(Reading::Open));
+        super::super::readiness::refresh_soon(self.mount);
+    }
+
+    /// Takes the folder away from readers. The array can only be changed once
+    /// nobody uses it any more, so with `wait` this asks again until then. A
+    /// program can also hold it since before a restart.
+    fn end_reading(&self, layout: &Layout, set: &ParitySet, wait: bool) -> Result<()> {
+        use super::super::readiness;
+        let (area, dir) = (&set.fs_uuid, mount_path(self.pool, &set.home_id));
+        let arrays = tiers(self.pool, set);
+        if reading(self.pool, area) == Some(Reading::Open) {
+            note_reading(self.pool, area, Some(Reading::Ending(None)));
+        }
+        let mut waits = false;
+        loop {
+            // Whoever is sharing the folder right now finishes first. Samba can
+            // wait for Store itself, so it is closed without holding that.
+            drop(self.store()?);
+            let left = readiness::stop_area_folders(self.pool, area)
+                .and_then(|()| readiness::detach_area_folders(layout, area))
+                .and_then(|()| guard::verified_unmount_opt(&dir, Some(area), None))
+                .or_else(|e| self.detach_reading(layout, set, e));
+            for tier in &arrays {
+                let _ = before_readers(&tier.md, false);
+            }
+            if !wait {
+                return left;
+            }
+            let free = arrays
+                .iter()
+                .try_fold(true, |all, t| Ok(all && unused(&t.md)?))?;
+            if left.is_ok() && free {
+                note_reading(self.pool, area, None);
+                return Ok(());
+            }
+            if !waits {
+                tracing::warn!(pool = self.pool, home = %set.home_id, ?left, "the repair waits for open files");
+                if !matches!(reading(self.pool, area), Some(Reading::Ending(Some(_)))) {
+                    note_reading(self.pool, area, Some(Reading::Ending(Some(String::new()))));
+                }
+            }
+            waits = true;
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    }
+
+    /// Nothing can be saved through this mount, so a program that keeps a file
+    /// open can go on reading it. `end_reading` waits for the last one.
+    fn detach_reading(
+        &self,
+        layout: &Layout,
+        set: &ParitySet,
+        e: crate::operation::Refusal,
+    ) -> Result<()> {
+        use super::super::{activation::option, readiness};
+        let dir = mount_path(self.pool, &set.home_id);
+        if !mounted(&dir, &set.fs_uuid, 5)?
+            || !option(&dir, "ro")?
+            || !option(&dir, "rescue=nologreplay")?
+        {
+            return Err(e);
+        }
+        let users = readiness::users_of_home(self.pool, layout, &set.fs_uuid)?;
+        let users = users.into_iter().collect::<Vec<_>>().join(", ");
+        note_reading(self.pool, &set.fs_uuid, Some(Reading::Ending(Some(users))));
+        readiness::detach_readers(layout, &set.fs_uuid)?;
+        command("umount", &["-l", &dir]).map(drop)
+    }
+
+    fn rebuild(
+        &self,
+        job: &mut Job,
+        layout: &Layout,
+        set: &ParitySet,
+        readable: bool,
+    ) -> Result<bool> {
+        let dir = mount_path(self.pool, &set.home_id);
+        guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), None)
+            .or_else(|e| self.detach_reading(layout, set, e))?;
         let target = layout
             .members
             .iter()
@@ -1578,12 +1731,20 @@ impl Repair<'_> {
             if reshape::sys(&tier.md, "sync_action")? == "frozen" {
                 std::fs::write(sysfs(&tier.md, "sync_action")?, "idle").map_err(unavailable)?;
             }
-            settle(&tier.md, away, Some((name, job.in_place())))?;
+            if readable && away == 0 {
+                self.open_reading(set, &tier.md);
+            }
+            let filled = settle(&tier.md, away, Some((name, job.in_place())));
+            if filled.is_err() && reading(self.pool, &set.fs_uuid).is_some() {
+                let _ = self.end_reading(layout, set, false);
+            }
+            filled?;
             require(
                 self.places(set, &tier, Some(&new))?.get(&new.member_guid) == Some(&Some(slot)),
                 "the new disk is not in the expected place",
             )?;
         }
+        self.end_reading(layout, set, true)?;
         if forced {
             // The check bits of a stripe that was being written can be stale.
             // The files were read and reviewed, so derive them again.
@@ -2622,6 +2783,13 @@ pub(in super::super) fn status(pool: &str, layout: &Layout, job: &Job) -> Value 
         .map(|f| f.name.as_str())
         .collect();
     let home = job.home.as_ref();
+    let reading = set.and_then(|s| reading(pool, &s.fs_uuid));
+    // The storage can be mounted long before a folder on it is shared.
+    let readable: Vec<&str> = (layout.folders.iter())
+        .filter(|f| reading == Some(Reading::Open) && set.is_some_and(|s| s.fs_uuid == f.area))
+        .filter(|f| super::super::readiness::open_folder(&f.id).is_ok_and(|open| open.is_some()))
+        .map(|f| f.name.as_str())
+        .collect();
     let mut percent = None;
     let mut eta = None;
     let stage = if home.is_some_and(|h| h.committed) {
@@ -2656,7 +2824,10 @@ pub(in super::super) fn status(pool: &str, layout: &Layout, job: &Job) -> Value 
         "changed": job.source.is_empty(),
         "again": job.in_place(),
         "stage": stage,
+        "readable": readable,
+        "usedBy": if let Some(Reading::Ending(by)) = &reading { by.as_deref() } else { None },
         "closedForRepair": home.is_some_and(|h| !h.protected)
+            && (reading != Some(Reading::Open) || readable.len() < folders.len())
             && set.is_some_and(|s| !session::copying(pool, s, &job.digest, &job.target)),
         "percent": percent,
         "etaSeconds": eta,
@@ -2739,6 +2910,25 @@ mod tests {
         job.save(&j, "p").unwrap();
         assert!(blocks(&j, "p", &l, &set.fs_uuid).unwrap());
         assert_eq!(status("p", &l, &job)["closedForRepair"], true);
+        // It can be read now, but the folder on it isn't shared yet.
+        note_reading("p", &set.fs_uuid, Some(Reading::Open));
+        let open = status("p", &l, &job);
+        assert_eq!(open["readable"], serde_json::json!([]));
+        assert_eq!(
+            open["closedForRepair"],
+            !open["folders"].as_array().unwrap().is_empty()
+        );
+        assert!(blocks(&j, "p", &l, &set.fs_uuid).unwrap());
+        note_reading(
+            "p",
+            &set.fs_uuid,
+            Some(Reading::Ending(Some("bash".into()))),
+        );
+        let held = status("p", &l, &job);
+        assert_eq!(
+            (&held["usedBy"], &held["closedForRepair"]),
+            (&"bash".into(), &true.into())
+        );
         let home = job.home.as_mut().unwrap();
         home.committed = true;
         home.protected = true;

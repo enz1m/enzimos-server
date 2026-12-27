@@ -292,9 +292,16 @@ pub(crate) fn last_name(id: &str) -> Option<String> {
 }
 
 pub(crate) fn check(folder: &str, edit: bool) -> Result<()> {
-    let open = readiness::open_folder(folder)?.ok_or_else(closed)?;
+    let open = readiness::open_folder(folder)?
+        .filter(|open| !being_repaired(open))
+        .ok_or_else(closed)?;
     person(&open, edit, None)?.ok_or_else(nobody)?;
     require_room(&open, edit)
+}
+
+/// Such a folder can only be read, and closes before the repair ends.
+fn being_repaired(open: &Open) -> bool {
+    super::parity::rebuild::reading(&open.pool, &open.folder.area).is_some()
 }
 
 /// Waits for the Store, so never call it during a turn.
@@ -372,11 +379,14 @@ fn current(app: &str, want: &Want) -> Result<bool> {
 fn attach(app: &str, want: &Want, before: Option<&Record>) -> Result<()> {
     let path = path(app, &want.folder, want.edit);
     if let Some(r) = before.filter(|r| !r.clean) {
-        let open = readiness::open_folder(&want.folder)?.ok_or_else(closed)?;
+        let open = readiness::open_folder(&want.folder)?
+            .filter(|open| !being_repaired(open))
+            .ok_or_else(closed)?;
         let dir = open_dir(&open.path)?;
         finish(&dir, r.clone(), open.folder.subvolume_id)?;
     }
     readiness::while_open(&want.folder, |open| {
+        require(!being_repaired(&open), "the folder closes again soon")?;
         let person = person(&open, want.edit, before.map(|r| r.person))?.ok_or_else(nobody)?;
         let dir = open_dir(&open.path)?;
         let mut record = Record {
@@ -647,6 +657,10 @@ pub(super) fn settle(pool: &str, layout: &Layout, folder: &Folder) -> Result<()>
     if all.is_empty() {
         return Ok(());
     }
+    require(
+        super::parity::rebuild::reading(pool, &folder.area).is_none(),
+        "the folder can only be read during the repair",
+    )?;
     let dir = audit::root_in_layout(pool, Some(layout), folder)?;
     let mounts = mounts()?;
     for r in all {
