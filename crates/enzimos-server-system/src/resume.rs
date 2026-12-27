@@ -114,8 +114,7 @@ fn due(uses: &BTreeSet<String>, opened: &BTreeSet<String>, closed: &BTreeSet<Str
     !uses.is_disjoint(opened) && uses.is_disjoint(closed)
 }
 
-/// Starts what waited for a pool, once each. Custom apps are started by
-/// their own supervisor.
+/// Starts what waited for a pool, once each. Custom apps are started by their own supervisor.
 pub fn start(apps: &Apps, vms: &Vms) {
     note_off(vms);
     apps.resume_mounts();
@@ -182,12 +181,10 @@ mod tests {
         seen.look(set("b"));
         assert!(due(&set("a"), &seen.opened, &seen.closed));
         assert!(!due(&set("a b"), &seen.opened, &seen.closed));
-        // What was always open isn't touched.
         assert!(!due(&set("c"), &seen.opened, &seen.closed));
         seen.opened.clear();
         seen.look(set(""));
         assert!(due(&set("a b"), &seen.opened, &seen.closed));
-        // A VM's own shutdown counts, not the one by its closing pool.
         seen.opened.clear();
         seen.vm("shut", &set("a"), true, &set(""));
         seen.vm("ran", &set("a"), false, &set(""));
@@ -197,7 +194,6 @@ mod tests {
         seen.look(set(""));
         seen.vm("ran", &set("a"), true, &set(""));
         assert_eq!(seen.off, set("shut"));
-        // Closed again before anything started.
         seen.look(set("b"));
         assert!(!due(&set("b"), &seen.opened, &seen.closed));
     }

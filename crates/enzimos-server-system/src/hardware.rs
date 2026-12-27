@@ -359,7 +359,6 @@ fn reserve_scan(last: &mut Option<Instant>, now: Instant) -> Result<()> {
 struct IntelEngineSample {
     /// i915: accumulated busy nanoseconds per engine class (render, video, copy, etc.)
     ns: BTreeMap<String, u64>,
-    /// xe: (busy cycles, total cycles) per engine class (rcs, vcs, vecs, bcs, ccs)
     cycles: BTreeMap<String, (u64, u64)>,
 }
 

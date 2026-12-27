@@ -5,7 +5,6 @@ type Tagged = Named & { id: string; name?: string; serial?: string; slot?: numbe
 
 export type DriveKind = "hdd" | "ssd" | "m2" | "usb";
 
-/** The server doesn't report an SSD's form: NVMe is shown as M.2 and the rest as a 2.5-inch case. */
 export function driveKind(disk: Partial<Kinded>): DriveKind {
   if (disk.transport === "usb") return "usb";
   if (disk.rotational) return "hdd";

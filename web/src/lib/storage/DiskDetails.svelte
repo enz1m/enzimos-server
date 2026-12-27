@@ -1,7 +1,6 @@
 <script lang="ts">
-  // One disk: its SMART attributes and self-tests, running a test now, for
-  // an empty disk a burn-in before it holds anything, and for a disk with
-  // old data erasing it.
+  // One disk: its SMART attributes and self-tests, running a test now, for an empty disk a
+  // burn-in before it holds anything, and for a disk with old data erasing it.
   import { api, runPlanned, type BurnIn, type SmartDetails } from "../api/client";
   import type { StorageDisk } from "../api/generated/StorageDisk";
   import { describe, describeOperationError } from "../errors";
@@ -61,7 +60,6 @@
   let stopOpen = $state(false);
   const counters = ["reallocated", "pending", "uncorrectable", "crcErrors", "mediaErrors"] as const;
   const testName = (kind: string) => (/short/i.test(kind) ? t("disk-test-quick") : /extended|long/i.test(kind) ? t("disk-test-full") : kind);
-  // Tests are logged at the disk's power-on hours.
   function ago(hours?: number) {
     if (hours == null || smart?.powerOnHours == null) return "";
     const h = Math.max(0, smart.powerOnHours - hours);

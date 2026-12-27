@@ -34,7 +34,6 @@ fn percent(s: &str) -> String {
     out
 }
 
-/// The code for one time step.
 pub fn code_at(secret: &[u8], step: i64) -> u32 {
     let mut mac = Hmac::<Sha1>::new_from_slice(secret).expect("HMAC accepts any key length");
     mac.update(&(step as u64).to_be_bytes());
@@ -70,17 +69,10 @@ mod tests {
     #[test]
     fn rfc6238_vectors() {
         let secret = b"12345678901234567890";
-        for (time, expected) in [
-            (59, 287_082),
-            (1_111_111_109, 81_804),
-            (1_234_567_890, 5_924),
-            (2_000_000_000, 279_037),
-        ] {
-            assert_eq!(
-                code_at(secret, time / STEP_SECONDS),
-                expected,
-                "time {time}"
-            );
+        for (time, expected) in
+            [(59, 287_082), (1_111_111_109, 81_804), (1_234_567_890, 5_924), (2_000_000_000, 279_037)]
+        {
+            assert_eq!(code_at(secret, time / STEP_SECONDS), expected, "time {time}");
         }
     }
 }

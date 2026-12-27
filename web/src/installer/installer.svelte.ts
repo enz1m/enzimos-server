@@ -37,7 +37,6 @@ export type Sign = {
 };
 
 export type State = {
-  /** On the server's own screen, not on another computer. */
   here: boolean;
   way: "screen" | "web" | "text";
   phase: Phase;
@@ -63,13 +62,10 @@ async function ask(path: string, body?: unknown): Promise<Reply> {
   return { status: response.status, body: json ? await response.json() : null };
 }
 
-/** What the installer on the server says, asked again every second. */
 class Installer {
   state = $state<State | null>(null);
   draft = $state<Draft | null>(null);
-  /** No session: the code has to be entered. */
   locked = $state(false);
-  /** There was a session, which ended. */
   ended = $state(false);
   wait = $state(0);
   lost = $state(false);
@@ -79,7 +75,6 @@ class Installer {
 
   t = (key: string, args?: Record<string, string | number>): string => say(this.draft?.language ?? this.language, key, args);
 
-  /** A message from the server, in the language of the page. */
   text = (text: Text): string => {
     const args = Object.fromEntries(text.args);
     return this.t(text.key, args);
@@ -124,7 +119,6 @@ class Installer {
     }
   }
 
-  /** False when the code was wrong. */
   async enter(code: string): Promise<boolean> {
     const reply = await ask("session", { code });
     if (reply.status !== 200) {
@@ -136,7 +130,6 @@ class Installer {
     return true;
   }
 
-  /** Asks the server to do something. Answers with what is wrong, if anything. */
   async tell(action: string, body: unknown = {}): Promise<Text | null> {
     try {
       const reply = await ask(action, body);
@@ -149,7 +142,6 @@ class Installer {
     }
   }
 
-  /** Keeps the answers on the server and turns to another page. */
   async go(page: Page): Promise<Text | null> {
     if (!this.draft) return null;
     this.draft.page = page;

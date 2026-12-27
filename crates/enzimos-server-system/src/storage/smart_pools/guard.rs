@@ -1,10 +1,5 @@
-//! Central destructive-action guard for Smart pools M-B1 rollback, reclaim, and teardown.
-//!
-//! Every `lvremove`, `mdadm --stop`, dm-integrity close, and unmount in M-B1 recovery
-//! routes through this module. It validates the COMPLETE inventory before acting,
-//! refuses on any foreign VG, non-job member, stale UUID, unrelated LV name, or
-//! ambiguous binding, and removes LVs strictly via the `linux::mutate_pv` PV barrier
-//! (zero direct `lvm("lvremove", ...)` fallbacks).
+//! Central destructive-action guard for Smart Pool rollback, reclaim, and teardown.
+//! Validates full inventory before acting and removes LVs only through `linux::mutate_pv`.
 
 use super::linux::{command, lvm, mounted, mutate_pv};
 use super::live_change::{DeviceChangeJob, ReclaimEntry, is_lv_referenced};
@@ -35,9 +30,7 @@ pub struct ValidatedLvRemoval {
     pub lv_uuid: String,
 }
 
-/// Pure inventory validator: validates EVERY discovered LV against exact pool membership,
-/// job membership, expected LV name, unique binding, recorded UUIDs, and committed references.
-/// Any conflict or foreign/unrelated LV aborts the ENTIRE batch before anything is touched.
+/// Validates every discovered LV against pool/job membership, name, UUID, and committed references; aborts batch on any conflict.
 #[allow(clippy::too_many_arguments)]
 pub fn validate_lv_removal_batch(
     pool: &str,
@@ -181,12 +174,7 @@ pub fn query_lvs_select(select: &str) -> Result<Vec<DiscoveredLv>> {
     Ok(rows)
 }
 
-/// Independently inventory LVs for a job across THREE orthogonal axes (Blocker B):
-/// 1. `lv_tags={tag}` (catches foreign/unrelated LVs carrying a stale or copied tag)
-/// 2. `vg_name={vg} && lv_name={expected_lv_name}` for every job member (catches recorded LVs missing their tag)
-/// 3. `lv_uuid={uuid}` for every recorded UUID (catches renamed/moved/untagged recorded LVs)
-///
-/// Never treats an LVM failure as empty, and deduplicates exact `(vg_name, lv_name, lv_uuid)` rows.
+/// Inventories job LVs by tag, `(vg, lv_name)`, and recorded `lv_uuid`; fails closed on LVM errors.
 pub fn inventory_job_lvs(
     pool: &str,
     pool_members: &[Member],
@@ -221,9 +209,7 @@ pub fn inventory_job_lvs(
     Ok(merged.into_values().collect())
 }
 
-/// Pure parser for the component device table at the bottom of `mdadm --detail`.
-/// Extracts every component path (e.g. `/dev/mapper/...`, `/dev/sd...`, `/dev/loop...`)
-/// and its slot number so ownership checks NEVER ignore non-`/dev/mapper/` components.
+/// Parses every component path and slot from `mdadm --detail` (including non-`/dev/mapper/` paths).
 pub fn parse_md_detail_components(detail: &str) -> Result<Vec<(Option<usize>, String)>> {
     let mut in_table = false;
     let mut out = Vec::new();
@@ -319,10 +305,7 @@ fn block_dev_maj_min(path: &str) -> Result<String> {
     Ok(format!("{major}:{minor}"))
 }
 
-/// Verify that dm-integrity mapping `name` has a `CRYPT-INTEGRITY-` UUID, matches
-/// `expected_dm_uuid` when recorded, and is backed by `expected_backing_dev` (exact
-/// `major:minor` via `/sys/block/<dm>/slaves/*`) when provided (Blocker B).
-/// Returns `Ok(true)` if the mapper exists and verified, `Ok(false)` if absent.
+/// Verifies `CRYPT-INTEGRITY-` UUID, `expected_dm_uuid`, and `/sys/block/<dm>/slaves/*` backing device; returns `Ok(false)` if absent.
 pub fn verify_dm_identity(
     name: &str,
     expected_dm_uuid: Option<&str>,
@@ -446,8 +429,7 @@ pub fn verify_mount_for_teardown(
     Ok(true)
 }
 
-/// Pre-flight verification for md array teardown (Blocker B).
-/// Returns `Ok(true)` if `md_dev` exists and matches both UUID (if recorded) and ALL components.
+/// Verifies `md_dev` matches expected UUID and all allowed components; returns `Ok(false)` if absent.
 pub fn verify_md_for_teardown(
     md_dev: &str,
     expected_md_uuid: Option<&str>,
@@ -479,8 +461,7 @@ fn mdadm_uuid(kernel: &str) -> String {
     parts.join(":")
 }
 
-/// Execute a validated LV removal batch strictly through `linux::mutate_pv` (PV flush barrier).
-/// ZERO direct `lvm("lvremove", ...)` fallbacks exist here.
+/// Executes validated LV removals strictly through `linux::mutate_pv`.
 pub fn execute_validated_lv_removals(
     pool_members: &[Member],
     removals: &[ValidatedLvRemoval],
@@ -649,7 +630,7 @@ pub fn verified_dm_remove(
 }
 
 /// Identity-verified deferred `dmsetup remove --deferred` for own just-created `ez-rescue-*`
-/// Stage A recovery snapshots whose lifetime follows mount teardown.
+/// recovery snapshots whose lifetime follows mount teardown.
 pub fn verified_dm_remove_deferred(
     name: &str,
     expected_name_prefix: &str,
@@ -708,28 +689,13 @@ mod tests {
         let vg4 = vg(&pool, &members[3]);
         let recorded = BTreeMap::from([(members[0].records_guid.clone(), "uuid-1".into())]);
         let tags = vec!["enz_lv".to_owned(), "enz_pc_test".to_owned()];
-
-        // 1. Valid exact match passes
-        let ok = validate_lv_removal_batch(
-            &pool,
-            &members,
-            &job_members,
-            &lv,
-            Some("enz_pc_test"),
-            &recorded,
-            &[DiscoveredLv {
-                vg_name: vg1.clone(),
-                lv_name: lv.clone(),
-                lv_uuid: "uuid-1".into(),
-                lv_tags: tags.clone(),
-            }],
-            None,
-            None,
-        );
-        assert_eq!(ok.unwrap().len(), 1);
-
-        // 2. Foreign VG (including same-name LV in another VG) -> REFUSED
-        assert!(
+        let item = |vg_name: &str, lv_name: &str, lv_uuid: &str, lv_tags: &[&str]| DiscoveredLv {
+            vg_name: vg_name.into(),
+            lv_name: lv_name.into(),
+            lv_uuid: lv_uuid.into(),
+            lv_tags: lv_tags.iter().map(|t| (*t).into()).collect(),
+        };
+        let check = |lvs: &[DiscoveredLv]| {
             validate_lv_removal_batch(
                 &pool,
                 &members,
@@ -737,130 +703,41 @@ mod tests {
                 &lv,
                 Some("enz_pc_test"),
                 &recorded,
-                &[DiscoveredLv {
-                    vg_name: "foreign_vg".into(),
+                lvs,
+                None,
+                None,
+            )
+        };
+        let ok = item(&vg1, &lv, "uuid-1", &["enz_lv", "enz_pc_test"]);
+        assert_eq!(check(std::slice::from_ref(&ok)).unwrap().len(), 1);
+        for bad in [
+            vec![item(
+                "foreign_vg",
+                &lv,
+                "uuid-foreign",
+                &["enz_lv", "enz_pc_test"],
+            )],
+            vec![item(&vg4, &lv, "uuid-4", &["enz_lv", "enz_pc_test"])],
+            vec![item(&vg1, &lv, "uuid-stale", &["enz_lv", "enz_pc_test"])],
+            vec![item(
+                &vg1,
+                "unrelated_lv",
+                "uuid-1",
+                &["enz_lv", "enz_pc_test"],
+            )],
+            vec![item(&vg1, &lv, "uuid-1", &["enz_lv"])],
+            vec![
+                ok,
+                DiscoveredLv {
+                    vg_name: vg1,
                     lv_name: lv.clone(),
-                    lv_uuid: "uuid-foreign".into(),
-                    lv_tags: tags.clone(),
-                }],
-                None,
-                None,
-            )
-            .is_err()
-        );
-
-        // 3. Non-job member of the SAME pool -> REFUSED
-        assert!(
-            validate_lv_removal_batch(
-                &pool,
-                &members,
-                &job_members,
-                &lv,
-                Some("enz_pc_test"),
-                &recorded,
-                &[DiscoveredLv {
-                    vg_name: vg4,
-                    lv_name: lv.clone(),
-                    lv_uuid: "uuid-4".into(),
-                    lv_tags: tags.clone(),
-                }],
-                None,
-                None,
-            )
-            .is_err()
-        );
-
-        // 4. Stale / conflicting UUID on a valid job member -> REFUSED
-        assert!(
-            validate_lv_removal_batch(
-                &pool,
-                &members,
-                &job_members,
-                &lv,
-                Some("enz_pc_test"),
-                &recorded,
-                &[DiscoveredLv {
-                    vg_name: vg1.clone(),
-                    lv_name: lv.clone(),
-                    lv_uuid: "uuid-stale".into(),
-                    lv_tags: tags.clone(),
-                }],
-                None,
-                None,
-            )
-            .is_err()
-        );
-
-        // 5. Unrelated LV name on a valid job member -> REFUSED
-        assert!(
-            validate_lv_removal_batch(
-                &pool,
-                &members,
-                &job_members,
-                &lv,
-                Some("enz_pc_test"),
-                &recorded,
-                &[DiscoveredLv {
-                    vg_name: vg1.clone(),
-                    lv_name: "unrelated_lv".into(),
-                    lv_uuid: "uuid-1".into(),
-                    lv_tags: tags.clone(),
-                }],
-                None,
-                None,
-            )
-            .is_err()
-        );
-
-        // 6. Missing required tag -> REFUSED
-        assert!(
-            validate_lv_removal_batch(
-                &pool,
-                &members,
-                &job_members,
-                &lv,
-                Some("enz_pc_test"),
-                &recorded,
-                &[DiscoveredLv {
-                    vg_name: vg1.clone(),
-                    lv_name: lv.clone(),
-                    lv_uuid: "uuid-1".into(),
-                    lv_tags: vec!["enz_lv".to_owned()],
-                }],
-                None,
-                None,
-            )
-            .is_err()
-        );
-
-        // 7. Duplicate binding on the same member -> REFUSED
-        assert!(
-            validate_lv_removal_batch(
-                &pool,
-                &members,
-                &job_members,
-                &lv,
-                Some("enz_pc_test"),
-                &recorded,
-                &[
-                    DiscoveredLv {
-                        vg_name: vg1.clone(),
-                        lv_name: lv.clone(),
-                        lv_uuid: "uuid-1".into(),
-                        lv_tags: tags.clone(),
-                    },
-                    DiscoveredLv {
-                        vg_name: vg1,
-                        lv_name: lv.clone(),
-                        lv_uuid: "uuid-1b".into(),
-                        lv_tags: tags,
-                    },
-                ],
-                None,
-                None,
-            )
-            .is_err()
-        );
+                    lv_uuid: "uuid-1b".into(),
+                    lv_tags: tags,
+                },
+            ],
+        ] {
+            assert!(check(&bad).is_err());
+        }
     }
 
     #[test]

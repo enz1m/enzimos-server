@@ -22,7 +22,6 @@ fn main() {
     match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--bridge"] => bridge(),
         [program, user] => start(program, user.parse().unwrap_or(0)),
-        // Also what a program gets that takes this for a web browser.
         _ => exit(2),
     }
 }
@@ -98,7 +97,6 @@ fn start(program: &str, user: u32) {
             .map(|name| (name, "1")),
         )
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
-        // A tool may wait for the person's answer.
         .env("MCP_TOOL_TIMEOUT", "3600000");
     if request.action == request::Action::SignIn {
         // Antigravity only shows its link if it thinks a browser could open.

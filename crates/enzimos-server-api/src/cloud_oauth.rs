@@ -276,7 +276,6 @@ impl OAuthStore {
             }));
         }
 
-        // PKCE browser authorization code flow (Dropbox and optional Google/OneDrive fallback).
         let (verifier, challenge) = pkce_pair();
         let mut url = url::Url::parse(ep.auth_url).map_err(Error::internal)?;
         {

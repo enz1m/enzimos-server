@@ -1,13 +1,5 @@
-//! The server's Local AI management, model catalogue, hardware detection,
-//! per-device access/usage counts, optional LAN OpenAI-compatible API key,
-//! and fair per-device request queuing.
-//!
-//! The inference service runs as a system service under its own account and
-//! listens on a Unix socket. Devices with the AI feature reach it through
-//! `/api/v1/device/ai/v1/…`, an OpenAI-compatible subset: models, chat
-//! completions, embeddings and transcriptions. Optional LAN clients (off by
-//! default) reach `/api/v1/ai/v1/…` with a Bearer API key. The API keeps no
-//! prompt or answer, only a count of requests per device and day.
+//! The server's Local AI management, model catalogue, hardware detection, per-device access/usage
+//! counts, optional LAN OpenAI-compatible API key, and fair per-device request queuing.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -45,20 +37,15 @@ use crate::store;
 
 /// A transcription carries up to a minute of 16 kHz audio in base64.
 const BODY_LIMIT: usize = 8 * 1024 * 1024;
-/// Largest GGUF upload accepted via `/ai/models/import` (32 GiB).
 const MAX_UPLOAD_BYTES: u64 = 32 * 1024 * 1024 * 1024;
-/// Largest JSON body accepted on `/ai/models/import` for path-based import.
 const MAX_IMPORT_JSON_BYTES: usize = 64 * 1024;
 /// Answers at once when not overridden. They split the model's context, and a
 /// desktop Assistant's first question needs more than half of it.
 const DEFAULT_CONCURRENT: usize = 1;
 const CONNECT: Duration = Duration::from_secs(5);
-/// The longest a single answer may take, including the queue.
 const ANSWER: Duration = Duration::from_secs(10 * 60);
 
-/// How long `detect_hardware()` results are cached for request-path cap checks.
 const HW_CACHE_TTL: Duration = Duration::from_secs(30);
-/// Retry interval when the inference service answers 409 (jobs active) on reload.
 const DEFERRED_RELOAD_INTERVAL: Duration = Duration::from_secs(2);
 
 /// RAII guard that removes a staged `.part` file on drop unless disarmed after
@@ -275,7 +262,6 @@ struct ActiveDownload {
     cancelled: Arc<AtomicBool>,
 }
 
-/// The connection to the inference service and the per-device bookkeeping.
 pub struct Ai {
     socket: Option<PathBuf>,
     #[allow(dead_code)]
@@ -287,13 +273,10 @@ pub struct Ai {
     devices: Mutex<HashMap<String, Arc<Semaphore>>>,
     /// Requests per device on `day` (days since the epoch).
     counts: Mutex<HashMap<String, (i64, u64)>>,
-    /// Active catalogue downloads by model id.
     downloads: Mutex<HashMap<String, ActiveDownload>>,
     /// Cached hardware inventory (TTL 30s) so request-path checks do not spawn probes.
     hw_cache: Mutex<Option<(Instant, AiHardware)>>,
-    /// Pending sync status note surfaced to the UI (409 busy or service stopped).
     sync_note: Mutex<Option<String>>,
-    /// Single-flight flag for deferred config apply retries after 409.
     deferred_reload_active: AtomicBool,
     config_update: tokio::sync::Mutex<()>,
 }
@@ -333,7 +316,6 @@ impl Ai {
         }
     }
 
-    /// Returns cached hardware inventory (30s TTL), or refreshes on demand.
     async fn detect_hardware_cached(&self, force_refresh: bool) -> Result<AiHardware> {
         if !force_refresh {
             let guard = self.hw_cache.lock().expect("ai lock");
@@ -386,7 +368,6 @@ impl Ai {
         entry.1 += 1;
     }
 
-    /// Requests `device` made today.
     pub fn requests_today(&self, device: &str, now: i64) -> u64 {
         let day = now.div_euclid(86_400);
         match self.counts.lock().expect("ai lock").get(device) {
@@ -816,7 +797,6 @@ fn valid_backend_choice(value: &str) -> bool {
     matches!(value, "auto" | "cuda" | "rocm" | "sycl" | "vulkan" | "cpu")
 }
 
-/// One request to the inference service over its socket.
 async fn forward(
     socket: &Path,
     method: &str,
@@ -848,7 +828,6 @@ async fn forward(
         .map_err(|_| unavailable())
 }
 
-/// The models the inference service has, by id.
 pub async fn models(state: &AppState) -> Vec<String> {
     answered_models(state)
         .await
@@ -860,7 +839,6 @@ pub async fn models(state: &AppState) -> Vec<String> {
 
 struct LiveModel {
     id: String,
-    /// How many answers the service runs at once with this model.
     parallel: Option<u32>,
 }
 
@@ -923,12 +901,10 @@ pub fn routes() -> Router<AppState> {
                 .delete(revoke_lan_key),
         )
         .route("/ai/benchmark", post(run_benchmark))
-        // OpenAI-compatible endpoints for paired devices (mTLS).
         .route("/device/ai/v1/models", get(list_models))
         .route("/device/ai/v1/chat/completions", post(chat))
         .route("/device/ai/v1/embeddings", post(embeddings))
         .route("/device/ai/v1/audio/transcriptions", post(transcribe))
-        // Optional LAN OpenAI-compatible endpoints (off by default, Bearer key).
         .route("/ai/v1/models", get(lan_models))
         .route("/ai/v1/chat/completions", post(lan_chat))
         .route("/ai/v1/embeddings", post(lan_embeddings))
@@ -1639,7 +1615,6 @@ async fn import_model(
     let tmp = dir.join(format!(".import-{}.part", random::token()));
     let lease = Lease::new(&state, &admin.0);
     let body = Body::from_stream(lease.clone().stream(body.into_data_stream()));
-    // RAII guard ensures `.part` is removed even on client disconnect or cancellation.
     let mut tmp_guard = TempFileGuard::new(tmp.clone());
 
     // Always stage into a temporary file inside `models_dir`, validate GGUF
@@ -2456,48 +2431,22 @@ fn relay(response: hyper::Response<hyper::body::Incoming>, turns: Vec<Turn>) -> 
 mod container_tests {
     use super::*;
 
-    #[test]
     fn only_this_machine_and_its_container_networks() {
-        let networks = [
-            ("172.17.0.1".parse().unwrap(), 16),
-            ("172.20.0.1".parse().unwrap(), 16),
-        ];
-        for ok in [
-            "127.0.0.1",
-            "172.17.0.2",
-            "172.20.5.9",
-            "::1",
-            "::ffff:172.17.0.3",
-        ] {
+        let networks = [("172.17.0.1".parse().unwrap(), 16), ("172.20.0.1".parse().unwrap(), 16)];
+        for ok in ["127.0.0.1", "172.17.0.2", "172.20.5.9", "::1", "::ffff:172.17.0.3"] {
             assert!(from_container(ok.parse().unwrap(), &networks), "{ok}");
         }
-        for refused in [
-            "192.168.1.20",
-            "172.18.0.2",
-            "10.0.0.5",
-            "fd00::5",
-            "::ffff:192.168.1.20",
-        ] {
-            assert!(
-                !from_container(refused.parse().unwrap(), &networks),
-                "{refused}"
-            );
+        for refused in ["192.168.1.20", "172.18.0.2", "10.0.0.5", "fd00::5", "::ffff:192.168.1.20"] {
+            assert!(!from_container(refused.parse().unwrap(), &networks), "{refused}");
         }
-        assert!(!from_container(
-            "192.168.1.20".parse().unwrap(),
-            &[("0.0.0.0".parse().unwrap(), 0)]
-        ));
+        assert!(!from_container("192.168.1.20".parse().unwrap(), &[("0.0.0.0".parse().unwrap(), 0)]));
     }
 
     #[tokio::test]
-    async fn lan_key_is_off_by_default_verifies_constant_time_and_rate_limits() {
+    async fn lan_access_requires_a_local_network_and_a_valid_key() {
         let (state, time) = AppState::for_tests(None);
         let headers = HeaderMap::new();
-        assert!(
-            verify_lan_key(&state, "192.168.1.50", &headers)
-                .await
-                .is_err()
-        );
+        assert!(verify_lan_key(&state, "192.168.1.50", &headers).await.is_err());
 
         let raw_key = format!("enz_sk_{}", random::token());
         save_lan(
@@ -2513,32 +2462,22 @@ mod container_tests {
         .unwrap();
 
         let mut good = HeaderMap::new();
-        good.insert(
-            header::AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {raw_key}")).unwrap(),
-        );
+        good.insert(header::AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {raw_key}")).unwrap());
         assert!(verify_lan_key(&state, "192.168.1.50", &good).await.is_ok());
 
         let mut bad = HeaderMap::new();
-        bad.insert(
-            header::AUTHORIZATION,
-            HeaderValue::from_static("Bearer enz_sk_wrong"),
-        );
+        bad.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer enz_sk_wrong"));
         for _ in 0..5 {
-            let err = verify_lan_key(&state, "192.168.1.50", &bad)
-                .await
-                .unwrap_err();
+            let err = verify_lan_key(&state, "192.168.1.50", &bad).await.unwrap_err();
             assert_eq!(err.status, StatusCode::UNAUTHORIZED);
         }
-        let limited = verify_lan_key(&state, "192.168.1.50", &bad)
-            .await
-            .unwrap_err();
+        let limited = verify_lan_key(&state, "192.168.1.50", &bad).await.unwrap_err();
         assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(limited.code, "rate-limited");
 
-        // After the backoff elapses, a valid key succeeds and resets the limiter.
         time.fetch_add(10, std::sync::atomic::Ordering::SeqCst);
         assert!(verify_lan_key(&state, "192.168.1.50", &good).await.is_ok());
+        only_this_machine_and_its_container_networks();
     }
 
     fn minimal_gguf(arch: &str, name: Option<&str>) -> Vec<u8> {
@@ -2563,14 +2502,12 @@ mod container_tests {
         buf
     }
 
-    #[test]
     fn gguf_probe_rejects_malicious_headers_and_parses_valid() {
         let dir = tempfile::tempdir().unwrap();
         let bad = dir.path().join("bad.gguf");
         std::fs::write(&bad, b"NOT_A_GGUF_FILE_AT_ALL_123456").unwrap();
         assert!(ai_hardware::probe_gguf(&bad).is_err());
 
-        // Unsupported version
         let bad_ver = dir.path().join("bad_ver.gguf");
         let mut buf = Vec::new();
         buf.extend_from_slice(b"GGUF");
@@ -2580,7 +2517,6 @@ mod container_tests {
         std::fs::write(&bad_ver, &buf).unwrap();
         assert!(ai_hardware::probe_gguf(&bad_ver).is_err());
 
-        // Malicious excessive KV count
         let bad_kv = dir.path().join("bad_kv.gguf");
         let mut buf = Vec::new();
         buf.extend_from_slice(b"GGUF");
@@ -2590,7 +2526,6 @@ mod container_tests {
         std::fs::write(&bad_kv, &buf).unwrap();
         assert!(ai_hardware::probe_gguf(&bad_kv).is_err());
 
-        // Malicious deeply nested array (depth > MAX_GGUF_DEPTH = 8)
         let deep = dir.path().join("deep.gguf");
         let mut buf = Vec::new();
         buf.extend_from_slice(b"GGUF");
@@ -2609,7 +2544,6 @@ mod container_tests {
         std::fs::write(&deep, &buf).unwrap();
         assert!(ai_hardware::probe_gguf(&deep).is_err());
 
-        // Malicious oversized array element count
         let huge_arr = dir.path().join("huge_arr.gguf");
         let mut buf = Vec::new();
         buf.extend_from_slice(b"GGUF");
@@ -2624,7 +2558,6 @@ mod container_tests {
         std::fs::write(&huge_arr, &buf).unwrap();
         assert!(ai_hardware::probe_gguf(&huge_arr).is_err());
 
-        // Valid minimal GGUF v3 header
         let good = dir.path().join("good.gguf");
         std::fs::write(&good, minimal_gguf("qwen35", Some("Qwen3.5 Test"))).unwrap();
         let meta = ai_hardware::probe_gguf(&good).unwrap();
@@ -2632,17 +2565,10 @@ mod container_tests {
         assert_eq!(meta.name.as_deref(), Some("Qwen3.5 Test"));
     }
 
-    async fn make_session(
-        state: &AppState,
-        name: &str,
-        role: enzimos_server_protocol::Role,
-    ) -> (String, String) {
+    async fn make_session(state: &AppState, name: &str, role: enzimos_server_protocol::Role) -> (String, String) {
         let name_s = name.to_owned();
-        let account_id = state
-            .store
-            .run(move |conn| store::insert_account(conn, &name_s, role, "hash", 0))
-            .await
-            .unwrap();
+        let account_id =
+            state.store.run(move |conn| store::insert_account(conn, &name_s, role, "hash", 0)).await.unwrap();
         let token = random::token();
         let csrf = random::token();
         let hash: [u8; 32] = sha2::Sha256::digest(token.as_bytes()).into();
@@ -2650,9 +2576,7 @@ mod container_tests {
         let now = state.now();
         state
             .store
-            .run(move |conn| {
-                store::insert_session(conn, &hash, account_id, &csrf_c, now, "127.0.0.1")
-            })
+            .run(move |conn| store::insert_session(conn, &hash, account_id, &csrf_c, now, "127.0.0.1"))
             .await
             .unwrap();
         (format!("{}={token}", crate::auth::COOKIE), csrf)
@@ -2664,23 +2588,12 @@ mod container_tests {
         use tower::ServiceExt;
 
         let (state, _) = AppState::for_tests(None);
-        let (member_cookie, member_csrf) =
-            make_session(&state, "bob", enzimos_server_protocol::Role::Member).await;
+        let (member_cookie, member_csrf) = make_session(&state, "bob", enzimos_server_protocol::Role::Member).await;
         let app = crate::router(state);
 
-        // Unauthenticated -> 401
-        let r = app
-            .clone()
-            .oneshot(
-                Request::get("/api/v1/ai/overview")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let r = app.clone().oneshot(Request::get("/api/v1/ai/overview").body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 
-        // Member -> 403 on GET /ai/overview, PUT /ai/settings, POST /ai/lan-key, PUT /ai/devices/x
         for (method, uri, body) in [
             ("GET", "/api/v1/ai/overview", ""),
             ("PUT", "/api/v1/ai/settings", r#"{"enabled":false}"#),
@@ -2695,17 +2608,13 @@ mod container_tests {
             if !body.is_empty() {
                 req = req.header(header::CONTENT_TYPE, "application/json");
             }
-            let resp = app
-                .clone()
-                .oneshot(req.body(Body::from(body.to_owned())).unwrap())
-                .await
-                .unwrap();
+            let resp = app.clone().oneshot(req.body(Body::from(body.to_owned())).unwrap()).await.unwrap();
             assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{method} {uri}");
         }
     }
 
     #[tokio::test]
-    async fn import_remove_confinement_corrupt_upload_and_propagation() {
+    async fn imports_check_headers_and_confine_uploaded_models() {
         use axum::http::Request;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tower::ServiceExt;
@@ -2716,7 +2625,6 @@ mod container_tests {
         let sock_path = root.path().join("service.sock");
         std::fs::create_dir_all(&models_dir).unwrap();
 
-        // Mock inference Unix socket that captures POST /v1/config/apply payloads.
         let listener = tokio::net::UnixListener::bind(&sock_path).unwrap();
         let applied_payloads: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
         let applied_bg = applied_payloads.clone();
@@ -2754,16 +2662,11 @@ mod container_tests {
         });
 
         let (base_state, _) = AppState::for_tests(None);
-        let state = base_state.with_ai_paths(
-            Some(sock_path.clone()),
-            Some(config_path.clone()),
-            Some(models_dir.clone()),
-        );
-        let (admin_cookie, admin_csrf) =
-            make_session(&state, "admin", enzimos_server_protocol::Role::Admin).await;
+        let state =
+            base_state.with_ai_paths(Some(sock_path.clone()), Some(config_path.clone()), Some(models_dir.clone()));
+        let (admin_cookie, admin_csrf) = make_session(&state, "admin", enzimos_server_protocol::Role::Admin).await;
         let app = crate::router(state.clone());
 
-        // 1. Path-based import copies external file into models_dir with mode 0640; removing never deletes external file.
         let external_dir = tempfile::tempdir().unwrap();
         let external_file = external_dir.path().join("ext-model.gguf");
         std::fs::write(&external_file, minimal_gguf("qwen35", Some("Ext Model"))).unwrap();
@@ -2789,33 +2692,16 @@ mod container_tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(&imported_file)
-                    .unwrap()
-                    .permissions()
-                    .mode()
-                    & 0o777,
-                0o640
-            );
+            assert_eq!(std::fs::metadata(&imported_file).unwrap().permissions().mode() & 0o777, 0o640);
         }
 
         // Narrow RPC payload must register ext-model inside models_dir with a 64-hex sha256 and NEVER send runtimes.
         let last = applied_payloads.lock().unwrap().last().cloned().unwrap();
-        assert!(
-            last.get("runtimes").is_none(),
-            "server must never send runtimes"
-        );
+        assert!(last.get("runtimes").is_none(), "server must never send runtimes");
         let reg_path = last["models"]["ext-model"]["path"].as_str().unwrap();
         assert!(Path::new(reg_path).starts_with(&models_dir));
-        assert_eq!(
-            last["models"]["ext-model"]["sha256"]
-                .as_str()
-                .unwrap()
-                .len(),
-            64
-        );
+        assert_eq!(last["models"]["ext-model"]["sha256"].as_str().unwrap().len(), 64);
 
-        // 2. Corrupt upload fails cleanly, leaves no .part temp file, and does not overwrite ext-model.
         let resp = app
             .clone()
             .oneshot(
@@ -2836,12 +2722,8 @@ mod container_tests {
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
             .collect();
-        assert!(
-            left_parts.is_empty(),
-            "temp .part file must be deleted on error"
-        );
+        assert!(left_parts.is_empty(), "temp .part file must be deleted on error");
 
-        // 3. Settings propagation sends caps & concurrency over POST /v1/config/apply.
         let resp = app
             .clone()
             .oneshot(
@@ -2864,7 +2746,6 @@ mod container_tests {
         assert_eq!(last["default_model"], "ext-model");
         assert_eq!(last["memory_policy"]["cap_mib"], 2048);
 
-        // 4. Removing ext-model deletes the copy inside models_dir while external_file stays intact.
         let resp = app
             .clone()
             .oneshot(
@@ -2878,9 +2759,7 @@ mod container_tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert!(!imported_file.exists());
-        assert!(
-            external_file.is_file(),
-            "external source must never be deleted"
-        );
+        assert!(external_file.is_file(), "external source must never be deleted");
+        gguf_probe_rejects_malicious_headers_and_parses_valid();
     }
 }

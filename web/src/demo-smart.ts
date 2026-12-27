@@ -110,7 +110,6 @@ function missingDisk(two = false): Pool {
     },
   } as unknown as Pool;
 }
-/** The lost hard disk of a Fast mirror is being replaced, or was, and an empty Fast area is left. */
 function newDisk(step: "prepare" | "copy" | "last" | "lost"): Pool {
   const pool = missingDisk();
   const i = pool.inventory!;

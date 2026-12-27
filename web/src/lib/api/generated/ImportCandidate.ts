@@ -16,11 +16,7 @@ id: string, kind: ImportKind, name: string,
  * The pool name it is imported under now, or a free one to suggest.
  * Empty for an LVM volume group, which becomes no pool.
  */
-importName: string, 
-/**
- * Data disk ids.
- */
-disks: Array<string>, 
+importName: string, disks: Array<string>, 
 /**
  * Disks that are part of it but are never touched (Unraid parity).
  */
@@ -32,11 +28,7 @@ importable: boolean, notes: Array<ImportNote>,
 /**
  * Shown read-only right now.
  */
-imported: boolean, 
-/**
- * Shares exposed while imported.
- */
-shares: Array<string>, 
+imported: boolean, shares: Array<string>, 
 /**
  * Disks the array's configuration names that are missing or not
  * recognised: importing shows only the rest, adopting is refused.
@@ -47,8 +39,7 @@ missing: Array<MissingDisk>,
  */
 encrypted: boolean, 
 /**
- * How the encrypted disks are unlocked: empty (locked), `read-only` or
- * `read-write`.
+ * How the encrypted disks are unlocked: empty (locked), `read-only` or `read-write`.
  */
 unlocked: string, 
 /**

@@ -19,7 +19,6 @@ export const stateLabel = (state: string) => t(`vm-state-${state}`);
 /** `4 CPUs · 8 GiB`. */
 export const sizeLabel = (vcpus: number, memoryBytes: number) => t("vm-size", { cpus: vcpus, memory: binaryBytes(memoryBytes) });
 
-/** What a VM's dialogs are about: its name and what it has now. */
 export const vmFacts = (config: VmConfig) => [
   { label: t("vm-plan-vm"), value: config.name },
   { label: t("stat-cpu"), value: t("vm-hw-cpu-value", { count: config.cpu.sockets * config.cpu.cores * config.cpu.threads }) },
@@ -29,7 +28,6 @@ export const vmFacts = (config: VmConfig) => [
 export const GIB = 1024 * 1024 * 1024;
 export const MIB = 1024 * 1024;
 
-/** The power actions offered for a state, most useful first. */
 export function actionsFor(state: VmState): string[] {
   switch (state) {
     case "running":
@@ -56,7 +54,6 @@ export const actionIcon: Record<string, string> = {
   reset: "refresh-cw",
 };
 
-/** Translates backend PCI host-use reasons into full localized sentences. */
 export function formatHostUse(use: string): string {
   if (use === "shows the server's own screen") return t("pci-host-use-screen");
   const sysDisk = /^holds the system disk \((.+)\)$/.exec(use);
@@ -68,7 +65,6 @@ export function formatHostUse(use: string): string {
   return t("pci-host-use", { use });
 }
 
-/** Translates the backend IOMMU-off explanation when it matches the standard firmware hint. */
 export function formatIommuProblem(problem: string | null | undefined): string {
   if (!problem) return "";
   const m = /Turn on ([^.]+) in the server's firmware settings/.exec(problem);

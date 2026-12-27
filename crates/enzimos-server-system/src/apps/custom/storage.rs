@@ -12,7 +12,6 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-/// The users that the server gives to the services of custom apps.
 pub(super) const APP_USERS: std::ops::Range<u32> = 700_000..800_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -305,10 +304,9 @@ fn leave_owners(folder: &OwnedFd) -> Result<()> {
     Ok(())
 }
 
-/// Gives everything in a folder to the service that takes it over. With
-/// `sure`, the folder's own owner tells that this was done. The folder
-/// itself changes last, so a second try finishes an interrupted one. A
-/// privileged service can do this itself and may keep files of several users.
+/// Gives everything in a folder to the service that takes it over. With `sure`, the folder's own
+/// owner tells that this was done. The folder itself changes last, so a second try finishes an
+/// interrupted one. A privileged service can do this itself and may keep files of several users.
 fn own_contents(folder: &OwnedFd, uid: u32, privileged: bool, sure: bool) -> Result<()> {
     use std::os::fd::AsRawFd;
     let owner = nix::sys::stat::fstat(folder)
@@ -546,7 +544,6 @@ pub(super) struct Held<'a> {
     pub pool: &'a str,
     pub data: &'a Storage,
     pub id: &'a str,
-    /// The snapshots the server took before changes of the app.
     pub own: BTreeSet<String>,
 }
 impl<'a> Held<'a> {
@@ -593,7 +590,6 @@ pub(super) fn check_unused(db: &State, id: &str, data: &Storage) -> Result<()> {
     Err(format!("{}{}", refusal::DATA_USED, names.join(", ")))
 }
 
-/// Whether the data was deleted already, on the pool the app was installed on.
 pub(super) fn gone(held: &Held) -> Result<bool> {
     let data = held.data;
     let (kind, uuid) = pool(&StateFiles::system(), held.pool)?;
@@ -610,16 +606,14 @@ pub(super) fn gone(held: &Held) -> Result<bool> {
         .map_err(|_| "App data root unreadable".into())
 }
 
-/// The snapshots to delete with a data set, from what `zfs list` says of it:
-/// name, holds and clones. Refuses when something the server didn't make for
-/// this app would go too.
+/// The snapshots to delete with a data set, from what `zfs list` says of it: name, holds and
+/// clones. Refuses when something the server didn't make for this app would go too.
 fn deletable(rows: &str, dataset: &str, own: &BTreeSet<String>) -> Result<Vec<String>> {
     let (mut found, mut foreign, mut children, mut held) = (vec![], vec![], vec![], vec![]);
     for row in rows.lines() {
         let mut fields = row.split('\t');
         let name = fields.next().unwrap_or_default();
         let Some(snapshot) = name.strip_prefix(dataset).and_then(|n| n.strip_prefix('@')) else {
-            // Its bookmarks hold no data.
             if name != dataset && !name.starts_with(&format!("{dataset}#")) {
                 children.push(name);
             }
@@ -738,7 +732,6 @@ fn destroy(kind: PoolKind, held: &Held, snapshots: &[String]) -> Result<()> {
         let path = format!("{POOL_ROOT}/{}/.snapshots/{name}", held.pool);
         command("btrfs", &["subvolume", "delete", &path])?;
     }
-    // On the disk before the app is forgotten, with the snapshots above.
     let last = ["subvolume", "delete", "--commit-after", &data.root];
     command("btrfs", &last).map(drop)
 }
@@ -783,33 +776,20 @@ mod tests {
     #[test]
     fn data_goes_only_with_snapshots_the_server_took_for_it() {
         let own = BTreeSet::from(["custom-1".to_owned(), "custom-2".to_owned()]);
-        let plan = |rows: &[&str]| {
-            deletable(
-                &["tank/app\t-\t-", &rows.join("\n")].join("\n"),
-                "tank/app",
-                &own,
-            )
-        };
-        assert_eq!(
-            plan(&["tank/app@custom-1\t0\t", "tank/app@custom-2\t0"]).unwrap(),
-            ["custom-1", "custom-2"]
-        );
+        let plan = |rows: &[&str]| deletable(&["tank/app\t-\t-", &rows.join("\n")].join("\n"), "tank/app", &own);
+        assert_eq!(plan(&["tank/app@custom-1\t0\t", "tank/app@custom-2\t0"]).unwrap(), ["custom-1", "custom-2"]);
         for (row, words) in [
             ("tank/app@custom-3\t0\t", refusal::DATA_SNAPSHOTS),
             ("tank/app@custom-1\t1\t", refusal::DATA_HELD),
             ("tank/app@custom-1\t0\ttank/copy", refusal::DATA_HELD),
             ("tank/app/inner\t-\t-", refusal::DATA_CHILDREN),
         ] {
-            assert!(
-                plan(&["tank/app@custom-2\t0\t", row])
-                    .unwrap_err()
-                    .starts_with(words)
-            );
+            assert!(plan(&["tank/app@custom-2\t0\t", row]).unwrap_err().starts_with(words));
         }
     }
 
     #[test]
-    fn data_root_rejects_nested_and_foreign_mounts_and_device_crossings() {
+    fn mounts_and_retained_data_require_authorization() {
         let root = Path::new("/srv/pools/vault/app-custom-1");
         let zfs_ok = "101 20 0:50 / /srv/pools/vault/app-custom-1 rw - zfs vault/app-custom-1 rw\n";
         assert!(check_no_nested_mounts(root, "vault/app-custom-1", zfs_ok).is_ok());
@@ -818,25 +798,21 @@ mod tests {
         let btrfs_ok = "102 20 0:51 / /srv/pools/fast rw - btrfs /dev/sda1 rw\n";
         assert!(check_no_nested_mounts(btrfs_root, "fast/app-custom-1", btrfs_ok).is_ok());
 
-        let nested = format!(
-            "{zfs_ok}103 101 0:99 /etc /srv/pools/vault/app-custom-1/web rw - ext4 /dev/vda1 rw\n"
-        );
+        let nested = format!("{zfs_ok}103 101 0:99 /etc /srv/pools/vault/app-custom-1/web rw - ext4 /dev/vda1 rw\n");
         assert!(check_no_nested_mounts(root, "vault/app-custom-1", &nested).is_err());
 
-        let bind_at_root =
-            "104 20 0:50 /sub /srv/pools/vault/app-custom-1 rw - zfs vault/app-custom-1 rw\n";
+        let bind_at_root = "104 20 0:50 /sub /srv/pools/vault/app-custom-1 rw - zfs vault/app-custom-1 rw\n";
         assert!(check_no_nested_mounts(root, "vault/app-custom-1", bind_at_root).is_err());
 
-        let foreign_at_root =
-            "105 20 0:52 / /srv/pools/vault/app-custom-1 rw - zfs vault/other rw\n";
+        let foreign_at_root = "105 20 0:52 / /srv/pools/vault/app-custom-1 rw - zfs vault/other rw\n";
         assert!(check_no_nested_mounts(root, "vault/app-custom-1", foreign_at_root).is_err());
 
         assert!(check_data_identity((50, 10), (50, 11)).is_ok());
         assert!(check_data_identity((50, 10), (51, 11)).is_err());
         assert!(check_data_identity((50, 10), (50, 10)).is_err());
+        three_revision_retained_folder_requires_explicit_confirmation_before_chown();
     }
 
-    #[test]
     fn three_revision_retained_folder_requires_explicit_confirmation_before_chown() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -884,7 +860,6 @@ mod tests {
             }
         };
 
-        // Revision 1: web installs with managed folder `uploads` and writes a sentinel file.
         let rev1_stack = make_stack(
             "web",
             vec![enzimos_server_apps::custom::Mount {
@@ -896,29 +871,19 @@ mod tests {
         );
         let rev1_plan = make_plan(rev1_stack.clone(), cur_uid, "web", BTreeSet::new());
         let empty = BTreeMap::new();
-        assert!(
-            retained_reuses(root, &rev1_stack, &empty)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(retained_reuses(root, &rev1_stack, &empty).unwrap().is_empty());
         prepare_folders(root, &rev1_plan, &empty).unwrap();
         let sentinel = root.join("uploads/sentinel.txt");
         std::fs::write(&sentinel, b"web-retained-data").unwrap();
         let dir_meta_before = std::fs::metadata(root.join("uploads")).unwrap();
         let file_meta_before = std::fs::metadata(&sentinel).unwrap();
 
-        // Revision 2: intervening replacement drops the `uploads` mount.
         let rev2_stack = make_stack("web", vec![]);
         let rev2_plan = make_plan(rev2_stack.clone(), cur_uid, "web", BTreeSet::new());
         let rev1_mounts = owned_data_mounts(&rev1_stack);
-        assert!(
-            retained_reuses(root, &rev2_stack, &rev1_mounts)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(retained_reuses(root, &rev2_stack, &rev1_mounts).unwrap().is_empty());
         prepare_folders(root, &rev2_plan, &rev1_mounts).unwrap();
 
-        // Revision 3 (unconfirmed): worker tries to mount `uploads` without confirmation.
         let rev3_stack = make_stack(
             "worker",
             vec![enzimos_server_apps::custom::Mount {
@@ -932,32 +897,14 @@ mod tests {
         let reuses = retained_reuses(root, &rev3_stack, &rev2_mounts).unwrap();
         assert_eq!(reuses, BTreeSet::from(["uploads".into()]));
 
-        let rev3_unconfirmed = make_plan(
-            rev3_stack.clone(),
-            cur_uid.saturating_add(1),
-            "worker",
-            BTreeSet::new(),
-        );
+        let rev3_unconfirmed = make_plan(rev3_stack.clone(), cur_uid.saturating_add(1), "worker", BTreeSet::new());
         let err = prepare_folders(root, &rev3_unconfirmed, &rev2_mounts).unwrap_err();
         assert!(err.contains("uploads") && err.contains("confirmation"));
-        // Verify owner and sentinel contents are completely unchanged.
-        assert_eq!(
-            std::fs::metadata(root.join("uploads")).unwrap().uid(),
-            dir_meta_before.uid()
-        );
-        assert_eq!(
-            std::fs::metadata(&sentinel).unwrap().uid(),
-            file_meta_before.uid()
-        );
+        assert_eq!(std::fs::metadata(root.join("uploads")).unwrap().uid(), dir_meta_before.uid());
+        assert_eq!(std::fs::metadata(&sentinel).unwrap().uid(), file_meta_before.uid());
         assert_eq!(std::fs::read(&sentinel).unwrap(), b"web-retained-data");
 
-        // Revision 3 (confirmed): explicit confirmation allows prepare_folders to proceed.
-        let rev3_confirmed = make_plan(
-            rev3_stack,
-            cur_uid,
-            "worker",
-            BTreeSet::from(["uploads".into()]),
-        );
+        let rev3_confirmed = make_plan(rev3_stack, cur_uid, "worker", BTreeSet::from(["uploads".into()]));
         prepare_folders(root, &rev3_confirmed, &rev2_mounts).unwrap();
         assert_eq!(std::fs::read(&sentinel).unwrap(), b"web-retained-data");
     }

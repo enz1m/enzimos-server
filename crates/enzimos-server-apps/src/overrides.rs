@@ -1,7 +1,6 @@
-//! Typed administrator overrides for Docker container settings, shared
-//! between install time (`app-install`) and post-install settings
-//! (`app-configure`). Every override is validated by [`crate::policy`]
-//! before rendering and again on the rendered compose file.
+//! Typed administrator overrides for Docker container settings, shared between install time
+//! (`app-install`) and post-install settings (`app-configure`). Every override is validated by
+//! [`crate::policy`] before rendering and again on the rendered compose file.
 
 use std::collections::BTreeMap;
 
@@ -12,7 +11,6 @@ use crate::schema::Protocol;
 /// Standard shared media folder roles that apps can suggest for one-click mounting.
 pub const MEDIA_FOLDER_ROLES: &[&str] = &["downloads", "movies", "tv", "music", "photos", "media"];
 
-/// Container restart policy.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RestartPolicy {
@@ -76,12 +74,10 @@ pub enum MountSourceKind {
 pub struct ExtraMount {
     #[serde(default)]
     pub source_kind: MountSourceKind,
-    /// Share name or external mount name.
     pub source: String,
     /// Optional relative subfolder inside the share or external mount.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subpath: Option<String>,
-    /// Absolute path inside the container.
     pub target: String,
     #[serde(default)]
     pub read_only: bool,
@@ -90,20 +86,17 @@ pub struct ExtraMount {
 /// A validated, host-resolved extra mount passed to the renderer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedMount {
-    /// The share or external mount itself.
     pub host_path: String,
-    /// The subfolder to mount instead of all of it. People with access to
-    /// the share can replace it with a link at any time, so Docker resolves
-    /// it inside `host_path` at every start.
+    /// The subfolder to mount instead of all of it. People with access to the share can replace
+    /// it with a link at any time, so Docker resolves it inside `host_path` at every start.
     pub subpath: Option<String>,
     pub target: String,
     pub read_only: bool,
 }
 
 impl ResolvedMount {
-    /// The Docker volume standing for `host_path`, and its definition. Slave
-    /// propagation keeps Docker's unmount away from file systems mounted
-    /// inside the share.
+    /// The Docker volume standing for `host_path`, and its definition. Slave propagation keeps
+    /// Docker's unmount away from file systems mounted inside the share.
     pub fn volume(&self) -> (String, serde_json::Value) {
         use sha2::Digest;
         let hash = format!("{:x}", sha2::Sha256::digest(&self.host_path));
@@ -121,7 +114,6 @@ impl ResolvedMount {
     }
 }
 
-/// Network mode choice for the primary service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NetworkModeOverride {
@@ -131,7 +123,6 @@ pub enum NetworkModeOverride {
     VpnContainer,
 }
 
-/// Custom healthcheck configuration for the primary service.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HealthcheckOverride {
@@ -153,16 +144,13 @@ pub struct HealthcheckOverride {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdvancedConfig {
-    /// Additional or overridden environment variables for the primary service.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
-    /// Override host web port.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_port: Option<u16>,
     /// Override whether the web port binds to loopback only (`true`) or LAN (`false`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_loopback: Option<bool>,
-    /// Custom or overridden port mappings on the primary service.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<PortMapping>,
     /// Additional external folders (shares, Smart Pool folders, external disks) mounted into the primary service.
@@ -186,7 +174,6 @@ pub struct AdvancedConfig {
     /// Maximum PIDs inside the primary container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pids_limit: Option<u32>,
-    /// Restart policy override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart_policy: Option<RestartPolicy>,
     /// Custom non-root PUID for file ownership and `{{uid}}` substitution.
@@ -207,13 +194,10 @@ pub struct AdvancedConfig {
     /// Custom Docker labels (cannot override `dev.enzim.server.*` or `com.docker.*`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, String>,
-    /// Custom healthcheck settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub healthcheck: Option<HealthcheckOverride>,
-    /// Custom image tag or digest pin for the primary service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
-    /// Custom command replacing the template command on the primary service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<Vec<String>>,
     /// Extra arguments appended to the template command (ignored if `command` is set).

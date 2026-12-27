@@ -1,5 +1,4 @@
 <script lang="ts">
-  // What people and agents did here lately, by day and newest first.
   import { onMount } from "svelte";
   import { describe } from "../errors";
   import { dateLocale, t } from "../i18n";

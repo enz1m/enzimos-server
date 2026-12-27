@@ -17,7 +17,6 @@ reason: string,
  */
 detail: string, 
 /**
- * A parity disk: missing, it doesn't stop an adoption, which never
- * opens parity.
+ * A parity disk: missing, it doesn't stop an adoption, which never opens parity.
  */
 parity: boolean, };

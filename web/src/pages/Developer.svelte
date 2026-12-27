@@ -1,6 +1,5 @@
 <script lang="ts">
-  // Throwaway virtual machines for coding agents: the list, and one of them
-  // when `open` names it.
+  // Throwaway virtual machines for coding agents: the list, and one of them when `open` names it.
   import type { Sandbox } from "../lib/api/generated/Sandbox";
   import type { SandboxesOverview } from "../lib/api/generated/SandboxesOverview";
   import { untilTime } from "../lib/format";
@@ -23,7 +22,6 @@
   let deleting = $state<Sandbox | null>(null);
   let deletingAll = $state(false);
   let problem = $state("");
-  /** The sandboxes something is being done with. */
   let busy = $state<string[]>([]);
   let working = $state(false);
 
@@ -45,7 +43,6 @@
   const ready = $derived(overview?.image.phase === "ready");
   const inUse = $derived(overview ? used(overview) : { memory: 0, storage: 0 });
 
-  /** Runs one change of the whole feature, with its error at the top. */
   async function whole(change: () => Promise<void>) {
     working = true;
     try {
@@ -62,7 +59,6 @@
 
   async function act(id: string, action: "start" | "stop" | "restart") {
     busy.push(id);
-    // Shows what it is doing now, before that is done.
     const look = setTimeout(refresh, 300);
     try {
       if (action !== "start") await source.stop(id);

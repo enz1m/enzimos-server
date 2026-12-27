@@ -47,7 +47,6 @@ pub fn run() -> Result<(), String> {
                 _ => Look::Strong,
             };
             lines.push(line(look, format!("[{mark}] {}", drawable(&point.title))));
-            // The chosen point is read in full, also on a small screen.
             if index == chosen {
                 lines.push(line(Look::Plain, format!("  {}", drawable(&point.text))));
             }

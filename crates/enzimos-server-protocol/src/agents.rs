@@ -13,8 +13,7 @@ macro_rules! api_type {
 }
 
 api_type! {
-/// How much of the server an agent may see and change. Each level includes
-/// the ones before it.
+/// How much of the server an agent may see and change. Each level includes the ones before it.
 #[derive(Copy, PartialOrd, Ord)]
 pub enum AgentLevel {
     None,
@@ -25,8 +24,7 @@ pub enum AgentLevel {
 }
 
 api_type! {
-/// What an agent may do. The two parts are independent: neither includes
-/// anything of the other.
+/// What an agent may do. The two parts are independent: neither includes anything of the other.
 #[derive(Copy)]
 pub struct AgentAccess {
     pub level: AgentLevel,
@@ -42,7 +40,6 @@ pub struct AgentConnection {
     pub name: String,
     /// The administrator it acts for.
     pub account: String,
-    /// It acts for whoever is asking.
     pub mine: bool,
     pub access: AgentAccess,
     #[ts(type = "number")]
@@ -57,9 +54,7 @@ api_type! {
 /// `GET /api/v1/agents`.
 pub struct AgentOverview {
     pub enabled: bool,
-    /// The address to add to an agent.
     pub address: String,
-    /// The levels this server has tools for.
     pub levels: Vec<AgentLevel>,
     /// This server can give agents sandboxes.
     pub sandboxes: bool,
@@ -86,7 +81,6 @@ pub struct AgentAsk {
 }
 
 api_type! {
-/// Who asks to connect.
 pub struct AgentAsker {
     pub name: String,
     /// Where the browser goes when the person says no.
@@ -109,13 +103,11 @@ pub struct AgentAllow {
 
 api_type! {
 pub struct AgentAllowed {
-    /// Where the browser goes to hand the agent its code.
     pub redirect: String,
 }
 }
 
-/// `PUT /api/v1/agents/connections/{id}`. Allowing more or longer needs the
-/// password.
+/// `PUT /api/v1/agents/connections/{id}`. Allowing more or longer needs the password.
 #[derive(Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]

@@ -1,11 +1,4 @@
 //! Which bytes a VM's drives and option ROMs hold.
-//!
-//! A drive is bound to an image's content, not its name: to its SHA-256
-//! when the image is in the library, or, while it downloads, to that
-//! download's transfer id (an image uploaded later under the same name has
-//! another). Before every start the root service hashes the file itself
-//! (once per inode, size and change time) and refuses a mismatch, so a
-//! replaced file never boots.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -36,7 +29,6 @@ pub fn open(key: &str) -> std::io::Result<File> {
     safe_fs::open_file_beneath(&base, Path::new(key))
 }
 
-/// Removes a library file and what was recorded about it.
 pub fn remove(key: &str) -> std::io::Result<()> {
     let base = safe_fs::open_dir(Path::new(LIBRARY_PATH))?;
     safe_fs::remove_file_beneath(&base, Path::new(key))?;
@@ -55,7 +47,6 @@ fn pending(name: &str) -> bool {
     open(&format!(".transfers/{name}.partial")).is_ok()
 }
 
-/// The content of a ROM in the vBIOS library.
 fn rom_sha256(name: &str) -> Result<String, Refusal> {
     let missing = |_| {
         Refusal(
@@ -128,8 +119,7 @@ pub fn bind_roms(devices: &mut [VmPci], before: &[VmPci]) -> Result<(), Refusal>
     Ok(())
 }
 
-/// A file's device, inode, size, and change and modification times to the
-/// nanosecond.
+/// A file's device, inode, size, and change and modification times to the nanosecond.
 type FileKey = (u64, u64, u64, i64, i64, i64, i64);
 
 static HASHES: Mutex<Option<HashMap<FileKey, String>>> = Mutex::new(None);
@@ -306,7 +296,6 @@ fn store_seed(
     if folder.metadata()?.uid() != api {
         return Err(std::io::Error::other("Unexpected library owner"));
     }
-    // Also tighten libraries created before private seeds were supported.
     fchown(&folder, None, Some(group))?;
     folder.set_permissions(std::fs::Permissions::from_mode(0o710))?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
@@ -329,18 +318,10 @@ mod tests {
         let p = dir.path().join("a.iso");
         std::fs::write(&p, b"abc").unwrap();
         let sum = || hash(File::open(&p).unwrap()).unwrap();
-        assert_eq!(
-            sum(),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-        // A replacement under the same name has another inode and hash.
+        assert_eq!(sum(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         std::fs::remove_file(&p).unwrap();
         std::fs::write(&p, b"abd").unwrap();
-        assert_ne!(
-            sum(),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-        // The same file rewritten in place, same size, within the same second.
+        assert_ne!(sum(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         let first = sum();
         std::fs::OpenOptions::new()
             .write(true)

@@ -1,11 +1,4 @@
 //! Each installed app's own HTTPS name, `SERVER-APP.local`.
-//!
-//! The API announces the name on the home network over mDNS, serves it with
-//! a certificate from the server's CA, and passes its requests, WebSockets
-//! included, to the app's web port on loopback. Apps get their own origin,
-//! separate from the dashboard's, so the dashboard's session cookie never
-//! reaches them, and the dashboard's own security headers are not applied
-//! to their pages.
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -27,11 +20,9 @@ use crate::serve::certified_key;
 /// How often the installed apps are checked.
 const REFRESH: Duration = Duration::from_secs(15);
 const AVAHI: &str = "org.freedesktop.Avahi";
-/// `AVAHI_PUBLISH_NO_REVERSE`: the addresses already have the server's own
-/// reverse record.
+/// `AVAHI_PUBLISH_NO_REVERSE`: the addresses already have the server's own reverse record.
 const NO_REVERSE: u32 = 16;
 
-/// App names and the loopback port behind each.
 #[derive(Default)]
 pub struct AppNames {
     hosts: RwLock<HashMap<String, u16>>,
@@ -51,21 +42,18 @@ impl AppNames {
             .copied()
     }
 
-    /// Replaces the names, for tests.
     pub fn set(&self, hosts: HashMap<String, u16>) {
         *self.hosts.write().expect("app names lock") = hosts;
     }
 }
 
-/// The host part of an app's HTTPS address.
 fn host_of(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://")?;
     let host = rest.split(['/', ':']).next()?.to_ascii_lowercase();
     host.ends_with(".local").then_some(host)
 }
 
-/// Keeps names, certificates and mDNS records in step with the installed
-/// apps.
+/// Keeps names, certificates and mDNS records in step with the installed apps.
 pub fn spawn(state: AppState) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(REFRESH);
@@ -94,8 +82,7 @@ async fn refresh(state: &AppState) {
     publish(state).await;
 }
 
-/// Gives certificates to the names of apps and of pages in sandboxes, and
-/// announces them.
+/// Gives certificates to the names of apps and of pages in sandboxes, and announces them.
 pub(crate) async fn publish(state: &AppState) {
     let names = &state.app_names;
     // Held to the end, so that two at once can't undo each other.
@@ -156,8 +143,7 @@ pub(crate) async fn settled(state: &AppState, name: &str) {
     }
 }
 
-/// Publishes each name for the server's addresses and withdraws names of
-/// removed apps.
+/// Publishes each name for the server's addresses and withdraws names of removed apps.
 async fn announce(names: &AppNames, hosts: &HashSet<String>) -> zbus::Result<()> {
     let addresses = crate::tls::Identity::current().addresses;
     let connection = names.bus.get_or_try_init(zbus::Connection::system).await?;
@@ -484,36 +470,6 @@ async fn proxy(port: u16, host: &str, mut request: Request) -> Response {
     Response::from_parts(parts, Body::new(body))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rejects_ambiguous_authorities() {
-        let request = |hosts: &[&str]| {
-            let mut builder = axum::http::Request::builder().uri("https://tower.local/");
-            for h in hosts {
-                builder = builder.header(header::HOST, *h);
-            }
-            requested_host(&builder.body(Body::empty()).unwrap())
-        };
-        assert_eq!(request(&[]).as_deref(), Some("tower.local"));
-        assert_eq!(
-            request(&["Tower.local:443"]).as_deref(),
-            Some("tower.local")
-        );
-        for bad in [
-            "elsewhere.local",
-            "tower.local:444",
-            "tower.local:bad",
-            "user@tower.local",
-        ] {
-            assert_eq!(request(&[bad]), None);
-        }
-        assert_eq!(request(&["tower.local", "tower.local"]), None);
-    }
-}
-
 const INTERFACE_CACHE_TTL: Duration = Duration::from_secs(5);
 const INTERFACE_MISS_REFRESH: Duration = Duration::from_secs(1);
 
@@ -569,17 +525,29 @@ pub(crate) fn is_local_interface_ip(host: &str) -> bool {
 }
 
 #[cfg(test)]
-mod interface_allowlist_tests {
+mod tests {
     use super::*;
 
     #[test]
-    fn local_loopback_is_accepted_and_foreign_ip_is_rejected() {
-        assert!(is_local_interface_ip("127.0.0.1"));
-        assert!(!is_local_interface_ip("203.0.113.99"));
-        assert!(!is_local_interface_ip("evil.example.com"));
-        assert_eq!(
-            parse_host_ip("[fd00::77]"),
-            Some("fd00::77".parse().unwrap())
-        );
+    fn authorities_must_be_unambiguous_and_local() {
+        let request = |hosts: &[&str]| {
+            let mut builder = axum::http::Request::builder().uri("https://demo1.local/");
+            for h in hosts {
+                builder = builder.header(header::HOST, *h);
+            }
+            requested_host(&builder.body(Body::empty()).unwrap())
+        };
+        assert_eq!(request(&[]).as_deref(), Some("demo1.local"));
+        assert_eq!(request(&["Demo1.local:443"]).as_deref(), Some("demo1.local"));
+        for bad in ["elsewhere.local", "demo1.local:444", "demo1.local:bad", "user@demo1.local"] {
+            assert_eq!(request(&[bad]), None);
+        }
+        assert_eq!(request(&["demo1.local", "demo1.local"]), None);
+        {
+            assert!(is_local_interface_ip("127.0.0.1"));
+            assert!(!is_local_interface_ip("203.0.113.99"));
+            assert!(!is_local_interface_ip("evil.example.com"));
+            assert_eq!(parse_host_ip("[fd00::77]"), Some("fd00::77".parse().unwrap()));
+        }
     }
 }

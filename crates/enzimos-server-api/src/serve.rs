@@ -1,9 +1,8 @@
-//! The HTTPS listeners. Both serve the same routes with the certificate
-//! chosen by the name the client asks for. The browser port never asks for a
-//! client certificate; the device port requires one from the device
-//! authority, which each request then carries as [`PeerCertificate`]. Asking
-//! browsers for an optional certificate would make some of them prompt, or
-//! fail the page load.
+//! The HTTPS listeners. Both serve the same routes with the certificate chosen by the name the
+//! client asks for. The browser port never asks for a client certificate; the device port
+//! requires one from the device authority, which each request then carries as
+//! [`PeerCertificate`]. Asking browsers for an optional certificate would make some of them
+//! prompt, or fail the page load.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -166,8 +165,7 @@ impl ResolvesServerCert for Browser {
     }
 }
 
-/// The browser port's TLS configuration: certificates by name, no client
-/// certificates.
+/// The browser port's TLS configuration: certificates by name, no client certificates.
 pub fn browser_config(certificates: Arc<Certificates>) -> Result<ServerConfig> {
     let mut config = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()

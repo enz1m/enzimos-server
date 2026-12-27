@@ -16,9 +16,7 @@ use crate::texts::{LANGUAGES, Text};
 /// started from another computer.
 const COUNTDOWN: Duration = Duration::from_secs(20);
 
-/// The computer the installer runs on.
 pub trait Machine: Send + Sync {
-    /// Every disk, and whether anything on it is mounted.
     fn disks(&self) -> Result<Vec<(StorageDisk, bool)>, String>;
     fn install(&self, plan: &Plan, report: &dyn Fn(Step, u8)) -> Result<Installed, Failure>;
     /// Uses this keyboard on the server's own screen from now on.
@@ -35,18 +33,15 @@ pub enum Power {
     Off,
 }
 
-/// Where the answers come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Way {
     /// The graphical installer on the server's own screen.
     Screen,
-    /// A browser on another computer; the server's screen shows its address.
     Web,
     Text,
 }
 
-/// Who asks: the server's own screen, or a browser that knew the code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Who {
     Here,
@@ -64,7 +59,6 @@ pub struct Draft {
     pub disk: String,
     pub hostname: String,
     pub network: Network,
-    /// The page the person is on.
     #[serde(default)]
     pub page: String,
 }
@@ -82,7 +76,6 @@ impl Default for Draft {
     }
 }
 
-/// A disk as the pages show it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiskView {
@@ -128,7 +121,6 @@ fn view(disk: &StorageDisk, mounted: bool) -> DiskView {
     }
 }
 
-/// Where the installation is.
 pub enum Phase {
     Choosing,
     /// Started from another computer; the server's screen can still stop it.
@@ -143,7 +135,6 @@ pub enum Phase {
     },
     Failed(Failure),
     Done(Installed),
-    /// Restarting or switching off.
     Over(Power),
 }
 
@@ -182,7 +173,6 @@ impl Session {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Reads the disks again.
     pub fn look(&self) {
         let disks = self.machine.disks().unwrap_or_else(|e| {
             crate::engine::log(&format!("reading the disks: {e}"));
@@ -216,10 +206,9 @@ impl Session {
         plan::check_network(&state.draft.network)
     }
 
-    /// Starts the installation of the draft. `disk` is the one the person saw:
-    /// another window may have chosen a different one since. `erase` is what
-    /// they typed for a disk that holds data. From another computer it begins after a
-    /// countdown that the server's own screen shows.
+    /// Starts the installation of the draft. `disk` is the one the person saw: another window may
+    /// have chosen a different one since. `erase` is what they typed for a disk that holds data.
+    /// From another computer it begins after a countdown that the server's own screen shows.
     pub fn begin(
         self: &Arc<Self>,
         who: Who,
@@ -322,7 +311,6 @@ impl Session {
         self.look();
     }
 
-    /// Another way to go on, while nothing is being written.
     pub fn go(&self, way: Way) {
         let mut state = self.state();
         if matches!(state.phase, Phase::Choosing | Phase::Failed(_)) {
@@ -334,10 +322,9 @@ impl Session {
         self.state().key_written = true;
     }
 
-    /// Restarts or switches off, once an installation is over. The recovery
-    /// key is shown only once, so somebody must have written it down, or say
-    /// with `without_key` that a new one will be made later. Without a TPM
-    /// the server can't even start without it.
+    /// Restarts or switches off, once an installation is over. The recovery key is shown only
+    /// once, so somebody must have written it down, or say with `without_key` that a new one will
+    /// be made later. Without a TPM the server can't even start without it.
     pub fn power(&self, action: Power, without_key: bool) -> Result<(), Text> {
         let mut state = self.state();
         let allowed = match &state.phase {
@@ -350,7 +337,6 @@ impl Session {
         }
         state.phase = Phase::Over(action);
         drop(state);
-        // The answer reaches the page before the network goes away.
         let machine = Arc::clone(&self.machine);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(2));

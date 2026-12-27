@@ -7,7 +7,7 @@ import {
   validateInstallOverrides,
 } from "../src/lib/apps/apps.ts";
 
-test("validateInstallOverrides checks ports, memory, and env vars", () => {
+test("install overrides validate explicit values and leave blank fields to the server", () => {
   const ok = validateInstallOverrides({
     webPort: 8097,
     memoryMb: 2048,
@@ -33,9 +33,6 @@ test("validateInstallOverrides checks ports, memory, and env vars", () => {
   assert.match(conflict.memoryError, /64/);
   assert.match(conflict.envErrors[0], /cannot be overridden/);
   assert.match(conflict.envErrors[1], /Start with A–Z/);
-});
-
-test("blank overrides leave host port assignment and memory to the server", () => {
   const options = { usedPorts: [8080], lanPorts: ["2222/tcp"], envRows: [] };
   const blank = validateInstallOverrides(options);
   assert.equal(blank.valid, true);
@@ -68,7 +65,6 @@ test("validateAdvancedDraft validates Docker overrides and enforces policy", () 
   assert.equal(ok.config.restartPolicy, "always");
   assert.deepEqual(ok.config.labels, { "com.example.role": "media" });
 
-  // Round-trip draft conversion
   const round = advancedConfigToDraft(ok.config);
   assert.equal(round.webPort, 7879);
   assert.equal(round.cpus, "2.5");

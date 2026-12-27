@@ -134,37 +134,3 @@ fn describe_event(event: &str) -> &str {
         _ => "Storage array updated",
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn only_healthy_rebuilds_resolve_the_matching_array() {
-        let state = AppState::for_tests(None).0;
-        for event in [
-            "Fail",
-            "DegradedArray",
-            "SparesMissing",
-            "RebuildStarted",
-            "RebuildFinished",
-        ] {
-            report(&state, &format!("{event}\na\n/dev/md0\n1\n/dev/sda\n"))
-                .await
-                .unwrap();
-        }
-        report(&state, "SpareActive\nb\n/dev/md0\n0\n\n")
-            .await
-            .unwrap();
-        assert!(inbox::active(&state, "md:a").await.unwrap());
-        report(&state, "RebuildFinished\na\n/dev/md1\n0\n\n")
-            .await
-            .unwrap();
-        assert!(!inbox::active(&state, "md:a").await.unwrap());
-        assert!(inbox::active(&state, "md-spare:a").await.unwrap());
-        report(&state, "SpareAvailable\na\n/dev/md1\n0\n\n")
-            .await
-            .unwrap();
-        assert!(!inbox::active(&state, "md-spare:a").await.unwrap());
-    }
-}

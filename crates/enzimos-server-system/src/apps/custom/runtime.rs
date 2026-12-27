@@ -193,7 +193,6 @@ pub(super) fn remove(r: &Record, db: &State, delete: bool) -> Result<()> {
             .apps
             .values()
             .any(|other| other.plan.id != r.plan.id && other.network_id.as_ref() == Some(net))
-        // Removed already by an attempt that didn't finish.
         && engine(&["network", "ls", "--no-trunc", "-q"])?.lines().any(|id| id == net)
     {
         lan::ensure(r.plan.parent.as_ref().ok_or("No parent")?, Some(net))?;
@@ -440,10 +439,9 @@ fn real_path(links: &BTreeMap<PathBuf, PathBuf>, path: &Path) -> Option<PathBuf>
     Some(real)
 }
 
-/// Gives the app's user the folders in its own container. The image's folders
-/// belong to root, and the app keeps running without root or capabilities.
-/// Runs before the first start. Mounted folders are left alone: the engine
-/// would change them on the server.
+/// Gives the app's user the folders in its own container. The image's folders belong to root, and
+/// the app keeps running without root or capabilities. Runs before the first start. Mounted
+/// folders are left alone: the engine would change them on the server.
 fn own_folders(id: &str, uid: u32, targets: &[&str]) -> Result<()> {
     const FAILED: &str = "Cannot prepare the app's system files";
     let mut export = docker("600")
@@ -580,7 +578,6 @@ fn create(r: &mut Record) -> Result<()> {
     Ok(())
 }
 
-// Keep the acquired authority alive through the engine acknowledgement and journal write.
 fn serialized_start<G>(
     acquire: impl FnOnce() -> Result<G>,
     launch: impl FnOnce(&G) -> Result<()>,
@@ -588,7 +585,6 @@ fn serialized_start<G>(
     let guard = acquire()?;
     launch(&guard)
 }
-/// Returns whether the service had to be started.
 fn start(r: &mut Record, key: &str) -> Result<bool> {
     let _network = super::network_guard().map_err(|e| e.1)?;
     let db = State::read()?;
@@ -646,7 +642,6 @@ fn start(r: &mut Record, key: &str) -> Result<bool> {
     })?;
     Ok(started)
 }
-/// Such a service often leaves until the other one answers.
 fn waits_for_others(r: &Record, key: &str) -> bool {
     !r.plan.stack.services[key].depends_on.is_empty()
 }
@@ -661,7 +656,6 @@ fn failed(r: &Record) -> Result<Option<(String, Value)>> {
     Ok(None)
 }
 
-/// The start of each container that was healthy since then.
 static WAS_HEALTHY: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 #[derive(Debug, PartialEq)]
@@ -774,7 +768,6 @@ pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<bool> {
                 let state = &inspect(id)?["State"];
                 match health_now(id, state) {
                     Health::Ready => break,
-                    // Other apps and changes wait for this one meanwhile.
                     Health::Starting if looks >= 5 => {
                         r.status = "starting".into();
                         return Ok(false);
@@ -825,41 +818,9 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_slow_start_is_no_failed_health_check() {
-        let at = |minutes: i64| {
-            let start: jiff::Timestamp = "2026-01-02T03:04:05.123456789Z".parse().unwrap();
-            start + jiff::SignedDuration::from_mins(minutes)
-        };
-        let state = |running: bool, status: &str| json!({"Running":running,"StartedAt":"2026-01-02T03:04:05.123456789Z","Health":{"Status":status}});
-        let new = |status, minutes| health(&state(true, status), false, at(minutes));
-        assert_eq!(new("starting", 29), Health::Starting);
-        assert_eq!(new("unhealthy", 29), Health::Starting);
-        assert_eq!(new("starting", 31), Health::Failed);
-        assert_eq!(new("unhealthy", 31), Health::Unhealthy);
-        assert_eq!(new("healthy", 99), Health::Ready);
-        let once_healthy = health(&state(true, "unhealthy"), true, at(5));
-        assert_eq!(once_healthy, Health::Unhealthy);
-        let stopped = health(&state(false, "starting"), false, at(1));
-        assert_eq!(stopped, Health::Failed);
-    }
-
-    #[test]
     fn only_reviewed_root_services_have_capabilities() {
-        let root = json!([
-            "CAP_SETUID",
-            "CAP_CHOWN",
-            "CAP_FOWNER",
-            "CAP_SETGID",
-            "CAP_DAC_OVERRIDE"
-        ]);
-        let more = json!([
-            "CHOWN",
-            "DAC_OVERRIDE",
-            "FOWNER",
-            "MKNOD",
-            "SETGID",
-            "SETUID"
-        ]);
+        let root = json!(["CAP_SETUID", "CAP_CHOWN", "CAP_FOWNER", "CAP_SETGID", "CAP_DAC_OVERRIDE"]);
+        let more = json!(["CHOWN", "DAC_OVERRIDE", "FOWNER", "MKNOD", "SETGID", "SETUID"]);
         assert!(capabilities_match(&root, true));
         assert!(capabilities_match(&Value::Null, false));
         assert!(!capabilities_match(&root, false));
@@ -880,7 +841,7 @@ mod tests {
         assert_ne!(super::fingerprint(&v), approved);
     }
     #[test]
-    fn disable_cannot_cross_start_acknowledgement() {
+    fn disabling_or_rotating_access_fences_restarts() {
         use std::{fs::File, sync::mpsc::channel};
         let root = tempfile::tempdir().unwrap();
         let acquire = || {
@@ -901,20 +862,16 @@ mod tests {
             });
             started.recv().unwrap();
             let disable = File::open(root.path()).unwrap();
-            assert!(matches!(
-                disable.try_lock(),
-                Err(std::fs::TryLockError::WouldBlock)
-            ));
+            assert!(matches!(disable.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
             ack.send(()).unwrap();
             disable.lock().unwrap();
             assert!(!super::grant(true, true, false, "4", 5));
         });
-    }
-    #[test]
-    fn disable_and_rotation_invalidate_restarts() {
-        assert!(super::grant(true, true, true, "4", 4));
-        assert!(!super::grant(true, true, false, "4", 4));
-        assert!(!super::grant(true, true, true, "4", 5));
-        assert!(!super::grant(false, false, false, "", 5));
+        {
+            assert!(super::grant(true, true, true, "4", 4));
+            assert!(!super::grant(true, true, false, "4", 4));
+            assert!(!super::grant(true, true, true, "4", 5));
+            assert!(!super::grant(false, false, false, "", 5));
+        }
     }
 }

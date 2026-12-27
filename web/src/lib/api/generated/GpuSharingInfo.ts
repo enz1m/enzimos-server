@@ -17,20 +17,12 @@ totalVfs: number,
 /**
  * Virtual functions active right now in sysfs (`sriov_numvfs`).
  */
-activeVfs: number, 
-/**
- * Virtual functions configured in boot options.
- */
-configuredVfs: number, 
+activeVfs: number, configuredVfs: number, 
 /**
  * True when VFs or mediated types are ready to assign now; false when
  * boot parameters and a restart are needed first.
  */
-ready: boolean, 
-/**
- * Plain-language status or next step.
- */
-note: string, 
+ready: boolean, note: string, 
 /**
  * Available mediated device profiles (GVT-g or NVIDIA vGPU).
  */

@@ -156,8 +156,6 @@ pub(super) fn file_system_errors(j: &Journal, pool: &str) -> Result<BTreeSet<Str
     saved(j, &path(pool))
 }
 
-/// Homes whose disks reported errors, with the time of the last check that the
-/// server started by itself, or zero.
 pub(super) fn reported(j: &Journal, pool: &str) -> Result<BTreeMap<String, i64>> {
     saved(j, &reported_path(pool))
 }
@@ -191,14 +189,10 @@ fn cache_faults_path(pool: &str) -> String {
     format!("pools/{pool}/cache-faults")
 }
 
-/// Homes that lost a cache which only held copies, or too many disks at once.
-/// Their file systems stopped because of that, so the server checks them.
 pub(super) fn cache_faults(j: &Journal, pool: &str) -> Result<BTreeSet<String>> {
     saved(j, &cache_faults_path(pool))
 }
 
-/// Has the server check a home by itself whose file system stopped because its
-/// cache or too many of its disks were gone.
 pub(super) fn blame_cache(j: &Journal, pool: &str, area: &str) -> Result<()> {
     if !file_system_errors(j, pool)?.contains(area) {
         return Ok(());
@@ -213,8 +207,6 @@ pub(super) fn blame_cache(j: &Journal, pool: &str, area: &str) -> Result<()> {
     })
 }
 
-/// Has the server check a damaged home by itself again, because what kept the
-/// last check from passing was repaired.
 pub(super) fn check_again(j: &Journal, pool: &str, area: &str) -> Result<()> {
     tried(j, pool, area, 0)?;
     blame_cache(j, pool, area)
@@ -243,8 +235,6 @@ fn unproven(j: &Journal, pool: &str, area: &str) -> Result<bool> {
     Ok(saved::<BTreeSet<String>>(j, &unproven_path(pool))?.contains(area))
 }
 
-/// Keeps the files of an unproven home for the owner that its full check,
-/// which just passed, can't tell anything about.
 pub(super) fn keep_unchecked(
     j: &Journal,
     pool: &str,
@@ -279,8 +269,7 @@ fn unproven_path(pool: &str) -> String {
     format!("pools/{pool}/unproven-homes")
 }
 
-/// A disk of this home may have missed writes that it never reported. Closes
-/// the home until everything in it was read.
+// A member can silently miss writes, so keep its home closed until reads are verified.
 pub(super) fn report_unproven(j: &Journal, pool: &str, area: &str) -> Result<()> {
     change(j, &unproven_path(pool), |homes: &mut BTreeSet<String>| {
         homes.insert(area.to_owned())
@@ -290,8 +279,6 @@ pub(super) fn report_unproven(j: &Journal, pool: &str, area: &str) -> Result<()>
     Ok(())
 }
 
-/// This home stopped because too many of its disks were gone at once. They are
-/// all back, so the server checks it by itself.
 pub(super) fn blame_loss(j: &Journal, pool: &str, area: &str) -> Result<()> {
     report_unproven(j, pool, area)?;
     blame_cache(j, pool, area)
@@ -371,8 +358,6 @@ pub(super) fn accept(j: &Journal, pool: &str, area: &str, counts: ErrorCounts) -
     settle(area, counts)
 }
 
-/// Accepts only the damaged blocks counted so far, because the files they belong
-/// to are known.
 pub(super) fn settle_checksums(j: &Journal, pool: &str, area: &str, root: &str) -> Result<()> {
     let mut known = settled(j, pool)?.remove(area).unwrap_or_default();
     for (devid, now) in errors_of(root)? {
@@ -381,9 +366,6 @@ pub(super) fn settle_checksums(j: &Journal, pool: &str, area: &str, root: &str) 
     accept(j, pool, area, known)
 }
 
-/// Reads all of a home that is closed and mounted read-only. Blocks with a good
-/// copy are repaired once, and then everything is read again. Returns what the
-/// last scrub said.
 pub(super) fn read_closed(j: &Journal, pool: &str, area: &str, root: &str) -> Result<String> {
     use super::linux::{clean_scrub, command, scrub_status};
     let (status, repaired) = repair_once(|repair| {
@@ -634,8 +616,6 @@ impl Home<'_> {
     }
 }
 
-/// Accepts the errors of a home that was read correctly after them, and keeps
-/// those that no earlier check has settled for the owner.
 pub(super) fn accept_new(
     j: &Journal,
     home: &Home,
@@ -674,8 +654,6 @@ pub(super) fn accept_new(
     accept(j, pool, area, counts)
 }
 
-/// Reads all of a home and repairs what has a good copy. Passes when it then
-/// reads everything without an error, and returns the errors counted so far.
 fn read_all(home: &Home, paths: &[String]) -> Result<ErrorCounts> {
     use super::linux::{clean_scrub, every_block_has_a_copy, scrub_status};
     let &Home {
@@ -814,8 +792,6 @@ pub(super) fn unreadable_files(root: &str, layout: &Layout, area: &str, status: 
     )
 }
 
-/// The folders that this problem of their home is about, or all of them if it
-/// doesn't name every damaged file.
 pub(super) fn damaged_folders<'a>(problem: &str, folders: &[&'a Folder]) -> Vec<&'a Folder> {
     let all = || folders.to_vec();
     let Some((_, files)) = problem.split_once(UNREADABLE) else {

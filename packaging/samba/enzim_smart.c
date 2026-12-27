@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Smart-only Samba VFS filter. No SMB dispatch or reply hooks. */
 #include "includes.h"
 #include "system/filesys.h"

@@ -55,7 +55,6 @@ export function customReasonText({ code, detail = "" }: CustomReason): string {
   return t("custom-refusal-" + code, { detail });
 }
 
-/** Storage answers by itself in a moment: it is starting or finishing a change. */
 export const waiting = (error: unknown) =>
   error instanceof ApiFailure && ["starting", "storage-state-unavailable"].includes(error.code);
 
@@ -74,7 +73,6 @@ export function describe(error: unknown): string {
   return t("error-generic", { code: String(error) });
 }
 
-/** The same for code that throws translated sentences of its own. */
 export const sentence = (error: unknown) => (error instanceof Error && !(error instanceof ApiFailure) ? error.message : describe(error));
 
 /** What a toast says about a change that threw. Without an answer nobody knows that it failed. */

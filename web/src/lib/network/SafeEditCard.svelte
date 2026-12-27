@@ -1,5 +1,4 @@
 <script lang="ts">
-  // Safe IP & DNS form shared between the desktop sticky rail and mobile dialog.
   import type { NetInterface } from "../api/client";
   import { t } from "../i18n";
   import { Badge, Button, Icon, Segmented, TextField } from "../ui";

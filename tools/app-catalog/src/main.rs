@@ -1,25 +1,4 @@
-//! `enzimos-server-app-catalog`: checks app templates and publishes the
-//! signed app catalogue.
-//!
-//! The repository and key layout are those of `enzimos-updates init`
-//! (TUF; ed25519 keys as PKCS#8 PEM in `KEYS/<role>/*.pem`; two signatures
-//! on root and targets), so that tool's `rotate-root` and `serve` work on a
-//! catalogue repository too. `catalogue.json` is the only TUF target; it
-//! names the other files in `targets/` by digest.
-//!
-//!   check APPS_DIR
-//!   build --apps APPS_DIR --sequence N --output DIR
-//!   init --repository REPO --keys KEYS
-//!   publish --apps APPS_DIR --sequence N --repository REPO --keys KEYS [--days N] [--timestamp-days N]
-//!   renew-timestamp --repository REPO --keys KEYS [--days N]
-//!   expiry --repository REPO
-//!   verify --root FILE --metadata URL --targets URL --sequence N
-//!
-//! `build` writes the unsigned copy that is installed with the server.
-//! `renew-timestamp` needs only the timestamp key, so a daily job can keep a
-//! published catalogue fresh while the other keys stay offline. `expiry`
-//! fails once a signature needs attention. `verify` loads a published
-//! catalogue and all its files with the server's own client.
+//! `enzimos-server-app-catalog`: checks app templates and publishes the signed app catalogue.
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
@@ -59,7 +38,6 @@ fn fail<T>(message: impl Into<String>) -> Result<T> {
     Err(message.into().into())
 }
 
-/// A role key read from its PEM file.
 #[derive(Debug)]
 struct PemKey(Zeroizing<Vec<u8>>);
 
@@ -127,7 +105,6 @@ fn write_private(path: &Path, body: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Writes a public file atomically.
 fn write_public(path: &Path, body: &[u8]) -> Result<()> {
     let temporary = path.with_extension("tmp");
     std::fs::write(&temporary, body)?;
@@ -214,7 +191,6 @@ async fn init(repo: &Path, keys: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The checked apps, and every file they name with its extension.
 struct Built {
     apps: Vec<Entry>,
     files: Vec<(File, &'static str, Vec<u8>)>,
@@ -275,7 +251,6 @@ fn screenshots(app: &Path, problems: &mut Vec<String>) -> Result<Vec<Vec<u8>>> {
     Ok(out)
 }
 
-/// Reads and checks every app folder, or fails with every problem found.
 fn build(apps: &Path) -> Result<Built> {
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(apps)?
         .map(|e| e.map(|e| e.path()))
@@ -361,7 +336,6 @@ fn build_copy(apps: &Path, sequence: u64, output: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The sequence of the catalogue the repository published last.
 fn published_sequence(repo: &Path, root: &Signed<Root>) -> Result<u64> {
     let Ok(body) = std::fs::read(repo.join("metadata/targets.json")) else {
         return Ok(0);
@@ -513,10 +487,9 @@ async fn publish(
     Ok(())
 }
 
-/// The next version of a role: the seconds since 1970, or one more than
-/// `previous`. Publishing offline and renewing online both move forward,
-/// whichever copy of the repository they start from, and what an interrupted
-/// publish left behind never has the name of a later one.
+/// The next version of a role: the seconds since 1970, or one more than `previous`. Publishing
+/// offline and renewing online both move forward, whichever copy of the repository they start
+/// from, and what an interrupted publish left behind never has the name of a later one.
 fn version_now(previous: u64) -> Result<NonZeroU64> {
     let seconds = jiff::Timestamp::now().as_second().max(0) as u64;
     Ok(NonZeroU64::new(seconds.max(previous + 1)).ok_or("timestamp version")?)
@@ -587,7 +560,6 @@ fn expiry(metadata: &Path) -> Result<()> {
     role::<Timestamp>(&root, metadata, "timestamp", MIN_TIMESTAMP_DAYS)
 }
 
-/// Loads a published catalogue as a new server would, with every file.
 async fn verify(root: &Path, metadata: &str, targets: &str, sequence: u64) -> Result<()> {
     let state = tempfile::tempdir()?;
     let client = Client::new(
@@ -715,9 +687,6 @@ async fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    /// A daily renewal with only the timestamp key keeps the catalogue
-    /// loadable by the server's client, with the same targets.
-    #[tokio::test]
     async fn a_renewed_timestamp_verifies_against_the_root() {
         let dir = tempfile::tempdir().unwrap();
         let (repo, keys) = (dir.path().join("repo"), dir.path().join("keys"));
@@ -725,8 +694,7 @@ mod tests {
         let apps = dir.path().join("apps");
         std::fs::create_dir_all(apps.join("gallery")).unwrap();
         std::fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../crates/enzimos-server-apps/tests/apps/gallery.toml"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/enzimos-server-apps/tests/apps/gallery.toml"),
             apps.join("gallery/app.toml"),
         )
         .unwrap();
@@ -734,19 +702,16 @@ mod tests {
         publish(&apps, 1, &repo, &keys, 30, 1).await.unwrap();
         assert!(publish(&apps, 1, &repo, &keys, 30, 1).await.is_err());
         let before = std::fs::read(repo.join("metadata/snapshot.json")).unwrap();
-        // Only the timestamp key is at hand.
         let online = dir.path().join("online");
         std::fs::create_dir(&online).unwrap();
         std::fs::set_permissions(&online, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::rename(keys.join("timestamp"), online.join("timestamp")).unwrap();
         let version = |repo: &Path| {
-            serde_json::from_slice::<Signed<Timestamp>>(
-                &std::fs::read(repo.join("metadata/timestamp.json")).unwrap(),
-            )
-            .unwrap()
-            .signed
-            .version
-            .get()
+            serde_json::from_slice::<Signed<Timestamp>>(&std::fs::read(repo.join("metadata/timestamp.json")).unwrap())
+                .unwrap()
+                .signed
+                .version
+                .get()
         };
         let published = version(&repo);
         renew_timestamp(&repo, &online, 2).await.unwrap();
@@ -754,24 +719,15 @@ mod tests {
         renew_timestamp(&repo, &online, 7).await.unwrap();
         expiry(&repo.join("metadata")).unwrap();
         assert!(renew_timestamp(&repo, &online, 30).await.is_err());
-        assert_eq!(
-            std::fs::read(repo.join("metadata/snapshot.json")).unwrap(),
-            before
-        );
+        assert_eq!(std::fs::read(repo.join("metadata/snapshot.json")).unwrap(), before);
         assert!(version(&repo) > published);
         let url = |p: &str| url::Url::from_directory_path(repo.join(p)).unwrap();
         let root = repo.join("metadata/root.json");
         let (metadata, targets) = (url("metadata"), url("targets"));
-        verify(&root, metadata.as_str(), targets.as_str(), 1)
-            .await
-            .unwrap();
+        verify(&root, metadata.as_str(), targets.as_str(), 1).await.unwrap();
         let icon = File::of(b"<svg/>").sha256;
         std::fs::remove_file(repo.join(format!("targets/{icon}.svg"))).unwrap();
-        assert!(
-            verify(&root, metadata.as_str(), targets.as_str(), 1)
-                .await
-                .is_err()
-        );
+        assert!(verify(&root, metadata.as_str(), targets.as_str(), 1).await.is_err());
     }
 
     fn app(apps: &Path, id: &str, version: &str) {
@@ -796,14 +752,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_server_takes_only_newer_verified_catalogues() {
+    async fn catalogue_updates_require_a_newer_version_and_a_trusted_timestamp() {
         let dir = tempfile::tempdir().unwrap();
         let path = |p: &str| dir.path().join(p);
-        let url = |p: &str| {
-            url::Url::from_directory_path(dir.path().join(p))
-                .unwrap()
-                .to_string()
-        };
+        let url = |p: &str| url::Url::from_directory_path(dir.path().join(p)).unwrap().to_string();
         let (apps, repo, keys) = (path("apps"), path("repo"), path("keys"));
         app(&apps, "gallery", "1.0");
         build_copy(&apps, 1, &path("installed")).unwrap();
@@ -821,11 +773,7 @@ mod tests {
         );
         let shown = || {
             let held = client.held().unwrap();
-            let apps: Vec<_> = held
-                .apps
-                .iter()
-                .map(|a| format!("{} {}", a.id, a.version))
-                .collect();
+            let apps: Vec<_> = held.apps.iter().map(|a| format!("{} {}", a.id, a.version)).collect();
             (held.sequence, apps.join(", "))
         };
         assert!(client.check().await.is_err(), "nothing is published yet");
@@ -861,8 +809,7 @@ mod tests {
         let text = std::fs::read_to_string(&timestamp).unwrap();
         let old: Signed<Timestamp> = serde_json::from_str(&text).unwrap();
         let root: Signed<Root> =
-            serde_json::from_slice(&std::fs::read(repo.join("metadata/root.json")).unwrap())
-                .unwrap();
+            serde_json::from_slice(&std::fs::read(repo.join("metadata/root.json")).unwrap()).unwrap();
         copy(&path("good"), &repo);
         let mut expired = old.signed;
         expired.expires = in_days(-1).unwrap();
@@ -882,11 +829,7 @@ mod tests {
         let gallery = build(&apps).unwrap().apps[0].template.sha256.clone();
         std::fs::write(repo.join(format!("targets/{gallery}.toml")), "damaged").unwrap();
         assert!(client.check().await.is_err(), "incomplete");
-        assert_eq!(
-            shown(),
-            (3, "gallery 2.0, notes 1.0".into()),
-            "only the damaged app stays behind"
-        );
+        assert_eq!(shown(), (3, "gallery 2.0, notes 1.0".into()), "only the damaged app stays behind");
         let held = client.held().unwrap();
         assert_eq!(held.get("gallery").unwrap().sequence, 2);
         copy(&path("good"), &repo);
@@ -909,5 +852,6 @@ mod tests {
         let good: i64 = std::fs::read_to_string(&checked).unwrap().parse().unwrap();
         assert_eq!(client.old_days(good + 13 * 86_400), None);
         assert_eq!(client.old_days(good + 15 * 86_400), Some(15));
+        a_renewed_timestamp_verifies_against_the_root().await;
     }
 }

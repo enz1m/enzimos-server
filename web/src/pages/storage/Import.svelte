@@ -34,7 +34,6 @@
   }
   let importName = $state("");
   const taken = $derived(new Set([...storage.pools.map((p) => p.name), ...storage.imports.filter((c) => c.imported).map((c) => c.importName)]));
-  // The pool's own name may break the rules for new names; it still fits.
   function nameError(name: string, own?: string): string | undefined {
     if (!name) return undefined;
     if (taken.has(name)) return t("pool-name-taken", { name });
@@ -93,18 +92,15 @@
       showToast("error", describe(e));
     }
   }
-  // An encrypted dataset of an imported ZFS pool.
   let datasetOpen = $state(false);
   let lockedDataset = $state<LockedDataset | null>(null);
   // Its name on the pool's own system, which a key file from there uses.
   const originalDataset = $derived((chosen?.name ?? "") + (lockedDataset?.name.replace(/^[^/]*/, "") ?? ""));
   const missingReason = (reason: string, detail: string) => t(`import-missing-${reason}`, { detail: detail || "none" });
-  // Unraid names a disk MODEL_SERIAL.
   function splitName(name: string): [string, string] {
     const at = name.lastIndexOf("_");
     return at > 0 ? [name.slice(0, at).replace(/_/g, " "), name.slice(at + 1)] : [name, ""];
   }
-  // Data disks reporting errors: without parity, their files are at risk.
   const unwell = $derived(
     (chosen?.disks ?? [])
       .map(disk)

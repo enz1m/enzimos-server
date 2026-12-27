@@ -1,6 +1,5 @@
-//! A made-up computer, to look at every page without a disk to erase.
-//! `ENZIMOS_DEMO` names what is different: `no-disks`, `small-disks`,
-//! `failure` or `no-tpm`.
+//! A made-up computer, to look at every page without a disk to erase. `ENZIMOS_DEMO` names what
+//! is different: `no-disks`, `small-disks`, `failure` or `no-tpm`.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -14,9 +13,8 @@ use crate::plan::Plan;
 use crate::session::{Machine, Power, Session, Way};
 use crate::web::Web;
 
-/// `--demo` shows the text installer. `--demo screen DIR` and `--demo web DIR`
-/// serve the built pages in DIR: for the server's own screen at port 9443,
-/// for another computer at port 443.
+/// `--demo` shows the text installer. `--demo screen DIR` and `--demo web DIR` serve the built
+/// pages in DIR: for the server's own screen at port 9443, for another computer at port 443.
 pub fn run(args: &[String]) -> Result<(), String> {
     let machine = Arc::new(Demo::new());
     let [way, pages] = args else {

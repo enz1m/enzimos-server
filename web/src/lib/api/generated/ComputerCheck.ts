@@ -3,12 +3,7 @@ import type { CheckPoint } from "./CheckPoint";
 import type { CheckState } from "./CheckState";
 
 /**
- * `GET /api/v1/vms/computer-check`: whether a VM could have this computer's
- * graphics, monitor and SSDs. Found by reading only; nothing is changed and
- * no disk is opened.
+ * `GET /api/v1/vms/computer-check`: whether a VM could have this computer's graphics, monitor
+ * and SSDs. Found by reading only; nothing is changed and no disk is opened.
  */
-export type ComputerCheck = { 
-/**
- * The answer in one sentence.
- */
-summary: string, state: CheckState, points: Array<CheckPoint>, };
+export type ComputerCheck = { summary: string, state: CheckState, points: Array<CheckPoint>, };

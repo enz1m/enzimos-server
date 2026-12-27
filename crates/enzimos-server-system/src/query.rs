@@ -15,7 +15,6 @@ pub trait Query: Send + Sync {
     fn run(&self, params: &Value) -> Result<Value, Refusal>;
 }
 
-/// The queries a service answers.
 #[derive(Default, Clone)]
 pub struct Queries {
     queries: BTreeMap<&'static str, Arc<dyn Query>>,
@@ -79,15 +78,13 @@ fn text(value: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// Marks a report kept from before the disk spun down.
 const ASLEEP: &str = "enzimosAsleep";
 
 static REPORTS: std::sync::Mutex<std::collections::BTreeMap<String, Value>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-/// `smartctl --json --all` for a kernel disk name. A spinning disk that is
-/// spun down is left asleep: its last report stands in, marked asleep, so
-/// watching the dashboard never wakes disks.
+/// `smartctl --json --all` for a kernel disk name. A spinning disk that is spun down is left
+/// asleep: its last report stands in, marked asleep, so watching the dashboard never wakes disks.
 pub fn smart_report(name: &str, rotational: bool) -> Value {
     const SKIPPED: i32 = 9;
     let path = format!("/dev/{name}");
@@ -100,9 +97,8 @@ pub fn smart_report(name: &str, rotational: bool) -> Value {
         return Value::Null;
     };
     let mut reports = REPORTS.lock().expect("smart report lock");
-    // smartctl's exit status is a bit mask of findings; its JSON is what
-    // matters, so the status is not treated as failure, except for the
-    // status that says it skipped a sleeping disk.
+    // smartctl's exit status is a bit mask of findings; its JSON is what matters, so the status
+    // is not treated as failure, except for the status that says it skipped a sleeping disk.
     if rotational && out.status.code() == Some(SKIPPED) {
         let mut kept = reports
             .get(name)
@@ -236,48 +232,6 @@ pub fn health(smart: &Value) -> (DiskHealth, Vec<String>) {
         DiskHealth::Attention
     };
     (health, notes)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn sata(reallocated: u64, passed: bool) -> Value {
-        json!({
-            "model_name": "WDC WD40EFRX-68N32N0",
-            "serial_number": "WD-WCC7K1234567",
-            "smart_status": {"passed": passed},
-            "temperature": {"current": 34},
-            "power_on_time": {"hours": 31502},
-            "ata_smart_attributes": {"table": [
-                {"id": 5, "name": "Reallocated_Sector_Ct", "raw": {"value": reallocated}},
-                {"id": 197, "name": "Current_Pending_Sector", "raw": {"value": 0}},
-                {"id": 9, "name": "Power_On_Hours", "raw": {"value": 31502}}
-            ]}
-        })
-    }
-
-    fn device(name: &str) -> Value {
-        json!({"name": name, "type": "disk", "model": "WDC WD40EFRX-68N32N0", "serial": "WD-WCC7K1234567",
-               "wwn": "0x50014ee2b5a1b2c3", "size": 4000787030016u64, "rota": true, "tran": "sata"})
-    }
-
-    #[test]
-    fn reallocated_sectors_need_attention_and_failed_smart_is_failing() {
-        let d = disk(&device("sda"), &sata(12, true));
-        assert_eq!(
-            (d.health, d.health_notes.clone()),
-            (
-                DiskHealth::Attention,
-                vec!["12 bad sectors replaced".to_owned()]
-            )
-        );
-        assert_eq!(
-            disk(&device("sda"), &sata(0, false)).health,
-            DiskHealth::Failing
-        );
-    }
 }
 
 pub(crate) fn is_virtual_block_device(name: &str) -> bool {

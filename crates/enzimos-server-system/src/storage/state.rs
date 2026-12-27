@@ -1,5 +1,4 @@
-//! What the server remembers about storage it manages: its pools, shares and
-//! snapshot policies (durable), and what is imported right now (runtime).
+//! Durable (pools, shares, policies) and runtime (mounted imports, locks) storage state.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -13,7 +12,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::operation::Refusal;
 
-/// One LUKS2-encrypted member partition of a Btrfs pool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LuksMember {
@@ -23,20 +21,16 @@ pub struct LuksMember {
     pub mapper: String,
 }
 
-/// The disks one VM is given.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct VmDisks {
     pub uuid: String,
     pub devices: Vec<enzimos_server_protocol::VmPci>,
     pub vm: String,
-    /// The pool with the VM's files.
     pub pool: String,
-    /// Ids of disks given by themselves.
     pub disks: BTreeSet<String>,
-    /// Addresses of the PCI devices it is given.
     pub pci: BTreeSet<String>,
-    /// Ids of the disks last seen behind those.
+    /// Disk IDs last seen behind assigned PCI controllers.
     pub behind: BTreeSet<String>,
     /// Retain absent drives only while their own controller is assigned.
     pub by_controller: BTreeMap<String, BTreeSet<String>>,
@@ -44,41 +38,35 @@ pub struct VmDisks {
     pub usb: BTreeMap<String, BTreeSet<String>>,
 }
 
-/// A pool created here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedPool {
     pub name: String,
     pub kind: PoolKind,
     pub layout: PoolLayout,
-    /// Disk ids, as planned.
     pub disks: Vec<String>,
-    /// The btrfs file system UUID; empty for ZFS.
+    /// Btrfs filesystem UUID; empty for ZFS.
     #[serde(default)]
     pub uuid: String,
-    /// Datasets created here, as `pool/name` (btrfs subvolumes).
+    /// Managed datasets as `pool/name`.
     #[serde(default)]
     pub datasets: Vec<String>,
-    /// For an adopted array: its disks and parity.
     #[serde(default)]
     pub array: Option<ArrayConfig>,
-    /// At-rest encryption enabled on creation (ZFS native or Btrfs LUKS2).
     #[serde(default)]
     pub encrypted: bool,
-    /// TPM2 automatic unlock bound to PCR 7 + signed PCR 11.
+    /// TPM2 auto-unlock bound to PCR 7 + signed PCR 11.
     #[serde(default)]
     pub tpm_auto_unlock: bool,
-    /// Immutable ZFS pool GUID (decimal) for encrypted ZFS pools.
+    /// Decimal ZFS pool GUID for encrypted ZFS pools.
     #[serde(default)]
     pub pool_guid: String,
-    /// LUKS2 member mappings for encrypted Btrfs pools.
     #[serde(default)]
     pub luks_members: Vec<LuksMember>,
 }
 
 impl ManagedPool {
-    /// Whether this is an Unraid cache disk used as it is. Its encryption is on
-    /// a partition; pools made here encrypt whole disks.
+    /// True for an adopted Unraid cache disk (partition-encrypted; native pools encrypt whole disks).
     pub fn is_adopted_cache(&self) -> bool {
         self.luks_members
             .iter()
@@ -95,12 +83,10 @@ pub struct ArrayConfig {
     pub disks: Vec<ArrayDisk>,
     /// `none` or `snapraid`.
     pub parity_mode: String,
-    /// With `none`, the old parity disk, never opened until a parity mode is
-    /// chosen; with `snapraid`, SnapRAID's parity disk.
+    /// With `none`, the old parity disk (never opened until a mode is chosen); with `snapraid`, SnapRAID's parity disk.
     pub parity_disk: Option<ArrayDisk>,
 }
 
-/// One disk of an array.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArrayDisk {
@@ -109,21 +95,16 @@ pub struct ArrayDisk {
     /// `xfs` or `btrfs`; empty for an untouched parity disk.
     pub filesystem: String,
     pub size_bytes: u64,
-    /// Where its file system is mounted.
     pub mount: String,
-    /// LUKS-encrypted: its file system is in the mapping `mapper`.
     #[serde(default)]
     pub encrypted: bool,
-    /// How an encrypted disk is unlocked: `passphrase` (the user's Unraid
-    /// passphrase) or `keyfile` (a key kept on the passphrase disks, for
-    /// disks this server encrypted itself).
+    /// `passphrase` (Unraid passphrase) or `keyfile` (key kept on passphrase disks).
     #[serde(default)]
     pub key: String,
     #[serde(default)]
     pub mapper: String,
 }
 
-/// A share as configured.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShareConfig {
@@ -142,8 +123,6 @@ pub struct ShareConfig {
     pub previous_versions: Option<bool>,
     #[serde(default)]
     pub recycle_days: u16,
-    /// What anyone on the network may do without a password; none for no
-    /// guest access.
     #[serde(default)]
     pub guest: Option<enzimos_server_protocol::ShareLevel>,
 }
@@ -153,23 +132,20 @@ pub struct ShareConfig {
 #[serde(rename_all = "camelCase")]
 pub struct Away {
     pub pool: String,
-    /// The transaction at which the pool was first open without it.
+    /// First transaction with this device missing.
     pub since: u64,
-    /// The same for the first time since it last had everything.
+    /// First transaction missing since it last had all data.
     #[serde(default)]
     pub lacks: u64,
-    /// When that was.
     #[serde(default)]
     pub time: Option<i64>,
-    /// The transaction since which it is in use again. What it missed may not
-    /// be complete yet.
+    /// Transaction since which it is in use again (resilver may still be incomplete).
     #[serde(default)]
     pub returned: Option<u64>,
-    /// The disk it is on, once that came back with changes of its own.
+    /// Disk ID once it returned with independent changes.
     pub changed: Option<String>,
 }
 
-/// The durable part.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Durable {
@@ -177,55 +153,39 @@ pub struct Durable {
     pub pools: Vec<ManagedPool>,
     pub shares: Vec<ShareConfig>,
     pub groups: Vec<ShareGroup>,
-    /// The highest user ID of a deleted share login. Its files keep it, so
-    /// nobody may get it again.
+    /// Highest UID of a deleted share login; never reused because its files keep it.
     pub retired_uid: Option<u32>,
     /// Snapshot policy per dataset (`pool/name`).
     pub snapshot_policies: BTreeMap<String, SnapshotPolicy>,
-    /// The same for Smart folders, by the IDs of pool and folder
-    /// (`pool/folder`). A pool that isn't imported yet keeps its entries.
+    /// Snapshot policy per Smart folder (`pool/folder`); kept even before pool import.
     pub smart_snapshot_policies: BTreeMap<String, SnapshotPolicy>,
-    /// Those from a settings backup whose folder hasn't been seen since.
+    /// Restored policies whose folder has not been seen yet.
     pub restored_snapshot_policies: BTreeSet<String>,
-    /// The dataset holding paired devices' backups, once set up.
     pub backups: Option<String>,
-    /// Scheduled checks by `pool/kind` (`tank/scrub`, `tower/sync`).
+    /// Scheduled checks by `pool/kind`.
     pub checks: BTreeMap<String, CheckRecord>,
-    /// SMART self-test schedules and temperature limits.
     pub smart: SmartSettings,
-    /// When each disk last started a scheduled SMART test, by disk id and
-    /// kind (`wwn-…/short`).
+    /// Last scheduled SMART test start time by `disk_id/kind`.
     pub smart_tests: BTreeMap<String, i64>,
-    /// The power button and disk spin-down.
     pub power: PowerSettings,
-    /// Disks that were replaced in a btrfs pool, by disk id. Connected
-    /// again, one still carries the pool's file system id.
+    /// Replaced btrfs disk IDs (still carry the pool's filesystem UUID if reconnected).
     pub replaced_disks: BTreeMap<String, String>,
-    /// Replacements in btrfs mirrors that haven't finished, by the new
-    /// disk's id.
+    /// Unfinished btrfs mirror replacements, keyed by new disk ID.
     pub replacements: BTreeMap<String, super::mirror::Replacement>,
-    /// Mirrors that were open with a disk missing: some data may have one
-    /// copy.
+    /// Mirrors opened with a missing disk (some data may have only one copy).
     pub one_copy: BTreeSet<String>,
-    /// Members of btrfs mirrors that returned errors, were away while the
-    /// pool was in use, or whose check after a replacement was interrupted,
-    /// by disk id, with the pool. One may lack a
-    /// good copy of something until a full check finds nothing.
+    /// Btrfs mirror members needing a full check after errors, absence, or interrupted replacement.
     pub unproven: BTreeMap<String, String>,
-    /// Devices missing from open ZFS pools, by their ZFS id.
+    /// Missing ZFS devices by ZFS ID.
     pub away: BTreeMap<String, Away>,
-    /// How many files a replaced disk of an array lacks, by pool. The list is
-    /// in its own file.
+    /// Unrestored file count for a replaced array disk, by pool.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub not_restored: BTreeMap<String, u64>,
-    /// Arrays whose parity update waits because so many files are gone: how
-    /// many, by pool and disk id.
+    /// Missing file counts holding up array parity updates, by pool and disk ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub gone_files: BTreeMap<String, BTreeMap<String, u64>>,
-    /// What was stopped to close a pool, by pool.
     pub stopped: BTreeMap<String, super::mirror::Stopped>,
-    /// What VMs are given. Kept here because a VM's own settings can't be
-    /// read while its pool is locked or away.
+    /// Cached VM disk claims (VM settings are unreadable while its pool is locked or away).
     #[serde(skip_serializing)]
     pub vm_disks: Vec<VmDisks>,
     /// Missing on upgrade until we have enumerated every legacy VM home.
@@ -331,7 +291,6 @@ impl Durable {
         crate::vms::disks::controllers(&self.vm_disks, disk)
     }
 
-    /// Forgets what a disk was before it is erased.
     pub fn disk_erased(&mut self, id: &str) {
         self.replaced_disks.remove(id);
         // An array stays closed until its files are back on some disk.
@@ -346,7 +305,6 @@ impl Durable {
         self.away.retain(|_, a| a.changed.as_deref() != Some(id));
     }
 
-    /// The disk of a pool that may lack a good copy of something.
     pub fn unproven_disk<'a>(&self, pool: &'a ManagedPool) -> Option<&'a String> {
         self.unproven_disks(pool).next()
     }
@@ -358,15 +316,14 @@ impl Durable {
     }
 }
 
-/// What the power button does, and when idle spinning disks spin down.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PowerSettings {
     /// `poweroff`, `reboot` or `ignore`.
     pub button: String,
-    /// Minutes idle before a spinning disk spins down; 0 for never.
+    /// Idle minutes before spin-down; 0 disables.
     pub spin_down_minutes: u32,
-    /// Per-disk minutes by disk id, over the default.
+    /// Per-disk override minutes by disk ID.
     pub disks: BTreeMap<String, u32>,
 }
 
@@ -406,18 +363,15 @@ impl Default for SmartSettings {
     }
 }
 
-/// A scheduled check's settings and last run.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CheckRecord {
-    /// `daily`, `weekly`, `monthly` or `off`; empty for the default.
+    /// `daily`, `weekly`, `monthly`, `off`, or empty for default.
     pub schedule: String,
-    /// When the schedule first saw this check: the first run is one interval
-    /// later.
+    /// Timestamp first seen; first run is one interval later.
     pub first_seen: i64,
     pub last_started: Option<i64>,
     pub last_finished: Option<i64>,
-    /// When it last finished without failing.
     pub last_ok: Option<i64>,
     /// `ok`, `repaired` or `failed`.
     pub last_result: Option<String>,
@@ -488,7 +442,6 @@ impl StateFiles {
         }
     }
 
-    /// The installed locations.
     pub fn system() -> Self {
         Self::new(
             "/var/lib/enzimos-server-system/storage.json",
@@ -679,7 +632,6 @@ mod tests {
         std::fs::write(dir.path().join("storage.json"), b"{ broken").unwrap();
         let refused = files.durable_checked().unwrap_err();
         assert_eq!(refused.0, "state-unreadable");
-        // Nothing overwrites it either.
         let refused = files.update_durable(|_| Ok(())).unwrap_err();
         assert_eq!(refused.0, "state-unreadable");
         assert_eq!(
@@ -737,7 +689,6 @@ mod tests {
             })
             .unwrap();
         assert_eq!(files.durable().snapshot_policies["tank/media"].daily, 7);
-        // A refused change saves nothing.
         let refused: Result<(), Refusal> = files.update_durable(|s| {
             s.snapshot_policies.clear();
             Err(Refusal("no", String::new()))

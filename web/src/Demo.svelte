@@ -51,7 +51,7 @@
   let { screen }: { screen: string } = $props();
   const now = Math.floor(Date.now() / 1000);
   const stats: SystemStats = {
-    hostname: "tower",
+    hostname: "demo1",
     uptimeSeconds: 4 * 86400 + 7 * 3600,
     load: [0.42, 0.37, 0.31],
     cpuCount: 8,
@@ -67,7 +67,6 @@
     { name: "vault", usedPercent: null, state: "locked" },
     { name: "scratch", usedPercent: 12, state: "good" },
   ];
-  // ?bar=trouble shows the top bar with a full memory and a missing disk.
   const barTrouble = new URLSearchParams(location.search).get("bar") === "trouble";
   const networkHistory = [12, 18, 30, 41, 38, 22, 15, 9, 14, 26, 44, 41, 39, 36, 41, 33, 20, 12, 9, 7, 16, 28, 35, 40, 41].map((m) => m * 1_000_000);
   const cpuHistory = [5, 6, 4, 9, 12, 8, 7, 6, 18, 24, 15, 9, 7, 6, 5, 8, 11, 7, 6, 7, 5, 4, 6, 9, 7];
@@ -181,7 +180,6 @@
   };
   const bootOn: BootSecurity = { secureBoot: true, lockdown: "integrity", encryption: "luks2", tpm: true, tpmUnlock: "sealed", recoveryKey: true, recoveryKeyMade: 1796342400, recoveryKeyChecked: null, ownerCertificateSha1: "89:67:01:80:56:0C:EC:DD:C0:16:A3:E4:D4:B1:B9:F9:54:8C:30:9A" };
   const bootOff: BootSecurity = { ...bootOn, secureBoot: false, lockdown: "none" };
-  // The screen is chosen once, from the address.
   const initial = untrack(() => screen);
   let page = $state(["pools", "shares", "import", "snapshots", "users", "settings", "apps", "app-store", "devices", "servers", "vms", "files", "notifications", "activity"].includes(initial) ? initial : "overview");
   // "account" and "share-…" show a member's view of their own account; "disks" the pools page's disks.
@@ -205,11 +203,11 @@
   if (initial === "servers-link" || initial === "servers-none") page = "servers";
   const reviews: Record<string, { plan: Record<string, unknown>; page: string; title: string; confirm: string; destructive?: boolean; password?: boolean }> = {
     "pool-review": { plan: poolPlan, page: "pools", title: t("pool-review-title", { count: 2, name: "fast" }), confirm: t("pool-create-confirm", { count: 2 }), destructive: true },
-    "import-review": { plan: importPlan, page: "import", title: t("import-show-title", { name: "tower" }), confirm: t("import-show") },
-    "adopt-review": { plan: adoptPlan, page: "import", title: t("import-adopt-review", { name: "tower" }), confirm: t("import-adopt-confirm") },
-    "parity-review": { plan: parityPlan, page: "pools", title: t("array-parity-review", { name: "tower" }), confirm: t("array-parity-confirm"), destructive: true },
+    "import-review": { plan: importPlan, page: "import", title: t("import-show-title", { name: "demo1" }), confirm: t("import-show") },
+    "adopt-review": { plan: adoptPlan, page: "import", title: t("import-adopt-review", { name: "demo1" }), confirm: t("import-adopt-confirm") },
+    "parity-review": { plan: parityPlan, page: "pools", title: t("array-parity-review", { name: "demo1" }), confirm: t("array-parity-confirm"), destructive: true },
     "replace-review": { plan: replacePlan, page: "pools", title: t("pool-replace-review", { name: "tank" }), confirm: t("pool-replace-confirm"), destructive: true },
-    "array-replace-review": { plan: arrayReplacePlan, page: "pools", title: t("pool-replace-review", { name: "tower" }), confirm: t("pool-replace-confirm"), destructive: true },
+    "array-replace-review": { plan: arrayReplacePlan, page: "pools", title: t("pool-replace-review", { name: "demo1" }), confirm: t("pool-replace-confirm"), destructive: true },
     "cache-review": { plan: cachePlan, page: "pools", title: t("pool-change-cache-title", { name: "tank" }), confirm: t("pool-change-cache-confirm"), destructive: true },
     "erase-review": { plan: erasePlan, page: "pools", title: t("disk-erase-title", { disk: "ST4000VN008" }), confirm: t("disk-erase-confirm"), destructive: true, password: true },
     "delete-review": { plan: destroyPlan, page: "pools", title: t("pool-change-delete-title", { name: "tank" }), confirm: t("pool-change-delete-confirm"), destructive: true, password: true },
@@ -338,7 +336,7 @@
             }, demoUsers),
             withAccess({
               name: "old-archive",
-              path: "/srv/imports/tower/archive",
+              path: "/srv/imports/demo1/archive",
               source: "legacy/archive",
               readOnly: true,
               access: [
@@ -362,7 +360,6 @@
   const vmScreen = initial === "vms" || initial === "vms-nokvm" || initial.startsWith("vm-") || initial === "vm" || initial.startsWith("library");
   if (vmScreen) page = "vms";
   if (initial === "system-devices") page = "system-devices";
-  // Sandboxes: `developer[-off|-kept|-novirt|-empty|-fetching]`, `sandbox[-stopped|-offline]`.
   useSandboxes(demoSandboxes(initial));
   if (initial.startsWith("developer")) page = "developer";
   if (initial.startsWith("sandbox")) page = initial === "sandbox-stopped" ? "sandbox:cccccccc" : "sandbox:aaaaaaaa";
@@ -374,7 +371,7 @@
   {#await pages.setup()}
     <p role="status">{t("loading")}</p>
   {:then { default: Setup }}
-    <Setup code="4821-9930-1274" urls={["https://tower.local", "https://192.168.2.20"]} onsignedin={() => {}} />
+    <Setup code="4821-9930-1274" urls={["https://demo1.local", "https://192.0.2.20"]} onsignedin={() => {}} />
   {:catch}
     <LoadError />
   {/await}
@@ -395,7 +392,7 @@
   {#await pages.login()}
     <p role="status">{t("loading")}</p>
   {:then { default: Login }}
-    <Login server="tower" onsignedin={() => {}} forgot={screen.startsWith("login-forgot")} choosingToken={screen === "login-new" ? "demo" : ""} />
+    <Login server="demo1" onsignedin={() => {}} forgot={screen.startsWith("login-forgot")} choosingToken={screen === "login-new" ? "demo" : ""} />
   {:catch}
     <LoadError />
   {/await}
@@ -403,7 +400,7 @@
   {#await pages["connect-agent"]()}
     <p role="status">{t("loading")}</p>
   {:then { default: ConnectAgent }}
-    <ConnectAgent server="tower" account="anna" query="" load={async () => ({ name: "Codex", decline: "", levels: demoAiAgents.levels, sandboxes: screen === "connect-agent-sandboxes" })} />
+    <ConnectAgent server="demo1" account="anna" query="" load={async () => ({ name: "Codex", decline: "", levels: demoAiAgents.levels, sandboxes: screen === "connect-agent-sandboxes" })} />
   {:catch}
     <LoadError />
   {/await}
@@ -411,7 +408,7 @@
   {#await pages.login()}
     <p role="status">{t("loading")}</p>
   {:then { default: Login }}
-    <Login server="tower" pendingToken="demo" onsignedin={() => {}} />
+    <Login server="demo1" pendingToken="demo" onsignedin={() => {}} />
   {:catch}
     <LoadError />
   {/await}
@@ -453,7 +450,7 @@
       {#await pages.devices()}
         <p role="status">{t("loading")}</p>
       {:then { default: Devices }}
-        <Devices admin server="tower" load={async () => (initial === "devices-setup" ? { ...demoDevices, backupsReady: false } : demoDevices)} loadStorage={async () => (initial === "devices-setup" ? storage : { ...storage, backups: "tank/backups" })} />
+        <Devices admin server="demo1" load={async () => (initial === "devices-setup" ? { ...demoDevices, backupsReady: false } : demoDevices)} loadStorage={async () => (initial === "devices-setup" ? storage : { ...storage, backups: "tank/backups" })} />
       {:catch}
         <LoadError />
       {/await}
@@ -461,7 +458,7 @@
       {#await pages.servers()}
         <p role="status">{t("loading")}</p>
       {:then { default: Servers }}
-        <Servers server="tower" load={async () => (initial === "servers-none" ? { ...demoPeers, peers: [] } : demoPeers)} loadNearby={async () => demoNearby} linkOpen={initial === "servers-link"} />
+        <Servers server="demo1" load={async () => (initial === "servers-none" ? { ...demoPeers, peers: [] } : demoPeers)} loadNearby={async () => demoNearby} linkOpen={initial === "servers-link"} />
       {:catch}
         <LoadError />
       {/await}
@@ -470,7 +467,7 @@
         <p role="status">{t("loading")}</p>
       {:then { default: Network }}
         <Network
-          server="tower"
+          server="demo1"
           {stats}
           load={async () => (initial === "network-pending" ? networkPending : demoNetwork)}
           loadAppAccess={async () => demoNetworkAppAccess}
@@ -496,7 +493,7 @@
         <p role="status">{t("loading")}</p>
       {:then { default: Settings }}
         <Settings
-          server="tower"
+          server="demo1"
           {stats}
           load={async () => ({
             timeZone: "Europe/Dublin",
@@ -621,7 +618,7 @@
         <LoadError />
       {/await}
     {:else}
-      <Workspace {page} account={demoAccounts[0]} {poolTab} {poolPreview} {diskPreview} {backupsDemo} server="tower" loadStorage={async () => demoStorage} loadAccounts={async () => demoAccounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} showApp={initial === "app-details" ? (new URLSearchParams(location.search).get("app") ?? "immich") : undefined} installApp={initial === "app-install" ? (new URLSearchParams(location.search).get("app") ?? "immich") : undefined} manageApp={initial === "app-manage" ? "jellyfin" : undefined} openUser={initial === "user-dialog" ? "ben" : undefined} openShare={initial === "nfs-share" ? "media" : initial === "tm-share" ? "photos" : undefined} loadApps={async () => (initial === "app-review" ? { ...demoApps, installed: [] } : demoApps)} loadAppDetails={async (id) => { const found = demoApps.catalogue.find((a) => a.id === id); return found && id !== "immich" ? { id: found.id, name: found.name, version: found.version, description: found.summary, homepage: `https://${found.id}.org`, permissions: found.permissions, webPort: 8080, gpuAvailable: true, coralAvailable: false, screenshots: 0 } : immichDetails; }} loadAppLogs={async (id) => ({ logs: `[2026-12-20 06:41:02] INFO ${id}: listening on port 8096\n[2026-12-20 06:44:18] INFO ${id}: library scan completed in 1.4s\n[2026-12-20 06:58:10] INFO ${id}: healthcheck ok (200)` })} loadAppHistory={demoAppHistory} showRestoreFailure={initial === "apps-restore-failed" ? "navidrome" : undefined} loadRestore={async () => (initial === "apps-restored" || initial === "apps-restore-failed" ? { phase: "finished", apps: { audiobookshelf: "queued", navidrome: "failed: command-failed: docker compose pull: lookup ghcr.io: no such host", jellyfin: "running" } } : null)} onnavigate={(next) => { page = next; }} />
+      <Workspace {page} account={demoAccounts[0]} {poolTab} {poolPreview} {diskPreview} {backupsDemo} server="demo1" loadStorage={async () => demoStorage} loadAccounts={async () => demoAccounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} showApp={initial === "app-details" ? (new URLSearchParams(location.search).get("app") ?? "immich") : undefined} installApp={initial === "app-install" ? (new URLSearchParams(location.search).get("app") ?? "immich") : undefined} manageApp={initial === "app-manage" ? "jellyfin" : undefined} openUser={initial === "user-dialog" ? "ben" : undefined} openShare={initial === "nfs-share" ? "media" : initial === "tm-share" ? "photos" : undefined} loadApps={async () => (initial === "app-review" ? { ...demoApps, installed: [] } : demoApps)} loadAppDetails={async (id) => { const found = demoApps.catalogue.find((a) => a.id === id); return found && id !== "immich" ? { id: found.id, name: found.name, version: found.version, description: found.summary, homepage: `https://${found.id}.org`, permissions: found.permissions, webPort: 8080, gpuAvailable: true, coralAvailable: false, screenshots: 0 } : immichDetails; }} loadAppLogs={async (id) => ({ logs: `[2026-12-20 06:41:02] INFO ${id}: listening on port 8096\n[2026-12-20 06:44:18] INFO ${id}: library scan completed in 1.4s\n[2026-12-20 06:58:10] INFO ${id}: healthcheck ok (200)` })} loadAppHistory={demoAppHistory} showRestoreFailure={initial === "apps-restore-failed" ? "navidrome" : undefined} loadRestore={async () => (initial === "apps-restored" || initial === "apps-restore-failed" ? { phase: "finished", apps: { audiobookshelf: "queued", navidrome: "failed: command-failed: docker compose pull: lookup ghcr.io: no such host", jellyfin: "running" } } : null)} onnavigate={(next) => { page = next; }} />
     {/if}
   </AppShell>
   {#if initial === "pairing-code"}

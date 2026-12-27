@@ -4,8 +4,4 @@
  * `POST /api/v1/peers/join`: sign in to the other server as one of its
  * administrators. It then shows a code.
  */
-export type PeerJoinStart = { 
-/**
- * The other server's name or address, with an optional port.
- */
-address: string, caFingerprint: string, name: string, password: string, totpCode?: string, };
+export type PeerJoinStart = { address: string, caFingerprint: string, name: string, password: string, totpCode?: string, };

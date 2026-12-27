@@ -1,9 +1,4 @@
 //! Account management for administrators, and share passwords.
-//!
-//! An account's share password is separate from its sign-in password: SMB
-//! keeps passwords as unsalted NT hashes, which must never exist for the
-//! password that guards the dashboard, 2FA and the API. An account without a
-//! share password has no SMB access.
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -155,9 +150,8 @@ pub fn generate_share_password() -> String {
         .join("-")
 }
 
-/// Sets or clears an account's share password in Samba and in the database,
-/// where it is kept sealed so paired devices can receive it, and tells the
-/// account's devices.
+/// Sets or clears an account's share password in Samba and in the database, where it is kept
+/// sealed so paired devices can receive it, and tells the account's devices.
 pub async fn apply_share_password(
     state: &AppState,
     id: i64,
@@ -239,7 +233,6 @@ async fn account_id(state: &AppState, name: &str) -> Result<i64> {
     Ok(account_ids(state, name).await?.0)
 }
 
-/// Its number in the database, and the ID others know it by.
 async fn account_ids(state: &AppState, name: &str) -> Result<(i64, String)> {
     let target = name.to_owned();
     state
@@ -345,7 +338,6 @@ async fn insert(
         .store
         .run(move |conn| Ok(store::account_by_name(conn, &lookup)?.is_some()))
         .await?;
-    // A login left by a deleted account would bring its access along.
     if !taken {
         state
             .system
@@ -382,8 +374,7 @@ async fn insert(
         })
 }
 
-/// What keeps working after a password reset: paired devices, API keys and SSH
-/// keys in sandboxes.
+/// What keeps working after a password reset: paired devices, API keys and SSH keys in sandboxes.
 async fn lasting_access(
     State(state): State<AppState>,
     _admin: Admin,
@@ -436,7 +427,6 @@ async fn set_password(
             };
             store::set_password(&tx, row.id, &hash)?;
             crate::agents::end_access(&tx, row.id)?;
-            // Every session of that account ends.
             let deleted = store::delete_other_sessions(&tx, row.id, &[0; 32])?;
             if end_access {
                 tx.execute("DELETE FROM api_keys WHERE owner = ?1", [row.id])?;
@@ -510,9 +500,8 @@ async fn remove(
             "you cannot remove your own account",
         ));
     }
-    // Fence every paired identity in the privileged writer first. A
-    // concurrent join with an already authenticated certificate cannot
-    // restore a peer after this point.
+    // Fence every paired identity in the privileged writer first. A concurrent join with an
+    // already authenticated certificate cannot restore a peer after this point.
     let _access = crate::settings::SSH_ACCESS.lock().await;
     let lookup = name.clone();
     let (owner, uid, devices) = state

@@ -3,7 +3,6 @@ import { api, type AppSample as Sample } from "../../lib/api/client";
 import { binaryBytes } from "../../lib/format";
 import { t } from "../../lib/i18n";
 
-// Share one Docker sample across the installed list and the open inspector.
 export const usage = readable<Sample[]>([], (set) => {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout>;

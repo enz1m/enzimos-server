@@ -1,14 +1,5 @@
-//! Boot options for passthrough: the kernel command line parameters the
-//! server manages, and the files that make `vfio-pci` claim devices before
-//! any host driver.
-//!
-//! The command line is `/etc/kernel/cmdline`, which the signed kernel image
-//! embeds; changing it means rebuilding the initramfs and image (`mkinitcpio
-//! -P`), which signs it with the server's owner key. Devices are bound by
-//! their slot with udev rules that set `driver_override`, so one of two
-//! identical cards can stay with the host. The rules and the `vfio-pci`
-//! module go into the initramfs, so they act before the host's GPU driver
-//! loads.
+//! Boot options for passthrough: the kernel command line parameters the server manages, and the
+//! files that make `vfio-pci` claim devices before any host driver.
 
 use std::collections::BTreeSet;
 
@@ -20,13 +11,11 @@ use crate::{Problem, igd, problem};
 pub const CMDLINE: &str = "/etc/kernel/cmdline";
 /// The udev rules that hand devices to vfio-pci.
 pub const UDEV_RULES: &str = "/etc/udev/rules.d/10-enzimos-server-vfio.rules";
-/// The udev rules that configure SR-IOV virtual functions at boot and bind
-/// them to vfio-pci.
+/// The udev rules that configure SR-IOV virtual functions at boot and bind them to vfio-pci.
 pub const SRIOV_UDEV_RULES: &str = "/etc/udev/rules.d/11-enzimos-server-sriov.rules";
 /// Puts the vfio modules and the rules into the initramfs.
 pub const MKINITCPIO_CONF: &str = "/etc/mkinitcpio.conf.d/enzimos-server-vfio.conf";
 
-/// Parameter names this module owns; any other parameter is left alone.
 const MANAGED: &[&str] = &[
     "isolcpus",
     "nohz_full",
@@ -167,11 +156,10 @@ pub fn apply_cmdline(current: &str, options: &BootOptions, vendor: &str, online:
     tokens.join(" ")
 }
 
-/// Udev rules giving each device to vfio-pci, or `None` for none; built-in
-/// graphics is only reserved (see [`igd`]). A rule matches the slot and the
-/// vendor and device ids it had when chosen, so neither a different card in
-/// that slot nor one that got its address loses its own driver. Drives have
-/// no rule: at boot nothing tells the server's own ones apart.
+/// Udev rules giving each device to vfio-pci, or `None` for none; built-in graphics is only
+/// reserved (see [`igd`]). A rule matches the slot and the vendor and device ids it had when
+/// chosen, so neither a different card in that slot nor one that got its address loses its own
+/// driver. Drives have no rule: at boot nothing tells the server's own ones apart.
 pub fn udev_rules(devices: &[VmPci]) -> Option<String> {
     let mut out =
         String::from("# Written by enzimOS Server: devices given to virtual machines at boot.\n");
@@ -239,9 +227,8 @@ pub fn valid_driver_name(driver: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// Validates `options.sriov_vfs` against the host's detected PCI devices and
-/// normalises every entry's `driver` from the detected device (never trusting
-/// a client-supplied driver string).
+/// Validates `options.sriov_vfs` against the host's detected PCI devices and normalises every
+/// entry's `driver` from the detected device (never trusting a client-supplied driver string).
 pub fn validate_sriov_boot_options(
     options: &mut BootOptions,
     devices: &[PciDevice],
@@ -409,10 +396,8 @@ pub fn acs_override_supported(kernel_release: &str) -> bool {
 mod tests {
     use super::*;
 
-    const BASE: &str =
-        "rd.luks.name=abc=enzimos-root root=/dev/mapper/enzimos-root rootflags=subvol=@ rw quiet";
+    const BASE: &str = "rd.luks.name=abc=enzimos-root root=/dev/mapper/enzimos-root rootflags=subvol=@ rw quiet";
 
-    #[test]
     fn command_line_round_trip_keeps_other_parameters() {
         let options = BootOptions {
             vfio: vec![],
@@ -426,10 +411,13 @@ mod tests {
         assert!(line.starts_with(BASE), "{line}");
         assert!(line.contains(" intel_iommu=on iommu=pt "));
         assert!(line.contains("pcie_acs_override=downstream,multifunction"));
-        assert!(line.contains("isolcpus=domain,managed_irq,2-3,6-7 nohz_full=2-3,6-7 rcu_nocbs=2-3,6-7 irqaffinity=0-1,4-5"));
+        assert!(
+            line.contains(
+                "isolcpus=domain,managed_irq,2-3,6-7 nohz_full=2-3,6-7 rcu_nocbs=2-3,6-7 irqaffinity=0-1,4-5"
+            )
+        );
         let parsed = parse_cmdline(&line);
         assert_eq!(parsed, options);
-        // Turning everything off returns the original line.
         let off = BootOptions {
             vfio: vec![],
             isolated_cpus: vec![],
@@ -439,36 +427,25 @@ mod tests {
             gvtg: false,
         };
         assert_eq!(apply_cmdline(&line, &off, "intel", &[]), BASE);
-        // AMD turns the IOMMU on by itself; only passthrough mode is set.
         let amd = apply_cmdline(BASE, &BootOptions { iommu: true, ..off }, "amd", &[]);
         assert!(amd.ends_with(" iommu=pt") && !amd.contains("intel_iommu"));
     }
 
     #[test]
-    fn a_boot_rule_follows_the_slot_and_not_the_address() {
+    fn boot_rules_preserve_other_options_and_follow_the_slot() {
         use crate::host::{self, HostUses, PciNames};
         let dir = tempfile::tempdir().unwrap();
-        // The same slot before and after a card in front of it moved the bus numbers.
         let at = |bus: &str| {
             let _ = std::fs::remove_dir_all(dir.path().join("sys"));
             for (a, slot) in [(bus, "1c.0"), ("02", "1b.4")] {
                 let real = format!("sys/devices/pci0000:00/0000:00:{slot}/0000:{a}:00.0");
-                for (f, v) in [
-                    ("vendor", "0x10de"),
-                    ("device", "0x2504"),
-                    ("class", "0x030000"),
-                ] {
+                for (f, v) in [("vendor", "0x10de"), ("device", "0x2504"), ("class", "0x030000")] {
                     host::fixture::write(dir.path(), &format!("{real}/{f}"), v);
                 }
                 let link = format!("sys/bus/pci/devices/0000:{a}:00.0");
                 host::fixture::link(dir.path(), &link, &format!("../../../../{real}"));
             }
-            host::pci_devices(
-                dir.path(),
-                &HostUses::default(),
-                &PciNames::load(dir.path()),
-            )
-            .unwrap()
+            host::pci_devices(dir.path(), &HostUses::default(), &PciNames::load(dir.path())).unwrap()
         };
         let before = at("03");
         let chosen = before.iter().find(|d| d.address == "0000:03:00.0").unwrap();
@@ -484,13 +461,10 @@ mod tests {
             serial: String::new(),
         }])
         .unwrap();
-        assert!(
-            rules.contains(
-                "DEVPATH==\"/devices/pci0000:00/0000:00:1c.0/0000:[0-9a-f][0-9a-f]:00.0\""
-            )
-        );
+        assert!(rules.contains("DEVPATH==\"/devices/pci0000:00/0000:00:1c.0/0000:[0-9a-f][0-9a-f]:00.0\""));
         assert_eq!(parse_udev_rules(&rules, &before), ["0000:03:00.0"]);
         assert_eq!(parse_udev_rules(&rules, &at("04")), ["0000:04:00.0"]);
+        command_line_round_trip_keeps_other_parameters();
     }
 
     #[test]
@@ -528,7 +502,6 @@ mod tests {
             mk_gpu("0000:00:03.0", "i915", GpuSharingKind::IntelGvtg, 0),
         ];
 
-        // Client-supplied driver newline injection is overwritten by detected driver.
         let mut opts = BootOptions {
             vfio: vec![],
             isolated_cpus: vec![],
@@ -546,21 +519,17 @@ mod tests {
         let rules = sriov_udev_rules(&opts.sriov_vfs).unwrap();
         assert!(!rules.contains("/bin/pwn"));
 
-        // num_vfs > total_vfs (4) is rejected even though <= 7.
         opts.sriov_vfs[0].num_vfs = 5;
         assert!(validate_sriov_boot_options(&mut opts, &devs).is_err());
 
-        // Duplicate PF is rejected.
         opts.sriov_vfs[0].num_vfs = 2;
         opts.sriov_vfs.push(opts.sriov_vfs[0].clone());
         assert!(validate_sriov_boot_options(&mut opts, &devs).is_err());
 
-        // PF also in options.vfio is rejected.
         opts.sriov_vfs.truncate(1);
         opts.vfio = vec!["0000:00:02.0".into()];
         assert!(validate_sriov_boot_options(&mut opts, &devs).is_err());
 
-        // GVT-g device (not SR-IOV, total_vfs=0) is rejected for sriov_vfs.
         opts.vfio.clear();
         opts.sriov_vfs[0].address = "0000:00:03.0".into();
         assert!(validate_sriov_boot_options(&mut opts, &devs).is_err());

@@ -20,7 +20,6 @@
     /** Receives focus when its dialog opens. */
     autofocus?: boolean;
     maxlength?: number;
-    /** Help shown under the field until there is an error. */
     hint?: string;
     error?: string;
   } = $props();

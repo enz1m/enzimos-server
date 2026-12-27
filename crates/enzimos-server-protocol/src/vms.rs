@@ -1,9 +1,5 @@
-//! Virtual machines: their configuration as the server stores it, what the
-//! host offers them, and the dashboard's views of both.
-//!
-//! A VM's configuration lives next to its disks on a pool (`vm.json` in the
-//! VM's dataset), so pool snapshots, clones and backups carry it, and a
-//! return to a system restore point never rolls it back.
+//! Virtual machines: their configuration as the server stores it, what the host offers them, and
+//! the dashboard's views of both.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -27,38 +23,30 @@ macro_rules! vm_value {
     };
 }
 
-/// The guest a VM was created for; it picks sensible hardware.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub enum VmOs {
     /// Windows 11: UEFI with Secure Boot, a TPM and Hyper-V enlightenments.
     Windows11,
-    /// A Linux distribution: UEFI and virtio devices.
     Linux,
-    /// Anything else: widely compatible emulated devices.
     Generic,
 }
 
-/// How the VM starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub enum VmFirmware {
-    /// Legacy BIOS (SeaBIOS).
     Bios,
-    /// UEFI (OVMF).
     Uefi,
     /// UEFI with Secure Boot on and Microsoft's keys enrolled.
     UefiSecureBoot,
 }
 
-/// The bus a virtual disk is attached to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub enum VmDiskBus {
-    /// Fastest; Windows needs the virtio drivers.
     Virtio,
     /// Works with every guest without drivers.
     Sata,
@@ -66,8 +54,7 @@ pub enum VmDiskBus {
     Scsi,
 }
 
-/// The image format of a disk file on a btrfs pool. ZFS pools always use a
-/// volume (zvol).
+/// The image format of a disk file on a btrfs pool. ZFS pools always use a volume (zvol).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -77,11 +64,9 @@ pub enum VmImageFormat {
 }
 
 vm_type! {
-/// Where a VM disk's data lives.
 #[serde(tag = "kind")]
 pub enum VmDiskSource {
-    /// A volume the server manages in the VM's dataset: a zvol on ZFS, a file
-    /// on btrfs.
+    /// A volume the server manages in the VM's dataset: a zvol on ZFS, a file on btrfs.
     #[serde(rename_all = "camelCase")]
     Volume {
         #[ts(type = "number")]
@@ -91,7 +76,6 @@ pub enum VmDiskSource {
     /// A whole physical disk given to the VM.
     #[serde(rename_all = "camelCase")]
     Physical {
-        /// The disk id from the storage inventory.
         disk_id: String,
         /// Its `/dev/disk/by-id` path, checked again before every start.
         by_id: String,
@@ -104,10 +88,8 @@ pub enum VmDiskSource {
 }
 
 vm_type! {
-/// One disk of a VM.
 pub struct VmDisk {
-    /// `disk0`, `disk1`, ...; names the volume and stays the same for the
-    /// disk's life.
+    /// `disk0`, `disk1`, ...; names the volume and stays the same for the disk's life.
     pub id: String,
     pub bus: VmDiskBus,
     pub source: VmDiskSource,
@@ -115,13 +97,11 @@ pub struct VmDisk {
 }
 
 vm_type! {
-/// A CD/DVD drive. `iso` names an image in the ISO library; empty means the
-/// drive is empty.
+/// A CD/DVD drive. `iso` names an image in the ISO library; empty means the drive is empty.
 pub struct VmCdrom {
     pub iso: String,
-    /// The SHA-256 of the image the drive was given, checked before every
-    /// start: a different file under the same name never boots. Empty while
-    /// the image is still downloading.
+    /// The SHA-256 of the image the drive was given, checked before every start: a different file
+    /// under the same name never boots. Empty while the image is still downloading.
     #[serde(default)]
     pub sha256: String,
     /// For an image still downloading: the transfer it must come from.
@@ -131,18 +111,15 @@ pub struct VmCdrom {
 }
 
 vm_type! {
-/// How a network adapter reaches the network.
 #[serde(tag = "kind")]
 pub enum VmNetworkMode {
     /// Behind the server's own address (NAT): the VM can reach out, but
     /// nothing on the home network can reach it.
     Nat,
-    /// Directly on the home network through a physical interface (macvtap):
-    /// it gets its own address from the router. The server itself cannot
-    /// reach the VM this way.
+    /// Directly on the home network through a physical interface (macvtap): it gets its own
+    /// address from the router. The server itself cannot reach the VM this way.
     #[serde(rename_all = "camelCase")]
     Lan { interface: String },
-    /// Through an existing Linux bridge on the server.
     #[serde(rename_all = "camelCase")]
     Bridge { bridge: String },
 }
@@ -172,22 +149,19 @@ pub struct VmCpu {
     pub sockets: u32,
     pub cores: u32,
     pub threads: u32,
-    /// Host CPU for each virtual CPU, in order; empty lets the host schedule
-    /// them freely.
+    /// Host CPU for each virtual CPU, in order; empty lets the host schedule them freely.
     pub pinning: Vec<u32>,
 }
 }
 
 vm_type! {
 pub struct VmMemory {
-    /// The most the guest may use.
     #[ts(type = "number")]
     pub max_bytes: u64,
     /// With a balloon, what the guest starts with; it may be raised up to
     /// `max_bytes` while running. Equal to `max_bytes` without one.
     #[ts(type = "number")]
     pub current_bytes: u64,
-    /// A virtio balloon lets the host take unused memory back.
     pub balloon: bool,
     /// Back the guest's memory with 2 MiB huge pages, reserved when it starts.
     pub hugepages: bool,
@@ -220,7 +194,6 @@ pub struct VmPci {
 }
 
 vm_type! {
-/// 3D graphics acceleration for the VM's virtual display.
 #[derive(Default)]
 pub struct VmGraphics {
     /// Use virtio-gpu with VirGL 3D acceleration via egl-headless. The
@@ -252,7 +225,6 @@ pub struct VmMdev {
     /// Stable UUID of the mediated device instance; generated when empty.
     #[serde(default)]
     pub uuid: String,
-    /// Friendly label for display.
     #[serde(default)]
     pub name: String,
     /// Expose the mediated GPU's framebuffer to the VM console (`display='on'`).
@@ -269,8 +241,7 @@ pub struct VmUsb {
     pub vendor_id: String,
     pub product_id: String,
     pub name: String,
-    /// USB serial number when the device reports one; identifies the exact
-    /// device across ports.
+    /// USB serial number when the device reports one; identifies the exact device across ports.
     #[serde(default)]
     pub serial: String,
     /// Physical sysfs port path (`1-4`, `1-4.2`); disambiguates identical
@@ -283,7 +254,6 @@ pub struct VmUsb {
 vm_type! {
 /// A server share the guest can mount (virtiofs).
 pub struct VmSharedFolder {
-    /// The share's name on the server.
     pub share: String,
     /// What the guest mounts: `mount -t virtiofs TAG /mnt`.
     pub tag: String,
@@ -301,7 +271,6 @@ pub struct VmAutostart {
 }
 }
 
-/// How often scheduled backups run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -311,32 +280,26 @@ pub enum VmBackupFrequency {
 }
 
 vm_type! {
-/// Scheduled backups of one VM.
 pub struct VmBackupSchedule {
     pub frequency: VmBackupFrequency,
     /// Local hour, 0 to 23.
     pub hour: u32,
-    /// For weekly backups, 0 (Monday) to 6.
     pub weekday: u32,
     /// The pool the backups go to (its `vm-backups` dataset).
     pub pool: String,
-    /// How many backups to keep; older ones are removed after a new one
-    /// completes.
+    /// How many backups to keep; older ones are removed after a new one completes.
     pub keep: u32,
 }
 }
 
 vm_type! {
-/// A VM as the server stores it.
 pub struct VmConfig {
     /// Lowercase letters, digits and `-`, starting with a letter; at most 32.
     pub name: String,
     #[serde(default)]
     pub description: String,
-    /// Fixed at creation; libvirt's identity of the VM.
     pub uuid: String,
     pub os: VmOs,
-    /// The pool that holds its disks and state.
     pub pool: String,
     pub firmware: VmFirmware,
     /// An emulated TPM 2.0 (swtpm), kept with the VM's disks.
@@ -374,24 +337,20 @@ pub struct VmConfig {
 }
 }
 
-/// What a VM is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub enum VmState {
     Running,
     Paused,
-    /// The guest is shutting down after a request.
     ShuttingDown,
     Stopped,
     /// The guest crashed or QEMU failed.
     Crashed,
-    /// The VM's pool is not mounted or libvirt does not know it.
     Unavailable,
 }
 
 vm_value! {
-/// One VM in the list.
 pub struct VmSummary {
     pub name: String,
     pub description: String,
@@ -407,7 +366,6 @@ pub struct VmSummary {
     pub template: bool,
     /// Addresses the guest agent or the NAT network's leases report.
     pub addresses: Vec<String>,
-    /// Passthrough devices, by name, for the list's badges.
     pub passthrough: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -429,7 +387,6 @@ pub struct VmSummary {
 }
 
 vm_type! {
-/// How a VM's backups are doing.
 pub struct VmBackupHealth {
     /// When the last backup failed, unless one succeeded since.
     #[ts(type = "number | null")]
@@ -472,8 +429,7 @@ pub struct VmBackup {
     pub files: Vec<VmBackupFile>,
     /// False while it is being written or if it was interrupted.
     pub complete: bool,
-    /// Made by the schedule, which also removes it. Others stay until
-    /// someone deletes them.
+    /// Made by the schedule, which also removes it. Others stay until someone deletes them.
     #[serde(default)]
     pub scheduled: bool,
 }
@@ -517,12 +473,10 @@ pub struct VmDetails {
     pub addresses: Vec<String>,
     pub snapshots: Vec<VmSnapshot>,
     pub backups: Vec<VmBackup>,
-    /// Space each volume uses on the pool.
     pub disk_usage: Vec<VmDiskUsage>,
     /// Templates and VMs cloned from this one, which keep its snapshots.
     pub clones: Vec<String>,
-    /// What stops it from starting now, if anything (a missing passthrough
-    /// device, no KVM, ...).
+    /// What stops it from starting now, if anything (a missing passthrough device, no KVM, ...).
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_problem: Option<String>,
@@ -578,7 +532,6 @@ pub struct VmDiskUsage {
 }
 
 vm_type! {
-/// A host CPU, for pinning.
 pub struct HostCpu {
     pub id: u32,
     pub core: u32,
@@ -606,9 +559,7 @@ pub enum PciKind {
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub enum GpuSharingKind {
-    /// Intel Gen12+ / Xe SR-IOV virtual functions.
     IntelSriov,
-    /// Legacy Intel Gen8–Gen9.5 GVT-g mediated devices.
     IntelGvtg,
     /// NVIDIA vGPU mediated devices (when host driver exposes them).
     NvidiaVgpu,
@@ -636,12 +587,10 @@ pub struct GpuSharingInfo {
     pub total_vfs: u32,
     /// Virtual functions active right now in sysfs (`sriov_numvfs`).
     pub active_vfs: u32,
-    /// Virtual functions configured in boot options.
     pub configured_vfs: u32,
     /// True when VFs or mediated types are ready to assign now; false when
     /// boot parameters and a restart are needed first.
     pub ready: bool,
-    /// Plain-language status or next step.
     pub note: String,
     /// Available mediated device profiles (GVT-g or NVIDIA vGPU).
     #[serde(default)]
@@ -664,7 +613,6 @@ pub struct PciDevice {
     /// bus numbers, which can change when a card is added, are left out.
     #[serde(default)]
     pub path: String,
-    /// An NVMe drive's serial number, while the server's driver has it.
     #[serde(default)]
     pub serial: String,
     /// The kernel driver bound now; `vfio-pci` while a VM uses it.
@@ -696,7 +644,6 @@ pub struct PciDevice {
 vm_type! {
 pub struct IommuGroup {
     pub id: u32,
-    /// Device addresses in the group.
     pub devices: Vec<String>,
 }
 }
@@ -730,7 +677,6 @@ pub struct UsbDevice {
     pub host_use: Option<String>,
     /// VMs persistently configured to use it.
     pub used_by: Vec<String>,
-    /// Running VM that currently has this device attached (live or persistent).
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_vm: Option<String>,
@@ -786,8 +732,7 @@ pub struct HostInterface {
 }
 
 vm_type! {
-/// A physical disk a VM may take over: not the system disk, not in a pool,
-/// not imported.
+/// A physical disk a VM may take over: not the system disk, not in a pool, not imported.
 pub struct PassthroughDisk {
     pub disk_id: String,
     pub by_id: String,
@@ -804,9 +749,7 @@ pub struct PassthroughDisk {
 vm_type! {
 /// `GET /api/v1/vms/host`: what this server can give VMs.
 pub struct VmHost {
-    /// KVM is available.
     pub kvm: bool,
-    /// Why not, in plain words.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kvm_problem: Option<String>,
@@ -848,7 +791,6 @@ vm_type! {
 pub struct SriovVfConfig {
     /// Physical function PCI address (`0000:00:02.0`).
     pub address: String,
-    /// Number of virtual functions to create at boot (0 disables sharing).
     pub num_vfs: u32,
     /// Host driver (`i915`, `xe`, `amdgpu`, ...).
     #[serde(default)]
@@ -857,9 +799,8 @@ pub struct SriovVfConfig {
 }
 
 vm_type! {
-/// Kernel settings for passthrough, applied at the next start. They change
-/// the kernel command line and the initramfs, so the server rebuilds and
-/// signs its kernel image with its own key.
+/// Kernel settings for passthrough, applied at the next start. They change the kernel command
+/// line and the initramfs, so the server rebuilds and signs its kernel image with its own key.
 pub struct BootOptions {
     /// PCI addresses that `vfio-pci` claims at boot, before any host driver.
     pub vfio: Vec<String>,
@@ -883,11 +824,8 @@ pub struct BootOptions {
 
 vm_type! {
 pub struct BootOptionsStatus {
-    /// What the next start uses.
     pub configured: BootOptions,
-    /// What this start used.
     pub active: BootOptions,
-    /// Configured and active differ.
     pub restart_needed: bool,
     /// The running kernel honours `pcie_acs_override`.
     pub acs_override_supported: bool,
@@ -905,7 +843,6 @@ pub struct BootOptionsStatus {
 }
 
 vm_type! {
-/// An installer image in the ISO library.
 pub struct IsoImage {
     pub name: String,
     #[ts(type = "number")]
@@ -923,7 +860,6 @@ pub struct IsoImage {
 }
 
 vm_value! {
-/// An ISO being downloaded or uploaded.
 pub struct IsoTransfer {
     pub name: String,
     /// The URL, or `upload`.
@@ -968,9 +904,8 @@ pub struct VmsOverview {
     pub kvm_problem: Option<String>,
     pub vms: Vec<VmSummary>,
     pub jobs: Vec<VmJobSummary>,
-    /// Pools whose `vms` dataset this server did not create (another
-    /// server's VMs, or files from elsewhere): shown, never used, until an
-    /// administrator imports them.
+    /// Pools whose `vms` dataset this server did not create (another server's VMs, or files from
+    /// elsewhere): shown, never used, until an administrator imports them.
     #[serde(default)]
     pub foreign: Vec<ForeignVms>,
 }
@@ -981,13 +916,11 @@ pub struct ForeignVms {
     pub pool: String,
     /// The VMs found there, by name.
     pub vms: Vec<String>,
-    /// Why they are not used as they are.
     pub reason: String,
 }
 }
 
 vm_type! {
-/// A running or recent job, as the list shows it.
 pub struct VmJobSummary {
     pub id: String,
     pub kind: String,
@@ -1000,7 +933,6 @@ pub struct VmJobSummary {
 }
 
 vm_value! {
-/// One sample of a running VM.
 pub struct VmSample {
     #[ts(type = "number")]
     pub at: i64,
@@ -1031,11 +963,9 @@ vm_type! {
 pub struct Workload {
     /// `app` or `vm`.
     pub kind: String,
-    /// The app id or VM name.
     pub id: String,
     pub name: String,
-    /// Apps: `running`, `starting`, `unhealthy`, `stopped`. VMs: the
-    /// `VmState` names.
+    /// Apps: `running`, `starting`, `unhealthy`, `stopped`. VMs: the `VmState` names.
     pub status: String,
     /// Apps: their version. VMs: `4 CPUs · 8 GiB`.
     pub detail: String,
@@ -1047,11 +977,9 @@ pub struct Workload {
 }
 
 vm_type! {
-/// `GET /api/v1/workloads`: apps and VMs together for the Overview. Members
-/// get an empty list.
+/// `GET /api/v1/workloads`: apps and VMs together for the Overview. Members get an empty list.
 pub struct Workloads {
     pub items: Vec<Workload>,
-    /// Counts by kind and whether they are running, for summary tiles.
     pub apps_running: u32,
     pub apps_total: u32,
     pub vms_running: u32,
@@ -1059,21 +987,17 @@ pub struct Workloads {
 }
 }
 
-/// How one point of the computer check turned out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub enum CheckState {
-    /// As it should be.
     Good,
     /// Can work, with something to know first.
     Note,
-    /// Stands in the way.
     Problem,
 }
 
 vm_type! {
-/// One point of the computer check, in words for people.
 pub struct CheckPoint {
     pub state: CheckState,
     pub title: String,
@@ -1082,11 +1006,9 @@ pub struct CheckPoint {
 }
 
 vm_type! {
-/// `GET /api/v1/vms/computer-check`: whether a VM could have this computer's
-/// graphics, monitor and SSDs. Found by reading only; nothing is changed and
-/// no disk is opened.
+/// `GET /api/v1/vms/computer-check`: whether a VM could have this computer's graphics, monitor
+/// and SSDs. Found by reading only; nothing is changed and no disk is opened.
 pub struct ComputerCheck {
-    /// The answer in one sentence.
     pub summary: String,
     pub state: CheckState,
     pub points: Vec<CheckPoint>,

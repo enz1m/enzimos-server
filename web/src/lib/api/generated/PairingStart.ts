@@ -3,16 +3,8 @@
 /**
  * `POST /api/v1/pairing`: a desktop signs in to start pairing.
  */
-export type PairingStart = { name: string, password: string, 
-/**
- * The second factor, for accounts that have one.
- */
-totpCode?: string, 
+export type PairingStart = { name: string, password: string, totpCode?: string, 
 /**
  * How the device calls itself, such as its host name.
  */
-deviceName: string, 
-/**
- * Another server links to this one, instead of a desktop pairing.
- */
-serverLink: boolean, };
+deviceName: string, serverLink: boolean, };

@@ -1,8 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { api } from "../api/client";
-  // Snapshots of everything the VM keeps on its pool, and copies of it:
-  // clones and templates.
+  // Snapshots of everything the VM keeps on its pool, and copies of it: clones and templates.
   import { untrack } from "svelte";
   import type { VmDetails } from "../api/generated/VmDetails";
   import type { VmSnapshot } from "../api/generated/VmSnapshot";
@@ -16,7 +15,6 @@
     details: VmDetails;
     onchanged: () => void;
     oncloned?: (name: string) => void;
-    /** Changes when the page asks for a new VM from this template. */
     cloneRequest?: number;
   } = $props();
   const name = $derived(details.config.name);

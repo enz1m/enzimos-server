@@ -64,13 +64,9 @@
     loadHistory?: (id: string, window?: string) => Promise<HistoryReply>;
     loadRestore?: () => Promise<{ phase: string; apps: Record<string, string> } | null>;
     showRestoreFailure?: string;
-    /** Opens this catalogue app's details at once (screenshots). */
     show?: string;
-    /** Opens this catalogue app's install dialog with Advanced expanded (screenshots). */
     installId?: string;
-    /** Selects this installed app at once (screenshots). */
     manageId?: string;
-    /** Goes to another page, such as Pools or App Store. */
     onnavigate?: (page: string) => void;
   } = $props();
 
@@ -152,7 +148,6 @@
             showToast("error", describeOperationError(op.error, op.result));
           }
         } catch {
-          // Retry on the next tick.
         }
       }
       onchanged();
@@ -178,7 +173,6 @@
     ...storage.pools.filter((p) => p.kind !== "array").map((p) => ({ name: p.name, label: p.name })),
   ]);
 
-  // Restoring apps from settings backup
   let restoring = $state<[string, string][]>([]);
   let restoreTimer: ReturnType<typeof setTimeout> | undefined;
   let restoreStopped = false;
@@ -233,7 +227,6 @@
   let failedOpen = $state(false);
   let retryOpen = $state(false);
 
-  // Installed workspace state (V1 Clean Tabbed Inspector)
   let installedQuery = $state("");
   let installedFilter = $state<InstalledFilter>("all");
   const statusTone = { running: "success", installing: "accent", starting: "accent", unhealthy: "error", stopped: "neutral" } as const;
@@ -349,7 +342,6 @@
 
   let logsText = $state("");
   let logsBox = $state<HTMLPreElement>();
-  // The newest lines are at the end.
   $effect(() => {
     if (logsText && logsBox) logsBox.scrollTop = logsBox.scrollHeight;
   });
@@ -374,7 +366,6 @@
     return () => { logsRequest++; };
   });
 
-  // Inline settings tab state for selected installed app
   let configureDetails = $state<AppDetails | null>(null);
   let configureShares = $state<Record<string, string>>({});
   let configureGpu = $state(false);
@@ -443,7 +434,6 @@
   });
   const configureValidation = $derived(validateAdvancedDraft(configureDraft, configureLimits));
   let imageCheckOpen = $state(false);
-  /** The saved settings with the bare tag, which the server resolves again. */
   function imageCheckRequest() {
     if (!selected) return null;
     const saved = { ...advancedConfigToDraft(selected.advanced), imagePinned: "" };
@@ -481,7 +471,6 @@
     };
   }
 
-  // Control / update / remove dialogs for selected installed app
   let controlOpen = $state(false);
   let action = $state("restart");
   let updateOpen = $state(false);
@@ -516,7 +505,6 @@
     }
   }
 
-  // Store state (B2 Visual Store Showcase)
   let query = $state("");
   let category = $state("all");
   const categoryLabel = (c: string) => t(`apps-category-${c}`);
@@ -532,7 +520,6 @@
   const spotlight = $derived(
     !query.trim() && category === "all" ? featuredApp(apps.catalogue, installedIds) : null,
   );
-  // App details (Step 1) + Install with tidy Advanced settings (Step 2)
   let chosen = $state<CatalogueApp | null>(null);
   let details = $state<AppDetails | null>(null);
   let detailsError = $state("");
@@ -585,7 +572,6 @@
     return [...existing, ...folders];
   };
   const folderOf = (choice: string) => apps.smartFolders.find((f) => f.value === choice);
-  /** What choosing this share or folder means for the files. */
   const shareHint = (access: string, choice: string) => {
     const person = access === "rw" && folderOf(choice)?.person;
     return person
@@ -996,7 +982,6 @@
     {/if}
   {/key}
 {:else}
-  <!-- INSTALLED APPS: V1 Clean Tabbed Inspector (Master-Detail Split Workspace) -->
   {#if subview !== "list"}
     <div class="subview-wrap">
       <div class="subview-bar">
@@ -1292,7 +1277,6 @@
             {#if activeTab === "overview"}
               {@render usageSection(selected.status === "stopped")}
 
-              <!-- Web & Network -->
               <div class="inspector-section">
                 <h3>{t("apps-web-ports")}</h3>
                 <div class="kv-card">
@@ -1321,7 +1305,6 @@
                 <ContainerTools id={selected.id} />
               </div>
 
-              <!-- Folders & Hardware -->
               <div class="inspector-section">
                 <h3>{t("apps-folders-hardware")}</h3>
                 <div class="kv-card">
@@ -1471,7 +1454,6 @@
   {/if}
 {/if}
 
-<!-- Step 1: App Page Dialog (Improved Current Vertical Concept) -->
 <Dialog bind:open={detailsOpen} title={chosen?.name ?? ""} wide>
   {#snippet heading()}
     {#if chosen}
@@ -1827,7 +1809,6 @@
 </Dialog>
 
 <style>
-  /* --- Installed Apps: V1 Clean Tabbed Inspector (Master-Detail Split Workspace) --- */
   .master-header {
     display: flex;
     flex-direction: column;
@@ -1985,7 +1966,6 @@
     font-weight: var(--enz-weight-semibold);
   }
 
-  /* Detail Inspector */
   .detail-pane {
     display: flex;
     flex-direction: column;
@@ -2226,7 +2206,6 @@
     display: flex;
   }
 
-  /* --- App Store: B2 Visual Store Showcase --- */
   .store-controls {
     display: flex;
     flex-direction: column;
@@ -2362,7 +2341,6 @@
   .badges { display: flex; flex-wrap: wrap; gap: var(--enz-space-2); margin-top: auto; padding-top: var(--enz-space-2); }
   .category { font-size: var(--enz-text-label); color: var(--enz-text-muted); line-height: 20px; }
 
-  /* --- Tidy Aligned Install & Advanced Settings Form --- */
   .install-form {
     display: flex;
     flex-direction: column;
@@ -2432,7 +2410,6 @@
     background: var(--enz-surface-hover);
   }
 
-  /* Shared dialog / detail styles */
   .mono { font-family: var(--enz-font-mono); }
   .shots { display: flex; gap: var(--enz-space-4); overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: var(--enz-space-2); }
   .shot { flex: none; padding: 0; border: 0; border-radius: var(--enz-shape-card); overflow: hidden; background: var(--enz-surface-alt); cursor: zoom-in; scroll-snap-align: start; }

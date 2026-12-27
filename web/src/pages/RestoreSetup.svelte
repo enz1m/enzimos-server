@@ -20,7 +20,6 @@
     onrestored: () => void;
     read?: typeof api.readBackup;
     restore?: typeof api.restoreBackup;
-    /** Starts at a later step (demo). */
     preview?: { summary?: RestoreSummary; report?: RestoreReport };
   } = $props();
 
@@ -67,7 +66,6 @@
     busy = true;
     try {
       data = await base64(file);
-      // Each reading is reviewed afresh: no pool stays chosen from before.
       approve = [];
       summary = await read(token, passphrase, data);
     } catch (e) {

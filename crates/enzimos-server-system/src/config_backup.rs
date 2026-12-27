@@ -1,21 +1,6 @@
-//! The root service's part of a configuration backup: storage settings,
-//! the UPS, the time zone, installed apps' choices and the numeric ids that
-//! files on the pools are owned by. The API encrypts it with the owner's
-//! passphrase together with its own part.
-//!
-//! Nothing in a backup is trusted as it stands. A restore runs only while
-//! the server isn't set up (the caller must give the setup code the local
-//! console shows), and the whole bundle is checked before anything changes:
-//! each pool by its GUID or UUID, share paths derived from their datasets,
-//! every setting through the same checks the dashboard's changes pass, and
-//! the numeric ids against this system's accounts. Apps are installed again
-//! from the catalogue with their saved choices; nothing executable comes
-//! from the backup. Any problem rejects the whole restore.
-//!
-//! A restore runs in two phases, recorded in a journal so a power cut or a
-//! retry with the same backup resumes it: storage first (accounts' ids,
-//! pools, settings), then, once the API has the accounts, the shares go on
-//! the network and the apps start, each app's progress kept in the journal.
+//! The root service's part of a configuration backup: storage settings, the UPS, the time zone,
+//! installed apps' choices and the numeric ids that files on the pools are owned by. The API
+//! encrypts it with the owner's passphrase together with its own part.
 
 use std::collections::BTreeMap;
 
@@ -45,13 +30,11 @@ const SYSTEM_IDS: &[(&str, bool)] = &[
     (shares::GUEST, false),
     ("enzimos-apps", false),
 ];
-/// The range server accounts' user ids come from.
 const USER_IDS: std::ops::RangeInclusive<u64> = 20000..=29999;
 const JOURNAL: &str = "/var/lib/enzimos-server-system/restore.json";
 
 #[cfg(test)]
 thread_local! {
-    /// A test's own folder for the restore journal.
     static TEST_JOURNAL: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -63,16 +46,14 @@ fn journal_path() -> std::path::PathBuf {
     std::path::PathBuf::from(JOURNAL)
 }
 
-/// The backed-up apps' choices, beside the journal.
 fn apps_path() -> std::path::PathBuf {
     let mut p = journal_path().into_os_string();
     p.push(".apps");
     p.into()
 }
-/// The setup code the API shows on the local console until setup is done.
-/// The setup grant is root's: the code lives here, and the console gets
-/// only a copy to show. Once `setup-closed` exists the grant is gone for
-/// good, whatever anything writes into the console folder.
+/// The setup code the API shows on the local console until setup is done. The setup grant is
+/// root's: the code lives here, and the console gets only a copy to show. Once `setup-closed`
+/// exists the grant is gone for good, whatever anything writes into the console folder.
 const GRANT_DIR: &str = "/var/lib/enzimos-server-system";
 const SETUP_CODE: &str = "setup-code";
 const SETUP_CLOSED: &str = "setup-closed";
@@ -82,7 +63,6 @@ fn bad(what: impl Into<String>) -> Refusal {
     Refusal("backup-invalid", what.into())
 }
 
-/// `(name, uid)` of every server account, from `/etc/passwd`.
 pub(crate) fn accounts(passwd: &str) -> Vec<(String, u32)> {
     passwd
         .lines()
@@ -95,7 +75,6 @@ pub(crate) fn accounts(passwd: &str) -> Vec<(String, u32)> {
         .collect()
 }
 
-/// `getent` for a name or a number: `(name, id, comment)`.
 fn getent(db: &str, key: &str) -> Option<(String, u32, String)> {
     let line = try_run("getent", &[db, key])?;
     let f: Vec<&str> = line.trim().split(':').collect();
@@ -110,9 +89,8 @@ fn id_of(name: &str, group: bool) -> Option<u32> {
     getent(if group { "group" } else { "passwd" }, name).map(|(_, id, _)| id)
 }
 
-/// The root service's part of a new backup. It holds secrets (the network
-/// UPS's password, app secrets), so it only ever leaves through the API,
-/// which encrypts it.
+/// The root service's part of a new backup. It holds secrets (the network UPS's password, app
+/// secrets), so it only ever leaves through the API, which encrypts it.
 pub fn export(state: &StateFiles, apps: &Apps, ups: &ups::Store) -> Result<Value, Refusal> {
     let mut durable = state.durable_checked()?;
     durable.smart_tests.clear();
@@ -179,26 +157,19 @@ fn export_never_silently_omits_pools_or_installations() {
     assert_eq!(backup().unwrap_err().0, "state-unreadable");
 }
 
-/// What a backup's pool is on this system now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PoolState {
-    /// Its disks are connected and the pool is free to import.
     Found,
     /// Its disks are connected, but it was last used by another system (the
     /// old system disk): importing it needs the owner's approval.
     OtherSystem,
-    /// Already imported here, the same pool.
     Imported,
-    /// Not connected.
     Missing,
-    /// A different pool has the name here.
     Conflict,
-    /// An adopted array, adopted again by hand.
     Array,
 }
 
-/// The state of a backup's pool, from this system's pools and import scan.
 pub fn pool_state(
     pool: &ManagedPool,
     guid: Option<&str>,
@@ -242,12 +213,10 @@ pub fn pool_state(
     }
 }
 
-/// Which pool a dataset (`pool/name`) belongs to.
 fn pool_of(dataset: &str) -> &str {
     dataset.split('/').next().unwrap_or_default()
 }
 
-/// A checked restore: everything the backup may change, already validated.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
@@ -260,13 +229,10 @@ pub struct Plan {
     pub durable: Durable,
     pub ups: ups::Settings,
     pub apps: Vec<Installed>,
-    /// Apps waiting for a pool that isn't here.
     pub apps_waiting: Vec<String>,
-    /// Pools left out, with why.
     pub left_out: Vec<(String, PoolState)>,
 }
 
-/// Checks a share from a backup and derives its path from its dataset.
 fn check_share(
     s: &ShareConfig,
     users: &[String],
@@ -315,7 +281,6 @@ fn check_share(
     })
 }
 
-/// Checks the groups from a backup against its accounts.
 fn check_groups(saved: &[ShareGroup], users: &[String]) -> Result<Vec<ShareGroup>, Refusal> {
     for (i, group) in saved.iter().enumerate() {
         if !groups::valid_group_id(&group.id)
@@ -347,7 +312,6 @@ pub fn preflight(apps: &Apps, bundle: &Value, approve: &[String]) -> Result<Plan
     let guids: BTreeMap<String, String> =
         serde_json::from_value(bundle["guids"].clone()).unwrap_or_default();
 
-    // Accounts and the ids their files carry.
     let mut problems = Vec::new();
     let mut users: Vec<(String, u32)> = Vec::new();
     for u in bundle["users"].as_array().into_iter().flatten() {
@@ -400,7 +364,6 @@ pub fn preflight(apps: &Apps, bundle: &Value, approve: &[String]) -> Result<Plan
         .chain([shares::GUEST.to_owned()])
         .collect();
 
-    // Pools, by identity.
     let imported: Vec<(String, String)> = try_run("zpool", &["list", "-H", "-o", "name,guid"])
         .unwrap_or_default()
         .lines()
@@ -455,7 +418,6 @@ pub fn preflight(apps: &Apps, bundle: &Value, approve: &[String]) -> Result<Plan
     let restored: Vec<&str> = plan.pools.iter().map(|(p, ..)| p.name.as_str()).collect();
     let on = |dataset: &str| restored.contains(&pool_of(dataset));
 
-    // Settings, through the same checks as the dashboard's changes.
     let mut durable = Durable {
         pools: plan.pools.iter().map(|(p, ..)| p.clone()).collect(),
         groups: check_groups(&saved.groups, &names)?,
@@ -479,7 +441,6 @@ pub fn preflight(apps: &Apps, bundle: &Value, approve: &[String]) -> Result<Plan
     }
     for (key, policy) in &saved.smart_snapshot_policies {
         crate::storage::smart_pools::schedule::check(policy).map_err(|e| bad(e.1))?;
-        // Smart pools are imported after the restore and then find these.
         durable.smart_snapshot_policies.insert(key.clone(), *policy);
         durable.restored_snapshot_policies.insert(key.clone());
     }
@@ -505,7 +466,6 @@ pub fn preflight(apps: &Apps, bundle: &Value, approve: &[String]) -> Result<Plan
     let _: &PowerSettings = &durable.power;
     plan.durable = durable;
 
-    // The UPS through its own parser; its local secrets are made again.
     let saved_ups: ups::Settings =
         serde_json::from_value(bundle["ups"].clone()).unwrap_or_default();
     let mut params = serde_json::to_value(&saved_ups).expect("json");
@@ -518,7 +478,6 @@ pub fn preflight(apps: &Apps, bundle: &Value, approve: &[String]) -> Result<Plan
         .then(|| zone.to_owned());
     }
 
-    // Apps: their choices only, each from the catalogue here.
     for entry in bundle["apps"].as_array().into_iter().flatten() {
         let installed = backed_app(entry)?;
         if !valid_name(&installed.id) || apps.entry(&installed.id).is_err() {
@@ -540,10 +499,9 @@ pub fn preflight(apps: &Apps, bundle: &Value, approve: &[String]) -> Result<Plan
     Ok(plan)
 }
 
-/// A backed-up app's choices, and nothing else: the pool, the shares it
-/// uses, GPU, web port and secrets. Its folders, dataset, template and
-/// Compose file come from this server and the catalogue when it is
-/// installed again, never from the backup.
+/// A backed-up app's choices, and nothing else: the pool, the shares it uses, GPU, web port and
+/// secrets. Its folders, dataset, template and Compose file come from this server and the
+/// catalogue when it is installed again, never from the backup.
 pub fn backed_app(entry: &Value) -> Result<Installed, Refusal> {
     let installed: Installed = serde_json::from_value(entry["installed"].clone())
         .map_err(|e| bad(format!("an app: {e}")))?;
@@ -556,7 +514,6 @@ pub fn backed_app(entry: &Value) -> Result<Installed, Refusal> {
     })
 }
 
-/// What a restore tells the owner, before or after.
 pub fn summary(plan: &Plan) -> Value {
     json!({
         "pools": plan.pools.iter().map(|(p, ..)| &p.name).collect::<Vec<_>>(),
@@ -567,14 +524,12 @@ pub fn summary(plan: &Plan) -> Value {
     })
 }
 
-/// The restore's progress, kept so a cut or a retry resumes it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Journal {
     /// The SHA-256 of the backup's root part.
     pub id: String,
-    /// `storage` once pools and settings are in, `finished` once shares and
-    /// apps are started.
+    /// `storage` once pools and settings are in, `finished` once shares and apps are started.
     pub phase: String,
     pub report: Value,
     /// Per app: `queued`, `running` or `failed: …`.
@@ -633,11 +588,10 @@ fn setup_allowed(journal: Option<&Journal>) -> Result<(), Refusal> {
     }
 }
 
-/// Who may change the server's setup now, at root, whatever the API
-/// remembers: a restore running (from before its first check to its end,
-/// so a restarted API can't start a setup beside it), or a first setup
-/// about to commit its administrator (for [`SETUP_HOLD_SECONDS`], or until
-/// setup closes).
+/// Who may change the server's setup now, at root, whatever the API remembers: a restore running
+/// (from before its first check to its end, so a restarted API can't start a setup beside it), or
+/// a first setup about to commit its administrator (for [`SETUP_HOLD_SECONDS`], or until setup
+/// closes).
 #[derive(Debug, Default)]
 struct Gate {
     restoring: bool,
@@ -699,7 +653,6 @@ fn unix_now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-/// Marks a restore as running until it returns, however it returns.
 struct Restoring;
 
 impl Restoring {
@@ -864,10 +817,9 @@ pub fn bundle_id(bundle: &Value) -> String {
 }
 
 /// Which datasets of an imported pool to mount now, from `zfs list -H -o
-/// name,mountpoint,canmount,keystatus -r POOL`. Every mount point stays in
-/// the pool's folder, except the device backups dataset the backup names,
-/// which belongs at the backups folder and is mounted later, once checked.
-/// Locked datasets wait for their key.
+/// name,mountpoint,canmount,keystatus -r POOL`. Every mount point stays in the pool's folder,
+/// except the device backups dataset the backup names, which belongs at the backups folder and is
+/// mounted later, once checked. Locked datasets wait for their key.
 fn mount_plan(listed: &str, pool: &str, backups: Option<&str>) -> Result<Vec<String>, Refusal> {
     let root = format!("{POOL_ROOT}/{pool}");
     let mut mount = Vec::new();
@@ -952,8 +904,8 @@ fn import_zfs(
     Ok(())
 }
 
-/// The first phase: ids, the time zone, pools and settings. Shares stay off
-/// the network and apps stopped until [`finish`].
+/// Validate the whole bundle before applying it. Journal storage before restored accounts
+/// allow [`finish`] to publish shares and restart apps.
 pub fn restore(
     state: &StateFiles,
     apps: &Apps,
@@ -964,7 +916,6 @@ pub fn restore(
 ) -> Result<Value, Refusal> {
     let _running = Restoring::enter()?;
     check_setup_code(code)?;
-    // Both halves of the backup: the API's part is bound by its digest.
     let api = bundle["apiSha256"].as_str().unwrap_or_default();
     if api.len() != 64 || !api.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(bad("the backup's account part isn't bound to it"));
@@ -1024,7 +975,6 @@ pub fn restore(
                     ));
                 }
                 if opened.is_err() {
-                    // It is there, and opens once its disks are.
                     closed.push(pool.name.clone());
                 }
                 opened.map(|_| ())
@@ -1036,7 +986,6 @@ pub fn restore(
             Err(e) => failed.push(json!({ "name": pool.name, "why": e.1 })),
         }
     }
-    // What lives on a pool that didn't come back is left out with it.
     let kept = [restored.as_slice(), closed.as_slice()].concat();
     let on = |d: &str| kept.iter().any(|p| p == pool_of(d));
     durable.pools.retain(|p| kept.contains(&p.name));
@@ -1074,7 +1023,7 @@ pub fn restore(
     durable.snapshot_policies.retain(|d, _| on(d));
     durable.checks.retain(|k, _| on(k));
     durable.backups = durable.backups.filter(|d| on(d));
-    // The apps' choices are staged before the settings they depend on.
+    // Stage the selected apps before their settings can refer to them.
     let staged: Vec<&Installed> = plan
         .apps
         .iter()
@@ -1153,7 +1102,6 @@ pub fn finish(state: &StateFiles, apps: &Apps, id: &str) -> Result<Value, Refusa
         ));
     }
     if j.phase == "finished" {
-        // A restore resumed after a restart: apps still waiting go on.
         reinstall_in_background(apps)?;
         return Ok(json!({ "apps": j.apps }));
     }
@@ -1175,10 +1123,9 @@ pub fn finish(state: &StateFiles, apps: &Apps, id: &str) -> Result<Value, Refusa
     Ok(json!({ "apps": j.apps, "notes": notes }))
 }
 
-/// Where a restore of the backup `id` starts: `Some(report)` when its
-/// storage phase is already done, `None` to run it (again: every step can
-/// repeat). Refused for another backup, or a fresh restore onto a server
-/// that already has storage.
+/// Where a restore of the backup `id` starts: `Some(report)` when its storage phase is already
+/// done, `None` to run it (again: every step can repeat). Refused for another backup, or a fresh
+/// restore onto a server that already has storage.
 fn resume_point(
     journal: Option<&Journal>,
     id: &str,
@@ -1307,7 +1254,6 @@ impl Provider for RestoreRetry {
     }
 }
 
-/// A restored app and its recorded outcome.
 fn retry_target(id: &str) -> Result<(Installed, String), Refusal> {
     let status = journal()
         .and_then(|j| j.apps.get(id).cloned())
@@ -1323,7 +1269,6 @@ fn retry_target(id: &str) -> Result<(Installed, String), Refusal> {
     Ok((app, status))
 }
 
-/// Whether the restored apps are being installed now, in this process.
 static REINSTALLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Installs the backed-up apps the journal still has waiting, one after
@@ -1439,27 +1384,12 @@ mod tests {
             report: json!({"pools": ["tank"]}),
             apps: BTreeMap::new(),
         };
-        // Cut off after the journal but before the storage was written, or
-        // after: the same backup runs its storage phase again, even though
-        // the server now has pools.
-        assert_eq!(
-            resume_point(Some(&j("a", "started")), "a", false).unwrap(),
-            None
-        );
-        assert_eq!(
-            resume_point(Some(&j("a", "storage")), "a", false).unwrap(),
-            Some(json!({"pools": ["tank"]}))
-        );
-        assert_eq!(
-            resume_point(Some(&j("a", "started")), "b", true)
-                .unwrap_err()
-                .0,
-            "restore-running"
-        );
-        assert_eq!(
-            resume_point(None, "a", false).unwrap_err().0,
-            "already-set-up"
-        );
+        // Cut off after the journal but before the storage was written, or after: the same backup
+        // runs its storage phase again, even though the server now has pools.
+        assert_eq!(resume_point(Some(&j("a", "started")), "a", false).unwrap(), None);
+        assert_eq!(resume_point(Some(&j("a", "storage")), "a", false).unwrap(), Some(json!({"pools": ["tank"]})));
+        assert_eq!(resume_point(Some(&j("a", "started")), "b", true).unwrap_err().0, "restore-running");
+        assert_eq!(resume_point(None, "a", false).unwrap_err().0, "already-set-up");
         assert_eq!(resume_point(None, "a", true).unwrap(), None);
         // A restart keeps shares off the network until the restore is done,
         // then resumes its apps.
@@ -1470,28 +1400,16 @@ mod tests {
     }
 
     #[test]
-    fn an_unfinished_restore_holds_off_a_first_setup() {
+    fn root_serializes_setup_and_restore_until_timeout() {
         let dir = tempfile::tempdir().unwrap();
         TEST_JOURNAL.with(|d| *d.borrow_mut() = Some(dir.path().to_owned()));
         assert!(setup_allowed(journal().as_ref()).is_ok());
         for phase in ["started", "storage"] {
-            save_journal(&Journal {
-                id: "r1".into(),
-                phase: phase.into(),
-                report: Value::Null,
-                apps: BTreeMap::new(),
-            })
-            .unwrap();
-            assert_eq!(
-                setup_allowed(journal().as_ref()).unwrap_err().0,
-                "restore-interrupted"
-            );
-            assert_eq!(
-                resume_point(journal().as_ref(), "r1", false).map(|r| r.is_some()),
-                Ok(phase == "storage")
-            );
+            save_journal(&Journal { id: "r1".into(), phase: phase.into(), report: Value::Null, apps: BTreeMap::new() })
+                .unwrap();
+            assert_eq!(setup_allowed(journal().as_ref()).unwrap_err().0, "restore-interrupted");
+            assert_eq!(resume_point(journal().as_ref(), "r1", false).map(|r| r.is_some()), Ok(phase == "storage"));
         }
-        // A journal that can't be read counts as unfinished.
         std::fs::write(journal_path(), b"{not json").unwrap();
         assert_eq!(journal().unwrap().phase, "unreadable");
         assert!(setup_allowed(journal().as_ref()).is_err());
@@ -1504,24 +1422,17 @@ mod tests {
         .unwrap();
         assert!(setup_allowed(journal().as_ref()).is_ok());
         TEST_JOURNAL.with(|d| *d.borrow_mut() = None);
-    }
-
-    #[test]
-    fn setup_and_restore_take_turns_at_root() {
-        let mut gate = Gate::default();
-        // A restore running (its API since restarted): no setup beside it.
-        gate.start_restore(100).unwrap();
-        assert_eq!(
-            gate.start_setup(None, 101).unwrap_err().0,
-            "restore-running"
-        );
-        assert_eq!(gate.may_discard().unwrap_err().0, "restore-running");
-        assert!(gate.start_restore(101).is_err());
-        gate.restoring = false;
-        // A setup about to commit holds off a restore, for a while.
-        gate.start_setup(None, 200).unwrap();
-        assert_eq!(gate.start_restore(201).unwrap_err().0, "setup-running");
-        assert!(gate.start_restore(200 + SETUP_HOLD_SECONDS).is_ok());
+        {
+            let mut gate = Gate::default();
+            gate.start_restore(100).unwrap();
+            assert_eq!(gate.start_setup(None, 101).unwrap_err().0, "restore-running");
+            assert_eq!(gate.may_discard().unwrap_err().0, "restore-running");
+            assert!(gate.start_restore(101).is_err());
+            gate.restoring = false;
+            gate.start_setup(None, 200).unwrap();
+            assert_eq!(gate.start_restore(201).unwrap_err().0, "setup-running");
+            assert!(gate.start_restore(200 + SETUP_HOLD_SECONDS).is_ok());
+        }
     }
 
     #[test]
@@ -1552,13 +1463,8 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        save_journal(&Journal {
-            id: "r1".into(),
-            phase: "storage".into(),
-            report: Value::Null,
-            apps: BTreeMap::new(),
-        })
-        .unwrap();
+        save_journal(&Journal { id: "r1".into(), phase: "storage".into(), report: Value::Null, apps: BTreeMap::new() })
+            .unwrap();
         discard_unfinished(&state).unwrap();
         assert!(state.durable().shares.is_empty() && state.durable().groups.is_empty());
         assert!(journal().is_none());
@@ -1567,7 +1473,7 @@ mod tests {
     }
 
     #[test]
-    fn root_keeps_the_setup_grant() {
+    fn setup_grant_persists_without_following_console_links() {
         let dir = tempfile::tempdir().unwrap();
         let console = tempfile::tempdir().unwrap();
         let display = console.path().join("setup-token");
@@ -1575,60 +1481,38 @@ mod tests {
         let code = std::fs::read_to_string(dir.path().join(SETUP_CODE)).unwrap();
         assert_eq!(std::fs::read_to_string(&display).unwrap(), code);
         assert!(check_setup_code_in(dir.path(), &code).is_ok());
-        assert_eq!(
-            check_setup_code_in(dir.path(), "0000-0000-0000")
-                .unwrap_err()
-                .0,
-            "forbidden"
-        );
-        // A restart keeps the same code.
+        assert_eq!(check_setup_code_in(dir.path(), "0000-0000-0000").unwrap_err().0, "forbidden");
         open_setup_grant_in(dir.path(), &display).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join(SETUP_CODE)).unwrap(),
-            code
-        );
+        assert_eq!(std::fs::read_to_string(dir.path().join(SETUP_CODE)).unwrap(), code);
         // After setup, whatever the API writes into the console folder is
         // not a grant: not the old code, not a new one.
         close_setup_in(dir.path(), &display).unwrap();
         std::fs::write(&display, &code).unwrap();
-        assert_eq!(
-            check_setup_code_in(dir.path(), &code).unwrap_err().0,
-            "already-set-up"
-        );
+        assert_eq!(check_setup_code_in(dir.path(), &code).unwrap_err().0, "already-set-up");
         // Not even a code file left behind (by an older version, or a
         // restore of the root folder) reopens it.
         std::fs::write(dir.path().join(SETUP_CODE), &code).unwrap();
-        assert_eq!(
-            check_setup_code_in(dir.path(), &code).unwrap_err().0,
-            "already-set-up"
-        );
+        assert_eq!(check_setup_code_in(dir.path(), &code).unwrap_err().0, "already-set-up");
         std::fs::remove_file(dir.path().join(SETUP_CODE)).unwrap();
         std::fs::write(dir.path().join("planted"), "1111-2222-3333").unwrap();
         assert!(check_setup_code_in(dir.path(), "1111-2222-3333").is_err());
-        // And a restart doesn't open it again.
         open_setup_grant_in(dir.path(), &display).unwrap();
         assert!(!dir.path().join(SETUP_CODE).exists());
         assert!(check_setup_code_in(dir.path(), &code).is_err());
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let console = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let target = outside.path().join("sentinel");
+            std::fs::write(&target, "untouched").unwrap();
+            let display = console.path().join("setup-token");
+            std::os::unix::fs::symlink(&target, &display).unwrap();
+            open_setup_grant_in(dir.path(), &display).unwrap();
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+            assert!(!std::fs::symlink_metadata(&display).unwrap().file_type().is_symlink());
+        }
     }
 
-    #[test]
-    fn the_console_copy_is_never_written_through_a_link() {
-        let dir = tempfile::tempdir().unwrap();
-        let console = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let target = outside.path().join("sentinel");
-        std::fs::write(&target, "untouched").unwrap();
-        let display = console.path().join("setup-token");
-        std::os::unix::fs::symlink(&target, &display).unwrap();
-        open_setup_grant_in(dir.path(), &display).unwrap();
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
-        assert!(
-            !std::fs::symlink_metadata(&display)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
-    }
     use crate::storage::import::ScannedPool;
     use enzimos_server_protocol::PoolLayout;
 
@@ -1658,39 +1542,15 @@ mod tests {
             devices: Vec::new(),
         };
         let tank = pool("tank");
+        assert_eq!(pool_state(&tank, Some("1"), &[], &[scan("tank", "1", "")]), PoolState::Found);
         assert_eq!(
-            pool_state(&tank, Some("1"), &[], &[scan("tank", "1", "")]),
-            PoolState::Found
-        );
-        assert_eq!(
-            pool_state(
-                &tank,
-                Some("1"),
-                &[],
-                &[scan(
-                    "tank",
-                    "1",
-                    "The pool was last accessed by another system."
-                )]
-            ),
+            pool_state(&tank, Some("1"), &[], &[scan("tank", "1", "The pool was last accessed by another system.")]),
             PoolState::OtherSystem
         );
-        assert_eq!(
-            pool_state(&tank, Some("1"), &[], &[scan("tank", "2", "")]),
-            PoolState::Conflict
-        );
-        assert_eq!(
-            pool_state(&tank, Some("1"), &[("tank".into(), "2".into())], &[]),
-            PoolState::Conflict
-        );
-        assert_eq!(
-            pool_state(&tank, Some("1"), &[("tank".into(), "1".into())], &[]),
-            PoolState::Imported
-        );
+        assert_eq!(pool_state(&tank, Some("1"), &[], &[scan("tank", "2", "")]), PoolState::Conflict);
+        assert_eq!(pool_state(&tank, Some("1"), &[("tank".into(), "2".into())], &[]), PoolState::Conflict);
+        assert_eq!(pool_state(&tank, Some("1"), &[("tank".into(), "1".into())], &[]), PoolState::Imported);
         assert_eq!(pool_state(&tank, Some("1"), &[], &[]), PoolState::Missing);
-        assert_eq!(
-            pool_state(&tank, None, &[], &[scan("tank", "1", "")]),
-            PoolState::Missing
-        );
+        assert_eq!(pool_state(&tank, None, &[], &[scan("tank", "1", "")]), PoolState::Missing);
     }
 }

@@ -1,8 +1,4 @@
-//! What keeps an array right after a power cut. While all disks are there, a
-//! bitmap of the areas being written is enough, and it costs little. While a
-//! disk is missing, single parity needs a log of the old parity, which makes
-//! every save slow. md can only change from one to the other through neither,
-//! so this happens while nothing is open.
+//! Parity write-protection switching: bitmap when full-width, PPL log when degraded on single parity (switched offline).
 
 use super::super::guard;
 use super::super::journal::Journal;
@@ -184,9 +180,7 @@ pub(super) fn unprotect(md: &str, restart: impl FnOnce() -> Result<()>) -> Resul
     let policy = || sys(md, "consistency_policy");
     match policy()?.as_str() {
         "ppl" => {
-            // The kernel frees the log even while its last flush still runs on a
-            // disk, and the array then hangs for good. Only a stop waits for
-            // that flush.
+            // Stop first to drain the last log flush; freeing the log while a flush runs hangs md.
             restart()?;
             command("mdadm", &["--grow", md, "--consistency-policy=resync"])?;
         }

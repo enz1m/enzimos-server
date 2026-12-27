@@ -23,10 +23,8 @@ struct Saved {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Back {
-    /// Or its owner stopped it after it was set up.
     Runs,
-    /// Somebody has to look through what it may use, or give it full access to
-    /// the server again.
+    /// Somebody has to look through what it may use, or give it full access to the server again.
     Approve,
     Stopped,
 }
@@ -40,7 +38,6 @@ pub(super) fn image(wanted: &str, then: &Image) -> Option<Image> {
     Some(image)
 }
 
-/// What the app may use, of all its parts together.
 pub(crate) fn uses(saved: &Value) -> Vec<Value> {
     let Ok(stack) = Stack::deserialize(&saved["stack"]) else {
         return Vec::new();
@@ -111,7 +108,6 @@ pub(crate) fn bring(
             let waits = !agreed || there.plan.stack.full();
             let stopped = matches!(there.status.as_str(), "stopped" | "Stopping");
             if stopped && !there.desired && !waits {
-                // Its owner did that since.
                 return Ok(Back::Runs);
             }
             if !there.desired && !waits {

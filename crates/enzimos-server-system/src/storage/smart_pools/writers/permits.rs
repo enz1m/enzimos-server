@@ -242,10 +242,7 @@ impl Permit {
     }
 }
 
-/// Room checked ahead for `all` steps in this home. A connection starts with
-/// `each` and gets at most `most`. `budget::reserve` charges an edit three
-/// steps and one more for each 128 KiB. Some room is set aside for what is
-/// written until the next check.
+// Room checked ahead for `all` 128 KiB steps (`each` initial, `most` max per connection; `budget::reserve` charges 3 + 1/128 KiB).
 struct Room {
     then: super::recent::Free,
     each: u64,
@@ -255,12 +252,7 @@ struct Room {
     spare: (u64, u64),
 }
 
-/// `each`, `most` and `all`, the metadata of one step, and the data and
-/// metadata set aside.
-/// With plenty of room the kernel's own reservation of each write is enough,
-/// so that a connection can save for a while before it has to wait for the
-/// disks. Every barrier costs them the same time however much it writes, so
-/// few large ones are fast.
+// [each, most, all, meta_per_step, reserved_data, reserved_meta]; larger batches amortize fixed barrier cost.
 const ROOMS: [[u64; 6]; 5] = [
     [128, 4096, 8192, MIB / 2, 4096 * MIB, 512 * MIB],
     [128, 512, 4096, MIB, 4096 * MIB, 512 * MIB],
@@ -547,8 +539,6 @@ impl Permits {
         inner.show_pause();
     }
 
-    /// Every Samba process that held a permit here has let go of it, or is
-    /// killed.
     pub(super) fn stop(&self) -> Result<()> {
         self.withdraw();
         let end = Instant::now() + LEAVE;
@@ -567,8 +557,6 @@ impl Permits {
         }
     }
 
-    /// What the edits that may not be on the disks yet take at most, as
-    /// metadata and data.
     pub(super) fn outstanding(&self) -> (u64, u64) {
         let inner = self.inner();
         let held = inner.list.iter();
@@ -925,8 +913,6 @@ impl Cohort {
         }
     }
 
-    /// Only what the kernel holds in memory, so that it can be asked after
-    /// every barrier.
     fn calm(&self, home: &Home) -> Result<()> {
         require(
             super::recent::intact(&home.root.dir, &self.area)? == home.dev,
@@ -939,8 +925,6 @@ impl Cohort {
             .try_for_each(|s| super::super::parity::protected_now(&self.revision.pool, s))
     }
 
-    /// Stop every edit at once. The next owner of the home checks it fully.
-    /// `fault` if writing failed.
     fn trouble(&self, fault: bool) {
         self.stop(Some(fault));
     }

@@ -1,12 +1,4 @@
 //! Restic's REST backend for paired devices, append-only.
-//!
-//! Each device has one repository in its own folder under the backups
-//! location, a dataset the root service creates on a pool. The repository is
-//! encrypted on the device; the server only stores files. A device can add
-//! files and remove its own locks, but it cannot delete or overwrite anything
-//! else, so a compromised computer cannot erase its history. Deleting old
-//! backups (restic `forget --prune`) needs a cleanup window that an
-//! administrator grants in the dashboard.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -37,9 +29,8 @@ pub const MARKER: &str = ".enzimos-backups";
 const KINDS: [&str; 5] = ["data", "keys", "locks", "snapshots", "index"];
 const V2: &str = "application/vnd.x.restic.rest.v2";
 
-/// Whether the server's backups folder is a file system of its own (the
-/// dataset), not the folder underneath on the system disk. Other folders
-/// (tests) count as they are.
+/// Whether the server's backups folder is a file system of its own (the dataset), not the folder
+/// underneath on the system disk. Other folders (tests) count as they are.
 fn mounted(root: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     if root != Path::new("/srv/backups") {
@@ -49,7 +40,6 @@ fn mounted(root: &Path) -> bool {
     matches!((dev(root), root.parent().and_then(dev)), (Some(a), Some(b)) if a != b)
 }
 
-/// Where repositories live, and how much each device uses.
 #[derive(Default)]
 pub struct Backups {
     pub root: Option<PathBuf>,
@@ -87,7 +77,6 @@ impl Backups {
         if let Some(bytes) = self.usage.lock().expect("usage lock").get(device) {
             return *bytes;
         }
-        // The pool with the backups may not be open yet.
         let Some(root) = self.ready_root() else {
             return 0;
         };
@@ -100,7 +89,6 @@ impl Backups {
     }
 
     fn add(&self, device: &str, delta: i64) {
-        // What isn't counted yet is counted with this change.
         if let Some(bytes) = self.usage.lock().expect("usage lock").get_mut(device) {
             *bytes = bytes.saturating_add_signed(delta);
         }
@@ -139,7 +127,6 @@ pub fn routes() -> Router<AppState> {
         .layer(DefaultBodyLimit::max(UPLOAD_LIMIT))
 }
 
-/// What a device may do in a repository.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
     /// Its own: add files, remove locks, delete during a cleanup window.
@@ -486,9 +473,8 @@ async fn serve_file(path: &Path, headers: &HeaderMap) -> Result<Response> {
     Ok(response)
 }
 
-/// Streams the upload into a temporary file, checks the device's quota and
-/// that the name is the SHA-256 of the contents, then links it into place.
-/// An existing file is never replaced.
+/// Streams the upload into a temporary file, checks the device's quota and that the name is the
+/// SHA-256 of the contents, then links it into place. An existing file is never replaced.
 async fn store(
     state: &AppState,
     repo_id: &str,
@@ -602,13 +588,7 @@ mod tests {
         assert!(!valid_name("../config"));
         let repo = Path::new("/r");
         let name = format!("ab{}", "c".repeat(62));
-        assert_eq!(
-            file_path(repo, "data", &name),
-            Path::new("/r/data/ab").join(&name)
-        );
-        assert_eq!(
-            file_path(repo, "index", &name),
-            Path::new("/r/index").join(&name)
-        );
+        assert_eq!(file_path(repo, "data", &name), Path::new("/r/data/ab").join(&name));
+        assert_eq!(file_path(repo, "index", &name), Path::new("/r/index").join(&name));
     }
 }

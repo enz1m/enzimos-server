@@ -1,21 +1,7 @@
-//! Giving a VM the server's built-in Intel graphics, with the monitor
-//! connected to it.
-//!
-//! The chip differs from a graphics card. The guest finds its monitor
-//! connectors in a table of the server's firmware (the OpRegion), which only
-//! an option ROM can put in place. The chip sits at `00:02.0` in every
-//! machine. And once a VM used it, giving it back to the server's own driver
-//! can hang the server.
-//!
-//! So it is reserved when the server starts: `driver_override` names a
-//! driver that doesn't exist, which keeps i915 and xe away while the simple
-//! picture of the firmware goes on showing the server's screen and its
-//! question for a recovery key. The first start of the VM hands it to
-//! vfio-pci, where it stays until the server restarts.
+//! Giving a VM the server's built-in Intel graphics, with the monitor connected to it.
 
 use std::path::Path;
 
-/// Where the chip is, in the server and in the VM.
 pub const ADDRESS: &str = "0000:00:02.0";
 /// The option ROM that installs the OpRegion (package `enzimos-igd-rom`).
 pub const HELPER_ROM: &str = "/usr/share/enzimos-igd-rom/igd.rom";
@@ -26,10 +12,8 @@ pub fn is_igd(vendor_id: &str, address: &str) -> bool {
     vendor_id == "8086" && address == ADDRESS
 }
 
-/// How the chip is held now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Held {
-    /// Kept free for a VM since the server started.
     Reserved,
     /// With vfio-pci: a VM uses it, or used it since the server started.
     Vfio,

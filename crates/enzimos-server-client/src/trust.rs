@@ -1,8 +1,4 @@
 //! Which certificate authorities may be trusted for a server.
-//!
-//! Only a CA whose X.509 name constraints limit it to the server's own
-//! home-network names and to private addresses passes: such a CA cannot vouch
-//! for any website or for other devices on the network.
 
 use std::net::IpAddr;
 
@@ -107,14 +103,12 @@ pub struct Checked {
     /// with an extended key usage stapled to its public key that limits it to
     /// server authentication (no email, no code signing).
     pub anchor: String,
-    /// The server's host name, the one label its DNS subtrees share.
     pub host: String,
 }
 
-/// Checks that `pem` is exactly one CA certificate with critical name
-/// constraints that permit only one server's own home-network names
-/// (`HOST.local`, `HOST.lan`, …), `localhost` and private or loopback
-/// addresses.
+/// Checks that `pem` is exactly one CA certificate with critical name constraints that permit
+/// only one server's own home-network names (`HOST.local`, `HOST.lan`, …), `localhost` and
+/// private or loopback addresses.
 pub fn check(pem: &str) -> Result<Checked, String> {
     let trimmed = pem.trim();
     if pem.len() > PEM_LIMIT
@@ -235,29 +229,21 @@ pub fn names_host(checked: &Checked, host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rcgen::{
-        BasicConstraints, CertificateParams, CidrSubnet, GeneralSubtree, IsCa, KeyPair,
-        NameConstraints,
-    };
+    use rcgen::{BasicConstraints, CertificateParams, CidrSubnet, GeneralSubtree, IsCa, KeyPair, NameConstraints};
 
     fn ca(constraints: Option<Vec<GeneralSubtree>>) -> String {
         let mut params = CertificateParams::default();
         params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
-        params.name_constraints = constraints.map(|permitted| NameConstraints {
-            permitted_subtrees: permitted,
-            excluded_subtrees: vec![],
-        });
-        params
-            .self_signed(&KeyPair::generate().unwrap())
-            .unwrap()
-            .pem()
+        params.name_constraints =
+            constraints.map(|permitted| NameConstraints { permitted_subtrees: permitted, excluded_subtrees: vec![] });
+        params.self_signed(&KeyPair::generate().unwrap()).unwrap().pem()
     }
 
     fn own() -> Vec<GeneralSubtree> {
         vec![
             GeneralSubtree::DnsName("localhost".into()),
-            GeneralSubtree::DnsName("tower.local".into()),
-            GeneralSubtree::DnsName("tower.home.arpa".into()),
+            GeneralSubtree::DnsName("demo1.local".into()),
+            GeneralSubtree::DnsName("demo1.home.arpa".into()),
             GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix([192, 168, 0, 0], 16)),
             GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix([127, 0, 0, 0], 8)),
             GeneralSubtree::IpAddress(CidrSubnet::from_v6_prefix(
@@ -268,35 +254,29 @@ mod tests {
     }
 
     #[test]
-    fn a_ca_limited_to_the_server_is_accepted() {
+    fn only_a_ca_constrained_to_the_server_is_accepted() {
         let pem = ca(Some(own()));
         let checked = check(&pem).unwrap();
         assert_eq!(checked.fingerprint.len(), 64);
-        assert_eq!(checked.host, "tower");
-        assert!(names_host(&checked, "tower.local"));
+        assert_eq!(checked.host, "demo1");
+        assert!(names_host(&checked, "demo1.local"));
         assert!(names_host(&checked, "192.168.2.20"));
         assert!(!names_host(&checked, "nas.local"));
-        // Only the certificate is installed, re-encoded from its DER.
-        assert_eq!(
-            check(&checked.pem).unwrap().fingerprint,
-            checked.fingerprint
-        );
+        assert_eq!(check(&checked.pem).unwrap().fingerprint, checked.fingerprint);
+        {
+            assert!(check(&ca(None)).is_err());
+        }
+        a_ca_that_could_vouch_for_others_is_refused();
     }
 
-    #[test]
-    fn a_ca_without_constraints_is_refused() {
-        assert!(check(&ca(None)).is_err());
-    }
-
-    #[test]
     fn a_ca_that_could_vouch_for_others_is_refused() {
         for broad in [
             GeneralSubtree::DnsName("local".into()),
             GeneralSubtree::DnsName("example.com".into()),
-            GeneralSubtree::DnsName("tower".into()),
+            GeneralSubtree::DnsName("demo1".into()),
             GeneralSubtree::DnsName(".local".into()),
             GeneralSubtree::DnsName("nas.local".into()),
-            GeneralSubtree::DnsName("printer.tower.local".into()),
+            GeneralSubtree::DnsName("printer.demo1.local".into()),
             GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix([8, 8, 8, 0], 24)),
             GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix([0, 0, 0, 0], 0)),
             GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix([192, 0, 0, 0], 8)),
@@ -306,12 +286,8 @@ mod tests {
             subtrees.push(broad.clone());
             assert!(check(&ca(Some(subtrees))).is_err(), "{broad:?}");
         }
-        // Addresses alone name no server.
         assert!(
-            check(&ca(Some(vec![GeneralSubtree::IpAddress(
-                CidrSubnet::from_v4_prefix([10, 0, 0, 0], 8)
-            )])))
-            .is_err()
+            check(&ca(Some(vec![GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix([10, 0, 0, 0], 8))]))).is_err()
         );
     }
 }

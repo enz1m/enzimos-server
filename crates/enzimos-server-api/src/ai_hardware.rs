@@ -1,10 +1,4 @@
-//! Hardware detection, backend recommendation, and GGUF header probing for
-//! Local AI.
-//!
-//! Prefers calling `/usr/bin/enzimos-inference-probe --hardware` (reusing the
-//! desktop inference service's detection directly) and falls back to reading
-//! Linux sysfs/procfs and `nvidia-smi` directly when the probe binary is not
-//! installed.
+//! Hardware detection, backend recommendation, and GGUF header probing for Local AI.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -499,9 +493,8 @@ fn backend_label(id: &str) -> &'static str {
     }
 }
 
-/// Recommends the fastest fitting backend for a model requiring `estimated_mib`,
-/// honoring optional RAM/VRAM caps and a user override, and explaining the
-/// decision in plain language.
+/// Recommends the fastest fitting backend for a model requiring `estimated_mib`, honoring
+/// optional RAM/VRAM caps and a user override, and explaining the decision in plain language.
 pub fn recommend_backend(
     hw: &AiHardware,
     estimated_mib: u64,

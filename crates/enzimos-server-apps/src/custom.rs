@@ -9,7 +9,6 @@ use std::path::Path;
 
 /// Refusals the dashboard puts into its own words.
 pub mod refusal {
-    /// Around the registry.
     pub const REGISTRY: (&str, &str) = ("Confirm access to ", " before review");
     pub const IMAGE_NAME: &str = "Use a public registry, repository and a tag or sha256 digest";
     pub const BASICS: &str = "Check the stack name, pool, storage limit and service count";
@@ -485,15 +484,7 @@ mod tests {
     }
     #[test]
     fn escalation_is_derived_from_the_entire_stack() {
-        for field in [
-            "privileged",
-            "hostNetwork",
-            "hostIpc",
-            "hostPid",
-            "rootUser",
-            "devices",
-            "mounts",
-        ] {
+        for field in ["privileged", "hostNetwork", "hostIpc", "hostPid", "rootUser", "devices", "mounts"] {
             let mut raw = stack();
             let web = &mut raw["services"]["web"];
             web["ports"] = json!([]);
@@ -512,10 +503,7 @@ mod tests {
     #[test]
     fn reject_hidden_grants_and_dependencies() {
         for (k, v) in [
-            (
-                "mounts",
-                json!([{"kind":"share","source":"../docker","target":"/data","readOnly":false}]),
-            ),
+            ("mounts", json!([{"kind":"share","source":"../docker","target":"/data","readOnly":false}])),
             ("command", json!(["${UNREVIEWED}"])),
             ("dependsOn", json!(["web"])),
             ("image", json!("private.example.com/a:tag")),
@@ -527,10 +515,7 @@ mod tests {
             let plan: Stack = serde_json::from_value(raw).unwrap();
             assert!(plan.validate().is_err(), "{k}");
         }
-        assert_eq!(
-            reference("nginx").unwrap(),
-            ("docker.io".into(), "library/nginx".into(), "latest".into())
-        );
+        assert_eq!(reference("nginx").unwrap(), ("docker.io".into(), "library/nginx".into(), "latest".into()));
         assert!(reference("https://docker.io/test").is_err());
     }
     #[test]
@@ -545,10 +530,7 @@ mod tests {
             images: &images,
             users: &BTreeMap::from([("web".into(), 123456)]),
             paths: &BTreeMap::from([("web".into(), vec![])]),
-            secrets: &BTreeMap::from([(
-                "web".into(),
-                BTreeMap::from([("PASSWORD".into(), "${EXAMPLE}".into())]),
-            )]),
+            secrets: &BTreeMap::from([("web".into(), BTreeMap::from([("PASSWORD".into(), "${EXAMPLE}".into())]))]),
             network: None,
             root_capabilities: false,
         };
@@ -566,10 +548,7 @@ mod tests {
 
         let mut writable = plan.clone();
         writable.services.get_mut("web").unwrap().read_only_system = false;
-        assert_eq!(
-            render(&writable, &b).unwrap()["services"]["web"]["read_only"],
-            false
-        );
+        assert_eq!(render(&writable, &b).unwrap()["services"]["web"]["read_only"], false);
         assert_ne!(digest(&writable), digest(&plan));
 
         let mut cleared = plan.clone();
@@ -578,51 +557,26 @@ mod tests {
         let cleared_doc = render(&cleared, &b).unwrap();
         assert_eq!(cleared_doc["services"]["web"]["command"], json!([]));
         assert_eq!(cleared_doc["services"]["web"]["entrypoint"], json!([]));
-        // Exercise the packaged parser when available, without a daemon.
         if let Some(compose) = std::env::var_os("ENZIMOS_TEST_COMPOSE") {
             use std::io::Write;
             use std::process::{Command, Stdio};
             let mut child = Command::new(compose)
                 .env_clear()
                 .env("EXAMPLE", "must-not-expand")
-                .args([
-                    "--project-name",
-                    "test",
-                    "--file",
-                    "-",
-                    "config",
-                    "--format",
-                    "json",
-                ])
+                .args(["--project-name", "test", "--file", "-", "config", "--format", "json"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(doc.to_string().as_bytes())
-                .unwrap();
+            child.stdin.take().unwrap().write_all(doc.to_string().as_bytes()).unwrap();
             let output = child.wait_with_output().unwrap();
             assert!(output.status.success());
             let effective: Value = serde_json::from_slice(&output.stdout).unwrap();
             let parsed = &effective["services"]["web"];
-            for field in [
-                "image",
-                "restart",
-                "read_only",
-                "cap_drop",
-                "pull_policy",
-                "user",
-            ] {
+            for field in ["image", "restart", "read_only", "cap_drop", "pull_policy", "user"] {
                 assert_eq!(parsed[field], web[field], "{field}");
             }
-            // Config emits a reusable Compose document and escapes literal dollars again.
-            assert_eq!(
-                parsed["environment"]["PASSWORD"],
-                web["environment"]["PASSWORD"]
-            );
+            assert_eq!(parsed["environment"]["PASSWORD"], web["environment"]["PASSWORD"]);
         }
     }
 }

@@ -41,7 +41,6 @@ export { default as SetupDialog } from ${JSON.stringify(path.join(root, "src/lib
     });
 
     const win = new Window({ url: "https://localhost/" });
-    // Polyfill showModal / close on HTMLDialogElement for happy-dom.
     win.HTMLDialogElement.prototype.showModal = function () {
       this.open = true;
     };

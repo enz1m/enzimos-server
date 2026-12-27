@@ -3,7 +3,6 @@
   import Frame from "../Frame.svelte";
   import { installer, type Sign } from "../installer.svelte";
 
-  // What the server's own screen shows while another computer installs.
   let { sign }: { sign: Sign } = $props();
   const { t } = installer;
   const address = $derived(sign.addresses[0]);

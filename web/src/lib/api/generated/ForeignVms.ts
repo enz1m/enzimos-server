@@ -4,8 +4,4 @@ export type ForeignVms = { pool: string,
 /**
  * The VMs found there, by name.
  */
-vms: Array<string>, 
-/**
- * Why they are not used as they are.
- */
-reason: string, };
+vms: Array<string>, reason: string, };

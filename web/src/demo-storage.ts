@@ -11,7 +11,6 @@ import type { StorageOverview } from "./lib/api/generated/StorageOverview";
 
 const TB = 1_000_000_000_000;
 const now = Math.floor(Date.now() / 1000);
-// Hard drives spun down in the demo.
 const RESTING = ["ZGY9V3W4"];
 function disk(name: string, model: string, serial: string, size: number, transport: string, role: StorageDisk["role"], health: Disk["health"] = "good", notes: string[] = []): StorageDisk {
   return {
@@ -28,7 +27,6 @@ const groups: ShareGroup[] = [
   { id: "00000000000000a2", name: "Team", members: ["anna"] },
 ];
 
-/** Sample answers, as the server would give them for these simple entries. */
 export function withAccess(share: Omit<Share, "effective">, users = ["anna", "ben"]): Share {
   const effective = users.map((user): EffectiveAccess => {
     const own = share.access.find((a) => a.user === user);
@@ -51,10 +49,10 @@ export const storage: StorageOverview = {
     disk("sdd", "ST8000VN004", "WKD1A2B3", 8 * TB, "sata", { kind: "unraidData", filesystem: "xfs", encrypted: false, unlocked: "" }),
     disk("sde", "WDC WD40EFRX", "WCC4N5P6", 4 * TB, "sata", { kind: "unraidData", filesystem: "btrfs", encrypted: false, unlocked: "" }, "attention", ["12 bad sectors replaced"]),
     disk("sdf", "ST10000VN0008", "ZA2Q7R8S", 10 * TB, "sata", { kind: "unraidParity" }),
-    disk("sdg", "SanDisk Cruzer Fit", "4C530001", 16_000_000_000, "usb", { kind: "unraidFlash", serverName: "tower", shares: ["appdata", "backups", "media", "photos"], arrayDisks: [], parityDisks: [], cachedShares: [] }, "unknown"),
+    disk("sdg", "SanDisk Cruzer Fit", "4C530001", 16_000_000_000, "usb", { kind: "unraidFlash", serverName: "demo1", shares: ["appdata", "backups", "media", "photos"], arrayDisks: [], parityDisks: [], cachedShares: [] }, "unknown"),
     disk("sdh", "ST4000VN008", "ZGY9T1U2", 4 * TB, "sata", { kind: "empty" }),
     disk("sdi", "ST4000VN008", "ZGY9V3W4", 4 * TB, "sata", { kind: "empty" }),
-    disk("sdj", "ST4000VN008", "ZGY9X5Y6", 4 * TB, "sata", { kind: "zfsMember", pool: "scratch", guid: "9120044718023341", lastHost: "tower" }),
+    disk("sdj", "ST4000VN008", "ZGY9X5Y6", 4 * TB, "sata", { kind: "zfsMember", pool: "scratch", guid: "9120044718023341", lastHost: "demo1" }),
     disk("nvme1n1", "WD_BLACK SN850X 1TB", "23101A800123", 1_000_204_886_016, "nvme", { kind: "pool", pool: "tank" }),
     disk("nvme2n1", "Samsung SSD 990 EVO 1TB", "S7M3NS0X400211", 1_000_204_886_016, "nvme", { kind: "empty" }),
   ],
@@ -89,8 +87,8 @@ export const storage: StorageOverview = {
     {
       id: "unraid",
       kind: "unraidArray",
-      name: "tower",
-      importName: "tower",
+      name: "demo1",
+      importName: "demo1",
       disks: ["wwn-ZA1K2L3M", "wwn-WKD1A2B3", "wwn-WCC4N5P6"],
       untouchedDisks: ["wwn-ZA2Q7R8S"],
       importable: true,
@@ -151,15 +149,14 @@ export const importPlan = {
 
 export const adoptPlan = {
   candidate: "unraid",
-  name: "tower",
-  path: "/srv/pools/tower",
+  name: "demo1",
+  path: "/srv/pools/demo1",
   adopts: true,
   disks: importPlan.disks,
   untouchedDisks: importPlan.untouchedDisks,
   stepIds: ["array-mount", "array-merge", "array-shares", "parity-untouched"],
 };
 
-/** The same server after adopting the Unraid array, with or without parity. */
 export function lockedEncrypted(): StorageOverview {
   return {
     ...storage,
@@ -200,12 +197,12 @@ export function adopted(mode: "none" | "snapraid"): StorageOverview {
   const members = ["wwn-ZA1K2L3M", "wwn-WKD1A2B3", "wwn-WCC4N5P6", "wwn-ZA2Q7R8S"];
   return {
     ...storage,
-    disks: storage.disks.map((d) => (members.includes(d.disk.id) ? { ...d, role: { kind: "pool", pool: "tower" } } : d)),
+    disks: storage.disks.map((d) => (members.includes(d.disk.id) ? { ...d, role: { kind: "pool", pool: "demo1" } } : d)),
     imports: [],
     pools: [
       ...storage.pools,
       {
-        name: "tower",
+        name: "demo1",
         kind: "array",
         layout: mode === "none" ? "independent" : "snapraid",
         health: "online",
@@ -224,11 +221,11 @@ export function adopted(mode: "none" | "snapraid"): StorageOverview {
         vdevs: [],
         sizeBytes: 19_900_000_000_000,
         usedBytes: 13_400_000_000_000,
-        path: "/srv/pools/tower",
+        path: "/srv/pools/demo1",
         disks: members.slice(0, mode === "none" ? 3 : 4),
         datasets: ["appdata", "backups", "media", "photos"].map((f) => ({
-          name: `tower/${f}`,
-          path: `/srv/pools/tower/${f}`,
+          name: `demo1/${f}`,
+          path: `/srv/pools/demo1/${f}`,
           usedBytes: 0,
           snapshotPolicy: { hourly: 0, daily: 0, weekly: 0, monthly: 0 },
         })),
@@ -238,7 +235,7 @@ export function adopted(mode: "none" | "snapraid"): StorageOverview {
 }
 
 export const parityPlan = {
-  pool: "tower",
+  pool: "demo1",
   mode: "snapraid",
   erases: "parity",
   disks: [{ model: "ST10000VN0008", serial: "ZA2Q7R8S", sizeBytes: 10 * TB }],
@@ -264,7 +261,6 @@ export function incompleteImport(): StorageOverview {
   };
 }
 
-/** Realistic multi-pool server with an active rebuild (64%) and a free unassigned SSD. */
 export function rebuilding(): StorageOverview {
   const sda = disk("sda", "Seagate IronWolf 8TB", "WKD49A21", 8 * TB, "sata", { kind: "pool", pool: "home" });
   sda.disk.temperatureCelsius = 36;
@@ -391,7 +387,7 @@ export function rebuilding(): StorageOverview {
   };
 }
 
-/** Pools with trouble: tank lost a disk, tower is locked after a restart and its last parity update failed. */
+/** Pools with trouble: tank lost a disk, demo1 is locked after a restart and its last parity update failed. */
 export function troubled(): StorageOverview {
   const base = adopted("snapraid");
   return {
@@ -415,7 +411,6 @@ export function troubled(): StorageOverview {
   };
 }
 
-/** The tank while all its files are checked. */
 export function checking(): StorageOverview {
   return {
     ...storage,
@@ -434,7 +429,7 @@ export const replacePlan = {
 
 export const arrayReplacePlan = {
   ...replacePlan,
-  pool: "tower",
+  pool: "demo1",
   kind: "array",
   old: { id: "wwn-WKD1A2B3", model: "ST8000VN004", serial: "WKD1A2B3", sizeBytes: 8 * TB, present: true, byId: "" },
   fromParity: true,
@@ -443,7 +438,6 @@ export const arrayReplacePlan = {
   stepIds: ["replace-format", "replace-rebuild", "replace-check", "replace-sync"],
 };
 
-/** Disks from a Proxmox host and a TrueNAS box, and an Unraid array whose parity disk is gone. */
 export function realImports(): StorageOverview {
   return {
     ...storage,
@@ -532,7 +526,6 @@ export function realImports(): StorageOverview {
   };
 }
 
-/** Adding an SSD read cache to tank. */
 export const cachePlan = {
   pool: "tank",
   role: "cache",
@@ -546,7 +539,6 @@ export const cachePlan = {
   stepIds: ["checking-disks", "pool-add"],
 };
 
-/** Deleting tank, with what depends on it. */
 export const erasePlan = {
   disk: "wwn-ZGY9X5Y6",
   disks: [{ id: "wwn-ZGY9X5Y6", byId: "/dev/disk/by-id/ata-ST4000VN008_ZGY9X5Y6", model: "ST4000VN008", serial: "ZGY9X5Y6", sizeBytes: 4 * TB }],

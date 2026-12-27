@@ -7,11 +7,7 @@ export type Health = {
 /**
  * Always `"ok"` when the service answers.
  */
-status: string, 
-/**
- * The server's version string.
- */
-version: string, 
+status: string, version: string, 
 /**
  * True until the first administrator has been created.
  */
@@ -20,8 +16,4 @@ setupRequired: boolean,
  * True while a server without an administrator has no setup code yet. It
  * comes once the server has looked at its disks.
  */
-starting: boolean, 
-/**
- * The server's host name, shown before anyone signs in.
- */
-hostname: string, };
+starting: boolean, hostname: string, };

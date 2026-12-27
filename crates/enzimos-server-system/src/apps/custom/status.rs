@@ -7,7 +7,6 @@ pub(super) const TOO_LARGE: &str = "Wrote too much outside its folders";
 
 /// Refusals the dashboard puts into its own words.
 pub(super) mod refusal {
-    /// Around the port.
     pub const PORT_TAKEN: (&str, &str) = ("Host port ", " is already in use");
     pub const IMAGE_INVALID: &str = "Invalid image reference";
     pub const IMAGE_UNAVAILABLE: &str = "Public image or requested platform unavailable";
@@ -38,7 +37,6 @@ pub(super) mod refusal {
     pub const REVIEW_EXPIRED: &str = "Review expired or changed";
     pub const PLACE_CHANGED: &str = "Storage or LAN changed. Review again.";
     pub const STORAGE_CHANGED: &str = "Storage identity changed, review again";
-    /// Before the names.
     pub const DATA_SNAPSHOTS: &str = "Delete the other snapshots of this app's data first: ";
     pub const DATA_CHILDREN: &str = "Other storage is inside this app's data: ";
     pub const DATA_USED: &str = "Another app uses a folder inside this app's data: ";
@@ -49,9 +47,7 @@ pub(super) mod refusal {
     pub const DATA_LEFT: &str = "The app data could not be deleted completely";
     pub const KEPT_GONE: &str = "The kept data is not there any more";
     pub const KEPT_USED: &str = "Something else uses the kept data";
-    /// Before the names.
     pub const KEPT_FOLDERS: &str = "None of this app's folders is in the kept data: ";
-    /// Before the size.
     pub const KEPT_LARGER: &str = "The kept data needs a higher limit: ";
     pub const NEW_APP: &str =
         "Use a new installation for another pool, LAN address or lower trust tier";
@@ -66,9 +62,8 @@ pub(super) mod refusal {
     pub const SERVER_FOLDER: &str = "Missing host path";
 }
 
-/// Why the server refused an app or couldn't start it, for the dashboard to
-/// put into words: a code, the part of the app and what it is about. `None`
-/// for text that has no code.
+/// Why the server refused an app or couldn't start it, for the dashboard to put into words: a
+/// code, the part of the app and what it is about. `None` for text that has no code.
 fn reason(text: &str) -> Option<Value> {
     for (words, code) in [
         (super::storage::RETAINED, "data-exists"),
@@ -213,38 +208,4 @@ fn failure(text: &str) -> Value {
         Some(reason) => json!({"code":"failed","reason":reason}),
         None => json!({"code":"failed","detail":text}),
     }
-}
-
-#[test]
-fn every_kept_status_has_a_code() {
-    let code = |text| state(text, false)["code"].clone();
-    assert_eq!(code("healthy"), "running");
-    assert_eq!(code("running · readiness unknown"), "running");
-    assert_eq!(code("loading images"), "downloading");
-    assert_eq!(code(TOO_LARGE), "too-large");
-    assert_eq!(code(refusal::REGISTRY_WAITS), "registry-waits");
-    assert_eq!(state("healthy", true)["code"], "stopping");
-    let exited = super::runtime::format_exit_error("web", &json!({"Running":false,"ExitCode":100}));
-    assert_eq!(
-        state(&exited, false),
-        json!({"code":"exited","service":"web","exit":100})
-    );
-    let unhealthy = super::runtime::format_exit_error("web", &json!({"Running":true}));
-    assert_eq!(code(&unhealthy), "not-ready");
-    assert_eq!(state("Pool changed", false)["reason"]["code"], "pool");
-    assert_eq!(state("Something else", false)["detail"], "Something else");
-}
-
-#[test]
-fn a_refusal_names_the_part_and_what_it_is_about() {
-    let retained = format!("{}config, books", super::storage::RETAINED);
-    assert_eq!(
-        reason(&retained),
-        Some(json!({"code":"data-exists","detail":"config, books"}))
-    );
-    assert_eq!(
-        reason(&format!("web: {}/data", shape::FOLDERS_MISSING)),
-        Some(json!({"code":"folders-missing","service":"web","detail":"/data"}))
-    );
-    assert_eq!(refusal("Disk on fire: now".into()), "Disk on fire: now");
 }

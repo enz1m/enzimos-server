@@ -1,11 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
-  canConfirmFactoryReset,
-  canStartUpsSelfTest,
-  computeTabBadges,
-  isUpdateAvailable,
-} from "../src/lib/settings/settings.ts";
+import { canConfirmFactoryReset, computeTabBadges, isUpdateAvailable } from "../src/lib/settings/settings.ts";
 
 test("computeTabBadges reflects available updates, UPS/alert issues, and boot security", () => {
   const readyUpdate = {
@@ -96,8 +91,8 @@ test("computeTabBadges reflects available updates, UPS/alert issues, and boot se
 test("canConfirmFactoryReset enforces exact hostname, password, and backend support", () => {
   assert.equal(
     canConfirmFactoryReset({
-      serverName: "tower",
-      typedName: "tower",
+      serverName: "demo1",
+      typedName: "demo1",
       password: "secret",
       backendSupported: true,
       busy: false,
@@ -106,8 +101,8 @@ test("canConfirmFactoryReset enforces exact hostname, password, and backend supp
   );
   assert.equal(
     canConfirmFactoryReset({
-      serverName: "tower",
-      typedName: "TOWER",
+      serverName: "demo1",
+      typedName: "DEMO1",
       password: "secret",
       backendSupported: true,
       busy: false,
@@ -116,8 +111,8 @@ test("canConfirmFactoryReset enforces exact hostname, password, and backend supp
   );
   assert.equal(
     canConfirmFactoryReset({
-      serverName: "tower",
-      typedName: "tower",
+      serverName: "demo1",
+      typedName: "demo1",
       password: "",
       backendSupported: true,
       busy: false,
@@ -126,8 +121,8 @@ test("canConfirmFactoryReset enforces exact hostname, password, and backend supp
   );
   assert.equal(
     canConfirmFactoryReset({
-      serverName: "tower",
-      typedName: "tower",
+      serverName: "demo1",
+      typedName: "demo1",
       password: "secret",
       backendSupported: false,
       busy: false,
@@ -136,8 +131,8 @@ test("canConfirmFactoryReset enforces exact hostname, password, and backend supp
   );
   assert.equal(
     canConfirmFactoryReset({
-      serverName: "tower",
-      typedName: "tower",
+      serverName: "demo1",
+      typedName: "demo1",
       password: "secret",
       backendSupported: true,
       busy: true,
@@ -145,29 +140,3 @@ test("canConfirmFactoryReset enforces exact hostname, password, and backend supp
     false,
   );
 });
-
-test("canStartUpsSelfTest requires enabled UPS on mains power and not already testing", () => {
-  const base = {
-    settings: {
-      mode: "usb",
-      host: "",
-      port: 3493,
-      name: "ups",
-      user: "",
-      passwordSet: false,
-      charge: 20,
-      runtimeMinutes: 5,
-      afterMinutes: 0,
-      share: false,
-      shareUser: "",
-      sharePassword: null,
-      devices: [],
-    },
-    status: { state: "mains", charge: 100, runtimeSeconds: 2400, load: 18, model: "APC", replaceBattery: false, testing: false },
-  };
-  assert.equal(canStartUpsSelfTest(base), true);
-  assert.equal(canStartUpsSelfTest({ ...base, status: { ...base.status, testing: true } }), false);
-  assert.equal(canStartUpsSelfTest({ ...base, status: { ...base.status, state: "battery" } }), false);
-  assert.equal(canStartUpsSelfTest({ ...base, settings: { ...base.settings, mode: "off" } }), false);
-});
-

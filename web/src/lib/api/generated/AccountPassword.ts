@@ -5,7 +5,6 @@
  */
 export type AccountPassword = { password: string, 
 /**
- * Also removes the account's paired devices, API keys and SSH keys in
- * sandboxes.
+ * Also removes the account's paired devices, API keys and SSH keys in sandboxes.
  */
 endAccess: boolean, };

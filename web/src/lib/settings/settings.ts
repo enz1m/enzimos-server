@@ -214,7 +214,6 @@ export function formatUptimeShort(seconds: number | null | undefined): string {
   return `${mins}m`;
 }
 
-/** Reports whether a horizontally scrollable tab strip has hidden overflow on either edge. */
 export function tabScrollEdges(scrollLeft: number, clientWidth: number, scrollWidth: number): { left: boolean; right: boolean } {
   const overflow = scrollWidth - clientWidth;
   if (overflow <= 2) return { left: false, right: false };

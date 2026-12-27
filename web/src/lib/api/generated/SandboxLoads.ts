@@ -4,8 +4,4 @@ import type { SandboxLoad } from "./SandboxLoad";
 /**
  * The last ten minutes, one sample every five seconds.
  */
-export type SandboxLoads = { samples: Array<SandboxLoad>, 
-/**
- * Since it was started, in both directions.
- */
-networkBytes: number, };
+export type SandboxLoads = { samples: Array<SandboxLoad>, networkBytes: number, };

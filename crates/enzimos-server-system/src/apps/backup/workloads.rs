@@ -101,9 +101,8 @@ fn mounted(apps: &Apps, pool: &str, id: &str) -> Result<String> {
     Ok(path)
 }
 
-/// A note of what ran before an app was stopped. It outlives only a crash or a
-/// power cut: Docker takes the stop as wanted, so nothing else would start the
-/// app again.
+/// A note of what ran before an app was stopped. It outlives only a crash or a power cut: Docker
+/// takes the stop as wanted, so nothing else would start the app again.
 pub(in crate::apps) struct Paused(PathBuf);
 
 impl Paused {
@@ -232,7 +231,7 @@ impl Moving {
         workloads::pool_of(&unused.pool).ok().flatten()
     }
 
-    /// Saves the note before anything is made at the new place.
+    /// Record both locations before copying so recovery can identify a partial copy.
     pub(in crate::apps) fn note(
         apps: &Apps,
         from: &Installed,
@@ -379,7 +378,6 @@ pub(super) fn resume_paused(apps: &Apps, only: Option<&str>) {
             mounted(apps, &app.pool, id)?;
             let services: Vec<String> = serde_json::from_slice(&fs::read(&path)?)?;
             if services.is_empty() {
-                // Its containers may be gone, or from the version before.
                 return match apps.ready_to_start(id)
                     && runtime::backup_compose(id, &apps.compose_file(id), &["up", "--detach"])
                         .is_ok()
@@ -393,7 +391,6 @@ pub(super) fn resume_paused(apps: &Apps, only: Option<&str>) {
         })();
         if let Err(e) = result {
             tracing::warn!(id, %e, "an app is not started again yet");
-            // For the next time.
             note.retry();
         }
     }
@@ -798,28 +795,15 @@ mod tests {
         let job = Job::default();
         let state = tempfile::tempdir().unwrap();
         let mut mark = Mark::new(state.path(), "app:a", &job);
-        // Left by an earlier version, which kept no mark.
         fs::create_dir(live.path().join(".restore-old")).unwrap();
         pack(source.path(), &job, |input| {
-            archive::write(
-                &mut archive.as_file(),
-                &[2; 32],
-                &super::super::Point::default(),
-                input,
-                &job,
-            )
+            archive::write(&mut archive.as_file(), &[2; 32], &super::super::Point::default(), input, &job)
         })
         .unwrap();
         let read = || archive::Reader::open(archive.reopen().unwrap(), &[2; 32]).unwrap();
-        assert!(
-            replace(live.path(), read(), &job, &[], &mut mark, |_| {
-                Err("Failed health check".into())
-            })
-            .is_err()
-        );
+        assert!(replace(live.path(), read(), &job, &[], &mut mark, |_| { Err("Failed health check".into()) }).is_err());
         assert_eq!(fs::read(live.path().join("current")).unwrap(), b"after");
         assert!(!live.path().join("data").exists());
-        // Cut off after the restored app removed an entry that both sides have.
         let cut = replace(live.path(), read(), &job, &[], &mut mark, |safe| {
             *safe = false;
             fs::create_dir(live.path().join("current"))?;
@@ -828,12 +812,8 @@ mod tests {
         });
         assert!(cut.is_err() && mark.stuck && live.path().join("data").exists());
         assert!(super::super::unsettled(state.path(), "app:a"));
-        // Cut off again once that entry is back.
-        let stage = fs::read_dir(live.path())
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .find(|p| p.join("new").exists())
-            .unwrap();
+        let stage =
+            fs::read_dir(live.path()).unwrap().map(|e| e.unwrap().path()).find(|p| p.join("new").exists()).unwrap();
         fs::write(stage.join("new/current"), b"").unwrap();
         assert!(mark.put_back().is_err() && live.path().join("both").exists());
         fs::remove_file(stage.join("new/current")).unwrap();
@@ -848,10 +828,7 @@ mod tests {
         mark.clear().unwrap();
         replace(live.path(), read(), &job, &[], &mut mark, |_| Ok(())).unwrap();
         assert!(live.path().join(".restore-old").exists());
-        assert_eq!(
-            fs::read(live.path().join("data/report")).unwrap(),
-            b"before"
-        );
+        assert_eq!(fs::read(live.path().join("data/report")).unwrap(), b"before");
         assert!(!live.path().join("current").exists());
     }
 }

@@ -240,7 +240,6 @@ try {
   setVal(inputByLabel("App image"), "busybox:1.37");
   assert.ok(!target.textContent.includes("Download it from quay.io"));
 
-  // Going back to the previous version asks before it uses data that is still there.
   unmount(app);
   app = open({ kind: "review", app: sampleApp, prior: true });
   await new Promise((r) => setTimeout(r, 20));

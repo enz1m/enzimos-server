@@ -1,9 +1,4 @@
-//! Keeps a ZFS pool closed while only older copies of it are connected.
-//!
-//! ZFS opens a mirror or RAIDZ from the disks it finds and can't know that one
-//! that isn't there has newer files. Saving to the older copy would leave two
-//! different pools, and ZFS drops one of them once all disks are back. The
-//! server remembers which devices missed something, see [`super::zfs_return`].
+//! Keeps a ZFS pool closed while only older copies are connected so writes cannot split the pool.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError, mpsc};
@@ -25,9 +20,7 @@ pub const OLDER: &str = "older-copy";
 /// lack.
 const BOTH: &str = "older-copy-both";
 
-/// How long a disk may take to show what is on it. One that was resting needs
-/// up to 20 seconds. A failing one can take minutes, and then counts as not
-/// connected.
+// Resting disks need up to 20s; slower failing disks count as absent.
 const READ: Duration = Duration::from_secs(25);
 
 /// Why a pool isn't opened.
@@ -134,14 +127,7 @@ fn is_behind(away: &BTreeMap<String, Away>, label: &Label) -> bool {
         .is_some_and(|a| a.changed.is_none() && label.last < a.since)
 }
 
-/// Whether two devices of a group may each have something saved that the other
-/// lacks, and then whether that is certain.
-///
-/// ZFS writes each transaction to all devices of a group that are in use. As
-/// long as only one of them goes on after the last one they share, it has the
-/// newer state of the same files, however far it is ahead and even if it was
-/// still being copied to: ZFS knows what it lacks, and reads that from the
-/// others.
+// Returns Some(certain) when two vdev devices may have diverged after their last shared transaction.
 fn differ(away: &BTreeMap<String, Away>, a: &Label, b: &Label) -> Option<bool> {
     let shared = a.all.intersection(&b.all).last();
     let shared = shared.map_or(0, |(txg, ..)| *txg);
@@ -236,10 +222,7 @@ fn is_held(away: &BTreeMap<String, Away>, labels: &[Label], silent: bool) -> boo
                 .any(|guid| !labels.iter().any(|l| l.group.contains(guid)))
 }
 
-/// The label of each disk of these pools that can be read, with the disk's id.
-/// Each disk is asked on its own, even for its name: one that hangs must not
-/// keep the others from being seen. One that still hasn't answered an earlier
-/// look isn't asked again.
+// Query each disk independently so one hanging disk never blocks the rest; skip still-hung disks.
 fn labels(pools: &[&ManagedPool]) -> Vec<(String, Label)> {
     static LOOK: Mutex<()> = Mutex::new(());
     static ASKED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
@@ -285,9 +268,7 @@ fn labels(pools: &[&ManagedPool]) -> Vec<(String, Label)> {
         .collect()
 }
 
-/// The lasting name of a device, by which ZFS will find it at the next start:
-/// the one in its label, or any other. While it has none, as for a moment
-/// after it is connected, the disk doesn't count as seen.
+// Requires a persistent link; a newly connected disk without one yet is not counted as seen.
 fn link(device: &str, label: &str) -> Option<String> {
     let (known, passing): (Vec<String>, Vec<String>) = label
         .lines()
@@ -467,8 +448,7 @@ fn is_offered(shown: &str, label: &Label) -> bool {
     })
 }
 
-/// Notes the older disks that will be used again, before they are: then their
-/// labels no longer show that they lack something.
+// Record returning older disks before import, after which their labels no longer show what they missed.
 fn note_returned(
     state: &StateFiles,
     durable: &Durable,
@@ -529,9 +509,7 @@ pub fn open_or(
     }
 }
 
-/// The ids of the pools that ZFS must not open at boot: those of which
-/// something is known, which only [`open_at_boot`] opens, and those with a
-/// disk that doesn't answer, which the service opens later.
+/// Pool IDs ZFS must not auto-import at boot (tracked pools opened by `open_at_boot`, plus pools with silent disks).
 pub fn not_at_boot(state: &StateFiles) -> Result<Vec<String>, Refusal> {
     let durable = state.durable_checked()?;
     super::silent::look_at_boot();
@@ -549,8 +527,6 @@ pub fn not_at_boot(state: &StateFiles) -> Result<Vec<String>, Refusal> {
     Ok(ids)
 }
 
-/// Opens those pools whose newest copy is connected. The others are tried again
-/// once the service runs.
 pub fn open_at_boot(state: &StateFiles) -> Result<(), Refusal> {
     let durable = state.durable_checked()?;
     let known = durable.pools.iter().filter(|pool| is_known(&durable, pool));
@@ -600,8 +576,6 @@ pub fn hold(state: &StateFiles, pool: &ManagedPool, older: &Older) {
     });
 }
 
-/// Takes back what [`hold`] noted for a pool that is open now, or has no disk
-/// left.
 pub fn release(state: &StateFiles, pool: &str) {
     let held = |r: Option<&String>| r.is_some_and(|r| r.starts_with(OLDER));
     if held(state.runtime().locked_pools.get(pool)) {
@@ -696,8 +670,6 @@ fn import_read_only(
     opened
 }
 
-/// Closes a pool that is open read-only, and opens it normally when its newer
-/// disk is connected again.
 pub fn close_read_only(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
     let key = format!("{}/unlock", pool.name);
     if health::pool_busy(&pool.name) || !health::claim(&key) {

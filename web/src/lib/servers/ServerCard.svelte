@@ -19,7 +19,6 @@
     name: string;
     summary?: PeerSummary;
     state?: PeerState;
-    /** Where it is, or that it is this server. */
     subtitle: string;
     /** When it last answered, Unix seconds. */
     lastSeen?: number;

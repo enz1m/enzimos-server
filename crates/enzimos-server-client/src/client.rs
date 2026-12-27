@@ -1,6 +1,5 @@
-//! HTTPS to one server: unverified only to read the server's certificate
-//! authority before pairing, then always pinned to that authority, with the
-//! device certificate once paired.
+//! HTTPS to one server: unverified only to read the server's certificate authority before
+//! pairing, then always pinned to that authority, with the device certificate once paired.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,8 +22,7 @@ use enzimos_server_protocol::{LINK_VERSION, LINK_VERSION_HEADER};
 use crate::Error;
 
 const CONNECT: Duration = Duration::from_secs(10);
-/// One address's share of [`CONNECT`], so an unreachable address leaves
-/// time for the next.
+/// One address's share of [`CONNECT`], so an unreachable address leaves time for the next.
 const ATTEMPT: Duration = Duration::from_secs(4);
 const REQUEST: Duration = Duration::from_secs(60);
 
@@ -97,14 +95,12 @@ impl ServerCertVerifier for AcceptAny {
     }
 }
 
-/// A device's certificate and key in PEM.
 #[derive(Clone)]
 pub struct Identity {
     pub certificate: String,
     pub key: String,
 }
 
-/// One server address with its TLS settings.
 #[derive(Clone)]
 pub struct Client {
     host: String,
@@ -203,7 +199,6 @@ impl Client {
         })
     }
 
-    /// A new TLS connection to the server.
     pub async fn connect(
         &self,
     ) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>, Error> {
@@ -224,7 +219,6 @@ impl Client {
         Ok(tls)
     }
 
-    /// A TCP connection to the first of the server's addresses that answers.
     async fn tcp(&self) -> Result<tokio::net::TcpStream, Error> {
         let addresses = crate::resolve::addresses(&self.host, self.port).await;
         if addresses.is_empty() {
@@ -251,7 +245,6 @@ impl Client {
         Err(Error::Unreachable(failed.join("; ")))
     }
 
-    /// The `host` header value for requests to this server.
     pub fn authority(&self) -> String {
         let host = if self.host.contains(':') {
             format!("[{}]", self.host)
@@ -265,7 +258,6 @@ impl Client {
         }
     }
 
-    /// Sends one request on a fresh connection and returns the response.
     pub async fn send(
         &self,
         method: &str,
@@ -322,8 +314,7 @@ impl Client {
     }
 }
 
-/// An open connection to the server. Read each answer to its end before the
-/// next request.
+/// An open connection to the server. Read each answer to its end before the next request.
 pub struct Line {
     host: String,
     sender: hyper::client::conn::http1::SendRequest<Full<Bytes>>,

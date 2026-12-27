@@ -1,16 +1,6 @@
-//! Which disks a btrfs mirror is mounted from.
-//!
-//! Every disk of a btrfs file system carries the same file system id, and so
-//! does a disk that was replaced and is connected again later. The kernel
-//! can then mount the pool with the old disk in place of the new one and
-//! read outdated data from it, without an error. So the mount names every
-//! disk of the mirror, and what is mounted is compared with the pool's own
-//! list afterwards. A mirror with the wrong disk is closed: whatever uses it
-//! is stopped, and it opens again once all its own disks are there.
-//!
-//! Replacing a disk can be cut short at any point. What was intended is
-//! saved before the copy starts, and the disks themselves then tell how far
-//! it came.
+//! Btrfs mirror mount verification and crash-safe disk replacement.
+//! Mounts explicitly name every mirror disk and verify mounted devices against the pool's list so reconnected replaced disks cannot serve stale data.
+//! A replacement is recorded before its copy starts; after an interruption the disks themselves tell how far it came.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -40,15 +30,10 @@ const IN_USE: &str = "wrong-disk-in-use";
 /// Open with a disk missing, only for the replacement.
 const REBUILDING: &str = "rebuilding";
 
-/// Open read-only from the disks that are left, until it is closed or the
-/// server restarts.
 pub const READ_ONLY: &str = "read-only";
 
-/// Closed: its data is complete, but on other disks than its list says. Their
-/// ids follow a colon.
+// Reason prefixes; disk IDs follow a colon.
 const OTHER_DISKS: &str = "other-disks";
-/// Closed: one of its disks holds older data than the others. Its id follows
-/// a colon.
 const OLD_DATA: &str = "old-data";
 
 /// Encrypted, and not unlocked since the settings came.
@@ -121,7 +106,6 @@ pub fn mounted_devices(uuid: &str) -> Vec<String> {
     names
 }
 
-/// Whether a mounted btrfs file system still has a disk that is connected.
 pub(super) fn has_disk(uuid: &str) -> bool {
     mounted_devices(uuid).iter().any(|d| is_connected(d))
 }
@@ -155,13 +139,11 @@ pub fn uses(pool: &ManagedPool, disk: &str) -> bool {
         .any(|device| device == disk || disks_under(device).iter().any(|d| d == disk))
 }
 
-/// Whether an open encrypted device has the name of one of this pool's disks.
 fn is_mapper_of(pool: &str, name: &str) -> bool {
     name.strip_prefix(&pool_crypto::mapper_name(pool, ""))
         .is_some_and(|id| id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// A pool's open encrypted devices: the kernel's name and their own.
 fn mappers(pool: &str) -> Vec<(String, String)> {
     names_in("/sys/class/block")
         .into_iter()
@@ -200,8 +182,6 @@ pub fn close_mapper(name: &str) {
     tracing::warn!(name, "an encrypted disk is still open");
 }
 
-/// Where a disk's part of the pool can be read: the disk, or its open
-/// encrypted device.
 pub fn contents(pool: &ManagedPool, disk: &str) -> Option<String> {
     if !pool.encrypted {
         return by_id(disk);
@@ -245,8 +225,7 @@ pub fn replace_args<'a>(
     Ok(args)
 }
 
-/// The ids of the connected disks a mounted file system uses. One that died
-/// or was pulled is still among the devices, but isn't a wrong disk.
+// Pull/died disks remain in btrfs device lists but are not wrong disks.
 fn live_disks(uuid: &str) -> Result<Vec<String>, Refusal> {
     let devices: Vec<String> = mounted_devices(uuid)
         .into_iter()
@@ -276,8 +255,6 @@ enum Verdict {
     Unknown,
 }
 
-/// What a file system on the `live` disks is to a pool with the `recorded`
-/// ones, of which some were `replaced` and some are just being added.
 fn judge(recorded: &[String], replaced: &[String], adding: &[String], live: &[String]) -> Verdict {
     let extra: Vec<String> = live
         .iter()
@@ -295,8 +272,6 @@ fn judge(recorded: &[String], replaced: &[String], adding: &[String], live: &[St
     }
 }
 
-/// The new disks of a pool's unfinished replacements, with the old ones. A
-/// record whose old disk has been replaced by another one since is over.
 fn replacements(state: &StateFiles, pool: &str) -> Vec<(String, String)> {
     let durable = state.durable();
     let own = durable.pools.iter().find(|p| p.name == pool);
@@ -348,14 +323,11 @@ pub fn grown(state: &StateFiles, pool: &ManagedPool) -> Vec<String> {
     }
 }
 
-/// What a disk says about the btrfs file system it belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Super {
     /// Its device id there: 0 while it is still being copied to.
     device: u64,
-    /// Counts up with every write to the file system.
     generation: u64,
-    /// How many devices the file system has.
     devices: u64,
     /// Where its newest tree and its log of synced files are. The log is 0
     /// when nothing was synced since `generation`.
@@ -368,8 +340,7 @@ fn superblock(path: &str, uuid: &str) -> Option<Super> {
     parse_super(&shown, uuid)
 }
 
-/// Refuses while a disk doesn't answer: what it holds isn't known then, and
-/// nothing may be decided as if it held nothing.
+// Refuses while a disk is silent so nothing decides as if it held nothing.
 fn answers(disk: &str) -> Result<(), Refusal> {
     let silent = super::silent::disks();
     if silent.is_empty() {
@@ -410,9 +381,7 @@ fn parse_super(shown: &str, uuid: &str) -> Option<Super> {
     })
 }
 
-/// Whether a disk has everything written to its file system up to the
-/// `newest` generation. A power cut can come between writing two disks, so
-/// one may be a single step behind.
+// One generation behind still counts as current: a power cut can split writes across two disks.
 fn up_to_date(disk: &Super, newest: u64) -> bool {
     disk.generation + 1 >= newest
 }
@@ -425,8 +394,6 @@ fn newest(found: &BTreeMap<String, Super>) -> Option<u64> {
         .max()
 }
 
-/// The disks that together hold all of a mirror's newest data: every device
-/// of the file system once. One that was replaced or away stayed behind.
 fn complete(found: &BTreeMap<String, Super>) -> Option<Vec<String>> {
     let newest = newest(found)?;
     let own: Vec<(&String, &Super)> = found
@@ -440,7 +407,6 @@ fn complete(found: &BTreeMap<String, Super>) -> Option<Vec<String>> {
     all.then(|| own.into_iter().map(|(id, _)| id.clone()).collect())
 }
 
-/// The first of a pool's `own` disks that stayed behind the newest data.
 fn behind(found: &BTreeMap<String, Super>, own: &[String]) -> Option<String> {
     let newest = newest(found)?;
     own.iter()
@@ -452,8 +418,6 @@ fn behind(found: &BTreeMap<String, Super>, own: &[String]) -> Option<String> {
         .cloned()
 }
 
-/// What the connected disks say about a closed mirror; none when two of them
-/// can't be told apart.
 fn on_disks(pool: &ManagedPool) -> BTreeMap<String, Super> {
     let mut found = BTreeMap::new();
     if !is_mirror(pool) || !mounted_devices(&pool.uuid).is_empty() {
@@ -479,10 +443,7 @@ fn on_disks(pool: &ManagedPool) -> BTreeMap<String, Super> {
     found
 }
 
-/// The connected disks with all of a closed mirror's newest data, when they
-/// aren't the ones in its list: the list is from before a disk was replaced,
-/// or a disk is connected in another way now. Never with one that was
-/// `replaced`: opened by mistake, it can be as new as the others.
+/// Connected disks holding all newest mirror data when they differ from the recorded list; excludes `replaced` disks.
 pub fn other_disks(pool: &ManagedPool, replaced: &BTreeMap<String, String>) -> Option<Vec<String>> {
     complete(&on_disks(pool)).filter(|disks| {
         disks.iter().collect::<BTreeSet<_>>() != pool.disks.iter().collect::<BTreeSet<_>>()
@@ -521,8 +482,6 @@ pub fn mount_restored(
     Ok(other.is_some())
 }
 
-/// Makes these disks the pool's own, and connected ones they take the place
-/// of old. One that isn't connected may be the same disk under another id.
 fn take_disks(pool: &mut ManagedPool, durable: &mut super::state::Durable, now: &[String]) {
     let connected: Vec<String> = inventory::passive().into_iter().map(|d| d.id).collect();
     for old in pool
@@ -700,9 +659,7 @@ pub fn named(state: &StateFiles, ids: &[String]) -> Result<Vec<String>, Refusal>
 
 pub const OPTIONS: &str = "noatime,compress=zstd:1";
 
-/// Mounts a pool from exactly these devices without its unit. With one
-/// missing, or one more that is being copied to, systemd would wait for the
-/// disks to be complete.
+/// Mounts without a systemd unit (which would wait indefinitely when a disk is missing or mid-copy).
 pub fn mount_directly(pool: &ManagedPool, base: &str, devices: &[String]) -> Result<(), Refusal> {
     mount_disks(&pool.name, base, devices)
 }
@@ -745,10 +702,7 @@ pub fn forget() -> Result<(), Refusal> {
     run("command-failed", "btrfs", &["device", "scan", "--forget"]).map(|_| ())
 }
 
-/// Mounts a pool when it isn't, with all disks of a mirror named. A pool gets
-/// no mount unit: at start-up it would open a mirror before its disks are
-/// compared, and wait for a disk that doesn't answer, which keeps every other
-/// btrfs file system from being mounted, also the system's own.
+/// Mounts a mirror with all disks named; avoids mount units so silent disks never block boot or other btrfs mounts.
 pub fn mount(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
     if !super::mounted_at(&format!("{POOL_ROOT}/{}", pool.name)) {
         if is_mirror(pool) {
@@ -760,9 +714,7 @@ pub fn mount(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
     super::pools::remove_unit(&pool.name)
 }
 
-/// Mounts a closed mirror from its own disks. A copy to a new disk that was
-/// interrupted is ended first: btrfs would go on behind the part it was at,
-/// leave the rest of that part out, and call the copy finished.
+// Cancels any interrupted replace first: btrfs otherwise skips the interrupted region and marks it done.
 fn open_from(pool: &ManagedPool, names: &[String]) -> Result<(), Refusal> {
     let path = format!("{POOL_ROOT}/{}", pool.name);
     let mount = || mount_directly(pool, OPTIONS, names);
@@ -783,10 +735,7 @@ fn open_from(pool: &ManagedPool, names: &[String]) -> Result<(), Refusal> {
     mount()
 }
 
-/// The disk of a closed mirror that must not be read: it last saved something
-/// older than the others, whatever happened before, or was being copied to.
-/// Files without checksums can be old on it. Refuses when more than that is
-/// wrong.
+// Returns the single stale/copy-target disk that must not be read (unchecksummed files may be old on it).
 fn late_disk(state: &StateFiles, pool: &ManagedPool) -> Result<Option<String>, Refusal> {
     let durable = state.durable();
     let marked = |id: &String| durable.unproven.get(id) == Some(&pool.name);
@@ -842,8 +791,6 @@ fn stale<'a>(
         .collect()
 }
 
-/// Whether a connected disk is still the pool's, or empty as after a copy
-/// that was cut short.
 fn is_ours(pool: &ManagedPool, id: &str) -> bool {
     contents(pool, id).is_some_and(|path| {
         superblock(&path, &pool.uuid).is_some()
@@ -910,7 +857,6 @@ fn read_others(pool: &ManagedPool, late: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The errors in `btrfs scrub start -R`, or `None` when it didn't end.
 fn read_errors(out: &str) -> Option<u64> {
     const ERRORS: [&str; 6] = [
         "read_errors",
@@ -934,7 +880,6 @@ fn read_errors(out: &str) -> Option<u64> {
     (ended || found > 0).then_some(found)
 }
 
-/// Lines such as `[/dev/sda].write_io_errs    0`.
 fn is_write_error(line: &str) -> bool {
     let mut words = line.split_whitespace();
     words
@@ -1004,16 +949,13 @@ fn missing_device(uuid: &str) -> Option<u64> {
         .ok()
 }
 
-/// Whether each of these devices can be read and is a full member.
 fn all_own(pool: &ManagedPool, devices: &[String]) -> bool {
     devices
         .iter()
         .all(|path| superblock(path, &pool.uuid).is_some_and(|s| s.device > 0))
 }
 
-/// Takes the unfinished btrfs headers off all disks a copy for this closed
-/// pool was going to, except from `keep`: that one is erased against its
-/// review. `true` when there were any.
+/// Wipes unfinished btrfs replace headers from copy targets except `keep`.
 pub fn clear_targets(pool: &ManagedPool, keep: Option<&str>) -> bool {
     let targets: Vec<String> = inventory::passive()
         .into_iter()
@@ -1040,9 +982,6 @@ fn fence(state: &StateFiles, pool: &str, reason: Option<&str>) -> Result<bool, R
     })
 }
 
-/// Compares every btrfs mirror with its own list of disks, closes one that
-/// was mounted with another disk, opens a closed one whose disks are all
-/// there, and finishes what a replacement left to do.
 pub fn check(state: &StateFiles) {
     check_all(state, false);
 }
@@ -1183,7 +1122,6 @@ fn check_pool(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), 
     }
 }
 
-/// What is left to do for a pool that is mounted from its own disks.
 fn settle(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refusal> {
     let live = live_disks(&pool.uuid)?;
     let path = format!("{POOL_ROOT}/{}", pool.name);
@@ -1236,7 +1174,6 @@ fn settle(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refu
     Ok(())
 }
 
-/// Lifts the fence and starts what was stopped for it.
 fn release(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refusal> {
     let mut changed = fence(state, &pool.name, None)?;
     if pool.encrypted {
@@ -1275,9 +1212,7 @@ fn release(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Ref
     })
 }
 
-/// Has udev look again at a disk or partition that has lost a lasting name, or
-/// that it knows nothing about. It gives up on a disk that doesn't answer for
-/// minutes, and systemd then waits for that disk for ever, also once it answers.
+/// Re-triggers udev for disks whose persistent links were dropped after a timeout so systemd stops waiting on them.
 pub fn announce(disk: &str) {
     for name in super::silent::parts(disk) {
         let record = super::silent::udev_record(&name);
@@ -1292,8 +1227,6 @@ pub fn announce(disk: &str) {
     }
 }
 
-/// Opens a closed pool once its disks are connected and answer, trying again
-/// when other disks do.
 fn reopen(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refusal> {
     // A disk's lasting name appears a moment after the disk.
     let links = inventory::by_id_links(Path::new("/dev/disk/by-id"));
@@ -1585,8 +1518,6 @@ pub fn open_encrypted(
     ))
 }
 
-/// The encrypted disks that hold all of a mirror's newest data, when they
-/// aren't the ones in its list: see [`other_disks`]. The same key opens them.
 fn newest_members(
     state: &StateFiles,
     pool: &ManagedPool,
@@ -1649,7 +1580,6 @@ pub fn may_be_older(
     missing && (one_left || !known && durable.one_copy.contains(&pool.name))
 }
 
-/// When files on a closed pool's disk last changed.
 fn last_change(devices: &[String]) -> Option<i64> {
     let mut args = vec!["inspect-internal", "dump-tree", "--noscan", "-t", "root"];
     args.extend(devices.iter().map(String::as_str));
@@ -1665,7 +1595,6 @@ fn latest_change(trees: &str) -> Option<i64> {
         .filter(|time| *time > 0)
 }
 
-/// The disks of a closed mirror that are connected, when others are missing.
 fn left(state: &StateFiles, pool: &ManagedPool) -> Result<Vec<String>, Refusal> {
     let name = &pool.name;
     if !is_mirror(pool) {
@@ -1709,9 +1638,7 @@ fn left(state: &StateFiles, pool: &ManagedPool) -> Result<Vec<String>, Refusal> 
     Ok(left)
 }
 
-/// Opens a mirror with a missing disk so that its files can be read. Nothing
-/// is written to the disks that are left, not even what btrfs would catch up
-/// on after a power cut. An encrypted pool needs its key.
+/// Opens a degraded mirror read-only without replaying the log or writing to remaining disks.
 pub fn open_read_only(
     state: &StateFiles,
     pool: &ManagedPool,
@@ -2014,8 +1941,6 @@ pub fn close_array(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal
     closed
 }
 
-/// Lets everything use an array again and starts what was stopped for a
-/// replacement.
 pub fn open_array(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
     release(state, pool, false)
 }
@@ -2084,8 +2009,6 @@ pub fn end_attempts(
     Ok(())
 }
 
-/// Ends an interrupted copy while its new disk is out of btrfs' sight, with
-/// all of the pool's own disks connected.
 fn end_copy(pool: &ManagedPool, names: &[String]) -> Result<(), Refusal> {
     let path = format!("{POOL_ROOT}/{}", pool.name);
     forget()?;
@@ -2116,9 +2039,7 @@ fn copy_left(status: &str) -> bool {
     status.contains("% done") || status.contains(" suspended on ")
 }
 
-/// Takes the unfinished btrfs header off the new disk of an attempt that is
-/// over, as btrfs does itself when a copy is cancelled. With it connected,
-/// btrfs refuses to mount the pool from its own disks.
+// Wipes unfinished btrfs replace header so btrfs does not refuse to mount the pool's own disks.
 fn clear_target(pool: &ManagedPool, disk: &str) {
     if device_id(pool, disk) != Some(0) {
         return;
@@ -2148,8 +2069,6 @@ pub fn finish(
     release(state, &now, boot)
 }
 
-/// Saves that the new disk took the old one's place. Returns the pool as it
-/// is now.
 fn taken_over(
     state: &StateFiles,
     pool: &ManagedPool,
@@ -2179,7 +2098,6 @@ fn taken_over(
     Ok(now)
 }
 
-/// The encrypted new disk of a replacement.
 fn member_of(state: &StateFiles, new: &str) -> Option<LuksMember> {
     state.durable().replacements.remove(new)?.member
 }
@@ -2189,10 +2107,7 @@ fn take_member(pool: &mut ManagedPool, old: &str, new: LuksMember) {
     pool.luks_members.push(new);
 }
 
-/// Runs `work`, which waits for a copy, and cancels the copy once the new
-/// disk can't be written. Btrfs only counts such errors: it would call the
-/// copy finished, let go of the old disk, and could then refuse to open the
-/// pool for writing.
+/// Runs `work` and cancels btrfs replace if write errors appear on the target (btrfs otherwise marks it finished).
 pub fn while_writable<T>(pool: &ManagedPool, work: impl FnOnce() -> T) -> T {
     let path = format!("{POOL_ROOT}/{}", pool.name);
     // The new disk has the number 0 until it takes over.
@@ -2213,7 +2128,6 @@ pub fn while_writable<T>(pool: &ManagedPool, work: impl FnOnce() -> T) -> T {
     })
 }
 
-/// Lines such as `write_errs 0`.
 fn has_write_errors(stats: &str) -> bool {
     stats
         .lines()
@@ -2242,8 +2156,6 @@ pub fn is_whole(pool: &ManagedPool) -> bool {
     disks_in_use(pool).is_ok_and(|used| pool.disks.iter().all(|id| used.contains(id)))
 }
 
-/// Saves which disks an open mirror no longer writes to. `true` when that is
-/// new.
 fn note_dropped(state: &StateFiles, pool: &ManagedPool) -> Result<bool, Refusal> {
     let used = disks_in_use(pool)?;
     let away: Vec<String> = pool
@@ -2256,8 +2168,6 @@ fn note_dropped(state: &StateFiles, pool: &ManagedPool) -> Result<bool, Refusal>
     note_away(state, pool, &away)
 }
 
-/// Saves that these disks of a mirror lack what is written now, and that the
-/// others have it. `true` when that is new.
 fn note_away(state: &StateFiles, pool: &ManagedPool, away: &[String]) -> Result<bool, Refusal> {
     let mut after = state.durable();
     let before = after.clone();
@@ -2333,9 +2243,6 @@ pub fn second_copy(
     )
 }
 
-/// Brings a disk that was away up to date, gives data that was written
-/// meanwhile its second copy, and compares both disks. Only then is the pool
-/// healthy.
 fn copy_later(state: &StateFiles, pool: &ManagedPool) {
     const HOUR: Duration = Duration::from_secs(60 * 60);
     let copied = || COPIED.lock().expect("copied pools");
@@ -2439,8 +2346,6 @@ pub fn copies_are_good(state: &StateFiles, pool: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// [`renew`]s a disk that can be used again while its pool is open, once the
-/// others are known to be good.
 fn bring_back(state: &StateFiles, pool: &ManagedPool, id: &str) -> Result<(), Refusal> {
     let usable = || {
         let others = disks_in_use(pool)?;
@@ -2494,7 +2399,6 @@ pub fn two_copies(pool: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The first line of `btrfs filesystem df` that isn't mirrored.
 fn one_copy_left(shown: &str) -> Option<&str> {
     shown
         .lines()
@@ -2502,9 +2406,7 @@ fn one_copy_left(shown: &str) -> Option<&str> {
         .find(|l| !l.is_empty() && !l.starts_with("GlobalReserve") && !l.contains(", RAID1"))
 }
 
-/// Stops everything that uses a pool and unmounts it. It is closed only once
-/// the kernel has let its file system go; until then the fence says by what
-/// it is still in use, and the next check tries again.
+// Stops consumers and unmounts; stays fenced with holders until the kernel releases the filesystem.
 fn close(state: &StateFiles, pool: &ManagedPool, reason: &str, boot: bool) -> Result<(), Refusal> {
     let fenced = state.runtime().locked_pools.get(&pool.name).cloned();
     let closing = if reason == REBUILDING {
@@ -2580,7 +2482,6 @@ fn stop_mount(place: &str) -> Result<(), Refusal> {
     run("command-failed", "systemctl", &["stop", unit.trim()]).map(drop)
 }
 
-/// Where a file system is mounted, for the whole system.
 fn mount_points(uuid: &str) -> Vec<String> {
     let devices = mounted_devices(uuid);
     let table = std::fs::read_to_string("/proc/1/mountinfo").unwrap_or_default();
@@ -2610,7 +2511,6 @@ pub fn below(path: &str, place: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// Running containers that have one of these places mounted.
 fn containers(places: &[String]) -> Vec<String> {
     // Asking a stopped Docker would start it.
     if try_run("systemctl", &["is-active", "docker.service"]).is_none() {
@@ -2637,7 +2537,6 @@ fn containers(places: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Stops the apps and VMs that use these places, remembering them first.
 fn stop_users(state: &StateFiles, pool: &str, places: &[String]) -> Result<(), Refusal> {
     let docker = crate::apps::Apps::docker_root()
         .is_some_and(|root| places.iter().any(|p| below(&root, p)))
@@ -2682,8 +2581,6 @@ fn stop_users(state: &StateFiles, pool: &str, places: &[String]) -> Result<(), R
     Ok(())
 }
 
-/// The programs that keep a file system in use: with a file open in it, or
-/// with a mount of their own.
 fn holders(uuid: &str, places: &[String]) -> Vec<String> {
     let devices = mounted_devices(uuid);
     let mut names = BTreeSet::new();
@@ -2718,7 +2615,6 @@ fn holders(uuid: &str, places: &[String]) -> Vec<String> {
     names.into_iter().take(5).collect()
 }
 
-/// Running VMs that use one of these places.
 fn running_vms(places: &[String]) -> Vec<String> {
     crate::vms::virsh("internal", &["list", "--name"])
         .unwrap_or_default()
@@ -2736,7 +2632,6 @@ fn running_vms(places: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The units that show a folder of this pool somewhere else.
 fn binds(pool: &str) -> Vec<String> {
     let needs = format!("RequiresMountsFor={POOL_ROOT}/{pool}/");
     std::fs::read_dir("/etc/systemd/system")
@@ -2761,7 +2656,6 @@ pub fn only_when_open(source: &str) -> String {
     format!("ConditionPathIsMountPoint={POOL_ROOT}/{pool}\n")
 }
 
-/// Whether the place where this unit mounts a folder shows that folder.
 fn shows_its_source(name: &str) -> bool {
     use std::os::unix::fs::MetadataExt;
     let unit = std::fs::read_to_string(format!("/etc/systemd/system/{name}")).unwrap_or_default();
@@ -2909,15 +2803,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_last_change_is_the_newest_subvolume_time() {
-        let trees = "\titem 3 key (FS_TREE ROOT_ITEM 0)\n\t\tctime 1700000100.5 (2023-11-14)\n\
-                     \t\totime 1800000000.0 (2027-01-15)\n\t\tctime 1700000200.0 (2023-11-14)\n\
-                     \t\tctime 0.0 (1970-01-01)\n";
-        assert_eq!(latest_change(trees), Some(1_700_000_200));
-        assert_eq!(latest_change("\t\tctime 0.0 (1970-01-01)\n"), None);
-    }
-
-    #[test]
     fn only_a_copy_that_could_go_on_counts_as_left() {
         let ended = "Started on 23.Dec 03:01:02, canceled on 23.Dec 03:04:05 at 0.0%, 0 write errs, 0 uncorr. read errs";
         assert!(!copy_left("Never started"));
@@ -3026,17 +2911,6 @@ mod tests {
     }
 
     #[test]
-    fn only_the_mount_unit_of_a_pool_is_removed() {
-        let unit = "# Written by enzimOS Server for the pool tank.\n[Mount]\n";
-        assert_eq!(pool_of_unit(unit), Some("tank"));
-        assert_eq!(pool_of_unit("# Written by enzimOS Server.\n"), None);
-        assert_eq!(
-            only_when_open("/srv/pools/tank/vm-library"),
-            "ConditionPathIsMountPoint=/srv/pools/tank\n"
-        );
-    }
-
-    #[test]
     fn only_a_complete_reading_without_errors_is_good() {
         let out = |bad: &str| {
             let names = "read_errors csum_errors verify_errors super_errors uncorrectable_errors unverified_errors";
@@ -3071,5 +2945,25 @@ mod tests {
         }
         pool.encrypted = false;
         assert!(taken(&pool, raw));
+    }
+
+    #[test]
+    fn only_the_mount_unit_of_a_pool_is_removed() {
+        let unit = "# Written by enzimOS Server for the pool tank.\n[Mount]\n";
+        assert_eq!(pool_of_unit(unit), Some("tank"));
+        assert_eq!(pool_of_unit("# Written by enzimOS Server.\n"), None);
+        assert_eq!(
+            only_when_open("/srv/pools/tank/vm-library"),
+            "ConditionPathIsMountPoint=/srv/pools/tank\n"
+        );
+    }
+
+    #[test]
+    fn the_last_change_is_the_newest_subvolume_time() {
+        let trees = "\titem 3 key (FS_TREE ROOT_ITEM 0)\n\t\tctime 1700000100.5 (2023-11-14)\n\
+                     \t\totime 1800000000.0 (2027-01-15)\n\t\tctime 1700000200.0 (2023-11-14)\n\
+                     \t\tctime 0.0 (1970-01-01)\n";
+        assert_eq!(latest_change(trees), Some(1_700_000_200));
+        assert_eq!(latest_change("\t\tctime 0.0 (1970-01-01)\n"), None);
     }
 }

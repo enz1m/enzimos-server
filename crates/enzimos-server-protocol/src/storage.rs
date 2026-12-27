@@ -13,33 +13,26 @@ use crate::Disk;
 pub enum DiskRole {
     /// No partitions and no file system signature.
     Empty,
-    /// Holds the running system (root, boot or swap).
     System,
-    /// A member of a pool this server manages.
     Pool { pool: String },
-    /// Was a member of this pool until it was replaced. It may hold files the
-    /// pool doesn't have.
+    /// Was a member of this pool until it was replaced. It may hold files the pool doesn't have.
     Replaced {
         pool: String,
-        /// It was used without the pool's other disk, and has changes the
-        /// pool doesn't have.
+        /// It was used without the pool's other disk, and has changes the pool doesn't have.
         #[serde(default)]
         changed: bool,
     },
     /// Given to a VM, itself or with its controller: only the VM uses it.
     Vm {
         vm: String,
-        /// The pool with the VM's files.
         pool: String,
-        /// The VM's settings can't be read now, so the disk can't be taken
-        /// out of it there.
+        /// The VM's settings can't be read now, so the disk can't be taken out of it there.
         away: bool,
     },
     /// Was being copied to for a replacement in this pool that stopped. It
     /// can be used for another try, or erased.
     Unfinished { pool: String },
-    /// A member of a ZFS pool this server does not manage, such as one from
-    /// TrueNAS or Proxmox.
+    /// A member of a ZFS pool this server does not manage, such as one from TrueNAS or Proxmox.
     #[serde(rename_all = "camelCase")]
     ZfsMember {
         pool: String,
@@ -78,8 +71,7 @@ pub enum DiskRole {
     UnraidFlash {
         server_name: String,
         shares: Vec<String>,
-        /// The array's data disks as its configuration names them
-        /// (`MODEL_SERIAL`).
+        /// The array's data disks as its configuration names them (`MODEL_SERIAL`).
         #[serde(default)]
         array_disks: Vec<String>,
         /// Its parity disks, the same way.
@@ -89,20 +81,16 @@ pub enum DiskRole {
         #[serde(default)]
         cached_shares: Vec<String>,
     },
-    /// A Proxmox LVM volume group with a thin pool.
     #[serde(rename_all = "camelCase")]
     ProxmoxLvmThin { volume_group: String },
     /// An ordinary file system, such as a single ext4 or NTFS disk.
     #[serde(rename_all = "camelCase")]
     PlainData { filesystem: String, label: String },
-    /// Mounted or otherwise in use outside the server's pools; never
-    /// offered for erasing.
+    /// Mounted or otherwise in use outside the server's pools; never offered for erasing.
     InUse { reason: String },
-    /// Anything else, or ambiguous.
     Unknown { reason: String },
 }
 
-/// A disk with what is on it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -111,17 +99,14 @@ pub struct StorageDisk {
     pub role: DiskRole,
     /// The stable device path plans use, under `/dev/disk/by-id`.
     pub by_id: String,
-    /// Another block device has the same identity (a second NVMe namespace
-    /// without its own id, or a second path to the same disk): the disk is
-    /// never erased or put in a pool.
+    /// Another block device has the same identity (a second NVMe namespace without its own id, or
+    /// a second path to the same disk): the disk is never erased or put in a pool.
     #[serde(default)]
     pub identity_shared: bool,
-    /// It doesn't answer requests, so what is on it is not known.
     #[serde(default)]
     pub silent: bool,
 }
 
-/// The file system a pool uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -133,12 +118,10 @@ pub enum PoolKind {
     Array,
 }
 
-/// A pool's redundancy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub enum PoolLayout {
-    /// One disk, no redundancy.
     Single,
     /// Every disk holds a full copy (ZFS mirror, btrfs RAID1).
     Mirror,
@@ -146,31 +129,23 @@ pub enum PoolLayout {
     Raidz1,
     /// ZFS RAIDZ with two parity disks.
     Raidz2,
-    /// An array's independent disks without parity: a failed disk loses its
-    /// files.
+    /// An array's independent disks without parity: a failed disk loses its files.
     Independent,
     /// An array's independent disks with one SnapRAID parity disk.
     Snapraid,
 }
 
-/// Why a mirror whose disks are all connected isn't healthy yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub enum SecondCopy {
-    /// The disks that stayed are read before one that was away is changed.
     Checking,
-    /// A disk that is new or was away is being brought up to date.
     Updating,
-    /// The check found something it couldn't correct, or didn't finish.
     Failed,
-    /// A disk that stayed has errors, so the one that was away wasn't changed.
     Damaged,
-    /// A disk that was away was used alone, so the pool doesn't use it.
     Changed,
 }
 
-/// A file system or subvolume inside a pool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -196,7 +171,6 @@ pub struct OlderState {
     pub split: Option<SplitCopies>,
 }
 
-/// The disks of a closed pool that may each have files the others lack.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -204,8 +178,7 @@ pub struct SplitCopies {
     pub disks: Vec<SplitCopy>,
     /// The disk whose files are shown when the pool is open read-only.
     pub shown: String,
-    /// Without these disks the pool opens with the others. Empty if none will
-    /// do.
+    /// Without these disks the pool opens with the others. Empty if none will do.
     pub disconnect: Vec<String>,
     /// Whether they were changed separately. Otherwise it can't be told.
     pub certain: bool,
@@ -220,7 +193,6 @@ pub struct SplitCopy {
     pub last_used: Option<i64>,
 }
 
-/// A pool this server manages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -235,10 +207,8 @@ pub struct Pool {
     #[ts(type = "number")]
     pub used_bytes: u64,
     pub path: String,
-    /// Disk ids.
     pub disks: Vec<String>,
     pub datasets: Vec<Dataset>,
-    /// For an array: its parity.
     #[serde(default)]
     pub parity: Option<ArrayParity>,
     /// Scheduled checks and their last results.
@@ -247,9 +217,8 @@ pub struct Pool {
     /// Member disks that are missing or failed and can be replaced.
     #[serde(default)]
     pub replaceable: Vec<String>,
-    /// The member that returned errors, or whose check was interrupted, and may
-    /// lack a good copy of something. The others must stay until it is
-    /// replaced or a full check finds nothing.
+    /// The member that returned errors, or whose check was interrupted, and may lack a good copy
+    /// of something. The others must stay until it is replaced or a full check finds nothing.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unproven_disk: Option<String>,
@@ -258,11 +227,9 @@ pub struct Pool {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub older: Option<OlderState>,
-    /// A disk of another server that is used as it is.
     #[serde(default)]
     pub adopted: bool,
-    /// Whether everyone with access was let change files on it, which can be
-    /// undone.
+    /// Whether everyone with access was let change files on it, which can be undone.
     #[serde(default)]
     pub files_opened: bool,
     /// Whether a disk's replacement was started and never finished.
@@ -304,9 +271,8 @@ pub struct Pool {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked: Option<bool>,
-    /// Machine-readable reason why the pool is locked (`manual-unlock-required`,
-    /// `tpm-refused`, `missing-member`, `envelope-missing`, `envelope-corrupt`,
-    /// `mount-failed`).
+    /// Machine-readable reason why the pool is locked (`manual-unlock-required`, `tpm-refused`,
+    /// `missing-member`, `envelope-missing`, `envelope-corrupt`, `mount-failed`).
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock_reason: Option<String>,
@@ -317,8 +283,7 @@ pub struct Pool {
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub struct PoolVdev {
-    /// `data`, `special` (metadata and small files), `cache` (read cache),
-    /// `log` or `spare`.
+    /// `data`, `special` (metadata and small files), `cache` (read cache), `log` or `spare`.
     pub role: String,
     /// `mirror`, `raidz1`, `raidz2`, `raidz3` or `disk` (one disk alone).
     pub kind: String,
@@ -328,7 +293,6 @@ pub struct PoolVdev {
     pub disks: Vec<String>,
 }
 
-/// An adopted array's parity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -338,8 +302,7 @@ pub struct ArrayParity {
     /// The parity disk: SnapRAID's, or with `none` the array's old parity
     /// disk, left as it was and offered for SnapRAID.
     pub disk: Option<String>,
-    /// When parity was last brought up to date (Unix seconds); `None` until
-    /// it was computed once.
+    /// When parity was last brought up to date (Unix seconds); `None` until it was computed once.
     #[ts(type = "number | null")]
     pub last_sync: Option<i64>,
     /// The array's data disks are encrypted.
@@ -361,8 +324,7 @@ pub struct PoolCheck {
     pub last_started: Option<i64>,
     #[ts(type = "number | null")]
     pub last_finished: Option<i64>,
-    /// `ok`, `repaired` (errors found and fixed) or `failed`; absent before
-    /// the first run.
+    /// `ok`, `repaired` (errors found and fixed) or `failed`; absent before the first run.
     pub last_result: Option<String>,
     /// What the last run reported, such as the errors it found.
     #[serde(default)]
@@ -383,13 +345,11 @@ pub struct MissingDisk {
     /// What was found instead, such as the file system.
     #[serde(default)]
     pub detail: String,
-    /// A parity disk: missing, it doesn't stop an adoption, which never
-    /// opens parity.
+    /// A parity disk: missing, it doesn't stop an adoption, which never opens parity.
     #[serde(default)]
     pub parity: bool,
 }
 
-/// What an import brings in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -409,9 +369,8 @@ pub enum ImportKind {
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub struct ImportNote {
-    /// `last-used-by`, `parity-untouched`, `flash-shares`, `incomplete`,
-    /// `pool-state`, `unsupported-features`, `name-taken`, `imported-as`,
-    /// `lvm-name-shared` or `zfs-status`.
+    /// `last-used-by`, `parity-untouched`, `flash-shares`, `incomplete`, `pool-state`,
+    /// `unsupported-features`, `name-taken`, `imported-as`, `lvm-name-shared` or `zfs-status`.
     pub id: String,
     #[serde(default)]
     pub value: String,
@@ -439,7 +398,6 @@ pub struct ImportCandidate {
     /// Empty for an LVM volume group, which becomes no pool.
     #[serde(default)]
     pub import_name: String,
-    /// Data disk ids.
     pub disks: Vec<String>,
     /// Disks that are part of it but are never touched (Unraid parity).
     pub untouched_disks: Vec<String>,
@@ -448,7 +406,6 @@ pub struct ImportCandidate {
     pub notes: Vec<ImportNote>,
     /// Shown read-only right now.
     pub imported: bool,
-    /// Shares exposed while imported.
     pub shares: Vec<String>,
     /// Disks the array's configuration names that are missing or not
     /// recognised: importing shows only the rest, adopting is refused.
@@ -457,8 +414,7 @@ pub struct ImportCandidate {
     /// Some data disks are encrypted.
     #[serde(default)]
     pub encrypted: bool,
-    /// How the encrypted disks are unlocked: empty (locked), `read-only` or
-    /// `read-write`.
+    /// How the encrypted disks are unlocked: empty (locked), `read-only` or `read-write`.
     #[serde(default)]
     pub unlocked: String,
     /// While imported: encrypted ZFS datasets still waiting for their key.
@@ -479,7 +435,6 @@ pub struct LockedDataset {
     pub children: u32,
 }
 
-/// How much a user may do on a share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -488,12 +443,10 @@ pub enum ShareLevel {
     Write,
 }
 
-/// What a user's own entry on a share grants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub enum AccessLevel {
-    /// Keeps the user out, whatever their groups grant.
     None,
     Read,
     Write,
@@ -508,12 +461,10 @@ pub struct ShareAccess {
     pub level: AccessLevel,
 }
 
-/// What a share grants every member of a group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub struct GroupAccess {
-    /// The group's id.
     pub group: String,
     pub level: ShareLevel,
 }
@@ -529,22 +480,16 @@ pub struct ShareGroup {
     pub members: Vec<String>,
 }
 
-/// Where a user's access to a share comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum AccessReason {
-    /// Neither the user nor a group of theirs is listed.
     Unlisted,
-    /// The user's own entry.
     Direct,
-    /// The groups that grant the effective level, by name.
     Groups { groups: Vec<String> },
-    /// The share is open to everyone.
     Public,
 }
 
-/// What one user may do on a share, after groups and their own entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -561,14 +506,12 @@ pub struct EffectiveAccess {
 pub struct Share {
     pub name: String,
     pub path: String,
-    /// The dataset it shares, or the import it comes from.
     pub source: String,
     /// Shares of imported storage are always read-only.
     pub read_only: bool,
     pub access: Vec<ShareAccess>,
     #[serde(default)]
     pub groups: Vec<GroupAccess>,
-    /// Every server account's resulting access.
     #[serde(default)]
     pub effective: Vec<EffectiveAccess>,
     /// Also exported over NFS.
@@ -591,7 +534,6 @@ fn previous_versions_default() -> bool {
     true
 }
 
-/// A share's Time Machine settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -601,9 +543,8 @@ pub struct TimeMachine {
     pub max_bytes: Option<u64>,
 }
 
-/// A share's NFS export (NFSv4). NFS has no passwords: the listed addresses
-/// may use it, every client user acts as an anonymous member of the shares
-/// group.
+/// A share's NFS export (NFSv4). NFS has no passwords: the listed addresses may use it, every
+/// client user acts as an anonymous member of the shares group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -613,8 +554,7 @@ pub struct NfsExport {
     pub read_only: bool,
 }
 
-/// How many automatic snapshots of each kind a dataset keeps. Zero turns
-/// that kind off.
+/// How many automatic snapshots of each kind a dataset keeps. Zero turns that kind off.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase", default)]
@@ -625,7 +565,6 @@ pub struct SnapshotPolicy {
     pub monthly: u32,
 }
 
-/// A snapshot of a dataset.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -680,7 +619,6 @@ pub struct NotStarted {
     pub names: Vec<String>,
 }
 
-/// Where a privileged operation is in its lifecycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -719,7 +657,6 @@ pub struct OperationSubmit {
     pub vm_pool_warning: Option<String>,
 }
 
-/// A planned or running change, as the root service records it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -727,7 +664,6 @@ pub struct Operation {
     pub id: String,
     pub operation: String,
     pub state: OperationState,
-    /// Everything the change will do, for review.
     #[ts(type = "Record<string, unknown>")]
     pub plan: serde_json::Value,
     pub plan_sha256: String,
@@ -771,7 +707,6 @@ pub struct ServerSettings {
     pub time_zone: String,
     /// Every zone the server can use.
     pub time_zones: Vec<String>,
-    /// How the server booted.
     #[serde(default)]
     pub boot_security: BootSecurity,
 }
@@ -782,7 +717,6 @@ pub struct ServerSettings {
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub struct BootSecurity {
-    /// Whether the firmware enforced Secure Boot on this start.
     pub secure_boot: Option<bool>,
     /// The kernel's lockdown mode: `none`, `integrity` or `confidentiality`.
     pub lockdown: Option<String>,
@@ -792,9 +726,8 @@ pub struct BootSecurity {
     /// Whether the server has a TPM.
     #[serde(default)]
     pub tpm: Option<bool>,
-    /// What the TPM unlocks: `sealed` (bound to the boot chain and this
-    /// server's signed kernel images), `first-start` (sealed on the next
-    /// start), `custom` or `none`.
+    /// What the TPM unlocks: `sealed` (bound to the boot chain and this server's signed kernel
+    /// images), `first-start` (sealed on the next start), `custom` or `none`.
     #[serde(default)]
     pub tpm_unlock: Option<String>,
     /// Whether the disk has a recovery key.
@@ -881,8 +814,7 @@ pub struct SharePasswordReply {
 #[serde(rename_all = "camelCase")]
 pub struct AccountPassword {
     pub password: String,
-    /// Also removes the account's paired devices, API keys and SSH keys in
-    /// sandboxes.
+    /// Also removes the account's paired devices, API keys and SSH keys in sandboxes.
     #[serde(default)]
     pub end_access: bool,
 }

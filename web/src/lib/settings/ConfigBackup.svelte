@@ -1,6 +1,5 @@
 <script lang="ts">
-  // Downloading the encrypted settings backup, which a new system disk can
-  // be set up from.
+  // Downloading the encrypted settings backup, which a new system disk can be set up from.
   import { ApiFailure, api } from "../api/client";
   import { describe } from "../errors";
   import { t } from "../i18n";

@@ -1,14 +1,5 @@
-//! What keeps concurrent work on VMs from colliding, and what checks the
-//! state of the host before acting on it.
-//!
-//! Two workers change VMs: the operation queue and the job runner (backups
-//! and restores), plus autostart. A VM name being created, restored, cloned
-//! or imported is reserved for that work; a VM being changed, snapshotted or
-//! started is locked. New VMs are built in a staging dataset that nobody
-//! else can name and published by an exclusive rename, so a failure only
-//! ever removes what this work created. Destructive steps need positive
-//! proof that the VM is stopped, and a reviewed plan applies only to the VM
-//! (UUID, dataset identity, configuration) it was made for.
+//! What keeps concurrent work on VMs from colliding, and what checks the state of the host before
+//! acting on it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -23,14 +14,12 @@ use sha2::{Digest, Sha256};
 use crate::operation::Refusal;
 use crate::storage::{run, settle, try_run};
 
-/// Names reserved by work in progress, and one lock per VM.
 #[derive(Default)]
 pub struct Guards {
     names: Mutex<HashSet<String>>,
     vms: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
-/// Holds a reserved name until dropped.
 pub struct Reservation<'a> {
     guards: &'a Guards,
     name: String,
@@ -62,8 +51,7 @@ impl Guards {
         self.names.lock().expect("guards").contains(name)
     }
 
-    /// The lock of one VM: held while it is changed, snapshotted, backed up
-    /// or started.
+    /// The lock of one VM: held while it is changed, snapshotted, backed up or started.
     pub fn vm(&self, name: &str) -> Arc<Mutex<()>> {
         self.vms
             .lock()
@@ -128,7 +116,6 @@ pub fn rename_noreplace(from: &Path, to: &Path) -> Result<(), Refusal> {
     .map_err(|e| Refusal("name-taken", format!("{}: {e}", to.display())))
 }
 
-/// Removes a staging dataset this work created, and nothing else.
 pub fn discard(kind: PoolKind, pool: &str, staging: &str) {
     if !staging.starts_with("Stage-") {
         return;
@@ -205,7 +192,6 @@ pub fn stopped_from(ok: bool, stdout: &str, stderr: &str) -> Result<bool, Refusa
     ))
 }
 
-/// Requires a VM to be positively stopped.
 pub fn require_stopped(name: &str) -> Result<(), Refusal> {
     if confirmed_stopped(name)? {
         Ok(())
@@ -214,11 +200,10 @@ pub fn require_stopped(name: &str) -> Result<(), Refusal> {
     }
 }
 
-/// Freezes the guest's file systems through its agent when it answers,
-/// runs `work`, and thaws, retrying the thaw. `mark` records the guest as
-/// possibly frozen before the freeze, so a recovery finds it even when this
-/// process dies in between; `clear` drops that record once the guest is known
-/// to be thawed. A guest left frozen is an error, and the record stays.
+/// Freezes the guest's file systems through its agent when it answers, runs `work`, and thaws,
+/// retrying the thaw. `mark` records the guest as possibly frozen before the freeze, so a
+/// recovery finds it even when this process dies in between; `clear` drops that record once the
+/// guest is known to be thawed. A guest left frozen is an error, and the record stays.
 pub fn with_frozen<T>(
     mark: impl FnOnce() -> Result<(), Refusal>,
     freeze: impl FnOnce() -> Freeze,
@@ -230,7 +215,6 @@ pub fn with_frozen<T>(
     mark()?;
     let outcome = freeze();
     let result = work();
-    // A freeze whose answer was lost may have happened: thaw it too.
     if outcome != Freeze::NotFrozen {
         let mut thawed = false;
         for attempt in 0..5 {
@@ -251,13 +235,11 @@ pub fn with_frozen<T>(
     result.map(|t| (t, outcome == Freeze::Frozen))
 }
 
-/// What asking a guest agent to freeze came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Freeze {
     Frozen,
     /// The request never reached the guest: no agent, or no running VM.
     NotFrozen,
-    /// No answer, a lost one, or an error after the request was sent.
     Unknown,
 }
 
@@ -280,7 +262,6 @@ pub fn freeze_outcome(code: Option<i32>, stderr: &str) -> Freeze {
     Freeze::Unknown
 }
 
-/// Asks a guest's agent to freeze its file systems, within the deadline.
 pub fn agent_freeze(name: &str) -> Freeze {
     let limit = AGENT_DEADLINE_SECONDS.to_string();
     let out = std::process::Command::new("timeout")
@@ -303,9 +284,8 @@ pub fn agent_freeze(name: &str) -> Freeze {
     }
 }
 
-/// Before a new freeze: a guest still recorded as possibly frozen is thawed
-/// first. When that fails the new snapshot is refused and the record stays
-/// for the recovery to retry.
+/// Before a new freeze: a guest still recorded as possibly frozen is thawed first. When that
+/// fails the new snapshot is refused and the record stays for the recovery to retry.
 pub fn settle_pending_thaw(
     pending: bool,
     thaw: impl FnOnce() -> bool,
@@ -324,7 +304,6 @@ pub fn settle_pending_thaw(
     ))
 }
 
-/// Whether a guest is recorded as possibly frozen.
 pub fn maybe_frozen(name: &str) -> bool {
     Path::new(FROZEN_DIR).join(name).exists()
 }
@@ -345,7 +324,6 @@ pub fn agent_call(cmd: &str, name: &str) -> bool {
     )
 }
 
-/// Runs a program and reports success, killing it after `seconds`.
 pub fn bounded(seconds: u32, program: &str, args: &[&str]) -> bool {
     let limit = seconds.to_string();
     let mut all = vec!["--kill-after=5", limit.as_str(), program];
@@ -359,7 +337,6 @@ pub fn bounded(seconds: u32, program: &str, args: &[&str]) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// Records a guest as possibly frozen, durably.
 pub fn mark_frozen(name: &str) -> Result<(), Refusal> {
     let fail = |e: std::io::Error| Refusal("state-write-failed", format!("{FROZEN_DIR}: {e}"));
     std::fs::create_dir_all(FROZEN_DIR).map_err(fail)?;
@@ -394,8 +371,6 @@ pub fn thaw_recorded(guards: &Guards) {
         }
     }
 }
-
-// ---------------------------------------------------------------- huge pages
 
 const HUGEPAGES_FILE: &str = "/run/enzimos-server-system/vms/hugepages.json";
 const NR_HUGEPAGES: &str = "/proc/sys/vm/nr_hugepages";
@@ -454,11 +429,9 @@ pub fn reserve_hugepages(vm: &str, bytes: u64) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Serializes changes to the pool and its record, and holds the VMs whose
-/// start is under way.
+/// Serializes changes to the pool and its record, and holds the VMs whose start is under way.
 static HUGEPAGES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-/// A start that reserved pages has finished, either way.
 pub fn start_finished(vm: &str) {
     HUGEPAGES
         .lock()
@@ -486,7 +459,6 @@ pub fn reconcile_hugepages(running: impl FnOnce() -> Option<Vec<String>>) {
     }
 }
 
-/// The VMs whose pages stay: those running and those starting.
 fn still_needed(running: &[String], starting: &BTreeSet<String>) -> Vec<String> {
     running
         .iter()
@@ -494,8 +466,6 @@ fn still_needed(running: &[String], starting: &BTreeSet<String>) -> Vec<String> 
         .chain(starting.iter().cloned())
         .collect()
 }
-
-// ---------------------------------------------------------------- Docker
 
 /// Replaces the server's exceptions in Docker's `DOCKER-USER` chain with
 /// those `f` needs. Does nothing without Docker.
@@ -520,11 +490,8 @@ pub fn sync_forwarding(f: &Forwarding) {
     }
 }
 
-// ---------------------------------------------------------------- disks
-
-/// Why the host uses a disk right now, if it does: something mounted on it
-/// or a partition, swap, a kernel holder (device mapper, md, LVM) or an
-/// imported ZFS pool.
+/// Why the host uses a disk right now, if it does: something mounted on it or a partition, swap,
+/// a kernel holder (device mapper, md, LVM) or an imported ZFS pool.
 pub fn disk_in_use(name: &str) -> Option<String> {
     if !enzimos_server_vms::names::valid_iface(name) {
         return Some("unknown disk".into());
@@ -541,7 +508,6 @@ pub fn disk_in_use(name: &str) -> Option<String> {
     if let Some(why) = listing_in_use(name, listing.as_deref()) {
         return Some(why);
     }
-    // Unknown counts as in use.
     let holders = |dev: &str| {
         std::fs::read_dir(format!("/sys/class/block/{dev}/holders"))
             .map(|d| d.count())
@@ -628,15 +594,12 @@ mod tests {
         assert!(!enzimos_server_vms::names::valid_vm_name(&staging_name()));
     }
 
-    /// The publish step never replaces a VM that appeared meanwhile, and a
-    /// discard only touches staging names.
     #[test]
     fn publish_is_exclusive() {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = (dir.path().join("Stage-1"), dir.path().join("win11"));
         std::fs::create_dir(&a).unwrap();
         std::fs::create_dir(&b).unwrap();
-        // A plain rename would replace a directory that is still empty.
         assert_eq!(rename_noreplace(&a, &b).unwrap_err().0, "name-taken");
         std::fs::write(b.join("vm.json"), b"theirs").unwrap();
         assert_eq!(rename_noreplace(&a, &b).unwrap_err().0, "name-taken");
@@ -652,12 +615,14 @@ mod tests {
         assert!(stopped_from(true, "shut off\n", "").unwrap());
         assert!(!stopped_from(true, "running\n", "").unwrap());
         assert!(!stopped_from(true, "paused\n", "").unwrap());
-        assert!(stopped_from(
-            false,
-            "",
-            "error: failed to get domain 'x'\nerror: Domain not found: no domain with matching name 'x'"
-        )
-        .unwrap());
+        assert!(
+            stopped_from(
+                false,
+                "",
+                "error: failed to get domain 'x'\nerror: Domain not found: no domain with matching name 'x'"
+            )
+            .unwrap()
+        );
         assert_eq!(
             stopped_from(
                 false,
@@ -669,9 +634,7 @@ mod tests {
             "vm-state-unknown"
         );
         assert_eq!(
-            stopped_from(false, "", "error: failed to connect to the hypervisor")
-                .unwrap_err()
-                .0,
+            stopped_from(false, "", "error: failed to connect to the hypervisor").unwrap_err().0,
             "vm-state-unknown"
         );
     }
@@ -702,28 +665,14 @@ mod tests {
             || step("clear"),
         );
         assert_eq!(r.unwrap(), (1, true));
-        // Interrupted anywhere after "freeze", the mark is already there.
-        assert_eq!(
-            *log.borrow(),
-            ["mark", "freeze", "snapshot", "thaw", "clear"]
-        );
+        assert_eq!(*log.borrow(), ["mark", "freeze", "snapshot", "thaw", "clear"]);
 
-        // A failed thaw is an error and keeps the mark, also after a failed
-        // snapshot.
         for work in [Ok(()), Err(Refusal("vm-snapshot-failed", "x".into()))] {
             let cleared = Cell::new(false);
-            let r = with_frozen(
-                || Ok(()),
-                || Freeze::Frozen,
-                || work,
-                || false,
-                Duration::ZERO,
-                || cleared.set(true),
-            );
+            let r = with_frozen(|| Ok(()), || Freeze::Frozen, || work, || false, Duration::ZERO, || cleared.set(true));
             assert_eq!(r.unwrap_err().0, "guest-frozen");
             assert!(!cleared.get());
         }
-        // Without a durable mark, nothing is frozen.
         let r: Result<((), bool), Refusal> = with_frozen(
             || Err(Refusal("state-write-failed", "x".into())),
             || panic!("froze without a mark"),
@@ -733,7 +682,6 @@ mod tests {
             || {},
         );
         assert_eq!(r.unwrap_err().0, "state-write-failed");
-        // A retried thaw clears the mark; a guest that never froze too.
         let thaws = Cell::new(0);
         let cleared = Cell::new(false);
         let r = with_frozen(
@@ -761,8 +709,6 @@ mod tests {
         assert_eq!(r.unwrap(), ((), false));
         assert!(cleared.get());
 
-        // The guest froze but its answer was lost: it is thawed anyway, and
-        // stays recorded while the thaw fails.
         let thawed = Cell::new(false);
         let r = with_frozen(
             || Ok(()),
@@ -776,28 +722,15 @@ mod tests {
             || {},
         );
         assert!(thawed.get());
-        assert_eq!(
-            r.unwrap(),
-            ((), false),
-            "a lost answer is not a consistent snapshot"
-        );
+        assert_eq!(r.unwrap(), ((), false), "a lost answer is not a consistent snapshot");
         let cleared = Cell::new(false);
-        let r = with_frozen(
-            || Ok(()),
-            || Freeze::Unknown,
-            || Ok(()),
-            || false,
-            Duration::ZERO,
-            || cleared.set(true),
-        );
+        let r = with_frozen(|| Ok(()), || Freeze::Unknown, || Ok(()), || false, Duration::ZERO, || cleared.set(true));
         assert_eq!(r.unwrap_err().0, "guest-frozen");
         assert!(!cleared.get());
     }
 
     #[test]
     fn a_second_snapshot_never_cancels_a_pending_thaw() {
-        // The first request: the answer is lost and the thaw fails, so the
-        // guest stays recorded.
         let marked = Cell::new(false);
         let r: Result<((), bool), Refusal> = with_frozen(
             || {
@@ -811,12 +744,9 @@ mod tests {
             || marked.set(false),
         );
         assert!(r.is_err() && marked.get());
-        // The second, while the agent still does not answer: refused, and the
-        // record stays.
         let r = settle_pending_thaw(marked.get(), || false, || marked.set(false));
         assert_eq!(r.unwrap_err().0, "guest-frozen");
         assert!(marked.get());
-        // Once a thaw succeeds, the record goes and snapshots go on.
         assert!(settle_pending_thaw(marked.get(), || true, || marked.set(false)).is_ok());
         assert!(!marked.get());
         assert!(settle_pending_thaw(false, || panic!("no thaw needed"), || {}).is_ok());
@@ -825,28 +755,15 @@ mod tests {
     #[test]
     fn only_a_request_that_never_left_counts_as_not_frozen() {
         assert_eq!(freeze_outcome(Some(0), ""), Freeze::Frozen);
-        assert_eq!(
-            freeze_outcome(Some(1), "error: Guest agent is not responding: timed out"),
-            Freeze::Unknown
-        );
-        assert_eq!(
-            freeze_outcome(Some(124), ""),
-            Freeze::Unknown,
-            "the deadline stopped it"
-        );
+        assert_eq!(freeze_outcome(Some(1), "error: Guest agent is not responding: timed out"), Freeze::Unknown);
+        assert_eq!(freeze_outcome(Some(124), ""), Freeze::Unknown, "the deadline stopped it");
         assert_eq!(freeze_outcome(None, ""), Freeze::Unknown, "killed");
         assert_eq!(
-            freeze_outcome(
-                Some(1),
-                "error: argument unsupported: QEMU guest agent is not connected"
-            ),
+            freeze_outcome(Some(1), "error: argument unsupported: QEMU guest agent is not connected"),
             Freeze::NotFrozen
         );
         assert_eq!(
-            freeze_outcome(
-                Some(1),
-                "error: Requested operation is not valid: domain is not running"
-            ),
+            freeze_outcome(Some(1), "error: Requested operation is not valid: domain is not running"),
             Freeze::NotFrozen
         );
     }
@@ -855,12 +772,6 @@ mod tests {
     fn a_disk_that_cannot_be_checked_is_in_use() {
         assert!(listing_in_use("sdb", None).is_some());
         assert!(listing_in_use("sdb", Some("not json")).is_some());
-        assert_eq!(
-            listing_in_use(
-                "sdb",
-                Some(r#"{"blockdevices": [{"name": "sdb", "mountpoints": [null]}]}"#)
-            ),
-            None
-        );
+        assert_eq!(listing_in_use("sdb", Some(r#"{"blockdevices": [{"name": "sdb", "mountpoints": [null]}]}"#)), None);
     }
 }

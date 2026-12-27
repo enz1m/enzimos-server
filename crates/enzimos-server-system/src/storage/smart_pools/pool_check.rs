@@ -173,8 +173,6 @@ fn held(pool: &str, layout: &Layout, set: &super::records::ParitySet) -> bool {
     super::readiness::held_open(pool, layout, &set.fs_uuid).unwrap_or(true)
 }
 
-/// Checks the parity sets that can't be saved to since the server stopped.
-/// Their folders would stay read-only until someone starts a check.
 fn check_interrupted(mount: &IntentMount, pool: &str, now: i64) -> Result<()> {
     let _lease = super::acquire_pool_lease(pool, "smart-parity-set-scrub")?;
     let layout = {
@@ -210,8 +208,6 @@ fn check_interrupted(mount: &IntentMount, pool: &str, now: i64) -> Result<()> {
     Err(invalid(problem))
 }
 
-/// Homes that closed because their disks reported errors, and that the server
-/// can check now.
 fn to_read(s: &Store, pool: &str, now: i64) -> Result<Vec<String>> {
     let homes = super::damage::reported(&s.journal, pool)?;
     let h = s.history(pool)?;
@@ -319,8 +315,6 @@ struct Errors {
     unchecked: Vec<String>,
 }
 
-/// Keeps what a clean check settled, by member: damaged blocks, and failed
-/// reads and writes.
 pub(super) fn keep_errors(
     j: &Journal,
     pool: &str,
@@ -431,8 +425,6 @@ fn summary(problems: &BTreeMap<String, String>) -> Option<String> {
     }))
 }
 
-/// Whether the last check only has to be started again. Anything it found is
-/// listed separately.
 fn only_interrupted(problems: &BTreeMap<String, String>) -> bool {
     let mut all = problems.values().flat_map(|p| p.split("; ")).peekable();
     all.peek().is_some() && all.all(|p| p.ends_with(super::parity::session::INTERRUPTED))
@@ -1023,10 +1015,7 @@ fn unmount(s: &Store, pool: &str, area: &str) -> Result<()> {
     super::guard::verified_unmount(&root, area)
 }
 
-/// Btrfs refuses to save to a disk that was read-only when it was mounted. So a
-/// home whose array was opened that way is mounted again before its check, still
-/// for reading only. The device of an SSD cache is never read-only. The same
-/// goes for a home whose newest saves were left where they are until now.
+// Btrfs refuses writes to a device mounted read-only; remount read-only once the array allows writes.
 pub(super) fn remount_for_check(
     s: &mut Store,
     pool: &str,
@@ -1053,8 +1042,6 @@ pub(super) fn remount_for_check(
     )
 }
 
-/// Compares both sides of a mirror that is closed, and opens it for saving when
-/// they agree and everything can be read.
 fn check_mirror(
     mount: &IntentMount,
     pool: &str,
@@ -1310,10 +1297,7 @@ pub(super) fn begin_in_use(
     Ok(ready.then_some(layout))
 }
 
-/// Checks one parity set. `after_stop` lets one that was cut off while it was
-/// saved to do with the areas that its arrays marked. A healthy one stays in
-/// use, any other can be saved to again afterwards. The caller holds the pool's
-/// lease. Returns md's mismatch count.
+// Caller holds the pool lease; `after_stop` lets an interrupted set repair only marked areas.
 pub(super) fn check_parity_set(
     mount: &IntentMount,
     id: &str,

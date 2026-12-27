@@ -12,7 +12,6 @@
     children,
   }: {
     label: string;
-    /** On a narrow screen, show the details instead of the list. */
     open: boolean;
     width?: string;
     /** A bar above the content that only narrow screens show. */

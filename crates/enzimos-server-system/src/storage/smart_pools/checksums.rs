@@ -678,9 +678,7 @@ fn waiting() -> MutexGuard<'static, BTreeMap<(String, String), bool>> {
 /// After as many failures the owner is asked, instead of being told to wait.
 const TRIES: u32 = 3;
 
-/// A mirror that couldn't be read.
 struct Unread {
-    /// The disks of it that are connected.
     disks: BTreeSet<String>,
     changed: bool,
     failures: u32,
@@ -781,12 +779,10 @@ pub(super) fn wait_for(
     read_first(mount, pool, home, move || settle(&volumes)).map(|()| true)
 }
 
-/// Whether the reading of a home that waits for it has ended.
 pub(super) fn read_already(pool: &str, home: &str) -> Option<bool> {
     waiting().get(&(pool.to_owned(), home.to_owned())).copied()
 }
 
-/// Reads in the background and opens the pool then.
 pub(super) fn read_first(
     mount: &IntentMount,
     pool: &str,

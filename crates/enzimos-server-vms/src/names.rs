@@ -4,9 +4,8 @@
 /// Names the API uses for its own pages under `/vms/`.
 const RESERVED: &[&str] = &["host", "library", "presets"];
 
-/// VM names: a lowercase letter, then up to 31 lowercase letters, digits and
-/// `-`. They name datasets, libvirt domains and files, so nothing else is
-/// allowed.
+/// VM names: a lowercase letter, then up to 31 lowercase letters, digits and `-`. They name
+/// datasets, libvirt domains and files, so nothing else is allowed.
 pub fn valid_vm_name(name: &str) -> bool {
     if RESERVED.contains(&name) {
         return false;
@@ -42,9 +41,8 @@ pub fn valid_pool_name(name: &str) -> bool {
         && bytes.all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
 }
 
-/// Top-level datasets the VM manager owns on every pool. Storage must not
-/// create, share or import anything at or below them, so nobody but the
-/// root service can write the VM state they hold.
+/// Top-level datasets the VM manager owns on every pool. Storage must not create, share or import
+/// anything at or below them, so nobody but the root service can write the VM state they hold.
 pub const RESERVED_DATASETS: &[&str] = &["vms", "vm-library", "vm-backups"];
 
 /// Whether `pool/name[/...]` is at or below a reserved dataset.
@@ -153,8 +151,7 @@ pub fn valid_tag(tag: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// ISO library file names: printable ASCII without `/`, ending in `.iso`,
-/// not hidden.
+/// ISO library file names: printable ASCII without `/`, ending in `.iso`, not hidden.
 pub fn valid_iso_name(name: &str) -> bool {
     name.len() <= 128
         && name.len() > 4
@@ -215,44 +212,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vm_names() {
+    fn names_must_be_valid_and_avoid_reserved_datasets() {
         for good in ["win11", "ubuntu-24", "a", "home-assistant"] {
             assert!(valid_vm_name(good), "{good}");
         }
-        for bad in [
-            "",
-            "1vm",
-            "Win",
-            "a_b",
-            "a.b",
-            "trailing-",
-            &"x".repeat(33),
-            "a/b",
-        ] {
+        for bad in ["", "1vm", "Win", "a_b", "a.b", "trailing-", &"x".repeat(33), "a/b"] {
             assert!(!valid_vm_name(bad), "{bad}");
         }
+        {
+            for reserved in ["tank/vms", "tank/vms/win11/disk0", "fast/vm-library", "tank/vm-backups"] {
+                assert!(is_reserved_dataset(reserved), "{reserved}");
+            }
+            for free in ["tank", "tank/media", "tank/vmsx", "tank/media/vms"] {
+                assert!(!is_reserved_dataset(free), "{free}");
+            }
+            assert!(valid_pool_name("tank") && valid_pool_name("fast_2"));
+            for bad in ["", "..", "tank/media", "Tank", "1tank", "a b"] {
+                assert!(!valid_pool_name(bad), "{bad}");
+            }
+        }
+        other_names();
     }
 
-    #[test]
-    fn reserved_datasets() {
-        for reserved in [
-            "tank/vms",
-            "tank/vms/win11/disk0",
-            "fast/vm-library",
-            "tank/vm-backups",
-        ] {
-            assert!(is_reserved_dataset(reserved), "{reserved}");
-        }
-        for free in ["tank", "tank/media", "tank/vmsx", "tank/media/vms"] {
-            assert!(!is_reserved_dataset(free), "{free}");
-        }
-        assert!(valid_pool_name("tank") && valid_pool_name("fast_2"));
-        for bad in ["", "..", "tank/media", "Tank", "1tank", "a b"] {
-            assert!(!valid_pool_name(bad), "{bad}");
-        }
-    }
-
-    #[test]
     fn other_names() {
         assert!(valid_tag("media") && valid_tag("my_share-2"));
         assert!(!valid_tag("") && !valid_tag("a b") && !valid_tag(&"t".repeat(37)));
@@ -262,14 +243,7 @@ mod tests {
             assert!(!valid_iso_name(bad), "{bad}");
         }
         assert!(valid_rom_name("RTX-3060.rom") && valid_rom_name("a.ROM"));
-        for bad in [
-            "../../etc/x.rom",
-            "a/b.rom",
-            ".hidden.rom",
-            ".rom",
-            "x.iso",
-            "",
-        ] {
+        for bad in ["../../etc/x.rom", "a/b.rom", ".hidden.rom", ".rom", "x.iso", ""] {
             assert!(!valid_rom_name(bad), "{bad}");
         }
         assert!(valid_pci_address("0000:01:00.0"));

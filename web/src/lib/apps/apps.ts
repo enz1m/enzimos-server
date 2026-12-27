@@ -92,7 +92,6 @@ export interface AdvancedDraft {
   healthRetries: number | null;
   healthStartPeriod: number | null;
   image: string;
-  /** The exact image the app has now, kept while `image` shows the same tag. */
   imagePinned: string;
   command: string;
   extraArgs: string;
@@ -106,7 +105,6 @@ export const MEDIA_PRESETS = [
   { id: "photos", labelKey: "apps-media-photos", target: "/photos" },
 ] as const;
 
-/** Container mount targets already claimed by the app template. */
 export function claimedTemplateMountTargets(
   details: Pick<AppDetails, "templateMounts" | "permissions"> | null | undefined,
 ): Set<string> {
@@ -124,7 +122,6 @@ export function claimedTemplateMountTargets(
   return claimed;
 }
 
-/** Shared media quick-add presets whose container target is not already bound by the template. */
 export function availableMediaPresets(
   details: Pick<AppDetails, "templateMounts" | "permissions"> | null | undefined,
 ): ReadonlyArray<(typeof MEDIA_PRESETS)[number]> {
@@ -337,7 +334,6 @@ export function validateAdvancedDraft(
   if (draft.webLoopback === "lan") config.webLoopback = false;
   if (base.memoryMb !== undefined) config.memoryMb = base.memoryMb;
 
-  // Network mode
   if (draft.networkMode) {
     if (draft.networkMode === "host" && !opts.hostNetworkAllowed) {
       errors.push(tr("apps-err-host-network"));
@@ -357,7 +353,6 @@ export function validateAdvancedDraft(
     }
   }
 
-  // Ports
   const ports: PortMapping[] = [];
   for (const row of draft.ports) {
     if (!row.hostPort.trim() && !row.containerPort.trim()) continue;
@@ -379,7 +374,6 @@ export function validateAdvancedDraft(
   }
   if (ports.length) config.ports = ports;
 
-  // Extra mounts
   const extraMounts: ExtraMount[] = [];
   const seenTargets = new Set<string>();
   for (const m of draft.extraMounts) {
@@ -414,7 +408,6 @@ export function validateAdvancedDraft(
   }
   if (extraMounts.length) config.extraMounts = extraMounts;
 
-  // Resources
   if (draft.cpus.trim()) {
     const c = Number(draft.cpus);
     if (!Number.isFinite(c) || c < 0.1 || c > 64) {
@@ -439,7 +432,6 @@ export function validateAdvancedDraft(
   }
   if (draft.restartPolicy) config.restartPolicy = draft.restartPolicy;
 
-  // UID / GID
   if (draft.uid !== null && draft.uid !== undefined) {
     if (!Number.isInteger(draft.uid) || draft.uid < 100 || draft.uid > 65534) {
       errors.push(tr("apps-err-uid"));
@@ -466,7 +458,6 @@ export function validateAdvancedDraft(
   if (devices.length) config.extraDevices = devices;
   if (draft.extraCapabilities.length) config.extraCapabilities = [...draft.extraCapabilities];
 
-  // Labels
   const labels: Record<string, string> = {};
   for (const row of draft.labelRows) {
     const k = row.key.trim();
@@ -479,7 +470,6 @@ export function validateAdvancedDraft(
   }
   if (Object.keys(labels).length) config.labels = labels;
 
-  // Healthcheck
   if (draft.healthMode === "disabled") {
     config.healthcheck = { disabled: true };
   } else if (draft.healthMode === "custom") {
@@ -499,7 +489,6 @@ export function validateAdvancedDraft(
     config.healthcheck = hc;
   }
 
-  // Image & Command
   const img = draft.image.trim();
   if (img) {
     if (!img.includes("/") || (!img.includes(":") && !img.includes("@sha256:"))) {

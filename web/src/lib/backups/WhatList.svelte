@@ -6,7 +6,6 @@
 </script>
 
 <script lang="ts">
-  // Everything that can be saved, in groups that unfold.
   import { bytes } from "../format";
   import { t } from "../i18n";
   import { Icon } from "../ui";

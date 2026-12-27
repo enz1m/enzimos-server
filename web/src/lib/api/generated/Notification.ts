@@ -2,9 +2,8 @@
 import type { NotificationLevel } from "./NotificationLevel";
 
 /**
- * A message for the dashboard and for paired desktops. Sent as the
- * `notification` event of `GET /api/v1/events` and listed by
- * `GET /api/v1/notifications`.
+ * A message for the dashboard and for paired desktops. Sent as the `notification` event of `GET
+ * /api/v1/events` and listed by `GET /api/v1/notifications`.
  */
 export type Notification = { id: number, 
 /**

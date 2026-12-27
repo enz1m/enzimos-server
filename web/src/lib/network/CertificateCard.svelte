@@ -1,5 +1,4 @@
 <script lang="ts">
-  // Compact certificate and dynamic DNS card for the Network rail.
   import { t } from "../i18n";
   import { api, type DashboardCertificate } from "../api/client";
   import { Badge, Button, Icon } from "../ui";
@@ -21,7 +20,6 @@
   let remove = $state(false);
   const summary = $derived(certStatusSummary(status, t));
 
-  // Opened from elsewhere on the page, it sets a certificate up.
   $effect(() => {
     if (!open) remove = false;
   });

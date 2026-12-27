@@ -36,7 +36,6 @@ struct User {
     account: String,
     role: String,
     number: u32,
-    /// Whether the room may be used. The harness's own row is always open.
     open: bool,
     /// The account is gone, and its folders still have to be deleted.
     #[serde(default)]
@@ -240,7 +239,6 @@ fn make(user: &User, harness: &User) -> Result<()> {
 fn stop(user: &User) -> Result<()> {
     let unit = user.unit();
     if Path::new(&format!("{UNITS}/{unit}.socket")).try_exists()? {
-        // One after the other, or a chat that starts meanwhile would stay.
         command("systemctl", &["stop", &format!("{unit}.socket")])?;
         command("systemctl", &["stop", &format!("{unit}@*.service")])?;
         // The socket last: it says that there is something left to stop.
@@ -439,12 +437,7 @@ mod tests {
         assert_eq!((rooms.users.len(), first), (3, 40002));
         rooms.choose(&anna, &["codex"]).unwrap();
         assert_eq!(rooms.last, first);
-        let open: Vec<_> = rooms
-            .users
-            .iter()
-            .filter(|u| u.open)
-            .map(|u| u.role.as_str())
-            .collect();
+        let open: Vec<_> = rooms.users.iter().filter(|u| u.open).map(|u| u.role.as_str()).collect();
         assert_eq!(open, ["codex", "harness"]);
         rooms.users.clear();
         rooms.choose(&ben, &["codex"]).unwrap();

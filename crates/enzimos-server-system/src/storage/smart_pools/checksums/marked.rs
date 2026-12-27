@@ -157,7 +157,6 @@ struct Side<'a> {
     name: &'a str,
     file: File,
     header: Header,
-    /// Blocks found unreadable so far.
     bad: usize,
     data: Buffer,
     checksums: Buffer,
@@ -338,7 +337,6 @@ impl<'a> Side<'a> {
         Ok(())
     }
 
-    /// What there is to note about these blocks and those given up.
     fn wrong(&self, window: u64, unsure: &[usize]) -> BTreeMap<u64, Wrong> {
         let mut all = BTreeMap::new();
         let mut note = |blocks: &[usize], gone: bool| {
@@ -391,7 +389,6 @@ impl<'a> Side<'a> {
 
 const SLOW: &str = "smart-disk-slow";
 
-/// Why the reading ended early.
 enum Stopped {
     /// This side can't be read or written.
     Side(usize, Refusal),

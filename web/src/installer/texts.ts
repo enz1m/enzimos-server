@@ -9,7 +9,6 @@ function parse(text: string): Map<string, string> {
 
 const catalogues = new Map(Object.entries(files).map(([path, text]) => [path.slice("./i18n/".length, -".ftl".length), parse(text)]));
 
-/** A message from the installer itself, in no language yet. */
 export type Text = { key: string; args: [string, string][] };
 
 export function say(language: string, key: string, args: Record<string, string | number> = {}): string {

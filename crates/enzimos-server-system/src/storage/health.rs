@@ -1,11 +1,4 @@
-//! Pool health: scheduled checks and which disks can be replaced.
-//!
-//! Every redundant pool has checks: ZFS and btrfs pools a scrub, arrays with
-//! SnapRAID parity a sync (parity brought up to date) and a scrub (part of
-//! the parity verified against the files). Each has a schedule; the first run
-//! is one interval after the check was first seen. A check runs on its own
-//! thread, so a scrub that takes hours blocks no operation, and its result is
-//! recorded for the dashboard, which notifies about failures.
+//! Scheduled pool health checks and replaceable-disk selection.
 
 use std::collections::BTreeSet;
 use std::process::Command;
@@ -141,8 +134,6 @@ fn next_due(record: &CheckRecord, schedule: &str, now: i64) -> Option<i64> {
     Some(base + interval)
 }
 
-/// Fills in the dashboard's view of each pool's checks and replaceable
-/// disks.
 pub fn annotate(pools: &mut [Pool], durable: &Durable, disks: &[StorageDisk], now: i64) {
     for pool in pools.iter_mut() {
         let Some(managed) = durable.pools.iter().find(|p| p.name == pool.name) else {
@@ -530,9 +521,7 @@ pub(super) fn unescape(name: &str) -> String {
     out
 }
 
-/// How many files are gone from each disk of an array since the last parity
-/// update, when that is so many that something else than a person may have
-/// removed them. SnapRAID itself only stops when all files of a disk are gone.
+// SnapRAID itself only stops when all files on a disk disappear; flag unusually large deletions earlier.
 fn many_gone(array: &super::state::ArrayConfig) -> Option<std::collections::BTreeMap<String, u64>> {
     let log = format!("{SNAPRAID_STATE}/diff.log");
     let _ = std::fs::remove_file(&log);
@@ -672,8 +661,6 @@ fn unmounted(pool: &ManagedPool) -> Option<String> {
         .map(|d| d.id.strip_prefix("serial-").unwrap_or(&d.id).to_owned())
 }
 
-/// Reads `zpool status`: the last scan's repairs and errors, and the pool's
-/// state.
 pub fn zfs_result(status: &str) -> (&'static str, String) {
     let field = |name: &str| {
         status.lines().find_map(|l| {

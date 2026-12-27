@@ -3,17 +3,9 @@
 /**
  * A key that may sign in to a sandbox from another computer.
  */
-export type SandboxKey = { fingerprint: string, 
-/**
- * Its comment, as whoever added it wrote it.
- */
-name: string, 
+export type SandboxKey = { fingerprint: string, name: string, 
 /**
  * The ID of the account that added it. Without one the agent did, and
  * the key goes with the agent.
  */
-account: string | null, 
-/**
- * The name of that account. The API adds it.
- */
-person: string | null, };
+account: string | null, person: string | null, };

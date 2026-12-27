@@ -72,7 +72,6 @@ export async function request<T>(method: string, path: string, body?: unknown): 
     try {
       error = (await response.json()) as ApiError;
     } catch {
-      // Non-JSON bodies keep the generic code.
     }
     throw new ApiFailure(response.status, error.code, error.message, error.retryAfter);
   }
@@ -234,7 +233,6 @@ export const api = {
   ups: () => request<UpsOverview>("GET", "/settings/ups"),
   setUps: (settings: UpsRequest) => request<UpsSettings>("PUT", "/settings/ups", settings),
   powerSettings: () => request<PowerOverview>("GET", "/settings/power"),
-  /** The encrypted settings backup, as a file to save. */
   configBackup: async (passphrase: string, currentPassword: string): Promise<{ blob: Blob; name: string }> => {
     const response = await fetch("/api/v1/settings/config-backup", {
       method: "POST",
@@ -253,7 +251,6 @@ export const api = {
   },
   readBackup: (setupToken: string, passphrase: string, data: string) =>
     request<RestoreSummary>("POST", "/setup/restore", { setupToken, passphrase, data, apply: false }),
-  /** Discards a settings restore that didn't finish, with the console's setup code. */
   abandonRestore: (setupToken: string) => request<{ abandoned: boolean }>("POST", "/setup/restore/abandon", { setupToken }),
   restoreBackup: (setupToken: string, passphrase: string, data: string, approve: string[] = []) =>
     request<RestoreReport>("POST", "/setup/restore", { setupToken, passphrase, data, apply: true, approve }),
@@ -348,7 +345,6 @@ export const api = {
   unlinkServer: (id: string) => request<void>("DELETE", `/peers/${encodeURIComponent(id)}`),
 };
 
-/** Nobody answered, or the server is just starting. What it was asked before goes on. */
 const outOfReach = (error: unknown) => error instanceof ApiFailure && (error.status === 0 || error.status === 503);
 
 /** An answer that never comes counts as a lost connection. */
@@ -382,14 +378,11 @@ export async function keepAsking<T>(ask: () => Promise<T>, onlost?: (lost: boole
 }
 
 type Follow = {
-  /** The progress step after each answer. */
   onprogress?: (step: string) => void;
   onlost?: (lost: boolean) => void;
-  /** Stops waiting early, for a change that goes on in the background. */
   until?: (op: Operation) => boolean;
 };
 
-/** Waits for a submitted operation to finish. */
 export async function finished(op: Operation, { onprogress, onlost, until }: Follow = {}): Promise<Operation> {
   let current = op;
   let delay = 300;
@@ -420,7 +413,6 @@ export async function runPlanned(op: Operation, { password, vmPoolWarning, ...fo
   return finished(current, follow);
 }
 
-/** Where app logos and screenshots come from; the demo page bundles its own. */
 type Assets = { icon: (id: string) => string; screenshot: (id: string, index: number) => string };
 let assets: Assets = {
   icon: (id) => `/api/v1/apps/${encodeURIComponent(id)}/icon`,
@@ -433,7 +425,6 @@ export const screenshotUrl = (id: string, index: number) => assets.screenshot(id
 /** A share the signed-in person can open in the file browser. */
 export type SnapshotWithSize = Snapshot & { referencedBytes?: number | null };
 export type FileShare = { restore?: boolean; name: string; displayName?: string | null; pool?: string | null; level: "read" | "write"; readOnly: boolean; snapshots: boolean; interrupted?: { snapshot: string; path: string } | null };
-/** What restoring a whole folder would do, or did. */
 export type FolderRestore = {
   review: string; missing: number; changed: number; equal: number; skipped: number; kept: number;
   issues: { path: string; kept: boolean }[]; needed: number; available: number; fits: boolean; done: boolean; copied: number;
@@ -469,10 +460,8 @@ export const files = {
     `/api/v1${at(share)}/selection?${query({ ticket })}`,
   archive: (share: string, path: string, snapshot?: string) =>
     `/api/v1${at(share)}/archive?${query({ path, snapshot })}`,
-  /** The address of a file, to download or (inline) to show. */
   url: (share: string, path: string, opts: { snapshot?: string; inline?: boolean } = {}) =>
     `/api/v1${at(share)}/download?${query({ path, snapshot: opts.snapshot, inline: opts.inline ? "true" : undefined })}`,
-  /** Uploads one file into a folder, reporting progress from 0 to 1. */
   upload: (share: string, path: string, file: File, progress: (done: number) => void) =>
     new Promise<{ name: string }>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
@@ -485,7 +474,6 @@ export const files = {
         try {
           body = JSON.parse(xhr.responseText);
         } catch {
-          // Non-JSON answers keep the generic error.
         }
         if (xhr.status >= 200 && xhr.status < 300) resolve({ name: body.name ?? file.name });
         else reject(new ApiFailure(xhr.status, body.code ?? "http-error", body.message ?? xhr.statusText));
@@ -495,7 +483,6 @@ export const files = {
     }),
 };
 
-/** A disk's SMART report, as the server reads it. */
 export type SmartDetails = {
   available: boolean;
   attributes: { id?: number; name: string; value?: number; worst?: number; threshold?: number; raw: string; failing?: boolean }[];
@@ -541,9 +528,7 @@ export type PowerOverview = { settings: PowerSettings; minutes: number[]; button
 export type RestoreSummary = {
   server: string; createdAt: number; accounts: { name: string; role: string }[]; pools: string[]; shares: string[];
   apps: string[]; notifications: string[]; ups: string;
-  /** Per pool: `found`, `other-system`, `imported`, `missing`, `conflict` or `array`. */
   poolStates?: Record<string, string>;
-  /** Apps that wait for a pool or app that isn't here. */
   appsWaiting?: string[];
 };
 export type RestoreReport = {
@@ -663,7 +648,6 @@ export function uploadImage(path: string, file: File, onprogress: (sent: number,
       try {
         body = JSON.parse(xhr.responseText);
       } catch {
-        // Non-JSON bodies keep the generic code.
       }
       if (xhr.status >= 200 && xhr.status < 300) resolve(body as IsoImage);
       else {

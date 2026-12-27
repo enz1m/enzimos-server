@@ -395,9 +395,8 @@ pub fn check(app: &App) -> Vec<String> {
     problems
 }
 
-/// Checks a rendered compose file: the last line of defence, run by the
-/// server on exactly what it is about to start. `allowed_paths` are the host
-/// folders this install may mount.
+/// Checks a rendered compose file: the last line of defence, run by the server on exactly what it
+/// is about to start. `allowed_paths` are the host folders this install may mount.
 pub fn check_rendered(app: &App, compose: &Value, allowed_paths: &[String]) -> Vec<String> {
     check_rendered_with_overrides(
         app,
@@ -675,7 +674,6 @@ pub fn check_rendered_with_overrides(
     problems
 }
 
-/// Ports reserved by the host OS or server.
 pub const RESERVED_PORTS: &[u16] = &[22, 53, 80, 139, 443, 445, 2049, 5353, 8443];
 
 /// Environment variable names that may never be overridden by an install form
@@ -925,9 +923,8 @@ fn valid_label_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
-/// Validates every field of [`AdvancedConfig`] against the security policy,
-/// returning a clear human-readable refusal explaining why a disallowed
-/// setting was rejected.
+/// Validates every field of [`AdvancedConfig`] against the security policy, returning a clear
+/// human-readable refusal explaining why a disallowed setting was rejected.
 pub fn check_advanced_config(
     app: &App,
     advanced: &AdvancedConfig,
@@ -944,7 +941,6 @@ pub fn check_advanced_config(
         max_memory_mb,
     )?;
 
-    // Network mode checks
     match advanced.network_mode {
         None | Some(NetworkModeOverride::Bridge) => {}
         Some(NetworkModeOverride::Host) => {
@@ -987,7 +983,6 @@ pub fn check_advanced_config(
         }
     }
 
-    // Extra / overridden port mappings
     if advanced.ports.len() > 32 {
         return Err("at most 32 custom port mappings are allowed".into());
     }
@@ -1036,7 +1031,6 @@ pub fn check_advanced_config(
         }
     }
 
-    // Extra mounts
     if advanced.extra_mounts.len() > 32 {
         return Err("at most 32 extra folder mounts are allowed".into());
     }
@@ -1077,7 +1071,6 @@ pub fn check_advanced_config(
         }
     }
 
-    // Resources
     if let Some(mc) = advanced.cpu_millicores
         && !(100..=64_000).contains(&mc)
     {
@@ -1115,7 +1108,6 @@ pub fn check_advanced_config(
         ));
     }
 
-    // Devices
     if advanced.extra_devices.len() > 16 {
         return Err("at most 16 extra devices are allowed".into());
     }
@@ -1140,7 +1132,6 @@ pub fn check_advanced_config(
         }
     }
 
-    // Labels
     if advanced.labels.len() > 32 {
         return Err("at most 32 custom labels are allowed".into());
     }
@@ -1155,7 +1146,6 @@ pub fn check_advanced_config(
         }
     }
 
-    // Healthcheck
     if let Some(hc) = &advanced.healthcheck
         && !hc.disabled
     {
@@ -1215,7 +1205,6 @@ pub fn check_advanced_config(
         }
     }
 
-    // Command & extra_args
     if let Some(cmd) = &advanced.command {
         if cmd.is_empty() || cmd.len() > 32 {
             return Err("custom command must have 1 to 32 arguments".into());
@@ -1267,52 +1256,20 @@ mod tests {
     }
 
     #[test]
-    fn placeholder_names() {
-        assert_eq!(
-            placeholders("{{time_zone}}x{{secret:db}}").unwrap(),
-            ["time_zone", "secret:db"]
-        );
-        assert!(placeholders("{{home}}").is_err());
-        assert!(placeholders("{{secret:../x}}").is_err());
-        assert!(placeholders("{{time_zone").is_err());
-    }
-
-    #[test]
-    fn web_port_cannot_replace_a_lan_mapping() {
-        let app = crate::parse(include_str!("../tests/apps/gitea.toml")).unwrap();
-        let error = check_install_overrides(&app, Some(2222), &[], &BTreeMap::new(), None, 65536)
-            .unwrap_err();
-        assert!(error.contains("Git over SSH"));
-    }
-
-    #[test]
-    fn install_overrides_validation() {
+    fn install_overrides_cannot_replace_existing_ports() {
         let app = crate::parse(include_str!("../tests/apps/immich.toml")).unwrap();
         let good_env = BTreeMap::from([
             ("IMMICH_LOG_LEVEL".to_owned(), "log".to_owned()),
             ("TZ".to_owned(), "Europe/Dublin".to_owned()),
         ]);
-        assert!(
-            check_install_overrides(&app, Some(2285), &[8096], &good_env, Some(4096), 16384)
-                .is_ok()
-        );
+        assert!(check_install_overrides(&app, Some(2285), &[8096], &good_env, Some(4096), 16384).is_ok());
 
-        // Privileged or conflicting port rejected
-        assert!(
-            check_install_overrides(&app, Some(80), &[], &BTreeMap::new(), None, 16384).is_err()
-        );
+        assert!(check_install_overrides(&app, Some(80), &[], &BTreeMap::new(), None, 16384).is_err());
         for port in [5353, 8443] {
-            assert!(
-                check_install_overrides(&app, Some(port), &[], &BTreeMap::new(), None, 16384)
-                    .is_err()
-            );
+            assert!(check_install_overrides(&app, Some(port), &[], &BTreeMap::new(), None, 16384).is_err());
         }
-        assert!(
-            check_install_overrides(&app, Some(8096), &[8096], &BTreeMap::new(), None, 16384)
-                .is_err()
-        );
+        assert!(check_install_overrides(&app, Some(8096), &[8096], &BTreeMap::new(), None, 16384).is_err());
 
-        // Forbidden or template-managed secret env keys rejected
         let bad_ld = BTreeMap::from([("LD_PRELOAD".to_owned(), "/tmp/x.so".to_owned())]);
         assert!(check_install_overrides(&app, None, &[], &bad_ld, None, 16384).is_err());
         let bad_secret = BTreeMap::from([("DB_PASSWORD".to_owned(), "override".to_owned())]);
@@ -1320,13 +1277,13 @@ mod tests {
         let bad_newline = BTreeMap::from([("LOG_LEVEL".to_owned(), "info\nBAD=1".to_owned())]);
         assert!(check_install_overrides(&app, None, &[], &bad_newline, None, 16384).is_err());
 
-        // Out-of-bounds memory cap rejected
-        assert!(
-            check_install_overrides(&app, None, &[], &BTreeMap::new(), Some(16), 16384).is_err()
-        );
-        assert!(
-            check_install_overrides(&app, None, &[], &BTreeMap::new(), Some(65536), 16384).is_err()
-        );
+        assert!(check_install_overrides(&app, None, &[], &BTreeMap::new(), Some(16), 16384).is_err());
+        assert!(check_install_overrides(&app, None, &[], &BTreeMap::new(), Some(65536), 16384).is_err());
+        {
+            let app = crate::parse(include_str!("../tests/apps/gitea.toml")).unwrap();
+            let error = check_install_overrides(&app, Some(2222), &[], &BTreeMap::new(), None, 65536).unwrap_err();
+            assert!(error.contains("Git over SSH"));
+        }
     }
 
     #[test]
@@ -1334,19 +1291,13 @@ mod tests {
         let mut app = crate::parse(include_str!("../tests/apps/gluetun.toml")).unwrap();
         assert!(check(&app).is_empty());
 
-        // Combining vpn_tunnel with host networking is rejected.
         app.network.host = Some(crate::schema::HostNetwork {
             service: "server".into(),
             reason: "Host networking should never be allowed alongside vpn_tunnel".into(),
         });
-        assert!(
-            check(&app)
-                .iter()
-                .any(|p| p.contains("vpn_tunnel cannot be combined with host"))
-        );
+        assert!(check(&app).iter().any(|p| p.contains("vpn_tunnel cannot be combined with host")));
         app.network.host = None;
 
-        // Without vpn_tunnel declared, NET_ADMIN and /dev/net/tun are rejected in rendered compose.
         let install = crate::render::Install {
             project: "enzim-gluetun".into(),
             time_zone: "UTC".into(),
@@ -1364,24 +1315,21 @@ mod tests {
     }
 
     #[test]
-    fn command_placeholders_are_checked_by_policy() {
+    fn command_and_healthcheck_placeholders_are_validated_and_escaped() {
         let mut app = crate::parse(include_str!("../tests/apps/kopia.toml")).unwrap();
-        app.services
-            .get_mut("server")
-            .unwrap()
-            .command
-            .as_mut()
-            .unwrap()
-            .push("--bad={{unknown_var}}".into());
-        assert!(
-            check(&app)
-                .iter()
-                .any(|p| p.contains("command:") && p.contains("unknown_var"))
-        );
+        app.services.get_mut("server").unwrap().command.as_mut().unwrap().push("--bad={{unknown_var}}".into());
+        assert!(check(&app).iter().any(|p| p.contains("command:") && p.contains("unknown_var")));
+        {
+            assert_eq!(placeholders("{{time_zone}}x{{secret:db}}").unwrap(), ["time_zone", "secret:db"]);
+            assert!(placeholders("{{home}}").is_err());
+            assert!(placeholders("{{secret:../x}}").is_err());
+            assert!(placeholders("{{time_zone").is_err());
+        }
+        healthcheck_test_escapes_dollar_interpolation();
     }
 
     #[test]
-    fn advanced_config_policy_enforces_security_boundaries() {
+    fn advanced_options_must_pass_policy_before_and_after_rendering() {
         use crate::overrides::{
             ExtraMount, HealthcheckOverride, MountSourceKind, PortBind, PortMapping, RestartPolicy,
         };
@@ -1390,7 +1338,6 @@ mod tests {
         let app = crate::parse(include_str!("../tests/apps/radarr.toml")).unwrap();
         let vpn_apps = vec!["gluetun".to_owned()];
 
-        // Valid full advanced config passes.
         let good = AdvancedConfig {
             env: BTreeMap::from([("UMASK".into(), "002".into())]),
             web_port: Some(7879),
@@ -1423,12 +1370,7 @@ mod tests {
             labels: BTreeMap::from([("com.example.team".into(), "media".into())]),
             healthcheck: Some(HealthcheckOverride {
                 disabled: false,
-                test: Some(vec![
-                    "CMD".into(),
-                    "curl".into(),
-                    "-f".into(),
-                    "http://127.0.0.1:7878/ping".into(),
-                ]),
+                test: Some(vec!["CMD".into(), "curl".into(), "-f".into(), "http://127.0.0.1:7878/ping".into()]),
                 interval_seconds: Some(30),
                 timeout_seconds: Some(5),
                 retries: Some(3),
@@ -1440,15 +1382,10 @@ mod tests {
         };
         assert!(check_advanced_config(&app, &good, &[8080], 16384, &vpn_apps).is_ok());
 
-        // Host networking refused when app doesn't declare it.
-        let bad = AdvancedConfig {
-            network_mode: Some(NetworkModeOverride::Host),
-            ..Default::default()
-        };
+        let bad = AdvancedConfig { network_mode: Some(NetworkModeOverride::Host), ..Default::default() };
         let err = check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).unwrap_err();
         assert!(err.contains("host networking is not permitted"), "{err}");
 
-        // VPN container requires installed vpn app and forbids direct ports.
         let mut bad = AdvancedConfig {
             network_mode: Some(NetworkModeOverride::VpnContainer),
             vpn_app: Some("missing-vpn".into()),
@@ -1461,42 +1398,19 @@ mod tests {
         bad.web_port = Some(7878);
         assert!(check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).is_err());
 
-        // Root UID/GID refused.
-        let bad = AdvancedConfig {
-            uid: Some(0),
-            ..Default::default()
-        };
+        let bad = AdvancedConfig { uid: Some(0), ..Default::default() };
         let err = check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).unwrap_err();
         assert!(err.contains("non-root"), "{err}");
 
-        // Disallowed capability (SYS_ADMIN) refused with explanation.
-        let bad = AdvancedConfig {
-            extra_capabilities: vec!["SYS_ADMIN".into()],
-            ..Default::default()
-        };
+        let bad = AdvancedConfig { extra_capabilities: vec!["SYS_ADMIN".into()], ..Default::default() };
         let err = check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).unwrap_err();
-        assert!(
-            err.contains("SYS_ADMIN") && err.contains("allowed:"),
-            "{err}"
-        );
+        assert!(err.contains("SYS_ADMIN") && err.contains("allowed:"), "{err}");
 
-        // Disallowed host device and compose interpolation in /dev/dri/<rest> refused.
-        for dev in [
-            "/dev/sda",
-            "/dev/dri/$HOST_VAR",
-            "/dev/dri/${VAR:-renderD128}",
-        ] {
-            let bad = AdvancedConfig {
-                extra_devices: vec![dev.into()],
-                ..Default::default()
-            };
-            assert!(
-                check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).is_err(),
-                "{dev}"
-            );
+        for dev in ["/dev/sda", "/dev/dri/$HOST_VAR", "/dev/dri/${VAR:-renderD128}"] {
+            let bad = AdvancedConfig { extra_devices: vec![dev.into()], ..Default::default() };
+            assert!(check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).is_err(), "{dev}");
         }
 
-        // Protected container mount target refused.
         let bad = AdvancedConfig {
             extra_mounts: vec![ExtraMount {
                 source_kind: MountSourceKind::Share,
@@ -1509,29 +1423,19 @@ mod tests {
         };
         assert!(check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).is_err());
 
-        // Reserved label prefix refused.
         let bad = AdvancedConfig {
             labels: BTreeMap::from([("dev.enzim.server.app".into(), "spoof".into())]),
             ..Default::default()
         };
         assert!(check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).is_err());
 
-        // Unqualified image refused.
-        let bad = AdvancedConfig {
-            image: Some("radarr:latest".into()),
-            ..Default::default()
-        };
+        let bad = AdvancedConfig { image: Some("radarr:latest".into()), ..Default::default() };
         assert!(check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).is_err());
 
-        // Cross-repository image swap (e.g. alpine) refused.
-        let bad = AdvancedConfig {
-            image: Some("docker.io/library/alpine:3.20".into()),
-            ..Default::default()
-        };
+        let bad = AdvancedConfig { image: Some("docker.io/library/alpine:3.20".into()), ..Default::default() };
         let err = check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).unwrap_err();
         assert!(err.contains("verified repository"), "{err}");
 
-        // Compose interpolation escape `${A:-..}` in subpath and target refused.
         let bad = AdvancedConfig {
             extra_mounts: vec![ExtraMount {
                 source_kind: MountSourceKind::Share,
@@ -1556,7 +1460,6 @@ mod tests {
         };
         assert!(check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).is_err());
 
-        // web_port colliding with advanced.ports refused.
         let bad = AdvancedConfig {
             web_port: Some(8085),
             ports: vec![PortMapping {
@@ -1568,15 +1471,14 @@ mod tests {
             ..Default::default()
         };
         assert!(check_advanced_config(&app, &bad, &[], 16384, &vpn_apps).is_err());
+        rendered_gate_blocks_root_user_trailing_parent_dir_and_bad_deploy();
     }
 
-    #[test]
     fn rendered_gate_blocks_root_user_trailing_parent_dir_and_bad_deploy() {
         let app = crate::parse(include_str!("../tests/apps/radarr.toml")).unwrap();
         let allowed = vec!["/srv/pools/tank/movies".to_owned()];
         let adv = AdvancedConfig::default();
 
-        // Trailing `/..` volume source rejected
         let compose = serde_json::json!({
             "services": {
                 "server": {
@@ -1595,26 +1497,11 @@ mod tests {
             }
         });
         let problems = check_rendered_with_overrides(&app, &compose, &allowed, &adv, None);
-        assert!(
-            problems.iter().any(|p| p.contains("root user")),
-            "{problems:?}"
-        );
-        assert!(
-            problems
-                .iter()
-                .any(|p| p.contains("volume /srv/pools/tank/movies/..")),
-            "{problems:?}"
-        );
-        assert!(
-            problems.iter().any(|p| p.contains("port 80")),
-            "{problems:?}"
-        );
-        assert!(
-            problems.iter().any(|p| p.contains("deploy")),
-            "{problems:?}"
-        );
+        assert!(problems.iter().any(|p| p.contains("root user")), "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("volume /srv/pools/tank/movies/..")), "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("port 80")), "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("deploy")), "{problems:?}");
 
-        // Numeric zero forms ("00", "+0") and unescaped $ in rendered device are rejected.
         for root_spec in ["00:1000", "+0:1000", "1000:+0"] {
             assert!(is_root_user(root_spec), "{root_spec}");
         }
@@ -1628,16 +1515,9 @@ mod tests {
                 }
             }
         });
-        let dev_adv = AdvancedConfig {
-            extra_devices: vec!["/dev/dri/$HOST_VAR".into()],
-            ..Default::default()
-        };
-        let dev_problems =
-            check_rendered_with_overrides(&app, &dev_compose, &allowed, &dev_adv, None);
-        assert!(
-            dev_problems.iter().any(|p| p.contains("device")),
-            "{dev_problems:?}"
-        );
+        let dev_adv = AdvancedConfig { extra_devices: vec!["/dev/dri/$HOST_VAR".into()], ..Default::default() };
+        let dev_problems = check_rendered_with_overrides(&app, &dev_compose, &allowed, &dev_adv, None);
+        assert!(dev_problems.iter().any(|p| p.contains("device")), "{dev_problems:?}");
     }
 
     #[test]
@@ -1671,14 +1551,10 @@ mod tests {
         let env_d = diff.iter().find(|d| d.field == "env").expect("env diff");
         assert!(!env_d.from.contains("secret-1") && !env_d.to.contains("secret-2"));
         assert!(env_d.to.contains("API_KEY"));
-        let hc_d = diff
-            .iter()
-            .find(|d| d.field == "healthcheck")
-            .expect("hc diff");
+        let hc_d = diff.iter().find(|d| d.field == "healthcheck").expect("hc diff");
         assert!(hc_d.from.contains("interval=30s") && hc_d.to.contains("interval=15s"));
     }
 
-    #[test]
     fn healthcheck_test_escapes_dollar_interpolation() {
         use crate::overrides::HealthcheckOverride;
         let app = crate::parse(include_str!("../tests/apps/radarr.toml")).unwrap();
@@ -1705,9 +1581,6 @@ mod tests {
             ..Default::default()
         };
         let compose = crate::render::render(&app, &install).unwrap();
-        assert_eq!(
-            compose["services"]["server"]["healthcheck"]["test"][1],
-            "echo $$SECRET_ENV"
-        );
+        assert_eq!(compose["services"]["server"]["healthcheck"]["test"][1], "echo $$SECRET_ENV");
     }
 }

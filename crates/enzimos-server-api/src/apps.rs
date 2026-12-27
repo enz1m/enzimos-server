@@ -178,8 +178,7 @@ async fn logs(
     ))
 }
 
-/// `GET /api/v1/apps/{id}/screenshots/{index}`: one of the catalogue's
-/// screenshots of the app.
+/// `GET /api/v1/apps/{id}/screenshots/{index}`: one of the catalogue's screenshots of the app.
 async fn screenshot(
     State(state): State<AppState>,
     _admin: Admin,
@@ -415,19 +414,9 @@ mod tests {
     impl SystemClient for StubSystem {
         fn call<'a>(&'a self, call: Call) -> QueryFuture<'a> {
             let result = match call {
-                Call::Query { name, .. } if name == "apps" => {
-                    Ok(serde_json::to_value(&self.overview).unwrap())
-                }
-                Call::Plan {
-                    id,
-                    operation,
-                    params,
-                    ..
-                } if operation == "app-update" => {
-                    self.planned
-                        .lock()
-                        .unwrap()
-                        .push(params["id"].as_str().unwrap().to_owned());
+                Call::Query { name, .. } if name == "apps" => Ok(serde_json::to_value(&self.overview).unwrap()),
+                Call::Plan { id, operation, params, .. } if operation == "app-update" => {
+                    self.planned.lock().unwrap().push(params["id"].as_str().unwrap().to_owned());
                     Ok(json!({ "id": id, "planSha256": "abc123" }))
                 }
                 Call::Submit { .. } => Ok(json!({ "ok": true })),
@@ -481,44 +470,17 @@ mod tests {
             catalogue_old_days: None,
             newer_apps: vec![],
             installed: vec![
-                sample_app(
-                    "off-app",
-                    AppUpdatePolicy::Off,
-                    Some("2.0.0"),
-                    vec![],
-                    false,
-                ),
-                sample_app(
-                    "notify-app",
-                    AppUpdatePolicy::Notify,
-                    Some("2.0.0"),
-                    vec![],
-                    false,
-                ),
+                sample_app("off-app", AppUpdatePolicy::Off, Some("2.0.0"), vec![], false),
+                sample_app("notify-app", AppUpdatePolicy::Notify, Some("2.0.0"), vec![], false),
                 sample_app(
                     "guarded-app",
                     AppUpdatePolicy::Auto,
                     Some("2.0.0"),
-                    vec![AppExpansion {
-                        kind: "gpu".into(),
-                        value: "optional".into(),
-                    }],
+                    vec![AppExpansion { kind: "gpu".into(), value: "optional".into() }],
                     false,
                 ),
-                sample_app(
-                    "migration-app",
-                    AppUpdatePolicy::Auto,
-                    Some("2.0.0"),
-                    vec![],
-                    true,
-                ),
-                sample_app(
-                    "auto-app",
-                    AppUpdatePolicy::Auto,
-                    Some("2.0.0"),
-                    vec![],
-                    false,
-                ),
+                sample_app("migration-app", AppUpdatePolicy::Auto, Some("2.0.0"), vec![], true),
+                sample_app("auto-app", AppUpdatePolicy::Auto, Some("2.0.0"), vec![], false),
             ],
             smart_folders: vec![],
             plain_web_ports: false,
@@ -526,40 +488,16 @@ mod tests {
         let planned = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let state = AppState::for_tests(None)
             .0
-            .with_system(std::sync::Arc::new(StubSystem {
-                overview,
-                planned: planned.clone(),
-            }));
+            .with_system(std::sync::Arc::new(StubSystem { overview, planned: planned.clone() }));
         run_scheduled_updates(&state).await;
 
         assert_eq!(*planned.lock().unwrap(), vec!["auto-app".to_owned()]);
-        let notifications = state
-            .store
-            .run(|db| store::notifications(db, 20))
-            .await
-            .unwrap();
-        assert!(
-            notifications
-                .iter()
-                .any(|n| n.title == "Update available for NOTIFY-APP")
-        );
+        let notifications = state.store.run(|db| store::notifications(db, 20)).await.unwrap();
+        assert!(notifications.iter().any(|n| n.title == "Update available for NOTIFY-APP"));
         assert!(!notifications.iter().any(|n| n.title.contains("OFF-APP")));
-        assert!(
-            crate::inbox::active(&state, "app-update:guarded-app")
-                .await
-                .unwrap()
-        );
-        assert!(
-            crate::inbox::active(&state, "app-update:migration-app")
-                .await
-                .unwrap()
-        );
-        assert!(
-            !crate::inbox::active(&state, "app-update:auto-app")
-                .await
-                .unwrap()
-        );
-        // Scheduler skips tick when time-zone cannot be read (no silent UTC fallback).
+        assert!(crate::inbox::active(&state, "app-update:guarded-app").await.unwrap());
+        assert!(crate::inbox::active(&state, "app-update:migration-app").await.unwrap());
+        assert!(!crate::inbox::active(&state, "app-update:auto-app").await.unwrap());
         assert!(local_date_hour(&state).await.is_none());
     }
 }

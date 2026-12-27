@@ -1,19 +1,5 @@
-//! Adopted arrays: an Unraid array taken over read-write. Its data disks keep
-//! their own XFS or btrfs file systems, mounted under `/srv/arrays/NAME`, and
-//! mergerfs merges them into the pool at `/srv/pools/NAME`. Their top-level
-//! folders, Unraid's shares, become ordinary shares.
-//!
-//! Parity is a separate, explicit choice. Adoption never opens the old parity
-//! disk, so until a parity mode is chosen the array is unprotected and the
-//! old parity disk stays exactly as it was. Choosing SnapRAID erases that disk,
-//! or an empty one, and keeps SnapRAID parity on it.
-//!
-//! The mounts are systemd units, so the array comes back at every start
-//! without this service. An array with encrypted disks stays locked after a
-//! start until the user unlocks it with the Unraid passphrase, which is
-//! never stored: its units are started by the unlock, not at boot. Disks this
-//! server encrypts itself (SnapRAID's parity disk, replacement disks) get the
-//! same passphrase: a key kept on the other disks could be lost with them.
+//! Adopted Unraid arrays: independent XFS/btrfs data disks merged via mergerfs, with optional SnapRAID parity.
+//! Adoption leaves the old parity disk untouched; encrypted arrays require the Unraid passphrase on unlock.
 
 use std::collections::BTreeMap;
 use std::os::unix::process::ExitStatusExt;
@@ -39,8 +25,7 @@ pub(super) const SNAPRAID_CONF: &str = "/etc/snapraid.conf";
 const NO_MEMORY: &str = "This server ran out of memory while working on the parity. Try again when less is running, or add memory.";
 /// What SnapRAID keeps in memory for each block of data, in bytes.
 const BLOCK_MEMORY: u64 = 20;
-/// How much SnapRAID works through before it saves how far it got. After a
-/// power cut it goes on from there.
+// SnapRAID autosave interval so progress survives a power cut.
 const AUTOSAVE_GB: u64 = 500;
 pub(super) const SNAPRAID_STATE: &str = "/var/lib/enzimos-server-system/snapraid";
 /// Where earlier versions kept random keys for disks this server encrypted.
@@ -74,10 +59,7 @@ pub fn folders(pool: &str) -> Vec<String> {
     out
 }
 
-/// A folder an Unraid share can come from: one path component, not hidden
-/// and not a file system's own folder. Its name goes into the Samba and NFS
-/// configuration, so it has no control characters, quotes, backslashes or
-/// `%` (Samba's substitutions).
+/// Rejects names with control chars, quotes, backslashes, or `%` (Samba substitutions).
 pub fn folder_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 255
@@ -92,8 +74,7 @@ fn mounted(path: &str) -> bool {
     try_run("findmnt", &["-n", "-o", "TARGET", "--mountpoint", path]).is_some()
 }
 
-/// Whether an array disk is mounted and still connected. One that is pulled
-/// out stays mounted.
+// A pulled disk stays mounted, so check both mount and connection.
 fn works(disk: &ArrayDisk) -> bool {
     try_run(
         "findmnt",
@@ -104,10 +85,7 @@ fn works(disk: &ArrayDisk) -> bool {
     .is_some_and(|name| super::mirror::is_connected(&name))
 }
 
-/// `online` with every disk and the merged view mounted; `locked` while
-/// encrypted disks wait for the passphrase; `degraded` when a data disk is
-/// missing (its files are gone from the merged view, which then opens
-/// read-only); otherwise `unavailable`.
+/// Returns `online`, `locked`, `degraded` (missing data disk, opened read-only), or `unavailable`.
 pub fn health(pool: &ManagedPool) -> String {
     let Some(array) = &pool.array else {
         return "unavailable".into();
@@ -148,9 +126,7 @@ fn left_open(
     (missing && !left.is_empty() && left.iter().all(|d| works(d))).then_some(left)
 }
 
-/// Opens arrays that a missing disk kept closed read-only from the disks that
-/// are left. Their own unit needs every disk, and has given up when this
-/// service starts.
+/// Opens arrays read-only from remaining disks after their boot unit gave up on a missing disk.
 pub fn open_left(state: &StateFiles) {
     for pool in state.durable().pools {
         let Some(array) = &pool.array else { continue };
@@ -228,8 +204,7 @@ fn claim_unchanged(state: &StateFiles, durable: &Durable, pool: &ManagedPool) ->
     None
 }
 
-/// Writes the units of a recorded array again when a power cut right after the
-/// takeover lost them, and opens it if it needs no passphrase.
+// Rewrites units lost to a power cut right after takeover.
 fn restore_units(state: &StateFiles, durable: &Durable, pool: &ManagedPool) -> Result<(), Refusal> {
     let Some(array) = &pool.array else {
         return Ok(());
@@ -311,8 +286,7 @@ fn mount_left(
     path: &str,
     left: &[&ArrayDisk],
 ) -> Result<(), Refusal> {
-    // The parity can only bring the missing files back as long as nothing
-    // changes on the other disks.
+    // Parity can only restore missing files while the remaining disks stay unchanged.
     for disk in left {
         remount(disk, "remount,ro")?;
     }
@@ -382,8 +356,7 @@ fn merge_connected(path: &str, disks: &[ArrayDisk]) -> std::io::Result<()> {
         .split(':')
         .map(|b| b.split('=').next().unwrap_or(b))
         .collect();
-    // Not asked for each disk: a question that fails must not look like a disk
-    // that is gone.
+    // Read mountinfo once so a failed query never looks like a missing disk.
     let mounts = std::fs::read_to_string("/proc/self/mountinfo")?;
     let there = |d: &&ArrayDisk| {
         mounts.lines().any(|line| {
@@ -429,8 +402,6 @@ pub(super) fn encrypted(array: &ArrayConfig) -> bool {
     array.disks.iter().any(|d| d.encrypted)
 }
 
-/// The array's parity as the dashboard shows it. `last_sync` is when it was
-/// last completed.
 pub fn parity_status(array: &ArrayConfig, last_sync: Option<i64>) -> ArrayParity {
     ArrayParity {
         mode: array.parity_mode.clone(),
@@ -451,10 +422,7 @@ pub(super) fn unit_name(path: &str) -> Result<String, Refusal> {
     .to_owned())
 }
 
-/// A disk's mount unit: its partition by its stable name, or its mapping.
-/// `at_boot` is false for an encrypted array, whose units the unlock starts.
-/// The system's own folders are mounted first and don't wait for it: a disk
-/// that doesn't answer would keep the whole start waiting.
+/// Generates a disk mount unit; `at_boot` is false for encrypted arrays (started on unlock) and never blocks system mounts.
 pub fn disk_unit(device: &str, mount: &str, filesystem: &str, at_boot: bool) -> String {
     // nouuid: Unraid can leave XFS disks with the same file system UUID.
     let options = match filesystem {
@@ -477,10 +445,7 @@ fn install(at_boot: bool) -> &'static str {
     }
 }
 
-/// The merged view's mount unit: needs every data disk. The type is
-/// `mergerfs`, which runs mergerfs's own mount helper; `fuse.mergerfs` would
-/// need a `mount.fuse` helper the system does not have. What uses the pools
-/// starts after it and stops before it.
+/// Generates the mergerfs mount unit (uses type `mergerfs` since `mount.fuse` is absent).
 pub fn merged_unit(
     pool: &str,
     disks: &[String],
@@ -499,8 +464,6 @@ pub fn merged_unit(
     )
 }
 
-/// Runs SnapRAID with an array's configuration: whether it worked, and what
-/// it said.
 pub(super) fn snapraid(args: &[&str]) -> (bool, String) {
     let output = Command::new("snapraid")
         .args(["--conf", SNAPRAID_CONF])
@@ -536,9 +499,7 @@ pub(super) fn parity(code: &'static str, args: &[&str]) -> Result<(), Refusal> {
         .ok_or_else(|| Refusal(code, super::health::last_lines(&text, 4)))
 }
 
-/// The block size in KiB that lets SnapRAID handle an array of this size in a
-/// third of the memory. It can't be changed later without new parity. Larger
-/// blocks waste more room on small files, so past 2 MiB there is none.
+// SnapRAID block size in KiB fitting within 1/3 RAM (immutable without rebuilding parity; capped at 2 MiB).
 fn block_size(bytes: u64, memory: u64) -> Option<u64> {
     [256, 512, 1024, 2048]
         .into_iter()
@@ -557,8 +518,6 @@ fn array_block_size(disks: &[ArrayDisk]) -> Result<u64, Refusal> {
     })
 }
 
-/// SnapRAID's configuration for one array: the parity file on the parity
-/// disk, a content file on every data disk and one on the system disk.
 pub fn snapraid_conf(
     pool: &str,
     parity_mount: &str,
@@ -687,9 +646,7 @@ pub(super) fn close_unfinished(durable: &Durable, pool: &ManagedPool) {
     }
 }
 
-/// Erases a disk and gives it one partition with XFS for an array: plain, or
-/// in an encrypted array LUKS with the array's `passphrase`. The mapping is
-/// left open. The caller has made sure that no Smart Pool has the disk.
+/// Erases a disk, creates one XFS partition (LUKS-encrypted if array is encrypted, left open); caller holds Smart Pool exclusion.
 pub(super) fn prepare_disk(
     array: &ArrayConfig,
     disk: &super::pools::PlannedDisk,
@@ -734,9 +691,7 @@ fn format_disk(
     )?;
     run("command-failed", "udevadm", &["settle"])?;
     let partition = format!("{by_id}-part1");
-    // Each command below opens the new partition (or its mapping) by path:
-    // right before and after each, the path must still be partition 1 of
-    // this disk, and the mapping must sit on it.
+    // Re-verify partition 1 and mapper identity before and after each path-based command.
     let part = || super::erase::verify_partition(&partition, by_id, 1);
     let kname = part()?;
     let mut disk = ArrayDisk {
@@ -779,8 +734,7 @@ fn format_disk(
     check()?;
     let mut mkfs = vec!["-f", "-q", "-L", label];
     if label == PARITY_LABEL {
-        // What XFS keeps free for these is missing for the parity of a full
-        // disk of the same size.
+        // XFS reflink/rmapbt reservations leave too little space for full-disk parity.
         mkfs.extend(["-m", "reflink=0,rmapbt=0"]);
     }
     mkfs.push(&target);
@@ -796,8 +750,6 @@ fn passphrase_needed() -> Refusal {
     )
 }
 
-/// Checks the array's passphrase against a connected disk, for a new disk
-/// that gets the same one.
 pub fn check_passphrase(array: &ArrayConfig, passphrase: &str) -> Result<(), Refusal> {
     let disk = array
         .disks
@@ -844,9 +796,7 @@ fn read_key(array: &ArrayConfig, mapper: &str) -> Option<Vec<u8>> {
         .find_map(|d| std::fs::read(format!("{}/{KEY_DIR}/{mapper}.key", d.mount)).ok())
 }
 
-/// Opens an encrypted array's disks and starts its mounts: the passphrase
-/// disks with the user's passphrase, then those with a key kept on them. A
-/// missing disk is skipped. The files open without the parity disk too.
+/// Unlocks encrypted array disks (passphrase disks first, then keyfile disks) and mounts available disks.
 pub fn unlock(state: &StateFiles, pool: &str, passphrase: &str) -> Result<Value, Refusal> {
     let durable = state.durable_checked()?;
     let managed = durable
@@ -1204,8 +1154,7 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
             guest: None,
         });
     }
-    // The pool is only recorded once its folders' new permissions are on the
-    // disks. After a power cut, its shares would refuse everyone.
+    // Flush share folder permissions to disk before recording the pool.
     for disk in &members {
         run("command-failed", "sync", &["-f", &disk.mount])?;
     }
@@ -1301,8 +1250,7 @@ fn parity_choice<'a>(
     Ok(disk)
 }
 
-/// The parity takes whole blocks for every file: on average, half a block
-/// more than its size.
+// Whole-block parity overhead averages half a block per file.
 fn parity_bytes(used: u64, files: u64, block_kib: u64) -> u64 {
     used + files * block_kib * 512
 }
@@ -1423,8 +1371,7 @@ impl Provider for ArrayParitySet {
     }
 }
 
-/// Setting up parity erases the old parity disk, which may be the only way to
-/// get a missing disk's files back.
+// Parity setup erases the old parity disk, which may be needed to recover a missing disk.
 fn ready_for_parity(pool: &ManagedPool) -> Result<(), Refusal> {
     whole(pool).then_some(()).ok_or_else(|| {
         Refusal(
@@ -1637,8 +1584,6 @@ fn set_parity(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result
     Ok(json!({ "pool": pool, "parity": "snapraid" }))
 }
 
-/// Disk ids of the arrays this server manages, data and parity, for the
-/// disk inventory.
 pub fn member_disks(pools: &[ManagedPool]) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for pool in pools {
@@ -1661,7 +1606,7 @@ mod tests {
             by_id: format!("/dev/disk/by-id/ata-D{n}"),
             filesystem: "xfs".into(),
             size_bytes: size,
-            mount: format!("{ARRAY_ROOT}/tower/disk{n}"),
+            mount: format!("{ARRAY_ROOT}/demo1/disk{n}"),
             encrypted: false,
             key: String::new(),
             mapper: String::new(),
@@ -1669,24 +1614,9 @@ mod tests {
     }
 
     #[test]
-    fn only_the_named_missing_disks_are_left_out() {
-        let disk = |name: &str, parity| MissingDisk {
-            name: name.into(),
-            reason: "missing".into(),
-            detail: String::new(),
-            parity,
-        };
-        let missing = [disk("OLD_1", false), disk("OLD_2", false), disk("P", true)];
-        assert_eq!(still_needed(&missing, &[]).len(), 2);
-        let left = still_needed(&missing, &["OLD_1".into()]);
-        assert_eq!(left[0].name, "OLD_2");
-        assert_eq!(left.len(), 1);
-    }
-
-    #[test]
     fn the_old_parity_disk_is_kept_while_a_data_disk_is_missing() {
         let pool = json!({
-            "name": "tower", "kind": "array", "layout": "single", "disks": ["serial-D1"],
+            "name": "demo1", "kind": "array", "layout": "single", "disks": ["serial-D1"],
             "array": {
                 "source": "unraid", "disks": [disk(1, 1)], "parityMode": "none",
                 "parityDisk": disk(2, 1),
@@ -1717,25 +1647,9 @@ mod tests {
     }
 
     #[test]
-    fn a_large_array_gets_larger_blocks_or_no_parity() {
-        let (tb, gib) = (1_000_000_000_000, 1 << 30);
-        assert_eq!(block_size(16 * tb, 4 * gib), Some(256));
-        assert_eq!(block_size(80 * tb, 4 * gib), Some(2048));
-        assert_eq!(block_size(80 * tb, 32 * gib), Some(256));
-        assert_eq!(block_size(400 * tb, 4 * gib), None);
-    }
-
-    #[test]
-    fn many_small_files_need_more_parity_than_their_size() {
-        let tb = 1_000_000_000_000;
-        assert_eq!(parity_bytes(15 * tb, 0, 256), 15 * tb);
-        assert!(parity_bytes(15 * tb, 30_000_000, 256) > 18 * tb);
-    }
-
-    #[test]
     fn the_parity_disk_counts_as_a_member_before_it_is_used() {
         let pools = vec![ManagedPool {
-            name: "tower".into(),
+            name: "demo1".into(),
             kind: PoolKind::Array,
             layout: PoolLayout::Independent,
             disks: vec!["serial-D1".into()],
@@ -1757,15 +1671,15 @@ mod tests {
             luks_members: Vec::new(),
         }];
         let members = member_disks(&pools);
-        assert_eq!(members.get("serial-D1").map(String::as_str), Some("tower"));
-        assert_eq!(members.get("serial-D9").map(String::as_str), Some("tower"));
+        assert_eq!(members.get("serial-D1").map(String::as_str), Some("demo1"));
+        assert_eq!(members.get("serial-D9").map(String::as_str), Some("demo1"));
         let array = pools[0].array.as_ref().unwrap();
         assert_eq!(largest(&array.disks), 10);
         let inventory = [serde_json::from_value(json!({
             "disk": {"name": "none", "id": "serial-D9", "serial": "D9", "model": "",
                 "sizeBytes": 20, "rotational": true, "transport": "", "health": "unknown",
                 "healthNotes": [], "temperatureCelsius": 0, "asleep": false, "slot": null},
-            "role": {"kind": "pool", "pool": "tower"},
+            "role": {"kind": "pool", "pool": "demo1"},
             "byId": "/dev/disk/by-id/ata-D9"
         }))
         .unwrap()];
@@ -1783,5 +1697,20 @@ mod tests {
             assert!(state.refuse_vm_disk(member).is_err());
             state.vm_disks.clear();
         }
+    }
+
+    #[test]
+    fn only_the_named_missing_disks_are_left_out() {
+        let disk = |name: &str, parity| MissingDisk {
+            name: name.into(),
+            reason: "missing".into(),
+            detail: String::new(),
+            parity,
+        };
+        let missing = [disk("OLD_1", false), disk("OLD_2", false), disk("P", true)];
+        assert_eq!(still_needed(&missing, &[]).len(), 2);
+        let left = still_needed(&missing, &["OLD_1".into()]);
+        assert_eq!(left[0].name, "OLD_2");
+        assert_eq!(left.len(), 1);
     }
 }

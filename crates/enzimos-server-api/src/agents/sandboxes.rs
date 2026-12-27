@@ -33,7 +33,6 @@ const CALLS_AT_ONCE: usize = 6;
 const CHANGES_A_MINUTE: u32 = 10;
 /// How long an answer waits for a command. Clients give up after a minute.
 const PATIENCE: u64 = 45;
-/// How often it is looked for agents whose time ran out.
 const CHECK: Duration = Duration::from_secs(15);
 const WHOM_TO_ASK: &str = "A person can change the limits in the dashboard, under Developer.";
 
@@ -56,7 +55,6 @@ trait Agents {
     fn write_file(&self, owner: &str, id: &str, path: &str, content: &[u8]) -> zbus::Result<()>;
 }
 
-/// What ends the sandboxes of an agent. It doesn't start the service.
 #[zbus::proxy(
     interface = "dev.enzim.Sandboxes1",
     default_service = "dev.enzim.Sandboxes1",
@@ -76,7 +74,6 @@ async fn service() -> Result<AgentsProxy<'static>> {
     proxy.map_err(|e| Error::internal(format_args!("sandboxes: {e}")))
 }
 
-/// The service's answer for an agent.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Owned {
@@ -278,9 +275,7 @@ async fn start_for(
     connected.map(drop)
 }
 
-/// Notes what an agent did, with the name it gave its sandbox.
 async fn note(state: &AppState, asker: &Asker, action: &str, did: &str, name: &str) {
-    // It may have been disconnected in between. The activity says that then.
     if let Ok(who) = holder(state, &asker.connection, ACCESS).await {
         let change = AgentChange {
             actor: who.account,
@@ -415,7 +410,6 @@ pub(super) async fn control(state: &AppState, asker: &Asker, said: &Said) -> Res
     whole(state, asker, work).await
 }
 
-/// How a job is, with what to do next.
 fn job_shown(job: &str) -> Result<Value> {
     let job: Job = read(job)?;
     let mut answer = json!({
@@ -449,7 +443,6 @@ pub(super) async fn run(asker: &Asker, said: &Said) -> Result<Value> {
         "folder": words(said, "folder"),
         "variables": said.get("variables").cloned().unwrap_or(json!({})),
         "limitSeconds": number(said, "limitSeconds").unwrap_or(0),
-        // Long enough to see that a server doesn't even start.
         "waitSeconds": if background { 1 } else { PATIENCE },
         "background": background,
     });
@@ -514,9 +507,8 @@ pub(super) fn ended() {
     ENDED.notify_one();
 }
 
-/// Stops the sandboxes of agents that are no longer connected or may no
-/// longer use them, and takes back the SSH keys of whoever may no longer
-/// administer the server. Never returns.
+/// Stops the sandboxes of agents that are no longer connected or may no longer use them, and
+/// takes back the SSH keys of whoever may no longer administer the server. Never returns.
 pub(crate) async fn follow(state: AppState) {
     loop {
         if let Err(e) = stop_left_over(&state).await {
@@ -544,7 +536,6 @@ async fn stop_left_over(state: &AppState) -> Result<()> {
     let mut owners: Vec<String> = all
         .into_iter()
         .filter(|s| {
-            // A stopped one may be started again by a person.
             !matches!(s.phase, SandboxPhase::Stopped | SandboxPhase::Damaged)
                 || s.keys.iter().any(|key| key.account.is_none())
         })

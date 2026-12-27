@@ -43,7 +43,6 @@ pub fn refresh(sharing: bool) -> Result<(), Refusal> {
         std::fs::write(ENV, format!("WSDD_PARAMS=-4 -i {dev}\n"))
             .map_err(|e| bad(e.to_string()))?;
     }
-    // It starts after Samba, which may be waiting for this service to stop.
     let verb = if links.is_empty() { "stop" } else { "restart" };
     run(
         "network-failed",
@@ -59,9 +58,7 @@ mod tests {
     fn both_ports_require_valid_ingress_and_source() {
         let rules = super::rules(&[("enp1s0".into(), "10.0.2.0/24".into())]);
         for port in ["tcp dport 5357", "udp dport 3702"] {
-            assert!(rules.contains(&format!(
-                "iifname \"enp1s0\" ip saddr 10.0.2.0/24 {port} accept"
-            )));
+            assert!(rules.contains(&format!("iifname \"enp1s0\" ip saddr 10.0.2.0/24 {port} accept")));
             assert!(rules.contains(&format!("{port} drop")));
         }
     }

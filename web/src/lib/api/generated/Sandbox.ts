@@ -13,15 +13,7 @@ problem: string | null,
 /**
  * The agent that made it, or `None` for a person.
  */
-owner: string | null, 
-/**
- * The name of that agent, while it is connected. The API adds it.
- */
-agent: string | null, cpus: number, memoryMib: number, diskGib: number, reach: SandboxReach, 
-/**
- * The version it was made with, which begins with its day.
- */
-image: string, idleMinutes: number, keepDays: number, createdAt: number, startedAt: number | null, 
+owner: string | null, agent: string | null, cpus: number, memoryMib: number, diskGib: number, reach: SandboxReach, image: string, idleMinutes: number, keepDays: number, createdAt: number, startedAt: number | null, 
 /**
  * When it is stopped, if nothing happens until then.
  */
@@ -31,11 +23,6 @@ stopsAt: number | null,
  */
 deletedAt: number | null, 
 /**
- * Whether the home's public address is still unknown, so that it has
- * no internet yet.
+ * Whether the home's public address is still unknown, so that it has no internet yet.
  */
-waitsForInternet: boolean, load: SandboxLoad | null, storageMib: number, 
-/**
- * What its SSH service identifies itself with.
- */
-hostKey: string, keys: Array<SandboxKey>, };
+waitsForInternet: boolean, load: SandboxLoad | null, storageMib: number, hostKey: string, keys: Array<SandboxKey>, };

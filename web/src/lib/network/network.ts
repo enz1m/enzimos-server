@@ -42,7 +42,6 @@ export type HardwareNetworkStatus = {
   wired: { name: string; enabled: boolean }[];
 };
 
-/** Effective exposure level for an installed web app. */
 export function appExposure(app: RemoteApp): AppExposureMode {
   if (app.public) return "public";
   if (app.netbird) return "netbird";
@@ -50,7 +49,6 @@ export function appExposure(app: RemoteApp): AppExposureMode {
   return "home";
 }
 
-/** Maps UI mode to the atomic `/api/v1/settings/app-access` exposure value. */
 export function exposureTarget(mode: AppExposureMode): BackendAppExposure {
   return mode === "tailscale" ? "tailnet" : mode;
 }
@@ -80,7 +78,6 @@ export function appExposureChanges(
   return changes;
 }
 
-/** Primary reachable URL for an app under its current exposure mode. */
 export function appAccessUrl(
   app: RemoteApp,
   domain: string | null | undefined,
@@ -100,7 +97,6 @@ export function isCustomControlUrl(url: string | null | undefined): boolean {
   return url.trim().replace(/\/+$/, "").toLowerCase() !== DEFAULT_TAILSCALE_CONTROL_URL;
 }
 
-/** Short host[:port] label for a configured control server URL. */
 export function controlServerHost(url: string | null | undefined): string {
   if (!url) return "login.tailscale.com";
   try {
@@ -146,7 +142,6 @@ export function describeNetworkRefusal(error: unknown, fallback: (e: unknown) =>
   return fallback(error);
 }
 
-/** Whole days until certificate expiration, or null when unknown. */
 export function certDaysRemaining(
   expires: number | null | undefined,
   nowSec: number = Math.floor(Date.now() / 1000),
@@ -169,7 +164,6 @@ const METHOD_LABELS: Record<string, string> = {
   http: "HTTP-01",
 };
 
-/** Compact summary for the Certificate & DDNS card and verdict tile. */
 export function certStatusSummary(
   cert: DashboardCertificate | null | undefined,
   say: Say,
@@ -229,7 +223,6 @@ export function certStatusSummary(
   };
 }
 
-/** First non-link-local IPv4 address of an interface, stripped of CIDR suffix if requested. */
 export function primaryIpv4(iface: NetInterface | null | undefined, withCidr = false): string {
   if (!iface) return "";
   const v4 = iface.addresses.find((a) => !a.includes(":")) ?? "";
@@ -320,7 +313,6 @@ export function reachabilityVerdict(
     remoteDetail = controlServerHost(access.netbird.controlUrl);
     remoteActive = true;
   } else if (vpnRunning && vpn) {
-    // Check running WireGuard before falling back to a waiting Tailscale login.
     remoteKind = "wireguard";
     remoteLabel = "WireGuard";
     remoteAddress = `${vpn.endpoint}:${vpn.port}`;
@@ -344,9 +336,8 @@ export function reachabilityVerdict(
     publicDetail = parts.join(" · ");
   }
 
-  // Only confirmed remote tunnels prove
-  // outside reachability; a DNS-issued HTTPS certificate alone cannot verify
-  // inbound router port forwarding.
+  // Only confirmed remote tunnels prove outside reachability; a DNS-issued HTTPS certificate
+  // alone cannot verify inbound router port forwarding.
   const tone = !connectedLocal ? "error" : remoteActive ? "success" : "warning";
   const title = !connectedLocal
     ? say("net-offline-title")
@@ -389,7 +380,6 @@ export type TrafficSeries = {
   hasHistory: boolean;
 };
 
-/** Extracts 24h RX/TX series from `/api/v1/history?window=24h` + live SSE stats. */
 export function trafficSeries(samples: TrafficSample[], liveStats: SystemStats | null | undefined): TrafficSeries {
   const rx: number[] = [];
   const tx: number[] = [];
@@ -414,7 +404,6 @@ export function trafficSeries(samples: TrafficSample[], liveStats: SystemStats |
   };
 }
 
-/** Converts a numeric series into SVG polyline and closed area path strings. */
 export function buildTrafficPath(
   values: number[],
   max: number,
@@ -474,7 +463,6 @@ export function applyStaticLeaseDefaults<T extends StaticPrefillTarget>(
   return next;
 }
 
-/** Returns true when a primary interface is set to Static IPv4 without a gateway. */
 export function missingPrimaryGateway(
   iface: { primary?: boolean } | null | undefined,
   form: Pick<StaticPrefillTarget, "v4" | "gateway">,

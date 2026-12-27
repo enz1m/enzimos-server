@@ -15,7 +15,6 @@ pub fn cpu_times(stat: &str) -> Option<(u64, u64)> {
     if values.len() < 4 {
         return None;
     }
-    // user nice system idle iowait irq softirq steal; guest time is already in user.
     let idle = values[3] + values.get(4).copied().unwrap_or(0);
     let total: u64 = values.iter().take(8).sum();
     Some((total - idle, total))
@@ -82,7 +81,6 @@ pub fn uptime(text: &str) -> u64 {
         .map_or(0, |s| s as u64)
 }
 
-/// Turns successive /proc readings into rates.
 #[derive(Default)]
 pub struct Sampler {
     previous_cpu: Option<(u64, u64)>,
@@ -90,7 +88,6 @@ pub struct Sampler {
     previous_at: Option<std::time::Instant>,
 }
 
-/// One set of /proc files.
 pub struct Reading {
     pub hostname: String,
     pub stat: String,

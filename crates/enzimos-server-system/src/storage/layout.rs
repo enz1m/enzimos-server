@@ -1,11 +1,5 @@
-//! Changing how a pool is built: a read cache, a special vdev, more disks,
-//! RAIDZ expansion, and deleting the pool.
-//!
-//! ZFS keeps three kinds of extra disks apart. A cache (L2ARC) only holds
-//! copies of data, so losing it loses nothing and one disk is enough. A
-//! special vdev holds the pool's metadata and small files: losing it loses
-//! the pool, so it is only added as a mirror. Data vdevs add space and match
-//! the pool's redundancy.
+//! Pool topology changes (cache, special mirror vdev, expansion) and destruction.
+//! Losing a special vdev loses the pool, so it is only added as a mirror.
 
 use enzimos_server_protocol::{PoolKind, PoolLayout, PoolVdev, StorageDisk};
 use serde_json::{Value, json};
@@ -139,8 +133,6 @@ fn paths(disks: &[PlannedDisk]) -> impl Iterator<Item = String> + '_ {
     disks.iter().map(|d| d.by_id.clone())
 }
 
-/// What `pool-add` runs: `zpool add` with the vdev, then the settings that
-/// go with it.
 pub fn add_commands(
     pool: &ManagedPool,
     role: &str,
@@ -372,8 +364,7 @@ pub struct PoolAttach {
     pub state: StateFiles,
 }
 
-/// An older pool can lack the feature, and ZFS would then refuse the disk
-/// after it was erased.
+// Check before erasing the disk; older pools without the feature reject attach afterwards.
 fn check_expandable(pool: &str) -> Result<(), Refusal> {
     let feature = run(
         "command-failed",
@@ -612,9 +603,7 @@ impl Provider for PoolRemoveDevice {
     }
 }
 
-/// `(role, path)` of every device in `zpool status -P` output: `data`, or
-/// the section it is listed under (`cache`, `logs`, `spares`, `special`,
-/// `dedup`).
+/// Parses `(role, path)` from `zpool status -P` (`data` or section name).
 pub fn member_roles(status: &str) -> Vec<(String, String)> {
     let mut role = "data".to_owned();
     let mut in_config = false;
@@ -677,10 +666,7 @@ pub fn config_rows(status: &str) -> Vec<String> {
     out
 }
 
-/// Every device of a pool from its `zpool status -P` and `zpool status -g`
-/// output, row by row, with the disk each is on. The whole topology must
-/// be readable: a missing device, an unknown row or a disk that can't be
-/// found refuses.
+/// Parses every device leaf from `zpool status -P` and `-g`; refuses if any device or disk is unreadable.
 pub fn leaves_from(
     pool: &str,
     pool_guid: &str,
@@ -772,8 +758,6 @@ pub fn only_cache<'a>(on_disk: &[&'a Leaf], model: &str) -> Result<&'a Leaf, Ref
     }
 }
 
-/// The devices a pool is on now, as kernel paths (`/dev/sdb1`): the exact
-/// partitions or disks, not the disks around them.
 pub fn member_devices(pool: &ManagedPool) -> Vec<String> {
     let paths: Vec<String> = match pool.kind {
         PoolKind::Zfs => {
@@ -797,8 +781,6 @@ pub fn member_devices(pool: &ManagedPool) -> Vec<String> {
         .collect()
 }
 
-/// The whole disk a member path is on, as a kernel name (`sdb`), also for an
-/// unlocked encrypted member (`/dev/mapper/…`).
 pub fn kernel_disk(path: &str) -> Option<String> {
     let real = std::fs::canonicalize(path).ok()?;
     let mut name = real.file_name()?.to_string_lossy().into_owned();
@@ -880,8 +862,6 @@ pub fn live_pool(
     Ok((identity, members))
 }
 
-/// The kernel names of a pool's member disks, from the kernel's own view
-/// (no disk is read).
 fn live_names(pool: &ManagedPool) -> Vec<String> {
     match pool.kind {
         PoolKind::Zfs => vdevs(&pool.name)
@@ -900,8 +880,6 @@ fn live_names(pool: &ManagedPool) -> Vec<String> {
     }
 }
 
-/// The disks of a ZFS pool that is healthy and not copying anything, or `None`
-/// when any part of it is missing, being replaced or can't be read.
 fn settled_members(
     pool: &ManagedPool,
     disks: &[enzimos_server_protocol::Disk],
@@ -921,8 +899,6 @@ fn settled_members(
     (!ids.is_empty()).then_some(ids)
 }
 
-/// Whether a `zpool status -P` shows a pool with all its devices in use and
-/// nothing being copied.
 fn is_settled(status: &str) -> bool {
     let online = status
         .lines()
@@ -976,8 +952,7 @@ pub fn reconcile_members(state: &StateFiles) {
     }
 }
 
-/// A replacement goes on in ZFS after the operation that started it was
-/// interrupted, and only the saved list still names the old disk.
+// ZFS replacement can outlive its job, leaving only the saved inventory naming the old member.
 fn drop_replaced(state: &StateFiles, durable: &Durable, disks: &[enzimos_server_protocol::Disk]) {
     for pool in durable.pools.iter().filter(|p| p.kind == PoolKind::Zfs) {
         if super::health::pool_busy(&pool.name) {
@@ -1280,8 +1255,7 @@ fn destroy_claimed(
         &live,
     )?;
     super::mirror::check_no_vms(&pool)?;
-    // Stop first and keep everything recorded: if the pool can't be
-    // destroyed, the shares and apps come back as they were.
+    // Stop dependents while keeping state so a failed destroy can restore them.
     progress("pool-stop-apps");
     for id in &app_ids {
         apps.stop_app(id);
@@ -1324,8 +1298,6 @@ fn destroy_claimed(
         PoolKind::Btrfs => super::mirror::close_to_delete(&pool).map_err(undo)?,
         PoolKind::Array => {}
     }
-    // The pool is gone: its VMs, apps, backups setting and Docker's storage go
-    // with it.
     crate::vms::on_pool::forget(state, |pool| pool == name);
     for id in &app_ids {
         if deps.docker || crate::apps::uninstall(apps, id).is_err() {
@@ -1392,8 +1364,6 @@ mod tests {
             member("wwn-b", "B"),
         ];
         assert!(check_review("123", &reviewed, "123", &now).is_ok());
-        // The cache disk went elsewhere after the review: its slot is now
-        // another disk's, which the review didn't name.
         let moved = [member("wwn-a", "A"), member("wwn-b", "B")];
         assert_eq!(
             check_review("123", &reviewed, "123", &moved).unwrap_err().0,
@@ -1439,8 +1409,6 @@ mod tests {
                 ("444", "cache", "sda")
             ]
         );
-        // A device that is gone is listed by its GUID: the topology isn't
-        // complete.
         let degraded = BY_PATH.replace("/dev/disk/by-id/ata-B-part1", "5309481432837046519");
         let refused = leaves_from("tank", "9", &degraded, BY_GUID, disk_of).unwrap_err();
         assert!(refused.1.contains("is missing"), "{}", refused.1);
@@ -1453,17 +1421,6 @@ mod tests {
         assert!(leaves_from("tank", "9", BY_PATH, &short, disk_of).is_err());
         let odd = BY_PATH.replace("mirror-0", "weird-0");
         assert!(leaves_from("tank", "9", &odd, BY_GUID, disk_of).is_err());
-    }
-
-    #[test]
-    fn only_a_whole_pool_that_copies_nothing_is_settled() {
-        assert!(is_settled(BY_PATH));
-        assert!(!is_settled(&BY_PATH.replace("ONLINE", "DEGRADED")));
-        let resilvering = " state: ONLINE\n  scan: resilver in progress since Fri\n";
-        assert!(!is_settled(
-            &BY_PATH.replace(" state: ONLINE\n", resilvering)
-        ));
-        assert!(!is_settled(&BY_PATH.replace("mirror-0", "replacing-0")));
     }
 
     #[test]
@@ -1488,5 +1445,16 @@ mod tests {
         let all = leaves_from("tank", "9", &cache_only, BY_GUID, disk_of_c).unwrap();
         let on_c: Vec<&Leaf> = all.iter().filter(|l| l.disk == "sdc").collect();
         assert_eq!(only_cache(&on_c, "SSD").unwrap().guid, "444");
+    }
+
+    #[test]
+    fn only_a_whole_pool_that_copies_nothing_is_settled() {
+        assert!(is_settled(BY_PATH));
+        assert!(!is_settled(&BY_PATH.replace("ONLINE", "DEGRADED")));
+        let resilvering = " state: ONLINE\n  scan: resilver in progress since Fri\n";
+        assert!(!is_settled(
+            &BY_PATH.replace(" state: ONLINE\n", resilvering)
+        ));
+        assert!(!is_settled(&BY_PATH.replace("mirror-0", "replacing-0")));
     }
 }

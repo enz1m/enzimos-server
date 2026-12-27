@@ -15,16 +15,12 @@
   }: {
     title: string;
     subtitle?: string;
-    /** A second line under the subtitle, in the same style. */
     detail?: string;
     icon?: string;
-    /** Replaces the icon, such as an app's tile. */
     leading?: Snippet;
     trailing?: Snippet;
-    /** A control of its own, outside the button of a clickable row. */
     aside?: Snippet;
     onclick?: () => void;
-    /** False when clicking picks the row instead of opening something. */
     chevron?: boolean;
   } = $props();
 </script>
@@ -90,7 +86,6 @@
     max-width: 55%;
     color: var(--enz-text-muted);
   }
-  /* Buttons that do not fit beside the text go below it. */
   @media (max-width: 480px) {
     .row:not(.action):has(.trailing) { flex-wrap: wrap; }
     .row:not(.action) .text { flex-basis: 50%; }

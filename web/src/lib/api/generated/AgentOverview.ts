@@ -5,15 +5,7 @@ import type { AgentLevel } from "./AgentLevel";
 /**
  * `GET /api/v1/agents`.
  */
-export type AgentOverview = { enabled: boolean, 
-/**
- * The address to add to an agent.
- */
-address: string, 
-/**
- * The levels this server has tools for.
- */
-levels: Array<AgentLevel>, 
+export type AgentOverview = { enabled: boolean, address: string, levels: Array<AgentLevel>, 
 /**
  * This server can give agents sandboxes.
  */

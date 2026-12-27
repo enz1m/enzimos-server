@@ -1,6 +1,5 @@
 <script lang="ts">
-  // The signed-in person's own account: sign-in password, two-step sign-in
-  // and share password.
+  // The signed-in person's own account: sign-in password, two-step sign-in and share password.
   import { api } from "../api/client";
   import type { Account } from "../api/generated/Account";
   import type { TotpSetup } from "../api/generated/TotpSetup";

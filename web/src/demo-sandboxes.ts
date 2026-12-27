@@ -49,7 +49,6 @@ function demoTerminal(): WebSocket {
   return socket;
 }
 
-/** The Developer page's screens, by the demo page's `?screen=`. */
 export function demoSandboxes(screen: string): SandboxSource {
   const overview: SandboxesOverview = {
     ...all,
@@ -78,8 +77,8 @@ export function demoSandboxes(screen: string): SandboxSource {
     remove: done,
     terminal: async () => demoTerminal(),
     ssh: async () => ({
-      config: "Host photo-site\n  User ubuntu\n  HostKeyAlias sandbox-aaaaaaaa\n  ForwardAgent no\n  ProxyCommand ssh -T -p 2222 enzimos-sandbox-ssh@tower.local aaaaaaaa\n",
-      knownHosts: `[tower.local]:2222 ${all.ssh.hostKey}\nsandbox-aaaaaaaa ${base.hostKey}\n`,
+      config: "Host photo-site\n  User ubuntu\n  HostKeyAlias sandbox-aaaaaaaa\n  ForwardAgent no\n  ProxyCommand ssh -T -p 2222 enzimos-sandbox-ssh@demo1.local aaaaaaaa\n",
+      knownHosts: `[demo1.local]:2222 ${all.ssh.hostKey}\nsandbox-aaaaaaaa ${base.hostKey}\n`,
     }),
     addKey: done,
     removeKey: done,

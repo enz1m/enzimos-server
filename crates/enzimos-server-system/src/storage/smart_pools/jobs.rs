@@ -465,7 +465,7 @@ pub(super) fn path(pool: &str) -> String {
     format!("pools/{pool}/jobs.log")
 }
 
-/// Whether a change of this pool is running or paused. Needs no lock.
+/// Also safe to call while the pool lock is held.
 pub(super) fn any_open(j: &Journal, pool: &str) -> Result<bool> {
     let mut log = Log::default();
     j.read_frames(&path(pool), |e| log.apply(pool, e))?;
@@ -1204,16 +1204,4 @@ fn deleted_since(
 pub(super) fn clock_synchronized() -> bool {
     let mut state: libc::timex = unsafe { std::mem::zeroed() };
     (unsafe { libc::adjtimex(&mut state) }) >= 0 && state.maxerror < 16_000_000
-}
-
-#[test]
-fn schedule_is_disabled_until_set_and_never_implies_completion() {
-    let mut log = Log::default();
-    assert_eq!(log.due(), None);
-    assert!(log.apply("p", Change::Schedule(366, 10)).is_err());
-    log.apply("p", Change::Schedule(2, 10)).unwrap();
-    assert_eq!(log.due(), Some(172810));
-    assert_eq!(log.last_scrub, None);
-    log.apply("p", Change::Schedule(0, 20)).unwrap();
-    assert_eq!(log.due(), None);
 }

@@ -8,22 +8,11 @@ import type { PoolLayout } from "./PoolLayout";
 import type { PoolVdev } from "./PoolVdev";
 import type { SecondCopy } from "./SecondCopy";
 
-/**
- * A pool this server manages.
- */
 export type Pool = { name: string, kind: PoolKind, layout: PoolLayout, 
 /**
  * `online`, `degraded`, `faulted`, ... as the file system reports it.
  */
-health: string, sizeBytes: number, usedBytes: number, path: string, 
-/**
- * Disk ids.
- */
-disks: Array<string>, datasets: Array<Dataset>, 
-/**
- * For an array: its parity.
- */
-parity: ArrayParity | null, 
+health: string, sizeBytes: number, usedBytes: number, path: string, disks: Array<string>, datasets: Array<Dataset>, parity: ArrayParity | null, 
 /**
  * Scheduled checks and their last results.
  */
@@ -33,23 +22,17 @@ checks: Array<PoolCheck>,
  */
 replaceable: Array<string>, 
 /**
- * The member that returned errors, or whose check was interrupted, and may
- * lack a good copy of something. The others must stay until it is
- * replaced or a full check finds nothing.
+ * The member that returned errors, or whose check was interrupted, and may lack a good copy
+ * of something. The others must stay until it is replaced or a full check finds nothing.
  */
 unprovenDisk?: string, 
 /**
  * A mirror with a missing disk whose other disk was away or failed
  * before, so it may hold an older state.
  */
-older?: OlderState, 
+older?: OlderState, adopted: boolean, 
 /**
- * A disk of another server that is used as it is.
- */
-adopted: boolean, 
-/**
- * Whether everyone with access was let change files on it, which can be
- * undone.
+ * Whether everyone with access was let change files on it, which can be undone.
  */
 filesOpened: boolean, 
 /**
@@ -91,8 +74,7 @@ tpmAutoUnlock?: boolean,
  */
 locked?: boolean, 
 /**
- * Machine-readable reason why the pool is locked (`manual-unlock-required`,
- * `tpm-refused`, `missing-member`, `envelope-missing`, `envelope-corrupt`,
- * `mount-failed`).
+ * Machine-readable reason why the pool is locked (`manual-unlock-required`, `tpm-refused`,
+ * `missing-member`, `envelope-missing`, `envelope-corrupt`, `mount-failed`).
  */
 lockReason?: string, };

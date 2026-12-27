@@ -1,22 +1,5 @@
-//! Erasing one whole disk the owner chose, and nothing else.
-//!
-//! Pools never erase disks they let go of: a destroyed pool, a removed
-//! cache or a replaced member leaves its disk as it was, with its old data,
-//! until the owner erases it here. The same erase prepares every disk a pool
-//! or array is about to take.
-//!
-//! The disk is opened by a stable path that names exactly one device (its
-//! WWN, an NVMe namespace's own link, or a serial link) with an exclusive
-//! claim, so the kernel refuses the claim while anything holds the disk or
-//! any partition on it, and refuses new mounts and claims of its partitions
-//! while it is held. Under the claim, what the device is (id, model, serial,
-//! size) is read back from it and must be the disk the owner confirmed, no
-//! other disk may share that identity, and what is on it must still be what
-//! the owner reviewed. Anything that can't be read refuses. Every signature
-//! area of the disk and of each partition is zeroed through the claim, the
-//! kernel rereads the now empty table through it, and the disk must then
-//! show no partitions and no signature. A failure is reported as it happens;
-//! nothing is retried or replayed later.
+//! Exclusive-claim whole-disk erase: verifies identity and reviewed contents under `O_EXCL` before zeroing signatures and rereading the partition table.
+//! Pools never erase a disk they let go of; only the owner does, here.
 
 use std::fs::File;
 use std::io::{Seek, SeekFrom};
@@ -106,10 +89,7 @@ pub fn identity_mismatch(confirmed: &PlannedDisk, found: &PlannedDisk) -> Option
     })
 }
 
-/// Whether a `/dev/disk/by-id` link name names one device: a WWN, an NVMe
-/// namespace by its EUI or NGUID or with its namespace number, or another
-/// transport's serial link. The NVMe compatibility link without a namespace
-/// number can name any namespace of a controller, so it doesn't count.
+/// True for a unique `/dev/disk/by-id` link (excludes NVMe compatibility links without a namespace number).
 pub fn stable_link(link: &str) -> bool {
     if link.is_empty() || link.contains('/') || link.contains("-part") {
         return false;
@@ -287,9 +267,7 @@ pub fn parse_probe(export: &str) -> Vec<Signature> {
     out
 }
 
-/// What a probe finds on one device. `blkid -p` exits 0 when it finds
-/// something, 2 when it finds nothing and 8 when signatures conflict; any
-/// other status is an error, never "nothing found".
+// `blkid -p` exits 0 (found), 2 (empty), or 8 (conflict); any other status is an error, never empty.
 fn signatures(rdev: u64) -> Result<Vec<Signature>, Refusal> {
     let path = number_path(rdev)?;
     let out = Command::new("blkid")
@@ -333,9 +311,7 @@ pub fn probe_outcome(
     }
 }
 
-/// Reads every byte range a probe looks at through `file`: a read error (a
-/// failing disk, a bridge that drops reads) means the probe can't be
-/// trusted, whatever it reported.
+// Verify probed ranges are readable; a read error invalidates any probe result.
 fn read_ranges(file: &File, ranges: &[(u64, u64)]) -> Result<(), Refusal> {
     let mut buf = vec![0u8; MIB as usize];
     for &(offset, len) in ranges {
@@ -355,8 +331,6 @@ fn read_ranges(file: &File, ranges: &[(u64, u64)]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// What is on a disk, by probing it and each partition, then reading the
-/// probed ranges through `file`, an open of the whole disk.
 fn read_contents(
     file: &File,
     size: u64,
@@ -473,14 +447,8 @@ fn claim(disk: &PlannedDisk) -> Result<Held, Refusal> {
     claim_device(disk)
 }
 
-/// Claims the confirmed disk exclusively and checks, under the claim, that
-/// it is that disk and the only device with its identity.
-///
-/// A serial link is the identity of disks that report no WWN, such as most
-/// behind USB bridges. Two such bridges can report the same serial: one
-/// swapped for the other between review and run, with the same model, size,
-/// partitions and signatures, would pass every check here. That is accepted;
-/// with both attached, the shared identity refuses.
+// Claims exclusively and verifies identity uniqueness (refuses if two devices share the same serial/WWN).
+// Accepted limit: without a WWN, a bridge swapped after the review for one with the same serial, model, size and contents passes.
 fn claim_device(disk: &PlannedDisk) -> Result<Held, Refusal> {
     let path = stable_path(disk)?;
     let file = std::fs::OpenOptions::new()
@@ -557,8 +525,7 @@ pub fn listed_id(entry: &Value) -> String {
     }
 }
 
-/// A device's id, model, serial and size, read fresh from the device
-/// itself (never from a cached SMART report).
+// Read fresh from the device itself, never a cached SMART report.
 fn device_identity(rdev: u64, by_id: &str) -> Result<PlannedDisk, Refusal> {
     let out = super::run(
         "lsblk-failed",
@@ -678,10 +645,7 @@ pub fn group_row(token: &str, pool: &str) -> bool {
         .any(|p| token.starts_with(p))
 }
 
-/// Which imported pool, if any, uses one of `names` in `zpool status -P -L`
-/// output. `ours` are this disk's own by-id link names; a device ZFS lists
-/// as gone counts when it was one of them. Anything else unreadable is an
-/// error.
+/// Returns the imported ZFS pool using `names` or absent `ours` by-id links; fails closed on unreadable lines.
 pub fn zpool_user(
     status: &str,
     names: &[String],
@@ -772,9 +736,7 @@ fn own_links(name: &str) -> Result<Vec<String>, Refusal> {
     Ok(out)
 }
 
-/// Refuses a disk that anything still uses, failing closed when that can't
-/// be read: a holder (device mapper, RAID), a mount, a mounted btrfs file
-/// system or swap on it or a partition, or a member of an imported ZFS pool.
+// Fails closed if any holder, mount, btrfs member, swap, or imported ZFS pool check fails.
 fn refuse_in_use(held: &Held, parts: &[Partition]) -> Result<(), Refusal> {
     let names: Vec<String> = std::iter::once(held.name.clone())
         .chain(parts.iter().map(|p| p.name.clone()))
@@ -929,13 +891,7 @@ fn reread_partitions(file: &File) -> std::io::Result<()> {
     }
 }
 
-/// An erased disk, ready to be handed to a tool by its stable path.
-///
-/// `zpool`, `mkfs` and `sfdisk` open the path themselves once the claim is
-/// gone, so a link that moved between the last check and the tool's own
-/// open could still send them elsewhere. Checking that the path names the
-/// erased device right before and right after leaves only that moment, and
-/// a change seen afterwards is reported rather than passed over.
+/// An erased disk ready for external tools; re-verified before and after handoff because tools open the path without our claim.
 #[derive(Clone, Debug)]
 pub struct Prepared {
     pub by_id: String,
@@ -1089,8 +1045,6 @@ pub fn verify_mapper(path: &str, partition: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Erases the confirmed disk, which must still hold what was reviewed; see
-/// the module documentation.
 pub fn erase(disk: &PlannedDisk, reviewed: &Contents) -> Result<Prepared, Refusal> {
     inventory::refuse_smart([disk.id.as_str()])?;
     erase_held(disk, reviewed)
@@ -1198,8 +1152,6 @@ pub(super) fn given_to_vm(disk: &StorageDisk) -> Option<Refusal> {
     ))
 }
 
-/// The disk a `disk-erase` may erase: not the system's, not in a pool, not
-/// in use, not being burned in, with a stable path that names only it.
 fn erasable(inventory: &[StorageDisk], id: &str) -> Result<(PlannedDisk, DiskRole), Refusal> {
     let disk = inventory
         .iter()
@@ -1431,10 +1383,7 @@ static PROBED: std::sync::Mutex<
 > = std::sync::Mutex::new(std::collections::BTreeMap::new());
 const PROBE_VALID: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// Records are updated while the data partition may already be in use.
-/// Hold only the records partition exclusively. Whole-disk preparation
-/// continues to use the normal erase claim and handoff. Without `exclusive`
-/// nobody waits for this read, but what it reads may be only half written.
+// Claims only the records partition so the data partition stays usable; non-exclusive reads may see half-written records.
 pub(super) fn records_partition(
     disk: &PlannedDisk,
     records_guid: &str,
@@ -1641,17 +1590,11 @@ mod tests {
         saved.check(&f, size, &[]).unwrap();
         assert!(nonzero(&f, &saved.ranges).unwrap().is_empty());
     }
+
     #[test]
     fn a_small_device_is_zeroed_once_without_overlap() {
         assert_eq!(signature_ranges(0, MIB), [(0, MIB)]);
         assert_eq!(signature_ranges(0, 6 * MIB), [(0, EDGE), (EDGE, 2 * MIB)]);
-    }
-
-    #[test]
-    fn a_partition_past_the_end_of_the_disk_is_refused() {
-        let parts = [part("sdb1", 10 * MIB, 100 * MIB)];
-        let refused = erase_ranges(50 * MIB, &parts).unwrap_err();
-        assert!(refused.1.contains("doesn't fit"), "{}", refused.1);
     }
 
     #[test]
@@ -1881,5 +1824,12 @@ mod tests {
         };
         let why = contents_change(&empty, &whole).unwrap();
         assert!(why.contains("held nothing and holds btrfs"), "{why}");
+    }
+
+    #[test]
+    fn a_partition_past_the_end_of_the_disk_is_refused() {
+        let parts = [part("sdb1", 10 * MIB, 100 * MIB)];
+        let refused = erase_ranges(50 * MIB, &parts).unwrap_err();
+        assert!(refused.1.contains("doesn't fit"), "{}", refused.1);
     }
 }

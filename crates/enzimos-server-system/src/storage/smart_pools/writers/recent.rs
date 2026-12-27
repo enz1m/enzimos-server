@@ -246,9 +246,7 @@ pub(super) fn sync(root: &str) -> Result<()> {
     reason = "Linux Btrfs filesystem query uses a fixed-size in/out buffer"
 )]
 pub(in super::super) fn fs_info(dir: &File) -> Result<FsInfo> {
-    // SAFETY: The argument is a kernel UAPI structure made of integers, so zero
-    // is valid. The kernel writes only this exclusively borrowed argument of
-    // the size encoded in the request, and the directory stays open.
+    // SAFETY: zero-initialized kernel UAPI integer struct, exclusively borrowed while `dir` stays open.
     let mut info: FsInfo = unsafe { std::mem::zeroed() };
     info.flags = linux_raw_sys::btrfs::BTRFS_FS_INFO_FLAG_GENERATION.into();
     let rc = unsafe {
@@ -295,9 +293,7 @@ pub(in super::super) fn expect<'a>(pool: &str, areas: impl Iterator<Item = &'a s
     reason = "Linux Btrfs device query uses a fixed-size in/out buffer"
 )]
 fn device_path(dir: &File, devid: u64) -> Result<Option<String>> {
-    // SAFETY: The argument is a kernel UAPI structure made of integers, so zero
-    // is valid. The kernel writes only this exclusively borrowed argument of
-    // the size encoded in the request, and the directory stays open.
+    // SAFETY: zero-initialized kernel UAPI integer struct, exclusively borrowed while `dir` stays open.
     let mut info: DevInfo = unsafe { std::mem::zeroed() };
     info.devid = devid;
     let rc = unsafe {
@@ -343,9 +339,7 @@ pub(in super::super) fn paths_to_read(root: &str) -> Result<Vec<String>> {
 fn error_devices(dir: &File, info: &FsInfo) -> Result<ErrorCounts> {
     let mut counts = ErrorCounts::new();
     for devid in 1..=info.max_id {
-        // SAFETY: The argument is a kernel UAPI structure made of integers, so
-        // zero is valid. The kernel writes only this exclusively borrowed
-        // argument of the size encoded in the request.
+        // SAFETY: zero-initialized kernel UAPI integer struct, exclusively borrowed for the ioctl.
         let mut stats: DevStats = unsafe { std::mem::zeroed() };
         stats.devid = devid;
         stats.nr_items = stats.values.len() as u64;
@@ -389,9 +383,7 @@ pub(in super::super) fn disks_of(root: &str) -> Result<u64> {
     Ok(fs_info(&dir)?.num_devices)
 }
 
-/// Whether a device reported errors since the last clean check that may have
-/// left a bad copy. A failed read does not. A count that went down belongs to
-/// another device or to a check that was never saved.
+// True if any device reported write/flush/corruption errors since last clean check (read errors excluded; decreasing count fails closed).
 pub(in super::super) fn new_errors(dir: &File) -> Result<bool> {
     let info = fs_info(dir)?;
     unsettled(&info.fsid, &error_counts(dir, &info)?)

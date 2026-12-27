@@ -68,14 +68,10 @@
     onnavigate?: (page: string) => void;
     /** The signed-in account changed (its password or two-step sign-in). */
     onaccount?: () => void;
-    /** The pools page's view: its pools or the disks. */
     poolTab?: string;
     appsReset?: number;
-    /** Opens a pool change at once (screenshots). */
     poolPreview?: string;
-    /** Opens a disk's details at once (screenshots). */
     diskPreview?: string;
-    /** Optional fixture data for screenshots/demo mode. */
     backupsDemo?: BackupsDemoData;
   } = $props();
   const me = $derived(account.name);
@@ -99,7 +95,6 @@
     try {
       apps = await loadApps(fresh);
       clearTimeout(appsCheck);
-      // The server looks for a newer catalogue while the held one is shown.
       if (apps.catalogueChecking && onApps) appsCheck = setTimeout(refreshApps, 3000);
     } catch (e) {
       appsError = describe(e);

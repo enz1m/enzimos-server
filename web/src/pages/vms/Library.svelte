@@ -44,7 +44,6 @@
   let romInput = $state<HTMLInputElement>();
   const ISO = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,123}\.(iso|raw|img|qcow2|vmdk|vhdx)$/i;
 
-  // Transfers advance on the server; follow them while any runs.
   onMount(() => {
     return pollVisible(() => {
       if (library?.transfers.some((x) => x.state !== "failed")) onchanged();

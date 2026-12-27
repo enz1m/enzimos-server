@@ -769,7 +769,6 @@ dependencies = [
  "qrcode",
  "serde",
  "sha2",
- "tempfile",
  "toml",
 ]
 

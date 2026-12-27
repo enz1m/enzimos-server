@@ -1,14 +1,5 @@
-//! The dashboard's file browser: listing, uploading, downloading, renaming,
-//! moving and deleting files in the shares an account may open, and getting
-//! files back from snapshots.
-//!
-//! The root service does the work for the signed-in account, with the same
-//! rights the account has over SMB: a share it may read, it may browse and
-//! download from; a share it may change, it may also change here. Every path
-//! is resolved beneath the share's root without following symlinks, so a
-//! link someone left in a share (an app or an unpacked archive could) never
-//! leads outside it. New files and folders belong to the account and the
-//! share group, as Samba would make them.
+//! The dashboard's file browser: listing, uploading, downloading, renaming, moving and deleting
+//! files in the shares an account may open, and getting files back from snapshots.
 
 use std::collections::BTreeMap;
 use std::os::fd::OwnedFd;
@@ -28,7 +19,6 @@ use crate::storage::smart_pools::{Folder, readiness};
 use crate::storage::state::StateFiles;
 use crate::storage::{POOL_ROOT, param_str};
 
-/// A share as one account sees it.
 #[derive(Debug, Clone)]
 pub struct Visible {
     pub name: String,
@@ -125,7 +115,6 @@ fn components(path: &str) -> Result<Vec<&str>, Refusal> {
     Ok(parts)
 }
 
-/// One file or folder name.
 pub fn valid_name(name: &str) -> Result<(), Refusal> {
     if name.is_empty()
         || name == "."
@@ -199,7 +188,6 @@ fn is_file(st: &libc::stat) -> bool {
     st.st_mode & libc::S_IFMT == libc::S_IFREG
 }
 
-/// The account's share login and the share group, which own new files.
 fn owner(account: &str) -> Result<(u32, u32), Refusal> {
     let user = nix::unistd::User::from_name(account)
         .ok()
@@ -265,7 +253,6 @@ fn editing() -> std::sync::MutexGuard<'static, BTreeMap<String, u32>> {
     EDITING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Waits for the changes still running in a share that was closed.
 pub(crate) fn edits_ended(share: &str) -> Result<(), Refusal> {
     for _ in 0..300 {
         if !editing().contains_key(share) {
@@ -279,7 +266,6 @@ pub(crate) fn edits_ended(share: &str) -> Result<(), Refusal> {
     ))
 }
 
-/// One request, resolved: the share and the folder or file it names.
 struct Place {
     share: Visible,
     root: OwnedFd,
@@ -287,7 +273,6 @@ struct Place {
     live: Option<OwnedFd>,
 }
 
-/// The snapshot root of a share, if it has snapshots.
 fn snapshot_root(state: &StateFiles, share: &Visible, snapshot: &str) -> Result<String, Refusal> {
     valid_name(snapshot)?;
     if snapshot.starts_with('.') {
@@ -424,7 +409,6 @@ fn drop_privileges((uid, gid): (u32, u32), restorer: bool) -> Result<(), Refusal
         .map_err(|e| io(e.into()))
 }
 
-/// Run one step on a private staged entry that its new owner alone could do.
 fn privileged<T>(step: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal> {
     use rustix::thread::{capabilities, set_capabilities};
     let before = capabilities(None).map_err(|e| io(e.into()))?;
@@ -432,7 +416,6 @@ fn privileged<T>(step: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal
     raised.effective |= before.permitted & RESTORER;
     set_capabilities(None, raised).map_err(|e| io(e.into()))?;
     let result = step();
-    // Nothing may go on with rights that were meant for one step.
     if set_capabilities(None, before).is_err() {
         std::process::abort();
     }
@@ -754,10 +737,9 @@ fn start_folder(dir: &OwnedFd, uid: &str, name: &str, who: (u32, u32)) -> Result
     Ok(stage)
 }
 
-/// Opens a file to download (`read`) or a new hidden file to upload into
-/// (`upload`, in the folder `path`). Returns the descriptor and what the
-/// caller needs to know: its size, its name, and for an upload the hidden
-/// name to commit.
+/// Opens a file to download (`read`) or a new hidden file to upload into (`upload`, in the folder
+/// `path`). Returns the descriptor and what the caller needs to know: its size, its name, and for
+/// an upload the hidden name to commit.
 pub fn open(
     state: &StateFiles,
     account: &str,
@@ -946,7 +928,6 @@ fn remove_tree(
             0,
         )?;
         if let Some(job) = staged {
-            // A completed child may already belong to its former owner.
             job.made_folder(&child)?;
             privileged(|| {
                 nix::unistd::fchown(&child, Some(nix::unistd::geteuid()), None).map_err(errno)?;
@@ -991,7 +972,6 @@ fn free_name(dir: &OwnedFd, name: &str) -> Result<String, Refusal> {
     Err(refuse("exists", name))
 }
 
-/// Opens the folders of `path` in the live share, making missing ones.
 fn ensure_dirs(
     root: &OwnedFd,
     source: &OwnedFd,
@@ -1071,7 +1051,6 @@ fn restore_paths(
     Ok(json!({"restored":restored}))
 }
 
-/// The first paths that lie in the same folder.
 fn siblings(paths: &[String]) -> &[String] {
     let parent = |p: &String| p.rsplit_once('/').map(|(parent, _)| parent.to_owned());
     let same = paths.iter().take_while(|p| parent(p) == parent(&paths[0]));
@@ -1130,7 +1109,6 @@ fn restore_next(
             supported(&name)?;
             copy(&way.source, &name, inside, &name, job, None, 0)?;
         }
-        // Their owner may not let this person write into them.
         for (dir, (_, original)) in folders.iter().zip(&way.missing).rev() {
             same_access(original, dir)?;
             nix::unistd::fsync(&dir.0).map_err(errno)?;
@@ -1140,7 +1118,6 @@ fn restore_next(
     Ok(paths.to_vec())
 }
 
-/// Device and inode.
 type Id = (u64, u64);
 
 fn id(st: &libc::stat) -> Id {
@@ -1212,9 +1189,8 @@ fn stage_name() -> Result<String, Refusal> {
     Ok(format!("{STAGE}{}", data_encoding::HEXLOWER.encode(&nonce)))
 }
 
-/// Make a folder beside the destination that only the service can enter. The
-/// person restoring works in a second one inside it, so nobody can exchange
-/// what is given owners there.
+/// Make a folder beside the destination that only the service can enter. The person restoring
+/// works in a second one inside it, so nobody can exchange what is given owners there.
 fn enclose(parent: &OwnedFd, temp: &str) -> Result<OwnedFd, Refusal> {
     use rustix::thread::{CapabilitySet, capabilities};
     let outer = New::folder(parent, temp, 0o700)?;
@@ -1235,10 +1211,8 @@ fn enclose(parent: &OwnedFd, temp: &str) -> Result<OwnedFd, Refusal> {
     Ok(outer.0)
 }
 
-/// The folder inside an enclosed one.
 const WORK: &str = "work";
 
-/// Remove an enclosed folder that has nothing left in it.
 fn close(parent: &OwnedFd, temp: &str, outer: &OwnedFd) -> Result<(), Refusal> {
     privileged(|| {
         match unlink_at(outer, WORK, true) {
@@ -1274,7 +1248,6 @@ fn still(stage: &OwnedFd, item: &str, made: Option<Id>) -> Result<(), Refusal> {
     Ok(())
 }
 
-// Keep the staged tree private until its contents and access lists are ready.
 fn publish(
     dir: &OwnedFd,
     name: &str,
@@ -1329,7 +1302,6 @@ fn same_access(from: &impl std::os::fd::AsFd, to: &New) -> Result<(), Refusal> {
     })
 }
 
-/// Photo libraries and sync tools sort by a file's own date.
 fn keep_date(from: &std::fs::File, to: &std::fs::File) -> Result<(), Refusal> {
     let date = from.metadata().and_then(|m| m.modified()).map_err(io)?;
     privileged(|| to.set_modified(date).map_err(io))
@@ -1418,7 +1390,6 @@ fn copy(
         job.copied();
         Ok(Some(made))
     } else {
-        // Links and devices are not restored.
         Ok(None)
     }
 }
@@ -1592,33 +1563,9 @@ mod tests {
         let mut view = place(&state, "reader", &json!({"share":"docs"}), false).unwrap();
         // A managed share must never fall back to the service identity
         // when a permitted account has no corresponding Unix login.
-        assert!(
-            open(
-                &state,
-                "reader",
-                "read",
-                &json!({"share":"docs","path":"report"})
-            )
-            .is_err()
-        );
-        assert!(
-            handle(
-                &state,
-                "editor",
-                "rename",
-                &json!({"share":"docs","path":"report","name":"moved"})
-            )
-            .is_err()
-        );
-        assert!(
-            handle(
-                &state,
-                "editor",
-                "mkdir",
-                &json!({"share":"docs","name":"hidden"})
-            )
-            .is_err()
-        );
+        assert!(open(&state, "reader", "read", &json!({"share":"docs","path":"report"})).is_err());
+        assert!(handle(&state, "editor", "rename", &json!({"share":"docs","path":"report","name":"moved"})).is_err());
+        assert!(handle(&state, "editor", "mkdir", &json!({"share":"docs","name":"hidden"})).is_err());
         assert!(open(&state, "editor", "upload", &json!({"share":"docs"})).is_err());
         view.live = Some(view.root);
         view.root = open_root(root.join(".zfs/snapshot/before").to_str().unwrap()).unwrap();
@@ -1631,13 +1578,7 @@ mod tests {
         assert!(handle(&state, "stranger", "list", &params).is_err());
         assert!(open(&state, "stranger", "read", &file).is_err());
         assert!(
-            handle(
-                &state,
-                "editor",
-                "restore",
-                &json!({"share":"docs","snapshot":"","paths":["report"]})
-            )
-            .is_err()
+            handle(&state, "editor", "restore", &json!({"share":"docs","snapshot":"","paths":["report"]})).is_err()
         );
         state
             .update_runtime(|r| {

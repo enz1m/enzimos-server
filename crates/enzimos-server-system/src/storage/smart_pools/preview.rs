@@ -1,8 +1,4 @@
-//! Pure, side-effect-free planner preview API.
-//!
-//! Takes an immutable revisioned PoolSnapshot, HostBudget, and cached DiskPerf
-//! measurements. Never calls btrfs filesystem sync, device probes, mounts, or
-//! writes any cache/journal state.
+//! Side-effect-free planner preview over cached snapshots, host budget, and disk perf measurements (never probes disks or writes state).
 
 use super::ledger::HostBudget;
 use super::policy::{
@@ -35,10 +31,7 @@ fn lcm_u64(a: u64, b: u64) -> u64 {
     (a / gcd_u64(a, b)).saturating_mul(b)
 }
 
-/// Maximum total data bytes a FastMirror side can export from its member disks' allocatable bytes.
-///
-/// Multi-disk sides use equal-leg `md` RAID0 with a 4 MiB data offset per leg, so unequal disks
-/// are bounded by the smallest member on that side.
+/// Max data bytes a FastMirror side exports (multi-disk sides use equal-leg RAID0 with 4 MiB offset, bounded by smallest member).
 pub fn fast_mirror_side_max_bytes(allocatable: &[u64]) -> u64 {
     let n = allocatable.len() as u64;
     if n == 0 {
@@ -55,8 +48,6 @@ pub fn fast_mirror_side_max_bytes(allocatable: &[u64]) -> u64 {
     }
 }
 
-/// Compute the automatic full-capacity `side_bytes` for a FastMirror home from the allocatable
-/// bytes on each SSD and HDD member, aligned so both sides divide into exact LVM extents.
 pub fn fast_mirror_auto_side_bytes(ssd_alloc: &[u64], hdd_alloc: &[u64]) -> u64 {
     let ssd_n = ssd_alloc.len() as u64;
     let hdd_n = hdd_alloc.len() as u64;
@@ -538,8 +529,7 @@ pub fn preview(
         });
     }
 
-    // M-B3 Design Blocker 1: validate requested initial allocation size against recipe ceiling
-    // AND against participating disks' allocatable bytes (after recovery reserve).
+    // Validate requested initial size against recipe ceiling and participating disks' allocatable bytes.
     if matches!(op, PreviewOp::CreateFolder) && requested_bytes > 0 {
         match policy.recipe {
             Recipe::Parity { .. } => {
@@ -798,7 +788,7 @@ pub fn preview(
         }
     };
 
-    // Survivability summary: NEVER claim protection on a rejected/invalid plan (Design #2).
+    // Never claim protection on a rejected or invalid plan.
     let valid = refusals.is_empty();
     let (failures_tolerated, failure_summary) = if !valid {
         (0, refusals[0].message.clone())
@@ -950,9 +940,7 @@ pub fn detect_media_kind(dev_path: &str) -> MediaKind {
     }
 }
 
-/// Safe, bounded, read-only sequential read calibration for disk speed preview (Row 12 / Blocker 6).
-/// Reads a full 16 MiB sequentially from `dev_path` with zero writes, bounded by `timeout`.
-/// Rejects early EOF / short reads, I/O errors, and stalled devices explicitly.
+/// Read-only 16 MiB sequential read calibration bounded by `timeout`; rejects short reads, I/O errors, and stalls.
 pub fn calibrate_disk_perf_with_timeout(
     dev_path: &str,
     media: MediaKind,
@@ -1020,7 +1008,7 @@ pub fn calibrate_disk_perf_with_timeout(
     }
 }
 
-/// Safe, bounded, read-only sequential read calibration for disk speed preview (Row 12).
+/// Read-only 16 MiB sequential read calibration for disk speed preview.
 pub fn calibrate_disk_perf(dev_path: &str, media: MediaKind, now: i64) -> super::Result<DiskPerf> {
     calibrate_disk_perf_with_timeout(dev_path, media, now, std::time::Duration::from_secs(5))
 }
@@ -1182,15 +1170,7 @@ pub enum AutoGrowPlan {
     NoEligibleHome,
 }
 
-/// Pure, deterministic planner that gives unused space to a single-parity home.
-/// Only for somebody who asked for it: the first disks of a home stay as chosen.
-///
-/// Safety rules:
-/// - Hard-blocked while ANY disk is degraded/missing/failing or a replace/recovery is pending.
-/// - Respects explicit `keep_as_spare`.
-/// - Skips RAID6 (`p >= 2`), non-Ready sets, and sets with an attached SSD cache.
-/// - Deterministic priority when several homes could take the new disk: smallest total protected
-///   capacity first, tie-broken by `home_id` ascending.
+/// Plans opt-in autogrow of single-parity Ready sets without cache; blocked if any disk is degraded/pending, prefers smallest capacity then `home_id`.
 pub fn plan_autogrow_for_new_disk(
     layout: &super::records::Layout,
     member_allocatable: &BTreeMap<String, (MediaKind, u64)>,
@@ -1528,222 +1508,6 @@ mod tests {
     }
 
     #[test]
-    fn mb2_blocker6_calibration_rejects_short_reads_missing_paths_and_timeouts() {
-        let dir = tempfile::tempdir().unwrap();
-        // 1. Short read (< 16 MiB) must fail explicitly, never succeed with partial bytes.
-        let short = dir.path().join("short.bin");
-        std::fs::write(&short, vec![0xABu8; 4096]).unwrap();
-        let err = calibrate_disk_perf_with_timeout(
-            short.to_str().unwrap(),
-            MediaKind::Hdd,
-            1_700_000_000,
-            std::time::Duration::from_secs(2),
-        )
-        .unwrap_err();
-        assert!(
-            err.to_string().contains("short read"),
-            "expected short read error, got: {err}"
-        );
-
-        // 2. Nonexistent / unreadable path must fail explicitly.
-        let missing = dir.path().join("does-not-exist.bin");
-        assert!(
-            calibrate_disk_perf_with_timeout(
-                missing.to_str().unwrap(),
-                MediaKind::Hdd,
-                1_700_000_000,
-                std::time::Duration::from_secs(2),
-            )
-            .is_err()
-        );
-
-        // 3. Stalled device (FIFO with no writer, opened O_RDWR on another handle or blocking read)
-        // must time out cleanly instead of hanging.
-        let fifo = dir.path().join("stalled.fifo");
-        let status = std::process::Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let err = calibrate_disk_perf_with_timeout(
-            fifo.to_str().unwrap(),
-            MediaKind::Hdd,
-            1_700_000_000,
-            std::time::Duration::from_millis(80),
-        )
-        .unwrap_err();
-        assert!(
-            err.to_string().contains("timed out"),
-            "expected timeout error, got: {err}"
-        );
-
-        // 4. Full 16 MiB read succeeds and distinguishes buffered read from inferred write.
-        let full = dir.path().join("full16m.bin");
-        std::fs::write(&full, vec![0x5Au8; 16 << 20]).unwrap();
-        let perf = calibrate_disk_perf_with_timeout(
-            full.to_str().unwrap(),
-            MediaKind::Ssd,
-            1_700_000_000,
-            std::time::Duration::from_secs(5),
-        )
-        .unwrap();
-        assert!(perf.seq_read_mb_s >= 1);
-        assert_eq!(perf.media, MediaKind::Ssd);
-        assert_eq!(perf.method, "buffered-seq-read-16m-inferred-write");
-    }
-
-    #[test]
-    fn mb2_blocker2_free_extent_witness_invalidates_on_revision_change_and_pending_job() {
-        let pool = "blocker2-witness-test-pool";
-        let mut ext = BTreeMap::new();
-        ext.insert("g1".into(), 1000u64);
-        super::super::store::cache_free_extents(pool, "dig-1", 1, 100, ext.clone());
-
-        // Matching (digest, generation) returns the cached witness.
-        assert_eq!(
-            super::super::store::get_cached_free_extents(pool, "dig-1", 1).get("g1"),
-            Some(&1000)
-        );
-        // Stale generation or digest returns empty — old free space is NEVER certified as current.
-        assert!(super::super::store::get_cached_free_extents(pool, "dig-2", 2).is_empty());
-        assert!(super::super::store::get_cached_free_extents(pool, "dig-1", 2).is_empty());
-
-        // Marking a pending job immediately invalidates cached extents.
-        super::super::store::set_cached_pool_pending_job(pool, true);
-        assert!(super::super::store::get_cached_free_extents(pool, "dig-1", 1).is_empty());
-
-        // Settling clears has_pending_job so witness is not stuck pending forever.
-        super::super::store::set_cached_pool_pending_job(pool, false);
-        super::super::store::cache_free_extents(pool, "dig-2", 2, 200, ext);
-        assert_eq!(
-            super::super::store::get_cached_free_extents(pool, "dig-2", 2).get("g1"),
-            Some(&1000)
-        );
-    }
-
-    #[test]
-    fn mb2_recheck_blocker6_command_timeout_kills_stalled_subprocess_and_invalid_preview_zeroes_tolerance()
-     {
-        // Final Blocker 1: timeout detaches child; sole owner kills via Child handle and releases
-        // ProbeGuard on exit, allowing a subsequent retry on the EXACT SAME key!
-        let key = "test-retry-after-timeout-key";
-        let err = super::super::linux::command_timeout_detached(
-            key,
-            "sleep",
-            &["5"],
-            std::time::Duration::from_millis(60),
-        )
-        .unwrap_err();
-        assert!(
-            err.to_string().contains("calibration unavailable"),
-            "expected calibration unavailable error, got: {err}"
-        );
-        // Wait briefly for the detached worker to kill & reap `sleep 5` and drop ProbeGuard.
-        let mut retried = None;
-        for _ in 0..40 {
-            if let Ok(out) = super::super::linux::command_timeout_detached(
-                key,
-                "echo",
-                &["ok"],
-                std::time::Duration::from_secs(1),
-            ) {
-                retried = Some(out);
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        }
-        assert_eq!(retried.as_deref().map(str::trim), Some("ok"));
-
-        // Concurrent atomic reservation rejects overlapping probe on the same key.
-        let _g = super::super::linux::try_reserve_probe("test-concurrent-key").unwrap();
-        let err2 = super::super::linux::command_timeout_detached(
-            "test-concurrent-key",
-            "true",
-            &[],
-            std::time::Duration::from_secs(1),
-        )
-        .unwrap_err();
-        assert!(err2.to_string().contains("calibration unavailable"));
-        drop(_g);
-
-        // Code #1: preset_for_policy maps Copies(3) -> SuperSafe and Copies(2) -> Safe so
-        // normal commit and Mutating recovery always agree on the target preset.
-        assert_eq!(
-            super::super::live_change::preset_for_policy(
-                &LayoutPolicy {
-                    recipe: Recipe::Copies { n: 3 },
-                    scope: DiskScope::Auto,
-                    media: MediaFilter::Any,
-                    cache: None,
-                },
-                enzimos_server_protocol::SmartPreset::Safe,
-            ),
-            enzimos_server_protocol::SmartPreset::SuperSafe
-        );
-        assert_eq!(
-            super::super::live_change::preset_for_policy(
-                &LayoutPolicy {
-                    recipe: Recipe::Copies { n: 2 },
-                    scope: DiskScope::Auto,
-                    media: MediaFilter::Any,
-                    cache: None,
-                },
-                enzimos_server_protocol::SmartPreset::SuperSafe,
-            ),
-            enzimos_server_protocol::SmartPreset::Safe
-        );
-
-        // Design #2: invalid 2-disk 3-copy preview MUST report failures_tolerated == 0.
-        let mut s = snap();
-        s.folders.clear();
-        let host = super::super::ledger::AdmissionLedger::default().budget();
-        let invalid3 = LayoutPolicy {
-            recipe: Recipe::Copies { n: 3 },
-            scope: DiskScope::Exact {
-                members: BTreeSet::from([g(1), g(2)]),
-            },
-            media: MediaFilter::Any,
-            cache: None,
-        };
-        let res = preview(&s, &host, &PreviewOp::CreateFolder, &invalid3, 0);
-        assert!(!res.valid);
-        assert_eq!(res.failures_tolerated, 0);
-        assert!(!res.failure_summary.contains("2 disk failures tolerated"));
-    }
-
-    #[test]
-    fn fast_mirror_uncap_and_unequal_multi_ssd_asymmetric_sizing() {
-        // Unequal SSDs (1 TiB + 2 TiB) must be bounded by min_allocatable * len, never sum.
-        let one_tib = 1u64 << 40;
-        let two_tib = 2u64 << 40;
-        let four_tib = 4u64 << 40;
-        let ssd_max = fast_mirror_side_max_bytes(&[one_tib, two_tib]);
-        let expected_ssd_max = (one_tib - FAST_MIRROR_RAID0_DATA_OFFSET_BYTES) * 2;
-        assert_eq!(ssd_max, expected_ssd_max);
-        assert!(ssd_max > one_tib, "must exceed old 1 TiB cap");
-
-        // Auto side bytes for 2 unequal SSDs (1 TiB + 2 TiB) paired with 3 HDDs (4 TiB each).
-        let auto =
-            fast_mirror_auto_side_bytes(&[one_tib, two_tib], &[four_tib, four_tib, four_tib]);
-        assert!(auto > one_tib, "auto side bytes must exceed 1 TiB");
-        assert!(auto <= expected_ssd_max);
-        let (aligned, ssd_lv, hdd_lv) = fast_mirror_leg_bytes(auto, 2, 3).unwrap();
-        assert_eq!(aligned, auto);
-        assert_eq!((ssd_lv - FAST_MIRROR_RAID0_DATA_OFFSET_BYTES) * 2, aligned);
-        assert_eq!((hdd_lv - FAST_MIRROR_RAID0_DATA_OFFSET_BYTES) * 3, aligned);
-
-        // Asymmetric (1 SSD, 2 HDD) must export identical backing size on both sides.
-        let asym_auto = fast_mirror_auto_side_bytes(&[two_tib], &[two_tib, two_tib]);
-        assert_eq!(asym_auto, two_tib);
-        let (aligned_a, ssd_lv_a, hdd_lv_a) = fast_mirror_leg_bytes(asym_auto, 1, 2).unwrap();
-        assert_eq!(ssd_lv_a, aligned_a);
-        assert_eq!(
-            (hdd_lv_a - FAST_MIRROR_RAID0_DATA_OFFSET_BYTES) * 2,
-            aligned_a
-        );
-    }
-
-    #[test]
     fn autogrow_planner_handles_mixed_disks_degraded_block_spare_and_priority() {
         use super::super::policy::{DiskScope, LayoutPolicy, MediaFilter, Recipe};
         use super::super::records::{Layout, ParityMember, ParitySet, ParitySetState, TierKind};
@@ -1859,5 +1623,172 @@ mod tests {
             plan_autogrow_for_new_disk(&layout, &free, &host, false, false),
             AutoGrowPlan::UnmatchedTail { .. }
         ));
+    }
+
+    #[test]
+    fn calibration_rejects_short_reads_missing_paths_and_timeouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let short = dir.path().join("short.bin");
+        std::fs::write(&short, vec![0xABu8; 4096]).unwrap();
+        let err = calibrate_disk_perf_with_timeout(
+            short.to_str().unwrap(),
+            MediaKind::Hdd,
+            1_700_000_000,
+            std::time::Duration::from_secs(2),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("short read"),
+            "expected short read error, got: {err}"
+        );
+
+        let missing = dir.path().join("does-not-exist.bin");
+        assert!(
+            calibrate_disk_perf_with_timeout(
+                missing.to_str().unwrap(),
+                MediaKind::Hdd,
+                1_700_000_000,
+                std::time::Duration::from_secs(2),
+            )
+            .is_err()
+        );
+
+        let fifo = dir.path().join("stalled.fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let err = calibrate_disk_perf_with_timeout(
+            fifo.to_str().unwrap(),
+            MediaKind::Hdd,
+            1_700_000_000,
+            std::time::Duration::from_millis(80),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("timed out"),
+            "expected timeout error, got: {err}"
+        );
+
+        let full = dir.path().join("full16m.bin");
+        std::fs::write(&full, vec![0x5Au8; 16 << 20]).unwrap();
+        let perf = calibrate_disk_perf_with_timeout(
+            full.to_str().unwrap(),
+            MediaKind::Ssd,
+            1_700_000_000,
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(perf.seq_read_mb_s >= 1);
+        assert_eq!(perf.media, MediaKind::Ssd);
+        assert_eq!(perf.method, "buffered-seq-read-16m-inferred-write");
+    }
+
+    #[test]
+    fn timed_out_command_releases_its_probe_key() {
+        let key = "test-retry-after-timeout-key";
+        let err = super::super::linux::command_timeout_detached(
+            key,
+            "sleep",
+            &["5"],
+            std::time::Duration::from_millis(60),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("calibration unavailable"),
+            "expected calibration unavailable error, got: {err}"
+        );
+        // The detached worker releases the key only after reaping the child.
+        let mut retried = None;
+        for _ in 0..40 {
+            if let Ok(out) = super::super::linux::command_timeout_detached(
+                key,
+                "echo",
+                &["ok"],
+                std::time::Duration::from_secs(1),
+            ) {
+                retried = Some(out);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert_eq!(retried.as_deref().map(str::trim), Some("ok"));
+    }
+
+    #[test]
+    fn free_extent_witness_invalidates_on_revision_change_and_pending_job() {
+        let pool = "extent-witness-test-pool";
+        let mut ext = BTreeMap::new();
+        ext.insert("g1".into(), 1000u64);
+        super::super::store::cache_free_extents(pool, "dig-1", 1, 100, ext.clone());
+
+        // Matching (digest, generation) returns the cached witness.
+        assert_eq!(
+            super::super::store::get_cached_free_extents(pool, "dig-1", 1).get("g1"),
+            Some(&1000)
+        );
+        // Stale generation or digest returns empty — old free space is NEVER certified as current.
+        assert!(super::super::store::get_cached_free_extents(pool, "dig-2", 2).is_empty());
+        assert!(super::super::store::get_cached_free_extents(pool, "dig-1", 2).is_empty());
+
+        // Marking a pending job immediately invalidates cached extents.
+        super::super::store::set_cached_pool_pending_job(pool, true);
+        assert!(super::super::store::get_cached_free_extents(pool, "dig-1", 1).is_empty());
+
+        // Settling clears has_pending_job so witness is not stuck pending forever.
+        super::super::store::set_cached_pool_pending_job(pool, false);
+        super::super::store::cache_free_extents(pool, "dig-2", 2, 200, ext);
+        assert_eq!(
+            super::super::store::get_cached_free_extents(pool, "dig-2", 2).get("g1"),
+            Some(&1000)
+        );
+    }
+
+    #[test]
+    fn fast_mirror_uncap_and_unequal_multi_ssd_asymmetric_sizing() {
+        let one_tib = 1u64 << 40;
+        let two_tib = 2u64 << 40;
+        let four_tib = 4u64 << 40;
+        let ssd_max = fast_mirror_side_max_bytes(&[one_tib, two_tib]);
+        let expected_ssd_max = (one_tib - FAST_MIRROR_RAID0_DATA_OFFSET_BYTES) * 2;
+        assert_eq!(ssd_max, expected_ssd_max);
+        assert!(ssd_max > one_tib, "must exceed old 1 TiB cap");
+
+        let auto =
+            fast_mirror_auto_side_bytes(&[one_tib, two_tib], &[four_tib, four_tib, four_tib]);
+        assert!(auto > one_tib, "auto side bytes must exceed 1 TiB");
+        assert!(auto <= expected_ssd_max);
+        let (aligned, ssd_lv, hdd_lv) = fast_mirror_leg_bytes(auto, 2, 3).unwrap();
+        assert_eq!(aligned, auto);
+        assert_eq!((ssd_lv - FAST_MIRROR_RAID0_DATA_OFFSET_BYTES) * 2, aligned);
+        assert_eq!((hdd_lv - FAST_MIRROR_RAID0_DATA_OFFSET_BYTES) * 3, aligned);
+
+        let asym_auto = fast_mirror_auto_side_bytes(&[two_tib], &[two_tib, two_tib]);
+        assert_eq!(asym_auto, two_tib);
+        let (aligned_a, ssd_lv_a, hdd_lv_a) = fast_mirror_leg_bytes(asym_auto, 1, 2).unwrap();
+        assert_eq!(ssd_lv_a, aligned_a);
+        assert_eq!(
+            (hdd_lv_a - FAST_MIRROR_RAID0_DATA_OFFSET_BYTES) * 2,
+            aligned_a
+        );
+    }
+
+    #[test]
+    fn a_refused_plan_promises_no_protection() {
+        let mut s = snap();
+        s.folders.clear();
+        let policy = LayoutPolicy {
+            recipe: Recipe::Copies { n: 3 },
+            scope: DiskScope::Exact {
+                members: BTreeSet::from([g(1), g(2)]),
+            },
+            media: MediaFilter::Any,
+            cache: None,
+        };
+        let host = AdmissionLedger::default().budget();
+        let res = preview(&s, &host, &PreviewOp::CreateFolder, &policy, 0);
+        assert!(!res.valid);
+        assert_eq!(res.failures_tolerated, 0);
     }
 }

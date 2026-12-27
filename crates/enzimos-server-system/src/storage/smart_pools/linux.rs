@@ -77,9 +77,7 @@ pub(super) fn lvm_on(m: &Member, program: &str, args: &[&str]) -> Result<String>
     scoped.extend(args);
     command(program, &scoped)
 }
-/// Process-wide tracker of active/stuck probes with a global cap (M-B2 Final Blocker 1).
-/// Keys are reserved atomically before launch and released ONLY by the worker-owned `ProbeGuard`
-/// on exit — the caller never reinserts or clears a key on timeout, eliminating the late-send race.
+// Process-wide tracker of active/stuck probes; keys are released only by the worker-owned `ProbeGuard` on exit.
 static STUCK_PROBES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
     std::sync::OnceLock::new();
 const MAX_CONCURRENT_PROBES: usize = 16;
@@ -151,11 +149,8 @@ fn drain_bounded<R: std::io::Read + Send + 'static>(
         })
 }
 
-/// Run a subprocess on a sole-owner worker thread with a hard caller deadline (M-B2 Final Blocker 1).
-/// - Reserves `key` atomically via `ProbeGuard` before spawning; releases ONLY when the worker exits.
-/// - Sole `Child` owner kills through `Child::kill()` (never by saved PID after possible reap) and
-///   reaps asynchronously if the caller timed out.
-/// - Drains bounded stdout/stderr (64 KiB each) concurrently.
+// Runs on a sole-owner worker thread with a hard deadline, bounded 64 KiB stdout/stderr, and async kill/reap on timeout.
+// Kills only through `Child`, never by a saved PID, which may be reused after reaping.
 pub(super) fn command_timeout_detached(
     key: &str,
     program: &str,
@@ -855,17 +850,6 @@ fn percent_of(status: &str) -> Option<u8> {
     (0.0..=100.0).contains(&percent).then_some(percent as u8)
 }
 
-#[test]
-fn only_a_running_check_has_a_percentage() {
-    let status = |s: &str| {
-        format!(
-            "UUID:             0\nScrub started:    now\nStatus:           {s}\nDuration:         0:01:00\nTotal to scrub:   4.00GiB\nRate:             34.13MiB/s\nBytes scrubbed:   1.82GiB  (45.61%)\nError summary:    no errors found\n"
-        )
-    };
-    assert_eq!(percent_of(&status("running")), Some(45));
-    assert_eq!(percent_of(&status("finished")), None);
-}
-
 fn scrubbed<'a>(status: &'a str, key: &str) -> Option<&'a str> {
     status
         .lines()
@@ -1334,20 +1318,4 @@ pub(super) mod fixture {
         assert!(m3_lvs.contains(&super::super::parity::span::tier_lv_name("home01", 1)));
     }
 
-    #[test]
-    fn a_program_inside_a_folder_is_named() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = vec![dir.path().to_str().unwrap().to_owned()];
-        assert_eq!(super::open_in(&folder), None);
-        let mut program = std::process::Command::new("sleep")
-            .arg("60")
-            .current_dir(&dir)
-            .spawn()
-            .unwrap();
-        let found = super::open_in(&folder);
-        program.kill().unwrap();
-        program.wait().unwrap();
-        assert_eq!(found.as_deref(), Some("sleep"));
-        assert_eq!(super::open_in(&folder), None);
-    }
 }

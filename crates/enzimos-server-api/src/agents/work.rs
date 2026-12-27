@@ -23,15 +23,12 @@ use crate::{AppState, operations, store};
 const CHANGES_A_MINUTE: u32 = 10;
 /// Changes agents may have under way on the whole server.
 const AT_ONCE: usize = 3;
-/// How long an answer waits for the change to finish.
 const PATIENCE: Duration = Duration::from_secs(5);
 /// How long a finished job can be looked up.
 const KEPT: i64 = 60 * 60;
-/// Questions in a row the server may leave unanswered, one a second.
 const SILENCE: u32 = 300;
 
-/// Snapshots by agents that a folder or virtual machine may have. Agents
-/// can't delete any.
+/// Snapshots by agents that a folder or virtual machine may have. Agents can't delete any.
 const SNAPSHOTS: usize = 10;
 /// How such snapshots are named: of folders and of virtual machines.
 const SNAPSHOT_NAME: &str = "agent-";
@@ -39,7 +36,6 @@ const SNAPSHOT_LABEL: &str = "Made by ";
 
 const MIB: u64 = 1024 * 1024;
 
-/// The connection a change is for.
 #[derive(Clone)]
 pub(super) struct Asker {
     pub connection: String,
@@ -49,9 +45,7 @@ pub(super) struct Asker {
 
 pub(super) struct Change {
     params: Value,
-    /// What was asked for, in the words of the tool.
     asked: Value,
-    /// For the activity list: a word and a name.
     detail: String,
     page: Option<String>,
     undo: Option<String>,
@@ -508,7 +502,6 @@ pub(super) async fn start(
     state.agent_jobs.show(&asker.connection, &id)
 }
 
-/// Who a connection belongs to, while it still has the access that is needed.
 pub(super) struct Holder {
     level: AgentLevel,
     pub(super) account: String,
@@ -624,7 +617,6 @@ async fn submit(
     Ok(id)
 }
 
-/// Puts a change in the activity list and keeps it until its end is there too.
 async fn remember(state: &AppState, id: &str, connection: &str, entry: &AgentChange) -> Result<()> {
     let (id, connection, entry) = (id.to_owned(), connection.to_owned(), entry.clone());
     let (now, needs) = (state.now(), level_name(needed(&entry.action)));
@@ -689,7 +681,6 @@ pub(crate) async fn resume(state: AppState) {
         Ok(kept) => {
             for (id, connection, needs, entry) in kept {
                 let state = state.clone();
-                // Its job was forgotten with the restart.
                 tokio::spawn(
                     async move { finish(&state, &connection, needs, "", id, entry).await },
                 );
@@ -720,9 +711,8 @@ async fn finish(
     (step, note)
 }
 
-/// Waits for the end of a submitted change, and says whether the server gave
-/// an answer about it. One that hasn't begun when the agent's access ends
-/// never does.
+/// Waits for the end of a submitted change, and says whether the server gave an answer about it.
+/// One that hasn't begun when the agent's access ends never does.
 async fn follow(
     state: &AppState,
     connection: &str,

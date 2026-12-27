@@ -86,7 +86,6 @@
       const now = status(await api.smartPools());
       smart = now.supported;
       folders = smartShares(now.pools);
-      // While storage is busy the list can be empty.
       smartError = (now.busy || now.activity) && !now.pools.length ? t("ui-pools-busy") : "";
     } catch (e) {
       smartError = describe(e);
@@ -106,7 +105,6 @@
   const datasets = $derived(storage.pools.flatMap((p) => p.datasets.map((d) => d.name).filter(shareableDataset)));
   const unshared = $derived(datasets.filter((d) => !storage.shares.some((s) => s.source === d)));
 
-  // Filter & selection state
   let query = $state("");
   let filter = $state<ShareFilter>("all");
   let selectedName = $state<string | null>(null);
@@ -134,7 +132,6 @@
   const selectedDown = $derived(!!selected && sharePoolDown(selected, storage));
   const selectedUsed = $derived(selected ? shareUsedBytes(selected, storage) : null);
 
-  // Inline inspector draft for the selected share
   let draft = $state<ShareDraft>({
     name: "",
     dataset: "",
@@ -184,7 +181,6 @@
   });
   let discard = $state<Leaving | null>(null);
   let discarded = () => {};
-  /** Runs `then` at once, or after the unsaved changes are given up. */
   function switchTo(then: () => void) {
     discard = unsaved();
     discarded = then;
@@ -196,7 +192,6 @@
   const draftHasWriter = $derived(hasWriter(draft, selected, storage.groups));
   const draftRequest = $derived(selected ? buildShareRequest(draft, selected, storage.groups) : null);
 
-  // Dialog states: save inline edits, create new share, or remove share
   let saveOpen = $state(false);
   let createOpen = $state(false);
   let createDraft = $state<ShareDraft>({
@@ -702,7 +697,6 @@
   onconfirm={() => { discard = null; syncDraft(selected); discarded(); }}
 />
 
-<!-- Inline inspector save confirmation (plan -> review -> run) -->
 <ChangeDialog
   icon="share-2"
   bind:open={saveOpen}
@@ -802,7 +796,6 @@
   {/snippet}
 </ChangeDialog>
 
-<!-- Stop sharing confirmation -->
 <ChangeDialog
   icon="share-2"
   bind:open={removeOpen}
@@ -820,7 +813,6 @@
 
 <ChangeDialog icon="network" bind:open={smbOpen} title="SMB Multichannel" confirm={t(storage.multichannel?"ops-off":"ops-on")} done={t("ops-done")} request={()=>({operation:"smb-options",params:{multichannel:!storage.multichannel}})} ondone={onchanged} />
 <style>
-  /* ── Empty state ───────────────────────────────────────────────────── */
   .empty-wrap {
     max-width: 920px;
     padding: var(--enz-space-6) var(--enz-space-10) var(--enz-space-15);
@@ -881,9 +873,6 @@
     font-size: var(--enz-text-label);
     color: var(--enz-text);
   }
-
-  /* ── Split Workspace ───────────────────────────────────────────────── */
-
 
   .multichannel { margin-inline-start: calc(-1 * var(--enz-space-7)); }
   .list-head {
@@ -1041,7 +1030,6 @@
   .status-dot.locked { background: var(--enz-warning); }
   .status-dot.readonly { background: var(--enz-text-subtle); }
 
-  /* Right column: size on top, stacked overlapping user avatars directly underneath */
   .item-meta {
     display: flex;
     flex-direction: column;
@@ -1083,7 +1071,6 @@
     box-shadow: 0 0 0 2px var(--stack-ring);
   }
 
-  /* ── Detail & Edit Inspector ───────────────────────────────────────── */
   .inspector {
     flex: 1;
     min-width: 0;
@@ -1178,8 +1165,6 @@
     overflow-wrap: anywhere;
   }
 
-
-
   .toggles-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1250,7 +1235,6 @@
   .sticky-text { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
   .sticky-actions { display: flex; gap: var(--enz-space-4); }
 
-  /* ── Create Share Dialog Form ──────────────────────────────────────── */
   .create-form { display: flex; flex-direction: column; gap: var(--enz-space-6); color: var(--enz-text); }
   .create-form summary { cursor: pointer; color: var(--enz-text-muted); }
   .create-form details .create-section { margin-top: var(--enz-space-5); gap: var(--enz-space-6); }
@@ -1258,7 +1242,6 @@
   .line { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); }
   .legend { font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-medium); color: var(--enz-text-muted); }
 
-  /* ── Responsive (narrow & mobile 390x844) ──────────────────────────── */
   @media (max-width: 1080px) {
     .inspector { padding: var(--enz-space-8); }
     .toggles-grid { grid-template-columns: 1fr; }

@@ -21,7 +21,6 @@
     open?: boolean;
     dests: CloudStatus[];
     sources: Source[];
-    /** What no place saves now. */
     out: string[];
     failed?: boolean;
     onchanged: () => void;

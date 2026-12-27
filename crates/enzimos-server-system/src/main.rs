@@ -12,7 +12,6 @@ use enzimos_server_system::vms;
 use enzimos_server_system::{BUS_NAME, OBJECT_PATH, Queries, Registry, Service, Store, update};
 
 const USAGE: &str = "usage: enzimos-server-system [--state-dir DIR] [--allow-user NAME]... [--smart-pools UUID/SUBVOLID]\n       enzimos-server-system --initialize-smart-pools UUID/SUBVOLID\n       enzimos-server-system --smart-pool-rescue UUID/SUBVOLID POOL [--recovered]\n       enzimos-server-system --snapshot-tick-at UNIX_SECONDS\n       enzimos-server-system --update-recover | --update-boot-check\n       enzimos-server-system --burn-in DISK_ID DEVICE write|read";
-/// How often the snapshot schedule runs.
 const SNAPSHOT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 fn unix_now() -> i64 {
@@ -130,7 +129,6 @@ async fn main() -> ExitCode {
                     }
                 };
             }
-            // From pacman, after an update: pools had mount units before.
             "--remove-mirror-units" => {
                 return match enzimos_server_system::storage::mirror::remove_units() {
                     Ok(()) => ExitCode::SUCCESS,
@@ -225,7 +223,6 @@ async fn main() -> ExitCode {
             }
             ("--state-dir", Some(dir)) => state_dir = dir.into(),
             ("--allow-user", Some(user)) => users.push(user),
-            // A disk burn-in, run by its own transient unit.
             ("--burn-in", Some(_)) => {
                 let a: Vec<String> = std::env::args().skip(2).collect();
                 if a.len() != 3 {
@@ -291,8 +288,7 @@ async fn main() -> ExitCode {
             tracing::warn!(%e,"Smart SMB admission unavailable");
         }
         let result = smart_pools::Store::open(mount).and_then(|mut s| {
-            // Blocker D: reconstruct per pool (isolating surviving mounts/workers of quarantined pools
-            // while keeping unrelated healthy pools & independent Stage A Safe homes available).
+            // Reconstruct per pool so a quarantined pool does not block healthy pools.
             let recon = s.reconstruct_ledger()?;
             for (pool, reason) in &recon.parity_quarantined_pools {
                 tracing::warn!(%pool, %reason, "Smart pool parity sets quarantined; Stage A homes remain eligible");
@@ -715,10 +711,9 @@ async fn main() -> ExitCode {
         let storage = storage.clone();
         std::thread::spawn(move || enzimos_server_system::storage::unreadable::watch(&storage));
     }
-    // After an update or a return to the restore point, start the apps that
-    // were running before it. Guard apps' web ports again (nftables rules do
-    // not survive a restart).
-    // The VPN's forwarding rules don't survive a restart.
+    // After an update or a return to the restore point, start the apps that were running before
+    // it. Guard apps' web ports again (nftables rules do not survive a restart). The VPN's
+    // forwarding rules don't survive a restart.
     tokio::task::spawn_blocking(|| {
         if let Err(e) = enzimos_server_system::vpn::refresh() {
             tracing::error!(%e,"VPN unavailable")
@@ -917,7 +912,6 @@ async fn main() -> ExitCode {
     }
     enzimos_server_system::storage::smart_pools::writers::cohort::begin_stop();
     vms::jobs::stopping();
-    // Let a running operation finish and keep the next one from starting.
     let _turn = tokio::time::timeout(
         std::time::Duration::from_secs(60),
         apps::backup::CHANGE.lock(),
@@ -935,6 +929,5 @@ async fn main() -> ExitCode {
         })
         .await;
     }
-    // Returning would wait for every background task, however long it takes.
     std::process::exit(0)
 }

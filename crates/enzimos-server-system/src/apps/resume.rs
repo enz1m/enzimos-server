@@ -15,9 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Apps that still have to start, the attempts made and the next one.
 static DUE: Mutex<BTreeMap<String, (u32, Instant)>> = Mutex::new(BTreeMap::new());
-/// The same for apps that lost a Smart Pool folder, with the reason they wait.
+/// A missing Smart Pool folder can delay an app even when its own pool is open.
 static WAITING: Mutex<BTreeMap<String, Wait>> = Mutex::new(BTreeMap::new());
 
 struct Wait {
@@ -26,7 +25,6 @@ struct Wait {
     next: Instant,
 }
 
-/// Starts an app of an opened pool with the next [`Apps::start_due`].
 pub(crate) fn start_soon(id: String) {
     let mut due = DUE.lock().unwrap_or_else(|e| e.into_inner());
     due.insert(id, (0, Instant::now()));
@@ -65,7 +63,6 @@ pub(super) fn mount_away(id: &str) -> Option<String> {
     mounts.get(id)?.reason.map(str::to_owned)
 }
 
-/// Why a stopped app has not started again.
 pub(super) fn waiting(id: &str) -> Option<String> {
     if let Some(reason) = mount_away(id) {
         return Some(reason);
@@ -83,7 +80,6 @@ fn wait(id: &str, change: impl FnOnce(&mut Wait)) {
     }));
 }
 
-/// Before the containers of an app start.
 pub(super) fn open_folders(state: &Path, id: &str) -> Result<(), Refusal> {
     let apps = Apps {
         state: state.to_owned(),
@@ -155,7 +151,6 @@ impl Apps {
                 wait(id, |w| {
                     w.reason = None;
                     w.next = now + (Duration::from_secs(5) * (1 << w.tries)).min(LONGEST_WAIT);
-                    // Its own storage may still be on the way.
                     w.tries += u32::from(held || w.tries < 3);
                 });
             }

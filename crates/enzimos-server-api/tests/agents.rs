@@ -31,17 +31,11 @@ async fn call(state: &AppState, from: &str, request: Request<Body>) -> Reply {
     let from: SocketAddr = from.parse().unwrap();
     request.extensions_mut().insert(ConnectInfo(from));
     let response = router(state.clone()).oneshot(request).await.unwrap();
-    let cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .map(|c| c.to_str().unwrap().split(';').next().unwrap().to_owned());
+    let cookie =
+        response.headers().get(header::SET_COOKIE).map(|c| c.to_str().unwrap().split(';').next().unwrap().to_owned());
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    Reply {
-        status,
-        cookie: cookie.unwrap_or_default(),
-        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    }
+    Reply { status, cookie: cookie.unwrap_or_default(), body: serde_json::from_slice(&bytes).unwrap_or(Value::Null) }
 }
 
 const NEAR: &str = "192.168.1.20:50000";
@@ -58,46 +52,26 @@ async fn api(state: &AppState, who: &Person, method: &str, path: &str, body: Val
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::COOKIE, &who.cookie)
         .header("x-csrf-token", &who.csrf);
-    call(
-        state,
-        NEAR,
-        request.body(Body::from(body.to_string())).unwrap(),
-    )
-    .await
+    call(state, NEAR, request.body(Body::from(body.to_string())).unwrap()).await
 }
 
 async fn sign_in(state: &AppState, path: &str, body: Value) -> Person {
-    let nobody = Person {
-        cookie: String::new(),
-        csrf: String::new(),
-    };
+    let nobody = Person { cookie: String::new(), csrf: String::new() };
     let reply = api(state, &nobody, "POST", path, body).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    Person {
-        cookie: reply.cookie,
-        csrf: reply.body["session"]["csrfToken"].as_str().unwrap().into(),
-    }
+    Person { cookie: reply.cookie, csrf: reply.body["session"]["csrfToken"].as_str().unwrap().into() }
 }
 
 async fn login(state: &AppState, name: &str, password: &str) -> Person {
-    sign_in(
-        state,
-        "/auth/login",
-        json!({"name": name, "password": password}),
-    )
-    .await
+    sign_in(state, "/auth/login", json!({"name": name, "password": password})).await
 }
 
 /// A server with agents on and its administrator anna.
 async fn server() -> (AppState, Arc<AtomicI64>, Person) {
     let (state, clock) = AppState::for_tests(None);
     let state = state.with_system(Arc::new(FixedSystem::default()));
-    let anna = sign_in(
-        &state,
-        "/setup",
-        json!({"setupToken": "test-setup-code", "name": "anna", "password": PASSWORD}),
-    )
-    .await;
+    let anna =
+        sign_in(&state, "/setup", json!({"setupToken": "test-setup-code", "name": "anna", "password": PASSWORD})).await;
     let on = json!({"enabled": true, "password": PASSWORD});
     let reply = api(&state, &anna, "PUT", "/agents/enabled", on).await;
     assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
@@ -105,21 +79,16 @@ async fn server() -> (AppState, Arc<AtomicI64>, Person) {
 }
 
 async fn form(state: &AppState, path: &str, fields: &[(&str, &str)]) -> Reply {
-    let body = url::form_urlencoded::Serializer::new(String::new())
-        .extend_pairs(fields)
-        .finish();
-    let request = Request::post(format!("{HOST}{path}"))
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish();
+    let request =
+        Request::post(format!("{HOST}{path}")).header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
     call(state, NEAR, request.body(Body::from(body)).unwrap()).await
 }
 
 async fn register(state: &AppState) -> String {
     let request = Request::post(format!("{HOST}/oauth/register"))
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(
-            json!({"client_name": "Codex", "redirect_uris": ["http://127.0.0.1/callback"]})
-                .to_string(),
-        ))
+        .body(Body::from(json!({"client_name": "Codex", "redirect_uris": ["http://127.0.0.1/callback"]}).to_string()))
         .unwrap();
     let reply = call(state, NEAR, request).await;
     assert_eq!(reply.status, StatusCode::CREATED);
@@ -147,14 +116,7 @@ fn allow(client: &str, password: &str) -> Value {
 }
 
 async fn code(state: &AppState, who: &Person, client: &str, password: &str) -> String {
-    let reply = api(
-        state,
-        who,
-        "POST",
-        "/agents/connect",
-        allow(client, password),
-    )
-    .await;
+    let reply = api(state, who, "POST", "/agents/connect", allow(client, password)).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     let url = url::Url::parse(reply.body["redirect"].as_str().unwrap()).unwrap();
     assert!(url.as_str().starts_with(REDIRECT));
@@ -174,11 +136,7 @@ async fn redeem(state: &AppState, client: &str, code: &str, verifier: &str) -> R
 }
 
 async fn renew(state: &AppState, client: &str, refresh: &str) -> Reply {
-    let fields = [
-        ("grant_type", "refresh_token"),
-        ("client_id", client),
-        ("refresh_token", refresh),
-    ];
+    let fields = [("grant_type", "refresh_token"), ("client_id", client), ("refresh_token", refresh)];
     form(state, "/oauth/token", &fields).await
 }
 
@@ -217,14 +175,7 @@ async fn an_agent_connects_only_with_the_password_and_its_own_code() {
     let (state, clock, anna) = server().await;
     let client = register(&state).await;
 
-    let reply = api(
-        &state,
-        &anna,
-        "POST",
-        "/agents/connect",
-        allow(&client, "wrong"),
-    )
-    .await;
+    let reply = api(&state, &anna, "POST", "/agents/connect", allow(&client, "wrong")).await;
     assert_eq!(reply.body["code"], "wrong-password");
     for elsewhere in ["https://evil.example/callback", "http://127.0.0.1/other"] {
         let ask = json!({"query": query(&client, elsewhere)});
@@ -232,23 +183,14 @@ async fn an_agent_connects_only_with_the_password_and_its_own_code() {
         assert_eq!(reply.body["code"], "agent-request-invalid", "{elsewhere}");
     }
 
-    // Another program on the server's computer sent the browser here.
     let other = query(&client, REDIRECT).replace("localhost%2Fmcp", "localhost%3A9999%2Fmcp");
-    let reply = api(
-        &state,
-        &anna,
-        "POST",
-        "/agents/ask",
-        json!({"query": other}),
-    )
-    .await;
+    let reply = api(&state, &anna, "POST", "/agents/ask", json!({"query": other})).await;
     assert_eq!(reply.body["code"], "agent-request-invalid");
     let mut more = allow(&client, PASSWORD);
     more["access"]["level"] = "manage".into();
     let reply = api(&state, &anna, "POST", "/agents/connect", more).await;
     assert_eq!(reply.body["code"], "request-invalid");
 
-    // Somebody else's verifier spends the code without a token.
     let spent = code(&state, &anna, &client, PASSWORD).await;
     let wrong = redeem(&state, &client, &spent, &VERIFIER.replace('0', "1")).await;
     assert_eq!(wrong.body["error"], "invalid_grant");
@@ -258,18 +200,8 @@ async fn an_agent_connects_only_with_the_password_and_its_own_code() {
     let (token, _) = connect(&state, &anna, &client, PASSWORD).await;
     let tools = ask(&state, &token, "tools/list", json!({})).await;
     assert_eq!(tools.body["result"]["tools"][0]["name"], "server_status");
-    let status = ask(
-        &state,
-        &token,
-        "tools/call",
-        json!({"name": "server_status", "arguments": {}}),
-    )
-    .await;
-    assert!(
-        status.body["result"]["structuredContent"]["name"].is_string(),
-        "{}",
-        status.body
-    );
+    let status = ask(&state, &token, "tools/call", json!({"name": "server_status", "arguments": {}})).await;
+    assert!(status.body["result"]["structuredContent"]["name"].is_string(), "{}", status.body);
     let shown = api(&state, &anna, "GET", "/activity", Value::Null).await;
     let agents: Vec<_> = shown
         .body
@@ -279,11 +211,9 @@ async fn an_agent_connects_only_with_the_password_and_its_own_code() {
         .filter(|entry| entry["agent"] == "Codex" && entry["actor"] == "anna")
         .map(|entry| entry["action"].as_str().unwrap())
         .collect();
-    // Both calls of today count once.
     assert_eq!(agents[..3], ["agent-use", "agent-connect", "agent-allow"]);
-    // The token is worth nothing for the dashboard, and the session nothing here.
-    let request = Request::get(format!("{HOST}/api/v1/session"))
-        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    let request =
+        Request::get(format!("{HOST}/api/v1/session")).header(header::AUTHORIZATION, format!("Bearer {token}"));
     let reply = call(&state, NEAR, request.body(Body::empty()).unwrap()).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
     let request = Request::post(format!("{HOST}/mcp")).header(header::COOKIE, &anna.cookie);
@@ -300,7 +230,6 @@ async fn a_refresh_token_used_twice_ends_the_connection() {
     let client = register(&state).await;
     let (_, first) = connect(&state, &anna, &client, PASSWORD).await;
 
-    // The reply was lost: asking again works and the lost pair is dead.
     let lost = text(&renew(&state, &client, &first).await, "access_token");
     let second = renew(&state, &client, &first).await;
     assert!(!works(&state, &lost).await);
@@ -321,14 +250,7 @@ async fn lost_rights_end_agents_for_good() {
     let reply = api(&state, &anna, "POST", "/accounts", account).await;
     assert!(reply.status.is_success(), "{}", reply.body);
     let accounts = api(&state, &anna, "GET", "/accounts", Value::Null).await;
-    let uid = accounts
-        .body
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["name"] == "ben")
-        .unwrap()["uid128"]
-        .clone();
+    let uid = accounts.body.as_array().unwrap().iter().find(|a| a["name"] == "ben").unwrap()["uid128"].clone();
     let ben = login(&state, "ben", PASSWORD).await;
     let client = register(&state).await;
     let (token, _) = connect(&state, &ben, &client, PASSWORD).await;
@@ -366,15 +288,8 @@ async fn agents_reach_the_server_only_locally_and_while_the_switch_is_on() {
     };
     assert_eq!(send(NEAR, None).await, StatusCode::OK);
     assert_eq!(send("203.0.113.9:1", None).await, StatusCode::FORBIDDEN);
-    for header in [
-        ("x-forwarded-for", "192.168.1.9"),
-        ("origin", "https://localhost"),
-    ] {
-        assert_eq!(
-            send(NEAR, Some(header)).await,
-            StatusCode::FORBIDDEN,
-            "{header:?}"
-        );
+    for header in [("x-forwarded-for", "192.168.1.9"), ("origin", "https://localhost")] {
+        assert_eq!(send(NEAR, Some(header)).await, StatusCode::FORBIDDEN, "{header:?}");
     }
     let off = json!({"enabled": false});
     api(&state, &anna, "PUT", "/agents/enabled", off).await;
@@ -394,14 +309,9 @@ async fn looking_shows_no_secrets_or_serials_and_helps_with_wrong_names() {
             "advanced": {"memoryMb": 2048, "env": {"DB_PASSWORD": "hidden-value"},
                 "command": ["serve", "hidden-value"]}})
     };
-    let apps: Vec<_> = (0..200)
-        .map(|n| app(&format!("filler-{n}")))
-        .chain([app("immich")])
-        .collect();
-    let system = FixedSystem::default().with(
-        "apps",
-        json!({"catalogue": [], "installed": apps, "plainWebPorts": false}),
-    );
+    let apps: Vec<_> = (0..200).map(|n| app(&format!("filler-{n}"))).chain([app("immich")]).collect();
+    let system =
+        FixedSystem::default().with("apps", json!({"catalogue": [], "installed": apps, "plainWebPorts": false}));
     system.set(
         "storage",
         json!({"pools": [], "imports": [], "shares": [], "groups": [], "disks": [{
@@ -433,12 +343,8 @@ async fn looking_shows_no_secrets_or_serials_and_helps_with_wrong_names() {
     let disks = &disks["result"]["structuredContent"];
     assert_eq!(disks["disks"][0]["disk"], "sda");
     assert!(disks["pools"].is_null());
-    // A password typed into the name field.
     let typed = json!({"name": "hidden-value", "password": "x"});
-    let nobody = Person {
-        cookie: String::new(),
-        csrf: String::new(),
-    };
+    let nobody = Person { cookie: String::new(), csrf: String::new() };
     api(&state, &nobody, "POST", "/auth/login", typed).await;
     let shown = api(&state, &anna, "GET", "/activity", Value::Null).await;
     assert!(!shown.body.to_string().contains("hidden-value"));
@@ -446,15 +352,8 @@ async fn looking_shows_no_secrets_or_serials_and_helps_with_wrong_names() {
     let newest = &activity["result"]["structuredContent"]["changes"][0];
     assert_eq!(newest["outcome"], "wrong-password");
     assert!(newest["account"].is_null());
-    assert_eq!(
-        activity["result"]["structuredContent"]["changes"][1]["agent"],
-        "Codex"
-    );
-    for wrong in [
-        json!({"only": "files"}),
-        json!({"disk": "sda"}),
-        json!({"only": 1}),
-    ] {
+    assert_eq!(activity["result"]["structuredContent"]["changes"][1]["agent"], "Codex");
+    for wrong in [json!({"only": "files"}), json!({"disk": "sda"}), json!({"only": 1})] {
         assert!(use_tool("get_storage", wrong).await["error"].is_object());
     }
 }
@@ -492,28 +391,16 @@ async fn agents_only_carry_out_known_plans_while_connected() {
     let stop = json!({"app": "immich", "action": "stop"});
     let submits = || {
         let calls = system.calls();
-        calls
-            .iter()
-            .filter(|c| matches!(c, Call::Submit { .. }))
-            .count()
+        calls.iter().filter(|c| matches!(c, Call::Submit { .. })).count()
     };
 
     answers("completed", plan.clone());
     let looking = use_tool(&token, "control_app", stop.clone()).await;
     assert!(looking["error"].is_object(), "{looking}");
-    state
-        .store
-        .run(|conn| Ok(conn.execute("UPDATE agent_connections SET level = 'everyday'", [])?))
-        .await
-        .unwrap();
+    state.store.run(|conn| Ok(conn.execute("UPDATE agent_connections SET level = 'everyday'", [])?)).await.unwrap();
     let done = use_tool(&token, "control_app", stop.clone()).await;
-    assert_eq!(
-        done["result"]["structuredContent"]["state"], "done",
-        "{done}"
-    );
-    let shown = api(&state, &anna, "GET", "/activity", Value::Null)
-        .await
-        .body;
+    assert_eq!(done["result"]["structuredContent"]["state"], "done", "{done}");
+    let shown = api(&state, &anna, "GET", "/activity", Value::Null).await.body;
     assert_eq!(shown[0]["detail"], "stop Immich", "{shown}");
 
     let pool = |used: u64| {
@@ -566,9 +453,7 @@ async fn agents_only_carry_out_known_plans_while_connected() {
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     let after = system.calls().split_off(before);
     assert!(after.iter().any(|c| matches!(c, Call::Cancel { .. })));
-    let shown = api(&state, &anna, "GET", "/activity", Value::Null)
-        .await
-        .body;
+    let shown = api(&state, &anna, "GET", "/activity", Value::Null).await.body;
     let outcomes: Vec<_> = shown
         .as_array()
         .unwrap()
@@ -586,22 +471,14 @@ async fn agents_only_carry_out_known_plans_while_connected() {
     connect(&state, &anna, &client, PASSWORD).await;
     let left = async || {
         let count = "SELECT count(*) FROM agent_changes";
-        state
-            .store
-            .run(move |conn| Ok(conn.query_row(count, [], |r| r.get::<_, i64>(0))?))
-            .await
-            .unwrap()
+        state.store.run(move |conn| Ok(conn.query_row(count, [], |r| r.get::<_, i64>(0))?)).await.unwrap()
     };
     assert_eq!(left().await, 0);
     let row = "UPDATE agent_connections SET level = 'everyday';
         INSERT INTO agent_changes
         SELECT '00000000000000000000000000000000', id, 'anna', 'Codex', 'app-control',
             'stop Immich', 'a', 'manage' FROM agent_connections LIMIT 1;";
-    state
-        .store
-        .run(move |conn| Ok(conn.execute_batch(row)?))
-        .await
-        .unwrap();
+    state.store.run(move |conn| Ok(conn.execute_batch(row)?)).await.unwrap();
     system.set("status", json!("refused:unavailable: made up"));
     enzimos_server_api::resume_agent_changes(state.clone()).await;
     tokio::time::sleep(std::time::Duration::from_secs(310)).await;

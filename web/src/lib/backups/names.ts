@@ -1,4 +1,3 @@
-// What backup places and apps are called on screen.
 import { t } from "../i18n";
 import type { CloudStatus } from "./model";
 
@@ -6,7 +5,6 @@ export function cloudTitle(dest: CloudStatus): string {
   return dest.label || cloudProviderLabel(dest.plan);
 }
 
-/** Extracts a short provider label from a cloud endpoint URL. */
 export function cloudProviderLabel(plan?: { kind: string; endpoint: string }): string {
   if (!plan) return "";
   const [, area, disk] = plan.endpoint.match(/^\/srv\/(enzimos-mounts|pools)\/([^/]+)/) ?? [];
@@ -22,7 +20,6 @@ export function cloudProviderLabel(plan?: { kind: string; endpoint: string }): s
   return t("backups-over", { name: "S3" });
 }
 
-/** `appNames[""]` is what an app without a known name is called. */
 export function appDisplayName(item: string, appNames: Record<string, string>): string {
   const [kind, id] = item.split(":");
   if (kind === "app" || kind === "custom") return appNames[id] ?? appNames[""] ?? id;

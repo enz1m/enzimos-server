@@ -13,7 +13,6 @@ pub const SOCKET: &str = "/run/enzimos-server-local/way-back.sock";
 pub const UNIT: &str = "enzimos-server-full-access.service";
 /// A one-time password works this long.
 pub const SECONDS: i64 = 30 * 60;
-/// Longest line either side accepts.
 pub const LIMIT: u64 = 64 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -61,6 +60,5 @@ pub fn ask(request: &Request) -> io::Result<Reply> {
     stream.write_all(&line)?;
     let mut answer = String::new();
     BufReader::new(stream.take(LIMIT)).read_line(&mut answer)?;
-    // The parser's own error could quote the answer.
     serde_json::from_str(&answer).map_err(|_| io::Error::other("No answer"))
 }

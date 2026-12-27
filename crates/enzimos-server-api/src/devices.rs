@@ -1,12 +1,4 @@
 //! Pairing and paired devices.
-//!
-//! A desktop signs in with a server account, the server shows a six-digit
-//! code to that account's open sessions, to administrators and on its
-//! console, and the person types the code on the desktop. The two sides run
-//! the handshake in [`enzimos_pairing`]; the server then signs the
-//! desktop's certificate request with the device authority. From then on the
-//! desktop authenticates with that certificate. Removing a device makes its
-//! certificate useless at once, because every request looks the device up.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -86,13 +78,11 @@ pub(crate) fn begin(
     Ok((id, code, expires_at))
 }
 
-/// A code is valid this long.
 pub const PAIRING_SECONDS: i64 = 5 * 60;
 /// Pairings one account may have waiting at once.
 const PAIRINGS_PER_ACCOUNT: usize = 3;
 /// How long a device may delete old backups after an administrator allows it.
 pub const CLEANUP_SECONDS: i64 = 60 * 60;
-/// The file in the console directory that shows the current code.
 pub const CONSOLE_FILE: &str = "pairing";
 
 /// A pairing waiting for its code or for the device's certificate request.
@@ -350,7 +340,6 @@ async fn exchange(
     prune(&state, &mut pairings);
     let pairing = pairings.get_mut(&id).ok_or_else(no_pairing)?;
     if pairing.exchanged {
-        // One guess per code: a second exchange ends the pairing.
         pairings.remove(&id);
         show_on_console(&state, &pairings);
         let _ = state.updates.send(Update::PairingDone(id));
@@ -375,7 +364,6 @@ async fn finish(
     Json(req): Json<PairingFinish>,
 ) -> Result<(StatusCode, Json<PairingResult>)> {
     let tag = decode(&req.tag)?;
-    // The pairing ends here whatever happens.
     let pairing = {
         let mut pairings = state.pairings.lock().expect("pairing lock");
         prune(&state, &mut pairings);
@@ -480,7 +468,6 @@ async fn finish(
     ))
 }
 
-/// A request from a paired device, identified by its certificate.
 pub struct DeviceAuth {
     pub device: DeviceRow,
     pub account: AccountRow,
@@ -544,7 +531,6 @@ impl FromRequestParts<AppState> for DeviceAuth {
     }
 }
 
-/// Bytes of backups each device's repository holds.
 async fn backup_usage(state: &AppState, rows: &[DeviceRow]) -> HashMap<String, u64> {
     let backups = state.backups.clone();
     let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
@@ -686,7 +672,6 @@ async fn share_protections_for(state: &AppState, account: &str) -> Vec<ShareProt
     protections
 }
 
-/// The Smart Pool folders by their name on the network.
 fn smart_folder_ids(smart: &serde_json::Value) -> HashMap<String, String> {
     let pools = smart["pools"].as_array().into_iter().flatten();
     pools
@@ -1158,7 +1143,6 @@ fn derive_smart_folder(
     ShareHealth,
     Option<String>,
 ) {
-    // 1. FastMirror home
     if let Some(fm) = inv["fastMirrorStatus"]
         .as_array()
         .and_then(|arr| arr.iter().find(|m| m["fsUuid"].as_str() == Some(area_id)))
@@ -1191,7 +1175,6 @@ fn derive_smart_folder(
             progress,
         );
     }
-    // 2. Distributed parity set (Safe / SuperSafe parity)
     if let Some(ps) = inv["paritySets"]
         .as_array()
         .and_then(|arr| arr.iter().find(|p| p["fs_uuid"].as_str() == Some(area_id)))
@@ -1260,7 +1243,6 @@ fn derive_smart_folder(
         };
         return (level, ShareLayoutKind::SmartParity, p, health, progress);
     }
-    // 3. Standard Smart Pool area (Safe, SuperSafe, Fast, Unsafe)
     let area = inv["areas"]
         .as_array()
         .and_then(|arr| arr.iter().find(|a| a["id"].as_str() == Some(area_id)));
@@ -1414,7 +1396,6 @@ struct FeaturesRequest {
     features: Vec<DeviceFeature>,
 }
 
-/// The person turned features on or off in the desktop's settings.
 async fn set_features(
     State(state): State<AppState>,
     Client(client): Client,
@@ -1522,7 +1503,6 @@ async fn forget(
     if device.features.contains(&DeviceFeature::Peer) {
         crate::replication::fence(state, &device.id).await?;
     }
-    // Its VPN peer goes with it.
     state
         .system
         .call(crate::system::Call::VpnForgetDevice {
@@ -1566,7 +1546,6 @@ async fn list(State(state): State<AppState>, signed_in: SignedIn) -> Result<Json
     Ok(Json(DeviceList {
         devices: rows
             .iter()
-            // Linked servers are listed with the servers, not as devices.
             .filter(|r| !r.features.contains(&DeviceFeature::Peer))
             .map(|r| device_view(r, &usage, now, &state.ai))
             .collect(),
@@ -1602,9 +1581,8 @@ async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Lets a device delete old backups for an hour. Only administrators can:
-/// a device's own credentials never can, so a compromised computer cannot
-/// erase its history.
+/// Lets a device delete old backups for an hour. Only administrators can: a device's own
+/// credentials never can, so a compromised computer cannot erase its history.
 async fn allow_cleanup(
     State(state): State<AppState>,
     signed_in: SignedIn,
@@ -1641,7 +1619,6 @@ async fn allow_cleanup(
     Ok(Json(view))
 }
 
-/// Ends a cleanup window early.
 async fn stop_cleanup(
     State(state): State<AppState>,
     signed_in: SignedIn,
@@ -1765,10 +1742,9 @@ async fn device_owner_role(state: &AppState, account_id: i64) -> Option<Role> {
         .flatten()
 }
 
-/// `GET /api/v1/device/events`: server notifications for administrators'
-/// devices, changes to this device's own credentials, and a shutdown on UPS
-/// battery for devices on the same UPS. The stream ends
-/// when the device is removed.
+/// `GET /api/v1/device/events`: server notifications for administrators' devices, changes to this
+/// device's own credentials, and a shutdown on UPS battery for devices on the same UPS. The
+/// stream ends when the device is removed.
 async fn device_events(
     State(state): State<AppState>,
     auth: DeviceAuth,
@@ -1863,7 +1839,7 @@ mod share_protection_tests {
     use serde_json::json;
 
     #[test]
-    fn derives_classic_zfs_and_smart_pool_protections() {
+    fn share_protection_reflects_layout_availability_and_user_access() {
         let storage = json!({
             "pools": [
                 {
@@ -2017,10 +1993,7 @@ mod share_protection_tests {
         assert_eq!(vault.level, ShareProtectionLevel::SuperSafe);
         assert_eq!(vault.failures_tolerated, 2);
         assert_eq!(vault.health, ShareHealth::Rebuilding);
-        assert_eq!(
-            vault.rebuild_progress.as_deref(),
-            Some("resilver in progress 42%")
-        );
+        assert_eq!(vault.rebuild_progress.as_deref(), Some("resilver in progress 42%"));
         assert_eq!(vault.access, ShareAccessState::ReadOnly);
         assert!(!vault.previous_versions);
 
@@ -2048,9 +2021,9 @@ mod share_protection_tests {
         assert_eq!(media.layout, ShareLayoutKind::SmartFastMirror);
         assert_eq!(media.level, ShareProtectionLevel::Protected);
         assert_eq!(media.health, ShareHealth::Healthy);
+        covers_btrfs_array_import_unavailable_decision_and_readonly_hold_scoping();
     }
 
-    #[test]
     fn covers_btrfs_array_import_unavailable_decision_and_readonly_hold_scoping() {
         let storage = json!({
             "pools": [
@@ -2164,7 +2137,6 @@ mod share_protection_tests {
         assert_eq!(dec_parity.editing_hold.as_deref(), Some("diskMissing"));
         assert!(dec_parity.encrypted);
 
-        // Read-only user on the same decision folder gets plain ReadOnly, never ReadOnlyForNow.
         let bob = build_share_protections(Some(&storage), None, Some(&smart), "bob");
         let bob_parity = bob.iter().find(|s| s.share == "archive").unwrap();
         assert_eq!(bob_parity.access, ShareAccessState::ReadOnly);
@@ -2176,12 +2148,10 @@ mod share_protection_tests {
         assert_eq!(dec_fm.access, ShareAccessState::ReadOnly);
         assert_eq!(dec_fm.editing_hold, None);
 
-        // Per-parity-set health isolation: ParOk stays Healthy despite pool-wide parityHealth=degraded.
         let par_ok = alice.iter().find(|s| s.share == "parok").unwrap();
         assert_eq!(par_ok.health, ShareHealth::Healthy);
         let par_deg = alice.iter().find(|s| s.share == "pardeg").unwrap();
         assert_eq!(par_deg.health, ShareHealth::Degraded);
-        // Read-only grant on ParDeg does not report ReadOnlyForNow.
         assert_eq!(par_deg.access, ShareAccessState::ReadOnly);
         assert_eq!(par_deg.editing_hold, None);
     }

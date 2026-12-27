@@ -10,7 +10,6 @@ enum Entry {
     Folder(u32, Option<SystemTime>),
 }
 
-// Grow one small table at a time instead of briefly holding two full tables.
 #[derive(Default)]
 pub(super) struct Inventory {
     tables: [HashMap<[u8; 16], Entry>; 32],

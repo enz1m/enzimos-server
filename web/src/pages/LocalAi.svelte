@@ -35,7 +35,6 @@
   let maxConcurrent = $state("1");
   let idleUnload = $state("300");
 
-  // Custom GGUF import dialog.
   let importOpen = $state(false);
   let importPath = $state("");
   let importTitle = $state("");
@@ -44,7 +43,6 @@
   let uploadTotal = $state(0);
   let importing = $state(false);
 
-  // Remove model confirmation dialog.
   let removing = $state<AiModelEntry | null>(null);
   let removeOpen = $state(false);
 
@@ -366,7 +364,6 @@
       await navigator.clipboard.writeText(text);
       showToast("success", t("copied"));
     } catch {
-      // Clipboard may be unavailable on plain HTTP.
     }
   }
 
@@ -420,7 +417,6 @@
   {#if data.syncNote}
     <div class="security-note" role="status">{data.syncNote}</div>
   {/if}
-  <!-- Summary stats -->
   <div class="summary-grid">
     <Stat
       label={t("local-ai-stat-status")}
@@ -444,7 +440,6 @@
     />
   </div>
 
-  <!-- 1. Detected Hardware & Backend Recommendation -->
   <Section title={t("local-ai-hardware-title")} description={t("local-ai-hardware-desc")}>
     <Row
       icon="cpu"
@@ -527,7 +522,6 @@
     </div>
   </Section>
 
-  <!-- 2. Which Units Run What -->
   <Section title={t("local-ai-units-title")} description={t("local-ai-units-desc")}>
     {#each data.units as unit (unit.workload)}
       <Row
@@ -542,7 +536,6 @@
     {/each}
   </Section>
 
-  <!-- 3. Installed Models -->
   <Section title={t("local-ai-models-installed-title")} description={t("local-ai-models-installed-desc")}>
     {#each missingModels as model (model.id)}
       <Row
@@ -616,7 +609,6 @@
     {/each}
   </Section>
 
-  <!-- 4. Model Catalogue -->
   <Section title={t("local-ai-catalogue-title")} description={t("local-ai-catalogue-desc")}>
     {#each catalogueModels as model (model.id)}
       <Row
@@ -645,7 +637,6 @@
     {/each}
   </Section>
 
-  <!-- 5. Benchmark -->
   <Section title={t("local-ai-bench-title")} description={t("local-ai-bench-desc")}>
     <Row icon="sparkles" title={t("local-ai-bench-target")} subtitle={t("local-ai-bench-target-hint")}>
       {#snippet trailing()}
@@ -799,7 +790,6 @@
   <p class="loading" role="status">{t("loading")}</p>
 {/if}
 
-<!-- Import custom GGUF dialog -->
 <Dialog bind:open={importOpen} icon="upload" title={t("local-ai-import-title")}>
   <div class="dialog-stack">
     <p class="muted">{t("local-ai-import-hint")}</p>
@@ -828,7 +818,6 @@
   {/snippet}
 </Dialog>
 
-<!-- Confirm remove model dialog -->
 <Question
   bind:open={removeOpen}
   icon="trash-2"

@@ -15,18 +15,15 @@ export function service(image:string):Service{
     privileged:false,hostNetwork:false,hostPid:false,hostIpc:false,rootUser:false,
     memoryMib:512,pids:128,cpus:1,scratchMib:256,readOnlySystem:false};
 }
-/** Left out by the server when on. */
 export function readOnlySystem(s:Service){return s.readOnlySystem!==false;}
 export function full(s:Service){
   return s.privileged||s.hostNetwork||s.hostPid||s.hostIpc||s.rootUser||s.devices.length>0||s.mounts.some(m=>m.kind==="host");
 }
-/** One thing to tell about the pasted text: `ui-custom-import-<code>` with these arguments. */
 export type Remark = {code:string; service?:string; field?:string; args?:Record<string,string>};
 export class ImportError extends Error{
   readonly remarks:Remark[];
   constructor(remarks:Remark[]){super(remarks.map(r=>r.code).join(", "));this.remarks=remarks;}
 }
-/** Common Compose lines that change nothing here. */
 const UNUSED=["container_name","expose","healthcheck","labels","logging","stdin_open","tty"];
 const refuse=(code:string,args?:Record<string,string>)=>new ImportError([{code,args}]);
 type Fields=Record<string,unknown>;
@@ -104,7 +101,6 @@ function folderSlug(rel:string){
   const slug=rel.toLowerCase().replace(/[^a-z0-9_-]+/g,"-").replace(/^-+|-+$/g,"").slice(0,48);
   return /^[a-z0-9][a-z0-9_-]{0,47}$/.test(slug)?slug:"";
 }
-/** READMEs write `/path/to/` for a folder that the reader picks. */
 function chosenFolder(source:string){return source.replace(/^\/path\/to\/+(?=[^/])/,"./");}
 function volumeSource(item:unknown):string|null{
   if(typeof item==="string")return chosenFolder(item.split(":")[0]);

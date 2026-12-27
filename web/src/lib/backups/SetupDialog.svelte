@@ -22,9 +22,7 @@
     onchanged,
   }: {
     open?: boolean;
-    /** Start with storage on the internet chosen. */
     internet?: boolean;
-    /** Another place beside the ones there are. */
     adding?: boolean;
     sources: Source[];
     failed?: boolean;
@@ -39,7 +37,6 @@
   let password = $state(""), key = $state(""), shown = $state(false);
   /** Places this key does not open. */
   let others = $state<string[]>([]);
-  /** Set once the place turned out to hold a backup already. */
   let occupied = $state(false), oldKey = $state("");
   let busy = $state(false), error = $state("");
 

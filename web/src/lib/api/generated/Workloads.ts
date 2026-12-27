@@ -2,11 +2,6 @@
 import type { Workload } from "./Workload";
 
 /**
- * `GET /api/v1/workloads`: apps and VMs together for the Overview. Members
- * get an empty list.
+ * `GET /api/v1/workloads`: apps and VMs together for the Overview. Members get an empty list.
  */
-export type Workloads = { items: Array<Workload>, 
-/**
- * Counts by kind and whether they are running, for summary tiles.
- */
-appsRunning: number, appsTotal: number, vmsRunning: number, vmsTotal: number, };
+export type Workloads = { items: Array<Workload>, appsRunning: number, appsTotal: number, vmsRunning: number, vmsTotal: number, };

@@ -23,7 +23,6 @@ pub const MAX_BACKUPS_KEPT: u32 = 100;
 /// Memory left for the server itself when checking a VM's size.
 pub const HOST_RESERVE: u64 = GIB;
 
-/// What the host offers, for checking.
 #[derive(Debug, Clone, Default)]
 pub struct HostView {
     pub cpus: Vec<HostCpu>,
@@ -34,7 +33,6 @@ pub struct HostView {
     pub shares: Vec<(String, bool)>,
     pub library: Vec<String>,
     pub disks: Vec<PassthroughDisk>,
-    /// Every other VM.
     pub others: Vec<VmConfig>,
 }
 
@@ -51,7 +49,6 @@ pub fn vcpus(c: &VmConfig) -> u32 {
         .saturating_mul(c.cpu.threads)
 }
 
-/// Checks `c`; returns the warnings to show.
 pub fn check(c: &VmConfig, host: &HostView) -> Result<Vec<String>, Problem> {
     let mut warnings = Vec::new();
     let bad = |detail: String| Err(problem("request-invalid", detail));
@@ -78,7 +75,6 @@ pub fn check(c: &VmConfig, host: &HostView) -> Result<Vec<String>, Problem> {
         .pool_kind(&c.pool)
         .ok_or_else(|| problem("pool-not-found", format!("there is no pool {}", c.pool)))?;
 
-    // Processors.
     let n = vcpus(c);
     if c.cpu.sockets == 0 || c.cpu.cores == 0 || c.cpu.threads == 0 || n > MAX_VCPUS {
         return bad(format!(
@@ -127,7 +123,6 @@ pub fn check(c: &VmConfig, host: &HostView) -> Result<Vec<String>, Problem> {
         }
     }
 
-    // Memory.
     let m = &c.memory;
     if m.max_bytes < MIN_MEMORY || !m.max_bytes.is_multiple_of(MIB) {
         return bad("memory must be at least 128 MiB, in whole MiB".into());
@@ -179,7 +174,6 @@ pub fn check(c: &VmConfig, host: &HostView) -> Result<Vec<String>, Problem> {
         warnings.push("The VMs that start with the server need more memory than it has; some may fail to start.".into());
     }
 
-    // Firmware.
     if c.firmware == VmFirmware::UefiSecureBoot && c.os == VmOs::Generic {
         warnings.push("Secure Boot starts only systems signed with Microsoft's keys.".into());
     }
@@ -190,7 +184,6 @@ pub fn check(c: &VmConfig, host: &HostView) -> Result<Vec<String>, Problem> {
         warnings.push("Most GPUs need UEFI to work when passed through.".into());
     }
 
-    // Disks.
     if c.disks.len() > MAX_DISKS {
         return bad(format!("at most {MAX_DISKS} disks"));
     }
@@ -261,7 +254,6 @@ pub fn check(c: &VmConfig, host: &HostView) -> Result<Vec<String>, Problem> {
         warnings.push("The VM has no disk and no ISO, so it has nothing to start from.".into());
     }
 
-    // Drives.
     if c.cdroms.len() > MAX_CDROMS {
         return bad(format!("at most {MAX_CDROMS} CD/DVD drives"));
     }
@@ -274,7 +266,6 @@ pub fn check(c: &VmConfig, host: &HostView) -> Result<Vec<String>, Problem> {
         }
     }
 
-    // Network.
     if c.networks.len() > MAX_NICS {
         return bad(format!("at most {MAX_NICS} network adapters"));
     }
@@ -346,7 +337,6 @@ pub fn check(c: &VmConfig, host: &HostView) -> Result<Vec<String>, Problem> {
         warnings.push("On the home network directly, the VM gets its own address, but the server itself cannot reach it; other devices can.".into());
     }
 
-    // Graphics (3D acceleration).
     if c.graphics.vulkan && !c.graphics.accel3d {
         return bad("Vulkan (Venus) requires 3D acceleration to be turned on".into());
     }
@@ -364,7 +354,6 @@ pub fn check(c: &VmConfig, host: &HostView) -> Result<Vec<String>, Problem> {
         warnings.push("3D acceleration (VirGL/Venus) is designed for Linux guests with Mesa drivers; Windows guests fall back to basic display unless a GPU is passed through.".into());
     }
 
-    // Mediated GPUs (Intel GVT-g / NVIDIA vGPU).
     let mut mdev_uuids = BTreeSet::new();
     for m in &c.mdev {
         if !crate::names::valid_pci_address(&m.parent_address) {
@@ -445,7 +434,6 @@ pub fn check(c: &VmConfig, host: &HostView) -> Result<Vec<String>, Problem> {
         warnings.push("Windows needs WinFsp and the virtio-fs service (from the virtio-win ISO) to open shared folders.".into());
     }
 
-    // Start and backups.
     if c.autostart.delay_seconds > MAX_AUTOSTART_DELAY || c.autostart.order > 1000 {
         return bad(format!(
             "the start delay is at most {MAX_AUTOSTART_DELAY} seconds and the order at most 1000"
@@ -483,44 +471,14 @@ mod tests {
 
     fn host() -> HostView {
         HostView {
-            cpus: (0..8)
-                .map(|id| HostCpu {
-                    id,
-                    core: id / 2,
-                    socket: 0,
-                    online: id != 7,
-                })
-                .collect(),
-            memory: Memory {
-                total: 32 * GIB,
-                available: 20 * GIB,
-                hugepage_size: 2 * MIB,
-                ..Memory::default()
-            },
+            cpus: (0..8).map(|id| HostCpu { id, core: id / 2, socket: 0, online: id != 7 }).collect(),
+            memory: Memory { total: 32 * GIB, available: 20 * GIB, hugepage_size: 2 * MIB, ..Memory::default() },
             interfaces: vec![
-                HostInterface {
-                    name: "enp3s0".into(),
-                    kind: "ethernet".into(),
-                    up: true,
-                    default_route: true,
-                },
-                HostInterface {
-                    name: "wlan0".into(),
-                    kind: "wifi".into(),
-                    up: true,
-                    default_route: false,
-                },
-                HostInterface {
-                    name: "br0".into(),
-                    kind: "bridge".into(),
-                    up: true,
-                    default_route: false,
-                },
+                HostInterface { name: "enp3s0".into(), kind: "ethernet".into(), up: true, default_route: true },
+                HostInterface { name: "wlan0".into(), kind: "wifi".into(), up: true, default_route: false },
+                HostInterface { name: "br0".into(), kind: "bridge".into(), up: true, default_route: false },
             ],
-            pools: vec![
-                ("tank".into(), PoolKind::Zfs),
-                ("fast".into(), PoolKind::Btrfs),
-            ],
+            pools: vec![("tank".into(), PoolKind::Zfs), ("fast".into(), PoolKind::Btrfs)],
             shares: vec![("media".into(), false), ("archive".into(), true)],
             library: vec!["debian.iso".into()],
             disks: vec![PassthroughDisk {
@@ -545,15 +503,7 @@ mod tests {
     }
 
     #[test]
-    fn presets_pass() {
-        assert_eq!(check(&linux(), &host()).unwrap(), Vec::<String>::new());
-        let win = preset(VmOs::Windows11, "win", "tank", "", &[]);
-        let w = check(&win, &host()).unwrap();
-        assert!(w.is_empty(), "{w:?}");
-    }
-
-    #[test]
-    fn names_pools_and_duplicates() {
+    fn presets_and_custom_names_obey_pool_and_uniqueness_rules() {
         let mut c = linux();
         c.name = "Deb".into();
         assert_eq!(code(&c, &host()), "request-invalid");
@@ -563,22 +513,22 @@ mod tests {
         let mut h = host();
         h.others.push(linux());
         assert_eq!(code(&linux(), &h), "name-taken");
+        {
+            assert_eq!(check(&linux(), &host()).unwrap(), Vec::<String>::new());
+            let win = preset(VmOs::Windows11, "win", "tank", "", &[]);
+            let w = check(&win, &host()).unwrap();
+            assert!(w.is_empty(), "{w:?}");
+        }
     }
 
     #[test]
     fn disks() {
         let mut c = linux();
-        c.disks[0].source = VmDiskSource::Volume {
-            size_bytes: 10 * GIB,
-            format: VmImageFormat::Qcow2,
-        };
+        c.disks[0].source = VmDiskSource::Volume { size_bytes: 10 * GIB, format: VmImageFormat::Qcow2 };
         assert!(check(&c, &host()).unwrap_err().1.contains("btrfs"));
         c.pool = "fast".into();
         assert!(check(&c, &host()).is_ok());
-        c.disks[0].source = VmDiskSource::Volume {
-            size_bytes: MIB,
-            format: VmImageFormat::Raw,
-        };
+        c.disks[0].source = VmDiskSource::Volume { size_bytes: MIB, format: VmImageFormat::Raw };
         assert_eq!(code(&c, &host()), "request-invalid");
         let mut c = linux();
         c.disks.push(c.disks[0].clone());
@@ -596,12 +546,7 @@ mod tests {
         };
         let mut c = linux();
         c.disks.push(physical("wwn-0x5", "/dev/disk/by-id/wwn-0x5"));
-        assert!(
-            check(&c, &host())
-                .unwrap()
-                .iter()
-                .any(|w| w.contains("Games"))
-        );
+        assert!(check(&c, &host()).unwrap().iter().any(|w| w.contains("Games")));
         c.disks[1] = physical("wwn-0x6", "/dev/disk/by-id/wwn-0x6");
         assert_eq!(code(&c, &host()), "disk-unavailable");
         c.disks[1] = physical("wwn-0x5", "/dev/disk/by-id/ata-moved");
@@ -614,32 +559,15 @@ mod tests {
 
     #[test]
     fn networks() {
-        let nic = |mode| VmNetwork {
-            mode,
-            mac: String::new(),
-            model: VmNicModel::Virtio,
-        };
+        let nic = |mode| VmNetwork { mode, mac: String::new(), model: VmNicModel::Virtio };
         let mut c = linux();
-        c.networks.push(nic(VmNetworkMode::Lan {
-            interface: "wlan0".into(),
-        }));
+        c.networks.push(nic(VmNetworkMode::Lan { interface: "wlan0".into() }));
         assert_eq!(code(&c, &host()), "interface-unsuitable");
-        c.networks[1] = nic(VmNetworkMode::Lan {
-            interface: "enp3s0".into(),
-        });
-        assert!(
-            check(&c, &host())
-                .unwrap()
-                .iter()
-                .any(|w| w.contains("cannot reach it"))
-        );
-        c.networks[1] = nic(VmNetworkMode::Bridge {
-            bridge: "br9".into(),
-        });
+        c.networks[1] = nic(VmNetworkMode::Lan { interface: "enp3s0".into() });
+        assert!(check(&c, &host()).unwrap().iter().any(|w| w.contains("cannot reach it")));
+        c.networks[1] = nic(VmNetworkMode::Bridge { bridge: "br9".into() });
         assert_eq!(code(&c, &host()), "interface-not-found");
-        c.networks[1] = nic(VmNetworkMode::Bridge {
-            bridge: "br0".into(),
-        });
+        c.networks[1] = nic(VmNetworkMode::Bridge { bridge: "br0".into() });
         assert!(check(&c, &host()).is_ok());
         c.networks[0].mac = "52:54:00:00:00:01".into();
         c.networks[1].mac = "52:54:00:00:00:01".into();
@@ -664,11 +592,7 @@ mod tests {
         c.usb = vec![usb.clone(), usb];
         assert!(check(&c, &host()).unwrap_err().1.contains("twice"));
         let mut c = linux();
-        c.shared_folders = vec![VmSharedFolder {
-            share: "media".into(),
-            tag: "media".into(),
-            read_only: true,
-        }];
+        c.shared_folders = vec![VmSharedFolder { share: "media".into(), tag: "media".into(), read_only: true }];
         assert!(check(&c, &host()).is_ok());
         c.shared_folders[0].share = "nope".into();
         assert_eq!(code(&c, &host()), "share-not-found");
@@ -688,15 +612,9 @@ mod tests {
             pool: "tank".into(),
             keep: 7,
         });
-        assert!(
-            check(&c, &host())
-                .unwrap()
-                .iter()
-                .any(|w| w.contains("own pool"))
-        );
+        assert!(check(&c, &host()).unwrap().iter().any(|w| w.contains("own pool")));
         c.backup_schedule.as_mut().unwrap().keep = 0;
         assert_eq!(code(&c, &host()), "request-invalid");
-        // Empty render node suffix is rejected; numbered suffix passes.
         let mut c = linux();
         c.graphics.accel3d = true;
         c.graphics.render_node = "/dev/dri/renderD".into();

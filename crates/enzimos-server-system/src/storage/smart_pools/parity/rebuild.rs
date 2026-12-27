@@ -30,9 +30,7 @@ struct Slice {
 struct Home {
     id: String,
     slices: BTreeMap<u32, Slice>,
-    /// The files were read once with the surviving disks.
     checked: bool,
-    /// The owner has to look at the findings.
     found: bool,
     /// The folder tree itself is damaged, so the storage must not be used on.
     broken: bool,
@@ -71,10 +69,7 @@ fn path(pool: &str) -> String {
     format!("pools/{pool}/parity-rebuild-job")
 }
 
-/// Set while files may have come out wrong: md trusts stripes that were being
-/// written, or the pool went on without a disk before the check that proves the
-/// parity. Assembly clears the array's own mark, and a repair can start over
-/// with another disk.
+// Marker for forced assembly or degraded continuation before parity proof; cleared on clean check.
 fn forced_path(pool: &str, home: &str) -> String {
     format!("pools/{pool}/parity-forced-{home}")
 }
@@ -89,8 +84,6 @@ pub(in super::super) fn note_forced(j: &Journal, pool: &str, home: &str) -> Resu
     j.replace(&forced_path(pool, home), &true)
 }
 
-/// Asks for a check of a whole parity set after its disks were changed. The
-/// caller runs it, or the next maintenance does.
 pub(super) fn check_all(
     j: &Journal,
     pool: &str,
@@ -126,18 +119,14 @@ pub(super) fn check_all(
     .save(j, pool)
 }
 
-/// What a repair found in the files. It outlives the repair, because the owner
-/// needs the names to restore them.
+// Keep findings after repair so the owner can identify files to restore.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(in super::super) struct Findings {
-    /// Files that can't be read back correctly.
     damaged: Vec<String>,
     /// Files without checksums. Damage in them can't be recognised.
     unchecked: Vec<String>,
-    /// Files that didn't fit into the lists.
     unlisted: u64,
-    /// The newest saves could not be replayed.
     unsaved: bool,
     /// The disks this storage went on without. They may hold good copies.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -163,7 +152,6 @@ impl Findings {
     fn worth_a_look(&self) -> bool {
         !self.damaged.is_empty() || !self.unchecked.is_empty() || self.unlisted > 0
     }
-    /// A short form for the status of the pool.
     pub(in super::super) fn summary(&self) -> Value {
         serde_json::json!({
             "damaged": self.damaged.len(),
@@ -193,8 +181,6 @@ fn save_findings(j: &Journal, pool: &str, all: &BTreeMap<String, Findings>) -> R
     expect_damage(j, pool)
 }
 
-/// Tells the writers in which homes damaged blocks belong to files the owner
-/// knows about.
 pub(in super::super) fn expect_damage(j: &Journal, pool: &str) -> Result<()> {
     let all = all_findings(j, pool)?;
     super::super::writers::recent::expect(pool, all.values().filter_map(Findings::explains))
@@ -207,7 +193,6 @@ pub(in super::super) fn has_known_damage(j: &Journal, pool: &str, set: &ParitySe
     Ok(all.get(&set.home_id).is_some_and(|f| f.tied.is_some()))
 }
 
-/// Whether the owner knows about damaged files in this set.
 pub(in super::super) fn has_named_damage(j: &Journal, pool: &str, set: &ParitySet) -> Result<bool> {
     let all = all_findings(j, pool)?;
     Ok(all
@@ -215,8 +200,6 @@ pub(in super::super) fn has_named_damage(j: &Journal, pool: &str, set: &ParitySe
         .is_some_and(|f| f.explains().is_some()))
 }
 
-/// Names the files that a check found damaged. Fails when the check could not
-/// finish, and returns why the damage can't be tied to files.
 pub(in super::super) fn name_damage(
     j: &Journal,
     pool: &str,
@@ -245,7 +228,6 @@ pub(in super::super) fn name_damage(
     Ok(None)
 }
 
-/// Whether nothing is damaged but what the owner knows about.
 pub(super) fn nothing_new(
     j: &Journal,
     pool: &str,
@@ -267,7 +249,6 @@ pub(super) fn nothing_new(
     }))
 }
 
-/// The files that are damaged, or why the damage can't be tied to files.
 fn list_damage(
     pool: &str,
     layout: &Layout,
@@ -300,8 +281,6 @@ fn list_damage(
     Ok(Ok(found.list))
 }
 
-/// A clean check has read every file that was damaged. What kept the set from
-/// opening before says nothing any more.
 pub(in super::super) fn forget_damage(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
     super::super::writers::settled((pool.to_owned(), set.fs_uuid.clone()), false);
     session::prove(j, pool, &set.home_id)?;
@@ -313,8 +292,6 @@ pub(in super::super) fn forget_damage(j: &Journal, pool: &str, set: &ParitySet) 
     clear_damage(j, pool, set, None)
 }
 
-/// No file is damaged any more. `unused` is set when damaged blocks are left
-/// that no file uses. The disks that may hold better copies stay known.
 fn clear_damage(j: &Journal, pool: &str, set: &ParitySet, unused: Option<String>) -> Result<()> {
     let mut all = all_findings(j, pool)?;
     let f = all.entry(set.home_id.clone()).or_default();
@@ -332,7 +309,6 @@ fn clear_damage(j: &Journal, pool: &str, set: &ParitySet, unused: Option<String>
     save_findings(j, pool, &all)
 }
 
-/// What the page says about the findings.
 pub(in super::super) fn page(j: &Journal, pool: &str) -> Result<Option<Value>> {
     use super::super::writers::cohort::Cohort;
     let all = all_findings(j, pool)?;
@@ -351,7 +327,6 @@ pub(in super::super) fn page(j: &Journal, pool: &str) -> Result<Option<Value>> {
     Ok(Some(value))
 }
 
-/// Everything repairs of this pool found, as one list.
 pub(in super::super) fn findings(j: &Journal, pool: &str) -> Result<Option<Findings>> {
     let all = all_findings(j, pool)?;
     let mut sum = Findings::default();
@@ -364,7 +339,6 @@ pub(in super::super) fn findings(j: &Journal, pool: &str) -> Result<Option<Findi
     Ok((sum.worth_a_look() || sum.unsaved).then_some(sum))
 }
 
-/// Records whether the newest saves in this storage could not be read.
 pub(in super::super) fn note_unsaved(
     j: &Journal,
     pool: &str,
@@ -379,7 +353,6 @@ pub(in super::super) fn note_unsaved(
     save_findings(j, pool, &all)
 }
 
-/// Whether the newest saves are missing in one of these areas.
 pub(in super::super) fn unsaved_in(
     j: &Journal,
     pool: &str,
@@ -389,8 +362,6 @@ pub(in super::super) fn unsaved_in(
     Ok(areas.iter().any(|a| all.get(a).is_some_and(|f| f.unsaved)))
 }
 
-/// Old disks of the pool that may hold good copies of files that are damaged,
-/// or that may turn out to be.
 pub(in super::super) fn worth_keeping<'a>(
     j: &Journal,
     pool: &str,
@@ -417,7 +388,6 @@ pub(in super::super) fn worth_keeping<'a>(
         .collect())
 }
 
-/// The disks of this set that the pool goes on without.
 fn gone(l: &Layout, set: &ParitySet) -> Vec<String> {
     l.retired
         .iter()
@@ -455,8 +425,6 @@ pub(in super::super) fn pending(j: &Journal, pool: &str) -> Result<Option<Job>> 
     }
 }
 
-/// Whether the repair keeps this storage closed for writing. Everything else
-/// in the pool stays in use.
 pub(in super::super) fn blocks(j: &Journal, pool: &str, l: &Layout, area: &str) -> Result<bool> {
     let Some(job) = pending(j, pool)? else {
         return Ok(false);
@@ -479,8 +447,6 @@ pub(in super::super) fn blocks(j: &Journal, pool: &str, l: &Layout, area: &str) 
     Ok(job.fills(set) && (job.in_place() || !job.unattended()))
 }
 
-/// The repair of this pool, unless its new disk was lost as well. The owner
-/// then repairs the pool again with another disk.
 pub(in super::super) fn current(j: &Journal, pool: &str, l: &Layout) -> Result<Option<Job>> {
     Ok(pending(j, pool)?.filter(|job| l.members.iter().any(|m| m.records_guid == job.target)))
 }
@@ -507,7 +473,6 @@ impl Job {
     pub(in super::super) fn checking(&self) -> bool {
         self.home.as_ref().is_some_and(|h| h.committed) && self.unattended()
     }
-    /// Whether the repair goes on without the owner.
     pub(in super::super) fn unattended(&self) -> bool {
         self.failed.is_none() && !self.needs_review()
     }
@@ -563,9 +528,7 @@ pub(super) fn note_dirty(pool: &str, home: &str, dirty: bool) {
     }
 }
 
-/// Without a log, the parity of a row that was being written can be wrong after
-/// a power loss. A rebuild then returns wrong contents, also of older files
-/// that share the row.
+// Without a log, power loss can leave stale parity so rebuild corrupts unrelated files in the stripe.
 pub(in super::super) fn may_be_damaged(j: &Journal, pool: &str, set: &ParitySet) -> Result<bool> {
     let dirty = is_dirty(pool, &set.home_id);
     let marked = session::marked(j, pool, set)
@@ -692,8 +655,7 @@ pub(in super::super) fn start(
     .save(&s.journal, pool)
 }
 
-/// Runs the repair to its end, or to the point where the owner has to decide.
-/// The caller holds the pool's lease but not the store.
+// Caller holds the pool lease, not the store.
 pub(super) fn run(mount: &IntentMount, pool: &str) -> Result<()> {
     let repair = Repair {
         journal: Journal::pin(mount.clone(), false)?,
@@ -721,7 +683,6 @@ pub(super) fn run(mount: &IntentMount, pool: &str) -> Result<()> {
     result.and(shown)
 }
 
-/// Continues repairs that a restart interrupted.
 pub(in super::super) fn resume_all(mount: &IntentMount) -> Result<()> {
     // Someone watching the pool page asks for its status all the time.
     let s = Store::open_wait(mount.clone(), Duration::from_secs(30))?;
@@ -752,8 +713,6 @@ pub(in super::super) fn resume_all(mount: &IntentMount) -> Result<()> {
     waiting.iter().try_for_each(|pool| spawn(mount, pool))
 }
 
-/// Repairs in the background. It can take many hours, and the server has to
-/// stay usable meanwhile.
 pub(in super::super) fn spawn(mount: &IntentMount, pool: &str) -> Result<()> {
     let (mount, pool) = (mount.clone(), pool.to_owned());
     std::thread::Builder::new()
@@ -882,7 +841,6 @@ pub(in super::super) fn admit_loss(pool: &str, next: &Layout, set: &ParitySet) -
     Ok(())
 }
 
-/// The headers of the disks of a tier that are there, with their slots.
 fn headers(
     pool: &str,
     next: &Layout,
@@ -906,9 +864,7 @@ fn headers(
     Ok(found)
 }
 
-/// The disk whose part of this set has to be filled again from the others,
-/// because they went on without it for a while. What it missed can't be told
-/// apart: it may have lost writes that it had already confirmed.
+// Returns a disk that must be refilled because the set ran without it (it may have lost confirmed writes).
 pub(in super::super) fn overdue(
     pool: &str,
     next: &Layout,
@@ -964,7 +920,6 @@ pub(in super::super) fn fill_again(
     .save(j, pool)
 }
 
-/// The disk and the homes of such a job.
 pub(in super::super) fn filled_again(
     j: &Journal,
     pool: &str,
@@ -1210,8 +1165,6 @@ impl Repair<'_> {
         }
     }
 
-    /// Whether people can save to the set around its copy: a healthy set with
-    /// one parity that a new disk completes.
     fn ordinary(&self, s: &Store, job: &Job, set: &ParitySet) -> Result<bool> {
         Ok(!job.in_place()
             && !job.accept_damage
@@ -1267,7 +1220,6 @@ impl Repair<'_> {
         Ok(options.contains("nologreplay"))
     }
 
-    /// Returns false when the owner has to look at damaged files first.
     fn rebuild(&self, job: &mut Job, layout: &Layout, set: &ParitySet) -> Result<bool> {
         let dir = mount_path(self.pool, &set.home_id);
         guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), None)?;
@@ -1393,7 +1345,6 @@ impl Repair<'_> {
             .replace(&forced_path(self.pool, &set.home_id), &false)
     }
 
-    /// Members that dropped out after the new disk was in place.
     fn outdated(&self, layout: &Layout, set: &ParitySet) -> Result<usize> {
         let mut most = session::left_behind(self.pool, &set.home_id)?.len();
         for tier in tiers(self.pool, set) {
@@ -1405,8 +1356,6 @@ impl Repair<'_> {
         Ok(most)
     }
 
-    /// Stops what the repair runs as long as the home is held. Until the new disk
-    /// has a slice, the folder can still be open.
     fn close(&self, s: &Store, job: &Job) -> Result<()> {
         let held = |h: &&Home| job.holds(&h.id) && self.begun(job);
         let Some(home) = job.home.as_ref().filter(held) else {
@@ -1440,7 +1389,6 @@ impl Repair<'_> {
         )
     }
 
-    /// Provisions the new slice, or carries on with a proven part of it.
     fn slice(
         &self,
         job: &mut Job,
@@ -1541,8 +1489,6 @@ impl Repair<'_> {
         Ok(new)
     }
 
-    /// The places in the running array by member. Members that are not part of
-    /// it are left out, and one that is only waiting has no place.
     fn places(
         &self,
         set: &ParitySet,
@@ -1693,10 +1639,7 @@ impl Repair<'_> {
         }))
     }
 
-    /// Reads everything through the file system checksums. Returns what the
-    /// owner should know, and whether folders can't be read either. Next to
-    /// damage, or after a forced start, it also names the files that have no
-    /// checksums.
+    // Reads all files through filesystem checksums; also lists unchecksummed files when damaged or forced.
     fn inspect(&self, layout: &Layout, set: &ParitySet, forced: bool) -> Result<(Findings, bool)> {
         let dir = mount_path(self.pool, &set.home_id);
         let unsaved = self.mount(set, &dir)?;
@@ -1840,9 +1783,7 @@ impl Repair<'_> {
         Ok(())
     }
 
-    /// Checks the rebuilt set while people save to it. This only finds out
-    /// whether everything is right. If not, the set is closed, and the check
-    /// that follows starts over and says what is wrong.
+    // Checks the rebuilt set online; if any error occurs, closes it for a full offline inspection.
     fn check_in_use(&self, layout: &Layout, set: &ParitySet) -> Result<bool> {
         use super::super::{pool_check, readiness, writers::cohort};
         let clean = (|| {
@@ -1881,9 +1822,7 @@ impl Repair<'_> {
         Ok(false)
     }
 
-    /// Without a proof from before the copy, saving resumes only after a full
-    /// check of the rebuilt storage. Returns false when the owner has to look at
-    /// damaged files, and None when the set was closed for another check.
+    // Requires a full check before resuming writes when no prior proof exists.
     fn verify(
         &self,
         job: &mut Job,
@@ -2077,7 +2016,6 @@ impl Repair<'_> {
     }
 }
 
-/// Reads everything, and returns whether every block has a good copy.
 fn scrub(dir: &str, readonly: bool) -> Result<bool> {
     Ok(readable(&super::super::linux::scrub_status(dir, readonly)?))
 }
@@ -2089,9 +2027,7 @@ fn readable(status: &str) -> bool {
 struct Damage<'a> {
     root: String,
     layout: &'a Layout,
-    /// Read every file to find the damaged ones.
     read: bool,
-    /// Name the files that have no checksums.
     unchecked: bool,
     broken: bool,
     list: Findings,
@@ -2102,7 +2038,6 @@ struct Damage<'a> {
     /// them that have a name.
     bad: Option<BTreeSet<damaged::File>>,
     met: BTreeSet<damaged::File>,
-    /// Its files lie across several disks.
     striped: bool,
     /// How many damaged blocks to look for, and those that were found.
     /// Snapshots and hard links share them.
@@ -2192,9 +2127,6 @@ impl Damage<'_> {
     }
 }
 
-/// Reads every file. Returns the names of the first damaged ones, how many more
-/// there are, and whether they hold all the blocks that a check could not
-/// correct.
 pub(in super::super) fn unreadable_files(
     root: &str,
     layout: &Layout,
@@ -2272,8 +2204,6 @@ fn has_checksums(path: &Path) -> bool {
         .is_ok_and(|flags| !flags.contains(rustix::fs::IFlags::NOCOW))
 }
 
-/// Where a file has blocks that can't be read. Looks for at least `limit` of
-/// them. `striped` says whether it lies across several disks.
 fn unreadable(path: &Path, striped: bool, limit: u64) -> Vec<u64> {
     const BLOCK: u64 = 4096;
     let Ok(file) = std::fs::File::open(path) else {
@@ -2300,9 +2230,6 @@ fn unreadable(path: &Path, striped: bool, limit: u64) -> Vec<u64> {
     bad
 }
 
-/// Waits until md has nothing left to rebuild. `lost` members stay missing.
-/// `new` is the disk that it fills, and whether the pool already used that one.
-/// Computes the parity of the whole set again from its data.
 pub(super) fn derive(pool: &str, set: &ParitySet, lost: usize) -> Result<()> {
     for tier in tiers(pool, set)
         .iter()
@@ -2367,7 +2294,6 @@ pub(in super::super) fn sysfs(md: &str, key: &str) -> Result<std::path::PathBuf>
     Ok(Path::new("/sys/block").join(name).join("md").join(key))
 }
 
-/// What the page shows while a repair is recorded.
 pub(in super::super) fn status(pool: &str, layout: &Layout, job: &Job) -> Value {
     let set = job.home.as_ref().map_or_else(
         || layout.parity_sets.iter().find(|set| job.fills(set)),
@@ -2544,7 +2470,6 @@ mod tests {
         let key = ("checked".to_owned(), set.fs_uuid.clone());
         writers::settled(key.clone(), true);
         assert!(!writers::due(&key));
-        // The folder isn't mounted here. The wait ends all the same.
         let _ = forget_damage(&j, "checked", &set);
         assert!(writers::due(&key));
     }

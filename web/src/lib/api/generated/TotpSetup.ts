@@ -12,8 +12,4 @@ secret: string,
 /**
  * `otpauth://` URI for a QR code.
  */
-uri: string, 
-/**
- * The URI as a QR code: an SVG with black modules on white.
- */
-qrSvg: string, };
+uri: string, qrSvg: string, };

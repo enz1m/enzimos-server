@@ -18,7 +18,6 @@ use crate::auth::{Admin, Client, LocalAdmin, audit};
 use crate::error::{Error, Result};
 use crate::{sandbox_pages, sandbox_ssh, sandbox_terminal as terminal, store};
 
-/// Whether this server has sandboxes to give.
 pub(crate) const AVAILABLE: bool = true;
 
 pub fn routes() -> Router<AppState> {
@@ -93,7 +92,6 @@ pub(crate) async fn service() -> Result<SandboxesProxy<'static>> {
         .map_err(|e| Error::internal(format_args!("sandboxes: {e}")))
 }
 
-/// The service's codes that the page has a sentence for.
 const CODES: &[&str] = &[
     "sandboxes-off",
     "sandboxes-on",
@@ -173,7 +171,6 @@ pub(crate) fn read<T: for<'a> Deserialize<'a>>(json: &str) -> Result<T> {
     serde_json::from_str(json).map_err(|e| Error::internal(format_args!("sandboxes: {e}")))
 }
 
-/// Who asks for a change, for the activity list.
 struct Asker(String, String);
 
 impl Asker {
@@ -427,10 +424,7 @@ mod tests {
             let sent = sent.build(&()).unwrap();
             failure(zbus::Error::MethodError(name, Some(message.into()), sent)).code
         };
-        assert_eq!(
-            refused("memory-short: not enough free memory"),
-            "memory-short"
-        );
+        assert_eq!(refused("memory-short: not enough free memory"), "memory-short");
         assert_eq!(refused("command-failed: /var/lib/secret"), "internal");
     }
 }

@@ -79,7 +79,6 @@ fn new_password() -> io::Result<()> {
     }
     println!("\n  Your files, shares, apps and pools stay as they are.");
     println!("  This person is signed out everywhere.\n");
-    // More than nine need two digits.
     let choice = if list.len() < 10 {
         print!("  Press a number, or 0 to go back.");
         key(PAUSE)?.and_then(|c| c.to_digit(10)).unwrap_or(0) as usize

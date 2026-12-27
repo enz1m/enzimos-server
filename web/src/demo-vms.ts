@@ -1,4 +1,3 @@
-// Sample virtual machines for the demo screens.
 import type { IsoLibrary } from "./lib/api/generated/IsoLibrary";
 import type { Operation } from "./lib/api/generated/Operation";
 import type { PciDevice } from "./lib/api/generated/PciDevice";
@@ -169,8 +168,8 @@ export const isoLibrary: IsoLibrary = {
 
 export const workloads: Workloads = {
   items: [
-    { kind: "app", id: "jellyfin", name: "Jellyfin", status: "running", detail: "12.3", url: "https://tower-jellyfin.local", page: "apps" },
-    { kind: "app", id: "vaultwarden", name: "Vaultwarden", status: "running", detail: "1.37.5", url: "https://tower-vaultwarden.local", page: "apps" },
+    { kind: "app", id: "jellyfin", name: "Jellyfin", status: "running", detail: "12.3", url: "https://demo1-jellyfin.local", page: "apps" },
+    { kind: "app", id: "vaultwarden", name: "Vaultwarden", status: "running", detail: "1.37.5", url: "https://demo1-vaultwarden.local", page: "apps" },
     { kind: "vm", id: "home-assistant", name: "home-assistant", status: "running", detail: "2 CPUs · 4 GiB", url: "", page: "vms" },
     { kind: "vm", id: "win11", name: "win11", status: "running", detail: "8 CPUs · 16 GiB", url: "", page: "vms" },
     { kind: "vm", id: "debian-dev", name: "debian-dev", status: "stopped", detail: "4 CPUs · 8 GiB", url: "", page: "vms" },

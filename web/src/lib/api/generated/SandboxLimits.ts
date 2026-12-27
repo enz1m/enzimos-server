@@ -3,8 +3,4 @@
 /**
  * What sandboxes may take, all together unless said otherwise.
  */
-export type SandboxLimits = { maxRunning: number, maxExisting: number, maxRunningPerAgent: number, maxExistingPerAgent: number, maxKeepDays: number, maxMemoryMib: number, maxCpus: number, maxStorageGib: number, 
-/**
- * Whether a sandbox may be let into the home network.
- */
-homeAllowed: boolean, };
+export type SandboxLimits = { maxRunning: number, maxExisting: number, maxRunningPerAgent: number, maxExistingPerAgent: number, maxKeepDays: number, maxMemoryMib: number, maxCpus: number, maxStorageGib: number, homeAllowed: boolean, };

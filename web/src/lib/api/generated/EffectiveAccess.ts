@@ -2,7 +2,4 @@
 import type { AccessLevel } from "./AccessLevel";
 import type { AccessReason } from "./AccessReason";
 
-/**
- * What one user may do on a share, after groups and their own entry.
- */
 export type EffectiveAccess = { user: string, level: AccessLevel, reason: AccessReason, };

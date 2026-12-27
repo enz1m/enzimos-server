@@ -19,7 +19,6 @@ use crate::provider::{ProgressFn, Provider, RunFuture};
 use crate::storage::state::{Durable, StateFiles, VmDisks};
 use crate::storage::{inventory, param_str};
 
-/// The disks with what is on them, whoever they are given to.
 pub fn gather(durable: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
     let mut durable = durable.clone();
     durable.vm_disks.clear();
@@ -400,8 +399,7 @@ pub(super) fn remember(storage: &StateFiles) -> Result<(), Refusal> {
     })
 }
 
-/// Whether the VM's settings can't be read now, so nobody can take a disk
-/// out of it.
+/// Whether the VM's settings can't be read now, so nobody can take a disk out of it.
 pub fn away(v: &VmDisks) -> bool {
     let paths = VmPaths::new(PoolKind::Btrfs, &v.pool, &v.vm);
     trust::root_state(&v.pool) != trust::Root::Trusted
@@ -432,8 +430,7 @@ pub fn away_last_seen(v: &VmDisks) -> bool {
     held(&SEEN).get(&key).copied().unwrap_or(false)
 }
 
-/// [`remember`] on its own, so that a pool that doesn't answer holds up
-/// nothing else.
+/// [`remember`] on its own, so that a pool that doesn't answer holds up nothing else.
 pub fn remember_soon(storage: &StateFiles) {
     static RUNNING: AtomicBool = AtomicBool::new(false);
     if RUNNING.swap(true, Ordering::AcqRel) {
@@ -477,10 +474,9 @@ pub(super) fn deleted(storage: &StateFiles, config: &VmConfig) {
     }
 }
 
-/// `vm-disk-free`: `{disk}`. Takes a disk from a VM whose settings can't be
-/// read, because its pool is lost or its files are damaged: nobody can take
-/// the disk out of such a VM. If the VM can be read again later, the disk is
-/// its own again.
+/// `vm-disk-free`: `{disk}`. Takes a disk from a VM whose settings can't be read, because its
+/// pool is lost or its files are damaged: nobody can take the disk out of such a VM. If the VM
+/// can be read again later, the disk is its own again.
 pub struct VmDiskFree(pub Vms);
 
 impl VmDiskFree {
@@ -709,7 +705,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ownership_must_reach_disk_before_publication() {
+    fn disk_ownership_is_durable_until_release() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("state");
         let storage = StateFiles::new(&file, dir.path().join("runtime"));
@@ -735,9 +731,9 @@ mod tests {
         assert_eq!(storage.durable_checked().unwrap().vm_disks, next);
         std::fs::write(&file, "{").unwrap();
         assert!(reserve_and_write(&storage, &old, &next, || panic!("published")).is_err());
+        a_vms_disks_stay_its_own_until_it_gives_them_up();
     }
 
-    #[test]
     fn a_vms_disks_stay_its_own_until_it_gives_them_up() {
         let set = |ids: &[&str]| ids.iter().map(|s| (*s).to_owned()).collect::<BTreeSet<_>>();
         let vm = |disks: &[&str], pci: &[&str]| VmDisks {
@@ -751,11 +747,7 @@ mod tests {
         let given = vm(&["hdd"], &["0000:04:00.0"]);
         let both = vm(&[], &["gpu", "0000:04:00.0"]);
         let with_gpu = merge(&[], &[both], &ssd, |_| false);
-        assert!(
-            merge(&with_gpu, &[vm(&[], &["gpu"])], &[], |_| false)[0]
-                .behind
-                .is_empty()
-        );
+        assert!(merge(&with_gpu, &[vm(&[], &["gpu"])], &[], |_| false)[0].behind.is_empty());
         let known = merge(&[], std::slice::from_ref(&given), &ssd, |_| false);
         assert_eq!(known[0].behind, set(&["ssd"]));
         let second = [("other".to_owned(), set(&["0000:04:00.0"]))];
@@ -772,87 +764,41 @@ mod tests {
         std::os::unix::fs::symlink(&device, root.path().join("sys/block/sdb")).unwrap();
         let probe = || controllers_at(root.path(), std::slice::from_ref(&usb), "sdb");
         assert!(probe().is_err());
-        for (attr, value) in [
-            ("idVendor", "1234"),
-            ("idProduct", "0001"),
-            ("serial", "abc"),
-        ] {
+        for (attr, value) in [("idVendor", "1234"), ("idProduct", "0001"), ("serial", "abc")] {
             std::fs::write(port.join(attr), value).unwrap();
         }
         let keys = probe().unwrap();
         assert!(keys.contains(&key));
-        let attached = merge(
-            &[],
-            std::slice::from_ref(&usb),
-            &[("drive".into(), keys)],
-            |_| false,
-        );
+        let attached = merge(&[], std::slice::from_ref(&usb), &[("drive".into(), keys)], |_| false);
         assert!(attached[0].usb[&key].contains("drive"));
         assert_eq!(merge(&attached, &[usb], &[], |_| false), attached);
-        let stopped = Durable {
-            vm_disks: attached,
-            ..Default::default()
-        };
+        let stopped = Durable { vm_disks: attached, ..Default::default() };
         assert!(stopped.vms_of("drive", &set(&[])).next().is_some());
 
-        let encrypted = DiskRole::Unknown {
-            reason: inventory::ENCRYPTED.into(),
-        };
-        assert!(known_encrypted_usb(
-            &stopped,
-            "drive",
-            &set(&[&key]),
-            &encrypted
-        ));
-        assert!(!known_encrypted_usb(
-            &stopped,
-            "new",
-            &set(&[&key]),
-            &encrypted
-        ));
-        assert!(!known_encrypted_usb(
-            &stopped,
-            "drive",
-            &set(&["other"]),
-            &encrypted
-        ));
-        assert!(!known_encrypted_usb(
-            &stopped,
-            "drive",
-            &set(&[&key]),
-            &DiskRole::System
-        ));
+        let encrypted = DiskRole::Unknown { reason: inventory::ENCRYPTED.into() };
+        assert!(known_encrypted_usb(&stopped, "drive", &set(&[&key]), &encrypted));
+        assert!(!known_encrypted_usb(&stopped, "new", &set(&[&key]), &encrypted));
+        assert!(!known_encrypted_usb(&stopped, "drive", &set(&["other"]), &encrypted));
+        assert!(!known_encrypted_usb(&stopped, "drive", &set(&[&key]), &DiskRole::System));
 
-        // Running: the disk is out of sight. Then its pool is locked.
         assert_eq!(merge(&known, &[given], &[], |_| false), known);
         let mut lost = merge(&known, &[], &[], |_| false);
         assert_eq!(lost, known);
 
-        let state = Durable {
-            vm_disks: known.clone(),
-            ..Durable::default()
-        };
+        let state = Durable { vm_disks: known.clone(), ..Durable::default() };
         let of = |id: &str, at: &[&str]| state.vms_of(id, &set(at)).next().is_some();
         assert!(of("hdd", &[]) && of("ssd", &[]) && of("new", &["0000:04:00.0"]));
         assert!(!of("new", &["0000:05:00.0"]));
 
-        // Another drive got the address: the VM's own stays its own.
         let other = [("server".to_owned(), set(&["0000:04:00.0"]))];
-        let shifted = merge(
-            &known,
-            &[vm(&["hdd"], &["moved:0000:04:00.0"])],
-            &other,
-            |_| false,
-        );
+        let shifted = merge(&known, &[vm(&["hdd"], &["moved:0000:04:00.0"])], &other, |_| false);
         assert_eq!(shifted[0].behind, set(&["ssd"]));
 
-        // Another device, and in the end no VM.
         let moved = merge(&known, &[vm(&[], &["0000:05:00.0"])], &[], |_| false);
         assert!(moved[0].behind.is_empty() && moved[0].disks.is_empty());
         assert!(merge(&known, &[vm(&[], &[])], &[], |_| false).is_empty());
         assert!(merge(&known, &[], &[], |_| true).is_empty());
 
-        // Freed by hand, disk by disk, while the VM can't be read.
         let from = lost.clone();
         take(&mut lost, &from, "ssd", &set(&["0000:04:00.0"]));
         assert!(lost[0].pci.is_empty() && lost[0].behind.is_empty());

@@ -58,7 +58,6 @@
   let logs = $state("");
   let cloneRequest = $state(0);
 
-  // Live screen preview state (cached 4s on server; poll every 5s when visible)
   let previewSrc = $state("");
   let previewReady = $state(false);
   let previewSeq = 0;
@@ -91,7 +90,6 @@
     tab = "console";
   }
 
-  // Power action state
   let busy = $state("");
   let forceOffOpen = $state(false);
   let copiedIp = $state(false);
@@ -362,7 +360,6 @@
 
     <div class="overview-grid">
       {#if details.state === "running"}
-        <!-- Live Screen Preview card -->
         <section class="info-card preview-card">
           <div class="preview-head">
             <h3 class="kicker">{t("vm-screen-preview")}</h3>
@@ -389,7 +386,6 @@
         </section>
       {/if}
 
-      <!-- Compact Network & Protection card -->
       <section class="info-card">
         <h3 class="kicker">{t("vm-card-network")}</h3>
         <div class="kv-list">
@@ -440,7 +436,6 @@
         </div>
       </section>
 
-      <!-- Compact Compute & Storage card -->
       <section class="info-card" class:span-full={details.state === "running"}>
         <h3 class="kicker">{t("vm-card-compute")}</h3>
         <div class="kv-list" class:two-col={details.state === "running"}>

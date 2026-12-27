@@ -82,7 +82,6 @@ fn interrupted(j: &mut Job, at: i64, bytes: Option<u64>) {
     if j.sending.is_some() {
         j.retry_at = Some(at + RETRY);
         let started = j.pins.last().map_or(at, |t| t.created as i64);
-        // One line for all the tries of a copy, however long the other server is away.
         if let Some(Run(when, sent, Outcome::Failed)) = j.history.first_mut()
             && *when >= started
         {
@@ -812,18 +811,9 @@ mod tests {
     fn begin_revalidates_snapshot_received_before_crash() {
         assert_eq!(begin_plan(true, false, None, true), BeginPlan::Revalidate);
         assert_eq!(begin_plan(true, true, None, false), BeginPlan::Revalidate);
-        assert_eq!(
-            begin_plan(true, false, Some("1-tok".into()), false),
-            BeginPlan::Receive(Some("1-tok".into()))
-        );
-        assert_eq!(
-            begin_plan(true, false, None, false),
-            BeginPlan::Receive(None)
-        );
-        assert_eq!(
-            begin_plan(false, false, None, true),
-            BeginPlan::Receive(None)
-        );
+        assert_eq!(begin_plan(true, false, Some("1-tok".into()), false), BeginPlan::Receive(Some("1-tok".into())));
+        assert_eq!(begin_plan(true, false, None, false), BeginPlan::Receive(None));
+        assert_eq!(begin_plan(false, false, None, true), BeginPlan::Receive(None));
     }
 
     fn fence_job(permitted: bool) -> (Job, Transfer) {

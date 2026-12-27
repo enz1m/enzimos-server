@@ -1,8 +1,5 @@
-//! Virtual GPU sharing (Intel SR-IOV, Intel GVT-g, NVIDIA vGPU, AMD MxGPU)
-//! and 3D graphics acceleration (virtio-gpu VirGL / Venus) detection.
-//!
-//! Everything here is pure and reads from a root directory (`/` in production,
-//! a synthetic sysfs tree in unit tests).
+//! Virtual GPU sharing (Intel SR-IOV, Intel GVT-g, NVIDIA vGPU, AMD MxGPU) and 3D graphics
+//! acceleration (virtio-gpu VirGL / Venus) detection.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -39,9 +36,7 @@ fn link_name(path: impl AsRef<Path>) -> Option<String> {
 /// Classification of an Intel GPU by PCI device ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntelGpuFamily {
-    /// Gen12+ / Xe family supporting SR-IOV virtual functions.
     Sriov { name: &'static str },
-    /// Legacy Gen8–Gen9.5 family supporting Intel GVT-g mediated devices.
     Gvtg { name: &'static str },
 }
 
@@ -50,8 +45,7 @@ pub enum IntelGpuFamily {
 pub fn classify_intel_gpu(device_id: &str) -> Option<IntelGpuFamily> {
     let id = u16::from_str_radix(device_id.trim_start_matches("0x"), 16).ok()?;
     match id {
-        // Gen12+ / Xe SR-IOV capable families:
-        // Tiger Lake (Gen12)
+        // Gen12+ / Xe SR-IOV capable families: Tiger Lake (Gen12)
         0x9a40..=0x9a7f => Some(IntelGpuFamily::Sriov {
             name: "Intel Tiger Lake (Gen12)",
         }),
@@ -59,36 +53,28 @@ pub fn classify_intel_gpu(device_id: &str) -> Option<IntelGpuFamily> {
         0x4680..=0x46ff => Some(IntelGpuFamily::Sriov {
             name: "Intel Alder Lake (Gen12)",
         }),
-        // Raptor Lake (Gen12)
         0xa780..=0xa7ff => Some(IntelGpuFamily::Sriov {
             name: "Intel Raptor Lake (Gen12)",
         }),
-        // Meteor Lake / Arrow Lake (Xe-LPG)
         0x7d40..=0x7dff => Some(IntelGpuFamily::Sriov {
             name: "Intel Meteor/Arrow Lake (Xe)",
         }),
-        // Lunar Lake (Xe2)
         0x6420..=0x64ff => Some(IntelGpuFamily::Sriov {
             name: "Intel Lunar Lake (Xe2)",
         }),
-        // Battlemage (Xe2 discrete / Arc B-series)
         0xe200..=0xe2ff => Some(IntelGpuFamily::Sriov {
             name: "Intel Battlemage (Xe2)",
         }),
-        // Alchemist / Arc A-series (DG2)
         0x5690..=0x56cf | 0x4f80..=0x4f8f => Some(IntelGpuFamily::Sriov {
             name: "Intel Arc Alchemist (Xe)",
         }),
-        // Legacy Gen8–Gen9.5 GVT-g families (Broadwell through Comet Lake):
-        // Broadwell (Gen8)
+        // Legacy Gen8–Gen9.5 GVT-g families (Broadwell through Comet Lake): Broadwell (Gen8)
         0x1600..=0x163f => Some(IntelGpuFamily::Gvtg {
             name: "Intel Broadwell (Gen8)",
         }),
-        // Skylake (Gen9)
         0x1900..=0x193f => Some(IntelGpuFamily::Gvtg {
             name: "Intel Skylake (Gen9)",
         }),
-        // Kaby Lake (Gen9.5)
         0x5900..=0x593f => Some(IntelGpuFamily::Gvtg {
             name: "Intel Kaby Lake (Gen9.5)",
         }),
@@ -96,7 +82,6 @@ pub fn classify_intel_gpu(device_id: &str) -> Option<IntelGpuFamily> {
         0x3e90..=0x3eff | 0x87c0..=0x87cf => Some(IntelGpuFamily::Gvtg {
             name: "Intel Coffee Lake (Gen9.5)",
         }),
-        // Comet Lake (Gen9.5)
         0x9b20..=0x9bff => Some(IntelGpuFamily::Gvtg {
             name: "Intel Comet Lake (Gen9.5)",
         }),
@@ -104,8 +89,7 @@ pub fn classify_intel_gpu(device_id: &str) -> Option<IntelGpuFamily> {
     }
 }
 
-/// Reads mediated device types exposed under
-/// `<sysfs_pci_device>/mdev_supported_types/`.
+/// Reads mediated device types exposed under `<sysfs_pci_device>/mdev_supported_types/`.
 pub fn read_mdev_types(device_dir: &Path) -> Vec<MdevType> {
     let dir = device_dir.join("mdev_supported_types");
     dir_entries(&dir)
@@ -187,7 +171,6 @@ pub fn detect_gpu_sharing(
                 vf_addresses,
             });
         }
-        // Check GVT-g mediated types exposed right now.
         if mdev_types.iter().any(|m| m.name.starts_with("i915-GVTg")) {
             let family = match classify_intel_gpu(&dev.device_id) {
                 Some(IntelGpuFamily::Gvtg { name }) => name.to_owned(),

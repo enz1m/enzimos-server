@@ -1,7 +1,6 @@
 <script lang="ts">
-  // Paired computers: what each may use, its backups and AI use, cleanup
-  // permission and removal. Administrators see every account's computers
-  // and choose where backups are kept.
+  // Paired computers: what each may use, its backups and AI use, cleanup permission and removal.
+  // Administrators see every account's computers and choose where backups are kept.
   import { onMount, untrack } from "svelte";
   import { api } from "../lib/api/client";
   import type { Device } from "../lib/api/generated/Device";
@@ -23,7 +22,6 @@
   }: {
     admin: boolean;
     server: string;
-    /** Changes when the server reports that the device list changed. */
     version?: number;
     load?: () => Promise<DeviceList>;
     loadStorage?: () => Promise<StorageOverview>;
@@ -55,7 +53,6 @@
     untrack(refresh);
   });
 
-  // Where backups are kept.
   let settingUp = $state(false);
   let pool = $state("");
   function startSetup() {
@@ -63,7 +60,6 @@
     settingUp = true;
   }
 
-  // Removing a computer.
   let removing = $state<Device | null>(null);
   let removeOpen = $state(false);
   let busy = $state(false);
@@ -100,7 +96,6 @@
     }
   }
 
-  // Backup space.
   let quotaFor = $state<Device | null>(null);
   let quotaOpen = $state(false);
   let quotaGb = $state("");

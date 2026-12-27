@@ -1,9 +1,7 @@
 <script lang="ts">
-  // The enzimOS Server logo, painted in the text colour (ink on light
-  // themes, paper on dark ones). The files are masks, so the large mark
-  // drawing loads once and is cached.
+  // The enzimOS Server logo, painted in the text colour (ink on light themes, paper on dark
+  // ones). The files are masks, so the large mark drawing loads once and is cached.
   let { variant = "stacked", height }: { variant?: "stacked" | "horizontal"; height: number } = $props();
-  // The lockups' aspect ratios, from their view boxes.
   const ratio = { stacked: 983 / 551.4, horizontal: 1234 / 192 };
 </script>
 

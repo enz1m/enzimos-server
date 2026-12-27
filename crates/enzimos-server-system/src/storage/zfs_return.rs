@@ -1,8 +1,4 @@
-//! Takes a disk of an open ZFS pool back into use when it is connected again.
-//!
-//! ZFS opens a mirror or RAIDZ without a disk that isn't there, but doesn't
-//! look for the disk later. Until something brings it online, new files have
-//! a copy less.
+//! Brings reconnected disks of open ZFS pools back online and tracks missed transactions.
 
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -222,16 +218,11 @@ enum Copied {
     /// The last full check found errors it couldn't repair.
     Failed,
     Complete,
-    /// Nothing shows that it was copied without a break. ZFS forgets what a
-    /// device lacks when a copy ends with errors, and calls it healthy after
-    /// the next one.
+    // ZFS clears missed-data tracking after an errored resilver and calls the device healthy on the next one.
     Broken,
 }
 
-/// Reads `zpool history -i` for a device that lacks what was saved since
-/// `lacks` and is in use again since `back`. Either each copy after that ran
-/// to its end without an error and without the pool being opened anew, or a
-/// full check that started later did without an error.
+// Verifies from `zpool history -i` that every resilver since `back` finished error-free without reopen, or a later scrub did.
 fn copied(history: &str, lacks: u64, back: u64) -> Copied {
     let mut shown = Copied::Broken;
     let mut known = false;
@@ -318,8 +309,6 @@ impl Device {
     }
 }
 
-/// The devices of an open pool, and whether nothing is being copied or
-/// checked.
 fn devices(pool: &ManagedPool) -> Option<(Vec<Device>, bool)> {
     let status = |flag| try_run("zpool", &["status", flag, &pool.name]);
     let by_path = status("-P")?;
@@ -513,8 +502,7 @@ fn last_open(history: &str) -> Option<u64> {
     line.split_once("[txg:")?.1.split_once(']')?.0.parse().ok()
 }
 
-/// The disk a partition of ZFS is on. With `autoexpand`, `zpool online` takes
-/// neither the partition nor a ZFS id.
+// With `autoexpand`, `zpool online` requires the whole disk path, not a partition or ZFS ID.
 fn whole_disk(path: &str) -> &str {
     path.rsplit_once("-part")
         .filter(|(_, n)| n.parse::<u32>().is_ok())

@@ -33,7 +33,6 @@ use crate::error::{Error, Result};
 use crate::system::Call;
 use crate::{AppState, store};
 
-/// Enough for a file of 1 MB in a sandbox.
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
 const CALLS_A_MINUTE: u32 = 60;
 
@@ -62,7 +61,6 @@ pub(super) fn routes(state: &AppState) -> Router<AppState> {
         ))
 }
 
-/// The connected agent behind a request.
 #[derive(Clone)]
 struct Agent {
     asker: Asker,
@@ -99,7 +97,6 @@ async fn authenticate(
     let agent = match bearer(request.headers()) {
         Some(token) => {
             let digest = sha256(token.as_bytes());
-            // An IPv4 address in the form people know.
             let address = client
                 .parse::<IpAddr>()
                 .map_or(client, |ip| ip.to_canonical().to_string());
@@ -217,7 +214,6 @@ struct Entry {
     title: &'static str,
     description: &'static str,
     needs: AgentAccess,
-    /// Changes nothing.
     looks: bool,
     /// The change it plans; [`super::decide`] says when that runs.
     plans: Option<&'static str>,
@@ -238,7 +234,6 @@ enum Kind {
     /// From, to; 0 takes the limit away where that is allowed.
     Number(u64, u64, bool),
     YesNo,
-    /// Names with a text each.
     Texts,
 }
 
@@ -846,9 +841,8 @@ impl Tools {
     }
 }
 
-/// How this server introduces itself. An agent that may only use sandboxes
-/// must not learn anything about the server, so nothing here differs between
-/// servers.
+/// How this server introduces itself. An agent that may only use sandboxes must not learn
+/// anything about the server, so nothing here differs between servers.
 fn introduction(access: AgentAccess) -> ServerConfig {
     let (name, title, text) = if access.level == AgentLevel::None {
         (
@@ -877,7 +871,6 @@ fn agent(context: &RequestContext<RoleServer>) -> Result<&Agent, ErrorData> {
 }
 
 impl ServerHandler for Tools {
-    /// Used where the agent isn't known.
     fn get_info(&self) -> ServerConfig {
         introduction(AgentAccess {
             level: AgentLevel::None,
@@ -929,7 +922,6 @@ impl ServerHandler for Tools {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let Agent { asker, access } = agent(&context)?.clone();
-        // A tool it may not use looks like one that doesn't exist.
         let entry = TOOLS
             .iter()
             .find(|entry| entry.name == request.name && allows(access, entry.needs))
@@ -1094,18 +1086,8 @@ mod tests {
         assert!(allows(sandboxes, sandboxes));
         assert_eq!(TOOLS.iter().filter(|e| e.needs.sandboxes).count(), 7);
         assert!(!allows(server(AgentLevel::Manage), sandboxes));
-        assert_eq!(
-            introduction(sandboxes).server_info.name,
-            "enzimos-sandboxes"
-        );
-        assert!(!allows(
-            server(AgentLevel::Look),
-            server(AgentLevel::Everyday)
-        ));
-        // An entry nobody gave a level is out of reach.
-        assert!(!allows(
-            server(AgentLevel::Manage),
-            server(AgentLevel::None)
-        ));
+        assert_eq!(introduction(sandboxes).server_info.name, "enzimos-sandboxes");
+        assert!(!allows(server(AgentLevel::Look), server(AgentLevel::Everyday)));
+        assert!(!allows(server(AgentLevel::Manage), server(AgentLevel::None)));
     }
 }

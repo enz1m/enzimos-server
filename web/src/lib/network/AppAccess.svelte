@@ -44,7 +44,6 @@
   const connected = $derived(current?.status === "Running");
   const phone = new MediaQuery("max-width: 720px");
   const narrow = $derived(phone.current);
-  // The list goes back to the present choice until the new one is confirmed.
   let picked = $state<{ id: string; mode: AppExposureMode }>();
   async function pick(item: RemoteApp, next: AppExposureMode) {
     picked = { id: item.id, mode: next };

@@ -280,7 +280,6 @@ impl Service {
     }
 
     fn command(&self, c: &Config) -> Command {
-        // Keep secrets out of argv, diagnostics, audit and process output.
         let mut cmd = Command::new("/usr/bin/lego");
         cmd.env_clear()
             .kill_on_drop(true)
@@ -459,7 +458,6 @@ impl Service {
 
 pub fn start(state: &mut AppState, dir: PathBuf, http: bool) {
     let svc = Arc::new(Service::new(dir, http));
-    // Load the last good identity before accepting the first handshake.
     if let Ok(r) = svc.load(&state.sealer)
         && let Some(certs) = state.certificates.as_ref()
     {
@@ -566,7 +564,7 @@ async fn update(
     body: axum::body::Bytes,
 ) -> Result<StatusCode> {
     let svc = service(&state)?;
-    // Never echo a JSON deserialization error containing credential bytes.
+    // JSON errors can contain credential bytes.
     let bad = || {
         Error::bad_request(
             "request-invalid",
@@ -732,10 +730,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let svc = Service::new(d.path().into(), false);
         let key = Sealer::for_tests();
-        for (provider, var) in [
-            ("cloudflare", "CF_DNS_API_TOKEN"),
-            ("rfc2136", "DNSUPDATE_TSIG_SECRET"),
-        ] {
+        for (provider, var) in [("cloudflare", "CF_DNS_API_TOKEN"), ("rfc2136", "DNSUPDATE_TSIG_SECRET")] {
             let mut c = config();
             c.method = provider.into();
             assert!(!c.valid(false));
@@ -744,36 +739,16 @@ mod tests {
             c.key_name = "acme.".into();
             assert!(c.valid(false));
             let cmd = svc.command(&c);
-            assert!(
-                cmd.as_std()
-                    .get_args()
-                    .all(|v| !v.to_string_lossy().contains(&c.secret))
-            );
-            assert!(
-                cmd.as_std()
-                    .get_envs()
-                    .any(|(k, v)| k == var && v == Some(std::ffi::OsStr::new(&c.secret)))
-            );
-            svc.save(
-                &key,
-                &Record {
-                    config: Some(c.clone()),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+            assert!(cmd.as_std().get_args().all(|v| !v.to_string_lossy().contains(&c.secret)));
+            assert!(cmd.as_std().get_envs().any(|(k, v)| k == var && v == Some(std::ffi::OsStr::new(&c.secret))));
+            svc.save(&key, &Record { config: Some(c.clone()), ..Default::default() }).unwrap();
             let bytes = fs::read(d.path().join("dashboard.sealed")).unwrap();
-            assert!(
-                !bytes
-                    .windows(c.secret.len())
-                    .any(|s| s == c.secret.as_bytes())
-            );
+            assert!(!bytes.windows(c.secret.len()).any(|s| s == c.secret.as_bytes()));
             assert!(svc.load(&key).unwrap().config.unwrap().secret == c.secret);
             assert!(svc.load(&Sealer::for_tests()).is_err());
         }
     }
 
-    // Isolated KVM fixture only. Pebble validates the webroot via loopback.
     #[tokio::test]
     #[ignore = "requires local Pebble, its root, lego and isolated DNS"]
     async fn pebble_and_pinned_pairing() {
@@ -786,20 +761,14 @@ mod tests {
         let mut svc = Service::new(d.path().join("acme"), true);
         svc.pebble = Some("/cert.pem".into());
         let mut roots = RootCertStore::empty();
-        roots
-            .add(CertificateDer::from_pem_file("/root.pem").unwrap())
-            .unwrap();
+        roots.add(CertificateDer::from_pem_file("/root.pem").unwrap()).unwrap();
         svc.roots = Arc::new(roots);
         let listener = TcpListener::bind("127.0.0.1:5002").await.unwrap();
         let app = challenges(&svc.dir);
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let pki = Arc::new(Pki::new(d.path().join("tls")));
-        let identity = Identity {
-            hostname: "tower".into(),
-            addresses: vec![],
-        };
-        pki.ensure_current(&identity, time::OffsetDateTime::now_utc())
-            .unwrap();
+        let identity = Identity { hostname: "demo1".into(), addresses: vec![] };
+        pki.ensure_current(&identity, time::OffsetDateTime::now_utc()).unwrap();
         let https = serve::https_config(&pki, &identity).unwrap();
         let browser = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let device = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -813,42 +782,28 @@ mod tests {
             .with_certificates(https.certificates.clone())
             .with_device_port(device.local_addr().unwrap().port());
         let app = crate::router(state.clone());
-        tokio::spawn(serve::serve(
-            browser,
-            https.browser,
-            app.clone(),
-            std::future::pending(),
-        ));
-        tokio::spawn(serve::serve(
-            device,
-            https.device,
-            app,
-            std::future::pending(),
-        ));
-        let local =
-            link::client::Client::pinned("localhost", port, &pki.ca_pem().unwrap(), None).unwrap();
-        let response=local.send("POST","/api/v1/setup",Some(serde_json::to_vec(&json!({"setupToken":"test-setup-code","name":"anna","password":"correct horse battery"})).unwrap())).await.unwrap();
+        tokio::spawn(serve::serve(browser, https.browser, app.clone(), std::future::pending()));
+        tokio::spawn(serve::serve(device, https.device, app, std::future::pending()));
+        let local = link::client::Client::pinned("localhost", port, &pki.ca_pem().unwrap(), None).unwrap();
+        let response = local
+            .send(
+                "POST",
+                "/api/v1/setup",
+                Some(
+                    serde_json::to_vec(
+                        &json!({"setupToken":"test-setup-code","name":"anna","password":"correct horse battery"}),
+                    )
+                    .unwrap(),
+                ),
+            )
+            .await
+            .unwrap();
         assert!(response.status().is_success());
-        svc.save(
-            &state.sealer,
-            &Record {
-                config: Some(config()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        svc.save(&state.sealer, &Record { config: Some(config()), ..Default::default() }).unwrap();
         svc.tick(&state, now()).await.unwrap();
-        let issued = svc
-            .load(&state.sealer)
-            .unwrap()
-            .active
-            .expect("Pebble HTTP validation");
+        let issued = svc.load(&state.sealer).unwrap().active.expect("Pebble HTTP validation");
         assert!(
-            issued
-                .verify(Arc::new(RootCertStore::from_iter(
-                    webpki_roots::TLS_SERVER_ROOTS.iter().cloned()
-                )))
-                .is_none()
+            issued.verify(Arc::new(RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()))).is_none()
         );
         let host = "box.example.com";
         let public = issued.verify(svc.roots.clone()).unwrap();
@@ -860,22 +815,11 @@ mod tests {
             .with_root_certificates((*svc.roots).clone())
             .with_no_client_auth();
         let connector = tokio_rustls::TlsConnector::from(Arc::new(browser));
-        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .unwrap();
-        connector
-            .connect(ServerName::try_from(host).unwrap(), tcp)
-            .await
-            .unwrap();
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        connector.connect(ServerName::try_from(host).unwrap(), tcp).await.unwrap();
         println!("PEBBLE_BROWSER_OK");
-        let account = state
-            .store
-            .run(|db| crate::store::account_by_name(db, "anna"))
-            .await
-            .unwrap()
-            .unwrap();
-        let (id, code, _) =
-            crate::devices::begin(&state, &account, "test".into(), false, false).unwrap();
+        let account = state.store.run(|db| crate::store::account_by_name(db, "anna")).await.unwrap().unwrap();
+        let (id, code, _) = crate::devices::begin(&state, &account, "test".into(), false, false).unwrap();
         let mut paired = link::finish_started(
             host,
             port,
@@ -894,7 +838,6 @@ mod tests {
         svc.tick(&state, now()).await.unwrap();
         assert!(https.certificates.public.read().unwrap().is_some());
         println!("RELOAD_OK");
-        // Advance the scheduler only. Public chain checks still use real time.
         let at = public.until - 13 * DAY;
         svc.http = false;
         svc.tick(&state, at).await.unwrap();
@@ -902,32 +845,19 @@ mod tests {
         assert!(failed.failed && failed.retry > at && failed.warned == 2);
         assert!(https.certificates.public.read().unwrap().is_some());
         svc.tick(&state, at + 1).await.unwrap();
-        let alerts = state
-            .store
-            .run(|db| crate::store::notifications(db, 100))
-            .await
-            .unwrap();
-        assert_eq!(
-            alerts
-                .iter()
-                .filter(|n| n.title == "Dashboard certificate")
-                .count(),
-            1
-        );
+        let alerts = state.store.run(|db| crate::store::notifications(db, 100)).await.unwrap();
+        assert_eq!(alerts.iter().filter(|n| n.title == "Dashboard certificate").count(), 1);
         svc.http = true;
         svc.tick(&state, failed.retry).await.unwrap();
         let renewed = svc.load(&state.sealer).unwrap();
-        assert!(
-            !renewed.failed && renewed.warned == 0 && renewed.active.unwrap().chain != issued.chain
-        );
+        assert!(!renewed.failed && renewed.warned == 0 && renewed.active.unwrap().chain != issued.chain);
         paired.refresh().await.unwrap();
         println!("RENEWAL_AND_ALERT_OK");
         // Exercise both provider adapters against an isolated authoritative
         // server and a Cloudflare-compatible API. No propagation bypass.
-        for (domain, method, credential) in [
-            ("ns1.example.com", "rfc2136", "TEST_KEY"),
-            ("cf.example.com", "cloudflare", "TEST_TOKEN"),
-        ] {
+        for (domain, method, credential) in
+            [("ns1.example.com", "rfc2136", "TEST_KEY"), ("cf.example.com", "cloudflare", "TEST_TOKEN")]
+        {
             let mut c = config();
             c.domain = domain.into();
             c.method = method.into();
@@ -943,35 +873,21 @@ mod tests {
             let endpoint = backend.local_addr().unwrap().port();
             let web = Router::new().route("/api/v1/health", get(|| async { "app-response" }));
             tokio::spawn(async move { axum::serve(backend, web).await.unwrap() });
-            assert!(
-                certs
-                    .public
-                    .read()
-                    .unwrap()
-                    .as_ref()
-                    .unwrap()
-                    .browser_key(certs, &host)
-                    .is_none()
-            );
-            certs
-                .apps
-                .write()
-                .unwrap()
-                .ports
-                .insert(host.clone(), endpoint);
+            assert!(certs.public.read().unwrap().as_ref().unwrap().browser_key(certs, &host).is_none());
+            certs.apps.write().unwrap().ports.insert(host.clone(), endpoint);
             let request = |authority: String| {
                 let host = host.clone();
                 let connector = connector.clone();
                 async move {
                     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-                    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
-                        .await
-                        .unwrap();
-                    let mut tls = connector
-                        .connect(ServerName::try_from(host).unwrap(), tcp)
-                        .await
-                        .unwrap();
-                    tls.write_all(format!("GET /api/v1/health HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+                    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                    let mut tls = connector.connect(ServerName::try_from(host).unwrap(), tcp).await.unwrap();
+                    tls.write_all(
+                        format!("GET /api/v1/health HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n")
+                            .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
                     let mut out = String::new();
                     let _ = tls.read_to_string(&mut out).await;
                     out

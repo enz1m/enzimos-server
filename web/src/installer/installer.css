@@ -1,8 +1,6 @@
-/* The server's own screen is read from further away than a laptop's. */
 :root[data-here] { zoom: 1.2; }
 @media (max-width: 1100px), (max-height: 760px) { :root[data-here] { zoom: 1; } }
 
-/* The medium has no fonts for these scripts. fonts/subset makes these. */
 @font-face { font-family: "Installer ru"; src: url("./fonts/ru.woff2") format("woff2"); font-weight: 100 900; }
 @font-face { font-family: "Installer hi"; src: url("./fonts/hi.woff2") format("woff2"); font-weight: 100 500; }
 @font-face { font-family: "Installer hi"; src: url("./fonts/hi-bold.woff2") format("woff2"); font-weight: 501 900; }

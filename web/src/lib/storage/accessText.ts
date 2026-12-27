@@ -9,7 +9,6 @@ export function levelName(level: AccessLevel): string {
   return t(level === "none" ? "access-none" : level === "read" ? "access-read" : "access-edit");
 }
 
-/** "Edit, from Family": what someone can do on a share and why. */
 export function describeAccess(access: EffectiveAccess | undefined): string {
   if (!access || access.reason.kind === "unlisted") return t("access-none");
   const level = levelName(access.level);
@@ -30,7 +29,6 @@ export function groupOptions(readOnly: boolean, isPublic = false): Option[] {
   return [{ value: "none", label: t(isPublic ? "share-public" : "access-none") }, ...grantOptions(readOnly)];
 }
 
-/** Choices for one person's own entry. Without groups, having no entry already means no access. */
 export function ownOptions(readOnly: boolean, hasGroups: boolean, own: string, share?: Share): Option[] {
   const excluded = { value: "none", label: t("access-none") };
   if (share?.guest) return [{ value: "", label: t("share-public") }, excluded, ...grantOptions(readOnly)];

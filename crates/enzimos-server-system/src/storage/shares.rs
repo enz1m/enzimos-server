@@ -1,14 +1,6 @@
-//! SMB shares and the accounts that use them.
-//!
-//! Every server account is also a share login: a system user in the
-//! `enzimos-shares` group with no shell and no home, and a Samba password set
-//! whenever the account's password is set. Access per share, which
-//! [`super::access`] decides, is enforced by Samba (`valid users`,
-//! `write list`); on disk, share folders belong to the group so that Samba's
-//! checks are the ones that matter. Samba is configured for SMB3 only, with
-//! signing required. Guests exist only while a share is public: unknown
-//! names then map to the `enzimos-guest` account, which only those shares
-//! accept.
+//! SMB3 shares (signing required) and share user accounts in `enzimos-shares`.
+//! Samba alone enforces access per share: on disk every folder belongs to the group.
+//! Unknown names map to `enzimos-guest` only while a share is public, and only public shares accept it.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -222,7 +214,6 @@ pub fn expire_recycle(state: &StateFiles, now: i64) {
     }
 }
 
-/// Account names, as the API accepts them.
 pub fn valid_user(name: &str) -> bool {
     valid_name(name)
 }
@@ -263,7 +254,6 @@ pub(crate) fn reserve(
     Ok(held)
 }
 
-/// The whole `smb.conf` for these shares.
 pub fn render(shares: &[ShareConfig], groups: &[ShareGroup]) -> String {
     configured(shares, groups, false)
 }
@@ -405,10 +395,8 @@ fn configured(shares: &[ShareConfig], groups: &[ShareGroup], multichannel: bool)
     out
 }
 
-/// Refuses everybody under the name of every share there is. The section of an
-/// open share comes later in the configuration and replaces all of this, so a
-/// new parameter here must be set there too. Without it, the name of a closed
-/// share would be unknown to Samba, and clients report its files as missing.
+/// Emits deny-all sections for every share so closed shares stay known to Samba instead of appearing missing.
+/// Open share sections appear later and must override every parameter set here.
 pub(super) fn refusals<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
     names
         .into_iter()
@@ -423,9 +411,6 @@ pub(super) fn refusals<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
 
 const AVAHI_SMB: &str = "/etc/avahi/services/enzimos-server-smb.service";
 
-/// The mDNS services for the shares: SMB while anything is shared, and the
-/// records Time Machine looks for while a share is a Time Machine
-/// destination.
 pub fn avahi(shares: &[ShareConfig], smart: bool) -> Option<String> {
     if shares.is_empty() && !smart {
         return None;
@@ -482,8 +467,6 @@ fn invalid_smart_include_is_omitted() {
     assert!(!smart_include(link.to_str().unwrap()));
 }
 
-/// Whether `path` is the folder a closed pool leaves on the system disk, by the
-/// kernel's table of mounts.
 fn left_behind(mounts: &str, path: &str) -> bool {
     let pools = format!("{POOL_ROOT}/");
     path.starts_with(&pools)
@@ -535,14 +518,11 @@ pub fn eligible_shares(state: &StateFiles) -> Result<Vec<ShareConfig>, Refusal> 
     Ok(out)
 }
 
-/// Refreshes runtime SMB and NFS exports for verified unlocked pools only.
 pub fn sync_runtime_exports(state: &StateFiles) -> Result<(), Refusal> {
     apply(state)
 }
 
-/// Writes the tmpfs runtime SMB share include and NFS exports during early boot
-/// (`enzimos-server-pool-unlock.service`, ordered `Before=smb.service nfsv4-server.service`).
-/// Deliberately does NOT call `systemctl` so it never deadlocks boot ordering.
+/// Writes tmpfs SMB/NFS exports during early boot without calling `systemctl` (avoids boot-ordering deadlock).
 pub fn sync_runtime_exports_at_boot(state: &StateFiles) -> Result<(), Refusal> {
     let mut shares = eligible_shares(state)?;
     super::shadow::refresh(state, &shares)?;
@@ -652,11 +632,8 @@ pub(super) fn apply_config(state: &StateFiles, limit: Option<Duration>) -> Resul
 }
 
 struct Applied {
-    /// Whether Samba also serves Smart Pool folders.
     smart: bool,
-    /// The shares Samba serves.
     shares: Vec<ShareConfig>,
-    /// The outcome of network discovery and NFS, once Samba is configured.
     other: Result<(), Refusal>,
 }
 
@@ -700,9 +677,7 @@ pub(super) fn allow_service(name: &str, allow: bool) {
     }
 }
 
-/// An older view of the shares must not replace a newer one. A Smart Pool
-/// folder is closed by a process of its own, so a lock in memory is not enough.
-/// Waits without a limit if there is none.
+// Cross-process lock so an older share view never replaces a newer one from a Smart Pool closer.
 fn turn(limit: Option<Duration>) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::create_dir_all("/run/enzimos-server")?;
@@ -817,10 +792,7 @@ fn configure(state: &StateFiles, limit: Option<Duration>) -> Result<Applied, Ref
         drive_samba(true)?;
         let _ = try_run("smbcontrol", &["smbd", "reload-config"]);
     }
-    // avahi-daemon reloads service files when they change. Replace the file
-    // whole, and only when it differs: a half-written file makes avahi
-    // withdraw and re-announce the services, and it can then take its own
-    // records for another host's and rename this server ("tower-2").
+    // Replace whole only on change: a partial write makes avahi re-announce and rename the host.
     match avahi(&shares, smart) {
         Some(text) if std::fs::read_to_string(AVAHI_SMB).ok().as_deref() != Some(text.as_str()) => {
             let temporary = "/etc/avahi/services/.enzimos-server-smb.new";
@@ -841,9 +813,7 @@ fn configure(state: &StateFiles, limit: Option<Duration>) -> Result<Applied, Ref
     })
 }
 
-/// This service starts after Samba and stops before it. Once this service is
-/// stopping, systemd holds changes to Samba back until it is gone, so waiting
-/// for them would never end.
+// This service stops before Samba, so waiting on systemctl during shutdown deadlocks.
 fn drive_samba(on: bool) -> Result<(), Refusal> {
     const UNIT: &str = "smb.service";
     let systemctl = |args: &[&str]| run("share-config-failed", "systemctl", args);
@@ -863,10 +833,7 @@ fn drive_samba(on: bool) -> Result<(), Refusal> {
     ))
 }
 
-/// Disconnects open SMB connections to shares their user may no longer open,
-/// to shares in `now` that Samba no longer serves, and those of the `lowered`
-/// users. Samba checks a user's access when a share is opened, and never takes
-/// write access from an open connection.
+// Samba only checks access on share open and never revokes write access on open connections.
 fn close_withdrawn(
     served: &[ShareConfig],
     now: &View,
@@ -945,7 +912,6 @@ fn close_withdrawn(
     ))
 }
 
-/// One share a client has open.
 #[derive(Debug, PartialEq, Eq)]
 struct Connection {
     id: String,
@@ -954,7 +920,6 @@ struct Connection {
     user: String,
 }
 
-/// The open connections in an `smbstatus --json` report.
 fn open_connections(report: &str) -> Option<Vec<Connection>> {
     let report: Value = serde_json::from_str(report).ok()?;
     let sessions = report["sessions"].as_object()?;
@@ -983,7 +948,6 @@ pub(super) fn is_ours(name: &str) -> Option<bool> {
     Some(entry.split(':').nth(4) == Some(COMMENT))
 }
 
-/// Every account's share login.
 pub fn logins() -> Vec<String> {
     let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
     crate::config_backup::accounts(&passwd)
@@ -1052,8 +1016,7 @@ pub fn set_user(state: &StateFiles, name: &str, password: &str) -> Result<(), Re
     end_sessions(name, try_run)
 }
 
-/// Samba keeps a session open after its password changed. Closing only its
-/// shares would let the client open them again, so its process has to end.
+// Samba keeps sessions open after a password change; the process itself must exit.
 fn end_sessions(name: &str, run: impl Fn(&str, &[&str]) -> Option<String>) -> Result<(), Refusal> {
     if run("systemctl", &["is-active", "--quiet", "smb.service"]).is_none() {
         return Ok(());
@@ -1118,7 +1081,6 @@ pub fn add_user(name: &str, uid: Option<u32>, first: u32) -> Result<(), Refusal>
     run("user-failed", "useradd", &args).map(drop)
 }
 
-/// Removes a share login and its access to every share.
 pub fn remove_user(state: &StateFiles, name: &str) -> Result<(), Refusal> {
     if !valid_user(name) || is_ours(name) == Some(false) {
         return Err(Refusal("request-invalid", "not a share login".into()));
@@ -1222,7 +1184,6 @@ pub(crate) fn parse_groups(
     Ok(groups)
 }
 
-/// Replaces a share of a dataset, or the access of an imported share.
 fn put_share(durable: &mut Durable, runtime: &mut Runtime, share: ShareConfig) {
     let imported = runtime
         .imports
@@ -1239,13 +1200,11 @@ fn put_share(durable: &mut Durable, runtime: &mut Runtime, share: ShareConfig) {
     }
 }
 
-/// The share a `share-set` plan describes.
 fn planned_share(plan: &Value) -> Result<ShareConfig, Refusal> {
     serde_json::from_value(plan["share"].clone())
         .map_err(|e| Refusal("plan-invalid", e.to_string()))
 }
 
-/// Adds to `plan` the share it sets and who gains or loses access.
 fn reviewed_share(
     mut plan: Value,
     share: &ShareConfig,
@@ -1635,7 +1594,6 @@ impl Provider for ShareRemove {
     }
 }
 
-/// The shares for the overview.
 pub fn list(state: &StateFiles) -> Vec<Share> {
     let View { shares, groups } = View::new(&state.durable(), &state.runtime());
     let logins = logins();
@@ -1688,14 +1646,6 @@ mod tests {
         assert!(!smb_enabled(&disk));
     }
 
-    #[test]
-    fn reserved_sections_never_render() {
-        for name in ["global", "homes", "Printers", "print$", "IPC$"] {
-            assert!(!valid_share_name(name));
-            assert_eq!(render(&[share(name, false, &[])], &[]), render(&[], &[]));
-        }
-    }
-
     fn share(name: &str, read_only: bool, access: &[(&str, AccessLevel)]) -> ShareConfig {
         ShareConfig {
             name: name.into(),
@@ -1715,15 +1665,6 @@ mod tests {
                     level: *l,
                 })
                 .collect(),
-        }
-    }
-
-    #[test]
-    fn an_open_share_replaces_everything_that_refuses_a_closed_one() {
-        let open = render(&[share("docs", true, &[])], &[]);
-        for line in refusals(["docs"]).lines().skip(1) {
-            let key = line.split_once(" = ").unwrap().0;
-            assert!(open.contains(&format!("{key} = ")), "{key}");
         }
     }
 
@@ -1779,6 +1720,7 @@ mod tests {
         assert!(days(&json!({"recycleDays":366}), 0).is_err());
         assert_eq!(days(&json!({}), 14).unwrap(), 14);
     }
+
     #[test]
     fn previous_versions_are_optional_and_keep_apple_extensions() {
         let mut s = share("docs", false, &[("reader", AccessLevel::Read)]);
@@ -1789,7 +1731,6 @@ mod tests {
         assert!(!render(&[s], &[]).contains("shadow_copy2"));
         assert!(!render(&[share("import", true, &[])], &[]).contains("shadow_copy2"));
     }
-
     #[test]
     fn time_machine_turns_on_apple_extensions_and_advertises_the_share() {
         let plain = vec![share("media", false, &[("anna", AccessLevel::Write)])];
@@ -1930,10 +1871,6 @@ mod tests {
         assert!(!conf.contains(GUEST));
     }
 
-    /// Runs `close_withdrawn` against connections `(id, user)` to the share
-    /// `media`, which each close when their process is told to. Returns
-    /// whether it was confirmed and what stays open. Samba may have stopped
-    /// serving the share because its folder is missing.
     fn withdraw(
         level: AccessLevel,
         lowered: &[Change],
@@ -2097,6 +2034,23 @@ mod tests {
             json!([{ "group": "g1", "level": "read" }, { "group": "g1", "level": "write" }]);
         assert!(parse(twice).is_err());
         assert!(parse(Value::Null).is_err());
+    }
+
+    #[test]
+    fn reserved_sections_never_render() {
+        for name in ["global", "homes", "Printers", "print$", "IPC$"] {
+            assert!(!valid_share_name(name));
+            assert_eq!(render(&[share(name, false, &[])], &[]), render(&[], &[]));
+        }
+    }
+
+    #[test]
+    fn an_open_share_replaces_everything_that_refuses_a_closed_one() {
+        let open = render(&[share("docs", true, &[])], &[]);
+        for line in refusals(["docs"]).lines().skip(1) {
+            let key = line.split_once(" = ").unwrap().0;
+            assert!(open.contains(&format!("{key} = ")), "{key}");
+        }
     }
 
     #[test]

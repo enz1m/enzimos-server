@@ -166,7 +166,6 @@ pub(crate) async fn clear(state: &AppState, key: String) -> Result<()> {
         .await
 }
 
-/// Removes the notice about something that doesn't exist any more.
 pub(crate) async fn forget(state: &AppState, key: String) -> Result<()> {
     state
         .store
@@ -494,7 +493,6 @@ async fn activity(
         .store
         .run(move |db| {
             let mut stmt = db.prepare(
-                // A plan alone changes nothing.
                 "SELECT at,actor,action,outcome,agent,detail FROM audit
                  WHERE outcome <> 'planned' ORDER BY id DESC LIMIT ?",
             )?;

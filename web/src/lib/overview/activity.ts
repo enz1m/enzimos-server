@@ -2,15 +2,12 @@ import { request } from "../api/client";
 import { t } from "../i18n";
 import { activityLabel } from "./telemetry";
 
-/** One entry of the server's activity log. */
 export type ActivityEntry = {
   at: number;
   actor: string | null;
   action: string;
   outcome: string;
-  /** The AI agent it was done by or is about. */
   agent?: string | null;
-  /** What an agent did to what: a word and a name, such as "stop Immich". */
   detail?: string | null;
 };
 

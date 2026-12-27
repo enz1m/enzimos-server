@@ -1,6 +1,5 @@
-//! A virtual machine as files that restic can read. A VM on ZFS keeps its
-//! disks as volumes, which restic would save as empty device nodes, so
-//! qemu-storage-daemon shows each of them as a file.
+//! A virtual machine as files that restic can read. A VM on ZFS keeps its disks as volumes, which
+//! restic would save as empty device nodes, so qemu-storage-daemon shows each of them as a file.
 use crate::operation::Refusal;
 use crate::storage::run;
 use crate::vms::{Vms, jobs, ops, run_command};
@@ -79,7 +78,6 @@ impl Frozen {
         files
     }
 
-    /// The disks this server keeps for the VM, and their files in the backup.
     fn disks(&self) -> Vec<(String, String)> {
         let name = |id: &str, format| match self.paths.kind {
             PoolKind::Zfs => format!("{id}.raw"),
@@ -94,7 +92,6 @@ impl Frozen {
             .collect()
     }
 
-    /// Whether the VM has a whole disk of its own, which is not saved.
     pub(super) fn has_physical(&self) -> bool {
         let mut disks = self.config.disks.iter();
         disks.any(|d| matches!(d.source, VmDiskSource::Physical { .. }))
@@ -105,8 +102,7 @@ impl Frozen {
         format!("/dev/zvol/{volume}@{}", self.snapshot)
     }
 
-    /// What to save. Each disk is a file system of its own for restic, so it
-    /// has to be named.
+    /// What to save. Each disk is a file system of its own for restic, so it has to be named.
     pub(super) fn files(&self) -> Vec<PathBuf> {
         let dir = PathBuf::from(self.paths.dir());
         let small = self.small_files().into_iter().map(|name| dir.join(name));
@@ -162,7 +158,6 @@ impl Frozen {
     }
 }
 
-/// Shows a VM's disks as files until it is dropped.
 pub(super) struct Disks(Child);
 
 impl Drop for Disks {
@@ -175,7 +170,6 @@ impl Drop for Disks {
 impl Drop for Frozen {
     fn drop(&mut self) {
         self.shown.clear();
-        // On other pools the stage is the snapshot itself.
         if self.paths.kind == PoolKind::Zfs {
             let _ = std::fs::remove_dir_all(&self.stage);
         }

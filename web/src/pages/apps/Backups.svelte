@@ -48,7 +48,6 @@
   let job = $state<Job | null>(null);
   let busy = $state(false);
   let error = $state("");
-  /** Goes away with the next good answer. */
   let pollError = $state("");
   let notice = $state("");
   const active = $derived(!!job && !job.done);

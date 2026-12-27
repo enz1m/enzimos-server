@@ -9,19 +9,11 @@ import type { TimeMachine } from "./TimeMachine";
 /**
  * A network (SMB) share.
  */
-export type Share = { name: string, path: string, 
-/**
- * The dataset it shares, or the import it comes from.
- */
-source: string, 
+export type Share = { name: string, path: string, source: string, 
 /**
  * Shares of imported storage are always read-only.
  */
-readOnly: boolean, access: Array<ShareAccess>, groups: Array<GroupAccess>, 
-/**
- * Every server account's resulting access.
- */
-effective: Array<EffectiveAccess>, 
+readOnly: boolean, access: Array<ShareAccess>, groups: Array<GroupAccess>, effective: Array<EffectiveAccess>, 
 /**
  * Also exported over NFS.
  */

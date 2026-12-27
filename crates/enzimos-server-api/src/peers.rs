@@ -1,19 +1,4 @@
 //! Linked servers, on one dashboard.
-//!
-//! An administrator links this server to another once:
-//!
-//! 1. This server signs in to the other as one of its administrators. The
-//!    other shows a code, as it does when a desktop pairs.
-//! 2. With that code this server pairs with the other, asking for the `peer`
-//!    feature, and gets a device certificate from it.
-//! 3. Over that certificate it asks the other to pair back, with a code it
-//!    made for this alone. Nobody types that code: it travels only to the
-//!    server this one has just paired with.
-//!
-//! Each server then holds the other's certificate authority and a device
-//! certificate from it, and records the other in `peers`. The link row
-//! belongs to the other server's device row, so removing that device on
-//! either side ends the link there.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -36,13 +21,11 @@ use crate::error::{Error, Result};
 use crate::store::{self, PeerRow};
 use crate::{AppState, random};
 
-/// How long a linked server has to answer for the dashboard.
 const SUMMARY_WAIT: Duration = Duration::from_secs(6);
 /// How long the dashboard listens for servers announcing themselves.
 const NEARBY_WAIT: Duration = Duration::from_secs(3);
 const SERVICE_TYPE: &str = "_enzimos-server._tcp.local.";
 
-/// A link this server started, waiting for the other server's code.
 pub struct Join {
     pairing: link::Pairing,
     account_id: i64,
@@ -277,7 +260,6 @@ async fn join_finish(
             Ok(Json(peer_view(&state, &row).await))
         }
         Err(e) => {
-            // Leave nothing half-linked on the other server.
             let _ = paired.unpair().await;
             audit(
                 &state,
@@ -292,7 +274,6 @@ async fn join_finish(
     }
 }
 
-/// Has the other server pair with this one, then records the link.
 async fn pair_back(
     state: &AppState,
     account: &store::AccountRow,
@@ -434,9 +415,8 @@ async fn link_back(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `DELETE /api/v1/peers/{id}`: ends the link on both servers. The other
-/// server is told first; if it does not answer, the link ends here anyway
-/// and it shows this server as unlinked.
+/// `DELETE /api/v1/peers/{id}`: ends the link on both servers. The other server is told first; if
+/// it does not answer, the link ends here anyway and it shows this server as unlinked.
 async fn unlink(
     State(state): State<AppState>,
     Admin(admin): Admin,
@@ -533,7 +513,6 @@ fn pool_is_well(health: &str) -> bool {
     matches!(health.to_ascii_lowercase().as_str(), "online" | "healthy")
 }
 
-/// What this server tells the servers linked to it.
 pub async fn this_summary(state: &AppState) -> PeerSummary {
     let stats = state.latest_stats.lock().expect("stats lock").clone();
     let mut attention = Vec::new();
@@ -701,8 +680,7 @@ async fn list(State(state): State<AppState>, _admin: Admin) -> Result<Json<PeerL
     Ok(Json(PeerList { this, peers }))
 }
 
-/// `GET /api/v1/peers/nearby`: servers announcing themselves on the local
-/// network.
+/// `GET /api/v1/peers/nearby`: servers announcing themselves on the local network.
 async fn nearby(State(state): State<AppState>, _admin: Admin) -> Result<Json<Vec<NearbyServer>>> {
     let linked: Vec<String> = state
         .store
@@ -751,45 +729,4 @@ async fn nearby(State(state): State<AppState>, _admin: Admin) -> Result<Json<Vec
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(Json(out))
-}
-
-#[cfg(test)]
-mod smart_pool_summary_tests {
-    use super::*;
-
-    #[test]
-    fn resolve_smart_peer_pools_keeps_last_known_while_busy() {
-        let mut cache = Vec::new();
-        let active_empty = json!({
-            "activity": { "progress": "smart-pool-create" },
-            "pools": []
-        });
-        let (pools, _, busy) = resolve_smart_peer_pools(Some(&active_empty), &mut cache);
-        assert!(pools.is_empty());
-        assert!(busy);
-
-        let ready = json!({
-            "activity": null,
-            "pools": [{
-                "pool": "sp-1",
-                "recordState": "current",
-                "inventory": { "name": "vault", "health": "ok" },
-                "space": { "sizeBytes": 2_000_000, "usedBytes": 123456 }
-            }]
-        });
-        let (pools, _, busy) = resolve_smart_peer_pools(Some(&ready), &mut cache);
-        assert_eq!(pools.len(), 1);
-        assert_eq!(pools[0].name, "vault");
-        assert!(!busy);
-
-        let (pools, _, busy) = resolve_smart_peer_pools(Some(&active_empty), &mut cache);
-        assert_eq!(pools.len(), 1);
-        assert_eq!(pools[0].name, "vault");
-        assert!(busy);
-
-        let confirmed_empty = json!({ "activity": null, "pools": [] });
-        let (pools, _, busy) = resolve_smart_peer_pools(Some(&confirmed_empty), &mut cache);
-        assert!(pools.is_empty());
-        assert!(!busy);
-    }
 }

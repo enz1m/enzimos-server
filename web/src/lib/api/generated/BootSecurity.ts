@@ -4,11 +4,7 @@
  * How the server boots and what protects its disk. Each field is absent
  * when unknown (an older system service, or a server installed without it).
  */
-export type BootSecurity = { 
-/**
- * Whether the firmware enforced Secure Boot on this start.
- */
-secureBoot: boolean | null, 
+export type BootSecurity = { secureBoot: boolean | null, 
 /**
  * The kernel's lockdown mode: `none`, `integrity` or `confidentiality`.
  */
@@ -22,9 +18,8 @@ encryption: string | null,
  */
 tpm: boolean | null, 
 /**
- * What the TPM unlocks: `sealed` (bound to the boot chain and this
- * server's signed kernel images), `first-start` (sealed on the next
- * start), `custom` or `none`.
+ * What the TPM unlocks: `sealed` (bound to the boot chain and this server's signed kernel
+ * images), `first-start` (sealed on the next start), `custom` or `none`.
  */
 tpmUnlock: string | null, 
 /**

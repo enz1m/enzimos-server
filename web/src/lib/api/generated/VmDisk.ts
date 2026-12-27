@@ -2,12 +2,8 @@
 import type { VmDiskBus } from "./VmDiskBus";
 import type { VmDiskSource } from "./VmDiskSource";
 
-/**
- * One disk of a VM.
- */
 export type VmDisk = { 
 /**
- * `disk0`, `disk1`, ...; names the volume and stays the same for the
- * disk's life.
+ * `disk0`, `disk1`, ...; names the volume and stays the same for the disk's life.
  */
 id: string, bus: VmDiskBus, source: VmDiskSource, };

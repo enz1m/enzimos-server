@@ -13,7 +13,6 @@ export type Inventory = { apps: CustomApp[]; pools: string[]; shares: string[]; 
 /** Data that stayed when its app was removed. Without a name and date when the server has no note of the removal. */
 export type Kept = { id: string; name: string; removed: number | null; changed: number | null; pool: string; bytes: number; dataGib: number; folders: { name: string; target: string | null }[] };
 
-/** Adding an app, giving one a new definition, or reviewing a saved one. */
 export type Task =
   | { kind: "add"; recovered?: { stack: Stack; secrets: Record<string, Record<string, string>> } }
   | { kind: "replace"; app: CustomApp; /** Shows this part's "Run as the root user" first. */ root?: string }
@@ -35,7 +34,6 @@ export function stateTone({ code }: AppState): "success" | "accent" | "neutral" 
   return code === "stopped" || code === "paused" ? "neutral" : "error";
 }
 
-/** What went wrong, with the part of the app it is about when there are several. */
 export function stateText({ state, plan }: CustomApp) {
   const text = [
     t("ui-custom-state-" + state.code),
@@ -59,7 +57,6 @@ export function pages(stack: Stack) {
   );
 }
 
-/** The part people see: the one with a web page, or else the first. */
 export function mainImage({ plan }: CustomApp) {
   return plan.images[pages(plan.stack)[0]?.service] ?? Object.values(plan.images)[0];
 }

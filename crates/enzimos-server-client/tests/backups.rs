@@ -11,35 +11,21 @@ use enzimos_server_protocol::DeviceFeature;
 use serde_json::Value;
 
 fn restic_available() -> bool {
-    let found = std::process::Command::new("restic")
-        .arg("version")
-        .output()
-        .is_ok();
+    let found = std::process::Command::new("restic").arg("version").output().is_ok();
     if !found {
-        assert!(
-            std::env::var_os("RESTIC_REQUIRED").is_none(),
-            "restic is required for this test"
-        );
+        assert!(std::env::var_os("RESTIC_REQUIRED").is_none(), "restic is required for this test");
         eprintln!("restic not installed; skipping");
     }
     found
 }
 
 async fn pair(server: &Server, name: &str) -> Paired {
-    let pairing = enzimos_server_client::start(
-        "localhost",
-        server.addr.port(),
-        "anna",
-        "correct horse battery",
-        None,
-        name,
-    )
-    .await
-    .unwrap();
+    let pairing =
+        enzimos_server_client::start("localhost", server.addr.port(), "anna", "correct horse battery", None, name)
+            .await
+            .unwrap();
     let (_, code) = server.pending_code().await;
-    enzimos_server_client::finish(pairing, &code, &[DeviceFeature::Backups])
-        .await
-        .unwrap()
+    enzimos_server_client::finish(pairing, &code, &[DeviceFeature::Backups]).await.unwrap()
 }
 
 async fn restic(paired: &Paired, dir: &Path, repository: Option<&str>, args: &[&str]) -> Output {
@@ -62,16 +48,13 @@ async fn restic(paired: &Paired, dir: &Path, repository: Option<&str>, args: &[&
 
 fn ok(output: &Output) -> String {
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    assert!(
-        output.status.success(),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert!(output.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
     stdout
 }
 
 #[tokio::test]
-async fn backs_up_append_only_and_restores_on_another_device() {
+async fn device_backups_are_append_only_and_quota_limited() {
+    the_quota_stops_uploads().await;
     if !restic_available() {
         return;
     }
@@ -91,93 +74,39 @@ async fn backs_up_append_only_and_restores_on_another_device() {
     let snapshots: serde_json::Value = serde_json::from_str(&listed).unwrap();
     let first = snapshots[0]["short_id"].as_str().unwrap().to_owned();
 
-    // The device's own credentials cannot delete history.
     let refused = restic(&laptop, &tls, None, &["forget", &first, "--prune"]).await;
     assert!(!refused.status.success());
     let listed = ok(&restic(&laptop, &tls, None, &["snapshots", "--json"]).await);
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&listed)
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&listed).unwrap().as_array().unwrap().len(), 1);
 
-    // A second backup, then cleanup with an administrator's permission.
     std::fs::write(source.join("letters/two.txt"), "second letter").unwrap();
     ok(&restic(&laptop, &tls, None, &["backup", source.to_str().unwrap()]).await);
-    server
-        .admin(
-            "POST",
-            &format!("/api/v1/devices/{}/cleanup", laptop.info.device.id),
-            None,
-        )
-        .await;
+    server.admin("POST", &format!("/api/v1/devices/{}/cleanup", laptop.info.device.id), None).await;
     ok(&restic(&laptop, &tls, None, &["forget", &first, "--prune"]).await);
-    // The administrator can end the window early.
-    server
-        .admin(
-            "DELETE",
-            &format!("/api/v1/devices/{}/cleanup", laptop.info.device.id),
-            None,
-        )
-        .await;
+    server.admin("DELETE", &format!("/api/v1/devices/{}/cleanup", laptop.info.device.id), None).await;
     let devices: Value = server.admin("GET", "/api/v1/devices", None).await;
     assert_eq!(devices["devices"][0]["cleanupUntil"], 0);
     assert_eq!(devices["backupsReady"], true);
     let listed = ok(&restic(&laptop, &tls, None, &["snapshots", "--json"]).await);
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&listed)
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&listed).unwrap().as_array().unwrap().len(), 1);
 
-    // Another computer of the same account restores, and cannot write there.
     let mut replacement = pair(&server, "new-laptop").await;
     replacement.refresh().await.unwrap();
-    let theirs = replacement
-        .info
-        .backups
-        .iter()
-        .find(|r| !r.own)
-        .expect("the old laptop's repository is listed");
+    let theirs = replacement.info.backups.iter().find(|r| !r.own).expect("the old laptop's repository is listed");
     assert_eq!(theirs.device_name, "anna-laptop");
     assert!(theirs.used_bytes > 0);
     let repo = theirs.id.clone();
     let tls2 = work.path().join("replacement");
     std::fs::create_dir_all(&tls2).unwrap();
     let target = work.path().join("restored");
-    ok(&restic(
-        &replacement,
-        &tls2,
-        Some(&repo),
-        &["restore", "latest", "--target", target.to_str().unwrap()],
-    )
-    .await);
+    ok(&restic(&replacement, &tls2, Some(&repo), &["restore", "latest", "--target", target.to_str().unwrap()]).await);
     let restored = target.join(source.strip_prefix("/").unwrap());
-    assert_eq!(
-        std::fs::read_to_string(restored.join("letters/two.txt")).unwrap(),
-        "second letter"
-    );
-    assert_eq!(
-        std::fs::read(restored.join("photo.raw")).unwrap().len(),
-        3 * 1024 * 1024
-    );
-    let refused = restic(
-        &replacement,
-        &tls2,
-        Some(&repo),
-        &["backup", source.to_str().unwrap()],
-    )
-    .await;
+    assert_eq!(std::fs::read_to_string(restored.join("letters/two.txt")).unwrap(), "second letter");
+    assert_eq!(std::fs::read(restored.join("photo.raw")).unwrap().len(), 3 * 1024 * 1024);
+    let refused = restic(&replacement, &tls2, Some(&repo), &["backup", source.to_str().unwrap()]).await;
     assert!(!refused.status.success());
 }
 
-#[tokio::test]
 async fn the_quota_stops_uploads() {
     if !restic_available() {
         return;
@@ -194,26 +123,11 @@ async fn the_quota_stops_uploads() {
     let work = tempfile::tempdir().unwrap();
     let source = work.path().join("big");
     std::fs::create_dir_all(&source).unwrap();
-    // Random bytes, which restic cannot compress below the quota.
     let mut noise = vec![0u8; 4 * 1024 * 1024];
-    std::io::Read::read_exact(
-        &mut std::fs::File::open("/dev/urandom").unwrap(),
-        &mut noise,
-    )
-    .unwrap();
+    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom").unwrap(), &mut noise).unwrap();
     std::fs::write(source.join("noise.bin"), noise).unwrap();
     ok(&restic(&laptop, work.path(), None, &["init"]).await);
-    let refused = restic(
-        &laptop,
-        work.path(),
-        None,
-        &["backup", source.to_str().unwrap()],
-    )
-    .await;
+    let refused = restic(&laptop, work.path(), None, &["backup", source.to_str().unwrap()]).await;
     assert!(!refused.status.success());
-    assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("507"),
-        "{}",
-        String::from_utf8_lossy(&refused.stderr)
-    );
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("507"), "{}", String::from_utf8_lossy(&refused.stderr));
 }

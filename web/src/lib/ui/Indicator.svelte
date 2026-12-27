@@ -6,7 +6,6 @@
   let { icon, label, percent, tone = "accent", onclick }: {
     icon: string;
     label: string;
-    /** 0 to 100. null while the figure is on its way; leave out when there is none. */
     percent?: number | null;
     tone?: "accent" | "warning" | "error";
     onclick?: () => void;

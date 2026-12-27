@@ -5,7 +5,6 @@
  */
 export type DeviceShare = { name: string, readOnly: boolean, 
 /**
- * The Smart Pool folder's own name. The share name can also have the
- * pool's name in it.
+ * The Smart Pool folder's own name. The share name can also have the pool's name in it.
  */
 displayName?: string, };

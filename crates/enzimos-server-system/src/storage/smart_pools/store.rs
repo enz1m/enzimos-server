@@ -254,7 +254,7 @@ pub struct Store {
     pub(super) scrubbed: std::collections::BTreeSet<String>,
 }
 
-/// Immutable cached pool snapshot for strictly zero-probe preview queries (R8).
+/// Immutable cached pool snapshot for strictly zero-probe preview queries.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct CachedLayoutSnapshot {
@@ -265,7 +265,7 @@ pub(super) struct CachedLayoutSnapshot {
     pub has_pending_job: bool,
 }
 
-/// Generation-bound cached VG free-extent witness (M-B2 Blocker 2).
+/// Generation-bound cached VG free-extent witness.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct CachedFreeExtents {
@@ -375,7 +375,7 @@ pub(super) fn cache_layout_snapshot(
     captured_at: i64,
     has_pending_job: bool,
 ) {
-    // M-B2 Blocker 2: invalidate any cached free-extent witness whenever the layout revision advances.
+    // Invalidate cached free-extent witness whenever the layout revision advances.
     if let Some(m) = PREVIEW_FREE_EXTENTS_CACHE.get()
         && let Ok(mut g) = m.write()
         && let Some(cur) = g.get(pool)
@@ -432,7 +432,7 @@ pub(super) fn get_cached_ledger() -> Option<super::ledger::AdmissionLedger> {
 }
 
 impl Store {
-    /// Bounded retry when reacquiring Store after unlocked long-running work (R6).
+    /// Bounded retry when reacquiring Store after unlocked long-running work.
     #[track_caller]
     pub(super) fn open_wait(mount: IntentMount, timeout: std::time::Duration) -> Result<Self> {
         Self::load(Journal::open_wait(mount, timeout)?)
@@ -997,7 +997,7 @@ impl Store {
     }
 
     /// Decode optional intent-journal jobs (parity-create-job, device-change-job, pending_job).
-    /// Fails closed (`Ok(true)`) on unreadable/corrupt job files; `None` (`null`) settles to `false` (M-B2 Blocker 2).
+    /// Fails closed (`Ok(true)`) on unreadable/corrupt job files; `None` (`null`) settles to `false`.
     pub(super) fn has_active_job(&self, pool: &str) -> Result<bool> {
         Ok(self.fast_mirror_replacement(pool)?.is_some() || self.has_other_job(pool)?)
     }
@@ -1170,7 +1170,7 @@ impl Store {
         };
         h.apply(event())?;
         self.journal.append(&log(&expected.pool), &event())?;
-        // R8: evict destroyed pool's cached preview snapshot immediately on tombstone.
+        // Evict the destroyed pool's cached preview snapshot immediately on tombstone.
         evict_cached_layout_snapshot(&expected.pool);
         super::parity::session::retire_pool(&expected.pool);
         super::boundary("tombstone", expected.generation);

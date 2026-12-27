@@ -1,8 +1,4 @@
-//! `share-files-open` and `share-files-undo`: lets everyone who can open an
-//! adopted array's or cache's shares also read and change the files that were already in
-//! them, and takes that back. Only permission bits are added. Owners and
-//! groups stay, for the apps that rely on them. The shares' own top folders
-//! keep everyone else out.
+//! `share-files-open` / `share-files-undo`: adds permission bits on adopted files without changing owners or groups.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -365,9 +361,7 @@ impl Survey {
     }
 }
 
-/// The former permissions of a pool's files: for each `OLD NEW INODE BASE`,
-/// NUL, the path below BASE, NUL. An entry is on the disk before its file is
-/// changed.
+// Format: `OLD NEW INODE BASE\0<relpath>\0`; flushed to disk before changing each file.
 struct Record {
     file: File,
     waiting: Vec<(OwnedFd, u32)>,
@@ -548,7 +542,7 @@ mod tests {
         let survey = Survey::of(&trees).unwrap();
         assert_eq!((survey.files, survey.folders, survey.left), (3, 1, 1));
         let records = root.join("records");
-        let mut record = Record::open(&records, "tower").unwrap();
+        let mut record = Record::open(&records, "demo1").unwrap();
         walk(&trees[0], &mut |found| {
             if let Some(mode) = survey.wanted(&found) {
                 record.add(&trees[0], &found, mode)?;
@@ -566,7 +560,7 @@ mod tests {
         assert_eq!(mode("disk/other/shared-link"), 0o600);
 
         set("disk/movies/changed", 0o444);
-        assert_eq!(undo(&records, "tower").unwrap(), (3, 1));
+        assert_eq!(undo(&records, "demo1").unwrap(), (3, 1));
         assert_eq!(mode("disk/movies/film/a.mkv"), 0o600);
         assert_eq!(mode("disk/movies/film"), 0o700);
         assert_eq!(mode("disk/movies/run.sh"), 0o750);

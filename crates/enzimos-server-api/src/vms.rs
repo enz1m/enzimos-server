@@ -221,7 +221,6 @@ struct PresetQuery {
     iso: String,
 }
 
-/// A starting configuration; the form changes what it needs.
 async fn presets(_admin: Admin, Query(q): Query<PresetQuery>) -> Result<Json<VmConfig>> {
     let library = list_library(&library_dir());
     let names: Vec<String> = library
@@ -336,8 +335,6 @@ async fn power(
     ))
 }
 
-// ---------------------------------------------------------------- console
-
 struct Ticket {
     vm: String,
     session: [u8; 32],
@@ -368,8 +365,7 @@ async fn console_ticket(
     Ok(Json(ConsoleTicket { ticket }))
 }
 
-/// A ticket for a VM, or for a sandbox as `sandbox:<id>`, which no VM is
-/// called.
+/// A ticket for a VM, or for a sandbox as `sandbox:<id>`, which no VM is called.
 pub(crate) fn issue(vm: String, session: [u8; 32]) -> String {
     let ticket = random::token();
     let mut tickets = TICKETS.lock().expect("tickets");
@@ -413,7 +409,6 @@ pub(crate) async fn session_allows_console(state: &AppState, token_hash: [u8; 32
     session_of_admin(state, token_hash, true).await
 }
 
-/// The same, and whether asking counts as activity.
 pub(crate) async fn session_of_admin(
     state: &AppState,
     token_hash: [u8; 32],
@@ -521,7 +516,6 @@ pub(crate) fn console_stream(fd: std::os::fd::OwnedFd) -> Result<AsyncFd<std::fs
     unsafe { AsyncFd::register(file) }.map_err(Error::internal)
 }
 
-/// How often an open console checks that its session may still use it.
 pub(crate) const CONSOLE_RECHECK: Duration = Duration::from_secs(5);
 
 pub(crate) async fn write_console(
@@ -584,13 +578,10 @@ async fn relay(
     let _ = tokio::time::timeout(CONSOLE_RECHECK, socket.send(Message::Close(None))).await;
 }
 
-// ---------------------------------------------------------------- library
-
 pub fn library_dir() -> PathBuf {
     PathBuf::from(LIBRARY_PATH)
 }
 
-/// The largest image the library takes, and how long a transfer may run.
 pub const MAX_IMAGE: u64 = enzimos_server_vms::layout::MAX_IMAGE_BYTES;
 const MAX_TRANSFER_SECONDS: u64 = 6 * 3600;
 /// Transfers at the same time.
@@ -613,7 +604,6 @@ struct Meta {
     transfer: String,
 }
 
-/// A transfer in progress and the space it holds.
 struct Transfer {
     info: IsoTransfer,
     reserved: u64,
@@ -662,10 +652,9 @@ fn end_transfer(name: &str) {
         .retain(|t| t.info.name != name);
 }
 
-/// Starts tracking a transfer and reserves its space: the known size, or as
-/// much as the pool can spare up to [`MAX_IMAGE`]. Refused for a name
-/// already arriving, with too many transfers running, or without room.
-/// Returns the transfer id and the most bytes it may write.
+/// Starts tracking a transfer and reserves its space: the known size, or as much as the pool can
+/// spare up to [`MAX_IMAGE`]. Refused for a name already arriving, with too many transfers
+/// running, or without room. Returns the transfer id and the most bytes it may write.
 fn begin_transfer(
     name: &str,
     source: &str,
@@ -805,7 +794,6 @@ fn free_bytes(dir: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-/// The library as stored in `dir`, without who uses what.
 pub fn list_library(dir: &Path) -> IsoLibrary {
     let dataset = std::fs::read_to_string(dir.join(LIBRARY_MARKER))
         .ok()
@@ -1092,8 +1080,7 @@ async fn upload_iso(
     Ok(Json(image(&dir, &file)))
 }
 
-/// Writes the body, refusing more than `limit` bytes whatever the request
-/// said its length was.
+/// Writes the body, refusing more than `limit` bytes whatever the request said its length was.
 async fn receive(body: Body, mut file: tokio::fs::File, name: &str, limit: u64) -> Result<String> {
     let mut hasher = Sha256::new();
     let mut received = 0u64;
@@ -1121,7 +1108,6 @@ async fn receive(body: Body, mut file: tokio::fs::File, name: &str, limit: u64) 
     Ok(hex(&hasher.finalize()))
 }
 
-/// Checks that a file looks like a PCI option ROM.
 pub fn check_rom(bytes: &[u8]) -> std::result::Result<(), &'static str> {
     if bytes.len() < ROM_MIN || bytes.len() > ROM_MAX {
         return Err("a GPU ROM is 2 KiB to 4 MiB");
@@ -1270,8 +1256,6 @@ async fn remove_rom(
     }
     remove(&state, signed_in.account.name, client, "rom", file).await
 }
-
-// ---------------------------------------------------------------- download
 
 /// Whether the server may download from an address: public unicast only,
 /// never loopback, private, link-local (cloud metadata), shared, multicast
@@ -1425,9 +1409,8 @@ async fn download(
     Ok(StatusCode::ACCEPTED)
 }
 
-/// Downloads hop by hop: each redirect target is checked like the first
-/// address, and the connection goes to the address checked, never to what
-/// DNS or a proxy might say later.
+/// Downloads hop by hop: each redirect target is checked like the first address, and the
+/// connection goes to the address checked, never to what DNS or a proxy might say later.
 #[allow(clippy::too_many_arguments)]
 async fn fetch(
     dir: &Path,
@@ -1564,7 +1547,6 @@ async fn fetch(
     Err("too many redirects".into())
 }
 
-/// The last `Content-Length` in a header dump.
 fn content_length(headers: &str) -> Option<u64> {
     headers
         .lines()
@@ -1577,8 +1559,6 @@ fn content_length(headers: &str) -> Option<u64> {
         .next_back()
 }
 
-// ---------------------------------------------------------------- overview
-
 fn gib(bytes: u64) -> String {
     let g = bytes as f64 / (1u64 << 30) as f64;
     if (g - g.round()).abs() < 0.05 {
@@ -1588,7 +1568,6 @@ fn gib(bytes: u64) -> String {
     }
 }
 
-/// Apps and VMs together, from the two overviews.
 pub fn workload_list(apps: Option<&AppsOverview>, vms: Option<&VmsOverview>) -> Workloads {
     let mut items = Vec::new();
     for a in apps.map(|a| a.installed.as_slice()).unwrap_or_default() {
@@ -1668,18 +1647,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tickets_are_single_use_and_bound_to_the_session() {
+    fn console_access_is_single_use_and_ends_with_the_session() {
         let session = [7u8; 32];
         let ticket = |vm: &str, expires: Instant| {
             let t = random::token();
-            TICKETS.lock().unwrap().insert(
-                t.clone(),
-                Ticket {
-                    vm: vm.into(),
-                    session,
-                    expires,
-                },
-            );
+            TICKETS.lock().unwrap().insert(t.clone(), Ticket { vm: vm.into(), session, expires });
             t
         };
         let t = ticket("win11", Instant::now() + TICKET_LIFETIME);
@@ -1691,21 +1663,22 @@ mod tests {
         assert!(!redeem(&t, "win11", &session), "used once");
         let t = ticket("win11", Instant::now() - Duration::from_secs(1));
         assert!(!redeem(&t, "win11", &session), "expired");
+        consoles_close_when_the_session_ends();
     }
 
     #[test]
     fn websocket_origin_must_match() {
         let mut h = HeaderMap::new();
-        h.insert(header::HOST, "tower.local".parse().unwrap());
+        h.insert(header::HOST, "demo1.local".parse().unwrap());
         assert!(!same_origin(&h), "no origin");
-        h.insert(header::ORIGIN, "https://tower.local".parse().unwrap());
+        h.insert(header::ORIGIN, "https://demo1.local".parse().unwrap());
         assert!(same_origin(&h));
-        h.insert(header::ORIGIN, "http://tower.local".parse().unwrap());
+        h.insert(header::ORIGIN, "http://demo1.local".parse().unwrap());
         assert!(!same_origin(&h), "plain HTTP with the same host");
         h.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
         assert!(!same_origin(&h));
-        h.insert(header::HOST, "tower.local:4443".parse().unwrap());
-        h.insert(header::ORIGIN, "https://tower.local".parse().unwrap());
+        h.insert(header::HOST, "demo1.local:4443".parse().unwrap());
+        h.insert(header::ORIGIN, "https://demo1.local".parse().unwrap());
         assert!(!same_origin(&h), "another port");
     }
 
@@ -1736,48 +1709,22 @@ mod tests {
         ] {
             assert!(!public_ip(private.parse::<IpAddr>().unwrap()), "{private}");
         }
-        for public in [
-            "1.1.1.1",
-            "151.101.1.140",
-            "2a04:4e42::644",
-            "::ffff:1.1.1.1",
-            "64:ff9b::101:101",
-        ] {
+        for public in ["1.1.1.1", "151.101.1.140", "2a04:4e42::644", "::ffff:1.1.1.1", "64:ff9b::101:101"] {
             assert!(public_ip(public.parse::<IpAddr>().unwrap()), "{public}");
         }
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
             let refused = |u: &str| {
                 let u = url::Url::parse(u).unwrap();
                 async move { resolve_hop(&u).await.unwrap_err() }
             };
-            assert!(
-                refused("http://10.0.2.2:48091/x.iso")
-                    .await
-                    .contains("private")
-            );
+            assert!(refused("http://10.0.2.2:48091/x.iso").await.contains("private"));
             assert!(refused("http://[::1]/x.iso").await.contains("private"));
-            assert!(
-                refused("http://169.254.169.254/latest/meta-data")
-                    .await
-                    .contains("private")
-            );
+            assert!(refused("http://169.254.169.254/latest/meta-data").await.contains("private"));
             assert!(refused("file:///etc/shadow").await.contains("http"));
             assert!(refused("ftp://example.org/x.iso").await.contains("http"));
-            assert!(
-                refused("https://user:pass@example.org/x.iso")
-                    .await
-                    .contains("password")
-            );
-            // A name that resolves to loopback is refused like the address.
-            assert!(
-                refused("http://localhost:8080/x.iso")
-                    .await
-                    .contains("private")
-            );
+            assert!(refused("https://user:pass@example.org/x.iso").await.contains("password"));
+            assert!(refused("http://localhost:8080/x.iso").await.contains("private"));
         });
         assert!(valid_sha256("") && valid_sha256(&"a".repeat(64)) && !valid_sha256("xyz"));
         assert_eq!(
@@ -1792,15 +1739,8 @@ mod tests {
     fn transfers_are_limited_and_cleaned_up() {
         let free = 10 << 30;
         let (_, limit) = begin_transfer("limit-a.iso", "upload", None, "", free).unwrap();
-        assert_eq!(
-            limit,
-            free - SPACE_MARGIN,
-            "an unknown size reserves what the pool can spare"
-        );
-        assert!(
-            begin_transfer("limit-a.iso", "upload", None, "", free).is_err(),
-            "the same name twice"
-        );
+        assert_eq!(limit, free - SPACE_MARGIN, "an unknown size reserves what the pool can spare");
+        assert!(begin_transfer("limit-a.iso", "upload", None, "", free).is_err(), "the same name twice");
         let e = begin_transfer("limit-b.iso", "upload", Some(1 << 30), "", free).unwrap_err();
         assert_eq!(e.code, "no-space", "the first transfer holds the space");
         end_transfer("limit-a.iso");
@@ -1823,54 +1763,28 @@ mod tests {
         end_transfer("limit-d.iso");
         end_transfer("limit-e.iso");
 
-        // A body longer than its reservation is cut off, whatever length the
-        // request announced, and the partial file goes with the transfer.
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".transfers")).unwrap();
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let (partial, file) = open_partial(dir.path(), "big.iso", "t").unwrap();
         let path = partial.path.clone();
         let e = rt
-            .block_on(receive(
-                Body::from(vec![7u8; 4096]),
-                tokio::fs::File::from_std(file),
-                "big.iso",
-                1024,
-            ))
+            .block_on(receive(Body::from(vec![7u8; 4096]), tokio::fs::File::from_std(file), "big.iso", 1024))
             .unwrap_err();
         assert_eq!(e.code, "no-space");
         assert!(path.exists());
         drop(partial);
-        assert!(
-            !path.exists(),
-            "a dropped transfer removes its partial file"
-        );
+        assert!(!path.exists(), "a dropped transfer removes its partial file");
         let (partial, file) = open_partial(dir.path(), "ok.iso", "t").unwrap();
-        let sum = rt
-            .block_on(receive(
-                Body::from(b"abc".to_vec()),
-                tokio::fs::File::from_std(file),
-                "ok.iso",
-                1024,
-            ))
-            .unwrap();
-        assert_eq!(
-            sum,
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
+        let sum =
+            rt.block_on(receive(Body::from(b"abc".to_vec()), tokio::fs::File::from_std(file), "ok.iso", 1024)).unwrap();
+        assert_eq!(sum, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         drop(partial);
     }
 
-    #[test]
     fn consoles_close_when_the_session_ends() {
         let (state, _) = AppState::for_tests(None);
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
             let token = [9u8; 32];
             let now = state.now();
@@ -1883,16 +1797,9 @@ mod tests {
                 .await
                 .unwrap();
             assert!(session_allows_console(&state, token).await);
-            state
-                .store
-                .run(move |conn| crate::store::delete_session(conn, &token))
-                .await
-                .unwrap();
+            state.store.run(move |conn| crate::store::delete_session(conn, &token)).await.unwrap();
             assert!(!session_allows_console(&state, token).await, "signed out");
-            assert!(
-                !session_allows_console(&state, [1u8; 32]).await,
-                "never existed"
-            );
+            assert!(!session_allows_console(&state, [1u8; 32]).await, "never existed");
         });
     }
 }

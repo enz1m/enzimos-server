@@ -8,9 +8,8 @@ pub const PATH: &str = "/etc/enzimos-server/server.toml";
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Apps {
-    /// `online`: the signed catalogue at `metadata_url` and `targets_url`, or
-    /// the installed one while that is newer.
-    /// `local`: only the one installed with the server.
+    /// `online`: the signed catalogue at `metadata_url` and `targets_url`, or the installed one
+    /// while that is newer. `local`: only the one installed with the server.
     pub source: Source,
     /// The installed catalogue, as `enzimos-server-app-catalog build` writes it.
     pub local_dir: String,

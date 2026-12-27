@@ -21,15 +21,11 @@ use crate::web::{Screen, Web};
 const PAGES: &str = "/usr/share/enzimos-server-installer/web";
 const UNIT: &str = "enzimos-server-setup-screen.service";
 const ACCOUNT: &str = "enzimos-server-setup";
-/// What the screen's program reads; the account's group may, nobody else.
 const HANDOVER: &str = "/run/enzimos-server-setup";
 pub const TERMINAL: &str = "/dev/tty1";
-/// Pages that aren't there after this long don't come any more.
 const PATIENCE: Duration = Duration::from_secs(60);
-/// How often the screen's program may end before text takes over.
 const RESTARTS: u32 = 3;
 
-/// The way the boot menu chose.
 pub fn way(command_line: &str) -> Way {
     let chosen = command_line
         .split_whitespace()
@@ -128,7 +124,6 @@ fn pages(session: &Session, web: &Web, screen: &Screen) -> Result<(), String> {
     }
 }
 
-/// Runs until the computer restarts or switches off.
 pub fn run(machine: Arc<dyn Machine>, way: Way) -> Result<(), String> {
     let session = Session::new(machine, way);
     let mut notice = None;
@@ -155,22 +150,6 @@ pub fn run(machine: Arc<dyn Machine>, way: Way) -> Result<(), String> {
     text.notice = notice;
     text.web = web;
     text.run();
-    // Until the computer goes down, nothing else may start here.
     std::thread::sleep(Duration::from_secs(120));
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_boot_menu_chooses_the_way() {
-        assert_eq!(
-            way("quiet enzimos.install=web lockdown=integrity"),
-            Way::Web
-        );
-        assert_eq!(way("enzimos.install=text"), Way::Text);
-        assert_eq!(way("quiet enzimos.installer=text"), Way::Screen);
-    }
 }

@@ -12,7 +12,6 @@ use std::{env, fs, process::exit, thread};
 
 /// Without a connection for this long it ends. The socket starts it again.
 const IDLE: Duration = Duration::from_secs(60);
-/// For the request and the greeting together.
 const PATIENCE: Duration = Duration::from_secs(10);
 const LARGEST_HEAD: usize = 4096;
 /// Connections open at once, in all and for one room's user, so that one room
@@ -41,10 +40,9 @@ fn names(program: &str) -> &'static [&'static str] {
     }
 }
 
-/// Antigravity's greeting always has a field for an encrypted second one, filled
-/// with a placeholder. Google's servers have no keys to open one. The others'
-/// network does, and would go by the hidden name. Check this again with every new
-/// version of Antigravity.
+/// Antigravity's greeting always has a field for an encrypted second one, filled with a
+/// placeholder. Google's servers have no keys to open one. The others' network does, and would go
+/// by the hidden name. Check this again with every new version of Antigravity.
 fn may_look_encrypted(program: &str) -> bool {
     program == "antigravity"
 }
@@ -78,11 +76,9 @@ fn main() {
     }
 }
 
-/// How many connections each user has open.
 #[derive(Default)]
 struct Open(Mutex<HashMap<u32, usize>>);
 
-/// One open connection, counted until it is dropped.
 struct Place(Arc<Open>, u32);
 
 impl Open {
@@ -266,7 +262,6 @@ fn connect(name: &str) -> Option<TcpStream> {
             return None;
         }
         let far = TcpStream::connect_timeout(&address, Duration::from_secs(10)).ok()?;
-        // A public address of the server itself.
         (far.local_addr().ok()?.ip() != address.ip()).then_some(far)
     })
 }
@@ -278,7 +273,6 @@ type Network = (IpAddr, u32);
 fn own_networks() -> io::Result<Vec<Network>> {
     let v4 = fs::read_to_string("/proc/net/route")?;
     let v6 = match fs::read_to_string("/proc/net/ipv6_route") {
-        // IPv6 is switched off.
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         read => read?,
     };
@@ -355,19 +349,10 @@ mod tests {
             [&length[4 - size..], data].concat()
         }
         fn record(extensions: &[Vec<u8>]) -> Vec<u8> {
-            let hello = [
-                vec![3; 34],
-                part(1, &[7; 32]),
-                part(2, &[0x13, 1]),
-                part(1, &[0]),
-                part(2, &extensions.concat()),
-            ]
-            .concat();
-            [
-                vec![22, 3, 1],
-                part(2, &[vec![1], part(3, &hello)].concat()),
-            ]
-            .concat()
+            let hello =
+                [vec![3; 34], part(1, &[7; 32]), part(2, &[0x13, 1]), part(1, &[0]), part(2, &extensions.concat())]
+                    .concat();
+            [vec![22, 3, 1], part(2, &[vec![1], part(3, &hello)].concat())].concat()
         }
         let named = |name: &[u8]| {
             let list = part(2, &[vec![0], part(2, name)].concat());
@@ -379,21 +364,11 @@ mod tests {
 
         let good = record(&[other.clone(), site.clone()]);
         let read = hello(&mut [&good[..], b"more"].concat().as_slice()).unwrap();
-        assert_eq!(
-            (greeted(&read, false), read == good),
-            (Some(&b"chatgpt.com"[..]), true)
-        );
-        assert_eq!(
-            greeted(&record(&[named(b"example.com")]), false),
-            Some(&b"example.com"[..])
-        );
+        assert_eq!((greeted(&read, false), read == good), (Some(&b"chatgpt.com"[..]), true));
+        assert_eq!(greeted(&record(&[named(b"example.com")]), false), Some(&b"example.com"[..]));
         let placeholder = record(&[site.clone(), hidden.clone()]);
         assert_eq!(greeted(&placeholder, true), Some(&b"chatgpt.com"[..]));
-        for refused in [
-            record(&[other]),
-            record(&[site.clone(), hidden]),
-            record(&[site.clone(), site]),
-        ] {
+        for refused in [record(&[other]), record(&[site.clone(), hidden]), record(&[site.clone(), site])] {
             assert_eq!(greeted(&refused, false), None);
         }
         for end in 0..good.len() {
@@ -434,14 +409,9 @@ mod tests {
         }
         assert_eq!(wanted("CONNECT chatgpt.com:443 HTTP/1.1\r\n", names), None);
 
-        let own = [
-            ("93.184.216.0".parse().unwrap(), 24),
-            ("2a00:1:2:3::".parse().unwrap(), 64),
-        ];
+        let own = [("93.184.216.0".parse().unwrap(), 24), ("2a00:1:2:3::".parse().unwrap(), 64)];
         let may = |ip: &str| allowed(ip.parse().unwrap(), &own);
-        assert!(
-            may("1.1.1.1") && may("172.64.0.1") && may("2606:4700::1111") && may("2a00:1:2:4::1")
-        );
+        assert!(may("1.1.1.1") && may("172.64.0.1") && may("2606:4700::1111") && may("2a00:1:2:4::1"));
         for refused in [
             "0.0.0.0",
             "10.0.0.1",

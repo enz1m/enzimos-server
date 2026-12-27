@@ -1,7 +1,6 @@
 <script lang="ts">
-  // The code a computer is waiting for while it pairs. Shown in the
-  // dashboard to the account that is pairing and to administrators, and on
-  // the server's own screen.
+  // The code a computer is waiting for while it pairs. Shown in the dashboard to the account that
+  // is pairing and to administrators, and on the server's own screen.
   import type { PendingPairing } from "../api/generated/PendingPairing";
   import { api } from "../api/client";
   import { describe } from "../errors";
@@ -15,7 +14,6 @@
   }: {
     pending: PendingPairing[];
     ondismiss: (id: string) => void;
-    /** False on the server's own screen, where nobody is signed in. */
     cancellable?: boolean;
   } = $props();
   async function cancel(id: string) {

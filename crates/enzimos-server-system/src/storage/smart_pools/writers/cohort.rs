@@ -68,7 +68,7 @@ impl Registry {
 }
 static POOLS: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
 
-/// Verify no unsettled pool/home intent job blocks SMB writer admission or completion (Follow-up #4).
+/// Verifies no unsettled pool/home intent job blocks SMB writer admission or completion.
 pub(in super::super) fn check_no_blocking_intent_jobs(
     store: &Store,
     pool: &str,
@@ -240,9 +240,9 @@ impl Store {
             !super::super::pool_held(&base.pool),
             super::super::POOL_BUSY,
         )?;
-        // Blocker D: consult the central per-pool admission fence at writer admission.
+        // Consult the per-pool admission fence at writer admission.
         self.check_pool_admitted(&base.pool)?;
-        // Blocker A & Follow-up #4: enforce all durable intent fences at writer admission.
+        // Enforce all durable intent fences at writer admission.
         check_no_blocking_intent_jobs(self, &base.pool, area)?;
         let before = {
             let pools = POOLS
@@ -677,8 +677,7 @@ impl Cohort {
         gate.finish(ticket, &self.epoch, release)
             .map_err(|_| invalid("writer completion fenced"))
     }
-    /// Atomically fence new admission ONLY when no writes are currently executing (Blocker A).
-    /// When a write is in flight, returns `Ok(false)` WITHOUT stranding the gate fenced.
+    /// Atomically fences admission only when no write is in flight; returns `Ok(false)` without leaving the gate fenced.
     pub(in super::super) fn close_for_maintenance(
         &self,
         _lease: &super::priority::Lease<'_>,
@@ -731,8 +730,7 @@ impl Cohort {
             gate.drained()
         })
     }
-    /// Home-scoped cohort retirement: verifies ONLY this home's replicas before clearing ONLY
-    /// this home's durable epoch when siblings remain active, preserving all sibling epochs & shares.
+    /// Verifies only this home's replicas before clearing its durable epoch, leaving sibling cohorts intact.
     pub fn retire_home(self: &Arc<Self>, store: &mut Store) -> Result<()> {
         require(self.close_admission()?, "writer still executing")?;
         let pool = &self.revision.pool;
@@ -777,9 +775,7 @@ impl Cohort {
         self.retire_home(store)
     }
 
-    /// Pool-wide retirement across ALL active home cohorts in `pool` (Blocker fix):
-    /// Drains all gates and runs pool-wide `activate_at_start` which verifies EVERY durable writer
-    /// home's replicas before clearing ANY epoch. Never clears a sibling epoch without verifying it!
+    /// Drains all active home cohorts in `pool` and verifies every durable writer home before clearing any epoch.
     pub fn retire_all(pool: &str, store: &mut Store) -> Result<()> {
         let active = Self::lookup_all(pool);
         for c in &active {
@@ -803,8 +799,6 @@ static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 
 static STOP_BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
-/// Whether something that failed at this time can have failed only because
-/// the service stops.
 pub(crate) fn failed_by_stop(at: std::time::Instant) -> bool {
     STOP_BEGAN
         .get()
@@ -834,8 +828,6 @@ pub(crate) fn ended_by_stop() -> bool {
     })
 }
 
-/// Finish the writes in flight and close every home. The epochs stay open and
-/// the next start verifies the disks before anyone may edit again.
 pub fn shutdown(mount: IntentMount) {
     begin_stop();
     let cohorts: Vec<_> = POOLS
@@ -1167,8 +1159,7 @@ impl Cohort {
         sent
     }
 
-    /// The edit can go on until its process is gone, however long a disk
-    /// holds that up. The caller can hold the registry, so never wait here.
+    // Never wait here: caller may hold the registry lock.
     fn end_abandoned(&self) {
         let mut abandoned = self.abandoned.lock().unwrap_or_else(|e| e.into_inner());
         let Some(ticket) = *abandoned else { return };
@@ -1608,7 +1599,7 @@ mod tests {
             .unwrap();
         let inflight = cohort.dispatch().expect("dispatched in-flight ticket");
 
-        // Blocker A: close_admission must refuse while write is executing AND leave gate usable.
+        // close_admission must refuse while a write is executing and leave the gate usable.
         assert!(!cohort.close_admission().unwrap());
         let t2 = cohort
             .gate

@@ -39,7 +39,6 @@
     }
   });
 
-  // An agent's own address, such as a program's, may leave this page in view.
   function leave(address: string) {
     done = true;
     location.replace(address);

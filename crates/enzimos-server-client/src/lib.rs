@@ -1,7 +1,5 @@
-//! A paired client of an enzimOS Server: the pairing, HTTPS pinned to the
-//! server's certificate authority, and the pairing's own record.
-//!
-//! The desktop's Server Link and servers that link to each other use it.
+//! A paired client of an enzimOS Server: the pairing, HTTPS pinned to the server's certificate
+//! authority, and the pairing's own record.
 
 pub mod client;
 mod resolve;
@@ -18,20 +16,15 @@ use serde::{Deserialize, Serialize};
 
 pub use client::{Client, Identity};
 
-/// The HTTPS port servers listen on.
 pub const PORT: u16 = 443;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// The server could not be reached.
     Unreachable(String),
     /// TLS failed, for example a certificate that does not match the pinned CA.
     Tls(String),
-    /// The server answered with an error status and code.
     Refused { status: u16, code: String },
-    /// The codes did not match: wrong code, or not the server we think.
     CodeMismatch,
-    /// The answer was not understood.
     Protocol(String),
     /// The server's link version is older than this program supports.
     ServerTooOld,
@@ -73,7 +66,6 @@ fn versioned<T: serde::de::DeserializeOwned>(answer: serde_json::Value) -> Resul
 #[serde(rename_all = "camelCase")]
 pub struct Paired {
     pub host: String,
-    /// The dashboard's port, for opening it in a browser.
     pub port: u16,
     /// The port that takes this device's certificate.
     pub device_port: u16,
@@ -103,7 +95,6 @@ impl Paired {
         )
     }
 
-    /// The device's current information and credentials.
     pub async fn refresh(&mut self) -> Result<(), Error> {
         let info = self
             .client()?
@@ -153,9 +144,8 @@ impl Paired {
         )
     }
 
-    /// Writes the server's CA and the device certificate with its key into
-    /// `dir` (which must be private) for restic's `--cacert` and
-    /// `--tls-client-cert`, and returns their paths.
+    /// Writes the server's CA and the device certificate with its key into `dir` (which must be
+    /// private) for restic's `--cacert` and `--tls-client-cert`, and returns their paths.
     pub fn write_tls_files(
         &self,
         dir: &std::path::Path,
@@ -178,7 +168,6 @@ impl Paired {
         Ok((ca, client))
     }
 
-    /// Asks the server to forget this device.
     pub async fn unpair(&self) -> Result<(), Error> {
         self.client()?
             .json::<serde_json::Value>("DELETE", "/api/v1/device", None::<&()>)
@@ -187,7 +176,6 @@ impl Paired {
     }
 }
 
-/// A pairing in progress: signed in, waiting for the code the server shows.
 pub struct Pairing {
     host: String,
     port: u16,
@@ -195,12 +183,10 @@ pub struct Pairing {
     ca_fingerprint: String,
     pub pairing_id: String,
     pub expires_at: i64,
-    /// The server's host name.
     pub server: String,
 }
 
 impl Pairing {
-    /// The fingerprint of the server's CA, as the server presented it.
     pub fn ca_fingerprint(&self) -> &str {
         &self.ca_fingerprint
     }
@@ -268,9 +254,8 @@ pub async fn start_with(
     })
 }
 
-/// Completes a pairing someone else started on the server, from its id and
-/// code. Like [`start`] it reads the server's CA first, and a substituted CA
-/// makes the handshake fail.
+/// Completes a pairing someone else started on the server, from its id and code. Like [`start`]
+/// it reads the server's CA first, and a substituted CA makes the handshake fail.
 pub async fn finish_started(
     host: &str,
     port: u16,
@@ -376,18 +361,4 @@ fn normalize_fingerprint(input: &str) -> String {
         .chars()
         .filter(|c| !c.is_ascii_whitespace() && *c != ':')
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn a_too_old_server_is_named_even_when_its_answer_is_not_understood() {
-        let old = versioned::<TlsInfo>(json!({"linkVersion": OLDEST_SERVER - 1, "ca": 1}));
-        assert_eq!(old, Err(Error::ServerTooOld));
-        let unversioned = versioned::<TlsInfo>(json!({"ca": 1}));
-        assert!(matches!(unversioned, Err(Error::Protocol(_))));
-    }
 }

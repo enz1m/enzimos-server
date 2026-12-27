@@ -18,7 +18,6 @@
     restorePreview,
   }: {
     code?: string;
-    /** Where other devices open the dashboard, on the server's own screen. */
     urls?: string[];
     onsignedin: (session: Session) => void;
     onrestored?: () => void;
@@ -37,8 +36,7 @@
   const zones = browserTimeZones().map((z) => ({ value: z, label: zoneLabel(z) }));
   let errors = $state<{ code?: string; name?: string; password?: string; confirm?: string; form?: string }>({});
   let busy = $state(false);
-  // A restore that didn't finish holds off a fresh setup until it is
-  // restored again or discarded.
+  // A restore that didn't finish holds off a fresh setup until it is restored again or discarded.
   let interrupted = $state(false);
 
   $effect(() => {

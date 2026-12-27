@@ -827,7 +827,7 @@ impl Layout {
                 }
             }
             if let Some(fid) = &a.exclusive_folder {
-                // Row 4: check ALL folders on the area (both live AND retained siblings).
+                // Check all folders on the area (live and retained siblings).
                 let all_on_area: Vec<&Folder> = self
                     .folders
                     .iter()

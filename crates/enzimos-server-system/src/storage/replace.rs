@@ -1,15 +1,4 @@
-//! Replacing a failed disk of a redundant pool with an empty one.
-//!
-//! - ZFS (mirror, RAIDZ): `zpool replace`, then the resilver is waited for.
-//! - btrfs mirror: mounted degraded if the disk is gone, `btrfs replace`,
-//!   then a balance converts anything written while degraded back to
-//!   mirrored chunks. In an encrypted pool the new disk is encrypted with
-//!   the pool's own recovery key first.
-//! - An array with SnapRAID parity: the new disk gets XFS (encrypted like
-//!   the rest of an encrypted array) at the old disk's place, SnapRAID
-//!   rebuilds its files from parity, checks them, and syncs.
-//!
-//! The plan names both disks; only the new disk is written to.
+//! Replacing a disk in a ZFS pool, btrfs mirror, or SnapRAID array; only the new disk is written to.
 
 use std::path::Path;
 
@@ -353,8 +342,6 @@ impl Provider for DiskReplace {
     }
 }
 
-/// When an array's parity was last brought up to date, and whether the
-/// latest update failed.
 fn last_parity_update(durable: &super::state::Durable, pool: &ManagedPool) -> Value {
     let Some(array) = pool.array.as_ref() else {
         return Value::Null;
@@ -365,11 +352,7 @@ fn last_parity_update(durable: &super::state::Durable, pool: &ManagedPool) -> Va
     json!({ "at": status.last_sync, "failed": failed })
 }
 
-/// The smallest whole disk `zpool replace` takes for the member that
-/// matches one of `needles`. `sizes` is `zpool list -Hpv -o name,size`.
-///
-/// ZFS compares the new disk's usable space with the member's share of its
-/// vdev, which a larger member doesn't raise.
+// Minimum whole disk size for `zpool replace` (ZFS compares usable space to the vdev member share).
 fn zfs_needed(status: &str, sizes: &str, needles: &[&str], sector: u64) -> Option<u64> {
     const MIB: u64 = 1024 * 1024;
     let member = zfs_vdev(status, needles)?;
@@ -400,15 +383,12 @@ fn zfs_needed(status: &str, sizes: &str, needles: &[&str], sector: u64) -> Optio
         "raidz1" | "raidz2" | "raidz3" => size.div_ceil(members),
         _ => return None,
     };
-    // Labels and boot area take 4.5 MiB of the partition, a multiple of 2048
-    // sectors. Outside it are 2048 sectors in front, 16384 reserved ones and
-    // the backup partition table.
+    // 4.5 MiB labels/boot rounded to 2048-sector boundary, plus 2048 leading, 16384 reserved, and 34 backup GPT sectors.
     let partition = (share + 4 * MIB + MIB / 2).next_multiple_of(2048 * sector);
     Some(partition + (2048 + 16384 + 34) * sector)
 }
 
-/// What Btrfs uses of the disk to replace. Of a missing one it may not know
-/// that (it shows 0), and takes the least it uses of another.
+// Btrfs reports 0 used for a missing disk; fall back to the smallest other member.
 fn btrfs_needed(show: &str, old: Option<&str>) -> Option<u64> {
     let mut devices = super::pools::btrfs_devices(show);
     devices.retain(|(_, size, _)| *size > 0);
@@ -615,9 +595,6 @@ fn replace(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Va
     Ok(json!({ "pool": pool_name, "replaced": old_id, "with": new.id }))
 }
 
-/// The one leaf an upgrade replaces: the only device of the pool on the
-/// old disk, a data device, with the pool's whole topology readable. The
-/// old disk stays as it was afterwards, until the owner erases it.
 fn upgrade_leaf(pool: &ManagedPool, old_by_id: &str) -> Result<Leaf, Refusal> {
     let all = super::layout::leaves(pool)?;
     let old = super::layout::parent_disk(old_by_id).map_err(|e| Refusal("plan-stale", e))?;
@@ -650,9 +627,8 @@ pub fn upgrade_choice<'a>(on_disk: &[&'a Leaf], old_by_id: &str) -> Result<&'a L
     }
 }
 
-/// Replaces a ZFS leaf: the new disk is claimed, checked against its review
-/// and erased before anything else changes; an upgrade then turns on
-/// autoexpand. A failure says what had already changed.
+// Prepare the reviewed target before changing pool settings and report completed changes on failure.
+// The old disk is erased only by a separate request.
 fn replace_zfs(
     pool: &ManagedPool,
     vdev: &str,
@@ -705,8 +681,6 @@ fn replace_zfs(
     Ok(())
 }
 
-/// An empty disk, or the one an earlier attempt for the same pool left
-/// unfinished.
 fn can_take(role: &DiskRole, pool: &str) -> bool {
     match role {
         DiskRole::Empty => true,
@@ -725,8 +699,6 @@ struct Replacing<'a> {
     key: Option<(LockedString, Option<LockedString>)>,
 }
 
-/// The key the admin entered for this replacement, checked once more against
-/// the disks that are left.
 fn held_key(
     pool: &ManagedPool,
     old_id: &str,
@@ -741,9 +713,7 @@ fn held_key(
     pool_crypto::check_replace_keys(pool, old_id, &secret.recovery_key, passphrase)
 }
 
-/// Replaces a disk of a btrfs mirror. What is intended is saved first, and
-/// the new list as soon as the new disk holds the data, so that a restart at
-/// any point leaves a pool that can be opened or tried again.
+// Saves intent before copying and the updated member list once the new disk holds the data.
 fn replace_btrfs(
     state: &StateFiles,
     pool: &ManagedPool,
@@ -769,8 +739,6 @@ fn replace_btrfs(
     super::mirror::copies_are_good(state, &pool.name)
 }
 
-/// Copies the pool to the new disk and saves the new list. `false` when the
-/// new disk returns errors and the old one can't be used any more.
 fn copy_and_check(
     state: &StateFiles,
     pool: &ManagedPool,
@@ -891,9 +859,7 @@ pub fn checked(state: &StateFiles, pool: &str, clean: bool) {
     }
 }
 
-/// Repairs what a new disk of a mounted pool missed and reads all of it once
-/// more. Btrfs calls a copy done when one of two copies was written. `false`
-/// when the disk still has errors.
+// Btrfs reports replace done when one of two copies succeeded; verify all blocks on the new disk.
 fn make_sound(disk: &str) -> bool {
     let sound = || try_run("btrfs", &["device", "stats", "-c", disk]).is_some();
     let read = || try_run("btrfs", &["scrub", "start", "-B", disk]);
@@ -905,10 +871,7 @@ fn make_sound(disk: &str) -> bool {
     try_run("btrfs", &["device", "stats", "-z", disk]).is_some() && read().is_some() && sound()
 }
 
-/// Copies the pool back from a new disk with errors, reading the other disks,
-/// to the old one, which was still in use. `true` once btrfs uses the old
-/// one: its header alone doesn't say so, as btrfs may have failed to remove it
-/// after the first copy.
+// Copies back from an errored new disk to the old one; returns true only once btrfs actively uses the old disk.
 fn go_back(state: &StateFiles, pool: &ManagedPool, r: &Replacing) -> Result<bool, Refusal> {
     let old = device(pool, r.old_id, r.old_by_id);
     let new = device(pool, &r.new.id, &r.new.by_id);
@@ -934,9 +897,6 @@ fn go_back(state: &StateFiles, pool: &ManagedPool, r: &Replacing) -> Result<bool
     Ok(true)
 }
 
-/// Whether an earlier copy to the same encrypted disk was complete, and only
-/// the list wasn't saved. That shows once the disk is unlocked. The pool is
-/// open then.
 fn copied_before(state: &StateFiles, pool: &ManagedPool, r: &Replacing) -> Result<bool, Refusal> {
     let earlier = state.durable().replacements.remove(&r.new.id);
     let Some((recovery, _)) = &r.key else {
@@ -1046,8 +1006,6 @@ fn encrypt_new(
     Ok(format!("/dev/mapper/{}", member.mapper))
 }
 
-/// Mounts a mirror that misses a disk, only for the replacement, from
-/// exactly the disks that are left.
 fn mount_degraded(state: &StateFiles, pool: &ManagedPool, r: &Replacing) -> Result<(), Refusal> {
     let old_id = r.old_id;
     let left: Vec<String> = pool
@@ -1204,9 +1162,6 @@ fn replace_array(
     Ok(disk)
 }
 
-/// Brings the files of a disk back from the parity, or the parity itself.
-/// Some files may not come back: what protected them was changed on another
-/// disk since the last parity update. They are listed for the owner.
 fn rebuild_array(
     state: &StateFiles,
     pool: &str,
@@ -1248,9 +1203,7 @@ fn rebuild_array(
     array::parity("parity-sync-failed", &["sync"])
 }
 
-/// Refuses when SnapRAID finds a file missing or different on the new disk
-/// that the rebuild neither wrote nor gave up: it stopped early, also when it
-/// doesn't say so, and the next parity update would forget the rest.
+// Refuses if SnapRAID stopped early without reporting it, so the next parity sync cannot drop remaining files.
 fn all_back(slot: &str, rebuild: &str, lost: &[String]) -> Result<(), Refusal> {
     let log = "/var/lib/enzimos-server-system/snapraid/rebuilt.log";
     let _ = std::fs::remove_file(log);
@@ -1266,10 +1219,7 @@ fn all_back(slot: &str, rebuild: &str, lost: &[String]) -> Result<(), Refusal> {
     }
 }
 
-/// How many files `snapraid diff` finds missing or different on a disk, apart
-/// from the lost ones and those the rebuild finished. On a new disk it can take
-/// another name of a hard-linked file for the file itself, and then calls every
-/// name of it removed.
+// SnapRAID can misreport hardlink aliases on a new disk as removed; exclude files finished by rebuild or known lost.
 fn not_back(diff: &str, rebuild: &str, slot: &str, lost: &[String]) -> Option<usize> {
     if !diff.lines().any(|l| l.starts_with("summary:exit:")) {
         return None;
@@ -1315,9 +1265,7 @@ fn lost_files(log: &str, slot: &str) -> Option<Vec<String>> {
     (!lost.is_empty()).then(|| lost.into_iter().map(health::unescape).collect())
 }
 
-/// SnapRAID keeps no owners or permissions, so `fix` recreates files as
-/// root that the shares can't open. The rebuilt folders get the shares'
-/// group, as new files on a share do.
+// SnapRAID fix restores files as root; restore share group ownership on rebuilt folders.
 fn share_rebuilt(mount: &str) -> Result<(), Refusal> {
     for entry in std::fs::read_dir(mount)
         .map_err(|e| Refusal("command-failed", format!("{mount}: {e}")))?

@@ -182,7 +182,7 @@ Apps nor the VM API. Members get an empty list.
 {
   "items": [
     {"kind": "app", "id": "jellyfin", "name": "Jellyfin", "status": "running",
-     "detail": "10.11.2", "url": "https://tower-jellyfin.local/", "page": "apps"},
+     "detail": "10.11.2", "url": "https://demo1-jellyfin.local/", "page": "apps"},
     {"kind": "vm", "id": "win11", "name": "win11", "status": "running",
      "detail": "4 CPUs · 8 GiB", "url": "", "page": "vms"}
   ],

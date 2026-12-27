@@ -1,11 +1,4 @@
-//! Encrypted datasets of an imported ZFS pool (TrueNAS, Proxmox).
-//!
-//! A read-only import leaves encrypted datasets locked. Each encryption root
-//! is unlocked with its passphrase, or with its key in hex (TrueNAS keeps
-//! generated keys and exports them that way), which goes to `zfs load-key`
-//! on standard input and is never stored. Loading a key changes nothing on
-//! the disks; the unlocked datasets are mounted read-only like the rest of
-//! the pool and shared the same way.
+//! Read-only unlock of encrypted datasets on imported ZFS pools (passphrase or TrueNAS hex key on stdin, never stored).
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -17,9 +10,6 @@ use super::state::{ShareConfig, StateFiles};
 use super::{run, shares};
 use crate::operation::Refusal;
 
-/// Parses `zfs list -H -r -t filesystem -o name,encryptionroot,keystatus,keyformat`:
-/// the encryption roots whose keys aren't loaded, with how many encrypted
-/// datasets below each.
 pub fn parse_locked(listing: &str) -> Vec<LockedDataset> {
     let rows: Vec<Vec<&str>> = listing
         .lines()
@@ -114,8 +104,6 @@ fn load_key(dataset: &str, secret: &str) -> Result<(), Refusal> {
     }
 }
 
-/// Unlocks one encryption root of an imported pool, mounts what it unlocks
-/// and shares its top-level datasets read-only.
 pub fn unlock(state: &StateFiles, dataset: &str, secret: &str) -> Result<Value, Refusal> {
     let runtime = state.runtime();
     let active = runtime

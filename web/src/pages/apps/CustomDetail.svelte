@@ -9,9 +9,7 @@
     app: CustomApp;
     homes: Home[];
     part: "problem" | "facts" | "settings";
-    /** Reviews the saved app again: as it is, as it was before, or with writable system files. */
     onreview: (change?: { prior?: boolean; writable?: string[] }) => void;
-    /** `root` is the part whose "Run as the root user" to show. */
     onreplace: (root?: string) => void;
     onlogs: () => void;
   } = $props();

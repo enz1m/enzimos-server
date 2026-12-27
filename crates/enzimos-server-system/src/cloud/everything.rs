@@ -1,5 +1,4 @@
-//! A plan that saves everything, what is new included, except what somebody
-//! left out.
+//! A plan that saves everything, what is new included, except what somebody left out.
 use super::{
     ALL_TAG, Apps, FAILED, Job, Plan, Request, Result, Source, TAG, WHOLE, execute, own_folders,
     repository, storage,
@@ -92,7 +91,6 @@ pub(super) fn sources(
                 !shared && (!complete || folders.iter().any(|f| f == name))
             }
             "vm" => !complete,
-            // Deleted ones are not among those listed above.
             "smart" => smart.is_none(),
             "pool" => false,
             _ => true,
@@ -182,7 +180,6 @@ pub(super) fn described(copy: &Value) -> bool {
     tags_of(copy).any(|tag| tag == ALL_TAG || tag.starts_with("has-"))
 }
 
-/// Starts the marks of what a copy is kept for, whatever its age.
 const KEPT: &str = "keep-";
 
 fn kept_mark(id: &str) -> String {
@@ -194,7 +191,6 @@ fn tags_of(copy: &Value) -> impl Iterator<Item = &str> {
     tags.filter_map(Value::as_str)
 }
 
-/// The names of what a copy is kept for.
 pub(super) fn kept_for(copy: &Value) -> Vec<String> {
     let names = tags_of(copy).filter_map(|t| t.strip_prefix(KEPT)?.split_once('-'));
     let name = |(_, name): (&str, &str)| data_encoding::HEXLOWER.decode(name.as_bytes()).ok();
@@ -214,10 +210,9 @@ pub(super) struct Owed {
     pub(super) run: String,
 }
 
-/// Marks the copies that hold what didn't come back. The marks are in the
-/// backup, so that they count for every server. They go once a new copy holds
-/// what came back, never for something new with that name. Returns what is
-/// settled.
+/// Marks the copies that hold what didn't come back. The marks are in the backup, so that they
+/// count for every server. They go once a new copy holds what came back, never for something new
+/// with that name. Returns what is settled.
 pub(super) fn pin(
     job: &Job,
     p: &Plan,
@@ -232,7 +227,6 @@ pub(super) fn pin(
     };
     let settled = |o: &&Owed| !o.copy.is_empty() || held(o);
     let owed: Vec<_> = owed.iter().filter(settled).collect();
-    // Every change of its marks gives a copy a new ID, but its time stays.
     let holds = |copy: &Value, o: &Owed| copy["id"] == *o.copy || copy["time"] == o.time;
     // The tags that a copy should have, if it has others.
     let change = |copy: &Value| {
@@ -273,13 +267,11 @@ pub(super) fn pin(
     Ok(owed.into_iter().map(|o| o.item.clone()).collect())
 }
 
-/// Everything that is whole in one of the copies.
 pub(super) fn marks(copies: &[Value]) -> BTreeSet<&str> {
     let tags = copies.iter().flat_map(tags_of);
     tags.filter(|t| t.starts_with("has-")).collect()
 }
 
-/// The copies that broke off before it was known what is whole in them.
 pub(super) fn broken_off(copies: &[Value]) -> HashSet<&str> {
     let broken = |copy: &&Value| !tags_of(copy).any(|t| t.starts_with("has-"));
     let copies = copies.iter().filter(broken);
@@ -342,35 +334,26 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
     fn an_unreadable_machine_is_not_waiting_for_another_pool_to_unlock() {
         let dir = tempfile::tempdir().unwrap();
         let apps = Apps {
             state: dir.path().into(),
-            storage: storage::state::StateFiles::new(
-                dir.path().join("state"),
-                dir.path().join("runtime"),
-            ),
+            storage: storage::state::StateFiles::new(dir.path().join("state"), dir.path().join("runtime")),
         };
         apps.storage
             .update_runtime(|state| {
-                state
-                    .locked_pools
-                    .insert("vault".into(), "manual-unlock-required".into());
+                state.locked_pools.insert("vault".into(), "manual-unlock-required".into());
                 Ok(())
             })
             .unwrap();
         let mut req = Request::default();
         req.names.insert("pool:vault".into(), "vault".into());
         req.plan.sources = vec!["vm:broken".into(), "vm:away".into()];
-        assert_eq!(
-            resting(&apps, &req, &[], &["vm:broken".into()]),
-            ["vm:away"]
-        );
+        assert_eq!(resting(&apps, &req, &[], &["vm:broken".into()]), ["vm:away"]);
     }
 
     #[test]
-    fn selections_with_contents_are_restorable_and_keep_pending_restores() {
+    fn selection_distinguishes_pending_restores_from_unreadable_machines() {
         let tags = marked(WHOLE, &["app:notes".into(), "vm:work".into()]);
         let mut old = json!({"tags":[WHOLE],"time":"2024-01-01T00:00:00Z","id":"old"});
         assert!(!described(&old));
@@ -379,10 +362,11 @@ mod tests {
         assert!(described(&json!({"tags":[ALL_TAG]})));
         old["tags"] = json!([WHOLE, "keep-one"]);
         assert!(outdated(&[old, next], 1).unwrap().is_empty());
+        an_unreadable_machine_is_not_waiting_for_another_pool_to_unlock();
     }
 
     #[test]
-    fn a_copy_that_broke_off_never_replaces_a_whole_one() {
+    fn retention_preserves_the_last_complete_copy() {
         let copy = |id: &str, day: u8, tags: &[&str]| json!({"id":id,"time":format!("2026-01-{day:02}T03:00:00+01:00"),"tags":tags});
         let mut copies = vec![
             copy("earlier", 1, &[TAG]),
@@ -394,16 +378,15 @@ mod tests {
         assert!(outdated(&copies, 3).unwrap().is_empty());
         copies.push(copy("c", 5, &[TAG, WHOLE]));
         assert_eq!(outdated(&copies, 2).unwrap(), ["earlier", "a", "broken"]);
+        the_last_copy_of_anything_stays();
     }
 
-    #[test]
     fn the_last_copy_of_anything_stays() {
         let copy = |id: &str, day: u8, held: &[&str]| {
             let held: Vec<_> = held.iter().map(|s| (*s).to_owned()).collect();
             let tags = tags(&held);
             json!({"id":id,"time":format!("2026-01-{day:02}T03:00:00+01:00"),"tags":tags.split(',').collect::<Vec<_>>()})
         };
-        // It didn't come back, and something new took its name.
         let mut kept = copy("kept", 1, &["share:Docs"]);
         let mark = kept_mark("share:Docs") + "446f6373";
         kept["tags"].as_array_mut().unwrap().push(json!(mark));

@@ -131,12 +131,11 @@ fn owner_fingerprint() -> Option<String> {
 
 const PCR_PUBLIC_KEY: &str = "/etc/enzimos-server/secure-boot/pcr-public.pem";
 
-/// Binds the TPM key of the system partition to this start's boot chain
-/// (PCR 7) and to this server's signed kernel images (PCR 11), replacing the
-/// previous TPM key. Unlocked with the recovery key, which only the owner
-/// has: a changed boot chain is accepted only on the owner's word. Used
-/// after the server asked for its recovery key at start, such as after
-/// turning on Secure Boot or a firmware update.
+/// Binds the TPM key of the system partition to this start's boot chain (PCR 7) and to this
+/// server's signed kernel images (PCR 11), replacing the previous TPM key. Unlocked with the
+/// recovery key, which only the owner has: a changed boot chain is accepted only on the owner's
+/// word. Used after the server asked for its recovery key at start, such as after turning on
+/// Secure Boot or a firmware update.
 pub fn bind_tpm(recovery_key: &str) -> Result<(), Refusal> {
     let device = system_partition().ok_or_else(|| {
         Refusal(
@@ -214,10 +213,7 @@ mod tests {
         assert_eq!(tpm_unlock(&metadata("[7]", "[11]"), false), "sealed");
         assert_eq!(tpm_unlock(&metadata("[]", "[11]"), true), "first-start");
         assert_eq!(tpm_unlock(&metadata("[0, 7]", "[]"), false), "custom");
-        assert_eq!(
-            tpm_unlock(&serde_json::json!({"tokens": {}}), false),
-            "none"
-        );
+        assert_eq!(tpm_unlock(&serde_json::json!({"tokens": {}}), false), "none");
         assert!(recovery_key(&metadata("[7]", "[11]")));
         assert!(!recovery_key(&serde_json::json!({"tokens": {}})));
     }

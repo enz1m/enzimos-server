@@ -51,7 +51,6 @@
     onCalibrate,
   }: {
     mode?: "create" | "change";
-    /** A new folder brings its own dialog; a change stands in the caller's. */
     open?: boolean;
     /** What else the person must know about the pool, shown first. */
     notices?: Snippet;
@@ -71,13 +70,11 @@
     initialPreset?: PresetKey;
     initialUseParity?: boolean;
     prereqError?: (policy: LayoutPolicySpec, participatingMembers: string[], preview: LayoutPreviewResult) => string | null;
-    /** Whether this pool has a Parity folder whose disks a new one can share. */
     hasParity?: boolean;
     needsNewAllocation?: (policy: LayoutPolicySpec, participatingMembers: string[]) => boolean;
     submitting?: boolean;
     /** Progress, or why a change failed. Stands with the buttons, which stay in view. */
     message?: string;
-    /** Names of the folders already in this pool. */
     takenNames?: string[];
     canCalibrate?: boolean;
     onSubmit?: (
@@ -131,7 +128,6 @@
     preset === "custom" && disks.some((d) => d.media === "ssd" && diskRoles[d.memberGuid] === "fastMirror"),
   );
 
-  // Prevent combining Fast mirror + Distributed parity (Design #5).
   $effect(() => {
     if (hasFastMirrorRole && useParity) {
       useParity = false;
@@ -216,7 +212,6 @@
     if (takenNames.includes(trimmed)) return t("folder-name-taken", { name: trimmed });
     return "";
   });
-  // Another person can take the name while this one is being reviewed.
   $effect(() => {
     if (nameError && !submitting) step = "edit";
   });
@@ -250,7 +245,6 @@
   const roomOn = (g: string) =>
     disks.find((d) => d.memberGuid === g)?.allocatableBytes ??
     (previewState === "verified" ? preview.allocationPerTb.find((a) => a.memberGuid === g)?.allocatableBytes : null);
-  /** What one disk, or one side of a fast mirror, can still hold. */
   const smallestRoom = $derived.by(() => {
     if (policy.recipe.kind === "fastMirror") return preview.automaticMemberBytes || null;
     const free = preview.participatingMembers
@@ -302,7 +296,7 @@
     return "I understand that this change reduces disk failure protection for this folder.";
   });
 
-  // Join before and after allocations by memberGuid so removed disks are NEVER dropped (Design #6).
+  // Join before and after allocations by memberGuid so removed disks are NEVER dropped.
   interface CombinedBar {
     memberGuid: string;
     label: string;
@@ -368,7 +362,6 @@
     return t("folder-may-fail", { count: preview.failuresTolerated });
   });
 
-  /** Fewest disks each preset works with. */
   const NEEDS: Record<PresetKey, number> = { unsafe: 1, safe: 2, superSafe: 3, fast: 2, superFast: 2, custom: 1 };
   /** How many disks each preset lets fail. Custom depends on what is picked. */
   const SHIELDS: Record<PresetKey, number | null> = { unsafe: 0, safe: 1, superSafe: 2, fast: 0, superFast: 1, custom: null };
@@ -385,7 +378,6 @@
   );
   const refusalTexts = $derived(
     preview.refusals
-      // The size field already says so.
       .filter((ref) => !(sizeError && ["parity-member-size", "unsafe-size", "insufficient-space", "insufficient-capacity"].includes(ref.code)))
       .map((ref) => {
         if (ref.code === "super-fast-requires-mixed-media") return t("folder-refuse-mixed");
@@ -406,13 +398,11 @@
   const warningTexts = $derived(
     [...new Set(preview.warnings)]
       .map((w) => ({ key: warningKey(w), w }))
-      // The box to tick says it on the last step.
       .filter(({ key }, i, all) => all.findIndex((x) => x.key && x.key === key) === (key ? i : -1) && !(step === "confirm" && key === "folder-warn-lost"))
       .map(({ key, w }) => ({ key, text: key ? t(key) : w })),
   );
   const lowDisks = $derived(combinedBars.filter((b) => b.lowSpace).map((b) => b.label));
   const parity = $derived(policy.recipe.kind === "parity");
-  /** A folder that joins an existing parity set has no room of its own. */
   const shares = $derived(parity && !showInitialSize && !(automatic && preview.automaticMemberBytes));
   const facts = $derived.by(() => {
     const none = "–";
@@ -436,7 +426,6 @@
       { label: t("disks-title"), value: t(policy.scope.mode === "auto" ? "folder-disks-auto" : "folder-disks-chosen", { count }), minor: true },
     ];
   });
-  /** What the folder takes from its disks at once, when it doesn't grow on its own. */
   const takesNow = $derived.by(() => {
     if (!(showInitialSize || automatic) || !parsedSizeGib) return "";
     const size = automatic ? bytes(preview.automaticMemberBytes ?? 0) : `${parsedSizeGib} GiB`;
@@ -1117,7 +1106,7 @@
     border-radius: var(--enz-radius-full);
     background: var(--enz-accent);
   }
-  /* >= 3.5:1 contrast against track in both light and dark themes (Design #12). */
+  /* >= 3.5:1 contrast against track in both light and dark themes. */
   .bar-fill.before-fill {
     background: var(--enz-text-muted);
     opacity: 0.78;
@@ -1184,7 +1173,6 @@
     font-size: var(--enz-text-footnote);
     cursor: pointer;
   }
-  /* The dialog's body scrolls; the buttons stay in view over its padding. */
   .footer-actions {
     position: sticky;
     bottom: calc(-1 * var(--enz-space-10));

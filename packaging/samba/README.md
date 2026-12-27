@@ -27,7 +27,6 @@ For every package update, including a pkgrel change, check the exact Samba
 and smbclient dependencies, vfs.h digest, interface number, smbd base
 digest, generated headers and the module callback table. Review new
 mutation routes, async and offload paths and default module behavior.
-Rebuild this package, then rerun the locked cases in
-tools/smart-pools/epoch/smb before accepting the new pin. Keep editing
+Rebuild and test this package before accepting the new pin. Keep editing
 unavailable if the pin or the package ownership checks fail. Never bypass
 the dependency pins on installed systems.

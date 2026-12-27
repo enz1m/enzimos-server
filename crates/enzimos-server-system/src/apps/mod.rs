@@ -1,11 +1,4 @@
 //! Apps from the signed catalogue, run with Docker.
-//!
-//! Each installed app keeps, in a root-only folder: the verified `app.toml`,
-//! its install choices (`install.json`, with generated secrets) and the
-//! rendered `compose.json` that was checked against the policy. Its data
-//! lives in its own dataset, `<pool>/app-<id>`, which is snapshotted before
-//! every update; an update that does not come up healthy is rolled back,
-//! image and data together.
 
 pub(crate) mod back;
 pub mod backup;
@@ -42,7 +35,6 @@ use crate::storage::smart_pools::app_folders;
 use crate::storage::state::StateFiles;
 use crate::storage::{POOL_ROOT, param_str, run, try_run};
 
-/// The account app files belong to; its group is the share group.
 pub const APPS_USER: &str = "enzimos-apps";
 const SHARE_GROUP: &str = "enzimos-shares";
 const MAX_APP_MEMORY_MB: u64 = 65_536;
@@ -51,7 +43,6 @@ fn block<F: std::future::Future>(future: F) -> F::Output {
     tokio::runtime::Handle::current().block_on(future)
 }
 
-/// What the server remembers about one installed app.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Installed {
@@ -66,9 +57,7 @@ pub struct Installed {
     pub pool: String,
     pub dataset: String,
     pub data_path: String,
-    /// Host folder per storage key.
     pub storage: BTreeMap<String, String>,
-    /// The share chosen per share-kind storage key.
     pub shares: BTreeMap<String, String>,
     pub gpu: bool,
     #[serde(default)]
@@ -117,7 +106,6 @@ impl Installed {
             }
     }
 
-    /// Whether `entry` is an older version than this app last ran.
     fn ahead_of(&self, entry: &Entry) -> bool {
         self.newer_than(&entry.version, entry.sequence)
     }
@@ -146,7 +134,6 @@ impl Installed {
     }
 }
 
-/// The apps feature: its state folder and the storage it builds on.
 #[derive(Clone)]
 pub struct Apps {
     pub state: PathBuf,
@@ -290,7 +277,6 @@ impl Apps {
         Ok(())
     }
 
-    /// The names of the apps that use one of these Smart Pool folders.
     pub(crate) fn using_folders(&self, folders: &[&str]) -> Vec<String> {
         self.installed()
             .into_iter()
@@ -313,7 +299,6 @@ impl Apps {
         Some((installed, app))
     }
 
-    /// Writes an install's files: template, choices and compose file.
     fn save(&self, installed: &Installed, template: &[u8], compose: &Value) -> Result<(), Refusal> {
         let dir = self.dir(&installed.id);
         private_dir(&dir)?;
@@ -459,13 +444,11 @@ pub fn url_for(host: &str, app: &str, path: &str) -> String {
     format!("https://{host}-{app}.local{path}")
 }
 
-/// The app's plain-HTTP address on its own port.
 pub fn plain_url_for(host: &str, port: u16, path: &str) -> String {
     let path = if path == "/" { "" } else { path };
     format!("http://{host}.local:{port}{path}")
 }
 
-/// Whether apps' plain web ports are open to the home network.
 const WEB_PORTS_FILE: &str = "web-ports-closed";
 
 impl Apps {
@@ -506,9 +489,8 @@ fn host_network_web_ports(apps: &Apps) -> Vec<u16> {
 /// default, so the apps feature guards these ports itself.
 pub const GUARD_TABLE: &str = "enzimos-server-apps";
 
-/// The nftables script for the guard: replace the table, then drop TCP to
-/// `ports` unless it comes from this machine or a container bridge. No ports:
-/// just remove the table.
+/// The nftables script for the guard: replace the table, then drop TCP to `ports` unless it comes
+/// from this machine or a container bridge. No ports: just remove the table.
 pub fn guard_script(ports: &[u16]) -> String {
     let mut script = format!("add table inet {GUARD_TABLE}\ndelete table inet {GUARD_TABLE}\n");
     if ports.is_empty() {
@@ -804,9 +786,8 @@ fn advanced_hash(adv: &AdvancedConfig) -> String {
         .collect()
 }
 
-/// Resolves extra mounts (shares, Smart Pool folders, external disks) to
-/// validated host paths without ever granting access outside the chosen folder
-/// or following symlinks.
+/// Resolves extra mounts (shares, Smart Pool folders, external disks) to validated host paths
+/// without ever granting access outside the chosen folder or following symlinks.
 fn resolve_extra_mounts(
     apps: &Apps,
     mounts: &[ExtraMount],
@@ -933,9 +914,8 @@ fn prepare_shared_permissions(path: &Path, gid: u32) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Creates a shared media folder on `pool` and registers it in durable `shares`
-/// if it does not already exist. Refuses reserved datasets and pre-existing
-/// non-share directories.
+/// Creates a shared media folder on `pool` and registers it in durable `shares` if it does not
+/// already exist. Refuses reserved datasets and pre-existing non-share directories.
 fn ensure_media_share(apps: &Apps, pool: &str, name: &str) -> Result<String, Refusal> {
     if !crate::storage::valid_name(name) || !MEDIA_FOLDER_ROLES.contains(&name) {
         return Err(Refusal(
@@ -1003,7 +983,6 @@ fn ids(name: &str, group: bool) -> Option<u32> {
     }
 }
 
-/// TCP ports something listens on now.
 fn listening() -> Vec<u16> {
     try_run("ss", &["-Hltnu"])
         .unwrap_or_default()
@@ -1296,9 +1275,8 @@ impl Query for ScreenshotQuery {
     }
 }
 
-/// Where apps reach the server's AI: the API's app endpoint on the host,
-/// through Docker's host gateway. The endpoint answers apps' containers
-/// only.
+/// Where apps reach the server's AI: the API's app endpoint on the host, through Docker's host
+/// gateway. The endpoint answers apps' containers only.
 pub const APP_AI_URL: &str = "http://host.docker.internal:8471/v1";
 
 /// `app-ai-tokens`: the SHA-256 of each AI-using app's token, by app id, so
@@ -1371,8 +1349,7 @@ fn by_time(log: &str) -> String {
     lines.into_iter().map(|(_, line)| line).collect()
 }
 
-/// Takes out of an app's log what the server knows to be secret there, then
-/// what looks like it.
+/// Takes out of an app's log what the server knows to be secret there, then what looks like it.
 fn without_secrets(installed: &Installed, log: &str) -> String {
     let advanced = installed.effective_advanced();
     let args = advanced.command.iter().flatten().chain(&advanced.extra_args);
@@ -1438,7 +1415,6 @@ impl Query for LogsQuery {
     }
 }
 
-/// Where each storage key goes, from the choices.
 struct Placement {
     storage: BTreeMap<String, String>,
     shares: BTreeMap<String, String>,
@@ -1516,7 +1492,6 @@ fn place(
     })
 }
 
-/// The Smart Pool folders of an app and the user it opens them as.
 fn smart_folders(app: &App, installed: &Installed) -> Vec<app_folders::Want> {
     let effective = installed
         .advanced
@@ -1542,7 +1517,6 @@ fn smart_folders(app: &App, installed: &Installed) -> Vec<app_folders::Want> {
                 edit: app.storage.get(key)?.access == Access::Rw,
                 uid: match app.id.as_str() {
                     _ if told => effective,
-                    // The image works as its own web server user.
                     "nextcloud" => 33,
                     _ => 0,
                 },
@@ -1553,7 +1527,6 @@ fn smart_folders(app: &App, installed: &Installed) -> Vec<app_folders::Want> {
     wants
 }
 
-/// What a review calls a share or folder.
 fn choice_name(choice: &str) -> String {
     let Some(id) = app_folders::chosen(choice) else {
         return choice.to_owned();
@@ -1566,7 +1539,6 @@ fn choice_name(choice: &str) -> String {
         .unwrap_or_else(|| choice.to_owned())
 }
 
-/// Who will own what an app saves in a Smart Pool folder.
 fn person_for(access: Access, choice: Option<&String>) -> Option<String> {
     app_folders::choices()
         .into_iter()
@@ -1574,7 +1546,6 @@ fn person_for(access: Access, choice: Option<&String>) -> Option<String> {
         .person
 }
 
-/// The folders apps can be given, and those they have while they are closed.
 fn smart_choices(installed: &[InstalledApp]) -> Vec<AppFolder> {
     let mut all: Vec<_> = app_folders::choices()
         .into_iter()
@@ -1602,7 +1573,6 @@ fn smart_choices(installed: &[InstalledApp]) -> Vec<AppFolder> {
 
 fn taken_ports(apps: &Apps, except: &str) -> Vec<u16> {
     let mut taken = listening();
-    // A running app listens on its own ports.
     if let Some((own, _)) = apps.read(except) {
         taken.retain(|port| {
             own.web_port != Some(*port) && own.advanced.ports.iter().all(|p| p.host_port != *port)
@@ -1881,7 +1851,6 @@ fn is_smart(installed: &Installed, key: &str) -> bool {
         .is_some_and(|choice| app_folders::chosen(choice).is_some())
 }
 
-/// Makes the folders the mounts need, owned by the apps account.
 fn prepare_folders(app: &App, installed: &Installed, uid: u32, gid: u32) -> Result<(), Refusal> {
     let mut folders = vec![installed.data_path.clone()];
     for service in app.services.values() {
@@ -1903,9 +1872,8 @@ fn prepare_folders(app: &App, installed: &Installed, uid: u32, gid: u32) -> Resu
             }
         }
     }
-    // The data folder and the shares can hold anything their users put
-    // there, links included: every folder is made and given its owner
-    // through handles that never follow one.
+    // The data folder and the shares can hold anything their users put there, links included:
+    // every folder is made and given its owner through handles that never follow one.
     let fail =
         |folder: &str, e: std::io::Error| Refusal("command-failed", format!("{folder}: {e}"));
     let data = Path::new(&installed.data_path);
@@ -2083,7 +2051,6 @@ fn render_for(apps: &Apps, app: &App, installed: &Installed) -> Result<Value, Re
     }
     Ok(compose)
 }
-
 
 static INSTALLING_APPS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::BTreeSet<String>>,
@@ -2396,9 +2363,8 @@ impl Definition {
         })
     }
 
-    /// What a data backup of an app is set up from: the installed version, so
-    /// that a restore never updates an app by the way, unless the backup is
-    /// newer; then the catalogue's.
+    /// What a data backup of an app is set up from: the installed version, so that a restore
+    /// never updates an app by the way, unless the backup is newer; then the catalogue's.
     pub(crate) fn for_backup(
         apps: &Apps,
         backed: &Installed,
@@ -2419,11 +2385,10 @@ impl Definition {
     }
 }
 
-/// Installs an app again from a settings backup: only the choices,
-/// overrides and secrets come from the backup. The template is
-/// the catalogue's own, checked against the policy and rendered here like a
-/// new install; the app's data must already be on a restored pool. On
-/// failure the definitions go and the data stays.
+/// Installs an app again from a settings backup: only the choices, overrides and secrets come
+/// from the backup. The template is the catalogue's own, checked against the policy and rendered
+/// here like a new install; the app's data must already be on a restored pool. On failure the
+/// definitions go and the data stays.
 pub fn reinstall(apps: &Apps, backed: &Installed) -> Result<Value, Refusal> {
     let id = backed.id.clone();
     if id.is_empty()
@@ -2923,7 +2888,6 @@ fn snapshot_name(from: &str) -> String {
     format!("update-{version}-{stamp}")
 }
 
-/// Downloads what `compose` needs while the installed app goes on.
 fn pull_beside(
     apps: &Apps,
     id: &str,
@@ -3004,7 +2968,6 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
         std::fs::copy(dir.join(file), previous.join(file))
             .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
     }
-    // From here on the app saves nothing that going back would lose.
     progress("app-stop");
     let note = backup::Paused::whole(apps, &id)?;
     let stopped = runtime::compose(&id, &file, &["stop"]);
@@ -3043,7 +3006,6 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
     });
     if let Err(e) = taken {
         if let Err(again) = runtime::compose(&id, &file, &["up", "--detach"]) {
-            // The note stays, so that the app is started later.
             std::mem::forget(note);
             return Err(Refusal(
                 e.0,
@@ -3080,7 +3042,6 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
             json!({ "updated": id, "from": installed.version, "to": new.version, "snapshot": snapshot }),
         );
     };
-    // Roll back: the previous images and the data as they were.
     progress("app-rollback");
     let _ = runtime::compose(&id, &file, &["down", "--remove-orphans"]);
     let restored = match kind {
@@ -3153,7 +3114,6 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
 /// it; its own data stays where it is.
 pub struct AppConfigure(pub Apps);
 
-/// The settings an `app-configure` plan was reviewed with.
 fn configured(
     apps: &Apps,
     id: &str,
@@ -3441,7 +3401,6 @@ fn configure(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, 
     ))
 }
 
-/// Stops an app and removes its images, unless another app still uses them.
 fn stop_and_forget_images(apps: &Apps, id: &str) -> Result<(), Refusal> {
     // Never `--volumes`: a chosen folder's volume is the share itself, and
     // Docker empties a volume it removes. A volume left behind holds nothing.
@@ -3509,7 +3468,6 @@ impl Provider for AppRemove {
                         "the app was moved or installed again since the review".into(),
                     ));
                 }
-                // Smart homes disappear from the live list while their pool is closed.
                 if plan["keepData"] != false
                     && (crate::storage::smart_pools::workloads::is_alias(&installed.pool)
                         || apps
@@ -3551,9 +3509,8 @@ impl Provider for AppRemove {
     }
 }
 
-/// `app-update-policy`: `{id, policy: "off" | "notify" | "auto"}`.
-/// Sets whether scheduled checks notify or automatically apply updates for an
-/// installed app without restarting its containers.
+/// `app-update-policy`: `{id, policy: "off" | "notify" | "auto"}`. Sets whether scheduled checks
+/// notify or automatically apply updates for an installed app without restarting its containers.
 pub struct AppUpdatePolicySet(pub Apps);
 
 impl Provider for AppUpdatePolicySet {
@@ -3606,10 +3563,9 @@ impl Provider for AppUpdatePolicySet {
     }
 }
 
-/// Copies an app's data directory into a freshly created destination dataset
-/// or subvolume, preserving ownership, permissions, timestamps, links and
-/// extended attributes. The copy is on the disks when this returns, because
-/// the original can be deleted next.
+/// Copies an app's data directory into a freshly created destination dataset or subvolume,
+/// preserving ownership, permissions, timestamps, links and extended attributes. The copy is on
+/// the disks when this returns, because the original can be deleted next.
 fn copy_app_data(from: &str, to: &str, zfs_pool: Option<&str>) -> Result<(), Refusal> {
     // Opened first, so that it also tells of writes that fail meanwhile.
     let root = std::fs::File::open(to).map_err(|e| Refusal("copy-failed", e.to_string()))?;
@@ -3937,10 +3893,9 @@ fn move_app(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, R
     }))
 }
 
-/// `app-control`: `{id, action: start | stop | restart}`.
-/// `apps-web-ports`: `{open}`. Opens or closes apps' plain web ports to the
-/// home network. Closed, each app is reached only through its HTTPS name;
-/// every app's compose file is rendered again and running apps restart.
+/// `app-control`: `{id, action: start | stop | restart}`. `apps-web-ports`: `{open}`. Opens or
+/// closes apps' plain web ports to the home network. Closed, each app is reached only through its
+/// HTTPS name; every app's compose file is rendered again and running apps restart.
 pub struct AppsWebPorts(pub Apps);
 
 impl Provider for AppsWebPorts {
@@ -3997,8 +3952,7 @@ impl Provider for AppsWebPorts {
     }
 }
 
-/// For system updates: apps stop cleanly before the update and start again
-/// after the restart.
+/// For system updates: apps stop cleanly before the update and start again after the restart.
 impl crate::update::AppControl for Apps {
     fn running(&self) -> Vec<String> {
         let installed = self.installed();
@@ -4018,19 +3972,16 @@ impl crate::update::AppControl for Apps {
     }
 
     fn stop(&self, id: &str) -> bool {
-        // A Docker that froze meanwhile would use up the whole stop limit for
-        // every app.
+        // A Docker that froze meanwhile would use up the whole stop limit for every app.
         runtime::answers() && runtime::compose(id, &self.compose_file(id), &["stop"]).is_ok()
     }
 }
 
 impl Apps {
-    /// Stops an installed app's containers, keeping it installed.
     pub fn stop_app(&self, id: &str) -> bool {
         runtime::compose(id, &self.compose_file(id), &["stop"]).is_ok()
     }
 
-    /// Stops an app until its owner starts it again, also after a restart.
     fn stop_for_owner(&self, id: &str) -> Result<String, Refusal> {
         let file = self.compose_file(id);
         std::fs::write(file.with_file_name(runtime::STOPPED), b"")
@@ -4038,7 +3989,6 @@ impl Apps {
         runtime::compose(id, &file, &["stop"])
     }
 
-    /// Forgets an app whose containers and images went with their pool.
     pub fn forget_app(&self, id: &str) {
         backup::Moving::done(self, id);
         let _ = std::fs::remove_dir_all(self.dir(id));
@@ -4071,7 +4021,6 @@ impl Apps {
         let _ = std::fs::remove_file(DOCKER_CONFIG);
     }
 
-    /// Starts an installed app again.
     pub fn start(&self, id: &str) -> bool {
         self.read(id)
             .is_some_and(|(app, _)| self.storage.require_open(&app.dataset).is_ok())
@@ -4207,8 +4156,7 @@ mod tests {
     #[test]
     fn apps_that_carry_the_way_in_are_known() {
         let app = |id: &str| {
-            let dir =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../enzimos-server-apps/tests/apps");
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../enzimos-server-apps/tests/apps");
             let text = std::fs::read_to_string(dir.join(format!("{id}.toml"))).unwrap();
             toml::from_str::<App>(&text).unwrap()
         };
@@ -4242,48 +4190,37 @@ mod tests {
             "app | opening [REDACTED]\napp | {\"got\":\"[REDACTED]\"} is true\n"
         );
         let started = without_secrets(&installed, "app --db made-up-1 --password sh0rt t0ken\n");
-        assert_eq!(
-            started,
-            "app --db [REDACTED] --password [REDACTED] [REDACTED]\n"
-        );
+        assert_eq!(started, "app --db [REDACTED] --password [REDACTED] [REDACTED]\n");
         let log = "a  | 2026-01-01T00:00:02Z x\nb  | 2026-01-01T00:00:01Z y\n";
         assert!(by_time(log).starts_with("b "));
-    }
-
-    #[test]
-    fn retained_docker_data_is_never_loaded() {
-        let dir = tempfile::tempdir().unwrap();
-        let old = dir.path().join("containers");
-        std::fs::write(&old, "old").unwrap();
-        let first = super::fresh_engine(dir.path()).unwrap();
-        let next = super::fresh_engine(dir.path()).unwrap();
-        assert_ne!(first, next);
-        assert!(next.read_dir().unwrap().next().is_none());
-        assert_eq!(std::fs::read(old).unwrap(), b"old");
     }
 
     use super::*;
 
     #[test]
-    fn the_guard_drops_only_from_outside() {
-        assert_eq!(
-            guard_script(&[]),
-            "add table inet enzimos-server-apps\ndelete table inet enzimos-server-apps\n"
-        );
+    fn lifecycle_guards_track_installation_and_external_changes() {
+        assert_eq!(guard_script(&[]), "add table inet enzimos-server-apps\ndelete table inet enzimos-server-apps\n");
         let script = guard_script(&[8123, 8971]);
         assert!(script.contains("tcp dport { 8123, 8971 } drop"));
         let lo = script.find("iifname \"lo\" accept").unwrap();
         let bridges = script.find("iifname \"br-*\" accept").unwrap();
         assert!(lo < script.find("drop").unwrap() && bridges < script.find("drop").unwrap());
         assert!(script.contains("policy accept"));
+        {
+            let id = "test-installing-app";
+            assert!(!is_installing(id));
+            {
+                let _guard = InstallGuard::new(id);
+                assert!(is_installing(id));
+            }
+            assert!(!is_installing(id));
+        }
     }
 
     #[test]
-    fn restore_rejects_protected_credentials_and_excess_memory() {
-        let app = enzimos_server_apps::parse(include_str!(
-            "../../../enzimos-server-apps/tests/apps/immich.toml"
-        ))
-        .unwrap();
+    fn restore_rechecks_credentials_resources_and_overrides() {
+        let app =
+            enzimos_server_apps::parse(include_str!("../../../enzimos-server-apps/tests/apps/immich.toml")).unwrap();
         let mut backed: Installed = serde_json::from_value(json!({
             "id":"immich","name":"Immich","version":"1","sha256":"","pool":"tank",
             "dataset":"tank/app-immich","dataPath":"","storage":{},"shares":{},
@@ -4296,6 +4233,7 @@ mod tests {
         assert!(check_restored_overrides(&app, &backed, &[]).is_err());
         backed.memory_mb = Some(65_536);
         assert!(check_restored_overrides(&app, &backed, &[]).is_ok());
+        malicious_backup_restore_advanced_overrides_are_rejected();
     }
 
     #[tokio::test]
@@ -4314,21 +4252,16 @@ mod tests {
         let template = include_bytes!("../../../enzimos-server-apps/tests/apps/immich.toml");
         apps.save(&installed, template, &json!({})).unwrap();
         let remove = AppRemove(apps.clone());
-        let plan = remove
-            .plan(&json!({"id":"immich","keepData":false}))
-            .unwrap();
+        let plan = remove.plan(&json!({"id":"immich","keepData":false})).unwrap();
         std::fs::rename(apps.dir("immich"), dir.path().join("earlier")).unwrap();
         apps.save(&installed, template, &json!({})).unwrap();
-        let refusal = remove
-            .run(plan, std::sync::Arc::new(|_| {}))
-            .await
-            .unwrap_err();
+        let refusal = remove.run(plan, std::sync::Arc::new(|_| {})).await.unwrap_err();
         assert_eq!(refusal.0, "plan-stale");
         assert!(apps.dir("immich").exists());
     }
 
     #[test]
-    fn kept_record_follows_only_the_original_data_directory() {
+    fn reinstall_respects_retained_data_and_directory_identity() {
         let dir = tempfile::tempdir().unwrap();
         let apps = Apps {
             state: dir.path().to_owned(),
@@ -4344,40 +4277,50 @@ mod tests {
         std::fs::rename(&data, dir.path().join("old")).unwrap();
         std::fs::create_dir(&data).unwrap();
         assert_ne!(first, record("tank/app-notes"));
+        {
+            assert_eq!(install_step_ids(false, "reuse"), vec!["app-dataset", "app-pull", "app-start", "app-health"]);
+            assert_eq!(install_step_ids(true, "reuse"), vec!["app-reuse-data", "app-pull", "app-start", "app-health"]);
+            assert_eq!(
+                install_step_ids(true, "fresh"),
+                vec!["app-reset-data", "app-dataset", "app-pull", "app-start", "app-health"]
+            );
+            assert_eq!(parse_existing_data_mode(&json!({})), "reuse");
+            assert_eq!(parse_existing_data_mode(&json!({"existingData": "fresh"})), "fresh");
+        }
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let old = dir.path().join("containers");
+            std::fs::write(&old, "old").unwrap();
+            let first = super::fresh_engine(dir.path()).unwrap();
+            let next = super::fresh_engine(dir.path()).unwrap();
+            assert_ne!(first, next);
+            assert!(next.read_dir().unwrap().next().is_none());
+            assert_eq!(std::fs::read(old).unwrap(), b"old");
+        }
     }
 
     #[test]
-    fn reinstall_existing_data_modes_select_expected_steps() {
-        assert_eq!(
-            install_step_ids(false, "reuse"),
-            vec!["app-dataset", "app-pull", "app-start", "app-health"]
-        );
-        assert_eq!(
-            install_step_ids(true, "reuse"),
-            vec!["app-reuse-data", "app-pull", "app-start", "app-health"]
-        );
-        assert_eq!(
-            install_step_ids(true, "fresh"),
-            vec!["app-reset-data", "app-dataset", "app-pull", "app-start", "app-health"]
-        );
-        assert_eq!(parse_existing_data_mode(&json!({})), "reuse");
-        assert_eq!(parse_existing_data_mode(&json!({"existingData": "fresh"})), "fresh");
-    }
-
-    #[test]
-    fn ports() {
+    fn published_addresses_follow_installed_ports_and_routes() {
         assert_eq!(choose_port(8096, &[]), 8096);
         assert_eq!(choose_port(8096, &[8096]), 30000);
         assert_eq!(choose_port(443, &[]), 30000);
         assert_eq!(choose_port(8096, &[8096, 30000]), 30001);
+        {
+            assert_eq!(url_for("demo1", "paperless-ngx", "/"), "https://demo1-paperless-ngx.local");
+            assert_eq!(url_for("demo1", "jellyfin", "/web/"), "https://demo1-jellyfin.local/web/");
+            assert_eq!(plain_url_for("demo1", 8000, "/"), "http://demo1.local:8000");
+            let template = include_str!("../../../enzimos-server-apps/tests/apps/gitea.toml");
+            let mut app = enzimos_server_apps::parse(template).unwrap();
+            assert!(plain_url(&app, Some(3000)).is_some());
+            app.id = "vaultwarden".into();
+            assert_eq!(plain_url(&app, Some(3000)), None);
+        }
+        name_refresh_reads_only_installed_routes();
     }
 
     #[test]
-    fn a_backup_brings_its_own_template_only_for_a_withdrawn_app() {
-        let path = format!(
-            "{}/../enzimos-server-apps/tests/apps/gitea.toml",
-            env!("CARGO_MANIFEST_DIR")
-        );
+    fn catalogue_bindings_survive_withdrawn_templates() {
+        let path = format!("{}/../enzimos-server-apps/tests/apps/gitea.toml", env!("CARGO_MANIFEST_DIR"));
         let template = std::fs::read_to_string(path).unwrap();
         let saved = |template: &str| {
             json!({"template": template, "installed": {
@@ -4387,20 +4330,14 @@ mod tests {
         };
         let good = saved(&template);
         let backed = crate::config_backup::backed_app(&good).unwrap();
-        let held = |sequence| Catalogue {
-            sequence,
-            ..Catalogue::default()
-        };
+        let held = |sequence| Catalogue { sequence, ..Catalogue::default() };
         let refusal = |saved: &Value, held: Catalogue| {
             let found = Definition::withdrawn(&backed, saved, &held);
             found.map(|d| d.app.id).map_err(|e| e.0)
         };
         assert_eq!(refusal(&good, held(6)), Ok("gitea".into()));
         assert_eq!(refusal(&good, held(4)), Err("app-catalogue-older"));
-        let listed = Catalogue {
-            unavailable: vec!["gitea".into()],
-            ..held(6)
-        };
+        let listed = Catalogue { unavailable: vec!["gitea".into()], ..held(6) };
         assert_eq!(refusal(&good, listed), Err("catalogue-unavailable"));
         let mut old = good.clone();
         old["template"].take();
@@ -4408,62 +4345,36 @@ mod tests {
         let mut changed = good.clone();
         changed["template"] = json!(format!("{template}\n"));
         assert_eq!(refusal(&changed, held(6)), Err("policy"));
-        let greedy = template.replace(
-            "[services.server]",
-            "[services.server]\ncapabilities = [\"SYS_ADMIN\"]",
-        );
+        let greedy = template.replace("[services.server]", "[services.server]\ncapabilities = [\"SYS_ADMIN\"]");
         assert_ne!(greedy, template);
         let greedy = saved(&greedy);
         assert_eq!(refusal(&greedy, held(6)), Err("policy"));
+        catalogue_bindings_survive_missing_export_and_template();
     }
 
     #[test]
-    fn web_addresses() {
-        assert_eq!(
-            url_for("tower", "paperless-ngx", "/"),
-            "https://tower-paperless-ngx.local"
-        );
-        assert_eq!(
-            url_for("tower", "jellyfin", "/web/"),
-            "https://tower-jellyfin.local/web/"
-        );
-        assert_eq!(plain_url_for("tower", 8000, "/"), "http://tower.local:8000");
-        let template = include_str!("../../../enzimos-server-apps/tests/apps/gitea.toml");
-        let mut app = enzimos_server_apps::parse(template).unwrap();
-        assert!(plain_url(&app, Some(3000)).is_some());
-        app.id = "vaultwarden".into();
-        assert_eq!(plain_url(&app, Some(3000)), None);
+    fn update_snapshot_names_and_pruning_are_scoped_to_the_app() {
+        let name = snapshot_name("v2.4.1+build/1");
+        assert!(name.starts_with("update-v2.4.1-build-1-"), "{name}");
+        assert!(name.chars().all(|c| c.is_ascii_alphanumeric() || "-.".contains(c)));
+        {
+            let names = [
+                "update-10.0-1700000005",
+                "update-9.1-1700000001",
+                "auto-daily-20261215T220000Z",
+                "update-9.2-beta-1700000002",
+                "update-mine",
+                "update-my_archive-1700000000",
+                "update--1700000000",
+                "update-2026-12-24",
+                "before-cleaning",
+                "update-9.3-1700000004",
+            ];
+            let old = update_snapshots_to_remove(names.into_iter().map(String::from), 3);
+            assert_eq!(old, ["update-9.1-1700000001"]);
+        }
     }
 
-    #[test]
-    fn only_old_update_snapshots_are_removed() {
-        let names = [
-            "update-10.0-1700000005",
-            "update-9.1-1700000001",
-            "auto-daily-20261215T220000Z",
-            "update-9.2-beta-1700000002",
-            "update-mine",
-            "update-my_archive-1700000000",
-            "update--1700000000",
-            "update-2026-12-24",
-            "before-cleaning",
-            "update-9.3-1700000004",
-        ];
-        let old = update_snapshots_to_remove(names.into_iter().map(String::from), 3);
-        assert_eq!(old, ["update-9.1-1700000001"]);
-    }
-
-    #[test]
-    fn snapshot_names_are_valid() {
-        let name = snapshot_name("v2.4.1+build");
-        assert!(name.starts_with("update-v2.4.1-build-"), "{name}");
-        assert!(
-            name.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-.".contains(c))
-        );
-    }
-
-    #[test]
     fn name_refresh_reads_only_installed_routes() {
         let dir = tempfile::tempdir().unwrap();
         let apps = Apps {
@@ -4496,7 +4407,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn catalogue_bindings_survive_missing_export_and_template() {
         let dir = tempfile::tempdir().unwrap();
         let apps = Apps {
@@ -4517,39 +4427,19 @@ mod tests {
         )
         .unwrap();
         for change in [None, Some("/data/tank/other")] {
-            assert_eq!(
-                apps.check_bindings(Some(("pictures", change)), None)
-                    .unwrap_err()
-                    .0,
-                "app-storage"
-            );
+            assert_eq!(apps.check_bindings(Some(("pictures", change)), None).unwrap_err().0, "app-storage");
         }
-        apps.check_bindings(Some(("pictures", Some("/data/tank/docs/images"))), None)
-            .unwrap();
-        assert_eq!(
-            apps.check_bindings(None, Some(Path::new("/data/tank/docs")))
-                .unwrap_err()
-                .0,
-            "app-storage"
-        );
-        apps.check_bindings(None, Some(Path::new("/data/tank/doc")))
-            .unwrap();
+        apps.check_bindings(Some(("pictures", Some("/data/tank/docs/images"))), None).unwrap();
+        assert_eq!(apps.check_bindings(None, Some(Path::new("/data/tank/docs"))).unwrap_err().0, "app-storage");
+        apps.check_bindings(None, Some(Path::new("/data/tank/doc"))).unwrap();
         std::fs::write(record, b"broken").unwrap();
-        assert_eq!(
-            apps.check_bindings(None, Some(Path::new("/data/tank/docs")))
-                .unwrap_err()
-                .0,
-            "state-unreadable"
-        );
+        assert_eq!(apps.check_bindings(None, Some(Path::new("/data/tank/docs"))).unwrap_err().0, "state-unreadable");
     }
 
     #[test]
     fn app_share_binds_to_fast_mirror_folder() {
         let dir = tempfile::tempdir().unwrap();
-        let storage = StateFiles::new(
-            dir.path().join("durable.json"),
-            dir.path().join("runtime.json"),
-        );
+        let storage = StateFiles::new(dir.path().join("durable.json"), dir.path().join("runtime.json"));
         let fm_path = "/srv/smart-pools/sp1/folders/fast-recordings";
         storage
             .update_durable(|d| {
@@ -4582,19 +4472,14 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let apps = Apps {
-            state: dir.path().join("apps"),
-            storage: storage.clone(),
-        };
+        let apps = Apps { state: dir.path().join("apps"), storage: storage.clone() };
         let frigate_toml = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../enzimos-server-apps/tests/apps/frigate.toml"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../enzimos-server-apps/tests/apps/frigate.toml"),
         )
         .unwrap();
         let frigate = enzimos_server_apps::parse(&frigate_toml).unwrap();
         let choices = BTreeMap::from([("recordings".into(), "fast-recordings".into())]);
-        let placement =
-            place(&apps, &frigate, "tank", &choices, &[]).expect("bind FastMirror share");
+        let placement = place(&apps, &frigate, "tank", &choices, &[]).expect("bind FastMirror share");
         assert_eq!(placement.storage["recordings"], fm_path);
         assert_eq!(placement.shares["recordings"], "fast-recordings");
 
@@ -4603,7 +4488,7 @@ mod tests {
             &Install {
                 project: "enzimos-app-frigate".into(),
                 time_zone: "UTC".into(),
-                web_url: "https://tower-frigate.local".into(),
+                web_url: "https://demo1-frigate.local".into(),
                 uid: 20100,
                 gid: 961,
                 storage: placement.storage.clone(),
@@ -4619,37 +4504,28 @@ mod tests {
             },
         )
         .unwrap();
-        let allowed: Vec<String> = placement
-            .storage
-            .values()
-            .cloned()
-            .chain([placement.data_path.clone()])
-            .collect();
+        let allowed: Vec<String> = placement.storage.values().cloned().chain([placement.data_path.clone()]).collect();
         assert!(policy::check_rendered(&frigate, &compose, &allowed).is_empty());
 
-        // When a FastMirror folder is read-only, an rw app share must be refused.
         storage
             .update_durable(|d| {
                 d.shares[0].read_only = true;
                 Ok(())
             })
             .unwrap();
-        let err = place(&apps, &frigate, "tank", &choices, &[])
-            .err()
-            .expect("read-only FastMirror share refused for rw app");
+        let err =
+            place(&apps, &frigate, "tank", &choices, &[]).err().expect("read-only FastMirror share refused for rw app");
         assert_eq!(err.0, "read-only");
     }
 
     #[test]
     fn optional_hardware_defaults_off_and_coral_detection_matches_known_nodes() {
-        // Optional GPU/Coral stay OFF when not explicitly requested, even if hardware is present.
         assert!(!resolve_optional_hardware(GpuUse::Optional, false, true));
         assert!(resolve_optional_hardware(GpuUse::Optional, true, true));
         assert!(!resolve_optional_hardware(GpuUse::Optional, true, false));
         assert!(!resolve_optional_hardware(GpuUse::None, true, true));
         assert!(resolve_optional_hardware(GpuUse::Required, false, true));
 
-        // Positive Coral detection for both PCIe (/dev/apex_0) and Google Coral USB (18d1:9302).
         let dir = tempfile::tempdir().unwrap();
         let dev = dir.path().join("dev");
         let usb = dir.path().join("usb");
@@ -4662,26 +4538,16 @@ mod tests {
         std::fs::write(coral_sys.join("idProduct"), "9302\n").unwrap();
         std::fs::write(coral_sys.join("busnum"), "1\n").unwrap();
         std::fs::write(coral_sys.join("devnum"), "4\n").unwrap();
-        // Unrelated USB device must be ignored.
         let other_sys = usb.join("1-5");
         std::fs::create_dir_all(&other_sys).unwrap();
         std::fs::write(other_sys.join("idVendor"), "dead\n").unwrap();
         std::fs::write(other_sys.join("idProduct"), "beef\n").unwrap();
         std::fs::write(other_sys.join("busnum"), "1\n").unwrap();
         std::fs::write(other_sys.join("devnum"), "5\n").unwrap();
-        assert_eq!(
-            detect_coral_in(&dev, &usb),
-            vec!["/dev/apex_0", "/dev/bus/usb/001/004"]
-        );
+        assert_eq!(detect_coral_in(&dev, &usb), vec!["/dev/apex_0", "/dev/bus/usb/001/004"]);
 
-        // Duplicate LAN IP across catalogue apps is refused before touching Docker/network.
-        let dup = custom::ensure_catalogue_lan(
-            "home-assistant",
-            "server",
-            "192.168.1.55",
-            &["192.168.1.55".into()],
-            false,
-        );
+        let dup =
+            custom::ensure_catalogue_lan("home-assistant", "server", "192.168.1.55", &["192.168.1.55".into()], false);
         assert_eq!(dup.unwrap_err().0, "network-invalid");
     }
 
@@ -4698,18 +4564,9 @@ mod tests {
 
         copy_app_data(src.to_str().unwrap(), dst.to_str().unwrap(), None).unwrap();
         assert_eq!(std::fs::read(dst.join(".hidden")).unwrap(), b"secret");
-        assert_eq!(
-            std::fs::read(dst.join("db/sub/data.bin")).unwrap(),
-            b"hello-world"
-        );
-        assert!(
-            dst.join("db/sub/link")
-                .symlink_metadata()
-                .unwrap()
-                .is_symlink()
-        );
+        assert_eq!(std::fs::read(dst.join("db/sub/data.bin")).unwrap(), b"hello-world");
+        assert!(dst.join("db/sub/link").symlink_metadata().unwrap().is_symlink());
 
-        // Empty source directory copies cleanly.
         let empty_src = root.path().join("empty_src");
         let empty_dst = root.path().join("empty_dst");
         std::fs::create_dir_all(&empty_src).unwrap();
@@ -4723,43 +4580,29 @@ mod tests {
         use enzimos_server_protocol::PoolLayout;
 
         let dir = tempfile::tempdir().unwrap();
-        let storage = StateFiles::new(
-            dir.path().join("durable.json"),
-            dir.path().join("runtime.json"),
-        );
-        let pool =
-            |name: &str, kind: PoolKind, layout: PoolLayout, datasets: Vec<String>| ManagedPool {
-                name: name.into(),
-                kind,
-                layout,
-                disks: vec!["wwn-test".into()],
-                uuid: String::new(),
-                datasets,
-                array: None,
-                encrypted: false,
-                tpm_auto_unlock: false,
-                pool_guid: String::new(),
-                luks_members: Vec::new(),
-            };
+        let storage = StateFiles::new(dir.path().join("durable.json"), dir.path().join("runtime.json"));
+        let pool = |name: &str, kind: PoolKind, layout: PoolLayout, datasets: Vec<String>| ManagedPool {
+            name: name.into(),
+            kind,
+            layout,
+            disks: vec!["wwn-test".into()],
+            uuid: String::new(),
+            datasets,
+            array: None,
+            encrypted: false,
+            tpm_auto_unlock: false,
+            pool_guid: String::new(),
+            luks_members: Vec::new(),
+        };
         storage
             .update_durable(|d| {
-                d.pools.push(pool(
-                    "tank",
-                    PoolKind::Zfs,
-                    PoolLayout::Mirror,
-                    vec!["tank/app-uptime-kuma".into()],
-                ));
-                d.pools
-                    .push(pool("nvme", PoolKind::Btrfs, PoolLayout::Single, vec![]));
-                d.pools
-                    .push(pool("arr", PoolKind::Array, PoolLayout::Single, vec![]));
+                d.pools.push(pool("tank", PoolKind::Zfs, PoolLayout::Mirror, vec!["tank/app-uptime-kuma".into()]));
+                d.pools.push(pool("nvme", PoolKind::Btrfs, PoolLayout::Single, vec![]));
+                d.pools.push(pool("arr", PoolKind::Array, PoolLayout::Single, vec![]));
                 Ok(())
             })
             .unwrap();
-        let apps = Apps {
-            state: dir.path().join("apps"),
-            storage,
-        };
+        let apps = Apps { state: dir.path().join("apps"), storage };
         let toml_bytes = include_bytes!("../../../enzimos-server-apps/tests/apps/uptime-kuma.toml");
         let app = enzimos_server_apps::parse(std::str::from_utf8(toml_bytes).unwrap()).unwrap();
         let installed = Installed {
@@ -4771,10 +4614,7 @@ mod tests {
             pool: "tank".into(),
             dataset: "tank/app-uptime-kuma".into(),
             data_path: format!("{POOL_ROOT}/tank/app-uptime-kuma"),
-            storage: BTreeMap::from([(
-                "data".into(),
-                format!("{POOL_ROOT}/tank/app-uptime-kuma/data"),
-            )]),
+            storage: BTreeMap::from([("data".into(), format!("{POOL_ROOT}/tank/app-uptime-kuma/data"))]),
             shares: BTreeMap::new(),
             gpu: false,
             coral: false,
@@ -4789,46 +4629,16 @@ mod tests {
         };
         apps.save(&installed, toml_bytes, &json!({})).unwrap();
 
-        // AppUpdatePolicySet validates and persists without restarting containers.
         let policy_op = AppUpdatePolicySet(apps.clone());
-        assert_eq!(
-            policy_op
-                .plan(&json!({ "id": "uptime-kuma", "policy": "bad" }))
-                .unwrap_err()
-                .0,
-            "request-invalid"
-        );
-        let plan = policy_op
-            .plan(&json!({ "id": "uptime-kuma", "policy": "auto" }))
-            .unwrap();
-        policy_op
-            .run(plan, std::sync::Arc::new(|_| {}))
-            .await
-            .expect("policy saved");
-        assert_eq!(
-            apps.read("uptime-kuma").unwrap().0.update_policy,
-            AppUpdatePolicy::Auto
-        );
+        assert_eq!(policy_op.plan(&json!({ "id": "uptime-kuma", "policy": "bad" })).unwrap_err().0, "request-invalid");
+        let plan = policy_op.plan(&json!({ "id": "uptime-kuma", "policy": "auto" })).unwrap();
+        policy_op.run(plan, std::sync::Arc::new(|_| {})).await.expect("policy saved");
+        assert_eq!(apps.read("uptime-kuma").unwrap().0.update_policy, AppUpdatePolicy::Auto);
 
-        // AppMove rejects same pool and array pool, accepts another pool with downtimeNotice.
         let move_op = AppMove(apps.clone());
-        assert_eq!(
-            move_op
-                .plan(&json!({ "id": "uptime-kuma", "pool": "tank" }))
-                .unwrap_err()
-                .0,
-            "unchanged"
-        );
-        assert_eq!(
-            move_op
-                .plan(&json!({ "id": "uptime-kuma", "pool": "arr" }))
-                .unwrap_err()
-                .0,
-            "pool-unsupported"
-        );
-        let move_plan = move_op
-            .plan(&json!({ "id": "uptime-kuma", "pool": "nvme" }))
-            .unwrap();
+        assert_eq!(move_op.plan(&json!({ "id": "uptime-kuma", "pool": "tank" })).unwrap_err().0, "unchanged");
+        assert_eq!(move_op.plan(&json!({ "id": "uptime-kuma", "pool": "arr" })).unwrap_err().0, "pool-unsupported");
+        let move_plan = move_op.plan(&json!({ "id": "uptime-kuma", "pool": "nvme" })).unwrap();
         assert_eq!(move_plan["fromPool"], "tank");
         assert_eq!(move_plan["toPool"], "nvme");
         assert_eq!(move_plan["toDataset"], "nvme/app-uptime-kuma");
@@ -4854,7 +4664,7 @@ mod tests {
     }
 
     #[test]
-    fn extra_mount_refuses_symlinks_in_read_only_and_writable_shares() {
+    fn share_mounts_require_safe_names_and_paths() {
         let dir = tempfile::tempdir().unwrap();
         let share_root = dir.path().join("movies");
         let outside = dir.path().join("outside");
@@ -4882,12 +4692,8 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let apps = Apps {
-            state: dir.path().join("apps"),
-            storage,
-        };
+        let apps = Apps { state: dir.path().join("apps"), storage };
 
-        // Valid real subdirectory passes (both ro and rw).
         let ok_mount = ExtraMount {
             source_kind: MountSourceKind::Share,
             source: "movies".into(),
@@ -4897,7 +4703,6 @@ mod tests {
         };
         assert!(resolve_extra_mounts(&apps, &[ok_mount], &[], None, false).is_ok());
 
-        // Symlink inside share refused even for read-only mounts.
         for ro in [true, false] {
             let sym_mount = ExtraMount {
                 source_kind: MountSourceKind::Share,
@@ -4909,49 +4714,27 @@ mod tests {
             let err = resolve_extra_mounts(&apps, &[sym_mount], &[], None, !ro).unwrap_err();
             assert_eq!(err.0, "policy", "ro={ro} err={err:?}");
         }
-    }
-
-    #[test]
-    fn create_shares_rejects_reserved_datasets_and_non_media_names() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = StateFiles::new(dir.path().join("durable.json"), dir.path().join("runtime.json"));
-        let apps = Apps {
-            state: dir.path().join("apps"),
-            storage,
-        };
-        for bad in ["app-immich", "docker", "etc", "custom-evil"] {
-            assert!(parse_create_shares(&json!({ "createShares": [bad] })).is_err());
-            assert!(ensure_media_share(&apps, "tank", bad).is_err());
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let storage = StateFiles::new(dir.path().join("durable.json"), dir.path().join("runtime.json"));
+            let apps = Apps { state: dir.path().join("apps"), storage };
+            for bad in ["app-immich", "docker", "etc", "custom-evil"] {
+                assert!(parse_create_shares(&json!({ "createShares": [bad] })).is_err());
+                assert!(ensure_media_share(&apps, "tank", bad).is_err());
+            }
+            assert!(parse_create_shares(&json!({ "createShares": ["downloads", "movies"] })).is_ok());
         }
-        assert!(parse_create_shares(&json!({ "createShares": ["downloads", "movies"] })).is_ok());
     }
 
     #[test]
-    fn image_tags_are_pinned_once() {
-        let mut adv = AdvancedConfig {
-            image: Some("ghcr.io/org/app:1.2".into()),
-            ..Default::default()
-        };
-        let pinned = format!("ghcr.io/org/app:1.2@sha256:{}", "a".repeat(64));
-        pin_image(&mut adv, |_| Ok(format!("sha256:{}", "a".repeat(64)))).unwrap();
-        assert_eq!(adv.image.as_deref(), Some(pinned.as_str()));
-        assert!(policy::pinned_image(&pinned));
-        pin_image(&mut adv, |_| Err("must not look again".into())).unwrap();
-    }
-
-    #[test]
-    fn only_a_later_catalogue_or_a_higher_version_is_an_update() {
+    fn updates_compare_pinned_versions_and_catalogues() {
         let (app, entry) = enzimos_server_apps::catalogue::entry(
             include_bytes!("../../../enzimos-server-apps/tests/apps/uptime-kuma.toml"),
             None,
             vec![],
         )
         .unwrap();
-        let entry = |sequence, version: &str| Entry {
-            sequence,
-            version: version.into(),
-            ..entry.clone()
-        };
+        let entry = |sequence, version: &str| Entry { sequence, version: version.into(), ..entry.clone() };
         let installed = |catalogue| {
             serde_json::from_value::<Installed>(json!({
                 "id": app.id, "name": app.name, "version": "3.10.0", "sha256": "abc",
@@ -4970,14 +4753,19 @@ mod tests {
         assert!(!unknown.updated_by(&entry(7, "3.9")));
         assert!(!unknown.updated_by(&entry(7, "latest")));
         assert!(unknown.ahead_of(&entry(7, "3.9")));
+        {
+            let mut adv = AdvancedConfig { image: Some("ghcr.io/org/app:1.2".into()), ..Default::default() };
+            let pinned = format!("ghcr.io/org/app:1.2@sha256:{}", "a".repeat(64));
+            pin_image(&mut adv, |_| Ok(format!("sha256:{}", "a".repeat(64)))).unwrap();
+            assert_eq!(adv.image.as_deref(), Some(pinned.as_str()));
+            assert!(policy::pinned_image(&pinned));
+            pin_image(&mut adv, |_| Err("must not look again".into())).unwrap();
+        }
     }
 
-    #[test]
     fn malicious_backup_restore_advanced_overrides_are_rejected() {
-        let radarr = enzimos_server_apps::parse(include_str!(
-            "../../../enzimos-server-apps/tests/apps/radarr.toml"
-        ))
-        .unwrap();
+        let radarr =
+            enzimos_server_apps::parse(include_str!("../../../enzimos-server-apps/tests/apps/radarr.toml")).unwrap();
         let mk = |advanced: AdvancedConfig| Installed {
             id: "radarr".into(),
             name: "Radarr".into(),
@@ -5001,23 +4789,42 @@ mod tests {
             advanced,
         };
 
-        // Root UID rejected on restore
-        assert!(check_restored_overrides(&radarr, &mk(AdvancedConfig { uid: Some(0), ..Default::default() }), &[]).is_err());
-        // SYS_ADMIN rejected on restore
-        assert!(check_restored_overrides(&radarr, &mk(AdvancedConfig { extra_capabilities: vec!["SYS_ADMIN".into()], ..Default::default() }), &[]).is_err());
-        // Image swap rejected on restore
-        assert!(check_restored_overrides(&radarr, &mk(AdvancedConfig { image: Some("docker.io/library/alpine:3.20".into()), ..Default::default() }), &[]).is_err());
-        // Compose interpolation subpath rejected on restore
-        assert!(check_restored_overrides(&radarr, &mk(AdvancedConfig {
-            extra_mounts: vec![ExtraMount {
-                source_kind: MountSourceKind::Share,
-                source: "movies".into(),
-                subpath: Some("${A:-..}".into()),
-                target: "/movies".into(),
-                read_only: true,
-            }],
-            ..Default::default()
-        }), &[]).is_err());
+        assert!(
+            check_restored_overrides(&radarr, &mk(AdvancedConfig { uid: Some(0), ..Default::default() }), &[]).is_err()
+        );
+        assert!(
+            check_restored_overrides(
+                &radarr,
+                &mk(AdvancedConfig { extra_capabilities: vec!["SYS_ADMIN".into()], ..Default::default() }),
+                &[]
+            )
+            .is_err()
+        );
+        assert!(
+            check_restored_overrides(
+                &radarr,
+                &mk(AdvancedConfig { image: Some("docker.io/library/alpine:3.20".into()), ..Default::default() }),
+                &[]
+            )
+            .is_err()
+        );
+        assert!(
+            check_restored_overrides(
+                &radarr,
+                &mk(AdvancedConfig {
+                    extra_mounts: vec![ExtraMount {
+                        source_kind: MountSourceKind::Share,
+                        source: "movies".into(),
+                        subpath: Some("${A:-..}".into()),
+                        target: "/movies".into(),
+                        read_only: true,
+                    }],
+                    ..Default::default()
+                }),
+                &[]
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -5033,10 +4840,8 @@ mod tests {
         assert!(!plan.to_string().contains("super-secret-value"));
         let consumed = take_staged_env(&apps, &plan).unwrap();
         assert_eq!(consumed, env);
-        // Second read fails because staged file was removed on consume.
         assert!(take_staged_env(&apps, &plan).is_err());
 
-        // discard_staged_env removes staged file immediately (e.g. on plan-stale).
         let token2 = stage_env_secrets(&apps, &env).unwrap().unwrap();
         let plan2 = json!({ "envToken": token2 });
         let staged_path2 = apps.state.join("staged-env").join(&token2);
@@ -5044,7 +4849,6 @@ mod tests {
         discard_staged_env(&apps, &plan2);
         assert!(!staged_path2.exists());
 
-        // sweep_staged_env removes expired entries.
         let token3 = stage_env_secrets(&apps, &env).unwrap().unwrap();
         let staged_path3 = apps.state.join("staged-env").join(&token3);
         assert!(staged_path3.exists());
@@ -5071,16 +4875,5 @@ mod tests {
         std::fs::write(&marker, "").unwrap();
         let _ = keep_stopped(&apps, &plan, start);
         assert!(marker.exists());
-    }
-
-    #[test]
-    fn installing_guard_marks_app_until_dropped() {
-        let id = "test-installing-app";
-        assert!(!is_installing(id));
-        {
-            let _guard = InstallGuard::new(id);
-            assert!(is_installing(id));
-        }
-        assert!(!is_installing(id));
     }
 }

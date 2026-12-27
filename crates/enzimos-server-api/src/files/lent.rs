@@ -9,7 +9,6 @@ use std::task::{Context, Poll, Waker};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-/// A file, and who waits for it.
 struct Held<F> {
     file: Option<F>,
     waiting: Option<Waker>,
@@ -29,7 +28,6 @@ impl<F: Send> Slot for Mutex<Held<F>> {
             Err(TryLockError::WouldBlock) => return false,
         };
         held.file = None;
-        // The file will not wake them any more.
         if let Some(waiting) = held.waiting.take() {
             waiting.wake();
         }
@@ -37,7 +35,6 @@ impl<F: Send> Slot for Mutex<Held<F>> {
     }
 }
 
-/// The mounts a file is in, and the file.
 type Open = (Vec<String>, Weak<dyn Slot>);
 
 static LENT: Mutex<Vec<Open>> = Mutex::new(Vec::new());
@@ -136,12 +133,10 @@ async fn a_closing_folder_takes_back_its_open_files_only() {
     let at = |path: &str| serde_json::json!({"mounts":[path, "/home"]});
     let mut other = Lent::new(zero.open("/dev/zero").await.unwrap(), &at("/lent-b"));
     let mut upload = Lent::new(zero.open("/dev/zero").await.unwrap(), &at("/lent-a"));
-    // One that waits for its file hears of it.
     let (stuck, _never) = tokio::io::duplex(1);
     let mut stuck = Lent::new(stuck, &at("/lent-a"));
     let waits = tokio::spawn(async move { stuck.read_u8().await });
     tokio::task::yield_now().await;
-    // Closed although nobody reads or writes.
     let (mut left, right) = io::pipe().unwrap();
     let paused = Lent::new(right, &at("/lent-a"));
     closing("/lent-a");

@@ -8,8 +8,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct App {
-    /// The template format this app needs, at most
-    /// [`FORMAT`](crate::catalogue::FORMAT) here.
+    /// The template format this app needs, at most [`FORMAT`](crate::catalogue::FORMAT) here.
     #[serde(default = "first_format")]
     pub format: u32,
     /// Lowercase letters, digits and `-`.
@@ -27,7 +26,6 @@ pub struct App {
     /// they are never applied automatically.
     #[serde(default)]
     pub manual_migrations: bool,
-    /// The service and port of the app's web interface.
     #[serde(default)]
     pub web: Option<Web>,
     /// Storage the app may use, by key.
@@ -52,7 +50,6 @@ fn first_format() -> u32 {
 #[serde(deny_unknown_fields)]
 pub struct Web {
     pub service: String,
-    /// The port the service listens on inside its container.
     pub port: u16,
     /// Where the interface starts, such as `/` or `/web/`.
     #[serde(default = "root_path")]
@@ -68,7 +65,6 @@ fn root_path() -> String {
 pub enum StorageKind {
     /// A share the administrator picks, such as their photos.
     Share,
-    /// The app's own data, in its dataset (snapshotted before updates).
     Data,
 }
 
@@ -118,7 +114,6 @@ pub enum Protocol {
     Udp,
 }
 
-/// A port reachable from the home network besides the web interface.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LanPort {
@@ -131,8 +126,7 @@ pub struct LanPort {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Network {
-    /// The host's network instead of the app's own; needs a reason that a
-    /// reviewer accepted.
+    /// The host's network instead of the app's own; needs a reason that a reviewer accepted.
     #[serde(default)]
     pub host: Option<HostNetwork>,
     /// Optional dedicated LAN IP on the managed `enzimos-lan` macvlan bridge
@@ -165,7 +159,6 @@ pub struct Integrations {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Health {
-    /// How long the app may take to become healthy after a start or update.
     #[serde(default = "default_timeout")]
     pub timeout_seconds: u32,
 }
@@ -190,7 +183,6 @@ pub struct Mount {
     /// A folder inside the storage; empty for its root.
     #[serde(default)]
     pub path: String,
-    /// Where it appears in the container.
     pub target: String,
     #[serde(default)]
     pub read_only: bool,
@@ -261,10 +253,9 @@ pub struct Service {
     pub shm_mb: Option<u32>,
 }
 
-/// What an app may use, for review and for spotting expansion on update.
-/// Unknown keys are errors: a server must not hide a permission it doesn't
-/// know. A new permission is written only for apps that use it, so the others
-/// stay readable on older servers.
+/// What an app may use, for review and for spotting expansion on update. Unknown keys are errors:
+/// a server must not hide a permission it doesn't know. A new permission is written only for apps
+/// that use it, so the others stay readable on older servers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Permissions {
@@ -318,8 +309,7 @@ impl App {
 }
 
 impl Permissions {
-    /// What `new` may do that `self` could not. Empty means the update needs
-    /// no new consent.
+    /// What `new` may do that `self` could not. Empty means the update needs no new consent.
     pub fn expansions(&self, new: &Permissions) -> Vec<Expansion> {
         let mut out = Vec::new();
         let mut add = |kind: &str, value: String| {
@@ -396,11 +386,9 @@ impl Permissions {
     }
 }
 
-/// One thing an update would newly allow.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Expansion {
-    /// `storage`, `storage-access`, `gpu`, `host-network`, `port`,
-    /// `capability` or `ai`.
+    /// `storage`, `storage-access`, `gpu`, `host-network`, `port`, `capability` or `ai`.
     pub kind: String,
     /// The storage key, GPU use, `port/protocol` or capability.
     pub value: String,

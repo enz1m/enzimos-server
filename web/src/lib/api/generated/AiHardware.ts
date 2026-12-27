@@ -4,7 +4,4 @@ import type { AiGpuDevice } from "./AiGpuDevice";
 import type { AiNpuDevice } from "./AiNpuDevice";
 import type { AiRuntimeStatus } from "./AiRuntimeStatus";
 
-/**
- * Complete detected AI hardware inventory.
- */
 export type AiHardware = { cpu: AiCpuInfo, gpus: Array<AiGpuDevice>, npus: Array<AiNpuDevice>, runtimes: Array<AiRuntimeStatus>, multiGpu: boolean, totalDiscreteVramMib: number, };

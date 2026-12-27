@@ -1,10 +1,4 @@
-//! The web page of something that runs in a sandbox, for the administrator
-//! who clicked "Open".
-//!
-//! Each port gets a name of its own, `SERVER-sbx-ID-PORT.local`, and with it
-//! an origin that shares nothing with the dashboard. What the sandbox sends is
-//! hostile. The proxy only ever talks to the connection that
-//! `dev.enzim.Sandboxes1` opened: it follows nothing the sandbox answers.
+//! The web page of something that runs in a sandbox, for the administrator who clicked "Open".
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU16;
@@ -39,18 +33,14 @@ const TICKET_AGE: Duration = Duration::from_secs(60);
 /// A name goes when nobody has used it for this long.
 const PAGE_AGE: Duration = Duration::from_secs(12 * 3600);
 const CHECK: Duration = Duration::from_secs(5);
-/// How long an unused connection is kept for the next request.
 const SPARE: Duration = Duration::from_secs(20);
-/// Requests under way for one visitor, as many as a browser itself would make
-/// without HTTP/2.
+/// Requests under way for one visitor, as many as a browser itself would make without HTTP/2.
 const AT_ONCE: usize = 6;
 const MOST_PAGES: usize = 32;
-/// How often a request counts as use of the sandbox.
 const TOUCH: Duration = Duration::from_secs(10);
 
 type Hash = [u8; 32];
 
-/// A session of the dashboard that may see one page.
 struct Visit {
     host: String,
     sandbox: String,
@@ -72,10 +62,8 @@ struct Ticket {
 
 #[derive(Default)]
 struct Pages {
-    /// What is behind each name.
     names: HashMap<String, (String, u16, Instant)>,
     tickets: HashMap<Hash, Ticket>,
-    /// By the hash of the cookie.
     visits: HashMap<Hash, Arc<Visit>>,
 }
 
@@ -99,7 +87,6 @@ pub(crate) fn has(host: &str) -> bool {
 fn name(server: &str, sandbox: &str, port: u16) -> String {
     let end = format!("-sbx-{sandbox}-{port}");
     let mut server = server.to_ascii_lowercase();
-    // A label has at most 63 letters.
     server.truncate(63 - end.len());
     format!("{}{end}.local", server.trim_end_matches('-'))
 }
@@ -164,8 +151,7 @@ impl Pages {
     }
 }
 
-/// Ends visits whose session is over, and forgets names nobody uses. Never
-/// returns.
+/// Ends visits whose session is over, and forgets names nobody uses. Never returns.
 pub(crate) async fn follow(state: AppState) {
     loop {
         tokio::time::sleep(CHECK).await;
@@ -200,7 +186,6 @@ pub(crate) async fn follow(state: AppState) {
     }
 }
 
-/// What a page asks for by itself doesn't prolong the session.
 async fn allowed(state: &AppState, session: Hash) -> bool {
     session_of_admin(state, session, false).await
 }
@@ -232,7 +217,6 @@ fn cookie(headers: &HeaderMap) -> Option<Hash> {
     found.next().is_none().then(|| hash(value))
 }
 
-/// Lets a browser in that brings a ticket, and sends it to the page.
 fn enter(host: &str, query: Option<&str>) -> Response {
     let ticket = query.and_then(|q| q.strip_prefix("ticket="));
     let mut pages = PAGES.lock().expect("sandbox pages");
@@ -334,7 +318,6 @@ impl Visit {
         }
     }
 
-    /// A new connection to the port, which ends with the visit.
     async fn connect(&self) -> Result<SendRequest<Body>, Response> {
         let service = service().await.map_err(|_| no_answer())?;
         let fd = service.connect(&self.sandbox, self.port).await;
@@ -463,7 +446,6 @@ impl Visit {
         let up = async {
             let mut bytes = vec![0; 16 * 1024];
             while let Ok(n @ 1..) = from_browser.read(&mut bytes).await {
-                // A browser answers pings by itself.
                 if bytes[0] & 0xf != PONG {
                     self.note().await;
                 }
@@ -516,12 +498,10 @@ fn inward(request: Request, upgrading: bool, port: u16, origin: &str) -> Request
     Request::from_parts(parts, body)
 }
 
-/// Takes out of an answer what would reach beyond this page.
 fn outward(headers: &mut HeaderMap, status: StatusCode, origin: &str, port: u16) {
     if status != StatusCode::SWITCHING_PROTOCOLS {
         strip_hop_by_hop(headers, false);
     }
-    // Would lead the browser to another port of this server, or pin the name.
     headers.remove(HeaderName::from_static("alt-svc"));
     headers.remove(header::STRICT_TRANSPORT_SECURITY);
     let cookies: Vec<_> = headers
@@ -560,14 +540,11 @@ mod tests {
 
     #[test]
     fn nothing_of_the_dashboard_goes_in_and_nothing_reaches_beyond_the_page() {
-        const ORIGIN: &str = "https://tower-sbx-aaaaaaaa-5173.local";
+        const ORIGIN: &str = "https://demo1-sbx-aaaaaaaa-5173.local";
         let request = axum::http::Request::builder()
             .uri(format!("{ORIGIN}/a?b=1"))
             .header(header::COOKIE, format!("a=1; {COOKIE}=secret"))
-            .header(
-                header::COOKIE,
-                format!("{}=session; b=2", crate::auth::COOKIE),
-            )
+            .header(header::COOKIE, format!("{}=session; b=2", crate::auth::COOKIE))
             .header(header::ORIGIN, ORIGIN)
             .body(Body::empty())
             .unwrap();
@@ -592,7 +569,7 @@ mod tests {
         assert_eq!(answer.len(), 2);
         assert_eq!(answer[header::SET_COOKIE], "a=2");
         assert_eq!(answer[header::LOCATION], format!("{ORIGIN}/login"));
-        let long = name(&"tower-".repeat(12), "aaaaaaaa", 65535);
+        let long = name(&"demo1-".repeat(12), "aaaaaaaa", 65535);
         assert_eq!(long.split('.').next().unwrap().len(), 63);
     }
 }

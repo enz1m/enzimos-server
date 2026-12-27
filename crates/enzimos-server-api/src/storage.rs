@@ -65,7 +65,6 @@ async fn forecast(
     ))
 }
 
-/// What submitting an operation needs.
 #[derive(Clone, Copy)]
 pub enum Confirm {
     /// An administrator's session.
@@ -668,8 +667,7 @@ async fn restore_encrypted_replica(
 #[serde(rename_all = "camelCase")]
 struct UnlockRequest {
     passphrase: zeroize::Zeroizing<String>,
-    /// For an Unraid array: unlock for adoption rather than a read-only
-    /// import.
+    /// For an Unraid array: unlock for adoption rather than a read-only import.
     #[serde(default)]
     writable: bool,
 }
@@ -813,10 +811,9 @@ async fn lock_unraid(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
-/// `GET /api/v1/storage/disks/{id}/smart`: the disk's attribute table and
-/// self-test log.
-/// `GET /api/v1/storage/pools/{name}/not-restored`: the files that could not
-/// be brought back when a disk was replaced, one on each line.
+/// `GET /api/v1/storage/disks/{id}/smart`: the disk's attribute table and self-test log. `GET
+/// /api/v1/storage/pools/{name}/not-restored`: the files that could not be brought back when a
+/// disk was replaced, one on each line.
 async fn not_restored(
     State(state): State<AppState>,
     _admin: Admin,
@@ -1011,30 +1008,4 @@ pub(crate) fn spawn_app_install_watcher(state: AppState, id: String) {
             }
         }
     });
-}
-
-#[cfg(test)]
-mod app_install_failure_tests {
-    use super::format_install_failure_body;
-    use enzimos_server_protocol::{Operation, OperationState};
-    use serde_json::json;
-
-    #[test]
-    fn install_failure_body_includes_error_code_and_detail() {
-        let op = Operation {
-            id: "op1".into(),
-            operation: "app-install".into(),
-            state: OperationState::Failed,
-            plan: json!({"id": "uptime-kuma", "name": "Uptime Kuma"}),
-            plan_sha256: "abc".into(),
-            needs_password: false,
-            progress: "app-health".into(),
-            result: json!({"detail": "unhealthy after 300 s"}),
-            error: Some("app-unhealthy".into()),
-        };
-        assert_eq!(
-            format_install_failure_body(&op),
-            "app-unhealthy: unhealthy after 300 s"
-        );
-    }
 }

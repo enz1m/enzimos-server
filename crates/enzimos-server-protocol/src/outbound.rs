@@ -3,7 +3,6 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
-/// Whether an IPv4 address is globally routable on the public internet.
 pub fn is_public_v4(ip: Ipv4Addr) -> bool {
     let [a, b, c, _] = ip.octets();
     !(ip.is_private()
@@ -20,7 +19,6 @@ pub fn is_public_v4(ip: Ipv4Addr) -> bool {
         ))
 }
 
-/// Whether an IP address is globally routable on the public internet.
 pub fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => is_public_v4(v),
@@ -57,10 +55,9 @@ pub fn is_private_lan_ip(ip: IpAddr) -> bool {
 
 /// Whether an outbound connection to `ip` is permitted under the given policy.
 ///
-/// Loopback (`127.0.0.0/8`, `::1`), link-local / cloud metadata
-/// (`169.254.0.0/16`, `fe80::/10`), unspecified (`0.0.0.0/8`, `::`), multicast,
-/// broadcast, and IPv4-mapped forms of blocked addresses are ALWAYS rejected,
-/// even when `allow_local_network` is true.
+/// Loopback (`127.0.0.0/8`, `::1`), link-local / cloud metadata (`169.254.0.0/16`, `fe80::/10`),
+/// unspecified (`0.0.0.0/8`, `::`), multicast, broadcast, and IPv4-mapped forms of blocked
+/// addresses are ALWAYS rejected, even when `allow_local_network` is true.
 pub fn is_allowed_outbound_ip(ip: IpAddr, allow_local_network: bool) -> bool {
     let normalized = match ip {
         IpAddr::V6(v) => v.to_ipv4_mapped().map_or(IpAddr::V6(v), IpAddr::V4),
@@ -123,13 +120,7 @@ mod tests {
         assert!(is_allowed_outbound_ip(ip("2606:4700:4700::1111"), false));
 
         // Private LAN addresses require explicit opt-in.
-        for lan in [
-            "10.0.0.5",
-            "172.16.0.10",
-            "192.168.1.50",
-            "fd12:3456:789a::1",
-            "::ffff:192.168.1.50",
-        ] {
+        for lan in ["10.0.0.5", "172.16.0.10", "192.168.1.50", "fd12:3456:789a::1", "::ffff:192.168.1.50"] {
             assert!(!is_allowed_outbound_ip(ip(lan), false), "{lan} default");
             assert!(is_allowed_outbound_ip(ip(lan), true), "{lan} opt-in");
         }
@@ -163,20 +154,11 @@ mod tests {
     fn choose_outbound_ip_fails_closed_if_any_address_is_blocked() {
         assert!(choose_outbound_ip(std::iter::empty(), false).is_err());
         assert!(choose_outbound_ip([ip("1.1.1.1"), ip("127.0.0.1")].into_iter(), true).is_err());
-        assert!(
-            choose_outbound_ip([ip("1.1.1.1"), ip("192.168.1.10")].into_iter(), false).is_err()
-        );
+        assert!(choose_outbound_ip([ip("1.1.1.1"), ip("192.168.1.10")].into_iter(), false).is_err());
         assert_eq!(
-            choose_outbound_ip(
-                [ip("2606:4700:4700::1111"), ip("1.1.1.1")].into_iter(),
-                false
-            )
-            .unwrap(),
+            choose_outbound_ip([ip("2606:4700:4700::1111"), ip("1.1.1.1")].into_iter(), false).unwrap(),
             ip("1.1.1.1")
         );
-        assert_eq!(
-            choose_outbound_ip([ip("192.168.1.10")].into_iter(), true).unwrap(),
-            ip("192.168.1.10")
-        );
+        assert_eq!(choose_outbound_ip([ip("192.168.1.10")].into_iter(), true).unwrap(), ip("192.168.1.10"));
     }
 }

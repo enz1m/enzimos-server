@@ -7,11 +7,7 @@ export type SriovVfConfig = {
 /**
  * Physical function PCI address (`0000:00:02.0`).
  */
-address: string, 
-/**
- * Number of virtual functions to create at boot (0 disables sharing).
- */
-numVfs: number, 
+address: string, numVfs: number, 
 /**
  * Host driver (`i915`, `xe`, `amdgpu`, ...).
  */

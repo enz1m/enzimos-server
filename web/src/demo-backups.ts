@@ -40,7 +40,6 @@ export function makeBackupsDemo(variant: "ok" | "bad" | "none" | "restore" | "fi
     });
   }
 
-  // App Vault points across 10 days with archive byte sizes & multi-day history
   const appPoints = [];
   const apps = [
     { item: "app:immich", bytes: 42_600_000_000 },
@@ -81,7 +80,7 @@ export function makeBackupsDemo(variant: "ok" | "bad" | "none" | "restore" | "fi
     cloudSnapshots.push({
       id: `b2snap0${d}a9c4e1`,
       time: new Date(ts * 1000).toISOString(),
-      host: "tower",
+      host: "demo1",
       kept: d === 9 ? ["films", "old-laptop"] : [],
     });
     cloudHistory.push({
@@ -126,7 +125,6 @@ export function makeBackupsDemo(variant: "ok" | "bad" | "none" | "restore" | "fi
     tried: { at: dayOffset(12, 3, 40), folders: { good: 40, of: 40 }, apps: { good: 3, of: 3 }, vms: { good: 1, of: 1 }, settings: true, badCount: 0 },
   };
 
-  // Things that come back: a list under way, or one that needs an answer.
   const stuck = variant === "bring-stuck", finished = variant === "bring-kept" || variant === "bring-part";
   const night = new Date(dayOffset(2, 3, 12) * 1000).toISOString();
   const held = [
@@ -165,11 +163,11 @@ export function makeBackupsDemo(variant: "ok" | "bad" | "none" | "restore" | "fi
     })),
   };
   const contents = {
-    server: "tower",
+    server: "demo1",
     snapshot: "a",
     time: night,
     items: held.map((h) => ({ ...h, path: `/srv/pools/${h.place}`, snapshot: "a", time: night })),
-    copies: [2, 3, 4].map((d) => ({ snapshot: "abc"[d - 2], time: new Date(dayOffset(d, 3, 12) * 1000).toISOString(), host: "tower" })),
+    copies: [2, 3, 4].map((d) => ({ snapshot: "abc"[d - 2], time: new Date(dayOffset(d, 3, 12) * 1000).toISOString(), host: "demo1" })),
   };
 
   return {
@@ -212,7 +210,7 @@ export function makeBackupsDemo(variant: "ok" | "bad" | "none" | "restore" | "fi
       id: "default",
       plan: {
         kind: "s3",
-        endpoint: "https://s3.us-west-004.backblazeb2.com/home-tower-vault",
+        endpoint: "https://s3.us-west-004.backblazeb2.com/home-demo1-vault",
         region: "us-west-004",
         policy: {
           sources: ["config", "share:photos", "share:media", "app:immich"],

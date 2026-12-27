@@ -50,7 +50,6 @@ use crate::{AppState, random};
 pub const COOKIE: &str = "__Host-enzimos-session";
 /// A session ends after this long without a request.
 pub const IDLE_SECONDS: i64 = 60 * 60;
-/// A session ends this long after sign-in regardless of use.
 pub const ABSOLUTE_SECONDS: i64 = 12 * 60 * 60;
 /// A password step is valid this long for its second factor.
 const PENDING_SECONDS: i64 = 5 * 60;
@@ -81,9 +80,8 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }
 
-/// Lowercase letters, digits, `-` and `_`, starting with a letter, at most 32.
-/// Server accounts become Unix accounts, so this follows the safe subset of
-/// Unix login names.
+/// Lowercase letters, digits, `-` and `_`, starting with a letter, at most 32. Server accounts
+/// become Unix accounts, so this follows the safe subset of Unix login names.
 pub fn valid_name(name: &str) -> bool {
     let bytes = name.as_bytes();
     !bytes.is_empty()
@@ -124,7 +122,6 @@ pub(crate) fn account_view(row: &AccountRow) -> Account {
     }
 }
 
-/// The client's address as the listener saw it.
 pub struct Client(pub String);
 
 impl<S: Send + Sync> FromRequestParts<S> for Client {
@@ -159,8 +156,7 @@ pub struct SignedIn {
     pub account: AccountRow,
     pub token_hash: [u8; 32],
     pub csrf_token: String,
-    /// Signed in here with the server password, not with an API key or
-    /// through single sign-on.
+    /// Signed in here with the server password, not with an API key or through single sign-on.
     pub local: bool,
 }
 
@@ -231,7 +227,6 @@ impl FromRequestParts<AppState> for SignedIn {
     }
 }
 
-/// An administrator's signed-in request.
 pub struct Admin(pub SignedIn);
 
 impl FromRequestParts<AppState> for Admin {
@@ -314,7 +309,6 @@ pub(crate) async fn audit(
     }
 }
 
-/// Checks whether a cookie session or API key is still active and its account is enabled.
 pub(crate) async fn session_is_active(
     state: &AppState,
     token_hash: [u8; 32],
@@ -378,7 +372,6 @@ pub(crate) async fn end_sessions(state: &AppState, hashes: &[[u8; 32]]) {
     }
 }
 
-/// Names a session by device, browser and address, for its owner to recognise.
 fn format_session_client(ip: &str, user_agent: Option<&str>) -> String {
     let addr = ip.strip_prefix("::ffff:").unwrap_or(ip);
     let ua = user_agent.unwrap_or("").trim();
@@ -418,7 +411,6 @@ fn format_session_client(ip: &str, user_agent: Option<&str>) -> String {
     }
 }
 
-/// Creates a session and returns the response that sets its cookie.
 async fn start_session(state: &AppState, account: AccountRow, client: String) -> Result<Response> {
     let token = random::token();
     let token_hash = sha256(token.as_bytes());
@@ -471,9 +463,8 @@ async fn setup(
     }
     check_new_name(&req.name)?;
     password::check_new(&req.password)?;
-    // Held until the account is in and setup is closed on the root side: a
-    // restore can't start meanwhile, and one already running turns this
-    // away.
+    // Held until the account is in and setup is closed on the root side: a restore can't start
+    // meanwhile, and one already running turns this away.
     let reserved = state.reserve_setup().ok_or_else(|| {
         Error::new(
             StatusCode::CONFLICT,
@@ -746,7 +737,6 @@ async fn logout(
     Ok(response)
 }
 
-/// Re-checks the current password for a sensitive change.
 pub(crate) async fn confirm_password(
     state: &AppState,
     signed_in: &SignedIn,
@@ -919,7 +909,6 @@ async fn totp_disable(
         .store
         .run(move |conn| match totp::matching_step(&secret, &code, now) {
             Some(step) => store::claim_totp_step(conn, id, step),
-            // Whoever lost the phone has only these left.
             None => store::consume_recovery_code(conn, id, &recovery_hash(&code)),
         })
         .await?;
@@ -948,11 +937,8 @@ mod tests {
 
     #[test]
     fn an_http2_request_from_another_origin_is_refused() {
-        let uri = "https://tower.local/auth/logout".parse().unwrap();
-        for (origin, ok) in [
-            ("https://tower.local", true),
-            ("https://evil.example", false),
-        ] {
+        let uri = "https://demo1.local/auth/logout".parse().unwrap();
+        for (origin, ok) in [("https://demo1.local", true), ("https://evil.example", false)] {
             let headers = HeaderMap::from_iter([(header::ORIGIN, origin.parse().unwrap())]);
             assert_eq!(check_same_origin(&headers, &uri).is_ok(), ok, "{origin}");
         }

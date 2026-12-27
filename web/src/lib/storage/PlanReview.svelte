@@ -27,7 +27,6 @@
   let { plan, datasetName = (d) => d }: { plan: Record<string, unknown>; datasetName?: (dataset: string) => string } = $props();
   const disks = $derived((plan.disks as PlanDisk[] | undefined) ?? []);
   const untouched = $derived((plan.untouchedDisks as PlanDisk[] | undefined) ?? []);
-  /** The pool goes on without the SSDs of this cache for good. */
   const cacheGone = $derived.by(() => {
     const params = plan.params as { homeId?: string } | undefined;
     const smart = plan.layout as { cache_attachments?: { home_id: string; cache_members: string[] }[]; members?: { records_guid: string }[] } | undefined;
@@ -56,7 +55,6 @@
   const images = $derived((plan.images as string[] | undefined) ?? []);
   const expansions = $derived((plan.expansions as AppExpansion[] | undefined) ?? []);
   const isApp = $derived(Array.isArray(plan.images));
-  // What an app will be allowed to do, as the details dialog words it.
   const allowed = $derived.by(() => {
     if (!isApp) return [];
     const out = appStorage.map((s) =>
@@ -74,7 +72,6 @@
     return out;
   });
   const lanPorts = $derived((plan.lanPorts as string[] | undefined) ?? []);
-  // A system update or a return to the restore point.
   const classifiedChanges = $derived(classifyPlanChanges(plan));
   const changes = $derived(classifiedChanges.packageChanges);
   const textChanges = $derived(classifiedChanges.textChanges);
@@ -82,7 +79,6 @@
   type Release = { sequence: number; released: string };
   const point = $derived(plan.restorePoint as { createdAt: number; before?: Release } | undefined);
   const capabilities = $derived((plan.capabilities as string[] | undefined) ?? []);
-  // An installed app's new settings.
   type ShareChange = { label: string; from?: string | null; to?: string | null; person?: string | null };
   const shareChanges = $derived(!isApp && Array.isArray(plan.storage) ? (plan.storage as ShareChange[]).filter((c) => "to" in c) : []);
   const gpu = $derived(plan.gpu && typeof plan.gpu === "object" ? (plan.gpu as { from: boolean; to: boolean }) : null);
@@ -113,12 +109,10 @@
     ...(gpu && gpu.from !== gpu.to ? [t(gpu.to ? "plan-app-gpu-on" : "plan-app-gpu-off")] : []),
     ...configDiff.map((d) => `${diffLabel(d.field)}: ${shortDigest(d.from)} → ${shortDigest(d.to)}`),
   ]);
-  // Deleting a VM or something of it names what goes; no physical disk is erased.
   const vmDelete = $derived(/(^|-)delete$/.test((plan.vm as { action?: string } | undefined)?.action ?? ""));
   type Policy = Record<"hourly" | "daily" | "weekly" | "monthly", number>;
   const KINDS = ["hourly", "daily", "weekly", "monthly"] as const;
   const keeps = (p: Policy) => KINDS.filter((k) => p[k]).map((k) => t(`keep-${k}`, { count: p[k] })).join(", ") || t("snapshots-off");
-  // A snapshot schedule, for one folder or several.
   const schedule = $derived.by(() => {
     if (!plan.previous || !plan.policy || !Array.isArray(plan.datasets)) return null;
     const policy = plan.policy as Policy;

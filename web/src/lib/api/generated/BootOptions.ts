@@ -2,9 +2,8 @@
 import type { SriovVfConfig } from "./SriovVfConfig";
 
 /**
- * Kernel settings for passthrough, applied at the next start. They change
- * the kernel command line and the initramfs, so the server rebuilds and
- * signs its kernel image with its own key.
+ * Kernel settings for passthrough, applied at the next start. They change the kernel command
+ * line and the initramfs, so the server rebuilds and signs its kernel image with its own key.
  */
 export type BootOptions = { 
 /**

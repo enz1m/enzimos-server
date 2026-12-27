@@ -1,8 +1,7 @@
-//! The app catalogue. One copy is installed with the server; another is
-//! fetched from the signed online catalogue. The one with the higher sequence
-//! is shown. TUF (through `tough`, as for system updates) checks the
-//! signatures, expiry and rollback of `catalogue.json`, whose digests then
-//! cover every template and picture, wherever they come from.
+//! The app catalogue. One copy is installed with the server; another is fetched from the signed
+//! online catalogue. The one with the higher sequence is shown. TUF (through `tough`, as for
+//! system updates) checks the signatures, expiry and rollback of `catalogue.json`, whose digests
+//! then cover every template and picture, wherever they come from.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -105,8 +104,7 @@ impl Client {
         std::fs::read(self.cache.join(CATALOGUE_TARGET)).ok()
     }
 
-    /// The newer of the installed and the last verified online catalogue,
-    /// without network access.
+    /// The newer of the installed and the last verified online catalogue, without network access.
     ///
     /// # Errors
     ///
@@ -223,10 +221,9 @@ impl Client {
             .ok_or_else(|| refuse("the catalogue's file is missing or damaged"))
     }
 
-    /// Fetches the online catalogue, verifies it and keeps it with its
-    /// templates and logos. On an error the held one stays, except that an
-    /// app whose new template is missing or damaged stays at the version held
-    /// so far while the others move on.
+    /// Fetches the online catalogue, verifies it and keeps it with its templates and logos. On an
+    /// error the held one stays, except that an app whose new template is missing or damaged
+    /// stays at the version held so far while the others move on.
     pub async fn check(&self) -> Result<(), Refusal> {
         if self.settings.source == Source::Local {
             return Ok(());

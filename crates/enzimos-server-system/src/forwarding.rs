@@ -1,10 +1,4 @@
 //! Which network interfaces forward packets, shared with enzimOS Sandboxes.
-//!
-//! The VPN and the sandboxes can need the same interface. Each says what it
-//! needs, and an interface stops forwarding only when nobody needs it.
-//!
-//! Both programs have this code and change the same file. Whoever changes its
-//! path, its format or how it is locked must change both.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Error, ErrorKind, Result};
@@ -100,10 +94,7 @@ mod tests {
     #[test]
     fn an_interface_forwards_until_nobody_needs_it() {
         let dir = tempfile::tempdir().unwrap();
-        let f = Forwarding {
-            sysctl: dir.path().into(),
-            record: dir.path().join("record.json"),
-        };
+        let f = Forwarding { sysctl: dir.path().into(), record: dir.path().join("record.json") };
         for (interface, value) in [("lan0", "0"), ("admin0", "1")] {
             let conf = dir.path().join("conf").join(interface);
             std::fs::create_dir_all(&conf).unwrap();

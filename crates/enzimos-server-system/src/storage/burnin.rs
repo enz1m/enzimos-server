@@ -1,18 +1,4 @@
-//! Burn-in: testing an empty disk before it holds anything. `badblocks`
-//! writes and reads back four patterns over the whole disk (or only reads it,
-//! for a quicker check), then the disk runs its long SMART self-test. The
-//! counters that show a disk wearing out (reallocated, pending and
-//! unreadable sectors, cable errors) are compared before and after.
-//!
-//! A burn-in takes hours or days, so it runs in its own transient systemd
-//! unit, not as an operation: the operation only starts it. Its progress and
-//! result are in a state file the dashboard reads.
-//!
-//! An unfinished burn-in claims its disk: every change that writes to disks
-//! (pools, replacements, parity, erasing) refuses a claimed disk when it runs,
-//! not only when it is planned, and the unit holds the disk open exclusively
-//! so the kernel refuses other claims on it too. The claim ends only when the
-//! unit has really stopped.
+//! Whole-disk burn-in (`badblocks` + long SMART self-test) in a transient systemd unit holding an exclusive disk claim.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -440,8 +426,6 @@ fn overall(stage: u32, stages: u32, percent: f64) -> u8 {
     (done.clamp(0.0, 1.0) * 90.0) as u8
 }
 
-/// The newest "NN.NN% done" in `badblocks` progress output, and whether a
-/// new stage began since `seen` bytes.
 fn parse_progress(text: &str) -> Option<f64> {
     let at = text.rfind("% done")?;
     let start = text[..at].rfind(|c: char| !(c.is_ascii_digit() || c == '.'))? + 1;
@@ -519,11 +503,7 @@ pub fn verdict(bad_blocks: u64, worse: bool, smart: &str) -> (&'static str, Stri
     }
 }
 
-/// The burn-in itself, run by the transient unit:
-/// `enzimos-server-system --burn-in ID DEVICE MODE`.
-/// The `badblocks` command line. A write test refuses a disk that anyone
-/// holds exclusively, this burn-in included; `-f` skips that check because
-/// the burn-in's own exclusive open has already shown nothing else uses it.
+/// Builds `badblocks` args; `-f` is required because our own exclusive claim is already held on `device`.
 pub fn badblocks_args<'a>(mode: &str, device: &'a str) -> Vec<&'a str> {
     let mut args = vec!["-b", "4096", "-s", "-v"];
     if mode == "write" {
@@ -538,10 +518,7 @@ pub fn run_cli(id: &str, device: &str, mode: &str) -> i32 {
         eprintln!("no burn-in state for {id}");
         return 1;
     };
-    // Held for the whole burn-in, with the same checks as an erase: the
-    // path is a stable one, the claimed device is the disk recorded at the
-    // start and no other device shares its identity. The kernel then refuses
-    // anything else that claims the disk (a pool, a file system, a mount).
+    // Hold exclusive claim for the whole burn-in so the kernel blocks concurrent pool/mount claims.
     let recorded = super::pools::PlannedDisk {
         id: b.disk.clone(),
         by_id: device.to_owned(),

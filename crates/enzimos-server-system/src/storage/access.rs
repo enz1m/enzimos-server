@@ -338,26 +338,6 @@ mod tests {
     }
 
     #[test]
-    fn a_public_share_lets_everyone_in_and_a_restricted_one_no_guest() {
-        let mut share = share(&[("anna", AccessLevel::Write)], &[]);
-        assert_eq!(level(&share, &[], GUEST), AccessLevel::None);
-        share.guest = Some(ShareLevel::Read);
-        assert_eq!(level(&share, &[], GUEST), AccessLevel::Read);
-        assert_eq!(level(&share, &[], "ben"), AccessLevel::Read);
-        assert_eq!(level(&share, &[], "anna"), AccessLevel::Write);
-        assert_eq!(effective(&share, &[], "ben").reason, AccessReason::Public);
-    }
-
-    #[test]
-    fn read_only_storage_never_grants_editing() {
-        let groups = [group("g1", "Family", &["anna"])];
-        let mut share = share(&[("ben", AccessLevel::Write)], &[("g1", ShareLevel::Write)]);
-        share.read_only = true;
-        assert_eq!(level(&share, &groups, "anna"), AccessLevel::Read);
-        assert_eq!(level(&share, &groups, "ben"), AccessLevel::Read);
-    }
-
-    #[test]
     fn public_shares_and_nfs_refuse_entries_they_would_ignore() {
         let read = Some(ShareLevel::Read);
         let family = [GroupAccess {
@@ -402,5 +382,25 @@ mod tests {
         later.groups[0].members.push("ben".into());
         assert_eq!(later.require_reviewed(&plan).unwrap_err().0, "plan-stale");
         assert!(view.require_reviewed(&json!({})).is_err());
+    }
+
+    #[test]
+    fn a_public_share_lets_everyone_in_and_a_restricted_one_no_guest() {
+        let mut share = share(&[("anna", AccessLevel::Write)], &[]);
+        assert_eq!(level(&share, &[], GUEST), AccessLevel::None);
+        share.guest = Some(ShareLevel::Read);
+        assert_eq!(level(&share, &[], GUEST), AccessLevel::Read);
+        assert_eq!(level(&share, &[], "ben"), AccessLevel::Read);
+        assert_eq!(level(&share, &[], "anna"), AccessLevel::Write);
+        assert_eq!(effective(&share, &[], "ben").reason, AccessReason::Public);
+    }
+
+    #[test]
+    fn read_only_storage_never_grants_editing() {
+        let groups = [group("g1", "Family", &["anna"])];
+        let mut share = share(&[("ben", AccessLevel::Write)], &[("g1", ShareLevel::Write)]);
+        share.read_only = true;
+        assert_eq!(level(&share, &groups, "anna"), AccessLevel::Read);
+        assert_eq!(level(&share, &groups, "ben"), AccessLevel::Read);
     }
 }

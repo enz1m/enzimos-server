@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 
 use enzimos_server_protocol::VmSample;
 
-/// Counters of one domain at one moment.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Reading {
     /// Nanoseconds of CPU time used by all vCPUs.
@@ -89,7 +88,6 @@ pub fn parse(output: &str) -> BTreeMap<String, Reading> {
 }
 
 fn rate(now: u64, before: u64, seconds: f64) -> f64 {
-    // Counters restart with the VM.
     if now < before || seconds <= 0.0 {
         0.0
     } else {

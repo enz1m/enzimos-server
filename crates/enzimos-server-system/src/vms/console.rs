@@ -1,10 +1,4 @@
 //! `dev.enzim.ServerSystem1.Vms`: hands a running VM's console to the API.
-//!
-//! libvirt gives each VM's display a VNC server on a Unix socket only root
-//! and QEMU can open. `OpenConsole` connects to it and passes the connected
-//! descriptor over D-Bus, so the API can relay it to the browser on the
-//! dashboard's own HTTPS port without any VNC port being opened or the API
-//! needing access to libvirt.
 
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
@@ -18,7 +12,6 @@ use crate::service::Error;
 
 pub const INTERFACE: &str = "dev.enzim.ServerSystem1.Vms";
 
-/// The interface object, served at the service's object path.
 pub struct Console {
     vms: Vms,
     allowed_uids: Arc<Vec<u32>>,
@@ -33,7 +26,6 @@ impl Console {
     }
 }
 
-/// The VNC socket of a running VM.
 fn vnc_socket(vms: &Vms, name: &str) -> Result<String, Error> {
     vms.find(name).map_err(|r| Error::Refused(r.to_string()))?;
     let live =
@@ -174,7 +166,6 @@ fn thumbnail(path: &std::path::Path) -> Result<Vec<u8>, Error> {
 
 #[zbus::interface(name = "dev.enzim.ServerSystem1.Vms")]
 impl Console {
-    /// A connected stream to the VM's VNC server.
     async fn open_console(
         &self,
         #[zbus(header)] header: zbus::message::Header<'_>,
@@ -233,7 +224,6 @@ impl Console {
     }
 }
 
-/// Client side, for the API.
 #[zbus::proxy(
     interface = "dev.enzim.ServerSystem1.Vms",
     default_service = "dev.enzim.ServerSystem1",
@@ -300,11 +290,8 @@ mod tests {
         let xml = "<domain id='3'><uuid>abc</uuid><devices><channel type='pty'><source path='/dev/pts/9'/></channel><serial type='pty'><source path='/dev/pts/7'/><target port='0'/></serial></devices></domain>";
         assert_eq!(serial_device(xml, "abc"), Some((3, "/dev/pts/7".into())));
         assert!(serial_device(xml, "other").is_none());
-        for bad in [
-            xml.replace(" id='3'", ""),
-            xml.replace("port='0'", "port='1'"),
-            xml.replace("pts/7", "pts/../tty"),
-        ] {
+        for bad in [xml.replace(" id='3'", ""), xml.replace("port='0'", "port='1'"), xml.replace("pts/7", "pts/../tty")]
+        {
             assert!(serial_device(&bad, "abc").is_none());
         }
     }
@@ -312,9 +299,6 @@ mod tests {
     #[test]
     fn raw_screens_are_private() {
         let dir = capture_dir().unwrap();
-        assert_eq!(
-            dir.path().metadata().unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        assert_eq!(dir.path().metadata().unwrap().permissions().mode() & 0o777, 0o700);
     }
 }

@@ -29,7 +29,6 @@ use crate::auth::{Client, LocalAdmin, confirm_password};
 use crate::error::{Error, Result};
 use crate::{AppState, random, store};
 
-/// The dashboard page that asks the person.
 const PAGE: &str = "/connect-agent";
 const CODE_SECONDS: i64 = 60;
 const ACCESS_SECONDS: i64 = 10 * 60;
@@ -57,12 +56,11 @@ pub(super) fn routes() -> Router<AppState> {
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
 }
 
-/// The address the agent used for this server, such as `https://tower.local`.
+/// The address the agent used for this server, such as `https://demo1.local`.
 #[derive(Clone)]
 pub(super) struct Origin(pub String);
 
-/// Lets only programs on the local network through, and nothing while the
-/// switch is off.
+/// Lets only programs on the local network through, and nothing while the switch is off.
 pub(super) async fn guard(
     State(state): State<AppState>,
     mut request: Request,
@@ -94,7 +92,6 @@ pub(super) async fn guard(
             "Agents connect only from the server's own network and by its local name.",
         );
     };
-    // No web page needs any of this.
     if request.headers().contains_key(header::ORIGIN) {
         return refuse(StatusCode::FORBIDDEN, "Web pages can't use this address.");
     }
@@ -182,7 +179,6 @@ async fn metadata(Extension(Origin(origin)): Extension<Origin>) -> Response {
     .into_response()
 }
 
-/// An error in the form OAuth defines.
 struct Refused(StatusCode, &'static str);
 
 impl From<Error> for Refused {
@@ -203,8 +199,7 @@ impl IntoResponse for Refused {
 const INVALID_REQUEST: Refused = Refused(StatusCode::BAD_REQUEST, "invalid_request");
 const INVALID_GRANT: Refused = Refused(StatusCode::BAD_REQUEST, "invalid_grant");
 
-/// A registered program. Nothing is stored: this comes back sealed as the
-/// client's ID.
+/// A registered program. Nothing is stored: this comes back sealed as the client's ID.
 #[derive(Serialize, Deserialize)]
 struct Registered {
     name: String,
@@ -241,7 +236,6 @@ fn plain_name(name: &str) -> String {
     }
 }
 
-/// An address on the computer the browser runs on.
 fn loopback(address: &str) -> Option<Url> {
     let url = Url::parse(address).ok().filter(|_| address.len() <= 255)?;
     let here = match url.host()? {
@@ -365,7 +359,6 @@ impl Asking {
         self.resource.trim_end_matches("/mcp")
     }
 
-    /// Where the browser goes with the answer.
     fn answer(&self, key: &str, value: &str) -> String {
         let mut url = self.redirect.clone();
         {
@@ -384,7 +377,6 @@ fn resource_text(url: &Url) -> String {
     url.as_str().trim_end_matches('/').to_owned()
 }
 
-/// The origin the page asking this was opened at.
 pub(super) struct Page(String);
 
 impl FromRequestParts<AppState> for Page {
@@ -415,7 +407,6 @@ async fn check_enabled(state: &AppState) -> Result<()> {
     ))
 }
 
-/// Who asks, for the page.
 pub(super) async fn ask(
     State(state): State<AppState>,
     _admin: LocalAdmin,
@@ -432,7 +423,6 @@ pub(super) async fn ask(
     }))
 }
 
-/// The person allows it.
 pub(super) async fn connect(
     State(state): State<AppState>,
     LocalAdmin(signed_in): LocalAdmin,
@@ -628,7 +618,6 @@ fn issue(conn: &Connection, id: &str, number: i64, now: i64) -> Result<(String, 
     Ok((token, refresh))
 }
 
-/// Trades a code for a connection. The code is gone afterwards either way.
 fn redeem(
     conn: &mut Connection,
     now: i64,
@@ -783,8 +772,7 @@ struct Revocation {
     token: String,
 }
 
-/// The agent signs itself out. The answer never says whether the token was
-/// known.
+/// The agent signs itself out. The answer never says whether the token was known.
 async fn revoke(
     State(state): State<AppState>,
     Client(client): Client,

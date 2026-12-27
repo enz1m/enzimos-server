@@ -2,8 +2,7 @@
 import type { AgentAccess } from "./AgentAccess";
 
 /**
- * `PUT /api/v1/agents/connections/{id}`. Allowing more or longer needs the
- * password.
+ * `PUT /api/v1/agents/connections/{id}`. Allowing more or longer needs the password.
  */
 export type AgentChange = { access: AgentAccess, 
 /**

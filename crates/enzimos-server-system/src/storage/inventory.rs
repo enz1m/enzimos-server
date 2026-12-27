@@ -1,6 +1,4 @@
-//! The disk inventory: every disk, keyed by WWN or serial, with what is on
-//! it. Gathering reads the system; classifying is a pure function of what
-//! was read, so the rules are tested without disks.
+//! Disk inventory gathering and pure role classification.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -370,8 +368,6 @@ pub fn by_id_links(dir: &Path) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Reads the Unraid flash drive's server name and share names from a
-/// read-only mount of its first partition.
 fn read_unraid_flash(device: &str) -> Option<UnraidFlash> {
     let mount = format!("/run/enzimos-server-system/flash-{device}");
     std::fs::create_dir_all(&mount).ok()?;
@@ -452,9 +448,7 @@ fn read_unraid_flash(device: &str) -> Option<UnraidFlash> {
     })
 }
 
-/// ZFS labels already read, by device name, with the pool GUID and size
-/// they were read at. Reading a label reads the disk, which wakes a disk
-/// that has spun down; a label only changes when the pool does.
+// Cached ZFS labels by device name, GUID, and size so inventory scans do not wake spun-down disks.
 static LABELS: std::sync::Mutex<BTreeMap<String, (String, u64, ZfsLabel)>> =
     std::sync::Mutex::new(BTreeMap::new());
 
@@ -595,9 +589,7 @@ pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
     })
 }
 
-/// [`gather`] for showing the disks only. While a disk doesn't answer, a check
-/// of its Smart Pool can hold the records for minutes. The page then opens
-/// with what they said last.
+/// `gather` for UI display: falls back to cached Smart Pool records when a silent disk holds the records lock.
 pub fn gather_for_page(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
     let last = || {
         LAST.lock()
@@ -645,9 +637,7 @@ fn lsblk_full(args: &[&str]) -> Option<Vec<Value>> {
     Some(std::mem::take(listing["blockdevices"].as_array_mut()?))
 }
 
-/// `records` is called last: a disk that doesn't answer can hold up the
-/// commands for minutes, and the records must not be kept from others
-/// meanwhile. Read last, they also cover a disk a Smart Pool took since.
+// Read `records` last so slow disk commands do not hold the records lock and recent Smart Pool claims are visible.
 fn gather_by(
     managed: &Durable,
     lsblk: impl FnOnce(&[&str]) -> Option<Vec<Value>>,
@@ -846,10 +836,7 @@ fn cache_role(block: &Block, disk: &StorageDisk, context: &Context) -> Option<Di
     })
 }
 
-/// The pool whose saved record names this disk. A disk stays its pool's,
-/// protected from erasing and new pools, whether or not the pool is
-/// imported (the ZFS module may be missing after an update, or an import
-/// may have failed), until the pool is deleted or lets the disk go.
+/// Pool owning `id` in saved state; protects the disk even when the pool is not imported.
 pub fn recorded_owner<'a>(managed: &'a Durable, id: &str) -> Option<&'a String> {
     managed
         .pools
@@ -865,8 +852,6 @@ fn left_zfs(context: &Context, pool: &str, guid: &str) -> bool {
     }) && context.zfs_devices.values().any(|p| p == pool)
 }
 
-/// Whether a disk was replaced in this pool and is out of use since: it
-/// still looks like a member, but holds old data and may be erased.
 fn replaced(managed: &Durable, pool: &str, disk: &enzimos_server_protocol::Disk) -> bool {
     managed.replaced_disks.get(&disk.id).map(String::as_str) == Some(pool)
         && managed
@@ -875,9 +860,6 @@ fn replaced(managed: &Durable, pool: &str, disk: &enzimos_server_protocol::Disk)
             .all(|p| !p.disks.contains(&disk.id) && !super::mirror::uses(p, &disk.name))
 }
 
-/// The pool a disk was being copied to for when that stopped: it isn't a
-/// member and may be erased, or used for another try. Only while it still
-/// carries that copy: it may have been used for something else since.
 fn unfinished(managed: &Durable, disk: &enzimos_server_protocol::Disk) -> Option<String> {
     let attempt = managed.replacements.get(&disk.id)?;
     let pool = managed.pools.iter().find(|p| p.name == attempt.pool)?;
@@ -1067,7 +1049,7 @@ mod tests {
         context.unraid_flash.insert(
             "sdh1".into(),
             UnraidFlash {
-                server_name: "tower".into(),
+                server_name: "demo1".into(),
                 shares: vec!["media".into()],
                 ..UnraidFlash::default()
             },
@@ -1176,7 +1158,7 @@ mod tests {
                 reason: "LVM physical volume in data".into(),
             },
             DiskRole::UnraidFlash {
-                server_name: "tower".into(),
+                server_name: "demo1".into(),
                 shares: vec!["media".into()],
                 array_disks: vec![],
                 parity_disks: vec![],
@@ -1214,26 +1196,6 @@ mod tests {
     }
 
     #[test]
-    fn parity_needs_data_disks_no_larger_than_itself() {
-        let context = Context::default();
-        // Shaped like parity, but no Unraid data disk: unknown.
-        let alone = [disk("sda", 4 * TB, vec![part("sda1", 64, "")])];
-        assert!(matches!(
-            classify_all(&alone, &context)[0],
-            DiskRole::Unknown { .. }
-        ));
-        // Smaller than a data disk: not parity.
-        let small = [
-            disk("sda", 2 * TB, vec![part("sda1", 64, "")]),
-            disk("sdb", 4 * TB, vec![part("sdb1", 64, "xfs")]),
-        ];
-        assert!(matches!(
-            classify_all(&small, &context)[0],
-            DiskRole::Unknown { .. }
-        ));
-    }
-
-    #[test]
     fn zdb_label_and_zpool_devices() {
         let label = parse_zdb_label(
             "------------------------------------\nLABEL 0\n------------------------------------\n    version: 5000\n    name: 'tank'\n    state: 1\n    txg: 4\n    pool_guid: 1234567\n    hostid: 99\n    hostname: 'truenas'\n    vdev_children: 1\n    vdev_tree:\n        type: 'mirror'\n        guid: 77\n",
@@ -1255,5 +1217,25 @@ mod tests {
         assert_eq!(devices["vde1"], "tank");
         assert_eq!(devices["nvme0n1p1"], "fast");
         assert!(!devices.contains_key("mirror-0"));
+    }
+
+    #[test]
+    fn parity_needs_data_disks_no_larger_than_itself() {
+        let context = Context::default();
+        // Shaped like parity, but no Unraid data disk: unknown.
+        let alone = [disk("sda", 4 * TB, vec![part("sda1", 64, "")])];
+        assert!(matches!(
+            classify_all(&alone, &context)[0],
+            DiskRole::Unknown { .. }
+        ));
+        // Smaller than a data disk: not parity.
+        let small = [
+            disk("sda", 2 * TB, vec![part("sda1", 64, "")]),
+            disk("sdb", 4 * TB, vec![part("sdb1", 64, "xfs")]),
+        ];
+        assert!(matches!(
+            classify_all(&small, &context)[0],
+            DiskRole::Unknown { .. }
+        ));
     }
 }

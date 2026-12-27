@@ -1,9 +1,4 @@
-//! Smart Pool folders that catalogue apps use.
-//!
-//! The files of a folder name each person who may use it. An app gets a mount
-//! of its own in which its user and one of these people trade places, so it can
-//! do what that person can do, in this folder only. The mount point exists only
-//! while the folder is open, so a container can never start on an empty one.
+//! Per-app ID-mapped mounts of Smart Pool folders; mount points exist only while the folder is open.
 use super::linux::{command, command_timeout_detached};
 use super::readiness::{self, Open};
 use super::{Folder, Layout, Result, audit, invalid, require, unavailable, writers};

@@ -1,7 +1,6 @@
-//! The API's own durable state in SQLite: accounts, sessions, recovery codes
-//! and the audit log. Secrets are stored only as hashes, except TOTP secrets,
-//! which the server needs to verify codes; the database file is private to
-//! the service user.
+//! The API's own durable state in SQLite: accounts, sessions, recovery codes and the audit log.
+//! Secrets are stored only as hashes, except TOTP secrets, which the server needs to verify
+//! codes; the database file is private to the service user.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -99,9 +98,8 @@ CREATE TABLE repositories (
 );
 ";
 
-/// Linked servers. `device_id` is the other server's device row here, so
-/// removing that device also removes the link. `paired` holds this server's
-/// certificate and key there, sealed.
+/// Linked servers. `device_id` is the other server's device row here, so removing that device
+/// also removes the link. `paired` holds this server's certificate and key there, sealed.
 const SCHEMA_5: &str = "
 CREATE TABLE peers (
     id TEXT PRIMARY KEY,
@@ -118,11 +116,9 @@ CREATE TABLE peers (
 /// must be cleared once the root service can be reached.
 pub const CLEAR_SHARE_LOGINS: &str = "share-logins-to-clear";
 
-/// Prefix of the entries naming a deleted account whose share login may
-/// still exist.
+/// Prefix of the entries naming a deleted account whose share login may still exist.
 const REMOVE_SHARE_LOGIN: &str = "share-login-to-remove:";
 
-/// An account row.
 #[derive(Debug, Clone)]
 pub struct AccountRow {
     pub uid128: String,
@@ -140,7 +136,6 @@ pub struct AccountRow {
     pub share_password_sealed: Option<Vec<u8>>,
 }
 
-/// A session row joined with its account.
 #[derive(Debug, Clone)]
 pub struct SessionRow {
     pub federated: bool,
@@ -198,7 +193,6 @@ impl Store {
         Self::init(conn)
     }
 
-    /// An in-memory database for tests.
     pub fn in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }
@@ -246,8 +240,7 @@ impl Store {
                 "ALTER TABLE devices ADD COLUMN ai_blocked INTEGER NOT NULL DEFAULT 0;",
             ),
             (12, crate::agents::SCHEMA),
-            // Failed sign-ins held whatever was typed as the name, which can be
-            // a password.
+            // Failed sign-ins held whatever was typed as the name, which can be a password.
             (
                 13,
                 "ALTER TABLE audit ADD COLUMN agent TEXT;
@@ -263,7 +256,6 @@ impl Store {
         ];
         for (to, sql) in steps {
             if version < to {
-                // A fresh database has no share logins to clear.
                 let sql = if version == 0 && to == 3 {
                     SCHEMA_3
                 } else {
@@ -277,7 +269,6 @@ impl Store {
         })
     }
 
-    /// Runs `f` with the connection on a blocking thread.
     pub async fn run<T, F>(&self, f: F) -> Result<T>
     where
         T: Send + 'static,
@@ -350,7 +341,6 @@ pub fn set_share_password_at(
     Ok(())
 }
 
-/// A paired device row.
 #[derive(Debug, Clone)]
 pub struct DeviceRow {
     pub id: String,
@@ -411,7 +401,6 @@ pub fn insert_device(conn: &Connection, device: &DeviceRow) -> Result<()> {
     Ok(())
 }
 
-/// Every paired device, newest first; only `account`'s when given.
 pub fn devices(conn: &Connection, account: Option<i64>) -> Result<Vec<DeviceRow>> {
     let mut stmt = conn.prepare(&format!(
         "{DEVICE_SELECT} WHERE ?1 IS NULL OR devices.account_id = ?1 ORDER BY paired_at DESC"
@@ -561,7 +550,6 @@ pub fn repository(conn: &Connection, id: &str) -> Result<Option<RepositoryRow>> 
         .optional()?)
 }
 
-/// The account's repositories, newest first.
 pub fn repositories(conn: &Connection, account_id: i64) -> Result<Vec<RepositoryRow>> {
     let mut stmt = conn.prepare(
         "SELECT id, account_id, device_name, created_at FROM repositories WHERE account_id = ?1 ORDER BY created_at DESC",
@@ -582,7 +570,6 @@ pub fn delete_device(conn: &Connection, id: &str) -> Result<bool> {
     Ok(conn.execute("DELETE FROM devices WHERE id = ?1", [id])? > 0)
 }
 
-/// A linked server.
 #[derive(Debug, Clone)]
 pub struct PeerRow {
     pub id: String,
@@ -662,15 +649,12 @@ pub fn set_setting(conn: &Connection, key: &str, value: Option<&str>) -> Result<
     Ok(())
 }
 
-/// Every account, by name.
 pub fn accounts(conn: &Connection) -> Result<Vec<AccountRow>> {
     let mut stmt = conn.prepare("SELECT * FROM accounts ORDER BY name")?;
     let rows = stmt.query_map([], account_from_row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Removes an account with its sessions and recovery codes.
-/// Records whether the share login of a deleted account still has to go.
 pub fn set_login_removal(conn: &Connection, name: &str, pending: bool) -> Result<()> {
     let key = format!("{REMOVE_SHARE_LOGIN}{name}");
     set_setting(conn, &key, pending.then_some("1"))
@@ -714,7 +698,6 @@ pub fn set_totp_pending(conn: &Connection, id: i64, secret: Option<&[u8]>) -> Re
     Ok(())
 }
 
-/// Makes the pending secret the active one and replaces the recovery codes.
 pub fn enable_totp(
     conn: &mut Connection,
     id: i64,
@@ -744,7 +727,6 @@ pub fn disable_totp(conn: &mut Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// [`disable_totp`] as part of a larger transaction.
 pub fn clear_totp(tx: &Connection, id: i64) -> Result<()> {
     tx.execute(
         "UPDATE accounts SET totp_secret = NULL, totp_pending = NULL, totp_last_step = 0 WHERE id = ?1",
@@ -764,7 +746,6 @@ pub fn claim_totp_step(conn: &Connection, id: i64, step: i64) -> Result<bool> {
     Ok(changed == 1)
 }
 
-/// Consumes a recovery code. Returns false when it does not exist.
 pub fn consume_recovery_code(conn: &Connection, id: i64, code_hash: &[u8; 32]) -> Result<bool> {
     let changed = conn.execute(
         "DELETE FROM recovery_codes WHERE account_id = ?1 AND code_hash = ?2",
@@ -844,7 +825,6 @@ pub fn delete_session(conn: &Connection, token_hash: &[u8; 32]) -> Result<()> {
     Ok(())
 }
 
-/// Returns every session token hash currently belonging to `account_id`.
 pub fn session_hashes_for_account(conn: &Connection, account_id: i64) -> Result<Vec<[u8; 32]>> {
     let mut stmt = conn.prepare("SELECT token_hash FROM sessions WHERE account_id = ?1")?;
     let rows = stmt.query_map([account_id], |r| r.get::<_, Vec<u8>>(0))?;
@@ -919,7 +899,6 @@ pub fn audit(
     Ok(())
 }
 
-/// What an agent did, or a person did about it, with the agent's name.
 pub fn audit_agent(
     conn: &Connection,
     now: i64,
@@ -935,7 +914,6 @@ pub fn audit_agent(
     Ok(())
 }
 
-/// A change an agent asked for.
 #[derive(Clone)]
 pub(crate) struct AgentChange {
     pub actor: String,
@@ -1066,35 +1044,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn old_accounts_are_never_backfilled() {
-        let c = Connection::open_in_memory().unwrap();
-        c.execute_batch(
-            "CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT); PRAGMA user_version=6;",
-        )
-        .unwrap();
-        assert!(Store::init(c).is_err());
-    }
-
-    #[test]
-    fn reused_name_and_row_id_get_a_new_identity() {
+    fn account_identity_is_neither_reused_nor_invented() {
         let store = Store::in_memory().unwrap();
         let db = store.conn.lock().unwrap();
         let create = || insert_account(&db, "anna", Role::Member, "hash", 0).unwrap();
         let id = create();
         let first = account_by_id(&db, id).unwrap().unwrap().uid128;
-        assert!(
-            db.execute("UPDATE accounts SET uid128=?1", [new_account_uid()])
-                .is_err()
-        );
+        assert!(db.execute("UPDATE accounts SET uid128=?1", [new_account_uid()]).is_err());
         delete_account(&db, id).unwrap();
         assert_eq!(create(), id);
         let second = account_by_id(&db, id).unwrap().unwrap().uid128;
         assert_ne!(first, second);
         assert_eq!(second.len(), 32);
+        {
+            let c = Connection::open_in_memory().unwrap();
+            c.execute_batch("CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT); PRAGMA user_version=6;")
+                .unwrap();
+            assert!(Store::init(c).is_err());
+        }
     }
 
     #[tokio::test]
-    async fn migration_preserves_error_history_and_rechecks_existing_faults() {
+    async fn migrations_preserve_history_and_recheck_faults() {
         use crate::{AppState, dashboard, system::FixedSystem};
         use serde_json::json;
         let db = Connection::open_in_memory().unwrap();
@@ -1124,44 +1095,34 @@ mod tests {
             .run(|db| {
                 assert_eq!(disk_health(db, "disk1")?, None);
                 assert_eq!(setting(db, "temperature:disk1")?, None);
-                let mut rows =
-                    db.prepare("SELECT critical,condition FROM notifications ORDER BY id")?;
+                let mut rows = db.prepare("SELECT critical,condition FROM notifications ORDER BY id")?;
                 let items = rows
-                    .query_map([], |r| {
-                        Ok((r.get::<_, bool>(0)?, r.get::<_, Option<String>>(1)?))
-                    })?
+                    .query_map([], |r| Ok((r.get::<_, bool>(0)?, r.get::<_, Option<String>>(1)?)))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 assert_eq!(items, [(true, None), (true, Some("pool:data".into()))]);
                 Ok(())
             })
             .await
             .unwrap();
+        migrates_schema_1();
     }
 
     /// A fresh setup interrupted after the first schema can finish.
-    #[test]
     fn migrates_schema_1() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("server.db");
         {
             let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(&format!("BEGIN; {SCHEMA} PRAGMA user_version = 1; COMMIT;"))
-                .unwrap();
+            conn.execute_batch(&format!("BEGIN; {SCHEMA} PRAGMA user_version = 1; COMMIT;")).unwrap();
             insert_account(&conn, "anna", Role::Admin, "hash", 0).unwrap();
         }
         let store = Store::open(&path).unwrap();
         let conn = store.conn.lock().unwrap();
-        let version: i64 = conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .unwrap();
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, SCHEMA_VERSION);
         let anna = account_by_name(&conn, "anna").unwrap().unwrap();
         assert_eq!(anna.share_password_at, None);
         insert_notification(&conn, 1, NotificationLevel::Info, "t", "b").unwrap();
-        // Share logins from before schema 3 used sign-in passwords.
-        assert_eq!(
-            setting(&conn, CLEAR_SHARE_LOGINS).unwrap().as_deref(),
-            Some("1")
-        );
+        assert_eq!(setting(&conn, CLEAR_SHARE_LOGINS).unwrap().as_deref(), Some("1"));
     }
 }

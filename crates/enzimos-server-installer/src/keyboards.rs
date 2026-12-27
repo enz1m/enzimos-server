@@ -8,7 +8,6 @@ pub const DEFAULT: &str = "us";
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Keyboard {
     pub id: &'static str,
-    /// In its own language, as printed on the box.
     pub name: &'static str,
     #[serde(skip)]
     pub layout: &'static str,

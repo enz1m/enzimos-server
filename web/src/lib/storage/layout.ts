@@ -1,4 +1,4 @@
-// Pure layout policy model, presets, local fallback estimator, and plain-language recovery banners (M-B2).
+// Pure layout policy model, presets, local fallback estimator, and plain-language recovery banners.
 // Mirrors crates/enzimos-server-system/src/storage/smart_pools/{policy.rs, preview.rs}.
 
 export const WRITEBACK_CACHE_ENABLED_DEFAULT = true;
@@ -137,16 +137,12 @@ export interface ParitySetStatus {
   mounted: boolean;
   writable: boolean;
   unresolvedScrub?: boolean;
-  /** Why saving waits for a full check. */
   paused?: "uncleanStop" | "checkInterrupted" | "fault" | "checking" | null;
-  /** Whether a program on the server keeps the check from starting. */
   heldOpen?: boolean;
-  /** Whether saving gets faster with the next restart. */
   fasterAfterRestart?: boolean;
   /** Seconds until a running check has compared the disks. */
   checkEtaSeconds?: number | null;
   checkTimeLeft?: string | null;
-  /** Disks each group runs without, the one being filled included. Null when unknown. */
   groups?: { missing: number | null; filling: boolean }[];
   rebuilding?: boolean;
   rebuildProgress?: string | null;
@@ -190,7 +186,6 @@ export function formatParityShare(p: number, diskCount: number): string {
   return `${unit} of distributed parity spread across ${diskCount} disks`;
 }
 
-/** How many disk places protected storage has on this server, and how many it uses. */
 export function parityDisks(budget: HostBudgetSummary) {
   const used = budget.slicesInUse + budget.slicesPreparing;
   return { max: Math.max(budget.sellableSlices, used), used };
@@ -228,7 +223,6 @@ const JOB_KINDS = [
 /** The text key for a kind of job. */
 export const jobKindKey = (kind: string): string => `smart-job-${JOB_KINDS.includes(kind) ? kind.replace("smart-", "") : "other"}`;
 
-/** Infer initial UI state from an existing folder's policy. */
 export function presetFromPolicy(policy: LayoutPolicySpec): { preset: PresetKey; useParity: boolean } {
   switch (policy.recipe.kind) {
     case "single":
@@ -269,7 +263,6 @@ export function buildLayoutPolicy(opts: {
     const fastMirrorSsds = disks
       .filter((d) => d.media === "ssd" && diskRoles[d.memberGuid] === "fastMirror")
       .map((d) => d.memberGuid);
-    // Fast mirror and distributed parity cannot be combined.
     const recipe: RecipeSpec =
       fastMirrorSsds.length > 0
         ? { kind: "fastMirror", ssd_side: fastMirrorSsds, hdd_side: dataMembers }
@@ -343,7 +336,6 @@ function mirroredUsableBytes(sizes: number[], copies: number): number {
   return rem.length >= n ? rem.reduce((a, b) => a + b, 0) : 0;
 }
 
-/** Pure client-side preview estimator (clearly labeled as estimate until server validates). */
 export function computeLocalPreview(input: {
   disks: DiskInfo[];
   policy: LayoutPolicySpec;
@@ -361,7 +353,6 @@ export function computeLocalPreview(input: {
   const refusals: { code: string; message: string }[] = [];
   const warnings: string[] = [];
 
-  // Single-disk Unsafe uses 1 disk even in Auto mode (Design #8).
   const chosen =
     policy.scope.mode === "exact"
       ? disks.filter((d) => policy.scope.mode === "exact" && policy.scope.members.includes(d.memberGuid))
@@ -559,7 +550,7 @@ export function computeLocalPreview(input: {
     };
   }
 
-  // Never promise impossible failure tolerance when the plan has refusals (Design #2 / Code Blocker 5).
+  // Never promise impossible failure tolerance when the plan has refusals.
   const valid = refusals.length === 0;
   const failuresTolerated = !valid
     ? 0
@@ -685,7 +676,6 @@ export function computeLocalPreview(input: {
   };
 }
 
-/** Plain-language recovery banners leading with file access & next steps (Design #9 & Row 9 / 14). */
 export function buildRecoveryBanners(opts: {
   t: (key: string, args?: Record<string, string>) => string;
   quarantinedReason?: string | null;
@@ -713,7 +703,6 @@ export function buildRecoveryBanners(opts: {
       actionKind: "inspect",
     });
   }
-  // A check can't start while the folders are closed for this reason.
   const sets = opts.parityQuarantinedReason ? [] : (opts.paritySets ?? []);
   for (const ps of sets) {
     if (ps.state === "ready" && ps.heldOpen) {
@@ -725,7 +714,6 @@ export function buildRecoveryBanners(opts: {
       });
       continue;
     }
-    // The page names closed folders on its own. A check needs an open one.
     if (ps.state === "ready" && !ps.mounted) continue;
     const folders = ps.folders ?? [];
     if (ps.state === "frozen") {
@@ -780,7 +768,6 @@ export function parityFolderAllocation(existing: boolean, automatic: boolean, av
 
 const LOW_SPACE_FREE_SHARE = 0.15;
 
-/** Whether a disk has little free space left, or less than a change needs. */
 export function isDiskLowSpace(sizeBytes: number, freeBytes: number, neededBytes = 0): boolean {
   return freeBytes < neededBytes || freeBytes < sizeBytes * LOW_SPACE_FREE_SHARE;
 }

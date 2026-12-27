@@ -1,8 +1,7 @@
 <script lang="ts">
   import { iconUrl } from "../api/client";
-  // An app's logo on a light plate, the same in both themes, so every
-  // project's own colours read; a neutral tile with its initial when the
-  // catalogue has no logo.
+  // An app's logo on a light plate, the same in both themes, so every project's own colours read;
+  // a neutral tile with its initial when the catalogue has no logo.
   let { id, name, hasIcon = false, size = 40 }: { id: string; name: string; hasIcon?: boolean; size?: number } = $props();
   let failed = $state(false);
 </script>

@@ -173,9 +173,8 @@ impl Source {
             ))
         }
     }
-    /// Whether its snapshots can't be kept any longer, or it is another folder
-    /// by now. A pool that is closed or can't be read for a while says nothing
-    /// about that.
+    /// Whether its snapshots can't be kept any longer, or it is another folder by now. A pool
+    /// that is closed or can't be read for a while says nothing about that.
     pub fn is_over(&self, limits: &Limits, pins: &[Transfer], progress: i64) -> bool {
         matches!(self.has_room(limits, pins, progress, false), Ok(false))
     }
@@ -931,7 +930,6 @@ pub fn restore_encrypted_replica(
     let temp_dest_ds = format!("{dest_pool}/.enzimos-dest-{nonce}");
     let temp_dest_mnt = format!("/run/enzimos-server/dest-{nonce}");
 
-    // Prove staging_ds does not exist BEFORE spawning receive.
     if zfs_dataset_exists(&staging_ds)? {
         return Err(Refusal(
             "already-exists",
@@ -949,7 +947,6 @@ pub fn restore_encrypted_replica(
             let _ = std::fs::remove_dir(&staging_mnt);
             return Ok(());
         }
-        // Verify explicit ownership property stamped by THIS receive before destroying.
         if read_local_zfs_prop(&staging_ds, RESTORE_OWNER_PROP).as_deref() != Some(nonce.as_str()) {
             return Err(Refusal(
                 "restore-failed",
@@ -1007,7 +1004,6 @@ pub fn restore_encrypted_replica(
         if let Some(e) = first_err {
             return Err(e);
         }
-        // Authoritatively verify staging absence before allowing promotion.
         if zfs_dataset_exists(&staging_ds)? {
             return Err(Refusal(
                 "restore-failed",
@@ -1232,48 +1228,25 @@ pub fn restore_encrypted_replica(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
     fn a_plan_goes_on_when_the_size_limit_changes() {
-        let plan = Source {
-            dataset: "tank/docs".into(),
-            pool_guid: 1,
-            dataset_guid: 2,
-            raw: true,
-            quota: 8 * GIB,
-        };
+        let plan = Source { dataset: "tank/docs".into(), pool_guid: 1, dataset_guid: 2, raw: true, quota: 8 * GIB };
         let runs = |live: Source, creating| {
-            let space = Space {
-                size: 100 * GIB,
-                free: 60 * GIB,
-                available: 50 * GIB,
-                quota: live.quota,
-                used: 5 * GIB,
-            };
-            plan.still(live, space)
-                .is_some_and(|s| Limits::default().check(s, 9, &[], creating).is_ok())
+            let space =
+                Space { size: 100 * GIB, free: 60 * GIB, available: 50 * GIB, quota: live.quota, used: 5 * GIB };
+            plan.still(live, space).is_some_and(|s| Limits::default().check(s, 9, &[], creating).is_ok())
         };
-        let with = |quota| Source {
-            quota,
-            ..plan.clone()
-        };
+        let with = |quota| Source { quota, ..plan.clone() };
         for limit in [8 * GIB, 20 * GIB, 0] {
             assert!(runs(with(limit), true));
         }
-        // It is nearly full.
         assert!(!runs(with(6 * GIB), true));
-        let other = Source {
-            dataset_guid: 3,
-            ..plan.clone()
-        };
+        let other = Source { dataset_guid: 3, ..plan.clone() };
         assert!(!runs(other, false));
-        let plain = Source {
-            raw: false,
-            ..plan.clone()
-        };
+        let plain = Source { raw: false, ..plan.clone() };
         assert!(!runs(plain, false));
     }
     #[test]
-    fn resume_is_scoped_to_the_pinned_lineage_and_mode() {
+    fn resume_pins_lineage_and_mode_but_allows_quota_changes() {
         let t = Transfer {
             id: "a".repeat(32),
             generation: "b".repeat(32),
@@ -1308,28 +1281,22 @@ mod tests {
         ] {
             assert!(token_fields(&invalid, name, &t, true).is_err());
         }
+        a_plan_goes_on_when_the_size_limit_changes();
     }
+
     #[test]
-    fn raw_receives_pin_and_verify_keylocation() {
+    fn raw_restore_checks_local_ownership_and_key_location() {
         let raw_args = receive_args("tank/.enzimos-replica-a/history", true);
-        assert!(
-            raw_args
-                .windows(2)
-                .any(|w| w == ["-o", "keylocation=prompt"])
-        );
+        assert!(raw_args.windows(2).any(|w| w == ["-o", "keylocation=prompt"]));
         let plain_args = receive_args("tank/.enzimos-replica-a/history", false);
         assert!(!plain_args.iter().any(|a| a.starts_with("keylocation=")));
 
         let base = "type\tfilesystem\ncanmount\toff\nmountpoint\tnone\nreadonly\ton\nsharenfs\toff\nsharesmb\toff\nexec\toff\ndevices\toff\nsetuid\toff\nmounted\tno\n";
-        let prompt =
-            format!("{base}keylocation\tprompt\nencryption\taes-256-gcm\nkeystatus\tunavailable\n");
-        let prompt_available =
-            format!("{base}keylocation\tprompt\nencryption\taes-256-gcm\nkeystatus\tavailable\n");
+        let prompt = format!("{base}keylocation\tprompt\nencryption\taes-256-gcm\nkeystatus\tunavailable\n");
+        let prompt_available = format!("{base}keylocation\tprompt\nencryption\taes-256-gcm\nkeystatus\tavailable\n");
         let prompt_plain = format!("{base}keylocation\tprompt\nencryption\toff\nkeystatus\tnone\n");
         let none = format!("{base}keylocation\tnone\nencryption\toff\nkeystatus\tnone\n");
-        let file = format!(
-            "{base}keylocation\tfile:///etc/key\nencryption\taes-256-gcm\nkeystatus\tunavailable\n"
-        );
+        let file = format!("{base}keylocation\tfile:///etc/key\nencryption\taes-256-gcm\nkeystatus\tunavailable\n");
         assert!(check_properties(&prompt, Some(true)).is_ok());
         assert!(check_properties(&prompt_available, Some(true)).is_err());
         assert!(check_properties(&prompt_plain, Some(true)).is_err());
@@ -1338,36 +1305,27 @@ mod tests {
         assert!(check_properties(&none, Some(false)).is_ok());
         assert!(check_properties(&prompt, Some(false)).is_err());
         assert!(check_properties(&none, None).is_ok());
-    }
-
-    #[test]
-    fn only_a_local_property_can_prove_staging_ownership() {
-        assert_eq!(local_restore_property("nonce\tlocal\n"), Some("nonce"));
-        for output in [
-            "nonce\treceived",
-            "nonce\tinherited from tank",
-            "-\t-",
-            "-\tlocal",
-            "nonce",
-            "nonce\tlocal\nother\tlocal",
-        ] {
-            assert_eq!(local_restore_property(output), None);
+        {
+            assert_eq!(local_restore_property("nonce\tlocal\n"), Some("nonce"));
+            for output in [
+                "nonce\treceived",
+                "nonce\tinherited from tank",
+                "-\t-",
+                "-\tlocal",
+                "nonce",
+                "nonce\tlocal\nother\tlocal",
+            ] {
+                assert_eq!(local_restore_property(output), None);
+            }
         }
     }
 
     #[test]
     fn live_encrypted_destination_refuses_plaintext_and_locked_roots() {
         assert!(check_live_encrypted_destination("aes-256-gcm", "enctank", "available").is_ok());
+        assert_eq!(check_live_encrypted_destination("off", "-", "none").unwrap_err().0, "encryption-required");
         assert_eq!(
-            check_live_encrypted_destination("off", "-", "none")
-                .unwrap_err()
-                .0,
-            "encryption-required"
-        );
-        assert_eq!(
-            check_live_encrypted_destination("aes-256-gcm", "enctank", "unavailable")
-                .unwrap_err()
-                .0,
+            check_live_encrypted_destination("aes-256-gcm", "enctank", "unavailable").unwrap_err().0,
             "pool-locked"
         );
     }

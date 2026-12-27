@@ -14,8 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub const FRAME: usize = 256 * 1024;
-/// Longer than the 60 s and 5 s between two heartbeats while a disk on the
-/// other server wakes up.
+/// Longer than the 60 s and 5 s between two heartbeats while a disk on the other server wakes up.
 const LEASE: Duration = Duration::from_secs(90);
 static LIVE: LazyLock<Mutex<BTreeMap<String, Lease>>> = LazyLock::new(Default::default);
 struct Lease {

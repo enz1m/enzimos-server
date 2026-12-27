@@ -1,5 +1,4 @@
 <script lang="ts">
-  // For somebody who lost the phone with the codes.
   import { api } from "../api/client";
   import { describe } from "../errors";
   import { t } from "../i18n";

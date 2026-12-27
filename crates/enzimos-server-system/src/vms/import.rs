@@ -36,7 +36,6 @@ fn checked(cmd: &mut Command, phase: &str) -> Result<Vec<u8>, Refusal> {
         .take(MAX_INFO + 1)
         .read_to_end(&mut data);
     if read.is_err() || data.len() as u64 > MAX_INFO {
-        // Closing the read end stops a writer. Keep the supervisor alive to reap it.
         let _ = child.wait();
         return Err(invalid());
     }
@@ -168,11 +167,10 @@ fn convert(file: &File, format: &str, path: &str, out: &str, capacity: u64) -> R
             .env_clear()
             .args([
                 "--die-with-parent",
-                // The root service must bind the pinned input through a
-                // private library directory and open host zvol devices.
-                // A new user namespace loses those host permissions before
-                // bwrap sets up the mounts. Isolate the other namespaces
-                // explicitly and drop every capability before qemu-img.
+                // The root service must bind the pinned input through a private library directory
+                // and open host zvol devices. A new user namespace loses those host permissions
+                // before bwrap sets up the mounts. Isolate the other namespaces explicitly and
+                // drop every capability before qemu-img.
                 "--unshare-pid",
                 "--unshare-ipc",
                 "--unshare-net",
@@ -260,15 +258,9 @@ mod tests {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let path = tmp.path().to_str().unwrap();
-        tmp.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o640))
-            .unwrap();
+        tmp.as_file().set_permissions(std::fs::Permissions::from_mode(0o640)).unwrap();
         let before = tmp.as_file().metadata().unwrap();
-        let uid = if before.uid() == 0 {
-            65534
-        } else {
-            before.uid()
-        };
+        let uid = if before.uid() == 0 { 65534 } else { before.uid() };
         let mut ran = false;
         assert!(
             with_output(path, uid, || {
@@ -281,9 +273,6 @@ mod tests {
         );
         assert!(ran);
         let after = tmp.as_file().metadata().unwrap();
-        assert_eq!(
-            (after.uid(), after.gid(), after.mode()),
-            (before.uid(), before.gid(), before.mode())
-        );
+        assert_eq!((after.uid(), after.gid(), after.mode()), (before.uid(), before.gid(), before.mode()));
     }
 }

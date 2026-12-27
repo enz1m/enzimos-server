@@ -15,13 +15,11 @@
   let memory = $state<number | null>(null);
   $effect.pre(() => {
     if (!stats || (document.hidden && untrack(() => cpu) !== null)) return;
-    // Whole percents, so that most updates change nothing on the page.
     cpu = Math.round(stats.cpuPercent);
     memory = stats.memoryTotalBytes ? Math.round(100 * (1 - stats.memoryAvailableBytes / stats.memoryTotalBytes)) : null;
   });
   const troubled = (pool: PoolGlance) => pool.state === "problem" || pool.state === "attention";
   const urgency = (pool: PoolGlance) => (troubled(pool) ? 2 : pool.state === "locked" ? 1 : 0);
-  // With many pools: the troubled ones, the locked ones, then the fullest. They keep their places.
   const ranked = $derived([...pools].sort((a, b) => urgency(b) - urgency(a) || (b.usedPercent ?? 0) - (a.usedPercent ?? 0)));
   const shown = $derived(pools.map((pool) => ({ pool, rank: ranked.indexOf(pool) })).filter((x) => x.rank < SHOWN));
 
@@ -51,7 +49,6 @@
 <style>
   .status { display: flex; align-items: center; }
   .status > span { display: contents; }
-  /* What a narrow window leaves out first, after the name in the logo. */
   @media (max-width: 480px) { .status > .rank-3 { display: none; } }
   @media (max-width: 350px) { .status > .rank-2 { display: none; } }
 </style>

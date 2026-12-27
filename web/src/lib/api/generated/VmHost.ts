@@ -11,15 +11,7 @@ import type { UsbDevice } from "./UsbDevice";
 /**
  * `GET /api/v1/vms/host`: what this server can give VMs.
  */
-export type VmHost = { 
-/**
- * KVM is available.
- */
-kvm: boolean, 
-/**
- * Why not, in plain words.
- */
-kvmProblem?: string, 
+export type VmHost = { kvm: boolean, kvmProblem?: string, 
 /**
  * `intel`, `amd` or empty.
  */

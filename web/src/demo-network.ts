@@ -22,7 +22,7 @@ const iface = (over: Partial<NetInterface>): NetInterface => ({
 });
 
 export const network: NetworkOverview = {
-  hostname: "tower",
+  hostname: "demo1",
   interfaces: [
     iface({
       name: "eno1",
@@ -127,7 +127,6 @@ export const vpnOff: VpnOverview = { ...vpn, enabled: false, endpoint: "", lanAc
 
 const config = "[Interface]\nPrivateKey = demo\nAddress = 10.77.0.5/32\nDNS = 192.168.1.1\n\n[Peer]\nPublicKey = xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\nEndpoint = home.example.net:51820\nAllowedIPs = 10.77.0.1/32, 192.168.1.0/24\nPersistentKeepalive = 25\n";
 
-/** A stand-in QR code: a pattern of squares (the real one comes from the server). */
 function pattern(): string {
   let path = "";
   let seed = 7;

@@ -81,8 +81,6 @@ impl Drop for Running<'_> {
     }
 }
 
-/// Whether files of this pool move at the moment. The job on record keeps the
-/// folder closed for editing, and the others stay open.
 pub(super) fn running(pool: &str) -> bool {
     RUNNING.lock().is_ok_and(|pools| pools.contains(pool))
 }
@@ -240,8 +238,6 @@ pub(super) fn lost(layout: &Layout, job: &DeviceChangeJob) -> Result<Vec<String>
     Ok(ids.into_iter().collect())
 }
 
-/// Points a move that lost disks for good at the remaining ones. Changes no
-/// disk, only the job. `None` means it has been decided already.
 pub(super) fn settle(
     pool: &str,
     layout: &Layout,
@@ -475,8 +471,6 @@ fn missing(area: &str) -> Result<usize> {
     Ok(count)
 }
 
-/// What going on without some disks means for the folder that is moving: the
-/// disks it would lose, and whether its files are certain to survive that.
 pub(super) fn without(
     s: &Store,
     pool: &str,
@@ -561,8 +555,6 @@ impl Found {
     }
 }
 
-/// Reads the old and the new disks of a folder. While its files move, any of
-/// its chunks may have the old or the new layout.
 fn look(pool: &str, layout: &Layout, job: &DeviceChangeJob) -> Result<Found> {
     let area = area_of(layout, job)?;
     let mut seen = BTreeMap::new();
@@ -821,8 +813,6 @@ impl Found {
     }
 }
 
-/// Opens a folder in the middle of a move. Nobody may edit it, but the move
-/// itself has to write.
 pub(super) fn open(
     pool: &str,
     layout: &Layout,
@@ -994,8 +984,6 @@ fn full(e: &crate::operation::Refusal) -> bool {
     e.1.contains("No space left")
 }
 
-/// Runs one step of the move after everyone else's disk access, and stops it
-/// when the service stops.
 fn step(args: &[&str], cancel: &[&str]) -> Result<()> {
     let (done, finished) = mpsc::channel::<()>();
     let result = std::thread::scope(|scope| {
@@ -1139,8 +1127,7 @@ fn carry(mount: &IntentMount, layout: &Layout, job: &DeviceChangeJob) -> Result<
     super::failpoint("device-change-before-commit")
 }
 
-/// Whether no disk of an open folder has failed to read or write. Btrfs calls
-/// a move done when one of two copies was written.
+// Btrfs reports move done when one of two copies succeeded.
 pub(super) fn sound(dir: &str) -> bool {
     command("btrfs", &["device", "stats", "-c", dir]).is_ok()
 }

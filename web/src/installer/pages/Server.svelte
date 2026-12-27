@@ -26,7 +26,6 @@
   const about = (...keys: string[]) => (problem && keys.includes(problem.key) ? text(problem) : undefined);
   const name = $derived(draft.hostname.trim().toLowerCase());
 
-  // People know their address, not the length of its network.
   function complete() {
     address = address.trim();
     if (/^\d+(\.\d+){3}$/.test(address)) address += `/${installer.state?.networkLength ?? 24}`;
@@ -40,7 +39,6 @@
     problem = (await installer.tell("draft", draft)) ?? (await installer.tell("check"));
     if (!problem) await installer.go("review");
   }
-  // One message covers a wrong address, router or name server.
   const wrong = $derived(about("problem-address"));
   const value = $derived(problem?.args.find(([name]) => name === "value")?.[1]);
 </script>

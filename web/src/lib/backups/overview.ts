@@ -21,24 +21,17 @@ import {
 
 const HOUR = 3600;
 const DAY = 24 * HOUR;
-/** A nightly backup may start late or take long. */
 const NIGHT = 36 * HOUR;
-/** The scheduler makes a snapshot of each kind per hour, day, week and month. */
 const SNAPSHOT_GRACE = [["hourly", 2 * HOUR], ["daily", 2 * DAY], ["weekly", 9 * DAY], ["monthly", 33 * DAY]] as const;
 
-/** A disk or pool a backup can go to, while it is connected. */
 export type LocalPlace = { path: string; name: string; disk: boolean; total: number; free: number };
 export type Place = {
   dest: CloudStatus;
-  /** Set for a disk or pool of this server. */
   local: { disk: boolean; name: string } | null;
-  /** The disk or pool, if it is there. */
   space: LocalPlace | null;
   gone: boolean;
   running: boolean;
-  /** Runs now, or as soon as nothing else does. */
   trying: boolean;
-  /** What went wrong the last time, if anything did. */
   error: string;
   authError: boolean;
   last: number | null;
@@ -51,7 +44,6 @@ export type Item = {
   bytes: number | null;
   state: ItemState;
   at: number | null;
-  /** Without the whole disks a virtual machine has. */
   partly: boolean;
 };
 export type Verdict =
@@ -69,7 +61,6 @@ export function places(status: CloudStatus | null, connected: LocalPlace[] | nul
     const [, area, name] = dest.plan!.endpoint.match(/^\/srv\/(enzimos-mounts|pools)\/([^/]+)/) ?? [];
     const space = connected?.find((p) => dest.plan!.endpoint.startsWith(`${p.path}/`)) ?? null;
     const { job, history } = dest;
-    // Looking into a backup or restoring from it says nothing about the backup.
     const own = !!job?.done && ["backup", "check", "update-credentials"].includes(job.action ?? "");
     const failed = own && job!.error !== "Cancelled" ? job!.error : undefined;
     const error = failed || (history?.[0]?.result === "failed" ? (history[0].error ?? "") : "");
@@ -87,10 +78,8 @@ export function places(status: CloudStatus | null, connected: LocalPlace[] | nul
   });
 }
 
-/** When a place last got something, or null. */
 function savedAt(dest: CloudStatus, id: string): number | null {
   if (dest.saved && Object.keys(dest.saved).length) return dest.saved[id] ?? null;
-  // Backups from before the server noted it for each source.
   const run = dest.history?.find((h) => h.result === "success" || (h.result === "partial" && !h.missed?.some((m) => m.id === id)));
   return run?.endedAt ?? (dest.history?.length ? null : (dest.last ?? null));
 }
@@ -98,7 +87,6 @@ function savedAt(dest: CloudStatus, id: string): number | null {
 const group = (id: string): Item["group"] =>
   id === "config" ? "server" : id.startsWith("vm:") ? "vms" : /^(app|custom):/.test(id) ? "apps" : "folders";
 
-/** Everything on the server, saved or not. What can't be read now is still listed. */
 export function items(all: Place[], sources: Source[], nowSec: number): Item[] {
   const plans = all.map((p) => p.dest);
   const names = new Map(sources.map((s) => [s.id, sourceName(s)]));
@@ -152,12 +140,10 @@ export function verdict(all: Place[], list: Item[], nowSec: number): Verdict {
   if (waiting.length) return { kind: "waiting", names: waiting };
   if (all.every((p) => p.local && !p.local.disk)) return { kind: "same" };
   if (!nightly) return { kind: "manual" };
-  // What was left out and can't be seen now is not in the list.
   const unseen = all.some((p) => p.dest.plan!.policy.except?.some((id) => !list.some((i) => i.id === id)));
   return { kind: "ok", all: chosen.length === list.length && !unseen && !chosen.some((i) => i.partly || i.state === "locked") };
 }
 
-/** A plan with some things added and others left out. */
 export function changed(policy: CloudPolicy, add: string[], drop: string[], sources: Source[]): CloudPolicy {
   const picked = pickedSources(policy, sources).filter((id) => !drop.includes(id) && !add.includes(id));
   return withPicked(policy, [...picked, ...add], sources);
@@ -177,7 +163,6 @@ export type SnapshotState = {
   often: (typeof SNAPSHOT_GRACE)[number][0] | null;
 };
 
-/** Earlier versions on the same disks. */
 export function snapshotState(storage: StorageOverview | null, snapshots: Record<string, SnapshotWithSize[]>, smart: SmartFolderSnapshots[], nowSec: number): SnapshotState {
   const folders = [
     ...snapshotFolders(storage).map((d) => ({ policy: d.snapshotPolicy, taken: (snapshots[d.name] ?? []).filter((s) => s.automatic) })),

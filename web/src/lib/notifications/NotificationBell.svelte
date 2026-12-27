@@ -25,7 +25,6 @@
     client?: NotificationsClient;
     onnavigate?: (page: string) => void;
     initialOpen?: boolean;
-    /** Increment to trigger a summary/list refresh (e.g. from SSE or Notifications page). */
     refreshSignal?: number;
     onchanged?: () => void;
   } = $props();
@@ -51,7 +50,6 @@
       unread = s.unread;
       pinnedCount = s.pinned;
     } catch {
-      // Keep last known counts if temporarily unreachable.
     }
   }
 

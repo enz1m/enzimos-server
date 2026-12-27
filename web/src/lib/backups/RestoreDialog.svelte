@@ -71,10 +71,8 @@
     replication: ReplicationInventory | null;
     peers: Peer[];
     browseInFiles?: (share: string, snapshot: FileSnapshot) => void;
-    /** Whole folders, apps and virtual machines come back in a list of their own. */
     onwhole?: () => void;
     onchanged?: () => void;
-    /** Optional fixture entries for Demo/screenshot mode. */
     demoCloudEntries?: CloudEntry[];
     demoLocalEntries?: FileEntry[];
   } = $props();
@@ -259,7 +257,6 @@
 
   const keptFor = $derived(snapshots.find((s) => s.id === cloudSnapId)?.kept ?? []);
 
-  /** Off-site calls all go to the chosen destination. */
   const cloudCall = (action: string, params: object = {}) =>
     api.cloudBackup<CloudStatus>(action, { ...params, destinationId: cloudFrom });
 
@@ -714,7 +711,6 @@
     {#if error}<p class="alert" role="alert">{error}</p>{/if}
     {#if notice}<p class="notice" role="status">{notice}</p>{/if}
 
-    <!-- TAB 1: LOCAL SNAPSHOTS -->
     {#if tab === "snapshots"}
       {#if localRestoreJob}
         <div class="job-progress" role="status">
@@ -817,7 +813,6 @@
         </div>
       {/if}
 
-    <!-- TAB 2: CLOUD BACKUP (FILE + FOLDER RESTORE) -->
     {:else if tab === "cloud"}
       {#if !cloud}
         <p class="empty">{t("backups-restore-no-place")}</p>
@@ -936,7 +931,6 @@
         {/if}
       {/if}
 
-    <!-- TAB 3: APP VAULT -->
     {:else if tab === "apps"}
       {#if foreignLoading}
         <p class="empty">{t("loading")}</p>

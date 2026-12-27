@@ -42,7 +42,6 @@ export type InboxNotification = {
   body: string;
   source?: NotificationSource | null;
   action?: NotificationAction | null;
-  /** The disk an active notice reports missing. */
   missing_disk?: string | null;
   created_at: string;
   updated_at: string;
@@ -144,7 +143,6 @@ export function groupByCategory(items: readonly InboxNotification[]): CategoryGr
   });
 }
 
-/** Maps an in-app notification route (e.g. `/storage/pools/tank`) to a dashboard page id. */
 export function routeToPage(route: string): string {
   const clean = route.replace(/^\/+/, "").split("?")[0].split("#")[0];
   if (!clean) return "overview";

@@ -33,8 +33,4 @@ hostUse?: string,
 /**
  * VMs persistently configured to use it.
  */
-usedBy: Array<string>, 
-/**
- * Running VM that currently has this device attached (live or persistent).
- */
-liveVm?: string, };
+usedBy: Array<string>, liveVm?: string, };

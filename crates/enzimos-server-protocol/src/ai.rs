@@ -14,7 +14,6 @@ macro_rules! api_type {
 }
 
 api_type! {
-/// Detected CPU and system memory summary.
 pub struct AiCpuInfo {
     pub model: String,
     pub physical_cores: u32,
@@ -57,7 +56,6 @@ pub struct AiGpuDevice {
 }
 
 api_type! {
-/// One detected Neural Processing Unit.
 pub struct AiNpuDevice {
     pub vendor: String,
     pub name: String,
@@ -68,7 +66,6 @@ pub struct AiNpuDevice {
 }
 
 api_type! {
-/// Availability of one inference runtime backend.
 pub struct AiRuntimeStatus {
     pub id: String,
     pub installed: bool,
@@ -78,7 +75,6 @@ pub struct AiRuntimeStatus {
 }
 
 api_type! {
-/// Complete detected AI hardware inventory.
 pub struct AiHardware {
     pub cpu: AiCpuInfo,
     pub gpus: Vec<AiGpuDevice>,
@@ -91,7 +87,6 @@ pub struct AiHardware {
 }
 
 api_type! {
-/// Automatic or overridden backend selection for a model or workload.
 pub struct AiBackendDecision {
     pub backend: String,
     pub unit_label: String,
@@ -108,7 +103,6 @@ pub struct AiBackendDecision {
 }
 
 api_type! {
-/// Active model download progress.
 pub struct AiDownloadProgress {
     #[ts(type = "number")]
     pub downloaded_bytes: u64,
@@ -133,7 +127,6 @@ pub struct AiModelEntry {
     /// `catalogue` or `custom`.
     pub source: String,
     pub installed: bool,
-    /// Set up on this server, but its file is gone.
     pub missing: bool,
     pub is_default: bool,
     pub license: String,
@@ -156,7 +149,6 @@ pub struct AiModelEntry {
 }
 
 api_type! {
-/// Which hardware unit runs each workload.
 pub struct AiUnitAssignment {
     /// `chat`, `transcription`, or `embeddings`.
     pub workload: String,
@@ -230,7 +222,6 @@ pub struct AiLanKeyCreated {
 }
 
 api_type! {
-/// One recorded benchmark run.
 pub struct AiBenchmarkResult {
     pub model: String,
     pub backend: String,
@@ -303,7 +294,6 @@ pub struct AiSettingsUpdate {
 }
 
 api_type! {
-/// Per-model backend override pair.
 pub struct AiModelBackendOverride {
     pub model_id: String,
     /// `auto`, `cuda`, `rocm`, `sycl`, `vulkan`, or `cpu`.

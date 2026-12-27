@@ -4,7 +4,6 @@ import { t } from "../i18n";
 
 type Tone = "neutral" | "accent" | "success" | "warning" | "error";
 
-/** A short label and badge tone for what a disk holds. */
 export function roleLabel(role: DiskRole): { label: string; tone: Tone } {
   switch (role.kind) {
     case "empty":
@@ -43,14 +42,12 @@ export function roleLabel(role: DiskRole): { label: string; tone: Tone } {
 }
 
 const HEALTH_TONES = { good: "success", attention: "warning", failing: "error", unknown: "neutral" } as const;
-/** How a disk is, for its badge. */
 export function diskState(disk: StorageDisk): { label: string; tone: Tone } {
   return disk.silent
     ? { label: t("disk-silent"), tone: "error" }
     : { label: t(`health-${disk.disk.health}`), tone: HEALTH_TONES[disk.disk.health] };
 }
 
-/** A sentence about what the server will do with the disk. */
 export function roleNote(role: DiskRole): string {
   switch (role.kind) {
     case "zfsMember":

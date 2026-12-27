@@ -29,11 +29,8 @@
     loadDevices?: () => Promise<DeviceList>;
     saveUps?: typeof api.setUps;
     server?: string;
-    /** Opens the UPS dialog at once (demo). */
     preview?: boolean;
-    /** Shows the per-drive list at once (demo). */
     drives?: boolean;
-    /** Shows the UPS row and dialog inside this section. */
     showUps?: boolean;
     onPowerLoaded?: (power: PowerOverview) => void;
   } = $props();
@@ -63,7 +60,6 @@
       error = describe(e);
     }
   });
-  // The UPS's state follows the server's own checks.
   $effect(() => {
     if (!showUps) return;
     return pollVisible(refreshUps, 10_000);

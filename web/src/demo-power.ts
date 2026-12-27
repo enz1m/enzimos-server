@@ -1,4 +1,3 @@
-// The UPS, power settings and a settings backup for the demo screens.
 import type { PowerOverview, RestoreReport, RestoreSummary, UpsOverview } from "./lib/api/client";
 import { devices } from "./demo-devices";
 
@@ -36,7 +35,7 @@ export const power: PowerOverview = {
 };
 
 export const restoreSummary: RestoreSummary = {
-  server: "tower",
+  server: "demo1",
   createdAt: now - 3 * 86400,
   accounts: [{ name: "anna", role: "admin" }, { name: "ben", role: "member" }, { name: "cara", role: "member" }],
   pools: ["tank", "cold"],

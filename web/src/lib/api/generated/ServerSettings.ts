@@ -12,8 +12,4 @@ timeZone: string,
 /**
  * Every zone the server can use.
  */
-timeZones: Array<string>, 
-/**
- * How the server booted.
- */
-bootSecurity: BootSecurity, };
+timeZones: Array<string>, bootSecurity: BootSecurity, };

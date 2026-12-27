@@ -36,37 +36,25 @@
     open?: boolean;
     guard?:string;
     title: string;
-    /** The title while the plan is reviewed, such as "Erase 2 disks and create “fast”?". */
     reviewTitle?: string;
-    /** The label of the button that runs the reviewed plan. */
     confirm: string;
     destructive?: boolean;
     size?: "sm" | "md" | "lg";
-    /** Picks the layout together with `facts`, see Dialog. */
     icon?: string;
-    /** Stands where the icon would, such as an app's tile. */
     mark?: Snippet<[size: number]>;
-    /** What the change is about, for a change with many details. A form then shows its steps too. */
     facts?: { label: string; value: string }[];
-    /** The confirm label for a particular plan, such as "Allow and update". */
     confirmFor?: (op: Operation) => string | undefined;
-    /** The toast shown when it worked. */
     done: string;
-    /** Without a form, the dialog plans as soon as it opens. */
     form?: Snippet;
-    /** The change to plan, or null while the form is incomplete. */
     request: () => Request | null;
     /** Finishes the change when that needs the server; `request` then only says that the form is complete. */
     prepare?: () => Promise<Request>;
     ondone?: (op: Operation) => void;
     /** How to name a dataset whose pool has only an internal name. */
     datasetName?: (dataset: string) => string;
-    /** Close the dialog and continue in the background once one of these steps starts. */
     backgroundOnSteps?: string[];
     backgroundNotice?: string;
-    /** What to say when the server finds everything as asked already, if not the usual sentence. */
     nothingToChange?: string;
-    /** Stands above the plan. */
     warning?: string;
   } = $props();
 
@@ -97,7 +85,6 @@
     (content?.querySelector<HTMLElement>("[data-autofocus]") ?? content?.querySelector<HTMLElement>("input, select, textarea, button"))?.focus();
   }
   const busy = $derived(stage.kind === "planning" || stage.kind === "running");
-  // A destructive confirmation starts on the safe button.
   $effect(() => {
     if (stage.kind === "review") backButton?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
   });
@@ -168,7 +155,6 @@
     stage = { kind: "running", step: "" };
     try {
       const result = await follow(op).catch((e) => {
-        // The records of changes go back too, so a roll back is unknown after it.
         if (op.operation === "system-rollback" && wasLost && e instanceof ApiFailure && e.code === "not-found") return { ...op, state: "completed" as const };
         throw e;
       });

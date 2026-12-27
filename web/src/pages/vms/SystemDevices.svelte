@@ -70,11 +70,9 @@
   }
   const online = $derived(host?.cpus.filter((c) => c.online) ?? []);
 
-  // Binding the GPU that shows the server's own screen needs a confirmation.
   let screenAsk = $state<string | null>(null);
   let screenOpen = $state(false);
   const showsScreen = (address: string) => !!host?.pci.find((d) => d.address === address && d.kind === "gpu" && d.hostUse?.includes("screen"));
-  // The server hands drives over when the VM starts, after checking their serial number.
   const isDrive = (address: string) => host?.pci.find((d) => d.address === address)?.kind === "storage";
   const ownChip = $derived((host?.pci ?? []).some((d) => d.bootVga && builtInGraphics(d)));
   const screenBound = $derived(draft.vfio.some(showsScreen));
@@ -90,7 +88,6 @@
   }
   function toggleCpu(id: number) {
     const next = draft.isolatedCpus.includes(id) ? draft.isolatedCpus.filter((c) => c !== id) : [...draft.isolatedCpus, id].sort((a, b) => a - b);
-    // The server keeps at least one CPU for itself.
     if (next.length < online.length) draft.isolatedCpus = next;
   }
   const blocked = (address: string) =>

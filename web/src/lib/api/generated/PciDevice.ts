@@ -7,11 +7,7 @@ export type PciDevice = { address: string, vendorId: string, deviceId: string, v
  * The way to its slot through the PCI bridges, `pci0000:00/1b.4/00.0`:
  * bus numbers, which can change when a card is added, are left out.
  */
-path: string, 
-/**
- * An NVMe drive's serial number, while the server's driver has it.
- */
-serial: string, 
+path: string, serial: string, 
 /**
  * The kernel driver bound now; `vfio-pci` while a VM uses it.
  */

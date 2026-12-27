@@ -3,11 +3,7 @@
 /**
  * A server share the guest can mount (virtiofs).
  */
-export type VmSharedFolder = { 
-/**
- * The share's name on the server.
- */
-share: string, 
+export type VmSharedFolder = { share: string, 
 /**
  * What the guest mounts: `mount -t virtiofs TAG /mnt`.
  */

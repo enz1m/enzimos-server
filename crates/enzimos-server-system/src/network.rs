@@ -1,11 +1,5 @@
-//! The server's network through NetworkManager: interfaces and their
-//! addresses, bonds, VLANs and the LAN bridge VMs and apps can share.
-//!
-//! Every change that could cut the dashboard off runs inside a NetworkManager
-//! checkpoint covering all devices. The dashboard confirms the change from
-//! wherever it reaches the server afterwards; until then the old setup comes
-//! back by itself when the checkpoint's time runs out, and connections the
-//! change added are deleted. One change waits for confirmation at a time.
+//! The server's network through NetworkManager: interfaces and their addresses, bonds, VLANs and
+//! the LAN bridge VMs and apps can share.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -25,9 +19,7 @@ use crate::storage::{param_str, run, try_run};
 
 /// The bridge on the home network that VMs and apps can share.
 pub const LAN_BRIDGE: &str = "enzimos-lan";
-/// How long a change waits for the dashboard before it is undone.
 pub const REVERT_SECONDS: u32 = 120;
-/// The longest a change takes to make (connections coming up).
 const APPLY_SECONDS: u32 = 300;
 const PREFIX: &str = "enzimOS Server";
 /// In a bond's saved originals: the member that carried the address.
@@ -39,7 +31,6 @@ fn bad(what: impl Into<String>) -> Refusal {
     Refusal("request-invalid", what.into())
 }
 
-/// Undoes nmcli's terse escaping (`\:` and `\\`).
 fn unescape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut chars = value.chars();
@@ -110,9 +101,7 @@ fn list(r: &Record, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Interfaces that come and go with apps and VMs, or aren't networks people
-/// manage here.
-/// Interfaces that come and go with apps and VMs, by name.
+/// Interfaces that come and go with apps and VMs, or aren't networks people manage here.
 pub fn hidden_name(name: &str) -> bool {
     name == "lo"
         || [
@@ -127,7 +116,6 @@ fn hidden(name: &str, kind: &str) -> bool {
         || !["ethernet", "bond", "bridge", "vlan", "wifi", "wireguard"].contains(&kind)
 }
 
-/// The settings of one connection profile.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
@@ -170,7 +158,6 @@ fn load_profile(uuid: &str) -> Option<Profile> {
     parse_records(&text, "connection.id").first().map(profile)
 }
 
-/// An interface as the dashboard shows it.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Interface {
@@ -186,7 +173,6 @@ pub struct Interface {
     pub gateway4: String,
     pub gateway6: String,
     pub dns: Vec<String>,
-    /// The bond or bridge it is a port of.
     pub port_of: String,
     pub ports: Vec<String>,
     pub vlan: Option<Value>,
@@ -229,7 +215,6 @@ fn active_connections() -> BTreeMap<String, String> {
     .collect()
 }
 
-/// Every interface people manage here, with its profile.
 pub fn interfaces() -> Vec<Interface> {
     let text = try_run("nmcli", &["-t", "-m", "multiline", "device", "show"]).unwrap_or_default();
     let primary = default_route_device();
@@ -341,8 +326,6 @@ pub fn bridges(all: &[Interface]) -> Vec<Value> {
         .collect()
 }
 
-// ---- Checking requests ----
-
 fn valid_cidr(s: &str, v6: bool) -> bool {
     let Some((ip, prefix)) = s.split_once('/') else {
         return false;
@@ -358,7 +341,6 @@ fn valid_ip(s: &str, v6: bool) -> bool {
     s.parse::<IpAddr>().is_ok_and(|ip| ip.is_ipv6() == v6)
 }
 
-/// Whether `gateway` is inside `cidr` (IPv4).
 pub fn same_network(cidr: &str, gateway: &str) -> bool {
     let (Some((ip, prefix)), Ok(gw)) =
         (cidr.split_once('/'), gateway.parse::<std::net::Ipv4Addr>())
@@ -465,7 +447,6 @@ fn mtu(params: &Value) -> Result<Option<u32>, Refusal> {
     }
 }
 
-/// The profile's IP settings, to move onto a bond or bridge as they are.
 pub fn carry_ip(p: &Profile) -> Vec<String> {
     let v4 = if p.ipv4_method == "manual" {
         "manual"
@@ -535,8 +516,6 @@ fn find<'a>(all: &'a [Interface], name: &str) -> Result<&'a Interface, Refusal> 
         .ok_or_else(|| Refusal("not-found", format!("no interface {name}")))
 }
 
-// ---- Pending changes ----
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pending {
@@ -553,7 +532,6 @@ pub struct Pending {
 
 static LOCK: Mutex<()> = Mutex::const_new(());
 
-/// Executed before NetworkManager is allowed to activate persisted profiles.
 pub fn recover_boot() -> Result<(), Refusal> {
     if let Some(p) = pending()? {
         journal::restore_files(&p)?;
@@ -722,7 +700,6 @@ fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| (*x).to_owned()).collect()
 }
 
-/// The plan of a change, checked against the interfaces now.
 pub fn plan_change(params: &Value) -> Result<Value, Refusal> {
     if let Some(p) = pending()? {
         return Err(Refusal(
@@ -1186,9 +1163,8 @@ pub async fn maintain_bridge() -> Result<(), Refusal> {
     Ok(())
 }
 
-/// `network-change`: `{change: address | bond | vlan | lan-bridge | remove, …}`.
-/// Runs inside a checkpoint the dashboard must confirm within
-/// [`REVERT_SECONDS`].
+/// `network-change`: `{change: address | bond | vlan | lan-bridge | remove, …}`. Runs inside a
+/// checkpoint the dashboard must confirm within [`REVERT_SECONDS`].
 pub struct Change;
 
 impl Provider for Change {
@@ -1264,7 +1240,6 @@ async fn checkpoint_adjust(path: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// A short account of a change, for the dashboard and the logs.
 pub fn describe(plan: &Value) -> String {
     let t = |k: &str| plan[k].as_str().unwrap_or("").to_owned();
     match plan["change"].as_str().unwrap_or("") {
@@ -1309,8 +1284,7 @@ impl Query for BridgesQuery {
     }
 }
 
-/// A host name: one lower-case label of letters, digits and hyphens, as
-/// the installer accepts.
+/// A host name: one lower-case label of letters, digits and hyphens, as the installer accepts.
 pub fn valid_hostname(name: &str) -> bool {
     (1..=63).contains(&name.len())
         && !name.starts_with('-')
@@ -1398,16 +1372,13 @@ mod tests {
     fn ip_settings_are_checked() {
         let fixed = |a: &str, g: &str| json!({"ipv4": {"method": "manual", "address": a, "gateway": g, "dns": ["1.1.1.1"]}, "ipv6": {"method": "off"}});
         let args = ip_args(&fixed("192.168.1.20/24", "192.168.1.1")).unwrap();
-        let pairs: BTreeMap<&str, &str> = args
-            .chunks(2)
-            .map(|c| (c[0].as_str(), c[1].as_str()))
-            .collect();
+        let pairs: BTreeMap<&str, &str> = args.chunks(2).map(|c| (c[0].as_str(), c[1].as_str())).collect();
         assert_eq!(pairs["ipv4.method"], "manual");
         assert_eq!(pairs["ipv4.addresses"], "192.168.1.20/24");
         assert_eq!(pairs["ipv4.ignore-auto-dns"], "yes");
         assert_eq!(pairs["ipv6.method"], "disabled");
         assert!(ip_args(&fixed("192.168.1.20", "192.168.1.1")).is_err());
-        assert!(ip_args(&fixed("192.168.1.20/24", "192.168.2.1")).is_err());
+        assert!(ip_args(&fixed("192.0.2.20/24", "198.51.100.1")).is_err());
         assert!(ip_args(&fixed("192.168.1.20/24", "192.168.1.20")).is_err());
         assert!(ip_args(&json!({"ipv4": {"method": "auto", "dns": ["nope"]}})).is_err());
         assert!(ip_args(&json!({"ipv6": {"method": "manual", "address": "fd00::20/64"}})).is_ok());

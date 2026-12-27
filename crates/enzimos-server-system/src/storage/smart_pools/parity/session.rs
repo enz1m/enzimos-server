@@ -49,15 +49,11 @@ struct Switch {
     generation: u64,
 }
 
-/// Why saving needs a full check first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(in super::super) enum Pause {
-    /// The server stopped without closing the set.
     UncleanStop,
-    /// A check started and did not finish.
     CheckInterrupted,
-    /// A problem showed up while the set was in use.
     Fault,
     /// A check is running now. Never stored.
     Checking,
@@ -571,9 +567,7 @@ impl State {
         self.apart.is_some_and(|since| since.elapsed() < APART)
     }
 
-    /// People save to the set while it is checked. md counts nothing during
-    /// ordinary saves, but every one during a check, one disk after the
-    /// other. Its counters prove nothing until the check is over.
+    // During an online check md increments counters per disk on every write, so counters prove nothing until it finishes.
     fn in_use(&self) -> bool {
         self.checking && self.admitted.is_some()
     }
@@ -775,10 +769,7 @@ impl State {
         self.withdraw(pool, set, saved)
     }
 
-    /// Why saving ends for more than a lost SSD of the cache. That one says
-    /// nothing about the disks of the set, whatever noticed it first and
-    /// however far the home is closed already. Everything asked here has to be
-    /// answered, or it counts as a fault.
+    // Returns a reason if the stop was caused by anything beyond a lost cache SSD (unanswered checks count as faults).
     fn beyond_the_cache(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> Option<String> {
         let checked: Result<()> = (|| {
             require(self.admitted(j, pool, set), "no proof")?;
@@ -791,7 +782,6 @@ impl State {
         checked.err().map(|e| e.1)
     }
 
-    /// Every disk of the set is there, and nothing is known to be wrong.
     fn sound(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
         require(!lost_member(pool, set), "a disk of the set is gone")?;
         self.healthy(pool, set)?;
@@ -816,9 +806,7 @@ impl State {
         Ok(())
     }
 
-    /// Whether saving ends only because the records of the pool could not be
-    /// verified, which another disk can cause. One check a day may then start
-    /// by itself, because it can take hours.
+    // Allows at most one automatic daily recheck when saving ended only due to pool-record verification failure.
     fn may_check_again(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> bool {
         let checked: Result<()> = (|| {
             require(!self.running && !self.checking, "a check is running")?;
@@ -1016,7 +1004,6 @@ impl State {
     }
 }
 
-/// Whether a member of this set disappeared or dropped out of its array.
 pub(super) fn lost_member(pool: &str, set: &ParitySet) -> bool {
     set.groups().any(|(tier, members)| {
         let gone = members.iter().filter(|m| !m.absent.0).any(|m| {
@@ -1172,7 +1159,6 @@ fn still_on_it(pool: &str, set: &ParitySet, member: &str) -> bool {
     })
 }
 
-/// Whether md uses every member and found nothing wrong.
 fn whole(pool: &str, set: &ParitySet) -> bool {
     faulty(pool, set).is_some_and(|found| found.is_empty())
         && others_in_sync(pool, set, "")
@@ -1329,10 +1315,7 @@ pub(in super::super) fn record_loss(
 }
 
 impl State {
-    /// Gives a closed set the protection it needs for the disks it has now, and
-    /// carries its proof over that and over the loss of a member. Only the
-    /// record that says so allows to go on after an interruption, because the
-    /// arrays have no protection in between.
+    // Switches protection offline and carries proof across the unprotected window via a durable switch record.
     fn fit(
         &mut self,
         j: &Journal,
@@ -1475,7 +1458,6 @@ pub(in super::super) fn paused(pool: &str, id: &str) -> Option<Pause> {
     }
 }
 
-/// Whether a change of the pool other than the check of this set goes on.
 pub(in super::super) fn changing(pool: &str, id: &str) -> bool {
     super::super::pool_held(pool) && !home(pool, id).lock().is_ok_and(|s| s.running)
 }
@@ -1524,8 +1506,6 @@ fn take_behind(pool: &str, home: &str) -> Vec<String> {
 
 static STOPPED_TOGETHER: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
 
-/// The last try to open this set found that it lost too many disks at once,
-/// and that all of them are back.
 pub(super) fn note_stopped_together(pool: &str, home: &str) {
     let mut sets = STOPPED_TOGETHER.lock().unwrap_or_else(|e| e.into_inner());
     sets.insert((pool.to_owned(), home.to_owned()));
@@ -1870,7 +1850,6 @@ pub(in super::super) fn change_in_use(
     change()
 }
 
-/// Whether the set was open for saving all through its check.
 pub(in super::super) fn require_in_use(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
     let h = home(pool, &set.home_id);
     let s = h.lock().map_err(unavailable)?;
@@ -1936,17 +1915,13 @@ fn stop_leftover(pool: &str, set: &ParitySet) -> Result<()> {
 /// reading of the counters. Samba gives up after 15 seconds.
 const PAUSE: Duration = Duration::from_secs(6);
 
-/// Why the end of a check has to be tried again.
 enum Unsettled {
     Busy(crate::operation::Refusal),
     /// The counters differ although nothing is being written.
     Differs(crate::operation::Refusal),
 }
 
-/// Ends the check of a set in use. Its counters say something again once md
-/// has written them to every disk, so edits wait for that moment. When it
-/// doesn't come in time, edits go on and it is tried again later. Only a fault
-/// ends the saving.
+// Pauses edits briefly so md flushes final counters; if it times out, edits resume and settling retries later.
 pub(in super::super) fn settle(mount: &IntentMount, pool: &str, set: &ParitySet) -> Result<()> {
     let h = home(pool, &set.home_id);
     let mut rest = 2;
@@ -2217,7 +2192,6 @@ fn check_twice(pool: &str, set: &ParitySet, cache: Option<&Cache>) -> Result<Scr
     Ok(proof)
 }
 
-/// Why a check ends without a result of its own.
 pub(in super::super) const INTERRUPTED: &str = "The check was interrupted. Start it again.";
 
 fn unchanged(s: &State, j: &Journal, pool: &str, set: &ParitySet, generation: u64) -> Result<()> {
@@ -2312,9 +2286,6 @@ pub(in super::super) fn finish<T>(
     result
 }
 
-/// Ends saving after a problem below this home. `fault` if a disk or the file
-/// system reported it, otherwise the state of a parity set tells. Clients don't
-/// wait for the disks, so a fault of any home is kept for the owner.
 pub(in super::super) fn fault_by_fs(
     j: &Journal,
     pool: &str,
@@ -2564,9 +2535,7 @@ pub(in super::super) fn watch(j: Option<&Journal>) -> Result<()> {
     result
 }
 
-/// Closes every home with a proof that nothing wrote to it afterwards, so that
-/// the next start needs no check. An error means that nothing was closed yet
-/// and trying again may help. The last try closes what it can.
+// Closes every home with a clean-stop proof so the next start skips the full check.
 pub(in super::super) fn shutdown(
     mount: IntentMount,
     pools: &BTreeSet<String>,
@@ -2650,8 +2619,7 @@ pub(in super::super) fn seal_healthy(j: &Journal, pool: &str, set: &ParitySet) -
     Err(failed)
 }
 
-/// Enroll a newly added tier (or drop an evacuated tier) in the active parity session
-/// at cutover BEFORE reopening SMB writers so the first SMB write after growth never freezes.
+// Enroll/drop tiers in the active session before reopening SMB writers so post-growth writes do not freeze.
 pub(in super::super) fn sync_tiers(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
     let h = home(pool, &set.home_id);
     let mut s = h.lock().map_err(unavailable)?;

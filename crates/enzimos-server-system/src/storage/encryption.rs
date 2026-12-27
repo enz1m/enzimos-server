@@ -1,12 +1,4 @@
-//! Encrypted data pool primitives:
-//! - Portable, authenticated v1 ZFS recovery envelope (`argon2id-v19` RFC 9106 §4
-//!   64 MiB profile + `ChaCha20-Poly1305` with canonical decimal AAD).
-//! - 8×8 modhex recovery key generation & canonical normalization (matching
-//!   `enzimos-server-installer`'s `systemd-cryptenroll --recovery-key` format).
-//! - Session-bound volatile pre-commit secret store (`ZeroizeOnDrop`, 10-min TTL,
-//!   immediate purge on session invalidation, never written to `operation.rs`).
-//! - Fail-closed swap/core-dump guard (`MemorySwapMax=0`, `PR_SET_DUMPABLE=0`).
-//! - Binary-safe 32-byte raw ZFS pipe runner (handles `0x00` and `0x0a`).
+//! Encrypted pool primitives: ZFS v1 recovery envelopes, 8×8 modhex keys, volatile secret store, and swap/core guards.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -27,14 +19,9 @@ use zeroize::Zeroize;
 
 use crate::operation::Refusal;
 
-/// ZFS user property storing the active portable recovery envelope on the
-/// encryption root dataset.
 pub const ZFS_ENVELOPE_PROP: &str = "dev.enzim.server:recovery-envelope-v1";
-/// ZFS user property staging the next-generation envelope during two-phase
-/// rotation before `zfs change-key` or recovery-key retirement.
+/// Holds the next envelope before `zfs change-key` or the retirement of a recovery key.
 pub const ZFS_PENDING_ENVELOPE_PROP: &str = "dev.enzim.server:recovery-envelope-pending-v1";
-/// Root-only directory holding host-local pool key state (TPM2 blobs, local
-/// passphrase slots, and local mirrors of on-pool recovery envelopes).
 pub const POOL_KEYS_DIR: &str = "/var/lib/enzimos-server-system/pool-keys";
 /// Server PCR 11 signing public key (same authority as the encrypted root disk).
 pub const PCR_PUBLIC_KEY: &str = "/etc/enzimos-server/secure-boot/pcr-public.pem";
@@ -78,13 +65,8 @@ impl Drop for KdfPermit {
     }
 }
 
-/// Dedicated page-aligned secret byte buffer locked in physical RAM via
-/// `mmap` + `mlock(2)` + `MADV_DONTDUMP`, zeroized and released (`munlock` +
-/// `munmap`) on drop.
-///
-/// Each buffer owns its own whole page(s) so dropping a short-lived secret can
-/// never unlock a co-located live secret on a shared heap page. Fails closed
-/// with `Refusal("memory-lock-failed", ...)` if `mmap` or `mlock` fails.
+/// Page-aligned secret buffer (`mmap` + `mlock` + `MADV_DONTDUMP`), zeroized on drop.
+/// Owns whole pages so dropping one secret never unlocks a co-located secret; fails closed on lock error.
 pub struct LockedBytes(crate::LockedPageAlloc);
 
 impl LockedBytes {
@@ -196,8 +178,7 @@ impl Deref for LockedString {
     }
 }
 
-/// Generates a 256-bit recovery key formatted as eight 8-character modhex groups
-/// (`xxxxxxxx-xxxxxxxx-...`), matching `systemd-cryptenroll --recovery-key`.
+/// Generates a 256-bit 8×8 modhex recovery key matching `systemd-cryptenroll --recovery-key`.
 pub fn generate_recovery_key() -> Result<LockedString, Refusal> {
     let mut raw = LockedKey32::zeroed()?;
     getrandom::fill(raw.as_mut_slice())
@@ -253,9 +234,7 @@ pub fn normalize_recovery_key(input: &str) -> Result<LockedString, Refusal> {
     Ok(LockedString(buf))
 }
 
-/// Normalizes a modhex recovery key when `input` has recovery-key syntax,
-/// returning `Ok(None)` ONLY on `invalid-recovery-key` and propagating memory
-/// lock or internal errors (`memory-lock-failed`) instead of masking them.
+/// Returns `Ok(None)` only on invalid syntax; propagates memory-lock and internal errors.
 pub fn try_normalize_recovery_key(input: &str) -> Result<Option<LockedString>, Refusal> {
     match normalize_recovery_key(input) {
         Ok(norm) => Ok(Some(norm)),
@@ -282,8 +261,6 @@ pub fn format_recovery_key(normalized: &str) -> Result<LockedString, Refusal> {
     Ok(LockedString(buf))
 }
 
-/// Generates 32 cryptographically random bytes (raw ZFS user wrapping key)
-/// locked in RAM via dedicated page-aligned `mmap` + `mlock(2)` while held.
 pub fn generate_raw_key() -> Result<LockedKey32, Refusal> {
     let mut raw = LockedKey32::zeroed()?;
     getrandom::fill(raw.as_mut_slice())
@@ -342,8 +319,6 @@ fn derive_kek(secret_bytes: &[u8], salt: &[u8; 32]) -> Result<LockedKey32, Refus
 pub type ValidatedEnvelope = ([u8; 32], [u8; 12], Vec<u8>);
 
 impl RecoveryEnvelope {
-    /// Wraps a 32-byte raw ZFS user wrapping key under a normalized 8×8 modhex
-    /// recovery key, binding `(source_pool_guid, encryption_root_guid, key_generation)`.
     pub fn wrap(
         raw_key: &[u8; 32],
         recovery_key: &str,
@@ -448,9 +423,7 @@ impl RecoveryEnvelope {
         Ok((salt, nonce, ct))
     }
 
-    /// Unwraps the 32-byte raw ZFS wrapping key using the owner's recovery key.
-    /// Checks expected pool/root GUIDs when provided. Returns a combined
-    /// `authentication-failed` error if the Poly1305 tag fails.
+    /// Unwraps the raw key and checks expected pool/root GUIDs; returns `authentication-failed` on tag mismatch.
     pub fn unwrap(
         &self,
         recovery_key: &str,
@@ -714,8 +687,6 @@ impl PendingSecretStore {
         map.retain(|_, v| now.duration_since(v.created) < PREP_TTL);
     }
 
-    /// Generates a new 8×8 modhex recovery key, binds it to `(admin, session_id)`,
-    /// and returns `(prep_id, recovery_key)` once.
     pub fn prepare(
         &self,
         admin: &str,
@@ -895,8 +866,6 @@ impl PendingSecretStore {
         Ok(())
     }
 
-    /// Atomically removes and returns a confirmed `PendingSecret` for the
-    /// initiating `(admin, session_id)`.
     pub fn consume(
         &self,
         prep_id: &str,
@@ -954,9 +923,7 @@ impl PendingSecretStore {
 /// Global process-local volatile secret store for the root service.
 pub static PENDING_SECRETS: LazyLock<PendingSecretStore> = LazyLock::new(PendingSecretStore::new);
 
-/// Verifies that no unencrypted disk-backed swap can page out secrets for this
-/// process, fails closed if `/proc/swaps` cannot be read, enforces and asserts
-/// `PR_GET_DUMPABLE == 0` and `RLIMIT_CORE == (0, 0)`.
+/// Fails closed if disk-backed swap is active or `/proc/swaps` is unreadable; enforces non-dumpable and zero core limit.
 pub fn check_secret_environment() -> Result<(), Refusal> {
     let cgroup_swap_zero = cgroup_swap_max_is_zero();
     if !cgroup_swap_zero {
@@ -985,8 +952,6 @@ fn cgroup_swap_max_is_zero() -> bool {
         .unwrap_or(false)
 }
 
-/// Pure testable check: returns `Ok(())` when either `cgroup_swap_zero` is true
-/// (`MemorySwapMax=0`) or `/proc/swaps` has no disk-backed swap (zram-only or empty).
 pub fn check_swap_safe_with(proc_swaps: &str, cgroup_swap_zero: bool) -> Result<(), Refusal> {
     if cgroup_swap_zero {
         return Ok(());
@@ -1007,9 +972,7 @@ pub fn check_swap_safe_with(proc_swaps: &str, cgroup_swap_zero: bool) -> Result<
     Ok(())
 }
 
-/// Pipes `raw_key` (exact 32 bytes, binary-safe including NUL and newline) over
-/// a private OS pipe to `program`, closes stdin (EOF), and verifies both the
-/// write and child exit status. Never logs key material.
+/// Pipes `raw_key` (binary-safe, including NUL/newline) over a private pipe without logging key material.
 pub fn run_with_raw_key(
     program: &str,
     args: &[&str],
@@ -1057,8 +1020,7 @@ pub fn run_with_secret_bytes(
 
 static MEMFD_SPAWN_LOCK: Mutex<()> = Mutex::new(());
 
-/// RAII guard that unconditionally overwrites an anonymous memfd with zeros
-/// before closing on EVERY exit path (normal return, early error, or panic).
+// Overwrites the anonymous memfd with zeros on drop (normal exit, error, or panic).
 struct MemfdGuard {
     file: std::fs::File,
     len: usize,
@@ -1081,11 +1043,7 @@ impl Drop for MemfdGuard {
     }
 }
 
-/// Passes `memfd_secret` via an anonymous in-memory `memfd_create(CLOEXEC)`
-/// descriptor (`/proc/self/fd/<fd>`, never touching `/run` or any filesystem).
-/// `FD_CLOEXEC` is cleared only in the intended child via `pre_exec`, so no
-/// other concurrently spawned process can inherit it, and `MemfdGuard` wipes
-/// the memfd with zeros on all exit paths.
+/// Passes `memfd_secret` via an anonymous `memfd_create(CLOEXEC)` cleared only in the child's `pre_exec`, then zeroed on drop.
 pub fn run_with_memfd_key(
     program: &str,
     args_before: &[&str],
@@ -1163,8 +1121,6 @@ pub fn run_with_memfd_key(
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// Checks whether Secure Boot is enabled, EFI `SetupMode == 0`, the PCR signing
-/// public key exists, and `/dev/tpmrm0` is present.
 pub fn tpm_seal_preconditions() -> Result<(), Refusal> {
     if !Path::new("/dev/tpmrm0").exists() {
         return Err(Refusal(
@@ -1201,8 +1157,7 @@ pub fn tpm_seal_preconditions() -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Seals a 32-byte raw ZFS key with `systemd-creds encrypt` bound to PCR 7 and
-/// signed PCR 11 (`PCR_PUBLIC_KEY`), returning a base64url blob.
+/// Seals a 32-byte raw ZFS key with `systemd-creds` bound to PCR 7 + signed PCR 11.
 pub fn seal_zfs_key_tpm(pool_guid: &str, raw_key: &[u8; 32]) -> Result<String, Refusal> {
     tpm_seal_preconditions()?;
     let cred_name = format!("enzimos-pool-{pool_guid}");
@@ -1246,8 +1201,7 @@ pub fn seal_zfs_key_tpm(pool_guid: &str, raw_key: &[u8; 32]) -> Result<String, R
     Ok(BASE64URL_NOPAD.encode(&output.stdout))
 }
 
-/// Unseals a base64url `systemd-creds` TPM2 blob back to the 32-byte raw ZFS key,
-/// reading directly into a dedicated page-locked buffer without intermediate `Vec<u8>` copies.
+/// Unseals a `systemd-creds` TPM2 blob directly into a page-locked buffer.
 pub fn unseal_zfs_key_tpm(pool_guid: &str, cred_b64: &str) -> Result<LockedKey32, Refusal> {
     let blob = BASE64URL_NOPAD
         .decode(cred_b64.as_bytes())
@@ -1497,12 +1451,6 @@ mod tests {
     }
 
     #[test]
-    fn runtime_dump_hardening_asserts_rlimit_and_dumpable() {
-        crate::disable_dumps().unwrap();
-        crate::assert_dumps_disabled().unwrap();
-    }
-
-    #[test]
     fn swap_safety_refuses_disk_swap_without_cgroup_limit() {
         let empty = "Filename\tType\tSize\tUsed\tPriority\n";
         assert!(check_swap_safe_with(empty, false).is_ok());
@@ -1514,5 +1462,11 @@ mod tests {
             "swap-unsafe"
         );
         assert!(check_swap_safe_with(disk, true).is_ok());
+    }
+
+    #[test]
+    fn runtime_dump_hardening_asserts_rlimit_and_dumpable() {
+        crate::disable_dumps().unwrap();
+        crate::assert_dumps_disabled().unwrap();
     }
 }

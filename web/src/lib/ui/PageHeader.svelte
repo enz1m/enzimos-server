@@ -13,7 +13,6 @@
 </header>
 
 <style>
-  /* Actions that do not fit beside the text go below it. */
   header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--enz-space-6) var(--enz-space-8); }
   .text { flex: 1 1 280px; min-width: 0; }
   h1 { margin: 0; font-size: var(--enz-text-title1); font-weight: var(--enz-weight-extrabold); }

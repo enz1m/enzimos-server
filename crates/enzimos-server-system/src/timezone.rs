@@ -21,8 +21,7 @@ fn name_of(link: &Path) -> Option<String> {
     Some(zone.to_owned())
 }
 
-/// The configured zone, read again on every call so a change applies at
-/// once. Falls back to UTC.
+/// The configured zone, read again on every call so a change applies at once. Falls back to UTC.
 pub fn current() -> TimeZone {
     jiff::tz::db().get(&name()).unwrap_or(TimeZone::UTC)
 }
@@ -46,7 +45,6 @@ pub fn plausible(zone: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"/_-+".contains(&b))
 }
 
-/// Sets the system time zone.
 pub fn set(zone: &str) -> Result<(), Refusal> {
     if !plausible(zone) || !available().iter().any(|z| z == zone) {
         return Err(Refusal(

@@ -2,11 +2,8 @@
 //! one, goes on after an interruption, and holds up the backups to its place.
 use super::*;
 
-/// Backups that wait longer than this are easily forgotten.
 const REMIND_SECONDS: i64 = 7 * 86400;
-/// How long to wait before a place or pool that is away is tried again.
 const AWAY_SECONDS: i64 = 60;
-/// How long to wait before leftovers that couldn't be removed are tried again.
 const SWEEP_SECONDS: i64 = 3600;
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -14,7 +11,6 @@ const SWEEP_SECONDS: i64 = 3600;
 enum State {
     Waits,
     Back,
-    /// Something with its name was there, and stayed.
     Kept,
     Failed,
 }
@@ -30,7 +26,6 @@ struct Item {
     path: String,
     /// The folder it becomes, as `pool/name`.
     place: String,
-    /// What the app may use, as somebody saw and allowed it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     agreed: String,
     #[serde(default)]
@@ -68,7 +63,6 @@ pub(super) struct Bring {
     rest: Option<Rest>,
 }
 
-/// What the copy names and this list leaves out.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Rest {
@@ -76,7 +70,6 @@ struct Rest {
     stayed: Vec<Stayed>,
     /// Names of things without a whole copy.
     unsaved: Vec<String>,
-    /// Pools that could not be read for the backup.
     pools: Vec<String>,
     /// Whether something was left out for another reason: somebody chose so,
     /// or something with its name is here.
@@ -143,8 +136,7 @@ pub(super) struct Litter {
     at: i64,
 }
 
-/// Something that didn't come back, and the copy that has it. No copy is given
-/// once it is back.
+/// Something that didn't come back, and the copy that has it. No copy is given once it is back.
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Owed {
     pub(super) item: String,
@@ -195,7 +187,6 @@ fn litter_of(run: &str, item: &Item) -> Litter {
 }
 
 impl Bring {
-    /// Takes what is wanted from the list of a copy that was just read.
     pub(super) fn new(listed: &Value, wanted: &Value, here: &Value, now: i64) -> Result<Self> {
         let wanted: Vec<Wanted> = serde_json::from_value(wanted.clone()).map_err(|_| invalid())?;
         let listed = listed.as_array().ok_or_else(invalid)?;
@@ -228,7 +219,6 @@ impl Bring {
         };
         let items: Option<Vec<_>> = wanted.into_iter().map(take).collect();
         let mut items = items.filter(|i| !i.is_empty()).ok_or_else(invalid)?;
-        // Others go through these.
         let uses = listed.iter().filter_map(|i| i["uses"].as_array()).flatten();
         let vpn = uses.filter(|u| u["kind"] == "vpn");
         let vpn: Vec<_> = vpn.map(|u| u["name"].as_str()).collect();
@@ -249,7 +239,6 @@ impl Bring {
     pub(super) fn open(&self) -> bool {
         self.running() && !self.ending
     }
-    /// The next one to bring back, as the request for it.
     fn next(&self, now: i64) -> Option<Value> {
         let mut items = self.items.iter();
         let item = items.find(|i| i.state == State::Waits && i.again <= now)?;
@@ -335,8 +324,7 @@ impl Bring {
 }
 
 impl Record {
-    /// Backups wait meanwhile: they would replace good copies of what isn't
-    /// back yet.
+    /// Backups wait meanwhile: they would replace good copies of what isn't back yet.
     pub(super) fn bringing(&self) -> bool {
         self.bring.as_ref().is_some_and(Bring::running)
     }
@@ -353,7 +341,6 @@ impl Record {
             }
         }
     }
-    /// Notes what to clean up, and which copies are still needed.
     fn settle(&mut self) {
         let Some(bring) = &self.bring else {
             return;
@@ -389,7 +376,6 @@ impl Record {
         self.bring = None;
         Some(false)
     }
-    /// The next leftovers to remove, all of one run.
     fn sweep(&mut self, now: i64) -> Option<Value> {
         let run = self.litter.iter().find(|l| l.at <= now)?.run.clone();
         let mut left = Vec::new();
@@ -409,7 +395,6 @@ impl Record {
 }
 
 impl Service {
-    /// Starts the next part of the list. Returns whether there was one.
     pub(super) async fn bring_next(
         &self,
         state: &AppState,
@@ -469,51 +454,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_list_goes_on_until_everything_is_settled() {
+    fn restore_tracks_pending_and_retained_items() {
         let item = |id: &str, place: &str| json!({"id":id,"name":id,"path":format!("/srv/pools/{place}"),"place":place,"snapshot":"a","time":"2026-01-31T03:00:00Z"});
         let list = json!([
             item("vm:web", "tank/vms/web"), {"id":"app:web","place":"tank/app-web","path":"/a","snapshot":"a","uses":[{"kind":"vpn","name":"tunnel"}]}, item("app:tunnel", "tank/app-tunnel"), item("app:notes", "tank/app-notes"), item("share:Docs", "tank/docs"), item("folder:tank/films", "tank/films"), item("folder:old/x", "old/x")]);
         let wanted = json!([{"id":"vm:web","beside":true},{"id":"app:notes"},{"id":"share:Docs"},{"id":"folder:tank/films","beside":true},{"id":"folder:old/x"}]);
         let mut bring = Bring::new(&list, &wanted, &Value::Null, 10).unwrap();
         assert!(Bring::new(&list, &json!([{"id":"share:Other"}]), &Value::Null, 10).is_err());
-        let apps = Bring::new(
-            &list,
-            &json!([{"id":"app:web","agreed":"x"},{"id":"app:tunnel"}]),
-            &Value::Null,
-            10,
-        );
+        let apps = Bring::new(&list, &json!([{"id":"app:web","agreed":"x"},{"id":"app:tunnel"}]), &Value::Null, 10);
         let apps = apps.unwrap().items;
         assert_eq!((&*apps[0].id, &*apps[1].agreed), ("app:tunnel", "x"));
         let next = |bring: &Bring, now| {
             let next = bring.next(now)?;
-            Some((
-                next["item"].as_str()?.to_owned(),
-                next["destination"].clone(),
-            ))
+            Some((next["item"].as_str()?.to_owned(), next["destination"].clone()))
         };
         let docs = Some(("share:Docs".to_owned(), json!("tank/docs")));
         assert_eq!(next(&bring, 10), docs);
-        // The disk was pulled out: it waits, and the others go on.
         bring.finish("share:Docs", &json!({"error":"Gone","away":true}), 10);
         let films = next(&bring, 10).unwrap();
         assert_eq!(films.1, "tank/films-2026-01-31");
         bring.finish(&films.0, &json!({"error":"There","refused":true}), 10);
         bring.finish("folder:old/x", &json!({"error":"No room","missing":5}), 10);
         assert_eq!(bring.view()["items"][2]["missing"], 5);
-        // Folders come before the apps and VMs that use them.
-        for (id, place) in [
-            ("app:notes", "tank/app-notes"),
-            ("vm:web", "tank/vms/web-2026-01-31"),
-        ] {
+        for (id, place) in [("app:notes", "tank/app-notes"), ("vm:web", "tank/vms/web-2026-01-31")] {
             assert_eq!(next(&bring, 10), Some((id.to_owned(), json!(place))));
             if id == "app:notes" {
                 bring.finish(id, &json!({"data":{"badCount":1,"needsChoice":true}}), 10);
                 assert!(bring.again(&json!({"item":id}), &mut vec![]).is_ok());
                 assert_eq!(next(&bring, 10).unwrap().0, id);
                 bring.finish(id, &json!({"data":{"badCount":1,"needsChoice":true}}), 10);
-                bring
-                    .again(&json!({"item":id,"acceptPartial":true}), &mut vec![])
-                    .unwrap();
+                bring.again(&json!({"item":id,"acceptPartial":true}), &mut vec![]).unwrap();
                 assert_eq!(bring.next(10).unwrap()["acceptPartial"], true);
                 bring.finish(id, &json!({"data":{"badCount":1}}), 10);
                 continue;
@@ -525,13 +495,7 @@ mod tests {
         bring.finish("share:Docs", &json!({"data":{"files":3,"badCount":1}}), 100);
         assert!(bring.running());
         let mut record = Record::default();
-        bring
-            .again(
-                &json!({"item":"folder:old/x","place":"tank/x"}),
-                &mut record.litter,
-            )
-            .unwrap();
-        // What was half filled on the first pool goes, once that is there.
+        bring.again(&json!({"item":"folder:old/x","place":"tank/x"}), &mut record.litter).unwrap();
         let left = record.sweep(100).unwrap();
         assert_eq!(left["left"], json!([["folder:old/x", "old"]]));
         assert!(record.sweep(100).is_none());
@@ -545,20 +509,9 @@ mod tests {
 
         record.bring = Some(bring);
         record.settle();
-        assert!(
-            record
-                .owed
-                .iter()
-                .any(|o| o.item == "share:Docs" && o.copy == "a")
-        );
-        assert!(
-            record
-                .owed
-                .iter()
-                .any(|o| o.item == "app:notes" && o.copy == "a")
-        );
+        assert!(record.owed.iter().any(|o| o.item == "share:Docs" && o.copy == "a"));
+        assert!(record.owed.iter().any(|o| o.item == "app:notes" && o.copy == "a"));
 
-        // Finishing without the rest stops the copy that runs first.
         let mut record = Record {
             bring: Some(Bring::new(&list, &wanted, &Value::Null, 10).unwrap()),
             now_back: Some("share:Docs".into()),
@@ -569,11 +522,10 @@ mod tests {
         record.brought(&json!({"error":"Cancelled"}), 20);
         assert!(record.bring.is_none());
         assert_eq!(record.litter.len(), 5);
-        // Copies with what isn't back are still needed.
         assert_eq!(record.owed.iter().filter(|o| o.copy == "a").count(), 5);
+        what_stays_in_the_backup_is_told_at_the_end();
     }
 
-    #[test]
     fn what_stays_in_the_backup_is_told_at_the_end() {
         let list = json!([
             {"id":"share:docs","name":"docs","path":"/srv/pools/tank/docs","place":"tank/docs","snapshot":"a"},

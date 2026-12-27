@@ -20,7 +20,6 @@
     onlinked,
   }: {
     open?: boolean;
-    /** This server's name. */
     server: string;
     loadNearby?: () => Promise<NearbyServer[]>;
     start?: (body: PeerJoinStart) => Promise<PeerJoinStarted>;
@@ -109,7 +108,6 @@
       onlinked(peer);
     } catch (e) {
       error = explain(e);
-      // A wrong code ends the attempt on the other server.
       if (e instanceof ApiFailure && ["code-mismatch", "no-link"].includes(e.code)) {
         step = "sign-in";
         started = null;

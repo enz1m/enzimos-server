@@ -4,7 +4,6 @@ use super::*;
 use crate::storage::{POOL_ROOT, run, state::ManagedPool};
 use std::collections::BTreeMap;
 
-/// Says in every copy what is in it and where it was.
 pub(super) const CONTENTS: &str = "contents.json";
 const NO_COPY: &str = "There is no backup of this server here yet.";
 const NO_LIST: &str = "The list of files in this backup is damaged. Choose an earlier night.";
@@ -15,15 +14,11 @@ const NO_APPS: &str = "Apps need a pool of another kind. Choose a ZFS or btrfs p
 const NOT_SET_UP: &str = "The app couldn't be set up again. Its data is back.";
 const NOT_STARTED: &str =
     "The app didn't start and was stopped. A snapshot keeps its data as it was saved.";
-/// Hidden everywhere until it is whole.
 pub(super) const STAGE: &str = ".enzimos-restore-";
 /// On a folder that came back, so that one is never brought back twice.
 const MARK: &str = "trusted.enzimos.restored";
-/// On one that this server made for that and hasn't finished.
 const STARTED: &str = "trusted.enzimos.restoring";
-/// The snapshot of an app's data before the app is started on it.
 const UNTOUCHED: &str = "enzimos-as-it-came";
-/// Names of files that didn't come back which are passed on.
 const NAMED: usize = 20;
 
 pub(super) fn describe(r: &Request, sources: &[Source]) -> Value {
@@ -63,8 +58,7 @@ pub(super) fn describe(r: &Request, sources: &[Source]) -> Value {
     };
     let ids = r.plan.sources.iter().filter(|id| *id != "config");
     let server = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-    // The files name this group by its number, which another server can use for
-    // something else.
+    // The files name this group by its number, which another server can use for something else.
     let group = nix::unistd::Group::from_name(storage::shares::GROUP);
     let group = group.ok().flatten().map(|g| g.gid.as_raw());
     json!({"server":server.trim(),"shareGroup":group,"smartPools":pools,"items":ids.map(item).collect::<Vec<_>>()})
@@ -107,7 +101,6 @@ pub(super) fn contents(job: &Job, r: &Request, dir: &Path) -> Result<Value> {
         let mark = everything::mark(id);
         tags.any(|tag| *tag == *mark)
     };
-    // What isn't about the list itself is told as it is.
     let unreadable = |e| match e {
         FAILED | NO_REPOSITORY => still_there(job, &r.plan, dir, "browse"),
         e => Err(e),
@@ -169,7 +162,6 @@ fn seal(definition: &Value) -> Value {
     json!(data_encoding::HEXLOWER.encode(&hash))
 }
 
-/// How to set an app up again, as a copy says it.
 fn definition(job: &Job, r: &Request, dir: &Path) -> Result<Value> {
     let mut cmd = repository(&r.plan, dir)?;
     cmd.args(["--no-lock", "dump", &r.snapshot, &format!("/{CONTENTS}")]);
@@ -224,7 +216,6 @@ impl<'a> Place<'a> {
             _ => false,
         }
     }
-    /// Makes it, or finds it as it was left. Returns whether it is new.
     fn make(&self) -> Result<bool> {
         if self.there() {
             return Ok(false);
@@ -296,7 +287,6 @@ impl<'a> Place<'a> {
             PoolKind::Array => std::fs::remove_dir_all(path).map_err(|_| NOT_MADE),
         }
     }
-    /// Whether it was made for this run, or holds nothing.
     fn started(&self, stage: &str) -> bool {
         let Ok(folder) = safe_fs::open_dir(&self.path) else {
             return false;
@@ -307,7 +297,6 @@ impl<'a> Place<'a> {
             || self.mark(stage).is_some()
             || std::fs::read_dir(&self.path).is_ok_and(|mut d| d.next().is_none())
     }
-    /// Removes what an unfinished job of a run left, and nothing else.
     fn discard(&self, stage: &str) -> Result<()> {
         if !self.there() {
             let zfs = |args: &[&str]| run("command-failed", "zfs", args);
@@ -355,7 +344,6 @@ impl<'a> Place<'a> {
         let _ = path.parent().map(std::fs::remove_dir);
         Ok(())
     }
-    /// Undoes what the app did with the data.
     fn rewind(&self) -> Result<()> {
         let (snapshot, path) = self.untouched();
         if self.pool.kind == PoolKind::Zfs {
@@ -366,7 +354,6 @@ impl<'a> Place<'a> {
         }
         copy_subvolume(&path, &self.path, false)
     }
-    /// What a finished job of this run left on it.
     fn mark(&self, stage: &str) -> Option<Value> {
         marked(&self.path, stage)
     }
@@ -440,7 +427,6 @@ pub(super) fn pool(state: &storage::state::Durable, name: &str) -> Result<Manage
     }
 }
 
-/// An app whose data is brought back, by the kind and name in its id.
 #[derive(Clone, Copy)]
 enum App<'a> {
     Store(&'a str),
@@ -501,7 +487,6 @@ impl<'a> App<'a> {
                     crate::apps::back::clear(apps, id);
                     data.rewind()?;
                 } else if apps.known(id) {
-                    // Somebody set it up on this data meanwhile.
                     return Ok(false);
                 } else if agreed {
                     data.keep()?;
@@ -519,14 +504,12 @@ impl<'a> App<'a> {
     }
 }
 
-/// Gives an app's files to the accounts that apps have on this server.
 fn hand_over(folder: &Path, saved: &Value) -> Result<()> {
     let path = folder.to_str().ok_or(NOT_MADE)?;
     for ((then, now), sign) in crate::apps::back::owners(saved).into_iter().zip(["", ":"]) {
         let (Some(then), Some(now)) = (then, now) else {
             continue;
         };
-        // Nothing that belonged to the server itself changes hands.
         if then != u64::from(now) && (100..=60000).contains(&then) {
             let from = format!("--from={sign}{then}");
             let to = format!("{sign}{now}");
@@ -615,7 +598,6 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
             }
             job.check()?;
             if app.is_some() && target.kept() {
-                // From an earlier app of this name.
                 target.unkeep()?;
             }
             stage.rename(&target)?;
@@ -643,12 +625,10 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
     Ok(result)
 }
 
-/// Whether the server made this up as the name of an own app.
 fn own_id(id: &str) -> bool {
     id.len() == 21 && id.starts_with('c') && id[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Removes what unfinished jobs of a run left behind, and tells what is gone.
 pub(super) fn forget(r: &Request, vms: &Vms) -> Result<Value> {
     let durable = vms.storage.workloads_checked().map_err(|_| NOT_HERE)?;
     let stage = |id: &str| stage_name(&r.run, id);
@@ -658,7 +638,6 @@ pub(super) fn forget(r: &Request, vms: &Vms) -> Result<Value> {
         .filter(|(id, home)| match pool(&durable, home) {
             Ok(pool) if id.starts_with("vm:") => bring_vm::forget(pool.kind, home, &r.run, id),
             Ok(pool) => Place::new(&pool, &stage(id)).discard(&stage(id)).is_ok(),
-            // A pool that is gone took it along, one that is away still has it.
             Err(_) => !durable.pools.iter().any(|p| p.name == *home),
         });
     Ok(json!({"run":r.run,"gone":gone.collect::<Vec<_>>()}))
@@ -717,7 +696,6 @@ fn confine(dir: &Path, stage: &Path, at: &Path) -> Result<()> {
         .map_err(|_| FAILED)
 }
 
-/// Refuses what doesn't fit, and says how much is missing.
 pub(super) fn room(job: &Job, space: &fs::StatVfs, need: u64) -> Result<()> {
     let free = space.f_bavail.saturating_mul(space.f_frsize);
     let missing = need.saturating_sub(free);
@@ -770,7 +748,6 @@ pub(super) fn fill(job: &Job, r: &Request, dir: &Path, stage: &Path, new: bool) 
     let at = back.join(root.strip_prefix("/").map_err(|_| INVALID)?);
     std::fs::create_dir_all(&at).map_err(|_| FAILED)?;
     let errors = dir.join("errors");
-    // restic takes the path for a pattern.
     let include: String = (r.path.chars())
         .flat_map(|c| {
             matches!(c, '*' | '?' | '[' | '\\')
@@ -798,7 +775,6 @@ pub(super) fn fill(job: &Job, r: &Request, dir: &Path, stage: &Path, new: bool) 
         };
         execute(job, cmd, "restore", Some(Output::Nodes(&mut progress)))
     };
-    // Restores once, and tells which files restic could not bring back.
     let once = || -> Result<BTreeMap<PathBuf, bool>> {
         let mut bad = BTreeMap::new();
         let done = std::thread::scope(|scope| scope.spawn(restore).join());
@@ -827,7 +803,6 @@ pub(super) fn fill(job: &Job, r: &Request, dir: &Path, stage: &Path, new: bool) 
                 *bad.entry(rel.to_owned()).or_default() |= !only_rights(message);
             }
         }
-        // A damaged file has its full size, with holes in it.
         for (rel, _) in bad.iter().filter(|(_, damaged)| **damaged) {
             let _ = safe_fs::remove_file_beneath(&folder, rel);
         }

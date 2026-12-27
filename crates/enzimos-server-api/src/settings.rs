@@ -77,10 +77,9 @@ pub async fn resume_name(state: &AppState, pki: &crate::tls::Pki) -> Result<()> 
     Ok(())
 }
 
-/// `PUT /api/v1/settings/name`: renames the server. A new CA covers the new
-/// name (the old one's name constraints don't); paired devices hear the new
-/// name and CA over their connection before the certificate changes.
-/// Browsers need the new CA from the reply.
+/// `PUT /api/v1/settings/name`: renames the server. A new CA covers the new name (the old one's
+/// name constraints don't); paired devices hear the new name and CA over their connection before
+/// the certificate changes. Browsers need the new CA from the reply.
 async fn rename(
     State(state): State<AppState>,
     Admin(signed_in): Admin,
@@ -94,7 +93,6 @@ async fn rename(
             "Use lowercase letters, digits and hyphens, such as attic.",
         ));
     }
-    // The client may disconnect as soon as the hostname changes.
     tokio::spawn(async move {
         let _guard = RENAME.lock().await;
         let Some(pki) = state.pki.clone() else {
@@ -301,8 +299,7 @@ struct LogsRequest {
     search: Option<String>,
 }
 
-/// `GET /api/v1/settings/logs?source=…`: the newest lines of one part of
-/// the server's journal.
+/// `GET /api/v1/settings/logs?source=…`: the newest lines of one part of the server's journal.
 async fn logs(
     State(state): State<AppState>,
     _admin: Admin,

@@ -1,5 +1,4 @@
 <script lang="ts">
-  // Disks in short: what needs a look comes first, the rest stays small.
   import { bytes } from "../format";
   import { t } from "../i18n";
   import { Button, Icon } from "../ui";
@@ -12,7 +11,6 @@
 
   // Beside a bad disk, more good ones than this are only counted.
   const MINIS = 12;
-  // With nothing bad there is room for up to two short rows of pictures.
   const PICTURES = 14;
   const bad = $derived(worstFirst(disks.filter(troubled)));
   const unknown = $derived(disks.filter((d) => d.standing === "unknown"));

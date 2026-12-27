@@ -122,7 +122,6 @@ fn changed(root: &str) -> Option<i64> {
         .max()
 }
 
-/// The ids of custom apps' data on a pool that no app uses now.
 fn leftover<'a>(pool: &str, datasets: &'a [String], db: &State) -> Vec<&'a str> {
     datasets
         .iter()
@@ -146,7 +145,6 @@ fn all(db: &State) -> Result<Vec<(String, String)>> {
             continue;
         }
         let home = Path::new(POOL_ROOT).join(&pool.name);
-        // A Smart Pool has no list of its apps' data.
         let datasets = if is_alias(&pool.name) {
             std::fs::read_dir(&home)
                 .into_iter()

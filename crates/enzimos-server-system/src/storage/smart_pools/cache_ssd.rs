@@ -1,6 +1,4 @@
-//! A dying SSD often stays visible and only stops answering. Everything that
-//! asks it for something then waits or fails. One that only holds caches is
-//! disconnected, so that the pool goes on as if it had been pulled out.
+//! Disconnects unresponsive cache-only SSDs so the pool continues as if pulled.
 use super::{
     Layout, Member, Result, absence, damage, invalid, journal::Journal, ssd_tier, unavailable,
 };

@@ -1,5 +1,4 @@
-//! Intent-wrapped live cutover and native btrfs device add/remove/convert
-//! (Layout Model Revision 3 §2, Recheck #1, #2, #3, #4, #5; M-B1 Review #3, #4, #7, #8).
+//! Intent-wrapped live cutover and native btrfs device add/remove/convert.
 
 use super::policy::{LayoutPolicy, Recipe};
 use super::{Result, invalid, require};
@@ -56,9 +55,7 @@ pub enum UnsafeCreatePhase {
     Committing,
 }
 
-/// Durable intent job persisted BEFORE `lvcreate` for `smart-unsafe-folder-create`.
-/// Ensures a hard crash right after `lvcreate` or `mkfs.btrfs` can never strand an LV
-/// or leak a dedicated-home ledger charge.
+/// Persisted before `lvcreate` for `smart-unsafe-folder-create` so a crash never strands an LV or leaks a ledger slot.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UnsafeCreateJob {
@@ -74,9 +71,7 @@ pub struct UnsafeCreateJob {
     pub phase: UnsafeCreatePhase,
 }
 
-/// Guarded rollback for an uncommitted `UnsafeCreateJob`.
-/// Refuses if the area or folder is already committed in `committed_layout`, unmounts via
-/// `guard::verified_unmount_opt`, and removes the tagged LV strictly through `guard.rs` + `mutate_pv`.
+/// Guarded rollback for an uncommitted `UnsafeCreateJob` via `guard.rs` + `mutate_pv`; refuses if already committed.
 pub fn teardown_aborted_unsafe_create(
     pool: &str,
     job: &UnsafeCreateJob,
@@ -156,10 +151,7 @@ impl CutoverJob {
         }
     }
 
-    /// Evaluate bounded catch-up after an incremental round.
-    /// Returns Ok(true) when ready to enter Fenced, Ok(false) to run another round,
-    /// or Err when catch-up failed to converge within MAX_CATCHUP_ROUNDS (caller aborts
-    /// safely and offers offline conversion).
+    /// Returns `Ok(true)` to enter Fenced, `Ok(false)` to run another round, or `Err` past `MAX_CATCHUP_ROUNDS`.
     pub fn record_catchup_round(&mut self, delta_bytes: u64) -> Result<bool> {
         let CutoverPhase::Seeding { round, .. } = self.phase else {
             return Err(invalid("cutover is not in Seeding phase"));
@@ -245,14 +237,12 @@ pub struct DeviceChangeJob {
     pub returned: Vec<String>,
 }
 
-/// Durable LVM tag applied to every LV allocated by a `DeviceChangeJob` (Blocker B).
+/// Durable LVM tag applied to every LV allocated by a `DeviceChangeJob`.
 pub fn lv_tag_for_job(job_id: &str) -> String {
     format!("enz_dc_{job_id}")
 }
 
-/// Strictly discover and validate all LVs carrying `enz_dc_{job_id}` through
-/// `guard.rs` so a crash right after `lvcreate` never loses the allocation record
-/// AND never accepts a foreign VG, non-job member, wrong LV name, or conflicting UUID (Blocker B).
+/// Discovers and validates all LVs tagged `enz_dc_{job_id}` via `guard.rs`, rejecting foreign VGs, wrong names, or conflicting UUIDs.
 pub fn discover_tagged_lvs(
     pool: &str,
     job: &DeviceChangeJob,
@@ -307,8 +297,7 @@ pub fn discover_tagged_lvs(
         .collect())
 }
 
-/// Map a target `LayoutPolicy` to its corresponding Stage A `SmartPreset` so normal commit
-/// and crash recovery always probe and commit the exact same target preset (M-B2 Code #1).
+/// Maps a target `LayoutPolicy` to its `SmartPreset` so commit and crash recovery agree.
 pub fn preset_for_policy(
     policy: &LayoutPolicy,
     fallback: enzimos_server_protocol::SmartPreset,
@@ -434,8 +423,7 @@ pub fn lv_uuid_of(vg_name: &str, lv_name: &str) -> Result<String> {
     Ok(uuid)
 }
 
-/// Check whether an LV reclaim entry is still referenced by ANY committed area leg
-/// or parity set member in `layout`, or by an active `DeviceChangeJob` (R2).
+/// True if an LV reclaim entry is still referenced by any committed area leg, parity member, or active `DeviceChangeJob`.
 pub fn is_lv_referenced(
     layout: &super::Layout,
     active_job: Option<&DeviceChangeJob>,
@@ -492,9 +480,7 @@ pub fn is_lv_referenced(
     false
 }
 
-/// Pure parser for ALL `DEV_ITEM` entries in `btrfs inspect-internal dump-tree -t chunk`.
-/// Captures EVERY device registered in the filesystem — including zero-stripe devices
-/// that have no `CHUNK_ITEM` stripes yet (Blocker B).
+/// Parses all `DEV_ITEM` entries from `btrfs inspect-internal dump-tree -t chunk`, including zero-stripe devices.
 pub fn parse_chunk_tree_dev_items(
     dump_tree: &str,
 ) -> Result<std::collections::BTreeMap<u64, String>> {
@@ -553,11 +539,7 @@ pub fn dev_inventory_matches(
     expected.len() == expected_devices.len() && actual_dev_items == &expected
 }
 
-/// Verify the COMPLETE Btrfs device inventory (exact devids AND dev UUIDs, including
-/// zero-stripe devices!) against BOTH:
-/// 1. On-disk `DEV_ITEM`s from `btrfs inspect-internal dump-tree -t chunk` (cold or mounted), AND
-/// 2. Live kernel inventory (`btrfs filesystem show --raw` + `/sys/fs/btrfs/<fs_uuid>/devinfo/*`)
-///    whenever the area is mounted (Blocker B).
+/// Verifies complete Btrfs device inventory (devids and UUIDs, including zero-stripe devices) against on-disk `DEV_ITEM`s and live kernel state.
 pub fn verify_complete_btrfs_inventory(
     pool: &str,
     layout: &super::Layout,
@@ -650,10 +632,7 @@ pub fn verify_complete_btrfs_inventory(
     Ok(())
 }
 
-/// Reclaim a detached LV strictly through `guard.rs` + `linux::mutate_pv` (Blocker B, R2, R3):
-/// validates pool/member VG identity, exact LV name, unique UUID match, non-reference in
-/// committed layout & active job, non-attachment in live/on-disk Btrfs DEV_ITEM inventory
-/// (including zero-stripe devices!), and verified post-removal absence.
+/// Reclaims a detached LV via `guard.rs` + `mutate_pv` after verifying non-reference in layout, active jobs, and Btrfs `DEV_ITEM`s.
 pub fn reclaim_detached_lv_verified(
     pool: &str,
     layout: &super::Layout,
@@ -667,8 +646,7 @@ pub fn reclaim_detached_lv_verified(
             entry.vg_name, entry.lv_name
         ),
     )?;
-    // Blocker B: if this LV corresponds to an area in `layout`, verify it is NOT still
-    // attached to that Btrfs filesystem (even as a zero-stripe device!) before reclaiming!
+    // Verify the LV is not still attached to the Btrfs filesystem (even with zero stripes) before reclaiming.
     if let Some(area_uuid) = entry.lv_name.strip_prefix('a')
         && let Some(area) = layout.areas.iter().find(|a| a.fs_uuid == area_uuid)
     {
@@ -847,12 +825,10 @@ mod tests {
             lv_name: format!("a{area_uuid}"),
             lv_uuid: "u1".into(),
         };
-        // R2: leg is referenced in committed layout -> MUST refuse reclaim!
+        // The leg is referenced in the committed layout, so reclaim must be refused.
         assert!(is_lv_referenced(&layout, None, &entry));
         assert!(reclaim_detached_lv_verified("p", &layout, None, &entry).is_err());
 
-        // Blocker A & R6: per-pool lease allows owning thread to retire writers (`pool_busy_for_others == false`),
-        // blocks OTHER threads (`pool_busy_for_others == true`), allows distinct pool, releases on drop.
         let mut lease_a =
             super::super::acquire_pool_lease("pool-a", "smart-parity-set-create").unwrap();
         assert!(super::super::pool_busy("pool-a"));
@@ -969,5 +945,18 @@ mod tests {
             lv_uuid: "unrelated-uuid".into(),
         };
         assert!(!is_lv_referenced(&layout, None, &tier1_non_member));
+    }
+
+    #[test]
+    fn commit_and_crash_recovery_agree_on_the_preset() {
+        use enzimos_server_protocol::SmartPreset;
+        for (n, fallback, preset) in [
+            (3, SmartPreset::Safe, SmartPreset::SuperSafe),
+            (2, SmartPreset::SuperSafe, SmartPreset::Safe),
+        ] {
+            let mut policy = LayoutPolicy::from_template(PresetTemplate::Safe);
+            policy.recipe = Recipe::Copies { n };
+            assert_eq!(preset_for_policy(&policy, fallback), preset);
+        }
     }
 }

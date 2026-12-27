@@ -15,7 +15,6 @@ name: string, role: Role,
  */
 totpEnabled: boolean, 
 /**
- * Whether the account has a share password; without one it has no
- * SMB access.
+ * Whether the account has a share password; without one it has no SMB access.
  */
 sharePassword: boolean, uid128: string, };

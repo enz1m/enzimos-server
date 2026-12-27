@@ -1,8 +1,4 @@
 //! `dev.enzim.ServerSystem1` on the system bus.
-//!
-//! Only the API's service account (and root, for the admin CLI) may call it;
-//! the D-Bus policy enforces this too, and every method re-checks the caller's
-//! uid from the bus. Operations run one at a time in submission order.
 
 use std::sync::{Arc, OnceLock};
 
@@ -49,7 +45,6 @@ fn system_clock() -> Clock {
 /// wrong, and the old state could hide it.
 const LAST_KNOWN: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// The service object.
 #[derive(Clone)]
 pub struct Service {
     store: Arc<Mutex<Store>>,
@@ -100,20 +95,17 @@ impl Service {
         (service.clone(), Worker { service, receiver })
     }
 
-    /// Answers these read-only queries through `Query`.
     pub fn with_queries(mut self, queries: Queries) -> Self {
         crate::hardware::restore();
         self.queries = queries;
         self
     }
 
-    /// Saves these VMs in off-site backups.
     pub fn with_vms(mut self, vms: crate::vms::Vms) -> Self {
         self.vms = Some(vms);
         self
     }
 
-    /// Exports and restores configuration backups with these apps.
     pub fn with_apps(mut self, apps: crate::apps::Apps) -> Self {
         self.apps = Some(apps);
         self
@@ -127,7 +119,6 @@ impl Service {
         self
     }
 
-    /// Manages share logins with this storage state.
     pub fn with_storage(mut self, state: crate::storage::state::StateFiles) -> Self {
         self.storage = Some(state);
         self
@@ -161,7 +152,6 @@ impl Service {
         };
         let mut activity = running().await;
         if activity.as_ref().is_none_or(checks) {
-            // With a known state to show, a busy pool need not be waited for.
             let wait = if self.smart_status.lock().await.is_some() {
                 3
             } else {
@@ -203,7 +193,6 @@ impl Service {
         let known = self.smart_status.lock().await.clone();
         let mut status = match known {
             Some((_, status)) => status,
-            // The service restarted during the change.
             None => self
                 .answer("smart-pool-status", json!({}))
                 .await
@@ -253,7 +242,6 @@ impl Service {
 
 static CLOSING: OnceLock<mpsc::UnboundedSender<String>> = OnceLock::new();
 
-/// Asks the web server to close what it has open in this mount.
 pub(crate) fn closing(path: &str) {
     if let Some(sender) = CLOSING.get() {
         let _ = sender.send(path.to_owned());
@@ -442,7 +430,6 @@ impl Service {
         Ok(Self::public(&record))
     }
 
-    /// The current record as JSON.
     async fn status(
         &self,
         #[zbus(header)] header: zbus::message::Header<'_>,
@@ -648,9 +635,8 @@ impl Service {
         Ok(self.answer(&name, params).await?.to_string())
     }
 
-    /// Creates or updates the share login of a server account and sets its
-    /// share password. Not an operation: the password must never be stored
-    /// in an operation record.
+    /// Creates or updates the share login of a server account and sets its share password. Not an
+    /// operation: the password must never be stored in an operation record.
     async fn set_share_user(
         &self,
         #[zbus(header)] header: zbus::message::Header<'_>,
@@ -709,7 +695,6 @@ impl Service {
         Ok(out.to_string())
     }
 
-    /// Removes the VPN peer of a removed device.
     async fn vpn_forget_device(
         &self,
         #[zbus(header)] header: zbus::message::Header<'_>,
@@ -723,8 +708,7 @@ impl Service {
         Ok(out.to_string())
     }
 
-    /// Renames the server. The API makes new certificates and tells paired
-    /// devices.
+    /// Renames the server. The API makes new certificates and tells paired devices.
     async fn set_hostname(
         &self,
         #[zbus(header)] header: zbus::message::Header<'_>,
@@ -738,9 +722,8 @@ impl Service {
         Ok(())
     }
 
-    /// Keeps (`keep`) or undoes the network change waiting for the
-    /// dashboard. A direct call: it must not queue behind other operations
-    /// while the countdown runs.
+    /// Keeps (`keep`) or undoes the network change waiting for the dashboard. A direct call: it
+    /// must not queue behind other operations while the countdown runs.
     async fn network_confirm(
         &self,
         #[zbus(header)] header: zbus::message::Header<'_>,
@@ -770,10 +753,9 @@ impl Service {
         Ok(bundle.to_string())
     }
 
-    /// Restores the root service's part of a configuration backup on a
-    /// server that isn't set up: `code` is the console's setup code,
-    /// `approve` the pools last used by another system that may be imported.
-    /// The first phase only; see `restore_finish`.
+    /// Restores the root service's part of a configuration backup on a server that isn't set up:
+    /// `code` is the console's setup code, `approve` the pools last used by another system that
+    /// may be imported. The first phase only; see `restore_finish`.
     async fn restore_config(
         &self,
         #[zbus(header)] header: zbus::message::Header<'_>,
@@ -950,10 +932,9 @@ impl Service {
         Ok(result.to_string())
     }
 
-    /// Unlocks encrypted disks with the user's passphrase: `unraid` (a
-    /// connected Unraid array, read-only or read-write) or `pool:NAME` (an
-    /// adopted array after a start). Not an operation: the passphrase must
-    /// never be stored.
+    /// Unlocks encrypted disks with the user's passphrase: `unraid` (a connected Unraid array,
+    /// read-only or read-write) or `pool:NAME` (an adopted array after a start). Not an
+    /// operation: the passphrase must never be stored.
     async fn unlock_disks(
         &self,
         #[zbus(header)] header: zbus::message::Header<'_>,
@@ -1071,7 +1052,6 @@ impl Service {
         Ok(())
     }
 
-    /// Removes a server account's share login and its access to every share.
     async fn remove_share_user(
         &self,
         #[zbus(header)] header: zbus::message::Header<'_>,
@@ -1139,7 +1119,6 @@ impl Service {
         Ok((zbus::OwnedFd::from(fd), details.to_string()))
     }
 
-    /// An operation changed state.
     #[zbus(signal)]
     async fn changed(
         emitter: &SignalEmitter<'_>,
@@ -1147,7 +1126,6 @@ impl Service {
         state: &str,
     ) -> zbus::Result<()>;
 
-    /// This mount has to go, but something in it is still open.
     #[zbus(signal)]
     async fn closing(emitter: &SignalEmitter<'_>, path: &str) -> zbus::Result<()>;
 }

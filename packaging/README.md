@@ -2,8 +2,8 @@
 
 | Path | Installed as |
 | --- | --- |
-| `arch/PKGBUILD` | Split packages `enzimos-server` (meta), `enzimos-server-api`, `enzimos-server-system`, `enzimos-server-console`, `enzimos-server-policy` |
-| (another repository) | `enzimos-server-apps`, the installed copy of the app catalogue, is built by `packaging/build` in [enzimos-server-apps](https://github.com/enz1m/enzimos-server-apps). Put it beside the other packages before building an image or a channel |
+| `arch/PKGBUILD` | Split packages `enzimos-server` (meta), `enzimos-server-api`, `enzimos-server-system`, `enzimos-server-console`, `enzimos-server-installer`, `enzimos-server-policy` |
+| (another repository) | `enzimos-server-apps`, the installed copy of the app catalogue, is built from the `enzimos-server-apps` repository (not public yet). Put it beside the other packages before building an image or a channel |
 | `systemd/` | `enzimos-server-api.service` (unprivileged, hardened), `enzimos-server-system.service` (root, D-Bus activated), `enzimos-server-console.service` (tty1, the display manager) |
 | `dbus/` | Bus policy and activation for `dev.enzim.ServerSystem1`: only root and `enzimos-server` may call it |
 | `sysusers/`, `tmpfiles/` | The `enzimos-server` account, the `enzimos-console` group and `/run/enzimos-server-console` |
@@ -67,10 +67,11 @@ The units in `systemd/local` replace `zfs-import-cache.service` and
 waiting, not the network and the dashboard.
 
 Build the server packages, including the [Smart VFS module](samba/README.md),
-with the Arch builder image described in `arch/build` and Docker access to
+using the builder container defined in `arch/Dockerfile` and Docker access to
 `archlinux:base`. Use a fresh output directory.
 
 ```sh
+docker build -t enzimos-server-arch:latest packaging/arch
 packaging/arch/build . out/
 ```
 
@@ -134,12 +135,14 @@ packaging/iso/sign boot STAGE_DIR SHIM_DIR SB_KEY SB_CERT
 packaging/iso/build assemble STAGE_DIR OUTPUT_DIR              # the ISO
 ```
 
-- `PACKAGE_DIR` holds the packages from `arch/build`, `enzimos-sandboxes` and
-  `enzimos-firecracker` from
-  [their repository](https://github.com/enz1m/enzimos-sandboxes), the
-  `enzimos-inference-service` and `enzimos-llama-cpu` packages of the desktop for
-  Local AI, and the ZFS packages built for the current `linux`. The repository
-  step checks Arch's own signatures and refuses a ZFS module built for another kernel.
+- `PACKAGE_DIR` holds the packages from `arch/build`, `enzimos-server-apps`,
+  `enzimos-sandboxes` and `enzimos-firecracker` (from companion repositories
+  that are not public yet), the `enzimos-inference-service` and
+  `enzimos-llama-cpu` packages for Local AI, and the ZFS packages built for the
+  current `linux`. Because several of those companion packages are not public
+  yet, a full installer ISO cannot yet be assembled from this repository alone.
+  The repository step checks Arch's own signatures and refuses a ZFS module
+  built for another kernel.
 - `sign repo` signs the ZFS kernel modules with the Secure Boot key (a kernel
   in lockdown loads only signed modules), then the server packages and the
   repository database with the pacman key. The image step refuses a

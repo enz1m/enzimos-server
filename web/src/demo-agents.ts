@@ -6,7 +6,7 @@ const now = Math.floor(Date.now() / 1000);
 // Every level, although the server offers only those it has tools for.
 export const aiAgents: AgentOverview = {
   enabled: true,
-  address: "https://tower.local/mcp",
+  address: "https://demo1.local/mcp",
   levels: ["look", "everyday", "manage"],
   sandboxes: false,
   connections: [

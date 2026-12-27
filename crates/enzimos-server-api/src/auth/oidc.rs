@@ -547,7 +547,6 @@ async fn finish(
             };
             let mut expired =
                 store::expire_sessions(&tx, now - IDLE_SECONDS, now - ABSOLUTE_SECONDS)?;
-            // A new sign-in re-evaluates role grants for this subject.
             let revoked = tx
                 .prepare(
                     "DELETE FROM sessions WHERE account_id=?1 AND oidc_role!=?2

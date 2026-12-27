@@ -582,10 +582,8 @@ impl Store {
         require(self.journal.rescue == rescue, "wrong journal access mode")?;
         self.journal.still()?;
         if !rescue {
-            // Blocker A & R6: block OTHER threads while allowing the pool lease holder itself
-            // to run writer retirement (`Cohort::retire -> activate_at_start`).
+            // Block other threads while allowing the pool lease holder to retire writers.
             require(!super::pool_busy_for_others(pool), super::POOL_BUSY)?;
-            // Blocker D: consult the central per-pool admission fence at EVERY activation!
             self.check_pool_admitted(pool)?;
         }
         let mut layout = if rescue {
@@ -700,8 +698,8 @@ impl Store {
             )?;
             super::cache_replace::before_scan(self, pool, &layout, &job)?;
         }
-        // Resolve any surviving SUSPENDED dm-cache target BEFORE lvm/report/vgchange scans block devices,
-        // independently of job presence! Every path MUST end in a verified CleanHandoff + removal or FAIL CLOSED (fence).
+        // Even without a detach record, a suspended target can block the LVM scan.
+        // Remove it after CleanHandoff or fail closed.
         if !rescue {
             let cdjob_path = format!("pools/{pool}/cache-detach-job");
             let mut cdjob_opt = if self.journal.exists(&cdjob_path)? {
@@ -724,7 +722,7 @@ impl Store {
                     super::ssd_tier::CacheOwnership::CleanHandoff { .. }
                         | super::ssd_tier::CacheOwnership::Bypassed { .. }
                 ) {
-                    // Handoff already durable: remove suspended target directly (NEVER resume!) and propagate failure.
+                    // Handoff already durable: remove directly without resuming.
                     command("dmsetup", &["remove", &dm_name])?;
                     continue;
                 }
@@ -747,7 +745,7 @@ impl Store {
                 st.verify_clean_handoff_barrier(ca.mode)?;
                 super::ssd_tier::verify_origin_healthy(&origin_dev, ca.origin_sectors)?;
 
-                // All 5 barrier checks passed: commit CleanHandoff durably on GPT record disks BEFORE removal!
+                // Commit CleanHandoff durably on record disks before removing the suspended target.
                 let mut h_layout = layout.clone();
                 if let Some(slot) = h_layout
                     .cache_attachments
@@ -788,7 +786,7 @@ impl Store {
                     cdjob.decided = true;
                     self.journal.replace(&cdjob_path, &Some(&*cdjob))?;
                 }
-                // Remove suspended target directly (NEVER resume!) and propagate any failure!
+                // Remove directly without resuming.
                 command("dmsetup", &["remove", &dm_name])?;
             }
         }
@@ -836,9 +834,8 @@ impl Store {
                 tracing::warn!(pool, %e, "unfinished parity disk stays in use");
             }
         }
-        // Reconcile any interrupted M-B1 intent jobs and drain UUID-bound LV reclaim ledger.
         let open_move = if !rescue && !recovered {
-            // R1: resolve decided layout FIRST — roll forward committed parity sets, NEVER delete them!
+            // Roll forward committed parity sets; never delete them.
             let pjob_path = format!("pools/{pool}/parity-create-job");
             if self.journal.exists(&pjob_path)?
                 && let Some(pjob) = self
@@ -872,9 +869,7 @@ impl Store {
                     self.has_active_job(pool).unwrap_or(true),
                 );
             }
-            // Pre-mount reconciliation of an interrupted ParityExpandJob:
-            // If power cut occurred after `btrfs device add` but before Layout commit,
-            // assemble the new tier's md array BEFORE mounting Btrfs and roll forward cleanly!
+            // Assemble an interrupted expand tier's md array before mounting Btrfs if power cut after `btrfs device add`.
             let ejob_path = format!("pools/{pool}/parity-expand-job");
             if self.journal.exists(&ejob_path)?
                 && let Some(mut ejob) = self
@@ -940,8 +935,7 @@ impl Store {
                         .cloned()
                     {
                         let roll: Result<Box<Layout>> = (|| {
-                            // Open existing dm-integrity mappings and assemble md ONLY — NEVER
-                            // fall back to mdadm --create on a possibly live tier!
+                            // Open existing dm-integrity/md only; never fall back to `mdadm --create` on a live tier.
                             let (md_uuid, data_offset_sectors) =
                                 super::parity::span::assemble_expand_tier_existing(
                                     pool,
@@ -1075,8 +1069,7 @@ impl Store {
                     }
                 }
             }
-            // Reconcile interrupted ParityEvacuateJob (both committed-before-cleanup AND
-            // removed-from-Btrfs-before-Layout-commit crash windows).
+            // A crash can separate Btrfs removal from the layout commit, or the commit from job cleanup.
             let evjob_path = format!("pools/{pool}/parity-evacuate-job");
             if self.journal.exists(&evjob_path)?
                 && let Some(evjob) = self
@@ -1231,8 +1224,6 @@ impl Store {
                     }
                 }
             }
-            // M-B3 Blocker 2: reconcile UnsafeCreateJob against decided layout!
-            // Committed -> roll forward & keep dedicated-home admission; uncommitted -> guarded teardown via guard.rs.
             let ujob_path = format!("pools/{pool}/unsafe-create-job");
             if self.journal.exists(&ujob_path)?
                 && let Some(ujob) = self
@@ -1340,8 +1331,7 @@ impl Store {
                 });
                 continue;
             }
-            // M-C1b (Blocker #5): if this single-leg area is wrapped by a Stage D CacheAttachmentRecord,
-            // NEVER mount the bare origin here (even in rescue mode!) — `assemble_cache_home` owns its mount/bypass/fence!
+            // Never mount a cache-wrapped area bare here (even in rescue); `assemble_cache_home` owns it.
             let area_home = a.fs_uuid.replace('-', "");
             if layout
                 .cache_attachments
@@ -1480,9 +1470,7 @@ impl Store {
             statuses.push(status);
         }
         if rescue {
-            // R7 & R9: admit rescue temporary overlays across all sets in this pool,
-            // and hold EVERY RescueGuard armed until ALL sets succeed so a later failure
-            // unwinds earlier sets in reverse order too.
+            // Keep every RescueGuard armed until all sets succeed so a later failure unwinds earlier sets in reverse.
             let mut ledger = self.admission_ledger()?;
             let mut rescue_guards = Vec::new();
             for set in &layout.parity_sets {
@@ -1563,9 +1551,7 @@ impl Store {
                     }
                 }
             }
-            // M-C1a Blocker #2: reconcile ALREADY-COMMITTED FastMirrorReplaceJob BEFORE
-            // assembling FastMirrors, retiring FastMirrorAuthority FIRST and the job SECOND
-            // so a crash between commit and cleanup never strands a healthy rebuilt mirror!
+            // Retire the old authority before the committed job so a restart can still finish cleanup.
             let fmrjob_path = format!("pools/{pool}/fast-mirror-replace-job");
             if self.journal.exists(&fmrjob_path)?
                 && let Some(mut fmrjob) = self
@@ -1596,8 +1582,6 @@ impl Store {
                 self.journal
                     .replace(&fmrjob_path, &None::<super::ssd_tier::FastMirrorReplaceJob>)?;
             }
-            // M-C1a: assemble committed FastMirror sets (healthy OR degraded) with strict P-12
-            // authority & ledger-charge verification, then resume/clean any uncommitted replace job.
             let active_ledger = self.admission_ledger().ok();
             let mut replacing = self.fast_mirror_replacement(pool)?;
             let generation = (self.history(pool).ok())
@@ -1755,20 +1739,13 @@ impl Store {
                     );
                 }
             }
-            // M-C1b (Blockers #2, #3, #4, #5, #6): reconcile cache jobs & orphaned ledger charges
-            // BEFORE ordinary Stage D cache assembly so interrupted attach/detach never strands a pool!
-
             let unverified = |cur: &Layout, area: &str| {
                 let live = super::writers::cohort::Cohort::lookup_home(pool, area)
                     .is_some_and(|c| c.admitting());
                 cur.writer_epoch_for(area).is_some() && !live
             };
 
-            // Single unified origin access/RO policy for ALL Stage D cache & detach-recovery mount paths:
-            // - Parity origins MUST pass explicit admission, Ready/Frozen state, AND parity geometry verification
-            //   (returns None -> leave home offline if admission or geometry failed!).
-            // - Single-leg areas carry the exact same RO rules as ordinary Stage A areas (rescue, unverified writers,
-            //   pool degradation, interrupted device change, and verified writability).
+            // Unified origin RO policy for cache/detach mounts; returns None to leave offline if parity admission/geometry fails.
             let resolve_origin_mount_ro =
                 |this: &Self, home_id: &str, cur: &Layout| -> Option<bool> {
                     if let Some(ps) = cur.parity_sets.iter().find(|p| p.home_id == home_id) {
@@ -1816,6 +1793,7 @@ impl Store {
                     }
                 };
 
+            // Resolve jobs and orphan charges before assembly so an interrupted change cannot strand the pool.
             let cajob_path = format!("pools/{pool}/cache-attach-job");
             if self.journal.exists(&cajob_path)?
                 && let Some(cajob) = self
@@ -1877,8 +1855,7 @@ impl Store {
                         )
                         .is_ok()
                         {
-                            // Recheck 3 Blocker 2: verify mount/withdrawal BEFORE clearing cdjob!
-                            // If withdrawal of an existing rw mount fails, fail closed (keep cdjob & return Err).
+                            // Verify mount/withdrawal before clearing cdjob; fail closed if rw withdrawal fails.
                             if let Ok((origin_dev, _u, mount_dir)) =
                                 super::ssd_tier::resolve_cache_origin(
                                     pool,
@@ -1979,7 +1956,7 @@ impl Store {
                                     )
                                     .is_ok()
                                     {
-                                        // Recheck 3 Blocker 2: verify mount/withdrawal BEFORE clearing cdjob!
+                                        // Verify mount/withdrawal before clearing cdjob.
                                         if let Some(ro) = resolve_origin_mount_ro(
                                             self,
                                             &ca.home_id,
@@ -2031,9 +2008,7 @@ impl Store {
                         }
                     }
                     Some(ca) => {
-                        // Interrupted in Draining phase while ownership is still Attached:
-                        // If target is already suspended at verified clean barrier, roll forward to CleanHandoff;
-                        // otherwise clear the stale Draining job so the pool is NOT stranded and operator can retry!
+                        // Draining interrupted while still Attached: roll forward if suspended at clean barrier, else clear job.
                         let dm_name = super::ssd_tier::cache_dm_name(pool, &ca.home_id);
                         let clean_suspended = super::ssd_tier::dm_target_is_suspended(&dm_name)
                             .unwrap_or(false)
@@ -2128,7 +2103,7 @@ impl Store {
                                             )
                                             .is_ok()
                                             {
-                                                // Recheck 3 Blocker 2: verify mount/withdrawal BEFORE clearing cdjob!
+                                                // Verify mount/withdrawal before clearing cdjob.
                                                 if let Some(ro) = resolve_origin_mount_ro(
                                                     self,
                                                     &ca.home_id,
@@ -2184,8 +2159,6 @@ impl Store {
                                 }
                             }
                         } else {
-                            // Safe abort of uncommitted Draining job: ownership is still Attached,
-                            // clear job so pool isn't stranded and assemble_cache_home restores normal cache!
                             if super::ssd_tier::dm_target_is_suspended(&dm_name).unwrap_or(false) {
                                 let _ = command("dmsetup", &["remove", &dm_name]);
                             }
@@ -2230,7 +2203,6 @@ impl Store {
                 }
             }
 
-            // Assemble committed Stage D SSD cache homes (carrying read-only restrictions & committing WT Bypassed durably!).
             let cache_ledger = self.admission_ledger().ok();
             let cache_list = active_layout.cache_attachments.clone();
             for ca in &cache_list {
@@ -2308,7 +2280,7 @@ impl Store {
                         );
                     }
                     Ok(super::ssd_tier::CacheAssembleOutcome::NeedsWriteThroughBypass) => {
-                        // Blocker #6: persist durable Bypassed BEFORE mounting bare origin writable!
+                        // Persist Bypassed durably before mounting bare origin writable.
                         if let Ok((origin_dev, _origin_uuid, mount_dir)) = resolved {
                             let mut next = active_layout.clone();
                             if let Some(slot) = next
@@ -2463,8 +2435,7 @@ impl Store {
                     }
                 }
             }
-            // M-B3 Blocker 1: reconcile ParityAttachJob AFTER parity sets are assembled & mounted!
-            // Committed -> roll forward (NEVER delete committed folder); uncommitted -> guarded subvolume delete.
+            // Reconcile ParityAttachJob after parity sets are mounted; roll forward committed folders, delete uncommitted ones.
             let pajob_path = format!("pools/{pool}/parity-attach-job");
             if self.journal.exists(&pajob_path)?
                 && let Some(pajob) = self
@@ -2856,8 +2827,7 @@ pub(super) fn protect_areas(pool: &str) -> Result<()> {
             .and_then(|v| v.strip_prefix('p'))
             .filter(|id| super::policy::valid_home_id(id))
         {
-            // Blocker C: fallback isolation verifies mountpoint ownership (under this pool's
-            // private runtime dir) and propagates any failure to achieve verified ro or absent!
+            // Verify mountpoint is under this pool's private runtime dir and propagate withdrawal failure.
             let pdir = super::parity::mount_path(pool, home_id);
             let is_ro = option(&pdir, "ro").unwrap_or(false);
             let findmnt_out = std::process::Command::new("findmnt")
@@ -3339,9 +3309,7 @@ fn resume_pending_fast_mirror_jobs(mount: super::IntentMount) -> bool {
     has_remaining
 }
 
-/// Blocker B: verify that the pool's current decided layout is the EXACT decision
-/// produced by `djob` (exact `decision_txid` when recorded, or exact child of `base_txid`
-/// with matching area, target policy, target legs, and exclusive folder owner).
+// Verifies the decided layout is the exact decision produced by `djob` (by `decision_txid` or direct child of `base_txid`).
 pub(super) fn device_change_decision_matches(
     tip: Option<&super::records::Revision>,
     layout: &Layout,
@@ -3703,17 +3671,14 @@ mod tests {
             returned: vec![],
             lost: vec![],
         };
-        // Unrelated later tip whose parent != base_digest MUST NOT match!
         let unrelated = make_rev(&later_txid, Some(&child_digest));
         assert!(!device_change_decision_matches(
             Some(&unrelated),
             &layout,
             &job
         ));
-        // Direct child of base_digest matches!
         let child = make_rev(&child_txid, Some(&base_digest));
         assert!(device_change_decision_matches(Some(&child), &layout, &job));
-        // Recorded decision_txid must match tip exactly!
         job.decision_txid = Some(later_txid);
         assert!(!device_change_decision_matches(Some(&child), &layout, &job));
         assert!(device_change_decision_matches(

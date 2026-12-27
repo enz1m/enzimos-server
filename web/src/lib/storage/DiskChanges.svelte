@@ -1,5 +1,4 @@
 <script lang="ts">
-  // The changes to one disk: testing it before use, stopping that, and erasing it.
   import type { StorageDisk } from "../api/generated/StorageDisk";
   import { bytes } from "../format";
   import { t } from "../i18n";

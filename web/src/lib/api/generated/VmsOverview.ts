@@ -8,8 +8,7 @@ import type { VmSummary } from "./VmSummary";
  */
 export type VmsOverview = { kvm: boolean, kvmProblem?: string, vms: Array<VmSummary>, jobs: Array<VmJobSummary>, 
 /**
- * Pools whose `vms` dataset this server did not create (another
- * server's VMs, or files from elsewhere): shown, never used, until an
- * administrator imports them.
+ * Pools whose `vms` dataset this server did not create (another server's VMs, or files from
+ * elsewhere): shown, never used, until an administrator imports them.
  */
 foreign: Array<ForeignVms>, };

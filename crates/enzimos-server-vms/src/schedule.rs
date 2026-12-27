@@ -43,7 +43,6 @@ pub fn last_slot(schedule: &VmBackupSchedule, now: i64, tz: &TimeZone) -> Option
     if schedule.frequency == VmBackupFrequency::Daily {
         return Some(last);
     }
-    // Monday is 0.
     let want = schedule.weekday.min(6) as i8;
     let mut date = local_date(last, tz)?;
     while date.weekday().to_monday_zero_offset() != want {
@@ -61,8 +60,7 @@ pub fn due(schedule: &VmBackupSchedule, last_backup: Option<i64>, now: i64, tz: 
     }
 }
 
-/// Whether the schedule passed a whole day or week without a backup since
-/// `since`.
+/// Whether the schedule passed a whole day or week without a backup since `since`.
 pub fn overdue(schedule: &VmBackupSchedule, since: i64, now: i64, tz: &TimeZone) -> bool {
     let period = match schedule.frequency {
         VmBackupFrequency::Daily => 24 * 3600,
@@ -103,40 +101,15 @@ mod tests {
     }
 
     fn daily(hour: u32) -> VmBackupSchedule {
-        VmBackupSchedule {
-            frequency: VmBackupFrequency::Daily,
-            hour,
-            weekday: 0,
-            pool: "tank".into(),
-            keep: 3,
-        }
+        VmBackupSchedule { frequency: VmBackupFrequency::Daily, hour, weekday: 0, pool: "tank".into(), keep: 3 }
     }
 
     #[test]
-    fn daily_slots_in_local_time() {
-        let tz = TimeZone::get("Europe/Dublin").unwrap();
-        // 02:30 local in summer (UTC+1): the slot is 03:00 the day before.
-        let now = at("2031-07-10T01:30:00Z");
-        assert_eq!(
-            last_slot(&daily(3), now, &tz),
-            Some(at("2031-07-09T02:00:00Z"))
-        );
-        assert!(due(&daily(3), Some(at("2031-07-08T02:00:00Z")), now, &tz));
-        assert!(!due(&daily(3), Some(at("2031-07-09T02:05:00Z")), now, &tz));
-        assert!(due(&daily(3), None, now, &tz));
-        // One missed slot is caught up quietly. Two are overdue.
-        assert!(!overdue(&daily(3), at("2031-07-08T02:05:00Z"), now, &tz));
-        assert!(overdue(&daily(3), at("2031-07-07T02:05:00Z"), now, &tz));
-    }
-
-    #[test]
-    fn every_night_runs_once_when_the_clocks_change() {
+    fn daily_slots_run_once_across_clock_changes() {
         let tz = TimeZone::get("Europe/Berlin").unwrap();
-        // 02:00 does not exist on 30 March and comes twice on 26 October.
-        for (from, until, nights) in [
-            ("2031-03-28T12:00:00Z", "2031-04-01T12:00:00Z", 4),
-            ("2031-10-24T12:00:00Z", "2031-10-28T12:00:00Z", 4),
-        ] {
+        for (from, until, nights) in
+            [("2031-03-28T12:00:00Z", "2031-04-01T12:00:00Z", 4), ("2031-10-24T12:00:00Z", "2031-10-28T12:00:00Z", 4)]
+        {
             let (mut now, until) = (at(from), at(until));
             let (mut last, mut next) = (now, next_daily(2, now, &tz).unwrap());
             let (mut by_last, mut by_next) = (0, 0);
@@ -150,6 +123,16 @@ mod tests {
                 }
             }
             assert_eq!((by_last, by_next), (nights, nights), "{from}");
+        }
+        {
+            let tz = TimeZone::get("Europe/Dublin").unwrap();
+            let now = at("2031-07-10T01:30:00Z");
+            assert_eq!(last_slot(&daily(3), now, &tz), Some(at("2031-07-09T02:00:00Z")));
+            assert!(due(&daily(3), Some(at("2031-07-08T02:00:00Z")), now, &tz));
+            assert!(!due(&daily(3), Some(at("2031-07-09T02:05:00Z")), now, &tz));
+            assert!(due(&daily(3), None, now, &tz));
+            assert!(!overdue(&daily(3), at("2031-07-08T02:05:00Z"), now, &tz));
+            assert!(overdue(&daily(3), at("2031-07-07T02:05:00Z"), now, &tz));
         }
     }
 

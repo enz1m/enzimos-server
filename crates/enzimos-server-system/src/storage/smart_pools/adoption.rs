@@ -106,7 +106,7 @@ pub(super) fn review(s: &Store, state: &StateFiles, p: &Value) -> Result<Value> 
         f.grants.clear();
     }
     layout.validate(s.installation())?;
-    // Blocker D: enforce host-wide admission caps against transient combined ledger
+    // Enforce host-wide admission caps against transient combined ledger (persistent + live `/run` rescue).
     // (persistent ledger + live `/run` rescue entries) before import plan succeeds.
     s.admission_ledger()?.admit_pool_layout_with_live_rescue(
         "import-preview",
@@ -230,7 +230,7 @@ pub(super) fn perform(s: &mut Store, plan: &Value) -> Result<Value> {
         retired: layout.retired.clone(),
         released: layout.released(),
     };
-    // Blocker D: admit against transient combined ledger (persistent + live `/run` rescue)
+    // Admit against transient combined ledger (persistent + live `/run` rescue).
     // and persist ONLY durable imported pool obligations BEFORE enrolling or committing.
     let mut ledger = s.admission_ledger()?;
     ledger.admit_pool_layout_with_live_rescue(

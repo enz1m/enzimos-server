@@ -1,6 +1,5 @@
 import { t } from "../i18n";
 
-/** App backup destinations for a select: the private folders first, shared ones marked. */
 export function targetOptions(
   inventory: { targets: string[]; shared?: Record<string, string[]> } | null | undefined,
   name = (target: string) => target,

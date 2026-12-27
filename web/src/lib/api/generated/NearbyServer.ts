@@ -3,8 +3,4 @@
 /**
  * A server announcing itself on the local network.
  */
-export type NearbyServer = { name: string, host: string, port: number, 
-/**
- * Already linked, or this server itself.
- */
-linked: boolean, };
+export type NearbyServer = { name: string, host: string, port: number, linked: boolean, };

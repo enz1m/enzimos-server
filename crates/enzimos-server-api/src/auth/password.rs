@@ -33,7 +33,6 @@ impl Hasher {
         )
     }
 
-    /// Cheap parameters for tests.
     pub fn for_tests() -> Self {
         Self::with(
             Params::new(256, 1, 1, None).expect("valid argon2 parameters"),
@@ -55,9 +54,8 @@ impl Hasher {
         }
     }
 
-    /// A slot of the shared limit. It moves into the blocking work, so a
-    /// caller that gives up waiting doesn't free the slot while that work
-    /// still runs.
+    /// A slot of the shared limit. It moves into the blocking work, so a caller that gives up
+    /// waiting doesn't free the slot while that work still runs.
     async fn permit(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
         self.permits
             .clone()
@@ -143,21 +141,16 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn round_trip_and_decoy() {
+    async fn password_checks_keep_their_permit_until_complete() {
         let hasher = Hasher::for_tests();
         let hash = hasher.hash("correct horse battery".into()).await.unwrap();
         assert!(hash.starts_with("$argon2id$"));
-        assert!(
-            hasher
-                .verify("correct horse battery".into(), Some(hash.clone()))
-                .await
-                .unwrap()
-        );
+        assert!(hasher.verify("correct horse battery".into(), Some(hash.clone())).await.unwrap());
         assert!(!hasher.verify("wrong".into(), Some(hash)).await.unwrap());
         assert!(!hasher.verify("anything".into(), None).await.unwrap());
+        work_given_up_on_keeps_its_slot_until_it_ends().await;
     }
 
-    #[tokio::test]
     async fn work_given_up_on_keeps_its_slot_until_it_ends() {
         let hasher = Hasher::with(Hasher::for_tests().params, 1);
         let (started_tx, started) = std::sync::mpsc::channel();
@@ -168,7 +161,6 @@ mod tests {
             finish_rx.recv().unwrap();
             ended_tx.send(()).unwrap();
         });
-        // The caller gives up once the work has started.
         let given_up = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             tokio::select! {
                 _ = waiting => unreachable!("the work is still blocked"),
@@ -178,9 +170,7 @@ mod tests {
         given_up.await.unwrap();
         assert_eq!(hasher.permits.available_permits(), 0);
         finish.send(()).unwrap();
-        tokio::task::spawn_blocking(move || ended.recv().unwrap())
-            .await
-            .unwrap();
+        tokio::task::spawn_blocking(move || ended.recv().unwrap()).await.unwrap();
         for _ in 0..100 {
             if hasher.permits.available_permits() == 1 {
                 return;

@@ -4,7 +4,6 @@ export type Toast = { id: number; tone: ToastTone; title: string; body?: string 
 let next = 1;
 const timers = new Map<number, ReturnType<typeof setTimeout>>();
 
-/** The visible toasts, newest last. */
 export const toasts = $state<Toast[]>([]);
 
 /** Shows a toast; it dismisses itself after `ms` unless `ms` is 0. */
@@ -33,7 +32,6 @@ export function dismissToast(id: number): void {
   if (index >= 0) toasts.splice(index, 1);
 }
 
-/** Dismisses all transient (non-error) toasts, e.g. on page navigation. */
 export function clearTransientToasts(): void {
   for (let i = toasts.length - 1; i >= 0; i--) {
     if (toasts[i].tone !== "error") dismissToast(toasts[i].id);

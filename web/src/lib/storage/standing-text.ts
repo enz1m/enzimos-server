@@ -9,7 +9,6 @@ const REASONS: Partial<Record<DiskEntry["standing"], string>> = {
   unknown: "health-unknown",
 };
 
-/** Why a disk isn't fine. */
 export function diskReason(entry: DiskEntry): string {
   const notes = entry.notes ?? [];
   if (entry.standing === "hot") return [t("disk-too-hot"), ...notes].join(" · ");

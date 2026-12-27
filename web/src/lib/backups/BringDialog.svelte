@@ -25,9 +25,7 @@
     onstarted,
   }: {
     open?: boolean;
-    /** The places with a backup that are connected. */
     dests: CloudStatus[];
-    /** What is on this server now. */
     sources: Source[];
     places: LocalPlace[];
     demo?: Contents;
@@ -72,7 +70,6 @@
           if (!open || mine !== asked) return busyPlace ? void (await api.cloudBackup("cancel")) : undefined;
           status = await keepAsking(() => api.cloudBackup<CloudStatus>("status", { destinationId: from }));
         }
-        // Another job began before the list was fetched.
       } while (status.job?.action !== "contents");
       if (mine !== asked) return;
       if (status.job?.error) error = status.job.error;
@@ -89,19 +86,16 @@
   const pools = $derived(places.filter((p) => !p.disk));
   const here = $derived(chosen.filter((i) => isHere(i, sources)));
   const hereToo = $derived(here.filter((i) => !isApp(i.id)));
-  // What is put beside something needs its pool as well.
   const coming = $derived(chosen.filter((i) => !here.includes(i) || (there === "beside" && !isApp(i.id))));
   const gone = $derived([...new Set(coming.map((i) => poolOf(i.place!)))].filter((name) => !pools.some((p) => p.name === name)));
   const of = (pool: string) => coming.filter((i) => poolOf(i.place!) === pool);
   const request = $derived(wanted(chosen, sources, moves, there === "beside"));
   const apps = $derived(chosen.filter((i) => i.uses?.length && request.some((r) => r.id === i.id)));
   const need = $derived(sum(list.filter((i) => request.some((r) => r.id === i.id)).map(asSource)));
-  // The question about what is here, then one for each pool that is gone.
   const steps = $derived(["what", ...(hereToo.length ? ["there"] : []), ...gone.map((name) => `pool ${name}`), "start"]);
   const now = $derived(steps[Math.min(step, steps.length - 1)]);
   const pool = $derived(now.startsWith("pool ") ? now.slice(5) : "");
   const room = (p: LocalPlace, name: string) => {
-    // Things of another pool may go there too.
     const all = [name, ...gone.filter((other) => other !== name && moves[other] === p.name)];
     const size = sum(all.flatMap(of).map(asSource));
     return size === null || size < p.free;

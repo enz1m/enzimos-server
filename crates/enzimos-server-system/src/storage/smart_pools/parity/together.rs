@@ -20,7 +20,6 @@ const MOST: usize = 1 << 20;
 #[derive(Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
-    /// The headers that were found.
     seen: String,
     agreed: bool,
     /// The headers as they were, by mapping. Set while they are being changed.

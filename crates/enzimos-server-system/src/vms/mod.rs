@@ -1,8 +1,4 @@
 //! Virtual machines: operations, queries, background jobs and the console.
-//!
-//! Each VM's configuration is `vm.json` in its dataset on a pool (see
-//! `enzimos_server_vms::layout`); the list of VMs is whatever those files
-//! say. libvirt's domain is written from it before every start.
 
 pub mod bootctl;
 pub mod console;
@@ -36,8 +32,7 @@ use crate::operation::Refusal;
 use crate::storage::state::StateFiles;
 use crate::storage::{inventory, run, try_run};
 
-/// Where the server keeps runtime files for VMs (domain XML being defined,
-/// the autostart marker).
+/// Where the server keeps runtime files for VMs (domain XML being defined, the autostart marker).
 pub const RUNTIME_DIR: &str = "/run/enzimos-server-system/vms";
 
 /// VMs the server did not start with itself, and why: one file each.
@@ -52,9 +47,8 @@ pub fn release_autostart(name: &str) {
     let _ = std::fs::remove_file(Path::new(HELD_DIR).join(name));
 }
 
-/// A VM's configuration as the server uses it: while a rollback of it is
-/// unfinished, the host-side settings it had before (from the journal),
-/// never what the snapshot brought back.
+/// A VM's configuration as the server uses it: while a rollback of it is unfinished, the
+/// host-side settings it had before (from the journal), never what the snapshot brought back.
 pub fn effective_config(
     paths: &VmPaths,
     read: impl FnOnce() -> Result<VmConfig, String>,
@@ -72,22 +66,18 @@ pub fn attention(name: &str) -> Option<String> {
     }
     std::fs::read_to_string(Path::new(HELD_DIR).join(name)).ok()
 }
-/// libvirt's system QEMU driver.
 const CONNECT: &str = "qemu:///system";
 
-/// Turns a planning problem into the service's refusal.
 pub fn refusal(p: Problem) -> Refusal {
     Refusal(p.0, p.1)
 }
 
-/// Runs `virsh` against the system driver.
 pub fn virsh(code: &'static str, args: &[&str]) -> Result<String, Refusal> {
     let mut all = vec!["-c", CONNECT, "-q"];
     all.extend_from_slice(args);
     run(code, "virsh", &all)
 }
 
-/// Runs a planned command (`[program, args...]`).
 pub fn run_command(code: &'static str, command: &[String]) -> Result<String, Refusal> {
     let (program, args) = command
         .split_first()
@@ -113,18 +103,15 @@ fn write_private(path: &str, contents: &[u8]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Reads and writes VM configurations, and knows the host.
 #[derive(Clone)]
 pub struct Vms {
     pub storage: StateFiles,
     root: PathBuf,
     pub(crate) jobs: Arc<jobs::Jobs>,
     pub(crate) stats: Arc<Mutex<queries::StatsState>>,
-    /// Held while a configuration is read, changed and written.
     lock: Arc<Mutex<()>>,
     /// Reserved names and per-VM locks, shared by every worker.
     pub(crate) guards: Arc<guard::Guards>,
-    /// Live USB hot-plug & auto-reconnect session tracker.
     pub(crate) usb_sessions: Arc<usb_hotplug::UsbHotplug>,
 }
 
@@ -141,8 +128,7 @@ impl Vms {
         }
     }
 
-    /// Managed pools that can hold VMs, the ISO library and VM backups, with
-    /// their kinds.
+    /// Managed pools that can hold VMs, the ISO library and VM backups, with their kinds.
     pub fn pools(&self) -> Vec<(String, PoolKind)> {
         self.storage
             .workloads()
@@ -173,8 +159,7 @@ impl Vms {
         Ok(kind)
     }
 
-    /// A pool's directory is mounted (it is on another device than its
-    /// parent).
+    /// A pool's directory is mounted (it is on another device than its parent).
     pub fn pool_mounted(&self, pool: &str) -> bool {
         crate::storage::pool_mounted(pool)
     }
@@ -268,7 +253,6 @@ impl Vms {
         out
     }
 
-    /// Pools with VM state this server did not create, and what is there.
     pub fn foreign(&self) -> Vec<ForeignVms> {
         self.pools()
             .into_iter()
@@ -331,7 +315,6 @@ impl Vms {
         })
     }
 
-    /// Library images by name, including ones still arriving.
     pub fn library(&self) -> (Vec<String>, Vec<String>) {
         use std::os::fd::AsRawFd;
         let base = crate::safe_fs::open_dir(Path::new(LIBRARY_PATH));
@@ -680,7 +663,6 @@ impl Vms {
         }
     }
 
-    /// The boot options configured for the next start and those in effect.
     pub fn boot_status(&self, devices: &[PciDevice]) -> BootOptionsStatus {
         let read = |p: &str| {
             std::fs::read_to_string(self.root.join(p.trim_start_matches('/'))).unwrap_or_default()
@@ -736,7 +718,6 @@ impl Vms {
         }
     }
 
-    /// Everything the host offers VMs.
     pub fn host(&self) -> VmHost {
         let kvm = host::kvm(&self.root);
         let groups = host::iommu_groups(&self.root, &kvm.vendor);
@@ -778,7 +759,6 @@ impl Vms {
         }
     }
 
-    /// Whether a VM could have this computer's graphics and SSDs.
     pub fn computer_check(&self) -> ComputerCheck {
         let known = self.pci_devices(&self.configs());
         let uses_known = known.is_ok();
@@ -793,7 +773,6 @@ impl Vms {
         enzimos_server_vms::computer::check(&self.root, &devices, uses_known)
     }
 
-    /// Whether KVM can run VMs, or a refusal saying why not.
     pub fn require_kvm(&self) -> Result<(), Refusal> {
         let kvm = host::kvm(&self.root);
         match kvm.problem {
@@ -802,7 +781,6 @@ impl Vms {
         }
     }
 
-    /// Writes the libvirt domain for `config`.
     pub fn define(&self, config: &VmConfig, paths: &VmPaths) -> Result<(), Refusal> {
         let shares = self.shares();
         let mut config = config.clone();
@@ -825,7 +803,6 @@ impl Vms {
             None
         };
         let plugged = host::usb_devices(&self.root);
-        // By bus and device where the ids alone name several devices.
         let several = |u: &VmUsb| {
             let ids = |v: &str, p: &str| v == u.vendor_id && p == u.product_id;
             config
@@ -879,8 +856,7 @@ impl Vms {
         out.map(|_| ())
     }
 
-    /// Every libvirt domain's state, by name; empty when libvirt cannot be
-    /// asked.
+    /// Every libvirt domain's state, by name; empty when libvirt cannot be asked.
     pub fn states(&self) -> BTreeMap<String, VmState> {
         self.try_states().unwrap_or_default()
     }
@@ -906,8 +882,7 @@ impl Vms {
             .unwrap_or(VmState::Unavailable)
     }
 
-    /// Addresses of a running VM, from the NAT network's leases or the
-    /// guest agent.
+    /// Addresses of a running VM, from the NAT network's leases or the guest agent.
     pub fn addresses(&self, name: &str) -> Vec<String> {
         let mut out = Vec::new();
         for source in ["lease", "agent"] {
@@ -918,7 +893,6 @@ impl Vms {
                 continue;
             };
             for line in text.lines() {
-                // vnet0  52:54:00:..  ipv4  192.168.122.105/24
                 let fields: Vec<&str> = line.split_whitespace().collect();
                 if let Some(addr) = fields.last()
                     && let Some((ip, _)) = addr.split_once('/')
@@ -939,7 +913,6 @@ impl Vms {
         out
     }
 
-    /// The NAT network exists and runs.
     pub fn ensure_nat(&self) -> Result<(), Refusal> {
         let defined = try_run(
             "virsh",
@@ -977,7 +950,6 @@ impl Vms {
     }
 }
 
-/// libvirt's state numbers.
 pub fn state_of(n: u32) -> VmState {
     match n {
         1 | 2 => VmState::Running,
@@ -989,9 +961,8 @@ pub fn state_of(n: u32) -> VmState {
     }
 }
 
-/// Interfaces the server is reached through: those holding a global
-/// address, and the one with the default route. Virtual interfaces of VMs
-/// and containers are not uplinks.
+/// Interfaces the server is reached through: those holding a global address, and the one with the
+/// default route. Virtual interfaces of VMs and containers are not uplinks.
 pub fn uplinks() -> Result<Vec<String>, String> {
     let out = run("host-unknown", "ip", &["-j", "address", "show"]).map_err(|r| r.1)?;
     let json: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
@@ -1029,15 +1000,13 @@ pub fn uplinks_from(json: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
-/// Every interface the server may be reached through: each one with an
-/// address and the one with the default route. Their physical devices
-/// (below bridges, bonds and VLANs) stay with the server, whatever their
-/// names.
+/// Every interface the server may be reached through: each one with an address and the one with
+/// the default route. Their physical devices (below bridges, bonds and VLANs) stay with the
+/// server, whatever their names.
 pub fn protected_interfaces() -> Result<Vec<String>, String> {
     let out = run("host-unknown", "ip", &["-j", "address", "show"]).map_err(|r| r.1)?;
     let json: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
     let mut list = protected_from(&json, host::default_route(Path::new("/")));
-    // Also those still waiting for an address (a lease in progress).
     for iface in nm_interfaces()? {
         if !list.contains(&iface) {
             list.push(iface);
@@ -1046,8 +1015,7 @@ pub fn protected_interfaces() -> Result<Vec<String>, String> {
     Ok(list)
 }
 
-/// Interfaces NetworkManager is bringing up or has up; an error when it
-/// cannot be asked.
+/// Interfaces NetworkManager is bringing up or has up; an error when it cannot be asked.
 fn nm_interfaces() -> Result<Vec<String>, String> {
     let out = run(
         "host-unknown",
@@ -1068,7 +1036,6 @@ fn protected_from(json: &serde_json::Value, default_route: Option<String>) -> Ve
     list
 }
 
-/// The NAT network's subnet, while it runs.
 fn nat_subnet() -> Option<String> {
     let xml = try_run(
         "virsh",
@@ -1086,7 +1053,6 @@ fn nat_subnet() -> Option<String> {
 }
 
 impl Vms {
-    /// What the running VMs (and `starting`) need forwarded.
     pub fn forwarding(
         &self,
         starting: Option<&VmConfig>,
@@ -1128,7 +1094,6 @@ impl Vms {
         }
     }
 
-    /// Brings Docker's exceptions in line with the running VMs.
     pub fn sync_forwarding(&self, starting: Option<&VmConfig>) {
         guard::sync_forwarding(&self.forwarding(starting));
     }
@@ -1201,13 +1166,11 @@ fn check_erase_scan(
     Ok(())
 }
 
-/// From `docker.service`: puts the VMs' exceptions back after Docker
-/// (re)started.
+/// From `docker.service`: puts the VMs' exceptions back after Docker (re)started.
 pub fn sync_forwarding_system() {
     Vms::system(StateFiles::system()).sync_forwarding(None);
 }
 
-/// Whether a configuration needs the NAT network or a host bridge.
 pub fn needs_forwarding(config: &VmConfig) -> (bool, bool) {
     let nat = config
         .networks
@@ -1220,7 +1183,6 @@ pub fn needs_forwarding(config: &VmConfig) -> (bool, bool) {
     (nat, bridge)
 }
 
-/// The first `count` free disk ids.
 pub fn next_disk_id(config: &VmConfig) -> String {
     (0..100)
         .map(|n| format!("disk{n}"))
@@ -1244,12 +1206,11 @@ fn holds_vms(kind: PoolKind) -> bool {
     }
 }
 
-/// Devices bound to vfio-pci at boot: on vfio-pci without a running VM
-/// holding them (libvirt binds the devices of running VMs itself).
-/// SR-IOV virtual functions (`physfn.is_some()`) are bound to vfio-pci by the
-/// SR-IOV udev rule, not by `BootOptions.vfio`, so they are excluded here.
-/// Built-in graphics never goes back to the server's driver, so it counts
-/// whenever that driver doesn't have it.
+/// Devices bound to vfio-pci at boot: on vfio-pci without a running VM holding them (libvirt
+/// binds the devices of running VMs itself). SR-IOV virtual functions (`physfn.is_some()`) are
+/// bound to vfio-pci by the SR-IOV udev rule, not by `BootOptions.vfio`, so they are excluded
+/// here. Built-in graphics never goes back to the server's driver, so it counts whenever that
+/// driver doesn't have it.
 fn bound_at_boot(
     devices: &[PciDevice],
     states: &BTreeMap<String, VmState>,
@@ -1276,16 +1237,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unreadable_vm_is_not_an_empty_disk_list() {
-        let result = check_erase_scan("wwn-1", &[], Some("VM desk on pool fast"));
-        assert!(
-            matches!(result, Err(Refusal("vm-unreadable", why)) if why.contains("desk") && why.contains("fast"))
-        );
-        assert!(check_erase_scan("wwn-1", &[], None).is_ok());
-    }
-
-    #[test]
-    fn every_addressed_interface_is_protected_whatever_its_name() {
+    fn host_devices_stay_protected_when_inventory_is_incomplete() {
         let json = serde_json::json!([
             {"ifname": "lo", "addr_info": [{"scope": "host"}]},
             {"ifname": "br-mgmt", "addr_info": [{"scope": "global"}]},
@@ -1296,35 +1248,27 @@ mod tests {
             {"ifname": "enp3s0", "addr_info": []}
         ]);
         let protected = protected_from(&json, Some("enp3s0".into()));
-        assert!(
-            protected.contains(&"br-mgmt".into()),
-            "a management bridge with another name"
-        );
+        assert!(protected.contains(&"br-mgmt".into()), "a management bridge with another name");
         assert!(protected.contains(&"enp3s0".into()), "the default route");
         assert!(!protected.contains(&"lo".into()));
         let nat = uplinks_from(&json);
         assert!(nat.contains(&"br-mgmt".into()) && nat.contains(&"br0".into()));
-        assert!(
-            !nat.iter()
-                .any(|n| n == "docker0" || n == "br-0a1b2c3d4e5f" || n == "virbr-enzim")
-        );
+        assert!(!nat.iter().any(|n| n == "docker0" || n == "br-0a1b2c3d4e5f" || n == "virbr-enzim"));
+        every_disk_the_server_uses_keeps_its_controller();
+        {
+            let result = check_erase_scan("wwn-1", &[], Some("VM desk on pool fast"));
+            assert!(
+                matches!(result, Err(Refusal("vm-unreadable", why)) if why.contains("desk") && why.contains("fast"))
+            );
+            assert!(check_erase_scan("wwn-1", &[], None).is_ok());
+        }
     }
 
-    #[test]
     fn every_disk_the_server_uses_keeps_its_controller() {
-        let member = DiskRole::InUse {
-            reason: "Smart Pool member or recovery disk".into(),
-        };
-        let data = DiskRole::PlainData {
-            filesystem: "ext4".into(),
-            label: String::new(),
-        };
-        let used =
-            |role, pool, open: Option<&str>| storage_use(role, pool, || open.map(str::to_owned));
-        assert_eq!(
-            used(&member, Some("tank"), None).as_deref(),
-            Some("in the pool tank")
-        );
+        let member = DiskRole::InUse { reason: "Smart Pool member or recovery disk".into() };
+        let data = DiskRole::PlainData { filesystem: "ext4".into(), label: String::new() };
+        let used = |role, pool, open: Option<&str>| storage_use(role, pool, || open.map(str::to_owned));
+        assert_eq!(used(&member, Some("tank"), None).as_deref(), Some("in the pool tank"));
         assert!(used(&member, None, None).is_some());
         assert!(used(&data, None, Some("sdb is in use at /mnt/usb")).is_some());
         assert_eq!(used(&data, None, None), None);
@@ -1358,15 +1302,9 @@ mod tests {
             device("0000:04:00.0", "nouveau", &[]),
             vf,
         ];
-        let states = BTreeMap::from([
-            ("win11".to_string(), VmState::Running),
-            ("linux".to_string(), VmState::Stopped),
-        ]);
+        let states = BTreeMap::from([("win11".to_string(), VmState::Running), ("linux".to_string(), VmState::Stopped)]);
         // A binding removed from the configuration still shows as active, so
         // the restart it needs stays visible. Idle SR-IOV VFs are excluded.
-        assert_eq!(
-            bound_at_boot(&devices, &states, igd::Held::Server),
-            ["0000:01:00.0", "0000:03:00.0"]
-        );
+        assert_eq!(bound_at_boot(&devices, &states, igd::Held::Server), ["0000:01:00.0", "0000:03:00.0"]);
     }
 }

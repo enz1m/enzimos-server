@@ -1,6 +1,5 @@
 <script lang="ts">
-  // The way back in for an administrator without a password: the menu on the
-  // server's own screen.
+  // The way back in for an administrator without a password: the menu on the server's own screen.
   import { onMount } from "svelte";
   import { api } from "../api/client";
   import type { WayBackSetting } from "../api/generated/WayBackSetting";

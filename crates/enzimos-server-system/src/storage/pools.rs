@@ -169,15 +169,11 @@ pub fn capacity(kind: PoolKind, layout: PoolLayout, sizes: &[u64]) -> Result<u64
     }
 }
 
-/// The oldest set that has everything pools here use, RAIDZ expansion being
-/// the newest. Other systems can open the pool then, and more can be turned
-/// on later, but never off again.
+/// Oldest OpenZFS compatibility set with RAIDZ expansion (can be upgraded later, never downgraded).
 pub const ZFS_FEATURES: &str = "compatibility=openzfs-2.3-linux";
-/// Can't be added later while the pool is in use. Without simple quotas, which
-/// exclude the ordinary ones that apps have here.
+/// Enabled at creation (cannot be added online); omits simple quotas which conflict with ordinary quotas.
 pub const BTRFS_FEATURES: &str = "block-group-tree";
-/// Left free at the end of each disk of a Btrfs mirror, so that a disk of the
-/// same size on paper can replace it.
+// Reserved end gap so nominally equal replacement disks still fit.
 const BTRFS_GAP: u64 = 64 << 20;
 
 /// The commands a pool creation runs, shown in the plan and then executed.
@@ -430,8 +426,7 @@ fn create_pool(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Resul
             super::encryption::tpm_seal_preconditions()?;
         }
     }
-    // The commands come from the checked plan values, not from the stored
-    // command list, so a tampered record cannot run anything else.
+    // Rebuild commands from validated plan values rather than stored strings.
     let commands = create_commands(kind, layout, &name, &disks);
     commands.iter().try_for_each(|c| rehearse(c))?;
     let pending_secret = if encrypted {
@@ -1024,8 +1019,7 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
         .collect()
 }
 
-/// Picks the scanned ZFS pool that matches a known managed pool by recorded
-/// identity (pool GUID and recorded disk IDs), never by name alone.
+// Matches known managed ZFS pool by GUID and recorded disk IDs, never by name alone.
 fn select_known_import<'a>(
     pool: &ManagedPool,
     scanned: &'a [super::import::ScannedPool],
@@ -1081,10 +1075,7 @@ struct PoolPresence {
 static RECONNECT_STATE: std::sync::LazyLock<std::sync::Mutex<ReconnectState>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(ReconnectState::default()));
 
-/// Decides which offline ZFS pools are ready for a `zpool import` scan.
-/// Skips pools with no recorded disks present, waits 60 s after the last
-/// presence change when only some disks are present, and after three
-/// quick tries scans an unchanged disk set only every 10 minutes.
+// Waits 60s after presence changes on partial disks; backs off to 10 min after 3 quick tries.
 fn plan_reconnect(
     state: &mut ReconnectState,
     offline: &[ManagedPool],

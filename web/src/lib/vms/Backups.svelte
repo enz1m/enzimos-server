@@ -1,5 +1,4 @@
 <script lang="ts">
-  // Backups of a VM to a pool: now, on a schedule, restore and remove.
   import { untrack } from "svelte";
   import type { VmBackup } from "../api/generated/VmBackup";
   import type { VmDetails } from "../api/generated/VmDetails";

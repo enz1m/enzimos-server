@@ -1,7 +1,4 @@
-//! A Protected home on large disks is used as soon as the front of its volumes
-//! is erased. The rest is erased behind that, and the array grows step by step.
-//! It never reaches a part that isn't erased and read back on every disk: the
-//! records name the part that is, and are written before the array grows.
+//! Incremental parity growth: records verified-erased extent before growing the array into it.
 use super::journal::Journal;
 use super::parity::{self, reshape::sys, session};
 use super::records::{Layout, ParitySet};

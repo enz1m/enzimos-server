@@ -7,14 +7,9 @@ export type Workload = {
 /**
  * `app` or `vm`.
  */
-kind: string, 
+kind: string, id: string, name: string, 
 /**
- * The app id or VM name.
- */
-id: string, name: string, 
-/**
- * Apps: `running`, `starting`, `unhealthy`, `stopped`. VMs: the
- * `VmState` names.
+ * Apps: `running`, `starting`, `unhealthy`, `stopped`. VMs: the `VmState` names.
  */
 status: string, 
 /**

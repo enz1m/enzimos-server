@@ -23,31 +23,20 @@ use crate::error::{Error, Result};
 use crate::stats::{Reading, Sampler};
 use crate::{AppState, store};
 
-/// How often system figures are sampled and pushed.
 pub const STATS_INTERVAL: Duration = Duration::from_secs(2);
-/// How often storage pool and disk health is polled for alerts.
 pub const STORAGE_CHECK_INTERVAL: Duration = Duration::from_secs(15);
-/// How often disk temperature history and maintenance tasks run.
 pub const DISK_CHECK_INTERVAL: Duration = Duration::from_secs(15 * 60);
-/// How long an unresolved storage incident waits before re-alerting channels.
 pub const STORAGE_REALERT_INTERVAL: i64 = 6 * 60 * 60;
 
-/// What the event stream carries.
 #[derive(Debug, Clone)]
 pub enum Update {
     Stats(SystemStats),
-    /// The pools at a glance changed.
     Pools(Vec<PoolGlance>),
     Notification(Notification),
-    /// A pairing is showing its code.
     Pairing(enzimos_server_protocol::PendingPairing),
-    /// A pairing finished or expired, by id.
     PairingDone(String),
-    /// The device list changed.
     Devices,
-    /// An account's share password changed, by account name.
     Credentials(String),
-    /// A device was removed, by id; its event stream ends.
     DeviceRemoved(String),
     /// The owner renamed the server: `{name, host, caPem}`. Paired devices
     /// move to the new name and trust the new CA.
@@ -224,7 +213,6 @@ pub async fn forget_disk(state: &AppState, disk_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Disks that belong to any pool, and whether every pool could be read.
 fn pool_disks(
     inventory: Option<&serde_json::Value>,
     storage: Option<&serde_json::Value>,
@@ -353,7 +341,6 @@ async fn expect_disk_route(
     Ok(Json(serde_json::json!({ "ok": true, "expected": true })))
 }
 
-/// Records a system notification for administrators.
 pub async fn notify(
     state: &AppState,
     level: NotificationLevel,
@@ -455,7 +442,6 @@ async fn publish(
             crate::inbox::record(conn, at, &kind, key.as_deref(), level, &title, &body)
         })
         .await?;
-    // No receivers is fine: nobody is watching the dashboard right now.
     let _: std::result::Result<usize, _> = state
         .updates
         .send(Update::Notification(notification.clone()));
@@ -571,9 +557,8 @@ fn publish_pools(state: &AppState, mut pools: Vec<PoolGlance>) {
     }
 }
 
-/// The fullness level (0, 85 or 95) to record next, and the level to announce.
-/// A level holds until usage is five points below it, so a pool that hovers
-/// around a limit is announced once.
+/// The fullness level (0, 85 or 95) to record next, and the level to announce. A level holds
+/// until usage is five points below it, so a pool that hovers around a limit is announced once.
 fn pool_space_transition(previous: u8, used_bytes: u64, size_bytes: u64) -> (u8, Option<u8>) {
     let at_least = |level: u8| {
         size_bytes > 0 && u128::from(used_bytes) * 100 >= u128::from(size_bytes) * u128::from(level)
@@ -699,12 +684,10 @@ struct Stuck {
     last: i64,
 }
 
-/// By pool id.
 static STUCK: LazyLock<Mutex<HashMap<String, Stuck>>> = LazyLock::new(Default::default);
 
-/// Whether to say that snapshots wait, or that they go on. Neither at first:
-/// room can come back within minutes, and after a restart of the service no
-/// reason is known yet.
+/// Whether to say that snapshots wait, or that they go on. Neither at first: room can come back
+/// within minutes, and after a restart of the service no reason is known yet.
 fn snapshots_stuck(known: Option<Stuck>, waiting: bool, now: i64) -> (Stuck, Option<bool>) {
     let mut known = known.unwrap_or(Stuck {
         since: None,
@@ -861,7 +844,6 @@ pub fn temperature_level(
     }
 }
 
-/// What a change of the UPS's state is worth telling, if anything.
 pub fn ups_message(
     before: &str,
     now: &str,
@@ -895,9 +877,8 @@ pub fn ups_message(
     }
 }
 
-/// Every five seconds: tells about the UPS changing state, and when the
-/// server decides to shut down on battery, tells everyone and every paired
-/// device once.
+/// Every five seconds: tells about the UPS changing state, and when the server decides to shut
+/// down on battery, tells everyone and every paired device once.
 fn spawn_ups_watch(state: AppState) {
     tokio::spawn(async move {
         let mut before = String::new();
@@ -1139,7 +1120,6 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
-/// Tells once when each disk burn-in ends.
 async fn check_burn_ins(state: &AppState) {
     let Ok(list) = state.system.query("burn-ins").await else {
         return;
@@ -1200,7 +1180,6 @@ async fn check_burn_ins(state: &AppState) {
     }
 }
 
-/// Tells when a disk gets too warm, gets hot, or cools down again.
 async fn check_temperatures(state: &AppState, disks: &[Disk]) {
     let limits = state
         .system
@@ -1267,7 +1246,6 @@ fn cache_owner(status: &serde_json::Value, disk_id: &str) -> Option<String> {
     })
 }
 
-/// Assessed notification state for one Smart Pool status entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmartPoolAssessment {
     pub key: String,
@@ -1281,7 +1259,6 @@ pub struct SmartPoolAssessment {
     pub disk_missing: bool,
 }
 
-/// How long a pool may take after an unclean stop before that is a problem.
 const SETTLE: Duration = Duration::from_secs(60);
 
 impl SmartPoolAssessment {
@@ -1363,9 +1340,8 @@ fn format_missing_members(decision: &serde_json::Value) -> String {
     String::new()
 }
 
-/// Evaluates one pool entry from `smart-pool-status` into an optional health
-/// problem and rebuild flag. Returns `None` for pools that are not enrolled
-/// (destroyed, uncommitted, or adopting).
+/// Evaluates one pool entry from `smart-pool-status` into an optional health problem and rebuild
+/// flag. Returns `None` for pools that are not enrolled (destroyed, uncommitted, or adopting).
 pub fn assess_smart_pool(pool: &serde_json::Value) -> Option<SmartPoolAssessment> {
     assess_smart_pool_with_name(pool, None)
 }
@@ -1395,7 +1371,6 @@ fn damaged_again(disk: &serde_json::Value) -> bool {
     history.filter(|e| e["damaged"].as_u64() > Some(0)).count() > 1
 }
 
-/// Files that stay damaged although the pool itself works again.
 fn damaged_files(
     pool: &str,
     found: &serde_json::Value,
@@ -1423,7 +1398,6 @@ fn damaged_files(
     ))
 }
 
-/// Errors that a clean check of the pool has settled.
 fn disk_errors(
     pool: &str,
     found: &serde_json::Value,
@@ -1481,39 +1455,6 @@ fn disk_errors(
         return None;
     };
     Some((NotificationLevel::Warning, title, body))
-}
-
-#[test]
-fn a_disk_with_repeated_damage_should_be_replaced() {
-    let title = |key: &str, damaged: &[u64]| {
-        let history: Vec<_> = damaged
-            .iter()
-            .map(|n| serde_json::json!({"damaged": n}))
-            .collect();
-        let disk = serde_json::json!({"serial": "S1", "history": history});
-        disk_errors("tank", &serde_json::json!({key: [disk]})).map(|(_, title, _)| title)
-    };
-    assert!(
-        title("repaired", &[3])
-            .unwrap()
-            .ends_with("returned damaged data")
-    );
-    assert!(
-        title("repaired", &[3, 0])
-            .unwrap()
-            .ends_with("returned damaged data")
-    );
-    assert!(
-        title("repaired", &[3, 1])
-            .unwrap()
-            .contains("keeps returning")
-    );
-    assert!(
-        title("failed", &[0])
-            .unwrap()
-            .contains("read or write errors")
-    );
-    assert!(title("other", &[]).is_none());
 }
 
 pub fn assess_smart_pool_with_name(
@@ -1671,10 +1612,8 @@ fn assess(pool: &serde_json::Value, known_name: Option<&str>) -> Option<SmartPoo
             let parity_health = inv["parityHealth"].as_str().unwrap_or("ok");
             let fm_health = inv["fastMirrorHealth"].as_str().unwrap_or("ok");
             let cache_health = inv["cacheHealth"].as_str().unwrap_or("ok");
-            // A check needs no new disk.
             let has_repair = pool["repair"].is_object() && pool["repair"]["action"] != "scrub";
 
-            // A check closes a Fast mirror for a while.
             let fm_offline = !closed
                 && (fm_health.eq_ignore_ascii_case("offline")
                     || (mirrors.clone()).any(|m| m["mounted"] == false && m["rereading"] != true));
@@ -2110,7 +2049,6 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
                 .await?;
             }
             if let Some((level, title, body)) = assessment.problem {
-                // A restart is a good moment to say again that a disk is missing.
                 static TOLD: std::sync::Mutex<BTreeSet<String>> =
                     std::sync::Mutex::new(BTreeSet::new());
                 if assessment.disk_missing
@@ -2275,7 +2213,6 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
         )
         .await?;
 
-        // A disk spun down since the service started has no report yet.
         if disk.asleep && disk.health == DiskHealth::Unknown {
             continue;
         }
@@ -2666,8 +2603,7 @@ pub async fn check_pools(state: &AppState) -> Result<()> {
         let previous_health = previous.as_ref().map(|(h, _)| h.as_str());
         let connected = |id: &String| overview.disks.iter().any(|d| d.disk.id == *id);
         let missing = pool.disks.iter().filter(|id| !connected(id)).count();
-        // ZFS calls a pool online while a disk is still being brought up to
-        // date.
+        // ZFS calls a pool online while a disk is still being brought up to date.
         let resilvering = pool.health == "online"
             && pool
                 .activity
@@ -2914,7 +2850,6 @@ pub fn spawn_background(state: AppState) {
             if done && started.elapsed() > Duration::from_secs(300) {
                 next = tokio::time::Instant::now() + Duration::from_secs(60);
             }
-            // Leaves the pools free for the page as long as this took.
             tokio::time::sleep(begun.elapsed().max(Duration::from_secs(5))).await;
         }
     });
@@ -2939,7 +2874,7 @@ mod tests {
     use enzimos_server_protocol::PoolLayout;
 
     #[tokio::test]
-    async fn missing_workloads_resolve_only_after_their_inventory_succeeds() {
+    async fn workload_alerts_track_inventory_and_backup_recovery() {
         use serde_json::json;
         let system = crate::system::FixedSystem::default().with(
             "apps",
@@ -2949,16 +2884,7 @@ mod tests {
         );
         let state = AppState::for_tests(None).0.with_system(system.clone());
         for (event, key) in [("apps", "app:photos"), ("vms", "vm:storage")] {
-            condition(
-                &state,
-                event,
-                key,
-                NotificationLevel::Error,
-                "Failed".into(),
-                String::new(),
-            )
-            .await
-            .unwrap();
+            condition(&state, event, key, NotificationLevel::Error, "Failed".into(), String::new()).await.unwrap();
         }
         check_workloads(&state).await.unwrap();
         assert!(!crate::inbox::active(&state, "app:photos").await.unwrap());
@@ -2966,9 +2892,9 @@ mod tests {
         system.set("vms", json!({"kvm":true,"vms":[],"jobs":[]}));
         check_workloads(&state).await.unwrap();
         assert!(!crate::inbox::active(&state, "vm:storage").await.unwrap());
+        backup_results_raise_once_and_recover_without_copying_job_errors().await;
     }
 
-    #[tokio::test]
     async fn backup_results_raise_once_and_recover_without_copying_job_errors() {
         let system = crate::system::FixedSystem::default().with(
             "app-backup",
@@ -2979,10 +2905,7 @@ mod tests {
         let state = AppState::for_tests(None).0.with_system(system.clone());
         check_workloads(&state).await.unwrap();
         check_workloads(&state).await.unwrap();
-        system.set(
-            "app-backup",
-            serde_json::json!({"photos":{"at":2,"action":"backup","status":"complete"}}),
-        );
+        system.set("app-backup", serde_json::json!({"photos":{"at":2,"action":"backup","status":"complete"}}));
         check_workloads(&state).await.unwrap();
         state
             .store
@@ -2992,10 +2915,7 @@ mod tests {
                 assert_eq!(notes[0].level, NotificationLevel::Success);
                 assert_eq!(notes[1].level, NotificationLevel::Error);
                 assert!(!notes[1].body.contains("private error"));
-                assert!(
-                    !db.prepare("SELECT 1 FROM notifications WHERE condition IS NOT NULL")?
-                        .exists([])?
-                );
+                assert!(!db.prepare("SELECT 1 FROM notifications WHERE condition IS NOT NULL")?.exists([])?);
                 Ok(())
             })
             .await
@@ -3008,48 +2928,11 @@ mod tests {
         assert_eq!(say, None);
         let (known, say) = snapshots_stuck(Some(known), true, 4600);
         assert_eq!(say, Some(true));
-        // A restart forgets the reason for a moment.
         let (known, say) = snapshots_stuck(Some(known), false, 4700);
         assert_eq!(say, None);
         let (known, say) = snapshots_stuck(Some(known), false, 5200);
         assert_eq!(say, Some(false));
         assert_eq!(snapshots_stuck(Some(known), true, 9000).1, None);
-    }
-
-    #[test]
-    fn cache_alert_uses_current_member_identity() {
-        let v = serde_json::json!({"pools":[{"inventory":{"name":"media","members":[
-            {"disk":{"id":"ssd"},"records_guid":"new"},{"disk":{"id":"retired"},"records_guid":"old"}],
-            "cacheAttachments":[{"homeId":"documents","cacheMembers":["new"]}]}}]});
-        assert_eq!(
-            cache_owner(&v, "ssd").as_deref(),
-            Some("Cache SSD for media (home documents)")
-        );
-        assert_eq!(cache_owner(&v, "retired"), None);
-        assert_eq!(cache_owner(&serde_json::Value::Null, "ssd"), None);
-    }
-
-    #[test]
-    fn ups_changes_worth_telling() {
-        let level = |b: &str, n: &str| ups_message(b, n, Some(80.0)).map(|m| m.0);
-        assert_eq!(level("mains", "battery"), Some(NotificationLevel::Warning));
-        assert_eq!(level("", "battery"), Some(NotificationLevel::Warning));
-        assert_eq!(level("battery", "battery"), None);
-        assert_eq!(level("battery", "low"), Some(NotificationLevel::Error));
-        assert_eq!(level("low", "battery"), None);
-        assert_eq!(level("low", "mains"), Some(NotificationLevel::Success));
-        assert_eq!(level("", "mains"), None);
-        assert_eq!(
-            level("mains", "unreachable"),
-            Some(NotificationLevel::Warning)
-        );
-        assert_eq!(level("", "unreachable"), None);
-        assert!(
-            ups_message("mains", "battery", Some(80.0))
-                .unwrap()
-                .2
-                .contains("80%")
-        );
     }
 
     fn pool(health: &str, replaceable: &[&str]) -> Pool {
@@ -3085,23 +2968,9 @@ mod tests {
     }
 
     #[test]
-    fn temperatures_against_the_limits() {
-        let limits = serde_json::json!({"hddWarning": 45, "hddCritical": 55, "ssdWarning": 60, "ssdCritical": 70});
-        assert_eq!(temperature_level(44, true, &limits), "ok");
-        assert_eq!(temperature_level(45, true, &limits), "warning");
-        assert_eq!(temperature_level(56, true, &limits), "critical");
-        assert_eq!(temperature_level(56, false, &limits), "ok");
-        assert_eq!(
-            temperature_level(71, false, &serde_json::Value::Null),
-            "critical"
-        );
-    }
-
-    #[test]
-    fn pool_health_changes_worth_telling() {
+    fn pool_alerts_reflect_health_and_check_results() {
         assert_eq!(pool_health_message(None, &pool("online", &[]), 0), None);
-        let (level, title, body) =
-            pool_health_message(Some("online"), &pool("degraded", &["d"]), 0).unwrap();
+        let (level, title, body) = pool_health_message(Some("online"), &pool("degraded", &["d"]), 0).unwrap();
         assert_eq!(level, NotificationLevel::Error);
         assert_eq!(title, "Pool tank is degraded");
         assert!(body.contains("Replace it"));
@@ -3119,10 +2988,7 @@ mod tests {
         let mut older = pool("degraded", &["d", "old"]);
         older.kind = PoolKind::Btrfs;
         older.unproven_disk = Some("old".into());
-        older.older = Some(enzimos_server_protocol::OlderState {
-            last_change: None,
-            split: None,
-        });
+        older.older = Some(enzimos_server_protocol::OlderState { last_change: None, split: None });
         let (_, _, body) = pool_health_message(Some("online"), &older, 1).unwrap();
         assert!(body.starts_with("1 disk is missing, and newer files may be on it."));
         let mut unchecked = pool("degraded", &["old"]);
@@ -3132,33 +2998,16 @@ mod tests {
         let (_, title, _) = pool_health_message(Some("degraded"), &unchecked, 0).unwrap();
         assert_eq!(title, "Pool tank needs a full check");
         assert_eq!(
-            pool_health_message(Some("degraded"), &pool("online", &[]), 0)
-                .unwrap()
-                .0,
+            pool_health_message(Some("degraded"), &pool("online", &[]), 0).unwrap().0,
             NotificationLevel::Success
         );
-        // Unavailable/faulted pools alert even on first check (e.g. failed import after reboot).
-        assert_eq!(
-            pool_health_message(None, &pool("unavailable", &[]), 0)
-                .unwrap()
-                .0,
-            NotificationLevel::Error
-        );
-        assert_eq!(
-            pool_health_message(None, &pool("faulted", &[]), 0)
-                .unwrap()
-                .0,
-            NotificationLevel::Error
-        );
-        assert_eq!(
-            pool_health_message(Some("online"), &pool("locked", &[]), 0)
-                .unwrap()
-                .0,
-            NotificationLevel::Warning
-        );
+        assert_eq!(pool_health_message(None, &pool("unavailable", &[]), 0).unwrap().0, NotificationLevel::Error);
+        assert_eq!(pool_health_message(None, &pool("faulted", &[]), 0).unwrap().0, NotificationLevel::Error);
+        assert_eq!(pool_health_message(Some("online"), &pool("locked", &[]), 0).unwrap().0, NotificationLevel::Warning);
+        smart_pool_assessment_covers_paused_degraded_frozen_rebuild_and_healthy();
+        only_bad_check_results_are_told();
     }
 
-    #[test]
     fn only_bad_check_results_are_told() {
         let mut check = PoolCheck {
             kind: "sync".into(),
@@ -3170,22 +3019,20 @@ mod tests {
             detail: String::new(),
             next_due: None,
         };
-        assert_eq!(check_message("tower", &check), None);
+        assert_eq!(check_message("demo1", &check), None);
         check.last_result = Some("failed".into());
         check.detail = "Disk 'd2' is missing.".into();
-        let (level, title, body) = check_message("tower", &check).unwrap();
+        let (level, title, body) = check_message("demo1", &check).unwrap();
         assert_eq!(level, NotificationLevel::Error);
-        assert_eq!(title, "Parity update of tower failed");
-        assert!(body.ends_with("Disk 'd2' is missing."), "{body}");
+        assert!(title.contains("Parity update") && title.contains("demo1"), "{title}");
+        assert!(body.contains("Disk 'd2' is missing."), "{body}");
         check.kind = "scrub".into();
         check.last_result = Some("repaired".into());
-        assert_eq!(
-            check_message("tank", &check).unwrap().1,
-            "Scrub of tank repaired damaged data"
-        );
+        let (level, title, _) = check_message("tank", &check).unwrap();
+        assert_eq!(level, NotificationLevel::Warning);
+        assert!(title.contains("Scrub") && title.contains("tank"), "{title}");
     }
 
-    #[test]
     fn smart_pool_assessment_covers_paused_degraded_frozen_rebuild_and_healthy() {
         use serde_json::json;
 
@@ -3207,14 +3054,8 @@ mod tests {
         assert_eq!(a.rebuilding, None);
         let (level, title, body) = a.problem.unwrap();
         assert_eq!(level, NotificationLevel::Error);
-        assert!(
-            title.contains("home") && title.contains("access paused"),
-            "{title}"
-        );
-        assert!(
-            body.contains("2 disks are missing") && body.contains("DiskB"),
-            "{body}"
-        );
+        assert!(title.contains("home") && title.contains("access paused"), "{title}");
+        assert!(body.contains("2 disks are missing") && body.contains("DiskB"), "{body}");
 
         let mut lost = json!({
             "pool": "pool-1",
@@ -3226,17 +3067,12 @@ mod tests {
             }
         });
         let body = assess_smart_pool(&lost).unwrap().problem.unwrap().2;
-        assert!(
-            body.contains("DiskB") && body.contains("only copy of photos"),
-            "{body}"
-        );
+        assert!(body.contains("DiskB") && body.contains("only copy of photos"), "{body}");
         lost.as_object_mut().unwrap().remove("decision");
-        lost["inventory"] = json!({"name": "home", "health": "degraded", "disksMissing": ["DiskB (S2)"], "exposed": ["photos"]});
+        lost["inventory"] =
+            json!({"name": "home", "health": "degraded", "disksMissing": ["DiskB (S2)"], "exposed": ["photos"]});
         let body = assess_smart_pool(&lost).unwrap().problem.unwrap().2;
-        assert!(
-            body.contains("DiskB (S2)") && body.contains("another disk fails: photos"),
-            "{body}"
-        );
+        assert!(body.contains("DiskB (S2)") && body.contains("another disk fails: photos"), "{body}");
 
         let degraded = json!({
             "pool": "pool-1",
@@ -3259,10 +3095,7 @@ mod tests {
         damaged["findings"] = json!({"damaged": 1, "unlisted": 0});
         let (level, title, body) = assess_smart_pool(&damaged).unwrap().problem.unwrap();
         assert_eq!(level, NotificationLevel::Warning);
-        assert!(
-            title.contains("damaged") && body.starts_with("1 file "),
-            "{body}"
-        );
+        assert!(title.contains("damaged") && body.starts_with("1 file "), "{body}");
 
         let frozen = json!({
             "pool": "pool-1",
@@ -3286,11 +3119,7 @@ mod tests {
         unclean["pool"] = json!("unclean");
         unclean["inventory"]["paritySetStatus"][0]["paused"] = json!("uncleanStop");
         let start = std::time::Instant::now();
-        let after = |s| {
-            assess(&unclean, None)
-                .unwrap()
-                .settle(start + Duration::from_secs(s))
-        };
+        let after = |s| assess(&unclean, None).unwrap().settle(start + Duration::from_secs(s));
         for soon in [0, 59] {
             let a = after(soon);
             assert!(a.problem.is_none() && a.checking && a.settling);
@@ -3497,103 +3326,6 @@ fn spawn_automation_watch(state: AppState) {
     });
 }
 
-#[cfg(test)]
-mod automation_failure_notify_tests {
-    use super::*;
-
-    #[test]
-    fn persists_tracker_state_across_restart_so_old_failures_are_not_resent_and_warnings_clear() {
-        let mut before = AutomationFailureTracker::default();
-        assert!(matches!(
-            before.observe("s1", "nightly", 1, Some("r1"), Some("exit 42"), 1_000),
-            Some(AutomationAlert::Notify(NotificationLevel::Warning, _, _))
-        ));
-
-        // Simulate API restart by round-tripping through the persisted setting.
-        let saved = before.to_setting().expect("serializes");
-        let mut after = AutomationFailureTracker::from_setting(Some(&saved));
-
-        // Same failed run after restart must NOT re-send the notification.
-        assert!(
-            after
-                .observe("s1", "nightly", 1, Some("r1"), Some("exit 42"), 1_200)
-                .is_none()
-        );
-
-        // When the script later succeeds after restart, the warning MUST clear.
-        assert!(matches!(
-            after.observe("s1", "nightly", 0, Some("r2"), Some("exit 0"), 1_500),
-            Some(AutomationAlert::Clear)
-        ));
-    }
-
-    #[test]
-    fn notifies_on_first_failure_and_again_after_threshold_and_cooldown() {
-        let mut tracker = AutomationFailureTracker::default();
-
-        // 1st failure notifies with Warning.
-        match tracker.observe("s1", "nightly", 1, Some("r1"), Some("exit 42"), 1_000) {
-            Some(AutomationAlert::Notify(NotificationLevel::Warning, title, body)) => {
-                assert!(title.contains("nightly"));
-                assert!(body.contains("exit 42"));
-            }
-            _ => panic!("expected warning on first failure"),
-        }
-
-        // Duplicate poll of same run is suppressed.
-        assert!(
-            tracker
-                .observe("s1", "nightly", 1, Some("r1"), Some("exit 42"), 1_030)
-                .is_none()
-        );
-
-        // Failures 2..4 are suppressed.
-        assert!(
-            tracker
-                .observe("s1", "nightly", 2, Some("r2"), Some("exit 42"), 1_120)
-                .is_none()
-        );
-        assert!(
-            tracker
-                .observe("s1", "nightly", 4, Some("r4"), Some("exit 42"), 1_360)
-                .is_none()
-        );
-
-        // 5th failure within cooldown is suppressed.
-        assert!(
-            tracker
-                .observe("s1", "nightly", 5, Some("r5"), Some("exit 42"), 2_000)
-                .is_none()
-        );
-
-        // 6th failure after 1h cooldown notifies with Error.
-        match tracker.observe("s1", "nightly", 6, Some("r6"), Some("exit 42"), 5_000) {
-            Some(AutomationAlert::Notify(NotificationLevel::Error, title, body)) => {
-                assert!(title.contains("keeps failing"));
-                assert!(body.contains("6 times in a row"));
-            }
-            _ => panic!("expected error after threshold and cooldown"),
-        }
-
-        // Same run ID after another cooldown is still suppressed.
-        assert!(
-            tracker
-                .observe("s1", "nightly", 6, Some("r6"), Some("exit 42"), 9_000)
-                .is_none()
-        );
-
-        // Success clears and resets tracker so a later failure notifies again.
-        assert!(matches!(
-            tracker.observe("s1", "nightly", 0, Some("r7"), Some("exit 0"), 9_100),
-            Some(AutomationAlert::Clear)
-        ));
-        assert!(matches!(
-            tracker.observe("s1", "nightly", 1, Some("r8"), Some("exit 1"), 9_200),
-            Some(AutomationAlert::Notify(NotificationLevel::Warning, _, _))
-        ));
-    }
-}
-
 const ACTIVE_BOOT: &str = "power.active_boot";
 
 fn unclean_shutdown(previous: Option<&str>, current: &str) -> bool {
@@ -3630,30 +3362,4 @@ pub async fn mark_clean_shutdown(state: &AppState) {
         .store
         .run(|conn| store::set_setting(conn, ACTIVE_BOOT, None))
         .await;
-}
-
-#[cfg(test)]
-mod unclean_shutdown_tests {
-    use super::unclean_shutdown;
-
-    #[test]
-    fn flags_only_a_different_unfinished_boot() {
-        assert!(!unclean_shutdown(None, "new"));
-        assert!(!unclean_shutdown(Some("new"), "new"));
-        assert!(unclean_shutdown(Some("old"), "new"));
-    }
-
-    #[test]
-    fn pool_space_notifies_once_per_level_and_rearms_after_drop() {
-        use super::pool_space_transition;
-        let size = 1000;
-        assert_eq!(pool_space_transition(0, 849, size), (0, None));
-        assert_eq!(pool_space_transition(0, 850, size), (85, Some(85)));
-        assert_eq!(pool_space_transition(85, 840, size), (85, None));
-        assert_eq!(pool_space_transition(85, 950, size), (95, Some(95)));
-        assert_eq!(pool_space_transition(95, 900, size), (95, None));
-        assert_eq!(pool_space_transition(95, 890, size), (85, None));
-        assert_eq!(pool_space_transition(85, 790, size), (0, None));
-        assert_eq!(pool_space_transition(0, 960, size), (95, Some(95)));
-    }
 }

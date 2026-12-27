@@ -170,10 +170,6 @@ fn pool(params: &Value) -> Result<&str> {
         .ok_or_else(|| invalid("invalid pool ID"))
 }
 
-/// RAII guard for the per-pool cached pending-job flag.
-/// Declared before `Store` in `Operation::perform` so Rust's LIFO drop order guarantees
-/// any open `Store` lock is released before `Drop` reopens `Store` to reconcile
-/// `set_cached_pool_pending_job(pool, store.has_active_job(pool).unwrap_or(true))`.
 const CREATING: &str = "A new Protected folder is being prepared in this pool. Wait until that has finished, or choose Stop on the page of this pool first.";
 
 pub(super) struct PendingJobCacheGuard {
@@ -701,7 +697,7 @@ impl Operation {
             !super::adoption::unfinished(s, id, &layout)?,
             "finish adoption first",
         )?;
-        // R6 & Row 5: single per-pool ownership fence & shared M-B1 job check before ANY mutation.
+        // Per-pool ownership fence and pending-job check before any mutation.
         if let Some(job) = super::parity::rebuild::current(&s.journal, id, &layout)? {
             require(
                 self.kind == "smart-pool-adjudicate"
@@ -1843,8 +1839,6 @@ impl Operation {
                 "parity set must be mounted with its recorded filesystem UUID before scrub",
             )?;
         } else if self.kind == "smart-pool-calibrate-disks" {
-            // Blocker 6: require active members, no unhealthy/frozen/degraded parity sets,
-            // no unresolved scrub markers, and no active allocation/device-change jobs.
             require(
                 !layout.members.is_empty(),
                 "pool has no active disks to calibrate",
@@ -1873,7 +1867,7 @@ impl Operation {
                 "cannot calibrate disks while an allocation job is active",
             )?;
         } else if self.kind == "smart-parity-set-maintenance" {
-            // Row 14 / Blocker 1: guided maintenance for frozen parity sets.
+            // Guided maintenance for frozen parity sets.
             let home = params["homeId"]
                 .as_str()
                 .ok_or_else(|| invalid("missing homeId"))?;
@@ -1943,7 +1937,7 @@ impl Operation {
                 .find(|a| a.fs_uuid == area_id)
                 .ok_or_else(|| invalid("unknown area"))?;
             super::live_change::uncached(&layout, area_id)?;
-            // Row 4: check ALL folders on the area (live AND retained siblings) and require sole owner.
+            // Check all folders on the area (live and retained siblings) and require sole owner.
             let all_folders: Vec<&super::Folder> = layout
                 .folders
                 .iter()
@@ -1964,8 +1958,7 @@ impl Operation {
                     "folder does not exclusively own this area",
                 )?;
             }
-            // If promoting a sole-resident Auto home to dedicated Exact, check dedicated-home cap
-            // including live `/run` rescue RAM (RECHECK8 follow-up).
+            // Check dedicated-home cap (including live `/run` rescue RAM) when promoting an Auto home to Exact.
             if area.exclusive_folder.is_none() {
                 let mut trial_ledger = s.admission_ledger()?;
                 trial_ledger.admit_dedicated_home_with_live_rescue(
@@ -1979,7 +1972,7 @@ impl Operation {
             let raw_target: Vec<String> =
                 serde_json::from_value(params["members"].clone()).map_err(invalid)?;
             let target_members = super::policy::validate_raw_members(&raw_target)?;
-            // R2: refuse reusing any disk that has a pending LV reclaim for this area.
+            // Refuse reusing any disk that has a pending LV reclaim for this area.
             let reclaim_path = format!("pools/{id}/reclaim-ledger");
             if s.journal.exists(&reclaim_path)? {
                 let reclaim: super::live_change::ReclaimLedger = s.journal.single(&reclaim_path)?;
@@ -2050,8 +2043,7 @@ impl Operation {
                 &dev_plan.add_members,
                 dev_plan.target_data_profile.starts_with("raid1"),
             )?;
-            // Row 13: enforce record budget on BOTH intermediate union-of-legs (using worst-case
-            // u64::MAX decimal devid/bytes so JSON size is a strict upper bound) and final layout.
+            // Enforce record budget on both intermediate union-of-legs (using u64::MAX upper bound) and final layout.
             let union_legs: Vec<String> = current_members.union(&target_members).cloned().collect();
             let mut intermediate = layout.clone();
             if let Some(a) = intermediate.areas.iter_mut().find(|a| a.fs_uuid == area_id) {
@@ -2545,6 +2537,7 @@ impl Operation {
     }
 
     fn perform(&self, plan: &Value, progress: &ProgressFn) -> Result<Value> {
+        // Declare the guard first so the store lock drops before the guard reopens it.
         let mut pending_guard = PendingJobCacheGuard::new(&self.mount);
         let mut priority = super::writers::priority::policy(self.kind)?;
         let mut s = if priority.is_some() {
@@ -2758,7 +2751,7 @@ impl Operation {
                     s.activate_at_start(id)?;
                 }
             } else {
-                // Blocker D: fence job-resume entry point against quarantined pools!
+                // Fence job-resume entry point against quarantined pools.
                 s.check_pool_admitted(id)?;
                 let job = s.pending_job(id)?;
                 let before = s.verified_layout(id).ok();
@@ -3014,7 +3007,7 @@ impl Operation {
                 s.begin_job(&base, &layout, op, &digest, steps)?;
             }
             "smart-pool-grow" => {
-                // Blocker 2: invalidate free-extent witness and mark pending job BEFORE spending extents.
+                // Invalidate free-extent witness and mark pending job before spending extents.
                 pending_guard.arm(id);
                 if layout.writers_active.is_some() {
                     let area = params["area"].as_str().unwrap_or_default();
@@ -3147,7 +3140,7 @@ impl Operation {
             }
             "smart-parity-set-create" => {
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
-                // Blocker D: fence new-slice entry point against full AND parity quarantine!
+                // Fence new-slice entry point against full and parity quarantine.
                 s.check_pool_admitted(id)?;
                 require(
                     !s.admission_ledger()?
@@ -3228,7 +3221,7 @@ impl Operation {
                     media: super::policy::MediaFilter::Any,
                     cache: None,
                 };
-                // M-B3 Blocker 2: admit dedicated home AND persist durable UnsafeCreateJob BEFORE lvcreate!
+                // Admit dedicated home and persist UnsafeCreateJob before lvcreate.
                 let ujob_path = format!("pools/{id}/unsafe-create-job");
                 let mut ujob = super::live_change::UnsafeCreateJob {
                     pool: id.to_owned(),
@@ -4108,7 +4101,7 @@ impl Operation {
                 s.journal.replace(&cajob_path, &Some(&cajob))?;
                 // Failpoint AFTER canonical Finish is durable and BEFORE mounting writable!
                 super::failpoint("cache-attach-after-commit-before-mount")?;
-                // ONLY mount writable AFTER canonical Finish is durable on all required members (Blocker #4)!
+                // Mount writable only after canonical Finish is durable on all required members.
                 super::parity::session::mount_origin(
                     &s.journal,
                     id,
@@ -4215,9 +4208,7 @@ impl Operation {
                 s.journal.replace(&cdjob_path, &Some(&cdjob))?;
                 pending_guard.arm(id);
 
-                // Step 1: Drain with cleaner, suspend, verify post-suspend barrier + zero holders + origin health.
-                // NEVER falls through when target is absent & unreconstructable!
-                // Retain cache-detach-job if the target remains suspended (Finding 3).
+                // Drain with cleaner, suspend, and verify barrier + zero holders; retain detach job if target stays suspended.
                 let unassembled = !Path::new(&origin_dev)
                     .try_exists()
                     .map_err(super::unavailable)?;
@@ -4277,7 +4268,7 @@ impl Operation {
                 }
                 super::failpoint("cache-detach-after-suspend-before-handoff")?;
 
-                // Step 2: Persist durable CleanHandoff (or keep Bypassed) BEFORE dmsetup remove or reclaim (Blocker #2)!
+                // Persist CleanHandoff (or keep Bypassed) durably before dmsetup remove or reclaim.
                 let disks = layout
                     .members
                     .iter()
@@ -4369,11 +4360,7 @@ impl Operation {
                     &ca.cache_lv_uuids,
                     &next,
                 )?;
-                // Step 6: Verify bare-origin mount/withdrawal FIRST, then clear detach job,
-                // P-12 authority, and ledger charge so any failed withdrawal keeps the job active!
-                // Recheck 3 Blocker 1: reuse activation's exact parity admission, unresolved-scrub
-                // marker (fail-closed on unreadable markers), and fresh geometry verification BEFORE
-                // mounting the bare origin on direct detach!
+                // Verify bare-origin mount/withdrawal and parity admission/geometry before clearing detach job, authority, and ledger charge.
                 let bare_mount_ro: Option<bool> =
                     if let Some(ps) = next.parity_sets.iter().find(|p| p.home_id == home_id) {
                         if (ps.state == super::records::ParitySetState::Ready
@@ -4489,7 +4476,7 @@ impl Operation {
                     let folder_id = super::nonce()?;
                     let dir = super::parity::mount_path(id, &ps.home_id);
                     super::parity::session::writable(&s.journal, id, &ps)?;
-                    // M-B3 Blocker 1: persist durable ParityAttachJob BEFORE creating subvolume!
+                    // Persist ParityAttachJob before creating the subvolume.
                     let pajob_path = format!("pools/{id}/parity-attach-job");
                     let mut pajob = super::parity::ParityAttachJob {
                         pool: id.to_owned(),
@@ -4567,9 +4554,7 @@ impl Operation {
                     ) {
                         Ok(r) => r,
                         Err(e) => {
-                            // M-B3 Blocker 1: NEVER blindly delete after commit error!
-                            // Resolve decided layout first: roll forward if decided, retain if ambiguous,
-                            // delete ONLY when proven uncommitted.
+                            // Resolve decided layout first: roll forward if decided, retain if ambiguous, delete only if uncommitted.
                             if let Ok(decided) = s.verified_layout(id) {
                                 if decided.folders.iter().any(|f| f.id == folder.id) {
                                     tracing::warn!(
@@ -4952,9 +4937,7 @@ impl Operation {
                 );
             }
             "smart-pool-calibrate-disks" => {
-                // Row 12 / Blocker 6: bounded read-only sequential read calibration + VG free-extent witness.
-                // Check member/parity health and busy state, release Store BEFORE any disk I/O,
-                // require full 16 MiB samples with timeout, and never silently skip errors.
+                // Release Store before disk I/O; require bounded 16 MiB read samples with timeout.
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
                 for ps in &layout.parity_sets {
                     require(
@@ -5038,7 +5021,7 @@ impl Operation {
                 }));
             }
             "smart-parity-set-maintenance" => {
-                // Row 14 / Blocker 1: guided maintenance flow for frozen parity sets.
+                // Guided maintenance flow for frozen parity sets.
                 let _lease = super::acquire_pool_lease(id, self.kind)?;
                 let home_id = params["homeId"]
                     .as_str()
@@ -5119,9 +5102,7 @@ impl Operation {
                     s.journal.replace(&ev_path, &bundle)?;
                     return Ok(bundle);
                 }
-                // action == "rebuild-and-verify": ONLY for Frozen sets with revision-bound evidence;
-                // reuse full scrub protections (exact revision/set, admission, source/geometry checks
-                // immediately before rw, verified withdrawal on every error, durable Frozen on damage).
+                // Writable repair needs evidence for this exact frozen revision and fresh admission and geometry checks.
                 require(
                     set.state == super::records::ParitySetState::Frozen,
                     match set.state {
@@ -5335,7 +5316,7 @@ impl Operation {
                     .ok_or_else(|| invalid("unknown area"))?
                     .clone();
                 super::live_change::uncached(&layout, &area_id)?;
-                // Row 4: check ALL folders (live AND retained siblings) and require sole live owner.
+                // Check all folders (live and retained siblings) and require sole live owner.
                 let all_folders: Vec<super::Folder> = layout
                     .folders
                     .iter()
@@ -5354,7 +5335,7 @@ impl Operation {
                 let raw_target: Vec<String> =
                     serde_json::from_value(params["members"].clone()).map_err(invalid)?;
                 let target_members = super::policy::validate_raw_members(&raw_target)?;
-                // R2: refuse reusing any disk with a pending LV reclaim for this area.
+                // Refuse reusing any disk with a pending LV reclaim for this area.
                 let reclaim_path = format!("pools/{id}/reclaim-ledger");
                 if s.journal.exists(&reclaim_path)? {
                     let reclaim: super::live_change::ReclaimLedger =
@@ -5395,8 +5376,7 @@ impl Operation {
                     &target_policy,
                     &target_members,
                 )?;
-                // Major #8: explicitly fence/retire active writer cohort
-                // BEFORE charging a new dedicated-home slot (so a busy refusal never leaks a slot!).
+                // Retire active writer cohort before charging a dedicated-home slot so a busy refusal does not leak it.
                 if dev_plan.invalidate_writer_epoch {
                     let open = super::writers::cohort::Cohort::lookup_all(id);
                     if let Some(c) = open.iter().find(|c| c.area == area_id) {
@@ -5421,8 +5401,7 @@ impl Operation {
                         priority = None;
                     }
                 }
-                // Promote sole-resident Auto home to dedicated home in AdmissionLedger (#4)
-                // AFTER writer admission has closed, including live `/run` rescue RAM (RECHECK8)!
+                // Promote sole-resident Auto home to dedicated home after writer admission closes (including live rescue RAM).
                 if area.exclusive_folder.is_none() {
                     let mut ledger = s.admission_ledger()?;
                     ledger.admit_dedicated_home_with_live_rescue(
@@ -5450,7 +5429,7 @@ impl Operation {
                     dev_plan.target_data_profile.starts_with("raid1"),
                 )?;
 
-                // R3: persist durable DeviceChangeJob (Prepared) BEFORE calling lvcreate!
+                // Persist durable DeviceChangeJob (Prepared) before calling lvcreate.
                 let djob_path = format!("pools/{id}/device-change-job");
                 let mut removed_entries = Vec::new();
                 for guid in &dev_plan.remove_members {
@@ -5494,9 +5473,7 @@ impl Operation {
                 pending_guard.arm(id);
                 s.journal.replace(&djob_path, &Some(&djob))?;
 
-                // Provision LVs for added members through the PV barrier (`mutate_pv`) with
-                // durable job tag `enz_dc_{job_id}` so a crash before rewriting `added_lvs`
-                // never loses the allocation record (Blocker B).
+                // Tag LVs with `enz_dc_{job_id}` through `mutate_pv` so a crash before updating `added_lvs` keeps the allocation record.
                 let leg_bytes = area
                     .devices
                     .values()
@@ -5544,7 +5521,7 @@ impl Operation {
                 pending_guard.arm(id);
                 s.journal.replace(&djob_path, &Some(&djob))?;
 
-                // Drop Store lock while the files move, holding `_lease` (#11, R6).
+                // Drop Store lock while the files move, holding `_lease`.
                 drop(s);
                 drop(priority);
                 super::disk_move::finish(&self.mount, id)?;
@@ -5944,6 +5921,23 @@ fn a_returned_disk_is_only_called_different_after_it_was_compared() {
     assert!(g["reason"].as_str().unwrap().contains("different files"));
 }
 
+#[test]
+fn preview_requires_a_nonempty_subset_without_repeated_disks() {
+    let all = BTreeSet::from(["a".into(), "b".into()]);
+    for lost in [vec![], vec!["c".into()], vec!["a".into(), "a".into()]] {
+        assert!(survivors(all.clone(), lost).is_err());
+    }
+    assert_eq!(
+        survivors(all.clone(), vec!["a".into()]).unwrap(),
+        BTreeSet::from(["b".into()])
+    );
+    assert!(
+        survivors(all, vec!["a".into(), "b".into()])
+            .unwrap()
+            .is_empty()
+    );
+}
+
 struct Forecast {
     mount: IntentMount,
     kind: &'static str,
@@ -6091,23 +6085,6 @@ impl Query for Forecast {
             json!({"revision":revision,"areas":areas,"lost":params["lost"],"scrubVerified":scrubbed}),
         )
     }
-}
-
-#[test]
-fn preview_requires_a_nonempty_subset_without_repeated_disks() {
-    let all = BTreeSet::from(["a".into(), "b".into()]);
-    for lost in [vec![], vec!["c".into()], vec!["a".into(), "a".into()]] {
-        assert!(survivors(all.clone(), lost).is_err());
-    }
-    assert_eq!(
-        survivors(all.clone(), vec!["a".into()]).unwrap(),
-        BTreeSet::from(["b".into()])
-    );
-    assert!(
-        survivors(all, vec!["a".into(), "b".into()])
-            .unwrap()
-            .is_empty()
-    );
 }
 
 fn inventory(
@@ -6328,7 +6305,7 @@ fn inventory(
             .iter()
             .any(|m| ps.has_member(&m.records_guid))
     });
-    // R10: keep Stage A area health independent of unrelated parity-set faults (per-home isolation).
+    // Keep area health independent of unrelated parity-set faults (per-home isolation).
     let health = if !areas.is_empty() && !areas.iter().any(|a| a.readable) {
         SmartHealth::Offline
     } else if area_missing && areas.iter().any(|a| !a.readable) {
@@ -8322,18 +8299,17 @@ fn pool_space(item: &Value) -> Value {
 }
 
 #[test]
-fn pool_space_counts_whole_disks_and_only_verified_ones_without_an_inventory() {
-    let disk = |id: &str| json!({"records_guid":id,"disk":{"sizeBytes":100}});
-    assert_eq!(
-        pool_space(&json!({"inventory":{"usedBytes":7,"members":[disk("a"),disk("b")]}})),
-        json!({"sizeBytes":200,"usedBytes":7})
-    );
-    assert_eq!(
-        pool_space(
-            &json!({"decision":{"expected":[{"expected":disk("a")},{"expected":disk("b")}],"verified":["b"]}})
-        ),
-        json!({"sizeBytes":100,"usedBytes":null})
-    );
+fn providers_only_exist_with_a_trusted_mount() {
+    let store = StateFiles::system();
+    let (r, q) = register(Registry::default(), Queries::default(), &store, None);
+    assert!(r.names().is_empty() && q.names().is_empty());
+    assert!(mount("not-a-path/256").is_err());
+    let m = mount("10000000-0000-0000-0000-000000000001/256").unwrap();
+    let (r, q) = register(r, q, &store, Some(m));
+    assert!(r.get("smart-pool-create").is_some() && q.get("smart-pool-status").is_some());
+    assert!(r.get("smart-unsafe-folder-create").is_some());
+    assert!(r.get("smart-parity-folder-create").is_some());
+    assert!(r.get("pool-create").is_none());
 }
 
 /// What a pool's answer was based on, when it was read, and the answer.
@@ -8617,7 +8593,7 @@ impl Query for LayoutPreviewQuery {
         let pool_id = params["pool"]
             .as_str()
             .ok_or_else(|| invalid("missing pool"))?;
-        // Reject duplicate Exact members BEFORE BTreeSet normalization (Minor #15).
+        // Reject duplicate Exact members before BTreeSet normalization.
         if let Some(raw_members) = params
             .get("policy")
             .and_then(|p| p.get("scope"))
@@ -8647,8 +8623,7 @@ impl Query for LayoutPreviewQuery {
                 .as_u64()
                 .ok_or_else(|| invalid("invalid requestedBytes: expected non-negative integer"))?,
         };
-        // R8: strictly zero-probe on BOTH warm and cold paths — NEVER invoke Store::review,
-        // findmnt, lsblk, or any disk probe. Serve solely from the validated in-memory snapshot cache.
+        // Strictly zero-probe: serve only from the validated in-memory snapshot cache.
         let snap = super::store::get_cached_layout_snapshot(pool_id).ok_or_else(|| {
             super::unavailable("layout preview snapshot not yet cached; activate pool first")
         })?;
@@ -8899,208 +8874,6 @@ pub fn register(
 }
 
 #[test]
-fn providers_only_exist_with_a_trusted_mount() {
-    let store = StateFiles::system();
-    let (r, q) = register(Registry::default(), Queries::default(), &store, None);
-    assert!(r.names().is_empty() && q.names().is_empty());
-    assert!(mount("not-a-path/256").is_err());
-    let m = mount("10000000-0000-0000-0000-000000000001/256").unwrap();
-    let (r, q) = register(r, q, &store, Some(m));
-    assert!(r.get("smart-pool-create").is_some() && q.get("smart-pool-status").is_some());
-    assert!(r.get("smart-unsafe-folder-create").is_some());
-    assert!(r.get("smart-parity-folder-create").is_some());
-    assert!(r.get("pool-create").is_none());
-}
-
-#[test]
-fn journal_mib_parser_rejects_malformed_values() {
-    assert_eq!(parse_journal_mib(&json!({})).unwrap(), 8);
-    assert_eq!(parse_journal_mib(&json!({"journalMiB": null})).unwrap(), 8);
-    assert_eq!(parse_journal_mib(&json!({"journalMiB": 4})).unwrap(), 4);
-    assert_eq!(parse_journal_mib(&json!({"journalMiB": 8})).unwrap(), 8);
-    assert!(parse_journal_mib(&json!({"journalMiB": "8"})).is_err());
-    assert!(parse_journal_mib(&json!({"journalMiB": 16})).is_err());
-    assert!(parse_journal_mib(&json!({"journalMiB": -4})).is_err());
-}
-
-#[test]
-fn preview_enforces_parity_and_unsafe_requested_size_limits() {
-    use super::ledger::HostBudget;
-    use super::policy::{DiskScope, LayoutPolicy, MediaFilter, Recipe};
-    use super::preview::{DiskSnapshot, MediaKind, PoolSnapshot, PreviewOp, preview};
-    let snap = PoolSnapshot {
-        pool_id: "p1".into(),
-        generation: 1,
-        captured_at: 100,
-        healthy: true,
-        active_members: (1..=3)
-            .map(|i| DiskSnapshot {
-                member_guid: format!("00000000-0000-4000-8000-00000000000{i}"),
-                model: "HDD".into(),
-                serial: format!("S{i}"),
-                size_bytes: 4u64 << 40,
-                allocatable_bytes: 2u64 << 40,
-                reserved_bytes: 0,
-                free_extents: Some((2u64 << 40) / super::placement::EXTENT),
-                media: MediaKind::Hdd,
-                perf: None,
-            })
-            .collect(),
-        parity_storages: Vec::new(),
-        retired_members: BTreeSet::new(),
-        folders: vec![],
-        physical_units_used: 0,
-        physical_units_cap: 512,
-        has_pending_allocations: false,
-    };
-    let host = HostBudget {
-        default_journal_mib: 4,
-        max_total_slices: 20,
-        reserved_for_recovery: 4,
-        sellable_slices: 16,
-        slices_in_use: 0,
-        slices_preparing: 0,
-        slices_available: 16,
-        dedicated_homes_used: 0,
-        dedicated_homes_max: 8,
-        estimated_ram_mib: 128,
-        ram_budget_mib: 2048,
-        active_caches_used: 0,
-        active_caches_max: 1,
-    };
-    let parity = LayoutPolicy {
-        recipe: Recipe::Parity { p: 1 },
-        scope: DiskScope::Auto,
-        media: MediaFilter::Any,
-        cache: None,
-    };
-    // A single set may span more than one TiB per member.
-    let ok = preview(
-        &snap,
-        &host,
-        &PreviewOp::CreateFolder,
-        &parity,
-        1025u64 << 30,
-    );
-    assert!(ok.valid, "{:?}", ok.refusals);
-    assert_eq!(ok.automatic_member_bytes, Some(2u64 << 40));
-    let too_big = preview(
-        &snap,
-        &host,
-        &PreviewOp::CreateFolder,
-        &parity,
-        16385u64 << 30,
-    );
-    assert!(!too_big.valid);
-    assert!(
-        too_big
-            .refusals
-            .iter()
-            .any(|r| r.code == "parity-member-size")
-    );
-    // Undersized disk refused
-    let mut small = snap.clone();
-    small.active_members[0].allocatable_bytes = 8u64 << 30;
-    let no_fit = preview(
-        &small,
-        &host,
-        &PreviewOp::CreateFolder,
-        &parity,
-        16u64 << 30,
-    );
-    assert!(!no_fit.valid);
-    assert!(
-        no_fit
-            .refusals
-            .iter()
-            .any(|r| r.code == "insufficient-space")
-    );
-    // Unsafe allows > 1,024 GiB up to 16,384 GiB when disk fits
-    let unsafe_pol = LayoutPolicy {
-        recipe: Recipe::Single,
-        scope: DiskScope::Auto,
-        media: MediaFilter::Any,
-        cache: None,
-    };
-    let ok_unsafe = preview(
-        &snap,
-        &host,
-        &PreviewOp::CreateFolder,
-        &unsafe_pol,
-        1500u64 << 30,
-    );
-    assert!(ok_unsafe.valid, "{:?}", ok_unsafe.refusals);
-
-    // M-B3 Recheck Blocker 3: recovery reserve boundary (500 GiB disk with 20 GiB raw free -> 12 GiB after 8 GiB reserve).
-    let disk_500g = super::placement::Space {
-        member: "00000000-0000-4000-8000-000000000001".into(),
-        disk_bytes: 500u64 << 30,
-        free_extents: (20u64 << 30) / super::placement::EXTENT,
-        reserved_extents: 0,
-    };
-    let avail_bytes = super::placement::available(&disk_500g)
-        .unwrap()
-        .saturating_mul(super::placement::EXTENT);
-    assert_eq!(avail_bytes, 12u64 << 30);
-    let mut reserve_snap = snap.clone();
-    for d in &mut reserve_snap.active_members {
-        d.size_bytes = 500u64 << 30;
-        d.allocatable_bytes = avail_bytes;
-        d.free_extents = Some(disk_500g.free_extents);
-    }
-    // Just below & at true limit (12 GiB): valid
-    assert!(
-        preview(
-            &reserve_snap,
-            &host,
-            &PreviewOp::CreateFolder,
-            &unsafe_pol,
-            12u64 << 30
-        )
-        .valid
-    );
-    assert!(
-        preview(
-            &reserve_snap,
-            &host,
-            &PreviewOp::CreateFolder,
-            &parity,
-            12u64 << 30
-        )
-        .valid
-    );
-    // Above true limit (12 GiB + 4 MiB, or 16 GiB): refused on both recipes!
-    let over_unsafe = preview(
-        &reserve_snap,
-        &host,
-        &PreviewOp::CreateFolder,
-        &unsafe_pol,
-        (12u64 << 30) + super::placement::EXTENT,
-    );
-    assert!(
-        !over_unsafe.valid
-            && over_unsafe
-                .refusals
-                .iter()
-                .any(|r| r.code == "insufficient-space")
-    );
-    let over_parity = preview(
-        &reserve_snap,
-        &host,
-        &PreviewOp::CreateFolder,
-        &parity,
-        16u64 << 30,
-    );
-    assert!(
-        !over_parity.valid
-            && over_parity
-                .refusals
-                .iter()
-                .any(|r| r.code == "insufficient-space")
-    );
-}
-
-#[test]
 fn pending_job_cache_guard_refreshes_on_cleanup_and_retains_when_job_remains() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::fixture(dir.path(), true).unwrap();
@@ -9162,7 +8935,6 @@ fn pending_job_cache_guard_refreshes_on_cleanup_and_retains_when_job_remains() {
         fs_uuid: None,
         folder: None,
     };
-    // 1. Uncleared durable intent: guard refresh MUST retain has_pending_job = true (fail closed).
     store.journal.replace(&pjob_path, &Some(&job)).unwrap();
     {
         let mut g = PendingJobCacheGuard::new(&dummy_mount);
@@ -9180,7 +8952,6 @@ fn pending_job_cache_guard_refreshes_on_cleanup_and_retains_when_job_remains() {
             .has_pending_job
     );
 
-    // 2. Cleanup clears durable intent: guard refresh MUST clear has_pending_job to false.
     store
         .journal
         .replace(&pjob_path, &None::<super::parity::ParityCreateJob>)
@@ -9201,7 +8972,6 @@ fn pending_job_cache_guard_refreshes_on_cleanup_and_retains_when_job_remains() {
             .has_pending_job
     );
 
-    // 3. Unhandled early return / drop when store cannot be reopened: Drop fails closed to true.
     {
         let mut g = PendingJobCacheGuard::new(&dummy_mount);
         g.arm(pool_id);

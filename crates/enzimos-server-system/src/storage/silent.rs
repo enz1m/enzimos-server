@@ -1,8 +1,4 @@
-//! Disks that don't answer, and commands that must not wait for them.
-//!
-//! A program that reads from such a disk can't be ended until the disk
-//! answers. So [`watch`] finds these disks in the kernel's own counters,
-//! which wakes no resting disk, and commands leave them out.
+//! Tracks unresponsive disks via kernel I/O counters (without waking idle disks) so commands skip them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -16,12 +12,10 @@ use serde_json::{Value, json};
 
 use super::state::ManagedPool;
 
-/// How long a command may wait for a disk. One that was resting needs up to
-/// 20 seconds.
+// Resting disks need up to 20s to spin up.
 pub(super) const LIMIT: Duration = Duration::from_secs(40);
 const SILENT_AFTER: Duration = Duration::from_secs(35);
-/// A disk that needs longer than this for each request, all the time, is as
-/// good as silent: the kernel gives up on each request after a while.
+// Sustained per-request latency above this behaves like a silent disk once kernel timeouts fire.
 const PER_REQUEST: u64 = 2;
 const LOOK_EVERY: Duration = Duration::from_secs(2);
 /// A silent disk that has answered a read this fast is back.
@@ -29,11 +23,7 @@ const PROMPT: Duration = Duration::from_secs(10);
 const PROBE_EVERY: Duration = Duration::from_secs(30);
 /// How long the start-up waits for the disks. Some need most of this to turn.
 const FIRST_READ: Duration = Duration::from_secs(60);
-/// How long a pool stays closed for a silent disk before it is opened without
-/// it, if it can be.
 const GIVE_UP: Duration = Duration::from_secs(600);
-/// The disks that were silent at boot, once they were looked at, and those
-/// without their names.
 const AT_BOOT: &str = "/run/enzimos-server-silent-disks";
 const ASK_AFTER: Duration = Duration::from_secs(10);
 /// How long after a timeout the kernel may finish requests with an error.
@@ -102,8 +92,7 @@ fn physical() -> BTreeSet<String> {
         .collect()
 }
 
-/// Reads a little from all disks at once, and notes the silent ones: whatever
-/// opens the pools would wait for them, and keep every other pool waiting too.
+/// Probes all disks in parallel at boot to record silent ones before pool opening runs.
 pub fn look_at_boot() {
     let start = Instant::now();
     // A program that waits for a disk can't be ended. Then it is left behind.
@@ -144,8 +133,6 @@ pub fn look_at_boot() {
     }
 }
 
-/// Starts from what [`look_at_boot`] found, or looks if nothing has yet.
-/// [`watch`] notices when one of these disks answers.
 pub fn recall_or_look() {
     if !Path::new(AT_BOOT).exists() {
         look_at_boot();
@@ -196,8 +183,6 @@ fn waits(
     now.duration_since(since) < GIVE_UP
 }
 
-/// Since when a disk has had requests waiting without a break, and how many
-/// it had finished then.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Busy {
     since: Instant,
@@ -223,8 +208,7 @@ struct Unanswered {
     timed_out: Option<Instant>,
 }
 
-/// A request that the kernel gives up on is finished too, but only right after
-/// a timeout. Everything else that is finished has been answered.
+// Timed-out requests increment the kernel's completed count; only non-timeout completions prove a reply.
 fn still_unanswered(
     before: Option<Unanswered>,
     (done, waiting, timeouts): (u64, u64, u64),
@@ -282,9 +266,7 @@ fn ask(disk: &str) {
     lock(&ASKED).remove(disk);
 }
 
-/// Tells the kernel to let go of a disk that has answered nothing for `limit`.
-/// All that waits for it fails at once. `false` if the disk has answered
-/// meanwhile or the kernel is just resetting it.
+/// Detaches a disk silent for `limit` so waiters fail immediately; false if it answered or is resetting.
 pub(crate) fn disconnect(disk: &str, limit: Duration) -> bool {
     let dir = Path::new("/sys/block").join(disk);
     let nothing = |b: Unanswered| {
@@ -464,9 +446,7 @@ fn probe(disk: &str) {
     }
 }
 
-/// The output of a command, or `None` when a disk kept it waiting too long
-/// or it can't be started. `disk` is the only one it reads, if it is only one.
-/// One runs at a time, so a silent disk never holds up more than one.
+// Serializes disk commands so a silent disk blocks at most one command at a time.
 pub fn output(disk: Option<&str>, program: &str, args: &[&str]) -> Option<Output> {
     output_if(|| !disk.is_some_and(is), disk, program, args)
 }
@@ -537,10 +517,7 @@ pub fn run(program: &str, args: &[&str]) -> Option<String> {
     scan(program, |_| args.iter().map(|&a| a.to_owned()).collect())
 }
 
-/// The devices `lsblk` lists, for everything that decides nothing about what
-/// is on a disk. Even asking the kernel about a silent disk's queue can hang,
-/// so `lsblk` doesn't get to see those. They come last, with `silent` set and
-/// only what tells which disk it is.
+/// Runs `lsblk` excluding silent disks (even querying their queue can hang) and appends synthetic silent entries.
 pub fn lsblk(args: &[&str]) -> Option<Vec<Value>> {
     let left_out = std::cell::RefCell::new(BTreeSet::new());
     let listing = scan("lsblk", |silent| {
@@ -592,8 +569,6 @@ fn without_zfs(records: &[String]) -> bool {
     kinds.peek().is_some() && kinds.all(|k| k != "zfs_member" && !k.ends_with(ZFS_PARTITION))
 }
 
-/// What `lsblk` would say about a silent disk, from udev's record of it and
-/// what the kernel read as it was connected.
 fn entry(disk: &str) -> Value {
     let dir = Path::new("/sys/block").join(disk);
     let text = |file: &str| {
@@ -719,10 +694,7 @@ pub fn import_from(silent: &BTreeSet<String>) -> Vec<String> {
         .collect()
 }
 
-/// Takes away the lasting names of the silent disks. ZFS also opens the disks
-/// that it wasn't given, by the names it knows, even to list what it could
-/// import. It would wait for them in the kernel, with every other pool behind.
-/// Disks of other pools keep theirs, which is how those pools find them.
+/// Removes `/dev/disk/by-id` links of silent disks so ZFS scans do not open and hang on them.
 pub fn hide() {
     let mut silent = disks();
     silent.retain(|disk| {

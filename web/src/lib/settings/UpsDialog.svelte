@@ -1,7 +1,6 @@
 <script lang="ts">
-  // Setting up the UPS: where the server reads it, when it shuts down on
-  // battery, which paired computers shut down with it, and sharing it with
-  // other machines on the network.
+  // Setting up the UPS: where the server reads it, when it shuts down on battery, which paired
+  // computers shut down with it, and sharing it with other machines on the network.
   import { api, type UpsOverview } from "../api/client";
   import type { Device } from "../api/generated/Device";
   import type { DeviceList } from "../api/generated/DeviceList";
@@ -40,7 +39,6 @@
   let busy = $state(false);
   let formError = $state("");
 
-  // Each opening starts from the saved settings.
   $effect(() => {
     if (!open) return;
     const s = overview.settings;

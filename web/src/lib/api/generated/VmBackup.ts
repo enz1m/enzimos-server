@@ -18,7 +18,6 @@ files: Array<VmBackupFile>,
  */
 complete: boolean, 
 /**
- * Made by the schedule, which also removes it. Others stay until
- * someone deletes them.
+ * Made by the schedule, which also removes it. Others stay until someone deletes them.
  */
 scheduled: boolean, };

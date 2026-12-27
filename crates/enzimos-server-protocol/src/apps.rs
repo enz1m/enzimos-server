@@ -3,7 +3,6 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// How an app uses a piece of storage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -20,7 +19,6 @@ pub struct AppStorage {
     pub suggested_share: Option<String>,
 }
 
-/// What an app may use, for review.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -41,8 +39,7 @@ pub struct AppPermissions {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vpn_tunnel: Option<bool>,
-    /// Ports reachable from the home network besides the web interface,
-    /// such as `2284/udp`.
+    /// Ports reachable from the home network besides the web interface, such as `2284/udp`.
     pub lan_ports: Vec<String>,
     pub capabilities: Vec<String>,
     pub ai: bool,
@@ -67,7 +64,6 @@ pub struct CatalogueApp {
     pub permissions: AppPermissions,
 }
 
-/// An app that this server is too old for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -76,7 +72,6 @@ pub struct NewerApp {
     pub name: String,
 }
 
-/// The parts of an app's template the install form needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -97,7 +92,6 @@ pub struct AppDetails {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coral_available: Option<bool>,
-    /// Pools that already hold a preserved dataset for this app from an earlier removal.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub existing_data_pools: Option<Vec<String>>,
@@ -124,24 +118,20 @@ pub struct AppDetails {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_mounts: Option<Vec<String>>,
-    /// Container mount targets already bound by the app template.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template_mounts: Option<Vec<String>>,
 }
 
-/// One thing an update would newly allow.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub struct AppExpansion {
-    /// `storage`, `storage-access`, `gpu`, `host-network`, `port`,
-    /// `capability` or `ai`.
+    /// `storage`, `storage-access`, `gpu`, `host-network`, `port`, `capability` or `ai`.
     pub kind: String,
     pub value: String,
 }
 
-/// How scheduled updates behave for an installed app.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "kebab-case")]
@@ -156,7 +146,6 @@ pub enum AppUpdatePolicy {
     Auto,
 }
 
-/// An installed app.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -166,10 +155,9 @@ pub struct InstalledApp {
     pub version: String,
     /// `running`, `starting`, `unhealthy` or `stopped`.
     pub status: String,
-    /// Why it is stopped although nobody stopped it: `app-folder-closed`,
-    /// `app-folder-nobody`, `app-folder-full` or `mount-away`. It starts again
-    /// by itself.
-    /// `app-registry` while an install waits for the image registry.
+    /// Why it is stopped although nobody stopped it: `app-folder-closed`, `app-folder-nobody`,
+    /// `app-folder-full` or `mount-away`. It starts again by itself. `app-registry` while an
+    /// install waits for the image registry.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,
@@ -177,11 +165,9 @@ pub struct InstalledApp {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_url: Option<String>,
-    /// The port its web interface listens on, on loopback at least.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_port: Option<u16>,
-    /// Plain HTTP on the home network, while plain web ports are open.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plain_url: Option<String>,
@@ -189,7 +175,6 @@ pub struct InstalledApp {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_https: Option<bool>,
-    /// The dataset that holds its data.
     pub dataset: String,
     pub gpu: bool,
     #[ts(optional)]
@@ -215,8 +200,7 @@ pub struct InstalledApp {
     /// What the update would newly allow, which needs consent.
     pub update_expansions: Vec<AppExpansion>,
     pub manual_migrations: bool,
-    /// Not known to follow the installed version, so never applied
-    /// automatically.
+    /// Not known to follow the installed version, so never applied automatically.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_by_hand: Option<bool>,
@@ -230,13 +214,11 @@ pub struct InstalledApp {
     pub advanced: Option<serde_json::Value>,
 }
 
-/// `GET /api/v1/apps`.
-/// A Smart Pool folder that can take the place of a share.
+/// `GET /api/v1/apps`. A Smart Pool folder that can take the place of a share.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub struct AppFolder {
-    /// What to send as the choice.
     pub value: String,
     pub name: String,
     /// Absent while the folder is closed.

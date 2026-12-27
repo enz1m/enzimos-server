@@ -1,6 +1,5 @@
-//! Build one selected item, including any missing parents, in a private
-//! sibling directory. The only visible change is a rename, which replaces a
-//! file only in a reviewed merge.
+//! Build one selected item, including any missing parents, in a private sibling directory. The
+//! only visible change is a rename, which replaces a file only in a reviewed merge.
 use super::*;
 use crate::storage::smart_pools::writers::admission::MAX_PAYLOAD;
 use std::fs::File;
@@ -12,7 +11,6 @@ pub(crate) use cleanup::recover;
 
 // One bounded step or stream part per command reserved by Request::restore.
 const BATCH: usize = 32;
-/// Files one turn may publish or drop beside removing their stage.
 pub(super) const FILES: usize = BATCH - 2;
 const DIR: i32 = libc::O_DIRECTORY | libc::O_RDONLY;
 
@@ -446,7 +444,6 @@ enum Work {
 }
 
 impl Work {
-    /// The entry this work has just created.
     fn made(&self) -> Result<Option<Id>, Refusal> {
         use std::os::unix::fs::MetadataExt;
         Ok(match self {

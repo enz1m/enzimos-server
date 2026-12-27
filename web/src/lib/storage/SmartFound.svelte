@@ -11,7 +11,6 @@
     problem: string | null;
     disks: Disk[];
     left?: Disk[];
-    /** Disks that hold the same state, the newest state first. */
     states?: { newest: number | null; disks: Disk[] }[];
     folders?: string[];
   };

@@ -11,7 +11,6 @@
   type Props = {
     api: Pick<typeof liveFiles, "restoreFolder" | "restoreStatus" | "cancelRestore">;
     share: string; name: string; path: string; snapshot: string; when: string;
-    /** The restore ended and may have changed files. */
     ondone: () => void;
     onclose: () => void;
   };
@@ -49,7 +48,6 @@
       if (merge !== "review") ondone();
       if (cancelled) onclose();
       else {
-        // What was compared may no longer be so.
         plan = null;
         error = describe(e);
       }

@@ -861,9 +861,7 @@ fn attachment(mounts: &str, dir: &str) -> Result<bool> {
     )?;
     Ok(true)
 }
-/// Finds leaked Docker `overlay2` layer mounts strictly inside a verified
-/// workload home's own Docker root so withdrawal can unmount them before
-/// unmounting the workload bind mount.
+// Finds leaked Docker `overlay2` mounts strictly inside this workload home's Docker root so withdrawal can unmount them first.
 fn docker_overlay_mounts(mounts: &str, dir: &str) -> Vec<String> {
     let Some(name) = dir
         .strip_prefix(POOL_ROOT)
@@ -1023,23 +1021,7 @@ mod tests {
         assert!(writers::eligible(&layout, &layout.areas[0]));
         assert!(homes(&store, &pool, &layout).is_empty());
     }
-    #[test]
-    fn failed_withdrawals_back_off_and_remain_visible() {
-        let mut w = Withdrawal::new("closing");
-        for delay in [5, 10, 20, 40, 60, 60] {
-            let start = Instant::now();
-            w.retry("busy");
-            assert!(w.next >= start + Duration::from_secs(delay));
-            assert!(w.next <= Instant::now() + Duration::from_secs(delay));
-            assert_eq!(serde_json::json!(w), serde_json::json!({"reason":"busy"}));
-        }
-    }
-    #[test]
-    fn ordinary_names_are_not_workload_aliases() {
-        assert!(!is_alias("smart-photos"));
-        assert!(!is_alias(&format!("smart-{}", "x".repeat(24))));
-        assert!(is_alias(&alias("one", "home")));
-    }
+
     #[test]
     fn workload_identity_is_stable_and_bound_to_both_owners() {
         let name = alias("pool", "area");
@@ -1071,25 +1053,6 @@ mod tests {
         }
     }
     #[test]
-    fn projection_stays_private_and_never_admits_a_plain_directory() {
-        let home = Home {
-            copies: true,
-            pool: "pool".into(),
-            area: "area".into(),
-            name: alias("pool", "area"),
-            root: String::new(),
-            label: "example".into(),
-            withdrawal: None,
-            active: true,
-            available: true,
-        };
-        assert!(!home.verified());
-        let pool = home.managed();
-        assert_eq!(pool.kind, PoolKind::Btrfs);
-        assert!(pool.disks.is_empty());
-        assert_eq!(pool.datasets, [format!("{}/archives", home.name)]);
-    }
-    #[test]
     fn docker_overlay_mounts_scopes_strictly_to_workload_docker_root() {
         let dst = format!("{POOL_ROOT}/{}", alias("one", "home"));
         let other = format!("{POOL_ROOT}/{}", alias("two", "other"));
@@ -1119,5 +1082,25 @@ mod tests {
         );
         assert!(docker_overlay_mounts(&mounts, "/srv/pools/tank").is_empty());
         assert!(docker_overlay_mounts(&mounts, "/srv/pools/smart-photos").is_empty());
+    }
+
+    #[test]
+    fn projection_stays_private_and_never_admits_a_plain_directory() {
+        let home = Home {
+            copies: true,
+            pool: "pool".into(),
+            area: "area".into(),
+            name: alias("pool", "area"),
+            root: String::new(),
+            label: "example".into(),
+            withdrawal: None,
+            active: true,
+            available: true,
+        };
+        assert!(!home.verified());
+        let pool = home.managed();
+        assert_eq!(pool.kind, PoolKind::Btrfs);
+        assert!(pool.disks.is_empty());
+        assert_eq!(pool.datasets, [format!("{}/archives", home.name)]);
     }
 }

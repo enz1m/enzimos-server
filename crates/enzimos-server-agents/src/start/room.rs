@@ -208,21 +208,14 @@ mod tests {
             wrong.len()
         };
         assert_eq!(differences(&right), 0);
-        assert_eq!(
-            differences(&(right.clone() + &line("/etc/ssl/more", "ro"))),
-            1
-        );
+        assert_eq!(differences(&(right.clone() + &line("/etc/ssl/more", "ro"))), 1);
         assert_eq!(differences(&right.replace("/usr/lib ro", "/usr/lib rw")), 1);
         assert_eq!(
-            differences(&right.replace(
-                &(own.to_owned() + " rw,nosuid,nodev,noexec"),
-                &(own.to_owned() + " rw,nosuid,nodev")
-            )),
+            differences(
+                &right.replace(&(own.to_owned() + " rw,nosuid,nodev,noexec"), &(own.to_owned() + " rw,nosuid,nodev"))
+            ),
             1
         );
-        assert_eq!(
-            differences(&right.replace("/run/egress.sock", "/dev/null")),
-            1
-        );
+        assert_eq!(differences(&right.replace("/run/egress.sock", "/dev/null")), 1);
     }
 }

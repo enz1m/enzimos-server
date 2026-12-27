@@ -182,7 +182,6 @@ impl Sender<'_> {
             .await?;
         // Whether there is more to read. The last read gives up the source.
         let open = tokio::sync::Mutex::new(true);
-        // Reads the next pieces while one is on its way.
         let (ahead, mut pieces) = tokio::sync::mpsc::channel(2);
         let read = async {
             for seq in 0..u64::MAX {

@@ -142,7 +142,6 @@
     }
     return null;
   });
-  // Whether Protected folders would grow onto the chosen disk.
   let newDiskGrowth = $state<Record<"hdd" | "ssd", "grows" | "waits" | "full" | null>>();
   let parityDisks = $state<{ max: number; used: number }>();
   $effect(() => {
@@ -521,7 +520,6 @@
           return;
         }
       }
-      // Closing the dialog clears what these depend on.
       const grows = kind === "add" && (req.params.autoGrow || req.params.growFolder);
       const extended = attachableFolder?.folder.name ?? "";
       submitted = true;

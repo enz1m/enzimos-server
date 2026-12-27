@@ -821,6 +821,7 @@ mod tests {
         spec.target = "peer".into();
         assert!(spec.swapped("third").is_err());
     }
+
     #[test]
     fn a_lost_cache_ssd_is_repaired_after_the_cache_is_off() {
         let (_dir, _s, _pool, mut layout, _d, _f) = super::super::tests::setup();
@@ -898,6 +899,7 @@ mod tests {
         job.target_uuid = Some("unrelated".into());
         assert!(job.review_loss(&child, &layout).is_err());
     }
+
     #[test]
     fn reclaim_requires_tag_and_uuid() {
         let row = guard::DiscoveredLv {

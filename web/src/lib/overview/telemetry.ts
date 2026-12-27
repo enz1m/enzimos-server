@@ -39,7 +39,6 @@ export type ChartSeries = {
   timestamps: number[];
 };
 
-/** Builds normalized SVG polyline and area polygon coordinates for a series. */
 export function buildAreaPath(
   values: readonly number[],
   width: number,
@@ -153,7 +152,6 @@ export function extractChartSeries(
     };
   }
 
-  // Disk I/O tab: sum `<dev> read B/s` and `<dev> write B/s`
   const reads = hasHistory ? samples.map((s) => sumMatchingKeys(s, " read B/s")) : [0, 0];
   const writes = hasHistory ? samples.map((s) => sumMatchingKeys(s, " write B/s")) : [0, 0];
   const peakIo = Math.max(0, ...reads, ...writes);
@@ -281,13 +279,11 @@ export type FirstRunInput = {
   dismissed: boolean;
 };
 
-/** Returns remaining first-run setup steps once all lists have loaded cleanly. */
 export function firstRunSteps(input: FirstRunInput): FirstRunStep[] {
   if (input.dismissed || input.failed || !input.storage || !input.smartPools || !input.accounts || !input.cloudStatus) {
     return [];
   }
   const activeSmart = input.smartPools.filter((p) => p.recordState !== "destroyed");
-  // A busy pool can't list its folders, so nothing is known to be missing.
   if (activeSmart.some((p) => !p.inventory)) return [];
   const hasPool = input.storage.pools.length > 0 || activeSmart.length > 0;
   const hasFolder =

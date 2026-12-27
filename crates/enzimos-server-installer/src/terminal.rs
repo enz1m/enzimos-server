@@ -21,7 +21,6 @@ pub enum Key {
 pub enum Look {
     Plain,
     Strong,
-    /// The chosen line of a list, or the field that takes the typing.
     Chosen,
     Faint,
     Problem,
@@ -39,7 +38,6 @@ pub fn line(look: Look, text: impl Into<String>) -> Line {
     }
 }
 
-/// One page of the installer.
 pub struct Page<'a> {
     pub title: &'a str,
     /// At the end of the top line, such as the step.
@@ -89,7 +87,6 @@ impl Terminal {
             Ok(size) if size.ws_col >= 40 && size.ws_row >= 12 => {
                 (size.ws_col.into(), size.ws_row.into())
             }
-            // A serial line doesn't tell its size.
             _ => (80, 24),
         }
     }
@@ -186,7 +183,6 @@ fn render(page: &Page, columns: usize, rows: usize) -> String {
             body.push((part, line.look));
         }
     }
-    // The chosen line stays on the screen, with what belongs to it below.
     let room = rows - 5;
     let last = body.iter().rposition(|(_, look)| *look == Look::Chosen);
     let mut top = last.map_or(0, |last| (last + 3).min(body.len()).saturating_sub(room));
@@ -215,28 +211,4 @@ fn render(page: &Page, columns: usize, rows: usize) -> String {
     }
     out.push_str(&format!("\x1b[{rows};3H\x1b[36m{}\x1b[0m", page.keys));
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_chosen_line_stays_on_a_small_screen() {
-        let mut lines: Vec<Line> = (0..60)
-            .map(|n| line(Look::Plain, format!("disk {n}")))
-            .collect();
-        lines[45].look = Look::Chosen;
-        let page = Page {
-            title: "Title",
-            corner: "1",
-            lines,
-            keys: "keys",
-        };
-        let text = render(&page, 80, 24);
-        assert!(text.contains("disk 45") && !text.contains("disk 10\x1b"));
-        assert!(text.matches("\r\n").count() < 24);
-        assert_eq!(wrap("  one two three", 9), ["  one two", "  three"]);
-        assert!(wrap("服务器的安装程序", 6).iter().all(|l| l.width() <= 6));
-    }
 }

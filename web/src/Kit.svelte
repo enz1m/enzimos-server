@@ -4,7 +4,6 @@
     SplitView, Switch, TextField, Toasts, showToast, type SidebarGroup,
   } from "./lib/ui";
 
-  // A component gallery laid out like a real screen, used for design review.
   const groups: SidebarGroup[] = [
     { items: [{ id: "overview", label: "Overview", icon: "layout-dashboard" }] },
     {
@@ -36,7 +35,7 @@
   let snapshots = $state(true);
   let remote = $state(false);
   let schedule = $state("daily");
-  let name = $state("tower");
+  let name = $state("demo1");
   let password = $state("");
   let restartOpen = $state(false);
   let removeOpen = $state(false);
@@ -167,11 +166,9 @@
   {/if}
 </AppShell>
 
-<!-- A question: one icon, one sentence. -->
-<Question bind:open={restartOpen} icon="refresh-cw" title="Restart tower?" text="Apps and shares are away for about two minutes." confirm="Restart" onconfirm={() => (restartOpen = false)} />
+<Question bind:open={restartOpen} icon="refresh-cw" title="Restart demo1?" text="Apps and shares are away for about two minutes." confirm="Restart" onconfirm={() => (restartOpen = false)} />
 <Question bind:open={removeOpen} icon="share-2" title="Remove the share media?" text="People can no longer open it. The files stay on the pool." confirm="Remove share" destructive onconfirm={() => (removeOpen = false)} />
 
-<!-- A change with steps: the left half keeps showing what it is about. -->
 <Dialog
   bind:open={dialogOpen}
   icon="hard-drive"

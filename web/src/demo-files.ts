@@ -1,5 +1,4 @@
-// A share's files for the demo screens, with a catalogue screenshot as the
-// photo to preview.
+// A share's files for the demo screens, with a catalogue screenshot as the photo to preview.
 import { files, type FileEntry } from "./lib/api/client";
 
 const now = Math.floor(Date.now() / 1000);
@@ -22,7 +21,6 @@ const tree: Record<string, FileEntry[]> = {
 
 const restore = { review: "1", missing: 12, changed: 3, equal: 1840, skipped: 0, kept: 0, issues: [], needed: 214_000_000, available: 1_900_000_000_000, fits: true, done: false, copied: 0 };
 
-/** The file API against the sample tree; `photo` is the image previews show. */
 export function demoFiles(photo: string, interrupted = false): typeof files {
   return {
     ...files,

@@ -19,7 +19,6 @@
     share: Share | null;
     accounts: Account[];
     groups: ShareGroup[];
-    /** The draft matches the share, so the server's answer describes it. */
     saved?: boolean;
     compact?: boolean;
   } = $props();

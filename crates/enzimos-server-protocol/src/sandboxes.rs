@@ -47,7 +47,6 @@ sandbox_type! {
         pub max_cpus: u32,
         #[ts(type = "number")]
         pub max_storage_gib: u64,
-        /// Whether a sandbox may be let into the home network.
         pub home_allowed: bool,
     }
 }
@@ -88,16 +87,13 @@ sandbox_type! {
 }
 
 sandbox_type! {
-    /// What a sandbox takes, counted from outside.
     #[derive(Copy)]
     pub struct SandboxLoad {
-        /// Of all its processors together.
         pub cpu_percent: f64,
         #[ts(type = "number")]
         pub memory_mib: u64,
         #[ts(type = "number")]
         pub storage_mib: u64,
-        /// In both directions.
         #[ts(type = "number")]
         pub network_bytes_per_second: u64,
     }
@@ -107,14 +103,12 @@ sandbox_type! {
     /// The last ten minutes, one sample every five seconds.
     pub struct SandboxLoads {
         pub samples: Vec<SandboxLoad>,
-        /// Since it was started, in both directions.
         #[ts(type = "number")]
         pub network_bytes: u64,
     }
 }
 
 sandbox_type! {
-    /// A port that something in a sandbox listens on, by its own account.
     pub struct SandboxPort {
         pub port: u16,
         pub program: String,
@@ -125,24 +119,20 @@ sandbox_type! {
     /// A key that may sign in to a sandbox from another computer.
     pub struct SandboxKey {
         pub fingerprint: String,
-        /// Its comment, as whoever added it wrote it.
         pub name: String,
         /// The ID of the account that added it. Without one the agent did, and
         /// the key goes with the agent.
         pub account: Option<String>,
-        /// The name of that account. The API adds it.
         pub person: Option<String>,
     }
 }
 
 sandbox_type! {
-    /// Where other computers reach sandboxes with SSH.
     pub struct SandboxDoor {
         pub port: u16,
         pub account: String,
         /// Empty until the first key is added.
         pub host_key: String,
-        /// Whether something else on the server has the port.
         pub closed: bool,
     }
 }
@@ -150,7 +140,6 @@ sandbox_type! {
 sandbox_type! {
     #[serde(deny_unknown_fields)]
     pub struct SandboxKeyAdd {
-        /// The public half.
         pub key: String,
     }
 }
@@ -163,7 +152,6 @@ sandbox_type! {
 }
 
 sandbox_type! {
-    /// What goes into the two files of SSH on the other computer.
     pub struct SandboxSsh {
         pub config: String,
         pub known_hosts: String,
@@ -180,7 +168,6 @@ sandbox_type! {
         pub problem: Option<String>,
         /// The agent that made it, or `None` for a person.
         pub owner: Option<String>,
-        /// The name of that agent, while it is connected. The API adds it.
         pub agent: Option<String>,
         pub cpus: u32,
         #[ts(type = "number")]
@@ -188,7 +175,6 @@ sandbox_type! {
         #[ts(type = "number")]
         pub disk_gib: u64,
         pub reach: SandboxReach,
-        /// The version it was made with, which begins with its day.
         pub image: String,
         pub idle_minutes: u32,
         pub keep_days: u32,
@@ -202,13 +188,11 @@ sandbox_type! {
         /// When it is deleted, if it isn't started before.
         #[ts(type = "number | null")]
         pub deleted_at: Option<i64>,
-        /// Whether the home's public address is still unknown, so that it has
-        /// no internet yet.
+        /// Whether the home's public address is still unknown, so that it has no internet yet.
         pub waits_for_internet: bool,
         pub load: Option<SandboxLoad>,
         #[ts(type = "number")]
         pub storage_mib: u64,
-        /// What its SSH service identifies itself with.
         pub host_key: String,
         pub keys: Vec<SandboxKey>,
     }
@@ -220,7 +204,6 @@ sandbox_type! {
         /// The code of why none can be used although they are on.
         pub problem: Option<String>,
         pub host: SandboxHost,
-        /// In use, or what turning them on starts with.
         pub limits: SandboxLimits,
         pub image: SandboxImage,
         pub ssh: SandboxDoor,

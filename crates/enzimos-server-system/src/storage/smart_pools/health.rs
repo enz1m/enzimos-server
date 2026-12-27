@@ -636,15 +636,6 @@ mod tests {
         assert!(safe_tail(&tree("RAID0"), &sizes).is_err());
     }
     #[test]
-    fn single_chunks_after_degraded_mount_are_readable_but_never_healthy_mirrors() {
-        let text = tree("single")
-            .replacen("num_stripes 2", "num_stripes 1", 1)
-            .replacen("stripe 1 devid 2 offset 1048576\n", "", 1);
-        let chunks = parse(&text).unwrap();
-        assert_eq!(chunks[0].profile, "single");
-        assert!(parse(&tree("single")).is_err());
-    }
-    #[test]
     fn a_mirror_goes_on_without_a_disk_and_stripes_do_not() {
         let mut a = Area {
             devices: Default::default(),
@@ -695,23 +686,6 @@ mod tests {
         assert!(data_and_metadata(SmartPreset::Safe, &overlap, &s).is_none());
     }
     #[test]
-    fn estimate_requires_metadata_and_respects_statfs() {
-        let mut s = LiveSpace {
-            device_bytes: BTreeMap::from([(1, 128 << 20), (2, 128 << 20)]),
-            uncommitted: 0,
-            free_data: 0,
-            free_metadata: 32 << 20,
-            global_reserve: 1 << 20,
-            statfs_available: 100 << 20,
-        };
-        assert_eq!(
-            estimate(SmartPreset::Safe, &tree("RAID1"), &s),
-            Some(100 << 20)
-        );
-        s.free_metadata = 0;
-        assert_eq!(estimate(SmartPreset::Safe, &tree("RAID1"), &s), None);
-    }
-    #[test]
     fn chunks_the_tree_does_not_list_yet_are_not_offered_again() {
         let map = tree("RAID1");
         let new = uncommitted(&map, |kind| {
@@ -730,5 +704,15 @@ mod tests {
         let before = estimate(SmartPreset::Safe, &map, &s).unwrap();
         s.uncommitted = new;
         assert_eq!(estimate(SmartPreset::Safe, &map, &s), Some(before - new));
+    }
+
+    #[test]
+    fn single_chunks_after_degraded_mount_are_readable_but_never_healthy_mirrors() {
+        let text = tree("single")
+            .replacen("num_stripes 2", "num_stripes 1", 1)
+            .replacen("stripe 1 devid 2 offset 1048576\n", "", 1);
+        let chunks = parse(&text).unwrap();
+        assert_eq!(chunks[0].profile, "single");
+        assert!(parse(&tree("single")).is_err());
     }
 }

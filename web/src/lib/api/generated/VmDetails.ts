@@ -10,18 +10,13 @@ import type { VmUsbAttachment } from "./VmUsbAttachment";
 /**
  * `GET /api/v1/vms/{name}`.
  */
-export type VmDetails = { config: VmConfig, state: VmState, addresses: Array<string>, snapshots: Array<VmSnapshot>, backups: Array<VmBackup>, 
-/**
- * Space each volume uses on the pool.
- */
-diskUsage: Array<VmDiskUsage>, 
+export type VmDetails = { config: VmConfig, state: VmState, addresses: Array<string>, snapshots: Array<VmSnapshot>, backups: Array<VmBackup>, diskUsage: Array<VmDiskUsage>, 
 /**
  * Templates and VMs cloned from this one, which keep its snapshots.
  */
 clones: Array<string>, 
 /**
- * What stops it from starting now, if anything (a missing passthrough
- * device, no KVM, ...).
+ * What stops it from starting now, if anything (a missing passthrough device, no KVM, ...).
  */
 startProblem?: string, 
 /**

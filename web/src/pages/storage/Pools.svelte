@@ -101,9 +101,7 @@
     openApps?: () => void;
     openVms?: () => void;
     tab?: string;
-    /** Opens a dialog or popup for demo/screenshots. */
     preview?: string;
-    /** Selects this disk on the disks tab (screenshots). */
     openDisk?: string;
   } = $props();
 
@@ -129,7 +127,6 @@
   let burnIns = $state<BurnIn[] | null>(null);
   let previous: { kind: string; pool?: string; folder?: string; area?: string } | undefined;
 
-  // Split-pane selection and filtering state.
   let query = $state("");
   let poolFilter = $state<PoolFilter>("all");
   let diskFilter = $state<DiskFilter>("all");
@@ -168,7 +165,6 @@
   let terminal = $state("");
   let live = $state("");
   const raw = $derived(latest ?? initialStorage);
-  // The next list can take a while to arrive, so a deleted pool leaves the page at once.
   let deleted = $state("");
   const storage = $derived({
     ...raw,
@@ -239,7 +235,6 @@
       try {
         sessionStorage.setItem(formKey, JSON.stringify({ id, form: previous }));
       } catch {
-        /* Optional across reloads. */
       }
     }
     if (draft?.kind === "area" && draft.pool && draft.folderName !== undefined && preset)
@@ -297,7 +292,6 @@
           .join(". ");
         if (pending) {
           if (pending === id && gone && !data.busy) {
-            // The server no longer has a record of it, so nothing is left to wait for.
             terminal = t("ui-pools-interrupted-check");
             forget(id);
             return true;
@@ -308,7 +302,6 @@
             ["smart-parity-expand", "smart-pool-disk-add"].includes(op.operation) &&
             data.pools.some((p) => p.inventory?.activeExpandJob)
           ) {
-            // Takes hours. The pool shows how far it is, and everything else can be used.
             sessionStorage.removeItem(formKey);
             forget(id);
             return true;
@@ -394,7 +387,6 @@
 
   const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
   const empty = $derived(storage.disks.filter((d) => eligible(d)));
-  // Every disk counts as in use while a change runs or its state is unread.
   const noPoolsHint = $derived(
     starting
       ? t("storage-updates-itself")
@@ -427,7 +419,6 @@
     return trimmed;
   }
 
-  // Filtered pools & disks.
   const totalPools = $derived(items.length + storage.pools.length);
   const poolsConfirmedEmpty = $derived(
     totalPools === 0 && smart !== null && !unavailable && !starting && !pending && !smart.activity,
@@ -454,7 +445,6 @@
     storage.disks.filter((d) => d.role.kind !== "empty" && !ours(d) && !testing(d)),
   );
 
-  // Active pool selection (Smart or Classic).
   const allPoolKeys = $derived([
     ...items.map((p) => `smart:${p.pool}`),
     ...storage.pools.map((p) => `classic:${p.name}`),
@@ -487,7 +477,6 @@
     selectedKey.startsWith("classic:") ? (storage.pools.find((p) => p.name === selectedKey.slice(8)) ?? null) : null,
   );
 
-  // Active disk selection in Disks mode.
   let openedDisk = "";
   $effect(() => {
     if (openDisk && openDisk !== openedDisk && storage.disks.some((d) => d.disk.id === openDisk)) {
@@ -500,7 +489,6 @@
   });
   const selectedDisk = $derived(storage.disks.find((d) => d.disk.id === selectedDiskId) ?? null);
 
-  // Reset detail tab when switching pools.
   $effect(() => {
     selectedKey;
     activeTab = "overview";
@@ -523,7 +511,6 @@
     smartDiskModalOpen = true;
   }
 
-  // New pool.
   let creating = $state(false);
   let name = $state("");
   let kind = $state("zfs");
@@ -638,7 +625,6 @@
     chosen = chosen.includes(id) ? chosen.filter((c) => c !== id) : [...chosen, id];
   }
 
-  // New dataset.
   let datasetPool = $state<Pool | null>(null);
   let datasetOpen = $state(false);
   let quota = $state("");
@@ -650,7 +636,6 @@
     datasetOpen = true;
   }
 
-  // Parity for an adopted array.
   let parityPool = $state<Pool | null>(null);
   let parityOpen = $state(false);
   let parityDisk = $state("");
@@ -660,7 +645,6 @@
   });
   const healthTone = (h: string) => (h === "online" ? "success" : h === "degraded" || h === "locked" ? "warning" : "error");
 
-  // Unlocking an encrypted array or pool.
   let unlockPool = $state<Pool | null>(null);
   let unlockOpen = $state(false);
   let resealPool = $state<Pool | null>(null);
@@ -692,14 +676,11 @@
     return resolvedText === key ? t("pool-lock-reason-default", { name: p.name }) : resolvedText;
   }
 
-  // A closed ZFS pool whose newer files are on a disk that isn't there.
   const hasOlderCopy = (p: Pool) => !!p.lockReason?.startsWith("older-copy");
-  // A closed mirror whose data is complete, but on other disks than its list says.
   const hasOtherDisks = (p: Pool) => !!p.lockReason?.startsWith("other-disks");
   let useDisksPool = $state<Pool | null>(null);
   let useDisksOpen = $state(false);
 
-  // Reading files from a mirror with a missing disk.
   let readOnlyPool = $state<Pool | null>(null);
   let readOnlyOpen = $state(false);
   let readOnlyKeyOpen = $state(false);
@@ -713,7 +694,6 @@
     if (pool.encrypted) readOnlyKeyOpen = true;
     else readOnlyOpen = true;
   }
-  // Closing it also opens it normally, or lets it be unlocked, once all disks are back.
   const opensAgain = (p: Pool) => !p.older?.split && allConnected(p);
   const readOnlyEnding = $derived(readOnlyPool && !readOnlyPool.encrypted && opensAgain(readOnlyPool) ? "pool-open-normally" : "pool-close-read-only");
 
@@ -756,7 +736,6 @@
     return replaceRequest((await api.replaceKey(replacePool.name, replaceOld, replaceKey, replacePassphrase)).prepId);
   }
   const replaceCandidates = $derived(eligibleReplacementDisks(replacePool, replaceOld, [
-    // An interrupted try can go on with its disk.
     ...storage.disks.filter((d) => d.role.kind === "unfinished" && d.role.pool === replacePool?.name && !!d.byId && !d.identityShared),
     ...empty,
   ]));
@@ -775,7 +754,6 @@
   }
   // A mirror that is left with a disk that was away or failed before.
   const mayBeOlder = (pool: Pool | null) => !!pool && (pool.kind === "btrfs" ? !!pool.older : isReturnedAlone(pool));
-  // Like it, the good disk of a ZFS pool can go before the returned one has everything.
   const isReturnedAlone = (pool: Pool) => pool.kind === "zfs" && !allConnected(pool) && (pool.secondCopy === "updating" || pool.secondCopy === "failed");
   // ZFS stopped it when it lost its disks. Only a restart opens it again.
   const isSuspended = (pool: Pool) => pool.health === "suspended";
@@ -809,7 +787,6 @@
     return `${[t(`health-${d.disk.health}`), ...d.disk.healthNotes].join(" · ")}. ${risk}`;
   }
 
-  // Changing how a pool is built.
   let changePool = $state<Pool | null>(null);
   let changeMode = $state<ChangeMode>("cache");
   let changeTarget = $state("");
@@ -856,7 +833,6 @@
     return transportName(disk.disk.transport) || (disk.disk.rotational ? "HDD" : "SSD");
   }
 
-  // Changes that add no disk.
   const SIDE_CHANGES: ChangeMode[] = ["delete", "release", "files-open", "files-undo"];
   function changes(pool: Pool): { mode: ChangeMode; icon: string; advanced?: boolean }[] {
     if (pool.adopted)
@@ -921,7 +897,6 @@
     return data.length === 1 && data[0].kind.startsWith("raidz") ? "attach-raidz" : "attach-mirror";
   };
 
-  // Scheduled checks.
   const schedules = ["daily", "weekly", "monthly", "off"].map((value) => ({ value, label: t(`check-schedule-${value}`) }));
   function checkStatus(check: PoolCheck): string {
     if (check.running) return t("check-running");
@@ -961,7 +936,6 @@
     onchanged();
   }
 
-  // Classic pool inspector derived helpers.
   const classicRebuild = $derived(selectedClassic ? classicRebuildInfo(selectedClassic, t) : null);
   const fullPool = $derived(
     selectedClassic && selectedClassic.kind !== "array" && selectedClassic.health === "online" &&
@@ -1409,7 +1383,6 @@
     </div>
   {/snippet}
 
-  <!-- Right Inspector -->
   <main class="inspector">
     {#if (unavailable || busy || late) && (smart || storage.pools.length)}
       {@const calm = busy || starting}
@@ -1764,7 +1737,6 @@
           {/key}
         {/if}
 
-        <!-- Member Disks Card -->
         {#if classicMemberDisks.length > 0}
           <div class="card">
             <div class="card-head-row">
@@ -1775,7 +1747,6 @@
           </div>
         {/if}
 
-        <!-- Folders / Datasets Preview Card -->
         {#if !locked}
           <div class="card">
             <div class="card-head-row">
@@ -2005,7 +1976,6 @@
   </main>
 </SplitView>
 
-<!-- Rebuild / Activity Progress Popup -->
 {#if selectedClassic && classicRebuild}
   <Dialog bind:open={rebuildOpen} title={classicRebuild.title}>
     <div class="rebuild-dialog">
@@ -2034,7 +2004,6 @@
   </Dialog>
 {/if}
 
-<!-- SMART Details Modal (when inspecting a disk from a pool view) -->
 {#if smartDiskModal}
   <DiskDetails
     bind:open={smartDiskModalOpen}
@@ -2047,7 +2016,6 @@
   />
 {/if}
 
-<!-- New Pool Type Chooser (Smart vs Classic) -->
 <Dialog bind:open={choosing} title={t("pools-new")}>
   <Row title={t("ui-smart-pool-smart-pool")} subtitle={t("ui-pools-choose-protection-for-each-folder")} icon="layers" onclick={() => { choosing = false; openSmart({ kind: "create" }); }} />
   <Row title={t("ui-pools-classic-pool")} subtitle={t("ui-pools-use-one-layout-for-the-whole")} icon="database" onclick={() => { choosing = false; startPool(); }} />
@@ -2392,8 +2360,6 @@
 <style>
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
-  /* ── Split Workspace Layout ────────────────────────────────────────── */
-
   .mobile-bar {
     display: flex;
     align-items: center;
@@ -2441,7 +2407,6 @@
     color: var(--enz-tone-warning-fg);
   }
 
-  /* ── Left Rail ─────────────────────────────────────────────────────── */
   .list-head {
     padding: var(--enz-space-8) var(--enz-space-7) var(--enz-space-6);
     display: flex;
@@ -2611,7 +2576,6 @@
   .disk-row-sub { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-3); font-size: 11.5px; color: var(--enz-text-muted); font-variant-numeric: tabular-nums; }
   .ok-dot { width: 6px; height: 6px; border-radius: var(--enz-radius-full); background: var(--enz-success); flex: none; }
 
-  /* ── Right Inspector ───────────────────────────────────────────────── */
   .inspector {
     flex: 1;
     min-width: 0;
@@ -2830,7 +2794,6 @@
   }
   .empty-state h2 { margin: 0; color: var(--enz-text); font-size: var(--enz-text-title); }
 
-  /* ── Rebuild Popup ─────────────────────────────────────────────────── */
   .rebuild-dialog { display: flex; flex-direction: column; gap: var(--enz-space-5); color: var(--enz-text); }
   .rebuild-meter { display: flex; flex-direction: column; gap: var(--enz-space-3); }
   .rebuild-meter-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--enz-space-4); flex-wrap: wrap; font-variant-numeric: tabular-nums; }
@@ -2870,7 +2833,6 @@
   .enc-key-row { display: flex; align-items: center; gap: var(--enz-space-3); flex-wrap: wrap; }
   .recovery-key-box { padding: var(--enz-space-4); border-radius: var(--enz-shape-row); background: var(--enz-surface); border: var(--enz-stroke-hairline) solid var(--enz-border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.95rem; letter-spacing: 0.04em; word-break: break-all; user-select: all; }
 
-  /* ── Responsive (narrow & mobile 390×844) ──────────────────────────── */
   @media (max-width: 1080px) {
     .inspector { padding: var(--enz-space-7); }
   }

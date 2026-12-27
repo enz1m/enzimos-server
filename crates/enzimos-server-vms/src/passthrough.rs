@@ -1,22 +1,13 @@
 //! Planning PCI passthrough.
-//!
-//! A device can only be given to a VM together with every other device in
-//! its IOMMU group (PCI bridges excepted), because the IOMMU cannot isolate
-//! them from each other. So choosing a GPU also brings its audio function,
-//! and a device that shares a group with something the server needs (the
-//! system disk's controller, the network card it is reached through) cannot
-//! be passed through at all.
 
 use enzimos_server_protocol::{IommuGroup, PciDevice, PciKind, VmPci};
 
 use crate::host::PciIdentity;
 use crate::{Problem, problem};
 
-/// What passing the chosen devices through involves.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PciPlan {
-    /// Every device the VM gets: the chosen ones and their group companions,
-    /// in address order.
+    /// Every device the VM gets: the chosen ones and their group companions, in address order.
     pub devices: Vec<VmPci>,
     /// Devices added because they share a group or slot with a chosen one.
     pub added: Vec<String>,
@@ -40,10 +31,9 @@ fn entry(d: &PciDevice) -> VmPci {
     }
 }
 
-/// Whether the device that is at `want`'s address now is the one that was
-/// chosen. Bus numbers can shift, so another card of the same model can get
-/// the address: the slot has to be the same as well, and a drive's serial
-/// number while the server can read it.
+/// Whether the device that is at `want`'s address now is the one that was chosen. Bus numbers can
+/// shift, so another card of the same model can get the address: the slot has to be the same as
+/// well, and a drive's serial number while the server can read it.
 pub fn same(want: &VmPci, now: &PciIdentity) -> bool {
     !want.path.is_empty()
         && want.path == now.path
@@ -126,10 +116,9 @@ pub fn plan(
             ));
         }
     }
-    // Everything that must go with the chosen devices: their IOMMU groups
-    // and the other functions of their cards, followed until nothing new
-    // comes in (a card's audio function can sit in another group, whose
-    // members then come along too).
+    // Everything that must go with the chosen devices: their IOMMU groups and the other functions
+    // of their cards, followed until nothing new comes in (a card's audio function can sit in
+    // another group, whose members then come along too).
     let mut queue: Vec<(String, String)> = chosen.iter().map(|a| (a.clone(), a.clone())).collect();
     while let Some((address, because)) = queue.pop() {
         if wanted.contains(&address) {
@@ -311,11 +300,8 @@ mod tests {
     fn host() -> (Vec<PciDevice>, Result<Vec<IommuGroup>, String>) {
         let dir = tempfile::tempdir().unwrap();
         host::fixture::desktop(dir.path());
-        let uses = HostUses {
-            system_disks: vec!["nvme0n1".into()],
-            used_disks: vec![],
-            uplinks: vec!["enp3s0".into()],
-        };
+        let uses =
+            HostUses { system_disks: vec!["nvme0n1".into()], used_disks: vec![], uplinks: vec!["enp3s0".into()] };
         let devices = host::pci_devices(dir.path(), &uses, &PciNames::load(dir.path())).unwrap();
         let groups = host::iommu_groups(dir.path(), "intel");
         (devices, groups)
@@ -337,18 +323,8 @@ mod tests {
         assert!(e.1.contains("system disk"), "{}", e.1);
         let e = plan("x", &["0000:00:1c.0".into()], &devices, &groups).unwrap_err();
         assert!(e.1.contains("bridge"), "{}", e.1);
-        assert_eq!(
-            plan("x", &["0000:09:00.0".into()], &devices, &groups)
-                .unwrap_err()
-                .0,
-            "device-not-found"
-        );
-        assert_eq!(
-            plan("x", &["nonsense".into()], &devices, &groups)
-                .unwrap_err()
-                .0,
-            "request-invalid"
-        );
+        assert_eq!(plan("x", &["0000:09:00.0".into()], &devices, &groups).unwrap_err().0, "device-not-found");
+        assert_eq!(plan("x", &["nonsense".into()], &devices, &groups).unwrap_err().0, "request-invalid");
     }
 
     #[test]
@@ -356,12 +332,7 @@ mod tests {
         let (devices, _) = host();
         let e = plan("x", &["0000:02:00.0".into()], &devices, &Err("off".into())).unwrap_err();
         assert_eq!(e, Problem("no-iommu", "off".into()));
-        assert!(
-            plan("x", &[], &devices, &Err("off".into()))
-                .unwrap()
-                .devices
-                .is_empty()
-        );
+        assert!(plan("x", &[], &devices, &Err("off".into())).unwrap().devices.is_empty());
     }
 
     #[test]
@@ -371,54 +342,21 @@ mod tests {
             d.used_by = vec!["gaming".into()];
         }
         let p = plan("win11", &["0000:02:00.0".into()], &devices, &groups).unwrap();
-        assert!(
-            p.warnings
-                .iter()
-                .any(|w| w.contains("also given to gaming"))
-        );
+        assert!(p.warnings.iter().any(|w| w.contains("also given to gaming")));
         let running = |a: &str| (a == "0000:02:00.0").then(|| "gaming".to_owned());
-        assert_eq!(
-            check_start("win11", &p.devices, &devices, running)
-                .unwrap_err()
-                .0,
-            "device-busy"
-        );
+        assert_eq!(check_start("win11", &p.devices, &devices, running).unwrap_err().0, "device-busy");
         assert!(check_start("win11", &p.devices, &devices, |_| None).is_ok());
         let mut storage = devices.clone();
-        storage
-            .iter_mut()
-            .find(|d| d.address == "0000:02:00.0")
-            .unwrap()
-            .kind = PciKind::Storage;
-        assert_eq!(
-            plan("win11", &["0000:02:00.0".into()], &storage, &groups)
-                .unwrap_err()
-                .0,
-            "device-busy"
-        );
+        storage.iter_mut().find(|d| d.address == "0000:02:00.0").unwrap().kind = PciKind::Storage;
+        assert_eq!(plan("win11", &["0000:02:00.0".into()], &storage, &groups).unwrap_err().0, "device-busy");
         assert!(plan("gaming", &["0000:02:00.0".into()], &storage, &groups).is_ok());
         let mut moved = p.devices.clone();
         moved[0].device_id = "1111".into();
-        assert_eq!(
-            check_start("win11", &moved, &devices, |_| None)
-                .unwrap_err()
-                .0,
-            "device-changed"
-        );
+        assert_eq!(check_start("win11", &moved, &devices, |_| None).unwrap_err().0, "device-changed");
         moved = p.devices.clone();
         moved[0].path = "pci0000:00/1c.0/00.0".into();
-        assert_eq!(
-            check_start("win11", &moved, &devices, |_| None)
-                .unwrap_err()
-                .0,
-            "device-changed"
-        );
+        assert_eq!(check_start("win11", &moved, &devices, |_| None).unwrap_err().0, "device-changed");
         moved[0].address = "0000:0f:00.0".into();
-        assert_eq!(
-            check_start("win11", &moved, &devices, |_| None)
-                .unwrap_err()
-                .0,
-            "device-missing"
-        );
+        assert_eq!(check_start("win11", &moved, &devices, |_| None).unwrap_err().0, "device-missing");
     }
 }

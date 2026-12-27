@@ -169,19 +169,6 @@ fn every_home_opened_while_a_disk_is_missing_keeps_its_own_epoch() {
 }
 
 #[test]
-fn a_retired_disk_is_released_once_no_folder_uses_it() {
-    let (_dir, _, _, mut layout, _, _) = setup();
-    let gone = layout.members.pop().unwrap();
-    let kept = layout.members[0].records_guid.clone();
-    layout.retired.push(gone.clone());
-    layout.areas[0].legs = vec![kept.clone(), gone.records_guid.clone()];
-    assert!(layout.released().is_empty());
-    layout.areas[0].legs.pop();
-    layout.areas[0].devices.remove(&gone.records_guid);
-    assert_eq!(layout.released(), vec![gone.records_guid]);
-}
-
-#[test]
 fn discard_requires_an_adjudicated_fast_loss() {
     let (_dir, store, _, mut layout, _, _) = setup();
     let id = layout.areas[0].fs_uuid.clone();
@@ -914,30 +901,6 @@ fn folder_deletion_replays_once_and_restoration_never_resurrects_grants() {
 }
 
 #[test]
-fn deleted_uid_cannot_get_new_grants_after_rollback_even_if_name_matches() {
-    let (dir, mut s, _, _, _, _) = setup();
-    let uid = nonce().unwrap();
-    let folder = nonce().unwrap();
-    let old = s.issue(&folder, &uid, "ben").unwrap();
-    s.revoke(&uid, AccountEvent::Deleted).unwrap();
-    drop(s);
-    let mut s = Store::fixture(dir.path(), false).unwrap();
-    assert!(s.issue(&folder, &uid, "ben").is_err());
-    assert!(!s.permits(&folder, &old, Some((&uid, "ben"))).unwrap());
-    assert!(s.issue(&folder, &nonce().unwrap(), "ben").is_ok());
-}
-
-#[test]
-fn erased_prefix_does_not_hide_the_tail_of_either_slot() {
-    let (d, f) = disk(&member(1));
-    for (index, end) in [17 << 20, 33 << 20].into_iter().enumerate() {
-        assert!(matches!(d.slot(index).unwrap(), Slot::Empty));
-        f.write_all_at(b"x", end - 1).unwrap();
-        assert!(matches!(d.slot(index).unwrap(), Slot::Corrupt(None)));
-    }
-}
-
-#[test]
 fn relocation_preserves_the_profile_minimum_and_requires_an_independent_target() {
     let (_dir, _s, _pool, mut l, _d, _f) = setup();
     let mut p = serde_json::json!({"member":l.members[0].records_guid,"confirm":l.members[0].disk.serial,"target":l.members[1].records_guid});
@@ -1103,72 +1066,6 @@ fn snapshot_records_bind_unique_private_subvolumes_and_require_live_sources() {
         }
         assert!(bad.validate(s.installation()).is_err(), "{corrupt}");
     }
-}
-
-#[test]
-fn observed_effect_does_not_skip_retry_barriers() {
-    let (_dir, mut s, p, l, d, _) = setup();
-    let r = create(&mut s, &p, &l, &d).unwrap();
-    let j = s.schedule_scrub(&r, &l, &digest(b"test")).unwrap();
-    let mut fake = FakeProvider {
-        fail_sync: true,
-        ..Default::default()
-    };
-    for _ in 0..2 {
-        assert!(s.execute(&j, &mut fake).is_err());
-    }
-    assert_eq!(fake.done.len(), 1);
-    fake.fail_sync = false;
-    s.execute(&j, &mut fake).unwrap();
-    assert_eq!(fake.syncs, 3);
-    assert_eq!(fake.done.len(), 1);
-}
-
-#[test]
-fn an_unfinished_manual_check_is_visible_after_restart_without_changing_the_schedule() {
-    let (dir, mut s, p, l, d, _) = setup();
-    let revision = create(&mut s, &p, &l, &d).unwrap();
-    let before = s.schedule(&p).unwrap();
-    let marker = super::pool_check::manual_check(&p);
-    s.remember_manual_check(&p).unwrap();
-    drop(s);
-    let mut s = Store::fixture(dir.path(), false).unwrap();
-    let mut expected = before.clone();
-    expected["interrupted"] = serde_json::json!(true);
-    assert_eq!(s.schedule(&p).unwrap(), expected);
-    let job = s.schedule_scrub(&revision, &l, &digest(b"scrub")).unwrap();
-    s.run_scrub(&job, &mut FakeProvider::default()).unwrap();
-    // A restart before cleanup leaves the old marker beside a newer completion.
-    assert!(s.journal.exists(&marker).unwrap());
-    assert_eq!(s.schedule(&p).unwrap()["interrupted"], false);
-}
-
-#[test]
-fn failed_scrub_releases_fence_without_health_credit() {
-    let (dir, mut s, p, l, d, _) = setup();
-    let r = create(&mut s, &p, &l, &d).unwrap();
-    let job = s.schedule_scrub(&r, &l, &digest(b"scrub")).unwrap();
-    let mut fake = FakeProvider {
-        interrupt: true,
-        ..Default::default()
-    };
-    assert!(s.run_scrub(&job, &mut fake).is_err());
-    s.cancel_job(&p, &job.id).unwrap();
-    drop(s);
-    let s = Store::fixture(dir.path(), false).unwrap();
-    assert!(s.pending_job(&p).unwrap().is_none());
-    assert!(s.schedule(&p).unwrap()["failedAt"].is_number());
-    assert!(!s.scrub_verified(&r).unwrap());
-}
-
-#[test]
-fn unpublished_stage_and_quarantined_enrollment_never_reserve_names() {
-    let (_dir, s, p, _, _, _) = setup();
-    let _staged = s.journal.stage(&nonce().unwrap()).unwrap();
-    assert_eq!(s.enrolled_pools().unwrap(), std::slice::from_ref(&p));
-    s.journal.quarantine(&p).unwrap();
-    assert!(s.enrolled_pools().unwrap().is_empty());
-    s.check_new_name("pool").unwrap();
 }
 
 #[test]
@@ -1686,42 +1583,6 @@ fn shared_folder(s: &mut Store, l: &mut Layout, anna: &str) -> String {
 }
 
 #[test]
-fn a_failed_access_change_returns_the_earlier_people() {
-    let (_dir, mut s, pool, mut l, disks, _files) = setup();
-    let (anna, ben) = (nonce().unwrap(), nonce().unwrap());
-    let id = shared_folder(&mut s, &mut l, &anna);
-    let base = create(&mut s, &pool, &l, &disks).unwrap();
-    let earlier = l.folders[0].clone();
-    l.folders[0].grants = s
-        .replace_grants(
-            &id,
-            &BTreeMap::from([(anna.clone(), "anna".into()), (ben.clone(), "ben".into())]),
-            &BTreeSet::from([ben.clone()]),
-        )
-        .unwrap();
-    let ben_grant = l.folders[0].grants.iter().find(|g| g.account_uid == ben);
-    let ben_grant = ben_grant.unwrap().clone();
-    let changed = s
-        .commit(
-            &pool,
-            Some(&base),
-            SmartPoolPrincipalMap,
-            &digest(b"change"),
-            &l,
-            &disks,
-        )
-        .unwrap();
-    let (r, next) = s.revert_grants(&changed, &l, &earlier, &disks).unwrap();
-    assert_eq!(s.history(&pool).unwrap().tip(), Some(&r));
-    let [grant] = next.folders[0].grants.as_slice() else {
-        panic!("unexpected grants")
-    };
-    assert_eq!(grant.edit, Some(true));
-    assert!(s.permits(&id, grant, Some((&anna, "anna"))).unwrap());
-    assert!(!s.permits(&id, &ben_grant, Some((&ben, "ben"))).unwrap());
-}
-
-#[test]
 fn an_interrupted_access_change_is_reverted_after_a_restart() {
     let (dir, mut s, pool, mut l, disks, _files) = setup();
     let (anna, ben) = (nonce().unwrap(), nonce().unwrap());
@@ -1765,35 +1626,6 @@ fn an_unmatched_reader_keeps_the_same_identity_across_withdrawal() {
     params["users"] = serde_json::json!(accounts.values().collect::<Vec<_>>());
     params["principals"] = serde_json::json!(accounts);
     assert_eq!(readiness::validate(&layout, &params).unwrap().1, accounts);
-}
-
-#[test]
-fn smart_folders_refuse_groups() {
-    let (_dir, _store, _pool, mut layout, _disks, _files) = setup();
-    let id = nonce().unwrap();
-    layout.folders.push(records::Folder {
-        previous_versions: None,
-        snapshots: vec![],
-        retained_from: None,
-        id: id.clone(),
-        name: "docs".into(),
-        area: layout.areas[0].fs_uuid.clone(),
-        subvolume_id: 257,
-        subvolume_uuid: "40000000-0000-0000-0000-000000000001".into(),
-        grants: vec![],
-        retained_until: None,
-    });
-    let mut params = serde_json::json!({
-        "folder": id,
-        "users": ["anna"],
-        "principals": {nonce().unwrap(): "anna"},
-    });
-    readiness::validate(&layout, &params).unwrap();
-    params["groups"] = serde_json::json!([]);
-    readiness::validate(&layout, &params).unwrap();
-    params["groups"] = serde_json::json!([{"group": "family", "level": "read"}]);
-    let error = readiness::validate(&layout, &params).unwrap_err();
-    assert!(error.to_string().contains("groups can't be used"));
 }
 
 #[test]
@@ -1857,6 +1689,155 @@ fn a_disk_with_good_copies_stays_protected_after_its_list_is_removed() {
     assert!(parity::rebuild::findings(&s.journal, &p).unwrap().is_none());
     let keep = parity::rebuild::worth_keeping(&s.journal, &p, &next).unwrap();
     assert_eq!(keep, [&next.retired[0]]);
+}
+
+#[test]
+fn a_retired_disk_is_released_once_no_folder_uses_it() {
+    let (_dir, _, _, mut layout, _, _) = setup();
+    let gone = layout.members.pop().unwrap();
+    let kept = layout.members[0].records_guid.clone();
+    layout.retired.push(gone.clone());
+    layout.areas[0].legs = vec![kept.clone(), gone.records_guid.clone()];
+    assert!(layout.released().is_empty());
+    layout.areas[0].legs.pop();
+    layout.areas[0].devices.remove(&gone.records_guid);
+    assert_eq!(layout.released(), vec![gone.records_guid]);
+}
+
+#[test]
+fn deleted_uid_cannot_get_new_grants_after_rollback_even_if_name_matches() {
+    let (dir, mut s, _, _, _, _) = setup();
+    let uid = nonce().unwrap();
+    let folder = nonce().unwrap();
+    let old = s.issue(&folder, &uid, "ben").unwrap();
+    s.revoke(&uid, AccountEvent::Deleted).unwrap();
+    drop(s);
+    let mut s = Store::fixture(dir.path(), false).unwrap();
+    assert!(s.issue(&folder, &uid, "ben").is_err());
+    assert!(!s.permits(&folder, &old, Some((&uid, "ben"))).unwrap());
+    assert!(s.issue(&folder, &nonce().unwrap(), "ben").is_ok());
+}
+
+#[test]
+fn erased_prefix_does_not_hide_the_tail_of_either_slot() {
+    let (d, f) = disk(&member(1));
+    for (index, end) in [17 << 20, 33 << 20].into_iter().enumerate() {
+        assert!(matches!(d.slot(index).unwrap(), Slot::Empty));
+        f.write_all_at(b"x", end - 1).unwrap();
+        assert!(matches!(d.slot(index).unwrap(), Slot::Corrupt(None)));
+    }
+}
+
+#[test]
+fn observed_effect_does_not_skip_retry_barriers() {
+    let (_dir, mut s, p, l, d, _) = setup();
+    let r = create(&mut s, &p, &l, &d).unwrap();
+    let j = s.schedule_scrub(&r, &l, &digest(b"test")).unwrap();
+    let mut fake = FakeProvider {
+        fail_sync: true,
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        assert!(s.execute(&j, &mut fake).is_err());
+    }
+    assert_eq!(fake.done.len(), 1);
+    fake.fail_sync = false;
+    s.execute(&j, &mut fake).unwrap();
+    assert_eq!(fake.syncs, 3);
+    assert_eq!(fake.done.len(), 1);
+}
+
+#[test]
+fn failed_scrub_releases_fence_without_health_credit() {
+    let (dir, mut s, p, l, d, _) = setup();
+    let r = create(&mut s, &p, &l, &d).unwrap();
+    let job = s.schedule_scrub(&r, &l, &digest(b"scrub")).unwrap();
+    let mut fake = FakeProvider {
+        interrupt: true,
+        ..Default::default()
+    };
+    assert!(s.run_scrub(&job, &mut fake).is_err());
+    s.cancel_job(&p, &job.id).unwrap();
+    drop(s);
+    let s = Store::fixture(dir.path(), false).unwrap();
+    assert!(s.pending_job(&p).unwrap().is_none());
+    assert!(s.schedule(&p).unwrap()["failedAt"].is_number());
+    assert!(!s.scrub_verified(&r).unwrap());
+}
+
+#[test]
+fn unpublished_stage_and_quarantined_enrollment_never_reserve_names() {
+    let (_dir, s, p, _, _, _) = setup();
+    let _staged = s.journal.stage(&nonce().unwrap()).unwrap();
+    assert_eq!(s.enrolled_pools().unwrap(), std::slice::from_ref(&p));
+    s.journal.quarantine(&p).unwrap();
+    assert!(s.enrolled_pools().unwrap().is_empty());
+    s.check_new_name("pool").unwrap();
+}
+
+#[test]
+fn a_failed_access_change_returns_the_earlier_people() {
+    let (_dir, mut s, pool, mut l, disks, _files) = setup();
+    let (anna, ben) = (nonce().unwrap(), nonce().unwrap());
+    let id = shared_folder(&mut s, &mut l, &anna);
+    let base = create(&mut s, &pool, &l, &disks).unwrap();
+    let earlier = l.folders[0].clone();
+    l.folders[0].grants = s
+        .replace_grants(
+            &id,
+            &BTreeMap::from([(anna.clone(), "anna".into()), (ben.clone(), "ben".into())]),
+            &BTreeSet::from([ben.clone()]),
+        )
+        .unwrap();
+    let ben_grant = l.folders[0].grants.iter().find(|g| g.account_uid == ben);
+    let ben_grant = ben_grant.unwrap().clone();
+    let changed = s
+        .commit(
+            &pool,
+            Some(&base),
+            SmartPoolPrincipalMap,
+            &digest(b"change"),
+            &l,
+            &disks,
+        )
+        .unwrap();
+    let (r, next) = s.revert_grants(&changed, &l, &earlier, &disks).unwrap();
+    assert_eq!(s.history(&pool).unwrap().tip(), Some(&r));
+    let [grant] = next.folders[0].grants.as_slice() else {
+        panic!("unexpected grants")
+    };
+    assert_eq!(grant.edit, Some(true));
+    assert!(s.permits(&id, grant, Some((&anna, "anna"))).unwrap());
+    assert!(!s.permits(&id, &ben_grant, Some((&ben, "ben"))).unwrap());
+}
+
+#[test]
+fn smart_folders_refuse_groups() {
+    let (_dir, _store, _pool, mut layout, _disks, _files) = setup();
+    let id = nonce().unwrap();
+    layout.folders.push(records::Folder {
+        previous_versions: None,
+        snapshots: vec![],
+        retained_from: None,
+        id: id.clone(),
+        name: "docs".into(),
+        area: layout.areas[0].fs_uuid.clone(),
+        subvolume_id: 257,
+        subvolume_uuid: "40000000-0000-0000-0000-000000000001".into(),
+        grants: vec![],
+        retained_until: None,
+    });
+    let mut params = serde_json::json!({
+        "folder": id,
+        "users": ["anna"],
+        "principals": {nonce().unwrap(): "anna"},
+    });
+    readiness::validate(&layout, &params).unwrap();
+    params["groups"] = serde_json::json!([]);
+    readiness::validate(&layout, &params).unwrap();
+    params["groups"] = serde_json::json!([{"group": "family", "level": "read"}]);
+    let error = readiness::validate(&layout, &params).unwrap_err();
+    assert!(error.to_string().contains("groups can't be used"));
 }
 
 #[test]

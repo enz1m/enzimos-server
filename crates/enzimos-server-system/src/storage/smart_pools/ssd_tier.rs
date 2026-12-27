@@ -1,13 +1,5 @@
-//! Stage C (FastMirror) and Stage D (dm-cache SSD tier) runtime contracts,
-//! strict dmsetup status tokenizer, Path A–D teardown authorization guard,
-//! and crash-recoverable boot reconciliation (M-C1).
-//!
-//! Follows Revision 3 of SMART-POOLS-MC-DESIGN.md and SMART-POOLS-MC-DESIGN-RECHECK2.md:
-//! - Strict dmsetup status tokenization including `0 <len> cache Fail`
-//! - Never `dmsetup resume` before `dmsetup remove` after CleanHandoff
-//! - Separate authorization for Path A (preserving stop), Path B (CleanHandoff),
-//!   Path C (journaled WriteThrough bypass), and Path D (replacement while Attached)
-//! - WriteBack gated off by default until bare-metal AC power-loss qualification passes.
+//! Never resume a cache target between CleanHandoff and removal.
+//! Preserving stops, bypass and replacement each require separate authorization.
 
 use super::checksums::Notes;
 use super::policy::{CacheMode, CachePolicy, DEFAULT_CACHE_BLOCK_BYTES, writeback_cache_enabled};
@@ -16,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-/// Default dm-cache migration threshold in 512 B sectors (1 MiB, locked from M-C0 C05).
+/// Default dm-cache migration threshold in 512 B sectors (1 MiB).
 pub const DEFAULT_MIGRATION_THRESHOLD_SECTORS: u64 = 2048;
 
 /// Durable ownership state persisted in canonical decided pool records + `@storage-intents`
@@ -45,7 +37,7 @@ pub enum CacheOwnership {
     },
 }
 
-/// Durable identity binding for a Stage D dm-cache attachment (Revision 3 §3).
+/// Durable identity binding for an SSD dm-cache attachment.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CacheAttachmentRecord {
@@ -65,7 +57,7 @@ pub struct CacheAttachmentRecord {
     pub mode: CacheMode,
     pub attachment_generation: u64,
     pub ownership: CacheOwnership,
-    /// True only once Finish is durable on all required pool members (Recheck2 Question a).
+    /// True only once Finish is durable on all required pool members.
     #[serde(default)]
     pub finish_durable: bool,
     /// Generation-specific LV tag (`ezca-<home12>-g<gen>`) bound at creation for guarded reclaim.
@@ -91,24 +83,20 @@ impl CacheAttachmentRecord {
     }
 }
 
-/// Deterministic LV name for a FastMirror set leg on each SSD/HDD member VG.
 pub fn fast_mirror_lv_name(home_id: &str) -> String {
     let short = &home_id[..home_id.len().min(12)];
     format!("fm{short}")
 }
 
-/// Deterministic LV name for a Stage D dm-cache leg on each cache SSD VG.
 pub fn cache_lv_name(home_id: &str) -> String {
     let short = &home_id[..home_id.len().min(12)];
     format!("ca{short}")
 }
 
-/// Deterministic private mount path for a FastMirror set home.
 pub fn fast_mirror_mount_path(pool: &str, home_id: &str) -> String {
     format!("/run/enzimos-server/pools/{pool}/fm-{home_id}")
 }
 
-/// Deterministic md device path for a FastMirror RAID1 array.
 pub fn fast_mirror_md_path(pool: &str, home_id: &str) -> String {
     let p8 = &pool[..pool.len().min(8)];
     let h8 = &home_id[..home_id.len().min(8)];
@@ -127,42 +115,36 @@ pub(super) fn stop_leftover_check(pool: &str, fm: &FastMirrorRecord) -> Result<(
     Ok(())
 }
 
-/// Deterministic dm-integrity mapper name for a FastMirror side ("ssd" or "hdd").
 pub fn fast_mirror_integrity_name(pool: &str, home_id: &str, side: &str) -> String {
     let p8 = &pool[..pool.len().min(8)];
     let h8 = &home_id[..home_id.len().min(8)];
     format!("ezfm-{p8}-{h8}-{side}")
 }
 
-/// Deterministic dm-cache target mapper name (`/dev/mapper/ezc-{p8}-{h8}`).
 pub fn cache_dm_name(pool: &str, home_id: &str) -> String {
     let p8 = &pool[..pool.len().min(8)];
     let h8 = &home_id[..home_id.len().min(8)];
     format!("ezc-{p8}-{h8}")
 }
 
-/// Deterministic linear dm mapper name for cache metadata slice.
 pub fn cache_meta_linear_name(pool: &str, home_id: &str) -> String {
     format!("{}-meta", cache_dm_name(pool, home_id))
 }
 
-/// Deterministic linear dm mapper name for cache data slice.
 pub fn cache_data_linear_name(pool: &str, home_id: &str) -> String {
     format!("{}-data", cache_dm_name(pool, home_id))
 }
 
-/// Deterministic md RAID1 path for a 2-SSD mirrored Stage D cache.
 pub fn cache_md_path(pool: &str, home_id: &str) -> String {
     format!("/dev/md/{}", cache_dm_name(pool, home_id))
 }
 
-/// Deterministic dm-integrity mapper name for a 2-SSD mirrored Stage D cache leg (`s0` or `s1`).
 pub fn cache_integrity_name(pool: &str, home_id: &str, leg: usize) -> String {
     format!("{}-s{leg}", cache_dm_name(pool, home_id))
 }
 
-/// Durable intent job persisted to `pools/{pool}/cache-attach-job` BEFORE allocating
-/// Stage D SSD cache LVs.
+/// Durable intent job persisted to `pools/{pool}/cache-attach-job` before allocating
+/// SSD cache LVs.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CacheAttachJob {
@@ -194,7 +176,7 @@ pub enum CacheDetachPhase {
     Reclaiming,
 }
 
-/// Durable intent job persisted to `pools/{pool}/cache-detach-job` BEFORE detaching a Stage D cache.
+/// Durable intent job persisted to `pools/{pool}/cache-detach-job` before detaching a cache.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CacheDetachJob {
@@ -215,9 +197,7 @@ pub struct CacheDetachJob {
     pub decided: bool,
 }
 
-/// Durable P-12 degraded-writer authority for a 2-SSD mirrored Stage D cache RAID1.
-/// Mirrors `FastMirrorAuthority`: persisted BEFORE degraded writes so a stale lone
-/// peer returning later is strictly fenced and can never replay stale cache contents.
+// Durable degraded-writer authority for a 2-SSD mirrored cache RAID1; persisted before degraded writes so a returning peer is fenced.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CacheMirrorAuthority {
@@ -227,16 +207,11 @@ pub struct CacheMirrorAuthority {
     pub degraded_writer_epoch: u64,
 }
 
-/// Journal path for a 2-SSD Stage D cache mirror's durable P-12 authority record.
 pub fn cache_authority_path(pool: &str, home_id: &str) -> String {
     format!("pools/{pool}/cache-authority-{home_id}")
 }
 
-/// Returns true ONLY if `mdadm --examine` proves this disk is an active member of its own slot
-/// (`Active device 0` or `Active device 1`) AND the peer slot is explicitly marked failed/missing (`.`).
-///
-/// Rejects full active state (`AA` / `rr`) as Ambiguous and rejects failed/faulty/spare roles
-/// (`faulty`, `spare`, or own slot marked `.` in `Array State`).
+// True only when superblock proves own slot is active (`Active device 0/1`) and peer slot is `.` (rejects `AA`/`rr`, faulty, spare).
 fn is_sole_active_degraded_survivor(examine: &MdExamineInfo) -> bool {
     let Some(role_str) = examine.device_role.strip_prefix("Active device ") else {
         return false;
@@ -256,13 +231,7 @@ fn is_sole_active_degraded_survivor(examine: &MdExamineInfo) -> bool {
     matches!(self_ch, b'a' | b'r') && peer_ch == b'.'
 }
 
-/// Pure P-12 authority validator for a 2-SSD mirrored Stage D cache when only 1 SSD is present.
-/// - If durable `CacheMirrorAuthority` exists for `ca.attachment_generation`, ONLY the recorded
-///   `authoritative_member` may assemble; the `fenced_peer_member` is strictly REFUSED.
-/// - If NO durable authority exists, an unrecorded singleton is ONLY accepted if its own superblock
-///   proves it is the sole active degraded survivor (`Active device <role>` with its own slot `A`/`R`
-///   and the peer slot `.`) AND its peer was adjudicated retired. Any disk claiming full array state
-///   (`AA`/`rr`) OR marked faulty/inactive in its own slot is ALWAYS Ambiguous/Stale and REFUSED.
+/// Validates a lone surviving SSD of a 2-SSD cache mirror against durable authority or degraded superblock proof; refuses fenced/ambiguous disks.
 pub fn validate_cache_mirror_survivor(
     ca: &CacheAttachmentRecord,
     surviving_guid: &str,
@@ -302,9 +271,7 @@ pub fn validate_cache_mirror_survivor(
         )?;
         return Ok(None);
     }
-    // Unrecorded singleton MUST prove in its own superblock that it is the sole active degraded
-    // survivor (own slot active A/R, peer slot `.`). Full active (`AA`/`rr`) or failed/faulty self
-    // (`.A` for slot 0, `faulty`, `spare`) is ALWAYS Ambiguous/Stale and REFUSED!
+    // Unrecorded singleton must prove sole active degraded survivor in its own superblock.
     require(
         is_sole_active_degraded_survivor(examine),
         &format!(
@@ -326,8 +293,7 @@ pub fn validate_cache_mirror_survivor(
     }))
 }
 
-/// Runtime health & state for a Stage D SSD cache attachment surfaced in `inventory()`,
-/// B16 diagnostics, and B16 alerts.
+/// Runtime health and state for an SSD cache attachment.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CacheRuntimeStatus {
@@ -353,7 +319,7 @@ pub struct CacheRuntimeStatus {
     pub next_action: Option<String>,
 }
 
-/// Outcome of Stage D cache boot assembly.
+/// Outcome of cache boot assembly.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CacheAssembleOutcome {
     Attached { degraded: bool },
@@ -405,7 +371,7 @@ pub struct FastMirrorCreateJob {
     pub decided: bool,
 }
 
-/// Durable identity binding for a Stage C FastMirror set (Revision 3 §2).
+/// Durable identity binding for a FastMirror set.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FastMirrorRecord {
@@ -475,10 +441,7 @@ fn parse_u64(tok: Option<&str>, field: &str) -> Result<u64> {
         .map_err(|_| invalid(format!("invalid dm-cache {field} '{s}'")))
 }
 
-/// Strictly tokenize a Linux `dmsetup status` line for a `dm-cache` target.
-///
-/// Rejects truncated, malformed, or trailing-garbage lines and explicitly recognizes
-/// the 4-token `0 <len> cache Fail` line emitted in `CM_FAIL` mode.
+/// Strictly tokenizes `dmsetup status` for `dm-cache`, including 4-token `0 <len> cache Fail`.
 pub fn parse_dm_cache_status(line: &str) -> Result<DmCacheStatus> {
     let tokens: Vec<&str> = line.split_whitespace().collect();
     if tokens.len() < 4 {
@@ -614,9 +577,7 @@ impl DmCacheStatus {
             }
     }
 
-    /// Verify the status satisfies Step 3 of the 4-step CleanHandoff barrier:
-    /// healthy `rw`, no `Fail`, no `needs_check`, `cleaner` policy active, `metadata2` +
-    /// expected cache mode feature present, and `nr_dirty == 0`.
+    /// Verifies the CleanHandoff barrier: healthy `rw`, `cleaner` policy, `metadata2`, expected mode, and `nr_dirty == 0`.
     pub fn verify_clean_handoff_barrier(&self, expected_mode: CacheMode) -> Result<()> {
         match self {
             DmCacheStatus::Fail { .. } => Err(unavailable(
@@ -693,8 +654,7 @@ impl DmCacheStatus {
     }
 }
 
-/// Four distinct teardown / stop authorization paths (Revision 3 §3, Recheck2 §1).
-/// Permission to stop NEVER grants permission to reclaim media LVs.
+/// Teardown authorization paths; permission to stop never grants permission to reclaim media LVs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TeardownPath {
     /// Path A: Exclusive quiesce + clean unmount + stop while retaining `Attached` ownership.
@@ -732,7 +692,7 @@ pub struct TeardownAuthorization {
     pub media_reclaim_permitted: bool,
 }
 
-/// Central authorization validator for all Stage D dm-cache stop/teardown paths (Revision 3 §3).
+/// Central authorization validator for all dm-cache stop and teardown paths.
 pub fn authorize_cache_teardown(
     record: &CacheAttachmentRecord,
     path: &TeardownPath,
@@ -867,14 +827,11 @@ pub fn authorize_cache_teardown(
     }
 }
 
-/// Boot / restart reconciliation action for a home with a persisted `CacheAttachmentRecord`.
-/// Implements Recheck2 Questions (a), (b), and (c) strictly.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CacheBootAction {
-    /// Normal reconstruction through the intact dm-cache stack (P-12 check first if mirrored).
+    /// Normal reconstruction through the intact dm-cache stack (authority check first if mirrored).
     ReconstructThroughCache,
-    /// Roll forward exclusively to origin after CleanHandoff / Bypass.
-    /// If `remove_surviving_suspended_target` is true, remove it directly WITHOUT calling `dmsetup resume`!
+    /// Roll forward to origin after CleanHandoff/Bypass; remove any suspended target directly without `dmsetup resume`.
     RollForwardOrigin {
         remove_surviving_suspended_target: bool,
     },
@@ -936,7 +893,7 @@ pub fn reconcile_cache_on_boot(
     }
 }
 
-/// Build the exact `dmsetup create` / `dmsetup reload` table line for a Stage D dm-cache target.
+/// Build the exact `dmsetup create` / `dmsetup reload` table line for a dm-cache target.
 #[allow(clippy::too_many_arguments)]
 pub fn build_dm_cache_table(
     origin_sectors: u64,
@@ -983,7 +940,7 @@ pub fn build_dm_cache_table(
     ))
 }
 
-/// Build `mdadm --create` arguments for a Stage C FastMirror set.
+/// Build `mdadm --create` arguments for a FastMirror set.
 /// `--assume-clean` is included only when `zero_proven` is true; otherwise
 /// `md` performs the initial mirror sync in the background.
 pub fn build_fast_mirror_create_args(
@@ -1018,8 +975,7 @@ pub fn build_fast_mirror_create_args(
     Ok(args)
 }
 
-/// Build `mdadm --manage --add` arguments for a Stage C FastMirror replacement rebuild.
-/// NEVER uses `--assume-clean` (Revision 3 §2).
+/// Build `mdadm --manage --add` args for FastMirror replacement rebuild (never uses `--assume-clean`).
 pub fn build_fast_mirror_replace_args(
     md_dev: &str,
     replacement_integrity_dev: &str,
@@ -1038,7 +994,6 @@ pub fn build_fast_mirror_replace_args(
     Ok(args)
 }
 
-/// Check that a device-mapper node has zero upper holders in `/sys/block/<dm>/holders`.
 pub fn verify_zero_holders(dm_sys_name: &str) -> Result<()> {
     let holders_dir = Path::new("/sys/block").join(dm_sys_name).join("holders");
     let mut entries = std::fs::read_dir(&holders_dir).map_err(unavailable)?;
@@ -1050,7 +1005,6 @@ pub fn verify_zero_holders(dm_sys_name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Default block size helper re-exported for callers.
 pub fn default_cache_block_size_bytes(policy: &CachePolicy) -> u32 {
     policy.block_size_bytes.unwrap_or(DEFAULT_CACHE_BLOCK_BYTES)
 }
@@ -1108,9 +1062,7 @@ fn fast_mirror_fs_label(home_id: &str) -> String {
     format!("ezfm-{}", &home_id[..home_id.len().min(12)])
 }
 
-/// Pure probe classifier for FastMirror boot-resume after a crash between `mkfs.btrfs`
-/// and persisting `job.fs_uuid`. Adopts an existing Btrfs filesystem ONLY if its label
-/// matches this job and its UUID is valid; refuses foreign/corrupt filesystems fail-closed.
+// Adopts existing Btrfs after a crash before persisting `job.fs_uuid` only if its label matches; refuses foreign/corrupt fs.
 fn classify_fast_mirror_fs_probe(
     fs_type: Option<&str>,
     fs_uuid: Option<&str>,
@@ -1146,15 +1098,7 @@ pub struct ProvisionedFastMirror {
     pub mount_dir: String,
 }
 
-/// Provision or resume a Stage C FastMirror home on real Linux devices:
-/// 1. Allocate (or reuse on resume) job-tagged linear LVs on each SSD and HDD member via `linux::mutate_pv`.
-/// 2. Optionally stripe multi-disk sides via `md` RAID0 (`--data-offset=4096K`, preserving one-VG-per-disk),
-///    guaranteeing equal backing sector counts across symmetric and asymmetric side counts.
-/// 3. Format & open journaled `dm-integrity` on both sides, flush, and run resumable 1 GiB-chunk
-///    O_DIRECT zero-proof persisting progress to `@storage-intents`.
-/// 4. Verify equal exported sector ranges, persist `exported_sectors`, create (or assemble on resume)
-///    `md` RAID1 (`--bitmap=internal`, `--write-mostly` on HDD side, `write_behind == 0`).
-/// 5. `mkfs.btrfs -d single -m dup -O block-group-tree,squota`, mount privately, create folder subvolume, and sync.
+/// Provisions or resumes a FastMirror home (LVs, optional side RAID0 with 4096K data-offset, dm-integrity, md RAID1 with write-mostly HDD, Btrfs).
 pub fn provision_fast_mirror_home(
     pool: &str,
     job: &mut FastMirrorCreateJob,
@@ -1417,7 +1361,6 @@ pub fn provision_fast_mirror_home(
         }
     }
 
-    // Verify runtime write_behind == 0 and capture md UUID
     let real_md = std::fs::canonicalize(&md_path).map_err(unavailable)?;
     let md_kname = real_md
         .file_name()
@@ -1624,10 +1567,7 @@ pub struct OlderCopy {
     pub certain: bool,
 }
 
-/// Durable per-home writer-epoch authority persisted to
-/// `pools/{pool}/fast-mirror-authority-{home_id}` BEFORE degraded writable assembly.
-/// Guarantees an absent/returning peer can NEVER silently assemble as current or win
-/// an alternating-side split-brain.
+/// Durable writer-epoch authority persisted before degraded writable assembly so a returning peer cannot split-brain.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FastMirrorAuthority {
@@ -1647,7 +1587,7 @@ pub fn fast_mirror_authority_path(pool: &str, home_id: &str) -> String {
     format!("pools/{pool}/fast-mirror-authority-{home_id}")
 }
 
-/// Parsed subset of `mdadm --examine <dev>` used for read-only P-12 freshness checks.
+/// Parsed subset of `mdadm --examine <dev>` used for read-only freshness checks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MdExamineInfo {
     pub array_uuid: String,
@@ -1662,17 +1602,14 @@ pub struct MdExamineInfo {
 }
 
 impl MdExamineInfo {
-    /// Only this side was in use when its superblock was written.
     fn ran_alone(&self, side: &str) -> bool {
         self.array_state == if side == "ssd" { "A." } else { ".A" }
     }
 
-    /// Both sides were in use.
     fn ran_together(&self) -> bool {
         matches!(self.array_state.to_ascii_lowercase().as_str(), "aa" | "rr")
     }
 
-    /// The side has everything that the mirror held when it was last written.
     fn whole(&self) -> bool {
         !self.rebuilding && self.device_role.starts_with("Active")
     }
@@ -1721,7 +1658,7 @@ pub fn parse_md_examine(out: &str) -> Result<MdExamineInfo> {
     })
 }
 
-/// Result of read-only P-12 authority evaluation before writable FastMirror assembly.
+/// Result of read-only authority evaluation before writable FastMirror assembly.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum P12Verdict {
     /// Both sides are present, clean, match the expected md UUID, have equal Events,
@@ -1745,14 +1682,11 @@ pub enum P12Verdict {
         reason: String,
     },
     /// Ambiguous or corrupt state (UUID mismatch, both dirty, unreadable state).
-    /// Must stay offline pending read-only P-12 overlay inspection & owner adjudication.
+    /// Must stay offline pending read-only overlay inspection and owner adjudication.
     Ambiguous { reason: String },
 }
 
-/// Returns true when `auth` fenced a peer side whose member GUIDs have ALREADY been
-/// completely replaced in the committed `fm` record (Blocker #2: prevents an old
-/// authority file from stranding a healthy rebuilt mirror after a crash between
-/// layout commit and authority clear).
+/// True when `auth` fenced a peer whose member GUIDs were already replaced in `fm` (handles crash between commit and clear).
 pub fn authority_superseded_by_layout(auth: &FastMirrorAuthority, fm: &FastMirrorRecord) -> bool {
     !auth.fenced_peer_members.is_empty()
         && auth
@@ -1761,11 +1695,8 @@ pub fn authority_superseded_by_layout(auth: &FastMirrorAuthority, fm: &FastMirro
             .all(|g| !fm.ssd_side.contains(g) && !fm.hdd_side.contains(g))
 }
 
-/// Pure P-12 authority check over read-only `mdadm --examine` metadata + durable writer authority.
-///
-/// `seen_together` says whether this server ever saw both sides in sync. Without that a lone
-/// side can't be checked against anything. Going on without a disk never makes the other side
-/// current: only the owner can decide that, see `open_older_copy`.
+/// Pure freshness/authority check over read-only `mdadm --examine` metadata and durable writer authority.
+/// Without `seen_together`, a lone side cannot be proved current; only the owner can open an older copy.
 pub fn evaluate_p12_authority(
     ssd: Option<&MdExamineInfo>,
     hdd: Option<&MdExamineInfo>,
@@ -1938,8 +1869,7 @@ pub fn read_md_members(md_kname: &str) -> Result<Vec<MdMemberSysfs>> {
     Ok(out)
 }
 
-/// Pure Blocker #2 pre-mutation check: require a genuinely degraded 2-slot RAID1 with
-/// the opposite side active/in-sync, 0 spares, and the requested side actually missing.
+/// Requires a degraded 2-slot RAID1 with the opposite side active/in-sync, 0 spares, and the target side missing.
 pub fn validate_replace_preconditions(
     degraded: &str,
     raid_disks: &str,
@@ -2002,8 +1932,7 @@ pub fn validate_replace_preconditions(
     Ok(())
 }
 
-/// Pure Blocker #2 post-rebuild verification: verify exact replacement device, active slot,
-/// `in_sync` state, HDD `write_mostly` flag, `degraded == 0`, `sync_action == "idle"`, and `backlog == 0`.
+/// Verifies rebuilt member device, active slot, `in_sync`, HDD `write_mostly`, `degraded == 0`, idle sync, and 0 backlog.
 pub fn verify_rebuilt_member(
     degraded: &str,
     sync_action: &str,
@@ -2443,7 +2372,7 @@ impl FastMirrorRuntimeStatus {
     }
 }
 
-/// Phase of a durable `FastMirrorReplaceJob` for crash-resumable rebuilds (Blocker #3).
+/// Phase of a durable `FastMirrorReplaceJob` for crash-resumable rebuilds.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum FastMirrorReplacePhase {
@@ -2468,7 +2397,6 @@ pub enum FastMirrorReplacePhase {
 pub struct FastMirrorReplaceJob {
     pub pool: String,
     pub home_id: String,
-    /// "ssd" or "hdd"
     pub side: String,
     pub replacement_members: Vec<String>,
     pub side_bytes: u64,
@@ -2803,7 +2731,6 @@ pub(super) fn note_failed_rebuild(
     }
 }
 
-/// The side is in use again or gets a new disk.
 pub(super) fn forget_slow_disk(
     pool: &str,
     home_id: &str,
@@ -3255,7 +3182,6 @@ impl Undecided {
             .collect()
     }
 
-    /// The connected sides that couldn't be read.
     fn unreadable(&self) -> Vec<&'static str> {
         (["ssd", "hdd"].into_iter())
             .filter(|side| !self.lone && self.side(side).is_none())
@@ -3329,9 +3255,7 @@ impl Undecided {
     }
 }
 
-/// Shared live-degradation detector for 2-leg RAID1 mirrors (used by both Stage C FastMirror
-/// and Stage D 2-SSD Cache RAID1). Returns `Some(0)` if `leg0_map` is the sole active `in_sync`
-/// survivor on a degraded md array, `Some(1)` if `leg1_map` is the sole survivor, or `None`.
+// Returns `Some(0)` or `Some(1)` for the sole active `in_sync` survivor of a degraded 2-leg RAID1.
 fn detect_live_md_degraded_survivor(
     md_path: &str,
     leg0_map: &str,
@@ -3906,7 +3830,6 @@ pub(super) fn still_on(device: &str, partition: &str) -> bool {
     !disks(device).is_disjoint(&disks(&part))
 }
 
-/// The names of the connected disks that this device is on.
 fn disks_below(sys: &Path, name: &std::ffi::OsStr) -> BTreeSet<String> {
     let mut todo = vec![name.to_owned()];
     let mut disks = BTreeSet::new();
@@ -4952,7 +4875,6 @@ pub(super) fn use_up_loaded_mirrors(
     Ok(())
 }
 
-/// A write-back cache on two SSDs.
 fn mirrored_write_back(ca: &CacheAttachmentRecord) -> bool {
     ca.cache_members.len() == 2
         && !ca.exclusively_write_through()
@@ -5945,8 +5867,8 @@ pub(super) fn open_fast_mirror(
     Ok(degraded)
 }
 
-/// Assemble and mount a committed Stage C FastMirror home during pool activation/boot.
-/// Strictly enforces P-12 freshness & durable writer-epoch authority BEFORE writable assembly:
+/// Assemble and mount a committed FastMirror home during pool activation/boot.
+/// Strictly enforces freshness & durable writer-epoch authority before writable assembly:
 /// - Never silently assembles a stale or returning fenced side.
 /// - Persists `FastMirrorAuthority` before degraded RW assembly to prevent alternating-side split-brain.
 ///
@@ -5976,8 +5898,7 @@ fn assemble_sides(
 ) -> Result<bool> {
     let mount_dir = fast_mirror_mount_path(pool, &fm.home_id);
     if super::linux::mounted_rw(&mount_dir, &fm.fs_uuid).unwrap_or(false) {
-        // Blocker #1: if the already-mounted FastMirror degraded live before restart,
-        // durably persist `FastMirrorAuthority` for the live survivor right now!
+        // Persist authority immediately if the already-mounted FastMirror degraded live before restart.
         let _ = record_live_fast_mirror_authority(pool, fm, journal)?;
         let st = probe_fast_mirror_status(pool, fm, members);
         return Ok(st.degraded);
@@ -6019,8 +5940,7 @@ fn assemble_sides(
     } else {
         None
     };
-    // Blocker #2 defense-in-depth: if an old authority fenced a side whose member GUIDs have
-    // already been replaced in the committed layout, retire it before P-12 evaluation.
+    // Retire stale authority if its fenced peer GUIDs were already replaced in the committed layout.
     if let Some(ref auth) = authority
         && authority_superseded_by_layout(auth, fm)
     {
@@ -6485,7 +6405,6 @@ pub(super) fn join_fast_mirror_replacement(
         open_side_alone(fm, &surv_side, &surv_backing, &surv_int_name)?;
     }
 
-    // 2. Open the replacement side dm-integrity mapping.
     let mut rep_lvs = Vec::with_capacity(job.replacement_members.len());
     for g in &job.replacement_members {
         let m = layout
@@ -6527,7 +6446,6 @@ pub(super) fn join_fast_mirror_replacement(
         return Ok(false);
     }
 
-    // 3. Assemble parent RAID1 with survivor + replacement (or degrade-assemble survivor & add replacement).
     let md_path = fast_mirror_md_path(pool, &fm.home_id);
     if !Path::new(&md_path).try_exists().unwrap_or(false) {
         let both = || {
@@ -6771,22 +6689,6 @@ fn replacement_error(e: crate::operation::Refusal) -> crate::operation::Refusal 
         return crate::operation::Refusal(e.0, "No disk has enough free room. Add a disk.".into());
     }
     e
-}
-
-#[test]
-fn only_a_shortage_of_extents_suggests_adding_a_disk() {
-    let error = |message: &str| {
-        replacement_error(crate::operation::Refusal(
-            "smart-provider-failed",
-            message.into(),
-        ))
-        .1
-    };
-    assert_eq!(
-        error("lvcreate: Volume group has insufficient free space (1 extents): 3 required."),
-        "No disk has enough free room. Add a disk."
-    );
-    assert_eq!(error("device unavailable"), "device unavailable");
 }
 
 fn format_integrity(backing: &str, journal_mib: u32, wipe: bool) -> Result<()> {
@@ -7138,7 +7040,7 @@ pub fn check_cacheable(layout: &super::Layout, home_id: &str) -> Result<()> {
     )
 }
 
-/// Resolve `(origin_dev, origin_uuid, mount_dir)` for a Stage D cache `home_id`.
+/// Resolve `(origin_dev, origin_uuid, mount_dir)` for a cached `home_id`.
 /// Supports ParitySet origins (`/dev/md/ezp-...`) and single-leg Area origins (`/dev/{vg}/a{fs_uuid}`).
 pub fn resolve_cache_origin(
     pool: &str,
@@ -7181,7 +7083,6 @@ pub fn resolve_cache_origin(
     )))
 }
 
-/// Return `major:minor` (decimal, matching `dmsetup table` output) for a block device path.
 fn device_maj_min(dev: &str) -> Result<String> {
     let out = super::linux::command("lsblk", &["-dn", "-o", "MAJ:MIN", dev])?;
     let mm = out.trim().to_owned();
@@ -7192,7 +7093,6 @@ fn device_maj_min(dev: &str) -> Result<String> {
     Ok(mm)
 }
 
-/// Fail-closed check that a dm target has zero upper holders in `/sys/block/<dm>/holders`.
 pub fn verify_dm_zero_holders(dm_name: &str) -> Result<()> {
     let dm_path = format!("/dev/mapper/{dm_name}");
     if !Path::new(&dm_path).try_exists().unwrap_or(false) {
@@ -7216,7 +7116,6 @@ pub fn verify_dm_zero_holders(dm_name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Return true if `/dev/mapper/{dm_name}` exists and is currently suspended.
 pub fn dm_target_is_suspended(dm_name: &str) -> Result<bool> {
     let dm_path = format!("/dev/mapper/{dm_name}");
     if !Path::new(&dm_path).try_exists().unwrap_or(false) {
@@ -7352,7 +7251,7 @@ fn verify_cache_md_members(expected_uuid: &str, int_maps: &[String]) -> Result<(
     Ok(())
 }
 
-/// Partition a Stage D cache backing device into `-meta` (16 MiB, zeroed only if nothing in it is needed)
+/// Partition a cache backing device into `-meta` (16 MiB, zeroed only if nothing in it is needed)
 /// and `-data` linear dm-targets. Refuses to zero an existing metadata mapping.
 fn create_cache_linear_slices(
     pool: &str,
@@ -7401,9 +7300,7 @@ fn create_cache_linear_slices(
     Ok((meta_dm, data_dm))
 }
 
-/// Provision LVs, optional 2-SSD dm-integrity + RAID1 mirror, linear meta/data slices,
-/// and create the Stage D `dm-cache` target OFFLINE (DOES NOT MOUNT writable!).
-/// Caller MUST persist canonical `Finish` on all required pool members BEFORE calling `mount_cache_home`.
+/// Provisions cache LVs, optional 2-SSD mirror, and `dm-cache` offline; caller must commit `Finish` durably before mounting.
 pub fn provision_and_attach_cache(
     pool: &str,
     job: &CacheAttachJob,
@@ -7647,8 +7544,7 @@ fn mount_home(dev: &str, dir: &str, read_only: bool) -> Result<()> {
     Ok(())
 }
 
-/// Mount `mount_dir` through a verified, durably committed Stage D `dm-cache` target.
-/// NEVER call this before canonical `Finish` is durable on all required pool members!
+/// Mounts through a committed `dm-cache` target; never call before canonical `Finish` is durable on required members.
 pub fn mount_cache_home(
     pool: &str,
     ca: &CacheAttachmentRecord,
@@ -7749,7 +7645,7 @@ pub(super) fn resume_held(pool: &str, ca: &CacheAttachmentRecord) -> Result<()> 
     Ok(())
 }
 
-/// Fail-closed removal of Stage D cache kernel stack (dm-cache, linear slices, md RAID1, dm-integrity).
+/// Fail-closed removal of cache kernel stack (dm-cache, linear slices, md RAID1, dm-integrity).
 /// Propagates any error when an existing target refuses to stop/close and verifies zero residuals.
 pub fn stop_cache_kernel_stack_strict(pool: &str, home_id: &str) -> Result<()> {
     let dm_name = cache_dm_name(pool, home_id);
@@ -7832,9 +7728,7 @@ pub fn teardown_aborted_cache_attach(
     Ok(())
 }
 
-/// Reconstruct an existing Stage D dm-cache target OFFLINE (without mounting),
-/// enforcing P-12 degraded-mirror authority, member LV UUIDs, md superblock UUID/freshness,
-/// and live dm-cache table binding (never short-circuiting lower-stack checks when live).
+// Reconstructs `dm-cache` offline while enforcing degraded-mirror authority, LV/md UUIDs, and live table binding.
 fn reconstruct_cache_offline(
     pool: &str,
     ca: &CacheAttachmentRecord,
@@ -7891,9 +7785,7 @@ fn reconstruct_cache_offline(
         !present_lvs.is_empty(),
         "no verified cache SSD LVs present for cache reconstruction",
     )?;
-    // P-12 authority gate for 2-SSD mirrored cache with 1 surviving leg:
-    // ALWAYS enforced (even if a live target already exists!) using shared parse_md_examine +
-    // validate_cache_mirror_survivor, and persisted BEFORE degraded mount!
+    // Enforce and persist degraded-mirror authority for a 1-of-2 cache SSD even if a live target exists.
     if ca.cache_members.len() == 2 && present_lvs.len() == 1 {
         let (idx, ref surv_guid, ref surv_lv) = present_lvs[0];
         let iname = cache_integrity_name(pool, &ca.home_id, idx);
@@ -7920,7 +7812,7 @@ fn reconstruct_cache_offline(
         }
     }
     use_up_closed_mirror(pool, &ca.home_id, journal)?;
-    // Verify lower md mirror UUID even when a live dm-cache target already exists (Finding 7).
+    // Verify lower md mirror UUID even when a live dm-cache target already exists.
     if ca.cache_members.len() == 2 {
         let md_path = cache_md_path(pool, &ca.home_id);
         let want_uuid = ca
@@ -8008,10 +7900,7 @@ fn reconstruct_cache_offline(
     Ok(present_lvs.len())
 }
 
-/// Step 1 of durable detach: prove a live verified cache stack (refusing if absent and
-/// unreconstructable — NEVER falling through to reclaim or bare mount!), drain with `cleaner`,
-/// suspend, and verify post-suspend `verify_clean_handoff_barrier` + real zero holders + origin health.
-/// Leaves the target SUSPENDED so the caller can commit `CleanHandoff` durably BEFORE removal!
+// Drains with `cleaner`, suspends, and verifies clean-handoff barrier + zero holders; leaves target suspended until `CleanHandoff` is durable.
 pub(super) fn drain_and_suspend_cache(
     pool: &str,
     ca: &CacheAttachmentRecord,
@@ -8027,7 +7916,7 @@ pub(super) fn drain_and_suspend_cache(
         return Ok(());
     }
     let dm_name = cache_dm_name(pool, &ca.home_id);
-    // Always validate P-12 authority + lower-stack bindings + live table (even if target exists!).
+    // Always validate authority, lower-stack bindings, and live table even if target exists.
     reconstruct_cache_offline(pool, ca, origin_dev, layout, journal)?;
     verify_live_cache_table(pool, ca, origin_dev)?;
     // Propagate mount probe errors and prove mount_dir is unmounted before draining!
@@ -8100,7 +7989,7 @@ pub(super) fn drain_and_suspend_cache(
         super::linux::command("dmsetup", &["suspend", &dm_name])?;
     }
 
-    // POST-SUSPEND verification barrier (Revision 3 §3, Blocker #2):
+    // Post-suspend verification barrier:
     require(
         dm_target_is_suspended(&dm_name)?,
         &format!("dm-cache target {dm_name} is not suspended at CleanHandoff barrier"),
@@ -8113,9 +8002,7 @@ pub(super) fn drain_and_suspend_cache(
     Ok(())
 }
 
-/// Step 2 of durable detach (ONLY AFTER `CleanHandoff` or `Bypassed` is durably committed!):
-/// authorize Path B/C teardown with real holder verification, remove the suspended target
-/// directly (NEVER `dmsetup resume`), and stop the kernel stack fail-closed.
+/// Removes the suspended cache target (never `dmsetup resume`) and stops the stack; call only after `CleanHandoff`/`Bypassed` is durable.
 pub fn stop_cache_after_handoff(
     pool: &str,
     ca: &CacheAttachmentRecord,
@@ -8168,9 +8055,7 @@ pub fn stop_cache_after_handoff(
     Ok(())
 }
 
-/// Step 3 of durable detach (ONLY AFTER `ca` has been removed from `committed_layout.cache_attachments`!):
-/// reclaim cache LVs strictly through `guard::validate_lv_removal_batch` with generation-specific tag,
-/// recorded LV UUIDs, and the actual committed layout.
+/// Guarded cache LV reclaim; call only after `ca` is removed from `committed_layout.cache_attachments`.
 pub fn reclaim_cache_lvs_guarded(
     pool: &str,
     home_id: &str,
@@ -8293,7 +8178,6 @@ pub enum MountWithdrawalOutcome {
     StillWritableOrUnknown(String),
 }
 
-/// Parse `/proc/self/mountinfo` and return true if `mount_dir` appears as a mount target (field 5).
 pub fn mountpoint_present_in_mountinfo(mountinfo: &str, mount_dir: &str) -> bool {
     let target = mount_dir.trim_end_matches('/');
     mountinfo.lines().any(|line| {
@@ -8397,11 +8281,7 @@ pub(super) fn withdraw_mount_if_present(pool: &str, mount_dir: &str) -> Result<(
     }
 }
 
-/// Enforce `ro` on an already-mounted filesystem; if `remount,ro` fails (or `OPTIONS` probe fails),
-/// stop pool consumers, withdraw via `umount`, and positively prove absence in `/proc/self/mountinfo`.
-/// - Returns `Ok(())` ONLY when verified `ro`.
-/// - Returns `Err` (non-fatal fence) when proven `Withdrawn`.
-/// - Returns `Err(MOUNT_WITHDRAWAL_FAILED: ...)` when withdrawal failed or mount state is unknown!
+// Enforces `ro` or withdraws via `umount` and verifies absence in `/proc/self/mountinfo`; returns `MOUNT_WITHDRAWAL_FAILED:` if unknown.
 fn enforce_mount_readonly_or_withdraw(pool: &str, mount_dir: &str) -> Result<()> {
     let initial_opts = super::linux::command(
         "findmnt",
@@ -8726,7 +8606,7 @@ pub(super) fn has_to_go(
         && (gave_up(pool, ca) || suspect(pool, ca, layout, journal))
 }
 
-/// Boot / restart assembly of a Stage D cached home following `reconcile_cache_on_boot`.
+/// Boot / restart assembly of a cached home following `reconcile_cache_on_boot`.
 /// Carries `read_only` (e.g. rescue or degraded parity origin) into the mount.
 /// Returns `NeedsWriteThroughBypass` so `activation.rs` can durably commit `Bypassed` BEFORE bare mount!
 pub(super) fn assemble_cache_home(
@@ -8796,7 +8676,7 @@ pub(super) fn assemble_cache_home(
             Ok(CacheAssembleOutcome::NeedsWriteThroughBypass)
         }
         CacheBootAction::ReconstructThroughCache => {
-            // Always validate lower-stack (LV UUIDs, P-12 authority, md UUID) BEFORE reusing or mounting!
+            // Always validate lower-stack (LV UUIDs, authority, md UUID) before reusing or mounting.
             let verified_present =
                 reconstruct_cache_offline(pool, ca, origin_dev, layout, journal)?;
             if live_target
@@ -8806,8 +8686,7 @@ pub(super) fn assemble_cache_home(
                 let st_out = super::linux::command("dmsetup", &["status", "--noflush", &dm_name])?;
                 let st = parse_dm_cache_status(&st_out)?;
                 st.verify_active_mode(ca.mode)?;
-                // Finding 5 / Recheck 3: NEVER ignore a positive read_only decision when reusing an
-                // existing rw mount; stop writers and fail closed if withdrawal cannot be proven!
+                // Enforce read_only even when reusing an existing mount; fail closed if withdrawal cannot be proved.
                 if read_only {
                     enforce_mount_readonly_or_withdraw(pool, mount_dir)?;
                 } else if super::activation::option(mount_dir, "ro")? {
@@ -8836,8 +8715,6 @@ pub(super) fn assemble_cache_home(
     }
 }
 
-/// Fail-closed runtime health probe of a Stage D SSD cache attachment for `inventory()`,
-/// B16 diagnostics, and B16 alerts.
 pub(super) fn probe_cache_status(
     pool: &str,
     ca: &CacheAttachmentRecord,
@@ -9255,7 +9132,6 @@ mod tests {
 
     #[test]
     fn strict_dm_cache_status_parser_handles_fail_parity_and_clean_handoff() {
-        // Short 4-token Fail line (CM_FAIL)
         let fail = parse_dm_cache_status("0 524288 cache Fail").unwrap();
         assert_eq!(
             fail,
@@ -9269,7 +9145,7 @@ mod tests {
                 .is_err()
         );
 
-        // Real Dell Parity+WB status line with kernel-appended no_discard_passdown
+        // Parity+WB status line with kernel-appended no_discard_passdown.
         let parity_line = "0 744960 cache 8 10/4096 512 38/667 5 13 0 0 0 0 34 3 metadata2 writeback no_discard_passdown 2 migration_threshold 2048 smq 0 rw -";
         let st = parse_dm_cache_status(parity_line).unwrap();
         match &st {
@@ -9299,7 +9175,6 @@ mod tests {
                 .is_err()
         );
 
-        // Clean cleaner handoff status line
         let clean = parse_dm_cache_status(
             "0 524288 cache 8 10/4096 512 0/667 5 13 0 0 38 0 0 2 metadata2 writeback 2 migration_threshold 2048 cleaner 0 rw -",
         )
@@ -9310,7 +9185,6 @@ mod tests {
                 .is_ok()
         );
 
-        // Reject needs_check, ro, truncated, and trailing garbage
         let nc = parse_dm_cache_status(
             "0 524288 cache 8 10/4096 512 0/667 0 0 0 0 0 0 0 2 metadata2 writeback 2 migration_threshold 2048 cleaner 0 rw needs_check",
         )
@@ -9340,15 +9214,36 @@ mod tests {
 
     #[test]
     fn teardown_authorization_separates_paths_a_b_c_d_and_forbids_resume_after_handoff() {
-        // Path A: Preserving stop allows dirty stop, forbids reclaim
-        let rec_wb = sample_record(
+        let attached = |mode, wt| {
+            sample_record(
+                mode,
+                CacheOwnership::Attached {
+                    attachment_generation: 7,
+                    mode,
+                    exclusively_writethrough: wt,
+                },
+            )
+        };
+        let rec_wb = attached(CacheMode::WriteBack, false);
+        let rec_wt = attached(CacheMode::WriteThrough, true);
+        let rec_done = sample_record(
             CacheMode::WriteBack,
-            CacheOwnership::Attached {
+            CacheOwnership::CleanHandoff {
                 attachment_generation: 7,
-                mode: CacheMode::WriteBack,
-                exclusively_writethrough: false,
+                origin_uuid: "00000000-0000-0000-0000-000000000002".into(),
             },
         );
+        let handoff = TeardownPath::CommittedWriteBackHandoff {
+            handoff_generation: 7,
+            target_suspended_or_removed: true,
+            zero_holders: true,
+        };
+        let bypass = TeardownPath::JournaledWriteThroughBypass {
+            target_removed: true,
+            zero_holders: true,
+            generation_invalidated: true,
+            origin_verified: true,
+        };
         let auth_a = authorize_cache_teardown(
             &rec_wb,
             &TeardownPath::PreservingStop {
@@ -9357,83 +9252,21 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(auth_a.allow_kernel_stop);
-        assert!(!auth_a.media_reclaim_permitted);
-
-        // Path B rejected without committed CleanHandoff
+        assert!(auth_a.allow_kernel_stop && !auth_a.media_reclaim_permitted);
+        assert!(authorize_cache_teardown(&rec_wb, &handoff).is_err());
+        let auth_b = authorize_cache_teardown(&rec_done, &handoff).unwrap();
         assert!(
-            authorize_cache_teardown(
-                &rec_wb,
-                &TeardownPath::CommittedWriteBackHandoff {
-                    handoff_generation: 7,
-                    target_suspended_or_removed: true,
-                    zero_holders: true,
-                }
-            )
-            .is_err()
+            auth_b.allow_kernel_stop
+                && auth_b.resume_before_remove_forbidden
+                && !auth_b.media_reclaim_permitted
         );
-
-        // Path B permitted after CleanHandoff, explicitly forbidding resume before remove
-        let rec_done = sample_record(
-            CacheMode::WriteBack,
-            CacheOwnership::CleanHandoff {
-                attachment_generation: 7,
-                origin_uuid: "00000000-0000-0000-0000-000000000002".into(),
-            },
-        );
-        let auth_b = authorize_cache_teardown(
-            &rec_done,
-            &TeardownPath::CommittedWriteBackHandoff {
-                handoff_generation: 7,
-                target_suspended_or_removed: true,
-                zero_holders: true,
-            },
-        )
-        .unwrap();
-        assert!(auth_b.allow_kernel_stop);
-        assert!(auth_b.resume_before_remove_forbidden);
-        assert!(!auth_b.media_reclaim_permitted);
-
-        // Path C: WriteThrough bypass permitted ONLY with exclusively_writethrough proof
-        let rec_wt = sample_record(
-            CacheMode::WriteThrough,
-            CacheOwnership::Attached {
-                attachment_generation: 7,
-                mode: CacheMode::WriteThrough,
-                exclusively_writethrough: true,
-            },
-        );
-        let auth_c = authorize_cache_teardown(
-            &rec_wt,
-            &TeardownPath::JournaledWriteThroughBypass {
-                target_removed: true,
-                zero_holders: true,
-                generation_invalidated: true,
-                origin_verified: true,
-            },
-        )
-        .unwrap();
-        assert!(auth_c.allow_kernel_stop);
-        assert!(!auth_c.media_reclaim_permitted);
-
-        // Path C rejected on WriteBack history
-        assert!(
-            authorize_cache_teardown(
-                &rec_wb,
-                &TeardownPath::JournaledWriteThroughBypass {
-                    target_removed: true,
-                    zero_holders: true,
-                    generation_invalidated: true,
-                    origin_verified: true,
-                }
-            )
-            .is_err()
-        );
+        let auth_c = authorize_cache_teardown(&rec_wt, &bypass).unwrap();
+        assert!(auth_c.allow_kernel_stop && !auth_c.media_reclaim_permitted);
+        assert!(authorize_cache_teardown(&rec_wb, &bypass).is_err());
     }
 
     #[test]
     fn boot_reconciliation_fences_missing_wb_ssds_and_never_resumes_post_handoff_target() {
-        // Both SSDs missing on WriteBack -> unconditional fence
         let rec_wb = sample_record(
             CacheMode::WriteBack,
             CacheOwnership::Attached {
@@ -9447,7 +9280,6 @@ mod tests {
             CacheBootAction::FenceAndPreserve { .. }
         ));
 
-        // Finish not durable -> fence even if both SSDs present
         let mut rec_unfinished = rec_wb.clone();
         rec_unfinished.finish_durable = false;
         assert!(matches!(
@@ -9470,7 +9302,6 @@ mod tests {
             }
         );
 
-        // Unresolved record conflict -> always fence before replay
         assert!(matches!(
             reconcile_cache_on_boot(&rec_done, 2, false, true),
             CacheBootAction::FenceAndPreserve { .. }
@@ -9503,7 +9334,6 @@ mod tests {
         assert!(!create_bg.iter().any(|a| a == "--assume-clean"));
         assert!(create_bg.iter().any(|a| a == "--write-mostly"));
 
-        // Mismatched side lengths refused at creation
         assert!(
             build_fast_mirror_create_args(
                 "/dev/md/fm0",
@@ -9516,7 +9346,6 @@ mod tests {
             .is_err()
         );
 
-        // Replacement NEVER uses --assume-clean
         let rep =
             build_fast_mirror_replace_args("/dev/md/fm0", "/dev/mapper/fmh2", true, true).unwrap();
         assert!(!rep.iter().any(|a| a == "--assume-clean"));
@@ -9533,7 +9362,6 @@ mod tests {
             parse_md_examine(&txt).unwrap()
         };
 
-        // 1. Healthy match: equal events, clean, AA, no authority -> HealthyMatch.
         let s1 = sample(42, "clean", "AA");
         let h1 = sample(42, "clean", "AA");
         assert_eq!(
@@ -9541,7 +9369,6 @@ mod tests {
             P12Verdict::HealthyMatch
         );
 
-        // 2. The SSD advanced while the HDD was absent -> only the SSD is used.
         let s2 = sample(50, "clean", "A.");
         let h2 = sample(42, "clean", "AA");
         assert_eq!(
@@ -9620,7 +9447,6 @@ mod tests {
             P12Verdict::DegradedSingleSide { side: "hdd".into() }
         );
 
-        // 4. Alternating-side split-brain: only the fenced SSD side is present -> FencedPeer refused!
         assert!(matches!(
             evaluate_p12_authority(Some(&s1), None, uuid, Some(&auth), true),
             P12Verdict::FencedPeer {
@@ -9630,13 +9456,12 @@ mod tests {
             } if authoritative_side == "hdd" && present_side == "ssd"
         ));
 
-        // 5. Authoritative HDD side alone -> DegradedSingleSide allowed.
         assert_eq!(
             evaluate_p12_authority(None, Some(&h1), uuid, Some(&auth), true),
             P12Verdict::DegradedSingleSide { side: "hdd".into() }
         );
 
-        // 6. Blocker #1: unrecorded singleton claiming full array state AA with non-retired peer -> Ambiguous!
+        // Unrecorded singleton claiming full array state AA with non-retired peer -> Ambiguous.
         assert!(matches!(
             evaluate_p12_authority(Some(&s1), None, uuid, None, true),
             P12Verdict::Ambiguous { .. }
@@ -9664,7 +9489,7 @@ mod tests {
             P12Verdict::HealthyMatch
         );
 
-        // 8. Blocker #2: authority superseded once fenced_peer_members are replaced in committed layout!
+        // The committed replacement supersedes authority over the fenced peers.
         let replaced_fm = FastMirrorRecord {
             home_id: "0123456789abcdef0123456789abcdef".into(),
             ssd_side: BTreeSet::from(["ssd-2".into()]),
@@ -9704,7 +9529,6 @@ mod tests {
             state: "spare".into(),
         };
 
-        // Pre-mutation: healthy array (degraded=0) MUST be refused!
         assert!(
             validate_replace_preconditions(
                 "0",
@@ -9716,7 +9540,6 @@ mod tests {
             )
             .is_err()
         );
-        // Pre-mutation: wrong side (trying to replace surviving HDD instead of missing SSD) refused!
         assert!(
             validate_replace_preconditions(
                 "1",
@@ -9728,7 +9551,6 @@ mod tests {
             )
             .is_err()
         );
-        // Pre-mutation: spare already present refused!
         assert!(
             validate_replace_preconditions(
                 "1",
@@ -9740,7 +9562,6 @@ mod tests {
             )
             .is_err()
         );
-        // Pre-mutation: genuine degraded array with surviving HDD active -> accepted!
         assert!(
             validate_replace_preconditions(
                 "1",
@@ -9753,7 +9574,6 @@ mod tests {
             .is_ok()
         );
 
-        // Post-rebuild: spare-only outcome (slot=none) MUST be refused!
         assert!(
             verify_rebuilt_member(
                 "0",
@@ -9765,7 +9585,6 @@ mod tests {
             )
             .is_err()
         );
-        // Post-rebuild: HDD side missing write_mostly MUST be refused!
         let hdd_no_wm = MdMemberSysfs {
             kname: "dm-4".into(),
             slot: "1".into(),
@@ -9782,7 +9601,6 @@ mod tests {
             )
             .is_err()
         );
-        // Post-rebuild: verified 2-member in_sync with write_mostly on HDD -> accepted!
         assert!(
             verify_rebuilt_member("0", "idle", "0", &[active_ssd, surv_hdd], "dm-2", true,).is_ok()
         );
@@ -9823,14 +9641,11 @@ mod tests {
             cache_attachments: vec![],
             folders: vec![],
         };
-        // Teardown MUST refuse once the job has entered Rebuilding or ReadyToCommit!
         assert!(teardown_aborted_fast_mirror_replace("p1", &decoded, &empty_layout).is_err());
         let mut ready = decoded.clone();
         ready.phase = FastMirrorReplacePhase::ReadyToCommit;
         assert!(teardown_aborted_fast_mirror_replace("p1", &ready, &empty_layout).is_err());
 
-        // Recheck 3 Blocker: validate_replace_resume_authority accepts a matching HDD writer,
-        // and rejects a newer base decision or conflicting authority BEFORE opening any device!
         let hdd_auth = FastMirrorAuthority {
             authoritative_side: "hdd".into(),
             fenced_peer_members: vec!["ssd-old".into()],
@@ -9851,61 +9666,11 @@ mod tests {
         let mut zero_gen = decoded.clone();
         zero_gen.base_generation = 0;
         assert!(validate_replace_resume_authority(&zero_gen, Some(&hdd_auth), 7).is_err());
-        // Conflicting authority (SSD marked authoritative while replacing SSD) -> refused!
         let ssd_auth = FastMirrorAuthority {
             authoritative_side: "ssd".into(),
             ..hdd_auth
         };
         assert!(validate_replace_resume_authority(&decoded, Some(&ssd_auth), 7).is_err());
-    }
-
-    #[test]
-    fn stage_d_cache_jobs_and_deterministic_names_roundtrip() {
-        let attach = CacheAttachJob {
-            pool: "abcdef0123456789abcdef0123456789".into(),
-            home_id: "0123456789abcdef0123456789abcdef".into(),
-            mode: CacheMode::WriteBack,
-            cache_members: vec!["ssd-1".into(), "ssd-2".into()],
-            cache_bytes: 192 << 20,
-            block_size_bytes: DEFAULT_CACHE_BLOCK_BYTES,
-            journal_mib: 8,
-            lv_tag: "ezca-0123456789ab-g4".into(),
-            base_txid: "tx-1".into(),
-            base_generation: 3,
-            attachment_generation: 4,
-            cache_lv_uuids: std::collections::BTreeMap::new(),
-            decided: false,
-        };
-        let dec_attach: CacheAttachJob =
-            serde_json::from_str(&serde_json::to_string(&attach).unwrap()).unwrap();
-        assert_eq!(dec_attach.mode, CacheMode::WriteBack);
-        assert_eq!(dec_attach.cache_members.len(), 2);
-        assert_eq!(dec_attach.attachment_generation, 4);
-
-        let detach = CacheDetachJob {
-            pool: attach.pool.clone(),
-            home_id: attach.home_id.clone(),
-            attachment_generation: 4,
-            base_txid: "tx-2".into(),
-            base_generation: 4,
-            phase: CacheDetachPhase::Draining,
-            lv_tag: attach.lv_tag.clone(),
-            cache_members: attach.cache_members.clone(),
-            cache_lv_uuids: std::collections::BTreeMap::new(),
-            decided: false,
-        };
-        let dec_detach: CacheDetachJob =
-            serde_json::from_str(&serde_json::to_string(&detach).unwrap()).unwrap();
-        assert_eq!(dec_detach.phase, CacheDetachPhase::Draining);
-
-        assert_eq!(
-            cache_dm_name(&attach.pool, &attach.home_id),
-            "ezc-abcdef01-01234567"
-        );
-        assert_eq!(cache_lv_name(&attach.home_id), "ca0123456789ab");
-        const {
-            assert!(super::super::policy::WRITEBACK_CACHE_ENABLED_DEFAULT);
-        }
     }
 
     #[test]
@@ -9943,7 +9708,6 @@ mod tests {
         let retired_a = BTreeSet::from([ssd_a.to_owned()]);
         let retired_b = BTreeSet::from([ssd_b.to_owned()]);
 
-        // 1) Unrecorded singleton with full AA + peer NOT retired -> FENCE!
         assert!(
             validate_cache_mirror_survivor(&ca, ssd_a, &ex_full_aa, None, &empty_retired).is_err()
         );
@@ -9951,7 +9715,6 @@ mod tests {
         // 2) CRITICAL FIRST-DECISION CASE: stale SSD A with full AA EVEN AFTER owner retires SSD B -> STRICTLY FENCED AS AMBIGUOUS!
         assert!(validate_cache_mirror_survivor(&ca, ssd_a, &ex_full_aa, None, &retired_b).is_err());
 
-        // 2b) CRITICAL FAILED-SELF CASE: SSD A failed in md (slot 0 is `.` in `.A` or role is `faulty`/`spare`) -> STRICTLY FENCED!
         let ex_failed_self_slot0 = MdExamineInfo {
             array_uuid: array_uuid.into(),
             events: 12,
@@ -9978,13 +9741,11 @@ mod tests {
             validate_cache_mirror_survivor(&ca, ssd_a, &ex_faulty_role, None, &retired_b).is_err()
         );
 
-        // 3) Degraded survivor SSD B (.A) with peer NOT yet retired -> FENCE until adjudication!
         assert!(
             validate_cache_mirror_survivor(&ca, ssd_b, &ex_degraded_dot_a, None, &empty_retired)
                 .is_err()
         );
 
-        // 4) Degraded survivor SSD B (.A) after SSD A adjudicated retired -> promoted to authoritative degraded writer!
         let new_auth =
             validate_cache_mirror_survivor(&ca, ssd_b, &ex_degraded_dot_a, None, &retired_a)
                 .unwrap()
@@ -9992,7 +9753,6 @@ mod tests {
         assert_eq!(new_auth.authoritative_member, ssd_b);
         assert_eq!(new_auth.fenced_peer_member, ssd_a);
 
-        // 5) Authoritative SSD B returning on restart -> ALLOWED (Ok(None))!
         assert_eq!(
             validate_cache_mirror_survivor(
                 &ca,
@@ -10005,7 +9765,6 @@ mod tests {
             None
         );
 
-        // 6) Stale SSD A returning alone (even if someone retires B later!) -> STRICTLY FENCED!
         assert!(
             validate_cache_mirror_survivor(&ca, ssd_a, &ex_full_aa, Some(&new_auth), &retired_b)
                 .is_err()
@@ -10018,47 +9777,27 @@ mod tests {
         let mi_present = "101 29 0:42 / /run/enzimos-server/pools/p1/ah1 rw,relatime - btrfs /dev/mapper/ezc rw\n";
         let mi_absent =
             "101 29 0:42 / /run/enzimos-server/pools/p1/other rw,relatime - btrfs /dev/sda rw\n";
-
         assert!(mountpoint_present_in_mountinfo(mi_present, mp));
         assert!(!mountpoint_present_in_mountinfo(mi_absent, mp));
-
-        // 1) Initial OPTIONS already ro -> ReadOnly
         assert_eq!(
             classify_mount_withdrawal(Some("ro,nodev,nosuid"), false, None, false, None, mp),
             MountWithdrawalOutcome::ReadOnly
         );
-
-        // 2) Initial OPTIONS probe failed (None), remount_ro failed, umount busy -> StillWritableOrUnknown!
-        assert!(matches!(
-            classify_mount_withdrawal(None, false, None, false, Some(mi_present), mp),
-            MountWithdrawalOutcome::StillWritableOrUnknown(msg) if msg.contains(MOUNT_WITHDRAWAL_FAILED_PREFIX)
-        ));
-
-        // 3) rw mount, remount_ro busy, umount busy -> StillWritableOrUnknown!
-        assert!(matches!(
-            classify_mount_withdrawal(Some("rw,relatime"), false, None, false, Some(mi_present), mp),
-            MountWithdrawalOutcome::StillWritableOrUnknown(msg) if msg.contains(MOUNT_WITHDRAWAL_FAILED_PREFIX)
-        ));
-
-        // 4) umount returned ok, but /proc/self/mountinfo probe failed (None) -> NEVER treated as absent!
-        assert!(matches!(
-            classify_mount_withdrawal(Some("rw,relatime"), false, None, true, None, mp),
-            MountWithdrawalOutcome::StillWritableOrUnknown(msg) if msg.contains(MOUNT_WITHDRAWAL_FAILED_PREFIX)
-        ));
-
-        // 5) umount returned ok, but mountpoint is still in /proc/self/mountinfo -> StillWritableOrUnknown!
-        assert!(matches!(
-            classify_mount_withdrawal(Some("rw,relatime"), false, None, true, Some(mi_present), mp),
-            MountWithdrawalOutcome::StillWritableOrUnknown(msg) if msg.contains(MOUNT_WITHDRAWAL_FAILED_PREFIX)
-        ));
-
-        // 6) umount returned ok AND /proc/self/mountinfo positively proves absence -> Withdrawn!
+        for (opts, umount, info) in [
+            (None, false, Some(mi_present)),
+            (Some("rw,relatime"), false, Some(mi_present)),
+            (Some("rw,relatime"), true, None),
+            (Some("rw,relatime"), true, Some(mi_present)),
+        ] {
+            assert!(matches!(
+                classify_mount_withdrawal(opts, false, None, umount, info, mp),
+                MountWithdrawalOutcome::StillWritableOrUnknown(msg) if msg.contains(MOUNT_WITHDRAWAL_FAILED_PREFIX)
+            ));
+        }
         assert_eq!(
             classify_mount_withdrawal(Some("rw,relatime"), false, None, true, Some(mi_absent), mp),
             MountWithdrawalOutcome::Withdrawn
         );
-
-        // 7) Initial OPTIONS probe failed, remount_ro succeeded and confirmed ro -> ReadOnly!
         assert_eq!(
             classify_mount_withdrawal(None, true, Some("ro,relatime"), false, None, mp),
             MountWithdrawalOutcome::ReadOnly

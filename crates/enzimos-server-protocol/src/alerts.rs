@@ -6,7 +6,6 @@ use ts_rs::TS;
 
 use crate::NotificationLevel;
 
-/// The kinds of agent.
 pub const AGENT_KINDS: &[&str] = &[
     "smtp", "ntfy", "gotify", "pushover", "discord", "telegram", "slack", "webhook",
 ];

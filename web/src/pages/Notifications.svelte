@@ -30,7 +30,6 @@
   }: {
     /** Only administrators see the activity. */
     admin?: boolean;
-    /** Shows the activity instead of the notifications. */
     activity?: boolean;
     loadActivity?: () => Promise<ActivityEntry[]>;
     refreshSignal?: number;
@@ -405,7 +404,6 @@
     color: var(--enz-text-muted);
   }
 
-  /* Categories fill the columns one after another; a single one uses the whole width. */
   .categories:not(.single) { columns: 310px; column-gap: var(--enz-space-8); }
   .categories:not(.single) .cat-section { break-inside: avoid; margin-bottom: var(--enz-space-9); }
   .cat-section {

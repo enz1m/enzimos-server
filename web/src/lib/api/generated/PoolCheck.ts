@@ -13,8 +13,7 @@ kind: string,
  */
 schedule: string, running: boolean, lastStarted: number | null, lastFinished: number | null, 
 /**
- * `ok`, `repaired` (errors found and fixed) or `failed`; absent before
- * the first run.
+ * `ok`, `repaired` (errors found and fixed) or `failed`; absent before the first run.
  */
 lastResult: string | null, 
 /**

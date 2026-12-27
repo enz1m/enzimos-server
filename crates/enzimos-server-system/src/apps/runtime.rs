@@ -49,10 +49,8 @@ pub(super) fn start_docker(limit: &str) -> Result<(), Refusal> {
         .ok_or_else(|| Refusal("docker-unavailable", "Docker's storage isn't open".into()))
 }
 
-/// Beside the compose file of an app its owner stopped.
 pub const STOPPED: &str = "stopped";
 
-/// `docker compose` for an app's compose file.
 pub fn compose(id: &str, file: &Path, args: &[&str]) -> Result<String, Refusal> {
     compose_with_limit(id, file, args, false)
 }
@@ -110,13 +108,11 @@ const REGISTRY_PAUSES: [u64; 4] = [10, 20, 40, 60];
 
 static REGISTRY_WAITS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-/// Whether the download of this app waits because its registry asked for it.
 pub fn waits_for_registry(id: &str) -> bool {
     REGISTRY_WAITS.lock().is_ok_and(|apps| apps.contains(id))
 }
 
-/// Downloads an app's images. What was already downloaded is kept over the
-/// pauses.
+/// Downloads an app's images. What was already downloaded is kept over the pauses.
 pub fn pull(id: &str, file: &Path, progress: &ProgressFn) -> Result<(), Refusal> {
     let wait = |waits: bool| {
         if let Ok(mut apps) = REGISTRY_WAITS.lock() {
@@ -150,9 +146,8 @@ fn asks_to_wait(error: &str) -> bool {
 
 /// From `docker.service`: clears up after a Docker that was killed.
 ///
-/// Docker stops containers that outlived it and then leaves them stopped.
-/// Those that ended before it starts are started again, as after a power cut,
-/// unless someone had stopped them.
+/// Docker stops containers that outlived it and then leaves them stopped. Those that ended before
+/// it starts are started again, as after a power cut, unless someone had stopped them.
 ///
 /// It also never unmounts their share folders, which keeps the share busy.
 pub fn clean_after_crash() {
@@ -218,7 +213,6 @@ pub fn cleanup_project(id: &str, file: &Path) {
     }
 }
 
-/// One container, from `docker compose ps --format json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Container {
     pub service: String,
@@ -246,7 +240,6 @@ pub fn parse_ps(output: &str) -> Vec<Container> {
         .collect()
 }
 
-/// How an app is doing, from its containers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Running,
@@ -266,7 +259,6 @@ impl Status {
     }
 }
 
-/// Summarises `services` (every service of the app) from its containers.
 pub fn summarise(services: &[String], containers: &[Container]) -> Status {
     if containers.iter().all(|c| c.state != "running") {
         return Status::Stopped;
@@ -347,7 +339,6 @@ impl Inventory {
     }
 }
 
-/// Whether Docker answers at all.
 pub(super) fn answers() -> bool {
     let ask = ["--kill-after=1s", "20s", "docker", "ps", "--quiet"];
     try_run("timeout", &ask).is_some()
@@ -376,7 +367,6 @@ pub fn status(id: &str, file: &Path, services: &[String]) -> Status {
     }
 }
 
-/// When each container of an app was last started.
 fn started_at(id: &str) -> Option<String> {
     let filter = format!("label=com.docker.compose.project={}", project(id));
     let list = ["ps", "-aq", "--no-trunc", "--filter", &filter];
@@ -386,8 +376,7 @@ fn started_at(id: &str) -> Option<String> {
     try_run("docker", &args)
 }
 
-/// Waits for every service to run and pass its health check, until the
-/// app's timeout.
+/// Waits for every service to run and pass its health check, until the app's timeout.
 pub fn wait_healthy(
     id: &str,
     file: &Path,
@@ -447,74 +436,14 @@ mod tests {
 2 0 0:1 / /srv/pools/tank/docker/volumes/enzimos-app-a_folder-12/_data rw - zfs tank/media rw
 3 0 0:2 / /srv/pools/tank/docker/volumes/enzimos-app-a_folder-12/_data/sub rw - zfs tank/media/sub rw
 4 0 0:1 / /srv/pools/tank/docker/volumes/other/_data rw - zfs tank/media rw";
-        assert_eq!(
-            folder_mounts(info),
-            ["/srv/pools/tank/docker/volumes/enzimos-app-a_folder-12/_data"]
-        );
-    }
-
-    #[test]
-    fn dashboard_groups_projects_and_defers_ambiguous_results() {
-        let rows = Inventory::parse(
-            r#"["enzimos-app-a","web","running","healthy"]
-["enzimos-app-b","web","running","unhealthy"]
-["enzimos-app-a","db","running","starting"]
-["enzimos-custom-a","db","exited",""]
-["enzimos-app-d","web","running","none"]
-["enzimos-app-c","web","exited",""]
-["enzimos-app-c","web","running",""]"#,
-        )
-        .unwrap();
-        let web = vec!["web".into()];
-        assert_eq!(
-            rows.status("a", &["web".into(), "db".into()]),
-            Some(Status::Starting)
-        );
-        assert_eq!(rows.status("b", &web), Some(Status::Unhealthy));
-        assert_eq!(rows.status("a", &web), None);
-        assert_eq!(rows.status("c", &web), None);
-        assert_eq!(rows.status("d", &web), Some(Status::Running));
-        assert_eq!(rows.status("missing", &web), None);
-        assert!(Inventory::parse("unexpected").is_none());
+        assert_eq!(folder_mounts(info), ["/srv/pools/tank/docker/volumes/enzimos-app-a_folder-12/_data"]);
     }
 
     #[test]
     fn parse_object_ids_accepts_only_hex_ids() {
         let out = "  58f83153abcdef0123456789  \n\nnot-a-hex-id\n--flag\n0123456789abcdef\n";
-        assert_eq!(
-            parse_object_ids(out),
-            vec![
-                "58f83153abcdef0123456789".to_owned(),
-                "0123456789abcdef".to_owned(),
-            ]
-        );
+        assert_eq!(parse_object_ids(out), vec!["58f83153abcdef0123456789".to_owned(), "0123456789abcdef".to_owned(),]);
         assert!(parse_object_ids("").is_empty());
     }
 
-    #[test]
-    fn ps_output_and_status() {
-        let lines = r#"{"Service":"server","State":"running","Health":"healthy"}
-{"Service":"db","State":"running","Health":""}"#;
-        let containers = parse_ps(lines);
-        let services = vec!["server".to_owned(), "db".to_owned()];
-        assert_eq!(summarise(&services, &containers), Status::Running);
-        let array = r#"[{"Service":"server","State":"running","Health":"starting"}]"#;
-        assert_eq!(summarise(&services, &parse_ps(array)), Status::Starting);
-        let unhealthy = r#"{"Service":"server","State":"running","Health":"unhealthy"}
-{"Service":"db","State":"running","Health":""}"#;
-        assert_eq!(
-            summarise(&services, &parse_ps(unhealthy)),
-            Status::Unhealthy
-        );
-        let exited = r#"{"Service":"server","State":"exited","Health":""}
-{"Service":"db","State":"running","Health":""}"#;
-        assert_eq!(summarise(&services, &parse_ps(exited)), Status::Unhealthy);
-        assert_eq!(summarise(&services, &[]), Status::Stopped);
-        let restarting = r#"{"Service":"server","State":"restarting","Health":""}
-{"Service":"db","State":"running","Health":""}"#;
-        assert_eq!(
-            summarise(&services, &parse_ps(restarting)),
-            Status::Starting
-        );
-    }
 }

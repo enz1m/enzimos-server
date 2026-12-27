@@ -53,7 +53,6 @@ fn measure(upper: &str) -> Option<u64> {
         .args(["/usr/bin/du", "-sx", "--block-size=1", "--", upper])
         .output()
         .ok()?;
-    // Files that vanish meanwhile change the exit status, not the total.
     String::from_utf8_lossy(&out.stdout)
         .split_whitespace()
         .next()?

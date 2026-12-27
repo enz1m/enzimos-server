@@ -1,10 +1,4 @@
-//! The encrypted cache disk of an Unraid server, used as it is.
-//!
-//! Unraid keeps each of its other pools in `config/pools/NAME.cfg` on the
-//! flash drive. Only a disk named there is offered: any other encrypted disk
-//! can belong to something else. It is one LUKS partition that holds a Btrfs
-//! file system. Adopted, it is an ordinary encrypted Btrfs pool with the
-//! passphrase it has. Nothing on it is formatted, moved or deleted.
+//! Adopted Unraid encrypted Btrfs cache disk (offered only when named in `config/pools/NAME.cfg`, used in place).
 
 use std::path::Path;
 
@@ -157,8 +151,6 @@ fn usable(disk: &StorageDisk) -> Result<(String, &str), Refusal> {
     Ok((unraid::mapper_name(&disk.disk.serial), uuid))
 }
 
-/// Checks that the open disk holds the one Btrfs file system it should, and
-/// returns its UUID.
 fn check_contents(mapping: &str, expected: &str) -> Result<String, Refusal> {
     let shown = run(
         "not-importable",

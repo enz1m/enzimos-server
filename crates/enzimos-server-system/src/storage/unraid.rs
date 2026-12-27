@@ -1,16 +1,4 @@
-//! Unraid specifics: which disks the array's configuration names, and its
-//! encrypted disks.
-//!
-//! Unraid keeps the array's disk assignments on the flash drive as
-//! `diskIdSlot.N="MODEL_SERIAL"` lines in `config/disk.cfg` (slot 0 and 29
-//! are parity, `-` an empty slot), and in the binary `config/super.dat` once
-//! the array has been started. An assigned disk that is not connected, or not
-//! recognised, makes the array incomplete.
-//!
-//! Encrypted Unraid disks are LUKS partitions at sector 64 holding XFS or
-//! btrfs. They are unlocked with the user's Unraid passphrase, which goes to
-//! `cryptsetup` on standard input and is never stored. For a read-only
-//! import they are opened read-only.
+//! Unraid array config parsing (`disk.cfg` slots 0/29 = parity, `super.dat`) and LUKS-at-sector-64 unlock.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -62,8 +50,6 @@ pub fn parse_super_dat(bytes: &[u8]) -> Vec<String> {
     out
 }
 
-/// Whether a share's configuration lets it have files on a pool and on the
-/// array at the same time.
 pub fn uses_cache_and_array(cfg: &str) -> bool {
     cfg.lines()
         .filter_map(|l| l.trim().strip_prefix("shareUseCache="))
@@ -147,8 +133,6 @@ pub fn mapper_name(serial: &str) -> String {
     format!("enzimos-unraid-{clean}")
 }
 
-/// The block device holding a data disk's file system: its mapping when it
-/// is encrypted, otherwise its first partition.
 pub fn data_device(by_id: &str, serial: &str, encrypted: bool) -> String {
     if encrypted {
         format!("/dev/mapper/{}", mapper_name(serial))
@@ -190,9 +174,7 @@ fn with_secret(args: &[&str], secret: &[u8]) -> Result<std::process::Output, Ref
         .map_err(|e| Refusal("command-failed", e.to_string()))
 }
 
-/// Opens one LUKS partition with a passphrase or key given on standard
-/// input, as Unraid passes its passphrase (the bytes, no newline). A wrong
-/// passphrase is `passphrase-refused`.
+/// Opens one LUKS partition with raw passphrase bytes on stdin (no newline, matching Unraid).
 pub fn open(partition: &str, name: &str, secret: &[u8], read_only: bool) -> Result<(), Refusal> {
     let mut args = vec!["open", "--type", "luks", "--key-file=-"];
     if read_only {

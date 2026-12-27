@@ -20,8 +20,7 @@
   const count = (state: Part["state"]) => bring.items.filter((i) => i.state === state).length;
   const kept = $derived(bring.items.filter((i) => i.state === "kept"));
   const moving = (i: Part) => i.id === dest.bringing && i.state === "waits";
-  // One that waits with an error is tried again and again, maybe for a pool
-  // that never returns.
+  // One that waits with an error is tried again and again, maybe for a pool that never returns.
   const held = (i: Part) => i.state === "failed" || (i.state === "waits" && !!i.error && !moving(i));
   const open = $derived(bring.items.filter(held).length);
   const stuck = $derived(open > 0 && !bring.items.some((i) => i.state === "waits" && !held(i)));
@@ -60,14 +59,12 @@
   const newest = $derived(bring.items.map((i) => i.time).sort().at(-1)!);
   const date = (time: string) => new Date(time).toLocaleString(currentLocale(), { dateStyle: "long", timeStyle: "short" });
 
-  // Two long names can shorten to the same one.
   const taken = (i: Part) => i.state === "kept" && bring.items.some((o) => o !== i && o.state === "back" && o.place === i.place);
   function text(i: Part): string {
     const size = i.bytes === null ? "" : bytes(i.bytes);
     const bad = result(i)?.badCount ?? 0;
     return [
       moving(i) && job?.phase === "locked" ? `${t("backups-place-busy")} · ${t("backups-place-busy-help").replace(/[.。।]$/, "")}` : moving(i) && job?.total ? t("bring-progress", { done: bytes(job.bytes), total: bytes(job.total) }) : size,
-      // An older copy than the rest.
       i.time.slice(0, 10) !== newest.slice(0, 10) ? t("bring-older", { date: new Date(i.time).toLocaleDateString(currentLocale(), { dateStyle: "long" }) }) : "",
       i.error && !taken(i) ? i.error.replace(/\.$/, "") : "",
       i.state === "failed" && i.missing ? t("bring-missing", { size: bytes(i.missing), pool: poolOf(i.place) }) : "",
@@ -83,7 +80,6 @@
 
   const pools = $derived(places.filter((p) => !p.disk));
   const others = (i: Part) => pools.filter((p) => p.name !== poolOf(i.place));
-  // An app whose files are back already stays where they are.
   const movable = (i: Part) => others(i).length > 0 && (!isApp(i.id) || !!i.missing || !pools.some((p) => p.name === poolOf(i.place)) || !!i.error?.startsWith("Apps need a pool"));
   const fits = (i: Part, p: LocalPlace) => i.bytes === null || i.bytes < p.free;
 

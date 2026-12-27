@@ -205,7 +205,6 @@
   }
   const allSelected = $derived(complete || (!listing?.next && visible.length > 0 && selected.length === visible.length));
 
-  // Preview.
   let previewing = $state<FileEntry | null>(null);
   let previewOpen = $state(false);
   const PREVIEW_BYTES = 262_144;
@@ -231,7 +230,6 @@
     }
   }
 
-  // Changes.
   type Change = "mkdir" | "rename" | "delete" | "move" | "restore";
   let change = $state<Change | null>(null);
   const changeIcon: Record<Change, string> = { mkdir: "folder-plus", rename: "pencil", delete: "trash-2", move: "folder-input", restore: "history" };
@@ -348,7 +346,6 @@
   }
   const moveBlocked = $derived(selected.some((n) => movePath === join(path, n) || movePath.startsWith(join(path, n) + "/")) || movePath === path);
 
-  // Snapshots.
   let snapshots = $state<FileSnapshot[] | null>(null);
   let snapshotError = $state("");
   let snapshotsOpen = $state(false);
@@ -368,7 +365,6 @@
     snapshotsOpen = false;
     load();
   }
-  // A whole folder or share.
   let folderRestore = $state<{ share: string; name: string; path: string; snapshot: string; when: string } | null>(null);
   function restoreFolder(from: FileSnapshot, at: string) {
     folderRestore = { share, name: at.split("/").pop() || shareLabel(current, share), path: at, snapshot: from.name, when: when(from.createdAt) };
@@ -455,7 +451,6 @@
     if (event.dataTransfer?.files.length) void upload(event.dataTransfer);
   }
 
-  // Screenshots: open a dialog at once.
   $effect(() => {
     if (!initialPreview || !listing) return;
     untrack(() => {
@@ -703,7 +698,6 @@
     {:else}
     {#each snapshots as s (s.name)}
       {@const kind = /^auto-(hourly|daily|weekly|monthly)-/.exec(s.name)?.[1] ?? s.automatic?.[0]}
-      <!-- Snapshots of Smart Pool folders have an ID instead of a name. -->
       {@const unnamed = /^[0-9a-f]{32}$/.test(s.name)}
       <Row icon="history" title={when(s.createdAt)} subtitle={[relativeTime(s.createdAt), kind ? t(`snapshot-auto-${kind}`) : unnamed ? "" : t("files-snapshot-manual", { name: s.name })].filter(Boolean).join(" · ")} onclick={() => useSnapshot(s)} />
     {:else}

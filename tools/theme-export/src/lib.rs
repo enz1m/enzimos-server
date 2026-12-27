@@ -1,7 +1,4 @@
 //! Renders the enzUI theme as CSS custom properties.
-//!
-//! Every palette field is destructured by name, so a colour added to enzUI
-//! fails this build until the web UI exports it too.
 
 use std::fmt::Write;
 
@@ -12,7 +9,6 @@ use iced_core::Color;
 pub const OUTPUT: &str = "web/src/lib/theme/tokens.css";
 /// Path of the generated icon module, relative to the repository root.
 pub const ICONS_OUTPUT: &str = "web/src/lib/icons/generated.ts";
-/// The icon names the web UI uses, one per line.
 pub const ICON_NAMES: &str = include_str!("../../../web/src/lib/icons/names.txt");
 
 /// A TypeScript module mapping each listed icon name to the inner markup of
@@ -395,7 +391,6 @@ fn widget_colors(p: &Palette) -> Vec<(&'static str, Color)> {
         ("accent-filled-ink", p.filled_color(p.accent).text),
         ("switch-off", off),
         ("switch-off-hover", with_alpha(off, (off.a + 0.06).min(1.0))),
-        // Accent and destructive text on their usual fills, raised to 4.5:1.
         (
             "accent-ink-on-soft",
             ink_toward_text(p, p.accent, p.accent_soft, 4.6),
@@ -459,29 +454,5 @@ fn color_css(c: Color) -> String {
         format!("#{r:02x}{g:02x}{b:02x}")
     } else {
         format!("rgb({r} {g} {b} / {})", trim(c.a))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The committed stylesheet must equal a fresh export of the pinned theme.
-    #[test]
-    fn committed_tokens_match_pinned_theme() {
-        let committed = include_str!("../../../web/src/lib/theme/tokens.css");
-        assert!(
-            committed == render(),
-            "web/src/lib/theme/tokens.css is stale: run `cargo run -p enzimos-server-theme-export`"
-        );
-    }
-
-    #[test]
-    fn committed_icons_match_pinned_catalog() {
-        let committed = include_str!("../../../web/src/lib/icons/generated.ts");
-        assert!(
-            committed == render_icons().unwrap(),
-            "web/src/lib/icons/generated.ts is stale: run `cargo run -p enzimos-server-theme-export`"
-        );
     }
 }

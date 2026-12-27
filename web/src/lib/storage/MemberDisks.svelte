@@ -1,5 +1,4 @@
 <script lang="ts">
-  // The disks of one pool: what needs a look comes first, good disks fold into one line.
   import { bytes } from "../format";
   import { t } from "../i18n";
   import { Badge, Button } from "../ui";

@@ -45,15 +45,12 @@ export function filesOnDisks(i: Inventory | null | undefined, area: string): boo
   const named = [...(i.members ?? []), ...retired].filter((m) => m.disk.serial);
   const lost = (i.disksMissing ?? []).map((d) => named.find((m) => d.endsWith(`(${m.disk.serial})`))?.records_guid);
   const gone = (guids: string[] = []) => guids.filter((g) => lost.includes(g) || retired.some((m) => m.records_guid === g)).length;
-  // With one good side the server opens it, so a closed one has some other reason.
   if (mirror) return gone(mirror.ssdSide) && gone(mirror.hddSide) ? false : null;
   const level = i.bindings?.find((b) => b.fs_uuid === area);
   const away = gone(level?.legs);
   if (level && away > { fast: 0, safe: 1, superSafe: 2 }[level.preset]) return false;
-  // Closed with no disk recorded as lost: one may be unplugged that the server hasn't noticed.
   return away && lost.every(Boolean) && !unsure ? true : null;
 }
-/** The ending of the text about a folder that can't be opened, by what is known about its files. */
 const closedText = (known: boolean | null) => (known ? "" : known === false ? "-parts" : "-unknown");
 export function waitingForReplacement(i: Inventory | null | undefined, area: string) {
   const set = i?.paritySets?.find((p) => p.fs_uuid === area);
@@ -107,21 +104,16 @@ export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: 
 export type Folder = {
   changingAccess?: boolean;
   name: string;
-  /** Its name on the network, once it was shared. */
   share?: string | null;
   id: string;
   area: string;
   retainedFrom: string | null;
   retainedUntil: number | null;
   snapshots: number;
-  /** `automatic` names the schedules that took it. A person took the others. */
   history?: {name:string; createdAt:number; automatic?:string[]}[];
   snapshotPolicy?: SnapshotPolicy;
-  /** Why a due snapshot isn't taken yet. */
   snapshotWaiting?: "busy" | "room" | "clock" | "limit" | null;
-  /** When older snapshots last went early to make room. */
   snapshotsTrimmedAt?: number | null;
-  /** The automatic snapshots of a folder without a schedule are being removed. */
   snapshotsClearing?: boolean;
   grants: SmartGrant[];
   previousVersions?: boolean;
@@ -130,22 +122,17 @@ export type Folder = {
   editors?: string[] | null;
   canEdit?: boolean;
   editingHold?: EditingHold | null;
-  /** Nothing more can be saved until there is space again. */
   full?: boolean;
 };
 import type { SnapshotPolicy } from "../api/generated/SnapshotPolicy";
 import type { HostBudgetSummary, ParitySetStatus, RebuildSample } from "./layout";
 
 type Binding = { fs_uuid: string; legs: string[]; preset: SmartPreset; exclusive_folder?: string | null };
-/** Files of a folder that move to other disks. */
 export type DeviceChange = {
   area: string;
   folder: string | null;
-  /** There was too little room, so they move back. */
   undo: boolean;
-  /** A disk is lost for good, so they move to the ones that are left. */
   lost?: boolean;
-  /** Other folders need a new disk after this. */
   repairs?: boolean;
   open: boolean;
   percent: number | null;
@@ -172,7 +159,6 @@ export type ParitySetRecord = {
   };
   members: { member_guid: string }[];
   extra_tiers?: ParityTierRecord[];
-  /** How much of each disk can be used while the rest is being prepared. */
   ready?: { bytes: number };
 };
 export type ActiveExpandJob = {
@@ -203,11 +189,8 @@ export type FastMirrorStatus = {
   rebuildBytesPerSecond?: number | null;
   rebuildEtaSeconds?: number | null;
   rebuildHistory?: RebuildSample[];
-  /** Percent of the pass that makes both sides equal. All files are on both meanwhile. */
   firstPass?: number;
-  /** A new disk is being made ready or gets the files. */
   newDisk?: boolean;
-  /** Percent of making it ready, before any file is copied to it. */
   preparing?: number;
   failuresTolerated: number;
   missingSide?: string | null;
@@ -224,15 +207,11 @@ export type FastMirrorStatus = {
   unreadable?: string[];
   keepSides?: ("ssd" | "hdd")[];
   olderCopy?: OlderCopy;
-  /** The disks with the newer files, after the owner opened the older copy. */
   newerCopy?: { disks: Member[]; folders: string[]; certain: boolean; opened: number; copied?: string };
-  /** Those disks are connected again. */
   newerConnected?: boolean;
   /** The only side that takes saves, because somebody chose that. */
   savesOn?: "ssd" | "hdd";
-  /** Rebuilt after such saves, and not checked since. */
   unchecked?: boolean;
-  /** Disks of one side that are connected but take no more saves. */
   refusing?: string[];
   warning?: string | null;
   nextAction?: string | null;
@@ -246,7 +225,6 @@ export type CacheRuntimeStatus = {
   degraded: boolean;
   bypassed: boolean;
   fenced: boolean;
-  /** No SSD of a write-back cache works. */
   failed?: boolean;
   nrDirty?: number | null;
   warning?: string | null;
@@ -262,23 +240,17 @@ type Inventory = {
   folders: Folder[];
   usedBytes?: number | null;
   scrubVerified: boolean;
-  /** Areas and parity sets with a disk missing. */
   degradedHomes?: string[];
-  /** Lost disks that folders still count on. */
   disksMissing?: string[];
-  /** Disks that stopped before the others, and the folders that still need them. */
   disksBehind?: { disks: string[]; folders: string[]; cached: string[]; workloads: string[]; comparing?: string[]; comparedPercent?: number | null } | null;
   /** Folders that lose files if one more disk fails. */
   exposed?: string[];
-  /** Those of them where a power cut while saving can also damage files. */
   unguardedSaves?: string[];
   fastMirrors?: { fsUuid: string; homeId: string; ssdSide?: string[]; hddSide?: string[]; exportedSectors?: number }[];
   writersActive?: boolean;
   paritySets?: ParitySetRecord[];
   activeExpandJob?: ActiveExpandJob | null;
-  /** A new Protected folder that isn't ready yet. */
   creating?: { name: string | null; percent: number; canStop: boolean } | null;
-  /** Protected folders in use whose disks aren't completely prepared. */
   preparing?: { homeId: string; name: string | null; percent: number }[];
   deviceChange?: DeviceChange | null;
   parityHealth?: string;
@@ -350,7 +322,6 @@ export function parityOutlook(inventory: Inventory | null | undefined, set: Pari
 
 export const diskNames = (list: Member[]) => list.map((m) => `${m.disk.model} (${m.disk.serial})`).join(", ");
 
-/** The folders of an area without copies that lost a disk, and that disk. */
 export function lostFast(inventory: Inventory, area: string | undefined) {
   const legs = inventory.bindings.find((b) => b.fs_uuid === area)?.legs ?? [];
   return {
@@ -359,7 +330,6 @@ export function lostFast(inventory: Inventory, area: string | undefined) {
   };
 }
 
-/** The folder of a closed older copy, and the disks that have or may have newer files. */
 export function olderFolder(inventory: Inventory | null | undefined, fm: FastMirrorStatus) {
   const mirror = inventory?.fastMirrors?.find((m) => m.homeId === fm.homeId);
   const other = (fm.olderCopy?.side === "ssd" ? mirror?.hddSide : mirror?.ssdSide) ?? [];
@@ -369,7 +339,6 @@ export function olderFolder(inventory: Inventory | null | undefined, fm: FastMir
   };
 }
 
-/** Folders nobody can open now. While their files move, the page says so already. */
 export const closedFolders = (pool: Pool) =>
   pool.recordState === "enrolled" && !pool.job && pool.inventory && !pool.inventory.deviceChange
     ? pool.inventory.folders
@@ -377,13 +346,11 @@ export const closedFolders = (pool: Pool) =>
         .map((f) => f.name)
     : [];
 
-/** Every disk is connected, but some stopped before the others. */
 export const disksBehind = (pool: Pool) =>
   ["cutOff", "onlyCopy"].includes(pool.decision?.waiting?.for ?? "") &&
   pool.decision!.expected.some((m) => m.state === "returned") &&
   !pool.decision!.expected.some((m) => m.state === "missing");
 
-/** The newest files have to be copied between two disks before the pool can go on. */
 export const copiesNewest = (pool: Pool) => pool.decision?.waiting?.for === "copy";
 
 /** The open folders leave out their newest files until the owner decides about a disk that is back. */
@@ -425,53 +392,39 @@ export type DiskErrors = {
 };
 export type Pool = {
   pool: string;
-  /** Opened moments ago after an unclean stop. Its check starts by itself. */
   settling?: boolean;
   rebuild?: { stage?: string; unattended?: boolean } | null;
-  /** Files that a repair found damaged, or could not check. */
   checkFindings?: {
     problem: string | null;
-    /** The check of a folder has to wait until its lost disk is replaced. */
     mayBeDamaged?: boolean;
     interrupted?: boolean;
-    /** The storage that did not pass the last check. */
     areas: string[];
     repaired: DiskErrors[];
     /** Disks with failed reads or writes, although all files are complete. */
     failed: DiskErrors[];
-    /** Folders with errors on a disk that can't be named, although all files are complete. */
     folders: string[];
     /** Files without checksums, whose copies may differ after a failed write. */
     unchecked: string[];
   };
-  /** Folders with files that the last check could not read. */
   damagedFolders?: string[];
   findings?: {
     damaged: number;
     unchecked: number;
     unlisted: number;
     unsaved: boolean;
-    /** The folder can be saved to next to its damaged files, but not during a check. */
     savable?: boolean;
-    /** A check found damaged data that no file uses. */
     unused?: boolean;
   };
   recordState: string;
-  /** Set while an encrypted pool is locked. */
   name?: string;
   canAbortCacheReplacement?: boolean;
-  /** A stopped or running change of the disks of parity folders. */
   reshape?: { canCancel: boolean };
   revision: Revision | null;
-  /** Whole-disk size of the disks at hand, and what the pool's data takes up. */
   space?: { sizeBytes: number | null; usedBytes: number | null };
   inventory?: Inventory;
   decision?: Decision;
-  /** Old disks that may hold good copies of damaged files. */
   keepDisks?: string[];
-  /** Why each disk that came back isn't used yet, by its record identity. */
   returned?: Record<string, string>;
-  /** Read it with `oldDisk`. */
   oldDisk?: string | null;
   planSha256?: string;
   job?: { id: string; kind: string; name: string; members?: Member[]; folders?: [string, string][]; planSha256?: string; goBack?: object };
@@ -497,7 +450,6 @@ export type Status = {
   pools: Pool[];
   hostBudget?: HostBudgetSummary;
   activity?: { id: string; kind: string; progress: string };
-  /** The storage did not answer in time. The pools are from the last answer. */
   busy?: boolean;
 };
 export type Params = Record<string, unknown>;
@@ -513,7 +465,6 @@ export const writable = (p: Pool) =>
   !p.job &&
   p.inventory?.health === "ok" &&
   p.inventory.areas.every((a) => a.readable === true && a.writable === true);
-/** A pool with damage or a lost disk can still be given up. */
 /** The pool, or a disk that came back, waits for the recovery key. */
 export const locked = (p: Pool) => p.recordState === "locked" || Object.values(p.returned ?? {}).includes("locked");
 /** A move that can't go on without a disk that may never come back. */
@@ -522,17 +473,14 @@ export const destroyable = (p: Pool) =>
   p.recordState === "enrolled" && !p.job && !p.decision && !!p.inventory && (["none", "destroy", "add", "replace", "rejoin", "discard-fast", "scrub", "inspect"].includes(p.recovery.action) || stuck(p));
 export const paritySetsOn = (i: Inventory, guid: string) =>
   (i.paritySets ?? []).filter((p) => [p, ...(p.extra_tiers ?? [])].some((g) => g.members?.some((m) => m.member_guid === guid)));
-/** Names of the Parity folders that keep a part on this disk, in any of their groups. */
 const parityFolders = (i: Inventory, guid: string) =>
   paritySetsOn(i, guid)
     .map((p) => i.folders.find((f) => f.area === p.fs_uuid && !f.retainedUntil)?.name ?? "deleted folder");
-/** Whether anything in the pool is stored on this disk. */
 export const holdsFiles = (i: Inventory, guid: string) =>
   i.bindings.some((b) => b.legs.includes(guid)) ||
   parityFolders(i, guid).length > 0 ||
   Boolean(i.fastMirrors?.some((m) => m.ssdSide?.includes(guid) || m.hddSide?.includes(guid))) ||
   Boolean(i.cacheAttachments?.some((c) => c.cacheMembers.includes(guid)));
-/** Folders with all their disks stay usable while another folder waits for a replacement. */
 export const folderWritable = (p: Pool, kind: string, area: string) =>
   writable(p) ||
   (p.recordState === "enrolled" &&
@@ -545,7 +493,6 @@ const awaitsRepair = (p: Pool) => p.recordState === "enrolled" && !p.job && !p.d
 /** A Fast mirror lost a disk. Only a disk that is in the pool can replace it. */
 export const mirrorWaits = (p: Pool) =>
   awaitsRepair(p) && Boolean(p.inventory?.fastMirrorStatus?.some((m) => m.nextAction === "replace-side"));
-/** A pool that needs a repair still takes a disk for its mirror, or its own old disk. */
 export const takesDisk = (p: Pool) => mirrorWaits(p) || (awaitsRepair(p) && !!oldDisk(p));
 export const partlyAffected = (p: Pool) =>
   p.recordState === "enrolled" &&
@@ -554,7 +501,6 @@ export const partlyAffected = (p: Pool) =>
   p.inventory.folders.some(
     (f) => !f.retainedUntil && (!p.inventory!.degradedHomes!.includes(f.area) || (!p.decision && !f.editingHold)),
   );
-/** Disks this pool goes on without, unless somebody still has to decide. */
 export const disksGivenUp = (p: Pool): string[] =>
   p.recordState === "enrolled" && !p.job && !p.decision ? (p.inventory?.disksMissing ?? []) : [];
 /** The disks a problem box has to name as missing, and those only the server's own list names. That list also has disks that are back but not used, which are in `back`. */
@@ -587,13 +533,11 @@ export function sourceRefusal(kind: string, pool: Pool, guid: string, t: Text) {
   if (!i) return t("ui-smart-pool-inventory-unavailable");
   if (i.members.length === 1) return t("ui-smart-pool-this-is-the-last-disk");
   const parity = parityFolders(i, guid);
-  // A lost disk can still be replaced: its part is rebuilt from the others.
   const lost = kind === "replace" && i.retired?.some((m) => m.records_guid === guid);
   const levels = i.bindings.filter((a) => a.legs.includes(guid));
   if (parity.length && !lost) {
     const folders = { folders: parity.join(", ") };
     const spares = sparesOn(i, guid);
-    // Taking the disk out would lose files.
     if (kind !== "replace" || spares < 1) return t("smart-refusal-parity", folders);
     return [t("smart-refusal-parity-replace", folders), ...(spares < 2 ? [t("smart-refusal-parity-one-spare")] : [])].join(" ");
   }
@@ -603,7 +547,6 @@ export function sourceRefusal(kind: string, pool: Pool, guid: string, t: Text) {
     return t("smart-refusal-needed");
   return "";
 }
-/** A lost disk of this pool that is connected again and can be erased and added. */
 export const oldDisk = (p: Pool | undefined) => p?.repair?.returned ?? p?.oldDisk;
 export const eligible = (d: StorageDisk) => d.role.kind === "empty" && !!d.byId && !d.identityShared;
 /** The ID, unless it only repeats the serial number shown beside it. */
@@ -646,19 +589,16 @@ export const standing = (p: Pool | undefined) =>
       p.inventory?.cacheHealth,
     ],
   );
-/** The server is idle and the operation has ended, whatever its result. */
 export function resolved(op: Operation, data: Status) {
   if (data.activity || data.busy) return false;
   return ["completed", "cancelled", "failed"].includes(op.state) || (op.state === "uncertain" && data.supported);
 }
-/** What is left of a change the service did not live to finish. */
 export function interruption(op: Operation, data: Status): "check" | "finish" | "unknown" {
   const plan = op.plan as { job?: { pool?: string }; params?: { pool?: string }; revision?: { pool?: string } } | null;
   const id = plan?.params?.pool ?? plan?.revision?.pool ?? plan?.job?.pool;
   const pool = data.pools.find(
     (p) => p.pool === id || (op.planSha256 && [p.planSha256, p.job?.planSha256].includes(op.planSha256)),
   );
-  // A pool is recorded before its disks are touched, so an unlisted one was not started or is gone.
   if (!pool || pool.recovery.action === "none") return "check";
   return pool.recovery.action === "inspect" ? "unknown" : "finish";
 }
@@ -909,10 +849,8 @@ type Plan = {
   vmsUnreadable?: boolean;
   principals?: Record<string, string>;
 };
-/** What giving a folder with files to other people changes. */
 export type Replacement = { files: number; deletedAccounts: number; gains: string[]; loses: string[] };
 export type Review = {
-  /** Apps that use an affected folder. */
   apps?: string[];
   /** VMs deleted with the pool, and those elsewhere that lose their images. */
   vms?: string[];
@@ -920,14 +858,12 @@ export type Review = {
   libraryUnknown?: boolean;
   vmsUnreadable?: boolean;
   replacement?: Replacement;
-  /** An old disk of the pool that may hold good copies of damaged files. */
   mayHoldCopies?: boolean;
   erase: { disk: Disk; contents?: Contents; spare: boolean }[];
   allocation: { disk: Disk; from: number; to: number; amount: number }[];
   total: number;
   transfer?: number;
   toUid?: number;
-  /** Unused space that goes to these Protected folders. */
   growth?: { folders: string[]; disks: Disk[]; bytes: number };
 };
 export function review(

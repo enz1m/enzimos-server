@@ -3,7 +3,6 @@
   import Icon from "./Icon.svelte";
 
   type Variant = "default" | "primary" | "ghost" | "destructive";
-  /** `md` is enzUI's default 24 px button; `lg` (32 px) is for page actions. */
   type Size = "md" | "lg";
   let {
     variant = "default",

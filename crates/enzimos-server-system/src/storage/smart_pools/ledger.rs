@@ -1,41 +1,30 @@
-//! Single serialized host-wide admission ledger across all Smart pools.
-//!
-//! Tracks both dm-integrity parity slices (open, promised, initializing,
-//! replacement, and reserved recovery/overlay mappings) and dedicated per-folder
-//! btrfs homes against a share of the server's memory (plan §19.3, B-07).
+//! Serialized host-wide admission ledger for dm-integrity slices and dedicated btrfs homes across all Smart pools.
 
 use super::{Result, Store, require};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Total host-wide dm-integrity mapping ceiling at J=8 MiB (M0a P-16, B-07).
+/// Host-wide dm-integrity mapping ceiling at J=8 MiB.
 pub const MAX_INTEGRITY_MAPPINGS_8M: usize = 20;
 
-/// Total host-wide dm-integrity mapping ceiling at J=4 MiB (B-07: 24 + 4 overlays = 252 MiB peak).
+/// Host-wide dm-integrity mapping ceiling at J=4 MiB.
 pub const MAX_INTEGRITY_MAPPINGS_4M: usize = 24;
 
-/// Worst-case recovery/overlay mappings reserved inside the ceiling before
-/// selling steady-state parity slices (B-07: 4 overlays for a 4-wide set).
+/// Recovery/overlay mappings reserved inside the ceiling before selling steady parity slices.
 pub const RECOVERY_MAPPING_RESERVE: usize = 4;
 
-/// Conservative initial cap on dedicated per-folder btrfs homes per server.
 pub const MAX_DEDICATED_HOMES: usize = 16;
 
-/// Host-wide storage memory budget in MiB (plan §19.3, with 15% safety margin).
-/// New folders, caches and mirrors may take an eighth of the memory within
-/// these bounds.
+/// Host-wide storage memory budget bounds in MiB (1/8 of RAM clamped to this range, with 15% safety margin).
 pub const HOST_RAM_BUDGET_MIB: u64 = 300;
 const MAX_HOST_RAM_BUDGET_MIB: u64 = 960;
 
-/// Measured per-mapping steady/peak RAM estimates from B-07 (MiB).
+/// Per-mapping peak RAM estimates (MiB).
 pub const RAM_PER_8M_MAPPING_MIB: u64 = 13;
 pub const RAM_PER_4M_MAPPING_MIB: u64 = 9;
-/// Conservative per-dedicated-btrfs-home memory charge (MiB, incl. mount/cache/workers).
 pub const RAM_PER_DEDICATED_HOME_MIB: u64 = 4;
-/// Empirical transient peak RAM reserve for an active 256 KiB dm-cache attachment
-/// during foreground load + cleaner reload (Dell M-C0 C05: 118 MiB peak).
+/// Transient peak RAM reserve (MiB) for an active 256 KiB dm-cache attachment during load + cleaner reload.
 pub const RAM_PER_ACTIVE_CACHE_PEAK_MIB: u64 = 120;
-/// Conservative md RAID1 bitmap + mirror overhead per FastMirror / 2-SSD cache mirror (MiB).
 pub const RAM_PER_RAID1_OVERHEAD_MIB: u64 = 4;
 
 const LEDGER_PATH: &str = "admission-ledger";
@@ -117,30 +106,23 @@ pub struct FastMirrorCharge {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdmissionLedger {
-    /// Keyed by unique reservation ID (e.g. "{pool}:{home_id}:{role}").
     pub mappings: BTreeMap<String, MappingEntry>,
-    /// Keyed by durable home_id.
     pub dedicated_homes: BTreeMap<String, DedicatedHomeEntry>,
-    /// M-C: active or pending dm-cache attachments keyed by "{pool}:{home_id}".
     #[serde(default)]
     pub cache_attachments: BTreeMap<String, CacheAttachmentCharge>,
-    /// M-C: active or pending FastMirror sets keyed by "{pool}:{home_id}".
     #[serde(default)]
     pub fast_mirrors: BTreeMap<String, FastMirrorCharge>,
-    /// Decision-bound obligation coverage per pool (Blocker D).
     #[serde(default)]
     pub pool_coverage: BTreeMap<String, PoolCoverage>,
-    /// Pools quarantined from ALL activation/writers (corrupt job or uncovered offline head).
+    /// Pools quarantined from all activation and writers.
     #[serde(default)]
     pub quarantined_pools: BTreeMap<String, String>,
-    /// Pools whose parity sets alone exceeded host cap (Stage A Safe homes remain available!).
+    /// Pools whose parity sets alone exceeded host cap (Safe homes stay available).
     #[serde(default)]
     pub parity_quarantined_pools: BTreeMap<String, String>,
-    /// Default journal size in MiB (8 by default; 4 qualified in B-07 for higher counts).
     #[serde(default = "default_journal_mib")]
     pub default_journal_mib: u32,
-    /// Blocker D: set when prior accounting was unavailable or a quarantined pool holds
-    /// unaccounted live mappings. Blocks new parity capacity spending while Safe stays up.
+    /// Set when prior accounting was unavailable or a quarantined pool holds unaccounted live mappings; blocks new parity spending.
     #[serde(default)]
     pub accounting_incomplete: bool,
     /// Set while folders that exist already are admitted.
@@ -148,7 +130,7 @@ pub struct AdmissionLedger {
     pub(super) existing: bool,
 }
 
-/// Host-visible rescue ledger directory (shared across separate CLI rescue invocations, Blocker D).
+// Shared across separate CLI rescue invocations under `/run`.
 const RESCUE_LEDGER_DIR: &str = "/run/enzimos-server";
 
 fn rescue_ledger_paths(dir: &str) -> (String, String) {
@@ -198,8 +180,7 @@ fn with_host_rescue_lock<T>(
     Ok(out)
 }
 
-/// Identify volatile rescue-session keys (`{pool}:{home_id}:rescue:{sess}`) that belong
-/// EXCLUSIVELY in the live host store under `/run` and MUST NEVER persist across reboot (Blocker D).
+// Volatile rescue-session keys live exclusively in `/run` and never persist across reboot.
 pub(crate) fn is_rescue_session_key(key: &str) -> bool {
     let mut parts = key.split(':');
     matches!(
@@ -249,9 +230,7 @@ fn rescue_session_has_live_resources(key: &str, dm_dir: &str, md_dir: &str) -> b
     false
 }
 
-/// Check whether ANY live kernel parity, FastMirror, or cache dm-integrity/md device exists
-/// for `pool` (`ezp-{p8}-`, `ezfm-{p8}-`, or `ezc-{p8}-` under `/dev/mapper` or `/dev/md`).
-/// Fails closed (`true`) if `/dev/mapper` cannot be read (Blocker D / M-C1a Blocker #3).
+// Fails closed (`true`) if `/dev/mapper` cannot be read.
 pub(crate) fn pool_has_live_parity_mappings_in(pool: &str, dm_dir: &str, md_dir: &str) -> bool {
     let p8 = &pool[..pool.len().min(8)];
     let prefixes = [
@@ -342,9 +321,7 @@ pub(crate) fn pool_has_live_parity_mappings(pool: &str) -> bool {
     pool_has_live_parity_mappings_in(pool, "/dev/mapper", "/dev/md")
 }
 
-/// Reconcile abandoned rescue sessions in the host-visible rescue ledger against live
-/// dm/md resources: prunes sessions with NO live kernel devices and retains sessions
-/// whose kernel mappings survived an abrupt CLI kill (Blocker D).
+// Prunes abandoned rescue sessions with no live kernel devices; retains sessions whose mappings survived a kill.
 pub(super) fn reconcile_host_rescue_ledger() -> Result<BTreeMap<String, MappingEntry>> {
     reconcile_host_rescue_ledger_in(RESCUE_LEDGER_DIR, "/dev/mapper", "/dev/md")
 }
@@ -362,8 +339,7 @@ pub(crate) fn reconcile_host_rescue_ledger_in(
     })
 }
 
-/// Atomically reconcile abandoned sessions and RESERVE a rescue session under the host
-/// lock BEFORE the first allocation (Blocker D).
+// Reconciles abandoned sessions and reserves under the host lock before the first allocation.
 pub(super) fn reserve_shared_rescue_slices(
     base_ledger: &AdmissionLedger,
     key: String,
@@ -390,7 +366,6 @@ pub(crate) fn reserve_shared_rescue_slices_in(
     with_host_rescue_lock(dir, |active| {
         active.retain(|k, _| rescue_session_has_live_resources(k, dm_dir, md_dir));
         let mut combined = base_ledger.clone();
-        // Blocker D: reconcile the base too — never carry stale rescue-session keys from persistent state!
         strip_rescue_sessions(&mut combined);
         for (k, v) in active.iter() {
             combined
@@ -404,7 +379,7 @@ pub(crate) fn reserve_shared_rescue_slices_in(
     })
 }
 
-/// Release a host-visible rescue reservation ONLY after cleanup is verified complete (Blocker D).
+// Call only after cleanup is verified complete.
 pub(super) fn release_shared_rescue_slices(key: &str) -> Result<()> {
     release_shared_rescue_slices_in(RESCUE_LEDGER_DIR, key)
 }
@@ -416,7 +391,6 @@ pub(crate) fn release_shared_rescue_slices_in(dir: &str, key: &str) -> Result<()
     })
 }
 
-/// Result of per-pool boot admission reconstruction (Blocker D).
 #[derive(Clone, Debug)]
 pub struct LedgerReconstruction {
     pub ledger: AdmissionLedger,
@@ -575,9 +549,7 @@ impl AdmissionLedger {
         base + cache + fm
     }
 
-    /// Dynamic worst-case recovery reserve (Revision 3 §5):
-    /// max(4, worst_case_single_home_stack_mappings), accounting for multi-tier spanned parity homes
-    /// as well as parity + mirrored cache stacks.
+    /// Dynamic worst-case recovery reserve: `max(4, worst_case_single_home_stack_mappings)`.
     pub fn effective_recovery_reserve(&self) -> usize {
         let mut worst = RECOVERY_MAPPING_RESERVE;
         let mut by_home: BTreeMap<(&str, &str), usize> = BTreeMap::new();
@@ -661,8 +633,6 @@ impl AdmissionLedger {
             RAM_PER_8M_MAPPING_MIB
         };
         base = base.saturating_add(rec_per * unallocated_recovery as u64);
-        // M-C: charge width-derived cache integrity mappings, RAID1 overhead, SMQ policy RAM,
-        // and empirical transient migration peak (120 MiB per active cache).
         for c in self.cache_attachments.values() {
             let per = if c.journal_mib <= 4 {
                 RAM_PER_4M_MAPPING_MIB
@@ -687,7 +657,7 @@ impl AdmissionLedger {
         }
         let homes = self.dedicated_homes.len() + extra_homes;
         base = base.saturating_add(RAM_PER_DEDICATED_HOME_MIB * homes as u64);
-        // Apply 15% variance margin (plan §19.3): ceil(base * 115 / 100).
+        // Apply 15% safety margin.
         base.saturating_mul(115).div_ceil(100)
     }
 
@@ -723,7 +693,7 @@ impl AdmissionLedger {
         }
     }
 
-    /// Admit a Stage D dm-cache attachment under width-derived integrity mapping,
+    /// Admit a dm-cache attachment under width-derived integrity mapping,
     /// active-cache concurrency, block-count, dynamic recovery reserve, and host RAM caps.
     pub fn admit_cache(&mut self, key: String, charge: CacheAttachmentCharge) -> Result<()> {
         require(
@@ -778,7 +748,7 @@ impl AdmissionLedger {
         Ok(())
     }
 
-    /// Admit a Stage C FastMirror set (2 integrity mappings + 4 MiB RAID1 + 1 dedicated home).
+    /// Admit a FastMirror set (2 integrity mappings + 4 MiB RAID1 + 1 dedicated home).
     pub fn admit_fast_mirror(&mut self, key: String, charge: FastMirrorCharge) -> Result<()> {
         require(
             self.existing || !self.accounting_incomplete,
@@ -916,7 +886,6 @@ impl AdmissionLedger {
         self.dedicated_homes.remove(home_id).is_some()
     }
 
-    /// Admit all parity sets and dedicated homes of a pool layout (e.g. on import, Blocker D).
     pub fn admit_pool_layout(
         &mut self,
         pool: &str,
@@ -1035,8 +1004,7 @@ impl AdmissionLedger {
         Ok(())
     }
 
-    /// Blocker 4 (M-C1a): restore all admitted charges for an offline/degraded pool from the
-    /// prior ledger and verify every home listed in `cov` is accounted for.
+    // Restores admitted charges for an offline/degraded pool from `prev` and verifies every home in `cov` is accounted for.
     pub(crate) fn restore_covered_pool_charges(
         &mut self,
         pool: &str,
@@ -1142,9 +1110,7 @@ impl AdmissionLedger {
         );
     }
 
-    /// Blocker D: check import admission against a transient combined ledger
-    /// (persistent ledger + reconciled live `/run` rescue entries), propagating
-    /// reconciliation errors, and mutate `self` with ONLY the durable entries.
+    // Checks admission against persistent ledger + live `/run` rescue entries; mutates `self` with durable entries only.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn admit_pool_layout_with_live_rescue_in(
         &mut self,
@@ -1211,7 +1177,6 @@ impl Store {
             });
         }
         let mut ledger: AdmissionLedger = self.journal.single(LEDGER_PATH)?;
-        // Blocker D: volatile rescue-session keys live exclusively in `/run`.
         strip_rescue_sessions(&mut ledger);
         Ok(ledger)
     }
@@ -1232,8 +1197,7 @@ impl Store {
         Ok(self.admission_ledger()?.budget())
     }
 
-    /// Continuing per-pool admission fence consulted at EVERY open, activation,
-    /// writer admission, and rescue (Blocker D).
+    /// Per-pool admission fence consulted at every open, activation, writer admission, and rescue.
     pub fn check_pool_admitted(&self, pool: &str) -> Result<()> {
         let ledger = self.admission_ledger()?;
         if let Some(reason) = ledger.quarantined_pools.get(pool) {
@@ -1244,8 +1208,7 @@ impl Store {
         Ok(())
     }
 
-    /// Continuing parity-set admission fence consulted before assembling/opening
-    /// ANY parity set (Blocker D).
+    /// Parity-set admission fence consulted before assembling or opening any parity set.
     pub fn check_parity_admitted(&self, pool: &str, home_id: &str) -> Result<()> {
         self.check_pool_admitted(pool)?;
         let ledger = self.admission_ledger()?;
@@ -1262,14 +1225,7 @@ impl Store {
         Ok(())
     }
 
-    /// Reconstruct the host-wide admission ledger PER POOL on boot/restart (Blocker D).
-    /// - Healthy pools with verified layouts or decision-bound prior coverage are admitted.
-    /// - Healthy pools with an ordinary Stage A pending job are NOT over-quarantined so
-    ///   Stage A rollback/reconciliation can settle them.
-    /// - Parity-only cap overflow quarantines ONLY parity sets for that pool, keeping
-    ///   independent Stage A Safe homes available.
-    /// - Quarantined pools immediately withdraw surviving mounts & workers; prior charges
-    ///   are retained until withdrawal is verified!
+    /// Reconstructs the host-wide admission ledger per pool on boot, quarantining over-cap or corrupt pools and retaining charges until withdrawal is verified.
     pub fn reconstruct_ledger(&mut self) -> Result<LedgerReconstruction> {
         let (had_prior, mut prev) = if self.journal.exists(LEDGER_PATH)? {
             match self.journal.single::<AdmissionLedger>(LEDGER_PATH) {
@@ -1305,9 +1261,7 @@ impl Store {
         let mut quarantined_pools = BTreeMap::new();
         let mut parity_quarantined_pools = BTreeMap::new();
 
-        // Blocker D / M-C1a Blocker #3 helper: retain ALL prior parity, FastMirror, cache,
-        // and dedicated-home charges for `pool` whenever isolation failed OR ANY live `ezp-`,
-        // `ezfm-`, or `ezc-` dm-integrity/md mapping still exists for `pool`.
+        // Retain prior charges if isolation failed or any live kernel mapping remains for `pool`.
         let retain_charges_if_live = |pool: &str, iso_ok: bool, ledger: &mut AdmissionLedger| {
             retain_live_pool_charges_in(
                 pool,
@@ -1370,7 +1324,7 @@ impl Store {
                         min_reader: 4,
                         min_writer: 4,
                     });
-                    // First admit Stage A dedicated homes independently.
+                    // First admit dedicated homes independently.
                     let mut stage_a_trial = ledger.clone();
                     let mut home_obs = Vec::new();
                     let mut stage_a_ok = true;
@@ -1383,7 +1337,7 @@ impl Store {
                             }) {
                                 stage_a_ok = false;
                                 let reason = e.to_string();
-                                // Blocker D: never ignore isolation failure; retain charges unless verified closed!
+                                // Keep capacity charged until isolation and mapping closure prove the resources are free.
                                 let iso_ok = super::activation::isolate_pool(&pool).is_ok();
                                 let parity_closed = layout.parity_sets.iter().all(|s| {
                                     super::parity::verify_parity_mappings_closed(&pool, s)
@@ -1601,8 +1555,7 @@ impl Store {
                             ledger = parity_trial;
                         }
                         Err(e) => {
-                            // Blocker D: parity-only cap overflow MUST withdraw mounts AND close md/dm mappings;
-                            // retain mapping charges in ledger unless ALL parity mappings are verified closed!
+                            // Withdraw mounts and close md/dm mappings; retain charges unless all parity mappings are verified closed.
                             let mut all_closed = true;
                             for set in &layout.parity_sets {
                                 if super::parity::withdraw_and_close_parity_set(&pool, set).is_err()
@@ -1641,10 +1594,7 @@ impl Store {
                     if h.head.is_none() {
                         continue;
                     }
-                    // Avoid over-quarantine: a pool with an active Stage A or M-B1/M-B3 durable intent job
-                    // (including an unfinished Decide->Done commit) is allowed to reach activation record
-                    // reconciliation and job roll-forward/rollback, BUT MUST retain its prior parity and
-                    // dedicated-home charges while pending so new capacity cannot double-spend (Blocker D / M-B3 #1)!
+                    // Allow pools with an active intent job to reach reconciliation, retaining prior charges while pending.
                     if self.has_active_job(&pool)? {
                         let mut copied = 0usize;
                         for (k, v) in &prev.mappings {
@@ -1718,11 +1668,8 @@ impl Store {
                 }
             }
         }
-        // Blocker D: reconcile abandoned rescue sessions under `/run` at startup, keeping
-        // rescue-session charges EXCLUSIVELY in the live host store (NEVER persisted into
-        // `admission-ledger` where they would survive cleanup or reboot!).
+        // Keep rescue-session charges exclusively under `/run` (never in persistent `admission-ledger`).
         let _ = reconcile_host_rescue_ledger();
-        // Propagate errors restoring unrelated (non-rescue-session) TemporaryRecovery obligations.
         restore_non_session_temporary_obligations(&prev, &quarantined_pools, &mut ledger)?;
         ledger.quarantined_pools = quarantined_pools.clone();
         ledger.parity_quarantined_pools = parity_quarantined_pools.clone();
@@ -1736,9 +1683,7 @@ impl Store {
     }
 }
 
-/// Restore unrelated (non-rescue-session) `TemporaryRecovery` obligations from `prev` into
-/// `ledger`, filtering out volatile rescue-session keys (`{pool}:{home}:rescue:{sess}`) so
-/// dead rescue sessions NEVER survive cleanup or reboot (Blocker D).
+// Restores non-rescue-session `TemporaryRecovery` obligations while filtering out volatile rescue keys.
 pub(crate) fn restore_non_session_temporary_obligations(
     prev: &AdmissionLedger,
     quarantined_pools: &BTreeMap<String, String>,
@@ -1760,61 +1705,58 @@ pub(crate) fn restore_non_session_temporary_obligations(
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_import_keeps_live_rescue_charges_out_of_the_saved_ledger() {
-        let base_dir = format!("/tmp/enz-import-rescue-test-{}", std::process::id());
-        let dm_dir = format!("{base_dir}/mapper");
-        let md_dir = format!("{base_dir}/md");
-        let _ = std::fs::remove_dir_all(&base_dir);
-        std::fs::create_dir_all(&dm_dir).unwrap();
-        std::fs::create_dir_all(&md_dir).unwrap();
+    fn slice(pool: &str, home_id: &str, role: MappingRole, count: usize) -> MappingEntry {
+        MappingEntry {
+            pool: pool.into(),
+            home_id: home_id.into(),
+            role,
+            journal_mib: 8,
+            count,
+        }
+    }
 
-        // 12 steady 8 MiB slices across three 4-wide homes (explicitly set default_journal_mib = 8).
-        let mut ledger = AdmissionLedger {
+    fn ledger8() -> AdmissionLedger {
+        AdmissionLedger {
             default_journal_mib: 8,
             ..Default::default()
-        };
+        }
+    }
+
+    fn tmp_dirs(tag: &str) -> (String, String, String) {
+        let base = format!("/tmp/enz-{tag}-{}", std::process::id());
+        let (dm, md) = (format!("{base}/mapper"), format!("{base}/md"));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&dm).unwrap();
+        std::fs::create_dir_all(&md).unwrap();
+        (base, dm, md)
+    }
+
+    #[test]
+    fn an_import_keeps_live_rescue_charges_out_of_the_saved_ledger() {
+        let (base_dir, dm_dir, md_dir) = tmp_dirs("import-rescue-test");
+        let mut ledger = ledger8();
         for h in ["h1", "h2", "h3"] {
             ledger
                 .admit_slices(
                     format!("p1:{h}:steady"),
-                    MappingEntry {
-                        pool: "p1".into(),
-                        home_id: h.into(),
-                        role: MappingRole::Open,
-                        journal_mib: 8,
-                        count: 4,
-                    },
+                    slice("p1", h, MappingRole::Open, 4),
                 )
                 .unwrap();
         }
-
-        // Two 3-wide live rescue sessions (6 live ezr mappings) under /run.
-        let rk1 = "rescpool:reschm11:rescue:sessaaaa".to_owned();
-        let rk2 = "rescpool:reschm22:rescue:sessbbbb".to_owned();
-        for (rk, hm, sess) in [
-            (&rk1, "reschm11", "sessaaaa"),
-            (&rk2, "reschm22", "sessbbbb"),
-        ] {
+        for (hm, sess) in [("reschm11", "sessaaaa"), ("reschm22", "sessbbbb")] {
+            let rk = format!("rescpool:{hm}:rescue:{sess}");
             reserve_shared_rescue_slices_in(
                 &base_dir,
                 &dm_dir,
                 &md_dir,
                 &ledger,
-                rk.clone(),
-                MappingEntry {
-                    pool: "rescpool".into(),
-                    home_id: hm.into(),
-                    role: MappingRole::TemporaryRecovery,
-                    journal_mib: 8,
-                    count: 3,
-                },
+                rk,
+                slice("rescpool", hm, MappingRole::TemporaryRecovery, 3),
             )
             .unwrap();
             std::fs::write(format!("{dm_dir}/ezr-rescpool-{hm}-{sess}-ir-0"), b"").unwrap();
         }
 
-        // Foreign pool layout with one 4-wide parity set.
         let mk_pm = |n: u8| super::super::records::ParityMember {
             absent: Default::default(),
             member_guid: format!("00000000-0000-0000-0000-00000000000{n}"),
@@ -1858,7 +1800,6 @@ mod tests {
             }],
         };
 
-        // Fits alongside the live rescue charges without saving them.
         let mut small_foreign = foreign.clone();
         small_foreign.parity_sets[0].members.truncate(2);
         let mut small_ledger = ledger.clone();
@@ -1880,7 +1821,6 @@ mod tests {
                 .any(|k| is_rescue_session_key(k))
         );
 
-        // Only durable entries are saved after the rescue has ended, too.
         std::fs::remove_file(format!("{dm_dir}/ezr-rescpool-reschm11-sessaaaa-ir-0")).unwrap();
         std::fs::remove_file(format!("{dm_dir}/ezr-rescpool-reschm22-sessbbbb-ir-0")).unwrap();
         ledger
@@ -1906,7 +1846,6 @@ mod tests {
         std::fs::create_dir_all(&dm_dir).unwrap();
         std::fs::create_dir_all(&md_dir).unwrap();
 
-        // Start with 15 steady slices across four homes + 1 unrelated non-session TemporaryRecovery obligation.
         let mut persistent = AdmissionLedger::default();
         for (h, count) in [("h1", 4), ("h2", 4), ("h3", 4), ("h4", 3)] {
             persistent
@@ -1935,7 +1874,6 @@ mod tests {
             )
             .unwrap();
 
-        // 1. Live rescue reserves 3 slices in /run and creates a live dm mapping.
         let dead_key = "poolaaaa:homebbbb:rescue:sess1111".to_owned();
         reserve_shared_rescue_slices_in(
             &base_dir,
@@ -1955,8 +1893,6 @@ mod tests {
         let live_dm = format!("{dm_dir}/ezr-poolaaaa-homebbbb-sess1111-ir-0");
         std::fs::write(&live_dm, b"").unwrap();
 
-        // Even if a legacy persistent ledger had the rescue-session key imported & saved,
-        // strip_rescue_sessions + restore_non_session_temporary_obligations scrubs it!
         persistent.mappings.insert(
             dead_key.clone(),
             MappingEntry {
@@ -1971,12 +1907,9 @@ mod tests {
         assert!(!persistent.mappings.contains_key(&dead_key));
         assert!(persistent.mappings.contains_key("p9:h9:rebuild-temp"));
 
-        // 2. Simulate reboot: wipe /run rescue ledger and live device directories, then reconstruct TWICE!
         std::fs::remove_file(&live_dm).unwrap();
         let _ = std::fs::remove_file(format!("{base_dir}/rescue-ledger.json"));
         let mut prev = persistent.clone();
-        // Inject stale key into `prev` to verify two reconstruction passes BOTH filter it out
-        // while preserving unrelated `p9:h9:rebuild-temp`.
         prev.mappings.insert(
             dead_key.clone(),
             MappingEntry {
@@ -2011,7 +1944,6 @@ mod tests {
             prev = next;
         }
 
-        // 3. Fresh 3-slice rescue MUST succeed (15 steady + 1 unrelated temp + 3 fresh = 19 <= 20)!
         reserve_shared_rescue_slices_in(
             &base_dir,
             &dm_dir,
@@ -2033,55 +1965,26 @@ mod tests {
     #[test]
     fn rescue_cli_killed_mid_open_retains_charge_until_live_resources_disappear_and_counts_in_steady()
      {
-        let base_dir = format!("/tmp/enz-rescue-ledger-test-{}", std::process::id());
-        let dm_dir = format!("{base_dir}/mapper");
-        let md_dir = format!("{base_dir}/md");
-        let _ = std::fs::remove_dir_all(&base_dir);
-        std::fs::create_dir_all(&dm_dir).unwrap();
-        std::fs::create_dir_all(&md_dir).unwrap();
-
+        let (base_dir, dm_dir, md_dir) = tmp_dirs("rescue-ledger-test");
         let mut base = AdmissionLedger::default();
-        // 15 steady reservations across four homes (leaving 5 total slices under the 20-slice 8 MiB ceiling).
         for (h, count) in [("h1", 4), ("h2", 4), ("h3", 4), ("h4", 3)] {
             base.admit_slices(
                 format!("p1:{h}:steady"),
-                MappingEntry {
-                    pool: "p1".into(),
-                    home_id: h.into(),
-                    role: MappingRole::Open,
-                    journal_mib: 8,
-                    count,
-                },
+                slice("p1", h, MappingRole::Open, count),
             )
             .unwrap();
         }
-
-        // Rescue 1 reserves BEFORE allocation; CLI is killed mid-open leaving live /dev/mapper/ezr-...
         let key1 = "poolaaaa:homebbbb:rescue:sess1111".to_owned();
-        let entry1 = MappingEntry {
-            pool: "poolaaaa".into(),
-            home_id: "homebbbb".into(),
-            role: MappingRole::TemporaryRecovery,
-            journal_mib: 8,
-            count: 3,
-        };
+        let entry1 = slice("poolaaaa", "homebbbb", MappingRole::TemporaryRecovery, 3);
         reserve_shared_rescue_slices_in(&base_dir, &dm_dir, &md_dir, &base, key1.clone(), entry1)
             .unwrap();
         let live_dm = format!("{dm_dir}/ezr-poolaaaa-homebbbb-sess1111-ir-0");
         std::fs::write(&live_dm, b"").unwrap();
 
-        // Reconcile sees the surviving dm mapping -> retains the 3-slice charge!
         let live = reconcile_host_rescue_ledger_in(&base_dir, &dm_dir, &md_dir).unwrap();
         assert!(live.contains_key(&key1));
 
-        // Second 3-slice rescue MUST be refused (15 + 3 + 3 = 21 > 20)!
-        let entry2 = MappingEntry {
-            pool: "poolcccc".into(),
-            home_id: "homedddd".into(),
-            role: MappingRole::TemporaryRecovery,
-            journal_mib: 8,
-            count: 3,
-        };
+        let entry2 = slice("poolcccc", "homedddd", MappingRole::TemporaryRecovery, 3);
         assert!(
             reserve_shared_rescue_slices_in(
                 &base_dir,
@@ -2089,35 +1992,26 @@ mod tests {
                 &md_dir,
                 &base,
                 "poolcccc:homedddd:rescue:sess2222".into(),
-                entry2.clone()
+                entry2.clone(),
             )
             .is_err()
         );
-
-        // Steady admission MUST also count the surviving rescue obligation (15 + 3 + 3 = 21 > 20)!
         let mut steady_check = base.clone();
-        for (k, v) in &live {
-            steady_check.mappings.insert(k.clone(), v.clone());
-        }
+        steady_check.mappings.extend(live);
         assert!(
             steady_check
                 .admit_slices(
                     "poolxxxx:homexxxx:steady".into(),
-                    MappingEntry {
-                        pool: "poolxxxx".into(),
-                        home_id: "homexxxx".into(),
-                        role: MappingRole::Initialising,
-                        journal_mib: 8,
-                        count: 3,
-                    }
+                    slice("poolxxxx", "homexxxx", MappingRole::Initialising, 3),
                 )
                 .is_err()
         );
-
-        // Once surviving kernel mapping disappears, reconcile prunes abandoned session and restores headroom.
         std::fs::remove_file(&live_dm).unwrap();
-        let after = reconcile_host_rescue_ledger_in(&base_dir, &dm_dir, &md_dir).unwrap();
-        assert!(after.is_empty());
+        assert!(
+            reconcile_host_rescue_ledger_in(&base_dir, &dm_dir, &md_dir)
+                .unwrap()
+                .is_empty()
+        );
         reserve_shared_rescue_slices_in(
             &base_dir,
             &dm_dir,
@@ -2132,35 +2026,21 @@ mod tests {
 
     #[test]
     fn quarantined_pool_live_mappings_and_incomplete_accounting_block_new_parity_spending() {
-        let base_dir = format!("/tmp/enz-quar-live-test-{}", std::process::id());
-        let dm_dir = format!("{base_dir}/mapper");
-        let md_dir = format!("{base_dir}/md");
-        let _ = std::fs::remove_dir_all(&base_dir);
-        std::fs::create_dir_all(&dm_dir).unwrap();
-        std::fs::create_dir_all(&md_dir).unwrap();
-
+        let (base_dir, dm_dir, md_dir) = tmp_dirs("quar-live-test");
         let pool = "deadbeef000000000000000000000001";
         assert!(!pool_has_live_parity_mappings_in(pool, &dm_dir, &md_dir));
-        let live_dm = format!("{dm_dir}/ezp-deadbeef-11111111-22222222");
-        std::fs::write(&live_dm, b"").unwrap();
+        std::fs::write(format!("{dm_dir}/ezp-deadbeef-11111111-22222222"), b"").unwrap();
         assert!(pool_has_live_parity_mappings_in(pool, &dm_dir, &md_dir));
 
         let mut ledger = AdmissionLedger {
             accounting_incomplete: true,
             ..Default::default()
         };
-        // Incomplete accounting blocks new steady parity spending while Safe remains unaffected.
         assert!(
             ledger
                 .admit_slices(
                     "p2:h2:steady".into(),
-                    MappingEntry {
-                        pool: "p2".into(),
-                        home_id: "h2".into(),
-                        role: MappingRole::Initialising,
-                        journal_mib: 8,
-                        count: 3,
-                    }
+                    slice("p2", "h2", MappingRole::Initialising, 3),
                 )
                 .is_err()
         );
@@ -2174,10 +2054,7 @@ mod tests {
         assert_eq!(ram_limits(4096), (512, 1024));
         assert_eq!(ram_limits(65536), (960, 16384));
         TEST_MEMORY_MIB.set(8192);
-        let mut ledger = AdmissionLedger {
-            default_journal_mib: 8,
-            ..Default::default()
-        };
+        let mut ledger = ledger8();
         let add = |l: &mut AdmissionLedger, p: &str, h: &str| {
             l.admit_cache(
                 format!("{p}:{h}:cache"),
@@ -2205,78 +2082,39 @@ mod tests {
 
     #[test]
     fn ledger_reserves_recovery_slots_and_enforces_ram_and_home_caps() {
-        let mut ledger = AdmissionLedger {
-            default_journal_mib: 8,
-            ..Default::default()
-        };
-        // At J=8 MiB: max=20, recovery_reserve=4 -> sellable=16.
+        let mut ledger = ledger8();
         assert_eq!(ledger.budget().sellable_slices, 16);
-
-        // Two pools competing for slices: pool A takes 12 (three 4-wide sets), pool B takes 4.
         for i in 0..3 {
             ledger
                 .admit_slices(
                     format!("poolA:set{i}"),
-                    MappingEntry {
-                        pool: "poolA".into(),
-                        home_id: format!("set{i}"),
-                        role: MappingRole::Open,
-                        journal_mib: 8,
-                        count: 4,
-                    },
+                    slice("poolA", &format!("set{i}"), MappingRole::Open, 4),
                 )
                 .unwrap();
         }
-        // Pool B tries to take 4 -> hits 16 slices; projected RAM = (16+4)*13*1.15 = 299 MiB <= 300 MiB!
         ledger
             .admit_slices(
                 "poolB:set0".into(),
-                MappingEntry {
-                    pool: "poolB".into(),
-                    home_id: "set0".into(),
-                    role: MappingRole::Promised,
-                    journal_mib: 8,
-                    count: 4,
-                },
+                slice("poolB", "set0", MappingRole::Promised, 4),
             )
             .unwrap();
         assert_eq!(ledger.budget().slices_available, 0);
-
-        // Another steady slice must be refused so recovery slots stay available.
         assert!(
             ledger
                 .admit_slices(
                     "poolB:set1".into(),
-                    MappingEntry {
-                        pool: "poolB".into(),
-                        home_id: "set1".into(),
-                        role: MappingRole::Promised,
-                        journal_mib: 8,
-                        count: 3,
-                    },
+                    slice("poolB", "set1", MappingRole::Promised, 3)
                 )
                 .is_err()
         );
-
-        // Temporary recovery overlays (4) STILL succeed at saturation!
         ledger
             .admit_slices(
                 "poolA:rec0".into(),
-                MappingEntry {
-                    pool: "poolA".into(),
-                    home_id: "set0".into(),
-                    role: MappingRole::TemporaryRecovery,
-                    journal_mib: 8,
-                    count: 4,
-                },
+                slice("poolA", "set0", MappingRole::TemporaryRecovery, 4),
             )
             .unwrap();
 
-        // Dedicated home cap is enforced independently.
-        let mut homes = AdmissionLedger {
-            default_journal_mib: 8,
-            ..Default::default()
-        };
+        let mut homes = ledger8();
         for i in 0..MAX_DEDICATED_HOMES {
             homes
                 .admit_dedicated_home(DedicatedHomeEntry {
@@ -2298,65 +2136,27 @@ mod tests {
     }
 
     #[test]
-    fn four_mib_journal_allows_up_to_20_sellable_slices_within_300_mib() {
-        let mut ledger = AdmissionLedger {
+    fn recovery_slices_respect_the_memory_budget_and_known_journal_sizes() {
+        let mut small = AdmissionLedger {
             default_journal_mib: 4,
             ..Default::default()
         };
-        assert_eq!(ledger.budget().sellable_slices, 20);
+        assert_eq!(small.budget().sellable_slices, 20);
         for i in 0..5 {
-            ledger
-                .admit_slices(
-                    format!("pool:s{i}"),
-                    MappingEntry {
-                        pool: "pool".into(),
-                        home_id: format!("s{i}"),
-                        role: MappingRole::Open,
-                        journal_mib: 4,
-                        count: 4,
-                    },
-                )
-                .unwrap();
+            let mut entry = slice("pool", &format!("s{i}"), MappingRole::Open, 4);
+            entry.journal_mib = 4;
+            small.admit_slices(format!("pool:s{i}"), entry).unwrap();
         }
-        assert!(ledger.budget().estimated_ram_mib <= HOST_RAM_BUDGET_MIB);
+        assert!(small.budget().estimated_ram_mib <= HOST_RAM_BUDGET_MIB);
+        let mut unknown = slice("pool", "badj", MappingRole::TemporaryRecovery, 1);
+        unknown.journal_mib = 64;
+        assert!(small.admit_slices("pool:badj".into(), unknown).is_err());
 
-        // Unsupported journal size (e.g. 64 MiB) must be rejected, never billed at 8 MiB rate.
-        assert!(
-            ledger
-                .admit_slices(
-                    "pool:badj".into(),
-                    MappingEntry {
-                        pool: "pool".into(),
-                        home_id: "badj".into(),
-                        role: MappingRole::TemporaryRecovery,
-                        journal_mib: 64,
-                        count: 1,
-                    },
-                )
-                .is_err()
-        );
-
-        // TemporaryRecovery must also respect the 300 MiB RAM cap.
-        let mut tight = AdmissionLedger {
-            default_journal_mib: 8,
-            ..Default::default()
-        };
+        let mut tight = ledger8();
         for i in 0..3 {
-            tight
-                .admit_slices(
-                    format!("pool:s{i}"),
-                    MappingEntry {
-                        pool: "pool".into(),
-                        home_id: format!("s{i}"),
-                        role: MappingRole::Open,
-                        journal_mib: 8,
-                        count: 4,
-                    },
-                )
-                .unwrap();
+            let entry = slice("pool", &format!("s{i}"), MappingRole::Open, 4);
+            tight.admit_slices(format!("pool:s{i}"), entry).unwrap();
         }
-        // Adding 10 dedicated homes raises RAM close to the 300 MiB ceiling,
-        // so admitting extra TemporaryRecovery slices beyond the reserve must be refused.
         for i in 0..8 {
             tight
                 .admit_dedicated_home(DedicatedHomeEntry {
@@ -2366,18 +2166,147 @@ mod tests {
                 })
                 .unwrap();
         }
+        let over = slice("pool", "rec", MappingRole::TemporaryRecovery, 8);
+        assert!(tight.admit_slices("pool:rec".into(), over).is_err());
+    }
+
+    #[test]
+    fn degraded_restart_preserves_fast_mirror_charges_and_rejects_inconsistent_coverage() {
+        let mut prev = AdmissionLedger::default();
+        let home = "0123456789abcdef0123456789abcdef".to_owned();
+        let key = format!("p1:{home}:fast-mirror");
+        prev.admit_fast_mirror(
+            key.clone(),
+            FastMirrorCharge {
+                pool: "p1".into(),
+                home_id: home.clone(),
+                integrity_mappings: 2,
+                journal_mib: 8,
+            },
+        )
+        .unwrap();
+        let cov = PoolCoverage {
+            decision_txid: "tx-fm-1".into(),
+            generation: 2,
+            parity: vec![],
+            dedicated_homes: vec![home.clone()],
+            fast_mirrors: vec![home],
+            cache_attachments: vec![],
+        };
+        prev.pool_coverage.insert("p1".into(), cov.clone());
+
+        let mut rebooted = AdmissionLedger::default();
+        rebooted
+            .restore_covered_pool_charges("p1", &prev, &cov)
+            .unwrap();
+        assert_eq!(rebooted.steady_mappings(), 2);
+        assert_eq!(rebooted.dedicated_homes.len(), 1);
+        assert!(rebooted.fast_mirrors.contains_key(&key));
+
+        let mut bad_prev = prev.clone();
+        bad_prev.fast_mirrors.remove(&key);
         assert!(
-            tight
-                .admit_slices(
-                    "pool:rec-over".into(),
-                    MappingEntry {
-                        pool: "pool".into(),
-                        home_id: "rec-over".into(),
-                        role: MappingRole::TemporaryRecovery,
-                        journal_mib: 8,
-                        count: 8,
-                    },
-                )
+            AdmissionLedger::default()
+                .restore_covered_pool_charges("p1", &bad_prev, &cov)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn quarantine_retains_live_fast_mirror_charges_until_verified_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dm, md) = (dir.path().join("mapper"), dir.path().join("md"));
+        std::fs::create_dir_all(&dm).unwrap();
+        std::fs::create_dir_all(&md).unwrap();
+        let (dm_s, md_s) = (dm.to_str().unwrap(), md.to_str().unwrap());
+
+        let pool = "deadbeef1234567890abcdef12345678";
+        let home = "0123456789abcdef0123456789abcdef";
+        let fm_key = format!("{pool}:{home}:fast-mirror");
+        let mut prev = AdmissionLedger::default();
+        prev.admit_fast_mirror(
+            fm_key.clone(),
+            FastMirrorCharge {
+                pool: pool.into(),
+                home_id: home.into(),
+                integrity_mappings: 2,
+                journal_mib: 8,
+            },
+        )
+        .unwrap();
+
+        let live_dm = dm.join("ezfm-deadbeef-01234567-ssd");
+        std::fs::write(&live_dm, b"").unwrap();
+
+        let mut quarantined = AdmissionLedger::default();
+        retain_live_pool_charges_in(pool, true, true, &prev, dm_s, md_s, &mut quarantined);
+        assert!(quarantined.fast_mirrors.contains_key(&fm_key));
+        assert!(quarantined.dedicated_homes.contains_key(home));
+        assert_eq!(quarantined.steady_mappings(), 2);
+        assert!(!quarantined.accounting_incomplete);
+
+        let mut unknown = AdmissionLedger::default();
+        retain_live_pool_charges_in(
+            pool,
+            true,
+            false,
+            &AdmissionLedger::default(),
+            dm_s,
+            md_s,
+            &mut unknown,
+        );
+        assert!(unknown.accounting_incomplete);
+
+        std::fs::remove_file(&live_dm).unwrap();
+        let mut closed = AdmissionLedger::default();
+        retain_live_pool_charges_in(pool, true, true, &prev, dm_s, md_s, &mut closed);
+        assert!(closed.fast_mirrors.is_empty());
+        assert_eq!(closed.steady_mappings(), 0);
+    }
+
+    #[test]
+    fn folders_that_exist_are_admitted_in_any_order() {
+        let entry = |home: &str, count| MappingEntry {
+            pool: "p1".into(),
+            home_id: home.into(),
+            role: MappingRole::Open,
+            journal_mib: 8,
+            count,
+        };
+        let mut ledger = AdmissionLedger {
+            existing: true,
+            ..Default::default()
+        };
+        ledger
+            .admit_slices("p1:h1:steady".into(), entry("h1", 9))
+            .unwrap();
+        ledger
+            .admit_slices("p1:h2:steady".into(), entry("h2", 4))
+            .unwrap();
+        ledger.existing = false;
+        assert!(
+            ledger
+                .admit_slices("p1:h3:steady".into(), entry("h3", 3))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn grown_parity_storage_does_not_count_against_its_own_next_disk() {
+        let mut ledger = ledger8();
+        let mut entry = slice("p1", "h1", MappingRole::Open, 10);
+        ledger.mappings.insert("p1:h1:steady".into(), entry.clone());
+        assert!(ledger.require_room(1, "").is_err());
+        assert!(
+            ledger
+                .require_room_to_change("p1:h1:steady", 11, "")
+                .is_ok()
+        );
+        entry.home_id = "h2".into();
+        ledger.mappings.insert("p1:h2:steady".into(), entry);
+        assert!(
+            ledger
+                .require_room_to_change("p1:h1:steady", 11, "")
                 .is_err()
         );
     }
@@ -2388,7 +2317,6 @@ mod tests {
             default_journal_mib: 8,
             ..Default::default()
         };
-        // Seed 14 steady 8 MiB slices (2x 4-wide + 2x 3-wide = 14 <= 16 sellable).
         for (i, cnt) in [(0, 4), (1, 4), (2, 3), (3, 3)] {
             ledger
                 .admit_slices(
@@ -2416,7 +2344,6 @@ mod tests {
         );
         assert_eq!(ledger.steady_mappings(), 14);
 
-        // Attempt to import a 3-slice parity set (14 + 3 = 17 > 16 sellable) -> MUST be refused!
         let m1 = super::super::tests::member(1);
         let m2 = super::super::tests::member(2);
         let m3 = super::super::tests::member(3);
@@ -2476,154 +2403,9 @@ mod tests {
                 .admit_pool_layout("imported", "tx-imp", 1, &imported)
                 .is_err()
         );
-        // Existing healthy pool accounting must remain untouched.
         assert_eq!(ledger.steady_mappings(), 14);
         assert!(ledger.pool_coverage.contains_key("healthy"));
         assert!(!ledger.pool_coverage.contains_key("imported"));
-    }
-
-    #[test]
-    fn degraded_restart_preserves_fast_mirror_charges_and_rejects_inconsistent_coverage() {
-        let mut prev = AdmissionLedger::default();
-        let home = "0123456789abcdef0123456789abcdef".to_owned();
-        let key = format!("p1:{home}:fast-mirror");
-        prev.admit_fast_mirror(
-            key.clone(),
-            FastMirrorCharge {
-                pool: "p1".into(),
-                home_id: home.clone(),
-                integrity_mappings: 2,
-                journal_mib: 8,
-            },
-        )
-        .unwrap();
-        let cov = PoolCoverage {
-            decision_txid: "tx-fm-1".into(),
-            generation: 2,
-            parity: vec![],
-            dedicated_homes: vec![home.clone()],
-            fast_mirrors: vec![home.clone()],
-            cache_attachments: vec![],
-        };
-        prev.pool_coverage.insert("p1".into(), cov.clone());
-
-        // Degraded restart restores both FastMirror mappings (2) and dedicated home (1).
-        let mut rebooted = AdmissionLedger::default();
-        rebooted
-            .restore_covered_pool_charges("p1", &prev, &cov)
-            .unwrap();
-        assert_eq!(rebooted.steady_mappings(), 2);
-        assert_eq!(rebooted.dedicated_homes.len(), 1);
-        assert!(rebooted.fast_mirrors.contains_key(&key));
-
-        // Inconsistent coverage (FastMirror listed in cov but missing from prev.fast_mirrors) -> refused!
-        let mut bad_prev = prev.clone();
-        bad_prev.fast_mirrors.remove(&key);
-        let mut rebooted_bad = AdmissionLedger::default();
-        assert!(
-            rebooted_bad
-                .restore_covered_pool_charges("p1", &bad_prev, &cov)
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn quarantine_retains_live_fast_mirror_charges_until_verified_closed() {
-        let dir = tempfile::tempdir().unwrap();
-        let dm = dir.path().join("mapper");
-        let md = dir.path().join("md");
-        std::fs::create_dir_all(&dm).unwrap();
-        std::fs::create_dir_all(&md).unwrap();
-
-        let pool = "deadbeef1234567890abcdef12345678";
-        let home = "0123456789abcdef0123456789abcdef";
-        let fm_key = format!("{pool}:{home}:fast-mirror");
-        let mut prev = AdmissionLedger::default();
-        prev.admit_fast_mirror(
-            fm_key.clone(),
-            FastMirrorCharge {
-                pool: pool.into(),
-                home_id: home.into(),
-                integrity_mappings: 2,
-                journal_mib: 8,
-            },
-        )
-        .unwrap();
-
-        // Create a surviving live FastMirror dm-integrity mapper (`ezfm-deadbeef-...`).
-        let live_dm = dm.join("ezfm-deadbeef-01234567-ssd");
-        std::fs::write(&live_dm, b"").unwrap();
-
-        // Even when `iso_ok == true`, surviving `ezfm-` device MUST retain FastMirror & dedicated-home charges!
-        let mut quarantined = AdmissionLedger::default();
-        retain_live_pool_charges_in(
-            pool,
-            true,
-            true,
-            &prev,
-            dm.to_str().unwrap(),
-            md.to_str().unwrap(),
-            &mut quarantined,
-        );
-        assert!(quarantined.fast_mirrors.contains_key(&fm_key));
-        assert!(quarantined.dedicated_homes.contains_key(home));
-        assert_eq!(quarantined.steady_mappings(), 2);
-        assert!(!quarantined.accounting_incomplete);
-
-        // If prior accounting was unavailable while `ezfm-` is still live -> accounting_incomplete blocks new spending!
-        let mut unknown = AdmissionLedger::default();
-        retain_live_pool_charges_in(
-            pool,
-            true,
-            false,
-            &AdmissionLedger::default(),
-            dm.to_str().unwrap(),
-            md.to_str().unwrap(),
-            &mut unknown,
-        );
-        assert!(unknown.accounting_incomplete);
-
-        // Once the live `ezfm-` mapping is actually closed/removed, quarantine releases the charge.
-        std::fs::remove_file(&live_dm).unwrap();
-        let mut closed = AdmissionLedger::default();
-        retain_live_pool_charges_in(
-            pool,
-            true,
-            true,
-            &prev,
-            dm.to_str().unwrap(),
-            md.to_str().unwrap(),
-            &mut closed,
-        );
-        assert!(closed.fast_mirrors.is_empty());
-        assert_eq!(closed.steady_mappings(), 0);
-    }
-
-    #[test]
-    fn folders_that_exist_are_admitted_in_any_order() {
-        let entry = |home: &str, count| MappingEntry {
-            pool: "p1".into(),
-            home_id: home.into(),
-            role: MappingRole::Open,
-            journal_mib: 8,
-            count,
-        };
-        let mut ledger = AdmissionLedger {
-            existing: true,
-            ..Default::default()
-        };
-        ledger
-            .admit_slices("p1:h1:steady".into(), entry("h1", 9))
-            .unwrap();
-        ledger
-            .admit_slices("p1:h2:steady".into(), entry("h2", 4))
-            .unwrap();
-        ledger.existing = false;
-        assert!(
-            ledger
-                .admit_slices("p1:h3:steady".into(), entry("h3", 3))
-                .is_err()
-        );
     }
 
     #[test]
@@ -2655,34 +2437,5 @@ mod tests {
             )
             .unwrap();
         assert_eq!(ledger.effective_recovery_reserve(), 7);
-    }
-
-    #[test]
-    fn grown_parity_storage_does_not_count_against_its_own_next_disk() {
-        let mut ledger = AdmissionLedger {
-            default_journal_mib: 8,
-            ..Default::default()
-        };
-        let mut entry = MappingEntry {
-            pool: "p1".into(),
-            home_id: "h1".into(),
-            role: MappingRole::Open,
-            journal_mib: 8,
-            count: 10,
-        };
-        ledger.mappings.insert("p1:h1:steady".into(), entry.clone());
-        assert!(ledger.require_room(1, "").is_err());
-        assert!(
-            ledger
-                .require_room_to_change("p1:h1:steady", 11, "")
-                .is_ok()
-        );
-        entry.home_id = "h2".into();
-        ledger.mappings.insert("p1:h2:steady".into(), entry);
-        assert!(
-            ledger
-                .require_room_to_change("p1:h1:steady", 11, "")
-                .is_err()
-        );
     }
 }

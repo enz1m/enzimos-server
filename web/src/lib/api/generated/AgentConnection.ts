@@ -9,8 +9,4 @@ name: string,
 /**
  * The administrator it acts for.
  */
-account: string, 
-/**
- * It acts for whoever is asking.
- */
-mine: boolean, access: AgentAccess, expiresAt: number, lastUsed: number | null, lastAddress: string | null, };
+account: string, mine: boolean, access: AgentAccess, expiresAt: number, lastUsed: number | null, lastAddress: string | null, };

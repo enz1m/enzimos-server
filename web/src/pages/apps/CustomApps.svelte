@@ -12,20 +12,17 @@
     homes?: Home[];
     inventory: Inventory;
     task: Task;
-    /** `id` is the app that was saved, if one was. */
     onclose: (id?: string) => void;
   } = $props();
 
   const EXAMPLE = "docker run -d -p 8080:8080 busybox:1.37 httpd -f -p 8080 -h /tmp";
   const DEFAULT_REGISTRIES = ["ghcr.io", "docker.io", "lscr.io"];
-  /** Ports the server uses itself. */
   const RESERVED = [5353, 8443, 8471];
 
   const existing = $derived(task.kind === "add" ? undefined : task.app);
   let draft = $state<Stack>({ version: 1, name: "", pool: "", dataGib: 10, registries: [], services: { app: service("") } });
   let secrets = $state<Record<string, Record<string, string>>>({});
   let how = $state<"paste" | "hand">("paste");
-  /** The pasted text was read and the form shows what it says. */
   let converted = $state(false);
   let raw = $state("");
   let notes = $state<string[]>([]);
@@ -34,13 +31,11 @@
   let newSetting = $state<Record<string, string | undefined>>({});
   let askRegistry = $state(false);
 
-  /** What to correct, by field, and what is about no single field. */
   let problems = $state<Record<string, string>>({});
   let error = $state("");
   let missingFolders = $state<{ service: string; folders: string[] }>();
   let busy = $state(false);
 
-  /** Data of removed apps, and the one this app is to start with. */
   let keptRows = $state.raw<Kept[]>([]);
   let keptId = $state("");
   const keptHere = $derived.by(() => {
@@ -69,7 +64,6 @@
     }
   }
 
-  /** Points the app's folders at the ones that had the same place before. */
   function useKept(id: string) {
     keptId = id;
     if (!kept) return;
@@ -96,7 +90,6 @@
     draft.name = saved?.name ?? "";
     draft.pool = saved?.pool ?? inventory.pools[0] ?? "";
     draft.dataGib = saved?.dataGib ?? 10;
-    // The server doesn't tell the values of settings, so an app with some needs its text again.
     if (task.kind === "replace" && task.root && saved && !Object.values(saved.services).some((s) => Object.keys(s.environment).length)) {
       const copy: Stack = JSON.parse(JSON.stringify(saved, (_, value) => value ?? undefined));
       for (const s of Object.values(copy.services)) s.environment = {};
@@ -165,7 +158,6 @@
     return (where ? where + ": " : "") + t("ui-custom-import-" + code, args);
   }
 
-  /** A name to start with, from the text itself: calibre-web is Calibre-Web. */
   function suggestedName(stack: Stack) {
     const [[key, { image }]] = Object.entries(stack.services);
     const name = ["app", "web", "server"].includes(key) ? image.split("/").pop()!.split(/[:@]/)[0] : key;
@@ -530,7 +522,6 @@
     background: var(--enz-surface);
   }
   .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--enz-space-6); align-items: start; }
-  /* Lines up with the inputs, whatever note stands under a field. */
   .line { display: grid; gap: var(--enz-space-4); align-items: start; }
   .line :global(input), .line :global(select) { width: 100%; min-width: 0; box-sizing: border-box; }
   .folder { grid-template-columns: repeat(4, minmax(0, 1fr)) auto; }

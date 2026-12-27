@@ -384,14 +384,12 @@ struct Apply<'a> {
     record: Record,
     /// The folder being filled and its private working folder.
     stage: Option<(OwnedFd, New)>,
-    /// Where the two earlier versions are.
     kept: [String; 2],
     who: (u32, u32),
 }
 
 impl Drop for Apply<'_> {
     fn drop(&mut self) {
-        // A rename during the copy may have moved the stage with its parent.
         cleanup(
             self.account,
             self.live,
@@ -712,7 +710,6 @@ fn merge(
                 kept.iter().for_each(|path| review.skip(path, true));
                 continue;
             }
-            // One of them is in the way of the others.
             apply.verify()?;
         }
         for e in next {

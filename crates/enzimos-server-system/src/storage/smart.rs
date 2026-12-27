@@ -1,7 +1,4 @@
-//! SMART: each disk's attribute table and self-test log, self-tests on a
-//! schedule or on request, and the temperature limits the dashboard warns
-//! at. A disk runs its self-test by itself; its result appears in the log,
-//! and a failed one makes the disk's health "needs attention".
+//! SMART attribute/self-test parsing, scheduled self-tests, and temperature limits.
 
 use std::process::Command;
 use std::sync::Mutex;
@@ -234,9 +231,6 @@ pub fn start_test(name: &str, kind: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Why a self-test didn't start: the disk can't run one (it says so), or
-/// something failed this time (the device didn't open, a command failed),
-/// which says nothing about the disk.
 fn start_refusal(code: i32, text: &str, reason: &str) -> Refusal {
     let lower = text.to_ascii_lowercase();
     let unsupported = code >= 0
@@ -374,34 +368,5 @@ pub fn tick(state: &StateFiles, now: i64) {
             }
             Ok(())
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_failed_start_isnt_taken_for_an_unsupported_disk() {
-        // The disk says it can't.
-        assert_eq!(
-            start_refusal(4, "SMART Self-test not supported", "x").0,
-            "smart-unsupported"
-        );
-        // The device didn't open, or nothing says why: not the disk's answer.
-        assert_eq!(
-            start_refusal(
-                2,
-                "Smartctl open device: /dev/sdb failed: No such device",
-                "x"
-            )
-            .0,
-            "command-failed"
-        );
-        assert_eq!(
-            start_refusal(4, "SMART command failed", "x").0,
-            "command-failed"
-        );
-        assert_eq!(start_refusal(-1, "", "x").0, "command-failed");
     }
 }

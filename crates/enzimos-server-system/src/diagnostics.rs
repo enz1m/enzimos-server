@@ -1,9 +1,8 @@
-//! The diagnostics bundle: what someone helping with a problem needs, as one
-//! `.tar.gz`, with what identifies the owner taken out. The server's name,
-//! account names, disk serial numbers and WWNs, MAC addresses and IP
-//! addresses are replaced by stable placeholders (`HOST`, `USER-1`,
-//! `SERIAL-2`, `MAC-1`, `IP-3`), so the same thing reads the same across
-//! files. Apps' compose files are left out: they hold apps' passwords.
+//! The diagnostics bundle: what someone helping with a problem needs, as one `.tar.gz`, with what
+//! identifies the owner taken out. The server's name, account names, disk serial numbers and
+//! WWNs, MAC addresses and IP addresses are replaced by stable placeholders (`HOST`, `USER-1`,
+//! `SERIAL-2`, `MAC-1`, `IP-3`), so the same thing reads the same across files. Apps' compose
+//! files are left out: they hold apps' passwords.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -72,7 +71,6 @@ impl Scrubber {
         self.pattern(&out, "IP", is_ipv4, |c| c.is_ascii_digit() || c == '.')
     }
 
-    /// Replaces each token of `token_char`s that `matches` accepts.
     fn pattern(
         &mut self,
         text: &str,
@@ -155,7 +153,6 @@ fn accounts() -> Vec<String> {
         .collect()
 }
 
-/// Every file of the bundle, scrubbed, by name.
 pub fn collect(state: &StateFiles) -> Vec<(String, String)> {
     collect_with_smart_pools(state, None)
 }
@@ -199,15 +196,12 @@ pub fn collect_with_smart_pools(
     let mut files = vec![
         ("README.txt".to_owned(), "enzimOS Server diagnostics. Names, accounts, serial numbers, MAC and IP addresses are replaced by placeholders. Logs hold the messages of enzimOS Server's own services, with passwords, tokens, keys and the paths of web addresses removed; other services appear only as counts of warnings and errors, and the kernel log only with its disk and hardware lines.\n".to_owned()),
         ("versions.txt".into(), [out("uname", &["-a"]), out("pacman", &["-Q"]), std::fs::read_to_string("/etc/os-release").unwrap_or_default()].concat()),
-        // States only: `systemctl status` would add every process's command
-        // line.
+        // States only: `systemctl status` would add every process's command line.
         ("services.txt".into(), [out("systemctl", &["--failed", "--no-pager", "--plain"]), out("systemctl", &["list-units", "--no-pager", "--plain", "--all", "enzimos-server-*", "smb.service", "docker.service", "zfs-*", "nut-*", "NetworkManager.service"])].concat()),
-        // The server's own services and the system services it runs, not
-        // everything else on the machine.
-        // Messages only from the server's own services, whose logging it
-        // controls. Other services' free-form messages can carry anything
-        // (a password in a failed command line), so only how many warnings
-        // and errors each logged is included.
+        // The server's own services and the system services it runs, not everything else on the
+        // machine. Messages only from the server's own services, whose logging it controls. Other
+        // services' free-form messages can carry anything (a password in a failed command line),
+        // so only how many warnings and errors each logged is included.
         ("journal-this-boot.txt".into(), out("journalctl", &["-b", "--no-pager", "-o", "short-iso", "-n", "20000", "-u", "enzimos-server-*"])),
         ("journal-previous-boot.txt".into(), out("journalctl", &["-b", "-1", "--no-pager", "-o", "short-iso", "-n", "5000", "-u", "enzimos-server-*"])),
         ("journal-other-services.txt".into(), OTHER_UNITS.iter().map(|unit| {
@@ -250,7 +244,6 @@ pub fn collect_with_smart_pools(
         .collect()
 }
 
-/// The system services the server runs, counted but not quoted.
 const OTHER_UNITS: [&str; 14] = [
     "smb.service",
     "nmb.service",
@@ -393,9 +386,8 @@ pub(crate) fn names_secret(name: &str) -> bool {
     SECRET_KEYS.iter().any(|key| name.contains(key))
 }
 
-/// Removes secrets a log line may carry: private keys, credentials in URLs,
-/// bearer and basic tokens, `key=value` pairs naming a secret, and long
-/// opaque tokens.
+/// Removes secrets a log line may carry: private keys, credentials in URLs, bearer and basic
+/// tokens, `key=value` pairs naming a secret, and long opaque tokens.
 pub fn redact_secrets(text: &str) -> String {
     let text = &without_controls(text);
     let mut out = String::with_capacity(text.len());
@@ -433,7 +425,6 @@ pub(crate) fn without_controls(text: &str) -> String {
         } else if c.is_control() && c != '\n' && c != '\t' {
             left_out = true;
         } else {
-            // Two words stay two words.
             if left_out && c.is_alphanumeric() && out.ends_with(char::is_alphanumeric) {
                 out.push(' ');
             }
@@ -459,7 +450,6 @@ fn closing_quote(value: &str, quote: char, escapes: usize) -> usize {
 
 fn redact_line(line: &str) -> String {
     let mut s = line.to_owned();
-    // scheme://user:password@host
     let mut from = 0;
     while let Some(at) = s[from..].find("://").map(|i| i + from + 3) {
         let end = s[at..]
@@ -480,7 +470,6 @@ fn redact_line(line: &str) -> String {
         }
         from = at.min(s.len());
     }
-    // Bearer / Basic tokens.
     for scheme in ["Bearer ", "bearer ", "Basic ", "basic ", "Token ", "token "] {
         let mut from = 0;
         while let Some(i) = s[from..].find(scheme).map(|i| i + from + scheme.len()) {
@@ -494,7 +483,6 @@ fn redact_line(line: &str) -> String {
             }
         }
     }
-    // key=value, key: value, "key": "value" (including camelCase like privateKey=)
     let lower = s.to_ascii_lowercase();
     let orig_bytes = s.as_bytes();
     let mut spans: Vec<(usize, usize)> = Vec::new();
@@ -587,8 +575,7 @@ fn redact_line(line: &str) -> String {
             s.replace_range(a..b, "[REDACTED]");
         }
     }
-    // Long opaque tokens: base64-like runs with upper and lower case letters
-    // and digits.
+    // Long opaque tokens: base64-like runs with upper and lower case letters and digits.
     let mut result = String::with_capacity(s.len());
     let mut run = String::new();
     let token_char =
@@ -825,14 +812,9 @@ Dec 18 10:00 zfs[4]: pool tank guid 1234567890123456789 ONLINE sha256:0f1e2d3c4b
         ] {
             assert!(!clean.contains(secret), "{secret} survived:\n{clean}");
         }
-        assert!(
-            clean.contains("[PRIVATE KEY]")
-                && clean.contains("https://[CREDENTIALS]@mirror.example")
-        );
+        assert!(clean.contains("[PRIVATE KEY]") && clean.contains("https://[CREDENTIALS]@mirror.example"));
         assert_eq!(clean.matches("\"next\":\"stays\"").count(), 2, "{clean}");
-        // The host of a URL stays, to tell which service it was.
         assert!(clean.contains("https://hooks.example/[PATH]"), "{clean}");
-        // What helps stays: pool state, numeric GUIDs, image digests.
         assert!(clean.contains("pool tank guid 1234567890123456789 ONLINE"));
         assert!(clean.contains("sha256:0f1e2d3c4b5a6978"), "{clean}");
     }
@@ -859,18 +841,12 @@ Dec 18 10:00 zfs[4]: pool tank guid 1234567890123456789 ONLINE sha256:0f1e2d3c4b
                 "wg0\npeer 10.20.30.40 api_key=SecretApiKey42 privateKey=WgPrivKey88 presharedKey=WgPsk77 password=\"my secret=123 ümlaut\" serial S3R1AL999\n".to_owned(),
             ),
         ];
-        let scrubbed: Vec<(String, String)> = raw_files
-            .into_iter()
-            .map(|(n, t)| (n, scrubber.scrub(&t)))
-            .collect();
+        let scrubbed: Vec<(String, String)> = raw_files.into_iter().map(|(n, t)| (n, scrubber.scrub(&t))).collect();
         let archive = build_archive(&scrubbed, tmp.path()).unwrap();
         let archive_path = tmp.path().join("bundle.tar.gz");
         std::fs::write(&archive_path, &archive).unwrap();
 
-        let extracted = Command::new("tar")
-            .args(["-xOzf", &archive_path.to_string_lossy()])
-            .output()
-            .unwrap();
+        let extracted = Command::new("tar").args(["-xOzf", &archive_path.to_string_lossy()]).output().unwrap();
         assert!(extracted.status.success());
         let text = String::from_utf8_lossy(&extracted.stdout);
         for forbidden in [
@@ -887,10 +863,7 @@ Dec 18 10:00 zfs[4]: pool tank guid 1234567890123456789 ONLINE sha256:0f1e2d3c4b
             "S3R1AL999",
             "10.20.30.40",
         ] {
-            assert!(
-                !text.contains(forbidden),
-                "forbidden string {forbidden} survived in diagnostics archive:\n{text}"
-            );
+            assert!(!text.contains(forbidden), "forbidden string {forbidden} survived in diagnostics archive:\n{text}");
         }
         assert!(text.contains("[PRIVATE KEY]"));
         assert!(text.contains("[REDACTED]"));

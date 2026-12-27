@@ -28,7 +28,6 @@
     validation: AdvancedValidation;
     createShares?: string[];
     allowCreateShares?: boolean;
-    /** Looks for a newer image of the tag the app has. */
     oncheckimage?: () => void;
   } = $props();
 
@@ -719,7 +718,6 @@
   .field-err { margin: 0; color: var(--enz-error); font-size: var(--enz-text-label); }
   .panel-actions { display: flex; justify-content: flex-start; }
 
-  /* By the room it gets: the install dialog is narrower than the app's page. */
   @container (max-width: 560px) {
     .aligned-grid { grid-template-columns: 1fr; gap: var(--enz-space-2); }
     .field-control { margin-bottom: var(--enz-space-3); }

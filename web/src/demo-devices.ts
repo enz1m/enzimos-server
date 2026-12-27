@@ -1,4 +1,3 @@
-// Sample paired computers for design review pages.
 import type { DeviceList } from "./lib/api/generated/DeviceList";
 import type { PendingPairing } from "./lib/api/generated/PendingPairing";
 

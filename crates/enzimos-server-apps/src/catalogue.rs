@@ -1,11 +1,6 @@
-//! The catalogue: `catalogue.json` lists every app with the digest and size
-//! of its template, logo and screenshots. TUF signs `catalogue.json`; the
-//! digests in it cover the rest, so a verified catalogue stays usable after
-//! its signatures expire.
-//!
-//! Servers read catalogues published long after them. `sequence`, `apps` and
-//! each app's `id` and `name` therefore never change meaning, and an app this
-//! server can't read affects only itself ([`Catalogue::read`]).
+//! The catalogue: `catalogue.json` lists every app with the digest and size of its template, logo
+//! and screenshots. TUF signs `catalogue.json`; the digests in it cover the rest, so a verified
+//! catalogue stays usable after its signatures expire.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,9 +11,8 @@ use crate::{parse, policy};
 
 /// The catalogue's TUF target name.
 pub const CATALOGUE_TARGET: &str = "catalogue.json";
-/// The newest template format this server understands. A new template key,
-/// value, permission, capability or wider limit raises it, and templates that
-/// use it name it in `format`.
+/// The newest template format this server understands. A new template key, value, permission,
+/// capability or wider limit raises it, and templates that use it name it in `format`.
 pub const FORMAT: u32 = 1;
 /// Upper bounds, so a hostile mirror cannot make the server read much.
 pub const MAX_CATALOGUE_BYTES: u64 = 8 * 1024 * 1024;
@@ -93,7 +87,6 @@ pub struct Catalogue {
     pub sequence: u64,
     pub apps: Vec<Entry>,
     pub newer: Vec<Newer>,
-    /// Apps whose template is missing or damaged.
     pub unavailable: Vec<String>,
 }
 

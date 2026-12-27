@@ -30,7 +30,6 @@
   let busy = $state(false);
   let opened = $state(false);
   let error = $state("");
-  /** Goes away with the next good answer. */
   let refreshError = $state("");
   let message = $state("");
   const available = $derived(disks.flatMap(({disk, role, identityShared, byId}) =>

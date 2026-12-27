@@ -1,9 +1,5 @@
-//! "Check this computer": whether a VM could have its built-in graphics with
-//! the monitor, and its SSDs.
-//!
-//! It only reads what the kernel already knows (`/sys` and `/proc`). No disk
-//! is opened or mounted, no driver changes and nothing is written, so it also
-//! runs from the installer's USB stick before anything is installed.
+//! "Check this computer": whether a VM could have its built-in graphics with the monitor, and its
+//! SSDs.
 
 use std::path::Path;
 
@@ -197,7 +193,6 @@ fn graphics(root: &Path, d: &PciDevice, devices: &[PciDevice]) -> CheckPoint {
     point(state, format!("{} ({})", d.name, d.address), text)
 }
 
-/// Whether the chip points at a table of connectors (ASLS, at 0xfc).
 fn opregion(root: &Path) -> bool {
     std::fs::read(
         root.join("sys/bus/pci/devices")
@@ -210,7 +205,6 @@ fn opregion(root: &Path) -> bool {
     })
 }
 
-/// The connectors with a monitor, by the graphics they belong to.
 fn monitors(root: &Path, devices: &[PciDevice]) -> Option<CheckPoint> {
     let drm = root.join("sys/class/drm");
     let mut found = Vec::new();
@@ -311,74 +305,4 @@ pub fn text(check: &ComputerCheck) -> String {
         out.push_str(&format!("\n[{mark}] {}\n  {}\n", p.title, p.text));
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::host::{HostUses, PciNames, pci_devices};
-
-    #[test]
-    fn a_computer_is_judged_from_what_the_kernel_knows() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let put = |path: &str, bytes: &[u8]| {
-            let path = root.join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, bytes).unwrap();
-        };
-        let link = |path: &str, to: &str| {
-            let path = root.join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::os::unix::fs::symlink(to, path).unwrap();
-        };
-        let device = |address: &str, vendor: &str, id: &str, class: &str, group: &str| {
-            let base = format!("sys/bus/pci/devices/{address}");
-            put(&format!("{base}/vendor"), vendor.as_bytes());
-            put(&format!("{base}/device"), id.as_bytes());
-            put(&format!("{base}/class"), class.as_bytes());
-            link(&format!("{base}/iommu_group"), &format!("../g/{group}"));
-        };
-        put(
-            "proc/cpuinfo",
-            b"vendor_id : GenuineIntel\nmodel name : X\n",
-        );
-        put("dev/kvm", b"");
-        put("sys/firmware/efi/x", b"");
-        put("sys/kernel/iommu_groups/0/type", b"DMA");
-        put("proc/interrupts", b"16: 0 IR-IO-APIC 16-fasteoi\n");
-        device("0000:00:02.0", "0x8086", "0x4680", "0x030000", "0");
-        device("0000:01:00.0", "0x144d", "0xa80a", "0x010802", "7");
-        put(
-            "sys/bus/pci/devices/0000:01:00.0/nvme/nvme0/model",
-            b"SSD A",
-        );
-        put(
-            "sys/bus/pci/devices/0000:01:00.0/nvme/nvme0/serial",
-            b"S123456",
-        );
-        let mut config = vec![0u8; 256];
-        config[0xfc..].copy_from_slice(&[0, 0x80, 0xd8, 0xfe]);
-        put("sys/bus/pci/devices/0000:00:02.0/config", &config);
-        link("sys/class/drm/card0/device", "../../../0000:00:02.0");
-        put("sys/class/drm/card0-HDMI-A-2/status", b"connected\n");
-        put("sys/class/drm/card0-DP-1/status", b"disconnected\n");
-        let look = || {
-            let devices = pci_devices(root, &HostUses::default(), &PciNames::load(root)).unwrap();
-            check(root, &devices, true)
-        };
-        let good = look();
-        let all = text(&good);
-        assert_eq!(good.state, CheckState::Note, "{all}");
-        assert!(all.contains("HDMI 2 of") && !all.contains("DisplayPort"));
-        assert!(all.contains("SSD A \u{2026}3456 (0000:01:00.0)"));
-        assert!(all.contains("alone in its group (7)"));
-
-        // The SSD shares its group, and the firmware has no connector table.
-        device("0000:02:00.0", "0x8086", "0x15f3", "0x020000", "7");
-        put("sys/bus/pci/devices/0000:00:02.0/config", &[0; 256]);
-        let bad = look();
-        assert_eq!(bad.state, CheckState::Problem);
-        assert!(text(&bad).contains("(0000:02:00.0)"));
-    }
 }

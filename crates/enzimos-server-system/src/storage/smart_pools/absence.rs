@@ -27,13 +27,10 @@ fn newest_key(pool: &str, fm: &super::ssd_tier::FastMirrorRecord) -> (String, St
     (pool.to_owned(), format!("newest-{}", fm.home_id))
 }
 
-/// The mirror and its newest side, once somebody agreed to give up the files on
-/// the other one.
 fn copy_path(pool: &str) -> String {
     format!("pools/{pool}/fast-mirror-copy")
 }
 
-/// Why the pool does not go on by itself without a missing disk.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum Waits {
@@ -61,13 +58,10 @@ const START: Duration = Duration::from_secs(180);
 
 #[derive(Default)]
 struct Loss {
-    /// All disks were there since this process started.
     complete: bool,
     since: Option<(Instant, BTreeSet<String>)>,
     told: bool,
-    /// Lost disks that are attached again.
     back: BTreeSet<String>,
-    /// This process has compared a disk that came back.
     compared: bool,
 }
 
@@ -136,7 +130,6 @@ pub(super) fn attached(m: &Member) -> bool {
         && !gone(format!("/dev/disk/by-partuuid/{}", m.records_guid))
 }
 
-/// Members of the loss nobody has settled yet.
 pub(super) fn incident(j: &Journal, pool: &str) -> Result<BTreeSet<String>> {
     if activation::outstanding(j, pool)?.is_none() {
         return Ok(BTreeSet::new());
@@ -145,8 +138,6 @@ pub(super) fn incident(j: &Journal, pool: &str) -> Result<BTreeSet<String>> {
     Ok(members.into_iter().collect())
 }
 
-/// Whether the cache of this home lost an SSD and every save is still there
-/// without it.
 pub(super) fn only_cache_lost(j: &Journal, pool: &str, home_id: &str) -> Result<bool> {
     let Some(layout) = known_layout(j, pool)? else {
         return Ok(false);
@@ -173,7 +164,6 @@ pub(super) fn only_cache_lost(j: &Journal, pool: &str, home_id: &str) -> Result<
     }
 }
 
-/// Whether disks went missing or came back since the last call.
 pub(super) fn changed(j: &Journal, pool: &str) -> Result<bool> {
     static SEEN: std::sync::Mutex<BTreeMap<String, BTreeSet<(String, bool)>>> =
         std::sync::Mutex::new(BTreeMap::new());
@@ -210,8 +200,7 @@ struct Stopped {
     unreadable: bool,
 }
 
-/// A disk that is being unplugged can fail a moment before the kernel removes it.
-/// Only one that is still connected after this time stopped working.
+/// Allow time for the kernel to report an unplug before treating an I/O error as disk failure.
 pub(super) const UNPLUGGING: Duration = Duration::from_secs(3);
 
 /// Disks that md dropped while they were connected. A new start knows nothing
@@ -241,7 +230,6 @@ pub(super) fn note_stopped(j: &Journal, pool: &str, disks: &BTreeSet<String>) ->
     Ok(())
 }
 
-/// Whether this disk was noted as stopped since the server was started.
 pub(super) fn noted(pool: &str, disk: &str) -> bool {
     stopped_now().contains_key(&(pool.to_owned(), disk.to_owned()))
 }
@@ -377,7 +365,6 @@ fn next_path(pool: &str) -> String {
     format!("pools/{pool}/next-to-leave")
 }
 
-/// The same for the page. Nothing if no disk has to stay in.
 pub(super) fn held_names(j: &Journal, pool: &str, layout: &Layout) -> Option<serde_json::Value> {
     let mut held = held(pool);
     let mut waiting = BTreeSet::new();
@@ -430,7 +417,6 @@ pub(super) fn held_names(j: &Journal, pool: &str, layout: &Layout) -> Option<ser
     })
 }
 
-/// What another home says about losing a disk that is connected.
 #[derive(PartialEq, Eq)]
 enum Without {
     Fine,
@@ -458,8 +444,6 @@ fn hosts_workloads(pool: &str, area: &str) -> bool {
     writers::cohort::Cohort::lookup_home(pool, area).is_some_and(|c| c.hosts_workloads())
 }
 
-/// What every other home says about losing `members`, which are behind in
-/// `area`, besides those that are `out` already.
 fn ask<'a>(
     j: &Journal,
     pool: &str,
@@ -687,8 +671,6 @@ fn seal(
     true
 }
 
-/// Whether a home keeps all of its files, in their newest version, without the
-/// members that are `gone`. `area` is the set that found some of them behind.
 fn without(
     j: &Journal,
     pool: &str,
@@ -766,7 +748,6 @@ fn isolate_home(pool: &str, layout: &Layout, area: &str) -> Result<()> {
     withdrawn
 }
 
-/// The current layout without asking the disks.
 pub(super) fn known_layout(j: &Journal, pool: &str) -> Result<Option<Layout>> {
     let head: Option<super::store::Decision> = j.single(&super::store::head(pool))?;
     Ok(head.and_then(|h| layout_of(j, pool, &h)))
@@ -1258,8 +1239,6 @@ impl Store {
             && parity::reshape::pending_job(&self.journal, pool)?.is_none())
     }
 
-    /// Whether the pool opens only once a person does something: no disk is
-    /// attached, or its key is needed.
     pub(super) fn waits_for_owner(&self, pool: &str) -> Result<bool> {
         let head: Option<super::store::Decision> =
             self.journal.single(&super::store::head(pool))?;
@@ -1288,7 +1267,6 @@ impl Store {
         })
     }
 
-    /// Whether a member is gone that was still there at the last call.
     pub(super) fn member_left(&self, pool: &str) -> Result<bool> {
         static GONE: Mutex<BTreeMap<String, BTreeSet<String>>> = Mutex::new(BTreeMap::new());
         let gone = self.members_gone(pool)?;
@@ -1437,8 +1415,6 @@ impl Store {
             .any(|ca| super::ssd_tier::has_to_go(pool, ca, layout, &self.journal))
     }
 
-    /// Whether every home is open, those of a missing disk read-only as far as
-    /// they can be.
     pub(super) fn all_served(&self, pool: &str, layout: &Layout) -> Result<bool> {
         if self.cache_has_to_go(pool, layout) {
             return Ok(false);
@@ -1716,8 +1692,6 @@ impl Store {
         Ok(newer)
     }
 
-    /// Folders that would be left with a copy that may be older. Only a person
-    /// can decide to use that one.
     fn older_folders(
         &self,
         pool: &str,
@@ -1743,7 +1717,6 @@ impl Store {
         Ok(folder_names(layout, |area| areas.contains(area)))
     }
 
-    /// Stop everything that uses one home, so that it can be taken apart.
     pub(super) fn withdraw_home(&mut self, pool: &str, layout: &Layout, area: &str) -> Result<()> {
         if let Some(c) = writers::cohort::Cohort::lookup_home(pool, area) {
             require(c.close_admission()?, "writer still executing")?;
@@ -1755,7 +1728,6 @@ impl Store {
         readiness::detach_area_folders(layout, area)
     }
 
-    /// The members this pool would go on without, and what keeps it from that.
     pub(super) fn waiting(&self, pool: &str) -> Result<Option<Waits>> {
         let Some((_, layout)) = self.without_missing(pool)? else {
             return Ok(None);
@@ -1884,7 +1856,6 @@ impl Store {
         self.journal.replace(&unreliable_path(pool), &all)
     }
 
-    /// Disks this pool has given up because they kept disconnecting.
     pub(super) fn unreliable(&self, pool: &str) -> Result<BTreeSet<String>> {
         let path = unreliable_path(pool);
         if self.journal.exists(&path)? {
@@ -2104,8 +2075,6 @@ impl Store {
             && !writers::failed(&(pool.to_owned(), "returned".to_owned())))
     }
 
-    /// Homes whose disks all came back different, while nothing says which of
-    /// them are current. For a Fast mirror that can be on record.
     fn undecided(
         &self,
         pool: &str,
@@ -2213,8 +2182,6 @@ impl Store {
         Ok(found)
     }
 
-    /// The layout with those Fast mirrors out of date that have their newest
-    /// files on one of these disks.
     fn left_with(&self, pool: &str, layout: &Layout, lost: &BTreeSet<String>) -> Result<Layout> {
         let mut left = layout.clone();
         let mirrors = &layout.fast_mirrors;
@@ -2628,8 +2595,6 @@ impl Store {
                 == Some((fm.md_uuid.clone(), from.to_owned())))
     }
 
-    /// Copies the newest files of such mirrors to the side that stays. Returns
-    /// whether one is done.
     fn move_newest(
         &mut self,
         pool: &str,
@@ -2850,7 +2815,6 @@ impl Store {
         Ok(same)
     }
 
-    /// Why a home with a missing disk is not used normally.
     pub(super) fn returned_to(&self, pool: &str, layout: &Layout, area: &str) -> Option<Returned> {
         self.returned(pool).ok()?.into_iter().find_map(|(g, why)| {
             (layout.local.missing.contains(&g) && layout.home_uses(area, |m| m == g)).then_some(why)

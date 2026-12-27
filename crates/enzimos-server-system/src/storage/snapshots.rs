@@ -1,12 +1,4 @@
-//! Scheduled snapshots with retention, and manual ones.
-//!
-//! Automatic snapshots are named `auto-<kind>-<UTC time>`, so names stay
-//! unique across daylight-saving changes; the schedule only ever removes
-//! snapshots with that prefix, so manual snapshots and the ones taken before
-//! an adoption are never pruned. Periods follow the server's time zone: local
-//! hours, days, ISO weeks (from Monday) and calendar months. A day of 23 or 25
-//! hours still gets exactly one daily snapshot, and a repeated hour in autumn
-//! counts as its own hour.
+//! Scheduled and manual snapshots; pruning touches only `auto-<kind>-<UTC>` names, using local timezone boundaries.
 
 mod lifecycle;
 
@@ -144,8 +136,6 @@ pub struct TickPlan {
     pub destroy: Vec<String>,
 }
 
-/// Decides which automatic snapshots to take and remove at `now`, given the
-/// names of the dataset's snapshots. Pure, so it can be tested across time.
 pub fn plan_tick(
     now: i64,
     tz: &TimeZone,
@@ -457,8 +447,6 @@ fn array_refusal() -> Refusal {
     )
 }
 
-/// Runs the schedule once for every dataset with a policy. Returns what it
-/// did, per dataset.
 pub fn tick(state: &StateFiles, now: i64) -> Value {
     let durable = state.durable();
     let tz = crate::timezone::current();
@@ -785,8 +773,6 @@ mod tests {
     const HOUR: i64 = 3600;
     const DAY: i64 = 86_400;
 
-    /// Runs the schedule every 15 minutes for `span` seconds from `T`,
-    /// applying each plan, and returns the surviving snapshots.
     fn simulate(policy: SnapshotPolicy, span: i64, mut existing: Vec<String>) -> Vec<String> {
         let mut now = T;
         while now <= T + span {
@@ -847,10 +833,8 @@ mod tests {
         };
         let first = plan_tick(T, &TimeZone::UTC, &policy, &[]);
         assert_eq!(first.create, ["auto-daily-20261215T223000Z"]);
-        // Later the same day: nothing new.
         let again = plan_tick(T + HOUR, &TimeZone::UTC, &policy, &first.create);
         assert_eq!(again, TickPlan::default());
-        // Daily turned off: its snapshots go, hourly ones are not affected.
         let existing = vec![
             "auto-daily-20261215T223000Z".to_owned(),
             "auto-hourly-20261215T223000Z".to_owned(),

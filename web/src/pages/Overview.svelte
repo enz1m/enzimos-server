@@ -86,7 +86,6 @@
     loadUpdates?: () => Promise<UpdateStatus>;
     loadCloudStatus?: () => Promise<CloudStatus>;
     loadActivity?: () => Promise<ActivityEntry[]>;
-    /** Optional map of app id -> available update version string. */
     appUpdates?: Record<string, string>;
     /** Optional prebuilt activity items (used in demo mode). */
     activityOverride?: OverviewActivityItem[];
@@ -108,7 +107,6 @@
   let usageMap = $state<Record<string, { cpu: number; mem: number }>>({});
   let smartBusy = $state(false);
   let answer = $state<Answer>("fresh");
-  /** The same for ZFS and Btrfs pools, which are asked about separately. */
   let storageAnswer = $state<Answer>("fresh");
   const poolsAnswer = $derived(answer === "fresh" ? storageAnswer : answer);
   let smartPools = $state<SmartPool[] | null>(null);
@@ -130,7 +128,6 @@
     try {
       localStorage.setItem(NEXT_STEPS_KEY, "1");
     } catch {
-      // Ignore storage quota or private browsing errors.
     }
   }
   const nextSteps = $derived(
@@ -222,7 +219,6 @@
   const storageAnswered = poolAnswers();
   let askingStorage = false;
   let nextStorageAsk = 0;
-  /** The last known pools stay until the next answer. */
   async function refreshStorage() {
     if (askingStorage) return;
     askingStorage = true;
@@ -283,7 +279,6 @@
       try {
         const data = status(await patiently(api.smartPools, () => (answer = answered(undefined, true))));
         if (!data.busy && (answer !== "fresh" || Date.now() >= nextStorageAsk)) {
-          // What was known before the wait may no longer be true.
           if (answer !== "fresh") storageAnswer = answer;
           void refreshStorage();
         }
@@ -296,7 +291,6 @@
     };
     const stopPools = watchSmartPools(load, (data) => {
       smartBusy = Boolean(data?.activity);
-      // The last known pools stay until the next answer.
       if (!data && answer !== "failed") return;
       if (!smartBusy || data?.pools.length) smartPools = data?.pools.filter((p) => p.recordState !== "destroyed" || p.job) ?? null;
     });
@@ -337,7 +331,6 @@
     if (admin) void fetchHistory(w);
   });
 
-  // Live metrics derived from SSE `stats`.
   const memoryUsed = $derived(stats ? stats.memoryTotalBytes - stats.memoryAvailableBytes : 0);
   const network = $derived(
     (stats?.network ?? []).reduce(
@@ -347,13 +340,11 @@
   );
   const primaryNic = $derived(stats?.network?.[0]?.name ?? "");
 
-  // Storage totals across unlocked pools.
   const unlockedPools = $derived((storage?.pools ?? []).filter((p) => p.health !== "locked" && !p.locked));
   const smartUsed = $derived(smartUsage(smartPools ?? []));
   const storageUsed = $derived(unlockedPools.reduce((sum, p) => sum + p.usedBytes, smartUsed ?? 0));
   const storageSize = $derived(unlockedPools.reduce((sum, p) => sum + p.sizeBytes, 0));
 
-  // Chart series & SVG paths.
   const showGpuTab = $derived(admin && hasGpuTelemetry(historySamples));
   const chart = $derived(
     extractChartSeries(tab, historySamples, cpuHistory, networkHistory, stats?.memoryTotalBytes ?? 1),
@@ -369,8 +360,6 @@
   const fanSensor = $derived(prioritySensor(sensors, "fan"));
   const powerSensor = $derived(prioritySensor(sensors, "power"));
 
-
-  // Disk health & peak temperature.
   const peakDiskTemp = $derived(
     (disks ?? []).reduce((m, d) => (d.temperatureCelsius != null && d.temperatureCelsius > m ? d.temperatureCelsius : m), 0),
   );
@@ -417,13 +406,13 @@
     return "";
   }
 
-  // Active Workloads: apps + non-template VMs (Concept 4).
+  // Active Workloads: apps + non-template VMs.
   const vmList = $derived((vmsOverview?.vms ?? []).filter((v) => !v.template));
   const vmJobs = $derived(
     Object.fromEntries((vmsOverview?.jobs ?? []).filter((j) => j.state === "running").map((j) => [j.vm, j])),
   );
 
-  // Backups & Activity items (Concept 1).
+  // Backups & Activity items.
   const activityItems = $derived.by<OverviewActivityItem[]>(() => {
     if (activityOverride) return activityOverride;
     const list: OverviewActivityItem[] = [];
@@ -491,7 +480,6 @@
     return list;
   });
 
-  // App start/stop/restart reviewed via ChangeDialog.
   let controlled = $state<RunningApp | null>(null);
   let controlAction = $state("start");
   let controlOpen = $state(false);
@@ -524,7 +512,6 @@
 {/snippet}
 
 <div class="dashboard">
-  <!-- Top Bar (Concept 4) -->
   <header class="dash-head">
     <div class="head-id">
       <h1>{stats?.hostname ?? t("overview-title")}</h1>
@@ -562,7 +549,6 @@
     </Section>
   {/if}
 
-  <!-- Row 1: Hardware Monitor (Concept 4: 8-col chart + 4-col Drive Bays & Thermals) -->
   <div class="hw-grid" class:single={!admin}>
     <section class="card chart-card">
       <div class="chart-head">
@@ -634,7 +620,6 @@
             </linearGradient>
           </defs>
 
-          <!-- Subtle horizontal hairlines -->
           <line x1="0" y1="36" x2={CHART_W} y2="36" class="grid-line" />
           <line x1="0" y1="74" x2={CHART_W} y2="74" class="grid-line" />
           <line x1="0" y1="112" x2={CHART_W} y2="112" class="grid-line" />
@@ -650,7 +635,6 @@
         </svg>
       </div>
 
-      <!-- 4-metric KPI strip -->
       <div class="kpi-strip" class:cols-3={!admin}>
         <div class="kpi">
           <span class="kpi-label">
@@ -750,11 +734,9 @@
     {/if}
   </div>
 
-  <!-- Row 2: Storage Pools + Backups & Activity (Concept 1) | Active Workloads (Concept 4) -->
   <div class="work-grid" class:single={!admin}>
     {#if admin}
       <div class="left-stack">
-        <!-- Storage Pools (Concept 1) -->
         <section class="card pools-card">
           <div class="card-head">
             <h2>{t("overview-pools")}</h2>
@@ -872,7 +854,6 @@
           {/if}
         </section>
 
-        <!-- Backups & Activity (Concept 1) -->
         <section class="card activity-card">
           <div class="card-head">
             <h2>{t("overview-backups-activity")}</h2>
@@ -913,7 +894,7 @@
       </div>
     {/if}
 
-    <!-- Active Workloads: Unified Apps & VMs (Concept 4) -->
+    <!-- Active Workloads: Unified Apps & VMs -->
     <section class="card workloads-card">
       <div class="card-head">
         <h2>{t("overview-workloads-title")}</h2>
@@ -1032,7 +1013,6 @@
     width: 100%;
   }
 
-  /* Header */
   .dash-head {
     display: flex;
     align-items: center;
@@ -1064,7 +1044,6 @@
     font-weight: var(--enz-weight-semibold);
   }
 
-  /* Shared bento card */
   .card {
     background: var(--enz-surface);
     border: var(--enz-stroke-hairline) solid var(--enz-border);
@@ -1109,7 +1088,6 @@
     background: var(--enz-overlay-hover);
   }
 
-  /* Row 1: Hardware Monitor Bento */
   .hw-grid {
     display: grid;
     grid-template-columns: minmax(0, 1.85fr) minmax(300px, 1fr);
@@ -1218,7 +1196,6 @@
   .tone-warning { color: var(--enz-tone-warning-fg); }
   .muted { color: var(--enz-text-muted); }
 
-  /* Disks & temperatures */
   .thermal-rows {
     display: flex;
     flex-direction: column;
@@ -1241,7 +1218,6 @@
     text-align: right;
   }
 
-  /* Row 2: Pools + Activity | Workloads */
   .work-grid {
     display: grid;
     grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr);
@@ -1258,7 +1234,6 @@
     min-width: 0;
   }
 
-  /* Storage Pools (Concept 1) */
   .pool-list {
     display: flex;
     flex-direction: column;
@@ -1354,7 +1329,6 @@
     white-space: nowrap;
   }
 
-  /* Backups & Activity (Concept 1) */
   .activity-list {
     display: flex;
     flex-direction: column;
@@ -1418,7 +1392,6 @@
     color: var(--enz-text-muted);
   }
 
-  /* Active Workloads (Concept 4) */
   .workload-list {
     display: flex;
     flex-direction: column;
@@ -1506,7 +1479,6 @@
     font-size: var(--enz-text-body);
   }
 
-  /* Responsive breakpoints */
   @media (max-width: 1120px) {
     .hw-grid,
     .work-grid {

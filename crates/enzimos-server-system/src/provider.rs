@@ -9,7 +9,6 @@ use serde_json::Value;
 
 use crate::operation::Refusal;
 
-/// Reports progress steps while an operation runs.
 pub type ProgressFn = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub type RunFuture = Pin<Box<dyn Future<Output = Result<Value, Refusal>> + Send>>;

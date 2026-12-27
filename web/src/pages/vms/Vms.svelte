@@ -37,9 +37,7 @@
     screen,
     onnavigate,
   }: {
-    /** A VM to open at once (`vm:NAME` pages). */
     open?: string;
-    /** `create`, `library` or a VM tab, for screenshots and deep links. */
     screen?: string;
     onnavigate?: (page: string) => void;
   } = $props();
@@ -84,7 +82,6 @@
     try {
       library = await source.library();
     } catch {
-      // The next refresh tries again.
     }
   }
 
@@ -174,7 +171,6 @@
       <WorkloadHomes onchange={(next) => { homes = next; refresh(); }} />
     </div>
     <SplitView label={t("vms-title")} open={mobileDetail} width="348px">
-    <!-- ── Left Master List ───────────────────────────────────────── -->
     {#snippet list()}
       <div class="list-head">
         <h1>{t("vms-title")}</h1>
@@ -364,7 +360,6 @@
       {/if}
     {/snippet}
 
-    <!-- ── Right Inspector Pane ───────────────────────────────────── -->
     <main class="inspector">
       {#each overview.foreign as found (found.pool)}
         <Section>
@@ -478,7 +473,6 @@
     color: var(--enz-text-muted);
   }
 
-  /* ── Split Master-Detail Workspace ────────────────────────────────── */
   .workspace-wrap {
     display: flex;
     flex-direction: column;
@@ -495,7 +489,6 @@
     padding: var(--enz-space-5) var(--enz-space-7) 0;
     flex: none;
   }
-
 
   .list-head {
     display: flex;
@@ -732,7 +725,6 @@
     white-space: nowrap;
   }
 
-  /* ── Anchored Host Headroom Footer ────────────────────────────────── */
   .headroom-wrap {
     padding: var(--enz-space-4) var(--enz-space-7) var(--enz-space-7);
     flex: none;
@@ -781,7 +773,6 @@
     background: #7c3aed;
   }
 
-  /* ── Right Inspector Pane ─────────────────────────────────────────── */
   .inspector {
     flex: 1;
     min-width: 0;

@@ -1,7 +1,6 @@
-//! What agents may change. Every change to the server is in this table, and
-//! the finished plan decides, not the tool that asked for it. The switch for
-//! agents, their connections, limits and rooms are no such changes: only
-//! people reach those, in the dashboard.
+//! What agents may change. Every change to the server is in this table, and the finished plan
+//! decides, not the tool that asked for it. The switch for agents, their connections, limits and
+//! rooms are no such changes: only people reach those, in the dashboard.
 
 use enzimos_server_protocol::AgentLevel::{self, Everyday};
 use serde_json::{Value, json};
@@ -19,7 +18,6 @@ enum Rule {
     /// plan. A plan it doesn't know in full is never carried out, also not
     /// when a person would agree: nobody thought about showing them that.
     Checked(AgentLevel, fn(&Value, &Value) -> Decision),
-    /// Also what no tool plans yet: its check comes with the tool.
     Never,
 }
 use Rule::{Checked, Never};
@@ -155,7 +153,6 @@ const RULES: &[(&str, Rule)] = &[
     ("vpn-set", Never),
 ];
 
-/// The level a change needs.
 pub(super) fn needed(operation: &str) -> AgentLevel {
     match RULES.iter().find(|(name, _)| *name == operation) {
         Some((_, Checked(needs, _))) => *needs,
@@ -178,9 +175,8 @@ fn run_if(known: bool) -> Decision {
     }
 }
 
-/// Without some apps, neither the person nor the agent may reach the server,
-/// or the home has no name lookup. The plan of a change that can cause this
-/// says so, and then a person has to agree.
+/// Without some apps, neither the person nor the agent may reach the server, or the home has no
+/// name lookup. The plan of a change that can cause this says so, and then a person has to agree.
 fn ask_for_way_in(plan: &Value, check: impl Fn(&Value) -> Decision) -> Decision {
     let mut rest = plan.clone();
     if rest["wayIn"] != true {
@@ -218,7 +214,6 @@ fn vm_power(params: &Value, plan: &Value) -> Decision {
     let quiet = plan["warnings"] == json!([]);
     match params["action"].as_str() {
         Some("start" | "shutdown" | "reboot" | "pause" | "resume") => run_if(known && quiet),
-        // Loses what the guest hasn't saved.
         Some("force-off" | "reset") if known => Decision::Ask,
         _ => Decision::Never,
     }
@@ -258,7 +253,6 @@ fn app_configure(params: &Value, plan: &Value) -> Decision {
 
 fn app_update(params: &Value, plan: &Value) -> Decision {
     let mut plan = plan.clone();
-    // An image a person chose stays, so there is nothing to decide about it.
     if plan["ownImage"].is_string() {
         plan.as_object_mut().map(|plan| plan.remove("ownImage"));
     }
@@ -288,7 +282,6 @@ fn app_update(params: &Value, plan: &Value) -> Decision {
     }
 }
 
-/// Turning updates off for good is for people.
 fn app_update_policy(params: &Value, plan: &Value) -> Decision {
     let known = matches!(params["policy"].as_str(), Some("notify" | "auto"))
         && plan["name"].is_string()
@@ -332,7 +325,6 @@ fn vm_update(params: &Value, plan: &Value) -> Decision {
                 "hardware": plan["hardware"],
                 "warnings": plan["warnings"],
             });
-    // About how it was set up, which this doesn't change.
     let old_news = all(&plan["warnings"], |warning| {
         warning == "Secure Boot starts only systems signed with Microsoft's keys."
             || warning == "Windows 11 Setup refuses to install without a TPM and Secure Boot."
@@ -364,7 +356,6 @@ fn vm_snapshot(params: &Value, plan: &Value) -> Decision {
                 "commands": plan["commands"],
                 "warnings": plan["warnings"],
             });
-    // Taking it changes nothing for a virtual machine that is running.
     let running = |warning: &Value| {
         warning
             .as_str()
@@ -387,10 +378,7 @@ mod tests {
         for (name, confirm) in OPERATIONS {
             let rules: Vec<_> = RULES.iter().filter(|(rule, _)| rule == name).collect();
             assert_eq!(rules.len(), 1, "{name} needs one rule for agents");
-            assert!(
-                matches!(confirm, Confirm::Session) || matches!(rules[0].1, Never),
-                "{name}"
-            );
+            assert!(matches!(confirm, Confirm::Session) || matches!(rules[0].1, Never), "{name}");
         }
         assert_eq!(RULES.len(), OPERATIONS.len());
     }
@@ -418,10 +406,7 @@ mod tests {
         };
         assert_eq!(power("start", json!([])), Decision::Run);
         assert_eq!(power("start", json!(["Something new"])), Decision::Never);
-        assert_eq!(
-            power("force-off", json!(["Like pulling the plug"])),
-            Decision::Ask
-        );
+        assert_eq!(power("force-off", json!(["Like pulling the plug"])), Decision::Ask);
         let params = json!({"id": "a", "storage": {"photos": "Photos"}, "gpu": true,
             "coral": false, "lanAddress": "", "advanced": {"memoryMb": 512}});
         let plan = json!({"id": "a", "name": "A", "storage": [], "choices": {},
@@ -496,9 +481,6 @@ mod tests {
         let mut warned = plan.clone();
         warned["warnings"] = json!(["Something new"]);
         assert_eq!(update(&warned), Decision::Ask);
-        assert_eq!(
-            decide(AgentLevel::Manage, "no-such-change", &json!({}), &json!({})),
-            Decision::Never
-        );
+        assert_eq!(decide(AgentLevel::Manage, "no-such-change", &json!({}), &json!({})), Decision::Never);
     }
 }

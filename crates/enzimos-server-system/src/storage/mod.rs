@@ -49,8 +49,6 @@ pub const POOL_ROOT: &str = "/srv/pools";
 /// Where imported storage is mounted, read-only. Gone after a reboot.
 pub const IMPORT_ROOT: &str = "/run/enzimos-server/import";
 
-/// Runs a command and returns its standard output, or a refusal with
-/// `code` and the command's error output.
 pub fn run(code: &'static str, program: &str, args: &[&str]) -> Result<String, Refusal> {
     tracing::debug!(program, ?args, "running");
     let output = Command::new(program)
@@ -135,16 +133,11 @@ fn source_and_type(out: &str) -> (String, String) {
     (source.trim().to_owned(), fstype.trim().to_owned())
 }
 
-/// The device a btrfs mount source names, without the subvolume
-/// (`/dev/sdb[/backups]` → `/dev/sdb`).
 fn btrfs_device(source: &str) -> &str {
     source.split('[').next().unwrap_or(source)
 }
 
-/// Whether `dataset` of a managed pool is mounted at exactly `path`, its
-/// own folder under the pool: a ZFS dataset by its own mount there, a btrfs
-/// subvolume as a real subvolume (no link) inside its pool's mount. Never a
-/// plain folder, and never on the system disk.
+/// True only when `dataset` is mounted as its own ZFS mount or real btrfs subvolume at `path` (never a plain folder or system disk).
 pub fn mounted_exactly(state: &state::StateFiles, dataset: &str, path: &str) -> bool {
     mounted_exactly_in(&state.workloads().pools, dataset, path)
 }
@@ -215,8 +208,6 @@ pub fn mounted_exactly_in(pools: &[state::ManagedPool], dataset: &str, path: &st
     }
 }
 
-/// Names users give pools, datasets and shares: a lowercase letter, then up
-/// to 31 lowercase letters, digits, `-` and `_`.
 pub fn valid_name(name: &str) -> bool {
     let mut bytes = name.bytes();
     matches!(bytes.next(), Some(b'a'..=b'z'))

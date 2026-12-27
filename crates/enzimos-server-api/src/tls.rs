@@ -1,13 +1,4 @@
 //! The server's private certificate authority and its HTTPS certificate.
-//!
-//! Each server creates its own CA on first start. Paired devices pin the CA
-//! by its SHA-256 fingerprint, and a browser can install it. The CA carries
-//! name constraints, so even an installed CA can only vouch for this server's
-//! own names and for private network addresses, never for other websites.
-//!
-//! The HTTPS certificate is short-lived. [`Pki::ensure_current`] renews it
-//! before it expires or when the server's names or addresses change; the CA
-//! stays the same, so pinned devices keep trusting the server.
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -35,9 +26,8 @@ const CA_CERT: &str = "ca.pem";
 const CA_KEY: &str = "ca.key";
 const LEAF_CHAIN: &str = "server.pem";
 const LEAF_KEY: &str = "server.key";
-/// Apps' own names (`SERVER-APP.local`) lie outside the server CA's
-/// constraints, so a separate authority limited to `.local` signs them. It is
-/// never installed on computers automatically.
+/// Apps' own names (`SERVER-APP.local`) lie outside the server CA's constraints, so a separate
+/// authority limited to `.local` signs them. It is never installed on computers automatically.
 const APPS_CA_CERT: &str = "apps-ca.pem";
 const APPS_CA_KEY: &str = "apps-ca.key";
 const DEVICE_CA_CERT: &str = "device-ca.pem";
@@ -78,7 +68,6 @@ pub fn is_private(ip: IpAddr) -> bool {
     }
 }
 
-/// The names and addresses the HTTPS certificate covers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
     pub hostname: String,
@@ -191,12 +180,10 @@ fn is_link_local(ip: IpAddr) -> bool {
     }
 }
 
-/// The certificate files in a private directory.
 pub struct Pki {
     dir: PathBuf,
 }
 
-/// What [`Pki::ensure_current`] did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Renewal {
     Unchanged,
@@ -220,7 +207,6 @@ impl Pki {
         self.dir.join(name)
     }
 
-    /// The CA certificate in PEM.
     pub fn ca_pem(&self) -> Result<String> {
         let path = self.path(CA_CERT);
         std::fs::read_to_string(&path).map_err(|e| io_error(&path, e))
@@ -254,7 +240,6 @@ impl Pki {
             .collect())
     }
 
-    /// The HTTPS certificate chain and key in PEM.
     pub fn leaf_pem(&self) -> Result<(Vec<u8>, Vec<u8>)> {
         let read = |name| {
             let path = self.path(name);
@@ -263,9 +248,8 @@ impl Pki {
         Ok((read(LEAF_CHAIN)?, read(LEAF_KEY)?))
     }
 
-    /// Creates the CA if missing, then issues a new HTTPS certificate if the
-    /// current one is missing, expires within [`RENEW_DAYS`] or does not cover
-    /// `identity`.
+    /// Creates the CA if missing, then issues a new HTTPS certificate if the current one is
+    /// missing, expires within [`RENEW_DAYS`] or does not cover `identity`.
     pub fn ensure_current(&self, identity: &Identity, now: OffsetDateTime) -> Result<Renewal> {
         create_private_dir(&self.dir)?;
         if !self.path(CA_CERT).exists() || !self.path(CA_KEY).exists() {
@@ -359,9 +343,8 @@ impl Pki {
         self.finish_name()
     }
 
-    /// Creates the authority that signs device certificates, if missing. It is
-    /// separate from the server's CA: it vouches for paired devices only, and
-    /// only to this server.
+    /// Creates the authority that signs device certificates, if missing. It is separate from the
+    /// server's CA: it vouches for paired devices only, and only to this server.
     pub fn ensure_device_ca(&self, identity: &Identity, now: OffsetDateTime) -> Result<()> {
         create_private_dir(&self.dir)?;
         if self.path(DEVICE_CA_CERT).exists() && self.path(DEVICE_CA_KEY).exists() {
@@ -390,7 +373,6 @@ impl Pki {
         write_atomic(&self.path(DEVICE_CA_CERT), cert.pem().as_bytes(), 0o644)
     }
 
-    /// The device authority's certificate in DER, for verifying devices.
     pub fn device_ca_der(&self) -> Result<Vec<u8>> {
         let path = self.path(DEVICE_CA_CERT);
         let pem = std::fs::read(&path).map_err(|e| io_error(&path, e))?;
@@ -398,10 +380,9 @@ impl Pki {
         Ok(parsed.contents)
     }
 
-    /// Signs a device's certificate request. Only the request's key is used:
-    /// the certificate names the device by `device_id` and allows client
-    /// authentication and nothing else. Returns the PEM and the SHA-256 of
-    /// the DER, which identifies the device.
+    /// Signs a device's certificate request. Only the request's key is used: the certificate
+    /// names the device by `device_id` and allows client authentication and nothing else. Returns
+    /// the PEM and the SHA-256 of the DER, which identifies the device.
     pub fn issue_device(
         &self,
         request_pem: &str,

@@ -5,15 +5,13 @@ use ts_rs::TS;
 
 use crate::Role;
 
-/// The version of what paired computers and linked servers use from a server:
-/// pairing and the `/device` and `/peer` routes. It rises only when an older
-/// client or server could not work with the other; added fields and values
-/// don't need it. Each side states its version and refuses one it no longer
-/// supports.
+/// The version of what paired computers and linked servers use from a server: pairing and the
+/// `/device` and `/peer` routes. It rises only when an older client or server could not work with
+/// the other; added fields and values don't need it. Each side states its version and refuses one
+/// it no longer supports.
 pub const LINK_VERSION: u32 = 1;
 
-/// The request header with the client's [`LINK_VERSION`]. A client without it
-/// has version 1.
+/// The request header with the client's [`LINK_VERSION`]. A client without it has version 1.
 pub const LINK_VERSION_HEADER: &str = "x-enzimos-link-version";
 
 /// Names the pairing handshake's purpose. Both sides must use the same.
@@ -58,9 +56,7 @@ macro_rules! api_type {
 pub enum DeviceFeature {
     /// Encrypted backups to the server.
     Backups,
-    /// The server's AI models.
     Ai,
-    /// The account's shares in Files.
     Files,
     /// Server events as desktop notifications.
     Notifications,
@@ -100,23 +96,19 @@ api_type! {
 pub struct PairingStart {
     pub name: String,
     pub password: String,
-    /// The second factor, for accounts that have one.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totp_code: Option<String>,
     /// How the device calls itself, such as its host name.
     pub device_name: String,
-    /// Another server links to this one, instead of a desktop pairing.
     #[serde(default)]
     pub server_link: bool,
 }
 }
 
 api_type! {
-/// The server is showing a code for this pairing.
 pub struct PairingStarted {
     pub pairing_id: String,
-    /// The server's host name, to name it while the person types the code.
     pub server: String,
     /// Unix seconds.
     #[ts(type = "number")]
@@ -125,8 +117,7 @@ pub struct PairingStarted {
 }
 
 api_type! {
-/// `POST /api/v1/pairing/{id}/exchange`: the desktop's first handshake
-/// message, base64.
+/// `POST /api/v1/pairing/{id}/exchange`: the desktop's first handshake message, base64.
 pub struct PairingExchange {
     pub message: String,
 }
@@ -141,8 +132,7 @@ pub struct PairingAnswer {
 }
 
 api_type! {
-/// `POST /api/v1/pairing/{id}/finish`: the device's certificate request and
-/// its proof over it.
+/// `POST /api/v1/pairing/{id}/finish`: the device's certificate request and its proof over it.
 pub struct PairingFinish {
     /// A PKCS#10 certificate request in PEM.
     pub request: String,
@@ -158,15 +148,13 @@ api_type! {
 pub struct DeviceShare {
     pub name: String,
     pub read_only: bool,
-    /// The Smart Pool folder's own name. The share name can also have the
-    /// pool's name in it.
+    /// The Smart Pool folder's own name. The share name can also have the pool's name in it.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
 }
 }
 
-/// Which kind of pool backs a share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -194,7 +182,6 @@ pub enum ShareProtectionLevel {
     Unknown,
 }
 
-/// Specific storage layout backing a share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -219,7 +206,6 @@ pub enum ShareLayoutKind {
     Unknown,
 }
 
-/// Operational health of the pool or home backing a share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
@@ -247,7 +233,6 @@ api_type! {
 pub struct ShareProtection {
     /// SMB share name (`photos`).
     pub share: String,
-    /// Human-readable label shown in Files.
     pub display_name: String,
     /// Backing pool name, when known.
     #[ts(optional)]
@@ -275,7 +260,7 @@ pub struct ShareProtection {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_count: Option<u32>,
-    /// Whether this share is included in at least one configured backup policy.
+    /// Inclusion in a backup policy does not imply a successful backup.
     pub backup_configured: bool,
     /// Unix timestamp (seconds) of the latest successful backup covering this share.
     #[ts(optional, type = "number")]
@@ -289,7 +274,6 @@ pub struct ShareProtection {
     #[ts(optional, type = "number")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_bytes: Option<u64>,
-    /// Whether the backing pool uses at-rest encryption.
     pub encrypted: bool,
 }
 }
@@ -316,10 +300,8 @@ pub struct DeviceCredentials {
 }
 
 api_type! {
-/// What a paired device learns about itself and the server.
 pub struct DeviceInfo {
     pub device: Device,
-    /// The server's host name.
     pub server: String,
     #[serde(deserialize_with = "known_role")]
     pub role: Role,
@@ -341,7 +323,6 @@ pub struct DeviceInfo {
 }
 
 api_type! {
-/// Pairing succeeded.
 pub struct PairingResult {
     /// The device certificate in PEM, signed by the server's device authority.
     pub certificate: String,
@@ -354,7 +335,6 @@ pub struct PairingResult {
 }
 
 api_type! {
-/// A paired device.
 pub struct Device {
     pub id: String,
     pub name: String,
@@ -376,7 +356,6 @@ pub struct Device {
     /// Most bytes its backups may use; 0 for no limit but the pool's space.
     #[ts(type = "number")]
     pub quota_bytes: u64,
-    /// AI requests it made today. The server keeps no prompts.
     #[ts(type = "number")]
     pub ai_requests_today: u64,
 }
@@ -414,7 +393,6 @@ pub struct PendingPairing {
     /// Unix seconds.
     #[ts(type = "number")]
     pub expires_at: i64,
-    /// Another server is linking to this one.
     #[serde(default)]
     pub server_link: bool,
 }
@@ -433,7 +411,6 @@ pub struct DeviceList {
 api_type! {
 /// `GET /api/v1/ai`: the server's AI as paired computers and apps see it.
 pub struct AiStatus {
-    /// The inference service answers.
     pub available: bool,
     pub models: Vec<String>,
 }

@@ -1,6 +1,5 @@
 <script lang="ts">
   import { t } from "../i18n";
-  // Live network throughput (SSE) + 24-hour RX/TX history from /api/v1/history.
   import { onMount } from "svelte";
   import { request } from "../api/client";
   import type { SystemStats } from "../api/generated/SystemStats";
@@ -29,7 +28,6 @@
         samples = reply.samples ?? [];
       }
     } catch {
-      // History is optional; keep live stats visible if history is unavailable.
     } finally {
       loading = false;
     }

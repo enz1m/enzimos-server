@@ -1,15 +1,5 @@
-//! Stage B distributed parity engine (md RAID5 + PPL or RAID6 + bitmap over journaled dm-integrity).
-//!
-//! Enforces all M-B0 qualification and M-B1 review contracts:
-//! - Mandatory flush + close + reopen + resumable O_DIRECT zero-proof (B-01/B-02).
-//! - Strict per-slot `mdadm --examine` gate verifying Array UUID, Data Offset,
-//!   Raid Devices, protection policy, unique Device Role, explicit clean/active State, and
-//!   matching Events before any `mdadm --assemble` (B-03, Blocker #2).
-//! - Exact device-bounded, sequence-gap-checked, progress-based `/dev/kmsg` +
-//!   sysfs `md check` observer (B-06, Major #9).
-//! - Immediate read-only remount + durable Frozen state on any mismatch or
-//!   btrfs scrub failure (Blocker #6).
-//! - Stacked overlay rescue (B-08) and §5.6 controlled maintenance (Major #14).
+//! Distributed parity engine (md RAID5 + PPL or RAID6 + bitmap over journaled dm-integrity).
+//! Enforces O_DIRECT zero-proof, per-slot `mdadm --examine` verification, kmsg/sysfs scrub proof, read-only freeze on damage, and overlay rescue.
 
 use super::checksums::{self, Marks, Volume};
 use super::linux::{command, lvm_on, mounted};
@@ -25,12 +15,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-/// Default journal size (8 MiB, ≤ 16 sellable slices + 4 recovery reserve per B-07).
+/// Default journal size (8 MiB, ≤ 16 sellable slices + 4 recovery reserve).
 pub const DEFAULT_JOURNAL_BYTES: u64 = 8 << 20;
-/// The data between two groups of checksums, 64 MiB. A disk moves its head less
-/// often than with integritysetup's own choice.
+// 64 MiB interleave reduces head seeks compared to integritysetup's default.
 pub(super) const INTERLEAVE_SECTORS: u64 = 128 << 10;
-/// Smaller journal size qualified in B-07 for higher slice counts (≤ 20 sellable + 4 reserve).
+/// Smaller journal size for higher host-wide slice counts.
 pub const COMPACT_JOURNAL_BYTES: u64 = 4 << 20;
 /// Default resumable zero-proof range size (1 GiB).
 pub const ZERO_PROOF_RANGE_BYTES: u64 = 1 << 30;
@@ -705,8 +694,7 @@ pub fn parse_kmsg_line(raw: &str) -> Option<(u64, &str)> {
     Some((seq, msg))
 }
 
-/// Plan §8.2 & B-06 completion rule: requires ordered start -> done, zero log
-/// gaps, zero degradation, drained idle, exact full range, and `mismatch_cnt == 0`.
+/// Requires ordered start -> done, zero log gaps, zero degradation, idle state, full range, and zero mismatches.
 pub fn verify_scrub_completion(proof: &ScrubProof) -> Result<()> {
     if proof.mismatch_cnt > 0 {
         return Err(invalid(format!(
@@ -780,7 +768,7 @@ pub fn mount_path(pool: &str, home_id: &str) -> String {
     format!("/run/enzimos-server/pools/{pool}/p{home_id}")
 }
 
-/// Native Rust safe aligned O_DIRECT resumable full-member zero-proof verifier (B-01/B-02).
+/// Native Rust safe aligned O_DIRECT resumable full-member zero-proof verifier.
 pub fn verify_zero_odirect_ranged(
     dm_dev_path: &str,
     progress: &mut ZeroProofProgress,
@@ -824,7 +812,6 @@ pub fn verify_zero_odirect_ranged(
 
 const IO_BYTES: usize = 1 << 20;
 
-/// Reads a range of a device that was opened with O_DIRECT.
 pub(super) fn read_zeros(file: &std::fs::File, dev: &str, mut from: u64, to: u64) -> Result<()> {
     let mut backing = vec![0u8; IO_BYTES + 4096];
     let start = backing.as_ptr().align_offset(4096);
@@ -847,7 +834,6 @@ pub(super) fn read_zeros(file: &std::fs::File, dev: &str, mut from: u64, to: u64
     Ok(())
 }
 
-/// Erases a range of a device that was opened with O_DIRECT.
 pub(super) fn write_zeros(file: &std::fs::File, mut from: u64, to: u64) -> Result<()> {
     let backing = vec![0u8; IO_BYTES + 4096];
     let start = backing.as_ptr().align_offset(4096);
@@ -905,7 +891,6 @@ fn job_tag(home_id: &str) -> String {
     format!("enz_pc_{home_id}")
 }
 
-/// Takes the space for a member of a new parity set.
 pub(super) fn create_volume(
     pool: &str,
     member: &Member,
@@ -1125,10 +1110,7 @@ fn prepare_volume(
     })
 }
 
-/// Create, or go on with, a RAID5 + PPL array over already-opened, zero-proven dm-integrity
-/// members, verify ALL member headers and running md geometry, format with btrfs
-/// (d=single, m=dup), persist `md_uuid` and `fs_uuid` via `on_stack_created` BEFORE
-/// mounting `rw`, and then mount `rw` (Blocker B, Row 2).
+// Creates/resumes RAID5+PPL over zero-proven dm-integrity members, formats btrfs, persists UUIDs via `on_stack_created` before mounting `rw`.
 pub(super) fn create_parity_set_on_linux(
     pool: &str,
     home_id: &str,
@@ -1171,7 +1153,7 @@ pub(super) fn create_parity_set_on_linux(
     args.extend(dm_paths.iter().map(String::as_str));
     command("mdadm", &args)?;
 
-    // Row 2: examine EVERY member header, not only the first!
+    // Examine every member header, not only the first.
     let mut parsed_first = None;
     for (idx, p) in dm_paths.iter().enumerate() {
         let ex = command("mdadm", &["--examine", p])?;
@@ -1218,7 +1200,7 @@ pub(super) fn create_parity_set_on_linux(
             .to_owned();
         require(super::records::guid(&fs_uuid), "invalid parity btrfs UUID")?;
 
-        // Blocker B: persist md_uuid and fs_uuid durably BEFORE mounting rw!
+        // Persist md_uuid and fs_uuid durably before mounting rw.
         on_stack_created(&parsed.array_uuid, &fs_uuid)?;
         fs_uuid
     };
@@ -1276,8 +1258,7 @@ pub(super) fn create_parity_set_on_linux(
     Ok(set)
 }
 
-/// Merge recorded LV and dm-integrity UUIDs from BOTH `job.proved_members` AND `job.progress`,
-/// rejecting any conflicting UUID for the same member (Blocker B, partial zero proof).
+/// Merges recorded LV and dm-integrity UUIDs from `proved_members` and `progress`, rejecting conflicts.
 pub fn merge_job_expected_uuids(
     job: &ParityCreateJob,
 ) -> Result<(
@@ -1386,11 +1367,7 @@ pub(super) fn close_unfinished_set(
     Ok(())
 }
 
-/// Tear down and verify complete cleanup of a half-built or aborted parity set
-/// strictly through the central destructive-action guard (`guard.rs`, Blocker B, R1).
-/// Validates ALL stack dependencies (merged proved+progress UUIDs, independent LV inventory
-/// by tag + VG/name + UUID, mount ownership, md UUID + all components, and every mapper's
-/// UUID + backing device) BEFORE executing the first destructive step.
+/// Guarded teardown of an aborted parity set via `guard.rs`, validating the full stack inventory before any destructive step.
 pub fn teardown_aborted_parity_set(
     pool: &str,
     job: &ParityCreateJob,
@@ -1441,8 +1418,7 @@ pub fn teardown_aborted_parity_set(
     )
 }
 
-/// Verify the live running md array geometry, width, roles, slot-to-mapper bindings,
-/// chunk size, consistency policy, and sysfs degraded count after assembly and before writable mount (Row 2, C).
+// Verifies live md geometry, roles, slot-to-mapper bindings, consistency policy, and degraded count before writable mount.
 fn verify_running_md_geometry(
     pool: &str,
     md_dev: &str,
@@ -1489,8 +1465,7 @@ fn verify_running_md_geometry(
         active_devices.is_some_and(|a| a >= expected_active) && failed_devices == Some(0),
         "running md array active/failed device counts do not match expected membership",
     )?;
-    // Blocker C / Row 2: verify EVERY component device is an authorized dm-integrity mapper
-    // for this parity set AND matches its recorded dm_uuid!
+    // Verify every component device is an authorized dm-integrity mapper with matching dm_uuid.
     let allowed_dm_names: BTreeSet<String> = set
         .members
         .iter()
@@ -1655,11 +1630,9 @@ fn check_running_events(
     Ok(counts)
 }
 
-/// What the header of a member of a running array says.
 #[derive(Clone, Copy, Debug, Default)]
 struct Seen {
     count: u64,
-    /// The array is being written to.
     dirty: bool,
     /// Has a list of blocks that could not be written.
     bad: bool,
@@ -1727,7 +1700,6 @@ fn only_saves(complete: bool, known: &[u64], now: &[Seen]) -> bool {
         && all.all(|(known, now)| *known == now.settled() || !listed && *known < now.settled())
 }
 
-/// The counts of a set and of each of its further groups.
 type Counts<T> = (Vec<T>, BTreeMap<String, Vec<T>>);
 
 /// What md counted on every disk of a set. Doesn't wait for a
@@ -1770,7 +1742,6 @@ fn read_events(pool: &str, set: &ParitySet) -> Result<Counts<Seen>> {
     Ok((base, tiers))
 }
 
-/// The counts of a set that nobody writes to.
 fn read_settled_events(pool: &str, set: &ParitySet) -> Result<Counts<u64>> {
     let arrays = span::all_tier_md_paths(pool, set);
     let settled = || arrays.iter().try_for_each(|md| array_settled(md));
@@ -2014,7 +1985,6 @@ fn verify_checksums(dm: &str) -> Result<()> {
     )
 }
 
-/// The mapping of every slice, and the member that holds it.
 fn mappings(pool: &str, set: &ParitySet) -> Vec<(String, String)> {
     let base = set
         .members
@@ -2292,7 +2262,7 @@ fn assemble_parity_set_ex(
     let md_dev = md_device_path(pool, &set.home_id);
     let dir = mount_path(pool, &set.home_id);
     if set.state == ParitySetState::Initialising || set.state == ParitySetState::DirtyDegraded {
-        // Withdraw any existing mount before refusing assembly (R5).
+        // Withdraw any existing mount before refusing assembly.
         freeze_mount_readonly(pool, set)?;
         return Err(invalid(
             "parity set requires recovery or controlled maintenance before assembly",
@@ -2661,8 +2631,7 @@ fn assemble_parity_set_ex(
         } else {
             mount_root(&md_dev, &dir, if effective_ro { "ro" } else { "rw" })?;
         }
-        // Re-check running degraded state immediately after writable mount (Row 2):
-        // if a member dropped between examine and mount, withdraw rw immediately and propagate any withdrawal failure!
+        // Re-check degraded state immediately after writable mount; withdraw rw if a member dropped in between.
         if !effective_ro
             && let Err(e) =
                 verify_running_md_geometry(pool, &md_dev, set, present(&set.members), true)
@@ -2718,9 +2687,7 @@ fn mount_root(dev: &str, dir: &str, mode: &str) -> Result<()> {
     )
 }
 
-/// Immediately remount a damaged parity set read-only and VERIFY the mount is
-/// read-only (or unmounted via `guard::verified_unmount_opt` if remount fails).
-/// Returns Ok(()) ONLY once write withdrawal is verified (Blocker C, R5).
+/// Remounts a damaged parity set read-only (or unmounts if remount fails) and verifies write withdrawal.
 pub fn freeze_mount_readonly(pool: &str, set: &ParitySet) -> Result<()> {
     let dir = mount_path(pool, &set.home_id);
     if !mounted(&dir, &set.fs_uuid, 5)? {
@@ -3003,8 +2970,7 @@ pub(super) fn observe_md_check(kname: &str) -> Result<ScrubProof> {
     })
 }
 
-/// Verify that ALL kernel resources for a parity set (mount, md array, and every dm-integrity
-/// mapping) are closed/absent so ledger charges may be safely released (Blocker D).
+/// True only when mount, md array, and every dm-integrity mapping for `set` are closed so ledger charges can be released.
 pub fn verify_parity_mappings_closed(pool: &str, set: &ParitySet) -> bool {
     let dir = mount_path(pool, &set.home_id);
     if mounted(&dir, &set.fs_uuid, 5).unwrap_or(true) {
@@ -3030,8 +2996,7 @@ pub fn verify_parity_mappings_closed(pool: &str, set: &ParitySet) -> bool {
     span::verify_extra_tier_mappings_closed(pool, set)
 }
 
-/// Withdraw mount, stop md array, and close every dm-integrity mapping for a quarantined
-/// parity set strictly through `guard.rs`, verifying complete closure afterwards (Blocker D).
+/// Withdraws mount, stops md array, and closes dm-integrity mappings via `guard.rs`, verifying closure.
 pub fn withdraw_and_close_parity_set(pool: &str, set: &ParitySet) -> Result<()> {
     let dir = mount_path(pool, &set.home_id);
     // Always attempt RO freeze first so even if unmount is busy, writes are withdrawn.
@@ -3343,7 +3308,6 @@ fn open_closed(
     Ok(name)
 }
 
-/// Whether an array of this set runs.
 pub(super) fn opened(pool: &str, set: &ParitySet) -> Result<bool> {
     let running = |md: String| Path::new(&md).try_exists().map_err(unavailable);
     for md in span::all_tier_md_paths(pool, set) {
@@ -3400,7 +3364,6 @@ fn rebuild_spoiled(pool: &str, set: &ParitySet, members: &[Member]) -> Result<()
     Ok(())
 }
 
-/// Checks the chunk of an idle array that holds this sector of a disk.
 fn check_part(md: &str, sector: u64) -> Result<()> {
     let set = |key: &str, value: &str| {
         std::fs::write(rebuild::sysfs(md, key)?, value).map_err(unavailable)
@@ -3465,9 +3428,7 @@ fn volumes_to_read(pool: &str, set: &ParitySet, members: &[Member]) -> Vec<Volum
     found
 }
 
-/// Scoped rescue teardown guard that unwinds all rescue resources in strict reverse order
-/// strictly through `guard.rs`, releasing the host-visible rescue reservation ONLY when
-/// every cleanup step succeeds (Blocker D, R9).
+// Unwinds rescue resources in reverse order via `guard.rs`, releasing the rescue reservation only when all steps succeed.
 pub(super) struct RescueGuard {
     ledger_key: Option<String>,
     mount_dir: Option<String>,
@@ -3553,7 +3514,7 @@ impl RescueGuard {
                 all_ok = false;
             }
         }
-        // Blocker D: release host-visible rescue reservation ONLY after verified cleanup!
+        // Release the host-visible rescue reservation only after verified cleanup.
         if all_ok
             && self.reserved
             && let Some(key) = &self.ledger_key
@@ -3634,16 +3595,13 @@ fn mount_older(md: &str, dir: &str) -> Result<()> {
     })
 }
 
-/// Replaces the first superblock with one of its copies.
 fn recover_superblock(md: &str) -> Result<()> {
     let recover = || command("btrfs", &["rescue", "super-recover", "-y", md]).map(drop);
     // It only reports success when there is nothing left to repair.
     recover().or_else(|_| recover())
 }
 
-/// B-08 stacked overlay rescue for a parity set (zero writes to originals).
-/// Scopes all dm/md/scratch names by pool, home_id, and session; accounts for
-/// temporary recovery slices in `AdmissionLedger`; unwinds in reverse order on error (R7, R9).
+// Stacked overlay rescue (zero writes to originals); accounts temporary slices in the ledger and unwinds in reverse on error.
 pub(super) fn rescue_parity_set(
     pool: &str,
     set: &ParitySet,
@@ -3665,8 +3623,7 @@ pub(super) fn rescue_parity_set(
         journal_mib: j_mib,
         count: set.total_slice_count(),
     };
-    // Blocker D: reconcile abandoned rescue sessions and RESERVE under the host lock
-    // BEFORE the first allocation! RescueGuard immediately owns the reservation.
+    // Reconcile and reserve under the host lock before the first allocation; RescueGuard owns release.
     super::ledger::reserve_shared_rescue_slices(ledger, ledger_key.clone(), mapping_entry)?;
     let mut guard = RescueGuard::new(ledger_key, set.fs_uuid.clone());
 
@@ -3881,7 +3838,7 @@ pub(super) fn rescue_parity_set(
     };
     command("mount", &["-t", "btrfs", "-o", opts, &md_dev, &dir])?;
     guard.mount_dir = Some(dir.clone());
-    // R9: return the still-armed RescueGuard so multi-set rescue unwinds earlier sets if a later set fails!
+    // Return the still-armed RescueGuard so multi-set rescue unwinds earlier sets if a later set fails.
     Ok((dir, guard))
 }
 
@@ -4336,7 +4293,7 @@ Consistency Policy : ppl
         mm.mismatch_cnt = 1;
         assert!(verify_scrub_completion(&mm).is_err());
 
-        // R4: interrupted or still-running scrub with 0 mismatches MUST fail verification.
+        // An interrupted or still-running scrub with 0 mismatches must fail verification.
         let mut intr = ok.clone();
         intr.interrupted_line_seen = true;
         assert!(verify_scrub_completion(&intr).is_err());

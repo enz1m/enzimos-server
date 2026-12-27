@@ -1,5 +1,4 @@
 <script lang="ts">
-  // The snapshots of one Smart Pool folder, newest first.
   import { dateLocale, t } from "../i18n";
   import { Button } from "../ui";
   import ChangeDialog from "./ChangeDialog.svelte";

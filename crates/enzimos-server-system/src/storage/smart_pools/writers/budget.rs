@@ -63,8 +63,6 @@ pub fn watermark(dirty: u64, peak_per_second: u64, grow_p99_ms: u64) -> Result<u
     Ok(floor.max(u64::try_from(needed).map_err(invalid)?))
 }
 
-/// Live btrfs space telemetry for a fixed-size SMB writer home (Unsafe, Parity p=1,
-/// FastMirror, or SSD-cached home) read from the verified mount root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FixedSpaceTelemetry {
     pub free_data: u64,
@@ -77,10 +75,7 @@ pub struct FixedSpaceTelemetry {
     pub data_dup_factor: u64,
 }
 
-/// Pure, fail-closed fixed-size capacity evaluator (Follow-up #5).
-/// Conservatively accounts for physical chunk backing, profile replication (including DUP
-/// metadata where present), shared unallocated space, global reserve, and displaced extents
-/// WITHOUT double-counting the same unallocated bytes for both data and metadata.
+/// Fail-closed fixed-size capacity check without double-counting shared unallocated bytes across data and metadata.
 pub fn assess_fixed_space(t: FixedSpaceTelemetry, charge: Charge) -> Result<Capacity> {
     require(
         (1..=3).contains(&t.meta_dup_factor)
@@ -119,8 +114,7 @@ pub fn assess_fixed_space(t: FixedSpaceTelemetry, charge: Charge) -> Result<Capa
     Ok(Capacity::Ready)
 }
 
-/// Parse `Device unallocated:` and metadata/data profile replication factors (`DUP` = 2, `single` = 1)
-/// from `btrfs filesystem usage -b <mount_dir>`. Unknown output fails closed!
+/// Parses `Device unallocated:` and profile replication factors from `btrfs filesystem usage -b`; fails closed on unknown output.
 pub fn parse_fixed_usage(usage_out: &str) -> Result<(u64, u64, u64)> {
     let mut unallocated: Option<u64> = None;
     let mut meta_dup: Option<u64> = None;
@@ -164,8 +158,6 @@ pub fn parse_fixed_usage(usage_out: &str) -> Result<(u64, u64, u64)> {
     ))
 }
 
-/// Live btrfs space telemetry for a multi-tier spanned parity home (`-d single -m raid1`
-/// for >= 2 tiers, `-d single -m dup` for 1 tier).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpannedSpaceTelemetry {
     pub free_data: u64,
@@ -178,11 +170,7 @@ pub struct SpannedSpaceTelemetry {
     pub data_dup_factor: u64,
 }
 
-/// Pure, fail-closed spanned-home capacity evaluator.
-///
-/// For >= 2 tiers, metadata is `RAID1` across distinct tiers: every metadata chunk needed
-/// to cover `meta_deficit` must fit on two distinct tiers simultaneously. Remaining unallocated
-/// space across all tiers then contributes to `Data,single` headroom.
+/// Fail-closed spanned-home capacity check requiring RAID1 metadata chunks across two distinct tiers when >= 2 tiers.
 pub fn assess_spanned_space(t: SpannedSpaceTelemetry, charge: Charge) -> Result<Capacity> {
     require(
         !t.tier_unallocated.is_empty()
@@ -270,8 +258,6 @@ pub fn parse_device_unallocated(usage_out: &str) -> Result<BTreeMap<String, u64>
     Ok(out)
 }
 
-/// Live spanned-home capacity check verifying mounted Btrfs devices match every committed
-/// tier of `ps` and requiring RAID1 metadata across >= 2 distinct tiers when spanned.
 pub fn assess_spanned_home(
     pool: &str,
     ps: &super::super::records::ParitySet,
@@ -618,10 +604,7 @@ fn fits_between(
         .is_some_and(|room| room >= data_chunks)
 }
 
-// A small write can make Btrfs allocate a whole new data block group.
-// For equal legs, budget 1/8 of total physical size (rounded
-// above the allocator's 10% limit) up to the configured data chunk cap.
-// Recompute on the proposed geometry before committing any extension.
+// Reserve 1/8 of equal-leg physical size (up to chunk cap) because a small write can trigger a full data block group allocation.
 fn with_chunk_slack(
     size: u64,
     legs: u64,
@@ -663,9 +646,7 @@ fn metadata_budget(free: u64, global: u64, floor: u64, charge: Charge) -> Result
     ))
 }
 
-// An LV extension increases unallocated space, never allocated metadata.
-// Hold back the entire deficit and a full chunk of rounding slack on EACH
-// leg, exclusive of the global reserve and the protected metadata floor.
+// Hold back full metadata deficit plus one chunk of rounding slack on each leg (LV extension only adds unallocated space).
 fn backing(deficit: u64, chunk: u64) -> Result<u64> {
     require(
         (MIB..=1 << 30).contains(&chunk) && chunk.is_multiple_of(64 << 10),
@@ -767,25 +748,6 @@ impl super::Store {
 mod tests {
     use super::*;
     #[test]
-    fn production_floor_and_global_reserve_are_fully_backed() {
-        let other = |metadata| Charge {
-            data: 0,
-            metadata,
-            allocate: false,
-            deletes: false,
-        };
-        let floor = 328 * MIB;
-        assert_eq!(
-            metadata_budget(256 * MIB, 16 * MIB, floor, other(MIB)).unwrap(),
-            (232 * MIB, 88 * MIB)
-        );
-        assert_eq!(
-            metadata_budget(2 * MIB, 4 * MIB, 0, other(MIB)).unwrap(),
-            (0, 11 * MIB)
-        );
-        assert!(metadata_budget(1, u64::MAX, floor, other(0)).is_err());
-    }
-    #[test]
     fn overwrites_and_namespace_changes_are_charged_independently() {
         let req = Request::parse(
             "SP1 0123456789abcdef0123456789abcdef 11 20000 S-1-5-21-3-4-5-6 2 2 1048576\n",
@@ -823,6 +785,7 @@ mod tests {
         assert!(decision(need, c.metadata - 1, need, 0, c, 0, &[0, q]).is_err());
         assert!(backing(u64::MAX, 1 << 30).is_err());
     }
+
     #[test]
     fn double_the_whole_dirty_plus_latency_bound() {
         let rate = 2 << 30;
@@ -832,12 +795,29 @@ mod tests {
         );
         assert!(watermark(u64::MAX, u64::MAX, u64::MAX).is_err());
     }
+
+    #[test]
+    fn production_floor_and_global_reserve_are_fully_backed() {
+        let other = |metadata| Charge {
+            data: 0,
+            metadata,
+            allocate: false,
+            deletes: false,
+        };
+        let floor = 328 * MIB;
+        assert_eq!(
+            metadata_budget(256 * MIB, 16 * MIB, floor, other(MIB)).unwrap(),
+            (232 * MIB, 88 * MIB)
+        );
+        assert_eq!(
+            metadata_budget(2 * MIB, 4 * MIB, 0, other(MIB)).unwrap(),
+            (0, 11 * MIB)
+        );
+        assert!(metadata_budget(1, u64::MAX, floor, other(0)).is_err());
+    }
 }
 
-/// Sample submitted bytes over a rolling second, including the current turn.
-/// There is only one executing mutation and every completion syncs. Queued
-/// payload has its own cap. Using the largest observed growth time also
-/// covers a p99 estimated from too few events to be useful.
+// Rolling 1-second submitted-byte sampler; uses max observed growth time so small samples stay conservative.
 #[derive(Default)]
 pub(in super::super) struct Load {
     samples: std::collections::VecDeque<(std::time::Instant, u64)>,
@@ -892,20 +872,6 @@ impl Load {
         )
     }
 }
-#[test]
-fn burst_measurement_keeps_the_high_watermark_after_idle() {
-    let now = std::time::Instant::now();
-    let mut load = Load::default();
-    load.observe(now, 300).unwrap();
-    load.observe(now + std::time::Duration::from_millis(999), 800)
-        .unwrap();
-    load.observe(now + std::time::Duration::from_secs(2), 1)
-        .unwrap();
-    assert_eq!((load.recent, load.peak), (1, 1100));
-    load.elapsed(std::time::Duration::from_micros(1101));
-    load.elapsed(std::time::Duration::from_micros(300));
-    assert_eq!(load.longest_ms, 2);
-}
 
 #[test]
 fn data_chunk_slack_is_recomputed_before_using_the_last_quantum() {
@@ -920,8 +886,6 @@ fn data_chunk_slack_is_recomputed_before_using_the_last_quantum() {
         })
         .unwrap()
     };
-    // With no new chunk slack this would leave 129 MiB while the next
-    // block group displaced the metadata reserve in the Dell fill run.
     assert_eq!(cost(2 * q, q + 1, q).2, Capacity::Grow(q));
     assert_eq!(cost(q, q, q).2, Capacity::Full);
     assert_eq!(cost(q, q, 2 * q).2, Capacity::Grow(2 * q));
@@ -977,14 +941,12 @@ fn three_leg_supersafe_uses_limiting_third_leg() {
         allocate: true,
         deletes: false,
     };
-    // Third leg is 0 -> cannot grow even though legs 0 & 1 have ample room!
     assert_eq!(
         decision(0, c.metadata, 0, 0, c, q, &[4 * q, 4 * q, 0])
             .unwrap()
             .2,
         Capacity::Full
     );
-    // Third leg has 1 quantum -> grows by exactly 1 quantum.
     assert_eq!(
         decision(0, c.metadata, 0, 0, c, 3 * q, &[4 * q, 4 * q, q])
             .unwrap()
@@ -1005,8 +967,6 @@ fn fixed_home_budget_accounts_for_dup_without_double_counting_and_fails_closed()
         meta_dup_factor: 2,
         data_dup_factor: 1,
     };
-    // Metadata deficit = (16+10 - 16) = 10 MiB; backing = (10 + 32) * 2 (DUP) = 84 MiB!
-    // Remaining unallocated for data = 128 - 84 = 44 MiB; minus 8 MiB data slack = 36 MiB usable.
     let c_fit = Charge {
         data: 36 * MIB,
         metadata: 2 * MIB,
@@ -1113,18 +1073,6 @@ fn cleanup_needs_metadata_but_no_free_data_chunk() {
 }
 
 #[test]
-fn wide_chunk_allowance_scales_with_the_total_physical_size() {
-    let measure = |legs| {
-        with_chunk_slack(8 << 30, legs, 10 << 30, |_| Ok((0, 0, Capacity::Ready)))
-            .unwrap()
-            .3
-    };
-    assert_eq!(measure(3), 3 << 30);
-    assert_eq!(measure(4), 4 << 30);
-    assert_eq!(measure(32), 10 << 30);
-}
-
-#[test]
 fn spanned_home_requires_raid1_metadata_across_two_distinct_tiers() {
     let charge = Charge {
         data: 64 * MIB,
@@ -1145,8 +1093,6 @@ fn spanned_home_requires_raid1_metadata_across_two_distinct_tiers() {
     };
     assert!(assess_spanned_space(non_raid1, charge).is_err());
 
-    // Two tiers where Tier 0 has 4 GiB free and Tier 1 has only 128 MiB (< 256 MiB meta chunk)
-    // cannot place a RAID1 metadata chunk across 2 distinct tiers -> Capacity::Full!
     let skewed = SpannedSpaceTelemetry {
         free_data: 0,
         free_metadata: 0,

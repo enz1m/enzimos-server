@@ -1,7 +1,6 @@
 <script lang="ts" module>
   import { t } from "../i18n";
 
-  /** The ways to prove a domain is yours. */
   export const certificateMethods = (http: boolean | undefined) => [
     { value: "cloudflare", label: "Cloudflare DNS" },
     { value: "duckdns", label: "DuckDNS" },
@@ -28,7 +27,6 @@
     onsaved,
   }: {
     open?: boolean;
-    /** Go back to the private certificate. */
     remove?: boolean;
     status: DashboardCertificate | null | undefined;
     saveCert?: typeof api.setCertificate;

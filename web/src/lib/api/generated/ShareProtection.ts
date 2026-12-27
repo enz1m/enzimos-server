@@ -13,11 +13,7 @@ export type ShareProtection = {
 /**
  * SMB share name (`photos`).
  */
-share: string, 
-/**
- * Human-readable label shown in Files.
- */
-displayName: string, 
+share: string, displayName: string, 
 /**
  * Backing pool name, when known.
  */
@@ -44,7 +40,7 @@ previousVersions: boolean,
  */
 snapshotCount?: number, 
 /**
- * Whether this share is included in at least one configured backup policy.
+ * Inclusion in a backup policy does not imply a successful backup.
  */
 backupConfigured: boolean, 
 /**
@@ -58,8 +54,4 @@ freeBytes?: number,
 /**
  * Total capacity in bytes of the backing pool/home, when known.
  */
-totalBytes?: number, 
-/**
- * Whether the backing pool uses at-rest encryption.
- */
-encrypted: boolean, };
+totalBytes?: number, encrypted: boolean, };

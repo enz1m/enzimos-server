@@ -10,8 +10,7 @@ export type VmUsb = {
  */
 vendorId: string, productId: string, name: string, 
 /**
- * USB serial number when the device reports one; identifies the exact
- * device across ports.
+ * USB serial number when the device reports one; identifies the exact device across ports.
  */
 serial: string, 
 /**

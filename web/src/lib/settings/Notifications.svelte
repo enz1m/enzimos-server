@@ -20,13 +20,9 @@
     onchanged,
   }: {
     load?: () => Promise<NotificationAgent[]>;
-    /** Opens the first agent at once (screenshots). */
     preview?: boolean;
-    /** Opens the Add notification channel dialog at once (screenshots). */
     previewAdd?: boolean;
-    /** Navigates to the Notifications inbox page. */
     onopeninbox?: () => void;
-    /** Notifies parent when configured agents change. */
     onchanged?: (agents: NotificationAgent[]) => void;
   } = $props();
   let agents = $state<NotificationAgent[] | null>(null);
@@ -51,7 +47,6 @@
       const s = await api.alertSettings();
       summaryHour = s.summaryHour === undefined ? "off" : String(s.summaryHour);
     } catch {
-      // Older servers have no summary.
     }
   });
   async function saveSummary(value: string) {
@@ -64,7 +59,6 @@
     }
   }
 
-  // Adding and changing an agent.
   let open = $state(false);
   let editing = $state<NotificationAgent | null>(null);
   let kind = $state("ntfy");

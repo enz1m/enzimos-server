@@ -14,22 +14,11 @@ import type { VmPci } from "./VmPci";
 import type { VmSharedFolder } from "./VmSharedFolder";
 import type { VmUsb } from "./VmUsb";
 
-/**
- * A VM as the server stores it.
- */
 export type VmConfig = { 
 /**
  * Lowercase letters, digits and `-`, starting with a letter; at most 32.
  */
-name: string, description: string, 
-/**
- * Fixed at creation; libvirt's identity of the VM.
- */
-uuid: string, os: VmOs, 
-/**
- * The pool that holds its disks and state.
- */
-pool: string, firmware: VmFirmware, 
+name: string, description: string, uuid: string, os: VmOs, pool: string, firmware: VmFirmware, 
 /**
  * An emulated TPM 2.0 (swtpm), kept with the VM's disks.
  */

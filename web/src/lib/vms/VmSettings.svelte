@@ -1,5 +1,4 @@
 <script lang="ts">
-  // Start with the server, description, template and removal.
   import type { VmDetails } from "../api/generated/VmDetails";
   import { dateLocale, t } from "../i18n";
   import ChangeDialog from "../storage/ChangeDialog.svelte";

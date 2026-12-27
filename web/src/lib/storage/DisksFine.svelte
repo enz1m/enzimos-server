@@ -1,5 +1,4 @@
 <script lang="ts">
-  // The one line for disks that need nothing.
   import type { Snippet } from "svelte";
   import { t } from "../i18n";
   import { Icon } from "../ui";

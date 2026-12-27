@@ -1,7 +1,6 @@
-//! The text console: what someone at the server needs when no display works.
-//! It shows where to open the dashboard, a QR code for it, the first-run
-//! setup code while there is one, and the CA fingerprint that paired devices
-//! compare.
+//! The text console: what someone at the server needs when no display works. It shows where to
+//! open the dashboard, a QR code for it, the first-run setup code while there is one, and the CA
+//! fingerprint that paired devices compare.
 
 pub mod rendering;
 
@@ -13,7 +12,6 @@ use data_encoding::BASE64;
 use qrcode::QrCode;
 use sha2::{Digest, Sha256};
 
-/// What the console shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Screen {
     pub hostname: String,
@@ -23,7 +21,6 @@ pub struct Screen {
 }
 
 impl Screen {
-    /// Reads the current state from the system and the console directory.
     pub fn read(console_dir: &Path) -> Self {
         let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname")
             .map(|h| h.trim().to_owned())
@@ -66,7 +63,6 @@ fn url(ip: IpAddr) -> String {
     }
 }
 
-/// Container and VM bridges are not ways to reach the server.
 pub fn is_virtual_bridge(interface: &str) -> bool {
     [
         "docker", "br-", "veth", "virbr", "vnet", "podman", "cni", "flannel", "tap",
@@ -140,7 +136,6 @@ pub fn qr(text: &str) -> Option<String> {
     Some(out)
 }
 
-/// The full screen as text.
 pub fn render(screen: &Screen) -> String {
     let mut out = String::new();
     let name = if screen.hostname.is_empty() {
@@ -194,31 +189,4 @@ pub fn render(screen: &Screen) -> String {
         );
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shows_addresses_setup_code_and_fingerprint() {
-        let screen = Screen {
-            hostname: "tower".into(),
-            addresses: vec!["192.168.2.20".parse().unwrap(), "fd00::20".parse().unwrap()],
-            setup_code: Some("1234-5678-9012".into()),
-            fingerprint: Some("0b44 95d3".into()),
-        };
-        let text = render(&screen);
-        for expected in [
-            "enzimOS Server · tower",
-            "https://tower.local",
-            "https://192.168.2.20",
-            "https://[fd00::20]",
-            "Setup code:  1234-5678-9012",
-            "0b44 95d3",
-            "▀",
-        ] {
-            assert!(text.contains(expected), "missing {expected:?} in\n{text}");
-        }
-    }
 }

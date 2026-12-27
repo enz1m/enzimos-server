@@ -15,11 +15,7 @@ typeName: string,
 /**
  * Stable UUID of the mediated device instance; generated when empty.
  */
-uuid: string, 
-/**
- * Friendly label for display.
- */
-name: string, 
+uuid: string, name: string, 
 /**
  * Expose the mediated GPU's framebuffer to the VM console (`display='on'`).
  */

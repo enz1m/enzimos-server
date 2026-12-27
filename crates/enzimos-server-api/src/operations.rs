@@ -11,7 +11,6 @@ use crate::random;
 use crate::storage::{Confirm, OPERATIONS};
 use crate::system::Call;
 
-/// Who asks for a change, and from where.
 pub(crate) struct Caller {
     pub signed_in: SignedIn,
     pub client: String,
@@ -46,7 +45,6 @@ pub(crate) fn operation(record: Value) -> Result<Operation> {
     Ok(operation)
 }
 
-/// Plans a change for review.
 pub(crate) async fn plan(
     state: &AppState,
     caller: Caller,
@@ -128,7 +126,6 @@ pub(crate) async fn plan(
     operation(record?)
 }
 
-/// Submits a planned change; the digest names exactly what was reviewed.
 pub(crate) async fn submit(
     state: &AppState,
     caller: Caller,

@@ -26,7 +26,6 @@ const CONSOLE: &str = "/dev/tty1";
 pub const LOG: &str = "/run/enzimos-server-installer.log";
 /// Held while a disk is written, so that two installers never do it at once.
 const LOCK: &str = "/run/enzimos-server-installer.lock";
-/// Units the installed server starts.
 const UNITS: [&str; 6] = [
     "enzimos-server-tpm-seal.service",
     "NetworkManager.service",
@@ -36,7 +35,6 @@ const UNITS: [&str; 6] = [
     "systemd-timesyncd.service",
 ];
 
-/// What the installation is doing, in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Step {
@@ -72,7 +70,6 @@ impl Step {
         })
     }
 
-    /// How far the whole installation is when this step begins, in percent.
     fn begins(self) -> u8 {
         match self {
             Self::Check => 0,
@@ -86,26 +83,20 @@ impl Step {
     }
 }
 
-/// An installed server, as the last page describes it.
 pub struct Installed {
     pub recovery_key: Zeroizing<String>,
-    /// The TPM unlocks the disk; without one the recovery key is typed at
-    /// every start.
+    /// The TPM unlocks the disk; without one the recovery key is typed at every start.
     pub tpm: bool,
     /// What the blue key screen shows at the first start; with Secure Boot
     /// off there is no such screen.
     pub fingerprint: Option<String>,
 }
 
-/// Why an installation stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
     pub step: Step,
-    /// The boot disk was already changed.
     pub changed: bool,
-    /// What a person can do about it, where that is known.
     pub text: Option<Text>,
-    /// The program's own message, in English.
     pub detail: String,
 }
 
@@ -119,7 +110,6 @@ pub fn log(line: &str) {
     }
 }
 
-/// Runs a program, logging its output; fails on a non-zero exit.
 fn run(program: &str, args: &[&str]) -> Result<String, String> {
     run_input(program, args, None)
 }
@@ -128,7 +118,6 @@ fn run_input(program: &str, args: &[&str], input: Option<&str>) -> Result<String
     run_lines(program, args, input, &mut |_| {})
 }
 
-/// Like [`run`], and hands every line of the output on as it comes.
 fn run_lines(
     program: &str,
     args: &[&str],
@@ -208,7 +197,6 @@ fn disk_status() -> Result<std::collections::BTreeMap<String, (bool, bool)>, Str
         .collect())
 }
 
-/// Every disk, and whether anything on it is mounted.
 pub fn inventory() -> Result<Vec<(StorageDisk, bool)>, String> {
     let disks = enzimos_server_system::storage::inventory::gather(&Default::default())
         .map_err(|e| e.to_string())?;
@@ -251,7 +239,6 @@ fn recheck(plan: &Plan) -> Result<(), String> {
     Ok(())
 }
 
-/// Takes apart what an earlier attempt left mounted or open.
 fn release() -> Result<(), String> {
     let mounts = std::fs::read_to_string("/proc/self/mountinfo").map_err(|e| e.to_string())?;
     let on_target = mounts
@@ -270,7 +257,6 @@ fn release() -> Result<(), String> {
     }
 }
 
-/// Installs onto the plan's disk, telling `report` the step and the percent.
 pub fn install(
     plan: &Plan,
     media: &Value,
@@ -569,7 +555,6 @@ fn make_bootable(plan: &Plan, system: &str) -> Result<(), String> {
         let dest = format!("{TARGET}/etc/enzimos-server/secure-boot/module-signer.crt");
         std::fs::copy(media_signer, &dest).map_err(|e| format!("module signer cert: {e}"))?;
         let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o644));
-        // For whoever turns Secure Boot on later.
         run(
             "openssl",
             &[
@@ -634,7 +619,6 @@ fn make_bootable(plan: &Plan, system: &str) -> Result<(), String> {
                 .unwrap_or("none listed");
             log(&format!("Firmware boot entry: {}", entry.trim()));
         }
-        // The fallback path still starts the server.
         Err(e) => log(&format!(
             "No firmware boot entry ({e}); the server starts from the fallback path."
         )),
@@ -812,13 +796,11 @@ pub fn media() -> Result<Value, String> {
     Ok(media)
 }
 
-/// Restarts or switches off the computer.
 pub fn power(action: &str) {
     let _ = Command::new("systemctl").arg(action).status();
 }
 
-/// The installation's log without the recovery key, should a program ever
-/// have printed it.
+/// The installation's log without the recovery key, should a program ever have printed it.
 pub fn log_text(key: Option<&str>) -> String {
     let text = std::fs::read_to_string(LOG).unwrap_or_default();
     match key.filter(|key| !key.is_empty()) {

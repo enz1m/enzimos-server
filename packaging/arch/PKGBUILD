@@ -47,6 +47,7 @@ package_enzimos-server-api() {
     cd "enzimos-server-$pkgver"
     install -Dm755 "$srcdir/enzimos-tailnet" "$pkgdir/usr/lib/enzimos-server/enzimos-tailnet"
     install -Dm755 "$srcdir/enzimos-netbird" "$pkgdir/usr/lib/enzimos-server/enzimos-netbird"
+    install -Dm644 tools/tailnet/LICENSE.tailscale "$pkgdir/usr/share/licenses/$pkgname/Tailscale"
     install -Dm644 tools/netbird/LICENSE.netbird "$pkgdir/usr/share/licenses/$pkgname/NetBird"
     install -Dm755 "$srcdir/target/release/enzimos-server-api" "$pkgdir/usr/lib/enzimos-server/enzimos-server-api"
     install -Dm755 "$srcdir/target/release/enzimos-server-cli" "$pkgdir/usr/bin/enzimos-server-cli"

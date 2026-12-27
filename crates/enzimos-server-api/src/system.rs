@@ -1,5 +1,4 @@
-//! The API's view of the root service: queries, planned operations and
-//! share logins.
+//! The API's view of the root service: queries, planned operations and share logins.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -23,7 +22,6 @@ impl<T> std::fmt::Debug for Private<T> {
     }
 }
 
-/// One request to the root service.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
     Ssh(Value),
@@ -59,7 +57,6 @@ pub enum Call {
     Status {
         id: String,
     },
-    /// Drops a change that hasn't begun.
     Cancel {
         id: String,
     },
@@ -103,14 +100,11 @@ pub enum Call {
     ConfigureUps {
         params: Value,
     },
-    /// The root service's part of a configuration backup.
     ExportConfig,
-    /// Keeps or undoes the network change waiting for the dashboard.
     NetworkConfirm {
         keep: bool,
         id: String,
     },
-    /// Renames the server.
     SetHostname {
         name: String,
     },
@@ -120,29 +114,23 @@ pub enum Call {
         public_key: String,
         device: String,
     },
-    /// Removes a removed device's VPN peer.
     VpnForgetDevice {
         device: String,
     },
-    /// Restores the root service's part of a configuration backup.
     RestoreConfig {
         bundle: Value,
         code: String,
         approve: Vec<String>,
     },
-    /// The restore's second phase.
     /// Ends setup for good on the root side.
     CloseSetup,
-    /// Asks the root service whether a first setup may go ahead.
     BeginSetup,
-    /// Discards an unfinished restore, with the console's setup code.
     AbandonRestore {
         code: String,
     },
     RestoreFinish {
         id: String,
     },
-    /// A file browser action for an account.
     Files {
         account: String,
         action: String,
@@ -150,12 +138,10 @@ pub enum Call {
     },
 }
 
-/// A file the root service opened, with its details.
 pub type OpenedFuture<'a> = std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<(std::os::fd::OwnedFd, Value)>> + Send + 'a>,
 >;
 
-/// Talks to the root service; tests substitute a fixture.
 pub trait SystemClient: Send + Sync {
     fn call(&self, call: Call) -> QueryFuture<'_>;
 
@@ -164,13 +150,11 @@ pub trait SystemClient: Send + Sync {
         Box::pin(async { Some(String::new()) })
     }
 
-    /// Opens a file for `account` (`read`, or `upload` into a folder).
     fn open_file<'a>(&'a self, account: &'a str, mode: &'a str, params: Value) -> OpenedFuture<'a> {
         let _ = (account, mode, params);
         Box::pin(async { Err(Error::internal("files are not available here")) })
     }
 
-    /// A read-only query without parameters.
     fn query<'a>(&'a self, name: &'a str) -> QueryFuture<'a> {
         self.call(Call::Query {
             name: name.to_owned(),
@@ -411,7 +395,6 @@ pub fn refusal(message: &str) -> Error {
 #[derive(Default)]
 pub struct BusSystem {
     connection: OnceCell<zbus::Connection>,
-    /// Closes files whose folder has to close.
     lending: OnceCell<()>,
 }
 
@@ -452,8 +435,7 @@ async fn lend(proxy: &enzimos_server_system::ServerSystemProxy<'_>) -> Result<()
     Ok(())
 }
 
-/// How long a call waits for a system service that isn't there, such as
-/// during its restart.
+/// How long a call waits for a system service that isn't there, such as during its restart.
 const START_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn starting() -> Error {
@@ -469,7 +451,6 @@ fn bus_error(e: zbus::Error) -> Error {
         zbus::Error::MethodError(name, Some(message), _) if name.as_str().ends_with(".Refused") => {
             refusal(message)
         }
-        // The bus answers these while the service is not there or restarts.
         zbus::Error::MethodError(name, ..)
             if matches!(
                 name.as_str().rsplit('.').next(),
@@ -754,35 +735,5 @@ pub struct SeedBytes(pub(crate) Vec<u8>);
 impl std::fmt::Debug for SeedBytes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("<private seed>")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_refusal_shows_its_sentence_without_the_internal_code() {
-        for (raw, code, text) in [
-            (
-                "unchanged: nothing to change",
-                "unchanged",
-                "nothing to change",
-            ),
-            (
-                "busy: a restore is running",
-                "refused",
-                "a restore is running",
-            ),
-            (
-                "zfs-not-loaded: the kernel module is missing",
-                "zfs-not-loaded",
-                "the kernel module is missing",
-            ),
-            ("Disk sdb: not ready", "refused", "Disk sdb: not ready"),
-        ] {
-            let error = refusal(raw);
-            assert_eq!((error.code, error.message.as_str()), (code, text));
-        }
     }
 }

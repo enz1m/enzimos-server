@@ -63,21 +63,17 @@ use crate::auth::password::Hasher;
 use crate::error::Error;
 use crate::store::Store;
 
-/// The port paired devices connect to with their certificates.
 pub const DEVICE_PORT: u16 = 8443;
-/// Largest accepted request body. API requests are small JSON documents.
 const BODY_LIMIT: usize = 64 * 1024;
 /// File in the state directory holding the first-run setup code; the local
 /// console shows it so that only someone at the server can claim it.
 pub const SETUP_TOKEN_FILE: &str = "setup-token";
 
-/// Settings the service needs at startup.
 #[derive(Debug, Clone)]
 pub struct Config {
     /// The built web UI (`index.html` and its assets). Without one the API
     /// still answers and every other path returns 404.
     pub ui_dir: Option<PathBuf>,
-    /// Private directory for the database and the setup code.
     pub state_dir: PathBuf,
     /// Directory the local console can read (group `enzimos-console`): the
     /// API copies the CA certificate there and, until the first administrator
@@ -86,15 +82,12 @@ pub struct Config {
     /// Where devices' backup repositories live: a dataset the root service
     /// mounts here when an administrator sets up backups.
     pub backup_dir: Option<PathBuf>,
-    /// The inference service's socket for paired devices' AI requests.
     pub ai_socket: Option<PathBuf>,
     /// Legacy CLI option. Only the inference service writes its configuration.
     pub ai_config: Option<PathBuf>,
-    /// Directory where Local AI stores downloaded and imported GGUF models.
     pub ai_models_dir: Option<PathBuf>,
 }
 
-/// Where the current time comes from; tests move it by hand.
 #[derive(Clone)]
 pub enum Clock {
     System,
@@ -113,12 +106,10 @@ impl Clock {
     }
 }
 
-/// A password step waiting for its second factor: account id, start time,
-/// wrong codes so far, the stored password's digest, and whether an own
-/// password has to be chosen next.
+/// A password step waiting for its second factor: account id, start time, wrong codes so far, the
+/// stored password's digest, and whether an own password has to be chosen next.
 type Pending = HashMap<String, (i64, i64, u32, [u8; 32], bool)>;
 
-/// State shared by every request.
 #[derive(Clone)]
 pub struct AppState {
     pub(crate) oidc_flows: Arc<Mutex<auth::oidc::Flows>>,
@@ -131,10 +122,8 @@ pub struct AppState {
     pub pending: Arc<Mutex<Pending>>,
     pub(crate) way_back: Arc<Mutex<Option<auth::way_back::WayBack>>>,
     pub setup_token: Arc<Mutex<Option<String>>>,
-    /// Held by first setup or a settings restore while either runs: one
-    /// at a time.
+    /// Held by first setup or a settings restore while either runs: one at a time.
     pub(crate) restoring: Arc<std::sync::atomic::AtomicBool>,
-    /// Whether the server has its first administrator.
     configured: Arc<std::sync::atomic::AtomicBool>,
     setup_token_paths: Vec<PathBuf>,
     pub clock: Clock,
@@ -145,35 +134,23 @@ pub struct AppState {
     pub(crate) cloud: Option<Arc<cloud::Service>>,
     pub(crate) trusted: Option<Arc<trusted::Service>>,
     pub(crate) certificates: Option<Arc<serve::Certificates>>,
-    /// Seals share passwords for paired devices.
     pub sealer: Arc<seal::Sealer>,
-    /// Pairings waiting for their code.
     pub pairings: Arc<Mutex<devices::Pairings>>,
     /// Server-link pairings that finished, by pairing id: the device row
     /// made for the other server.
     pub linked_devices: Arc<Mutex<HashMap<String, String>>>,
-    /// Links to other servers waiting for their code.
     pub peer_joins: Arc<Mutex<peers::Joins>>,
     /// The name and the address linked servers reach this one at, when not
     /// the host name and `NAME.local:443` (tests).
     identity: Option<(String, String, u16)>,
-    /// Devices' backup repositories.
     pub backups: Arc<restic::Backups>,
-    /// The server's AI for paired devices.
     pub ai: Arc<ai::Ai>,
-    /// The port devices connect to with their certificates.
     pub device_port: u16,
-    /// Installed apps' HTTPS names.
     pub app_names: Arc<app_names::AppNames>,
-    /// The root service's read-only queries.
     pub system: Arc<dyn system::SystemClient>,
-    /// One entry per live device stream, including overlapping reconnects.
     pub(crate) device_listeners: Arc<Mutex<Vec<String>>>,
-    /// Live updates for the event stream.
     pub updates: tokio::sync::broadcast::Sender<dashboard::Update>,
-    /// The newest system figures, sent first to a new event stream.
     pub latest_stats: Arc<Mutex<Option<enzimos_server_protocol::SystemStats>>>,
-    /// Every pool at a glance, from the last storage check.
     pub latest_pools: Arc<Mutex<Vec<enzimos_server_protocol::PoolGlance>>>,
 }
 
@@ -287,25 +264,21 @@ impl AppState {
         self.clock.now()
     }
 
-    /// Answers system queries from `system` instead of the root service.
     pub fn with_system(mut self, system: Arc<dyn system::SystemClient>) -> Self {
         self.system = system;
         self
     }
 
-    /// Keeps devices' backups under `dir`.
     pub fn with_backups(mut self, dir: PathBuf) -> Self {
         self.backups = Arc::new(restic::Backups::new(Some(dir)));
         self
     }
 
-    /// Sends paired devices' AI requests to the inference service at `socket`.
     pub fn with_ai(mut self, socket: PathBuf) -> Self {
         self.ai = Arc::new(ai::Ai::new(Some(socket)));
         self
     }
 
-    /// Configures custom AI socket, inference config, and model store paths (for tests).
     pub fn with_ai_paths(
         mut self,
         socket: Option<PathBuf>,
@@ -323,19 +296,16 @@ impl AppState {
         Ok(row.map_or(0, |d| d.quota_bytes.max(0) as u64))
     }
 
-    /// Devices connect to `port` with their certificates.
     pub fn with_device_port(mut self, port: u16) -> Self {
         self.device_port = port;
         self
     }
 
-    /// Names this server `name`, reached by linked servers at `host:port`.
     pub fn with_identity(mut self, name: &str, host: &str, port: u16) -> Self {
         self.identity = Some((name.to_owned(), host.to_owned(), port));
         self
     }
 
-    /// This server's name.
     pub fn name(&self) -> String {
         match &self.identity {
             Some((name, _, _)) => name.clone(),
@@ -343,7 +313,6 @@ impl AppState {
         }
     }
 
-    /// Where linked servers reach this server.
     pub fn reach(&self) -> (String, u16) {
         match &self.identity {
             Some((_, host, port)) => (host.clone(), *port),
@@ -351,7 +320,6 @@ impl AppState {
         }
     }
 
-    /// Serves this certificate authority at `/api/v1/tls`.
     pub fn with_certificates(mut self, certificates: Arc<serve::Certificates>) -> Self {
         self.certificates = Some(certificates);
         self
@@ -362,7 +330,6 @@ impl AppState {
         self
     }
 
-    /// The setup code while the server has no administrator.
     pub(crate) fn current_setup_token(&self) -> Option<String> {
         let mut token = self.setup_token.lock().expect("setup token lock");
         if self.configured.load(std::sync::atomic::Ordering::SeqCst) {
@@ -379,7 +346,6 @@ impl AppState {
         token.clone()
     }
 
-    /// Whether the server has its first administrator.
     pub(crate) fn is_configured(&self) -> bool {
         self.configured.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -393,7 +359,6 @@ impl AppState {
         .then(|| SetupReservation(self.restoring.clone()))
     }
 
-    /// Forgets the setup code once the first administrator exists.
     pub(crate) fn finish_setup(&self) {
         self.configured
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -404,7 +369,6 @@ impl AppState {
     }
 }
 
-/// See [`AppState::reserve_setup`].
 pub(crate) struct SetupReservation(Arc<std::sync::atomic::AtomicBool>);
 
 impl Drop for SetupReservation {
@@ -450,7 +414,6 @@ fn prepare_private_dir(dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// Writes `contents` to `path` with `mode`, replacing any earlier file.
 pub fn write_file(path: &Path, contents: &str, mode: u32) -> Result<(), Error> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
@@ -479,7 +442,6 @@ pub fn write_file(path: &Path, contents: &str, mode: u32) -> Result<(), Error> {
     Ok(())
 }
 
-/// Builds the complete router: API routes first, then the web UI.
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/health", get(health))
@@ -581,7 +543,6 @@ pub fn router(state: AppState) -> Router {
     ))
     .layer(SetResponseHeaderLayer::overriding(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY")))
     .layer(SetResponseHeaderLayer::overriding(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer")))
-    // Responses that set a stricter policy (app icons) keep it.
     .layer(SetResponseHeaderLayer::if_not_present(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
@@ -634,7 +595,6 @@ fn hashed_asset(path: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-/// This machine's host name.
 pub fn hostname() -> String {
     // ProtectHostname= gives this service a UTS namespace of its own, where the
     // kernel's name stays the one at service start; a rename changes the file.
@@ -686,21 +646,9 @@ mod tests {
     use http_body_util::BodyExt;
 
     async fn get_path(app: Router, path: &str) -> (StatusCode, Vec<u8>) {
-        let response = app
-            .oneshot(Request::get(path).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
+        let response = app.oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap();
         let status = response.status();
-        (
-            status,
-            response
-                .into_body()
-                .collect()
-                .await
-                .unwrap()
-                .to_bytes()
-                .to_vec(),
-        )
+        (status, response.into_body().collect().await.unwrap().to_bytes().to_vec())
     }
 
     #[tokio::test]

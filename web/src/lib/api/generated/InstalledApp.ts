@@ -2,41 +2,25 @@
 import type { AppExpansion } from "./AppExpansion";
 import type { AppUpdatePolicy } from "./AppUpdatePolicy";
 
-/**
- * An installed app.
- */
 export type InstalledApp = { id: string, name: string, version: string, 
 /**
  * `running`, `starting`, `unhealthy` or `stopped`.
  */
 status: string, 
 /**
- * Why it is stopped although nobody stopped it: `app-folder-closed`,
- * `app-folder-nobody`, `app-folder-full` or `mount-away`. It starts again
- * by itself.
- * `app-registry` while an install waits for the image registry.
+ * Why it is stopped although nobody stopped it: `app-folder-closed`, `app-folder-nobody`,
+ * `app-folder-full` or `mount-away`. It starts again by itself. `app-registry` while an
+ * install waits for the image registry.
  */
 waiting?: string, 
 /**
  * Its HTTPS name, `https://SERVER-APP.local/…`.
  */
-webUrl?: string, 
-/**
- * The port its web interface listens on, on loopback at least.
- */
-webPort?: number, 
-/**
- * Plain HTTP on the home network, while plain web ports are open.
- */
-plainUrl?: string, 
+webUrl?: string, webPort?: number, plainUrl?: string, 
 /**
  * Its pages only work over HTTPS.
  */
-needsHttps?: boolean, 
-/**
- * The dataset that holds its data.
- */
-dataset: string, gpu: boolean, coral?: boolean, lanAddress?: string, 
+needsHttps?: boolean, dataset: string, gpu: boolean, coral?: boolean, lanAddress?: string, 
 /**
  * Storage key to the share or folder it uses.
  */
@@ -58,8 +42,7 @@ withdrawn?: boolean,
  */
 updateExpansions: Array<AppExpansion>, manualMigrations: boolean, 
 /**
- * Not known to follow the installed version, so never applied
- * automatically.
+ * Not known to follow the installed version, so never applied automatically.
  */
 updateByHand?: boolean, updatePolicy?: AppUpdatePolicy, hasIcon: boolean, 
 /**

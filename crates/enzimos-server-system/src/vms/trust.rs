@@ -1,15 +1,4 @@
 //! Which VM state the root service may act on.
-//!
-//! A VM's configuration decides what QEMU opens as root's delegate (block
-//! devices, files, PCI devices), so it is trusted only from a VM root this
-//! server created: `POOL/vms`, owned by root, writable by nobody else, with
-//! a marker naming this server. Every directory from the pool's mount point
-//! down to `vm.json` must be root's and not writable by group or others, and
-//! none may be a symbolic link, so no unprivileged user (a share writer, an
-//! app) can create, swap or edit any of it. A `vms` dataset from elsewhere
-//! (another server's pool, files copied in) is listed as foreign and used
-//! only after an administrator imports it, which checks every
-//! configuration, strips devices and resets ownership.
 
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -77,7 +66,6 @@ pub fn untrusted(path: &Path, dir: bool) -> Option<String> {
     None
 }
 
-/// The chain from the pool's mount point to `path`, all trusted.
 fn chain_untrusted(pool: &str, path: &Path) -> Option<String> {
     let base = Path::new(layout::POOL_ROOT).join(pool);
     let rel = path.strip_prefix(&base).ok()?;
@@ -96,18 +84,13 @@ fn chain_untrusted(pool: &str, path: &Path) -> Option<String> {
     None
 }
 
-/// The state of a pool's VM root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Root {
-    /// No `vms` dataset yet.
     Missing,
-    /// Created by this server and safe.
     Trusted,
-    /// Present but not usable as it is, with the reason.
     Foreign(String),
 }
 
-/// The two roots: VM state and VM backups.
 pub const VMS: &str = "vms";
 pub const BACKUPS: &str = "vm-backups";
 
@@ -115,13 +98,11 @@ pub fn root_dir(pool: &str) -> PathBuf {
     Path::new(layout::POOL_ROOT).join(pool).join(VMS)
 }
 
-/// Whether a pool's VM root may be used.
 pub fn root_state(pool: &str) -> Root {
     named_state(pool, VMS)
 }
 
-/// A directory under a pool, with every directory from the pool's mount
-/// point down trusted.
+/// A directory under a pool, with every directory from the pool's mount point down trusted.
 pub fn chain_untrusted_dir(pool: &str, dir: &Path) -> Option<String> {
     let base = Path::new(layout::POOL_ROOT).join(pool);
     let rel = dir.strip_prefix(&base).ok().map(Path::to_owned)?;
@@ -138,7 +119,6 @@ pub fn chain_untrusted_dir(pool: &str, dir: &Path) -> Option<String> {
     None
 }
 
-/// Whether a pool's root named `name` (`vms`, `vm-backups`) may be used.
 pub fn named_state(pool: &str, name: &str) -> Root {
     let dir = Path::new(layout::POOL_ROOT).join(pool).join(name);
     match std::fs::symlink_metadata(&dir) {
@@ -249,7 +229,6 @@ pub fn ensure_root(
     ensure_named(pool, VMS, create)
 }
 
-/// Like [`ensure_root`] for any of the roots.
 pub fn ensure_named(
     pool: &str,
     name: &str,
@@ -269,9 +248,8 @@ pub fn ensure_named(
     }
 }
 
-/// The group QEMU's and swtpm's accounts are in, and nobody else: it may
-/// pass through `vms` and the VMs' directories to the files libvirt hands to
-/// those accounts when a VM starts.
+/// The group QEMU's and swtpm's accounts are in, and nobody else: it may pass through `vms` and
+/// the VMs' directories to the files libvirt hands to those accounts when a VM starts.
 pub const VM_GROUP: &str = "enzimos-vm";
 
 pub fn vm_group() -> Result<u32, Refusal> {
@@ -288,12 +266,10 @@ pub fn root_mode(name: &str) -> u32 {
     if name == VMS { 0o710 } else { 0o700 }
 }
 
-/// The group of a root.
 pub fn root_group(name: &str) -> Result<u32, Refusal> {
     if name == VMS { vm_group() } else { Ok(0) }
 }
 
-/// Gives a directory to root and `gid` with `mode`, and writes the marker.
 pub fn stamp(dir: &Path, mode: u32, gid: u32) -> Result<(), Refusal> {
     use std::os::unix::fs::PermissionsExt;
     let fail = |e: std::io::Error| Refusal("state-write-failed", format!("{}: {e}", dir.display()));
@@ -326,9 +302,8 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::File::open(dir)?.sync_all()
 }
 
-/// Removes any trust marker in `dir`, durably, before anything there is
-/// changed: imported content may carry this server's own marker, which must
-/// not become valid while its files are made safe.
+/// Removes any trust marker in `dir`, durably, before anything there is changed: imported content
+/// may carry this server's own marker, which must not become valid while its files are made safe.
 pub fn invalidate_marker(dir: &Path) -> Result<(), Refusal> {
     let fail = |e: std::io::Error| Refusal("state-write-failed", format!("{}: {e}", dir.display()));
     for name in [ROOT_MARKER.to_owned(), format!("{ROOT_MARKER}.new")] {
@@ -370,7 +345,6 @@ pub fn seal_vm(dir: &Path, owner: Option<(u32, u32)>) -> Result<(), Refusal> {
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o710)).map_err(|e| fail(dir, e))
 }
 
-/// A real directory, not a link to one.
 pub fn plain_dir(dir: &Path) -> Result<(), String> {
     let m = std::fs::symlink_metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     if m.file_type().is_symlink() {
@@ -382,9 +356,8 @@ pub fn plain_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A fingerprint of a walked tree: every entry's path, kind, size, owner,
-/// mode and modification time. Any change between review and import
-/// changes it.
+/// A fingerprint of a walked tree: every entry's path, kind, size, owner, mode and modification
+/// time. Any change between review and import changes it.
 pub fn tree_fingerprint(root: &Path, entries: &[(PathBuf, bool)]) -> Result<String, String> {
     use sha2::Digest;
     let mut h = sha2::Sha256::new();
@@ -429,10 +402,9 @@ pub fn walk(dir: &Path, out: &mut Vec<(PathBuf, bool)>) -> Result<(), String> {
     Ok(())
 }
 
-/// What an adoption changes: everything below `dir` except snapshot
-/// history. btrfs snapshots are read-only and stay as they are; their
-/// folders (`.snapshots`, `.snapshots/NAME`) are root's and private, and a
-/// roll back adopts what it restores.
+/// What an adoption changes: everything below `dir` except snapshot history. btrfs snapshots are
+/// read-only and stay as they are; their folders (`.snapshots`, `.snapshots/NAME`) are root's and
+/// private, and a roll back adopts what it restores.
 pub fn adopt_targets(dir: &Path) -> Result<Vec<(PathBuf, bool)>, String> {
     let mut entries = vec![(dir.to_owned(), true)];
     walk(dir, &mut entries)?;
@@ -507,9 +479,8 @@ fn adopt_with(
     for (path, is_dir) in adopt_targets(dir)? {
         let in_tpm = path.components().any(|c| c.as_os_str() == layout::TPM_DIR);
         chown(&path, in_tpm)?;
-        // libvirt's record of an earlier start (the owner to give back, how
-        // many VMs use the file) describes another moment; it writes a new
-        // one when the VM starts.
+        // libvirt's record of an earlier start (the owner to give back, how many VMs use the
+        // file) describes another moment; it writes a new one when the VM starts.
         strip_xattrs(&path, xattrs)?;
         let mode = std::fs::symlink_metadata(&path)
             .map_err(|e| e.to_string())?
@@ -534,59 +505,25 @@ mod tests {
         std::fs::create_dir_all(root.join("win11/tpm")).unwrap();
         std::fs::write(root.join("win11/vm.json"), b"{}").unwrap();
         std::fs::create_dir_all(root.join(".snapshots/win11/vm-20261218-101500/tpm")).unwrap();
-        std::fs::write(
-            root.join(".snapshots/win11/vm-20261218-101500/vm.json"),
-            b"{}",
-        )
-        .unwrap();
+        std::fs::write(root.join(".snapshots/win11/vm-20261218-101500/vm.json"), b"{}").unwrap();
         std::fs::write(root.join(".snapshots/win11.json"), b"{}").unwrap();
-        let targets: Vec<PathBuf> = adopt_targets(root)
-            .unwrap()
-            .into_iter()
-            .map(|(p, _)| p)
-            .collect();
+        let targets: Vec<PathBuf> = adopt_targets(root).unwrap().into_iter().map(|(p, _)| p).collect();
         assert!(targets.contains(&root.join("win11/vm.json")));
-        assert!(
-            targets.contains(&root.join(".snapshots"))
-                && targets.contains(&root.join(".snapshots/win11"))
-        );
+        assert!(targets.contains(&root.join(".snapshots")) && targets.contains(&root.join(".snapshots/win11")));
         assert!(targets.contains(&root.join(".snapshots/win11.json")));
         assert!(
-            !targets
-                .iter()
-                .any(|p| p.starts_with(root.join(".snapshots/win11/vm-20261218-101500"))),
+            !targets.iter().any(|p| p.starts_with(root.join(".snapshots/win11/vm-20261218-101500"))),
             "{targets:?}"
         );
     }
 
-    #[test]
-    fn reset_retires_offline_vm_roots_and_rollback_journals() {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path();
-        std::fs::create_dir_all(root.join(OWNER).parent().unwrap()).unwrap();
-        std::fs::create_dir(root.join("etc")).unwrap();
-        std::fs::write(root.join("etc/machine-id"), "legacy").unwrap();
-        assert_eq!(owner(root), "legacy");
-        retire_roots(root).unwrap();
-        let first = owner(root);
-        assert!(!first.is_empty() && first != "legacy");
-        retire_roots(root).unwrap();
-        assert_ne!(owner(root), first);
-        assert_eq!(
-            std::fs::read_to_string(root.join("etc/machine-id")).unwrap(),
-            "legacy"
-        );
-    }
-    #[test]
     fn imported_content_loses_its_marker_before_anything_changes() {
         let d = tempfile::tempdir().unwrap();
-        // A copy of this server's own VM folder, with its marker.
         std::fs::write(d.path().join(ROOT_MARKER), machine_id()).unwrap();
         std::fs::write(d.path().join(format!("{ROOT_MARKER}.new")), "x").unwrap();
         invalidate_marker(d.path()).unwrap();
         assert!(!d.path().join(ROOT_MARKER).exists());
         assert!(!d.path().join(format!("{ROOT_MARKER}.new")).exists());
-        // A link named like the marker goes too, without being followed.
         let target = d.path().join("elsewhere");
         std::fs::write(&target, machine_id()).unwrap();
         std::os::unix::fs::symlink(&target, d.path().join(ROOT_MARKER)).unwrap();
@@ -594,14 +531,11 @@ mod tests {
         assert!(std::fs::symlink_metadata(d.path().join(ROOT_MARKER)).is_err());
         assert!(target.exists());
         std::fs::create_dir(d.path().join(ROOT_MARKER)).unwrap();
-        assert!(
-            invalidate_marker(d.path()).is_err(),
-            "a folder named like the marker is refused"
-        );
+        assert!(invalidate_marker(d.path()).is_err(), "a folder named like the marker is refused");
     }
 
     #[test]
-    fn imports_refuse_a_linked_folder_and_see_every_change() {
+    fn import_and_reset_retire_trust_before_modification() {
         let d = tempfile::tempdir().unwrap();
         let real = d.path().join("elsewhere");
         std::fs::create_dir_all(real.join("win11")).unwrap();
@@ -622,16 +556,27 @@ mod tests {
         let before = fingerprint(&real);
         std::fs::write(real.join("win11/vm.json"), b"{\"x\":1}").unwrap();
         assert_ne!(fingerprint(&real), before, "a changed configuration");
+        imported_content_loses_its_marker_before_anything_changes();
+        {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path();
+            std::fs::create_dir_all(root.join(OWNER).parent().unwrap()).unwrap();
+            std::fs::create_dir(root.join("etc")).unwrap();
+            std::fs::write(root.join("etc/machine-id"), "legacy").unwrap();
+            assert_eq!(owner(root), "legacy");
+            retire_roots(root).unwrap();
+            let first = owner(root);
+            assert!(!first.is_empty() && first != "legacy");
+            retire_roots(root).unwrap();
+            assert_ne!(owner(root), first);
+            assert_eq!(std::fs::read_to_string(root.join("etc/machine-id")).unwrap(), "legacy");
+        }
     }
 
     #[test]
-    fn vm_files_are_private_and_only_the_vm_group_passes_through() {
+    fn vm_files_require_private_ownership_and_no_writable_links() {
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            root_mode(VMS),
-            0o710,
-            "nobody outside the VM group enters vms"
-        );
+        assert_eq!(root_mode(VMS), 0o710, "nobody outside the VM group enters vms");
         assert_eq!(root_mode(BACKUPS), 0o700);
         let d = tempfile::tempdir().unwrap();
         let vm = d.path().join("win11");
@@ -650,9 +595,9 @@ mod tests {
         }
         std::os::unix::fs::symlink("/etc/shadow", vm.join("link")).unwrap();
         assert!(seal_vm(&vm, None).is_err(), "links are refused");
+        writable_links_and_foreign_owners_are_untrusted();
     }
 
-    #[test]
     fn writable_links_and_foreign_owners_are_untrusted() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
@@ -660,16 +605,8 @@ mod tests {
         std::os::unix::fs::symlink(d.join("f"), d.join("l")).unwrap();
         // Tests do not run as root: the owner check refuses everything,
         // and the link and type checks come first.
-        assert!(
-            untrusted(&d.join("l"), false)
-                .unwrap()
-                .contains("not a plain")
-        );
-        assert!(
-            untrusted(&d.join("f"), true)
-                .unwrap()
-                .contains("not a plain directory")
-        );
+        assert!(untrusted(&d.join("l"), false).unwrap().contains("not a plain"));
+        assert!(untrusted(&d.join("f"), true).unwrap().contains("not a plain directory"));
         let owner = untrusted(&d.join("f"), false);
         if nix::unistd::getuid().is_root() {
             assert_eq!(owner, None);

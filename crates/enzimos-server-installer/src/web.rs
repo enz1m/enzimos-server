@@ -1,13 +1,7 @@
-//! The installer's web pages, over HTTPS. Two doors lead to them. The first
-//! is for the server's own screen: it listens on this computer alone and
-//! wants the token that only the screen's program can read. The second, open
-//! only for an installation from another computer, listens on private network
-//! addresses and wants the six digits the server's screen shows.
-//!
-//! The second door gives nothing away before the code was right. After three
-//! wrong codes the code changes and the door stays shut for a while, longer
-//! each time. A right code is used up, and opens one session: the one before
-//! it ends. The recovery key never goes through this door.
+//! The installer's web pages, over HTTPS. Two doors lead to them. The first is for the server's
+//! own screen: it listens on this computer alone and wants the token that only the screen's
+//! program can read. The second, open only for an installation from another computer, listens on
+//! private network addresses and wants the six digits the server's screen shows.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -44,13 +38,10 @@ const HEAD_TIME: Duration = Duration::from_secs(30);
 /// Connections at the same time, and how many of them one computer may have.
 const CONNECTIONS: usize = 48;
 const CONNECTIONS_EACH: usize = 12;
-/// Wrong codes before the code changes.
 const TRIES: u8 = 3;
 const FIRST_WAIT: u64 = 10;
 const LONGEST_WAIT: u64 = 300;
-/// A page nobody used for this long while choosing has to enter a new code.
 const IDLE: Duration = Duration::from_secs(30 * 60);
-/// The second door closes this long after the installation.
 const AFTERWARDS: Duration = Duration::from_secs(60 * 60);
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
                    font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; \
@@ -87,7 +78,6 @@ fn same(a: &str, b: &str) -> bool {
     bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }
 
-/// The browser that entered the code.
 struct Guest {
     token: String,
     who: String,
@@ -163,8 +153,7 @@ struct Certificate {
     fingerprint: String,
 }
 
-/// Made at every start and never stored. The dates hold on a computer whose
-/// clock is wrong.
+/// Made at every start and never stored. The dates hold on a computer whose clock is wrong.
 fn certificate(names: Vec<SanType>) -> Result<Certificate, Box<dyn std::error::Error>> {
     let key = KeyPair::generate()?;
     let mut params = CertificateParams::default();
@@ -253,10 +242,8 @@ enum Door {
     Elsewhere,
 }
 
-/// What the server's own screen shows about the second door.
 pub struct Sign {
     pub addresses: Vec<String>,
-    /// The computer has an address, but a public one.
     pub public: bool,
     pub fingerprint: String,
     /// Empty while the door is shut.
@@ -325,7 +312,6 @@ impl Web {
         let there = tls(Arc::clone(&web.certificate) as _)?;
         runtime.spawn(Arc::clone(&web).listen(listener, here, authority, Door::Here));
         runtime.spawn(Arc::clone(&web).follow_network(there));
-        // The doors stay open until the process ends.
         std::thread::spawn(move || runtime.block_on(std::future::pending::<()>()));
         Ok((web, screen))
     }
@@ -367,12 +353,10 @@ impl Web {
         }
     }
 
-    /// Ends the other computer's session and shows a new code.
     pub fn disconnect(&self) {
         *held(&self.lock) = Lock::new();
     }
 
-    /// Whether the second door should be open now.
     fn open(&self) -> bool {
         let state = self.session.state();
         state.way == Way::Web
@@ -451,7 +435,6 @@ impl Web {
         door: Door,
     ) {
         let authority: Arc<str> = authority.into();
-        // Closing the listener ends its connections too.
         let mut tasks = tokio::task::JoinSet::new();
         loop {
             while tasks.try_join_next().is_some() {}
@@ -566,7 +549,6 @@ impl Web {
         }
     }
 
-    /// Who the request's cookie belongs to.
     fn session_of(&self, headers: &HeaderMap, door: Door) -> Option<String> {
         let cookies = headers.get(header::COOKIE)?.to_str().ok()?;
         let token = cookies
@@ -783,7 +765,6 @@ fn addressed(headers: &HeaderMap, authority: &str) -> bool {
     hosts.next().is_some_and(|host| host == authority) && hosts.next().is_none()
 }
 
-/// Whether the installer's own page sent this change.
 fn from_our_page(headers: &HeaderMap, authority: &str) -> bool {
     let is = |name: &str, value: &str| headers.get(name).is_some_and(|v| v == value);
     is("origin", &format!("https://{authority}"))
@@ -886,7 +867,6 @@ mod tests {
             let wait = lock.shut_for(now).unwrap();
             assert!(wait.as_secs() >= before && wait.as_secs() <= LONGEST_WAIT);
             before = wait.as_secs();
-            // Neither the old code nor the new one opens a shut door.
             let new = lock.code.clone();
             assert_eq!(lock.open(&code, String::new(), now), None);
             assert_eq!(lock.open(&new, String::new(), now), None);
@@ -895,7 +875,6 @@ mod tests {
         let code = lock.code.clone();
         let first = lock.open(&code, "a".into(), now).unwrap();
         assert_eq!(lock.guest(&first, now).as_deref(), Some("a"));
-        // A code works once, and a second right one ends the first session.
         assert_eq!(lock.open(&code, "b".into(), now), None);
         let code = lock.code.clone();
         let second = lock.open(&code, "b".into(), now).unwrap();
@@ -908,14 +887,14 @@ mod tests {
         let ours = |name: &'static str, value: &'static str| {
             let mut headers = HeaderMap::new();
             for (name, value) in [
-                ("host", "192.168.2.20"),
-                ("origin", "https://192.168.2.20"),
+                ("host", "192.0.2.20"),
+                ("origin", "https://192.0.2.20"),
                 ("content-type", "application/json"),
                 (name, value),
             ] {
                 headers.insert(name, value.parse().unwrap());
             }
-            addressed(&headers, "192.168.2.20") && from_our_page(&headers, "192.168.2.20")
+            addressed(&headers, "192.0.2.20") && from_our_page(&headers, "192.0.2.20")
         };
         assert!(ours("sec-fetch-site", "same-origin"));
         assert!(!ours("sec-fetch-site", "cross-site"));

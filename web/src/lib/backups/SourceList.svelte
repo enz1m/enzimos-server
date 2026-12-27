@@ -21,7 +21,6 @@
   const isApp = (id: string) => /^(app|custom):/.test(id);
   const isVm = (id: string) => id.startsWith("vm:");
   const name = (source: Source) => source.name ?? source.id.slice(source.id.indexOf(":") + 1);
-  // Kept in the list, so that saving the plan doesn't drop them unseen.
   const missing = $derived(selected.filter((id) => id !== "config" && !sources.some((s) => s.id === id)));
   const leftOut = $derived(sources.filter((s) => (isApp(s.id) || isVm(s.id)) && !selected.includes(s.id)).map(name));
 </script>

@@ -96,9 +96,9 @@ fn pool_owners() -> &'static Mutex<BTreeMap<String, (String, std::thread::Thread
     POOL_OWNERS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-/// RAII per-pool ownership fence held across unlocked long-running M-B1 work (R6, Blocker A).
+/// RAII per-pool ownership fence held across unlocked long-running work.
 /// Prevents concurrent activation, writer admission, topology changes, or a second
-/// M-B1 job on the SAME pool while allowing the lease holder itself to complete writer
+/// job on the same pool while allowing the lease holder itself to complete writer
 /// retirement and allowing other pools to dispatch freely.
 pub(super) struct PoolLease {
     pool: String,

@@ -16,20 +16,16 @@ const EXPLAINED = new Set([
   "key-invalid", "key-weak", "too-many-keys",
 ]);
 
-/** Why the server didn't do something with a sandbox. */
 export function explain(error: unknown): string {
   return error instanceof ApiFailure && EXPLAINED.has(error.code) ? t(`sandbox-error-${error.code}`) : describe(error);
 }
 
-/** The agent that made it. Nothing for a person. */
 export const maker = (s: Sandbox) => (s.owner === null ? "" : (s.agent ?? t("sandbox-agent-gone")));
 
-/** Set up by a newer version of the server, before going back to this one. */
 const newer = (s: Sandbox) => s.problem === "record-newer";
 /** Why a sandbox can only be deleted. */
 export const damage = (s: Sandbox) => t(newer(s) ? "sandbox-newer-hint" : "sandbox-damaged-hint");
 
-/** More than a twentieth of one processor counts as work, as it does for stopping. */
 export function doing(s: Sandbox): string {
   if (newer(s)) return t("sandbox-state-newer");
   if (s.phase !== "running") return t(`sandbox-state-${s.phase}`);
@@ -52,5 +48,4 @@ export const reachOptions = (homeAllowed: boolean, now?: SandboxReach) =>
     .map((r) => ({ value: r as string, label: t(`sandbox-reach-${r}`) }));
 
 export const minutes = (n: number) => (n >= 60 && n % 60 === 0 ? amount(n / 60, "hour") : amount(n, "minute"));
-/** With 0 days, one is still kept for an hour. */
 export const days = (n: number) => (n === 0 ? amount(1, "hour") : amount(n, "day"));

@@ -2,21 +2,13 @@
 import type { Disk } from "./Disk";
 import type { DiskRole } from "./DiskRole";
 
-/**
- * A disk with what is on it.
- */
 export type StorageDisk = { disk: Disk, role: DiskRole, 
 /**
  * The stable device path plans use, under `/dev/disk/by-id`.
  */
 byId: string, 
 /**
- * Another block device has the same identity (a second NVMe namespace
- * without its own id, or a second path to the same disk): the disk is
- * never erased or put in a pool.
+ * Another block device has the same identity (a second NVMe namespace without its own id, or
+ * a second path to the same disk): the disk is never erased or put in a pool.
  */
-identityShared: boolean, 
-/**
- * It doesn't answer requests, so what is on it is not known.
- */
-silent: boolean, };
+identityShared: boolean, silent: boolean, };

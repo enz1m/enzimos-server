@@ -61,11 +61,7 @@ fn private_bus() -> Bus {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    Bus {
-        daemon,
-        address: format!("unix:path={}", socket.display()),
-        _dir: dir,
-    }
+    Bus { daemon, address: format!("unix:path={}", socket.display()), _dir: dir }
 }
 
 /// Doubles `n`; fails for negative numbers.
@@ -77,12 +73,7 @@ impl Provider for Double {
     }
 
     fn plan(&self, params: &Value) -> Result<Value, enzimos_server_system::operation::Refusal> {
-        let n = params["n"]
-            .as_i64()
-            .ok_or(enzimos_server_system::operation::Refusal(
-                "request-invalid",
-                "n".into(),
-            ))?;
+        let n = params["n"].as_i64().ok_or(enzimos_server_system::operation::Refusal("request-invalid", "n".into()))?;
         Ok(json!({ "n": n }))
     }
 
@@ -91,17 +82,13 @@ impl Provider for Double {
             progress("doubling");
             let n = plan["n"].as_i64().unwrap();
             if n < 0 {
-                return Err(enzimos_server_system::operation::Refusal(
-                    "negative",
-                    "cannot double".into(),
-                ));
+                return Err(enzimos_server_system::operation::Refusal("negative", "cannot double".into()));
             }
             Ok(json!({ "doubled": n * 2 }))
         })
     }
 }
 
-/// Returns its parameters.
 struct Echo;
 
 impl Query for Echo {
@@ -118,12 +105,7 @@ const ID: &str = "00112233445566778899aabbccddeeff";
 
 async fn start(bus: &Bus, allowed: Vec<u32>, state: &Path) -> zbus::Connection {
     let store = Store::open(state, 0).unwrap();
-    let (service, worker) = Service::with_clock(
-        store,
-        Registry::default().with(Double),
-        allowed,
-        Arc::new(|| 1_000),
-    );
+    let (service, worker) = Service::with_clock(store, Registry::default().with(Double), allowed, Arc::new(|| 1_000));
     let service = service.with_queries(Queries::default().with(Echo));
     let connection = zbus::connection::Builder::address(bus.address.as_str())
         .serve_at(OBJECT_PATH, service)
@@ -136,10 +118,7 @@ async fn start(bus: &Bus, allowed: Vec<u32>, state: &Path) -> zbus::Connection {
 }
 
 async fn client(bus: &Bus) -> ServerSystemProxy<'static> {
-    let connection = zbus::connection::Builder::address(bus.address.as_str())
-        .build()
-        .await
-        .unwrap();
+    let connection = zbus::connection::Builder::address(bus.address.as_str()).build().await.unwrap();
     ServerSystemProxy::new(&connection).await.unwrap()
 }
 
@@ -173,11 +152,7 @@ async fn refuses_callers_that_are_not_allowed() {
     let proxy = client(&bus).await;
     let error = proxy.get_capabilities().await.unwrap_err().to_string();
     assert!(error.contains("AccessDenied"), "{error}");
-    let error = proxy
-        .plan(ID, "double", r#"{"n":2}"#, "anna")
-        .await
-        .unwrap_err()
-        .to_string();
+    let error = proxy.plan(ID, "double", r#"{"n":2}"#, "anna").await.unwrap_err().to_string();
     assert!(error.contains("AccessDenied"), "{error}");
 }
 
@@ -191,21 +166,9 @@ async fn plans_submits_and_completes_with_signals() {
     assert_eq!(caps["operations"], json!(["double"]));
 
     let mut changes = proxy.receive_changed().await.unwrap();
-    let planned = parse(
-        &proxy
-            .plan(ID, "double", r#"{"n":21}"#, "anna")
-            .await
-            .unwrap(),
-    );
-    assert_eq!(
-        (planned["state"].as_str(), &planned["plan"]),
-        (Some("planned"), &json!({"n": 21}))
-    );
-    let error = proxy
-        .submit(ID, &"0".repeat(64))
-        .await
-        .unwrap_err()
-        .to_string();
+    let planned = parse(&proxy.plan(ID, "double", r#"{"n":21}"#, "anna").await.unwrap());
+    assert_eq!((planned["state"].as_str(), &planned["plan"]), (Some("planned"), &json!({"n": 21})));
+    let error = proxy.submit(ID, &"0".repeat(64)).await.unwrap_err().to_string();
     assert!(error.contains("plan-changed"), "{error}");
 
     let digest = planned["planSha256"].as_str().unwrap();
@@ -216,19 +179,12 @@ async fn plans_submits_and_completes_with_signals() {
 
     let mut seen = Vec::new();
     while seen.last().map(String::as_str) != Some("completed") {
-        let signal = tokio::time::timeout(Duration::from_secs(5), changes.next())
-            .await
-            .unwrap()
-            .unwrap();
+        let signal = tokio::time::timeout(Duration::from_secs(5), changes.next()).await.unwrap().unwrap();
         seen.push(signal.args().unwrap().state);
     }
     assert_eq!(seen, ["queued", "running", "completed"]);
 
-    // Submitting again does not run it twice.
-    assert_eq!(
-        parse(&proxy.submit(ID, digest).await.unwrap())["state"],
-        "completed"
-    );
+    assert_eq!(parse(&proxy.submit(ID, digest).await.unwrap())["state"], "completed");
 }
 
 #[tokio::test]
@@ -236,26 +192,16 @@ async fn an_operation_interrupted_by_a_restart_is_not_replayed() {
     let bus = private_bus();
     let state = tempfile::tempdir().unwrap();
     {
-        // A previous run that stopped while the operation was running.
         let mut store = Store::open(state.path(), 0).unwrap();
-        let planned = store
-            .plan(ID, "double", "anna", json!({"n": 1}), 0)
-            .unwrap();
+        let planned = store.plan(ID, "double", "anna", json!({"n": 1}), 0).unwrap();
         store.submit(ID, &planned.plan_sha256, 0).unwrap();
         store.start(ID, 0).unwrap();
     }
     let _service = start(&bus, vec![uid()], state.path()).await;
     let proxy = client(&bus).await;
     let record = parse(&proxy.status(ID).await.unwrap());
-    assert_eq!(
-        (record["state"].as_str(), record["error"].as_str()),
-        (Some("uncertain"), Some("interrupted"))
-    );
-    let error = proxy
-        .submit(ID, record["planSha256"].as_str().unwrap())
-        .await
-        .unwrap_err()
-        .to_string();
+    assert_eq!((record["state"].as_str(), record["error"].as_str()), (Some("uncertain"), Some("interrupted")));
+    let error = proxy.submit(ID, record["planSha256"].as_str().unwrap()).await.unwrap_err().to_string();
     assert!(error.contains("operation-uncertain"), "{error}");
 }
 
@@ -270,10 +216,7 @@ impl Provider for WritersActiveAwareFolderOp {
     }
 
     fn plan(&self, params: &Value) -> Result<Value, enzimos_server_system::operation::Refusal> {
-        if self
-            .writable_on_plan
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
+        if self.writable_on_plan.load(std::sync::atomic::Ordering::Acquire) {
             return Err(enzimos_server_system::operation::Refusal(
                 "smart-record-invalid",
                 enzimos_server_system::storage::smart_pools::backend::WRITERS_ACTIVE_REFUSAL.into(),
@@ -289,8 +232,7 @@ impl Provider for WritersActiveAwareFolderOp {
             if writable.load(std::sync::atomic::Ordering::Acquire) {
                 return Err(enzimos_server_system::operation::Refusal(
                     "smart-record-invalid",
-                    enzimos_server_system::storage::smart_pools::backend::WRITERS_ACTIVE_REFUSAL
-                        .into(),
+                    enzimos_server_system::storage::smart_pools::backend::WRITERS_ACTIVE_REFUSAL.into(),
                 ));
             }
             Ok(json!({ "pool": plan["params"]["pool"], "folder": plan["params"]["name"] }))
@@ -307,12 +249,10 @@ async fn smart_folder_plan_and_perform_through_worker_refuses_writable_storage_w
     let store = Store::open(dir.path(), 0).unwrap();
     let (service, worker) = Service::with_clock(
         store,
-        Registry::default()
-            .with(Double)
-            .with(WritersActiveAwareFolderOp {
-                writable_on_plan: writable_on_plan.clone(),
-                writable_on_run: writable_on_run.clone(),
-            }),
+        Registry::default().with(Double).with(WritersActiveAwareFolderOp {
+            writable_on_plan: writable_on_plan.clone(),
+            writable_on_run: writable_on_run.clone(),
+        }),
         vec![uid()],
         Arc::new(|| 1_000),
     );
@@ -325,25 +265,14 @@ async fn smart_folder_plan_and_perform_through_worker_refuses_writable_storage_w
     tokio::spawn(worker.run(connection.clone()));
     let proxy = client(&bus).await;
 
-    // 1. Review refuses before doing anything when app/VM storage is writable.
     let err = proxy
-        .plan(
-            "11111111111111111111111111111111",
-            "smart-folder-create",
-            r#"{"pool":"p1","name":"photos"}"#,
-            "admin",
-        )
+        .plan("11111111111111111111111111111111", "smart-folder-create", r#"{"pool":"p1","name":"photos"}"#, "admin")
         .await
         .unwrap_err()
         .to_string();
-    assert!(
-        err.contains("App or VM storage is currently writable"),
-        "unexpected error: {err}"
-    );
+    assert!(err.contains("App or VM storage is currently writable"), "unexpected error: {err}");
     assert!(!err.contains("maintenance deferred while editors are active"));
 
-    // 2. If storage becomes writable between plan and perform, Worker::run refuses
-    //    cleanly without deadlocking on backup::CHANGE and subsequent jobs still run.
     writable_on_plan.store(false, std::sync::atomic::Ordering::Release);
     writable_on_run.store(true, std::sync::atomic::Ordering::Release);
     let planned = parse(
@@ -357,23 +286,14 @@ async fn smart_folder_plan_and_perform_through_worker_refuses_writable_storage_w
             .await
             .unwrap(),
     );
-    proxy
-        .submit(
-            "22222222222222222222222222222222",
-            planned["planSha256"].as_str().unwrap(),
-        )
-        .await
-        .unwrap();
+    proxy.submit("22222222222222222222222222222222", planned["planSha256"].as_str().unwrap()).await.unwrap();
     let failed = wait_for(&proxy, "22222222222222222222222222222222", "failed").await;
     assert_eq!(failed["error"], "smart-record-invalid");
     assert!(
-        failed
-            .to_string()
-            .contains("App or VM storage is currently writable"),
+        failed.to_string().contains("App or VM storage is currently writable"),
         "unexpected failed record: {failed}"
     );
 
-    // 3. Once paused, plan -> submit -> Worker::run succeeds.
     writable_on_run.store(false, std::sync::atomic::Ordering::Release);
     let ok_plan = parse(
         &proxy
@@ -386,13 +306,7 @@ async fn smart_folder_plan_and_perform_through_worker_refuses_writable_storage_w
             .await
             .unwrap(),
     );
-    proxy
-        .submit(
-            "33333333333333333333333333333333",
-            ok_plan["planSha256"].as_str().unwrap(),
-        )
-        .await
-        .unwrap();
+    proxy.submit("33333333333333333333333333333333", ok_plan["planSha256"].as_str().unwrap()).await.unwrap();
     let done = wait_for(&proxy, "33333333333333333333333333333333", "completed").await;
     assert_eq!(done["result"]["folder"], "photos");
 }

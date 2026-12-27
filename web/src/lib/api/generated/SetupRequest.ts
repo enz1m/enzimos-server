@@ -6,7 +6,6 @@
  */
 export type SetupRequest = { setupToken: string, name: string, password: string, 
 /**
- * The server's time zone, usually the browser's. Left as it is when
- * absent.
+ * The server's time zone, usually the browser's. Left as it is when absent.
  */
 timeZone?: string, };

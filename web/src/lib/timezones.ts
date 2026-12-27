@@ -19,5 +19,4 @@ export function browserTimeZones(): string[] {
   return [...new Set([own, "UTC", ...zones])].sort((a, b) => a.localeCompare(b));
 }
 
-/** "Europe/Dublin" → "Europe / Dublin". */
 export const zoneLabel = (zone: string) => zone.replaceAll("_", " ").replaceAll("/", " / ");

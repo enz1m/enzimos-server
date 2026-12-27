@@ -64,7 +64,6 @@ const DAMAGED: &str = "The whole backup was read, and parts of it are damaged or
 const OCCUPIED: &str =
     "There is already a backup at this place. Open it with its key, or choose another folder.";
 const TAG: &str = "enzimos-cloud";
-/// On every copy of a plan that saves everything.
 const ALL_TAG: &str = "everything";
 /// On every other copy that has all it was to hold. Earlier ones, and those that
 /// broke off, don't have it.
@@ -98,7 +97,6 @@ struct Request {
     action: String,
     id: String,
     plan: Plan,
-    /// What earlier backups held.
     known: Vec<String>,
     /// What things are called that can't be read now.
     #[serde(skip)]
@@ -117,13 +115,10 @@ struct Request {
     folder: bool,
     destination: String,
     name: String,
-    /// One go at bringing everything back, and what is brought back now.
     run: String,
     item: String,
-    /// What an app may use, as somebody saw and allowed it.
     agreed: String,
     accept_partial: bool,
-    /// What wasn't finished, and the pool it was to go to.
     left: Vec<(String, String)>,
     owed: Vec<everything::Owed>,
 }
@@ -139,15 +134,11 @@ struct Source {
     /// Closed Smart folders are read from their home but saved under the same
     /// path as an open folder. The original path still pins the live source.
     published: Option<PathBuf>,
-    /// An app's dataset, which is in use while it is copied.
     live: Option<(PoolKind, String)>,
-    /// The array it is on.
     array: Option<storage::state::ManagedPool>,
-    /// Stops the app for the moment its snapshot takes.
     stop: Option<Apps>,
     /// What an app is called.
     name: Option<String>,
-    /// What it takes to set up an app again.
     definition: Option<Value>,
 }
 /// What can be read now. A backup saves the rest when some storage can't be
@@ -261,7 +252,6 @@ fn inventory(
             published: Some(u.published.into()),
             ..Source::default()
         })),
-        // A backup names those that it missed.
         Err(e) => tracing::error!(%e, "unshared Smart folders not listed"),
     }
     for (folder, path) in smart {
@@ -331,9 +321,7 @@ struct Job {
     /// Keeps a local place mounted.
     held: Mutex<Option<File>>,
     refreshed_token: Mutex<Option<String>>,
-    /// Apps that didn't start again after their snapshot.
     stopped: Mutex<Vec<String>>,
-    /// Where the disks and pools of a local place are known.
     storage: std::sync::OnceLock<storage::state::StateFiles>,
     /// Smart folders that are copied from where their pool has them mounted.
     readings: Mutex<Vec<storage::smart_pools::backup::Reading>>,
@@ -437,7 +425,6 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
     });
     let status = job.status();
     *active = Some(job.clone());
-    // The Store is asked through it.
     let runtime = tokio::runtime::Handle::try_current().ok();
     std::thread::spawn(move || {
         let _runtime = runtime.as_ref().map(tokio::runtime::Handle::enter);
@@ -450,8 +437,7 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
                 *job.held.lock().unwrap() = Some(folder);
             }
             let (action, plan) = (req.action.clone(), req.plan.clone());
-            // What is here is listed after the wait for the place, as it can
-            // change meanwhile.
+            // What is here is listed after the wait for the place, as it can change meanwhile.
             run(&job, &action, &plan, |dir| {
                 let mut missed = Vec::new();
                 let mut sources = if matches!(req.action.as_str(), "backup" | "restore" | "try")
@@ -526,8 +512,6 @@ fn valid_rclone_path(s: &str) -> bool {
             .any(|seg| seg.is_empty() || seg == "." || seg == "..")
 }
 
-/// Splits a repository folder into the external disk or pool that holds it
-/// and the rest of the path.
 fn local_root(s: &str) -> Option<(bool, &str)> {
     let external = s
         .strip_prefix(storage::mounts::ROOT)
@@ -547,7 +531,6 @@ fn valid_local_repo(s: &str) -> bool {
             .is_none_or(|rel| !crate::apps::boundary::reserved(rel))
 }
 
-/// What ZFS datasets hold, without their snapshots.
 fn sizes() -> HashMap<String, u64> {
     let list = storage::try_run("zfs", &["list", "-H", "-p", "-o", "name,refer"]);
     let row = |line: &str| {
@@ -560,7 +543,6 @@ fn sizes() -> HashMap<String, u64> {
         .collect()
 }
 
-/// The disks and pools here that can hold a backup now.
 fn places(apps: &Apps) -> Result<Value> {
     let place = |root: String, disk: bool| {
         let held = hold_destination(&apps.storage, &format!("{root}/new")).ok()?;
@@ -618,7 +600,6 @@ fn hold_destination(
         let folder = safe_fs::open_dir(Path::new(&path)).map_err(|_| NO_POOL)?;
         (folder.into(), Some(name.to_owned()))
     };
-    // A link in the path could lead off the disk.
     let existing = Path::new(endpoint)
         .ancestors()
         .find(|p| p.symlink_metadata().is_ok())
@@ -883,11 +864,8 @@ enum Output<'a> {
     File(&'a mut File),
     Inventory(&'a Path, &'a mut Inventory, bool),
     Folder(&'a OwnedFd, u32, u32, Inventory),
-    /// Hands over every entry of a listing.
     Nodes(&'a mut (dyn FnMut(&Value) + Send)),
-    /// Hands over all that is read.
     Pipe(&'a mut (dyn FnMut(&[u8]) -> Result<()> + Send)),
-    /// Reads so many bytes at most, and counts them.
     Head(u64, &'a mut u64),
 }
 
@@ -1118,7 +1096,6 @@ fn execute(
         job.check()?;
         match result {
             Err(e) if e != FAILED => Err(e),
-            // Restic keeps trying a server that does not answer.
             _ if stop.is_some() && timeout == 300 => Err(UNREACHABLE),
             _ if stop.is_none() && status.signal() == Some(9) => Err(NO_MEMORY),
             _ if !status.success() => Err(reason(status.code(), &errors)),
@@ -1229,9 +1206,8 @@ fn extended<'a>(mut records: &'a [u8], key: &str) -> Option<&'a [u8]> {
     found
 }
 
-/// Reads the tar that restic writes. The tar crate ends an extended header at
-/// the first empty line, and then misses long names, names that aren't ASCII
-/// and big sizes.
+/// Reads the tar that restic writes. The tar crate ends an extended header at the first empty
+/// line, and then misses long names, names that aren't ASCII and big sizes.
 fn visit_folder(
     job: &Job,
     mut input: impl Read,
@@ -1720,11 +1696,10 @@ fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Val
     Ok(json!({"restored":root.join(rel)}))
 }
 
-// Backups started by hand have a group of their own, so that they never push
-// out a night. Group by logical sources, not restic paths. The encrypted settings
-// file lives in a different temporary directory on every run. Restrict
-// forget to this exact selection so older selections and untagged legacy
-// snapshots cannot lose their last recovery point.
+// Backups started by hand have a group of their own, so that they never push out a night. Group
+// by logical sources, not restic paths. The encrypted settings file lives in a different
+// temporary directory on every run. Restrict forget to this exact selection so older selections
+// and untagged legacy snapshots cannot lose their last recovery point.
 fn retention_tags(sources: &[String], manual: bool) -> String {
     use sha2::{Digest, Sha256};
     let mut ids: Vec<_> = sources.iter().collect();
@@ -1745,7 +1720,6 @@ fn retention_tags(sources: &[String], manual: bool) -> String {
 /// Starts the names of the folders jobs work in.
 const TEMPORARY: &str = "enzimos-cloud-";
 
-/// On the service's start: what a job that was cut short left behind.
 pub fn clean_up() {
     let left = std::fs::read_dir("/run").into_iter().flatten().flatten();
     for entry in left.filter(|e| e.file_name().to_string_lossy().starts_with(TEMPORARY)) {
@@ -1881,10 +1855,9 @@ fn show_closed(at: &Path, source: &OwnedFd) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Copies app data and VMs from snapshots, as one moment of something that
-/// keeps running. They appear in place of the live data, for this copy only, so
-/// that paths in the backup stay the same. Returns what could not be shown,
-/// which `backup` leaves out.
+/// Copies app data and VMs from snapshots, as one moment of something that keeps running. They
+/// appear in place of the live data, for this copy only, so that paths in the backup stay the
+/// same. Returns what could not be shown, which `backup` leaves out.
 fn copy_frozen<'a>(
     job: &Job,
     frozen: &[(&'a String, storage::snapshots::Frozen)],
@@ -2103,7 +2076,6 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
             };
             let before = missed.len();
             for (id, source, fd) in pinned {
-                // The files on a missing disk are just gone from an array.
                 let whole = source.array.as_ref().is_none_or(storage::array::whole);
                 if !whole || same(&source.path, fd) != Some(true) {
                     missed.push(id);
@@ -2113,7 +2085,6 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                 let found = sources.iter().find(|s| s.id == id).map(Source::label);
                 found.or_else(|| r.names.get(id).map(String::as_str))
             };
-            // The rest needs no disk of a pool.
             job.readings.lock().unwrap().clear();
             saved.retain(|id| !missed.contains(&id));
             let mut result = json!({
@@ -2154,7 +2125,6 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
             if changed {
                 return Ok(result);
             }
-            // A copy that is still needed says so before any is removed.
             let held = |o: &everything::Owed| {
                 let whole = |s: &&Source| saved.contains(&s.id) && !partly.contains(&&s.id);
                 let mut saved = sources.iter().filter(whole);
@@ -2208,7 +2178,6 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                 }
                 Ok(())
             };
-            // The new copy is whole already. Damage in old ones stops this too.
             let cleaned = past_locks(job, p, dir, clean);
             job.check()?;
             result["uncleaned"] = json!(cleaned.is_err());
@@ -2262,22 +2231,14 @@ mod tests {
                 "subprocess ssh: u@198.51.100.7: Permission denied (publickey).\nFatal: unable to open repository at sftp://u@198.51.100.7:22/x: unexpected EOF",
                 KEY,
             ),
-            (
-                1,
-                "subprocess ssh: ssh: connect to host 198.51.100.7 port 22: Connection refused",
-                UNREACHABLE,
-            ),
+            (1, "subprocess ssh: ssh: connect to host 198.51.100.7 port 22: Connection refused", UNREACHABLE),
             (
                 1,
                 "Load(<key/1>) returned error, retrying: connection reset\nFatal: write /x: no space left on device",
                 NO_SPACE,
             ),
             (1, "Fatal: open /x/keys: permission denied", NOT_ALLOWED),
-            (
-                1,
-                "rclone: signal: killed\nFatal: unexpected EOF",
-                NO_MEMORY,
-            ),
+            (1, "rclone: signal: killed\nFatal: unexpected EOF", NO_MEMORY),
             (3, "error: open /home/a: permission denied", UNREADABLE),
             (12, "", PASSWORD),
             (1, "Fatal: repository contains errors", DAMAGED),
@@ -2314,16 +2275,12 @@ mod tests {
         cmd
     }
 
-    #[test]
     fn a_copy_stops_when_its_pool_needs_the_disks() {
         use storage::smart_pools::backup::{Reading, hold};
         let job = Job::default();
         let folder = json!({"id":"a","name":"docs","area":"b","subvolume_id":256,"subvolume_uuid":"c","grants":[]});
-        let shared = Source {
-            path: "/proc".into(),
-            smart: Some(serde_json::from_value(folder).unwrap()),
-            ..Source::default()
-        };
+        let shared =
+            Source { path: "/proc".into(), smart: Some(serde_json::from_value(folder).unwrap()), ..Source::default() };
         let reading = hold(shared.on_loan().unwrap()).unwrap();
         job.readings.lock().unwrap().push(reading);
         let mut cmd = Command::new("sleep");
@@ -2342,7 +2299,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_folder_cleanup_stays_in_the_private_stage() {
+    fn interrupted_copies_release_disks_and_confine_cleanup() {
         let share = tempfile::tempdir().unwrap();
         let base = safe_fs::open_dir(share.path()).unwrap();
         let stage = tempfile::Builder::new()
@@ -2362,10 +2319,11 @@ mod tests {
         note_stage(&outer, &inner, "job").unwrap();
         discard_restore_stages(&base).unwrap();
         assert!(!stage.path().exists() && keep.join("file").exists());
+        a_copy_stops_when_its_pool_needs_the_disks();
     }
 
     #[test]
-    fn folder_recovery_preserves_structure_and_never_merges() {
+    fn folder_restore_keeps_names_dates_and_structure_without_merging() {
         let tmp = tempfile::tempdir().unwrap();
         let album = tmp.path().join("album");
         std::fs::create_dir_all(album.join("empty")).unwrap();
@@ -2400,21 +2358,17 @@ mod tests {
         for bad in ["", ".", "..", "/absolute", "sub/name"] {
             assert_eq!(recover(bad), Err(FOLDER_DEST));
         }
+        folders_come_back_with_any_name_and_their_dates();
     }
 
-    #[test]
     fn folders_come_back_with_any_name_and_their_dates() {
         let tmp = tempfile::tempdir().unwrap();
         let archive = tmp.path().join("backup.tar");
         let mut tar = tar::Builder::new(File::create(&archive).unwrap());
         let long = format!("{}/K\u{e4}se.txt", "long".repeat(40));
         let rights = &b"user::rw-\nuser:20000:rwx\ngroup::---\n"[..];
-        for (path, kind, data) in [
-            (long.split_once('/').unwrap().0, b'5', ""),
-            (&*long, b'0', "cheese"),
-        ] {
-            tar.append_pax_extensions([("SCHILY.acl.access", rights), ("path", path.as_bytes())])
-                .unwrap();
+        for (path, kind, data) in [(long.split_once('/').unwrap().0, b'5', ""), (&*long, b'0', "cheese")] {
+            tar.append_pax_extensions([("SCHILY.acl.access", rights), ("path", path.as_bytes())]).unwrap();
             let mut header = tar::Header::new_ustar();
             header.set_path("short").unwrap();
             header.set_entry_type(tar::EntryType::new(kind));
@@ -2439,14 +2393,13 @@ mod tests {
     }
 
     #[test]
-    fn successful_dump_must_match_every_snapshot_entry() {
+    fn incomplete_dumps_and_rejected_trees_never_publish() {
         let tmp = tempfile::tempdir().unwrap();
         let archive = tmp.path().join("backup.tar");
         let mut tar = tar::Builder::new(File::create(&archive).unwrap());
         let mut header = tar::Header::new_gnu();
         header.set_size(5);
-        tar.append_data(&mut header, "photo", &b"image"[..])
-            .unwrap();
+        tar.append_data(&mut header, "photo", &b"image"[..]).unwrap();
         tar.finish().unwrap();
         let job = Job::default();
         let restore = |extra: &str| {
@@ -2457,49 +2410,23 @@ mod tests {
 {extra}"#
             );
             let mut inventory = Inventory::default();
-            read_inventory(
-                &job,
-                listing.as_bytes(),
-                Path::new("/album"),
-                &mut inventory,
-                false,
-            )?;
-            restore_folder(
-                &job,
-                archive_command(&archive),
-                tmp.path(),
-                None,
-                "copy",
-                inventory,
-            )
+            read_inventory(&job, listing.as_bytes(), Path::new("/album"), &mut inventory, false)?;
+            restore_folder(&job, archive_command(&archive), tmp.path(), None, "copy", inventory)
         };
-        for missing in [
-            r#"{"type":"dir","path":"/album/empty"}"#,
-            r#"{"type":"file","path":"/album/zero","size":0}"#,
-        ] {
+        for missing in [r#"{"type":"dir","path":"/album/empty"}"#, r#"{"type":"file","path":"/album/zero","size":0}"#] {
             assert_eq!(restore(missing), Err(INCOMPLETE));
             assert!(!tmp.path().join("copy").exists());
         }
-        assert_eq!(
-            restore(r#"{"type":"fifo","path":"/album/pipe"}"#),
-            Err(UNSUPPORTED)
-        );
+        assert_eq!(restore(r#"{"type":"fifo","path":"/album/pipe"}"#), Err(UNSUPPORTED));
         let wrong_size = Inventory::from([("photo".into(), Item::File(4))]);
         assert_eq!(
-            restore_folder(
-                &job,
-                archive_command(&archive),
-                tmp.path(),
-                None,
-                "copy",
-                wrong_size
-            ),
+            restore_folder(&job, archive_command(&archive), tmp.path(), None, "copy", wrong_size),
             Err(INCOMPLETE)
         );
         assert!(!tmp.path().join("copy").exists());
+        rejected_or_incomplete_trees_leave_no_visible_copy();
     }
 
-    #[test]
     fn rejected_or_incomplete_trees_leave_no_visible_copy() {
         let tmp = tempfile::tempdir().unwrap();
         let archive = tmp.path().join("backup.tar");
@@ -2509,20 +2436,9 @@ mod tests {
         header.set_size(0);
         tar.append_link(&mut header, "link", "../outside").unwrap();
         tar.finish().unwrap();
-        let job = Job {
-            id: "job".into(),
-            ..Job::default()
-        };
-        let recover = || {
-            restore_folder(
-                &job,
-                archive_command(&archive),
-                tmp.path(),
-                None,
-                "copy",
-                Inventory::default(),
-            )
-        };
+        let job = Job { id: "job".into(), ..Job::default() };
+        let recover =
+            || restore_folder(&job, archive_command(&archive), tmp.path(), None, "copy", Inventory::default());
         assert_eq!(recover(), Err(UNSUPPORTED));
         std::fs::write(&archive, b"truncated").unwrap();
         assert_eq!(recover(), Err(FAILED));
@@ -2532,7 +2448,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_local_repositories_and_unsafe_paths() {
+    fn backup_paths_and_sftp_hosts_are_restricted() {
         let dir = tempfile::tempdir().unwrap();
         let mut p = example();
         for bad in [
@@ -2551,8 +2467,18 @@ mod tests {
             assert!(!directory(path));
         }
         assert!(directory("/a/b c"));
+        {
+            let names = ["photos", "papers", "app-immich", "docker", "vms", "vm-backups", "laptops"];
+            let state = serde_json::from_value(json!({
+                "pools": [{"name": "tank", "kind": "zfs", "layout": "single", "disks": [],
+                    "datasets": names.map(|name| format!("tank/{name}"))}],
+                "backups": "tank/laptops",
+            }));
+            assert_eq!(own_folders(&state.unwrap()), ["tank/photos", "tank/papers"]);
+        }
+        sftp_pins_the_host_and_never_uses_an_arbitrary_command();
     }
-    #[test]
+
     fn sftp_pins_the_host_and_never_uses_an_arbitrary_command() {
         let dir = tempfile::tempdir().unwrap();
         let mut p = example();
@@ -2561,14 +2487,8 @@ mod tests {
         assert!(repository(&p, dir.path()).is_err());
         p.host_key = "ssh-ed25519 test".into();
         let cmd = repository(&p, dir.path()).unwrap();
-        assert!(
-            cmd.get_args()
-                .any(|a| a.to_string_lossy().contains("StrictHostKeyChecking=yes"))
-        );
-        assert!(
-            !cmd.get_args()
-                .any(|a| a.to_string_lossy().contains(&p.secret))
-        );
+        assert!(cmd.get_args().any(|a| a.to_string_lossy().contains("StrictHostKeyChecking=yes")));
+        assert!(!cmd.get_args().any(|a| a.to_string_lossy().contains(&p.secret)));
         assert_eq!(
             std::fs::read_to_string(dir.path().join("known_hosts")).unwrap(),
             "[archive.example]:2222 ssh-ed25519 test\n"
@@ -2602,24 +2522,11 @@ mod tests {
         let image = photos.join("image");
         std::fs::write(&image, b"only copy").unwrap();
         let sources = [
-            Source {
-                id: "share:Photos".into(),
-                path: photos,
-                writable: true,
-                ..Source::default()
-            },
-            Source {
-                id: "share:Docs".into(),
-                path: path.clone(),
-                writable: true,
-                ..Source::default()
-            },
+            Source { id: "share:Photos".into(), path: photos, writable: true, ..Source::default() },
+            Source { id: "share:Docs".into(), path: path.clone(), writable: true, ..Source::default() },
         ];
-        let mut req = Request {
-            plan: example(),
-            config: data_encoding::BASE64.encode(b"ENZSCFG1fixture"),
-            ..Request::default()
-        };
+        let mut req =
+            Request { plan: example(), config: data_encoding::BASE64.encode(b"ENZSCFG1fixture"), ..Request::default() };
         let call = |action: &str, r: &mut Request| {
             r.action = action.into();
             go(&Job::default(), r, &sources, &vms)
@@ -2647,7 +2554,6 @@ mod tests {
             job.cancel.store(true, Relaxed);
             assert_eq!(worker.join().unwrap(), Err("Cancelled"));
         });
-        // A killed process leaves a lock, unlike an orderly cancellation.
         let temp = tempfile::tempdir().unwrap();
         let mut cmd = repository(&req.plan, temp.path()).unwrap();
         let mut child = cmd.arg("backup").arg(&path).spawn().unwrap();
@@ -2664,8 +2570,6 @@ mod tests {
         eprintln!("RETRY_AND_RETENTION_OK");
         let locks = Path::new(&req.plan.endpoint).join("locks");
         if locks.is_dir() {
-            // So does a check, and that one keeps out everything else. A lock that
-            // changes meanwhile belongs to somebody who is at work.
             let left = || std::fs::read_dir(&locks).unwrap().count();
             req.plan.limit = 128;
             let mut cmd = repository(&req.plan, temp.path()).unwrap();
@@ -2695,12 +2599,7 @@ mod tests {
         req.snapshot = after[0]["id"].as_str().unwrap().into();
         req.path = "/".into();
         assert!(
-            call("browse", &mut req)
-                .unwrap()
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|v| v["path"] == format!("/{CONFIG}"))
+            call("browse", &mut req).unwrap().as_array().unwrap().iter().any(|v| v["path"] == format!("/{CONFIG}"))
         );
         req.path = file.to_str().unwrap().into();
         req.destination = "original".into();
@@ -2724,19 +2623,12 @@ mod tests {
         assert_eq!(std::fs::read(file).unwrap(), payload);
         eprintln!("CHECK_BROWSE_RESTORE_NO_CLOBBER_OK");
 
-        // With keep-last one, replacing Docs must not retire Photos.
         req.plan.sources.retain(|id| id != "share:Photos");
         std::fs::remove_file(&image).unwrap();
         call("backup", &mut req).unwrap();
         let retained = call("snapshots", &mut req).unwrap();
         assert_eq!(retained.as_array().unwrap().len(), 2);
-        assert!(
-            retained
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|v| v["id"] == req.snapshot)
-        );
+        assert!(retained.as_array().unwrap().iter().any(|v| v["id"] == req.snapshot));
         req.path = image.to_str().unwrap().into();
         req.destination = "share:Docs".into();
         req.name = "recovered/image".into();
@@ -2746,14 +2638,9 @@ mod tests {
         req.path = sources[0].path.to_str().unwrap().into();
         req.name = "album".into();
         call("restore", &mut req).unwrap();
-        assert_eq!(
-            std::fs::read(path.join("album/image")).unwrap(),
-            b"only copy"
-        );
+        assert_eq!(std::fs::read(path.join("album/image")).unwrap(), b"only copy");
         eprintln!("DESELECTED_SOURCE_RECOVERY_OK");
 
-        // One missing share is named, and costs neither the rest nor any
-        // copy of what it held.
         req.folder = false;
         req.plan.sources.push("share:Photos".into());
         req.action = "backup".into();
@@ -2763,18 +2650,12 @@ mod tests {
         }
         let kept = call("snapshots", &mut req).unwrap();
         assert_eq!(kept.as_array().unwrap().len(), 2);
-        assert!(
-            kept.as_array()
-                .unwrap()
-                .iter()
-                .any(|v| v["id"] == req.snapshot)
-        );
+        assert!(kept.as_array().unwrap().iter().any(|v| v["id"] == req.snapshot));
         req.plan.sources = vec!["share:Photos".into()];
         req.action = "backup".into();
         assert_eq!(go(&Job::default(), &req, &[], &vms), Err(NOTHING));
         eprintln!("MISSING_SOURCE_OK");
 
-        // Backups started by hand never push out a night.
         req.plan.sources = vec!["share:Docs".into()];
         call("backup", &mut req).unwrap();
         let nights = call("snapshots", &mut req).unwrap();
@@ -2787,8 +2668,6 @@ mod tests {
         assert_eq!(all.as_array().unwrap().len(), count + 1);
         assert!(all.as_array().unwrap().contains(&nights[0]));
 
-        // Everything: one copy a day is enough, but the only one of a share
-        // that is out of reach stays.
         assert_eq!(call("init", &mut req), Err(OCCUPIED));
         std::fs::write(sources[0].path.join("image"), b"back").unwrap();
         req.plan.all = true;
@@ -2800,19 +2679,15 @@ mod tests {
         let copies = call("snapshots", &mut req).unwrap();
         assert_eq!(copies.as_array().unwrap().len(), count + 1 + 2);
 
-        // A copy with something that wasn't brought back says so until it is.
         let kept = |req: &mut Request| {
             let copies = call("snapshots", req).unwrap();
             let mut kept = copies.as_array().unwrap().iter();
             kept.find(|c| c["kept"] == json!(["Photos, all"])).cloned()
         };
         let photos = sources[0].path.as_path();
-        for (copy, back, settled) in [
-            ("an ID from before other marks", false, true),
-            // Something new with that name.
-            ("", false, false),
-            ("", true, true),
-        ] {
+        for (copy, back, settled) in
+            [("an ID from before other marks", false, true), ("", false, false), ("", true, true)]
+        {
             if back {
                 let stage = bring::stage_name("run", "share:Photos");
                 bring::mark(photos, &json!({"stage":stage})).unwrap();
@@ -2825,23 +2700,16 @@ mod tests {
                 run: "run".into(),
             }];
             let done = call("backup", &mut req).unwrap();
-            assert_eq!(
-                done["settled"].as_array().unwrap().len(),
-                usize::from(settled)
-            );
+            assert_eq!(done["settled"].as_array().unwrap().len(), usize::from(settled));
             assert_eq!(kept(&mut req).is_some(), !back);
         }
         req.owed.clear();
         eprintln!("KEPT_NOT_BACK_OK");
 
-        // A file that differs although nobody touched it means a bad backup.
         req.plan.sources.push("config".into());
         call("backup", &mut req).unwrap();
         let tried = call("try", &mut req).unwrap()["tried"].take();
-        assert_eq!(
-            (&tried["badCount"], &tried["settings"]),
-            (&json!(0), &json!(true))
-        );
+        assert_eq!((&tried["badCount"], &tried["settings"]), (&json!(0), &json!(true)));
         assert!(tried["folders"]["good"].as_u64() > Some(1));
         let image = sources[0].path.join("image");
         let at = std::fs::metadata(&image).unwrap().modified().unwrap();
@@ -2850,14 +2718,11 @@ mod tests {
         file.set_modified(at).unwrap();
         let tried = call("try", &mut req).unwrap()["tried"].take();
         assert_eq!(tried["bad"], json!(["Photos: image"]));
-        // What was bad comes first the next time, whatever the draw says.
         req.again = serde_json::from_value(tried["again"].clone()).unwrap();
         req.again.push("/gone".into());
         let tried = call("try", &mut req).unwrap()["tried"].take();
         assert_eq!(tried["bad"], json!(["/gone", "Photos: image"]));
 
-        // A whole folder comes back as it was, from the last copy that has it
-        // whole, and a second go skips what is there.
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o2750)).unwrap();
         std::os::unix::fs::symlink("/etc", path.join("out")).unwrap();
         call("backup", &mut req).unwrap();
@@ -2882,45 +2747,16 @@ mod tests {
         assert!(rustix::fs::getxattr(&stage, mark, &mut [0; 8][..]).is_ok());
         let was = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode();
         assert_eq!(was(&stage), was(&path));
-        assert_eq!(
-            std::fs::read(stage.join("note")).unwrap(),
-            std::fs::read(path.join("note")).unwrap()
-        );
-        assert_eq!(
-            std::fs::read_link(stage.join("out")).unwrap(),
-            Path::new("/etc")
-        );
+        assert_eq!(std::fs::read(stage.join("note")).unwrap(), std::fs::read(path.join("note")).unwrap());
+        assert_eq!(std::fs::read_link(stage.join("out")).unwrap(), Path::new("/etc"));
         eprintln!("FOLDER_BROUGHT_BACK_OK");
-    }
-
-    #[test]
-    fn folders_the_server_made_for_itself_are_no_source() {
-        let names = [
-            "photos",
-            "papers",
-            "app-immich",
-            "docker",
-            "vms",
-            "vm-backups",
-            "laptops",
-        ];
-        let state = serde_json::from_value(json!({
-            "pools": [{"name": "tank", "kind": "zfs", "layout": "single", "disks": [],
-                "datasets": names.map(|name| format!("tank/{name}"))}],
-            "backups": "tank/laptops",
-        }));
-        assert_eq!(own_folders(&state.unwrap()), ["tank/photos", "tank/papers"]);
     }
 
     #[test]
     fn rclone_and_local_repository_validation() {
         let dir = tempfile::tempdir().unwrap();
         let token = r#"{"access_token":"tok123","token_type":"Bearer","refresh_token":"ref456"}"#;
-        for (kind, rclone_type) in [
-            ("gdrive", "drive"),
-            ("onedrive", "onedrive"),
-            ("dropbox", "dropbox"),
-        ] {
+        for (kind, rclone_type) in [("gdrive", "drive"), ("onedrive", "onedrive"), ("dropbox", "dropbox")] {
             let sub = dir.path().join(kind);
             std::fs::create_dir(&sub).unwrap();
             let mut plan = example();
@@ -2943,33 +2779,18 @@ mod tests {
                 assert!(conf.contains("drive_id = drv-12345\n"));
                 assert!(conf.contains("drive_type = personal\n"));
             }
-            assert_eq!(
-                std::fs::metadata(sub.join("rclone.conf"))
-                    .unwrap()
-                    .permissions()
-                    .mode()
-                    & 0o777,
-                0o600
-            );
+            assert_eq!(std::fs::metadata(sub.join("rclone.conf")).unwrap().permissions().mode() & 0o777, 0o600);
 
             // Simulate rclone rotating the refresh token mid-job: a second repository()
             // call in the same dir must not overwrite it, and read_refreshed_rclone_token
             // must pick up the new token.
-            let rotated =
-                r#"{"access_token":"tok999","token_type":"Bearer","refresh_token":"ref999"}"#;
-            std::fs::write(
-                sub.join("rclone.conf"),
-                format!("[remote]\ntype = {rclone_type}\ntoken = {rotated}\n"),
-            )
-            .unwrap();
+            let rotated = r#"{"access_token":"tok999","token_type":"Bearer","refresh_token":"ref999"}"#;
+            std::fs::write(sub.join("rclone.conf"), format!("[remote]\ntype = {rclone_type}\ntoken = {rotated}\n"))
+                .unwrap();
             let _cmd2 = repository(&plan, &sub).expect(kind);
-            assert_eq!(
-                read_refreshed_rclone_token(&sub, token).as_deref(),
-                Some(rotated)
-            );
+            assert_eq!(read_refreshed_rclone_token(&sub, token).as_deref(), Some(rotated));
             assert_eq!(read_refreshed_rclone_token(&sub, rotated), None);
 
-            // Reject INI newline injection in token and traversal in folder path.
             let mut bad_token = plan.clone();
             bad_token.secret = format!("{token}\n[evil]\ntype = local");
             assert!(repository(&bad_token, &sub).is_err());
@@ -2979,26 +2800,18 @@ mod tests {
             assert!(repository(&bad_path, &sub).is_err());
         }
 
-        // Local disk / pool destination.
         let mut local = example();
         local.kind = "local".into();
         local.endpoint = "/srv/enzimos-mounts/usb-backup/server-repo".into();
         local.access.clear();
         local.secret.clear();
         assert!(repository(&local, dir.path()).is_ok());
-        // Nothing is mounted there, so restic must not start.
         let apps = Apps::system(storage::state::StateFiles::new(
             dir.path().join("storage.json"),
             dir.path().join("imports.json"),
         ));
-        assert_eq!(
-            hold_destination(&apps.storage, &local.endpoint).err(),
-            Some(NO_DISK)
-        );
-        assert_eq!(
-            hold_destination(&apps.storage, "/srv/pools/tank/backup").err(),
-            Some(NO_POOL)
-        );
+        assert_eq!(hold_destination(&apps.storage, &local.endpoint).err(), Some(NO_DISK));
+        assert_eq!(hold_destination(&apps.storage, "/srv/pools/tank/backup").err(), Some(NO_POOL));
 
         local.endpoint = "/srv/mounts/usb-backup/server-repo".into();
         assert!(repository(&local, dir.path()).is_err());

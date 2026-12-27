@@ -69,9 +69,7 @@
   let error = $state("");
   let notice = $state("");
 
-  // --- Cloud Backup state ---
   let cCurrentPassword = $state("");
-  // Until someone changes the ticks, they follow the plan and what there is.
   let cPicked = $state<string[] | null>(null);
   const cSelected = $derived(cPicked ?? (cloudStatus?.plan ? pickedSources(cloudStatus.plan.policy, cloudSources) : []));
   let cKeep = $state("14");
@@ -130,7 +128,6 @@
     }
   }
 
-  // --- Local Snapshots state ---
   const KINDS = ["hourly", "daily", "weekly", "monthly"] as const;
   const datasets = $derived(snapshotFolders(storage));
   let snapDataset = $state("");
@@ -158,7 +155,6 @@
     keep = snapshotKeep(snapPolicy);
   }
 
-  // --- App Vault state ---
   let appItem = $state("");
   let appTarget = $state("");
   let appHour = $state("3");
@@ -179,7 +175,6 @@
       { label: t("snapshots-title"), value: String(smart?.folder.snapshots ?? (datasetSnapshots[snapDataset] ?? []).length) },
     ];
   });
-  // What is saved now, beside the fields that change it.
   const appFacts = $derived.by(() => {
     const saved = appInventory?.settings.schedules[appItem];
     return [
@@ -229,7 +224,6 @@
     }
   }
 
-  // Initialize dialog fields when opened
   $effect(() => {
     const kind = active;
     if (!kind) return;
@@ -295,7 +289,6 @@
   const cloudDialogTitle = $derived(cloudStatus?.plan ? t("backups-manage-title", { name: cloudTitle(cloudStatus) }) : "");
 </script>
 
-<!-- 1. CLOUD BACKUP DIALOG -->
 <Dialog
   bind:open={cloudOpen}
   title={cloudDialogTitle}
@@ -350,7 +343,6 @@
   {/snippet}
 </Dialog>
 
-<!-- 2. LOCAL SNAPSHOTS DIALOG -->
 <Dialog bind:open={snapshotsOpen} title={t("backups-snap-title")} icon="camera" facts={datasets.length ? snapshotFacts : []}>
   <div class="dlg-body">
     {#if datasets.length || smartFolders.length}
@@ -546,7 +538,6 @@
   {/snippet}
 </ChangeDialog>
 
-<!-- 3. APP VAULT DIALOG -->
 <Dialog bind:open={appsOpen} title={t("backups-vault-title")} icon="archive" facts={allAppItems.length ? appFacts : []}>
   <div class="dlg-body">
     {#if error}<p class="alert" role="alert">{error}</p>{/if}
@@ -600,7 +591,6 @@
   <AppKey {saved} disabled={busy} onsaved={onchanged} onerror={(e) => (error = describe(e))} />
 {/snippet}
 
-<!-- 4. REPLICATION DIALOG -->
 <Dialog bind:open={replOpen} title={t("backups-servers-title")} wide>
   <div class="dlg-body">
     <Replication {peers} onopenservers={onopenservers ? () => { active = null; onopenservers(); } : undefined} />

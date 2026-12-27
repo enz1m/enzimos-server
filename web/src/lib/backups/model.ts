@@ -7,7 +7,6 @@ import type { Bring } from "./bring";
 export type RunResult = "success" | "partial" | "failed" | "cancelled";
 
 export type CloudPolicy = {
-  /** Everything but `except`, what is new included. `sources` and `keep` don't count then. */
   all?: boolean;
   except?: string[];
   sources: string[];
@@ -20,7 +19,6 @@ export type CloudSnapshot = {
   id: string;
   time: string;
   host: string;
-  /** What it is kept for, as that was not brought back. */
   kept?: string[];
 };
 
@@ -38,7 +36,6 @@ export type CloudJob = {
   total: number;
   phase: string;
   error?: string;
-  /** A restore found its name taken. The backups are fine. */
   refused?: boolean;
   /** The place already holds a backup, which opens with its own key. */
   occupied?: boolean;
@@ -51,16 +48,12 @@ export type CloudHistoryEntry = {
   result: RunResult;
   bytesAdded: number | null;
   error: string | null;
-  /** What a partial backup could not save. */
   missed?: { id: string; name: string }[];
-  /** What it left out because its pool is kept locked. */
   locked?: { id: string; name: string }[];
 };
 
-/** How it went when the server brought a few files back. */
 export type Tried = {
   at: number;
-  /** Why it could not be finished. */
   error?: string | null;
   folders?: { good: number; of: number } | null;
   apps?: { good: number; of: number } | null;
@@ -79,22 +72,15 @@ export type CloudStatus = {
   job?: CloudJob;
   history?: CloudHistoryEntry[];
   repositoryBytes?: number | null;
-  /** Virtual machines whose whole disks are not in the last backup. */
   partly?: string[];
   /** When each source was last saved, in seconds. */
   saved?: Record<string, number>;
   tried?: Tried | null;
-  /** Old copies could not be removed after the last backup. */
   uncleaned?: boolean;
-  /** When a check of the whole backup found damage. */
   unsound?: number | null;
-  /** Parts of a server that come back from this place. Backups to it wait. */
   bring?: Bring | null;
-  /** The part that comes back now. */
   bringing?: string | null;
-  /** Is tried as soon as nothing else runs. */
   trying?: boolean;
-  /** Every destination, on the reply for one of them. */
   destinations?: CloudStatus[];
 };
 
@@ -124,7 +110,6 @@ export type AppBackupInventory = {
   customNames?: Record<string, string>;
   items: string[];
   targets: string[];
-  /** The shares that reach into a target; targets nobody shares are absent. */
   shared?: Record<string, string[]>;
   pools: string[];
   settings: {
@@ -152,7 +137,6 @@ export type AppBackupPoint = {
   at: number;
   scheduled: boolean;
   bytes?: number | null;
-  /** Target dataset this archive lives on (attached when loading across all targets). */
   target?: string;
 };
 
@@ -230,22 +214,17 @@ export function isCloudAuthError(error?: string | null): boolean {
   );
 }
 
-/** The configured destinations. */
 export function cloudDestinations(status: CloudStatus | null): CloudStatus[] {
   return (status?.destinations?.length ? status.destinations : status ? [status] : []).filter((d) => d.plan);
 }
 
-/** What somebody calls a source. */
 export function sourceName(source: Source): string {
   return source.name ?? (source.id.startsWith("smart:") ? source.path : source.id).split(/[:/]/).pop()!;
 }
 
-/** A shared folder's own ID. Sharing a folder that was left out doesn't put it back. */
 const folderOf = (s: Pick<Source, "id" | "path">) => (s.id.startsWith("share:") ? s.path.replace(/^\/srv\/pools\//, "folder:") : "");
-/** Whether a plan for everything leaves this out. */
 export const leftOut = (policy: CloudPolicy, s: Pick<Source, "id" | "path">) =>
   !!policy.except?.some((id) => id === s.id || id === folderOf(s));
-/** The ticks for a plan, and the plan for changed ticks. A plan for everything stays one. */
 export function pickedSources(policy: CloudPolicy, sources: Source[]): string[] {
   const all = [{ id: "config", path: "" }, ...sources];
   return policy.all ? all.filter((s) => !leftOut(policy, s)).map((s) => s.id) : [...policy.sources];
@@ -253,13 +232,11 @@ export function pickedSources(policy: CloudPolicy, sources: Source[]): string[] 
 export function withPicked(policy: CloudPolicy, picked: string[], sources: Source[]): CloudPolicy {
   if (!policy.all) return { ...policy, sources: picked };
   const all = ["config", ...sources.map((s) => s.id)];
-  // What can't be seen now stays left out.
   const back = sources.filter((s) => picked.includes(s.id)).map(folderOf);
   const hidden = (policy.except ?? []).filter((id) => !all.includes(id) && !back.includes(id));
   return { ...policy, sources: [], except: [...hidden, ...all.filter((id) => !picked.includes(id))] };
 }
 
-/** Folders that a backup can't read, because nobody has access to them yet. */
 export const unsharedFolders = (folders: Folder[]): string[] =>
   folders.filter((f) => !f.retainedUntil && f.publication?.length === 0).map((f) => f.name);
 

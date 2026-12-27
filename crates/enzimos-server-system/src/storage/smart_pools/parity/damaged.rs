@@ -81,10 +81,7 @@ fn checksum_errors(scrub: &str) -> Option<u64> {
     found
 }
 
-/// Runs `btrfs check` to its end. Returns whether it found nothing wrong, and
-/// what it printed. By default it is fast, but keeps more in memory the more
-/// files there are, and reports damage that isn't there when that runs out.
-/// Only then does the other mode decide, which takes many times longer.
+// Default `btrfs check` can OOM on large trees and report phantom damage; fall back to lowmem mode only then.
 fn check(dev: &str, extra: &[&str]) -> Result<(bool, String)> {
     let memory = super::super::ledger::host_memory_mib() << 20;
     // The cache of both modes alone grows to a quarter of the server's memory.
@@ -167,8 +164,6 @@ fn bad_blocks(list: &str) -> BTreeSet<u64> {
         .collect()
 }
 
-/// The files that use a block. A part of a file that was overwritten can keep
-/// its place without being used.
 fn users(dir: &str, block: u64) -> Result<Vec<File>> {
     let out = Command::new("btrfs")
         .args(["inspect-internal", "logical-resolve", "-P", "-s", "1048576"])

@@ -93,7 +93,6 @@
     }
   });
 
-  // Invalidate any reviewed reset plan if credentials or hostname are edited.
   $effect(() => {
     if (
       previewedFor &&

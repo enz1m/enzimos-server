@@ -90,7 +90,6 @@ export async function transfer(api: TransferApi, share: string, destination: str
       current = root;
       if (stage) await api.rename(share, stage, root);
     } catch (error) {
-      // If the connection is gone, the next startFolder retires this attempt.
       if (stage) await api.remove(share, [stage]).catch(() => {});
       failed(current, error);
     }

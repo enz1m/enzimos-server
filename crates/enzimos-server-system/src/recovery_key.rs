@@ -1,7 +1,6 @@
-//! The recovery key of the encrypted system disk: how it is written, and how
-//! an administrator checks or replaces it while the server runs. Keys go to
-//! `cryptsetup` through pipes and memory, never through a file, an argument,
-//! a log or an operation record.
+//! The recovery key of the encrypted system disk: how it is written, and how an administrator
+//! checks or replaces it while the server runs. Keys go to `cryptsetup` through pipes and memory,
+//! never through a file, an argument, a log or an operation record.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -45,7 +44,6 @@ fn grouped(letters: &[u8], size: usize) -> Zeroizing<String> {
     key
 }
 
-/// A new random recovery key, as it is shown and stored.
 pub fn generate() -> Result<Zeroizing<String>, Refusal> {
     let mut letters = Zeroizing::new(Vec::with_capacity(GROUPS * LETTERS));
     let even = 256 - 256 % ALPHABET.len();
@@ -82,7 +80,6 @@ pub fn written(typed: &str) -> Option<Zeroizing<String>> {
         .then(|| grouped(&letters, size))
 }
 
-/// What opens the disk while a key is added to it.
 pub enum Opener<'a> {
     Key(&'a [u8]),
     Tpm,
@@ -130,7 +127,6 @@ fn opens(device: &str, key: &str, slot: &str) -> bool {
     .is_ok()
 }
 
-/// Whether the TPM opens the disk right now.
 fn tpm_opens(device: &str) -> bool {
     std::process::Command::new("cryptsetup")
         .args([
@@ -154,8 +150,7 @@ fn free_slot(device: &str) -> Result<String, Refusal> {
         .ok_or_else(|| failed("the disk has no free key slot"))
 }
 
-/// Adds `key` to the disk and marks its slot. The key has opened the disk
-/// before this returns.
+/// Adds `key` to the disk and marks its slot. The key has opened the disk before this returns.
 pub fn add(device: &str, opener: &Opener<'_>, key: &str) -> Result<(), Refusal> {
     add_to(device, &free_slot(device)?, opener, key)
 }
@@ -236,7 +231,6 @@ fn remove_leftover(device: &str) -> Result<(), Refusal> {
     std::fs::remove_file(ADDING).map_err(|e| Refusal("internal", format!("{ADDING}: {e}")))
 }
 
-/// Settles a replacement that a crash or power cut interrupted.
 pub fn recover() {
     if !std::path::Path::new(ADDING).exists() {
         return;
@@ -288,7 +282,6 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// The dates file for a key made now.
 pub fn made_now() -> String {
     json!({ "made": now() }).to_string()
 }
@@ -362,7 +355,6 @@ pub(crate) fn bind_tpm(device: &str, typed: &str, public: &str) -> Result<(), Re
     Ok(())
 }
 
-/// A new key that its administrator has not confirmed yet.
 struct Pending {
     owner: (String, String),
     key: Zeroizing<String>,

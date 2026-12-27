@@ -13,7 +13,6 @@
   }: {
     disk: { rotational: boolean; transport: string };
     size?: number;
-    /** True where nothing beside the picture says what kind of drive it is. */
     named?: boolean;
   } = $props();
   const pictures = { hdd, ssd, m2, usb };

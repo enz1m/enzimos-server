@@ -1,9 +1,7 @@
-// What a page still has to lose: a running upload or changes that aren't saved.
 export type Leaving = { title: string; text: string; confirm: string };
 
 const guards = new Set<() => Leaving | null>();
 
-/** The question to ask before the page changes, if there is one. */
 export function leaving(): Leaving | null {
   for (const guard of guards) {
     const question = guard();

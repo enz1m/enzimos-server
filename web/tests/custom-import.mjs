@@ -22,7 +22,6 @@ for(const raw of [
   "services: {app: {image: a, environment: [__proto__=x]}}",
   "services: {app: {image: a, ports: [{target: 80, mode: host}]}}",
 ]) assert.throws(()=>convert(raw));
-// Every line that can't be used is reported with its place.
 assert.throws(
   () => convert("services: {app: {image: a, cap_add: [NET_ADMIN], env_file: .env}}"),
   (e) => {
@@ -85,7 +84,6 @@ assert.equal(replaced.stack.dataGib, 42);
 assert.deepEqual(replaced.stack.services.app.mounts.map(m => m.source), ["", ""]);
 assert.ok(replaced.notes.some(n => n.code === "earlier-folders" && n.args.folders === "app-1 → /config, app-2 → /data"));
 
-// Distinct relative sources with colliding slugs require explicit names.
 const colliding = convert(`services:
   app:
     image: busybox:1.37
@@ -161,7 +159,6 @@ assert.equal(run.restarts, false);
 await import("./custom-apps-component.mjs");
 console.log("Custom import checks passed");
 
-// A published README's Compose example: lines that change nothing here are left out and named.
 const readme = convert(`name: news
 version: "3.4"
 services:

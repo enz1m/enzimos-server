@@ -1,5 +1,4 @@
 <script lang="ts">
-  // TextField for several lines, such as a pasted file or one value per line.
   let {
     value = $bindable(""),
     label,

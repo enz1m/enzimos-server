@@ -4,14 +4,7 @@ import type { Device } from "./Device";
 import type { DeviceCredentials } from "./DeviceCredentials";
 import type { Role } from "./Role";
 
-/**
- * What a paired device learns about itself and the server.
- */
-export type DeviceInfo = { device: Device, 
-/**
- * The server's host name.
- */
-server: string, role: Role, credentials: DeviceCredentials, 
+export type DeviceInfo = { device: Device, server: string, role: Role, credentials: DeviceCredentials, 
 /**
  * Models the server offers, when the device has the AI feature.
  */

@@ -4,7 +4,6 @@
 
   let { state, phase }: { state: State; phase: Extract<Phase, { name: "over" }> } = $props();
   const { t } = installer;
-  // The connection ends with the installer; that is no news here.
   $effect(() => {
     if (installer.lost) installer.lost = false;
   });

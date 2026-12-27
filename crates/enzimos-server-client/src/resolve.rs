@@ -1,15 +1,4 @@
 //! Where to connect for a server's name.
-//!
-//! The system resolver's order is not usable as it is. For `NAME.local`,
-//! nss-mdns can answer an IPv6 link-local address first, and only some
-//! interfaces carry the network interface such an address belongs to; without
-//! it the address cannot be connected to. So the addresses are filtered and
-//! ordered here: IPv4 first, then routable IPv6, then link-local IPv6 only
-//! with its interface.
-//!
-//! A `.local` name the system cannot resolve (a server has no nss-mdns, a
-//! sandbox can keep avahi out) is asked for over mDNS directly, which reports
-//! the interface of each address.
 
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
@@ -17,8 +6,7 @@ use std::time::Duration;
 
 const MDNS_WAIT: Duration = Duration::from_secs(3);
 
-/// The addresses to try for `host`, best first. Empty when it cannot be
-/// resolved.
+/// The addresses to try for `host`, best first. Empty when it cannot be resolved.
 pub async fn addresses(host: &str, port: u16) -> Vec<SocketAddr> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return vec![SocketAddr::new(ip, port)];
@@ -36,7 +24,6 @@ pub async fn addresses(host: &str, port: u16) -> Vec<SocketAddr> {
     usable(&found)
 }
 
-/// Whether `host` is resolved by multicast DNS.
 pub fn is_mdns_name(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     host.ends_with(".local") && host.len() > ".local".len()
@@ -72,7 +59,6 @@ fn usable(found: &[SocketAddr]) -> Vec<SocketAddr> {
     out
 }
 
-/// Parses `avahi-resolve-host-name` output (`<host>\t<ip>` per line).
 fn parse_avahi_output(output: &str, port: u16) -> Vec<SocketAddr> {
     output
         .lines()
@@ -118,7 +104,6 @@ async fn mdns(host: &str, port: u16) -> Vec<SocketAddr> {
                 match events.recv_timeout(left) {
                     Ok(mdns_sd::HostnameResolutionEvent::AddressesFound(_, found)) => {
                         out.extend(found.iter().map(|a| scoped(a, port)));
-                        // Every address of one answer arrives together.
                         break;
                     }
                     Ok(mdns_sd::HostnameResolutionEvent::SearchTimeout(_))

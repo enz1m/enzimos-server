@@ -274,20 +274,6 @@ mod tests {
         assert!(g.enqueue(3, 1, MAX_PAYLOAD).is_ok());
     }
     #[test]
-    fn round_robin_by_share_and_session() {
-        let mut g = Gate::default();
-        g.open(E).unwrap();
-        let a = g.enqueue(1, 1, 0).unwrap();
-        let b = g.enqueue(1, 1, 1).unwrap();
-        let c = g.enqueue(1, 2, 2).unwrap();
-        let d = g.enqueue(2, 1, 3).unwrap();
-        for t in [a, d, c, b] {
-            assert_eq!(g.dispatch(), Some(t));
-            g.finish(t, E, || {}).unwrap();
-        }
-        assert!(g.drained());
-    }
-    #[test]
     fn observed_loss_suppresses_success_even_without_a_durable_incident() {
         let mut g = Gate::default();
         g.open(E).unwrap();

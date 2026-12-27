@@ -1,13 +1,7 @@
 //! The privileged half of enzimOS Server.
 //!
-//! The web API runs unprivileged. Everything that needs root (pools, shares,
-//! accounts, apps) is an *operation* here, with the same lifecycle as the
-//! desktop's System1 backend: the caller asks for a plan, reviews it, and
-//! submits it by the plan's digest, so the work done is exactly the work
-//! reviewed. Every state change is written durably before it takes effect.
-//! An operation that was running when the service stopped becomes
-//! `uncertain` and is never repeated automatically: the caller must read back
-//! the system's state and plan again.
+//! An operation that was running when the service stopped becomes `uncertain` and is never
+//! repeated automatically: callers must read back state and plan again.
 
 pub mod apps;
 pub mod automation;
@@ -92,13 +86,12 @@ pub fn assert_dumps_disabled() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Dedicated whole-page anonymous `mmap` allocation locked in physical RAM via
-/// `mlock(2)` + `MADV_DONTDUMP`.
+/// Dedicated whole-page anonymous `mmap` allocation locked in physical RAM via `mlock(2)` +
+/// `MADV_DONTDUMP`.
 ///
-/// Linux `mlock(2)`/`munlock(2)` operate on whole pages without reference
-/// counting; giving each secret buffer its own private page-aligned mapping
-/// ensures dropping one secret never unlocks a co-located secret on a shared
-/// allocator page. Fails closed if `mmap` or `mlock` fails.
+/// Linux `mlock(2)`/`munlock(2)` operate on whole pages without reference counting; giving each
+/// secret buffer its own private page-aligned mapping ensures dropping one secret never unlocks a
+/// co-located secret on a shared allocator page. Fails closed if `mmap` or `mlock` fails.
 pub struct LockedPageAlloc {
     ptr: *mut u8,
     len: usize,

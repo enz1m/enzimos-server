@@ -32,7 +32,6 @@ pub(crate) fn link_name(path: impl AsRef<Path>) -> Option<String> {
         .and_then(|t| t.file_name().map(|n| n.to_string_lossy().into_owned()))
 }
 
-/// The host's virtualization support.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kvm {
     pub available: bool,
@@ -125,7 +124,6 @@ pub fn iommu_groups(root: &Path, vendor: &str) -> Result<Vec<IommuGroup>, String
     Ok(groups)
 }
 
-/// Online CPUs with their core and socket, for pinning.
 pub fn cpus(root: &Path) -> Vec<HostCpu> {
     let dir = root.join("sys/devices/system/cpu");
     let mut out: Vec<HostCpu> = entries(&dir)
@@ -253,8 +251,7 @@ pub struct PciIdentity {
     pub serial: String,
 }
 
-/// The device now at `address`. A path that can't be followed is empty, and
-/// matches nothing.
+/// The device now at `address`. A path that can't be followed is empty, and matches nothing.
 pub fn pci_identity(root: &Path, address: &str) -> PciIdentity {
     let base = root.join("sys/bus/pci/devices").join(address);
     PciIdentity {
@@ -314,7 +311,6 @@ pub fn pci_kind(class: &str) -> PciKind {
     }
 }
 
-/// Facts that tell which devices the host itself needs.
 #[derive(Debug, Clone, Default)]
 pub struct HostUses {
     /// Block device names of the system disk (`nvme0n1`, `sda`).
@@ -365,10 +361,9 @@ pub fn disk_controllers(root: &Path, disk: &str) -> Result<BTreeSet<String>, Str
     pci_addresses_of(&device)
 }
 
-/// The PCI addresses on the way to a sysfs device path; nothing for
-/// a virtual device without one, an error when it cannot be resolved.
-/// An NVMe drive that supports several controllers sits below its subsystem,
-/// not below a PCI device: the chains of all its controllers count.
+/// The PCI addresses on the way to a sysfs device path; nothing for a virtual device without one,
+/// an error when it cannot be resolved. An NVMe drive that supports several controllers sits
+/// below its subsystem, not below a PCI device: the chains of all its controllers count.
 fn pci_addresses_of(path: &Path) -> Result<BTreeSet<String>, String> {
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
@@ -425,9 +420,8 @@ pub fn usb_interfaces(root: &Path, port: &str) -> Vec<String> {
         .collect()
 }
 
-/// Interfaces NetworkManager is bringing up or has up, from
-/// `nmcli -t -f DEVICE,STATE device`: the host's, even before they have an
-/// address.
+/// Interfaces NetworkManager is bringing up or has up, from `nmcli -t -f DEVICE,STATE device`:
+/// the host's, even before they have an address.
 pub fn nm_active(listing: &str) -> Vec<String> {
     listing
         .lines()
@@ -451,7 +445,6 @@ pub fn pci_devices(
     names: &PciNames,
 ) -> Result<Vec<PciDevice>, String> {
     let dir = root.join("sys/bus/pci/devices");
-    // Controllers on the path to a disk or interface the host needs.
     let mut needed: BTreeMap<String, String> = BTreeMap::new();
     for disk in &uses.system_disks {
         for a in disk_controllers(root, disk)? {
@@ -490,7 +483,6 @@ pub fn pci_devices(
             } = pci_identity(root, &address);
             let kind = pci_kind(&read(base.join("class")).unwrap_or_default());
             let mut host_use = needed.get(&address).cloned();
-            // Bridges on the path to a needed device are shared by design.
             if kind == PciKind::Bridge {
                 host_use = None;
             }
@@ -598,8 +590,7 @@ pub fn usb_devices(root: &Path) -> Vec<UsbDevice> {
         .collect()
 }
 
-/// Block devices behind a USB device (`1-4`): a USB drive or a disk in a USB
-/// enclosure.
+/// Block devices behind a USB device (`1-4`): a USB drive or a disk in a USB enclosure.
 pub fn usb_disks(root: &Path, port: &str) -> std::io::Result<Vec<String>> {
     let mut disks = Vec::new();
     for entry in std::fs::read_dir(root.join("sys/block"))? {
@@ -779,7 +770,6 @@ pub(crate) mod fixture {
         write(root, "sys/class/net/enp3s0/operstate", "up\n");
         write(root, "sys/class/net/br0/bridge/forward_delay", "0\n");
         write(root, "sys/class/net/br0/operstate", "up\n");
-        // The server is reached through br0, whose port is the I225 NIC.
         write(root, "sys/class/net/br0/brif/enp3s0", "");
         write(root, "sys/class/net/virbr0/bridge/forward_delay", "0\n");
         write(root, "sys/class/net/wlan0/wireless/x", "");
@@ -830,140 +820,74 @@ mod tests {
     }
 
     #[test]
-    fn an_untraceable_device_the_host_needs_fails_closed() {
+    fn host_devices_include_nvme_controllers_and_fail_closed_when_untraceable() {
         let dir = tree();
         let root = dir.path();
-        // An uplink whose device link points nowhere.
         std::fs::create_dir_all(root.join("sys/class/net/eno9")).unwrap();
-        std::os::unix::fs::symlink(
-            "../../../devices/missing",
-            root.join("sys/class/net/eno9/device"),
-        )
-        .unwrap();
-        let uses = HostUses {
-            system_disks: vec![],
-            used_disks: vec![],
-            uplinks: vec!["eno9".into()],
-        };
+        std::os::unix::fs::symlink("../../../devices/missing", root.join("sys/class/net/eno9/device")).unwrap();
+        let uses = HostUses { system_disks: vec![], used_disks: vec![], uplinks: vec!["eno9".into()] };
         assert!(pci_devices(root, &uses, &PciNames::load(root)).is_err());
-        // A virtual interface without a device is fine.
-        let uses = HostUses {
-            system_disks: vec![],
-            used_disks: vec![],
-            uplinks: vec!["lo".into()],
-        };
+        let uses = HostUses { system_disks: vec![], used_disks: vec![], uplinks: vec!["lo".into()] };
         assert!(pci_devices(root, &uses, &PciNames::load(root)).is_ok());
+        {
+            let dir = tree();
+            let sys = dir.path().join("sys");
+            let subsystem = sys.join("devices/virtual/nvme-subsystem/nvme-subsys0");
+            std::fs::create_dir_all(&subsystem).unwrap();
+            let device = sys.join("block/nvme0n1/device");
+            std::fs::remove_file(&device).unwrap();
+            std::os::unix::fs::symlink(&subsystem, &device).unwrap();
+            assert!(pci_addresses_of(&device).is_err());
+            std::os::unix::fs::symlink(
+                sys.join("devices/pci0000:00/0000:00:1c.0/0000:01:00.0/nvme/nvme0"),
+                subsystem.join("nvme0"),
+            )
+            .unwrap();
+            assert!(pci_addresses_of(&device).unwrap().contains("0000:01:00.0"));
+        }
+        pci_devices_know_what_the_host_needs();
     }
 
-    #[test]
-    fn a_drive_below_its_nvme_subsystem_is_traced_to_its_controllers() {
-        let dir = tree();
-        let sys = dir.path().join("sys");
-        let subsystem = sys.join("devices/virtual/nvme-subsystem/nvme-subsys0");
-        std::fs::create_dir_all(&subsystem).unwrap();
-        let device = sys.join("block/nvme0n1/device");
-        std::fs::remove_file(&device).unwrap();
-        std::os::unix::fs::symlink(&subsystem, &device).unwrap();
-        assert!(pci_addresses_of(&device).is_err());
-        std::os::unix::fs::symlink(
-            sys.join("devices/pci0000:00/0000:00:1c.0/0000:01:00.0/nvme/nvme0"),
-            subsystem.join("nvme0"),
-        )
-        .unwrap();
-        assert!(pci_addresses_of(&device).unwrap().contains("0000:01:00.0"));
-    }
-
-    #[test]
     fn pci_devices_know_what_the_host_needs() {
         let dir = tree();
-        let uses = HostUses {
-            system_disks: vec!["nvme0n1".into()],
-            used_disks: vec![],
-            uplinks: vec!["br0".into()],
-        };
+        let uses = HostUses { system_disks: vec!["nvme0n1".into()], used_disks: vec![], uplinks: vec!["br0".into()] };
         let names = PciNames::load(dir.path());
         let devices = pci_devices(dir.path(), &uses, &names).unwrap();
         let get = |a: &str| devices.iter().find(|d| d.address == a).unwrap();
-        assert_eq!(
-            get("0000:02:00.0").name,
-            "GA106 [GeForce RTX 3060 Lite Hash Rate]"
-        );
+        assert_eq!(get("0000:02:00.0").name, "GA106 [GeForce RTX 3060 Lite Hash Rate]");
         assert_eq!(get("0000:02:00.0").vendor, "NVIDIA Corporation");
         assert_eq!(get("0000:02:00.0").kind, PciKind::Gpu);
         assert_eq!(get("0000:02:00.1").kind, PciKind::Audio);
         assert_eq!(get("0000:02:00.0").iommu_group, Some(12));
         assert_eq!(get("0000:02:00.0").host_use, None);
-        assert!(
-            get("0000:01:00.0")
-                .host_use
-                .as_deref()
-                .unwrap()
-                .contains("system disk")
-        );
-        assert!(
-            get("0000:03:00.0")
-                .host_use
-                .as_deref()
-                .unwrap()
-                .contains("network")
-        );
-        assert!(
-            get("0000:00:02.0")
-                .host_use
-                .as_deref()
-                .unwrap()
-                .contains("screen")
-        );
+        assert!(get("0000:01:00.0").host_use.as_deref().unwrap().contains("system disk"));
+        assert!(get("0000:03:00.0").host_use.as_deref().unwrap().contains("network"));
+        assert!(get("0000:00:02.0").host_use.as_deref().unwrap().contains("screen"));
         assert_eq!(get("0000:00:1c.0").host_use, None, "bridges are shared");
         assert_eq!(get("0000:05:00.0").kind, PciKind::Usb);
-        assert_eq!(
-            get("0000:04:00.0").name,
-            "1b21:1166",
-            "unknown names fall back to ids"
-        );
+        assert_eq!(get("0000:04:00.0").name, "1b21:1166", "unknown names fall back to ids");
     }
 
     #[test]
     fn usb_drives_are_recognised_and_bridges_expand_to_their_ports() {
         let dir = tree();
         let root = dir.path();
-        std::fs::create_dir_all(
-            root.join("sys/bus/usb/devices/1-4/1-4:1.0/host6/target6:0:0/6:0:0:0"),
-        )
-        .unwrap();
-        fixture::link(
-            root,
-            "sys/block/sdb/device",
-            "../../bus/usb/devices/1-4/1-4:1.0/host6/target6:0:0/6:0:0:0",
-        );
+        std::fs::create_dir_all(root.join("sys/bus/usb/devices/1-4/1-4:1.0/host6/target6:0:0/6:0:0:0")).unwrap();
+        fixture::link(root, "sys/block/sdb/device", "../../bus/usb/devices/1-4/1-4:1.0/host6/target6:0:0/6:0:0:0");
         assert_eq!(usb_disks(root, "1-4").unwrap(), ["sdb"]);
         assert!(usb_disks(root, "1-1").unwrap().is_empty());
         fixture::link(root, "sys/block/sdc/device", "../../devices/gone");
         assert!(usb_disks(root, "1-4").is_err());
         assert!(disk_controllers(root, "sdc").is_err());
-        // A USB network adapter carrying the server's network.
-        std::fs::create_dir_all(root.join("sys/bus/usb/devices/2-1/2-1:1.0/net/enx001122"))
-            .unwrap();
+        std::fs::create_dir_all(root.join("sys/bus/usb/devices/2-1/2-1:1.0/net/enx001122")).unwrap();
         std::fs::create_dir_all(root.join("sys/class/net/enx001122")).unwrap();
-        fixture::link(
-            root,
-            "sys/class/net/enx001122/device",
-            "../../../bus/usb/devices/2-1/2-1:1.0",
-        );
+        fixture::link(root, "sys/class/net/enx001122/device", "../../../bus/usb/devices/2-1/2-1:1.0");
         assert_eq!(usb_interfaces(root, "2-1"), ["enx001122"]);
         assert!(usb_interfaces(root, "1-4").is_empty());
-        // One whose device link leads nowhere is taken to be behind any port.
         std::fs::create_dir_all(root.join("sys/class/net/enx999")).unwrap();
-        std::os::unix::fs::symlink(
-            "../../../devices/gone",
-            root.join("sys/class/net/enx999/device"),
-        )
-        .unwrap();
+        std::os::unix::fs::symlink("../../../devices/gone", root.join("sys/class/net/enx999/device")).unwrap();
         assert!(usb_interfaces(root, "1-4").contains(&"enx999".to_owned()));
         let lower = lower_devices(root, "br0");
-        assert!(
-            lower.contains(&"br0".to_owned()) && lower.contains(&"enp3s0".to_owned()),
-            "{lower:?}"
-        );
+        assert!(lower.contains(&"br0".to_owned()) && lower.contains(&"enp3s0".to_owned()), "{lower:?}");
     }
 }

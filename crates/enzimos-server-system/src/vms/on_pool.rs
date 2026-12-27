@@ -14,14 +14,12 @@ use crate::storage::{
     mounted_at, pool_mounted, run, state::ManagedPool, state::StateFiles, try_run,
 };
 
-/// The dataset or subvolume with the images, below its pool.
 const LIBRARY: &str = "vm-library";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct OnPool {
     /// VMs with their disks and settings on the pool, usable or not.
     pub vms: BTreeSet<String>,
-    /// Whether a library of images is there.
     pub library: bool,
 }
 
@@ -54,8 +52,7 @@ pub fn in_folder(root: &Path) -> Result<OnPool, Refusal> {
     Ok(found)
 }
 
-/// The same from the names of a ZFS pool's datasets, which a locked pool
-/// shows too.
+/// The same from the names of a ZFS pool's datasets, which a locked pool shows too.
 fn in_datasets(pool: &str, names: &str) -> OnPool {
     let vms = format!("{pool}/{}/", trust::VMS);
     OnPool {
@@ -86,15 +83,13 @@ pub fn forget(storage: &StateFiles, deleted: impl Fn(&str) -> bool) {
     }
 }
 
-/// The pool that a domain made here keeps its files on.
 fn pool_in(xml: &str) -> Option<&str> {
     let (_, rest) = xml.split_once("<enzim:vm pool=")?;
     let quote = rest.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
     rest[1..].split_once(quote).map(|(pool, _)| pool)
 }
 
-/// What is on an ordinary pool. Nothing for a btrfs pool that isn't open,
-/// which its review says.
+/// What is on an ordinary pool. Nothing for a btrfs pool that isn't open, which its review says.
 pub fn on(pool: &ManagedPool) -> Result<OnPool, Refusal> {
     let root = format!("{POOL_ROOT}/{}", pool.name);
     match pool.kind {
@@ -142,7 +137,6 @@ pub fn library_users(
         && let Some((pool, _)) = dataset.trim().split_once('/')
         && !gone.iter().any(|g| g == pool)
     {
-        // The library in use is another one.
         return Ok(Default::default());
     }
     let mut hidden = closed.iter().any(|h| !gone.contains(h));
@@ -191,14 +185,10 @@ mod tests {
     fn every_vm_on_a_pool_is_listed_or_the_review_is_refused() {
         let pool = tempfile::tempdir().unwrap();
         assert_eq!(in_folder(pool.path()).unwrap(), OnPool::default());
-        // A VM without a readable configuration is lost all the same.
         for dir in ["vms/router", "vms/desk", "vms/.snapshots", LIBRARY] {
             std::fs::create_dir_all(pool.path().join(dir)).unwrap();
         }
-        let both = OnPool {
-            vms: ["desk", "router"].map(String::from).into(),
-            library: true,
-        };
+        let both = OnPool { vms: ["desk", "router"].map(String::from).into(), library: true };
         assert_eq!(in_folder(pool.path()).unwrap(), both);
         let names = "tank\ntank/vms\ntank/vms/desk\ntank/vms/router\ntank/vm-library\ntank/vms2/no";
         assert_eq!(in_datasets("tank", names), both);

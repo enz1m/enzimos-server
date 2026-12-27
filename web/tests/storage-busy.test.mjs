@@ -58,7 +58,6 @@ export { fixtureStorage, smartDemo } from ${from("demo-smart.ts")};`,
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     requestAnimationFrame: (f) => realTimeout(f, 0),
     cancelAnimationFrame: realClear,
-    // The next question of a page is asked when the test says so.
     setTimeout: (f, ms, ...rest) => {
       if (!(ms >= 2000)) return realTimeout(f, ms, ...rest);
       polls.add(f);
@@ -132,7 +131,6 @@ export { fixtureStorage, smartDemo } from ${from("demo-smart.ts")};`,
       shows(name, "Opening your pools");
       assert.ok(!healthy());
       hides("Storage is busy");
-      // The wait goes on through both answers, and a start may take longer.
       await askOn(busy, starting);
       shows("Opening your pools");
       await ask(busy);

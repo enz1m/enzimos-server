@@ -61,7 +61,6 @@ fn prepare(root: &Path, smart: bool) -> Result<(), Refusal> {
             pools: std::mem::take(&mut data.pools),
             shares: std::mem::take(&mut data.shares),
             backups: data.backups.take(),
-            // The files in the pools keep the IDs of the accounts removed here.
             retired_uid: data.retired_uid.max(last_uid),
             ..Default::default()
         };
@@ -359,17 +358,11 @@ mod tests {
         assert!(root.join("etc/libvirt/qemu/networks").exists());
         assert!(system.join("vm-owner").exists());
         assert_eq!(fs::read(root.join(MARKER)).unwrap(), b"smart");
-        let data = StateFiles::new(state, root.join("runtime"))
-            .durable_checked()
-            .unwrap();
+        let data = StateFiles::new(state, root.join("runtime")).durable_checked().unwrap();
         assert_eq!(data.pools[0].datasets, ["tank/docs"]);
         assert_eq!(data.shares[0].name, "docs");
         assert!(data.shares[0].access.is_empty() && data.shares[0].groups.is_empty());
         assert!(system.join("boot").exists() && system.join("pool-keys").exists());
-        assert!(
-            !api.join("tls").exists()
-                && !system.join("setup-closed").exists()
-                && !system.join("apps").exists()
-        );
+        assert!(!api.join("tls").exists() && !system.join("setup-closed").exists() && !system.join("apps").exists());
     }
 }

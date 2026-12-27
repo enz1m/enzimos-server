@@ -1,11 +1,4 @@
-//! NFS exports of shares, NFSv4 only (`nfsv4-server.service`: no rpcbind,
-//! one TCP port).
-//!
-//! NFS has no passwords. A share is exported only to the addresses its owner
-//! lists, and every client user is squashed to an anonymous member of the
-//! shares group, so a client's root has no more power than anyone else and
-//! files stay in the group that SMB uses. Clients may use unprivileged source
-//! ports (macOS does), which squashing makes harmless.
+//! NFSv4-only share exports (no rpcbind, all users squashed to `enzimos-shares`).
 
 use std::net::IpAddr;
 
@@ -103,11 +96,7 @@ fn shares_gid() -> Result<u32, Refusal> {
     .ok_or_else(|| Refusal("share-config-failed", "no shares group".into()))
 }
 
-/// Ensures `/etc/exports.d/enzimos-server.exports` is a symlink to the tmpfs
-/// `RUNTIME_EXPORTS` file and that `RUNTIME_EXPORTS` exists (empty header-only
-/// if not yet written). Safe to call unconditionally at early boot BEFORE
-/// durable state or group lookups so a first upgrade can never expose stale
-/// persistent NFS exports from `/etc/exports.d`.
+/// Ensures `/etc/exports.d/enzimos-server.exports` symlinks to tmpfs `RUNTIME_EXPORTS` before state reads so upgrades never expose stale exports.
 pub fn ensure_runtime_exports_symlink() -> Result<(), Refusal> {
     ensure_runtime_exports_symlink_at(
         std::path::Path::new(RUNTIME_EXPORTS),
@@ -146,10 +135,7 @@ pub fn ensure_runtime_exports_symlink_at(
     Ok(())
 }
 
-/// Writes the NFS exports file into tmpfs (`RUNTIME_EXPORTS`) and migrates
-/// `/etc/exports.d/enzimos-server.exports` to a symlink pointing at it so
-/// cold boot always starts with zero stale NFS exports. Safe to call during
-/// early boot (`Before=nfsv4-server.service`) without invoking `systemctl`.
+/// Writes NFS exports into tmpfs `RUNTIME_EXPORTS` without invoking `systemctl` (safe `Before=nfsv4-server.service`).
 pub fn write_runtime_exports(shares: &[ShareConfig]) -> Result<(), Refusal> {
     ensure_runtime_exports_symlink()?;
     let gid = shares_gid()?;

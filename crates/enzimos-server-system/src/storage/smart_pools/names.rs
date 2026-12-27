@@ -160,13 +160,11 @@ fn a_folder_keeps_its_own_name_and_adds_the_pool_only_when_it_must() {
     assert_eq!(name("a", "x-b"), "x-b");
     assert_eq!(name("b", "x"), "x");
     assert_eq!(name("home", "docs-work"), "docs-work-home");
-    // Nothing moves later, also not when a better name is free again.
     names.remove("docs");
     assert_eq!(
         choose(&mut names, &used, "work", "work", "docs"),
         "docs-work"
     );
-    // The number comes last, also when the pool's name doesn't help.
     names.insert(
         "a-home".into(),
         Owner {
@@ -182,7 +180,6 @@ fn a_folder_keeps_its_own_name_and_adds_the_pool_only_when_it_must() {
     ] {
         assert!(!valid(name), "{name}");
     }
-    // A share made elsewhere wins.
     let used = BTreeSet::from(["docs-work".into()]);
     assert_eq!(choose(&mut names, &used, "work", "work", "docs"), "docs");
 }

@@ -1,9 +1,4 @@
 //! What the power button does, and spinning disks that spin down when idle.
-//!
-//! The button is logind's `HandlePowerKey`, set in a drop-in. Spin-down is
-//! each disk's standby timer (`hdparm -S`), which disks forget when they
-//! lose power, so it is set again at start, after changes, and for disks
-//! that appear later.
 
 use std::collections::BTreeMap;
 use std::process::Command;
@@ -78,7 +73,6 @@ pub fn apply_button(button: &str) -> Result<(), Refusal> {
     let temporary = format!("{LOGIND_DROP_IN}.new");
     std::fs::write(&temporary, text).map_err(failed)?;
     std::fs::rename(&temporary, LOGIND_DROP_IN).map_err(failed)?;
-    // logind rereads its configuration on SIGHUP; sessions are untouched.
     crate::storage::run(
         "command-failed",
         "systemctl",
@@ -87,7 +81,6 @@ pub fn apply_button(button: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The standby timer each disk got, by disk id, and whether it took.
 static APPLIED: Mutex<BTreeMap<String, (u32, bool)>> = Mutex::new(BTreeMap::new());
 
 fn effective(settings: &PowerSettings, id: &str) -> u32 {

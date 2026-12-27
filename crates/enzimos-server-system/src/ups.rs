@@ -1,12 +1,8 @@
-//! The UPS: a battery the server runs on when the power fails, watched
-//! through NUT. The server either talks to a UPS on its own USB port or
-//! follows one another machine (a NAS, a router) shares over the network.
-//! When the battery gets low by the owner's rules, the server shuts down
-//! cleanly; paired desktops are told so they can shut down too. It can also
-//! share its UPS with other machines on the home network, with a password.
-//!
-//! The settings hold passwords, so they live in their own root-only file,
-//! never in the storage state that the diagnostics bundle includes.
+//! The UPS: a battery the server runs on when the power fails, watched through NUT. The server
+//! either talks to a UPS on its own USB port or follows one another machine (a NAS, a router)
+//! shares over the network. When the battery gets low by the owner's rules, the server shuts down
+//! cleanly; paired desktops are told so they can shut down too. It can also share its UPS with
+//! other machines on the home network, with a password.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -32,7 +28,6 @@ const SHARE_USER: &str = "enzimos-share";
 pub struct Settings {
     /// `off`, `usb` or `network`.
     pub mode: String,
-    /// A network UPS: the NUT server and the UPS's name there.
     pub host: String,
     pub port: u16,
     pub name: String,
@@ -44,13 +39,11 @@ pub struct Settings {
     pub runtime_minutes: u32,
     /// … or after this long on battery (0 for never).
     pub after_minutes: u32,
-    /// Share this server's UPS with other machines on the network.
     pub share: bool,
     pub share_password: String,
     /// The password `upsmon` uses with the local `upsd`.
     pub monitor_password: String,
-    /// Paired computers on the same UPS, by device id: they shut down with
-    /// the server.
+    /// Paired computers on the same UPS, by device id: they shut down with the server.
     pub devices: Vec<String>,
 }
 
@@ -118,8 +111,7 @@ impl Store {
         self.read_checked().unwrap_or_default()
     }
 
-    /// The settings, the defaults when none were saved, or why they can't
-    /// be read.
+    /// The settings, the defaults when none were saved, or why they can't be read.
     pub fn read_checked(&self) -> Result<Settings, String> {
         match std::fs::read(&self.path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
@@ -174,7 +166,6 @@ fn valid_word(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
 }
 
-/// NUT's configuration files for these settings.
 pub fn config_files(s: &Settings, share_on: &[String]) -> BTreeMap<&'static str, String> {
     let mut files = BTreeMap::new();
     let header = "# Written by enzimOS Server; changes here are replaced.\n";
@@ -187,10 +178,9 @@ pub fn config_files(s: &Settings, share_on: &[String]) -> BTreeMap<&'static str,
     files.insert("nut.conf", format!("{header}MODE={mode}\n"));
     if s.mode == "usb" {
         files.insert("ups.conf", format!("{header}maxretry = 3\n\n[ups]\n\tdriver = usbhid-ups\n\tport = auto\n\tdesc = \"UPS\"\n"));
-        // The loopback for this server's own monitor and, when shared, the
-        // server's own addresses on the home network only: never a wildcard,
-        // so another network the server is on (a second uplink, a public
-        // IPv6 address) can't reach it, firewall or not.
+        // The loopback for this server's own monitor and, when shared, the server's own addresses
+        // on the home network only: never a wildcard, so another network the server is on (a
+        // second uplink, a public IPv6 address) can't reach it, firewall or not.
         let mut listen = format!("LISTEN 127.0.0.1 {NUT_PORT}\nLISTEN ::1 {NUT_PORT}\n");
         if s.share {
             for address in share_on {
@@ -293,10 +283,8 @@ pub(crate) fn test_battery() -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The UPS's variables, from `upsc`.
 pub fn read_status(target: &str) -> Option<BTreeMap<String, String>> {
-    // A UPS on the network that stops answering mustn't hold up the
-    // shutdown checks.
+    // A UPS on the network that stops answering mustn't hold up the shutdown checks.
     let out = Command::new("timeout")
         .args(["10", "upsc", target])
         .output()
@@ -315,7 +303,6 @@ pub fn read_status(target: &str) -> Option<BTreeMap<String, String>> {
     )
 }
 
-/// What the dashboard shows, from the variables.
 pub fn summary(vars: &BTreeMap<String, String>) -> Value {
     let status = vars.get("ups.status").cloned().unwrap_or_default();
     let flags: Vec<&str> = status.split_whitespace().collect();
@@ -356,7 +343,6 @@ pub fn summary(vars: &BTreeMap<String, String>) -> Value {
     })
 }
 
-/// Whether the owner's rules say to shut down now.
 pub fn should_shut_down(
     s: &Settings,
     status: &Value,
@@ -609,9 +595,8 @@ pub(crate) fn parse(params: &Value, old: &Settings) -> Result<Settings, Refusal>
     Ok(s)
 }
 
-/// Changes the UPS settings and restarts NUT. A direct call, not an
-/// operation, so the network UPS's password is never kept in an operation
-/// record. An empty password keeps the stored one.
+/// Changes the UPS settings and restarts NUT. A direct call, not an operation, so the network
+/// UPS's password is never kept in an operation record. An empty password keeps the stored one.
 pub fn configure(store: &Store, params: &Value) -> Result<Value, Refusal> {
     let mut s = parse(params, &store.read())?;
     if s.monitor_password.is_empty() {
@@ -631,7 +616,6 @@ pub fn configure(store: &Store, params: &Value) -> Result<Value, Refusal> {
     Ok(s.view())
 }
 
-/// Brings back settings from a configuration backup.
 pub fn restore(store: &Store, mut s: Settings) -> Result<(), Refusal> {
     // This system's own secrets, never the backup's.
     s.monitor_password = random_secret()?;
@@ -651,9 +635,8 @@ pub fn restore(store: &Store, mut s: Settings) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// `ups`: the settings (without passwords) and, when a UPS is set, its
-/// state now, a shutdown on its way (`shuttingDown: {reason, at,
-/// emergency}`) and the last one called off (`cancelledAt`).
+/// `ups`: the settings (without passwords) and, when a UPS is set, its state now, a shutdown on
+/// its way (`shuttingDown: {reason, at, emergency}`) and the last one called off (`cancelledAt`).
 pub struct StatusQuery(pub std::sync::Arc<Store>);
 
 impl Query for StatusQuery {
@@ -679,20 +662,16 @@ impl Query for StatusQuery {
     }
 }
 
-/// A shutdown on its way.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Shutdown {
     pub reason: String,
-    /// When the server powers off.
     pub at: i64,
     /// The UPS itself says its battery is low: NUT shuts down at once.
     pub emergency: bool,
 }
 
 struct Watch {
-    /// Whether this start's clean-up is done.
     loaded: bool,
-    /// The UPS the countdown and the battery time belong to.
     target: Option<String>,
     /// When NUT was asked to shut everything down.
     fsd_at: Option<i64>,
@@ -732,15 +711,13 @@ static WATCH: Mutex<Watch> = Mutex::new(Watch {
     saved_unreadable: false,
 });
 
-/// How long desktops and the dashboard get before the owner's rule powers
-/// the server off.
+/// How long desktops and the dashboard get before the owner's rule powers the server off.
 pub const WARNING_SECONDS: i64 = 60;
 /// NUT's own delay after the UPS reports a low battery (`FINALDELAY`).
 pub const EMERGENCY_SECONDS: i64 = 5;
 
-/// What the watch decides from the UPS's state now. Pure, for tests:
-/// returns the shutdown to start, whether a pending one is called off, and
-/// whether its time has come.
+/// What the watch decides from the UPS's state now. Pure, for tests: returns the shutdown to
+/// start, whether a pending one is called off, and whether its time has come.
 pub fn decide(
     s: &Settings,
     status: &Value,
@@ -759,7 +736,6 @@ pub fn decide(
             }),
             emergency: true,
         });
-        // Due against the deadline in force from this sample on.
         let due = start
             .as_ref()
             .or(pending)
@@ -789,14 +765,11 @@ pub fn decide(
     }
 }
 
-/// How long after NUT's own deadline the server powers off by itself when
-/// NUT hasn't.
+/// How long after NUT's own deadline the server powers off by itself when NUT hasn't.
 const EMERGENCY_GRACE_SECONDS: i64 = 60;
 
-/// Where a shutdown on its way is kept for a restart of this service.
 const PENDING: &str = "/run/enzimos-server-system/ups-shutdown.json";
 
-/// A shutdown on its way, as kept: for one UPS, in one boot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Kept {
     boot: String,
@@ -813,7 +786,6 @@ fn boot_id() -> Option<String> {
         .filter(|b| !b.is_empty())
 }
 
-/// What the saved shutdown file holds.
 #[derive(Debug)]
 enum Saved {
     Missing,
@@ -832,10 +804,9 @@ fn read_saved(path: &Path) -> Saved {
     }
 }
 
-/// At start, before anything can change the settings: a shutdown kept by
-/// this service before a restart, in this boot and for this UPS, goes on;
-/// anything else kept is dropped, except a file that can't be read, which
-/// stays. Later calls do nothing.
+/// At start, before anything can change the settings: a shutdown kept by this service before a
+/// restart, in this boot and for this UPS, goes on; anything else kept is dropped, except a file
+/// that can't be read, which stays. Later calls do nothing.
 pub fn load_pending(store: &Store) {
     let mut watch = WATCH.lock().expect("ups lock");
     if watch.loaded {
@@ -858,8 +829,7 @@ pub fn load_pending(store: &Store) {
     }
 }
 
-/// Without the boot or the settings a saved shutdown can't be judged: it
-/// stays as if unreadable.
+/// Without the boot or the settings a saved shutdown can't be judged: it stays as if unreadable.
 fn judgeable(saved: Saved, boot: Option<&str>, settings: &Result<Settings, String>) -> Saved {
     match (saved, boot, settings) {
         (Saved::Found(_), None, _) => Saved::Unreadable("the boot id can't be read".into()),
@@ -870,7 +840,6 @@ fn judgeable(saved: Saved, boot: Option<&str>, settings: &Result<Settings, Strin
     }
 }
 
-/// Loads what was saved; true when the saved file should go.
 fn load_saved(watch: &mut Watch, saved: Saved, boot: &str, target: Option<&str>) -> bool {
     match saved {
         Saved::Missing => {
@@ -907,12 +876,10 @@ fn forget_kept() {
     }
 }
 
-/// What [`keep`] does with the saved shutdown.
 #[derive(Debug, PartialEq)]
 enum Keeping {
     Save(Kept),
     Forget,
-    /// An unreadable file stays until a new shutdown replaces it.
     Leave,
 }
 
@@ -932,7 +899,6 @@ fn keeping(watch: &Watch, boot: Option<String>) -> Keeping {
     }
 }
 
-/// Saves the shutdown on its way, or forgets the saved one.
 fn keep(watch: &mut Watch) {
     match keeping(watch, boot_id()) {
         Keeping::Save(kept) => match write_private(
@@ -950,19 +916,16 @@ fn keep(watch: &mut Watch) {
     }
 }
 
-/// Whether a kept shutdown still belongs here: this boot, this UPS. What
-/// the UPS says next then decides it (mains calls it off, silence lets the
-/// deadline stand).
+/// Whether a kept shutdown still belongs here: this boot, this UPS. What the UPS says next then
+/// decides it (mains calls it off, silence lets the deadline stand).
 fn kept_applies(kept: &Kept, boot: &str, target: Option<&str>) -> bool {
     !boot.is_empty() && kept.boot == boot && Some(kept.target.as_str()) == target
 }
 
-/// How a due shutdown is carried out.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PowerOff {
     /// NUT's forced shutdown, so machines sharing a USB UPS go first.
     Fsd,
-    /// NUT has the shutdown in hand; give it time.
     Wait,
     /// Straight to the system's own power-off, whatever NUT does.
     Direct,
@@ -980,10 +943,9 @@ pub fn power_action(usb: bool, emergency: bool, fsd_at: Option<i64>, now: i64) -
     }
 }
 
-/// Every few seconds: applies the owner's rules. When they say so, the
-/// server says why (for the dashboard and paired desktops, which watch the
-/// `ups` query), waits [`WARNING_SECONDS`] and powers off, trying again if
-/// that fails. Power coming back before then calls it off.
+/// Every few seconds: applies the owner's rules. When they say so, the server says why (for the
+/// dashboard and paired desktops, which watch the `ups` query), waits [`WARNING_SECONDS`] and
+/// powers off, trying again if that fails. Power coming back before then calls it off.
 pub fn tick(store: &Store, now: i64) {
     // Settings that can't be read change nothing, a countdown included.
     let s = match store.read_checked() {
@@ -995,7 +957,6 @@ pub fn tick(store: &Store, now: i64) {
     };
     {
         let mut watch = WATCH.lock().expect("ups lock");
-        // A timer an earlier version may have left behind.
         if !watch.swept {
             watch.swept = true;
             let _ = try_run("systemctl", &["stop", "enzimos-server-ups-shutdown.timer"]);
@@ -1003,10 +964,9 @@ pub fn tick(store: &Store, now: i64) {
         // The home address can change (DHCP, the network page): NUT follows.
         if s.share && s.mode == "usb" && now - watch.checked >= 60 {
             watch.checked = now;
-            // No home address any more (the network went away): only the
-            // loopback, never an address that may now belong elsewhere. A
-            // failed restart leaves the old addresses recorded, so the next
-            // check tries again.
+            // No home address any more (the network went away): only the loopback, never an
+            // address that may now belong elsewhere. A failed restart leaves the old addresses
+            // recorded, so the next check tries again.
             let now_on = home_addresses();
             if *LISTENING.lock().expect("ups lock") != now_on {
                 drop(watch);
@@ -1024,7 +984,6 @@ pub fn tick(store: &Store, now: i64) {
     // Read before deciding, outside the lock: a slow UPS holds up nothing.
     let read = s.target().and_then(|t| read_status(&t).map(|v| (t, v)));
     let mut watch = WATCH.lock().expect("ups lock");
-    // The settings may have changed while the UPS was read.
     let Ok(s) = store.read_checked() else {
         return;
     };
@@ -1076,14 +1035,12 @@ pub fn tick(store: &Store, now: i64) {
                 if try_run("upsmon", &["-c", "fsd"]).is_some() {
                     watch.fsd_at = Some(now);
                 } else if try_run("systemctl", &["poweroff"]).is_none() {
-                    // Neither took it: both again on the next tick.
                     tracing::error!("powering off failed; trying again");
                 }
             }
             PowerOff::Wait => {}
             PowerOff::Direct => {
                 if try_run("systemctl", &["poweroff"]).is_none() {
-                    // Left due: the next tick tries again.
                     tracing::error!("powering off failed; trying again");
                 }
             }
@@ -1098,54 +1055,27 @@ mod tests {
 
     #[test]
     fn the_rules_decide_when_to_shut_down() {
-        let s = Settings {
-            charge: 30,
-            runtime_minutes: 5,
-            after_minutes: 10,
-            ..Settings::default()
-        };
+        let s = Settings { charge: 30, runtime_minutes: 5, after_minutes: 10, ..Settings::default() };
         let vars = |status: &str, charge: &str, runtime: &str| -> Value {
             summary(
-                &[
-                    ("ups.status", status),
-                    ("battery.charge", charge),
-                    ("battery.runtime", runtime),
-                ]
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
+                &[("ups.status", status), ("battery.charge", charge), ("battery.runtime", runtime)]
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
             )
         };
         assert!(should_shut_down(&s, &vars("OL", "20", "60"), None, 0).is_none());
         assert!(should_shut_down(&s, &vars("OB DISCHRG", "80", "3000"), Some(0), 60).is_none());
-        assert!(
-            should_shut_down(&s, &vars("OB DISCHRG", "29", "3000"), Some(0), 60)
-                .unwrap()
-                .contains("29%")
-        );
-        assert!(
-            should_shut_down(&s, &vars("OB DISCHRG", "80", "240"), Some(0), 60)
-                .unwrap()
-                .contains("4 minutes")
-        );
-        assert!(
-            should_shut_down(&s, &vars("OB DISCHRG", "80", "3000"), Some(0), 600)
-                .unwrap()
-                .contains("10 minutes")
-        );
-        assert!(
-            should_shut_down(&s, &vars("OB LB", "80", "3000"), Some(0), 1)
-                .unwrap()
-                .contains("low")
-        );
+        assert!(should_shut_down(&s, &vars("OB DISCHRG", "29", "3000"), Some(0), 60).unwrap().contains("29%"));
+        assert!(should_shut_down(&s, &vars("OB DISCHRG", "80", "240"), Some(0), 60).unwrap().contains("4 minutes"));
+        assert!(should_shut_down(&s, &vars("OB DISCHRG", "80", "3000"), Some(0), 600).unwrap().contains("10 minutes"));
+        assert!(should_shut_down(&s, &vars("OB LB", "80", "3000"), Some(0), 1).unwrap().contains("low"));
         assert_eq!(vars("OL CHRG RB", "100", "3000")["replaceBattery"], true);
     }
 
     #[test]
     fn only_home_addresses_are_shared_on() {
-        assert!(
-            home_address("192.168.1.20") && home_address("10.0.0.5") && home_address("fd12::5")
-        );
+        assert!(home_address("192.168.1.20") && home_address("10.0.0.5") && home_address("fd12::5"));
         assert!(
             !home_address("203.0.113.7")
                 && !home_address("2001:db8::1")
@@ -1155,106 +1085,51 @@ mod tests {
     }
 
     #[test]
-    fn one_shutdown_decision_with_a_real_deadline() {
-        let s = Settings {
-            mode: "usb".into(),
-            charge: 50,
-            runtime_minutes: 0,
-            ..Settings::default()
-        };
+    fn shutdown_deadlines_survive_self_tests_and_unresponsive_nut() {
+        let s = Settings { mode: "usb".into(), charge: 50, runtime_minutes: 0, ..Settings::default() };
         let battery = json!({"state": "battery", "charge": 40.0});
         let (start, cancel, due) = decide(&s, &battery, Some(0), None, 100);
         let start = start.unwrap();
-        assert_eq!(
-            (start.at, start.emergency, cancel, due),
-            (160, false, false, false)
-        );
-        // Not yet, then due, and due again if powering off failed.
-        assert_eq!(
-            decide(&s, &battery, Some(0), Some(&start), 159),
-            (None, false, false)
-        );
-        assert_eq!(
-            decide(&s, &battery, Some(0), Some(&start), 160),
-            (None, false, true)
-        );
-        assert_eq!(
-            decide(&s, &battery, Some(0), Some(&start), 175),
-            (None, false, true)
-        );
-        // Mains back before the deadline calls it off.
-        assert_eq!(
-            decide(&s, &json!({"state": "mains"}), None, Some(&start), 130),
-            (None, true, false)
-        );
-        // A low battery is NUT's emergency: five seconds, nothing for us to run.
+        assert_eq!((start.at, start.emergency, cancel, due), (160, false, false, false));
+        assert_eq!(decide(&s, &battery, Some(0), Some(&start), 159), (None, false, false));
+        assert_eq!(decide(&s, &battery, Some(0), Some(&start), 160), (None, false, true));
+        assert_eq!(decide(&s, &battery, Some(0), Some(&start), 175), (None, false, true));
+        assert_eq!(decide(&s, &json!({"state": "mains"}), None, Some(&start), 130), (None, true, false));
         let (low, _, _) = decide(&s, &json!({"state": "low"}), Some(0), Some(&start), 140);
         let low = low.unwrap();
         assert!(low.emergency && low.at == 145);
-        assert_eq!(
-            decide(&s, &json!({"state": "low"}), Some(0), Some(&low), 200),
-            (None, false, false)
-        );
+        assert_eq!(decide(&s, &json!({"state": "low"}), Some(0), Some(&low), 200), (None, false, false));
+        {
+            assert_eq!(power_action(true, false, None, 100), PowerOff::Fsd);
+            assert_eq!(power_action(true, false, Some(100), 159), PowerOff::Wait);
+            assert_eq!(power_action(true, false, Some(100), 160), PowerOff::Direct);
+            assert_eq!(power_action(true, false, Some(100), 400), PowerOff::Direct);
+            assert_eq!(power_action(true, true, None, 100), PowerOff::Direct);
+            assert_eq!(power_action(false, false, None, 100), PowerOff::Direct);
+        }
+        testing_does_not_mask_a_power_failure();
     }
 
     #[test]
-    fn the_server_powers_off_even_when_nut_does_nothing() {
-        // NUT first with a USB UPS; if the server still runs a minute after
-        // the monitor took the command, the system's own power-off.
-        assert_eq!(power_action(true, false, None, 100), PowerOff::Fsd);
-        assert_eq!(power_action(true, false, Some(100), 159), PowerOff::Wait);
-        assert_eq!(power_action(true, false, Some(100), 160), PowerOff::Direct);
-        assert_eq!(power_action(true, false, Some(100), 400), PowerOff::Direct);
-        // An emergency is due only after NUT's own deadline: no NUT again.
-        assert_eq!(power_action(true, true, None, 100), PowerOff::Direct);
-        assert_eq!(power_action(false, false, None, 100), PowerOff::Direct);
-    }
-
-    #[test]
-    fn a_kept_shutdown_belongs_to_its_boot_and_ups() {
+    fn shutdown_records_require_known_boot_and_settings() {
         let kept = Kept {
             boot: "b1".into(),
             target: "apc@nas:3493".into(),
-            shutdown: Shutdown {
-                reason: "battery at 40%".into(),
-                at: 160,
-                emergency: false,
-            },
+            shutdown: Shutdown { reason: "battery at 40%".into(), at: 160, emergency: false },
             on_battery_since: Some(100),
             fsd_at: None,
         };
-        // A restart of the service in the same boot, same UPS: it goes on,
-        // and what the UPS says next decides it.
         assert!(kept_applies(&kept, "b1", Some("apc@nas:3493")));
         let s = Settings::default();
-        assert_eq!(
-            decide(
-                &s,
-                &json!({"state": "unknown"}),
-                None,
-                Some(&kept.shutdown),
-                160
-            ),
-            (None, false, true)
-        );
-        assert_eq!(
-            decide(
-                &s,
-                &json!({"state": "mains"}),
-                None,
-                Some(&kept.shutdown),
-                150
-            ),
-            (None, true, false)
-        );
-        // A new boot, another UPS, or none: dropped.
+        assert_eq!(decide(&s, &json!({"state": "unknown"}), None, Some(&kept.shutdown), 160), (None, false, true));
+        assert_eq!(decide(&s, &json!({"state": "mains"}), None, Some(&kept.shutdown), 150), (None, true, false));
         assert!(!kept_applies(&kept, "b2", Some("apc@nas:3493")));
         assert!(!kept_applies(&kept, "b1", Some("ups@localhost")));
         assert!(!kept_applies(&kept, "b1", None));
         assert!(!kept_applies(&kept, "", Some("apc@nas:3493")));
+        a_saved_shutdown_is_kept_when_the_boot_or_settings_cant_be_read();
     }
 
-    #[test]
     fn a_saved_shutdown_is_kept_when_the_boot_or_settings_cant_be_read() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::at(&dir.path().join("ups.json"));
@@ -1266,42 +1141,22 @@ mod tests {
             Saved::Found(Kept {
                 boot: "b1".into(),
                 target: "ups@localhost".into(),
-                shutdown: Shutdown {
-                    reason: "battery at 10%".into(),
-                    at: 60,
-                    emergency: false,
-                },
+                shutdown: Shutdown { reason: "battery at 10%".into(), at: 60, emergency: false },
                 on_battery_since: Some(1),
                 fsd_at: None,
             })
         };
         let fine = Ok(Settings::default());
-        assert!(matches!(
-            judgeable(found(), Some("b1"), &fine),
-            Saved::Found(_)
-        ));
-        assert!(matches!(
-            judgeable(found(), None, &fine),
-            Saved::Unreadable(_)
-        ));
-        assert!(matches!(
-            judgeable(found(), Some("b1"), &broken),
-            Saved::Unreadable(_)
-        ));
-        assert!(matches!(
-            judgeable(Saved::Missing, None, &broken),
-            Saved::Missing
-        ));
+        assert!(matches!(judgeable(found(), Some("b1"), &fine), Saved::Found(_)));
+        assert!(matches!(judgeable(found(), None, &fine), Saved::Unreadable(_)));
+        assert!(matches!(judgeable(found(), Some("b1"), &broken), Saved::Unreadable(_)));
+        assert!(matches!(judgeable(Saved::Missing, None, &broken), Saved::Missing));
     }
 
-    #[test]
     fn testing_does_not_mask_a_power_failure() {
         let mut vars = BTreeMap::from([
             ("ups.status".to_string(), "OL".to_string()),
-            (
-                "ups.test.result".to_string(),
-                "Test in progress".to_string(),
-            ),
+            ("ups.test.result".to_string(), "Test in progress".to_string()),
         ]);
         let s = Settings::default();
         vars.insert("ups.status".into(), "OB LB".into());
@@ -1325,51 +1180,16 @@ mod tests {
 
     #[test]
     fn a_shutdown_happens_even_when_the_ups_goes_quiet() {
-        let s = Settings {
-            mode: "network".into(),
-            charge: 50,
-            ..Settings::default()
-        };
-        let start = Shutdown {
-            reason: "battery at 40%".into(),
-            at: 160,
-            emergency: false,
-        };
+        let s = Settings { mode: "network".into(), charge: 50, ..Settings::default() };
+        let start = Shutdown { reason: "battery at 40%".into(), at: 160, emergency: false };
         let unknown = json!({"state": "unknown"});
-        // The UPS stops answering during the countdown: the deadline holds.
-        assert_eq!(
-            decide(&s, &unknown, None, Some(&start), 150),
-            (None, false, false)
-        );
-        assert_eq!(
-            decide(&s, &unknown, None, Some(&start), 160),
-            (None, false, true)
-        );
-        // Without a shutdown on its way, silence starts nothing.
+        assert_eq!(decide(&s, &unknown, None, Some(&start), 150), (None, false, false));
+        assert_eq!(decide(&s, &unknown, None, Some(&start), 160), (None, false, true));
         assert_eq!(decide(&s, &unknown, None, None, 160).0, None);
-        // An emergency NUT didn't carry out: the server powers off itself a
-        // minute after NUT's deadline, also with the UPS gone quiet.
-        let low = Shutdown {
-            reason: "low".into(),
-            at: 145,
-            emergency: true,
-        };
-        assert_eq!(
-            decide(&s, &unknown, None, Some(&low), 204),
-            (None, false, false)
-        );
-        assert_eq!(
-            decide(&s, &unknown, None, Some(&low), 205),
-            (None, false, true)
-        );
-        assert_eq!(
-            decide(&s, &json!({"state": "low"}), Some(0), Some(&low), 205),
-            (None, false, true)
-        );
-        // Power back before then calls an emergency off too.
-        assert_eq!(
-            decide(&s, &json!({"state": "mains"}), None, Some(&low), 150),
-            (None, true, false)
-        );
+        let low = Shutdown { reason: "low".into(), at: 145, emergency: true };
+        assert_eq!(decide(&s, &unknown, None, Some(&low), 204), (None, false, false));
+        assert_eq!(decide(&s, &unknown, None, Some(&low), 205), (None, false, true));
+        assert_eq!(decide(&s, &json!({"state": "low"}), Some(0), Some(&low), 205), (None, false, true));
+        assert_eq!(decide(&s, &json!({"state": "mains"}), None, Some(&low), 150), (None, true, false));
     }
 }

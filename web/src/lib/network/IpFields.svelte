@@ -4,7 +4,6 @@
     v6: string; address6: string; gateway6: string;
   };
 
-  /** The request's `ipv4` and `ipv6` objects. */
   export function toRequest(v: IpForm) {
     const dns = v.dns.split(/[\s,]+/).map((d) => d.trim()).filter(Boolean);
     return {
@@ -13,7 +12,6 @@
     };
   }
 
-  /** The form for a connection's current settings. */
   export function fromProfile(p: { ipv4Method: string; ipv4Addresses: string[]; ipv4Gateway: string; ipv4Dns: string[]; ipv6Method: string; ipv6Addresses: string[]; ipv6Gateway: string } | null, current: string[] = []): IpForm {
     const v4addr = p?.ipv4Addresses[0] ?? current.find((a) => !a.includes(":")) ?? "";
     return {
@@ -29,7 +27,6 @@
 </script>
 
 <script lang="ts">
-  // IPv4 and IPv6 settings for an interface: automatic, fixed, or (IPv6) off.
   import { untrack } from "svelte";
   import { t } from "../i18n";
   import { Segmented, TextField } from "../ui";

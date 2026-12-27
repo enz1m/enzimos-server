@@ -1,5 +1,4 @@
 <script lang="ts">
-  // Data of custom apps that were removed, and the way to delete it for good.
   import { describe } from "../../lib/errors";
   import { t } from "../../lib/i18n";
   import { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";

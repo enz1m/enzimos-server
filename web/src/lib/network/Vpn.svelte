@@ -21,7 +21,6 @@
     load?: () => Promise<VpnOverview>;
     addPeer?: typeof api.addVpnPeer;
     server?: string;
-    /** Opens a dialog at once (demo). */
     preview?: { settings?: boolean; added?: VpnPeerAdded };
     settingsOpen?: boolean;
     onloaded?: (vpn: VpnOverview) => void;
@@ -42,7 +41,6 @@
     void refresh();
   });
 
-  // Settings, reviewed like other changes.
   let enabled = $state(true);
   let endpoint = $state("");
   let port = $state("51820");

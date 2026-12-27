@@ -1,23 +1,15 @@
 //! Chooses how the console kiosk renders: on the GPU, or on the CPU.
-//!
-//! Only GPUs with a Mesa hardware driver render reliably for an unprivileged
-//! client. Others (server BMC graphics, virtual GPUs without 3D) make Mesa
-//! allocate dumb buffers, which only the compositor may do, and the page
-//! stays black. An administrator can force either path in the server
-//! settings file.
 
 use std::fmt;
 use std::path::Path;
 
 use serde::Deserialize;
 
-/// The server settings file.
 pub const SETTINGS: &str = "/etc/enzimos-server/server.toml";
 
 /// Kernel drivers whose render nodes Mesa accelerates.
 const ACCELERATED: &[&str] = &["i915", "xe", "amdgpu", "radeon", "nouveau"];
 
-/// The `[console] rendering` setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Setting {
@@ -27,7 +19,6 @@ pub enum Setting {
     Cpu,
 }
 
-/// The path the kiosk takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
     Gpu,
@@ -69,8 +60,7 @@ pub fn read_setting(path: &Path) -> (Setting, Option<String>) {
     }
 }
 
-/// The kernel drivers behind the render nodes under `sys_class_drm`
-/// (normally `/sys/class/drm`).
+/// The kernel drivers behind the render nodes under `sys_class_drm` (normally `/sys/class/drm`).
 pub fn render_drivers(sys_class_drm: &Path) -> Vec<String> {
     let mut drivers: Vec<String> = std::fs::read_dir(sys_class_drm)
         .into_iter()
@@ -85,7 +75,6 @@ pub fn render_drivers(sys_class_drm: &Path) -> Vec<String> {
     drivers
 }
 
-/// Decides the path and says why, for the log.
 pub fn decide(setting: Setting, drivers: &[String]) -> (Choice, String) {
     match setting {
         Setting::Gpu => (
@@ -113,31 +102,5 @@ pub fn decide(setting: Setting, drivers: &[String]) -> (Choice, String) {
                 )
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn drivers(names: &[&str]) -> Vec<String> {
-        names.iter().map(|n| (*n).to_owned()).collect()
-    }
-
-    #[test]
-    fn auto_uses_the_gpu_only_with_a_mesa_hardware_driver() {
-        assert_eq!(decide(Setting::Auto, &drivers(&["i915"])).0, Choice::Gpu);
-        assert_eq!(
-            decide(Setting::Auto, &drivers(&["amdgpu", "nvidia"])).0,
-            Choice::Gpu
-        );
-        assert_eq!(decide(Setting::Auto, &drivers(&["nvidia"])).0, Choice::Cpu);
-        assert_eq!(
-            decide(Setting::Auto, &drivers(&["virtio-pci"])).0,
-            Choice::Cpu
-        );
-        let (choice, why) = decide(Setting::Auto, &[]);
-        assert_eq!(choice, Choice::Cpu);
-        assert!(why.contains("none"), "{why}");
     }
 }

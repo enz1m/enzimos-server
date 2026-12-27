@@ -1,11 +1,4 @@
-//! Multi-tier spanned parity engine (`smart-span`).
-//!
-//! A Spanned Protected Home is a single Btrfs filesystem over 1..N independent
-//! 1-disk-tolerant `md` tiers (Tier 0 = primary RAID5+PPL; extra tiers = RAID5+PPL
-//! on 3..=6 disks or RAID1+bitmap on 2 disks). Whenever a home has >= 2 tiers,
-//! Btrfs metadata and system chunks are maintained in `RAID1` across distinct tiers
-//! so losing an entire tier leaves all surviving tiers mountable `ro,degraded` for
-//! salvage.
+//! Multi-tier spanned parity (`smart-span`): single Btrfs over 1..N independent md tiers with RAID1 metadata across tiers.
 
 use super::super::checksums::{self, Marks, Volume};
 use super::super::keep;
@@ -337,10 +330,7 @@ fn torn_without_log(tier: &ParityTier, headers: &[&str]) -> bool {
             .any(|out| !parse_tier_member_examine(out, tier.kind).is_ok_and(|m| m.has_ppl))
 }
 
-/// Assemble a single extra tier (`tier_index >= 1`) without mounting Btrfs.
-/// Returns `Ok(true)` if degraded (RO required), `Ok(false)` if clean full-width,
-/// or `Err` if the tier cannot assemble (e.g., 2+ disks missing in this tier).
-/// A `closed` one is not written to, not even by md itself.
+/// Assembles an extra tier (`tier_index >= 1`) without mounting Btrfs; returns `Ok(true)` if degraded.
 pub fn assemble_extra_tier(
     pool: &str,
     home_id: &str,
@@ -521,9 +511,7 @@ pub fn assemble_extra_tier(
     }
 }
 
-/// Attempt read-only degraded salvage mount when >= 1 tier of a spanned parity home
-/// is completely offline (e.g., 2 disks lost in one tier) while >= 1 other tier is online.
-/// Because metadata/system are `RAID1` across tiers, surviving tiers mount `ro,degraded,rescue=nologreplay`.
+/// Mounts surviving tiers `ro,degraded,rescue=nologreplay` for salvage when >= 1 tier is offline.
 pub fn mount_spanned_salvage(pool: &str, set: &ParitySet, online_dev: &str) -> Result<()> {
     let dir = mount_path(pool, &set.home_id);
     if mounted(&dir, &set.fs_uuid, 5)? {
@@ -581,8 +569,7 @@ pub fn try_salvage_extra_tiers(
     Ok(false)
 }
 
-/// Open existing dm-integrity mappings for an interrupted expand job and assemble its md array
-/// WITHOUT ever falling back to `mdadm --create` on a possibly live tier.
+/// Opens existing dm-integrity mappings and assembles an interrupted expand tier; never falls back to `mdadm --create`.
 pub fn assemble_expand_tier_existing(
     pool: &str,
     job: &ParityExpandJob,
@@ -755,8 +742,6 @@ pub(in crate::storage::smart_pools) fn create_tier_volume(
     )
 }
 
-/// Provision (or resume) a single member LV + dm-integrity + resumable O_DIRECT zero-proof
-/// for an extra tier (`tier_index >= 1`).
 #[allow(clippy::too_many_arguments)]
 pub fn provision_and_prove_tier_member(
     pool: &str,
@@ -1036,8 +1021,6 @@ pub fn verify_metadata_raid1(mount_dir: &str) -> Result<()> {
     )
 }
 
-/// Attach `md_dev` to the mounted spanning Btrfs filesystem, convert metadata & system to `RAID1`
-/// across tiers, sync, and return the assigned `devid`.
 pub fn attach_tier_to_btrfs(
     mount_dir: &str,
     md_dev: &str,
@@ -1126,10 +1109,7 @@ pub fn parse_device_usage_allocated(usage_out: &str) -> Result<BTreeMap<String, 
     Ok(out)
 }
 
-/// Pure ENOSPC preflight for evacuating an extra tier (`tier_index >= 1`).
-/// Ensures remaining tiers have enough unallocated space to absorb all allocated chunks
-/// of the target tier plus a 512 MiB safety margin (and >= 2 tiers with metadata headroom
-/// if remaining tiers >= 2).
+/// Checks remaining tiers can absorb `target_allocated` plus 512 MiB margin and >= 2 tiers for RAID1 metadata.
 pub fn preflight_evacuate_space(
     target_allocated: u64,
     remaining_unallocated: &[u64],
@@ -1158,8 +1138,7 @@ pub fn preflight_evacuate_space(
     Ok(())
 }
 
-/// Reuse saved zero-proof progress ONLY when the LV was already formatted and its `lv_uuid` matches.
-/// If the LV was reformatted (or replaced with a different `lv_uuid`), start zero-proof fresh.
+/// Reuses saved zero-proof progress only if already formatted with the same `lv_uuid`.
 pub(crate) fn resolve_zero_proof_progress(
     already_formatted: bool,
     lv_uuid: &str,
@@ -1215,8 +1194,7 @@ pub fn check_evacuate_preflight(
     keep::require_room_to_move(mount_dir)
 }
 
-/// Evacuate an extra tier (`tier_index >= 1`) from a mounted spanned parity filesystem.
-/// Caller MUST hold the maintenance writer fence before calling.
+/// Caller must hold the maintenance writer fence before calling.
 pub fn evacuate_extra_tier_from_btrfs(
     pool: &str,
     set: &ParitySet,

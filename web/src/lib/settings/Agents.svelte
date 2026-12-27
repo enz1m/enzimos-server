@@ -103,7 +103,6 @@
       await navigator.clipboard.writeText(overview!.address);
       showToast("success", t("copied"));
     } catch {
-      // The address stays selectable.
     }
   }
   async function saveCertificate() {

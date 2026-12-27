@@ -6,16 +6,8 @@ import type { PeerPool } from "./PeerPool";
  * `GET /api/v1/peer/summary` on the device port: what a linked server's
  * dashboard shows about this one.
  */
-export type PeerSummary = { name: string, version: string, uptimeSeconds: number, condition: PeerCondition, 
-/**
- * Why the condition is not good, one short line each.
- */
-attention: Array<string>, pools: Array<PeerPool>, 
+export type PeerSummary = { name: string, version: string, uptimeSeconds: number, condition: PeerCondition, attention: Array<string>, pools: Array<PeerPool>, 
 /**
  * True while a storage change is running so empty `pools` does not mean none exist.
  */
-poolsBusy: boolean, appsInstalled: number, appsRunning: number, devices: number, 
-/**
- * Whole percent.
- */
-cpuPercent: number, memoryTotalBytes: number, memoryAvailableBytes: number, };
+poolsBusy: boolean, appsInstalled: number, appsRunning: number, devices: number, cpuPercent: number, memoryTotalBytes: number, memoryAvailableBytes: number, };

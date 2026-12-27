@@ -1,9 +1,5 @@
+//! Bound the delay so repeated failures cannot permanently lock out the account owner.
 //! Backoff after failed sign-ins, per account name and per client address.
-//!
-//! There is no lockout: after five failures each further attempt must wait
-//! twice as long as the last, up to fifteen minutes, and a correct password
-//! after the wait still signs in. This keeps an attacker from locking the
-//! owner out while making guessing slow.
 
 use std::collections::HashMap;
 use std::sync::Mutex;

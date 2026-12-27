@@ -15,7 +15,6 @@ export function binaryBytes(n: number, digits = 1): string {
   return `${shown} ${BINARY_UNITS[unit]}`;
 }
 
-/** Decimal sizes, as disk makers label them: 4 TB, 512 GB. */
 export function bytes(n: number, digits = 1): string {
   let value = n;
   let unit = 0;
@@ -60,13 +59,11 @@ export function amount(count: number, unit: "minute" | "hour" | "day"): string {
   return new Intl.NumberFormat(dateLocale(), { style: "unit", unit, unitDisplay: "long" }).format(count);
 }
 
-/** A `YYYY-MM-DD` date as the reader writes dates: 16 Dec 2026. */
 export function day(iso: string): string {
   const date = new Date(`${iso}T12:00:00Z`);
   return Number.isNaN(date.getTime()) ? iso : new Intl.DateTimeFormat(dateLocale(), { dateStyle: "medium" }).format(date);
 }
 
-/** How long a server has been running: 4 days, 7 hours. */
 export function uptime(seconds: number): string {
   const days = Math.floor(seconds / 86400);
   const hours = Math.floor((seconds % 86400) / 3600);

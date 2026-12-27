@@ -9,8 +9,4 @@ export type SandboxesOverview = { on: boolean,
 /**
  * The code of why none can be used although they are on.
  */
-problem: string | null, host: SandboxHost, 
-/**
- * In use, or what turning them on starts with.
- */
-limits: SandboxLimits, image: SandboxImage, ssh: SandboxDoor, sandboxes: Array<Sandbox>, };
+problem: string | null, host: SandboxHost, limits: SandboxLimits, image: SandboxImage, ssh: SandboxDoor, sandboxes: Array<Sandbox>, };

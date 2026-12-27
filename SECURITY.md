@@ -2,9 +2,8 @@
 
 ## Reporting a vulnerability
 
-Report vulnerabilities privately, either through GitHub's **Report a
-vulnerability** button on this repository's Security tab or by email to
-hello@enzim.dev. Don't open a public issue. Include the version, what an
+Report vulnerabilities privately by email to hello@enzim.dev. Do not
+open a public issue. Include the version, what an
 attacker needs (network position, an account, a paired desktop) and the steps
 to reproduce.
 

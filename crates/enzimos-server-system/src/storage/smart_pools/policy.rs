@@ -1,8 +1,4 @@
-//! Composable layout policy and single normative validation table.
-//!
-//! Used identically by pure preview, execution, record loading, and recovery.
-//! Fresh-install v4 records only; distributed parity only (no dedicated parity
-//! disk and no md RAID4).
+//! Composable layout policy and validation table (v4 records, distributed parity only).
 
 use super::{Layout, Result, require};
 use crate::operation::valid_id;
@@ -10,7 +6,7 @@ use enzimos_server_protocol::SmartPreset;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// Physical record unit cap (plan §4.1): counts members + areas + parity sets +
+/// Physical record unit cap: counts members + areas + parity sets +
 /// leg/slot bindings + retained folders.
 pub const MAX_PHYSICAL_UNITS: usize = 512;
 
@@ -20,23 +16,18 @@ pub const RESERVED_RECOVERY_UNITS: usize = 16;
 /// Reserve 1 MiB inside the 8 MiB record body for recovery/retirement metadata.
 pub const MAX_PROJECTED_RECORD_BYTES: usize = super::records::MAX_BODY - (1 << 20);
 
-/// Default dm-cache block size (256 KiB = 512 sectors), locked by Dell M-C0 C05.
+/// Default dm-cache block size (256 KiB = 512 sectors).
 pub const DEFAULT_CACHE_BLOCK_BYTES: u32 = 256 * 1024;
 /// Minimum/maximum qualified dm-cache block sizes (must be multiples of 32 KiB).
 pub const MIN_CACHE_BLOCK_BYTES: u32 = 64 * 1024;
 pub const MAX_CACHE_BLOCK_BYTES: u32 = 512 * 1024;
 /// Hard per-cache block-count ceiling (524,288 blocks = 128 GiB at 256 KiB blocks).
 pub const MAX_CACHE_BLOCKS_PER_ATTACHMENT: u64 = 524_288;
-/// Per-host concurrency cap on active dm-cache attachments alongside Stage A/B.
+/// Per-host concurrency cap on active dm-cache attachments.
 pub const MAX_ACTIVE_CACHES_PER_HOST: usize = 4;
-/// WriteBack SSD cache is enabled by default behind the 2-SSD mirrored requirement after
-/// passing M-C1b targeted QEMU qualification and review. Gate code and the
-/// `ENZIMOS_SMART_WRITEBACK_QUALIFIED=0` kill switch are preserved so it can be disabled again.
+/// WriteBack SSD caching default (requires a 2-SSD mirror; set `ENZIMOS_SMART_WRITEBACK_QUALIFIED=0` to disable).
 pub const WRITEBACK_CACHE_ENABLED_DEFAULT: bool = true;
 
-/// Returns whether WriteBack SSD caching is enabled on this host.
-/// Set `ENZIMOS_SMART_WRITEBACK_QUALIFIED=0` (or flip `WRITEBACK_CACHE_ENABLED_DEFAULT`)
-/// to switch WriteBack off again while preserving the 2-SSD mirrored requirement.
 pub fn writeback_cache_enabled() -> bool {
     if let Ok(v) = std::env::var("ENZIMOS_SMART_WRITEBACK_QUALIFIED") {
         return v == "1";
@@ -103,7 +94,7 @@ impl CachePolicy {
         raw.div_ceil(align).saturating_mul(align)
     }
 
-    /// Width-derived dm-integrity mapping count (Revision 3 Blocker #2):
+    /// Width-derived dm-integrity mapping count:
     /// 0 for 1-SSD WriteThrough, 2 for 2-SSD mirrored WriteThrough or WriteBack.
     pub fn integrity_mappings(&self) -> usize {
         if self.members.len() >= 2 { 2 } else { 0 }
@@ -136,12 +127,12 @@ pub enum Recipe {
     /// Distributed parity: md RAID5+PPL over journaled dm-integrity, p = 1, 3..=6 equal-sized slices.
     /// Distributed only — no dedicated parity disk and no md RAID4.
     Parity { p: u8 },
-    /// Stage C Ultrafast: 2 independent sides (SSD side + HDD side).
+    /// FastMirror: 2 independent sides (SSD side + HDD side).
     FastMirror {
         ssd_side: BTreeSet<String>,
         hdd_side: BTreeSet<String>,
     },
-    /// Mirror tail: withheld until B-05 passes every arm and Stage B mirror tail is enabled.
+    /// Mirror tail: withheld until enabled.
     MirrorTail,
 }
 
@@ -548,7 +539,7 @@ pub fn validate_policy(
     }
 }
 
-/// Exact physical record unit count (plan §4.1):
+/// Exact physical record unit count:
 /// members + retired + areas + parity_sets + leg/slot bindings + retained folders.
 pub fn physical_units(layout: &Layout) -> usize {
     let area_legs: usize = layout.areas.iter().map(|a| a.legs.len()).sum();
@@ -624,117 +615,64 @@ mod tests {
     fn normative_validation_table_enforces_closed_set_and_load_vs_create() {
         let active = BTreeSet::from([g(1), g(2), g(3), g(4)]);
         let retired = BTreeSet::from([g(9)]);
-
-        // Valid Safe, SuperSafe, Parity p=1
-        assert!(
-            validate_policy(
-                &LayoutPolicy::from_template(PresetTemplate::Safe),
-                &active,
-                &retired,
-                ValidationMode::CreateOrModify
-            )
-            .is_ok()
-        );
-        let parity = LayoutPolicy {
-            recipe: Recipe::Parity { p: 1 },
-            scope: DiskScope::Exact {
-                members: BTreeSet::from([g(1), g(2), g(3)]),
-            },
-            media: MediaFilter::Any,
-            cache: None,
+        let exact = |ids: &[u8]| DiskScope::Exact {
+            members: ids.iter().map(|&n| g(n)).collect(),
         };
-        assert!(
-            validate_policy(&parity, &active, &retired, ValidationMode::CreateOrModify).is_ok()
-        );
+        let pol = |recipe, scope, cache| LayoutPolicy {
+            recipe,
+            scope,
+            media: MediaFilter::Any,
+            cache,
+        };
+        let cache = |mode| {
+            Some(CachePolicy {
+                members: BTreeSet::from([g(4)]),
+                mode,
+                size_bytes: None,
+                block_size_bytes: None,
+            })
+        };
+        let ok = |p: &LayoutPolicy, mode| validate_policy(p, &active, &retired, mode).is_ok();
 
-        // Reject invalid tuples: copies=1, copies=4, parity=2, parity on 2 disks, parity on 7 disks
+        assert!(ok(
+            &LayoutPolicy::from_template(PresetTemplate::Safe),
+            ValidationMode::CreateOrModify
+        ));
+        assert!(ok(
+            &pol(Recipe::Parity { p: 1 }, exact(&[1, 2, 3]), None),
+            ValidationMode::CreateOrModify
+        ));
         for bad in [
-            LayoutPolicy {
-                recipe: Recipe::Copies { n: 1 },
-                scope: DiskScope::Auto,
-                media: MediaFilter::Any,
-                cache: None,
-            },
-            LayoutPolicy {
-                recipe: Recipe::Copies { n: 4 },
-                scope: DiskScope::Auto,
-                media: MediaFilter::Any,
-                cache: None,
-            },
-            LayoutPolicy {
-                recipe: Recipe::Parity { p: 3 },
-                scope: DiskScope::Auto,
-                media: MediaFilter::Any,
-                cache: None,
-            },
-            LayoutPolicy {
-                recipe: Recipe::Parity { p: 1 },
-                scope: DiskScope::Exact {
-                    members: BTreeSet::from([g(1), g(2)]),
-                },
-                media: MediaFilter::Any,
-                cache: None,
-            },
-            LayoutPolicy {
-                recipe: Recipe::MirrorTail,
-                scope: DiskScope::Auto,
-                media: MediaFilter::Any,
-                cache: None,
-            },
-            LayoutPolicy {
-                recipe: Recipe::Copies { n: 2 },
-                scope: DiskScope::Auto,
-                media: MediaFilter::Any,
-                cache: Some(CachePolicy {
-                    members: BTreeSet::from([g(4)]),
-                    mode: CacheMode::WriteThrough,
-                    size_bytes: None,
-                    block_size_bytes: None,
-                }),
-            },
-            LayoutPolicy {
-                recipe: Recipe::Parity { p: 1 },
-                scope: DiskScope::Exact {
-                    members: BTreeSet::from([g(1), g(2), g(3)]),
-                },
-                media: MediaFilter::Any,
-                cache: Some(CachePolicy {
-                    members: BTreeSet::from([g(4)]),
-                    mode: CacheMode::WriteBack,
-                    size_bytes: None,
-                    block_size_bytes: None,
-                }),
-            },
+            pol(Recipe::Copies { n: 1 }, DiskScope::Auto, None),
+            pol(Recipe::Copies { n: 4 }, DiskScope::Auto, None),
+            pol(Recipe::Parity { p: 3 }, DiskScope::Auto, None),
+            pol(Recipe::Parity { p: 1 }, exact(&[1, 2]), None),
+            pol(Recipe::MirrorTail, DiskScope::Auto, None),
+            pol(
+                Recipe::Copies { n: 2 },
+                DiskScope::Auto,
+                cache(CacheMode::WriteThrough),
+            ),
+            pol(
+                Recipe::Parity { p: 1 },
+                exact(&[1, 2, 3]),
+                cache(CacheMode::WriteBack),
+            ),
         ] {
             assert!(
-                validate_policy(&bad, &active, &retired, ValidationMode::CreateOrModify).is_err(),
+                !ok(&bad, ValidationMode::CreateOrModify),
                 "expected refusal for {bad:?}"
             );
         }
-
-        // Retired member rejected on CreateOrModify, preserved on LoadOrRecovery
-        let degraded = LayoutPolicy {
-            recipe: Recipe::Copies { n: 2 },
-            scope: DiskScope::Exact {
-                members: BTreeSet::from([g(1), g(9)]),
-            },
-            media: MediaFilter::Any,
-            cache: None,
-        };
-        assert!(
-            validate_policy(&degraded, &active, &retired, ValidationMode::CreateOrModify).is_err()
-        );
-        assert!(
-            validate_policy(&degraded, &active, &retired, ValidationMode::LoadOrRecovery).is_ok()
-        );
-
-        // Duplicate raw member rejected before normalization
+        let degraded = pol(Recipe::Copies { n: 2 }, exact(&[1, 9]), None);
+        assert!(!ok(&degraded, ValidationMode::CreateOrModify));
+        assert!(ok(&degraded, ValidationMode::LoadOrRecovery));
         assert!(validate_raw_members(&[g(1), g(1)]).is_err());
         assert_eq!(validate_raw_members(&[g(1), g(2)]).unwrap().len(), 2);
     }
 
     #[test]
-    fn smb_editing_gate_part_a_safe_supersafe_and_bare_unsafe() {
+    fn smb_editing_needs_enough_legs() {
         let safe = LayoutPolicy::from_template(PresetTemplate::Safe);
         assert!(safe.supports_smb_editing(2));
         assert!(safe.supports_smb_editing(3));

@@ -1,4 +1,3 @@
-// Sample linked servers for design review pages.
 import type { NearbyServer } from "./lib/api/generated/NearbyServer";
 import type { PeerList } from "./lib/api/generated/PeerList";
 
@@ -8,7 +7,7 @@ const GiB = 1024 ** 3;
 
 export const peers: PeerList = {
   this: {
-    name: "tower", version: "0.1.0", uptimeSeconds: 12 * 86400 + 5 * 3600, condition: "good", attention: [],
+    name: "demo1", version: "0.1.0", uptimeSeconds: 12 * 86400 + 5 * 3600, condition: "good", attention: [],
     pools: [{ name: "tank", health: "ONLINE", sizeBytes: 16 * TB, usedBytes: 6.2 * TB }, { name: "fast", health: "ONLINE", sizeBytes: 2 * TB, usedBytes: 0.4 * TB }],
     poolsBusy: false, appsInstalled: 5, appsRunning: 5, devices: 3, cpuPercent: 7, memoryTotalBytes: 32 * GiB, memoryAvailableBytes: 19 * GiB,
   },
@@ -26,7 +25,7 @@ export const peers: PeerList = {
 };
 
 export const nearby: NearbyServer[] = [
-  { name: "tower", host: "tower.local", port: 443, linked: true },
+  { name: "demo1", host: "demo1.local", port: 443, linked: true },
   { name: "nas", host: "nas.local", port: 443, linked: false },
   { name: "garage", host: "garage.local", port: 443, linked: false },
 ];

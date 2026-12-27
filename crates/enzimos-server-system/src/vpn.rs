@@ -1,16 +1,5 @@
-//! The server's WireGuard VPN: `enzimos-vpn`, run by `wg-quick`, so phones
-//! and laptops away from home reach the server, and with the owner's choice
-//! the home network behind it.
-//!
-//! The server's private key and the peers live in a root-only file. A peer's
-//! private key is made here only to hand it out once (as a configuration and
-//! QR code); it is never kept. Peers for paired computers are tied to the
-//! device and go when the device is removed.
-//!
-//! Reaching the home network needs forwarding and masquerading, which the
-//! service sets up with its own nftables table and, when Docker runs, accept
-//! rules in Docker's `DOCKER-USER` chain (Docker drops forwarded traffic it
-//! doesn't know). Without it, peers reach the server only.
+//! The server's WireGuard VPN: `enzimos-vpn`, run by `wg-quick`, so phones and laptops away from
+//! home reach the server, and with the owner's choice the home network behind it.
 
 use std::io::Write;
 use std::net::Ipv4Addr;
@@ -45,10 +34,8 @@ pub struct Peer {
     pub id: String,
     pub name: String,
     pub public_key: String,
-    /// Its address inside the VPN, such as `10.77.0.2`.
     pub address: String,
     pub created: i64,
-    /// The paired device it belongs to, if any.
     #[serde(default)]
     pub device: Option<String>,
 }
@@ -114,7 +101,6 @@ impl Settings {
         format!("{a}.{b}.{c}.1")
     }
 
-    /// The first free address for a new peer.
     pub fn free_address(&self) -> Option<String> {
         let [a, b, c] = self.base();
         (2..=254)
@@ -208,7 +194,6 @@ pub fn valid_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
 }
 
-/// The server's side: `wg-quick`'s file, with the address it adds.
 pub fn server_config(s: &Settings) -> String {
     let prefix = s.subnet.split('/').nth(1).unwrap_or("24");
     let mut out = format!(
@@ -228,8 +213,6 @@ pub fn server_config(s: &Settings) -> String {
     out
 }
 
-/// The home networks peers can reach when allowed: the server's own IPv4
-/// networks on its wired interfaces.
 /// Only directly attached private IPv4 networks on the dashboard's
 /// wired uplink. Never infer trust from an arbitrary route or a tunnel.
 pub(crate) fn lan_links() -> Vec<(String, String)> {
@@ -271,8 +254,7 @@ pub fn lan_subnets() -> Vec<String> {
     lan_links().into_iter().map(|(_, n)| n).collect()
 }
 
-/// A peer's configuration file. `private_key` is `None` for a peer that
-/// keeps its own key.
+/// A peer's configuration file. `private_key` is `None` for a peer that keeps its own key.
 pub fn peer_config(
     s: &Settings,
     peer: &Peer,
@@ -306,8 +288,6 @@ pub fn peer_config(
     out
 }
 
-/// nftables rules: peers forwarded to the home network and masqueraded
-/// there, or kept to the server.
 fn rules(s: &Settings, links: &[(String, String)]) -> String {
     let mut out = format!("table inet {TABLE}\ndelete table inet {TABLE}\n");
     if !s.enabled {
@@ -513,7 +493,6 @@ pub fn refresh() -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Writes the configuration and starts, reloads or stops the VPN.
 pub fn apply(s: &Settings) -> Result<(), Refusal> {
     if !s.enabled {
         stop()?;
@@ -707,10 +686,9 @@ fn dns_servers() -> Vec<String> {
         .collect()
 }
 
-/// Adds a peer. A device's peer replaces its earlier one. Without a public
-/// key a key pair is made, and the reply carries its private key in the
-/// configuration: shown once, never kept. A direct call, not an operation,
-/// so that key never lands in an operation record.
+/// Adds a peer. A device's peer replaces its earlier one. Without a public key a key pair is
+/// made, and the reply carries its private key in the configuration: shown once, never kept. A
+/// direct call, not an operation, so that key never lands in an operation record.
 pub fn add_peer(name: &str, public_key: &str, device: Option<&str>) -> Result<Value, Refusal> {
     let name = name.trim();
     if name.is_empty() || name.len() > 64 || name.contains(['\n', '\r']) {
@@ -779,7 +757,6 @@ fn peer_reply(s: &Settings, peer: &Peer, private: Option<&str>) -> Result<Value,
     }))
 }
 
-/// `wg show enzimos-vpn dump`: each peer's last handshake and traffic.
 pub fn status() -> Vec<Value> {
     try_run("wg", &["show", INTERFACE, "dump"])
         .unwrap_or_default()
@@ -876,29 +853,17 @@ mod tests {
         assert_eq!(revoke(&mut s, Some("other"), |_| false), 0);
         assert!(s.revoked.contains("other"));
         assert!(parse_settings(&json!({"port":70716}), &s).is_err());
-        assert_eq!(
-            private_net("192.168.1.5/24").as_deref(),
-            Some("192.168.1.0/24")
-        );
+        assert_eq!(private_net("192.168.1.5/24").as_deref(), Some("192.168.1.0/24"));
         assert!(private_net("192.168.1.5/8").is_none());
     }
     #[test]
     fn settings_and_keys_are_checked() {
         let old = Settings::default();
         assert!(parse_settings(&json!({"enabled": true, "endpoint": ""}), &old).is_err());
-        assert!(
-            parse_settings(
-                &json!({"enabled": true, "endpoint": "home.example.net", "port": 80}),
-                &old
-            )
-            .is_err()
-        );
+        assert!(parse_settings(&json!({"enabled": true, "endpoint": "home.example.net", "port": 80}), &old).is_err());
         assert!(parse_settings(&json!({"enabled": true, "endpoint": "bad host!"}), &old).is_err());
-        let s = parse_settings(
-            &json!({"enabled": true, "endpoint": "home.example.net", "lanAccess": true}),
-            &old,
-        )
-        .unwrap();
+        let s =
+            parse_settings(&json!({"enabled": true, "endpoint": "home.example.net", "lanAccess": true}), &old).unwrap();
         assert!(s.enabled && s.lan_access && s.port == 51820);
         assert!(valid_key(KEY_A) && !valid_key("short") && !valid_key(&KEY_A.replace('=', "A")));
         let view = settings().view();

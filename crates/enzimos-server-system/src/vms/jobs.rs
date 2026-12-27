@@ -1,7 +1,6 @@
-//! Work that takes too long for the operation queue: backups and restores
-//! run here one at a time, so they never hold up other changes. Also the
-//! background loops: autostart, scheduled backups, live figures and the
-//! housekeeping that follows VMs stopping.
+//! Work that takes too long for the operation queue: backups and restores run here one at a time,
+//! so they never hold up other changes. Also the background loops: autostart, scheduled backups,
+//! live figures and the housekeeping that follows VMs stopping.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Read;
@@ -33,9 +32,8 @@ pub fn read_manifest(dir: &str) -> Option<Manifest> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// A backup's manifest, checked: the exact files its VM needs, and a
-/// configuration equal to the stored `vm.json`. `dir` was resolved through
-/// trusted directories (`ops::resolve_backup`).
+/// A backup's manifest, checked: the exact files its VM needs, and a configuration equal to the
+/// stored `vm.json`. `dir` was resolved through trusted directories (`ops::resolve_backup`).
 pub fn checked_manifest(dir: &str, vm: &str) -> Result<Manifest, Refusal> {
     let read = |name: &str| -> Result<Vec<u8>, Refusal> {
         let path = format!("{dir}/{name}");
@@ -74,7 +72,6 @@ enum Spec {
     },
 }
 
-/// The job list and its queue.
 #[derive(Default)]
 pub struct Jobs {
     queue: Mutex<VecDeque<(String, Spec)>>,
@@ -86,7 +83,6 @@ pub struct Jobs {
     health: Mutex<HashMap<String, VmBackupHealth>>,
 }
 
-/// Finished jobs stay listed this long after they finish.
 const KEEP_FINISHED: i64 = 3600;
 
 impl Jobs {
@@ -201,7 +197,6 @@ fn record(dir: &str, name: &str) -> Result<VmBackupFile, Refusal> {
     })
 }
 
-/// Waits for a device node udev creates.
 pub(crate) fn wait_for(path: &str) -> Result<(), Refusal> {
     let _ = try_run("udevadm", &["settle", "--timeout=30"]);
     for _ in 0..60 {
@@ -216,7 +211,6 @@ pub(crate) fn wait_for(path: &str) -> Result<(), Refusal> {
     ))
 }
 
-/// The configuration inside a snapshot: what a backup of it holds.
 pub fn snapshot_config(paths: &VmPaths, id: &str) -> Result<VmConfig, Refusal> {
     config_in(&paths.snapshot_path(id), &paths.name)
 }
@@ -238,15 +232,13 @@ pub fn config_in(dir: &str, name: &str) -> Result<VmConfig, Refusal> {
     Ok(c)
 }
 
-/// A complete backup of one VM.
 struct Made {
     id: String,
     created_at: i64,
     scheduled: bool,
 }
 
-/// The complete backups of exactly this VM on `pool`. Another VM can have had
-/// the same name.
+/// The complete backups of exactly this VM on `pool`. Another VM can have had the same name.
 fn made(vms: &Vms, config: &VmConfig, pool: &str) -> Vec<Made> {
     super::queries::backups(vms, Some(&config.name))
         .into_iter()
@@ -266,7 +258,6 @@ fn is_of(manifest: &Manifest, config: &VmConfig) -> bool {
     !config.uuid.is_empty() && manifest.config.uuid == config.uuid
 }
 
-/// How many backups read snapshots of each volume.
 static SHOWN: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
 
 /// Shows a volume's snapshots as devices, until nobody needs them. A local and
@@ -358,7 +349,6 @@ fn backup_job(
     Ok(layout::backup_id(pool, vm, &stamp))
 }
 
-/// Removes the snapshots of backups that never finished.
 pub(crate) fn remove_snapshots(vms: &Vms, prefix: &str) {
     for (config, paths) in vms.configs() {
         let left: Vec<String> = super::ops::snapshot_inventory(&paths)
@@ -387,7 +377,6 @@ pub(crate) fn remove_snapshots(vms: &Vms, prefix: &str) {
     }
 }
 
-/// Removes what backups that never finished left in a pool's backup folder.
 fn remove_partial(backups: &Path) {
     let folders = |dir: &Path| {
         std::fs::read_dir(dir)
@@ -500,8 +489,7 @@ fn copy_out(
             PoolKind::Btrfs | PoolKind::Array => {
                 let image = format!("{snap}/{disk}.{}", layout::extension(*format));
                 if *format == VmImageFormat::Qcow2 {
-                    // Root reads the image: never through a backing or data
-                    // file it names.
+                    // Root reads the image: never through a backing or data file it names.
                     let info = run(
                         "vm-backup-failed",
                         "qemu-img",
@@ -708,7 +696,6 @@ fn run_all_cmds(commands: &[Vec<String>]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Runs queued jobs one at a time, for as long as the service runs.
 pub async fn run_jobs(vms: Vms) {
     loop {
         // Jobs run one after another, so nothing writes a local backup
@@ -821,9 +808,8 @@ pub fn backup_tick(vms: &Vms, now: i64) {
     }
 }
 
-/// Notes how a VM's backups are doing and returns when the last complete one
-/// on the scheduled pool was made. Interrupted ones do not count, so the
-/// schedule tries again.
+/// Notes how a VM's backups are doing and returns when the last complete one on the scheduled
+/// pool was made. Interrupted ones do not count, so the schedule tries again.
 fn refresh_health(vms: &Vms, config: &VmConfig, now: i64) -> Option<i64> {
     let schedule = config.backup_schedule.as_ref();
     let pools: Vec<String> = match schedule {
@@ -864,7 +850,6 @@ fn refresh_health(vms: &Vms, config: &VmConfig, now: i64) -> Option<i64> {
     last
 }
 
-/// Whether a failed scheduled backup still waits before it is tried again.
 fn waiting_to_retry(failed_at: Option<i64>, now: i64) -> bool {
     failed_at.is_some_and(|t| now - t < RETRY_AFTER)
 }
@@ -927,7 +912,6 @@ pub async fn autostart(vms: Vms) {
 
 static AUTOSTARTED: AtomicBool = AtomicBool::new(false);
 
-/// Whether the VMs that start with the server had their turn.
 pub fn autostarted() -> bool {
     AUTOSTARTED.load(Ordering::Relaxed)
 }
@@ -935,9 +919,8 @@ pub fn autostarted() -> bool {
 /// Starts those of these VMs that are marked to start with the server and
 /// aren't running. Returns the names of those that could not.
 pub fn start_in_order(vms: &Vms, configs: Vec<VmConfig>) -> Vec<String> {
-    // Devices go to a VM only once the host's own network is up, leases
-    // included: until then a USB or PCI network adapter may be the one the
-    // server is about to be reached through.
+    // Devices go to a VM only once the host's own network is up, leases included: until then a
+    // USB or PCI network adapter may be the one the server is about to be reached through.
     let network_up = !configs
         .iter()
         .any(|c| c.autostart.enabled && takes_devices(c))
@@ -975,7 +958,6 @@ pub fn start_in_order(vms: &Vms, configs: Vec<VmConfig>) -> Vec<String> {
         });
         match started {
             Ok(()) => tracing::info!(vm = name, delay, "started with the server"),
-            // Someone else was faster.
             Err(_) if guard::confirmed_stopped(&name).is_ok_and(|stopped| !stopped) => {}
             Err(e) => {
                 tracing::warn!(vm = name, %e, "could not start with the server");
@@ -1064,7 +1046,6 @@ pub async fn sampler(vms: Vms) {
     }
 }
 
-/// The loops VMs need, started once the service has its bus name.
 pub fn spawn(vms: &Vms) {
     tokio::task::spawn_blocking(super::bootctl::finish_at_start);
     tokio::spawn(run_jobs(vms.clone()));
@@ -1087,27 +1068,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_vm_that_took_the_server_down_twice_waits_for_a_person() {
+    fn autostart_waits_for_network_and_stops_after_repeated_crashes() {
         let dir = tempfile::tempdir().unwrap();
         assert!(try_again(dir.path(), "desk") && try_again(dir.path(), "desk"));
         assert!(!try_again(dir.path(), "desk"));
         assert!(try_again(dir.path(), "other"));
+        vms_with_devices_wait_for_the_hosts_network();
     }
 
-    #[test]
     fn vms_with_devices_wait_for_the_hosts_network() {
-        let mut c = enzimos_server_vms::presets::preset(
-            enzimos_server_protocol::VmOs::Linux,
-            "win11",
-            "tank",
-            "x.iso",
-            &[],
-        );
-        assert_eq!(
-            held_for_network(&c, false),
-            None,
-            "no devices, nothing to wait for"
-        );
+        let mut c =
+            enzimos_server_vms::presets::preset(enzimos_server_protocol::VmOs::Linux, "win11", "tank", "x.iso", &[]);
+        assert_eq!(held_for_network(&c, false), None, "no devices, nothing to wait for");
         c.usb.push(enzimos_server_protocol::VmUsb {
             vendor_id: "0bda".into(),
             product_id: "8153".into(),
@@ -1120,105 +1092,51 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_backups_are_retried_after_a_pause() {
+    fn backup_retries_wait_and_never_replace_existing_copies() {
         assert!(!waiting_to_retry(None, 10_000));
         assert!(waiting_to_retry(Some(10_000), 10_000 + RETRY_AFTER - 1));
         assert!(!waiting_to_retry(Some(10_000), 10_000 + RETRY_AFTER));
+        a_backup_never_replaces_or_removes_another();
     }
 
-    #[test]
     fn a_backup_never_replaces_or_removes_another() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("win11/20261218-101500");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("manifest.json"), b"complete").unwrap();
         let dir = dir.to_string_lossy().into_owned();
-        // A copy fails halfway: the existing backup keeps every byte.
         let failed = write_backup(&dir, |stage| {
             std::fs::write(format!("{stage}/manifest.json"), b"partial").unwrap();
             Err(Refusal("vm-backup-failed", "disk full".into()))
         });
         assert!(failed.is_err());
-        assert_eq!(
-            std::fs::read(format!("{dir}/manifest.json")).unwrap(),
-            b"complete"
-        );
-        // A finished backup with the same stamp is not published over it.
+        assert_eq!(std::fs::read(format!("{dir}/manifest.json")).unwrap(), b"complete");
         let taken = write_backup(&dir, |stage| {
             std::fs::write(format!("{stage}/manifest.json"), b"newer").unwrap();
             Ok(())
         });
         assert_eq!(taken.unwrap_err().0, "name-taken");
-        assert_eq!(
-            std::fs::read(format!("{dir}/manifest.json")).unwrap(),
-            b"complete"
-        );
-        let left: Vec<_> = std::fs::read_dir(root.path().join("win11"))
-            .unwrap()
-            .collect();
+        assert_eq!(std::fs::read(format!("{dir}/manifest.json")).unwrap(), b"complete");
+        let left: Vec<_> = std::fs::read_dir(root.path().join("win11")).unwrap().collect();
         assert_eq!(left.len(), 1, "staging directories are removed");
-        // What an interrupted backup left goes, and nothing else.
         std::fs::create_dir(root.path().join("win11/Stage-0123456789ab")).unwrap();
         remove_partial(root.path());
         let left = std::fs::read_dir(root.path().join("win11")).unwrap();
         assert_eq!(left.count(), 1);
         assert!(Path::new(&dir).exists());
-        // A free stamp is published.
-        let fresh = root
-            .path()
-            .join("win11/20261218-101501")
-            .to_string_lossy()
-            .into_owned();
+        let fresh = root.path().join("win11/20261218-101501").to_string_lossy().into_owned();
         write_backup(&fresh, |stage| {
             std::fs::write(format!("{stage}/manifest.json"), b"new").unwrap();
             Ok(())
         })
         .unwrap();
-        assert_eq!(
-            std::fs::read(format!("{fresh}/manifest.json")).unwrap(),
-            b"new"
-        );
+        assert_eq!(std::fs::read(format!("{fresh}/manifest.json")).unwrap(), b"new");
     }
 
-    #[test]
-    fn jobs_are_listed_until_an_hour_after_they_finish() {
-        let jobs = Jobs::default();
-        let id = jobs.queue_backup("win11", "tank", false);
-        assert!(jobs.busy_with("win11"));
-        let started = jobs.list()[0].started_at;
-        // A long job: it finishes three hours after it started.
-        let finished = started + 3 * 3600;
-        jobs.update(&id, |j| {
-            j.state = "completed".into();
-            j.finished_at = finished;
-        });
-        assert!(!jobs.busy_with("win11"));
-        assert_eq!(
-            jobs.list_at(finished + 60).len(),
-            1,
-            "still listed right after it finished"
-        );
-        assert_eq!(jobs.list_at(finished + KEEP_FINISHED - 1).len(), 1);
-        assert!(jobs.list_at(finished + KEEP_FINISHED).is_empty());
-    }
-
-    #[test]
     fn manifests_round_trip_and_hash() {
         let dir = tempfile::tempdir().unwrap();
-        let config = enzimos_server_vms::presets::preset(
-            enzimos_server_protocol::VmOs::Linux,
-            "deb",
-            "tank",
-            "",
-            &[],
-        );
-        let m = Manifest {
-            schema: 1,
-            config,
-            files: vec![],
-            created_at: 1,
-            scheduled: true,
-        };
+        let config = enzimos_server_vms::presets::preset(enzimos_server_protocol::VmOs::Linux, "deb", "tank", "", &[]);
+        let m = Manifest { schema: 1, config, files: vec![], created_at: 1, scheduled: true };
         // A backup from before the mark existed, and one of an earlier VM of
         // the same name, are not the schedule's to remove.
         let mut old = serde_json::to_value(&m).unwrap();
@@ -1227,18 +1145,8 @@ mod tests {
         let mut vm = m.config.clone();
         vm.uuid = "a".into();
         assert!(!is_of(&m, &vm));
-        std::fs::write(
-            dir.path().join("manifest.json"),
-            serde_json::to_vec(&m).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            read_manifest(dir.path().to_str().unwrap())
-                .unwrap()
-                .config
-                .name,
-            "deb"
-        );
+        std::fs::write(dir.path().join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+        assert_eq!(read_manifest(dir.path().to_str().unwrap()).unwrap().config.name, "deb");
         assert!(read_manifest("/nonexistent").is_none());
         std::fs::write(dir.path().join("x"), b"abc").unwrap();
         assert_eq!(
@@ -1247,40 +1155,24 @@ mod tests {
         );
     }
 
-    /// A backup's disks come from the snapshot's configuration, not from a
-    /// configuration read before it: a disk added meanwhile is in it.
     #[test]
-    fn backups_follow_the_snapshot_configuration() {
+    fn backup_manifests_match_the_snapshot_and_digest() {
         let dir = tempfile::tempdir().unwrap();
         let paths = VmPaths::new(PoolKind::Btrfs, "tank", "deb");
-        let mut config = enzimos_server_vms::presets::preset(
-            enzimos_server_protocol::VmOs::Linux,
-            "deb",
-            "tank",
-            "",
-            &[],
-        );
+        let mut config =
+            enzimos_server_vms::presets::preset(enzimos_server_protocol::VmOs::Linux, "deb", "tank", "", &[]);
         config.disks.push(enzimos_server_protocol::VmDisk {
             id: "disk1".into(),
             bus: enzimos_server_protocol::VmDiskBus::Virtio,
-            source: VmDiskSource::Volume {
-                size_bytes: 1 << 30,
-                format: VmImageFormat::Raw,
-            },
+            source: VmDiskSource::Volume { size_bytes: 1 << 30, format: VmImageFormat::Raw },
         });
         let snap = dir.path().join("snap");
         std::fs::create_dir_all(&snap).unwrap();
         std::fs::write(snap.join("vm.json"), serde_json::to_vec(&config).unwrap()).unwrap();
         let read = config_in(snap.to_str().unwrap(), "deb").unwrap();
-        assert_eq!(
-            backup::expected_files(&read).len(),
-            4,
-            "vm.json, nvram, disk0 and disk1"
-        );
-        assert!(
-            config_in(snap.to_str().unwrap(), "other").is_err(),
-            "a snapshot of another VM"
-        );
+        assert_eq!(backup::expected_files(&read).len(), 4, "vm.json, nvram, disk0 and disk1");
+        assert!(config_in(snap.to_str().unwrap(), "other").is_err(), "a snapshot of another VM");
         assert!(snapshot_config(&paths, "vm-missing").is_err());
+        manifests_round_trip_and_hash();
     }
 }

@@ -33,7 +33,6 @@ static REVIEW: LazyLock<Mutex<BTreeMap<String, Review>>> = LazyLock::new(Default
 static WORK: Mutex<()> = Mutex::new(());
 static NETWORK: Mutex<()> = Mutex::new(());
 const RECORD: &str = "custom-apps.json";
-/// The digest a public image's tag has now.
 pub(super) fn image_digest(image: &str) -> Result<String> {
     registry::resolve(image).map(|i| i.index)
 }
@@ -117,7 +116,6 @@ struct Record {
     containers: BTreeMap<String, (String, String)>,
     in_flight: Option<String>,
     snapshot: Option<String>,
-    /// Every snapshot taken before a change, noted before it is taken.
     #[serde(default)]
     snapshots: std::collections::BTreeSet<String>,
     attempts: u8,
@@ -134,7 +132,6 @@ struct State {
     // Never reassign an identity that may still own files or ACL entries.
     #[serde(default)]
     high_uid: u32,
-    /// The data of removed apps, by the app's id.
     #[serde(default)]
     kept: BTreeMap<String, kept::Kept>,
 }
@@ -183,7 +180,6 @@ struct Request {
     confirm_reuse: std::collections::BTreeSet<String>,
     #[serde(default)]
     read_only_system: BTreeMap<String, bool>,
-    /// The id of kept data to start a new app with.
     #[serde(default)]
     kept: String,
     /// The date the kept data to delete was shown with.
@@ -713,7 +709,6 @@ const TRIES: u8 = 3;
 /// Seconds to wait each time an image registry refuses more requests.
 const REGISTRY_PAUSES: [u64; 5] = [15, 30, 60, 120, 240];
 
-/// How often the registry of an app asked to wait, and until when.
 static REGISTRY_PAUSED: Mutex<BTreeMap<String, (usize, Instant)>> = Mutex::new(BTreeMap::new());
 
 fn registry_paused(id: &str) -> bool {
@@ -824,7 +819,6 @@ pub fn supervise() {
                     r.status = e;
                 }
                 Err(e) => {
-                    // This one says that the server goes on trying.
                     let e = if e == refusal::REGISTRY_WAITS {
                         refusal::DOWNLOAD.to_owned()
                     } else {
@@ -848,7 +842,6 @@ pub fn supervise() {
                         }
                         r.cleanup_pending = runtime::stop(&r).is_err();
                     } else {
-                        // The pool closed during the try, which doesn't count.
                         r.desired = true;
                         r.waits = true;
                         r.cleanup_pending = runtime::stop(&r).is_err() || interrupted;
@@ -866,8 +859,7 @@ pub fn supervise() {
         }
     }
 }
-/// Saves that an app is to run again. The caller holds `WORK`, so nobody
-/// stopped it meanwhile.
+/// Saves that an app is to run again. The caller holds `WORK`, so nobody stopped it meanwhile.
 fn wanted_again(r: &Record) -> Result<()> {
     let g = lock()?;
     let mut db = State::read()?;
@@ -977,10 +969,9 @@ pub(crate) fn check_storage(
     Ok(())
 }
 
-/// Validates and (when `create` is true) probes + ensures the `enzimos-lan`
-/// macvlan Docker network for a catalogue app that declares `[network.macvlan]`.
-/// Fails closed if custom-apps state cannot be read or if any other app reserves
-/// the same IPv4 address.
+/// Validates and (when `create` is true) probes + ensures the `enzimos-lan` macvlan Docker
+/// network for a catalogue app that declares `[network.macvlan]`. Fails closed if custom-apps
+/// state cannot be read or if any other app reserves the same IPv4 address.
 pub(crate) fn ensure_catalogue_lan(
     id: &str,
     service: &str,
@@ -1034,7 +1025,6 @@ pub(super) fn service_names() -> Result<std::collections::BTreeMap<String, Vec<S
         .collect())
 }
 
-/// The off-site backup's view of an own app.
 pub(crate) struct Saved {
     pub id: String,
     pub name: String,
@@ -1113,7 +1103,6 @@ pub(super) fn with_backup<T>(
         .ok_or("Review and install this custom stack first")?
         .clone();
     confirm_pool(pool, &r.plan.stack.pool)?;
-    // A backup would stop a database that is still repairing itself.
     let starting = restore.is_none() && r.desired && r.status == "starting";
     if !r.prepared || r.in_flight.is_some() || r.cleanup_pending || starting {
         return Err("Wait for the stack change to finish".into());

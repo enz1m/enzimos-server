@@ -160,9 +160,6 @@ impl Job {
         set.members.iter().filter(|m| !present(layout, m))
     }
 
-    /// Whether md can't go on with the change after a disk was lost. It has
-    /// then not touched the old layout, or the only thing missing is the new
-    /// disk. The caller has checked that a disk is lost.
     fn pointless(&self, layout: &Layout, pool: &str) -> Result<bool> {
         let new = self.added.as_ref();
         if self.change == Change::Replace {
@@ -806,8 +803,6 @@ impl Array<'_> {
         }
         Ok(false)
     }
-    /// The change may only end with everything in place, except for disks that
-    /// are lost.
     fn complete(&self) -> Result<()> {
         let set = &self.target;
         let lost = self.lost(set);
@@ -957,9 +952,7 @@ impl Array<'_> {
                     args.push("--level=6");
                 }
                 if dual(&self.target) {
-                    // Build Q on the final device. A normalizing RAID6 conversion
-                    // would rewrite every existing stripe and require a rolling
-                    // critical-section backup even though data width is unchanged.
+                    // Preserve existing stripe layout while building Q on the new device (avoids rolling backup).
                     args.push("--layout=preserve");
                 }
                 command("mdadm", &args)?;
@@ -1016,9 +1009,7 @@ impl Array<'_> {
                 "ppl"
             },
         };
-        // While a disk is missing, a block on record must keep failing, or
-        // older data would stand in for the missing part. The files stay
-        // readable, and replacing the disk restores the protection.
+        // While degraded, keep bad-block records so stale data never stands in for missing blocks.
         let bare = sys(md, "consistency_policy")? == "resync"
             && (lost == 0 || with_bad_blocks(&group.devices)?.is_empty());
         if bare || (lost == 0 && !group.fits(&group.headers()?)) {
@@ -1142,9 +1133,7 @@ pub(super) fn remove_incoming_slice(
     )
 }
 
-/// Formats the slice on the new disk and reads back what was erased. Saved
-/// progress is only a hint: an interrupted format can report success, so a
-/// resumed read that fails starts again with a new format.
+// Saved progress is only a hint: an interrupted format can report success, so a failed read restarts format.
 pub(super) fn prepare_slice(
     pool: &str,
     layout: &Layout,
@@ -1411,8 +1400,6 @@ fn clear(s: &Store, pool: &str, set: &ParitySet) -> Result<()> {
     Ok(())
 }
 
-/// Ends the change. A repair without a lost disk checks all files next, so
-/// damage that it finds has a way out.
 fn hand_over(s: &Store, pool: &str, layout: &Layout, set: &ParitySet, job: &Job) -> Result<()> {
     super::rebuild::check_all(&s.journal, pool, layout, set, &job.digest)?;
     clear(s, pool, set)
@@ -1531,8 +1518,6 @@ fn resume(mount: &super::super::journal::IntentMount, pool: &str) -> Result<()> 
     start(s, mount.clone(), pool, &layout, job).map(drop)
 }
 
-/// Brings the folders back after a change stopped. One that failed waits for
-/// the owner.
 pub(in super::super) fn settle(
     mount: &super::super::journal::IntentMount,
     pool: &str,
@@ -1771,19 +1756,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn projection_includes_incoming_proof_bytes() {
-        let mut layout = fixture(495);
-        // Pad the encoded layout up to the byte limit independently of slot count.
-        let bytes = sp::records::encode(&layout).unwrap().len();
-        layout
-            .name
-            .push_str(&"x".repeat(sp::policy::MAX_PROJECTED_RECORD_BYTES - bytes));
-        sp::policy::check_record_budget(&layout, true).unwrap();
-        let err = project(&layout, &request(&layout, "dual"), String::new()).unwrap_err();
-        assert!(err.1.contains("serialized size"), "{err:?}");
-    }
-
-    #[test]
     fn cancellation_survives_restart_and_stops_at_prepare() {
         let temp = tempfile::tempdir().unwrap();
         let mut s = Store::fixture(temp.path(), true).unwrap();
@@ -1824,12 +1796,27 @@ pub(super) mod tests {
         assert!(!job.unattended() && job.holds(before));
         assert!(job.closes(&before.fs_uuid) && !job.closes("other"));
     }
+
     #[test]
     fn shrink_capacity_uses_kib_per_data_member() {
         assert_eq!(capacity_bytes(513664, 2).unwrap(), 1_051_983_872);
         assert!(capacity_bytes(u64::MAX, 3).is_err());
         assert!(capacity_bytes(0, 2).is_err());
     }
+
+    #[test]
+    fn projection_includes_incoming_proof_bytes() {
+        let mut layout = fixture(495);
+        // Pad the encoded layout up to the byte limit independently of slot count.
+        let bytes = sp::records::encode(&layout).unwrap().len();
+        layout
+            .name
+            .push_str(&"x".repeat(sp::policy::MAX_PROJECTED_RECORD_BYTES - bytes));
+        sp::policy::check_record_budget(&layout, true).unwrap();
+        let err = project(&layout, &request(&layout, "dual"), String::new()).unwrap_err();
+        assert!(err.1.contains("serialized size"), "{err:?}");
+    }
+
     #[test]
     fn width_and_slot_limits() {
         for (dual, min) in [(false, 3), (true, 4)] {

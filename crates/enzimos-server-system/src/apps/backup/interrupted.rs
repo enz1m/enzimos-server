@@ -22,11 +22,8 @@ pub(super) struct Mark {
     stage: OsString,
     /// What the backup puts into `root`.
     names: Vec<OsString>,
-    /// The restored data is aside and the earlier data is moving back.
     returning: bool,
-    /// The app's services that ran before.
     pub(super) running: Vec<String>,
-    /// The app was not installed before.
     pub(super) fresh: bool,
     /// The restore succeeded. Only the earlier data is left to delete.
     done: bool,
@@ -65,7 +62,6 @@ impl Mark {
         self.save()
     }
 
-    /// From here on files move.
     pub(super) fn moving(&mut self, names: Vec<OsString>) -> Result<()> {
         self.names = names;
         self.sync()?;
@@ -169,7 +165,6 @@ impl Mark {
                 self.root.join(entry.file_name()),
                 new.join(entry.file_name()),
             );
-            // Written by the restored app before it was stopped.
             if exists(&live) {
                 if exists(&aside) {
                     return Err("Two copies of the same data".into());
@@ -185,7 +180,6 @@ impl Mark {
     }
 }
 
-/// Puts back the definition the app had before this restore.
 pub(super) fn earlier_definition(apps: &Apps, id: &str, job: &str) -> Result<()> {
     let previous = apps.state.join(format!("prior-{job}"));
     if previous.exists() {
@@ -212,7 +206,6 @@ pub(crate) fn refuse(state: &Path, item: &str) -> std::result::Result<(), String
     Ok(())
 }
 
-/// Whether the restore that made a mark still runs.
 fn at_work(job: &str) -> bool {
     let active = super::ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
     active

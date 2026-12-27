@@ -23,11 +23,9 @@
     explain?: boolean;
     showEmptySubtitle?: boolean;
     onchanged: () => void;
-    /** Opens a dialog at once, for screenshots. */
     preview?: "generated" | "change" | "off";
   } = $props();
 
-  // A screenshot preview opens one dialog, once.
   const initial = untrack(() => preview);
   let generated = $state(initial === "generated" ? "k7mq-2xpa-hd9w-r4tz-nb3e-u8vc" : "");
   let showGenerated = $state(initial === "generated");

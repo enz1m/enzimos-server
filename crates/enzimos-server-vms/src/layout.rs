@@ -1,40 +1,26 @@
-//! Where a VM lives on its pool, and the commands that create, grow and
-//! remove its storage.
-//!
-//! ZFS: the dataset `POOL/vms/NAME` holds `vm.json`, the UEFI variables and
-//! the TPM state; each disk is a sparse zvol `POOL/vms/NAME/diskN` below it,
-//! so one recursive snapshot covers all of them at the same instant.
-//!
-//! btrfs: the subvolume `POOL/vms/NAME` holds the same files and one image
-//! file per disk, with copy-on-write turned off for the images. Snapshots are
-//! read-only subvolumes under `POOL/vms/.snapshots/NAME`.
+//! Where a VM lives on its pool, and the commands that create, grow and remove its storage.
 
 use enzimos_server_protocol::{PoolKind, VmDisk, VmDiskSource, VmImageFormat};
 
 /// Where pools are mounted (`enzimos-server-system`'s `POOL_ROOT`).
 pub const POOL_ROOT: &str = "/srv/pools";
-/// Where the ISO library dataset is mounted, for the API to write into.
 pub const LIBRARY_PATH: &str = "/srv/vm-library";
 /// Library transfer limit, checked again before reading a disk for import.
 pub const MAX_IMAGE_BYTES: u64 = 32 << 30;
 /// The API writes nothing into the library without this file, so it never
 /// fills the boot drive when the dataset is not mounted.
 pub const LIBRARY_MARKER: &str = ".enzimos-vm-library";
-/// The configuration file in each VM's dataset.
 pub const CONFIG_FILE: &str = "vm.json";
-/// The VM's UEFI variable store.
 pub const NVRAM_FILE: &str = "nvram.fd";
 /// The VM's swtpm state directory.
 pub const TPM_DIR: &str = "tpm";
-/// ZFS volume block size: a good default for guests' 4 KiB file systems
-/// with compression.
+/// ZFS volume block size: a good default for guests' 4 KiB file systems with compression.
 pub const VOLBLOCKSIZE: &str = "16K";
 
 fn s(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|p| (*p).to_owned()).collect()
 }
 
-/// A VM's places on its pool.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VmPaths {
     pub kind: PoolKind,
@@ -68,7 +54,6 @@ impl VmPaths {
         format!("{POOL_ROOT}/{}/vms", self.pool)
     }
 
-    /// The mounted directory of the VM's dataset.
     pub fn dir(&self) -> String {
         format!("{POOL_ROOT}/{}/vms/{}", self.pool, self.name)
     }
@@ -90,7 +75,6 @@ impl VmPaths {
         format!("{}/{disk}", self.dataset())
     }
 
-    /// Where QEMU opens a managed volume.
     pub fn volume_path(&self, disk: &str, format: VmImageFormat) -> String {
         match self.kind {
             PoolKind::Zfs => format!("/dev/zvol/{}", self.volume_dataset(disk)),
@@ -105,8 +89,7 @@ impl VmPaths {
         format!("{}/.snapshots/{}", self.parent_dir(), self.name)
     }
 
-    /// A snapshot's path: the ZFS `.zfs/snapshot` directory, or the btrfs
-    /// snapshot subvolume.
+    /// A snapshot's path: the ZFS `.zfs/snapshot` directory, or the btrfs snapshot subvolume.
     pub fn snapshot_path(&self, id: &str) -> String {
         match self.kind {
             PoolKind::Zfs => format!("{}/.zfs/snapshot/{id}", self.dir()),
@@ -196,7 +179,6 @@ impl VmPaths {
         }
     }
 
-    /// Deletes a managed volume.
     pub fn volume_remove(&self, disk: &VmDisk) -> Vec<Vec<String>> {
         let VmDiskSource::Volume { format, .. } = disk.source else {
             return Vec::new();
@@ -209,7 +191,6 @@ impl VmPaths {
         }
     }
 
-    /// Takes a snapshot of everything the VM keeps on the pool.
     pub fn snapshot_create(&self, id: &str) -> Vec<Vec<String>> {
         match self.kind {
             PoolKind::Zfs => vec![s(&[
@@ -338,7 +319,6 @@ impl VmPaths {
         }
     }
 
-    /// Removes the VM's dataset with its volumes and snapshots.
     pub fn destroy(&self) -> Vec<Vec<String>> {
         match self.kind {
             PoolKind::Zfs => vec![s(&["zfs", "destroy", "-r", &self.dataset()])],
@@ -425,22 +405,16 @@ mod tests {
         VmDisk {
             id: id.into(),
             bus: VmDiskBus::Virtio,
-            source: VmDiskSource::Volume {
-                size_bytes: gib * crate::GIB,
-                format,
-            },
+            source: VmDiskSource::Volume { size_bytes: gib * crate::GIB, format },
         }
     }
 
     #[test]
-    fn zfs_layout_keeps_state_and_volumes_together() {
+    fn storage_layout_matches_the_backing_device() {
         let p = VmPaths::new(PoolKind::Zfs, "tank", "win11");
         assert_eq!(p.dataset(), "tank/vms/win11");
         assert_eq!(p.config(), "/srv/pools/tank/vms/win11/vm.json");
-        assert_eq!(
-            p.volume_path("disk0", VmImageFormat::Raw),
-            "/dev/zvol/tank/vms/win11/disk0"
-        );
+        assert_eq!(p.volume_path("disk0", VmImageFormat::Raw), "/dev/zvol/tank/vms/win11/disk0");
         let cmds = p.create_commands(&[volume("disk0", 64, VmImageFormat::Raw)], false);
         assert_eq!(cmds[0], ["zfs", "create", "tank/vms"]);
         assert_eq!(cmds[1], ["zfs", "create", "tank/vms/win11"]);
@@ -459,31 +433,30 @@ mod tests {
                 "tank/vms/win11/disk0"
             ]
         );
-        assert_eq!(
-            p.snapshot_create("vm-1"),
-            [["zfs", "snapshot", "-r", "tank/vms/win11@vm-1"]]
-        );
+        assert_eq!(p.snapshot_create("vm-1"), [["zfs", "snapshot", "-r", "tank/vms/win11@vm-1"]]);
         let rollback = p.snapshot_rollback("vm-1", &["disk0".into()]);
         assert_eq!(rollback.len(), 2);
-        assert_eq!(
-            rollback[1],
-            ["zfs", "rollback", "-r", "tank/vms/win11/disk0@vm-1"]
-        );
-        let clone = p.clone_to(
-            &VmPaths::new(PoolKind::Zfs, "tank", "win11-b"),
-            "vm-1",
-            &["disk0".into()],
-        );
-        assert_eq!(
-            clone[1],
-            [
-                "zfs",
-                "clone",
-                "tank/vms/win11/disk0@vm-1",
-                "tank/vms/win11-b/disk0"
-            ]
-        );
+        assert_eq!(rollback[1], ["zfs", "rollback", "-r", "tank/vms/win11/disk0@vm-1"]);
+        let clone = p.clone_to(&VmPaths::new(PoolKind::Zfs, "tank", "win11-b"), "vm-1", &["disk0".into()]);
+        assert_eq!(clone[1], ["zfs", "clone", "tank/vms/win11/disk0@vm-1", "tank/vms/win11-b/disk0"]);
         assert_eq!(p.destroy(), [["zfs", "destroy", "-r", "tank/vms/win11"]]);
+        btrfs_layout_keeps_checksummed_files();
+        {
+            let p = VmPaths::new(PoolKind::Zfs, "tank", "nas");
+            let disk = VmDisk {
+                id: "disk1".into(),
+                bus: VmDiskBus::Sata,
+                source: VmDiskSource::Physical {
+                    disk_id: "wwn-0x5".into(),
+                    by_id: "/dev/disk/by-id/wwn-0x5".into(),
+                    model: "M".into(),
+                    serial: "S".into(),
+                    size_bytes: 1,
+                },
+            };
+            assert!(p.volume_create(&disk).is_empty());
+            assert!(p.volume_remove(&disk).is_empty());
+        }
     }
 
     #[test]
@@ -497,41 +470,20 @@ mod tests {
                 && c.windows(3).any(|w| w == ["btrfs", "subvolume", "delete"])),
             "{cmds:?}"
         );
-        assert!(
-            !cmds.iter().any(|c| c[0] == "rm"),
-            "rm stops at subvolumes, which are other devices: {cmds:?}"
-        );
+        assert!(!cmds.iter().any(|c| c[0] == "rm"), "rm stops at subvolumes, which are other devices: {cmds:?}");
         assert_eq!(cmds.last().unwrap(), &["rmdir", "--", snaps]);
     }
 
-    #[test]
     fn btrfs_layout_keeps_checksummed_files() {
         let p = VmPaths::new(PoolKind::Btrfs, "fast", "debian");
         let cmds = p.create_commands(
-            &[
-                volume("disk0", 20, VmImageFormat::Raw),
-                volume("disk1", 10, VmImageFormat::Qcow2),
-            ],
+            &[volume("disk0", 20, VmImageFormat::Raw), volume("disk1", 10, VmImageFormat::Qcow2)],
             true,
         );
-        assert_eq!(
-            cmds[0],
-            ["btrfs", "subvolume", "create", "/srv/pools/fast/vms/debian"]
-        );
-        assert_eq!(
-            cmds[1],
-            [
-                "truncate",
-                "-s",
-                "21474836480",
-                "/srv/pools/fast/vms/debian/disk0.raw"
-            ]
-        );
+        assert_eq!(cmds[0], ["btrfs", "subvolume", "create", "/srv/pools/fast/vms/debian"]);
+        assert_eq!(cmds[1], ["truncate", "-s", "21474836480", "/srv/pools/fast/vms/debian/disk0.raw"]);
         assert_eq!(cmds[2][0..5], ["qemu-img", "create", "-q", "-f", "qcow2"]);
-        assert_eq!(
-            p.snapshot_path("vm-1"),
-            "/srv/pools/fast/vms/.snapshots/debian/vm-1"
-        );
+        assert_eq!(p.snapshot_path("vm-1"), "/srv/pools/fast/vms/.snapshots/debian/vm-1");
         let rollback = p.snapshot_rollback("vm-1", &[]);
         assert_eq!(rollback[0][4], p.rollback_stage().dir());
         assert_eq!(rollback[1][..3], ["mv", "--exchange", "--no-copy"]);
@@ -542,43 +494,14 @@ mod tests {
     }
 
     #[test]
-    fn physical_disks_need_no_storage_commands() {
-        let p = VmPaths::new(PoolKind::Zfs, "tank", "nas");
-        let disk = VmDisk {
-            id: "disk1".into(),
-            bus: VmDiskBus::Sata,
-            source: VmDiskSource::Physical {
-                disk_id: "wwn-0x5".into(),
-                by_id: "/dev/disk/by-id/wwn-0x5".into(),
-                model: "M".into(),
-                serial: "S".into(),
-                size_bytes: 1,
-            },
-        };
-        assert!(p.volume_create(&disk).is_empty());
-        assert!(p.volume_remove(&disk).is_empty());
-    }
-
-    #[test]
     fn backup_ids() {
         let id = backup_id("tank", "win11", "20310504-080910");
-        assert_eq!(
-            parse_backup_id(&id),
-            Some(("tank", "win11", "20310504-080910"))
-        );
+        assert_eq!(parse_backup_id(&id), Some(("tank", "win11", "20310504-080910")));
         assert_eq!(parse_backup_id("tank:win11:../../x"), None);
         assert_eq!(parse_backup_id("tank:Win:20310504-080910"), None);
-        // A pool field that walks out of the pools directory is refused.
-        for bad in [
-            "../etc:win11:20310504-080910",
-            "tank/media:win11:20310504-080910",
-            ":win11:20310504-080910",
-        ] {
+        for bad in ["../etc:win11:20310504-080910", "tank/media:win11:20310504-080910", ":win11:20310504-080910"] {
             assert_eq!(parse_backup_id(bad), None, "{bad}");
         }
-        assert_eq!(
-            backup_dir("tank", "win11", "20310504-080910"),
-            "/srv/pools/tank/vm-backups/win11/20310504-080910"
-        );
+        assert_eq!(backup_dir("tank", "win11", "20310504-080910"), "/srv/pools/tank/vm-backups/win11/20310504-080910");
     }
 }

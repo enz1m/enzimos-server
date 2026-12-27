@@ -80,13 +80,10 @@
     stats?: SystemStats | null;
     server?: string;
     onnavigate?: (page: string) => void;
-    /** The VPN section's loaders (demo data). */
     vpn?: { load?: () => Promise<VpnOverview>; addPeer?: typeof api.addVpnPeer; preview?: { settings?: boolean; added?: VpnPeerAdded } };
-    /** Opens a dialog at once (demo). */
     preview?: "address" | "bond" | "rename" | "renamed" | "share";
   } = $props();
 
-  // Core network state + pending safe-apply countdown.
   let net = $state<NetworkOverview | null>(null);
   let error = $state("");
   let unreachable = $state(false);
@@ -107,20 +104,16 @@
   let hardwareBusy = $state(false);
   let wifiNotice = $state("");
 
-  // Mobile compact verdict expansion & mobile safe-edit sheet.
   let mobileDetailsOpen = $state(false);
   let mobileEditOpen = $state(false);
 
-  // Safe-edit rail state.
   let selectedNic = $state("");
   let railIp = $state<IpForm>(fromProfile(null));
   let railMtu = $state("");
   let railApplyOpen = $state(false);
 
-  // Certificate dialog state.
   let certOpen = $state(false);
 
-  // Tailscale / Headscale connect/disconnect & peers state.
   let tailscaleOpen = $state(false);
   let tailscaleEnable = $state(true);
   let tailscaleBusy = $state(false);
@@ -166,7 +159,6 @@
     }
   }
 
-  // Wi-Fi connect, scan & Wake-on-LAN send dialogs.
   let wifiOpen = $state(false);
   let wifiDevice = $state("");
   let wifiSsid = $state("");
@@ -356,7 +348,6 @@
     return parts.join(" · ") || i.state;
   }
 
-  // Safe-edit rail apply request.
   function railAddressRequest() {
     const target = shown.find((i) => i.name === selectedNic);
     if (!target) return null;
@@ -374,7 +365,6 @@
     railApplyOpen = true;
   }
 
-  // Bond creation.
   let bondOpen = $state(false);
   let bondMode = $state("active-backup");
   let bondMembers = $state<string[]>([]);
@@ -389,7 +379,6 @@
   const toggleMember = (name: string) =>
     (bondMembers = bondMembers.includes(name) ? bondMembers.filter((m) => m !== name) : [...bondMembers, name]);
 
-  // VLAN creation.
   let vlanOpen = $state(false);
   let vlanParent = $state("");
   let vlanId = $state("");
@@ -402,7 +391,6 @@
     vlanOpen = true;
   }
 
-  // App bridge sharing & interface removal.
   let shareOpen = $state(false);
   let shareShown = false;
   let removeOpen = $state(false);
@@ -415,7 +403,6 @@
     }
   }
 
-  // Hardware actions (WoL toggle, WoL send, Wi-Fi connect).
   async function runHardware(action: string, params: Record<string, unknown>) {
     if (changeHardware) return await changeHardware(action, params);
     return await request("POST", "/settings/hardware", { action, ...params });
@@ -521,7 +508,6 @@
     }
   }
 
-  // Tailscale / Headscale connect & disconnect.
   function openTailscale(enable: boolean) {
     tailscaleEnable = enable;
     tailscaleError = "";
@@ -681,7 +667,6 @@
     {:else if net}
       <div class="asym">
         <div class="feed">
-          <!-- Verdict Card: 3 reachability tiles on desktop, compact single-line strip on mobile -->
           <section class="verdict" aria-label={t("net-reachability")}>
             <div class="verdict-head">
               <div class="verdict-title-wrap">
@@ -700,7 +685,6 @@
               </button>
             </div>
 
-            <!-- Compact inline summary chips shown on mobile when collapsed -->
             <div class="compact-chips" class:hidden={mobileDetailsOpen}>
               <button type="button" class="chip" onclick={openRename}>
                 <Icon name="server" size={12} />
@@ -726,7 +710,6 @@
               </button>
             </div>
 
-            <!-- 3 reachability tiles: always shown on desktop/tablet, expandable on mobile -->
             <div class="ways" class:mobile-shown={mobileDetailsOpen}>
               <button type="button" class="way" onclick={openRename}>
                 <span class="way-label"><Icon name="server" size={13} /> {t("net-at-home")}</span>
@@ -746,7 +729,6 @@
             </div>
           </section>
 
-          <!-- Who can open your apps? (3-way exposure control) -->
           <AppAccess
             current={appAccess}
             error={appAccessError}
@@ -757,7 +739,6 @@
             onmanagetailscale={() => openTailscale(true)}
           />
 
-          <!-- Cables, Wi-Fi & App Bridge -->
           <section class="feed-card" aria-label={t("net-card-cables-wifi")}>
             <div class="card-head">
               <h2 class="card-title"><Icon name="network" size={16} /> {t("net-card-cables-wifi")}</h2>
@@ -1084,7 +1065,6 @@
           </section>
         </div>
 
-        <!-- Sticky Right Rail on desktop; cleanly stacked below on tablet/mobile -->
         <aside class="side-rail">
           <TrafficCard {stats} load={loadTraffic} />
 
@@ -1112,7 +1092,6 @@
   </div>
 </div>
 
-<!-- Mobile Safe-Edit Sheet Dialog -->
 <Dialog bind:open={mobileEditOpen} icon="network" title={t("net-address-title", { name: selectedNic })}>
   <SafeEditCard
     interfaces={editables}
@@ -1126,7 +1105,6 @@
   />
 </Dialog>
 
-<!-- Safe-edit rail immediate plan/review dialog -->
 <ChangeDialog
   icon="network"
   bind:open={railApplyOpen}
@@ -1479,7 +1457,6 @@
     top: var(--enz-space-6);
   }
 
-  /* Reachability Verdict Card */
   .verdict {
     background: linear-gradient(135deg, var(--enz-surface) 60%, var(--enz-accent-soft) 165%);
     border: 1px solid var(--enz-border);
@@ -1569,7 +1546,6 @@
     white-space: nowrap;
   }
 
-  /* Shared feed card */
   .feed-card {
     background: var(--enz-surface);
     border: 1px solid var(--enz-border);
@@ -1600,7 +1576,6 @@
     flex-wrap: wrap;
   }
 
-  /* Interfaces Grid */
   .iface-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1675,7 +1650,6 @@
   .inline-action.danger { color: var(--enz-danger); }
   .inline-action:disabled { opacity: 0.5; cursor: default; }
 
-  /* Bridge & WoL footer */
   .bridge-footer {
     border-top: 1px solid var(--enz-border);
     display: flex;
@@ -1817,7 +1791,6 @@
     white-space: nowrap;
   }
 
-  /* Dialog helpers */
   .mono { font-family: var(--enz-font-mono); font-size: var(--enz-text-monospace); }
   .line { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); }
   .pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--enz-space-5); align-items: start; }
@@ -1835,13 +1808,11 @@
   .renamed p { margin: 0; }
   .effects { margin: 0; padding-left: var(--enz-space-7); color: var(--enz-text-muted); font-size: var(--enz-text-label); }
 
-  /* Tablet breakpoint */
   @media (max-width: 1020px) {
     .asym { grid-template-columns: minmax(0, 1fr); }
     .side-rail { position: static; }
   }
 
-  /* Mobile refinement: compact verdict line at top, Edit IP behind a tap/sheet */
   @media (max-width: 720px) {
     .net-page {
       padding: var(--enz-space-4) var(--enz-space-6) var(--enz-space-12);
@@ -1927,7 +1898,6 @@
       display: inline-flex;
       align-items: center;
     }
-    /* The taller touch targets reach into the space between the lines. */
     .iface-title-btn { margin-block: calc(-1 * var(--enz-space-4)); }
     .iface-foot { margin-block: calc(-1 * var(--enz-space-4)); }
   }

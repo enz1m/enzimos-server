@@ -1,5 +1,4 @@
 <script lang="ts">
-  // What an agent may do and until when.
   import type { Snippet } from "svelte";
   import type { AgentAccess } from "../api/generated/AgentAccess";
   import type { AgentLevel } from "../api/generated/AgentLevel";
@@ -15,12 +14,9 @@
     children,
   }: {
     access: AgentAccess;
-    /** The chosen end, "" to keep the current one. */
     days: string;
-    /** What this server offers. */
     levels: AgentLevel[];
     sandboxes: boolean;
-    /** The current end date, when there is one to keep. */
     ends?: string;
     /** A field beside the end, such as the password. */
     children?: Snippet;

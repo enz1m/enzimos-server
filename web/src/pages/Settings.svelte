@@ -139,7 +139,6 @@
     initialAddAgent?: boolean;
   } = $props();
 
-  // Active tab & deep-link support.
   function detectInitialTab(): SettingsTab {
     if (initialTab) return initialTab;
     if (typeof location !== "undefined") {
@@ -183,7 +182,6 @@
   let searchInput = $state<HTMLInputElement | null>(null);
   let highlightedAnchor = $state("");
 
-  // Core data loaded from real APIs.
   let settings = $state<ServerSettings | null>(null);
   let zone = $state("");
   let settingsError = $state("");
@@ -222,12 +220,10 @@
   let plainPorts = $state<boolean | null>(null);
   let ai = $state<AiStatus | null>(null);
 
-  // Rarely-used detail disclosures.
   let showServices = $state(false);
   let showAccessDetails = $state(false);
   let showSensors = $state(false);
 
-  // Backup & Reset state.
   let configBackupOpen = $state(false);
   let lastConfigBackupAt = $state<number | null>(null);
   // svelte-ignore state_referenced_locally
@@ -238,7 +234,6 @@
   let resetBusy = $state(false);
   let resetError = $state("");
 
-  // Power actions (restart/shutdown).
   let powerAction = $state<"restart" | "shutdown">("restart");
   let preparesNewDisk = $state(false);
   const restartWarning = $derived(preparesNewDisk ? t("settings-restart-new-disk") : undefined);
@@ -255,14 +250,12 @@
     clearTimeout(powerPollTimer);
     powerState = action === "restart" ? "restarting" : "shutting-down";
     if (action !== "restart") return;
-    // One missed answer can be the network.
     let missed = 0;
     const startedAt = Date.now();
     const check = async () => {
       if (powerState !== "restarting") return;
       try {
         await answered(api.health(), 5000);
-        // It can be back already, after a restart nobody here noticed.
         const restarted = !!stats && stats.uptimeSeconds * 1000 < Date.now() - changeOpenedAt;
         if (missed > 1 || restarted || Date.now() - startedAt > 300_000) {
           showToast("success", t("settings-back-online"));
@@ -283,7 +276,6 @@
   });
   $effect(() => () => clearTimeout(powerPollTimer));
 
-  // Logs dialog.
   const logSources = ["problems", "server", "storage", "shares", "network", "apps", "vms", "updates"];
   let logSource = $state("problems");
   let logSince = $state("boot");
@@ -291,11 +283,9 @@
   let logOutput = $state("");
   let logsOpen = $state(false);
 
-  // Plain web ports toggle dialog.
   let switchingPorts = $state(false);
   let wantedPorts = $state(true);
 
-  // Pool scrub schedule saving.
   let scrubBusy = $state<string | null>(null);
 
   const loadUpdatesFn = $derived(updates.load ?? api.updates);
@@ -429,7 +419,6 @@
     try {
       ups = await loadUps();
     } catch {
-      // UPS may not be configured or supported.
     }
   }
 
@@ -488,7 +477,6 @@
           try {
             localStorage.setItem("enzimos-locale", canon);
           } catch {
-            // Ignore storage errors.
           }
           void setLocale(canon);
         }
@@ -599,7 +587,6 @@
       try {
         localStorage.setItem("enzimos-locale", canon);
       } catch {
-        // Ignore storage errors.
       }
       await setLocale(canon);
       showToast("success", t("settings-language-saved", { language: localeDisplayName(canon) }));
@@ -1267,7 +1254,6 @@
               </Row>
             </Section>
           </div>
-
 
           <div
             id="setting-factory-reset"

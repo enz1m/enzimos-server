@@ -10,15 +10,12 @@ pub(super) fn directory() -> (tempfile::TempDir, OwnedFd) {
 pub(super) fn begin(path: &str, live: &OwnedFd, snapshot: &OwnedFd, job: &Job) -> Item {
     let mut item = Item::new(path, live, snapshot).unwrap();
     item.tree.log = Some(tempfile::tempfile().unwrap());
-    assert!(matches!(
-        item.step(live, job).unwrap(),
-        Progress::Created(_)
-    ));
+    assert!(matches!(item.step(live, job).unwrap(), Progress::Created(_)));
     item
 }
 
 #[test]
-fn large_file_uses_bounded_turns_and_never_replaces_a_late_collision() {
+fn file_publication_requires_log_sync_and_no_collision() {
     let (source, snapshot) = directory();
     let (dest, live) = directory();
     let data = vec![42; 2 * MAX_PAYLOAD + 3];
@@ -26,19 +23,28 @@ fn large_file_uses_bounded_turns_and_never_replaces_a_late_collision() {
     let job = Job::default();
     let mut item = begin("video.mp4", &live, &snapshot, &job);
     for bytes in [MAX_PAYLOAD, 2 * MAX_PAYLOAD, data.len()] {
-        assert!(
-            matches!(item.step(&live, &job).unwrap(), Progress::More(ready) if ready == item.ready)
-        );
+        assert!(matches!(item.step(&live, &job).unwrap(), Progress::More(ready) if ready == item.ready));
         assert_eq!(job.bytes.load(Relaxed), bytes as u64);
         assert!(!dest.path().join("video.mp4").exists());
     }
     fs::write(dest.path().join("video.mp4"), b"new").unwrap();
-    let Progress::Published(path) = item.step(&live, &job).unwrap() else {
-        panic!()
-    };
+    let Progress::Published(path) = item.step(&live, &job).unwrap() else { panic!() };
     assert_eq!(path, "video (2).mp4");
     assert_eq!(fs::read(dest.path().join(path)).unwrap(), data);
     assert_eq!(fs::read(dest.path().join("video.mp4")).unwrap(), b"new");
+    {
+        let (source, snapshot) = directory();
+        let (dest, live) = directory();
+        fs::write(source.path().join("blank"), b"").unwrap();
+        let job = Job::default();
+        let mut item = begin("blank", &live, &snapshot, &job);
+        // The creation intent must sync even for an empty file.
+        let (_reader, writer) = nix::unistd::pipe().unwrap();
+        item.tree.log = Some(writer.into());
+        assert!(item.step(&live, &job).is_err());
+        assert_eq!(job.files.load(Relaxed), 0);
+        assert!(!dest.path().join("blank").exists());
+    }
 }
 
 #[test]
@@ -58,9 +64,7 @@ fn album_spans_metadata_and_payload_budgets_and_appears_together() {
     while !item.ready {
         let before = job.bytes.load(Relaxed);
         let entries = job.entries.load(Relaxed);
-        assert!(
-            matches!(item.step(&live, &job).unwrap(), Progress::More(ready) if ready == item.ready)
-        );
+        assert!(matches!(item.step(&live, &job).unwrap(), Progress::More(ready) if ready == item.ready));
         assert!(job.bytes.load(Relaxed) - before <= MAX_PAYLOAD as u64);
         assert!(job.entries.load(Relaxed) - entries <= BATCH as u64);
         assert!(!dest.path().join("photos").exists());
@@ -68,25 +72,19 @@ fn album_spans_metadata_and_payload_budgets_and_appears_together() {
         assert!(turns < 100);
     }
     assert!((2..=8).contains(&turns));
-    assert!(matches!(
-        item.step(&live, &job).unwrap(),
-        Progress::Published(_)
-    ));
+    assert!(matches!(item.step(&live, &job).unwrap(), Progress::Published(_)));
     let restored = dest.path().join("photos");
     assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 1);
     assert_eq!(fs::read_dir(&restored).unwrap().count(), 67);
     assert!(restored.join("empty").is_dir());
     assert_eq!(fs::metadata(restored.join("blank")).unwrap().len(), 0);
     for i in 0..65 {
-        assert_eq!(
-            fs::read(restored.join(i.to_string())).unwrap(),
-            vec![i; 150_000]
-        );
+        assert_eq!(fs::read(restored.join(i.to_string())).unwrap(), vec![i; 150_000]);
     }
 }
 
 #[test]
-fn missing_ancestors_are_published_only_with_the_finished_file() {
+fn parent_publication_requires_a_finished_file_and_no_collision() {
     let (source, snapshot) = directory();
     let (dest, live) = directory();
     let path = "home/photos/year/picture";
@@ -101,35 +99,18 @@ fn missing_ancestors_are_published_only_with_the_finished_file() {
     }
     assert!(matches!(item.step(&live,&job).unwrap(),Progress::Published(name) if name==path));
     assert_eq!(fs::read(dest.path().join(path)).unwrap(), b"picture");
-}
-
-#[test]
-fn empty_file_log_sync_failure_stops_publication() {
-    let (source, snapshot) = directory();
-    let (dest, live) = directory();
-    fs::write(source.path().join("blank"), b"").unwrap();
-    let job = Job::default();
-    let mut item = begin("blank", &live, &snapshot, &job);
-    // The creation intent must sync even for an empty file.
-    let (_reader, writer) = nix::unistd::pipe().unwrap();
-    item.tree.log = Some(writer.into());
-    assert!(item.step(&live, &job).is_err());
-    assert_eq!(job.files.load(Relaxed), 0);
-    assert!(!dest.path().join("blank").exists());
-}
-
-#[test]
-fn a_new_parent_is_never_replaced_or_merged() {
-    let (source, snapshot) = directory();
-    let (dest, live) = directory();
-    fs::create_dir_all(source.path().join("photos/year")).unwrap();
-    fs::write(source.path().join("photos/year/video"), b"clip").unwrap();
-    let job = Job::default();
-    let mut item = begin("photos/year/video", &live, &snapshot, &job);
-    while !item.ready {
-        item.step(&live, &job).unwrap();
+    {
+        let (source, snapshot) = directory();
+        let (dest, live) = directory();
+        fs::create_dir_all(source.path().join("photos/year")).unwrap();
+        fs::write(source.path().join("photos/year/video"), b"clip").unwrap();
+        let job = Job::default();
+        let mut item = begin("photos/year/video", &live, &snapshot, &job);
+        while !item.ready {
+            item.step(&live, &job).unwrap();
+        }
+        fs::create_dir(dest.path().join("photos")).unwrap();
+        assert!(item.step(&live, &job).is_err());
+        assert_eq!(fs::read_dir(dest.path().join("photos")).unwrap().count(), 0);
     }
-    fs::create_dir(dest.path().join("photos")).unwrap();
-    assert!(item.step(&live, &job).is_err());
-    assert_eq!(fs::read_dir(dest.path().join("photos")).unwrap().count(), 0);
 }

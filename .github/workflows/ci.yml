@@ -28,24 +28,42 @@ jobs:
           git diff --exit-code -- web/src/lib/theme/tokens.css web/src/lib/icons/generated.ts web/src/lib/api/generated
 
   # Desktops update separately: the current and the last released
-  # enzimos-server-link must work with this server.
+  # enzimos-server-link must work with this server. Skips cleanly on forks or
+  # before enzimos-server-link is public when LINK_READ_TOKEN is not configured.
   link:
     runs-on: ubuntu-latest
     steps:
+      - name: Check link repository access
+        id: token
+        env:
+          LINK_READ_TOKEN: ${{ secrets.LINK_READ_TOKEN }}
+        run: |
+          if [ -n "$LINK_READ_TOKEN" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping link compatibility check: LINK_READ_TOKEN is not configured."
+          fi
       - uses: actions/checkout@v4
+        if: steps.token.outputs.present == 'true'
         with:
           path: server
       - uses: actions/checkout@v4
+        if: steps.token.outputs.present == 'true'
         with:
           repository: enz1m/enzimos-server-link
           token: ${{ secrets.LINK_READ_TOKEN }}
           path: link
           fetch-depth: 0
+          persist-credentials: false
       - name: Read access to the server repository
+        if: steps.token.outputs.present == 'true'
         run: git config --global url."https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/enz1m/enzimos-server".insteadOf https://github.com/enz1m/enzimos-server
       - name: Install the D-Bus daemon for tests
+        if: steps.token.outputs.present == 'true'
         run: sudo apt-get install -y --no-install-recommends dbus-daemon
       - name: Pair the current and the last released desktop
+        if: steps.token.outputs.present == 'true'
         working-directory: link
         env:
           CARGO_NET_GIT_FETCH_WITH_CLI: "true"
@@ -72,3 +90,4 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run check
       - run: npm run build
+      - run: npm test

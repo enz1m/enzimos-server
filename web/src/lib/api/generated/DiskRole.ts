@@ -6,17 +6,11 @@
  */
 export type DiskRole = { "kind": "empty" } | { "kind": "system" } | { "kind": "pool", pool: string, } | { "kind": "replaced", pool: string, 
 /**
- * It was used without the pool's other disk, and has changes the
- * pool doesn't have.
+ * It was used without the pool's other disk, and has changes the pool doesn't have.
  */
-changed: boolean, } | { "kind": "vm", vm: string, 
+changed: boolean, } | { "kind": "vm", vm: string, pool: string, 
 /**
- * The pool with the VM's files.
- */
-pool: string, 
-/**
- * The VM's settings can't be read now, so the disk can't be taken
- * out of it there.
+ * The VM's settings can't be read now, so the disk can't be taken out of it there.
  */
 away: boolean, } | { "kind": "unfinished", pool: string, } | { "kind": "zfsMember", pool: string, guid: string, 
 /**
@@ -40,8 +34,7 @@ uuid: string,
  */
 unlocked: string, } | { "kind": "unraidFlash", serverName: string, shares: Array<string>, 
 /**
- * The array's data disks as its configuration names them
- * (`MODEL_SERIAL`).
+ * The array's data disks as its configuration names them (`MODEL_SERIAL`).
  */
 arrayDisks: Array<string>, 
 /**

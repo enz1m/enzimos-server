@@ -16,7 +16,6 @@ pub const MINIMUM_DISK: u64 = 16 * 1024 * 1024 * 1024;
 /// Whether a disk can become the boot disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Eligibility {
-    /// Nothing on it.
     Empty,
     /// It holds data, described; erasing it needs [`erase_word`] typed.
     HasData(Text),
@@ -24,7 +23,6 @@ pub enum Eligibility {
     Refused(Text),
 }
 
-/// What a disk holds, in a few words.
 pub fn holds(role: &DiskRole) -> Text {
     let named = |key, name: &str| Text::new(key).with("name", name);
     match role {
@@ -119,13 +117,11 @@ pub fn erase_confirmed(disk: &StorageDisk, typed: &str) -> bool {
         && (typed == plain(erase_word(disk).arg("word")) || typed == plain(&disk.disk.serial))
 }
 
-/// How the server gets its address.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "mode")]
 pub enum Network {
-    /// From the router.
     Automatic,
-    /// A fixed address such as `192.168.2.20/24`.
+    /// A fixed address such as `192.0.2.20/24`.
     Fixed {
         address: String,
         gateway: String,
@@ -153,7 +149,6 @@ pub struct Answers {
     pub after: Option<String>,
 }
 
-/// A disk the installation leaves alone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Untouched {
@@ -163,7 +158,6 @@ pub struct Untouched {
     pub holds: String,
 }
 
-/// The reviewed plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
@@ -209,7 +203,6 @@ fn ipv4(value: &str) -> Result<Ipv4Addr, Text> {
         .ok_or_else(|| Text::new("problem-address").with("value", value.trim()))
 }
 
-/// The length of the network this computer is in now, or the usual one.
 pub fn network_length() -> u8 {
     let all = if_addrs::get_if_addrs().unwrap_or_default();
     all.iter()
@@ -254,8 +247,7 @@ pub fn check_network(network: &Network) -> Result<(), Text> {
     Ok(())
 }
 
-/// Builds the plan from the disks (each with whether it is mounted) and the
-/// answers.
+/// Builds the plan from the disks (each with whether it is mounted) and the answers.
 pub fn plan(disks: &[(StorageDisk, bool)], answers: &Answers) -> Result<Plan, Text> {
     let (chosen, mounted) = disks
         .iter()
@@ -303,8 +295,7 @@ pub const PARTITIONS: &str = "label: gpt\n\
 size=2GiB, type=uefi, name=\"EFI system\"\n\
 type=linux, name=\"enzimOS Server\"\n";
 
-/// `/etc/vconsole.conf`: the keyboard at the server, also for the recovery
-/// key at start.
+/// `/etc/vconsole.conf`: the keyboard at the server, also for the recovery key at start.
 pub fn vconsole(keyboard: &Keyboard) -> String {
     format!(
         "KEYMAP={}\nXKBLAYOUT={}\nXKBVARIANT={}\nXKBOPTIONS={}\n",
@@ -324,11 +315,10 @@ pub fn partition(device: &str, number: u32) -> String {
 /// The name of the unlocked system partition.
 pub const ROOT_MAPPING: &str = "enzimos-root";
 
-/// The kernel command line in the unified kernel image: unlock the encrypted
-/// system partition `luks_uuid` through the TPM (or the recovery key). Without
-/// `module.async_probe` every driver loaded waits for all disks, so one that
-/// doesn't answer stops the start. The initramfs, not this line, locks the
-/// kernel down when Secure Boot is on.
+/// The kernel command line in the unified kernel image: unlock the encrypted system partition
+/// `luks_uuid` through the TPM (or the recovery key). Without `module.async_probe` every driver
+/// loaded waits for all disks, so one that doesn't answer stops the start. The initramfs, not
+/// this line, locks the kernel down when Secure Boot is on.
 pub fn kernel_options(luks_uuid: &str) -> String {
     format!(
         "rd.luks.name={luks_uuid}={ROOT_MAPPING} rd.luks.options={luks_uuid}=tpm2-device=auto,discard \
@@ -336,10 +326,9 @@ pub fn kernel_options(luks_uuid: &str) -> String {
     )
 }
 
-/// The btrfs subvolumes of the system partition, with where they are
-/// mounted. `@` is the operating system and the only one a restore point
-/// copies; a rollback must never revive revoked automation grants or
-/// storage intents, logs and caches keep their own history, and old disks of
+/// The btrfs subvolumes of the system partition, with where they are mounted. `@` is the
+/// operating system and the only one a restore point copies; a rollback must never revive revoked
+/// automation grants or storage intents, logs and caches keep their own history, and old disks of
 /// sandboxes would fill the system disk.
 pub const SUBVOLUMES: [(&str, &str); 6] = [
     ("@", "/"),
@@ -389,9 +378,8 @@ pub fn fstab(root_uuid: &str, esp_uuid: &str) -> String {
     out
 }
 
-/// `/etc/pacman.conf`: the server's own repository first, then Arch's from
-/// the archive snapshot of the installed release. Updates change only the
-/// two included files.
+/// `/etc/pacman.conf`: the server's own repository first, then Arch's from the archive snapshot
+/// of the installed release. Updates change only the two included files.
 pub const PACMAN_CONF: &str = "[options]\nArchitecture = auto\nSigLevel = Required DatabaseOptional\n\
 LocalFileSigLevel = Optional\nHoldPkg = pacman glibc\n\n\
 [enzimos-server]\nSigLevel = Required DatabaseRequired\nInclude = /etc/pacman.d/enzimos-server-repository\n\n\
@@ -432,7 +420,6 @@ pub fn channel_files(channel: &serde_json::Value) -> Result<(String, String, Val
     ))
 }
 
-/// Where the installed server's dashboard opens.
 pub fn addresses(hostname: &str, network: &Network) -> Vec<String> {
     let mut addresses = vec![format!("https://{hostname}.local")];
     if let Network::Fixed { address, .. } = network {
@@ -464,7 +451,6 @@ pub fn connection(network: &Network) -> Option<String> {
     ))
 }
 
-/// What the installation records about itself.
 pub fn receipt(plan: &Plan, media: &Value, finished_unix: u64) -> Value {
     json!({
         "schema": 1,
@@ -523,11 +509,7 @@ mod tests {
                     "sdb",
                     "DATA1",
                     4000 * GB,
-                    DiskRole::ZfsMember {
-                        pool: "tank".into(),
-                        guid: "1".into(),
-                        last_host: "truenas".into(),
-                    },
+                    DiskRole::ZfsMember { pool: "tank".into(), guid: "1".into(), last_host: "truenas".into() },
                 ),
                 false,
             ),
@@ -539,7 +521,7 @@ mod tests {
     fn answers(disk: &str) -> Answers {
         Answers {
             disk: format!("/dev/disk/by-id/ata-{disk}"),
-            hostname: "Tower".into(),
+            hostname: "Demo1".into(),
             network: Network::Automatic,
             erase: None,
             keyboard: None,
@@ -551,7 +533,7 @@ mod tests {
     fn an_empty_disk_is_planned_and_every_other_disk_is_left_alone() {
         let plan = plan(&disks(), &answers("BOOT1")).unwrap();
         assert_eq!(plan.device, "/dev/sda");
-        assert_eq!(plan.hostname, "tower");
+        assert_eq!(plan.hostname, "demo1");
         assert_eq!(plan.erases, None);
         let untouched: Vec<_> = plan.untouched.iter().map(|u| u.serial.as_str()).collect();
         assert_eq!(untouched, ["DATA1", "USB1", "TINY"]);
@@ -595,13 +577,9 @@ mod tests {
         changed[0].0.role = DiskRole::System;
         changed[1].0.identity_shared = true;
         assert_eq!(refused(&changed, "BOOT1"), "disk-in-use");
-        changed[0].0.role = DiskRole::InUse {
-            reason: "Smart Pool member or recovery disk".into(),
-        };
+        changed[0].0.role = DiskRole::InUse { reason: "Smart Pool member or recovery disk".into() };
         assert_eq!(refused(&changed, "BOOT1"), "disk-in-smart-pool");
-        changed[0].0.role = DiskRole::InUse {
-            reason: "read-only".into(),
-        };
+        changed[0].0.role = DiskRole::InUse { reason: "read-only".into() };
         assert_eq!(refused(&changed, "BOOT1"), "disk-read-only");
         assert_eq!(refused(&changed, "DATA1"), "disk-same-identity");
     }

@@ -19,7 +19,6 @@
   const shown = $derived(pausedPool == null ? homes : homes.filter(h => h.name === pausedPool && !h.active));
   let pending = $state("");
   let error = $state("");
-  /** Goes away with the next good answer. */
   let refreshError = $state("");
   let generation = 0;
   async function refresh() {

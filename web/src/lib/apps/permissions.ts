@@ -2,7 +2,6 @@ import type { AppPermissions } from "../api/generated/AppPermissions";
 import type { AppExpansion } from "../api/generated/AppExpansion";
 import { t } from "../i18n";
 
-/** What an app may use, as short sentences for review. */
 export function describePermissions(p: AppPermissions): string[] {
   const out: string[] = [];
   for (const s of p.storage) {
@@ -26,7 +25,6 @@ function capability(name: string): string {
   return plain === key ? t("permission-capabilities", { capabilities: name }) : `${plain} (${name})`;
 }
 
-/** One thing an update would newly allow, as a short sentence. */
 export function describeExpansion(x: AppExpansion): string {
   switch (x.kind) {
     case "storage":

@@ -68,7 +68,6 @@ impl Provider for SystemPower {
     }
 }
 
-/// What each log source reads from the journal.
 fn journal_args(source: &str) -> Option<Vec<&'static str>> {
     let units: &[&str] = match source {
         "server" => &[
@@ -95,7 +94,6 @@ fn journal_args(source: &str) -> Option<Vec<&'static str>> {
             "enzimos-server-update-recover.service",
             "enzimos-server-update-restart.service",
         ],
-        // Every warning and error since the server started.
         "problems" => return Some(vec!["-b", "-p", "warning"]),
         _ => return None,
     };

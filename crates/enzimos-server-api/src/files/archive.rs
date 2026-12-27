@@ -543,14 +543,7 @@ mod tests {
     impl SystemClient for Library {
         fn call(&self, call: Call) -> QueryFuture<'_> {
             Box::pin(async move {
-                let Call::Files {
-                    account,
-                    action,
-                    params,
-                } = call
-                else {
-                    panic!()
-                };
+                let Call::Files { account, action, params } = call else { panic!() };
                 assert_eq!(action, "list");
                 assert_eq!(account, "reader");
                 assert_eq!(params["uid"], "uid");
@@ -563,12 +556,8 @@ mod tests {
                     ("", Some("more")) => Ok(json!({"entries":[{"kind":"folder","name":"empty"}]})),
                     ("home", None) => Ok(json!({"entries":[{"kind":"folder","name":"trip"}]})),
                     ("empty", None) => Ok(json!({"entries":[]})),
-                    ("home/trip", None) => {
-                        Ok(json!({"entries":[{"kind":"folder","name":"empty"}],"next":"dempty"}))
-                    }
-                    ("home/trip", Some("dempty")) => {
-                        Ok(json!({"entries":[{"kind":"file","name":"été.txt"}]}))
-                    }
+                    ("home/trip", None) => Ok(json!({"entries":[{"kind":"folder","name":"empty"}],"next":"dempty"})),
+                    ("home/trip", Some("dempty")) => Ok(json!({"entries":[{"kind":"file","name":"été.txt"}]})),
                     ("home/trip/empty", None) => Ok(json!({"entries":[]})),
                     ("a:b", None) => Ok(json!({"entries":[
                         {"kind":"other","name":"link"},
@@ -583,12 +572,7 @@ mod tests {
                 }
             })
         }
-        fn open_file<'a>(
-            &'a self,
-            account: &'a str,
-            mode: &'a str,
-            params: Value,
-        ) -> OpenedFuture<'a> {
+        fn open_file<'a>(&'a self, account: &'a str, mode: &'a str, params: Value) -> OpenedFuture<'a> {
             Box::pin(async move {
                 assert_eq!((account, mode), ("reader", "read"));
                 assert_eq!(params["uid"], "uid");
@@ -621,42 +605,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn access_loss_and_unsafe_names_fail_the_download() {
-        assert_eq!(
-            folder()
-                .response("private".into())
-                .await
-                .unwrap_err()
-                .status,
-            StatusCode::FORBIDDEN
-        );
+    async fn downloads_require_safe_sibling_names_and_access() {
+        assert_eq!(folder().response("private".into()).await.unwrap_err().status, StatusCode::FORBIDDEN);
         for path in ["unsafe", "changed"] {
             let response = folder().response(path.into()).await.unwrap();
-            assert!(
-                axum::body::to_bytes(response.into_body(), 4096)
-                    .await
-                    .is_err()
-            );
+            assert!(axum::body::to_bytes(response.into_body(), 4096).await.is_err());
+        }
+        {
+            for names in [HashSet::new(), HashSet::from(["../private".to_owned()])] {
+                assert_eq!(
+                    folder().stream(String::new(), Some(names)).await.unwrap_err().status,
+                    StatusCode::BAD_REQUEST
+                );
+            }
         }
     }
 
     #[tokio::test]
-    async fn selection_rejects_empty_or_non_sibling_names() {
-        for names in [HashSet::new(), HashSet::from(["../private".to_owned()])] {
-            assert_eq!(
-                folder()
-                    .stream(String::new(), Some(names))
-                    .await
-                    .unwrap_err()
-                    .status,
-                StatusCode::BAD_REQUEST
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn selection_ticket_handles_thousand_long_non_ascii_names_and_enforces_single_use_session_and_permissions()
-     {
+    async fn selection_tickets_are_single_use_scoped_and_limited() {
+        selection_tickets_are_capped_per_session_and_account_without_evicting_others();
         use axum::body::Body;
         use axum::http::{Request, StatusCode, header};
         use http_body_util::BodyExt;
@@ -686,12 +653,7 @@ mod tests {
                     Ok(json!({ "entries": entries }))
                 })
             }
-            fn open_file<'a>(
-                &'a self,
-                _account: &'a str,
-                _mode: &'a str,
-                _params: Value,
-            ) -> OpenedFuture<'a> {
+            fn open_file<'a>(&'a self, _account: &'a str, _mode: &'a str, _params: Value) -> OpenedFuture<'a> {
                 Box::pin(async move {
                     if !self.allow.load(Ordering::SeqCst) {
                         return Err(Error::forbidden("No access to share"));
@@ -699,25 +661,17 @@ mod tests {
                     let (r, mut w) = std::io::pipe().unwrap();
                     w.write_all(b"abc").unwrap();
                     drop(w);
-                    Ok((
-                        std::os::fd::OwnedFd::from(r),
-                        json!({"size": 3, "modified": 1700000000}),
-                    ))
+                    Ok((std::os::fd::OwnedFd::from(r), json!({"size": 3, "modified": 1700000000})))
                 })
             }
         }
 
         let long_names: Vec<String> = (0..1000)
-            .map(|i| {
-                format!("写真アルバム_東京旅行_思い出コレクション_高解像度アーカイブ_{i:04}.jpg")
-            })
+            .map(|i| format!("写真アルバム_東京旅行_思い出コレクション_高解像度アーカイブ_{i:04}.jpg"))
             .collect();
         let allow = Arc::new(AtomicBool::new(true));
         let (state, clock) = AppState::for_tests(None);
-        let state = state.with_system(Arc::new(BulkLibrary {
-            names: long_names.clone(),
-            allow: allow.clone(),
-        }));
+        let state = state.with_system(Arc::new(BulkLibrary { names: long_names.clone(), allow: allow.clone() }));
 
         let setup = crate::router(state.clone())
             .oneshot(
@@ -731,56 +685,36 @@ mod tests {
             )
             .await
             .unwrap();
-        let cookie1 = setup.headers()[header::SET_COOKIE]
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_owned();
-        let body: Value =
-            serde_json::from_slice(&setup.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let cookie1 = setup.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_owned();
+        let body: Value = serde_json::from_slice(&setup.into_body().collect().await.unwrap().to_bytes()).unwrap();
         let csrf1 = body["session"]["csrfToken"].as_str().unwrap().to_owned();
 
         let login2 = crate::router(state.clone())
             .oneshot(
                 Request::post("/api/v1/auth/login")
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        json!({"name": "anna", "password": "correct horse battery"}).to_string(),
-                    ))
+                    .body(Body::from(json!({"name": "anna", "password": "correct horse battery"}).to_string()))
                     .unwrap(),
             )
             .await
             .unwrap();
-        let cookie2 = login2.headers()[header::SET_COOKIE]
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_owned();
+        let cookie2 = login2.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_owned();
 
-        // POST 1,000 long non-ASCII names to mint a ticket.
         let post = crate::router(state.clone())
             .oneshot(
                 Request::post("/api/v1/files/photos/selection")
                     .header(header::COOKIE, &cookie1)
                     .header("x-csrf-token", &csrf1)
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        json!({"path": "", "names": long_names}).to_string(),
-                    ))
+                    .body(Body::from(json!({"path": "", "names": long_names}).to_string()))
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(post.status(), StatusCode::OK);
-        let minted: Value =
-            serde_json::from_slice(&post.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let minted: Value = serde_json::from_slice(&post.into_body().collect().await.unwrap().to_bytes()).unwrap();
         let ticket = minted["ticket"].as_str().unwrap().to_owned();
 
-        // Another session cannot redeem the ticket (and does not burn it).
         let wrong_session = crate::router(state.clone())
             .oneshot(
                 Request::get(format!("/api/v1/files/photos/selection?ticket={ticket}"))
@@ -792,7 +726,6 @@ mod tests {
             .unwrap();
         assert_eq!(wrong_session.status(), StatusCode::NOT_FOUND);
 
-        // The minting session downloads all 1,000 files as a valid ZIP.
         let dl = crate::router(state.clone())
             .oneshot(
                 Request::get(format!("/api/v1/files/photos/selection?ticket={ticket}"))
@@ -807,7 +740,6 @@ mod tests {
         let archive = zip::ZipArchive::new(Cursor::new(bytes.to_vec())).unwrap();
         assert_eq!(archive.len(), 1000);
 
-        // Reusing the ticket fails (single-use).
         let replay = crate::router(state.clone())
             .oneshot(
                 Request::get(format!("/api/v1/files/photos/selection?ticket={ticket}"))
@@ -819,26 +751,22 @@ mod tests {
             .unwrap();
         assert_eq!(replay.status(), StatusCode::NOT_FOUND);
 
-        // Expired ticket fails.
         let post2 = crate::router(state.clone())
             .oneshot(
                 Request::post("/api/v1/files/photos/selection")
                     .header(header::COOKIE, &cookie1)
                     .header("x-csrf-token", &csrf1)
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        json!({"path": "", "names": [&long_names[0]]}).to_string(),
-                    ))
+                    .body(Body::from(json!({"path": "", "names": [&long_names[0]]}).to_string()))
                     .unwrap(),
             )
             .await
             .unwrap();
-        let ticket2 =
-            serde_json::from_slice::<Value>(&post2.into_body().collect().await.unwrap().to_bytes())
-                .unwrap()["ticket"]
-                .as_str()
-                .unwrap()
-                .to_owned();
+        let ticket2 = serde_json::from_slice::<Value>(&post2.into_body().collect().await.unwrap().to_bytes()).unwrap()
+            ["ticket"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         clock.fetch_add(SELECTION_TTL_SECS + 1, Ordering::SeqCst);
         let expired = crate::router(state.clone())
             .oneshot(
@@ -851,26 +779,22 @@ mod tests {
             .unwrap();
         assert_eq!(expired.status(), StatusCode::NOT_FOUND);
 
-        // Download-time permission revocation is enforced.
         let post3 = crate::router(state.clone())
             .oneshot(
                 Request::post("/api/v1/files/photos/selection")
                     .header(header::COOKIE, &cookie1)
                     .header("x-csrf-token", &csrf1)
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        json!({"path": "", "names": [&long_names[0]]}).to_string(),
-                    ))
+                    .body(Body::from(json!({"path": "", "names": [&long_names[0]]}).to_string()))
                     .unwrap(),
             )
             .await
             .unwrap();
-        let ticket3 =
-            serde_json::from_slice::<Value>(&post3.into_body().collect().await.unwrap().to_bytes())
-                .unwrap()["ticket"]
-                .as_str()
-                .unwrap()
-                .to_owned();
+        let ticket3 = serde_json::from_slice::<Value>(&post3.into_body().collect().await.unwrap().to_bytes()).unwrap()
+            ["ticket"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         allow.store(false, Ordering::SeqCst);
         let denied = crate::router(state.clone())
             .oneshot(
@@ -884,7 +808,6 @@ mod tests {
         assert_eq!(denied.status(), StatusCode::FORBIDDEN);
     }
 
-    #[test]
     fn selection_tickets_are_capped_per_session_and_account_without_evicting_others() {
         let mut store = SelectionTickets::with_max_bytes(16 * 1024);
         let add = |store: &mut SelectionTickets, account: i64, session: u8, name: &str| {
@@ -910,14 +833,8 @@ mod tests {
         }
         let mut left: Vec<_> = store.entries.keys().cloned().collect();
         left.sort();
-        assert_eq!(
-            left,
-            [
-                "2-1", "2-2", "2-3", "2-4", "3-1", "3-2", "3-3", "3-4", "other"
-            ]
-        );
+        assert_eq!(left, ["2-1", "2-2", "2-3", "2-4", "3-1", "3-2", "3-3", "3-4", "other"]);
 
-        // Many sessions of one account leave room for everybody else.
         for session in 10..30 {
             add(&mut store, 3, session, &format!("big-{session}")).unwrap();
         }

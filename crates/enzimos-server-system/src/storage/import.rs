@@ -1,10 +1,4 @@
-//! Read-only imports of storage from another system: ZFS pools (TrueNAS,
-//! Proxmox) and Unraid arrays. Nothing here writes to the imported disks:
-//! ZFS imports with `readonly=on` and no cache file (another name is ZFS's
-//! temporary one, which stays off the disks), XFS mounts with
-//! `norecovery`, btrfs with `rescue=nologreplay`, and the merged Unraid share
-//! view is an overlay with no upper layer. Unraid parity disks are never
-//! opened, so the array's parity stays valid.
+//! Read-only imports of foreign ZFS pools (`readonly=on`, no cachefile) and Unraid arrays (`norecovery`/`rescue=nologreplay`, parity unopened).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -118,8 +112,6 @@ pub fn parse_zpool_scan(output: &str) -> Vec<ScannedPool> {
     pools
 }
 
-/// What is known here beyond the disks: what `zpool import` sees, and which
-/// names are in use.
 #[derive(Debug, Default)]
 pub struct Scan {
     pub pools: Vec<ScannedPool>,
@@ -718,9 +710,7 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
             }
         } else if id == "unraid" {
             progress("mounting");
-            // Mounting can fail with a bare "wrong fs type" when the module
-            // is not loaded yet and the kernel's on-demand load does not
-            // happen; load them first.
+            // Pre-load filesystem modules; mount can fail with "wrong fs type" if on-demand load is skipped.
             for module in ["xfs", "btrfs", "overlay"] {
                 let _ = try_run("modprobe", &[module]);
             }
@@ -856,8 +846,6 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
     Ok(json!({ "imported": id, "shares": names }))
 }
 
-/// Unmounts in reverse order and exports a ZFS pool. Best effort: used both
-/// to undo a failed import and to release one.
 fn release_mounts(active: &ActiveImport) -> Vec<String> {
     let mut problems = Vec::new();
     for mount in active.mounts.iter().rev() {
@@ -1035,7 +1023,7 @@ mod tests {
             disk(
                 "g",
                 DiskRole::UnraidFlash {
-                    server_name: "tower".into(),
+                    server_name: "demo1".into(),
                     shares: vec!["media".into()],
                     array_disks: vec![],
                     parity_disks: vec![],
@@ -1049,7 +1037,7 @@ mod tests {
             &Runtime::default(),
             &Scan {
                 pools: parse_zpool_scan(SCAN),
-                taken: ["tank", "tank-2", "tower"].map(str::to_owned).into(),
+                taken: ["tank", "tank-2", "demo1"].map(str::to_owned).into(),
                 shared_groups: BTreeSet::new(),
             },
         );
@@ -1067,8 +1055,8 @@ mod tests {
             newer.notes
         );
         let unraid = found.iter().find(|c| c.id == "unraid").unwrap();
-        assert_eq!(unraid.name, "tower");
-        assert_eq!(unraid.import_name, "tower-2");
+        assert_eq!(unraid.name, "demo1");
+        assert_eq!(unraid.import_name, "demo1-2");
         assert_eq!(unraid.disks, ["d", "e"]);
         assert_eq!(unraid.untouched_disks, ["f"]);
         assert!(unraid.importable);

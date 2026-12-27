@@ -15,7 +15,6 @@ pub fn is_virtio_driver_iso(name: &str) -> bool {
     lower.starts_with("virtio-win") && lower.ends_with(".iso")
 }
 
-/// Where the virtio-win driver ISO is published.
 pub const VIRTIO_WIN_URL: &str =
     "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso";
 

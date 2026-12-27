@@ -23,7 +23,6 @@ use crate::storage::{param_str, try_run};
 
 /// Five minutes of samples at the fastest polling interval.
 const HISTORY: usize = 150;
-/// Duration of fast polling after a list or live graph request.
 const WATCH: Duration = Duration::from_secs(60);
 
 const ADDRESS_TTL: Duration = Duration::from_secs(15);
@@ -34,7 +33,6 @@ struct AddressEntry {
     result: OnceLock<(Instant, Vec<String>)>,
 }
 
-/// Live figures and recent samples for the history collector.
 #[derive(Default)]
 pub struct StatsState {
     watched_until: Option<Instant>,
@@ -95,7 +93,6 @@ fn addresses(vms: &Vms, config: &VmConfig, state: VmState) -> Vec<String> {
     values.clone()
 }
 
-/// Takes one sample of every running VM.
 pub fn sample(vms: &Vms) {
     let Some(out) = try_run(
         "virsh",
@@ -203,7 +200,6 @@ pub fn snapshots(paths: &VmPaths) -> Vec<VmSnapshot> {
     out
 }
 
-/// Space each managed volume takes on the pool.
 pub fn disk_usage(config: &VmConfig, paths: &VmPaths) -> Vec<VmDiskUsage> {
     config
         .disks
@@ -241,8 +237,7 @@ pub fn disk_usage(config: &VmConfig, paths: &VmPaths) -> Vec<VmDiskUsage> {
         .collect()
 }
 
-/// Every backup of `vm` (or of all VMs for `None`) on every pool, newest
-/// first.
+/// Every backup of `vm` (or of all VMs for `None`) on every pool, newest first.
 pub fn backups(vms: &Vms, vm: Option<&str>) -> Vec<VmBackup> {
     let mut out = Vec::new();
     for (pool, _) in vms.pools() {
@@ -307,7 +302,6 @@ fn summary(vms: &Vms, config: &VmConfig, paths: &VmPaths, state: VmState) -> VmS
     let state = if !vms.pool_mounted(&paths.pool) {
         VmState::Unavailable
     } else if state == VmState::Unavailable {
-        // Not defined yet: the next start or reconcile defines it.
         VmState::Stopped
     } else {
         state

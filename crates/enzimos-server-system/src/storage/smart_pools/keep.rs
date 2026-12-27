@@ -1,9 +1,4 @@
-//! Btrfs turns a whole file system read-only when its own records run out of
-//! room in the middle of a change, and its checks miss the records that come
-//! with writing to files shared with snapshots. A quota over all folders and
-//! snapshots keeps the last disk space free of files, for those records and
-//! for clearing. It also stops every writer, whoever it is, while the room for
-//! records is low. Deleting always works.
+//! Btrfs metadata-headroom quota: reserves trailing space so CoW writes on snapshot-shared files cannot force read-only; deletes remain allowed.
 use super::linux::command;
 use super::writers::extents::take;
 use super::{IntentMount, Result, growth::allocation, invalid, unavailable};
@@ -439,10 +434,7 @@ pub(super) fn crowded(path: &str) -> Result<bool> {
     Ok(space.room() < space.stop_at() + space.least())
 }
 
-/// Ask this before anything that makes Btrfs move files to other chunks, such
-/// as removing a disk, changing the number of copies or shrinking. Gives the
-/// room that is missing, 0 if there is enough. Without it the file system can
-/// turn read-only in the middle. It says nothing about room for the files.
+/// Returns missing metadata headroom (0 if enough) before chunk-relocating operations that would otherwise turn Btrfs read-only.
 pub fn missing_to_move(path: &str) -> Result<u64> {
     let dir = File::open(path).map_err(unavailable)?;
     let (_, space) = Space::read(&dir)?;
@@ -477,10 +469,7 @@ pub fn require_room_to_move(path: &str) -> Result<()> {
 
 pub(super) const TOO_FULL: &str = "smart-no-room-to-move";
 
-/// What a Parity file system on a device of this size leaves unused at the
-/// end, so that a second tier can be added however full it is. Its records then
-/// get a copy on each tier, so a whole chunk for them has to fit on the first
-/// one too. In a smaller piece Btrfs turns read-only halfway.
+// Reserves one metadata chunk at the end of a Parity device so a second tier can always mirror metadata without hitting read-only.
 fn tail(device: u64) -> u64 {
     let chunk = if device > 50 << 30 {
         1 << 30
@@ -643,8 +632,7 @@ fn set_limit(dir: &File, limit: u64) -> Result<()> {
     control(dir, ioctl::BTRFS_IOC_QGROUP_LIMIT, &mut args).map_err(unavailable)
 }
 
-/// Turns the quota on if needed and puts folders and snapshots under it. The
-/// root, number 5, stays out: deleting a snapshot in it would need free quota.
+// Enables qgroups on folders/snapshots but leaves root (subvol 5) out so snapshot deletion never needs free quota.
 fn enroll(dir: &File, uuid: &str) -> Result<()> {
     let base = format!("/sys/fs/btrfs/{uuid}/qgroups");
     match std::fs::read_to_string(format!("{base}/mode")) {

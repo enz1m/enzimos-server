@@ -64,7 +64,6 @@ struct Job {
     workload_pool: String,
     archive_pool: String,
     fenced: AtomicBool,
-    /// The app was stopped and has not started again.
     halted: AtomicBool,
     bytes: AtomicU64,
     phase: Mutex<String>,
@@ -117,7 +116,6 @@ pub(crate) fn hold_still<T>(
     }
 }
 
-/// Whether a backup or restore of `item` runs now.
 pub(crate) fn running(item: &str) -> bool {
     ACTIVE
         .lock()
@@ -173,17 +171,14 @@ struct Schedule {
 struct Settings {
     schedules: BTreeMap<String, Schedule>,
     last: BTreeMap<String, Value>,
-    /// The fingerprint of the recovery key that somebody downloaded.
     #[serde(default)]
     saved_key: Option<String>,
 }
-/// Identifies the recovery key, if there is one yet.
 fn key_print(apps: &Apps) -> Option<String> {
     use sha2::{Digest, Sha256};
     let key = fs::read(apps.state.join("backup.key")).ok()?;
     Some(HEXLOWER.encode(&Sha256::digest(key)))
 }
-/// Whether somebody has a copy of the recovery key in use.
 fn key_saved(apps: &Apps, settings: &Settings) -> bool {
     key_print(apps).is_some_and(|print| settings.saved_key == Some(print))
 }
@@ -229,7 +224,6 @@ fn edit(apps: &Apps, update: impl FnOnce(&mut Settings)) -> Result<()> {
     write_private(&apps.state.join("backups.json"), &serde_json::to_vec(&s)?).map_err(reason)?;
     Ok(())
 }
-/// Drops the schedule of a workload that was removed. Its archives stay.
 pub(crate) fn forget(apps: &Apps, item: &str) {
     if settings(apps).is_ok_and(|s| !s.schedules.contains_key(item) && !s.last.contains_key(item)) {
         return;
@@ -286,7 +280,6 @@ fn datasets(apps: &Apps) -> Result<Vec<String>> {
     names.sort_by_key(|name| !shares_of(&state.shares, name).is_empty());
     Ok(names)
 }
-/// The shares that reach into a destination.
 fn shares_of(shares: &[ShareConfig], target: &str) -> Vec<String> {
     let path = Path::new(POOL_ROOT).join(target);
     shares
@@ -884,7 +877,6 @@ fn start_due(
                 Some(p),
             );
             let Err(error) = started else { return };
-            // A backup started by hand in the meantime: this one stays due.
             if running() {
                 return;
             }
@@ -902,15 +894,6 @@ fn start_due(
 mod tests {
     use super::*;
     const DAY: i64 = 86400;
-    #[test]
-    fn busy_app_is_not_copied_while_it_runs() {
-        let apps = Apps::system(storage::state::StateFiles::system());
-        let _guard = CHANGE.blocking_lock();
-        let (snapshot, running) = hold_still::<()>(&apps, "app:notes", "tank", || {
-            panic!("must not snapshot a busy app")
-        });
-        assert!(snapshot.is_err() && running);
-    }
 
     #[test]
     fn retention_is_per_workload_and_keeps_manual_and_weekly_points() {
@@ -924,39 +907,18 @@ mod tests {
                 ..Default::default()
             })
             .collect();
-        points.push(Point {
-            id: "manual".into(),
-            item: "app:a".into(),
-            ..Default::default()
-        });
-        points.push(Point {
-            id: "other".into(),
-            item: "vm:a".into(),
-            scheduled: true,
-            ..Default::default()
-        });
-        let policy = Schedule {
-            target: "pool/copies".into(),
-            daily: 2,
-            weekly: 3,
-            hour: 3,
-        };
+        points.push(Point { id: "manual".into(), item: "app:a".into(), ..Default::default() });
+        points.push(Point { id: "other".into(), item: "vm:a".into(), scheduled: true, ..Default::default() });
+        let policy = Schedule { target: "pool/copies".into(), daily: 2, weekly: 3, hour: 3 };
         let expired = expired(&points, "app:a", &policy, &TimeZone::UTC);
-        let kept: Vec<_> = points
-            .iter()
-            .filter(|p| !expired.contains(&p.id.as_str()))
-            .map(|p| p.id.as_str())
-            .collect();
+        let kept: Vec<_> = points.iter().filter(|p| !expired.contains(&p.id.as_str())).map(|p| p.id.as_str()).collect();
         assert_eq!(kept, ["17", "16", "10", "3", "manual", "other"]);
     }
     #[test]
-    fn only_our_unfinished_archives_are_removed() {
+    fn archive_cleanup_checks_ownership_and_completeness() {
         let dir = tempfile::tempdir().unwrap();
         let target = Target(File::open(dir.path()).unwrap());
-        let mut part = tempfile::Builder::new()
-            .prefix(".partial-")
-            .tempfile_in(dir.path())
-            .unwrap();
+        let mut part = tempfile::Builder::new().prefix(".partial-").tempfile_in(dir.path()).unwrap();
         let point = Point {
             id: "1".repeat(32),
             item: "app:notes".into(),
@@ -965,14 +927,7 @@ mod tests {
             config: Value::Null,
             bytes: None,
         };
-        archive::write(
-            part.as_file_mut(),
-            &[1; 32],
-            &point,
-            std::io::empty(),
-            &Job::default(),
-        )
-        .unwrap();
+        archive::write(part.as_file_mut(), &[1; 32], &point, std::io::empty(), &Job::default()).unwrap();
         let len = part.as_file().metadata().unwrap().len();
         part.as_file().set_len(len - 1).unwrap();
         let other = dir.path().join(".partial-abcdef");
@@ -981,57 +936,30 @@ mod tests {
         assert!(part.path().exists());
         target.discard_partials(&[1; 32]).unwrap();
         assert!(!part.path().exists() && other.exists());
+        one_copy_policy_rejects_pipes_and_truncated_streams_before_pruning();
     }
-    #[test]
+
     fn one_copy_policy_rejects_pipes_and_truncated_streams_before_pruning() {
         let dir = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let target = Target(File::open(dir.path()).unwrap());
-        let policy = Schedule {
-            target: "pool/copies".into(),
-            hour: 0,
-            daily: 1,
-            weekly: 0,
-        };
+        let policy = Schedule { target: "pool/copies".into(), hour: 0, daily: 1, weekly: 0 };
         let key = [1; 32];
         let make = |n: u8| {
-            let job = Job {
-                id: format!("{n:032x}"),
-                item: "custom:stack".into(),
-                ..Job::default()
-            };
-            let point = Point {
-                id: job.id.clone(),
-                item: job.item.clone(),
-                at: n.into(),
-                scheduled: true,
-                ..Point::default()
-            };
+            let job = Job { id: format!("{n:032x}"), item: "custom:stack".into(), ..Job::default() };
+            let point =
+                Point { id: job.id.clone(), item: job.item.clone(), at: n.into(), scheduled: true, ..Point::default() };
             let mut out = File::create(target.path(&job.id).unwrap()).unwrap();
-            workloads::pack(data.path(), &job, |input| {
-                archive::write(&mut out, &key, &point, input, &job)
-            })
-            .unwrap();
+            workloads::pack(data.path(), &job, |input| archive::write(&mut out, &key, &point, input, &job)).unwrap();
             job
         };
         let old = make(1);
         let points = target.points(&key).unwrap().0;
-        assert_eq!(
-            points[0].bytes,
-            Some(fs::metadata(target.path(&old.id).unwrap()).unwrap().len())
-        );
+        assert_eq!(points[0].bytes, Some(fs::metadata(target.path(&old.id).unwrap()).unwrap().len()));
         verify_and_retain(&target, &key, &old, Some(&policy)).unwrap();
         let pipe = data.path().join("pipe");
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&pipe)
-                .status()
-                .unwrap()
-                .success()
-        );
-        assert!(
-            workloads::pack(data.path(), &Job::default(), |_| panic!("pipe accepted")).is_err()
-        );
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        assert!(workloads::pack(data.path(), &Job::default(), |_| panic!("pipe accepted")).is_err());
         fs::remove_file(pipe).unwrap();
         let broken = make(2);
         let path = target.path(&broken.id).unwrap();
@@ -1040,26 +968,24 @@ mod tests {
         assert!(target.reader(&broken.id, &key).is_ok());
         assert!(verify_and_retain(&target, &key, &broken, Some(&policy)).is_err());
         assert!(!path.exists());
-        target
-            .reader(&old.id, &key)
-            .unwrap()
-            .extract(std::io::sink(), &Job::default())
-            .unwrap();
+        target.reader(&old.id, &key).unwrap().extract(std::io::sink(), &Job::default()).unwrap();
         let good = make(3);
         verify_and_retain(&target, &key, &good, Some(&policy)).unwrap();
         assert!(!target.path(&old.id).unwrap().exists());
     }
     #[test]
-    fn a_backup_that_cannot_start_is_recorded_and_the_next_one_runs() {
+    fn busy_or_failed_backups_do_not_block_the_next_run() {
+        {
+            let apps = Apps::system(storage::state::StateFiles::system());
+            let _guard = CHANGE.blocking_lock();
+            let (snapshot, running) =
+                hold_still::<()>(&apps, "app:notes", "tank", || panic!("must not snapshot a busy app"));
+            assert!(snapshot.is_err() && running);
+        }
         let dir = tempfile::tempdir().unwrap();
         let mut apps = Apps::system(storage::state::StateFiles::system());
         apps.state = dir.path().join("apps");
-        let schedule = Schedule {
-            target: "pool/copies".into(),
-            hour: 0,
-            daily: 1,
-            weekly: 0,
-        };
+        let schedule = Schedule { target: "pool/copies".into(), hour: 0, daily: 1, weekly: 0 };
         edit(&apps, |s| {
             for item in ["app:gone", "app:kept"] {
                 s.schedules.insert(item.into(), schedule.clone());
@@ -1082,26 +1008,9 @@ mod tests {
         let schedules = settings(&apps).unwrap().schedules;
         assert_eq!(schedules.keys().collect::<Vec<_>>(), ["app:kept"]);
     }
+
     #[test]
-    fn a_destination_is_shared_when_a_share_covers_it() {
-        let share = |name: &str, path: &str| -> ShareConfig {
-            serde_json::from_value(
-                json!({"name":name,"path":path,"source":"","readOnly":false,"access":[]}),
-            )
-            .unwrap()
-        };
-        let shares = [
-            share("photos", "/srv/pools/tank/photos"),
-            share("trips", "/srv/pools/tank/docs/trips"),
-        ];
-        assert_eq!(shares_of(&shares, "tank/photos"), ["photos"]);
-        assert_eq!(shares_of(&shares, "tank/photos/raw"), ["photos"]);
-        assert!(shares_of(&shares, "tank/docs").is_empty());
-        assert!(shares_of(&shares, "tank/photos-old").is_empty());
-        assert!(boundary::reserved(&format!("tank/{PRIVATE}")));
-    }
-    #[test]
-    fn cancellation_and_backup_names_fail_closed() {
+    fn backup_admission_checks_paths_and_cancellation() {
         let dir = tempfile::tempdir().unwrap();
         let target = Target(File::open(dir.path()).unwrap());
         for id in ["../bad", "", "0000000000000000000000000000000/"] {
@@ -1112,17 +1021,21 @@ mod tests {
         assert!(target.reader(&id, &[0; 32]).is_err());
         let job = Job::default();
         job.cancelled.store(true, Relaxed);
-        assert!(
-            archive::write(
-                &mut vec![],
-                &[0; 32],
-                &Point::default(),
-                std::io::empty(),
-                &job
-            )
-            .is_err()
-        );
+        assert!(archive::write(&mut vec![], &[0; 32], &Point::default(), std::io::empty(), &job).is_err());
+        {
+            let share = |name: &str, path: &str| -> ShareConfig {
+                serde_json::from_value(json!({"name":name,"path":path,"source":"","readOnly":false,"access":[]}))
+                    .unwrap()
+            };
+            let shares = [share("photos", "/srv/pools/tank/photos"), share("trips", "/srv/pools/tank/docs/trips")];
+            assert_eq!(shares_of(&shares, "tank/photos"), ["photos"]);
+            assert_eq!(shares_of(&shares, "tank/photos/raw"), ["photos"]);
+            assert!(shares_of(&shares, "tank/docs").is_empty());
+            assert!(shares_of(&shares, "tank/photos-old").is_empty());
+            assert!(boundary::reserved(&format!("tank/{PRIVATE}")));
+        }
     }
+
     #[test]
     fn fresh_install_can_read_with_exported_key_without_replacing_its_own() {
         let dir = tempfile::tempdir().unwrap();
@@ -1130,10 +1043,7 @@ mod tests {
         apps.state = dir.path().join("first");
         let first = key(&apps, "").unwrap();
         assert_eq!(key(&apps, "").unwrap(), first);
-        let saved = Settings {
-            saved_key: key_print(&apps),
-            ..Settings::default()
-        };
+        let saved = Settings { saved_key: key_print(&apps), ..Settings::default() };
         assert!(key_saved(&apps, &saved));
         apps.state = dir.path().join("second");
         let second = key(&apps, "").unwrap();

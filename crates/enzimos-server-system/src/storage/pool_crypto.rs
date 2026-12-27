@@ -1,9 +1,4 @@
-//! Encrypted ZFS native and Btrfs LUKS2 pool lifecycle:
-//! - Creation with on-pool ZFS recovery envelope / per-member independent LUKS2 volume keys
-//! - Boot-time TPM2 unlock with bounded retries, full unwind, and runtime export fencing
-//! - Manual recovery-key / passphrase unlock and TPM2 reseal
-//! - Two-phase crash-recoverable key rotation (with optional test failpoints)
-//! - Fresh-install portable ZFS recovery using only the recovery key
+//! Encrypted ZFS native and Btrfs LUKS2 pool lifecycle.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -24,8 +19,7 @@ use super::state::{LuksMember, ManagedPool, StateFiles};
 use super::{POOL_ROOT, run, try_run};
 use crate::operation::Refusal;
 
-/// Serializes key rotation, TPM reseal, and pending-envelope promotion so
-/// concurrent requests can never race over ZFS properties or LUKS keyslots.
+// Serializes key rotation, TPM reseal, and pending-envelope promotion over ZFS properties and LUKS slots.
 static ROTATION_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 /// Reads a local (non-inherited) ZFS user property on `dataset`.
@@ -39,9 +33,7 @@ pub fn read_zfs_envelope_prop(dataset: &str, prop: &str) -> Result<RecoveryEnvel
     }
 }
 
-/// Reads an optional local (non-inherited) ZFS user property on `dataset`,
-/// distinguishing absence (`source == "-"` / not local) from ZFS command or
-/// decode failures (which fail closed).
+/// Reads a local (non-inherited) ZFS user property, returning `Ok(None)` only when absent.
 pub fn read_zfs_envelope_prop_optional(
     dataset: &str,
     prop: &str,
@@ -61,8 +53,7 @@ pub fn read_zfs_envelope_prop_optional(
     Ok(Some(RecoveryEnvelope::decode_property(val)?))
 }
 
-/// Loads host-local ZFS key state, returning `Ok(None)` ONLY when the state
-/// file does not exist and failing closed on I/O or JSON corruption.
+// Returns `Ok(None)` only when the file does not exist; I/O or JSON errors fail closed.
 fn load_local_zfs_state_optional(pool_guid: &str) -> Result<Option<LocalZfsKeyState>, Refusal> {
     match load_local_zfs_state(pool_guid) {
         Ok(s) => Ok(Some(s)),
@@ -71,9 +62,7 @@ fn load_local_zfs_state_optional(pool_guid: &str) -> Result<Option<LocalZfsKeySt
     }
 }
 
-/// Finds the encryption root of `dataset` and reads its local recovery envelope,
-/// serialized under `ROTATION_LOCK` and refusing if a key rotation is pending so
-/// a raw replication transfer can never pin a stale envelope during a switch window.
+/// Reads the encryption root's recovery envelope under `ROTATION_LOCK`, refusing if a rotation is pending.
 pub fn read_encryption_root_envelope(dataset: &str) -> Result<(String, RecoveryEnvelope), Refusal> {
     let _guard = ROTATION_LOCK
         .lock()
@@ -118,9 +107,7 @@ fn read_encryption_root_envelope_locked(
     Ok((root, env))
 }
 
-/// Verifies under `ROTATION_LOCK` that `dataset`'s encryption root has no pending
-/// rotation and that its live active envelope still exactly matches `expected_encoded`
-/// (binding raw send, resume, and commit permit to the pinned wrapping generation).
+/// Verifies under `ROTATION_LOCK` that no rotation is pending and the active envelope matches `expected_encoded`.
 pub fn verify_encryption_root_envelope_for_send(
     dataset: &str,
     expected_encoded: &str,
@@ -139,9 +126,7 @@ pub fn verify_encryption_root_envelope_for_send(
     Ok(())
 }
 
-/// Returns true ONLY when the local state's recorded `pending_envelope` matches
-/// the exact on-pool `ZFS_PENDING_ENVELOPE_PROP`. Unmatched local phase/flags
-/// must be treated as unknown (`None`).
+/// True only when local `pending_envelope` matches the on-pool pending property; unmatched state is treated as unknown.
 pub fn local_matches_pending(
     local_pending: Option<&RecoveryEnvelope>,
     on_pool_pending: Option<&RecoveryEnvelope>,
@@ -192,9 +177,7 @@ pub fn mount_zfs_pool_datasets(pool: &str, children: &[String]) -> Result<(), Re
             targets.push(child.clone());
         }
     }
-    // Also discover any child filesystems on the pool that belong to this pool's
-    // encryption root (never mounting reserved replica/restore namespaces or
-    // independent encryption roots whose keys are not loaded by this pool).
+    // Mount child datasets under this encryption root, skipping reserved replica/restore namespaces.
     if let Some(list) = try_run(
         "zfs",
         &[
@@ -248,9 +231,7 @@ pub fn mount_zfs_pool_datasets(pool: &str, children: &[String]) -> Result<(), Re
     Ok(())
 }
 
-/// Creates a ZFS natively encrypted pool (`aes-256-gcm`, `keyformat=raw`,
-/// `keylocation=prompt`, `canmount=noauto`), writes & verifies the on-pool
-/// recovery envelope, optionally seals to TPM2, and mounts the pool.
+/// Creates a natively encrypted ZFS pool, verifies its on-pool recovery envelope, and mounts it.
 pub fn create_encrypted_zfs(
     name: &str,
     layout: PoolLayout,
@@ -318,7 +299,7 @@ pub fn create_encrypted_zfs(
         let prop_arg = format!("{ZFS_ENVELOPE_PROP}={encoded}");
         run("command-failed", "zfs", &["set", &prop_arg, name])?;
 
-        // Read back from ZFS and prove decryption before allowing any data writes.
+        // Prove decryption from ZFS before allowing data writes.
         let readback = read_zfs_envelope_prop(name, ZFS_ENVELOPE_PROP)?;
         let check_key = readback.unwrap(recovery_key, Some(&pool_guid), Some(&root_guid))?;
         if *check_key != *raw_key {
@@ -372,7 +353,6 @@ fn import_args<'a>(from: &'a [String], rest: &[&'a str]) -> Vec<&'a str> {
         .collect()
 }
 
-/// Unlocks an encrypted ZFS pool at boot using its TPM2-sealed credential.
 pub fn unlock_zfs_pool_tpm(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
     check_secret_environment()?;
     if !pool.tpm_auto_unlock {
@@ -381,7 +361,6 @@ pub fn unlock_zfs_pool_tpm(state: &StateFiles, pool: &ManagedPool) -> Result<(),
             "TPM automatic unlock is disabled for this pool".into(),
         ));
     }
-    // Import by GUID if not yet imported.
     let imported = try_run("zpool", &["list", "-H", "-o", "name"])
         .is_some_and(|l| l.lines().any(|n| n.trim() == pool.name));
     if !imported {
@@ -422,13 +401,8 @@ pub fn unlock_zfs_pool_tpm(state: &StateFiles, pool: &ManagedPool) -> Result<(),
     Ok(())
 }
 
-/// Unlocks an encrypted ZFS pool using a recovery key or local passphrase.
-/// Serialized under `ROTATION_LOCK` from first property read through promotion
-/// so a concurrent rotation can never race and overwrite a newer generation.
-/// If `ZFS_PENDING_ENVELOPE_PROP` unlocks the pool (proving `pending` is the
-/// live ZFS wrapping key), delegates promotion to `complete_pending_promotion_locked`
-/// ONLY when every retained unlock method can be verified or retired cleanly;
-/// otherwise leaves `ZFS_PENDING_ENVELOPE_PROP` intact so `rotate-key` can finish.
+/// Unlocks an encrypted ZFS pool with a recovery key or passphrase under `ROTATION_LOCK`.
+/// Promotes a pending envelope only after `zfs load-key` proves it is live and retained methods verify.
 pub fn unlock_zfs_pool_secret(
     state: &StateFiles,
     pool: &ManagedPool,
@@ -487,15 +461,12 @@ fn has_zfs_key(pool: &str) -> bool {
         .is_some_and(|v| v.trim() == "available")
 }
 
-/// Loads the key of an imported pool with a recovery key or passphrase.
-/// Returns the pending envelope too when that was the one that worked.
 fn load_zfs_key(
     pool: &ManagedPool,
     secret: &str,
     pool_guid: &str,
     root_guid: &str,
 ) -> Result<(LockedKey32, Option<RecoveryEnvelope>), Refusal> {
-    // Try recovery key against active & pending on-pool envelopes first.
     let mut candidate_keys: Vec<(LockedKey32, Option<RecoveryEnvelope>)> = Vec::new();
     let mut last_err = Refusal("envelope-missing", "no recovery envelope found".into());
     if try_normalize_recovery_key(secret)?.is_some() {
@@ -620,21 +591,14 @@ fn promote_after_load(
     )
 }
 
-/// Decision for reconciling an existing pending envelope before accepting a
-/// new rotation. Pure helper so every crash-recovery transition is unit-tested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingReconcile {
-    /// No pending envelope exists; proceed with normal two-phase rotation.
     None,
-    /// Caller supplied the pending envelope's key: finish promoting `pending -> active`
-    /// without overwriting `pending` with a fresh generation.
+    /// Caller supplied the pending key: finish promoting `pending -> active` without overwriting it.
     PromotePending,
-    /// Crash occurred strictly before `zfs change-key` (`phase == "staged"`), and
-    /// caller supplied the active key: roll back `pending` and proceed cleanly.
+    /// Crash occurred before `zfs change-key` (`phase == "staged"`): roll back `pending`.
     RollbackStaged,
-    /// `zfs change-key` may have switched ZFS to `pending` (`switching`, `switched`,
-    /// or unknown phase), and caller supplied only the old active key: refuse so we
-    /// never overwrite the only working pending generation.
+    /// `zfs change-key` may have switched to `pending`: refuse the old active key.
     RefusePendingLive,
 }
 
@@ -656,8 +620,7 @@ pub fn plan_pending_reconciliation(
     PendingReconcile::RefusePendingLive
 }
 
-/// Checks upfront that every retained unlock method has its required inputs and
-/// preconditions BEFORE mutating ZFS during a wrapping-key rotation.
+/// Checks retained unlock method preconditions before mutating ZFS during key rotation.
 pub fn validate_retained_unlock_methods(
     rotate_wrapping_key: bool,
     tpm_enabled: bool,
@@ -682,11 +645,9 @@ pub fn validate_retained_unlock_methods(
     Ok(())
 }
 
-/// Parameters for two-phase crash-recoverable ZFS key rotation.
 pub struct RotateZfsRequest<'a> {
     pub current_recovery: &'a str,
-    /// Replacement recovery key prepared & confirmed via `PENDING_SECRETS`.
-    /// May be `None` ONLY when explicitly resuming a pending interrupted rotation.
+    /// May be `None` only when resuming an interrupted pending rotation.
     pub new_recovery: Option<&'a str>,
     pub rotate_wrapping_key: bool,
     pub new_passphrase: Option<&'a str>,
@@ -695,24 +656,15 @@ pub struct RotateZfsRequest<'a> {
     pub failpoint: Option<&'a str>,
 }
 
-/// Computes the effective `rotate_wrapping_key` flag for a resumed pending
-/// rotation so a caller passing `rotateWrappingKey = false` can NEVER promote
-/// an unswitched wrapping-key envelope without running `zfs change-key`.
+/// Unknown (`None`) persisted state defaults to running `zfs change-key` (idempotent if already live).
 pub fn effective_pending_rotate_wrapping(
     persisted_pending_rotate_wrapping: Option<bool>,
     requested_rotate_wrapping: bool,
 ) -> bool {
-    // If local state recorded false (recovery-only), honor false; if true or
-    // unknown (None, e.g. crash before local state write), run `zfs change-key`
-    // (which is idempotent if pending_raw is already live on ZFS).
     persisted_pending_rotate_wrapping.unwrap_or(true) || requested_rotate_wrapping
 }
 
-/// Shared completion routine for promoting a verified pending ZFS envelope to
-/// active (caller must hold `ROTATION_LOCK`): refreshes or retires every
-/// retained unlock method, promotes `ZFS_ENVELOPE_PROP`, persists local state
-/// with directory `fsync`, and requires `ZFS_PENDING_ENVELOPE_PROP` removal to
-/// succeed and verify absent.
+// Caller must hold `ROTATION_LOCK`; verifies retained methods, promotes active envelope, fsyncs state, then clears pending.
 #[allow(clippy::too_many_arguments)]
 fn complete_pending_promotion_locked(
     state: &StateFiles,
@@ -729,7 +681,6 @@ fn complete_pending_promotion_locked(
     let next_gen = pending_env.key_generation;
     let pending_encoded = pending_env.encode_property()?;
 
-    // Refresh & verify every retained unlock method before reporting completion.
     if pool.tpm_auto_unlock {
         if effective_retire_tpm {
             local.tpm_cred_b64 = None;
@@ -851,8 +802,7 @@ fn two_phase_rotate_zfs_locked(
     let active_raw =
         unwrap_propagating_lock_error(&active_env, req.current_recovery, &pool_guid, &root_guid)?;
 
-    // Only trust local rotation_phase and intent flags when local pending_envelope
-    // matches the exact on-pool pending envelope; otherwise treat as unknown.
+    // Trust local phase/flags only when local pending matches the on-pool pending property.
     let local_matched =
         local_matches_pending(local.pending_envelope.as_ref(), existing_pending.as_ref());
     let trusted_phase = if local_matched {
@@ -888,8 +838,8 @@ fn two_phase_rotate_zfs_locked(
         chain_new_recovery,
     ) = match reconcile {
         PendingReconcile::RefusePendingLive => unreachable!(),
+        // The pending generation may be the only one that still unlocks the pool.
         PendingReconcile::PromotePending => {
-            // Never overwrite the live pending generation: complete its promotion idempotently.
             let pend = existing_pending.ok_or_else(|| {
                 Refusal("envelope-missing", "pending envelope disappeared".into())
             })?;
@@ -911,7 +861,6 @@ fn two_phase_rotate_zfs_locked(
                 || (local_matched && local.pending_retire_passphrase.unwrap_or(false));
             let eff_retire_tpm =
                 req.retire_tpm || (local_matched && local.pending_retire_tpm.unwrap_or(false));
-            // Validate retained unlock methods for the promoted key upfront!
             validate_retained_unlock_methods(
                 eff_wrap,
                 pool.tpm_auto_unlock,
@@ -943,7 +892,7 @@ fn two_phase_rotate_zfs_locked(
                     "missing prepId for key rotation (no pending rotation to resume)".into(),
                 )
             })?;
-            // Validate retained unlock methods upfront before touching ZFS or local state.
+            // Reject unusable retained methods before changing durable state.
             validate_retained_unlock_methods(
                 req.rotate_wrapping_key,
                 pool.tpm_auto_unlock,
@@ -994,7 +943,7 @@ fn two_phase_rotate_zfs_locked(
             } else {
                 current_raw
             };
-            // Phase 1: Stage next-generation envelope BEFORE mutating ZFS wrapping key.
+            // Stage next-generation envelope before mutating the ZFS wrapping key.
             let pending_env =
                 RecoveryEnvelope::wrap(&next_raw, new_recovery, &pool_guid, &root_guid, next_gen)?;
             let pending_encoded = pending_env.encode_property()?;
@@ -1036,7 +985,6 @@ fn two_phase_rotate_zfs_locked(
         }
     };
 
-    // Phase 2: Switch ZFS wrapping key (if needed), refresh & verify retained methods, promote.
     if effective_rotate_wrapping && !skip_change_key {
         local.rotation_phase = Some("switching".into());
         save_local_zfs_state(&local)?;
@@ -1078,9 +1026,7 @@ fn two_phase_rotate_zfs_locked(
         req.new_passphrase,
     )?;
 
-    // If the operator supplied a fresh confirmed `prepId` (`C`) while resuming
-    // `B`, chain `B -> C` once (bounded depth = 1) so `C` is installed rather
-    // than silently discarded.
+    // Chain a newly confirmed key once (bounded depth 1) after finishing the resumed rotation.
     if allow_chain && let Some(next_c) = chain_new_recovery {
         let mut updated_pool = pool.clone();
         if effective_retire_tpm {
@@ -1101,13 +1047,8 @@ fn two_phase_rotate_zfs_locked(
     Ok(next_gen)
 }
 
-/// Fresh-install portable recovery of an encrypted ZFS pool using ONLY the
-/// owner's recovery key (no prior system disk or local key state required).
-///
-/// Safety invariant: NEVER promotes `ZFS_PENDING_ENVELOPE_PROP -> ZFS_ENVELOPE_PROP`
-/// without ZFS proof via `zfs load-key`. If the root is already loaded and the
-/// supplied key matches only the pending envelope, refuses with `rotation-pending`
-/// and leaves both properties untouched so explicit `rotate-key` can finish safely.
+/// Recovers an encrypted ZFS pool using only the recovery key, without local state.
+/// Refuses with `rotation-pending` if the key is already loaded and only matches the pending envelope.
 pub fn recover_zfs_pool_with_key_only(
     state: &StateFiles,
     pool_name: &str,
@@ -1118,7 +1059,6 @@ pub fn recover_zfs_pool_with_key_only(
         .lock()
         .map_err(|_| Refusal("internal", "rotation lock poisoned".into()))?;
     let durable = state.durable_checked()?;
-    // Import without mounting so we can inspect the on-pool envelope safely.
     let imported = try_run("zpool", &["list", "-H", "-o", "name"])
         .is_some_and(|l| l.lines().any(|n| n.trim() == pool_name));
     if !imported {
@@ -1187,8 +1127,7 @@ pub fn recover_zfs_pool_with_key_only(
         try_run("zfs", &["get", "-H", "-o", "value", "keystatus", pool_name]).unwrap_or_default();
     let already_loaded = keystatus.trim() == "available";
     if from_pending && already_loaded {
-        // Without `zfs load-key`, we cannot prove whether ZFS holds the active or
-        // pending wrapping key; leave both properties untouched and defer to rotate-key.
+        // Without `zfs load-key` we cannot prove whether active or pending is live; leave both untouched.
         return Err(Refusal(
             "rotation-pending",
             "pool key is already loaded while a key rotation is pending; complete or resume rotation via rotate-key"
@@ -1202,7 +1141,6 @@ pub fn recover_zfs_pool_with_key_only(
     }
     mount_zfs_pool_datasets(pool_name, &[])?;
 
-    // Adopt into durable state if not already tracked.
     let datasets: Vec<String> = try_run(
         "zfs",
         &[
@@ -1284,9 +1222,7 @@ pub fn recover_zfs_pool_with_key_only(
     }))
 }
 
-/// Reseals TPM2 for an unlocked/recoverable encrypted ZFS pool.
-/// Refuses while a pending key rotation exists so a stale active key can never
-/// be sealed while a pending wrapping key is live.
+/// Reseals TPM2 for an encrypted ZFS pool, refusing while a key rotation is pending.
 pub fn reseal_zfs_tpm(
     state: &StateFiles,
     pool: &ManagedPool,
@@ -1309,8 +1245,7 @@ pub fn reseal_zfs_tpm(
     let env = read_zfs_envelope_prop(&pool.name, ZFS_ENVELOPE_PROP)?;
     let raw_key = env.unwrap(recovery_key, Some(&pool_guid), Some(&root_guid))?;
     let cred = seal_zfs_key_tpm(&pool_guid, &raw_key)?;
-    // Non-destructive reseal: prove the new TPM2 blob unseals to the exact raw key
-    // BEFORE overwriting the previously stored credential.
+    // Prove the new TPM2 blob unseals to the exact raw key before overwriting the stored credential.
     let verified = unseal_zfs_key_tpm(&pool_guid, &cred)?;
     if *verified != *raw_key {
         return Err(Refusal(
@@ -1342,8 +1277,7 @@ pub fn reseal_zfs_tpm(
     })
 }
 
-/// Arguments to open a disk as `mapper` with the key on standard input only.
-/// Without `--disable-external-tokens`, the TPM opens it whatever the key is.
+// Without `--disable-external-tokens`, the TPM opens the disk regardless of the typed key.
 fn with_typed_key<'a>(by_id: &'a str, mapper: &'a str) -> [&'a str; 6] {
     [
         "open",
@@ -1355,8 +1289,7 @@ fn with_typed_key<'a>(by_id: &'a str, mapper: &'a str) -> [&'a str; 6] {
     ]
 }
 
-/// Verifies a supplied credential against an existing LUKS2 member before
-/// enrolling any new/replacement Btrfs disk.
+// Prove the credential on an existing member before enrolling a replacement.
 pub fn luks_verify_existing_member(by_id: &str, secret: &str) -> Result<(), Refusal> {
     run_with_secret_bytes(
         "cryptsetup",
@@ -1372,8 +1305,7 @@ pub fn luks_verify_existing_member(by_id: &str, secret: &str) -> Result<(), Refu
     })
 }
 
-/// Parses existing `systemd-tpm2` token IDs and keyslot IDs from
-/// `cryptsetup luksDump --dump-json-metadata`. Fails closed on invalid JSON.
+/// Parses `systemd-tpm2` token and keyslot IDs from `cryptsetup luksDump --dump-json-metadata`; fails closed on bad JSON.
 pub fn parse_tpm2_tokens_and_slots(
     metadata_json: &str,
 ) -> Result<(BTreeSet<String>, Vec<String>), Refusal> {
@@ -1398,7 +1330,6 @@ pub fn parse_tpm2_tokens_and_slots(
     Ok((token_ids, slots))
 }
 
-/// Parses all active keyslot IDs from `cryptsetup luksDump --dump-json-metadata`.
 pub fn parse_active_keyslots(metadata_json: &str) -> Result<BTreeSet<String>, Refusal> {
     let v = serde_json::from_str::<Value>(metadata_json)
         .map_err(|_| Refusal("command-failed", "invalid LUKS2 JSON metadata".into()))?;
@@ -1411,7 +1342,6 @@ pub fn parse_active_keyslots(metadata_json: &str) -> Result<BTreeSet<String>, Re
     Ok(out)
 }
 
-/// Parses existing `systemd-tpm2` keyslot IDs from `cryptsetup luksDump --dump-json-metadata`.
 pub fn parse_tpm2_keyslots(metadata_json: &str) -> Vec<String> {
     parse_tpm2_tokens_and_slots(metadata_json)
         .map(|(_, slots)| slots)
@@ -1419,7 +1349,6 @@ pub fn parse_tpm2_keyslots(metadata_json: &str) -> Vec<String> {
 }
 
 impl LuksMember {
-    /// A disk that is about to be encrypted for a pool.
     pub(super) fn new(pool: &str, disk: &PlannedDisk) -> Self {
         let luks_uuid = enzimos_server_vms::names::new_uuid();
         Self {
@@ -1431,11 +1360,7 @@ impl LuksMember {
     }
 }
 
-/// Formats one Btrfs member disk with an independent 512-bit LUKS2 XTS volume
-/// key, enrolls the pool's single 8×8 modhex recovery key (+ optional passphrase
-/// and TPM2 token), verifies recovery unlock, wipes the temporary format slot,
-/// and opens the mapper. Passes all key material through pipes or anonymous
-/// `memfd_create` descriptors (never writing any file under `/run`).
+// Formats one LUKS2 member with an independent 512-bit XTS key, enrolls credentials via pipes/memfd (never `/run`), and wipes temporary slot 0.
 pub(super) fn format_and_open_luks_member(
     disk: &PlannedDisk,
     member: &LuksMember,
@@ -1478,7 +1403,6 @@ pub(super) fn format_and_open_luks_member(
         ],
         &*temp_key,
     )?;
-    // Enroll the pool's single 8×8 modhex recovery key via memfd + stdin pipe.
     run_with_memfd_key(
         "cryptsetup",
         &["luksAddKey", "--batch-mode"],
@@ -1487,7 +1411,6 @@ pub(super) fn format_and_open_luks_member(
         &*temp_key,
         Some(formatted_rec.as_bytes()),
     )?;
-    // Optional passphrase slot.
     if let Some(p) = passphrase
         && !p.is_empty()
     {
@@ -1500,7 +1423,6 @@ pub(super) fn format_and_open_luks_member(
             Some(p.as_bytes()),
         )?;
     }
-    // Optional TPM2 token bound to PCR 7 + signed PCR 11.
     if tpm_auto_unlock {
         run_with_memfd_key(
             "systemd-cryptenroll",
@@ -1517,7 +1439,7 @@ pub(super) fn format_and_open_luks_member(
             None,
         )?;
     }
-    // Verify recovery key unlocks before wiping the temporary format slot 0.
+    // Verify recovery key unlocks before wiping temporary format slot 0.
     luks_verify_existing_member(&disk.by_id, &formatted_rec)?;
     run_with_secret_bytes(
         "cryptsetup",
@@ -1787,7 +1709,6 @@ pub fn key_or_passphrase(secret: &str) -> Result<LockedString, Refusal> {
     }
 }
 
-/// Unlocks an encrypted Btrfs LUKS2 pool using recovery key or passphrase.
 pub fn unlock_btrfs_pool_secret(
     state: &StateFiles,
     pool: &ManagedPool,
@@ -1797,13 +1718,11 @@ pub fn unlock_btrfs_pool_secret(
     super::mirror::open_encrypted(state, pool, &|m| open_member(m, &effective), false)
 }
 
-/// Outcome of inspecting `systemd-tpm2` token IDs before and after `systemd-cryptenroll`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BtrfsTpmResealAction {
-    /// A genuinely new token was enrolled: verify THAT token ID, then wipe `old_slots`.
+    /// New token enrolled: verify that token ID, then wipe old slots.
     VerifyNewAndWipeOld { new_token_id: String },
-    /// `systemd-cryptenroll` executed a no-op because this exact PCR set is already
-    /// enrolled: verify the existing token ID and do NOT wipe `old_slots`.
+    /// Same PCR set already enrolled (no-op): verify existing token and do not wipe old slots.
     VerifyExistingNoWipe { existing_token_id: String },
 }
 
@@ -1828,14 +1747,7 @@ pub fn select_btrfs_tpm_reseal_action(
     ))
 }
 
-/// Non-destructive TPM2 reseal across all members of an encrypted Btrfs pool:
-/// 1. Captures existing `systemd-tpm2` token IDs and keyslot IDs per member.
-/// 2. Stages the new TPM2 token via anonymous memfd (never writing `/run` files).
-/// 3. Identifies the exact newly enrolled `systemd-tpm2` token ID from fresh JSON
-///    metadata and verifies THAT SPECIFIC token via `--token-id <id>`.
-/// 4. Wipes ONLY the previously identified old TPM2 slot IDs when a new token was
-///    enrolled; if `systemd-cryptenroll` was a no-op (same PCR set already enrolled),
-///    verifies the existing token and keeps it intact without wiping.
+/// Non-destructively reseals TPM2 across all LUKS2 members: verifies the newly enrolled token before wiping old slots.
 pub fn reseal_btrfs_tpm(
     state: &StateFiles,
     pool: &ManagedPool,
@@ -1880,7 +1792,7 @@ pub fn reseal_btrfs_tpm(
         let (new_tokens, _) = parse_tpm2_tokens_and_slots(&meta_after)?;
         match select_btrfs_tpm_reseal_action(&old_tokens, &new_tokens, &m.id)? {
             BtrfsTpmResealAction::VerifyNewAndWipeOld { new_token_id } => {
-                // Verify the SPECIFIC newly enrolled TPM2 token unseals before wiping old slots.
+                // Verify the new token unseals before wiping old slots.
                 run(
                     "tpm-failed",
                     "cryptsetup",
@@ -1902,7 +1814,7 @@ pub fn reseal_btrfs_tpm(
                 }
             }
             BtrfsTpmResealAction::VerifyExistingNoWipe { existing_token_id } => {
-                // Same PCR set already enrolled: verify existing token and do NOT wipe it.
+                // Same PCR set already enrolled: verify without wiping.
                 run(
                     "tpm-failed",
                     "cryptsetup",
@@ -1926,7 +1838,6 @@ pub fn reseal_btrfs_tpm(
     })
 }
 
-/// Parameters for two-phase LUKS2 key rotation on an encrypted Btrfs pool.
 pub struct RotateBtrfsRequest<'a> {
     pub current_recovery: &'a str,
     pub new_recovery: &'a str,
@@ -1936,8 +1847,7 @@ pub struct RotateBtrfsRequest<'a> {
     pub retire_tpm: bool,
 }
 
-/// Parses the unlocked LUKS2 keyslot ID from `cryptsetup open --test-passphrase --verbose`
-/// output (e.g. `"Key slot 1 unlocked."`).
+/// Parses the unlocked slot ID from `cryptsetup open --test-passphrase --verbose` output.
 pub fn parse_unlocked_keyslot_id(output: &str) -> Result<String, Refusal> {
     for line in output.lines() {
         let trimmed = line.trim();
@@ -1978,10 +1888,7 @@ fn identify_luks_keyslot(by_id: &str, secret: &[u8]) -> Result<String, Refusal> 
     parse_unlocked_keyslot_id(&out)
 }
 
-/// Validates that neither `current_passphrase` nor `new_passphrase` collides
-/// with the old or new recovery key (formatted or unformatted) or with each other,
-/// preventing passphrase retirement from wiping a recovery slot or re-enrolling
-/// a retired recovery key as a passphrase.
+/// Rejects passphrases colliding with old/new recovery keys or each other so retirement cannot wipe a recovery slot.
 pub fn validate_btrfs_retire_credentials(
     cur_rec_norm: &str,
     new_rec_norm: &str,
@@ -2018,17 +1925,7 @@ pub fn validate_btrfs_retire_credentials(
     Ok(())
 }
 
-/// Two-phase recovery-key (and optional passphrase / TPM2 retirement) rotation
-/// across all LUKS2 members of an encrypted Btrfs pool:
-/// Phase 0: Reject conflicting credentials, verify every member is present,
-///          record the exact old recovery slot ID, optional verified old
-///          passphrase slot ID (distinct from recovery and TPM slots), and TPM2
-///          slot IDs BEFORE enrollment.
-/// Phase 1: Add `new_recovery` (+ optional `new_passphrase`) to EVERY member
-///          and record the exact newly added recovery slot ID.
-/// Phase 2: Wipe ONLY the exact recorded old slot IDs via `cryptsetup luksKillSlot`
-///          (never wiping `new_rec_slot`), then re-verify `new_recovery` (and
-///          optional `new_passphrase`) unlocks EVERY member after retirement.
+/// Two-phase LUKS2 key rotation across all members: enrolls replacements on every member before wiping recorded old slots and re-verifying.
 pub fn two_phase_rotate_btrfs(
     state: &StateFiles,
     pool: &ManagedPool,
@@ -2114,7 +2011,6 @@ pub fn two_phase_rotate_btrfs(
         });
     }
 
-    // Phase 1: Stage & verify replacement credentials across every member.
     for (m, plan) in pool.luks_members.iter().zip(plans.iter_mut()) {
         run_with_memfd_key(
             "cryptsetup",
@@ -2148,8 +2044,7 @@ pub fn two_phase_rotate_btrfs(
         }
     }
 
-    // Phase 2: Retire ONLY the exact recorded old slot IDs (never wiping `new_rec_slot`),
-    // then verify `new_recovery` (and optional `new_passphrase`) still unlocks every member.
+    // Retire only recorded old slot IDs, then re-verify the replacement credentials.
     for (m, plan) in pool.luks_members.iter().zip(plans.iter()) {
         run_with_secret_bytes(
             "cryptsetup",
@@ -2190,8 +2085,6 @@ pub fn two_phase_rotate_btrfs(
                 }
             }
         }
-        // Final proof: the replacement recovery credential (and optional new passphrase)
-        // unlocks this member after all retirements.
         luks_verify_existing_member(&m.by_id, &new_fmt)?;
         if let Some(p) = req.new_passphrase
             && !p.is_empty()
@@ -2210,13 +2103,9 @@ pub fn two_phase_rotate_btrfs(
     Ok(1)
 }
 
-/// Boot-time unlock orchestrator (`enzimos-server-pool-unlock.service`).
-/// Attempts TPM2 auto-unlock for every managed encrypted pool, records any
-/// locked pool + reason in `Runtime.locked_pools`, and publishes runtime SMB/NFS
-/// exports ONLY for verified unlocked pools whose exact paths are mounted.
+/// Boot-time TPM2 unlock orchestrator; records locked pools and publishes runtime exports only for mounted unlocked pools.
 pub fn unlock_all_at_boot(state: &StateFiles) -> Result<(), Refusal> {
-    // Fence NFS exports into tmpfs BEFORE reading durable state or looking up
-    // groups so a first upgrade can never expose stale `/etc/exports.d` files.
+    // Fence NFS exports into tmpfs before reading state so an upgrade never exposes stale `/etc/exports.d`.
     super::nfs::ensure_runtime_exports_symlink()?;
     let durable = state.durable_checked()?;
     // Still open read-only when only the services restarted.
@@ -2255,8 +2144,7 @@ pub fn unlock_all_at_boot(state: &StateFiles) -> Result<(), Refusal> {
         super::zfs_older::hold(state, pool, found);
     }
     super::mirror::check_at_boot(state);
-    // Publish runtime SMB & NFS exports into tmpfs without calling systemctl
-    // (ordered Before=smb.service nfsv4-server.service nfs-server.service).
+    // Ordered Before=smb.service nfsv4-server.service nfs-server.service; write tmpfs exports without systemctl.
     super::shares::sync_runtime_exports_at_boot(state)?;
     Ok(())
 }
@@ -2276,24 +2164,20 @@ mod tests {
 
     #[test]
     fn pending_reconciliation_protects_live_pending_generation() {
-        // Normal case: no pending envelope.
         assert_eq!(
             plan_pending_reconciliation(false, false, true, None),
             PendingReconcile::None
         );
-        // Crash after staging (before change-key): old key rolls back staged pending cleanly.
         assert_eq!(
             plan_pending_reconciliation(true, false, true, Some("staged")),
             PendingReconcile::RollbackStaged
         );
-        // Crash during/after change-key: old key MUST NOT overwrite pending!
         for phase in [Some("switching"), Some("switched"), None] {
             assert_eq!(
                 plan_pending_reconciliation(true, false, true, phase),
                 PendingReconcile::RefusePendingLive
             );
         }
-        // Supplying the pending key ALWAYS promotes pending without overwriting it.
         for phase in [Some("staged"), Some("switching"), Some("switched"), None] {
             assert_eq!(
                 plan_pending_reconciliation(true, true, false, phase),
@@ -2315,18 +2199,14 @@ mod tests {
             validate_retained_unlock_methods(true, false, false, true, false, Some("new-pass"))
                 .is_ok()
         );
-        // Recovery-only rotation (no wrapping key change) keeps existing passphrase slot valid.
         assert!(validate_retained_unlock_methods(false, false, false, true, false, None).is_ok());
     }
 
     #[test]
     fn effective_pending_rotate_wrapping_prevents_staged_lockout() {
-        // Staged wrapping-key rotation (true) or unknown (None) MUST still run change-key
-        // even if the resume caller passes rotateWrappingKey=false!
         assert!(effective_pending_rotate_wrapping(Some(true), false));
         assert!(effective_pending_rotate_wrapping(None, false));
         assert!(effective_pending_rotate_wrapping(Some(true), true));
-        // Recovery-only staged rotation (Some(false)) stays recovery-only unless caller upgrades.
         assert!(!effective_pending_rotate_wrapping(Some(false), false));
         assert!(effective_pending_rotate_wrapping(Some(false), true));
     }
@@ -2341,7 +2221,6 @@ mod tests {
         let k2 = super::super::encryption::generate_recovery_key().unwrap();
         let n1 = normalize_recovery_key(&k1).unwrap();
         let n2 = normalize_recovery_key(&k2).unwrap();
-        // Pasting the new recovery key B (formatted or unformatted) into currentPassphrase MUST be refused!
         assert_eq!(
             validate_btrfs_retire_credentials(&n1, &n2, Some(&k2), None)
                 .unwrap_err()
@@ -2354,7 +2233,6 @@ mod tests {
                 .0,
             "request-invalid"
         );
-        // Pasting old recovery key A or newPassphrase into currentPassphrase MUST also be refused!
         assert_eq!(
             validate_btrfs_retire_credentials(&n1, &n2, Some(&k1), None)
                 .unwrap_err()
@@ -2367,7 +2245,6 @@ mod tests {
                 .0,
             "request-invalid"
         );
-        // Replacement passphrase equal to old or new recovery key MUST be refused!
         assert_eq!(
             validate_btrfs_retire_credentials(&n1, &n2, None, Some(&k1))
                 .unwrap_err()
@@ -2380,7 +2257,6 @@ mod tests {
                 .0,
             "request-invalid"
         );
-        // Distinct passphrase succeeds.
         assert!(
             validate_btrfs_retire_credentials(&n1, &n2, Some("old-passphrase"), Some("new-pass"))
                 .is_ok()

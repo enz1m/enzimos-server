@@ -16,7 +16,6 @@ fn references(vm: &Value, name: &str) -> Result<bool, Refusal> {
 }
 
 fn vm_users(name: &str, users: &mut BTreeSet<String>) -> Result<(), Refusal> {
-    // VM metadata belongs to the pool. Do not follow links into shares.
     let failed = |e: std::io::Error| bad(format!("Cannot verify VM dependencies: {e}"));
     for pool in StateFiles::system().durable_checked()?.pools {
         if !valid_name(&pool.name) {
@@ -155,8 +154,7 @@ pub(super) fn bridge_rule(wanted: bool) -> Result<(), Refusal> {
 mod tests {
     #[test]
     fn stopped_vm_still_owns_its_bridge() {
-        let vm =
-            serde_json::json!({"networks":[{"mode":{"kind":"bridge","bridge":"enzimos-lan"}}]});
+        let vm = serde_json::json!({"networks":[{"mode":{"kind":"bridge","bridge":"enzimos-lan"}}]});
         assert!(super::references(&vm, "enzimos-lan").unwrap());
         assert!(!super::references(&vm, "bond0").unwrap());
     }

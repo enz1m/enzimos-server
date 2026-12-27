@@ -8,7 +8,6 @@
   }: {
     checked?: boolean;
     label: string;
-    /** `md` 40 x 22; `row` 42 x 24, the size enzUI uses inside preference rows. */
     size?: "md" | "row";
     disabled?: boolean;
     onchange?: (checked: boolean) => void;
@@ -25,7 +24,6 @@
 </button>
 
 <style>
-  /* enzUI's medium switch: 40 x 22 track, 18 px thumb, 2 px inset. */
   .switch {
     position: relative;
     flex: none;

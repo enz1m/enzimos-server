@@ -1,5 +1,4 @@
 <script lang="ts">
-  // An app's screenshot on the colour of its logo, or the large logo alone.
   import { iconUrl, screenshotUrl } from "../api/client";
   import AppTile from "./AppTile.svelte";
   import { logoColour } from "./colour";

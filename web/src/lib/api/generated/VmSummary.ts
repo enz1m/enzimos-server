@@ -4,15 +4,8 @@ import type { VmBackupHealth } from "./VmBackupHealth";
 import type { VmOs } from "./VmOs";
 import type { VmState } from "./VmState";
 
-/**
- * One VM in the list.
- */
 export type VmSummary = { name: string, description: string, os: VmOs, state: VmState, pool: string, vcpus: number, memoryBytes: number, diskBytes: number, autostart: VmAutostart, template: boolean, 
 /**
  * Addresses the guest agent or the NAT network's leases report.
  */
-addresses: Array<string>, 
-/**
- * Passthrough devices, by name, for the list's badges.
- */
-passthrough: Array<string>, cpuPercent?: number, memoryUsedBytes?: number, isoAttached?: boolean, installing?: boolean, backupHealth?: VmBackupHealth, };
+addresses: Array<string>, passthrough: Array<string>, cpuPercent?: number, memoryUsedBytes?: number, isoAttached?: boolean, installing?: boolean, backupHealth?: VmBackupHealth, };

@@ -77,7 +77,6 @@
   });
   const levelIn = (folder: SmartShare, user: string) => folder.people.find((p) => p.user === user)?.level ?? "none";
 
-  // Filter & master-detail selection
   let query = $state("");
   let filter = $state<UserFilter>("all");
   let selectedName = $state<string | null>(null);
@@ -205,7 +204,6 @@
         : t("user-remove-title", { name: mode.name }),
   );
 
-  // Per-share access update via privileged ChangeDialog
   let pendingShare = $state<{ share: Share; user: string; level: string } | null>(null);
   let shareSaveOpen = $state(false);
 
@@ -812,7 +810,6 @@
     display: inline-flex;
     flex-wrap: wrap;
     padding: 3px;
-    /* Half the height of one row, so that two rows keep the same corners. */
     border-radius: 17px;
     background: var(--enz-surface-alt);
     gap: 2px;

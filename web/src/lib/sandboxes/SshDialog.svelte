@@ -41,7 +41,6 @@
   }
   const add = () =>
     run(async () => {
-      // It can be kept although the sandbox didn't answer.
       await source.addKey(sandbox.id, key.trim()).finally(onchanged);
       await tell();
     });
@@ -50,7 +49,6 @@
       await navigator.clipboard.writeText(text);
       showToast("success", t("copied"));
     } catch {
-      // The text stays selectable.
     }
   }
 </script>

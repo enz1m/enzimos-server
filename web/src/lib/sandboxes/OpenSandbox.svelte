@@ -52,7 +52,6 @@
     return pollVisible(read, 5000);
   });
 
-  // Opened by a name that also works elsewhere.
   const away = !location.hostname.endsWith(".local");
   let ports = $state<SandboxPort[]>([]);
   const running = $derived(s.phase === "running");
@@ -117,7 +116,6 @@
       { name: t("sandbox-network"), value: `${bytes(last?.networkBytesPerSecond ?? 0)}/s`, detail: t("sandbox-network-total", { amount: bytes(loads?.networkBytes ?? 0) }), values: network, max: Math.max(1_000_000, ...network) },
     ];
   });
-  // The first lookup takes a moment, so a sandbox that just started says nothing.
   const offline = $derived(s.waitsForInternet && s.startedAt !== null && Date.now() / 1000 - s.startedAt > 60);
   const made = $derived(imageDay(s.image));
   const date = (at: number) => new Intl.DateTimeFormat(dateLocale(), { weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit" }).format(at * 1000);

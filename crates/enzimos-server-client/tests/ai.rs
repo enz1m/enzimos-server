@@ -1,5 +1,4 @@
-//! AI requests from a paired device through the server to a stand-in for the
-//! inference service.
+//! AI requests from a paired device through the server to a stand-in for the inference service.
 
 mod common;
 
@@ -10,14 +9,10 @@ use enzimos_server_client::{Error, Paired};
 use enzimos_server_protocol::DeviceFeature;
 use serde_json::{Value, json};
 
-/// Answers like the inference service: a model list and a streamed reply.
 fn inference(socket: &std::path::Path) -> tokio::task::JoinHandle<()> {
     let listener = tokio::net::UnixListener::bind(socket).unwrap();
     let app = Router::new()
-        .route(
-            "/v1/models",
-            get(|| async { axum::Json(json!({"object": "list", "data": [{"id": "qwen-32b"}]})) }),
-        )
+        .route("/v1/models", get(|| async { axum::Json(json!({"object": "list", "data": [{"id": "qwen-32b"}]})) }))
         .route(
             "/v1/chat/completions",
             post(|body: axum::body::Bytes| async move {
@@ -38,20 +33,12 @@ fn inference(socket: &std::path::Path) -> tokio::task::JoinHandle<()> {
 }
 
 async fn pair(server: &Server, features: &[DeviceFeature]) -> Paired {
-    let pairing = enzimos_server_client::start(
-        "localhost",
-        server.addr.port(),
-        "anna",
-        "correct horse battery",
-        None,
-        "laptop",
-    )
-    .await
-    .unwrap();
+    let pairing =
+        enzimos_server_client::start("localhost", server.addr.port(), "anna", "correct horse battery", None, "laptop")
+            .await
+            .unwrap();
     let (_, code) = server.pending_code().await;
-    enzimos_server_client::finish(pairing, &code, features)
-        .await
-        .unwrap()
+    enzimos_server_client::finish(pairing, &code, features).await.unwrap()
 }
 
 async fn chat(paired: &Paired) -> Result<String, Error> {
@@ -89,31 +76,17 @@ async fn completes_through_the_server_and_fails_without_falling_back() {
     let reply = chat(&device).await.unwrap();
     assert!(reply.contains("answer to two plus two"), "{reply}");
     assert!(reply.contains("[DONE]"));
-    let models: Value = device
-        .client()
-        .unwrap()
-        .json("GET", "/api/v1/device/ai/v1/models", None::<&()>)
-        .await
-        .unwrap();
+    let models: Value = device.client().unwrap().json("GET", "/api/v1/device/ai/v1/models", None::<&()>).await.unwrap();
     assert_eq!(models["data"][0]["id"], "qwen-32b");
 
-    // Administrators see a count, never the prompts.
     let list = server.devices().await;
     assert_eq!(list.devices[0].ai_requests_today, 1);
 
-    // A device paired without AI is refused.
     let other = pair(&server, &[DeviceFeature::Files]).await;
-    assert!(matches!(
-        chat(&other).await,
-        Err(Error::Refused { status: 403, .. })
-    ));
+    assert!(matches!(chat(&other).await, Err(Error::Refused { status: 403, .. })));
 
-    // When the service stops, the answer is an error, not another provider.
     service.abort();
     let _ = std::fs::remove_file(&socket);
     let failed = chat(&device).await;
-    assert!(
-        matches!(&failed, Err(Error::Refused { status: 503, code }) if code == "ai-unavailable"),
-        "{failed:?}"
-    );
+    assert!(matches!(&failed, Err(Error::Refused { status: 503, code }) if code == "ai-unavailable"), "{failed:?}");
 }

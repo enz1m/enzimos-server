@@ -1,19 +1,5 @@
-//! `enzimos-server-installer`: installs enzimOS Server from its installer
-//! medium onto one boot disk.
-//!
-//! It asks for the boot disk, the host name and the network, and nothing
-//! else; the first administrator is created later on the dashboard with the
-//! setup code the console shows. Every other disk is listed with what it
-//! holds and left untouched: the installer reads their labels and never opens
-//! them for writing. A disk that holds data is erased only after the end of
-//! its serial number is typed. Packages come from the signed repository on
-//! the medium.
-//!
-//! Started in a terminal it is the text installer. `--boot` is how the medium
-//! starts it: on the server's own screen, or from another computer, as the
-//! boot menu says, or only to check the computer, which opens no disk.
-//! `--answers FILE` (or the QEMU firmware file
-//! `opt/enzimos/server-answers`) installs without questions, for tests.
+//! `enzimos-server-installer`: installs enzimOS Server from its installer medium onto one boot
+//! disk.
 
 mod check;
 #[cfg(feature = "demo")]

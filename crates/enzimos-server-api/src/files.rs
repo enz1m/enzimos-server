@@ -1,7 +1,6 @@
-//! The file browser: the shares the signed-in account may open, and their
-//! files. The root service checks every request against the account's share
-//! access and opens the files; downloads and uploads stream through the
-//! descriptor it hands over, with ranges for video.
+//! The file browser: the shares the signed-in account may open, and their files. The root service
+//! checks every request against the account's share access and opens the files; downloads and
+//! uploads stream through the descriptor it hands over, with ranges for video.
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -82,10 +81,8 @@ struct Where {
     #[serde(default)]
     snapshot: Option<String>,
     cursor: Option<String>,
-    /// Downloads: show it in the browser instead of saving it.
     #[serde(default)]
     inline: bool,
-    /// Uploads: the new file's name.
     #[serde(default)]
     name: Option<String>,
 }
@@ -142,9 +139,8 @@ async fn change(
     ))
 }
 
-/// Types a browser may show from the dashboard's own origin: pictures,
-/// video, sound and plain text. Anything that can run script (HTML, SVG,
-/// PDF) is only ever downloaded.
+/// Types a browser may show from the dashboard's own origin: pictures, video, sound and plain
+/// text. Anything that can run script (HTML, SVG, PDF) is only ever downloaded.
 fn preview_type(name: &str) -> Option<&'static str> {
     let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
     Some(match ext.as_str() {
@@ -276,7 +272,6 @@ async fn download(
             &name,
         ),
     );
-    // Whatever the file holds, it runs nothing in the dashboard's origin.
     h.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static("default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; sandbox"),
@@ -292,9 +287,8 @@ async fn download(
     Ok(response)
 }
 
-/// `POST /files/{share}/upload?path=FOLDER&name=NAME` with the file as the
-/// body. It is written under a hidden name and named when complete; a name
-/// already taken gets a number.
+/// `POST /files/{share}/upload?path=FOLDER&name=NAME` with the file as the body. It is written
+/// under a hidden name and named when complete; a name already taken gets a number.
 async fn upload(
     State(state): State<AppState>,
     me: SignedIn,
@@ -305,8 +299,7 @@ async fn upload(
     let name = at
         .name
         .ok_or_else(|| Error::bad_request("request-invalid", "name"))?;
-    // Checked before any bytes arrive, so a bad name can't leave a hidden
-    // upload behind.
+    // Checked before any bytes arrive, so a bad name can't leave a hidden upload behind.
     if name.is_empty()
         || name.len() > 255
         || name == "."
@@ -388,15 +381,9 @@ mod tests {
 
     #[tokio::test]
     async fn final_write_failure_stops_upload_before_commit() {
-        let file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .open("/dev/full")
-            .await
-            .unwrap();
+        let file = tokio::fs::OpenOptions::new().write(true).open("/dev/full").await.unwrap();
         let mut file = lent::Lent::new(file, &Value::Null);
-        let error = write_upload(&mut file, Body::from("last chunk"))
-            .await
-            .unwrap_err();
+        let error = write_upload(&mut file, Body::from("last chunk")).await.unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
     }
 
@@ -405,14 +392,7 @@ mod tests {
         assert_eq!(preview_type("Beach.JPG"), Some("image/jpeg"));
         assert_eq!(preview_type("film.mp4"), Some("video/mp4"));
         assert_eq!(preview_type("notes.txt"), Some("text/plain; charset=utf-8"));
-        for active in [
-            "page.html",
-            "logo.svg",
-            "doc.pdf",
-            "x.htm",
-            "x.xhtml",
-            "noext",
-        ] {
+        for active in ["page.html", "logo.svg", "doc.pdf", "x.htm", "x.xhtml", "noext"] {
             assert_eq!(preview_type(active), None, "{active}");
         }
     }

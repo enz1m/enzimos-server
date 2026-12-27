@@ -2,8 +2,7 @@
 import type { AgentLevel } from "./AgentLevel";
 
 /**
- * What an agent may do. The two parts are independent: neither includes
- * anything of the other.
+ * What an agent may do. The two parts are independent: neither includes anything of the other.
  */
 export type AgentAccess = { level: AgentLevel, 
 /**

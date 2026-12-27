@@ -39,7 +39,6 @@
           const res = await untrack(() => load(currentName, currentRange));
           if (!stopped) samples = (res.samples ?? []).slice(-120);
         } catch {
-          // Keep the last figures; the next tick tries again.
         }
       }
     }

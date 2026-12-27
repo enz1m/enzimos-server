@@ -2,14 +2,7 @@
 import type { PeerState } from "./PeerState";
 import type { PeerSummary } from "./PeerSummary";
 
-/**
- * A linked server.
- */
-export type Peer = { id: string, name: string, 
-/**
- * Where this server reaches it.
- */
-host: string, port: number, 
+export type Peer = { id: string, name: string, host: string, port: number, 
 /**
  * Unix seconds.
  */

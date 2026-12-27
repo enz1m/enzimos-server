@@ -3,8 +3,4 @@
 /**
  * `GET /api/v1/ai`: the server's AI as paired computers and apps see it.
  */
-export type AiStatus = { 
-/**
- * The inference service answers.
- */
-available: boolean, models: Array<string>, };
+export type AiStatus = { available: boolean, models: Array<string>, };

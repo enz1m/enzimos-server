@@ -1,13 +1,4 @@
-//! Read-only imports of a Proxmox host's LVM volume group: its root volume
-//! (with ISO images and backups under /var/lib/vz) and the thin volumes of
-//! its containers and VMs.
-//!
-//! The volume group is activated and every volume is made read-only at the
-//! block layer before anything opens it, so nothing can write to the
-//! volumes and the thin pool has nothing to record. A volume holding a file
-//! system is mounted read-only without journal replay; a VM disk with a
-//! partition table goes through a read-only loop device and each partition's
-//! file system is mounted the same way.
+//! Read-only imports of Proxmox LVM volume groups (volumes set read-only at block layer before opening; VM disks via read-only loop).
 
 use std::collections::BTreeSet;
 
@@ -95,11 +86,7 @@ pub fn candidates(
         .collect()
 }
 
-/// Activates a volume group and makes every volume read-only at the block
-/// layer before anything opens it. A thin pool can't be activated read-only
-/// (its metadata device must be writable), but with no writes to its volumes
-/// it writes nothing. `thin_check` runs without clearing a pool's
-/// needs-check flag, which would be a write.
+/// Activates `vg` and sets every volume read-only at the block layer (thin pool metadata must stay writable; `thin_check` never clears needs-check).
 pub fn activate_read_only(vg: &str) -> Result<(), Refusal> {
     // Already active (by hand, or by an LVM without this system's masked
     // auto-activation rule): start over.
@@ -137,9 +124,6 @@ pub struct Volume {
     pub path: String,
 }
 
-/// Parses `lvs --noheadings --separator : -o lv_name,lv_path,segtype,lv_attr`:
-/// thin and linear volumes, without the thin pool, its internal volumes, swap
-/// or snapshots.
 pub fn parse_lvs(output: &str) -> Vec<Volume> {
     output
         .lines()

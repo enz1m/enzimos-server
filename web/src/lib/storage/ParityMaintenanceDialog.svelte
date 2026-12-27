@@ -32,7 +32,7 @@
   let copied = $state(false);
   let reqSeq = 0;
 
-  // Reset state (including busy) whenever dialog closes or target parity set changes (Design #4).
+  // Reset state (including busy) whenever dialog closes or target parity set changes.
   $effect(() => {
     const target = paritySet?.homeId ?? "";
     const isOpen = open;

@@ -200,14 +200,8 @@ mod tests {
     #[test]
     fn wire_names_and_scope() {
         assert_eq!(json!(SmartPreset::SuperSafe), "superSafe");
-        assert_eq!(
-            json!(SmartOperation::SmartPoolAdjudicate),
-            "smart-pool-adjudicate"
-        );
-        assert_eq!(
-            json!(SmartQuery::SmartPoolFailurePreview),
-            "smart-pool-failure-preview"
-        );
+        assert_eq!(json!(SmartOperation::SmartPoolAdjudicate), "smart-pool-adjudicate");
+        assert_eq!(json!(SmartQuery::SmartPoolFailurePreview), "smart-pool-failure-preview");
         assert!(serde_json::from_value::<SmartPreset>(json!("spaceSaver")).is_err());
         assert!(serde_json::from_value::<SmartGrant>(json!({"nameAtGrant":"anna"})).is_err());
     }

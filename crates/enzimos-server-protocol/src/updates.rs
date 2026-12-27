@@ -14,7 +14,6 @@ macro_rules! api_type {
 }
 
 api_type! {
-/// A release on the update channel.
 pub struct Release {
     pub channel: String,
     #[ts(type = "number")]
@@ -25,7 +24,6 @@ pub struct Release {
 }
 
 api_type! {
-/// One package an update installs or changes.
 pub struct PackageChange {
     pub name: String,
     #[ts(optional)]
@@ -76,10 +74,8 @@ pub struct RestorePoint {
 pub enum UpdateOutcomeKind {
     Updated,
     RolledBack,
-    /// The update was cut off; the server returned to the restore point.
     Interrupted,
-    /// The updated system did not start; the server returned to the restore
-    /// point.
+    /// The updated system did not start; the server returned to the restore point.
     FailedToStart,
 }
 
@@ -107,7 +103,6 @@ pub struct UpdateSchedule {
 }
 
 api_type! {
-/// Where updates come from.
 pub struct UpdateSource {
     pub url: String,
     /// Set by an administrator instead of the default channel.
@@ -128,9 +123,7 @@ pub struct UpdateStatus {
     /// False on servers installed before updates were possible (alpha-1 on
     /// ext4): they are reinstalled instead.
     pub supported: bool,
-    /// A check is running now.
     pub checking: bool,
-    /// The running kernel release.
     #[serde(default)]
     pub kernel: String,
     #[ts(optional)]

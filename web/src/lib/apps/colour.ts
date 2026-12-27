@@ -1,4 +1,3 @@
-/** The frame of an app whose logo has no colour of its own. */
 const NEUTRAL = "hsl(217 30% 38%)";
 
 /**
@@ -45,7 +44,6 @@ function hue(r: number, g: number, b: number) {
 const SIZE = 48;
 const known = new Map<string, Promise<string>>();
 
-/** The frame colour for the logo at `url`. */
 export function logoColour(url: string): Promise<string> {
   let colour = known.get(url);
   if (!colour) known.set(url, (colour = read(url).catch(() => NEUTRAL)));

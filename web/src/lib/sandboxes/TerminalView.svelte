@@ -101,7 +101,6 @@
   .view { position: absolute; inset: 0; padding: 12px; background: #111114; }
   .hidden { visibility: hidden; }
   .host { width: 100%; height: 100%; font-family: var(--enz-font-mono), ui-monospace, monospace; }
-  /* xterm draws its own scrollbar in front of this one, which can show at the edge. */
   .host :global(.xterm-viewport) { overflow: hidden; }
   .over { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; text-align: center; color: #c8c8cc; background: rgb(17 17 20 / 0.85); }
   .over p { margin: 0; max-width: 44ch; }

@@ -17,7 +17,6 @@ const NO_FILE: &str =
     "A disk of this VM is missing or damaged in this backup. Choose an earlier night.";
 const NOT_BUILT: &str = "The VM could not be set up on this server.";
 const NO_KVM: &str = "This server can't run VMs.";
-/// What stays free on the pool: a full one stops everything else on it.
 const SPARE: u64 = 1 << 30;
 const NVRAM_LIMIT: u64 = 64 << 20;
 
@@ -165,7 +164,6 @@ fn empty(job: &Job, r: &Request, dir: &Path) -> Result<HashMap<String, u64>> {
     }
 }
 
-/// The files of the VM in the copy, with their sizes.
 fn files(job: &Job, r: &Request, dir: &Path) -> Result<HashMap<String, u64>> {
     let mut found = HashMap::new();
     let mut list = repository(&r.plan, dir)?;
@@ -210,7 +208,6 @@ pub(super) fn stage_name(run: &str, id: &str) -> String {
     format!("Stage-{}", name.trim_start_matches(bring::STAGE))
 }
 
-/// Removes what an unfinished job left, and returns whether nothing is left.
 pub(super) fn forget(kind: PoolKind, pool: &str, run: &str, id: &str) -> bool {
     let stage = stage_name(run, id);
     guard::discard(kind, pool, &stage);
@@ -269,7 +266,6 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
         taken.push(mac.clone());
         mac
     });
-    // It stays off until somebody starts it.
     let autostart = std::mem::take(&mut config.autostart.enabled);
     let physical = |d: &VmDisk| matches!(d.source, VmDiskSource::Physical { .. });
     let without = saved.disks.iter().any(physical)

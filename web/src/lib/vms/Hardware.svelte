@@ -44,13 +44,11 @@
   let flags = $state<Record<string, boolean>>({ balloon: false, hugepages: false, tpm: false, readOnly: true, accel3d: false, vulkan: false, mdevDisplay: true });
   let pinning = $state<number[]>([]);
   let pci = $state<string[]>([]);
-  // Confirmed that the server's own screen goes dark while the VM runs.
   let consoleOk = $state(false);
   const takesScreen = $derived(pci.some((a) => !!host.pci.find((d) => d.address === a && d.kind === "gpu" && d.hostUse?.includes("screen"))));
   let roms = $state<Record<string, string>>({});
   let usb = $state<string[]>([]);
 
-  // Live USB hot-plug dialog state (when VM is running).
   let liveUsbOpen = $state(false);
   let reviewUsb = $state(false);
   let pendingUsb = $state<UsbDevice>();

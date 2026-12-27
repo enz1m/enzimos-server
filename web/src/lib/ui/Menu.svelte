@@ -3,7 +3,6 @@
 </script>
 
 <script lang="ts">
-  // The "…" button for actions that are used less often.
   import { t } from "../i18n";
   import Icon from "./Icon.svelte";
 
@@ -16,7 +15,6 @@
   let atStart = $state(false);
 
   function toggle() {
-    // Opens towards the side with room.
     atStart = (button?.getBoundingClientRect().right ?? 0) < 260;
     open = !open;
   }

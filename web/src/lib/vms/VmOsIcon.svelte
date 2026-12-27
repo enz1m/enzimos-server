@@ -1,5 +1,4 @@
 <script lang="ts">
-  // Colored OS squircle for a VM, inferred from VmOs + name/description.
   import type { VmOs } from "../api/generated/VmOs";
   import { Icon } from "../ui";
   import { osVisual } from "./vmHelpers";

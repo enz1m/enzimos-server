@@ -22,20 +22,15 @@ async fn link(from: &Server, to: &Server) -> Peer {
         .admin(
             "POST",
             "/api/v1/peers/join",
-            Some(json!({"address": address(to), "caFingerprint":fingerprint(to), "name": "anna", "password": PASSWORD})),
+            Some(
+                json!({"address": address(to), "caFingerprint":fingerprint(to), "name": "anna", "password": PASSWORD}),
+            ),
         )
         .await;
     let (_, code) = to.pending_code().await;
     let join = started["joinId"].as_str().unwrap();
-    serde_json::from_value(
-        from.admin(
-            "POST",
-            &format!("/api/v1/peers/join/{join}"),
-            Some(json!({"code": code})),
-        )
-        .await,
-    )
-    .unwrap()
+    serde_json::from_value(from.admin("POST", &format!("/api/v1/peers/join/{join}"), Some(json!({"code": code}))).await)
+        .unwrap()
 }
 
 async fn peers(server: &Server) -> PeerList {
@@ -43,35 +38,39 @@ async fn peers(server: &Server) -> PeerList {
 }
 
 #[tokio::test]
-async fn wrong_pin_never_starts_credential_exchange() {
+async fn incorrect_pins_and_codes_leave_no_peer_or_pending_credentials() {
     let source = Server::start_named("source").await;
     let target = Server::start_named("target").await;
-    let (status,_) = source.admin_raw("POST","/api/v1/peers/join",Some(json!({
-        "address":address(&target),"caFingerprint":fingerprint(&source),"name":"anna","password":PASSWORD
-    }))).await;
+    let (status, _) = source
+        .admin_raw(
+            "POST",
+            "/api/v1/peers/join",
+            Some(json!({
+                "address":address(&target),"caFingerprint":fingerprint(&source),"name":"anna","password":PASSWORD
+            })),
+        )
+        .await;
     assert_ne!(status, 200);
     assert_ne!(status, 201);
     assert!(target.devices().await.pending.is_empty());
     assert!(peers(&source).await.peers.is_empty());
+    a_wrong_code_links_nothing().await;
 }
 
 #[tokio::test]
 async fn two_servers_link_see_each_other_and_unlink() {
-    let tower = Server::start_named("tower").await;
+    let demo1 = Server::start_named("demo1").await;
     let backup = Server::start_named("backup-box").await;
 
-    let peer = link(&backup, &tower).await;
-    assert_eq!(peer.name, "tower");
+    let peer = link(&backup, &demo1).await;
+    assert_eq!(peer.name, "demo1");
     assert_eq!(peer.state, PeerState::Online);
-    assert_eq!(peer.summary.as_ref().unwrap().name, "tower");
+    assert_eq!(peer.summary.as_ref().unwrap().name, "demo1");
     assert_eq!(peer.linked_by, "anna");
 
     // Each server sees the other; neither lists it as a device, and the code
     // made for the link back was never shown.
-    for (server, this, other) in [
-        (&tower, "tower", "backup-box"),
-        (&backup, "backup-box", "tower"),
-    ] {
+    for (server, this, other) in [(&demo1, "demo1", "backup-box"), (&backup, "backup-box", "demo1")] {
         let list = peers(server).await;
         assert_eq!(list.this.name, this);
         assert_eq!(list.peers.len(), 1, "{this}");
@@ -83,42 +82,33 @@ async fn two_servers_link_see_each_other_and_unlink() {
         assert!(devices.pending.is_empty(), "{this}: {:?}", devices.pending);
     }
 
-    // A second link to the same server is refused.
     let (status, body) = backup
         .admin_raw(
             "POST",
             "/api/v1/peers/join",
-            Some(json!({"address": address(&tower), "caFingerprint":fingerprint(&tower), "name": "anna", "password": PASSWORD})),
+            Some(json!({"address": address(&demo1), "caFingerprint":fingerprint(&demo1), "name": "anna", "password": PASSWORD})),
         )
         .await;
     assert_eq!(status, 409, "{}", String::from_utf8_lossy(&body));
 
-    // Unlinking on one side ends it on both.
-    let id = peers(&tower).await.peers[0].id.clone();
-    tower
-        .admin("DELETE", &format!("/api/v1/peers/{id}"), None)
-        .await;
-    assert!(peers(&tower).await.peers.is_empty());
+    let id = peers(&demo1).await.peers[0].id.clone();
+    demo1.admin("DELETE", &format!("/api/v1/peers/{id}"), None).await;
+    assert!(peers(&demo1).await.peers.is_empty());
     assert!(peers(&backup).await.peers.is_empty());
 }
 
-#[tokio::test]
 async fn a_wrong_code_links_nothing() {
-    let tower = Server::start_named("tower").await;
+    let demo1 = Server::start_named("demo1").await;
     let other = Server::start_named("nas").await;
     let started = other
         .admin(
             "POST",
             "/api/v1/peers/join",
-            Some(json!({"address": address(&tower), "caFingerprint":fingerprint(&tower), "name": "anna", "password": PASSWORD})),
+            Some(json!({"address": address(&demo1), "caFingerprint":fingerprint(&demo1), "name": "anna", "password": PASSWORD})),
         )
         .await;
-    let (_, code) = tower.pending_code().await;
-    let wrong = if code.starts_with('0') {
-        "111111"
-    } else {
-        "000000"
-    };
+    let (_, code) = demo1.pending_code().await;
+    let wrong = if code.starts_with('0') { "111111" } else { "000000" };
     let (status, _) = other
         .admin_raw(
             "POST",
@@ -127,92 +117,42 @@ async fn a_wrong_code_links_nothing() {
         )
         .await;
     assert_eq!(status, 403);
-    assert!(peers(&tower).await.peers.is_empty());
+    assert!(peers(&demo1).await.peers.is_empty());
     assert!(peers(&other).await.peers.is_empty());
-    assert!(tower.devices().await.devices.is_empty());
+    assert!(demo1.devices().await.devices.is_empty());
 }
 
 #[tokio::test]
 async fn a_desktop_cannot_pair_as_a_server() {
-    let tower = Server::start_named("tower").await;
-    let port = tower.addr.port();
-    // A desktop's pairing asks for the peer feature: refused at the end.
-    let pairing = enzimos_server_client::start("localhost", port, "anna", PASSWORD, None, "laptop")
-        .await
-        .unwrap();
-    let (_, code) = tower.pending_code().await;
+    let demo1 = Server::start_named("demo1").await;
+    let port = demo1.addr.port();
+    let pairing = enzimos_server_client::start("localhost", port, "anna", PASSWORD, None, "laptop").await.unwrap();
+    let (_, code) = demo1.pending_code().await;
     let refused = enzimos_server_client::finish(pairing, &code, &[DeviceFeature::Peer]).await;
-    assert!(
-        matches!(
-            refused,
-            Err(enzimos_server_client::Error::Refused { status: 403, .. })
-        ),
-        "{refused:?}"
-    );
-    // A server link that asks for desktop features is refused too.
-    let pairing = enzimos_server_client::start_with(
-        "localhost",
-        port,
-        "anna",
-        PASSWORD,
-        None,
-        "nas",
-        Some(&fingerprint(&tower)),
-    )
-    .await
-    .unwrap();
-    let (_, code) = tower.pending_code().await;
+    assert!(matches!(refused, Err(enzimos_server_client::Error::Refused { status: 403, .. })), "{refused:?}");
+    let pairing =
+        enzimos_server_client::start_with("localhost", port, "anna", PASSWORD, None, "nas", Some(&fingerprint(&demo1)))
+            .await
+            .unwrap();
+    let (_, code) = demo1.pending_code().await;
     let refused = enzimos_server_client::finish(pairing, &code, &[DeviceFeature::Backups]).await;
-    assert!(
-        matches!(
-            refused,
-            Err(enzimos_server_client::Error::Refused { status: 403, .. })
-        ),
-        "{refused:?}"
-    );
-    // A paired desktop cannot read a server's summary or ask it to link back.
-    let pairing = enzimos_server_client::start("localhost", port, "anna", PASSWORD, None, "laptop")
-        .await
-        .unwrap();
-    let (_, code) = tower.pending_code().await;
-    let desktop = enzimos_server_client::finish(pairing, &code, &[DeviceFeature::Backups])
-        .await
-        .unwrap();
+    assert!(matches!(refused, Err(enzimos_server_client::Error::Refused { status: 403, .. })), "{refused:?}");
+    let pairing = enzimos_server_client::start("localhost", port, "anna", PASSWORD, None, "laptop").await.unwrap();
+    let (_, code) = demo1.pending_code().await;
+    let desktop = enzimos_server_client::finish(pairing, &code, &[DeviceFeature::Backups]).await.unwrap();
     let client = desktop.client().unwrap();
-    let summary = client
-        .json::<serde_json::Value>("GET", "/api/v1/peer/summary", None::<&()>)
-        .await;
-    assert!(
-        matches!(
-            summary,
-            Err(enzimos_server_client::Error::Refused { status: 403, .. })
-        ),
-        "{summary:?}"
-    );
-    let offers = client
-        .json::<serde_json::Value>(
-            "POST",
-            "/api/v1/peer/replication",
-            Some(&json!({"action":"offers"})),
-        )
-        .await;
-    assert!(matches!(
-        offers,
-        Err(enzimos_server_client::Error::Refused { status: 403, .. })
-    ));
+    let summary = client.json::<serde_json::Value>("GET", "/api/v1/peer/summary", None::<&()>).await;
+    assert!(matches!(summary, Err(enzimos_server_client::Error::Refused { status: 403, .. })), "{summary:?}");
+    let offers =
+        client.json::<serde_json::Value>("POST", "/api/v1/peer/replication", Some(&json!({"action":"offers"}))).await;
+    assert!(matches!(offers, Err(enzimos_server_client::Error::Refused { status: 403, .. })));
     let back = client
         .json::<serde_json::Value>(
             "POST",
             "/api/v1/peer/link-back",
-            Some(&json!({"host": "localhost", "port": port, "pairingId": "x", "caFingerprint":fingerprint(&tower), "code": "123456"})),
+            Some(&json!({"host": "localhost", "port": port, "pairingId": "x", "caFingerprint":fingerprint(&demo1), "code": "123456"})),
         )
         .await;
-    assert!(
-        matches!(
-            back,
-            Err(enzimos_server_client::Error::Refused { status: 403, .. })
-        ),
-        "{back:?}"
-    );
-    assert!(peers(&tower).await.peers.is_empty());
+    assert!(matches!(back, Err(enzimos_server_client::Error::Refused { status: 403, .. })), "{back:?}");
+    assert!(peers(&demo1).await.peers.is_empty());
 }

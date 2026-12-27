@@ -37,12 +37,8 @@ mod tests {
 
     #[test]
     fn a_computer_knows_both_machines_before_it_connects() {
-        let door = SandboxDoor {
-            port: 2222,
-            account: "door".into(),
-            host_key: "ssh-ed25519 AAAA".into(),
-            closed: false,
-        };
+        let door =
+            SandboxDoor { port: 2222, account: "door".into(), host_key: "ssh-ed25519 AAAA".into(), closed: false };
         let sandbox = serde_json::json!({
             "id": "aaaaaaaa", "name": "site", "phase": "running", "owner": null, "agent": null,
             "cpus": 1, "memoryMib": 512, "diskGib": 5, "reach": "internet", "image": "",
@@ -51,16 +47,13 @@ mod tests {
             "hostKey": "ssh-ed25519 BBBB", "keys": [],
         });
         let sandbox = serde_json::from_value(sandbox).unwrap();
-        let told = instructions("tower.local", &door, &sandbox, Some("~/.ssh/site"));
+        let told = instructions("demo1.local", &door, &sandbox, Some("~/.ssh/site"));
         assert_eq!(
             told.config,
             "Host site\n  User ubuntu\n  HostKeyAlias sandbox-aaaaaaaa\n  ForwardAgent no\n  \
              IdentityFile ~/.ssh/site\n  IdentitiesOnly yes\n  ProxyCommand ssh -T -i ~/.ssh/site \
-             -o IdentitiesOnly=yes -p 2222 door@tower.local aaaaaaaa\n"
+             -o IdentitiesOnly=yes -p 2222 door@demo1.local aaaaaaaa\n"
         );
-        assert_eq!(
-            told.known_hosts,
-            "[tower.local]:2222 ssh-ed25519 AAAA\nsandbox-aaaaaaaa ssh-ed25519 BBBB\n"
-        );
+        assert_eq!(told.known_hosts, "[demo1.local]:2222 ssh-ed25519 AAAA\nsandbox-aaaaaaaa ssh-ed25519 BBBB\n");
     }
 }

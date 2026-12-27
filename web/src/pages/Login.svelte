@@ -10,11 +10,9 @@
   let { server, onsignedin, pendingToken = "", choosingToken = "", forgot = false }: {
     server: string;
     onsignedin: (session: Session) => void;
-    /** Starts at the code step; for the demo page. */
     pendingToken?: string;
     /** Starts at choosing an own password; for the demo page. */
     choosingToken?: string;
-    /** Starts with the help open; for the demo page. */
     forgot?: boolean;
   } = $props();
   let name = $state("");

@@ -134,7 +134,6 @@ test("draftFromShare, isShareDirty, and buildShareRequest validate edits cleanly
   assert.equal(req.params.previousVersions, false);
   assert.deepEqual(req.params.nfs, { clients: ["192.168.1.0/24"], readOnly: true });
 
-  // Invalid NFS CIDR returns null
   draft.nfsClients = "0.0.0.0/0";
   assert.equal(buildShareRequest(draft, share), null);
 });

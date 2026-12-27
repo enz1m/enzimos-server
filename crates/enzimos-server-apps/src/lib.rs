@@ -1,11 +1,4 @@
 //! App templates for enzimOS Server.
-//!
-//! An app in the catalogue is one `app.toml`: who it is, what it may use
-//! (storage, devices, network, privileges) and its services. The server never
-//! runs a compose file from the catalogue. It renders one from the template
-//! and the administrator's choices ([`render`]), and both the template
-//! ([`policy::check`]) and the rendered result ([`policy::check_rendered`])
-//! must pass the policy before anything runs.
 
 pub mod catalogue;
 pub mod custom;

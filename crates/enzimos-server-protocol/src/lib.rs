@@ -1,8 +1,4 @@
 //! Request and response types of the enzimOS Server HTTP API.
-//!
-//! The web UI's TypeScript types are generated from these definitions by
-//! `cargo test` (ts-rs), so the two cannot drift. CI fails when the committed
-//! bindings under `web/src/lib/api/generated/` differ from a fresh export.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -13,7 +9,6 @@ pub const API_PREFIX: &str = "/api/v1";
 /// The request header that carries the session's CSRF token on every change.
 pub const CSRF_HEADER: &str = "x-csrf-token";
 
-/// Percent in use from which a pool counts as almost full.
 pub const POOL_ALMOST_FULL: u8 = 95;
 
 macro_rules! api_type {
@@ -30,24 +25,20 @@ api_type! {
 pub struct Health {
     /// Always `"ok"` when the service answers.
     pub status: String,
-    /// The server's version string.
     pub version: String,
     /// True until the first administrator has been created.
     pub setup_required: bool,
     /// True while a server without an administrator has no setup code yet. It
     /// comes once the server has looked at its disks.
     pub starting: bool,
-    /// The server's host name, shown before anyone signs in.
     pub hostname: String,
 }
 }
 
 api_type! {
-/// The body of every error response.
 pub struct ApiError {
     /// A stable machine-readable code, such as `not-found`.
     pub code: String,
-    /// A short English description for logs; the UI shows its own text per code.
     pub message: String,
     /// Seconds to wait before retrying, for `too-many-attempts`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -56,14 +47,11 @@ pub struct ApiError {
 }
 }
 
-/// What a server account may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub enum Role {
-    /// Manages the server.
     Admin,
-    /// Uses shares, apps and devices granted to them.
     Member,
 }
 
@@ -76,8 +64,7 @@ pub struct Account {
     pub role: Role,
     /// Whether sign-in asks for an authenticator code.
     pub totp_enabled: bool,
-    /// Whether the account has a share password; without one it has no
-    /// SMB access.
+    /// Whether the account has a share password; without one it has no SMB access.
     pub share_password: bool,
     pub uid128: String,
 }
@@ -102,8 +89,7 @@ pub struct SetupRequest {
     pub setup_token: String,
     pub name: String,
     pub password: String,
-    /// The server's time zone, usually the browser's. Left as it is when
-    /// absent.
+    /// The server's time zone, usually the browser's. Left as it is when absent.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_zone: Option<String>,
@@ -123,7 +109,6 @@ pub struct LoginRequest {
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum LoginResponse {
-    /// Signed in; the session cookie is set.
     #[serde(rename_all = "camelCase")]
     SignedIn { session: Session },
     /// The password was right; send a code to `/api/v1/auth/login/totp`
@@ -163,8 +148,7 @@ pub struct WayBackSwitch {
 }
 
 api_type! {
-/// `POST /api/v1/accounts/{name}/two-step-off`, with the administrator's own
-/// password.
+/// `POST /api/v1/accounts/{name}/two-step-off`, with the administrator's own password.
 pub struct TwoStepOff {
     pub password: String,
 }
@@ -186,7 +170,6 @@ pub struct TotpSetup {
     pub secret: String,
     /// `otpauth://` URI for a QR code.
     pub uri: String,
-    /// The URI as a QR code: an SVG with black modules on white.
     pub qr_svg: String,
 }
 }
@@ -214,9 +197,8 @@ pub struct PasswordChangeRequest {
 }
 
 api_type! {
-/// `GET /api/v1/tls`: the server's certificate authority, readable without
-/// signing in. Devices compare the fingerprint with the one the server's
-/// console shows before trusting it.
+/// `GET /api/v1/tls`: the server's certificate authority, readable without signing in. Devices
+/// compare the fingerprint with the one the server's console shows before trusting it.
 pub struct TlsInfo {
     /// SHA-256 of the CA certificate (DER), lowercase hex.
     pub ca_fingerprint: String,
@@ -293,14 +275,11 @@ pub struct InterfaceStats {
 }
 }
 
-/// A disk's health as the dashboard summarises it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub enum DiskHealth {
-    /// SMART passes and no warning counters are set.
     Good,
-    /// Still working, but a counter says the disk is wearing out.
     Attention,
     /// SMART reports the disk is failing.
     Failing,
@@ -319,7 +298,6 @@ pub struct Disk {
     pub serial: String,
     #[ts(type = "number")]
     pub size_bytes: u64,
-    /// Spinning disk rather than flash.
     pub rotational: bool,
     /// `sata`, `nvme`, `usb`, `virtio`, ...
     pub transport: String,
@@ -352,9 +330,8 @@ pub enum NotificationLevel {
 }
 
 api_type! {
-/// A message for the dashboard and for paired desktops. Sent as the
-/// `notification` event of `GET /api/v1/events` and listed by
-/// `GET /api/v1/notifications`.
+/// A message for the dashboard and for paired desktops. Sent as the `notification` event of `GET
+/// /api/v1/events` and listed by `GET /api/v1/notifications`.
 pub struct Notification {
     #[ts(type = "number")]
     pub id: i64,

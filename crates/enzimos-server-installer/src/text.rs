@@ -15,7 +15,6 @@ use crate::web::Web;
 const CONSOLE_LANGUAGES: [&str; 3] = ["en", "id", "ru"];
 const STEPS: usize = 5;
 
-/// What a person answered on a page.
 enum Answer<T> {
     Next(T),
     Back,
@@ -213,7 +212,6 @@ impl TextInstaller {
         self.phase_now() != self.phase
     }
 
-    /// Runs until the computer restarts or switches off.
     pub fn run(&mut self) {
         let mut page = 0_usize;
         self.session.look();
@@ -250,7 +248,6 @@ impl TextInstaller {
         }
     }
 
-    /// Where to open the installer on another computer, and with which code.
     fn sign(&mut self) {
         self.step = 0;
         let Some(web) = self.web.clone() else {

@@ -1,16 +1,8 @@
-//! Configuration backups: the server's settings in one file, encrypted with
-//! a passphrase the owner chooses, to set up a new system disk the way the
-//! old one was. The file holds accounts (password hashes, two-step secrets
-//! and share passwords), notification services with their secrets, and the
-//! root service's part: pools, shares, schedules, the UPS and installed
-//! apps. Files on the pools are not in it; they stay on the pools.
-//!
-//! Paired devices and linked servers are left out: their certificates were
-//! made for the old system, so they pair again.
-//!
-//! The format: `ENZSCFG1`, a 16-byte salt, a 24-byte nonce, then the JSON
-//! sealed with XChaCha20-Poly1305 under an Argon2id key of the passphrase
-//! (64 MiB, 3 passes). The header is authenticated too.
+//! Configuration backups: the server's settings in one file, encrypted with a passphrase the
+//! owner chooses, to set up a new system disk the way the old one was. The file holds accounts
+//! (password hashes, two-step secrets and share passwords), notification services with their
+//! secrets, and the root service's part: pools, shares, schedules, the UPS and installed apps.
+//! Files on the pools are not in it; they stay on the pools.
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use axum::extract::State;
@@ -38,7 +30,6 @@ const FORMAT: &str = "enzimos-server-config";
 /// Every version from 1 on must stay readable for good: a backup can be the
 /// only copy of the settings.
 const VERSION: u64 = 1;
-/// Uploads are small: settings, not files.
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MIN_PASSPHRASE: usize = 12;
 
@@ -57,8 +48,7 @@ pub fn routes() -> Router<AppState> {
         .route("/setup/restore/abandon", post(abandon))
 }
 
-/// The largest restore request: [`MAX_BYTES`] of backup in base64 and the
-/// rest of the JSON.
+/// The largest restore request: [`MAX_BYTES`] of backup in base64 and the rest of the JSON.
 pub const REQUEST_BYTES: usize = MAX_BYTES / 3 * 4 + 64 * 1024;
 
 fn key(passphrase: &str, salt: &[u8]) -> Result<XChaCha20Poly1305> {
@@ -121,7 +111,6 @@ pub(crate) fn hostname() -> String {
         .unwrap_or_else(|| "server".into())
 }
 
-/// The API's part: accounts, settings and notification services.
 fn export_api(
     conn: &rusqlite::Connection,
     open: impl Fn(&[u8]) -> Option<Vec<u8>>,
@@ -201,9 +190,8 @@ struct DownloadRequest {
     current_password: String,
 }
 
-/// `GET /api/v1/settings/restore-status`: how the apps from a restored
-/// settings backup are coming back (`queued`, `running` or `failed: why`),
-/// or null when no backup was restored.
+/// `GET /api/v1/settings/restore-status`: how the apps from a restored settings backup are coming
+/// back (`queued`, `running` or `failed: why`), or null when no backup was restored.
 async fn restore_status(State(state): State<AppState>, _admin: Admin) -> Result<Json<Value>> {
     Ok(Json(state.system.query("restore-status").await?))
 }
@@ -262,9 +250,8 @@ pub(crate) async fn export_file(state: &AppState, passphrase: String) -> Result<
     Ok(file)
 }
 
-/// `POST /api/v1/settings/config-backup`: the encrypted backup file. Asks
-/// for the administrator's password again, since the file holds every
-/// account's sign-in.
+/// `POST /api/v1/settings/config-backup`: the encrypted backup file. Asks for the administrator's
+/// password again, since the file holds every account's sign-in.
 async fn download(
     State(state): State<AppState>,
     Admin(admin): Admin,
@@ -324,13 +311,11 @@ struct RestoreRequest {
     /// Without it, only says what the backup holds.
     #[serde(default)]
     apply: bool,
-    /// Pools last used by another system (the old system disk) that may be
-    /// imported.
+    /// Pools last used by another system (the old system disk) that may be imported.
     #[serde(default)]
     approve: Vec<String>,
 }
 
-/// Checks the API's part of a backup before anything changes.
 pub fn validate_api(api: &Value, system: &Value) -> Result<()> {
     let invalid = |what: &str| Error::bad_request("backup-invalid", what.to_owned());
     let accounts = api["accounts"]
@@ -400,7 +385,6 @@ pub fn validate_api(api: &Value, system: &Value) -> Result<()> {
     Ok(())
 }
 
-/// What a backup holds, for the owner to check before restoring.
 pub fn summary(bundle: &Value) -> Value {
     let names = |v: &Value, key: &str| -> Vec<Value> {
         v.as_array()
@@ -422,7 +406,6 @@ pub fn summary(bundle: &Value) -> Value {
     })
 }
 
-/// A restored account: its id, name and share password.
 type Restored = (i64, String, Option<String>);
 
 /// Writes the API's part into an empty database. Returns each account's id,
@@ -572,8 +555,7 @@ fn usable_hash(hash: &str) -> bool {
     let complete = parsed.algorithm.as_str() == "argon2id"
         && parsed.salt.is_some()
         && parsed.hash.is_some_and(|o| o.len() >= 16);
-    // Costs a sign-in could pay; checking more would let a backup make the
-    // server do the work.
+    // Costs a sign-in could pay; checking more would let a backup make the server do the work.
     let bounded = Params::try_from(&parsed)
         .is_ok_and(|p| p.m_cost() <= 1 << 20 && p.t_cost() <= 16 && p.p_cost() <= 16);
     // Sign-in's own verifier, which takes the version and costs from the
@@ -589,9 +571,8 @@ fn usable_hash(hash: &str) -> bool {
 /// The settings key that records which restore made the accounts.
 const RESTORE_ID: &str = "restore_id";
 
-/// `POST /api/v1/setup/restore`: instead of creating the first account,
-/// sets the server up from a configuration backup. With `apply: false` it
-/// only reads the backup and says what it holds.
+/// `POST /api/v1/setup/restore`: instead of creating the first account, sets the server up from a
+/// configuration backup. With `apply: false` it only reads the backup and says what it holds.
 async fn restore(
     State(state): State<AppState>,
     Client(client): Client,
@@ -899,7 +880,6 @@ mod tests {
         let logins = json!({"users": [{"name": "anna", "uid": 20001}]});
         let check = |a: Value, system: &Value| validate_api(&json!({"accounts": [a]}), system);
         assert!(check(account(HASH), &logins).is_ok());
-        // Hashes nobody could sign in with.
         for bad in [
             "$argon2",
             "$argon2id$v=19$x",
@@ -908,29 +888,22 @@ mod tests {
         ] {
             assert!(check(account(bad), &logins).is_err(), "{bad}");
         }
-        // A real password that happens to be the probe still counts.
         let probe = {
             use argon2::password_hash::{PasswordHasher, SaltString};
             Argon2::default()
-                .hash_password(
-                    b"not the password",
-                    &SaltString::encode_b64(b"somesalt12345678").unwrap(),
-                )
+                .hash_password(b"not the password", &SaltString::encode_b64(b"somesalt12345678").unwrap())
                 .unwrap()
                 .to_string()
         };
         assert!(check(account(&probe), &logins).is_ok());
-        // A second factor or recovery codes that can't be read.
         let mut totp = account(HASH);
         totp["totpSecret"] = json!("not base64!");
         assert!(check(totp, &logins).is_err());
         let mut codes = account(HASH);
         codes["recoveryCodes"] = json!(["%%%"]);
         assert!(check(codes, &logins).is_err());
-        // Accounts and server logins must match both ways.
         assert!(check(account(HASH), &json!({"users": []})).is_err());
-        let extra =
-            json!({"users": [{"name": "anna", "uid": 20001}, {"name": "ben", "uid": 20002}]});
+        let extra = json!({"users": [{"name": "anna", "uid": 20001}, {"name": "ben", "uid": 20002}]});
         assert!(check(account(HASH), &extra).is_err());
     }
 
@@ -941,37 +914,19 @@ mod tests {
         system.set("restore-finish", json!({"apps": {}}));
         let api = json!({"accounts": [{"name": "anna", "role": "admin", "passwordHash": HASH, "sharePassword": "anna share password"}]});
         let sealer = state.sealer.clone();
-        state
-            .store
-            .run(move |conn| import_api(conn, &api, 1, "r1", &sealer))
-            .await
-            .unwrap()
-            .unwrap();
-        // The process stopped here. At the next start:
+        state.store.run(move |conn| import_api(conn, &api, 1, "r1", &sealer)).await.unwrap().unwrap();
         settle_setup(&state).await.unwrap();
         let calls = system.calls();
         assert!(
-            calls.contains(&Call::SetShareUser {
-                name: "anna".into(),
-                password: "anna share password".into()
-            }),
+            calls.contains(&Call::SetShareUser { name: "anna".into(), password: "anna share password".into() }),
             "{calls:?}"
         );
-        let finish = calls
-            .iter()
-            .position(|c| *c == Call::RestoreFinish { id: "r1".into() });
+        let finish = calls.iter().position(|c| *c == Call::RestoreFinish { id: "r1".into() });
         assert!(finish.is_some(), "{calls:?}");
         assert_eq!(calls.last(), Some(&Call::CloseSetup));
-        // Done: a later start only closes setup again.
         settle_setup(&state).await.unwrap();
         let again = system.calls();
-        assert_eq!(
-            again
-                .iter()
-                .filter(|c| matches!(c, Call::RestoreFinish { .. }))
-                .count(),
-            1
-        );
+        assert_eq!(again.iter().filter(|c| matches!(c, Call::RestoreFinish { .. })).count(), 1);
         assert_eq!(again.last(), Some(&Call::CloseSetup));
     }
 
@@ -984,10 +939,7 @@ mod tests {
         let bundle = json!({"format": FORMAT, "version": VERSION, "system": {"users": [{"name": "anna", "uid": 20001}]},
             "api": {"accounts": [{"name": "anna", "role": "admin", "passwordHash": HASH}]}});
         let file = encrypt("a long backup passphrase", bundle.to_string().as_bytes()).unwrap();
-        // Another restore holds the reservation.
-        state
-            .restoring
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        state.restoring.store(true, std::sync::atomic::Ordering::SeqCst);
         let post = |path: &str, body: Value| {
             Request::post(format!("/api/v1{path}"))
                 .header(header::CONTENT_TYPE, "application/json")
@@ -996,10 +948,7 @@ mod tests {
         };
         let code = |r: Response| async move {
             let status = r.status();
-            let body = http_body_util::BodyExt::collect(r.into_body())
-                .await
-                .unwrap()
-                .to_bytes();
+            let body = http_body_util::BodyExt::collect(r.into_body()).await.unwrap().to_bytes();
             let body: Value = serde_json::from_slice(&body).unwrap_or_default();
             (status, body["code"].as_str().unwrap_or_default().to_owned())
         };
@@ -1009,34 +958,22 @@ mod tests {
             "passphrase": "a long backup passphrase", "data": BASE64.encode(&file), "apply": true}),
         );
         let r = crate::router(state.clone()).oneshot(restore).await.unwrap();
-        assert_eq!(
-            code(r).await,
-            (StatusCode::CONFLICT, "restore-running".to_owned())
-        );
+        assert_eq!(code(r).await, (StatusCode::CONFLICT, "restore-running".to_owned()));
         let setup = post(
             "/setup",
             json!({"setupToken": "test-setup-code", "name": "eve",
             "password": "a long enough password"}),
         );
         let r = crate::router(state.clone()).oneshot(setup).await.unwrap();
-        assert_eq!(
-            code(r).await,
-            (StatusCode::CONFLICT, "restore-running".to_owned())
-        );
+        assert_eq!(code(r).await, (StatusCode::CONFLICT, "restore-running".to_owned()));
     }
 
     #[test]
     fn a_backup_opens_only_with_its_passphrase() {
         let file = encrypt("correct horse battery", b"{\"a\":1}").unwrap();
         assert_eq!(&file[..8], MAGIC);
-        assert_eq!(
-            decrypt("correct horse battery", &file).unwrap(),
-            b"{\"a\":1}"
-        );
-        assert_eq!(
-            decrypt("wrong horse battery", &file).unwrap_err().code,
-            "backup-unreadable"
-        );
+        assert_eq!(decrypt("correct horse battery", &file).unwrap(), b"{\"a\":1}");
+        assert_eq!(decrypt("wrong horse battery", &file).unwrap_err().code, "backup-unreadable");
         let mut tampered = file.clone();
         tampered[10] ^= 1;
         assert!(decrypt("correct horse battery", &tampered).is_err());
@@ -1060,12 +997,7 @@ mod tests {
             })
             .await
             .unwrap();
-        let res = store
-            .run(move |conn| export_api(conn, |s| sealer.open_sealed(s)))
-            .await;
-        assert!(
-            res.is_err(),
-            "tampered sealed_secrets must fail export closed"
-        );
+        let res = store.run(move |conn| export_api(conn, |s| sealer.open_sealed(s))).await;
+        assert!(res.is_err(), "tampered sealed_secrets must fail export closed");
     }
 }

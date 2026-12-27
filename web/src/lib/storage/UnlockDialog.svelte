@@ -21,7 +21,6 @@
     title: string;
     body: string;
     confirm: string;
-    /** The field's label and hint; the Unraid passphrase's by default. */
     label?: string;
     hint?: string;
     /** Offer to read the secret from a key file (TrueNAS's exported key). */

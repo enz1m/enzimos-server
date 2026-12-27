@@ -17,11 +17,8 @@ export type ShareDraft = {
   name: string;
   dataset: string;
   visibility: string;
-  /** Each account's own entry; empty when it has none and its groups decide. */
   levels: Record<string, string>;
-  /** Each group's level by group id; `none` without an entry. */
   groupLevels: Record<string, string>;
-  /** What everyone may do while the share is public. */
   anyone: string;
   previousVersions: boolean;
   recycleDays: string;
@@ -51,10 +48,8 @@ const AVATAR_PALETTE = [
   "#15803d",
 ];
 
-/** A shared Smart Pool folder. Its access is changed in Pools. */
 export type SmartShare = {
   id: string;
-  /** What computers call it. */
   name: string;
   folder: string;
   pool: string;
@@ -81,7 +76,6 @@ export function smartShares(pools: Pick<SmartPool, "inventory">[]): SmartShare[]
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Two-letter initials for an account name: "mary-jane" -> "MJ", "anna" -> "AN". */
 export function shareableDataset(name: string): boolean {
   const root = name.split("/")[1];
   return Boolean(root) && !root.startsWith("app-") && !["docker", "vms", "vm-library", "vm-backups"].includes(root);
@@ -148,7 +142,6 @@ export function sharePool(share: Share, storage: StorageOverview): Pool | undefi
   return storage.pools.find((p) => p.name === poolName);
 }
 
-/** The pool is there, but the server doesn't offer its files, so nobody can open the share. */
 export function sharePoolDown(share: Share, storage: StorageOverview): boolean {
   const pool = sharePool(share, storage);
   if (!pool || isPoolLocked(pool)) return false;
@@ -270,7 +263,6 @@ function draftEntries(draft: ShareDraft, editing: Share | null) {
   };
 }
 
-/** Whether someone who signs in can change files: a person, or a member of a group. */
 export function hasWriter(draft: ShareDraft, editing: Share | null, groups: ShareGroup[]): boolean {
   const entries = draftEntries(draft, editing);
   return (
@@ -279,7 +271,6 @@ export function hasWriter(draft: ShareDraft, editing: Share | null, groups: Shar
   );
 }
 
-/** NFS has no sign-in, so it can't be combined with groups or an explicit "No access". */
 export function nfsConflict(draft: ShareDraft): boolean {
   if (!draft.nfsOn || draft.visibility === "public") return false;
   return (

@@ -1,5 +1,4 @@
 <script lang="ts">
-  // One of several big answers to a question.
   import { t } from "../i18n";
   import { Badge, Icon } from "../ui";
 

@@ -12,11 +12,7 @@ name: string,
 /**
  * Stable identity used in plans: the WWN or the serial number.
  */
-id: string, model: string, serial: string, sizeBytes: number, 
-/**
- * Spinning disk rather than flash.
- */
-rotational: boolean, 
+id: string, model: string, serial: string, sizeBytes: number, rotational: boolean, 
 /**
  * `sata`, `nvme`, `usb`, `virtio`, ...
  */

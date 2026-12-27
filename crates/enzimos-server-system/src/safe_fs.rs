@@ -1,7 +1,6 @@
-//! Writes as root into folders other accounts can change (app data, shares,
-//! the device backups folder): every path is resolved without symlinks,
-//! beneath a folder opened the same way, and owners and modes change on the
-//! open file, never by name.
+//! Writes as root into folders other accounts can change (app data, shares, the device backups
+//! folder): every path is resolved without symlinks, beneath a folder opened the same way, and
+//! owners and modes change on the open file, never by name.
 
 use std::io;
 use std::os::fd::OwnedFd;
@@ -189,29 +188,16 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("sentinel"), "untouched").unwrap();
-        // A data folder replaced by a link to somewhere else.
         std::os::unix::fs::symlink(outside.path(), base.path().join("data")).unwrap();
         let dir = open_dir(base.path()).unwrap();
         assert!(ensure_dirs(&dir, Path::new("data/db"), 0o2770).is_err());
         assert!(!outside.path().join("db").exists());
         assert!(open_dir(&base.path().join("data")).is_err());
         assert!(ensure_dirs(&dir, Path::new("../x"), 0o700).is_err());
-        // A marker that is a link to a file elsewhere is replaced, not written.
-        std::os::unix::fs::symlink(outside.path().join("sentinel"), base.path().join("marker"))
-            .unwrap();
+        std::os::unix::fs::symlink(outside.path().join("sentinel"), base.path().join("marker")).unwrap();
         replace_file(&dir, "marker", 0o600).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(outside.path().join("sentinel")).unwrap(),
-            "untouched"
-        );
-        assert!(
-            base.path()
-                .join("marker")
-                .symlink_metadata()
-                .unwrap()
-                .is_file()
-        );
-        // Files are neither opened nor removed through a link in their path.
+        assert_eq!(std::fs::read_to_string(outside.path().join("sentinel")).unwrap(), "untouched");
+        assert!(base.path().join("marker").symlink_metadata().unwrap().is_file());
         let file = Path::new("data/sentinel");
         assert!(open_file_beneath(&dir, file).is_err());
         assert!(remove_file_beneath(&dir, file).is_err());
@@ -220,7 +206,6 @@ mod tests {
         assert!(open_file_beneath(&dir, Path::new("marker")).is_ok());
         remove_file_beneath(&dir, Path::new("marker")).unwrap();
         assert!(!base.path().join("marker").exists());
-        // Ordinary folders are made.
         let made = ensure_dirs(&dir, Path::new("app/config/x"), 0o2770).unwrap();
         drop(made);
         assert!(base.path().join("app/config/x").is_dir());

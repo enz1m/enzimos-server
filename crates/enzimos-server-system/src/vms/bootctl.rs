@@ -1,16 +1,5 @@
-//! Applying boot options (kernel parameters, devices bound to vfio-pci at
-//! boot) without risking a server that no longer starts.
-//!
-//! The current kernel image is first copied, as built from the current
-//! command line and initramfs, to a fallback image that sorts below the
-//! normal one (`IMAGE_VERSION` 1.5). The new image then goes into the boot
-//! menu like an update's: counted, with three tries. If it starts and the
-//! dashboard answers, systemd marks it good and the fallback is removed.
-//! If it fails three times, the firmware starts the fallback, and the root
-//! service puts the previous files back and builds the normal image from
-//! them. Nothing here runs while a system update waits for its restart or
-//! is being undone, and an update or a return to its restore point waits
-//! for a pending boot change.
+//! Applying boot options (kernel parameters, devices bound to vfio-pci at boot) without risking a
+//! server that no longer starts.
 
 use std::path::Path;
 
@@ -27,7 +16,6 @@ const SECURE_BOOT_DIR: &str = "/etc/enzimos-server/secure-boot";
 const LOADER_ENTRY: &str =
     "/sys/firmware/efi/efivars/LoaderEntrySelected-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
 
-/// The files a boot change writes, as they were before it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Files {
@@ -43,7 +31,6 @@ pub struct Files {
 pub enum Phase {
     /// Files and images are changing; an interruption here is undone.
     Preparing,
-    /// The new image waits in the menu with three tries.
     Trial,
 }
 
@@ -312,7 +299,6 @@ pub fn decode_entry(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&units)
 }
 
-/// On the service's start: finish or undo a boot change.
 pub fn finish_at_start() {
     let Some(j) = journal() else { return };
     match j.phase {
@@ -364,12 +350,7 @@ mod tests {
     #[test]
     fn the_fallback_stays_until_the_previous_options_are_back() {
         use std::cell::Cell;
-        let previous = Files {
-            cmdline: "root=x".into(),
-            udev: None,
-            sriov_udev: None,
-            mkinitcpio: None,
-        };
+        let previous = Files { cmdline: "root=x".into(), udev: None, sriov_udev: None, mkinitcpio: None };
         let fail = || Err(Refusal("boot-update-failed", "x".into()));
         let released = Cell::new(false);
         let release = || released.set(true);

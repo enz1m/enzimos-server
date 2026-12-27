@@ -1,4 +1,3 @@
-// Sample system updates for design review pages.
 import type { UpdateStatus } from "./lib/api/generated/UpdateStatus";
 
 const now = Math.floor(Date.now() / 1000);

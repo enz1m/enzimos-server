@@ -30,7 +30,6 @@
     typed = password = key = last = error = "";
     step = next;
   }
-  /** A dialog also reports that it closed when the next step's dialog took over. */
   function leave(...from: (typeof step)[]) {
     if (from.includes(step)) go("");
   }

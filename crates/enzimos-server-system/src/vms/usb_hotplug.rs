@@ -1,10 +1,4 @@
 //! Live USB hot-plug and automatic reconnection for running VMs.
-//!
-//! Each running VM has a session set of tracked USB devices (both persistent
-//! entries from `vm.json` and live-attached entries for the current run only).
-//! When a tracked USB device disconnects and comes back on the host, the udev
-//! monitor re-attaches it via `virsh attach-device --live` automatically. When
-//! the VM stops, all live-attached entries are forgotten.
 
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -192,8 +186,7 @@ pub fn attach_live(vms: &Vms, vm: &str, matcher: &UsbMatcher) -> Result<VmUsbAtt
     Ok(att)
 }
 
-/// Live-detaches a USB device from a running VM and stops auto-reconnecting it
-/// for this run.
+/// Live-detaches a USB device from a running VM and stops auto-reconnecting it for this run.
 pub fn detach_live(vms: &Vms, vm: &str, matcher: &UsbMatcher) -> Result<(), Refusal> {
     if vms.state(vm) != VmState::Running {
         return Err(Refusal("vm-not-running", format!("{vm} is not running")));
@@ -318,7 +311,6 @@ pub fn spawn_monitor(vms: Vms) {
                                     pid = %ev.product_id,
                                     "udev USB event"
                                 );
-                                // Short settle delay so sysfs attributes are populated.
                                 if ev.action == "add" {
                                     std::thread::sleep(Duration::from_millis(200));
                                 }

@@ -10,10 +10,8 @@ use serde_json::{Value, json};
 use crate::error::{Error, Result};
 use crate::{AppState, apps};
 
-/// Small models lose the thread in longer answers.
 const LIMIT: usize = 3000;
 
-/// A name or title from the server, short and on one line.
 pub(super) fn plain(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(120).collect()
 }
@@ -161,8 +159,7 @@ pub(super) async fn vm(state: &AppState, name: &str) -> Result<VmDetails> {
     query(state, "vm", json!({"name": name})).await
 }
 
-/// The page with a virtual machine's screen. It opens only for someone signed
-/// in there.
+/// The page with a virtual machine's screen. It opens only for someone signed in there.
 pub(super) fn console(state: &AppState, name: &str) -> String {
     format!("https://{}/vms/{name}", state.reach().0)
 }
@@ -239,7 +236,6 @@ pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Valu
         state.system.query("smart-pool-status"),
     );
     let storage = storage?;
-    // Which pool a disk is in, by an id that isn't shown.
     let mut pool_of = std::collections::HashMap::<String, String>::new();
     let (mut pools, mut folders) = (Vec::new(), Vec::new());
     for pool in &storage.pools {

@@ -27,10 +27,8 @@
     mode: Mode;
     pool: Pool;
     storage: StorageOverview;
-    /** The cache disk to remove, or the vdev to attach to. */
     target?: string;
     onchanged: () => void;
-    /** Replaces a missing disk instead. */
     onreplace?: (disk: string) => void;
   } = $props();
 
@@ -73,7 +71,6 @@
   }
   const pick = (id: string) => (chosen = chosen.includes(id) ? chosen.filter((c) => c !== id) : [...chosen, id]);
   const pickOne = (id: string) => (chosen = [id]);
-  // How many disks each change takes.
   const need = $derived.by(() => {
     if (mode === "special") return { min: 2, max: 3 };
     if (mode === "attach" || mode === "upgrade") return { min: 1, max: 1 };

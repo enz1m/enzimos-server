@@ -2,8 +2,7 @@
 import type { DeviceFeature } from "./DeviceFeature";
 
 /**
- * `POST /api/v1/pairing/{id}/finish`: the device's certificate request and
- * its proof over it.
+ * `POST /api/v1/pairing/{id}/finish`: the device's certificate request and its proof over it.
  */
 export type PairingFinish = { 
 /**

@@ -161,8 +161,7 @@ pub(super) async fn finish(
     start_session(&state, account, label).await
 }
 
-/// Fails if this administrator was demoted or signed out while the password
-/// was being checked.
+/// Fails if this administrator was demoted or signed out while the password was being checked.
 fn still_admin(conn: &rusqlite::Connection, session: &[u8; 32], id: i64) -> Result<()> {
     store::session(conn, session)?
         .filter(|s| s.account.id == id && !s.federated && allowed(&s.account))
@@ -249,7 +248,7 @@ pub(super) async fn two_step_off(
                 return Ok(None);
             };
             store::clear_totp(&tx, account.id)?;
-            // The lost phone may still be signed in.
+            // The lost second factor may be a device with an active session.
             let sessions = store::delete_other_sessions(&tx, account.id, &[0; 32])?;
             tx.commit()?;
             Ok(Some(sessions))
@@ -402,14 +401,13 @@ mod tests {
 
     async fn post(state: &AppState, path: &str, body: Value) -> Value {
         let request = Http::post(format!("/api/v1{path}"))
-            .header(header::HOST, "tower.local")
+            .header(header::HOST, "demo1.local")
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body.to_string()))
             .unwrap();
         let response = crate::router(state.clone()).oneshot(request).await.unwrap();
         let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-        serde_json::from_slice(&bytes)
-            .unwrap_or_else(|_| panic!("{path}: {}", String::from_utf8_lossy(&bytes)))
+        serde_json::from_slice(&bytes).unwrap_or_else(|_| panic!("{path}: {}", String::from_utf8_lossy(&bytes)))
     }
 
     async fn sign_in(state: &AppState, password: &str) -> Value {
@@ -427,9 +425,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_one_time_password_leads_to_an_own_one_once() {
+    async fn recovery_passwords_expire_after_use_or_disabling_recovery() {
         let (state, time) = AppState::for_tests(None);
-        let state = state.with_identity("tower", "tower.local", 443);
+        let state = state.with_identity("demo1", "demo1.local", 443);
         let (old, new) = ("the old password", "a new long password");
         let setup = json!({"setupToken": "test-setup-code", "name": "anna", "password": old});
         post(&state, "/setup", setup).await;
@@ -439,7 +437,6 @@ mod tests {
         };
         state.store.run(run).await.unwrap();
 
-        // Only the newest works, and only for its time.
         let first = make(&state, true).await;
         let second = make(&state, false).await;
         assert_eq!(sign_in(&state, &first).await["code"], "wrong-credentials");
@@ -455,30 +452,23 @@ mod tests {
         assert_eq!(sign_in(&state, old).await["status"], "totpRequired");
         let own = |password: &str| json!({"pendingToken": chosen["pendingToken"], "newPassword": password});
         let path = "/auth/login/new-password";
-        assert_eq!(
-            post(&state, path, own("short")).await["code"],
-            "password-too-short"
-        );
+        assert_eq!(post(&state, path, own("short")).await["code"], "password-too-short");
         assert_eq!(post(&state, path, own(new)).await["status"], "signedIn");
-        assert_eq!(
-            post(&state, path, own(new)).await["code"],
-            "sign-in-expired"
-        );
+        assert_eq!(post(&state, path, own(new)).await["code"], "sign-in-expired");
         assert_eq!(sign_in(&state, old).await["code"], "wrong-credentials");
         assert_eq!(sign_in(&state, new).await["status"], "signedIn");
+        a_way_back_that_was_turned_off_makes_no_password().await;
     }
 
-    #[tokio::test]
     async fn a_way_back_that_was_turned_off_makes_no_password() {
         let (state, _) = AppState::for_tests(None);
-        let state = state.with_identity("tower", "tower.local", 443);
+        let state = state.with_identity("demo1", "demo1.local", 443);
         let password = "the old password";
         let setup = json!({"setupToken": "test-setup-code", "name": "anna", "password": password});
         post(&state, "/setup", setup).await;
         let open = make(&state, false).await;
         let account = state.store.run(|c| store::account_by_id(c, 1)).await;
-        let session =
-            |c: &mut rusqlite::Connection| store::insert_session(c, &[0; 32], 1, "", 0, "");
+        let session = |c: &mut rusqlite::Connection| store::insert_session(c, &[0; 32], 1, "", 0, "");
         state.store.run(session).await.unwrap();
         let admin = || {
             LocalAdmin(SignedIn {
@@ -489,16 +479,8 @@ mod tests {
             })
         };
         let switch_to = |enabled, password: &str| {
-            let request = WayBackSwitch {
-                enabled,
-                password: password.into(),
-            };
-            switch(
-                State(state.clone()),
-                admin(),
-                Client("test".into()),
-                Json(request),
-            )
+            let request = WayBackSwitch { enabled, password: password.into() };
+            switch(State(state.clone()), admin(), Client("test".into()), Json(request))
         };
         assert!(switch_to(false, "wrong").await.is_err());
         switch_to(false, password).await.unwrap();

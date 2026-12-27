@@ -144,7 +144,6 @@ impl Folder {
     }
 
     fn clean(&self, root: &OwnedFd, smart: Option<&(String, String)>) -> Result<(), Refusal> {
-        // Most are long gone. Find out before taking a writer turn.
         let Some(found) = self.find(root)? else {
             return Ok(());
         };
@@ -170,7 +169,6 @@ impl Folder {
         crate::storage::smart_pools::writers::cleanup_restore(id, volume, remove).map(drop)
     }
 
-    /// Nobody else could enter it, so all of it is from the restore.
     fn remove(&self, (parent, outer): (OwnedFd, OwnedFd)) -> Result<(), Refusal> {
         match remove(&outer, WORK) {
             Ok(()) | Err(Refusal("not-found", _)) => close(&parent, &self.name, &outer),

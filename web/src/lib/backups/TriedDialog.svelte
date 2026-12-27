@@ -1,5 +1,4 @@
 <script lang="ts">
-  // What came back when the server last tried a backup.
   import { t } from "../i18n";
   import { Button, Dialog, Icon } from "../ui";
   import type { Tried } from "./model";

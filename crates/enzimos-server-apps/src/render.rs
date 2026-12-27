@@ -13,19 +13,15 @@ use crate::schema::{App, Protocol};
 pub struct LanAttachment {
     /// Docker macvlan network name (`enzimos-mac-*`).
     pub network: String,
-    /// Reserved IPv4 address on the LAN subnet.
     pub address: String,
 }
 
-/// Everything an install decides.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Install {
     /// The compose project name, `enzimos-app-<id>`.
     pub project: String,
     pub time_zone: String,
-    /// Where people open the app, for apps that need to know.
     pub web_url: String,
-    /// The account and group the app's files belong to on shares.
     pub uid: u32,
     pub gid: u32,
     /// Host folder for each storage key.
@@ -38,25 +34,19 @@ pub struct Install {
     pub coral: Vec<String>,
     /// Optional `enzimos-lan` macvlan attachment for local discovery without host networking.
     pub lan: Option<LanAttachment>,
-    /// The port on the server where the web interface is published.
     pub web_port: Option<u16>,
     /// The server's AI for apps that use it: an OpenAI-compatible address
     /// and this install's own token.
     pub ai_url: String,
     pub ai_token: String,
-    /// The address the web port is published on: every address, or only
-    /// loopback when the administrator closed the plain web ports and the
-    /// app is reached through its HTTPS name.
+    /// The address the web port is published on: every address, or only loopback when the
+    /// administrator closed the plain web ports and the app is reached through its HTTPS name.
     pub web_loopback: bool,
-    /// Validated administrator environment overrides applied to the primary service.
     pub env_overrides: BTreeMap<String, String>,
-    /// Optional administrator memory cap override (MiB) for the primary service.
     pub memory_mb: Option<u64>,
-    /// Validated, host-resolved extra mounts for the primary service.
     pub extra_mounts: Vec<ResolvedMount>,
     /// Resolved Docker container name when routing through a VPN-tunnel app (`container:<name>`).
     pub vpn_container: Option<String>,
-    /// Full advanced container overrides applied to the primary service.
     pub advanced: AdvancedConfig,
 }
 
@@ -119,7 +109,6 @@ fn port(target: u16, published: u16, protocol: Protocol, loopback: bool) -> Valu
 /// The secret holding an app's token for the server's AI.
 pub const AI_TOKEN: &str = "ai-token";
 
-/// The secret names a template uses, so an install can generate them.
 pub fn secret_names(app: &App) -> Vec<String> {
     let mut names: Vec<String> = app
         .services
@@ -139,7 +128,6 @@ pub fn secret_names(app: &App) -> Vec<String> {
     names
 }
 
-/// The compose file for `app` installed as `install`.
 pub fn render(app: &App, install: &Install) -> Result<Value, String> {
     let host = app.network.host.as_ref().map(|h| h.service.as_str());
     let macvlan = app.network.macvlan.as_ref().map(|m| m.service.as_str());
@@ -519,7 +507,6 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
             let target = install.vpn_container.as_deref().unwrap_or_default();
             s.insert("network_mode".into(), format!("container:{target}").into());
         } else if use_host {
-            // On the host network the app's ports are the host's.
             s.insert("network_mode".into(), "host".into());
         } else if macvlan == Some(name.as_str())
             && let Some(lan) = &install.lan
@@ -562,7 +549,6 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
 mod tests {
     use super::*;
 
-    #[test]
     fn substitution() {
         let install = Install {
             time_zone: "Europe/Dublin".into(),
@@ -571,23 +557,17 @@ mod tests {
             secrets: [("db".to_owned(), "s3cret".to_owned())].into(),
             ..Install::default()
         };
-        assert_eq!(
-            substitute("{{time_zone}}", &install).unwrap(),
-            "Europe/Dublin"
-        );
+        assert_eq!(substitute("{{time_zone}}", &install).unwrap(), "Europe/Dublin");
         assert_eq!(
             substitute("postgres://u:{{secret:db}}@{{service:db}}/x", &install).unwrap(),
             "postgres://u:s3cret@db/x"
         );
-        assert_eq!(
-            substitute("{{uid}}:{{gid}}", &install).unwrap(),
-            "20100:961"
-        );
+        assert_eq!(substitute("{{uid}}:{{gid}}", &install).unwrap(), "20100:961");
         assert!(substitute("{{secret:other}}", &install).is_err());
     }
 
     #[test]
-    fn command_secrets_are_substituted() {
+    fn command_substitution_handles_literals_and_secrets() {
         let app = crate::parse(include_str!("../tests/apps/kopia.toml")).unwrap();
         assert_eq!(secret_names(&app), vec!["repo_password", "server_password"]);
         let install = Install {
@@ -610,21 +590,14 @@ mod tests {
             ..Install::default()
         };
         let compose = render(&app, &install).unwrap();
-        let cmd = compose["services"]["server"]["command"]
-            .as_array()
-            .expect("command array");
-        assert!(
-            cmd.iter()
-                .any(|v| v.as_str() == Some("--server-password=s3cr3t-pass"))
-        );
-        assert!(
-            !cmd.iter()
-                .any(|v| v.as_str().is_some_and(|s| s.contains("{{secret:")))
-        );
+        let cmd = compose["services"]["server"]["command"].as_array().expect("command array");
+        assert!(cmd.iter().any(|v| v.as_str() == Some("--server-password=s3cr3t-pass")));
+        assert!(!cmd.iter().any(|v| v.as_str().is_some_and(|s| s.contains("{{secret:"))));
+        substitution();
     }
 
     #[test]
-    fn gluetun_renders_vpn_tunnel_without_host_network() {
+    fn rendered_network_and_service_overrides_pass_policy() {
         let app = crate::parse(include_str!("../tests/apps/gluetun.toml")).unwrap();
         assert!(crate::policy::check(&app).is_empty());
         let install = Install {
@@ -641,17 +614,12 @@ mod tests {
         assert!(server.get("network_mode").is_none());
         assert_eq!(server["cap_add"], json!(["NET_ADMIN"]));
         assert_eq!(server["devices"], json!(["/dev/net/tun:/dev/net/tun"]));
-        assert!(
-            crate::policy::check_rendered(&app, &compose, &["/tank/apps/gluetun".to_owned()])
-                .is_empty()
-        );
+        assert!(crate::policy::check_rendered(&app, &compose, &["/tank/apps/gluetun".to_owned()]).is_empty());
+        advanced_overrides_render_and_pass_policy();
     }
 
-    #[test]
     fn advanced_overrides_render_and_pass_policy() {
-        use crate::overrides::{
-            ExtraMount, HealthcheckOverride, MountSourceKind, PortMapping, RestartPolicy,
-        };
+        use crate::overrides::{ExtraMount, HealthcheckOverride, MountSourceKind, PortMapping, RestartPolicy};
         let app = crate::parse(include_str!("../tests/apps/qbittorrent.toml")).unwrap();
         let advanced = AdvancedConfig {
             env: BTreeMap::from([("UMASK".into(), "002".into())]),
@@ -702,14 +670,8 @@ mod tests {
             gid: 1000,
             web_port: Some(8080),
             storage: [
-                (
-                    "data".to_owned(),
-                    "/srv/enzimos/tank/app-qbittorrent/data".to_owned(),
-                ),
-                (
-                    "downloads".to_owned(),
-                    "/srv/enzimos/tank/downloads".to_owned(),
-                ),
+                ("data".to_owned(), "/srv/enzimos/tank/app-qbittorrent/data".to_owned()),
+                ("downloads".to_owned(), "/srv/enzimos/tank/downloads".to_owned()),
             ]
             .into(),
             extra_mounts: vec![ResolvedMount {
@@ -733,12 +695,7 @@ mod tests {
         assert_eq!(server["labels"]["com.example.role"], "downloader");
         assert_eq!(server["command"], json!(["--confirm-legal-notice"]));
         assert!(server["deploy"]["resources"]["reservations"]["devices"].is_array());
-        let movies = server["volumes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|v| v["target"] == "/movies")
-            .unwrap();
+        let movies = server["volumes"].as_array().unwrap().iter().find(|v| v["target"] == "/movies").unwrap();
         assert_eq!(movies["volume"]["subpath"], "kids");
         let volume = &compose["volumes"][movies["source"].as_str().unwrap()];
         assert_eq!(volume["driver_opts"]["device"], "/srv/enzimos/tank/movies");
@@ -747,24 +704,13 @@ mod tests {
             "/srv/enzimos/tank/downloads".to_owned(),
             "/srv/enzimos/tank/movies".to_owned(),
         ];
-        assert!(
-            crate::policy::check_rendered_with_overrides(&app, &compose, &allowed, &advanced, None)
-                .is_empty()
-        );
+        assert!(crate::policy::check_rendered_with_overrides(&app, &compose, &allowed, &advanced, None).is_empty());
 
         assert_eq!(
-            crate::policy::check_rendered_with_overrides(
-                &app,
-                &compose,
-                &allowed[..2],
-                &advanced,
-                None
-            )
-            .len(),
+            crate::policy::check_rendered_with_overrides(&app, &compose, &allowed[..2], &advanced, None).len(),
             2
         );
 
-        // VPN container network mode
         let vpn_adv = AdvancedConfig {
             network_mode: Some(NetworkModeOverride::VpnContainer),
             vpn_app: Some("gluetun".into()),
@@ -778,10 +724,7 @@ mod tests {
         };
         let vpn_compose = render(&app, &vpn_install).unwrap();
         let vpn_server = &vpn_compose["services"]["server"];
-        assert_eq!(
-            vpn_server["network_mode"],
-            "container:enzimos-app-gluetun-server-1"
-        );
+        assert_eq!(vpn_server["network_mode"], "container:enzimos-app-gluetun-server-1");
         assert!(vpn_server.get("ports").is_none());
         assert!(
             crate::policy::check_rendered_with_overrides(

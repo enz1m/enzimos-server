@@ -1,6 +1,5 @@
-//! AI agents: who is connected, for whom and with what access. People decide
-//! that here, signed in with the server password; agents themselves only
-//! reach [`oauth`] and [`mcp`].
+//! AI agents: who is connected, for whom and with what access. People decide that here, signed in
+//! with the server password; agents themselves only reach [`oauth`] and [`mcp`].
 
 mod decide;
 mod look;
@@ -69,8 +68,7 @@ CREATE TABLE agent_codes (
 );
 ";
 
-/// Changes under way, so that they still belong to their agent after a
-/// restart.
+/// Changes under way, so that they still belong to their agent after a restart.
 pub(crate) const CHANGES_SCHEMA: &str = "
 CREATE TABLE agent_changes (
  operation TEXT PRIMARY KEY,
@@ -83,7 +81,6 @@ CREATE TABLE agent_changes (
 );
 ";
 
-/// Left out of settings backups: a restored server starts with agents off.
 const ENABLED: &str = "agents-enabled";
 
 /// The levels people can choose: those with tools of their own.
@@ -104,7 +101,6 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/agents/connections/{id}", put(change).delete(disconnect))
 }
 
-/// What agents reach, outside the dashboard's API.
 pub(crate) fn protocol_routes(state: &AppState) -> Router<AppState> {
     oauth::routes()
         .merge(mcp::routes(state))

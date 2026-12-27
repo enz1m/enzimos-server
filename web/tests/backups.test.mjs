@@ -78,7 +78,6 @@ test("the page is only green after a fresh backup of everything chosen, away fro
   };
   assert.deepEqual(look().said, { kind: "ok", all: true });
   assert.deepEqual(look({ policy: { except: ["app:notes"] } }).said, { kind: "ok", all: false });
-  // Left out as a folder, and shared later. Its share says so too, and can be put back.
   const hidden = { all: true, except: ["folder:tank/photos"], sources: [] };
   assert.equal(look({ policy: hidden }).list.find((i) => i.id === "share:photos").state, "out");
   assert.deepEqual(changed(hidden, ["share:photos"], [], sources).except, []);
@@ -101,7 +100,6 @@ test("the page is only green after a fresh backup of everything chosen, away fro
   assert.equal(asleep.list.find((i) => i.id === "pool:safe").state, "locked");
   assert.equal(look({ unsound: now - 9 * DAY }).said.kind, "unsound");
 
-  // Named although nobody can read it now, and still possible to leave out.
   const gone = { id: "smart:7", name: "Films" };
   const { list, said } = look({ history: [{ endedAt: now - 60, result: "partial", missed: [gone] }] });
   assert.deepEqual(said, { kind: "missed", names: ["Films"] });

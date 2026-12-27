@@ -25,11 +25,8 @@ use crate::vms::{
 };
 
 const MESSAGE: usize = 64 * 1024;
-/// With more on the way to the screen, the sandbox has to wait.
 const UNDRAWN: usize = 256 * 1024;
-/// The closing code that comes with the code of an error.
 const REFUSED: u16 = 4000;
-/// How often typing counts as use of the sandbox.
 const TOUCH: Duration = Duration::from_secs(10);
 
 /// What the page sends beside the typed bytes.

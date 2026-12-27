@@ -31,7 +31,6 @@
   const connecting = location.pathname === "/connect-agent";
   let page = $state(initialRoute.page);
   let fileTarget = $state<{share:string;snapshot:import("./lib/api/client").FileSnapshot}>();
-  // Untracked: reading the messages here would clear each one as it appears.
   $effect(()=>{const _p = page; untrack(clearTransientToasts); if(_p!=="files") fileTarget=undefined;});
   let poolTab = $state(initialRoute.poolTab);
   $effect(() => {
@@ -47,7 +46,6 @@
   let shownDisk = $state("");
   let question = $state<Leaving | null>(null);
   let leave = () => {};
-  /** True once the person has to answer first; `then` runs if they leave. */
   function asked(then: () => void): boolean {
     question = leaving();
     leave = then;
@@ -74,7 +72,6 @@
   let networkHistory = $state<number[]>([]);
   let notifRefresh = $state(0);
   let events: EventSource | null = null;
-  // Codes computers are waiting for, newest first.
   let pairings = $state<PendingPairing[]>([]);
   let hidden = $state<string[]>([]);
   let devicesVersion = $state(0);
@@ -154,7 +151,6 @@
       try {
         localStorage.setItem("enzimos-locale", s.locale);
       } catch {
-        // Ignore storage errors.
       }
       void setLocale(s.locale);
     }
@@ -164,7 +160,6 @@
     events?.close();
     events = new EventSource("/api/v1/events");
     const source = events;
-    // Notifications sent while the stream was down are not repeated.
     let connected = false;
     source.onopen = () => {
       if (connected) notifRefresh++;

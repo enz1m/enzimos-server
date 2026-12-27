@@ -56,7 +56,6 @@ function readStoredLocale(): string | null {
       return canonicalTags.get(saved.toLowerCase())!;
     }
   } catch {
-    // localStorage unavailable.
   }
   return null;
 }
@@ -71,27 +70,22 @@ const initial = await resolveChain(initialPreference);
 let activeChain = initial.chain;
 bumpLocale(initial.primary);
 
-/** Lists all discovered locale tags in canonical casing (e.g. `zh-Hans`). */
 export function availableLocales(): string[] {
   return [...canonicalTags.values()].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
 }
 
-/** Normalizes any tag to its canonical catalog casing (`zh-hans` -> `zh-Hans`). */
 export function canonicalLocale(tag: string): string {
   return canonicalTags.get(tag.trim().toLowerCase()) ?? tag;
 }
 
-/** Returns the currently active canonical locale tag. */
 export function currentLocale(): string {
   return activeLocale();
 }
 
-/** The locale for dates, times and numbers. */
 export function dateLocale(): string {
   return formattingLocale(activeLocale(), typeof navigator === "undefined" ? [] : navigator.languages);
 }
 
-/** Switches the active locale preference chain, always falling back to English. */
 export async function setLocale(preferred: string | readonly string[]): Promise<void> {
   const resolved = await resolveChain(typeof preferred === "string" ? [preferred] : preferred);
   activeChain = resolved.chain;

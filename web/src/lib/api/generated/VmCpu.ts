@@ -2,7 +2,6 @@
 
 export type VmCpu = { sockets: number, cores: number, threads: number, 
 /**
- * Host CPU for each virtual CPU, in order; empty lets the host schedule
- * them freely.
+ * Host CPU for each virtual CPU, in order; empty lets the host schedule them freely.
  */
 pinning: Array<number>, };

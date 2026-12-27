@@ -88,9 +88,7 @@
     storageDisks?: StorageDisk[];
     hostBudget?: HostBudgetSummary | null;
     enabled: boolean;
-    /** Replaces "Healthy" while the server can't say so. */
     unsure?: string;
-    /** Why changes are off while the last answer is missing. */
     offReason?: string;
     change: (d: Draft) => void;
     refresh: (check: boolean) => Promise<boolean>;
@@ -212,7 +210,6 @@
       t,
       quarantinedReason: i?.quarantinedReason ?? null,
       parityQuarantinedReason: i?.parityQuarantinedReason ?? null,
-      // A set has to have all of its disks before a disk check can help.
       paritySets: (i?.paritySetStatus ?? [])
         .filter((s) => s.state !== "ready" || s.heldOpen || !(beingChanged || disksOut.has(s.homeId)))
         .map((s) => ({ ...s, checkTimeLeft: formatDurationSeconds(s.checkEtaSeconds, t) })),
@@ -237,12 +234,10 @@
   );
   let poolNotice = $state("");
   let poolProblem = $state("");
-  /** The notice is about something that still runs. */
   let working = $state(false);
   class StillRunning extends Error {}
   function trouble(e: unknown) {
     poolNotice = "";
-    // The page shows by itself how far a long change is.
     poolProblem = e instanceof StillRunning ? "" : sentence(e);
   }
   let layoutSubmitting = $state(false);
@@ -299,7 +294,6 @@
       op = await keepAsking(() => api.operation(opId));
       if (operation === "smart-parity-folder-create" && op.state === "running") {
         await refresh(true);
-        // Takes hours. The page shows how far it is.
         if (pool.inventory?.creating) return null;
       }
     }
@@ -405,7 +399,6 @@
     for (const a of i.areas) {
       if (a.preset !== wantPreset) continue;
       const b = i.bindings.find((x) => x.fs_uuid === a.id);
-      // A folder that changed its disks keeps them to itself.
       if (b?.exclusive_folder) continue;
       const legs = new Set(b?.legs ?? []);
       if (wantSet.size > 0 && (legs.size !== wantSet.size || ![...wantSet].every((m) => legs.has(m)))) {
@@ -893,18 +886,15 @@
   };
   const losesSide = (fm: FastMirrorStatus) =>
     !fm.refusing?.length && fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd");
-  /** A mirror that lost a disk is part of the box about that disk. */
   const joined = $derived(
     blocked && !(i?.deviceChange && action !== "adjudicate")
       ? mirrorsOut.filter((fm) => fm.mounted && losesSide(fm) && (!fm.rebuildInPlace || fm.stopped?.length) && !fm.olderCopy)
       : [],
   );
-  /** With nothing else to decide or repair first, the mirror's own next step leads. */
   const mirrorLeads = $derived(joined.length > 0 && mirrorWaits(pool) && ["none", "inspect"].includes(action));
   const oldDiskWaits = $derived(action !== "add" && !mirrorLeads && !!oldDisk(pool) && takesDisk(pool));
   const mirrorReady = $derived(mirrorLeads ? joined.find(spareFor) : undefined);
   const diskAway = $derived(joined.length > 0 || Boolean(pool.decision?.expected.some((e) => e.state === "missing")));
-  /** Folders that take no new files because of the missing disk and aren't named by another line. */
   const unsaved = $derived(
     diskAway
       ? folders
@@ -919,7 +909,6 @@
   const gone = $derived(missingDisks(pool));
   const goneCount = $derived(gone.disks.length + gone.rest.length);
   const goneNames = $derived([...gone.disks.map((d) => `${d.model} (${d.serial})`), ...gone.rest].join(", "));
-  /** What the server says when disks are missing. Any more it knows follows this sentence. */
   const MISSING = "A disk of this pool is missing.";
   const plainlyMissing = $derived(gone.disks.length > 0 && r.reason === MISSING);
   /** The title of the box about a blocked pool. `names` says that it names every missing disk or counts them. */
@@ -943,7 +932,6 @@
     if (diskAway && r.reason) return { text: r.reason, reason: true };
     return { text: `${t("ui-smart-pool-changes-are-blocked-for")} ${name}.` };
   });
-  /** The reason without what the title already says. */
   const blockReason = $derived(
     blockTitle.reason || (blockTitle.names && plainlyMissing)
       ? ""

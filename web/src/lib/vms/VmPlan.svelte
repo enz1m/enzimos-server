@@ -1,5 +1,4 @@
 <script lang="ts">
-  // The VM parts of a plan: what changes, what to know, what is erased.
   import { t } from "../i18n";
   import { Icon } from "../ui";
 

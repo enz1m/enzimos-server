@@ -292,7 +292,6 @@ async fn checked_status(state: &AppState) -> Result<UpdateStatus, &'static str> 
     }
 }
 
-/// The restart would throw away hours of preparing a new disk.
 async fn prepares_new_disk(state: &AppState) -> bool {
     let Ok(status) = state.system.query("smart-pool-status").await else {
         return false;
@@ -404,11 +403,8 @@ mod tests {
 
     #[test]
     fn only_the_failed_trial_is_skipped() {
-        let mut release = enzimos_server_protocol::Release {
-            channel: "stable".into(),
-            sequence: 3,
-            released: "2026-12-01".into(),
-        };
+        let mut release =
+            enzimos_server_protocol::Release { channel: "stable".into(), sequence: 3, released: "2026-12-01".into() };
         let mut outcome = enzimos_server_protocol::UpdateOutcome {
             outcome: UpdateOutcomeKind::FailedToStart,
             attempted: Some(release.clone()),
@@ -423,18 +419,13 @@ mod tests {
         release.channel = "other".into();
         assert!(!skip_trial(false, &outcome, &release));
         outcome.outcome = UpdateOutcomeKind::Updated;
-        assert!(!skip_trial(
-            false,
-            &outcome,
-            outcome.attempted.as_ref().unwrap()
-        ));
+        assert!(!skip_trial(false, &outcome, outcome.attempted.as_ref().unwrap()));
     }
 
     #[test]
     fn a_one_shot_is_claimed_only_once_and_never_hours_late() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-            .unwrap();
+        conn.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)").unwrap();
         store::set_setting(&conn, ONCE, Some("300")).unwrap();
         assert!(!claim_once(&conn, 299).unwrap());
         assert!(claim_once(&conn, 301).unwrap());

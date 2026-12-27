@@ -13,7 +13,6 @@ export function userNeedsSetup(account: Account): boolean {
   return !account.sharePassword;
 }
 
-/** The shares an account can open, for whatever reason. */
 export function userShares(accountName: string, shares: Share[]): Array<{ share: Share; access: EffectiveAccess }> {
   return shares.flatMap((share) => {
     const access = share.effective.find((e) => e.user === accountName);
@@ -44,7 +43,6 @@ export function groupNameError(
   return "";
 }
 
-/** Builds a `share-group-set` payload adding or removing one member. */
 export function buildMembershipUpdate(group: ShareGroup, user: string, member: boolean): ChangeRequest {
   const others = group.members.filter((m) => m !== user);
   return {

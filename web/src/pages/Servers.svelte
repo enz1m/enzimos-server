@@ -26,13 +26,11 @@
     linkOpen = false,
   }: {
     server: string;
-    /** Changes when the server reports that its devices or links changed. */
     version?: number;
     load?: () => Promise<PeerList>;
     loadNearby?: () => Promise<NearbyServer[]>;
     start?: (body: PeerJoinStart) => Promise<PeerJoinStarted>;
     finish?: (id: string, code: string) => Promise<Peer>;
-    /** Opens the link dialog at once (screenshots). */
     linkOpen?: boolean;
   } = $props();
 

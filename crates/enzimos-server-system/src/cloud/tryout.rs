@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 
 const NONE: &str = "There is no backup to try yet.";
 const NOTHING_TRIED: &str = "None of the files in the backup could be compared.";
-/// The files come back to memory.
 const EACH: u64 = 16 << 20;
 const ALL: u64 = 128 << 20;
 /// Larger files, such as the disks of virtual machines, are read this far.
@@ -30,11 +29,9 @@ struct Picks {
 
 impl Picks {
     fn offer(&mut self, seed: &str, path: &str, rel: &Path, size: u64, want: usize) {
-        // The smallest hashes of a random seed and the names are a fair draw.
         let hash = Sha256::digest(format!("{seed}{path}")).into();
         let (list, want) = match size {
             0 => return,
-            // restic would read these as a pattern.
             _ if path.contains(['*', '?', '[', '\\', '$', '\n']) || path.trim() != path => return,
             1..=EACH => (&mut self.small, want),
             _ => (&mut self.large, 1),
@@ -47,9 +44,8 @@ impl Picks {
     }
 }
 
-/// Where the files of each source are in a copy of `roots`. A Smart folder that
-/// was closed or not shared when it was copied is there under another path than
-/// the one it has while it is open.
+/// Where the files of each source are in a copy of `roots`. A Smart folder that was closed or not
+/// shared when it was copied is there under another path than the one it has while it is open.
 fn places<'a>(sources: &'a [Source], roots: &[PathBuf]) -> Vec<(PathBuf, &'a Source)> {
     let mut places: Vec<_> = sources.iter().map(|s| (s.path.clone(), s)).collect();
     for root in roots {
@@ -85,8 +81,7 @@ fn hash(mut file: File) -> std::io::Result<[u8; 32]> {
     }
 }
 
-/// Whether the file came back whole and, if the original wasn't changed
-/// since, is the same.
+/// Whether the file came back whole and, if the original wasn't changed since, is the same.
 fn same(back: &Path, size: u64, root: Option<&Path>, rel: &Path) -> bool {
     let Ok(file) = File::open(back) else {
         return false;
@@ -207,7 +202,6 @@ pub(super) fn run(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Res
             .arg("--target")
             .arg(&back);
         match execute(job, cmd, "try", None) {
-            // Looking at each file says which ones are bad.
             Ok(_) => {}
             Err(FAILED) => intact = false,
             Err(e) => return Err(e),
@@ -215,7 +209,6 @@ pub(super) fn run(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Res
     }
     let at = |path: &Path| back.join(path.strip_prefix("/").unwrap_or(path));
 
-    // What isn't there to look at has not come back good.
     let gone = again.iter().filter(|(_, found)| found.is_none());
     let mut still: Vec<String> = gone.map(|(path, _)| (*path).to_owned()).collect();
     let mut bad = still.clone();
@@ -237,7 +230,6 @@ pub(super) fn run(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Res
         row.1 += usize::from(good);
         row.2 += 1;
     }
-    // A few small files say enough about the rest, but not about a machine.
     let large = sources
         .iter()
         .filter_map(|s| Some((s, picks.get(s.id.as_str())?)))

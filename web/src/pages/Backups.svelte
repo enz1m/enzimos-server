@@ -50,7 +50,6 @@
     replication: ReplicationInventory;
     peers: Peer[];
     openRestore?: RestoreTarget | null;
-    /** Shows the questions of bringing back whole things. */
     contents?: Contents;
     demoCloudEntries?: CloudEntry[];
     demoLocalEntries?: FileEntry[];
@@ -98,7 +97,6 @@
   let loading = $state(true);
   let runningAll = $state(false);
 
-  // Dialog states
   let restoreOpen = $state(false);
   let restoreTarget = $state<RestoreTarget | null>(null);
   let manageOpen = $state<ManageKind>(null);
@@ -108,7 +106,6 @@
   let whatOpen = $state(false), whatLoaded = $state(false);
   let cloudManaged = $state("");
   let triedOpen = $state(false), triedPlace = $state("");
-  /** The place somebody waits for. */
   let trying = $state("");
   // Keep dialogs mounted after first use so native close and focus restoration run.
   let restoreLoaded = $state(false);
@@ -149,7 +146,6 @@
     const nextErrors: Partial<Record<DestinationKind, string>> = {};
 
     await Promise.all([
-      // 1. Single batch local snapshot query (GET /api/v1/storage/snapshots)
       (async () => {
         try {
           if (loadSnapshots && loadSnapshots !== api.snapshots) {
@@ -169,7 +165,6 @@
         }
       })(),
 
-      // 1b. Smart pool folders
       api
         .smartPools()
         .then(async (raw) => {
@@ -252,7 +247,6 @@
         .then((found) => (localPlaces = found))
         .catch(() => (localPlaces = null)),
 
-      // 4. Replication (includes outgoing jobs[].history[])
       api
         .replication<ReplicationInventory>({ action: "list" })
         .then((r) => {
@@ -289,14 +283,11 @@
   const all = $derived(places(cloudStatus, localPlaces));
   const list = $derived(items(all, cloudSources, nowSec).map((i) => (i.id.startsWith("pool:") ? { ...i, name: t("backups-all-on-pool", { name: i.name }) } : i)));
   const main = $derived(verdict(all, list, nowSec));
-  // What a plan names but nobody can read now can still be left out.
   const choices = $derived([
     ...cloudSources,
     ...list.filter((i) => i.id !== "config" && !i.id.startsWith("pool:") && !cloudSources.some((s) => s.id === i.id)).map((i) => ({ id: i.id, name: i.name, path: "", writable: false, bytes: null })),
   ]);
-  /** The disk or pool that has to come back first. */
   const away = $derived("place" in main && main.place?.gone ? main.place.local : null);
-  /** Things come back from here, and the page is about nothing else. */
   const bringing = $derived(all.find((p) => p.dest.bring)?.dest);
   const placeTried = $derived(all.find((p) => p.dest.id === triedPlace)?.dest.tried);
   const asleep = $derived(list.filter((i) => i.state === "locked").map((i) => i.name));
@@ -317,7 +308,6 @@
   const failedCopies = $derived((replication?.jobs ?? []).filter(isReplicationJobFailing));
   const loadErrorList = $derived(Object.values(loadErrors));
   const sharedBackups = $derived(sharedAppBackups(appInventory, appPoints));
-  // Backups made before the destination changed stay where they are.
   const olderShared = $derived(
     [...new Set(appPoints.flatMap((p) => (p.target && appInventory?.shared?.[p.target] ? [p.target] : [])))]
       .filter((target) => !sharedBackups.some((b) => b.target === target)),
@@ -340,7 +330,6 @@
     return [policy.all ? t("backups-kept-all") : t("backups-kept-last", { count: policy.keep }), used, p.dest.uncleaned ? t("backups-uncleaned") : ""].filter(Boolean).join(" · ");
   }
 
-  /** "last night", "tonight", "yesterday" or a date. */
   function day(sec: number): string {
     const at = new Date(sec * 1000);
     const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
@@ -762,7 +751,6 @@
     <LoadError />
   {/await}
 {/if}
-
 
 <style>
   .verdict { display: flex; align-items: center; gap: 16px; padding: 18px 20px; border-radius: var(--enz-shape-card); background: var(--enz-surface); }

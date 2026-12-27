@@ -1,5 +1,4 @@
-//! Sets a Store app up again on its data, both from a backup, in the version
-//! the Store has now.
+//! Sets a Store app up again on its data, both from a backup, in the version the Store has now.
 use super::*;
 use enzimos_server_apps::overrides::{PortBind, PortMapping};
 
@@ -15,12 +14,10 @@ pub(crate) const NO_DOCKER: &str =
     "Apps can't start right now. The app's data is back, and this is tried again.";
 const NOT_SET_UP: &str = "The app couldn't be set up again. Its data is back.";
 
-/// What it takes to set the app up again, for the backup.
 pub(crate) fn saved(app: &Installed) -> Value {
     json!({"installed":app,"uid":ids(APPS_USER, false),"gid":ids(SHARE_GROUP, true)})
 }
 
-/// The accounts its files belong to: before, and on this server.
 pub(crate) fn owners(saved: &Value) -> [(Option<u64>, Option<u32>); 2] {
     [
         (saved["uid"].as_u64(), ids(APPS_USER, false)),
@@ -115,8 +112,7 @@ pub(crate) fn goes_on(apps: &Apps, id: &str) -> std::result::Result<bool, &'stat
     runs.then_some(true).ok_or(NOT_AGAIN)
 }
 
-/// Removes what an interrupted `bring` started, so that the data can go back
-/// to how it was.
+/// Removes what an interrupted `bring` started, so that the data can go back to how it was.
 pub(crate) fn clear(apps: &Apps, id: &str) {
     runtime::cleanup_project(id, &apps.compose_file(id));
     let _ = std::fs::remove_dir_all(apps.dir(id));

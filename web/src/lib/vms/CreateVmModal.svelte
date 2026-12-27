@@ -142,7 +142,6 @@
     bus = os === "linux" ? "virtio" : "sata";
     nicModel = os === "linux" ? "virtio" : "e1000e";
   }
-  // The system follows the chosen image until the person chooses one. Sizes they typed stay.
   let osChosen = false;
   function matchSystem() {
     const next = mode !== "cloud" && isWindowsImage(mode === "iso" ? iso : diskImage) ? "windows11" : "linux";
@@ -254,7 +253,6 @@
     return { operation: "vm-create", params: { config: c, import: needsDisk ? diskImage : null } };
   }
 
-  // The left half says what the form comes to so far.
   const facts = $derived(
     fromTemplate
       ? [{ label: t("vm-template"), value: fromTemplate }]

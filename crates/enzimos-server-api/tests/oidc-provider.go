@@ -37,7 +37,7 @@ func main() {
 	})
 	http.HandleFunc("/authorize", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if q.Get("client_id") != "dashboard" || q.Get("code_challenge_method") != "S256" || q.Get("nonce") == "" || q.Get("redirect_uri") != "https://tower.local/api/v1/auth/oidc/callback" {
+		if q.Get("client_id") != "dashboard" || q.Get("code_challenge_method") != "S256" || q.Get("nonce") == "" || q.Get("redirect_uri") != "https://demo1.local/api/v1/auth/oidc/callback" {
 			http.Error(w, "invalid", 400)
 			return
 		}

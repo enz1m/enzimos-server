@@ -1,6 +1,4 @@
-//! Gives a Protected home more room on disks with unused space. The new
-//! volumes are erased and read back first. That can take hours, so everything
-//! else stays usable until they are attached.
+//! Background expansion of a Protected home onto additional disks after erasing and verifying the new volumes.
 use super::backend::PendingJobCacheGuard;
 use super::parity::{self, ParityExpandJob, ParityExpandPhase, span};
 use super::records::{Layout, ParitySet, ParityTier, Revision, TierKind};

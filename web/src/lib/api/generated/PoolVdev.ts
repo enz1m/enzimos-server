@@ -5,8 +5,7 @@
  */
 export type PoolVdev = { 
 /**
- * `data`, `special` (metadata and small files), `cache` (read cache),
- * `log` or `spare`.
+ * `data`, `special` (metadata and small files), `cache` (read cache), `log` or `spare`.
  */
 role: string, 
 /**

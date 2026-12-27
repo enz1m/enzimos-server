@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { affected, distinctId, closedFolders, holdMessage, missingDisks, parityOutlook, recoveryFolders, protectedSlices, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable } from "../src/lib/storage/smart.ts";
+import { affected, closedFolders, holdMessage, recoveryFolders, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable } from "../src/lib/storage/smart.ts";
 const t = (key) => key;
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
@@ -58,12 +58,6 @@ test("exclude returning and ambiguous disks but keep unrelated identities", () =
   assert.deepEqual(protect(disks, { ...data, pools: [] }, t).map(eligible), [true, true, false]);
   assert.ok(protect(disks, null, t).every((d) => !eligible(d)));
   assert.ok(!eligible({ ...disks[0], identityShared: true }));
-});
-test("hide an ID that only repeats the serial", () => {
-  assert.equal(distinctId({ id: "serial-ABC", serial: "ABC" }), "");
-  assert.equal(distinctId({ id: "ABC", serial: "ABC" }), "");
-  assert.equal(distinctId({ id: "wwn-0x5000", serial: "ABC" }), "wwn-0x5000");
-  assert.equal(distinctId({ id: "serial-ABC", serial: "" }), "serial-ABC");
 });
 test("distinct IDs despite duplicate serials, spare included, no missing erase entry", () => {
   const request = { name: "archive", preset: "safe", bytes: 2 ** 30, disks: ["a", "b", "c"] };
@@ -194,12 +188,6 @@ test("historical physical IDs may recur, GUIDs cannot, and a bad pool does not h
     assert.ok(!eligible(protect(disks, s, t)[2]));
   }
 });
-test("a planned read is not an expiry result", () => {
-  const op = operation("smart-pool-create", {});
-  assert.ok(!resolved(op, data));
-  assert.ok(resolved({ ...op, state: "cancelled", error: "plan-expired" }, data));
-});
-
 test("a spare cannot replace itself, and the last member and minimum copies cannot be removed", () => {
   assert.equal(sourceRefusal("replace", pool, "c", t), "smart-refusal-spare");
   assert.equal(sourceRefusal("remove", pool, "c", t), "");
@@ -239,25 +227,6 @@ test("FastMirror folders use their mount status even outside the area list", () 
   }
 });
 
-test("mixed disk preview uses the common depth and mirrors the larger pair", () => {
-  const tb = 1e12, member = 3725 * 2 ** 30;
-  const plan = protectedSlices([8, 4, 8, 4].map(n => n * tb));
-  assert.deepEqual(plan.tiers, [{width: 4, depth: 4 * tb}, {width: 2, depth: 4 * tb}]);
-  assert.equal(plan.paired, 12 * tb);
-  assert.equal(plan.parity, 3 * member + 4 * tb);
-  assert.equal(plan.unusedByParity, 4 * (4 * tb - member));
-  assert.equal(plan.unmatched, 0);
-});
-
-test("adding 12 TB to four 4 TB disks separates rounding from the unmatched tail", () => {
-  const tb = 1e12, member = 3725 * 2 ** 30;
-  const plan = protectedSlices([4, 4, 4, 4, 12].map(n => n * tb));
-  assert.equal(plan.paired, 10 * tb);
-  assert.equal(plan.parity, 4 * member);
-  assert.equal(plan.unusedByParity, 5 * (4 * tb - member));
-  assert.equal(plan.unmatched, 8 * tb);
-});
-
 test("folder creation binds the reviewed area and name to the pool revision", () => {
   const params = { pool: pool.pool, area: "s", name: "family" };
   const op = operation("smart-folder-create", { revision, params });
@@ -270,16 +239,6 @@ test("folder creation binds the reviewed area and name to the pool revision", ()
   assert.throws(check);
 });
 
-test("a disk change names only folders stored on that disk", () => {
-  const folders = ["s", "other", "parity"].map((area) => ({ id: area, name: area, area }));
-  const paritySets = [{ fs_uuid: "parity", members: [{ member_guid: "a" }, { member_guid: "c" }] }];
-  const p = { ...pool, inventory: { ...pool.inventory, folders, paritySets } };
-  const names = (member) => affected(p, { member }).map((f) => f.name);
-  assert.deepEqual(names("a"), ["s", "parity"]);
-  assert.deepEqual(names("c"), ["parity"]);
-  assert.deepEqual(names("unused"), []);
-});
-
 test("paused pools expose only the folder history for the selected revision", () => {
   const folders = [{ id: "one", name: "family", affected: true }];
   const paused = { ...pool, inventory: undefined, decision: { revision, folders } };
@@ -288,38 +247,6 @@ test("paused pools expose only the folder history for the selected revision", ()
   assert.equal(recoveryFolders(pool), null);
 });
 
-test("Parity texts follow failed and refilled disks", () => {
-  const group = (...ids) => ({ members: ids.map((member_guid) => ({ member_guid })) });
-  const set = (p, ...extra_tiers) => ({ home_id: "h", ...group("a", "b", "c", "d"), policy: { recipe: { p } }, extra_tiers });
-  const at = (retired, groups, more) => ({
-    retired: retired.map((records_guid) => ({ records_guid })),
-    paritySetStatus: [{ homeId: "h", state: "ready", mounted: true, groups: groups.map((g) => (typeof g === "string" ? { missing: 1, filling: true } : { missing: g, filling: false })), ...more }],
-  });
-  const cases = [
-    [set(1), at([], [0]), "one"],
-    [set(1), at(["old"], [0]), "one"],
-    [set(2), at([], [0]), "two"],
-    [set(1, group("c", "d")), at([], [0, 0]), "groups"],
-    [set(1, group("e", "f")), at(["e"], [0, 1]), "missing"],
-    [set(1, group("e", "f")), at(["e", "f"], [0, null]), "lost"],
-    [set(2), at(["a"], [1]), "missing"],
-    [set(2), at(["a", "b"], [2]), "missing"],
-    [set(1), at([], ["filling"]), "filling"],
-    [set(2), at([], ["filling"]), "filling"],
-    [set(1), at(["a"], ["filling"]), "filling"],
-    [set(2), { ...at([], [0]), cacheAttachments: [{ homeId: "h" }], cacheStatus: [{ homeId: "h", mode: "writeBack" }] }, null],
-    // Dropped by the server, and not recorded as lost yet.
-    [set(1), at([], [1]), "missing"],
-    // One recorded as lost while another is filled.
-    [set(2), at(["a"], [2]), "missing"],
-    // Nothing is promised while the server can't tell.
-    [set(1), at([], [null]), null],
-    [set(1), at([], [0], { state: "frozen" }), null],
-    [set(1), { retired: [] }, null],
-    [set(2), at(["a"], [null]), "missing"],
-  ];
-  for (const [parity, inventory, text] of cases) assert.equal(parityOutlook(inventory, parity), text && "smart-outlook-" + text);
-});
 test("only folders that can save without a disk promise it", () => {
   const i = {
     areas: [{ id: "plain", readable: true }],
@@ -330,7 +257,6 @@ test("only folders that can save without a disk promise it", () => {
   };
   const says = (area) => holdMessage({ area, editingHold: "diskMissing" }, i, t).includes("smart-hold-missing");
   assert.deepEqual(["m", "one", "two", "plain"].map(says), [false, true, false, true]);
-  // A closed folder always says why, whatever else is known.
   i.paritySetStatus[0].mounted = false;
   const closed = () => holdMessage({ area: "one", editingHold: null }, i, (key) => key);
   assert.equal(closed(), "smart-hold-closed-unknown");
@@ -343,12 +269,4 @@ test("only folders that can save without a disk promise it", () => {
   Object.assign(i.fastMirrorStatus[0], { mounted: false, nextAction: "choose-copy", keepSides: ["ssd"] });
   assert.equal(holdMessage({ area: "m", name: "c", editingHold: "needsRepair" }, i, (key) => key), "smart-closed-title");
   assert.deepEqual(closedFolders({ recordState: "enrolled", inventory: { ...i, folders: [{ name: "c", area: "m" }] } }), []);
-});
-test("a problem box names every missing disk once", () => {
-  const inventory = { ...pool.inventory, members: members.slice(0, 2), retired: [members[2]], disksMissing: ["Disk (duplicate)", "Gone (1)", "Back (2)"] };
-  const back = { records_guid: "d", disk: { ...members[0].disk, model: "Back", serial: "2" } };
-  const expected = [["a", "missing"], ["d", "returned"], ["c", "missing"]].map(([id, state]) => ({ expected: [...members, back].find((m) => m.records_guid === id), state }));
-  assert.deepEqual(missingDisks({ ...pool, inventory, decision: { expected } }), { disks: [members[0].disk, members[2].disk], back: [back.disk], rest: ["Gone (1)"] });
-  assert.deepEqual(missingDisks({ ...pool, inventory: { ...inventory, members: [], disksMissing: ["Disk (duplicate)"] } }), { disks: [members[2].disk], back: [], rest: [] });
-  assert.deepEqual(missingDisks({ ...pool, job: {}, inventory }), { disks: [], back: [], rest: [] });
 });

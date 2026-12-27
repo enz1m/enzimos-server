@@ -204,7 +204,6 @@ pub fn unit(key: &str, mode: &Mode, source: Option<&Path>, zone: &str) -> io::Re
             "BindsTo=enzimos-server-api.service",
             "-p",
             "After=enzimos-server-api.service",
-            // An interactive shell ignores SIGTERM.
             "-p",
             "SendSIGHUP=yes",
         ]);

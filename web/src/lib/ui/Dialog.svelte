@@ -1,10 +1,9 @@
 <script lang="ts">
-  // One rule picks the layout, so every dialog of a kind looks the same:
-  // - `icon` alone: a question or a short form. A large icon, one sentence, wide buttons.
-  // - `icon` with `facts` or `steps`: a change with several steps or many details. The
-  //   left half keeps showing what it is about, the right half holds what to decide.
-  // - no `icon`: something to look at, such as a file, a log or an app's page.
-  // For a plain yes or no, use Question, which fills this in.
+  // One rule picks the layout, so every dialog of a kind looks the same: - `icon` alone: a
+  // question or a short form. A large icon, one sentence, wide buttons. - `icon` with `facts` or
+  // `steps`: a change with several steps or many details. The left half keeps showing what it is
+  // about, the right half holds what to decide. - no `icon`: something to look at, such as a
+  // file, a log or an app's page. For a plain yes or no, use Question, which fills this in.
   import { tick, type Snippet } from "svelte";
   import Icon from "./Icon.svelte";
 
@@ -29,18 +28,12 @@
     actions?: Snippet;
     /** False while something runs that must not be walked away from, or shows a secret once. */
     dismissible?: boolean;
-    /** The medium width, for reviews with lists. */
     wide?: boolean;
-    /** Optional explicit width: sm (default), md (wide), or lg (740px). */
     size?: "sm" | "md" | "lg";
-    /** Replaces the plain title, such as with an app's tile beside it. */
     heading?: Snippet;
     icon?: string;
-    /** Stands where the icon would, such as an app's tile, at the given size. */
     mark?: Snippet<[size: number]>;
-    /** What the change is about, such as the pool and the disk. */
     facts?: { label: string; value: string; /** Left out where space is short. */ minor?: boolean }[];
-    /** The names of the steps, and the index of the current one. */
     steps?: string[];
     step?: number;
   } = $props();
@@ -167,7 +160,6 @@
   .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--enz-space-4); flex: none; padding: calc(var(--enz-space-8) - 2px) var(--enz-space-10) var(--enz-space-10); }
 
   .badge { display: grid; flex: none; place-items: center; background: var(--enz-accent-soft); color: var(--enz-accent-ink-on-soft); }
-  /* The icon turns red with the button that removes or erases something. */
   dialog:has(.actions :global(.destructive)) .badge { background: var(--enz-danger-soft); color: var(--enz-tone-error-fg); }
 
   dialog.question { width: min(400px, calc(100vw - 32px)); border-radius: 26px; }
@@ -175,7 +167,6 @@
   .mark { flex: none; margin: 24px auto 0; }
   .question h2 { padding: 14px 24px 6px; text-align: center; }
   .question .body { padding-inline: 24px; text-align: center; }
-  /* Sentences stand in the middle; lists, fields and notes read from the left. */
   .question .body :global(:is(ul, ol, dl, label, pre, details, .note, .field, .row, .line, p:has(> svg))) { text-align: start; }
   .question .body :global(:is(summary, .buttons)) { justify-content: center; margin-inline: auto; text-align: center; }
   /* What a plan only states is the question's sentence; its warnings keep their box. */

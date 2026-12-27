@@ -1,8 +1,7 @@
-//! VM operations. Each plans everything it will do (the commands it will
-//! run, what changes, what is erased, warnings) and re-checks the VM before
-//! changing anything: a plan applies only to the VM it was made for (its
-//! UUID, dataset identity and configuration, see `guard::generation`), and
-//! destructive steps need libvirt to confirm the VM is stopped.
+//! VM operations. Each plans everything it will do (the commands it will run, what changes, what
+//! is erased, warnings) and re-checks the VM before changing anything: a plan applies only to the
+//! VM it was made for (its UUID, dataset identity and configuration, see `guard::generation`),
+//! and destructive steps need libvirt to confirm the VM is stopped.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -55,7 +54,6 @@ fn running(state: VmState) -> bool {
     )
 }
 
-/// Every MAC address the other VMs use.
 fn taken_macs(vms: &Vms, except: &str) -> Vec<String> {
     vms.configs()
         .into_iter()
@@ -73,9 +71,8 @@ fn fill_macs(config: &mut VmConfig, mut taken: Vec<String>) {
     }
 }
 
-/// A name a new VM may take: valid, not used, not being created by other
-/// work, not on any pool's disk already. `held` is true when the caller holds
-/// the name's reservation itself.
+/// A name a new VM may take: valid, not used, not being created by other work, not on any pool's
+/// disk already. `held` is true when the caller holds the name's reservation itself.
 fn name_free(vms: &Vms, name: &str, pool: &str, held: bool) -> Result<(), Refusal> {
     if !valid_vm_name(name) {
         return Err(Refusal(
@@ -206,9 +203,8 @@ fn recheck_devices(
     Ok(())
 }
 
-/// The firmware and TPM files a VM needs.
-/// New UEFI variables for a VM that must not share another's, enrolled and
-/// checked for Secure Boot.
+/// The firmware and TPM files a VM needs. New UEFI variables for a VM that must not share
+/// another's, enrolled and checked for Secure Boot.
 pub fn fresh_firmware(config: &VmConfig, paths: &VmPaths) -> Result<(), Refusal> {
     run_all("vm-firmware-failed", &firmware_commands(config, paths))?;
     if config.firmware == VmFirmware::UefiSecureBoot {
@@ -271,8 +267,7 @@ fn verify_secure_boot(paths: &VmPaths) -> Result<(), Refusal> {
         args.extend_from_slice(extra);
         run("vm-firmware-failed", "virt-fw-vars", &args)
     };
-    // The plain listing shows the switch; only the verbose one names the
-    // certificates.
+    // The plain listing shows the switch; only the verbose one names the certificates.
     let (plain, verbose) = (print(&[])?, print(&["--verbose"])?);
     secure_boot_enrolled(&plain, &verbose)
         .then_some(())
@@ -325,7 +320,6 @@ fn gib(bytes: u64) -> String {
     }
 }
 
-/// The VM a plan was made for, if it is still exactly that VM.
 fn same_vm(vms: &Vms, plan: &Value) -> Result<(VmConfig, VmPaths), Refusal> {
     let name = param_str(&plan["vm"], "name")?;
     let (config, paths) = vms.find(name)?;
@@ -376,7 +370,6 @@ pub fn build_staged(
         _ => crate::storage::settle(None, Path::new(&paths.dir())),
     };
     if let Err(e) = on_disk.and_then(|()| vms.define(config, &paths)) {
-        // Published by this work a moment ago and reserved: still ours.
         for c in paths.destroy() {
             let _ = run_command("internal", &c);
         }
@@ -389,8 +382,6 @@ pub fn build_staged(
 pub fn seal(paths: &VmPaths) -> Result<(), Refusal> {
     trust::seal_vm(Path::new(&paths.dir()), Some((0, trust::vm_group()?)))
 }
-
-// ---------------------------------------------------------------- create
 
 /// `vm-create`: `{config}`.
 pub struct VmCreate(pub Vms);
@@ -469,10 +460,6 @@ impl Provider for VmCreate {
     }
 }
 
-// ---------------------------------------------------------------- update
-
-/// The drive targets of a configuration's CD/DVD drives, in order, as the
-/// domain names them.
 fn cdrom_targets(config: &VmConfig) -> Vec<String> {
     let sd = config
         .disks
@@ -502,7 +489,6 @@ pub struct Diff {
     pub storage: Commands,
     pub live: Commands,
     pub erases: Vec<String>,
-    /// Needs the VM stopped.
     pub hardware: bool,
 }
 
@@ -658,7 +644,6 @@ pub fn diff(old: &VmConfig, new: &VmConfig, paths: &VmPaths) -> Result<Diff, Ref
             }
         }
     }
-    // CD/DVD drives: changing what is inserted works while running.
     if new.cdroms.len() != old.cdroms.len() {
         d.changes
             .push(format!("{} CD/DVD drives", new.cdroms.len()));
@@ -751,9 +736,8 @@ pub fn diff(old: &VmConfig, new: &VmConfig, paths: &VmPaths) -> Result<Diff, Ref
         ));
     }
     if old.firmware == VmFirmware::Uefi && new.firmware == VmFirmware::UefiSecureBoot {
-        // The plain variable store has no keys enrolled: Secure Boot would
-        // only be claimed. Start the variables over with the keys, keeping
-        // the old ones beside them.
+        // The plain variable store has no keys enrolled: Secure Boot would only be claimed. Start
+        // the variables over with the keys, keeping the old ones beside them.
         d.changes.push(
             "Turn on Secure Boot: the VM's UEFI settings start over with Microsoft's keys enrolled; the old ones are kept as nvram.fd.before-secure-boot".into(),
         );
@@ -888,7 +872,6 @@ impl Provider for VmUpdate {
             let (mut current, paths) = same_vm(&vms, &plan)?;
             let config: VmConfig = from_plan(&plan, "config")?;
             recheck_devices(&vms, &config, Some(&current), &plan)?;
-            // The change is worked out again now: the VM may have started.
             let d = diff(&current, &config, &paths)?;
             let planned: Commands = from_plan(&plan, "commands")?;
             if d.storage != planned {
@@ -955,8 +938,6 @@ impl Provider for VmUpdate {
     }
 }
 
-// ---------------------------------------------------------------- power
-
 const POWER: &[&str] = &[
     "start",
     "shutdown",
@@ -973,9 +954,8 @@ fn has_igd(d: &VmPci) -> bool {
     igd::is_igd(&d.vendor_id, &d.address)
 }
 
-/// Hands the reserved built-in graphics to vfio-pci, where it stays until the
-/// server restarts. The server's screen goes dark with it, so the programs
-/// that draw on it stop first.
+/// Hands the reserved built-in graphics to vfio-pci, where it stays until the server restarts.
+/// The server's screen goes dark with it, so the programs that draw on it stop first.
 fn take_graphics() -> Result<(), Refusal> {
     match igd::held(Path::new("/")) {
         igd::Held::Vfio => return Ok(()),
@@ -1004,7 +984,6 @@ fn take_graphics() -> Result<(), Refusal> {
     if igd::held(Path::new("/")) == igd::Held::Vfio {
         return Ok(());
     }
-    // Still free: the server gets its screen back.
     put(&format!("{device}/driver_override"), igd::RESERVED)?;
     let _ = run(
         code,
@@ -1018,10 +997,9 @@ fn take_graphics() -> Result<(), Refusal> {
     ))
 }
 
-/// Everything a start needs, checked against the host as it is now: the
-/// configuration validates against live inventory (physical disks still
-/// free and the same disk, names, MACs), media hold the bytes they were
-/// given, passthrough devices form the same safe group closure, USB matches
+/// Everything a start needs, checked against the host as it is now: the configuration validates
+/// against live inventory (physical disks still free and the same disk, names, MACs), media hold
+/// the bytes they were given, passthrough devices form the same safe group closure, USB matches
 /// are unambiguous and harmless, and no roll back was interrupted.
 pub fn start_checks(vms: &Vms, config: &VmConfig, paths: &VmPaths) -> Result<(), Refusal> {
     vms.require_kvm()?;
@@ -1146,8 +1124,7 @@ pub fn start_checks(vms: &Vms, config: &VmConfig, paths: &VmPaths) -> Result<(),
     Ok(())
 }
 
-/// Right after a VM stopped, the server's driver may still be taking its
-/// drives back.
+/// Right after a VM stopped, the server's driver may still be taking its drives back.
 fn wait_for_drives(config: &VmConfig) {
     let back = |p: &VmPci| {
         p.serial.is_empty()
@@ -1253,8 +1230,7 @@ pub fn remove_mdev_instances(root: &Path, uuids: &[String]) {
 /// After a VM stopped: give back its huge pages, its network exceptions,
 /// clean up any mediated GPU instances of stopped VMs, and forget live USB.
 pub fn reconcile_after_stop(vms: &Vms) {
-    // Unknown is not "nothing runs": giving back a running VM's pages would
-    // take its memory away.
+    // Unknown is not "nothing runs": giving back a running VM's pages would take its memory away.
     guard::reconcile_hugepages(|| {
         let states = vms.try_states()?;
         let running: Vec<String> = states
@@ -1367,9 +1343,6 @@ impl Provider for VmPower {
     }
 }
 
-// ---------------------------------------------------------------- delete
-
-/// ZFS clones made from this VM's snapshots, by snapshot.
 fn dependent_clones(paths: &VmPaths) -> BTreeMap<String, Vec<String>> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if paths.kind != PoolKind::Zfs {
@@ -1501,8 +1474,7 @@ impl Provider for VmDelete {
     }
 }
 
-/// Every snapshot below a VM, its volumes' included; an error when they
-/// cannot all be listed.
+/// Every snapshot below a VM, its volumes' included; an error when they cannot all be listed.
 pub fn snapshot_inventory(paths: &VmPaths) -> Result<Vec<String>, Refusal> {
     let unknown =
         |e: std::io::Error| Refusal("vm-state-unknown", format!("{}: {e}", paths.snapshot_dir()));
@@ -1537,9 +1509,8 @@ pub fn snapshot_inventory(paths: &VmPaths) -> Result<Vec<String>, Refusal> {
     Ok(out)
 }
 
-/// How a deletion names the snapshots it erases: from the checked
-/// inventory, one per snapshot (a ZFS snapshot spans the VM's volumes),
-/// with those this server did not make called out.
+/// How a deletion names the snapshots it erases: from the checked inventory, one per snapshot (a
+/// ZFS snapshot spans the VM's volumes), with those this server did not make called out.
 fn snapshot_summary(kind: PoolKind, inventory: &[String]) -> String {
     // ZFS lists `DATASET@ID` per volume; btrfs lists each snapshot's whole
     // folder name, which may contain `@` itself.
@@ -1569,7 +1540,6 @@ fn snapshot_summary(kind: PoolKind, inventory: &[String]) -> String {
     }
 }
 
-/// A deletion erases exactly the snapshots it was reviewed with.
 fn same_inventory(planned: &Value, now: Result<Vec<String>, Refusal>) -> Result<(), Refusal> {
     let planned: Vec<String> = serde_json::from_value(planned.clone())
         .map_err(|_| Refusal("plan-invalid", "the plan lists no snapshots".into()))?;
@@ -1581,8 +1551,6 @@ fn same_inventory(planned: &Value, now: Result<Vec<String>, Refusal>) -> Result<
     }
     Ok(())
 }
-
-// ---------------------------------------------------------------- snapshots
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1830,7 +1798,6 @@ fn zfs_inventory(paths: &VmPaths, id: &str) -> Result<Inventory, Refusal> {
     })
 }
 
-/// The volumes a snapshot's own configuration has.
 fn snapshot_config_volumes(paths: &VmPaths, id: &str) -> Result<Vec<String>, Refusal> {
     let file = format!("{}/{}", paths.snapshot_path(id), layout::CONFIG_FILE);
     let bytes =
@@ -1979,7 +1946,6 @@ fn restore_storage(
         seal(target)
     };
     if paths.kind == PoolKind::Zfs {
-        // Several volumes change in place. Keep the original settings across retries.
         let host_side = begin_rollback(&journal, current)?;
         run_all("vm-rollback-failed", commands)?;
         prepare(paths, &host_side)?;
@@ -2083,11 +2049,10 @@ fn begin_rollback(journal: &str, current: &VmConfig) -> Result<VmConfig, Refusal
     Ok(current.clone())
 }
 
-/// After a roll back: the snapshot's machine with this server's current
-/// host-side choices. A snapshot can predate an import or a change of
-/// permissions, so what reaches the host (autostart, USB, PCI, physical
-/// disks, shared folders, networks, drive media, backups) is never taken
-/// from it.
+/// After a roll back: the snapshot's machine with this server's current host-side choices. A
+/// snapshot can predate an import or a change of permissions, so what reaches the host
+/// (autostart, USB, PCI, physical disks, shared folders, networks, drive media, backups) is never
+/// taken from it.
 pub fn keep_host_side(restored: &VmConfig, current: &VmConfig) -> VmConfig {
     let mut c = restored.clone();
     c.name = current.name.clone();
@@ -2175,8 +2140,6 @@ impl Provider for VmSnapshotDelete {
         })
     }
 }
-
-// ---------------------------------------------------------------- clone
 
 /// A copy's configuration: a new identity, no devices of the original, and
 /// (see the run) a new TPM and new UEFI variables. Copies, templates and
@@ -2334,8 +2297,6 @@ impl Provider for VmClone {
         })
     }
 }
-
-// ---------------------------------------------------------------- backups
 
 /// Makes a pool's `vm-backups` root trusted, creating it when missing.
 pub fn ensure_backups_root(vms: &Vms, pool: &str) -> Result<(), Refusal> {
@@ -2531,9 +2492,6 @@ impl Provider for VmBackupDelete {
     }
 }
 
-// ---------------------------------------------------------------- library
-
-/// The account the API runs as; it owns the library.
 const API_USER: &str = "enzimos-server";
 
 /// `vm-library-setup`: `{pool}`.
@@ -2647,7 +2605,6 @@ impl Provider for VmLibrarySetup {
                 std::os::unix::fs::chown(&dir, Some(user.uid.as_raw()), Some(group))
                     .map_err(fail)?;
                 use std::os::unix::fs::PermissionsExt;
-                // QEMU traverses the library by name. Transfer and metadata directories stay private.
                 let mode = if sub.is_empty() {
                     0o710
                 } else if sub.starts_with('.') {
@@ -2671,8 +2628,6 @@ impl Provider for VmLibrarySetup {
     }
 }
 
-// ---------------------------------------------------------------- boot
-
 /// `vm-boot-options`: a `BootOptions`, and `acceptConsoleLoss` when a device
 /// that shows the server's screen is bound.
 pub struct VmBootOptions(pub Vms);
@@ -2681,10 +2636,9 @@ fn read(path: &str) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
-/// The devices a boot binding takes, with warnings: the same rules as
-/// passthrough, against a complete picture of what the server needs now.
-/// Drives are left out: the server hands them over when the VM starts, after
-/// it made sure that they aren't its own.
+/// The devices a boot binding takes, with warnings: the same rules as passthrough, against a
+/// complete picture of what the server needs now. Drives are left out: the server hands them over
+/// when the VM starts, after it made sure that they aren't its own.
 fn boot_binding(
     vms: &Vms,
     host: &enzimos_server_protocol::VmHost,
@@ -2962,8 +2916,6 @@ impl Provider for VmBootOptions {
     }
 }
 
-// ---------------------------------------------------------------- import
-
 /// A foreign VM's configuration as an import accepts it: on this pool,
 /// with nothing that reaches outside its own dataset.
 pub fn import_config(found: &VmConfig, name: &str, pool: &str) -> Result<VmConfig, Refusal> {
@@ -2993,8 +2945,6 @@ pub fn import_config(found: &VmConfig, name: &str, pool: &str) -> Result<VmConfi
     }
     Ok(c)
 }
-
-// ---------------------------------------------------------------- live USB hot-plug
 
 /// `vm-usb-attach`: `{name, vendorId, productId, serial?, port?}`.
 /// Live-attaches a plugged-in USB device to a running VM for this run only.
@@ -3157,8 +3107,7 @@ impl Provider for VmImport {
                 .iter()
                 .map(|c| vms.guards.reserve(&c.name))
                 .collect::<Result<_, _>>()?;
-            // Exactly what was reviewed, still: the same entries and the same
-            // configurations.
+            // Exactly what was reviewed, still: the same entries and the same configurations.
             let found = import_survey(&vms, &pool)?;
             if found.tree != plan["tree"].as_str().unwrap_or_default() || found.configs != configs {
                 return Err(Refusal(
@@ -3200,8 +3149,6 @@ impl Provider for VmImport {
     }
 }
 
-/// What an import finds in a foreign `vms` folder: a fingerprint of every
-/// entry, and the VMs' configurations as they would be imported.
 struct ImportSurvey {
     tree: String,
     configs: Vec<VmConfig>,
@@ -3262,9 +3209,8 @@ fn import_survey(vms: &Vms, pool: &str) -> Result<ImportSurvey, Refusal> {
     Ok(ImportSurvey { tree, configs })
 }
 
-/// Defines every imported VM and only then trusts the folder. When one
-/// cannot be defined, those defined before it are undefined again and the
-/// folder stays untrusted.
+/// Defines every imported VM and only then trusts the folder. When one cannot be defined, those
+/// defined before it are undefined again and the folder stays untrusted.
 fn import_all(
     configs: &[VmConfig],
     mut define: impl FnMut(&VmConfig) -> Result<(), Refusal>,
@@ -3285,8 +3231,6 @@ fn import_all(
         }
     })
 }
-
-// ---------------------------------------------------------------- media
 
 /// `vm-media-delete`: `{name, kind: "iso" | "rom"}`. Removes a library file
 /// no VM uses, in the operation queue so it cannot race a VM getting it.
@@ -3373,27 +3317,15 @@ mod tests {
     }
 
     #[test]
-    fn identity_cannot_change() {
-        let (old, paths) = base();
-        let mut new = old.clone();
-        new.pool = "other".into();
-        assert_eq!(diff(&old, &new, &paths).unwrap_err().0, "request-invalid");
-    }
-
-    #[test]
     fn an_interrupted_rollback_is_retried_with_the_settings_from_before() {
         let d = tempfile::tempdir().unwrap();
         let journal = d.path().join("deb.rollback").to_string_lossy().into_owned();
         let (before, _) = base();
-        // A snapshot from before an import: another pool name, autostart and
-        // a writable share.
         let mut snap = before.clone();
         snap.pool = "oldpool".into();
         snap.autostart.enabled = true;
-        snap.shared_folders.push(
-            serde_json::from_value(json!({"share": "media", "tag": "media", "readOnly": false}))
-                .unwrap(),
-        );
+        snap.shared_folders
+            .push(serde_json::from_value(json!({"share": "media", "tag": "media", "readOnly": false})).unwrap());
         // Interrupted after: 1 the journal, 2 the restored files, 3 the
         // merged configuration; then rolled back again.
         for step in 1..=3 {
@@ -3406,7 +3338,6 @@ mod tests {
             if step >= 3 {
                 on_disk = keep_host_side(&snap, &host);
             }
-            // What discovery offers while the journal is there.
             let discovered = pending_host_side(&journal, "deb").unwrap_or(on_disk);
             // Even handed what the snapshot brought back, a retry keeps the
             // first attempt's settings.
@@ -3417,39 +3348,33 @@ mod tests {
             let done = keep_host_side(&snap, &again);
             assert_eq!(done.autostart, before.autostart, "step {step}");
             assert!(done.shared_folders.is_empty(), "step {step}");
-            assert_eq!(
-                (done.pool.as_str(), done.name.as_str()),
-                ("tank", "deb"),
-                "step {step}"
-            );
+            assert_eq!((done.pool.as_str(), done.name.as_str()), ("tank", "deb"), "step {step}");
         }
-        // A journal another server wrote decides nothing here.
-        let foreign =
-            json!({"server": "another", "name": "deb", "uuid": snap.uuid, "hostSide": snap});
+        let foreign = json!({"server": "another", "name": "deb", "uuid": snap.uuid, "hostSide": snap});
         std::fs::write(&journal, foreign.to_string()).unwrap();
         assert!(pending_host_side(&journal, "deb").is_none());
     }
 
     #[test]
-    fn a_rollback_needs_a_snapshot_of_this_very_vm() {
+    fn rollback_checks_identity_and_preserves_host_permissions() {
         let (current, _) = base();
         let mut renamed = current.clone();
         renamed.pool = "oldpool".into();
-        assert!(
-            same_identity(&current, &renamed).is_ok(),
-            "a pool renamed since is fine"
-        );
+        assert!(same_identity(&current, &renamed).is_ok(), "a pool renamed since is fine");
         let merged = keep_host_side(&renamed, &current);
         assert_eq!(merged.pool, "tank", "bound to the pool it is on now");
         let mut other = current.clone();
         other.uuid = "0f1b1e0a-8f3c-4d2e-9a7b-0c1d2e3f4a5c".into();
-        assert_eq!(
-            same_identity(&current, &other).unwrap_err().0,
-            "snapshot-foreign"
-        );
+        assert_eq!(same_identity(&current, &other).unwrap_err().0, "snapshot-foreign");
+        {
+            let (old, paths) = base();
+            let mut new = old.clone();
+            new.pool = "other".into();
+            assert_eq!(diff(&old, &new, &paths).unwrap_err().0, "request-invalid");
+        }
+        a_roll_back_never_brings_back_host_access_from_the_snapshot();
     }
 
-    #[test]
     fn a_roll_back_never_brings_back_host_access_from_the_snapshot() {
         let (current, _) = base();
         let mut old = current.clone();
@@ -3461,20 +3386,15 @@ mod tests {
             serial: String::new(),
             port: String::new(),
         });
-        old.shared_folders.push(
-            serde_json::from_value(json!({"share": "media", "tag": "media", "readOnly": false}))
-                .unwrap(),
-        );
+        old.shared_folders
+            .push(serde_json::from_value(json!({"share": "media", "tag": "media", "readOnly": false})).unwrap());
         old.backup_schedule = None;
         old.memory.max_bytes *= 2;
         let merged = keep_host_side(&old, &current);
         assert_eq!(merged.autostart, current.autostart);
         assert!(merged.usb.is_empty() && merged.shared_folders.is_empty());
         assert_eq!(merged.networks, current.networks);
-        assert_eq!(
-            merged.memory, old.memory,
-            "the machine itself is the snapshot's"
-        );
+        assert_eq!(merged.memory, old.memory, "the machine itself is the snapshot's");
     }
 
     #[test]
@@ -3491,25 +3411,14 @@ mod tests {
         };
         let gpu = card("10de", "2504");
         assert!(same_binding(std::slice::from_ref(&gpu), Ok(vec![gpu.clone()])).is_ok());
-        // The card was swapped for another in the same slot.
         let other = card("1002", "73bf");
-        assert_eq!(
-            same_binding(std::slice::from_ref(&gpu), Ok(vec![other]))
-                .unwrap_err()
-                .0,
-            "plan-stale"
-        );
-        // An interface on that card carries the server's network now.
-        let refused = Err(Refusal(
-            "passthrough-refused",
-            "carries the server's network (enp2s0)".into(),
-        ));
+        assert_eq!(same_binding(std::slice::from_ref(&gpu), Ok(vec![other])).unwrap_err().0, "plan-stale");
+        let refused = Err(Refusal("passthrough-refused", "carries the server's network (enp2s0)".into()));
         let e = same_binding(&[gpu], refused).unwrap_err();
         assert_eq!(e.0, "plan-stale");
         assert!(e.1.contains("server's network"));
     }
 
-    #[test]
     fn a_deletion_counts_every_snapshot_it_erases() {
         let inventory = [
             "tank/vms/win11@vm-20261218-101500".to_owned(),
@@ -3518,85 +3427,45 @@ mod tests {
             "tank/vms/win11@autosnap_2026-12-01".to_owned(),
             "tank/vms/win11/disk0@manual".to_owned(),
         ];
-        assert_eq!(
-            snapshot_summary(PoolKind::Zfs, &inventory),
-            "3 snapshots (2 not made by this server)"
-        );
-        assert_eq!(
-            snapshot_summary(PoolKind::Btrfs, &["vm-20261218-101500".to_owned()]),
-            "1 snapshot"
-        );
+        assert_eq!(snapshot_summary(PoolKind::Zfs, &inventory), "3 snapshots (2 not made by this server)");
+        assert_eq!(snapshot_summary(PoolKind::Btrfs, &["vm-20261218-101500".to_owned()]), "1 snapshot");
         assert_eq!(snapshot_summary(PoolKind::Zfs, &[]), "0 snapshots");
-        // On btrfs, `@` is part of the name.
         let btrfs = ["daily@Sunday".to_owned(), "weekly@Sunday".to_owned()];
-        assert_eq!(
-            snapshot_summary(PoolKind::Btrfs, &btrfs),
-            "2 snapshots (2 not made by this server)"
-        );
+        assert_eq!(snapshot_summary(PoolKind::Btrfs, &btrfs), "2 snapshots (2 not made by this server)");
     }
 
     #[test]
-    fn a_deletion_erases_only_the_snapshots_it_was_reviewed_with() {
+    fn deletion_counts_and_erases_only_reviewed_snapshots() {
         let planned = json!(["tank/vms/win11/disk0@vm-1", "tank/vms/win11@vm-1"]);
-        let same = vec![
-            "tank/vms/win11/disk0@vm-1".to_owned(),
-            "tank/vms/win11@vm-1".to_owned(),
-        ];
+        let same = vec!["tank/vms/win11/disk0@vm-1".to_owned(), "tank/vms/win11@vm-1".to_owned()];
         assert!(same_inventory(&planned, Ok(same.clone())).is_ok());
         let mut taken = same.clone();
         taken.push("tank/vms/win11@vm-2".into());
-        assert_eq!(
-            same_inventory(&planned, Ok(taken)).unwrap_err().0,
-            "plan-stale"
-        );
+        assert_eq!(same_inventory(&planned, Ok(taken)).unwrap_err().0, "plan-stale");
         let failed = Err(Refusal("vm-state-unknown", "zfs list failed".into()));
-        assert_eq!(
-            same_inventory(&planned, failed).unwrap_err().0,
-            "vm-state-unknown"
-        );
-        assert_eq!(
-            same_inventory(&json!(null), Ok(same)).unwrap_err().0,
-            "plan-invalid"
-        );
+        assert_eq!(same_inventory(&planned, failed).unwrap_err().0, "vm-state-unknown");
+        assert_eq!(same_inventory(&json!(null), Ok(same)).unwrap_err().0, "plan-invalid");
+        a_deletion_counts_every_snapshot_it_erases();
     }
 
     #[test]
     fn rollback_refuses_ambiguous_inventories() {
         let v = |xs: &[&str]| xs.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
-        let (back, remove) =
-            rollback_volumes(&v(&["disk0"]), &v(&["disk0", "disk1"]), &v(&["disk0"])).unwrap();
+        let (back, remove) = rollback_volumes(&v(&["disk0"]), &v(&["disk0", "disk1"]), &v(&["disk0"])).unwrap();
         assert_eq!((back, remove), (v(&["disk0"]), v(&["disk1"])));
         // A volume the snapshot needs but whose snapshot lookup found
         // nothing is never treated as added later.
         assert_eq!(
-            rollback_volumes(
-                &v(&["disk0", "disk1"]),
-                &v(&["disk0", "disk1"]),
-                &v(&["disk0"])
-            )
-            .unwrap_err()
-            .0,
+            rollback_volumes(&v(&["disk0", "disk1"]), &v(&["disk0", "disk1"]), &v(&["disk0"])).unwrap_err().0,
             "snapshot-incomplete"
         );
+        assert_eq!(rollback_volumes(&v(&["disk0"]), &v(&[]), &v(&[])).unwrap_err().0, "snapshot-incomplete");
         assert_eq!(
-            rollback_volumes(&v(&["disk0"]), &v(&[]), &v(&[]))
-                .unwrap_err()
-                .0,
-            "snapshot-incomplete"
-        );
-        assert_eq!(
-            rollback_volumes(
-                &v(&["disk0"]),
-                &v(&["disk0", "disk2"]),
-                &v(&["disk0", "disk2"])
-            )
-            .unwrap_err()
-            .0,
+            rollback_volumes(&v(&["disk0"]), &v(&["disk0", "disk2"]), &v(&["disk0", "disk2"])).unwrap_err().0,
             "snapshot-incomplete"
         );
     }
 
-    #[test]
     fn copies_never_carry_devices_or_identity() {
         let (mut c, _) = base();
         c.usb = vec![enzimos_server_protocol::VmUsb {
@@ -3619,17 +3488,11 @@ mod tests {
         c.console_loss_accepted = true;
         c.autostart.enabled = true;
         let copy = clone_config(&c, "copy", true, 5, "u".into());
-        assert!(
-            copy.usb.is_empty()
-                && copy.pci.is_empty()
-                && !copy.console_loss_accepted
-                && !copy.autostart.enabled
-        );
+        assert!(copy.usb.is_empty() && copy.pci.is_empty() && !copy.console_loss_accepted && !copy.autostart.enabled);
         assert!(copy.template && copy.networks.iter().all(|n| n.mac.is_empty()));
         assert_eq!((copy.uuid.as_str(), copy.created_at), ("u", 5));
     }
 
-    #[test]
     fn a_failed_import_trusts_nothing() {
         use std::cell::RefCell;
         let mut a = base().0;
@@ -3643,11 +3506,7 @@ mod tests {
             let r = import_all(
                 &both,
                 |c| {
-                    if c.name == fail_at {
-                        Err(Refusal("vm-define-failed", "x".into()))
-                    } else {
-                        Ok(())
-                    }
+                    if c.name == fail_at { Err(Refusal("vm-define-failed", "x".into())) } else { Ok(()) }
                 },
                 |n| undefined.borrow_mut().push(n.to_owned()),
                 || {
@@ -3657,16 +3516,8 @@ mod tests {
             );
             assert!(r.is_err());
             assert!(!*trusted.borrow(), "the folder stays untrusted");
-            let expect: Vec<String> = if fail_at == "b" {
-                vec!["a".into()]
-            } else {
-                vec![]
-            };
-            assert_eq!(
-                *undefined.borrow(),
-                expect,
-                "VMs defined before the failure are undefined"
-            );
+            let expect: Vec<String> = if fail_at == "b" { vec!["a".into()] } else { vec![] };
+            assert_eq!(*undefined.borrow(), expect, "VMs defined before the failure are undefined");
         }
         let undefined = RefCell::new(Vec::new());
         let r = import_all(
@@ -3676,16 +3527,12 @@ mod tests {
             || Err(Refusal("state-write-failed", "x".into())),
         );
         assert!(r.is_err());
-        assert_eq!(
-            *undefined.borrow(),
-            ["a", "b"],
-            "nothing stays defined when the marker cannot be written"
-        );
+        assert_eq!(*undefined.borrow(), ["a", "b"], "nothing stays defined when the marker cannot be written");
         assert!(import_all(&both, |_| Ok(()), |_| panic!("undefined"), || Ok(())).is_ok());
     }
 
     #[test]
-    fn imports_strip_everything_outside_the_dataset() {
+    fn imports_and_copies_cannot_inherit_identity_devices_or_trust() {
         let (mut c, _) = base();
         c.disks.push(VmDisk {
             id: "disk1".into(),
@@ -3704,22 +3551,14 @@ mod tests {
         assert_eq!(i.disks.len(), 1);
         assert!(!i.autostart.enabled && i.cdroms.iter().all(|d| d.iso.is_empty()));
         assert!(import_config(&c, "other", "fast").is_err());
+        copies_never_carry_devices_or_identity();
+        a_failed_import_trusts_nothing();
     }
 
     #[test]
     fn library_names_stay_in_the_library() {
-        assert_eq!(
-            media_key(&json!({"name": "a.iso", "kind": "iso"}))
-                .unwrap()
-                .1,
-            "a.iso"
-        );
-        assert_eq!(
-            media_key(&json!({"name": "gpu.rom", "kind": "rom"}))
-                .unwrap()
-                .1,
-            "vbios/gpu.rom"
-        );
+        assert_eq!(media_key(&json!({"name": "a.iso", "kind": "iso"})).unwrap().1, "a.iso");
+        assert_eq!(media_key(&json!({"name": "gpu.rom", "kind": "rom"})).unwrap().1, "vbios/gpu.rom");
         for bad in [
             json!({"name": "../x.iso", "kind": "iso"}),
             json!({"name": "a/b.rom", "kind": "rom"}),
@@ -3734,15 +3573,10 @@ mod tests {
     fn mdev_cleanup_writes_remove_file_for_valid_uuids_only() {
         let dir = tempfile::tempdir().unwrap();
         let uuid = "11111111-2222-4333-8444-555555555555";
-        let remove = dir
-            .path()
-            .join(format!("sys/bus/mdev/devices/{uuid}/remove"));
+        let remove = dir.path().join(format!("sys/bus/mdev/devices/{uuid}/remove"));
         std::fs::create_dir_all(remove.parent().unwrap()).unwrap();
         std::fs::write(&remove, "").unwrap();
-        remove_mdev_instances(
-            dir.path(),
-            &[uuid.into(), "../escape".into(), String::new()],
-        );
+        remove_mdev_instances(dir.path(), &[uuid.into(), "../escape".into(), String::new()]);
         assert_eq!(std::fs::read_to_string(&remove).unwrap(), "1\n");
     }
 }

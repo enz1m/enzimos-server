@@ -22,14 +22,11 @@
     icon: string;
     title: string;
     text: string;
-    /** The label of the button, such as "Remove device". */
     confirm: string;
     destructive?: boolean;
-    /** While the answer is carried out, the question stays open. */
     busy?: boolean;
     error?: string;
     onconfirm: () => void;
-    /** More to know or to choose, below the sentence. */
     children?: Snippet;
   } = $props();
 </script>

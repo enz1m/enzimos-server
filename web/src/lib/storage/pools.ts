@@ -20,7 +20,6 @@ export function diskReadings(disk: Disk): Disk {
 
 export type DiskWithSlot = Disk & { slot?: number | null };
 
-/** Returns the numeric enclosure slot when present (0 is valid), or null when absent/ambiguous. */
 export function diskSlot(disk: DiskWithSlot | null | undefined): number | null {
   return typeof disk?.slot === "number" && Number.isFinite(disk.slot) ? disk.slot : null;
 }
@@ -119,7 +118,6 @@ export function formatDurationSeconds(seconds: number | null | undefined, t: Tex
   return parts.join(" ") || t("duration-short-minute");
 }
 
-/** Extracts an ETA phrase from a ZFS/md progress string if present. */
 export function parseEta(text?: string | null): string | null {
   if (!text) return null;
   const toGo = text.match(/(\d+\s*d(?:ays?)?\s*)?(\d+\s*h(?:ours?|r)?\s*)?(\d+\s*m(?:in)?)\s+(?:to go|remaining|left)/i);
@@ -129,7 +127,6 @@ export function parseEta(text?: string | null): string | null {
   return null;
 }
 
-/** Extracts a throughput rate (e.g. "148 MB/s" or "148M/s") if present. */
 export function parseRate(text?: string | null): string | null {
   if (!text) return null;
   const rate = text.match(/(\d+(?:\.\d+)?)\s*(?:[KMGT]i?B?\/s)/i);
@@ -146,7 +143,6 @@ export function isPoolClosed(pool: Pool): boolean {
 }
 
 export function classicRebuildInfo(pool: Pool, t: Text): RebuildInfo | null {
-  // ZFS can still report a running job on a stopped pool.
   if (pool.health === "suspended") return null;
   const activity = pool.activity?.trim();
   if (activity) {
@@ -311,7 +307,6 @@ export function smartNeedsAttention(pool: SmartPool): boolean {
 export function classicCapacitySegments(pool: Pool, other: string): CapacitySegment[] {
   const total = Math.max(pool.sizeBytes, 1);
   if (!pool.usedBytes) return [];
-  // ZFS used includes every descendant of the dataset.
   const sorted = pool.datasets
     .filter((d) => d.usedBytes > 0 && (pool.kind !== "zfs" || d.name.split("/").length === 2))
     .sort((a, b) => b.usedBytes - a.usedBytes);

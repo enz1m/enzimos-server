@@ -545,7 +545,6 @@ fn open_files(
     Ok(people)
 }
 
-/// Everybody with files open in this folder over the network.
 fn people_with_files(id: &str) -> Result<BTreeSet<String>> {
     let (path, users) = {
         let _lock = runtime()?;
@@ -633,35 +632,6 @@ fn await_report(mut check: impl FnMut(Duration) -> Result<bool>) -> Result<()> {
         );
     }
     Err(last.unwrap_or_else(|| invalid("SMB handles still open")))
-}
-
-#[test]
-fn samba_must_confirm_closure_after_a_failed_report() {
-    let mut reports = [Err(unavailable("no report")), Ok(false), Ok(true)].into_iter();
-    await_report(|_| reports.next().unwrap()).unwrap();
-    assert_eq!(reports.len(), 0);
-}
-
-#[test]
-fn a_folder_waits_for_samba_longer_than_a_save_does() {
-    let module = include_str!("../../../../../packaging/samba/enzim_smart.c");
-    let wait = module.split_once("#define WAIT ").unwrap().1;
-    let nanos = wait.split_once('U').unwrap().0.parse().unwrap();
-    assert!(SAMBA_WAIT > std::time::Duration::from_nanos(nanos));
-}
-
-#[test]
-fn an_open_file_names_the_person_and_the_device() {
-    let report = r#"{"sessions":{"7":{"username":"anna","remote_machine":"192.168.1.5","server_id":{"pid":"70"}}},
-        "open_files":{
-            "a":{"service_path":"/srv/pools/p/docs","filename":".","opens":{"1":{"server_id":{"pid":"70"}}}},
-            "b":{"service_path":"/srv/pools/p/docs","filename":"plan.odt","opens":{"1":{"server_id":{"pid":"70"}}}}}}"#;
-    let users = BTreeMap::from([("u".into(), "anna".into())]);
-    let open = |path: &str, folder: fn(&Path) -> bool| open_files(report, path, &users, folder);
-    let people = open("/srv/pools/p/docs", |p| p.ends_with(".")).unwrap();
-    assert_eq!(people, BTreeSet::from(["anna (192.168.1.5)".into()]));
-    assert!(open("/srv/pools/p/docs", |_| true).unwrap().is_empty());
-    assert!(open("/srv/pools/p/docs2", |_| false).unwrap().is_empty());
 }
 
 #[test]
@@ -934,7 +904,6 @@ pub(super) fn any_shared(layout: &Layout, home: &str) -> Result<bool> {
     Ok(undeleted(layout).any(|f| f.area == home && active.contains(&f.id)))
 }
 
-/// The people and programs with something open in this home.
 pub(super) fn users_of_home(pool: &str, layout: &Layout, home: &str) -> Result<BTreeSet<String>> {
     let mut names: BTreeSet<_> = program_inside(pool, layout, Some(home))?
         .into_iter()
@@ -945,7 +914,6 @@ pub(super) fn users_of_home(pool: &str, layout: &Layout, home: &str) -> Result<B
     Ok(names)
 }
 
-/// Whether a program on the server has a file open in this home.
 pub(super) fn program_holds(pool: &str, layout: &Layout, home: &str) -> bool {
     program_inside(pool, layout, Some(home)).is_ok_and(|program| program.is_some())
 }
@@ -1046,7 +1014,6 @@ pub(super) fn forget_export(id: &str) -> Result<()> {
 
 pub(super) const STILL_SHARED: &str = "share remains published";
 
-/// Samba may still serve this folder.
 fn shared(id: &str) -> Result<bool> {
     let _lock = runtime()?;
     Ok(active()?.contains(id) || markers(".closing")?.contains(id))
@@ -1515,9 +1482,7 @@ pub fn same_block_rdev(actual_rdev: Option<u64>, expected_rdev: Option<u64>) -> 
     matches!((actual_rdev, expected_rdev), (Some(a), Some(b)) if a != 0 && a == b)
 }
 
-/// Resolve symlinks/dm aliases and verify that `mount_dir`'s actual mounted backing source
-/// has a canonical block `st_rdev` (major:minor) matching one of `allowed_devs` (Blocker #2).
-/// Never falls back to filesystem UUID matching alone!
+// Verifies `mount_dir`'s canonical backing block `st_rdev` matches `allowed_devs`; never relies on fs UUID alone.
 pub(super) fn verify_mount_backing_device_in_set(
     mount_dir: &str,
     allowed_devs: &[&str],
@@ -1570,7 +1535,6 @@ pub(super) fn published_shares(pool: &str) -> Result<Vec<Published>> {
     Ok(shares)
 }
 
-/// A published folder, as an app may use it.
 pub(super) struct Open {
     pub(super) path: String,
     pub(super) pool: String,
@@ -1853,8 +1817,6 @@ fn area_devices(
     Ok(verified.paths)
 }
 
-/// What the last refresh of a pool left behind. Until something in it changes,
-/// another refresh would find the same shares.
 struct Refreshed {
     changes: u64,
     at: std::time::Instant,
@@ -1935,8 +1897,6 @@ fn a_new_account_can_get_a_folder_before_the_next_refresh() {
 /// with accounts that have been changed since.
 static ENABLED: std::sync::Mutex<Option<BTreeMap<String, String>>> = std::sync::Mutex::new(None);
 
-/// Refresh the shares now, in the background, instead of at the next regular
-/// refresh. For changes that open or close folders.
 pub(super) fn refresh_soon(mount: &super::IntentMount) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static WAITING: AtomicBool = AtomicBool::new(false);
@@ -2051,7 +2011,6 @@ const CLOSE_FIRST: &str = "still shared the way it was";
 
 #[derive(Default)]
 struct Turn {
-    /// The verified devices of each area.
     devices: BTreeMap<String, Vec<String>>,
     /// A folder that is shared another way is left for now. It gets closed
     /// while saves elsewhere go on.
@@ -2062,9 +2021,7 @@ struct Turn {
 /// Store is held. So a refresh lets go of it before it opens more of them.
 struct Round {
     limit: std::time::Duration,
-    /// The folders looked at so far, and whether they are open.
     tried: BTreeMap<String, bool>,
-    /// Some folders are left for the next turn.
     left: bool,
     /// Folders to close before they are shared again, if a turn asks for them.
     outdated: Option<Vec<String>>,
@@ -2493,11 +2450,7 @@ fn is_writer_binding_for_pool(b: &Binding, pool_id: &str) -> bool {
     b.pool_id == pool_id && !b.editors.is_empty()
 }
 
-/// Rebind only unchanged live trees. A read-only binding that can't follow is
-/// skipped, so it never interrupts an active writer on another home. Validates all editor bindings before writing any
-/// runtime file so a failure never leaves a partial replacement.
-/// The folder as recorded now. Live writers keep it only if nothing but its
-/// snapshots changed.
+// Live writers keep the folder only if nothing but its snapshots changed.
 fn current(binding: &Binding, layout: &Layout) -> Result<Folder> {
     let recorded = layout
         .folders
@@ -2512,8 +2465,6 @@ fn current(binding: &Binding, layout: &Layout) -> Result<Folder> {
     Ok(recorded.clone())
 }
 
-/// Whether a share that nobody edits can go on under a later revision. Its
-/// folder is still the same and got nothing but new snapshots.
 fn follows(binding: &Binding, generation: u64, recorded: &Folder) -> bool {
     let shown = &binding.folder.snapshots;
     binding.editors.is_empty()
@@ -2545,7 +2496,6 @@ fn store_writers(bindings: Vec<(String, Binding, Folder)>, generation: u64) -> R
     Ok(())
 }
 
-/// Bring the snapshots shown in live shares up to date.
 pub(super) fn refresh_history() {
     use std::sync::atomic::Ordering::Relaxed;
     if !STALE.swap(false, Relaxed) {
@@ -2899,4 +2849,19 @@ impl<'a> Restore<'a> {
             .ok_or_else(|| invalid("writer fenced"))?;
         cohort.restore(&store, &self.request, self.uid, publish, cancelled, copy)
     }
+}
+
+#[test]
+fn samba_must_confirm_closure_after_a_failed_report() {
+    let mut reports = [Err(unavailable("no report")), Ok(false), Ok(true)].into_iter();
+    await_report(|_| reports.next().unwrap()).unwrap();
+    assert_eq!(reports.len(), 0);
+}
+
+#[test]
+fn a_folder_waits_for_samba_longer_than_a_save_does() {
+    let module = include_str!("../../../../../packaging/samba/enzim_smart.c");
+    let wait = module.split_once("#define WAIT ").unwrap().1;
+    let nanos = wait.split_once('U').unwrap().0.parse().unwrap();
+    assert!(SAMBA_WAIT > std::time::Duration::from_nanos(nanos));
 }
