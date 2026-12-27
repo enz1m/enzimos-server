@@ -1354,7 +1354,7 @@ impl Store {
                 if super::damage::refuse_stopped(&self.journal, &j.pool, &root, &id).is_ok() {
                     continue;
                 }
-                super::go_back::sound_survivors(j, &id).map_err(|e| {
+                self.check_survivors_of(j, &id).map_err(|e| {
                     if j.degraded_repair() || j.goes_back().is_some() {
                         e
                     } else {
@@ -1572,7 +1572,7 @@ fn newest_of(j: &Job, a: &Area) -> Result<(u64, u64)> {
     newest.ok_or_else(|| invalid("empty area"))
 }
 /// The generation of a superblock that may lack its signature.
-fn last_generation(lv: &str) -> Result<u64> {
+pub(super) fn last_generation(lv: &str) -> Result<u64> {
     let text = command("btrfs", &["inspect-internal", "dump-super", "--force", lv])?;
     super::go_back::field(&text, "generation\t")
 }

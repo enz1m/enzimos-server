@@ -75,6 +75,12 @@ pub(crate) fn show(status: &mut Value) {
         let Some(id) = pool["pool"].as_str().map(str::to_owned) else {
             continue;
         };
+        if super::super::go_back::checking(&id) {
+            pool["recovery"] = json!({"pool":id,"revision":pool["revision"],"job":pool["job"]["id"],"lifecycle":pool["recordState"],"action":"changing",
+                "reason":"The server is checking the disk that is left before the pool goes on.",
+                "prerequisite":"This can take long when there are many files. Nothing is changed until it is done. If the server restarts before that, choose again. Other pools work as usual.",
+                "effect":"The server goes on by itself."});
+        }
         if let Some(folders) = pool
             .pointer_mut("/inventory/folders")
             .and_then(Value::as_array_mut)

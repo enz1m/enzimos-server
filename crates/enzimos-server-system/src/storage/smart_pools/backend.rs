@@ -494,6 +494,10 @@ impl Operation {
         }
         let id = pool(params)?;
         s.history(id)?.check_excluded()?;
+        require(
+            !super::go_back::checking(id),
+            super::go_back::STILL_CHECKING,
+        )?;
         require(!super::replacing(id), super::POOL_BUSY)?;
         require(
             self.kind == "smart-pool-adjudicate" || !super::crypto::changing(&s.journal, id)?,

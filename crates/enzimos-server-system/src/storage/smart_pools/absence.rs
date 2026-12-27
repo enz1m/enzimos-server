@@ -1423,7 +1423,7 @@ impl Store {
         Ok(!self.members_gone(pool)?.is_empty())
     }
 
-    fn members_gone(&self, pool: &str) -> Result<BTreeSet<String>> {
+    pub(super) fn members_gone(&self, pool: &str) -> Result<BTreeSet<String>> {
         let head: Option<super::store::Decision> =
             self.journal.single(&super::store::head(pool))?;
         let required = head.map(|h| h.required).unwrap_or_default();
@@ -2241,6 +2241,11 @@ impl Store {
             let members = job.layout.members.iter().map(|m| m.records_guid.as_str());
             let lost: Vec<_> = members.filter(|id| !keep(*id)).collect();
             if job.lost_target(lost.into_iter()) {
+                self.check_survivors_first(&job)?;
+                require(
+                    self.loss_epoch(pool)?.as_deref() == epoch,
+                    super::go_back::CHANGED,
+                )?;
                 super::go_back::try_out(&self.journal, &job)?;
             }
         }

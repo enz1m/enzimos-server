@@ -12,6 +12,8 @@ use super::{Area, Result, Store, damage, invalid, nonce, overlay, provision, req
 use enzimos_server_protocol::SmartOperation;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// An area right before its copy started, with its folders closed.
 #[derive(Clone, Serialize, Deserialize)]
@@ -221,9 +223,6 @@ pub(super) fn try_out(j: &Journal, job: &Job) -> Result<()> {
     for (id, source) in moves(job) {
         let a = area(job, id)?;
         let old = if job.degraded_repair() {
-            if damage::file_system_errors(j, &job.pool)?.contains(id) {
-                sound_survivors(job, id)?;
-            }
             None
         } else {
             let lv = lv_path(&job.pool, member(job, source)?, id);
@@ -319,10 +318,33 @@ pub(super) fn reopen(j: &Journal, job: &Job, id: &str, source: &str) -> Result<(
     Ok(())
 }
 
-/// btrfs stops a file system that already misses one disk when the new disk
-/// fails too. The disks that are left still hold its last complete state, so
-/// the change can go on or go back if that is sound. Reads only.
-pub(super) fn sound_survivors(job: &Job, id: &str) -> Result<()> {
+/// The state of an area that a check of the disks that are left found sound.
+#[derive(Clone, PartialEq, Eq)]
+struct Checked {
+    paths: Vec<String>,
+    generation: u64,
+    written: u64,
+}
+
+static SOUND: Mutex<BTreeMap<(String, String), Checked>> = Mutex::new(BTreeMap::new());
+static CHECKING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// The page and a second request see that this pool is being checked.
+struct Checking(String);
+
+impl Drop for Checking {
+    fn drop(&mut self) {
+        let mut all = CHECKING.lock().unwrap_or_else(|e| e.into_inner());
+        all.remove(&self.0);
+    }
+}
+
+pub(super) fn checking(pool: &str) -> bool {
+    let all = CHECKING.lock().unwrap_or_else(|e| e.into_inner());
+    all.contains(pool)
+}
+
+fn last_state(job: &Job, id: &str) -> Result<Checked> {
     let retired = |source: &str| job.layout.retired.iter().any(|m| m.records_guid == source);
     let back = job.goes_back();
     require(
@@ -341,27 +363,152 @@ pub(super) fn sound_survivors(job: &Job, id: &str) -> Result<()> {
         "survivors changed",
     )?;
     let path = v.paths.first().ok_or_else(|| invalid("no survivor"))?;
-    // The check finds a half-copied disk by itself and would report its damage.
-    let mut target = None;
-    if let Some((_, new)) = job.replaced_by() {
-        let m = member(job, new)?;
-        let lv = lv_path(&job.pool, m, id);
-        if std::path::Path::new(&lv).exists() {
-            lvm_on(m, "lvchange", &["-an", &lv])?;
-            target = Some((m, lv));
-        }
-    }
-    let checked = command("btrfs", &["check", "--readonly", path]);
-    if let Some((m, lv)) = target {
-        lvm_on(m, "lvchange", &["-ay", "--activationmode", "complete", &lv])?;
-    }
-    checked.map_err(|e| {
-        tracing::warn!(pool = %job.pool, area = id, %e, "surviving disk not sound");
-        invalid(UNSOUND)
-    })?;
-    Ok(())
+    Ok(Checked {
+        generation: topology::last_generation(path)?,
+        written: sectors(&v.paths)?[1],
+        paths: v.paths,
+    })
 }
 
+/// The sectors read from and written to these volumes since they were opened.
+fn sectors(paths: &[String]) -> Result<[u64; 2]> {
+    let mut sum = [0; 2];
+    for path in paths {
+        let device = std::fs::canonicalize(path).map_err(super::unavailable)?;
+        let name = device.file_name().ok_or_else(|| invalid("no volume"))?;
+        let stat = std::path::Path::new("/sys/class/block")
+            .join(name)
+            .join("stat");
+        let stat = std::fs::read_to_string(stat).map_err(super::unavailable)?;
+        for (sum, field) in sum.iter_mut().zip([2, 6]) {
+            let value = stat
+                .split_whitespace()
+                .nth(field)
+                .and_then(|n| n.parse::<u64>().ok());
+            *sum += value.ok_or_else(|| invalid("no volume statistics"))?;
+        }
+    }
+    Ok(sum)
+}
+
+/// Reads all metadata of an area and changes nothing. A disk that doesn't
+/// answer can keep the check from ending, even when it is killed.
+fn read_through(paths: &[String]) -> Result<()> {
+    let mut child = std::process::Command::new("btrfs")
+        .args(["check", "--readonly", &paths[0]])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .map_err(super::unavailable)?;
+    // With millions of files it needs a good part of the memory.
+    let _ = std::fs::write(format!("/proc/{}/oom_score_adj", child.id()), "1000");
+    let mut last = (None, Instant::now());
+    let failed = loop {
+        match child.try_wait().map_err(super::unavailable)? {
+            Some(status) if status.success() => return Ok(()),
+            Some(status) => return Err(invalid(status)),
+            None => {}
+        }
+        // It also works for long without reading.
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).ok();
+        let used = stat.and_then(|s| {
+            let fields = s.rsplit_once(')')?.1.split_whitespace().skip(11).take(2);
+            Some(fields.collect::<Vec<_>>().join(" "))
+        });
+        let now = Some((sectors(paths).ok(), used));
+        if last.0 != now {
+            last = (now, Instant::now());
+        } else if last.1.elapsed() > SILENT {
+            break invalid("the disk doesn't answer");
+        }
+        if super::writers::cohort::stopping() {
+            break super::unavailable("the server stops");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let _ = child.kill();
+    std::thread::spawn(move || child.wait());
+    Err(failed)
+}
+
+impl Store {
+    /// btrfs stops a file system that already misses one disk when the new disk
+    /// fails too. The disks that are left still hold its last complete state, so
+    /// the change can go on or go back if that is sound. Reads only.
+    ///
+    /// This can take hours, so nothing else waits for it. The caller holds the
+    /// lease of the pool.
+    pub(super) fn check_survivors_of(&mut self, job: &Job, id: &str) -> Result<()> {
+        let pool = &job.pool;
+        let before = last_state(job, id)?;
+        let key = (pool.clone(), id.to_owned());
+        let sound = |now: &Checked| {
+            let all = SOUND.lock().unwrap_or_else(|e| e.into_inner());
+            all.get(&key) == Some(now)
+        };
+        if sound(&before) {
+            return Ok(());
+        }
+        let first = (CHECKING.lock().unwrap_or_else(|e| e.into_inner())).insert(pool.clone());
+        require(first, STILL_CHECKING)?;
+        let _checking = Checking(pool.clone());
+        let state = |s: &Self| -> Result<_> {
+            let tip = s.history(pool)?.tip().cloned();
+            let gone = (s.loss_epoch(pool)?, s.members_gone(pool)?);
+            Ok((tip, s.pending_job(pool)?, gone))
+        };
+        let recorded = state(self)?;
+        self.unlocked(|_| {
+            // The check finds a half-copied disk by itself and would report its damage.
+            let mut target = None;
+            if let Some((_, new)) = job.replaced_by() {
+                let m = member(job, new)?;
+                let lv = lv_path(pool, m, id);
+                if std::path::Path::new(&lv).exists() {
+                    lvm_on(m, "lvchange", &["-an", &lv])?;
+                    target = Some((m, lv));
+                }
+            }
+            let checked = read_through(&before.paths);
+            if let Some((m, lv)) = target {
+                lvm_on(m, "lvchange", &["-ay", "--activationmode", "complete", &lv])?;
+            }
+            checked.map_err(|e| {
+                tracing::warn!(%pool, area = id, %e, "surviving disk not sound");
+                if e.0 == "storage-state-unavailable" {
+                    e
+                } else {
+                    invalid(UNSOUND)
+                }
+            })
+        })?;
+        require(
+            state(self)? == recorded && last_state(job, id)? == before,
+            CHANGED,
+        )?;
+        let mut all = SOUND.lock().unwrap_or_else(|e| e.into_inner());
+        all.insert(key, before);
+        Ok(())
+    }
+
+    /// The same for every area that the pool would open again without the new disk.
+    pub(super) fn check_survivors_first(&mut self, job: &Job) -> Result<()> {
+        let stopped = damage::file_system_errors(&self.journal, &job.pool)?;
+        let areas: Vec<_> = moves(job).map(|(id, _)| id).collect();
+        for id in areas.into_iter().filter(|id| stopped.contains(*id)) {
+            let _lease = super::acquire_pool_lease(&job.pool, super::REPLACING)
+                .map_err(|_| super::unavailable(super::POOL_BUSY))?;
+            self.check_survivors_of(job, id)?;
+        }
+        Ok(())
+    }
+}
+
+/// How long a check may go on without reading or working.
+const SILENT: Duration = Duration::from_secs(120);
+pub(super) const CHANGED: &str = "The disks of this pool changed during the check. Try again.";
+pub(super) const STILL_CHECKING: &str =
+    "The server is still checking the disk that is left. Nothing is changed until that is done.";
 const UNSOUND: &str = "The disk that is left didn't pass its check, so nothing was changed. Check its cables, then try again. If this comes up again, keep all disks of this pool, also the old one, and copy your files back from a backup.";
 
 fn open(legs: &VerifiedArea, root: &str) -> Result<()> {
