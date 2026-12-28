@@ -86,7 +86,19 @@ export function reviewedLossAccess(i: Inventory | null | undefined) {
 const asksForCopy = (i: Inventory | null | undefined, area: string) =>
   Boolean(i?.fastMirrorStatus?.some((m) => m.fsUuid === area && !m.mounted && m.nextAction === "choose-copy" && m.keepSides?.length));
 
-export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: Text): string | null => {
+/** The button on the pool's page that takes returned disks back. */
+export const returnedButton = (pool: Pool) =>
+  copiesNewest(pool)
+    ? "smart-copy-newest"
+    : pool.decision?.apart
+      ? "smart-bring-together"
+      : pool.decision?.usableAgain
+        ? "smart-use-disk-again"
+        : allMembersCurrent(pool)
+          ? "smart-reconnected-review"
+          : null;
+
+export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: Text, pool?: Pool): string | null => {
   if (folder.recovery) {
     if (folder.recovery.key) return t(folder.recovery.key === "old" ? "smart-return-old-key" : "smart-return-locked");
     if (!folder.recovery.connected && folder.recovery.encrypted) return t("smart-return-check", { disk: folder.recovery.disk });
@@ -97,6 +109,10 @@ export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: 
   if (folder.retired) return t("smart-return-closed");
   const readable = !i || folderLayout(i, folder.area).readable;
   const copy = i && readable ? [t("smart-hold-copy")] : [];
+  if (["diskMissing", "diskChanged", "needsRepair", "unreadable"].includes(folder.editingHold ?? "") && pool?.recovery?.action === "adjudicate" && !pool.job) {
+    const button = returnedButton(pool);
+    if (button) return t("smart-hold-returned", { button: t(button) });
+  }
   if (!readable && asksForCopy(i, folder.area)) return t("smart-closed-title", { folders: folder.name });
   if (!readable && !["unreadable", "cutOff", "moving", "rereading"].includes(folder.editingHold ?? ""))
     return t("smart-hold-closed" + closedText(filesOnDisks(i, folder.area)));
@@ -109,7 +125,7 @@ export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: 
         t("smart-newest-hidden", { count: i?.disksMissing?.length || 1 }),
       ].join(" ");
     case "diskChanged":
-      return needsNewDisk(i, folder.area) ? [t("smart-hold-old-disk"), ...copy].join(" ") : t("smart-hold-changed");
+      return [t("smart-hold-old-disk"), ...(needsNewDisk(i, folder.area) ? copy : [])].join(" ");
     case "diskUnreliable":
       return t("smart-hold-unreliable");
     case "unreadable":

@@ -263,6 +263,16 @@ test("paused pools expose only the folder history for the selected revision", ()
   assert.equal(recoveryFolders(pool), null);
 });
 
+test("a folder with a returned disk names the button that takes the disk back", () => {
+  const i = { areas: [{ id: "a", readable: false }] };
+  const folder = { area: "a", editingHold: "diskChanged" };
+  const says = (decision) => holdMessage(folder, i, (key, args) => [key, args?.button].filter(Boolean).join(" "), { recovery: { action: "adjudicate" }, decision: { expected: [], ...decision } });
+  assert.equal(says({ usableAgain: "disk" }), "smart-hold-returned smart-use-disk-again");
+  assert.equal(says({ apart: true }), "smart-hold-returned smart-bring-together");
+  i.areas[0].readable = true;
+  assert.equal(says({ usableAgain: null }), "smart-hold-old-disk");
+});
+
 test("only folders that can save without a disk promise it", () => {
   const i = {
     areas: [{ id: "plain", readable: true }],

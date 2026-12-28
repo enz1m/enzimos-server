@@ -53,6 +53,7 @@
     ready,
     diskNames,
     holdMessage,
+    returnedButton,
     waitingForReplacement,
     mirrorWaits,
     newestWaiting,
@@ -1695,7 +1696,7 @@
       {@const aborts = action === "resume-cache-replace" && pool.canAbortCacheReplacement}
       {#snippet usualAction(primary: boolean)}
         <Button size="md" variant={primary ? "primary" : undefined} disabled={!enabled || layoutSubmitting || reshapeWaitsForRemoval} onclick={() => action === "resume-cache-replace" ? replaceCache() : action === "continue-repair" || action === "resume-reshape" ? controlJob(action) : begin(action)}>
-          {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-reshape" ? t("smart-change-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(pool.job?.goBack ? "smart-go-back" : copiesNewest(pool) ? "smart-copy-newest" : pool.decision?.apart ? "smart-bring-together" : pool.decision?.usableAgain ? "smart-use-disk-again" : allMembersCurrent(pool) ? "smart-reconnected-review" : pool.decision?.waiting?.for === "return" ? "smart-action-replace" : live ? "smart-continue-without" : "ui-smart-pool-review-surviving-disks", { count: goneCount || 1 }) : actionLabel(action, pool, t)}
+          {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-reshape" ? t("smart-change-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(pool.job?.goBack ? "smart-go-back" : returnedButton(pool) ?? (pool.decision?.waiting?.for === "return" ? "smart-action-replace" : live ? "smart-continue-without" : "ui-smart-pool-review-surviving-disks"), { count: goneCount || 1 }) : actionLabel(action, pool, t)}
         </Button>
       {/snippet}
       {#snippet giveUp()}
@@ -2659,7 +2660,7 @@
             : t("ui-smart-pool-sharing-unknown")}
       </p>
       {#if !folder.editors?.length && folder.editingHold}
-        <p>{holdMessage(folder, i, t)}</p>
+        <p>{holdMessage(folder, i, t, pool)}</p>
       {/if}
       {#if folder.recovery?.key === "locked"}
         <Button variant="primary" size="md" disabled={!enabled} onclick={() => { open = false; unlockOpen = true; }}>{t("pool-unlock")}</Button>
