@@ -98,6 +98,16 @@
     }
   });
 
+  function reviewOnEnter(e: KeyboardEvent) {
+    if (stage.kind !== "form" || e.key !== "Enter" || e.isComposing || e.defaultPrevented || e.repeat) return;
+    const field = e.target;
+    if (!(field instanceof HTMLInputElement) || !content?.contains(field) || field.form) return;
+    const inputs = content.querySelectorAll('input:not([type=hidden],[type=checkbox],[type=radio],[type=file],[disabled],[readonly])');
+    if (inputs.length !== 1 || inputs[0] !== field) return;
+    e.preventDefault();
+    void plan();
+  }
+
   let recorded = $state<string>();
   let invalidated = $state(false);
   $effect(() => {
@@ -189,6 +199,8 @@
     }
   }
 </script>
+
+<svelte:window onkeydown={reviewOnEnter} />
 
 <Dialog
   bind:open
