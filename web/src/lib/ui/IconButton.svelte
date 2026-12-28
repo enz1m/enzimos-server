@@ -4,14 +4,15 @@
   let {
     icon,
     label,
+    target,
     filled = false,
     disabled = false,
     onclick,
-  }: { icon: string; label: string; filled?: boolean; disabled?: boolean; onclick?: (e: MouseEvent) => void } =
+  }: { icon: string; label: string; target?: string; filled?: boolean; disabled?: boolean; onclick?: (e: MouseEvent) => void } =
     $props();
 </script>
 
-<button class="icon-button" class:filled type="button" aria-label={label} title={label} {disabled} {onclick}>
+<button class="icon-button" class:filled type="button" aria-label={target ? `${label} ${target}` : label} title={label} {disabled} {onclick}>
   <Icon name={icon} size={16} />
 </button>
 

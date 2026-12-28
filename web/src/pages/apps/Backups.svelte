@@ -204,7 +204,7 @@
     </div>
     {#each points.filter(point => !source || point.item === source) as point (point.id)}
       <Row icon="archive" title={label(point.item)} subtitle={time(point.at) + " · " + t(point.scheduled ? "app-backup-automatic" : "app-backup-manual")}>
-        {#snippet trailing()}<Button disabled={busy || active} onclick={() => review(point)}>{t("app-backup-restore")}</Button>{/snippet}
+        {#snippet trailing()}<Button target={label(point.item) + " · " + time(point.at)} disabled={busy || active} onclick={() => review(point)}>{t("app-backup-restore")}</Button>{/snippet}
       </Row>
     {:else}<Row title={t("app-backup-empty")} />{/each}
     {#if next}<Button disabled={busy} onclick={() => run(() => browse(target, key, next))}>{t("files-load-more")}</Button>{/if}

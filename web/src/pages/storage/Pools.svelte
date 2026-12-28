@@ -1589,9 +1589,9 @@
               <span>{memberProblem(pool, id)}</span>
             </div>
             {#if scrubNeeded(pool, id)}
-              <Button variant="primary" size="md" disabled={scrubNeeded(pool, id)?.running} onclick={() => quietly("pool-check-run", { pool: pool.name, kind: "scrub" }, t("check-started"))}>{t("check-now")}</Button>
+              <Button target={memberTitle(id)} variant="primary" size="md" disabled={scrubNeeded(pool, id)?.running} onclick={() => quietly("pool-check-run", { pool: pool.name, kind: "scrub" }, t("check-started"))}>{t("check-now")}</Button>
             {:else if canReplace(pool, id)}
-              <Button variant="primary" size="md" icon="arrow-right-left" onclick={() => startReplace(pool, id)}>{t("pool-replace")}</Button>
+              <Button target={memberTitle(id)} variant="primary" size="md" icon="arrow-right-left" onclick={() => startReplace(pool, id)}>{t("pool-replace")}</Button>
             {/if}
           </div>
         {/each}
@@ -1832,7 +1832,7 @@
                     <Badge tone="error">{t("import-missing")}</Badge>
                   {/if}
                   {#if canReplace(pool, entry.id)}
-                    <Button variant="primary" size="md" onclick={() => startReplace(pool, entry.id)}>{t("pool-replace")}</Button>
+                    <Button target={d ? [driveName(d.disk, t), d.disk.serial].filter(Boolean).join(" · ") : memberTitle(entry.id)} variant="primary" size="md" onclick={() => startReplace(pool, entry.id)}>{t("pool-replace")}</Button>
                   {/if}
                 {/snippet}
               </Row>
@@ -1854,7 +1854,7 @@
                     {#if vdev.role === "cache"}
                       {@const disk = storage.disks.find((d) => d.byId === vdev.disks[0])}
                       {#if disk && !isSuspended(pool)}
-                        <Button size="md" onclick={() => startChange(pool, "remove-cache", disk.disk.id)}>{t("pool-cache-remove")}</Button>
+                        <Button target={vdevDisks(vdev.disks)} size="md" onclick={() => startChange(pool, "remove-cache", disk.disk.id)}>{t("pool-cache-remove")}</Button>
                       {/if}
                     {/if}
                   {/snippet}

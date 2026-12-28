@@ -30,7 +30,7 @@
             <small>{[d.standing === "missing" ? d.name : "", d.sizeBytes ? bytes(d.sizeBytes, 0) : "", d.tag, d.temperatureCelsius != null ? `${d.temperatureCelsius} °C` : ""].filter(Boolean).join(" · ")}</small>
             <small class="why">{diskReason(d)}</small>
           </span>
-          <Button size="md" onclick={() => onshow(d)}>{t(d.standing === "missing" ? "disk-show-pool" : "disk-show")}</Button>
+          <Button target={[d.name, d.tag].filter(Boolean).join(" · ")} size="md" onclick={() => onshow(d)}>{t(d.standing === "missing" ? "disk-show-pool" : "disk-show")}</Button>
         </div>
       {/each}
     </div>

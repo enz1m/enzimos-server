@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { setContext, type Snippet } from "svelte";
   import Icon from "./Icon.svelte";
 
   let {
@@ -23,6 +23,7 @@
     onclick?: () => void;
     chevron?: boolean;
   } = $props();
+  setContext("rowTitle", () => title);
 </script>
 
 {#snippet body()}

@@ -63,10 +63,10 @@
 
 <div class="tools">
   {#if oldest && snapshot}
-    <Button icon="trash-2" onclick={() => start("snapshot-delete")}>{t("smart-full-oldest")}</Button>
+    <Button target={object} icon="trash-2" onclick={() => start("snapshot-delete")}>{t("smart-full-oldest")}</Button>
   {:else}
     {#each snapshot ? ["clone", "rollback", "snapshot-delete"] : zfs ? ["properties", "delete"] : ["delete"] as item}
-      <Button variant="ghost" onclick={() => start(item)}>{t("ops-" + item)}</Button>
+      <Button target={object} variant="ghost" onclick={() => start(item)}>{t("ops-" + item)}</Button>
     {/each}
   {/if}
 </div>

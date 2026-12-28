@@ -298,7 +298,7 @@
     <TextField label={t("ui-custom-apps-destination")} bind:value={m.target} error={problems[`target:${key}:${i}`]} />
     <SelectField label={t("custom-app-access")} bind:value={() => (m.readOnly ? "read" : "write"), (value) => (m.readOnly = value === "read")}
       options={[{ value: "write", label: t("ui-custom-apps-can-write") }, { value: "read", label: t("ui-custom-apps-read-only") }]} />
-    <span class="remove"><IconButton icon="x" label={t("ui-custom-apps-remove-folder")} onclick={() => s.mounts.splice(i, 1)} /></span>
+    <span class="remove"><IconButton icon="x" label={t("ui-custom-apps-remove-folder")} target={m.target || m.source || String(i + 1)} onclick={() => s.mounts.splice(i, 1)} /></span>
   </div>
 {/snippet}
 
@@ -333,7 +333,7 @@
           {@render numberField(t("ui-custom-apps-host-port"), () => p.published, (v) => (p.published = v), `port:${key}:${i}`)}
           {@render numberField(t("ui-custom-apps-container-port"), () => p.target, (v) => (p.target = v), `target-port:${key}:${i}`)}
           <SelectField label={t("custom-form-port-kind")} bind:value={p.protocol} options={[{ value: "tcp", label: t("custom-form-port-page") }, { value: "udp", label: "UDP" }]} />
-          <span class="remove"><IconButton icon="x" label={t("ui-custom-apps-remove-port")} onclick={() => s.ports.splice(i, 1)} /></span>
+          <span class="remove"><IconButton icon="x" label={t("ui-custom-apps-remove-port")} target={`${p.published} ${p.protocol}`} onclick={() => s.ports.splice(i, 1)} /></span>
         </div>
       {/each}
       {#each Object.keys(s.environment) as name (name)}

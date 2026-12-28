@@ -5,12 +5,13 @@
   import type { Folder } from "./smart";
 
   type Snapshot = NonNullable<Folder["history"]>[number];
-  let { pool, folder, onbrowse, onchanged }: { pool: string; folder: Folder; onbrowse?: (snapshot: string) => void; onchanged: () => void } = $props();
+  let { pool, folder, label, onbrowse, onchanged }: { pool: string; folder: Folder; label?: string; onbrowse?: (snapshot: string) => void; onchanged: () => void } = $props();
   let open = $state(false);
   let target = $state<Snapshot>();
   const list = $derived([...(folder.history ?? [])].sort((a, b) => b.createdAt - a.createdAt));
   const kind = (s: Snapshot) => t(s.automatic?.length ? "snapshot-automatic" : "snapshot-by-hand");
   const taken = (s: Snapshot) => new Date(s.createdAt * 1000).toLocaleString(dateLocale(), { dateStyle: "medium", timeStyle: "short" });
+  const subject = (s: Snapshot) => `${label ?? folder.name} · ${taken(s)}`;
   function remove(snapshot: Snapshot) {
     target = snapshot;
     open = true;
@@ -19,7 +20,7 @@
 
 {#if folder.full}
   <p>{t("smart-full-snapshots")}</p>
-  <Button icon="trash-2" onclick={() => remove(list[list.length - 1])}>{t("smart-full-oldest")}</Button>
+  <Button target={list.length ? subject(list[list.length - 1]) : label ?? folder.name} icon="trash-2" onclick={() => remove(list[list.length - 1])}>{t("smart-full-oldest")}</Button>
 {/if}
 <ul>
   {#each list as snap (snap.name)}
@@ -28,8 +29,8 @@
         <span class="kind">{kind(snap)}</span>
         <span class="taken">{taken(snap)}</span>
       </div>
-      {#if onbrowse}<Button onclick={() => onbrowse(snap.name)}>{t("smart-history-open")}</Button>{/if}
-      <Button variant="ghost" onclick={() => remove(snap)}>{t("snapshot-remove")}</Button>
+      {#if onbrowse}<Button target={subject(snap)} onclick={() => onbrowse(snap.name)}>{t("smart-history-open")}</Button>{/if}
+      <Button target={subject(snap)} variant="ghost" onclick={() => remove(snap)}>{t("snapshot-remove")}</Button>
     </li>
   {/each}
 </ul>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { getContext, type Snippet } from "svelte";
   import Icon from "./Icon.svelte";
 
   type Variant = "default" | "primary" | "ghost" | "destructive";
@@ -12,6 +12,7 @@
     autofocus = false,
     type = "button",
     onclick,
+    target,
     children,
   }: {
     variant?: Variant;
@@ -22,17 +23,23 @@
     autofocus?: boolean;
     type?: "button" | "submit";
     onclick?: (event: MouseEvent) => void;
+    target?: string;
     children?: Snippet;
   } = $props();
+  const rowTitle = getContext<(() => string) | undefined>("rowTitle");
+  const subject = $derived(target ?? rowTitle?.());
 </script>
 
 <button class="button {variant} {size}" {type} {disabled} {onclick} data-autofocus={autofocus || undefined}>
   {#if icon}<Icon name={icon} size={size === "lg" ? 16 : 14} />{/if}
   {#if children}<span>{@render children()}</span>{/if}
+  {#if subject}<span class="subject"> {subject}</span>{/if}
 </button>
 
 <style>
+  .subject { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .button {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;

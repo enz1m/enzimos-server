@@ -835,6 +835,7 @@
                   {#if entry.kind === "folder"}
                     <Button
                       variant="ghost"
+                      target={entry.name}
                       disabled={localLoading}
                       onclick={() => {
                         localPath = localPath ? `${localPath}/${entry.name}` : entry.name;
@@ -929,11 +930,11 @@
                     </div>
                     <span class="entry-meta">{entry.type === "dir" ? t("snapshots-dataset") : bytes(entry.size || 0)}</span>
                     {#if entry.type === "dir"}
-                      <Button variant="ghost" disabled={cloudLoading} onclick={() => browseCloud(cloudSnapId, entry.path)}>
+                      <Button target={leaf(entry.path)} variant="ghost" disabled={cloudLoading} onclick={() => browseCloud(cloudSnapId, entry.path)}>
                         {t("apps-open")}
                       </Button>
                     {:else}
-                      <Button variant={picked ? "primary" : "default"} disabled={busy} onclick={() => chooseCloudItem(entry.path)}>
+                      <Button target={leaf(entry.path)} variant={picked ? "primary" : "default"} disabled={busy} onclick={() => chooseCloudItem(entry.path)}>
                         {t(picked ? "backups-restore-picked" : "ui-custom-apps-select")}
                       </Button>
                     {/if}
@@ -1051,6 +1052,7 @@
       {:else}
         <div class="entry-list boxed">
           {#each sortedReplicaPoints as row (row.targetId + ":" + row.pointId)}
+            {@const created = new Date(row.created * 1000).toLocaleString(currentLocale(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })}
             <div class="entry-row" class:selected={row.highlighted}>
               <div class="entry-check">
                 <Icon name="server" size={16} />
@@ -1060,11 +1062,11 @@
                     {#if row.highlighted}<Badge tone="accent">{t("backups-restore-day")}</Badge>{/if}
                   </div>
                   <div class="entry-sub">
-                    {new Date(row.created * 1000).toLocaleString(currentLocale(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })}
+                    {created}
                   </div>
                 </div>
               </div>
-              <Button disabled={busy} onclick={() => cloneReplicaPoint(row.targetId, row.peer, row.pointId, row.guid)}>
+              <Button target={`${peerName(row.peer)} · ${row.dataset} · ${created}`} disabled={busy} onclick={() => cloneReplicaPoint(row.targetId, row.peer, row.pointId, row.guid)}>
                 {t("backups-restore-clone")}
               </Button>
             </div>

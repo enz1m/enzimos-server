@@ -70,7 +70,7 @@
       detail={t("user-sessions-start", { time: time(session.createdAt) })}>
       {#snippet trailing()}
         {#if session.current}{t("user-sessions-current")}
-        {:else}<Button disabled={busy} onclick={() => review(session)}>{t("user-sessions-end")}</Button>{/if}
+        {:else}<Button target={session.client.replace(/^::ffff:/, "") + " · " + time(session.createdAt)} disabled={busy} onclick={() => review(session)}>{t("user-sessions-end")}</Button>{/if}
       {/snippet}
     </Row>
   {:else}

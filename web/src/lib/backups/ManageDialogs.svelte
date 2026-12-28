@@ -381,6 +381,7 @@
         <div class="inline-field">
           <TextField label={t("backups-snap-name")} placeholder="before-upgrade" bind:value={takeSnapName} />
           <Button
+            target={snapDataset}
             disabled={!SNAP_NAME.test(takeSnapName) || takeSnapName.startsWith("auto-")}
             onclick={() => (takeReviewOpen = true)}
           >
@@ -418,6 +419,7 @@
         <div class="smart-row">
           <span>{t("backups-smart-count", { name: sf.label, count: sf.folder.snapshots })}</span>
           <Button
+            target={sf.label}
             disabled={sf.folder.snapshots >= 256}
             onclick={() => {
               smartSnapTarget = sf;
@@ -438,6 +440,7 @@
           <div class="smart-row">
             <p class="muted">{t("snapshots-left", { count: automaticCount(sf) })}</p>
             <Button
+              target={sf.label}
               onclick={() => {
                 smartClearTarget = sf;
                 smartClearOpen = true;
@@ -451,7 +454,7 @@
           {#if sf.snapshotHint}
             <p class="muted">{t(sf.snapshotHint)}</p>
           {/if}
-          <SmartSnapshots pool={sf.pool} folder={sf.folder} onbrowse={!sf.snapshotHint ? (name) => onbrowse(sf.share, name) : undefined} {onchanged} />
+          <SmartSnapshots pool={sf.pool} folder={sf.folder} label={sf.label} onbrowse={!sf.snapshotHint ? (name) => onbrowse(sf.share, name) : undefined} {onchanged} />
         {/if}
       {/each}
     {/if}

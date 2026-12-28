@@ -581,7 +581,7 @@
         {/snippet}
       </Row>
       {#if waits(p)}
-        {#snippet stop()}<Button onclick={stopWaiting}>{t("cancel")}</Button>{/snippet}
+        {#snippet stop()}<Button target={cloudTitle(p.dest)} onclick={stopWaiting}>{t("cancel")}</Button>{/snippet}
         <Row icon="clock" title={t("backups-place-busy")} subtitle={t("backups-place-busy-help")} trailing={stop} />
       {/if}
       {#if p.authError && !p.running && !p.local}<FixPlace dest={p.dest} onfixed={() => void loadAll()} />{/if}

@@ -1545,7 +1545,7 @@
           {#if f.snapshots}<span>{t("smart-full-snapshots")}</span>{/if}
         </div>
         {#if can && f.history?.length}
-          <Button size="md" onclick={() => show("folder", f.id)}>{t("smart-space-snapshots")}</Button>
+          <Button target={f.name} size="md" onclick={() => show("folder", f.id)}>{t("smart-space-snapshots")}</Button>
         {/if}
       </div>
     {/each}

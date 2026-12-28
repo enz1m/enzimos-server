@@ -4,6 +4,7 @@
   import { describe } from "../errors";
   import { t } from "../i18n";
   import { Button, TextArea, TextField } from "../ui";
+  import { cloudTitle } from "./names";
   import type { CloudStatus } from "./model";
 
   let { dest, onfixed }: { dest: CloudStatus; onfixed: () => void } = $props();
@@ -45,7 +46,7 @@
     <TextField label={t("ui-cloud-secret-key")} type="password" autocomplete="off" bind:value={secret} />
   {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
-  <div><Button variant="primary" disabled={busy || !access.trim() || !secret.trim()} onclick={save}>{t("backups-fix-save")}</Button></div>
+  <div><Button target={cloudTitle(dest)} variant="primary" disabled={busy || !access.trim() || !secret.trim()} onclick={save}>{t("backups-fix-save")}</Button></div>
 </form>
 
 <style>
