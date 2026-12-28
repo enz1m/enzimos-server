@@ -3,7 +3,9 @@
 use super::status::refusal;
 use super::storage::{self, Held, Storage};
 use super::{Record, Result, State, Work, custom, lock};
-use crate::storage::{POOL_ROOT, smart_pools::workloads::is_alias, state::StateFiles, valid_name};
+use crate::storage::{
+    POOL_ROOT, smart_pools::workloads::is_alias, state::ManagedPool, state::StateFiles, valid_name,
+};
 use enzimos_server_apps::custom::Stack;
 use enzimos_server_protocol::PoolKind;
 use serde::{Deserialize, Serialize};
@@ -52,6 +54,22 @@ impl Kept {
             folders: folders(stack),
             users,
             ..Self::found(&stack.pool, id)?
+        })
+    }
+    /// Data that came back from a backup made after its app was removed.
+    pub(super) fn returned_alone(
+        id: &str,
+        pool: &str,
+        saved: Self,
+        users: BTreeMap<String, u32>,
+    ) -> Result<Self> {
+        Ok(Self {
+            name: saved.name,
+            removed: saved.removed,
+            data_gib: saved.data_gib,
+            folders: saved.folders,
+            users,
+            ..Self::found(pool, id)?
         })
     }
     pub(super) fn held(&self) -> Held<'_> {
@@ -122,16 +140,30 @@ fn changed(root: &str) -> Option<i64> {
         .max()
 }
 
+pub(crate) fn is_id(id: &str) -> bool {
+    id.len() == 21 && id.starts_with('c') && id[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn leftover<'a>(pool: &str, datasets: &'a [String], db: &State) -> Vec<&'a str> {
     datasets
         .iter()
         .filter_map(|d| d.strip_prefix(pool)?.strip_prefix("/app-"))
-        .filter(|id| {
-            id.len() == 21
-                && id.starts_with('c')
-                && id[1..].bytes().all(|b| b.is_ascii_hexdigit())
-                && !db.apps.contains_key(*id)
-        })
+        .filter(|id| is_id(id) && !db.apps.contains_key(*id))
+        .collect()
+}
+
+pub(crate) fn datasets(pool: &ManagedPool) -> Vec<String> {
+    if pool.kind == PoolKind::Array || !valid_name(&pool.name) {
+        return Vec::new();
+    }
+    if !is_alias(&pool.name) {
+        return pool.datasets.clone();
+    }
+    std::fs::read_dir(Path::new(POOL_ROOT).join(&pool.name))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .map(|name| format!("{}/{name}", pool.name))
         .collect()
 }
 
@@ -141,20 +173,8 @@ fn all(db: &State) -> Result<Vec<(String, String)>> {
         .map_err(|_| "Storage unavailable")?;
     let mut found = vec![];
     for pool in &durable.pools {
-        if pool.kind == PoolKind::Array || !valid_name(&pool.name) {
-            continue;
-        }
         let home = Path::new(POOL_ROOT).join(&pool.name);
-        let datasets = if is_alias(&pool.name) {
-            std::fs::read_dir(&home)
-                .into_iter()
-                .flatten()
-                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-                .map(|name| format!("{}/{name}", pool.name))
-                .collect()
-        } else {
-            pool.datasets.clone()
-        };
+        let datasets = datasets(pool);
         for id in leftover(&pool.name, &datasets, db) {
             if home.join(format!("app-{id}")).is_dir() {
                 found.push((id.to_owned(), pool.name.clone()));
@@ -163,15 +183,21 @@ fn all(db: &State) -> Result<Vec<(String, String)>> {
     }
     Ok(found)
 }
+fn ids(found: Vec<(String, String)>) -> BTreeSet<String> {
+    found.into_iter().map(|(id, _)| id).collect()
+}
 pub(super) fn count(db: &State) -> usize {
-    all(db).map_or(0, |found| found.len())
+    all(db).map_or(0, |found| ids(found).len())
 }
 
 /// The kept data with this id, if it is the data that was kept.
 pub(super) fn find(db: &State, id: &str) -> Result<Kept> {
+    // A copy from a backup may lie on another pool than the one left behind.
+    let noted = db.kept.get(id).map(|kept| &kept.pool);
     let (_, pool) = all(db)?
         .into_iter()
-        .find(|(found, _)| found == id)
+        .filter(|(found, _)| found == id)
+        .min_by_key(|(_, pool)| Some(pool) != noted)
         .ok_or(refusal::KEPT_GONE)?;
     let kept = match db.kept.get(id) {
         Some(kept) if kept.pool == pool => kept.clone(),
@@ -183,6 +209,19 @@ pub(super) fn find(db: &State, id: &str) -> Result<Kept> {
     }
     kept.held().verify().map_err(|_| refusal::KEPT_GONE)?;
     Ok(kept)
+}
+
+/// What is noted about kept data, by its dataset: the name of its app and the note.
+pub(super) fn notes(db: &State) -> BTreeMap<String, (String, Value)> {
+    let notes = db.kept.values().filter(|kept| !kept.name.is_empty());
+    notes
+        .map(|kept| {
+            (
+                kept.storage.dataset.clone(),
+                (kept.name.clone(), json!(kept)),
+            )
+        })
+        .collect()
 }
 
 fn check_unused(db: &State, id: &str, kept: &Kept) -> Result<()> {
@@ -241,7 +280,7 @@ pub(super) fn snapshot(id: &str, mut kept: Kept) -> Result<(Kept, String)> {
 pub(super) fn list() -> Result<Value> {
     let db = State::read()?;
     let mut rows = vec![];
-    for (id, _) in all(&db)? {
+    for id in ids(all(&db)?) {
         let Ok(kept) = find(&db, &id) else { continue };
         let (bytes, data) = storage::size(&kept.pool, &kept.storage).unwrap_or_default();
         let folders: Vec<_> = kept

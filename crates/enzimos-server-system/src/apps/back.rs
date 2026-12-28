@@ -1,5 +1,6 @@
 //! Sets a Store app up again on its data, both from a backup, in the version the Store has now.
 use super::*;
+use crate::storage::state::ManagedPool;
 use enzimos_server_apps::overrides::{PortBind, PortMapping};
 
 const GONE: &str = "This app isn't in the Store any more. Its data is back.";
@@ -25,6 +26,100 @@ pub(crate) fn owners(saved: &Value) -> [(Option<u64>, Option<u32>); 2] {
         (saved["uid"].as_u64(), ids(APPS_USER, false)),
         (saved["gid"].as_u64(), ids(SHARE_GROUP, true)),
     ]
+}
+
+/// Data of a removed app that is still on its pool.
+pub(crate) struct Left {
+    pub id: String,
+    pub name: String,
+    pub pool: String,
+    pub dataset: String,
+    pub path: String,
+    /// Says that the app was removed, and what putting the data back needs.
+    pub definition: Value,
+}
+
+/// The data keeps the ID its app had, so its backups go on. Only when an app
+/// with that ID has other data is it listed as a folder.
+pub(crate) fn left(apps: &Apps, pools: &[ManagedPool]) -> Vec<Left> {
+    let own = custom::homes().ok();
+    let mut found: Vec<Left> = Vec::new();
+    for pool in pools {
+        for dataset in custom::datasets(pool) {
+            let id = dataset
+                .strip_prefix(&pool.name)
+                .and_then(|name| name.strip_prefix("/app-"));
+            let Some(id) = id.filter(|id| crate::storage::valid_name(id) && *id != "backups")
+            else {
+                continue;
+            };
+            let path = format!("{POOL_ROOT}/{dataset}");
+            let (kind, home, note) = if custom::is_id(id) {
+                let Some((homes, notes)) = &own else {
+                    continue;
+                };
+                let note = notes.get(&dataset).cloned();
+                let note = note.map(|(name, kept)| (name, json!({"removed":true,"kept":kept})));
+                ("custom", homes.get(id).cloned(), note)
+            } else {
+                let home = apps.known(id).then(|| match apps.read(id) {
+                    Some((app, _)) => app.dataset,
+                    None => dataset.clone(),
+                });
+                let record = apps.kept_record(&dataset, &path).ok();
+                let record = record.and_then(|path| std::fs::read(path).ok());
+                let app = record.and_then(|r| serde_json::from_slice::<Installed>(&r).ok());
+                let note = app.filter(|app| app.dataset == dataset).map(|app| {
+                    let mut definition = saved(&app);
+                    definition["removed"] = json!(true);
+                    (app.name, definition)
+                });
+                ("app", home, note)
+            };
+            if home.as_ref() == Some(&dataset) {
+                continue;
+            }
+            let (name, definition) =
+                note.unwrap_or_else(|| (id.to_owned(), json!({"removed":true})));
+            let mut listed = format!("{kind}:{id}");
+            if home.is_some() || found.iter().any(|left| left.id == listed) {
+                listed = format!("folder:{dataset}");
+            }
+            found.push(Left {
+                id: listed,
+                name,
+                pool: pool.name.clone(),
+                dataset,
+                path,
+                definition,
+            });
+        }
+    }
+    found
+}
+
+/// Notes data that came back without its app, so that installing the app on it
+/// later finds the passwords it was made with.
+pub(crate) fn keep(
+    apps: &Apps,
+    id: &str,
+    pool: &str,
+    dataset: &str,
+    saved: &Value,
+) -> Result<(), Refusal> {
+    if saved["installed"].is_null() {
+        return Ok(());
+    }
+    let mut app = crate::config_backup::backed_app(saved)?;
+    if app.id != id {
+        return Err(Refusal("request-invalid", "another app's data".into()));
+    }
+    app.pool = pool.into();
+    app.dataset = dataset.into();
+    app.data_path = format!("{POOL_ROOT}/{dataset}");
+    let path = apps.kept_record(&app.dataset, &app.data_path)?;
+    private_dir(&apps.state.join("kept"))?;
+    write_private(&path, &serde_json::to_vec(&app).expect("json"))
 }
 
 /// What the app may use beyond what the Store gives it by itself. The backup
@@ -198,4 +293,28 @@ fn every_choice_of_a_store_app_is_told_but_no_value_of_a_variable() {
         assert!(told.contains(part), "{part} in {told}");
     }
     assert!(!told.contains("hidden"));
+}
+
+#[test]
+fn data_without_its_app_is_listed_beside_the_data_in_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let apps = Apps {
+        state: dir.path().to_owned(),
+        storage: StateFiles::new(dir.path().join("durable"), dir.path().join("runtime")),
+    };
+    let pool = |name: &str, homes: &[&str]| -> ManagedPool {
+        let datasets: Vec<_> = homes.iter().map(|home| format!("{name}/{home}")).collect();
+        serde_json::from_value(
+            json!({"name":name,"kind":"zfs","layout":"single","disks":[],
+            "datasets":datasets}),
+        )
+        .unwrap()
+    };
+    std::fs::create_dir_all(apps.dir("gotify")).unwrap();
+    let pools = [
+        pool("tank", &["photos", "app-gotify", "app-ntfy", "app-backups"]),
+        pool("other", &["app-ntfy"]),
+    ];
+    let listed = || -> Vec<_> { left(&apps, &pools).into_iter().map(|l| l.id).collect() };
+    assert_eq!(listed(), ["app:ntfy", "folder:other/app-ntfy"]);
 }

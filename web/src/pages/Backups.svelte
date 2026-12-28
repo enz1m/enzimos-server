@@ -26,7 +26,7 @@
     type ReplicationInventory,
     type SmartFolderSnapshots,
   } from "../lib/backups/model";
-  import { appDisplayName, cloudTitle } from "../lib/backups/names";
+  import { appDisplayName, cloudTitle, named } from "../lib/backups/names";
   import { appTrouble, items, joining, places, snapshotState, verdict, type Item, type LocalPlace, type Place } from "../lib/backups/overview";
   import TriedDialog from "../lib/backups/TriedDialog.svelte";
   import type { RestoreTarget } from "../lib/backups/RestoreDialog.svelte";
@@ -245,7 +245,7 @@
       api
         .cloudBackup<Source[]>("sources")
         .then((sources) => {
-          cloudSources = sources;
+          cloudSources = named(sources);
           cloudSourcesFailed = false;
         })
         .catch(() => {

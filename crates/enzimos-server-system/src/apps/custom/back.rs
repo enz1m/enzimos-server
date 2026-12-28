@@ -214,6 +214,19 @@ fn free_users(db: &State, id: &str, saved: BTreeMap<String, u32>) -> BTreeMap<St
     free
 }
 
+/// Notes data that came back without its app, as it was removed before.
+pub(crate) fn keep(id: &str, pool: &str, saved: &Value) -> Result<()> {
+    let Ok(saved) = Kept::deserialize(&saved["kept"]) else {
+        return Ok(());
+    };
+    let _work = change_guard()?;
+    let mut db = State::read()?;
+    let users = free_users(&db, id, saved.users.clone());
+    let kept = Kept::returned_alone(id, pool, saved, users)?;
+    db.kept.insert(id.into(), kept);
+    db.save(&lock()?)
+}
+
 pub(crate) fn there(id: &str) -> Result<bool> {
     Ok(State::read()?.apps.contains_key(id))
 }

@@ -14,8 +14,9 @@ use crate::automation::{
 };
 use crate::operation::Refusal;
 use crate::storage::state::StateFiles;
-pub(crate) use back::{Back, bring, saved_name, there, uses};
+pub(crate) use back::{Back, bring, keep, saved_name, there, uses};
 use enzimos_server_apps::custom::{self, Image, Stack, digest};
+pub(crate) use kept::{datasets, is_id};
 use runtime::engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1130,6 +1131,17 @@ pub(super) fn backup_items() -> Result<Vec<String>> {
         .keys()
         .map(|id| format!("custom:{id}"))
         .collect())
+}
+
+/// Where each custom app has its data, by its ID, and what is noted about the
+/// data that removed ones left, by its dataset.
+#[allow(clippy::type_complexity)]
+pub(super) fn homes() -> Result<(BTreeMap<String, String>, BTreeMap<String, (String, Value)>)> {
+    let db = State::read()?;
+    let notes = kept::notes(&db);
+    let apps = db.apps.into_iter();
+    let homes = apps.map(|(id, r)| (id, r.plan.storage.dataset));
+    Ok((homes.collect(), notes))
 }
 
 pub(super) fn service_names() -> Result<std::collections::BTreeMap<String, Vec<String>>> {

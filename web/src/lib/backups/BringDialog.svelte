@@ -12,7 +12,7 @@
   import Protection from "./Protection.svelte";
   import Choice from "./Choice.svelte";
   import type { CloudStatus } from "./model";
-  import { cloudTitle } from "./names";
+  import { cloudTitle, named } from "./names";
   import type { LocalPlace } from "./overview";
   import WhatList, { sum } from "./WhatList.svelte";
 
@@ -74,7 +74,10 @@
       } while (status.job?.action !== "contents");
       if (mine !== asked) return;
       if (status.job?.error) error = status.job.error;
-      else found = status.job?.data as unknown as Contents;
+      else {
+        const read = status.job?.data as unknown as Contents;
+        found = { ...read, items: named(read.items) };
+      }
     } catch (e) {
       if (mine === asked) error = describe(e);
     }

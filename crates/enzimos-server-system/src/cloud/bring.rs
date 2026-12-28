@@ -44,8 +44,12 @@ pub(super) fn describe(r: &Request, sources: &[Source]) -> Value {
         let name = name.or_else(|| r.names.get(id).map(String::as_str));
         let place = source.and_then(|s| s.backup_path().strip_prefix(POOL_ROOT).ok());
         let place = place.and_then(Path::to_str);
-        let mut item = json!({"id":id,"name":name,"path":source.map(Source::backup_path),"place":place,
-            "bytes":place.and_then(|place| sizes.get(place))});
+        let bytes = place.and_then(|place| sizes.get(place));
+        // A folder can't come back under a name that is reserved for apps.
+        let renamed = place.filter(|_| id.starts_with("folder:"));
+        let renamed = renamed.map(|place| place.replacen("/app-", "/kept-", 1));
+        let place = renamed.as_deref().or(place);
+        let mut item = json!({"id":id,"name":name,"path":source.map(Source::backup_path),"place":place,"bytes":bytes});
         // How to set an app up again. This holds its secrets.
         if let Some(definition) = source.and_then(|s| s.definition.as_ref()) {
             item["definition"] = definition.clone();
@@ -129,7 +133,9 @@ pub(super) fn contents(job: &Job, r: &Request, dir: &Path) -> Result<Value> {
             }
         }
         let definition = found.as_object_mut().and_then(|i| i.remove("definition"));
-        if let Some((definition, app)) = definition.zip(App::of(id)) {
+        if definition.as_ref().is_some_and(|d| d["removed"] == true) {
+            found["removed"] = json!(true);
+        } else if let Some((definition, app)) = definition.zip(App::of(id)) {
             (found["uses"], found["agreed"]) = (json!(app.uses(&definition)), seal(&definition));
         }
         items.push(found);
@@ -564,6 +570,19 @@ impl<'a> App<'a> {
             Self::Own(_) => crate::apps::custom::uses(saved),
         }
     }
+    /// Leaves the data of an app that was removed before the backup without it.
+    fn keep(self, apps: &Apps, data: &Place, saved: &Value) -> Result<()> {
+        let pool = &data.pool.name;
+        let kept = match self {
+            Self::Store(id) => crate::apps::back::keep(apps, id, pool, &data.dataset, saved)
+                .map_err(|e| e.to_string()),
+            Self::Own(id) => crate::apps::custom::keep(id, pool, saved),
+        };
+        kept.map_err(|e| {
+            tracing::error!(%e, "noting the data of a removed app");
+            NOT_SET_UP
+        })
+    }
     /// Starts it on its data, which goes back to how it came if that fails.
     /// Returns whether somebody has to allow first what it may use.
     fn set_up(
@@ -676,7 +695,7 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
     let app = App::of(&r.item);
     let named = match app {
         Some(App::Store(id)) => storage::valid_name(id) && name == format!("app-{id}"),
-        Some(App::Own(id)) => own_id(id) && name == format!("app-{id}"),
+        Some(App::Own(id)) => crate::apps::custom::is_id(id) && name == format!("app-{id}"),
         None => !crate::apps::boundary::reserved(&r.destination),
     };
     // All of this comes from the backup, which can hold anything.
@@ -773,14 +792,15 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
         if saved.is_null() {
             return Err(NO_DEFINITION);
         }
+        if saved["removed"] == true {
+            app.keep(apps, &target, &saved)?;
+            result["removed"] = json!(true);
+            return Ok(result);
+        }
         *job.phase.lock().unwrap() = "app".into();
         result["approve"] = json!(app.set_up(job, r, apps, &target, &saved)?);
     }
     Ok(result)
-}
-
-fn own_id(id: &str) -> bool {
-    id.len() == 21 && id.starts_with('c') && id[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 pub(super) fn forget(r: &Request, vms: &Vms) -> Result<Value> {

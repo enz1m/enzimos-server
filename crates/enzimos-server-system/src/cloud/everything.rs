@@ -84,8 +84,9 @@ pub(super) fn sources(
         let (kind, name) = id.split_once(':')?;
         let still = match kind {
             "share" => state.is_none(),
-            "app" => false,
-            "custom" => own.is_none(),
+            // The data of a removed one may be on a pool that isn't there.
+            "app" => !complete,
+            "custom" => own.is_none() || !complete,
             "folder" => {
                 let shared = shares.clone().any(|s| s.source == name);
                 !shared && (!complete || folders.iter().any(|f| f == name))
@@ -118,7 +119,7 @@ pub(super) fn resting(
             .get(pool)
             .is_some_and(|r| r == "manual-unlock-required")
     };
-    // Where a VM was can't be read while its pool is away.
+    // Where a VM or a removed app was can't be read while its pool is away.
     let mut away = req.names.keys().filter_map(|id| id.strip_prefix("pool:"));
     let only_locked = away.clone().next().is_some() && away.all(locked);
     let installed = apps.installed();
@@ -138,7 +139,10 @@ pub(super) fn resting(
     missing
         .filter(|id| match pool_of(id) {
             Some(pool) => locked(&pool),
-            None => only_locked && id.starts_with("vm:") && !missed.contains(id),
+            None => {
+                let kind = id.split(':').next();
+                matches!(kind, Some("vm" | "app" | "custom")) && only_locked && !missed.contains(id)
+            }
         })
         .cloned()
         .collect()

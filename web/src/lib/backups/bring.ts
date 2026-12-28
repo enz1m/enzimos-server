@@ -14,6 +14,7 @@ export type Found = {
   time?: string;
   snapshot?: string;
   unreadable?: boolean;
+  removed?: boolean;
   uses?: Use[];
   agreed?: string;
   smart?: Smart;
@@ -36,7 +37,7 @@ export type Part = {
   /** Bytes its pool needs more. */
   missing?: number;
   smart?: Smart;
-  result?: { shared?: boolean; absent?: string[]; kind?: string; bytes?: number; badCount?: number; bad?: string[]; without?: boolean; approve?: boolean; uses?: Use[] } | true;
+  result?: { shared?: boolean; absent?: string[]; kind?: string; bytes?: number; badCount?: number; bad?: string[]; without?: boolean; approve?: boolean; removed?: boolean; uses?: Use[] } | true;
 };
 export type Bring = { since: number; ended: number | null; ending?: boolean; items: Part[]; rest?: Rest | null };
 export type Rest = { stayed: { id: string; name: string; path: string | null; time?: string | null }[]; unsaved: string[]; pools: string[]; skipped: boolean };

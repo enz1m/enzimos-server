@@ -5481,6 +5481,7 @@ backups-what-to-save = 要保存的内容
 backups-only-settings = 只保存服务器设置，不保存您的文件。
 backups-place-pool = 存储池 { $name }
 backups-app-removed = 已移除的应用
+backups-removed-name = { $name }（已移除的应用）
 backups-apps-left-out = 不在此备份中：{ $names }
 backups-off-site = 异地备份
 backups-restore-from = 备份位置
@@ -5737,7 +5738,7 @@ backups-on-these-disks = 仅在这些磁盘上
 backups-last = 上次备份：{ $when }。
 backups-next = 下次备份：{ $when }。
 backups-all-saved = 列表中的所有项目均已备份
-backups-excluded = 此备份不包含您电脑的备份和移除应用时保留的数据。
+backups-excluded = 此备份不包含您电脑的备份。
 backups-chosen-saved = 您选择的所有内容都已备份
 backups-old = { $days ->
    *[other] 上次备份是 { $days } 天前

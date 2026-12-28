@@ -20,6 +20,10 @@ export function cloudProviderLabel(plan?: { kind: string; endpoint: string }): s
   return t("backups-over", { name: "S3" });
 }
 
+/** Says which names belong to data that a removed app left. */
+export const named = <T extends { id: string; name?: string | null; removed?: boolean }>(items: T[]): T[] =>
+  items.map((i) => (i.removed ? { ...i, name: t("backups-removed-name", { name: i.name ?? i.id.split(/[:/]/).pop()! }) } : i));
+
 export function appDisplayName(item: string, appNames: Record<string, string>): string {
   const [kind, id] = item.split(":");
   if (kind === "app" || kind === "custom") return appNames[id] ?? appNames[""] ?? id;

@@ -5520,6 +5520,7 @@ backups-what-to-save = কী সংরক্ষণ করা হবে
 backups-only-settings = শুধু সার্ভারের সেটিংস সংরক্ষিত হয়। আপনার ফাইল নয়।
 backups-place-pool = পুল { $name }
 backups-app-removed = সরানো অ্যাপ
+backups-removed-name = { $name } (সরানো অ্যাপ)
 backups-apps-left-out = এই ব্যাকআপে নেই: { $names }
 backups-off-site = বাইরের ব্যাকআপ
 backups-restore-from = ব্যাকআপের জায়গা
@@ -5776,7 +5777,7 @@ backups-on-these-disks = শুধু এই ডিস্কগুলোতে
 backups-last = শেষ ব্যাকআপ: { $when }।
 backups-next = পরেরটি: { $when }।
 backups-all-saved = তালিকার সব আইটেমের ব্যাকআপ হয়েছে
-backups-excluded = আপনার কম্পিউটারগুলোর ব্যাকআপ এবং অ্যাপ সরানোর সময় যে ডেটা রেখেছেন তা এই ব্যাকআপে নেই।
+backups-excluded = আপনার কম্পিউটারগুলোর ব্যাকআপ এই ব্যাকআপে নেই।
 backups-chosen-saved = আপনার বেছে নেওয়া সবকিছুর ব্যাকআপ আছে
 backups-old = { $days ->
     [one] শেষ ব্যাকআপ এক দিনের পুরোনো

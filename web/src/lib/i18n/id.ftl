@@ -5484,6 +5484,7 @@ backups-what-to-save = Yang disimpan
 backups-only-settings = Hanya pengaturan server yang disimpan. File Anda tidak.
 backups-place-pool = Pool { $name }
 backups-app-removed = Aplikasi yang dihapus
+backups-removed-name = { $name } (aplikasi yang dihapus)
 backups-apps-left-out = Tidak ada di cadangan ini: { $names }
 backups-off-site = Cadangan luar
 backups-restore-from = Tempat cadangan
@@ -5740,7 +5741,7 @@ backups-on-these-disks = Hanya di disk ini
 backups-last = Cadangan terakhir: { $when }.
 backups-next = Berikutnya: { $when }.
 backups-all-saved = Semua item dalam daftar sudah dicadangkan
-backups-excluded = Cadangan ini tidak mencakup cadangan dari komputer Anda dan data yang Anda simpan saat menghapus aplikasi.
+backups-excluded = Cadangan ini tidak mencakup cadangan dari komputer Anda.
 backups-chosen-saved = Semua yang Anda pilih sudah dicadangkan
 backups-old = { $days ->
    *[other] Cadangan terakhir berumur { $days } hari

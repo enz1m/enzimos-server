@@ -5484,6 +5484,7 @@ backups-what-to-save = 保存するもの
 backups-only-settings = 保存されるのはサーバーの設定だけです。ファイルは保存されません。
 backups-place-pool = プール { $name }
 backups-app-removed = 削除されたアプリ
+backups-removed-name = { $name }（削除されたアプリ）
 backups-apps-left-out = このバックアップに含まれないもの: { $names }
 backups-off-site = 外部のバックアップ
 backups-restore-from = バックアップの保存先
@@ -5740,7 +5741,7 @@ backups-on-these-disks = このディスクだけにあるもの
 backups-last = 前回のバックアップ：{ $when }。
 backups-next = 次回：{ $when }。
 backups-all-saved = 一覧の全項目をバックアップしました
-backups-excluded = パソコンのバックアップと、アプリの削除時に残したデータは含まれません。
+backups-excluded = パソコンのバックアップは含まれません。
 backups-chosen-saved = 選んだものはすべてバックアップされています
 backups-old = { $days ->
    *[other] 前回のバックアップから{ $days }日たっています

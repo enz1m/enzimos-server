@@ -5609,6 +5609,7 @@ backups-what-to-save = Что сохранять
 backups-only-settings = Сохраняются только настройки сервера. Ваши файлы — нет.
 backups-place-pool = Пул { $name }
 backups-app-removed = Удалённое приложение
+backups-removed-name = { $name } (удалённое приложение)
 backups-apps-left-out = Не входит в эту копию: { $names }
 backups-off-site = Внешние копии
 backups-restore-from = Место копии
@@ -5878,7 +5879,7 @@ backups-on-these-disks = Только на этих дисках
 backups-last = Последняя копия: { $when }.
 backups-next = Следующая: { $when }.
 backups-all-saved = Все данные из списка скопированы
-backups-excluded = В эту копию не входят резервные копии ваших компьютеров и данные, которые вы оставили при удалении приложений.
+backups-excluded = В эту копию не входят резервные копии ваших компьютеров.
 backups-chosen-saved = Всё, что вы выбрали, скопировано
 backups-old = { $days ->
     [one] Последней копии { $days } день

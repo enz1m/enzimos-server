@@ -5699,6 +5699,7 @@ backups-what-to-save = What to save
 backups-only-settings = Only the server settings are saved. Your files are not.
 backups-place-pool = Pool { $name }
 backups-app-removed = Removed app
+backups-removed-name = { $name } (removed app)
 backups-apps-left-out = Not in this backup: { $names }
 backups-off-site = Off-site
 backups-restore-from = Backup place
@@ -5966,7 +5967,7 @@ backups-on-these-disks = On these disks only
 backups-last = Last backup: { $when }.
 backups-next = Next one: { $when }.
 backups-all-saved = All listed items are backed up
-backups-excluded = This backup leaves out backups from your computers and data you kept when removing apps.
+backups-excluded = This backup leaves out backups from your computers.
 backups-chosen-saved = Everything you chose is backed up
 backups-old = { $days ->
     [one] The last backup is a day old

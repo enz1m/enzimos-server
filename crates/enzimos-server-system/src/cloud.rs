@@ -157,6 +157,8 @@ struct Source {
     /// What an app is called.
     name: Option<String>,
     definition: Option<Value>,
+    /// Only the data is left of this app.
+    removed: bool,
 }
 /// What can be read now. A backup saves the rest when some storage can't be
 /// listed, and reports what it missed.
@@ -230,6 +232,21 @@ fn inventory(
             });
         } else if backup {
             req.names.insert(id, app.name);
+        }
+    }
+    for left in crate::apps::back::left(apps, &pools.pools) {
+        if storage::mounted_exactly_in(&pools.pools, &left.dataset, &left.path) {
+            let kind = pools.pools.iter().find(|p| p.name == left.pool);
+            sources.push(Source {
+                id: left.id,
+                path: left.path.into(),
+                writable: true,
+                live: kind.map(|p| (p.kind, left.dataset)),
+                name: Some(left.name),
+                definition: Some(left.definition),
+                removed: true,
+                ..Source::default()
+            });
         }
     }
     let known: Vec<_> = sources.iter().map(|s| s.path.clone()).collect();
@@ -426,7 +443,7 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
         return Ok(Value::Array(
             inventory(&apps, &vms, &mut req, &mut Vec::new())?
                 .iter()
-                .map(|s| json!({"id":s.id,"path":s.path,"writable":s.writable,"name":s.smart.as_ref().map(|f| &f.name).or(s.name.as_ref()),"bytes":size(s)}))
+                .map(|s| json!({"id":s.id,"path":s.path,"writable":s.writable,"name":s.smart.as_ref().map(|f| &f.name).or(s.name.as_ref()),"bytes":size(s),"removed":s.removed}))
                 .collect(),
         ));
     }
@@ -504,7 +521,10 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
                     req.resting = everything::resting(&apps, &req, &sources, &missed);
                 }
                 for s in &mut sources {
-                    if s.live.is_some() && (req.plan.all || s.id.starts_with("custom:")) {
+                    if s.live.is_some()
+                        && !s.removed
+                        && (req.plan.all || s.id.starts_with("custom:"))
+                    {
                         s.stop = Some(apps.clone());
                     }
                     if ["app:", "custom:", "vm:"]
