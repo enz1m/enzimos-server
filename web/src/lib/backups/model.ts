@@ -106,6 +106,8 @@ export type AppBackupLast = {
 export type AppBackupInventory = {
   /** Somebody downloaded the recovery key that is in use now. */
   keySaved?: boolean;
+  closedPools?: string[];
+  keptPools?: Record<string, string>;
   customPools: Record<string, string>;
   customNames?: Record<string, string>;
   items: string[];
@@ -132,6 +134,7 @@ export function sharedAppBackups(inventory: AppBackupInventory | null, points: A
 }
 
 export type AppBackupPoint = {
+  config?: { name?: string | null } | null;
   id: string;
   item: string;
   at: number;

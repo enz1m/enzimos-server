@@ -430,6 +430,18 @@
   const visibleAppPoints = $derived(foreignPoints !== null ? foreignPoints : appPoints);
   const selectedAppPoint = $derived(visibleAppPoints.find((p) => p.id === appPointId) ?? visibleAppPoints[0]);
 
+  function pointName(point: AppBackupPoint) {
+    return point.config?.name || appDisplayName(point.item, appNames);
+  }
+  const custom = $derived(selectedAppPoint?.item.startsWith("custom:"));
+  const removed = $derived(custom && !appInventory?.items.includes(selectedAppPoint.item));
+  const customId = $derived(custom ? selectedAppPoint.item.slice(7) : "");
+  const boundPool = $derived(appInventory?.customPools[customId] ?? appInventory?.keptPools?.[customId]);
+  const restorePool = $derived(boundPool ?? appTargetPool);
+  const closed = $derived(appInventory?.closedPools?.includes(restorePool) || homes.some(h => h.name === restorePool && !h.available));
+  const missingDefinition = $derived(custom && !selectedAppPoint.config?.name);
+  const unavailable = $derived(closed || missingDefinition || (removed && !boundPool));
+
   async function loadForeignArchives(targetDataset: string, key: string, more = false) {
     const req = ++foreignReqId;
     const trimmed = key.trim();
@@ -485,7 +497,7 @@
   let appReviewOpen = $state(false);
 
   async function restoreAppPoint() {
-    if (!selectedAppPoint || !appTargetPool) return;
+    if (!selectedAppPoint || !restorePool || unavailable) return;
     const targetDataset = selectedAppPoint.target ?? foreignTarget ?? appInventory?.targets[0] ?? "";
     if (!targetDataset) return;
     busy = true;
@@ -496,7 +508,7 @@
         item: selectedAppPoint.item,
         target: targetDataset,
         key: foreignKey.trim(),
-        pool: appTargetPool,
+        pool: restorePool,
         id: selectedAppPoint.id,
         confirm: true,
       };
@@ -504,10 +516,11 @@
         vmPlan = await api.appBackup<{ operation: string; params: Record<string, unknown> }>("definition", params);
         vmReviewOpen = true;
       } else {
-        const name = appDisplayName(selectedAppPoint.item, appNames);
+        const name = pointName(selectedAppPoint);
+        const recreate = removed;
         let job = await api.appBackup<AppJob>("restore", {
           ...params,
-          custom_id: selectedAppPoint.item.replace(/^custom:/, ""),
+          ...(recreate && { recreate }),
         });
         const id = job.id;
         notice = t("backups-app-restoring", { name });
@@ -520,7 +533,7 @@
         if (job.done) {
           notice = "";
           if (job.phase === "complete") {
-            notice = t("backups-app-restored", { name });
+            notice = t("backups-app-restored", { name }) + (recreate ? " " + t("bring-app-off") : "");
             showToast("success", notice);
           } else error = job.phase;
         }
@@ -717,7 +730,7 @@
       if (point) facts.push({ label: t("backups-restore-point"), value: when(Date.parse(point.time) / 1000) });
     } else if (tab === "apps" && selectedAppPoint) {
       facts.push(
-        { label: t("ui-cloud-app-prefix"), value: appDisplayName(selectedAppPoint.item, appNames) },
+        { label: t("ui-cloud-app-prefix"), value: pointName(selectedAppPoint) },
         { label: t("backups-restore-point"), value: when(selectedAppPoint.at) },
       );
     }
@@ -982,17 +995,23 @@
                 minute: "2-digit",
                 hour12: false,
               });
-              return { value: p.id, label: `${appDisplayName(p.item, appNames)} · ${when}${size}` };
+              return { value: p.id, label: `${pointName(p)} · ${when}${size}` };
             })}
           />
           <SelectField
             label={t("backups-restore-pool")}
-            bind:value={appTargetPool}
+            disabled={!!boundPool}
+            bind:value={() => restorePool, (pool) => appTargetPool = pool}
             options={(appInventory?.pools ?? []).map((p) => ({ value: p, label: homeLabel(homes, p) }))}
           />
         </div>
       {/if}
 
+      {#if closed || missingDefinition}
+        <p role="alert">{t(closed ? "backups-open-pool" : "backups-app-missing")}</p>
+      {:else if removed}
+        <p>{t("backups-app-first")}</p>
+      {/if}
       {#if Object.keys(archiveNext).length}
         <Button disabled={foreignLoading} onclick={() => loadForeignArchives(foreignTarget, foreignKey, true)}>{t("files-load-more")}</Button>
       {/if}
@@ -1072,7 +1091,7 @@
     {:else if tab === "apps" && selectedAppPoint}
       <Button
         variant="destructive"
-        disabled={busy || !appTargetPool}
+        disabled={busy || !restorePool || unavailable}
         onclick={() => (selectedAppPoint.item.startsWith("vm:") ? restoreAppPoint() : (appReviewOpen = true))}
       >
         {t(selectedAppPoint.item.startsWith("vm:") ? "backups-restore-vm-settings" : "backups-restore-app")}
@@ -1084,8 +1103,8 @@
 <Question
   bind:open={appReviewOpen}
   icon="archive"
-  title={selectedAppPoint ? t("backups-app-ask", { name: appDisplayName(selectedAppPoint.item, appNames), when: when(selectedAppPoint.at) }) : ""}
-  text={t("app-backup-replace")}
+  title={selectedAppPoint ? t("backups-app-ask", { name: pointName(selectedAppPoint), when: when(selectedAppPoint.at) }) : ""}
+  text={t(removed ? "backups-app-recreate" : "app-backup-replace")}
   confirm={t("app-backup-restore")}
   destructive
   onconfirm={() => {

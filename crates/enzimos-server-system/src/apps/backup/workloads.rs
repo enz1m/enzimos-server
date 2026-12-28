@@ -546,7 +546,7 @@ fn replace(
     job: &Job,
     users: &[OwnerMap],
     mark: &mut Mark,
-    activate: impl FnOnce(&mut bool) -> Result<()>,
+    activate: impl FnOnce(&mut bool, Option<&mut custom::RestoreSpace>) -> Result<()>,
 ) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let stage = tempfile::Builder::new()
@@ -563,6 +563,9 @@ fn replace(
     let mut can_rollback = true;
     let result = (|| {
         if let Some(space) = &mark.space {
+            if let Some(name) = &mark.restore_point {
+                space.snapshot(name)?;
+            }
             space.expand()?;
         }
         unpack(&data, reader, job)?;
@@ -590,7 +593,7 @@ fn replace(
         File::open(root)?.sync_all()?;
         job.phase("activating");
         job.check()?;
-        activate(&mut can_rollback)
+        activate(&mut can_rollback, mark.space.as_mut())
     })();
     if let Err(error) = &result {
         if !can_rollback {
@@ -610,9 +613,10 @@ pub(super) fn restore(
     apps: &Apps,
     job: &Job,
     reader: archive::Reader<File>,
-    pool: &str,
-    custom_id: &str,
+    request: &super::Request,
 ) -> Result<()> {
+    let pool = request.pool.as_str();
+    let custom_id = request.custom_id.as_str();
     let (kind, id) = job.item.split_once(':').ok_or("Invalid workload")?;
     job.phase("restoring");
     if !storage::valid_name(pool) {
@@ -628,10 +632,12 @@ pub(super) fn restore(
         let config = reader.point.config.clone();
         let target = if custom_id.is_empty() { id } else { custom_id };
         let mut mark = Mark::new(&apps.state, &format!("custom:{target}"), job);
+        let point = request.recreate.then(|| format!("custom-{}", job.id));
+        mark.restore_point = point.clone();
         let half = Cell::new(false);
         let result = custom::with_backup(
             target,
-            Some(&config),
+            Some((&config, point.as_deref())),
             pool,
             &job.fenced,
             &half,
@@ -657,11 +663,14 @@ pub(super) fn restore(
                     }
                 }
                 mark.space = space;
-                let result = replace(path, reader, job, &users, &mut mark, |safe| {
-                    Ok(activate(safe)?)
+                let result = replace(path, reader, job, &users, &mut mark, |safe, space| {
+                    let limit = space.ok_or("Missing restore space")?.choose_limit()?;
+                    Ok(activate(safe, limit)?)
                 });
-                if !mark.stuck && let Some(space) = &mark.space
-                    && let Err(error) = space.finish(result.is_ok())
+                if !mark.stuck
+                    && let Some(space) = &mark.space
+                    && let Err(error) =
+                        space.finish(result.is_ok(), point.as_deref().filter(|_| !mark.stuck))
                 {
                     mark.stuck = true;
                     if result.is_err() {
@@ -747,17 +756,25 @@ pub(super) fn restore(
     mark.running = running.clone();
     mark.fresh = fresh;
     let files_only = definition.is_none();
-    let result = replace(Path::new(&path), reader, job, &[owners], &mut mark, |_| {
-        let Some(definition) = definition else {
-            return Ok(());
-        };
-        if !fresh {
-            fs::rename(apps.dir(id), &previous)?;
-        }
-        apps::set_up_again(apps, &installed, definition)
-            .map_err(|_| "Restore failed. Check catalogue access, storage and required shares")?;
-        Ok(())
-    });
+    let result = replace(
+        Path::new(&path),
+        reader,
+        job,
+        &[owners],
+        &mut mark,
+        |_, _| {
+            let Some(definition) = definition else {
+                return Ok(());
+            };
+            if !fresh {
+                fs::rename(apps.dir(id), &previous)?;
+            }
+            apps::set_up_again(apps, &installed, definition).map_err(
+                |_| "Restore failed. Check catalogue access, storage and required shares",
+            )?;
+            Ok(())
+        },
+    );
     if mark.stuck {
         if let Err(failure) = &result
             && mark.needs_rollback()
@@ -835,14 +852,14 @@ mod tests {
         .unwrap();
         let read = || archive::Reader::open(archive.reopen().unwrap(), &[2; 32]).unwrap();
         assert!(
-            replace(live.path(), read(), &job, &[], &mut mark, |_| {
+            replace(live.path(), read(), &job, &[], &mut mark, |_, _| {
                 Err("Failed health check".into())
             })
             .is_err()
         );
         assert_eq!(fs::read(live.path().join("current")).unwrap(), b"after");
         assert!(!live.path().join("data").exists());
-        let cut = replace(live.path(), read(), &job, &[], &mut mark, |safe| {
+        let cut = replace(live.path(), read(), &job, &[], &mut mark, |safe, _| {
             *safe = false;
             fs::create_dir(live.path().join("current"))?;
             fs::remove_file(live.path().join("both"))?;
@@ -867,7 +884,7 @@ mod tests {
         assert!(!live.path().join("data").exists());
         assert_eq!(fs::read_dir(live.path()).unwrap().count(), 3);
         mark.clear().unwrap();
-        replace(live.path(), read(), &job, &[], &mut mark, |_| Ok(())).unwrap();
+        replace(live.path(), read(), &job, &[], &mut mark, |_, _| Ok(())).unwrap();
         assert!(live.path().join(".restore-old").exists());
         assert_eq!(
             fs::read(live.path().join("data/report")).unwrap(),

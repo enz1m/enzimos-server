@@ -29,6 +29,38 @@ pub(crate) enum Back {
     Stopped,
 }
 
+pub(crate) fn saved_name(config: &Value) -> Option<String> {
+    Saved::deserialize(config).ok().map(|s| s.stack.name)
+}
+
+pub(super) fn recreate(
+    id: &str,
+    pool: &str,
+    config: &Value,
+    db: &State,
+) -> Result<(super::Plan, Secrets, Kept)> {
+    if db.apps.contains_key(id) || !db.kept.contains_key(id) {
+        return Err("The app or its kept data changed. Choose the backup again".into());
+    }
+    let mut saved = Saved::deserialize(config).map_err(|_| "Missing app definition")?;
+    saved.stack.pool = pool.into();
+    let wanted = Request {
+        stack: Some(saved.stack),
+        secrets: saved.secrets,
+        kept: id.into(),
+        ..Request::default()
+    };
+    let (plan, secrets) = propose(wanted, db, Some(&saved.images), true)?;
+    if plan.images != saved.images {
+        return Err("Review the matching images before restoring data".into());
+    }
+    let kept = super::kept::find(db, id)?;
+    if kept.storage_id != plan.kept {
+        return Err(super::refusal::KEPT_GONE.into());
+    }
+    Ok((plan, secrets, kept))
+}
+
 /// The image a service ran with, if its registry still has it.
 pub(super) fn image(wanted: &str, then: &Image) -> Option<Image> {
     let (registry, repository, tag) = reference(wanted).ok()?;
@@ -133,10 +165,18 @@ pub(crate) fn bring(
                 kept: id.into(),
                 ..Request::default()
             };
-            let (plan, secrets) = propose(wanted, &db, Some(&saved.images))?;
+            let (plan, secrets) = propose(wanted, &db, Some(&saved.images), false)?;
             check()?;
             let kept = super::kept::offer(&db, id, &plan.stack)?;
-            put(&mut db, plan, secrets, Some(kept), String::new(), !waits)?;
+            put(
+                &mut db,
+                plan,
+                secrets,
+                Some(kept),
+                String::new(),
+                !waits,
+                None,
+            )?;
             waits
         }
     };

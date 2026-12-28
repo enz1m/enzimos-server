@@ -25,6 +25,8 @@ pub(super) struct Mark {
     returning: bool,
     pub(super) running: Vec<String>,
     pub(super) fresh: bool,
+    #[serde(default)]
+    pub(super) restore_point: Option<String>,
     /// The restore succeeded. Only the earlier data is left to delete.
     done: bool,
     #[serde(default)]
@@ -248,12 +250,19 @@ pub(crate) fn settle(apps: &Apps, item: &str) -> Result<()> {
     mark.file = path;
     let (kind, id) = item.split_once(':').ok_or("Invalid workload")?;
     let back = match kind {
-        "custom" => custom::settle(id, &mark.root.clone(), mark.done, || {
-            if mark.done {
-                return mark.drop_stage().map_err(|e| e.to_string());
-            }
-            mark.put_back().map_err(|e| e.to_string())
-        })?,
+        "custom" => custom::settle(
+            id,
+            &mark.root.clone(),
+            mark.done,
+            mark.restore_point.clone().as_deref(),
+            |committed| {
+                mark.done |= committed;
+                if mark.done {
+                    return mark.drop_stage().map_err(|e| e.to_string());
+                }
+                mark.put_back().map_err(|e| e.to_string())
+            },
+        )?,
         _ => settle_app(apps, id, &mut mark)?,
     };
     mark.clear()?;

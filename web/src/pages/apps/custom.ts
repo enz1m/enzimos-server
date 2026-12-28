@@ -8,7 +8,7 @@ import { readOnlySystem, type Stack } from "./import";
 export type Image = { registry: string; repository: string; reference: string; config: string; manifest: string; index: string; entrypoint: string[]; command: string[]; health: boolean };
 export type Plan = { id: string; stack: Stack; images: Record<string, Image>; users: Record<string, number>; full: boolean; secret_versions: Record<string, Record<string, string>>; confirmed_reuse?: string[]; kept?: string };
 export type AppState = { code: string; service?: string; exit?: number | null; detail?: string; reason?: CustomReason };
-export type CustomApp = { poolDestroyed?: boolean; id: string; revision: string; plan: Plan; desired: boolean; previousDefinition: boolean; state: AppState; snapshot?: string; log?: string | null };
+export type CustomApp = { poolDestroyed?: boolean; id: string; revision: string; plan: Plan; desired: boolean; previousDefinition: boolean; state: AppState; snapshot?: string; beforeRestore?: { path: string; at: number } | null; log?: string | null };
 export type Review = { ticket: string; revision: string; plan: Plan; previous?: Plan };
 export type Inventory = { apps: CustomApp[]; pools: string[]; shares: string[]; enabled: boolean; kept?: number };
 /** Data that stayed when its app was removed. Without a name and date when the server has no note of the removal. */

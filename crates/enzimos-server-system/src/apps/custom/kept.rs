@@ -17,10 +17,10 @@ pub(super) struct Kept {
     /// Empty for data without a record, from before removals were noted.
     name: String,
     removed: Option<i64>,
-    pool: String,
+    pub(super) pool: String,
     pub storage_id: String,
     storage: Storage,
-    data_gib: u32,
+    pub(super) data_gib: u32,
     pub snapshots: BTreeSet<String>,
     /// The place each folder had in the app.
     folders: BTreeMap<String, String>,
@@ -194,6 +194,17 @@ fn check_unused(db: &State, id: &str, kept: &Kept) -> Result<()> {
 
 /// The kept data for a new app, checked against what the app wants to do.
 pub(super) fn offer(db: &State, id: &str, stack: &Stack) -> Result<Kept> {
+    let kept = replacement(db, id, stack)?;
+    let gib = storage::size(&kept.pool, &kept.storage)?
+        .1
+        .div_ceil(1 << 30);
+    if gib > u64::from(stack.data_gib) {
+        return Err(format!("{}{gib}", refusal::KEPT_LARGER));
+    }
+    Ok(kept)
+}
+
+pub(super) fn replacement(db: &State, id: &str, stack: &Stack) -> Result<Kept> {
     let kept = find(db, id)?;
     if kept.pool != stack.pool {
         return Err(refusal::KEPT_GONE.into());
@@ -206,12 +217,6 @@ pub(super) fn offer(db: &State, id: &str, stack: &Stack) -> Result<Kept> {
         .collect();
     if !(there.is_empty() && wanted.is_empty()) && !there.iter().any(|name| wanted.contains(name)) {
         return Err(format!("{}{}", refusal::KEPT_FOLDERS, there.join(", ")));
-    }
-    let gib = storage::size(&kept.pool, &kept.storage)?
-        .1
-        .div_ceil(1 << 30);
-    if gib > u64::from(stack.data_gib) {
-        return Err(format!("{}{gib}", refusal::KEPT_LARGER));
     }
     Ok(kept)
 }

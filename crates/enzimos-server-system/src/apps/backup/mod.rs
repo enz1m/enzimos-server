@@ -438,7 +438,11 @@ impl Target {
             };
             match self.reader(id, key) {
                 Ok(r) => points.push(Point {
-                    config: Value::Null,
+                    config: if r.point.item.starts_with("custom:") {
+                        json!({"name":custom::saved_name(&r.point.config)})
+                    } else {
+                        Value::Null
+                    },
                     ..r.point
                 }),
                 Err(e) if e.to_string() == enzimos_server_vms::backup::NEWER => newer += 1,
@@ -603,11 +607,19 @@ fn launch(apps: Apps, request: Request, at: i64, policy: Option<Schedule>) -> Re
             } else {
                 &request.custom_id
             };
+            let pools = if request.recreate {
+                if target != id {
+                    return Err("Choose the original app’s kept data".into());
+                }
+                custom::kept_pools()?
+            } else {
+                custom::backup_pools()?
+            };
             custom::confirm_pool(
                 &request.pool,
-                custom::backup_pools()?
+                pools
                     .get(target)
-                    .ok_or("Select an installed custom stack")?,
+                    .ok_or("Select an installed custom stack or its kept data")?,
             )?;
         }
         request.pool.clone()
@@ -679,7 +691,7 @@ fn launch(apps: Apps, request: Request, at: i64, policy: Option<Schedule>) -> Re
                 if reader.point.item != job.item {
                     return Err("Backup does not match the selected app".into());
                 }
-                workloads::restore(&apps, &job, reader, &request.pool, &request.custom_id)
+                workloads::restore(&apps, &job, reader, &request)
             } else {
                 backup(&apps, &target, &request.target, &job, at, policy.as_ref())
             }
@@ -717,6 +729,7 @@ struct Request {
     schedule: Option<Schedule>,
     confirm: bool,
     custom_id: String,
+    recreate: bool,
     after: Option<(i64, String)>,
     summary: bool,
 }
@@ -752,7 +765,7 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
                 .collect();
             let key_saved = key_saved(&apps, &settings);
             Ok(
-                json!({"keySaved":key_saved,"customPools":custom::backup_pools()?,"customNames":custom::backup_names()?,"items":items(&apps)?,"targets":targets,"shared":shared,"pools":pools,"settings":settings}),
+                json!({"keySaved":key_saved,"closedPools":crate::resume::closed(&apps.storage),"keptPools":custom::kept_pools()?,"customPools":custom::backup_pools()?,"customNames":custom::backup_names()?,"items":items(&apps)?,"targets":targets,"shared":shared,"pools":pools,"settings":settings}),
             )
         }
         "status" => Ok(json!(ACTIVE.lock().unwrap().as_ref().map(|j| j.status()))),

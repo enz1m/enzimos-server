@@ -181,13 +181,18 @@ fn quota(data: &Storage, kind: PoolKind, bytes: u64, create: bool) -> Result<()>
     Ok(())
 }
 
-fn restore_quota(data: &Storage, kind: PoolKind, limit: u64) -> Result<()> {
-    // Deleting the staging tree can leave its blocks charged until the next transaction.
+// Referenced bytes can lag both writes and deletions until the next transaction.
+fn sync_usage(data: &Storage, kind: PoolKind) -> Result<()> {
     match kind {
         PoolKind::Zfs => command("zpool", &["sync", data.dataset.split('/').next().unwrap()])?,
         PoolKind::Btrfs => command("btrfs", &["filesystem", "sync", &data.root])?,
         _ => return Err("Unsupported quota".into()),
     };
+    Ok(())
+}
+
+fn restore_quota(data: &Storage, kind: PoolKind, limit: u64) -> Result<()> {
+    sync_usage(data, kind)?;
     quota(data, kind, limit, true)
 }
 
@@ -196,6 +201,7 @@ pub(in crate::apps) struct RestoreSpace {
     kind: PoolKind,
     original: u64,
     normal: u64,
+    used: u64,
     pub(in crate::apps) temporary: u64,
 }
 
@@ -203,27 +209,92 @@ impl RestoreSpace {
     pub(super) fn new(plan: &Plan, original_gib: u32) -> Result<Self> {
         let home = &plan.stack.pool;
         let normal = u64::from(plan.stack.data_gib) << 30;
+        let kind = pool(&StateFiles::system(), home)?.0;
+        sync_usage(&plan.storage, kind)?;
         let used = size(home, &plan.storage)?.1;
         Ok(Self {
             data: plan.storage.clone(),
-            kind: pool(&StateFiles::system(), home)?.0,
+            kind,
             original: u64::from(original_gib) << 30,
+            used,
             normal,
-            temporary: used.checked_add(normal).ok_or("App size overflow")?,
+            temporary: used
+                .checked_add(normal.max(u64::from(original_gib) << 30))
+                .ok_or("App size overflow")?,
         })
+    }
+
+    pub(in crate::apps) fn choose_limit(&mut self) -> Result<u32> {
+        if self.original >= self.normal {
+            self.normal = self.original;
+        } else {
+            // Only the unpacked tree needs to fit. The old tree is still present.
+            let home = self.data.dataset.split('/').next().unwrap();
+            sync_usage(&self.data, self.kind)?;
+            let referenced = size(home, &self.data)?.1;
+            if referenced.saturating_sub(self.used) <= self.original {
+                self.normal = self.original;
+            }
+        }
+        Ok((self.normal >> 30) as u32)
     }
 
     pub(in crate::apps) fn expand(&self) -> Result<()> {
         quota(&self.data, self.kind, self.temporary, true)
     }
 
-    pub(in crate::apps) fn finish(&self, success: bool) -> Result<()> {
+    pub(in crate::apps) fn snapshot(&self, name: &str) -> Result<()> {
+        snapshot(
+            self.data.dataset.split('/').next().unwrap(),
+            &self.data,
+            name,
+        )
+    }
+
+    pub(in crate::apps) fn finish(&self, success: bool, point: Option<&str>) -> Result<()> {
+        if !success && let Some(name) = point {
+            discard(self.kind, &self.data, name)?;
+        }
         let limit = if success { self.normal } else { self.original };
         restore_quota(&self.data, self.kind, limit)
     }
 }
 
+fn discard(kind: PoolKind, data: &Storage, name: &str) -> Result<()> {
+    if kind == PoolKind::Zfs {
+        let target = format!("{}@{name}", data.dataset);
+        let rows = command(
+            "zfs",
+            &[
+                "list",
+                "-H",
+                "-t",
+                "snapshot",
+                "-o",
+                "name",
+                "-d",
+                "1",
+                &data.dataset,
+            ],
+        )?;
+        if rows.lines().any(|row| row == target) {
+            command("zfs", &["destroy", &target])?;
+        }
+    } else {
+        let pool = data.dataset.split('/').next().unwrap();
+        let path = format!("{POOL_ROOT}/{pool}/.snapshots/{name}");
+        if Path::new(&path).try_exists().map_err(|e| e.to_string())? {
+            command("btrfs", &["subvolume", "delete", &path])?;
+        }
+    }
+    Ok(())
+}
+
 impl Held<'_> {
+    pub(super) fn discard_restore_point(&self, name: &str) -> Result<()> {
+        discard(pool(&StateFiles::system(), self.pool)?.0, self.data, name)
+    }
+
     pub(super) fn reset_limit(&self, gib: u32) -> Result<()> {
         restore_quota(
             self.data,
@@ -406,7 +477,8 @@ fn check_no_nested_mounts(root: &Path, dataset: &str, mountinfo: &str) -> Result
             .replace("\\040", " ")
             .replace("\\134", "\\");
         let p = Path::new(&point);
-        if mroot == "/" && let Ok(snapshot) = p.strip_prefix(&snapshots)
+        if mroot == "/"
+            && let Ok(snapshot) = p.strip_prefix(&snapshots)
             && snapshot.components().count() == 1
             && line.contains(&format!(" - zfs {dataset}@{} ", snapshot.display()))
         {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { t } from "../../lib/i18n";
+  import { dateLocale, t } from "../../lib/i18n";
   import { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   import { shownVersion } from "../../lib/apps/apps";
   import { Badge, Button, Icon } from "../../lib/ui";
@@ -107,6 +107,15 @@
         </span>
         <Button onclick={() => onreview()}>{t("ui-custom-apps-review-update")}</Button>
       </div>
+      {#if app.beforeRestore}
+        <div class="action-row">
+          <span>
+            <strong>{t("custom-before-restore", { date: new Date(app.beforeRestore.at * 1000).toLocaleString(dateLocale()) })}</strong>
+            <span class="hint">{t("custom-copy-restore")}</span>
+            <code style="overflow-wrap:anywhere">{app.beforeRestore.path}</code>
+          </span>
+        </div>
+      {/if}
       {#if app.previousDefinition}
         <div class="action-row">
           <span><strong>{t("custom-app-previous")}</strong><span class="hint">{t("custom-app-previous-hint")}</span></span>

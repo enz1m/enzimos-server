@@ -14,7 +14,7 @@ use crate::automation::{
 };
 use crate::operation::Refusal;
 use crate::storage::state::StateFiles;
-pub(crate) use back::{Back, bring, there, uses};
+pub(crate) use back::{Back, bring, saved_name, there, uses};
 use enzimos_server_apps::custom::{self, Image, Stack, digest};
 use runtime::engine;
 use serde::{Deserialize, Serialize};
@@ -119,6 +119,8 @@ struct Record {
     containers: BTreeMap<String, (String, String)>,
     in_flight: Option<String>,
     snapshot: Option<String>,
+    #[serde(default)]
+    before_restore: Option<(String, i64)>,
     #[serde(default)]
     snapshots: std::collections::BTreeSet<String>,
     attempts: u8,
@@ -277,7 +279,7 @@ fn check_ports(id: &str, stack: &Stack, db: &State) -> Result<()> {
 }
 fn review(req: Request, actor: &str, session: &str) -> Result<Value> {
     let db = State::read()?;
-    let (plan, secrets) = propose(req, &db, None)?;
+    let (plan, secrets) = propose(req, &db, None, false)?;
     let old = db.apps.get(&plan.id);
     let ticket = nonce()?;
     let result = json!({"ticket":ticket,"revision":digest(&plan),"plan":visible(&plan),"previous":old.map(|r|visible(&r.plan))});
@@ -305,6 +307,7 @@ fn propose(
     req: Request,
     db: &State,
     images_then: Option<&BTreeMap<String, Image>>,
+    replacing_data: bool,
 ) -> Result<(Plan, Secrets)> {
     let old = if req.id.is_empty() {
         None
@@ -351,6 +354,8 @@ fn propose(
     };
     let kept = if req.kept.is_empty() {
         String::new()
+    } else if replacing_data {
+        kept::replacement(db, &id, &stack)?.storage_id
     } else {
         kept::offer(db, &id, &stack)?.storage_id
     };
@@ -547,7 +552,15 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
         .audit(actor, "custom-apply", &req.revision, "approved")
         .map_err(|_| "Cannot audit installation")?;
     drop(guard);
-    let id = put(&mut db, review.plan, review.secrets, kept, epoch, true)?;
+    let id = put(
+        &mut db,
+        review.plan,
+        review.secrets,
+        kept,
+        epoch,
+        true,
+        None,
+    )?;
     drop(_work);
     std::thread::spawn(supervise);
     Ok(json!({"id":id}))
@@ -562,6 +575,7 @@ fn put(
     kept: Option<kept::Kept>,
     epoch: String,
     desired: bool,
+    restored: Option<String>,
 ) -> Result<String> {
     let id = plan.id.clone();
     let mut snapshot = None;
@@ -585,10 +599,14 @@ fn put(
         storage::snapshot(&old.plan.stack.pool, &old.plan.storage, name)?;
     }
     if let Some(kept) = kept {
-        let (kept, name) = kept::snapshot(&id, kept)?;
+        let (kept, name) = match &restored {
+            Some(name) => (kept, name.clone()),
+            None => kept::snapshot(&id, kept)?,
+        };
+        snapshots = kept.snapshots;
+        snapshots.insert(name.clone());
         snapshot = Some(name);
         storage_id = kept.storage_id;
-        snapshots = kept.snapshots;
     }
     let prior_mounts = old
         .map(|r| storage::owned_data_mounts(&r.plan.stack))
@@ -613,6 +631,10 @@ fn put(
         network_id: old.and_then(|r| r.network_id.clone()),
         containers: BTreeMap::new(),
         in_flight: None,
+        before_restore: restored
+            .as_ref()
+            .map(|name| (name.clone(), crate::storage::now()))
+            .or_else(|| old.and_then(|r| r.before_restore.clone())),
         snapshot,
         snapshots,
         attempts: 0,
@@ -623,7 +645,15 @@ fn put(
         let _network = network_guard().map_err(|e| e.1)?;
         validate(&record.plan, db)?;
         if !desired {
-            storage::prepare(&record.plan, &record.storage_id, &record.prior_mounts)?;
+            if restored.is_some() {
+                storage::Held::of(&record).verify()?;
+                let root = Path::new(&record.plan.storage.root);
+                storage::prepare_folders(root, &record.plan, &record.prior_mounts)?;
+                rustix::fs::syncfs(std::fs::File::open(root).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            } else {
+                storage::prepare(&record.plan, &record.storage_id, &record.prior_mounts)?;
+            }
             record.prepared = true;
         }
         let g = lock()?;
@@ -667,7 +697,16 @@ fn answer(actor: &str, session: &str, raw: &str) -> Result<Value> {
                 } else {
                     status::state(&r.status, r.cleanup_pending)
                 };
-                json!({"id":r.plan.id,"revision":r.revision,"plan":visible(&r.plan),"state":state,"desired":r.desired,"poolDestroyed":destroyed.contains(&r.plan.stack.pool),"snapshot":r.snapshot,"previousDefinition":r.prior.is_some(),"log":r.last_logs.as_deref().map(runtime::last_lines)})
+                let point = r.before_restore.as_ref().map(|(name, at)| {
+                    let home = &r.plan.stack.pool;
+                    let path = match storage.pools.iter().find(|p| &p.name == home).map(|p| p.kind) {
+                        Some(enzimos_server_protocol::PoolKind::Zfs) => format!("{}/.zfs/snapshot/{name}",r.plan.storage.root),
+                        Some(enzimos_server_protocol::PoolKind::Btrfs) => format!("{}/{home}/.snapshots/{name}",crate::storage::POOL_ROOT),
+                        _ => name.clone(),
+                    };
+                    json!({"path":path,"at":at})
+                });
+                json!({"id":r.plan.id,"revision":r.revision,"plan":visible(&r.plan),"state":state,"desired":r.desired,"poolDestroyed":destroyed.contains(&r.plan.stack.pool),"snapshot":r.snapshot,"beforeRestore":point,"previousDefinition":r.prior.is_some(),"log":r.last_logs.as_deref().map(runtime::last_lines)})
             }).collect();
             Ok(
                 json!({"apps":apps,"kept":kept::count(&db),"enabled":lock()?.state.enabled(),"pools":storage.pools.iter().filter(|p|p.kind!=enzimos_server_protocol::PoolKind::Array).map(|p|&p.name).collect::<Vec<_>>(),"shares":storage.shares.iter().map(|s|&s.name).collect::<Vec<_>>() }),
@@ -1114,6 +1153,13 @@ pub(super) fn backup_pools() -> Result<std::collections::BTreeMap<String, String
         .map(|(id, r)| (id, r.plan.stack.pool))
         .collect())
 }
+pub(super) fn kept_pools() -> Result<BTreeMap<String, String>> {
+    Ok(State::read()?
+        .kept
+        .into_iter()
+        .map(|(id, kept)| (id, kept.pool))
+        .collect())
+}
 pub(super) fn backup_names() -> Result<std::collections::BTreeMap<String, String>> {
     Ok(State::read()?
         .apps
@@ -1152,11 +1198,10 @@ fn restore_requires_the_installed_stack_home() {
     assert!(confirm_pool("", "first").is_err());
 }
 
-// A backup never imports a review ticket, host paths or a Full Access grant.
-// Only a matching locally admitted stack may receive data.
+// Recreated apps stay stopped until local review, including Full Access approval.
 pub(super) fn with_backup<T>(
     id: &str,
-    restore: Option<&Value>,
+    restore: Option<(&Value, Option<&str>)>,
     pool: &str,
     fenced: &std::sync::atomic::AtomicBool,
     half_moved: &std::cell::Cell<bool>,
@@ -1164,11 +1209,36 @@ pub(super) fn with_backup<T>(
         Value,
         &Path,
         Option<RestoreSpace>,
-        &mut dyn FnMut(&mut bool) -> Result<()>,
+        &mut dyn FnMut(&mut bool, u32) -> Result<()>,
     ) -> Result<T>,
 ) -> Result<T> {
     let _work = WORK.try_lock().map_err(|_| "App change in progress")?;
-    let db = State::read()?;
+    let mut db = State::read()?;
+    if let Some((saved, Some(name))) = restore {
+        let (plan, secrets, kept) = back::recreate(id, pool, saved, &db)?;
+        let space = RestoreSpace::new(&plan, kept.data_gib)?;
+        let root = plan.storage.root.clone();
+        let local = json!({"users":plan.users});
+        let mut pending = Some((plan, secrets, kept));
+        return work(local, Path::new(&root), Some(space), &mut |safe, limit| {
+            let (mut plan, secrets, kept) = pending.take().ok_or("Already restored")?;
+            plan.stack.data_gib = limit;
+            if let Err(error) = put(
+                &mut db,
+                plan,
+                secrets,
+                Some(kept),
+                String::new(),
+                false,
+                Some(name.into()),
+            ) {
+                // A failed directory sync can follow a successful rename.
+                *safe = State::read().is_ok_and(|s| !s.apps.contains_key(id));
+                return Err(error);
+            }
+            Ok(())
+        });
+    }
     let mut r = db
         .apps
         .get(id)
@@ -1181,7 +1251,7 @@ pub(super) fn with_backup<T>(
     }
     let _pins = storage::verify(&r.plan, &r.storage_id)?;
     let config = json!({"stack":r.plan.stack,"users":r.plan.users,"images":r.plan.images,"secrets":r.secrets});
-    if let Some(saved) = restore {
+    if let Some((saved, _)) = restore {
         let mut stack = saved["stack"].clone();
         stack["pool"] = json!(r.plan.stack.pool);
         if stack != config["stack"]
@@ -1222,7 +1292,7 @@ pub(super) fn with_backup<T>(
             .map(|_| RestoreSpace::new(&r.plan, r.plan.stack.data_gib))
             .transpose()?;
         let limit = space.as_ref().map(|s| s.temporary);
-        work(config, Path::new(&root), space, &mut |can_rollback| {
+        work(config, Path::new(&root), space, &mut |can_rollback, _| {
             r.plan.restore_limit = limit;
             let started = resume(&mut r);
             r.plan.restore_limit = None;
@@ -1275,7 +1345,8 @@ pub(super) fn settle(
     id: &str,
     root: &Path,
     done: bool,
-    work: impl FnOnce() -> Result<()>,
+    snapshot: Option<&str>,
+    work: impl FnOnce(bool) -> Result<()>,
 ) -> Result<bool> {
     let _work = WORK.lock().map_err(|_| "App change failed")?;
     let mut db = State::read()?;
@@ -1284,21 +1355,30 @@ pub(super) fn settle(
         if Path::new(&kept.held().data.root) != root {
             return Err("The kept data is on another pool".into());
         }
-        work()?;
+        work(false)?;
+        kept.held().reset_limit(kept.data_gib)?;
+        if let Some(name) = snapshot {
+            kept.held().discard_restore_point(name)?;
+        }
         return Ok(true);
     };
     if Path::new(&r.plan.storage.root) != root {
         return Err("The stack now keeps its data elsewhere".into());
     }
     storage::Held::of(&r).verify()?;
-    if !done {
+    let committed = snapshot.is_some_and(|name| {
+        r.before_restore
+            .as_ref()
+            .is_some_and(|(saved, _)| saved == name)
+    });
+    if !done && !committed {
         runtime::stop(&r)?;
         r.containers.clear();
         r.in_flight = None;
         r.cleanup_pending = false;
         runtime::persist(&lock()?, &r)?;
     }
-    work()?;
+    work(committed)?;
     storage::Held::of(&r).reset_limit(r.plan.stack.data_gib)?;
     storage::verify(&r.plan, &r.storage_id)?;
     Ok(true)
