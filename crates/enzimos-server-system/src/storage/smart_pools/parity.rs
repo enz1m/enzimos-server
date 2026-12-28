@@ -2315,6 +2315,18 @@ fn assemble_parity_set_ex(
                     "unexpected assembled parity filesystem",
                 )?;
                 if hold && ro {
+                    // A service restart may have left only the first array.
+                    for tier in &set.extra_tiers {
+                        span::assemble_extra_tier(
+                            pool,
+                            &set.home_id,
+                            tier,
+                            set.marks.as_ref(),
+                            present_members,
+                            true,
+                            true,
+                        )?;
+                    }
                     mount_held(pool, set)?;
                 } else {
                     mount_root(&md_dev, &dir, if ro { "ro" } else { "rw" })?;
@@ -2399,7 +2411,7 @@ fn assemble_parity_set_ex(
     if dm_paths.is_empty() {
         if set.is_spanned()
             && !skip_mount
-            && span::try_salvage_extra_tiers(pool, set, present_members)?
+            && span::try_salvage_extra_tiers(pool, set, present_members, hold)?
         {
             return Ok(true);
         }
@@ -2420,7 +2432,7 @@ fn assemble_parity_set_ex(
                 close_opened(&opened_names);
                 if set.is_spanned()
                     && !skip_mount
-                    && span::try_salvage_extra_tiers(pool, set, present_members)?
+                    && span::try_salvage_extra_tiers(pool, set, present_members, hold)?
                 {
                     return Ok(true);
                 }
@@ -2430,7 +2442,7 @@ fn assemble_parity_set_ex(
                 close_opened(&opened_names);
                 if set.is_spanned()
                     && !skip_mount
-                    && span::try_salvage_extra_tiers(pool, set, present_members)?
+                    && span::try_salvage_extra_tiers(pool, set, present_members, hold)?
                 {
                     return Ok(true);
                 }
@@ -2506,7 +2518,7 @@ fn assemble_parity_set_ex(
             // assemble surviving extra tiers and mount ro,degraded,rescue=nologreplay.
             if set.is_spanned()
                 && !skip_mount
-                && span::try_salvage_extra_tiers(pool, set, present_members)?
+                && span::try_salvage_extra_tiers(pool, set, present_members, hold)?
             {
                 return Ok(true);
             }
@@ -2554,7 +2566,7 @@ fn assemble_parity_set_ex(
         close_opened(&opened_names);
         if set.is_spanned()
             && !skip_mount
-            && span::try_salvage_extra_tiers(pool, set, present_members)?
+            && span::try_salvage_extra_tiers(pool, set, present_members, hold)?
         {
             return Ok(true);
         }

@@ -1598,6 +1598,15 @@ pub(in super::super) fn activate(
             return Ok(None);
         }
     }
+    let record = s.set.is_none().then(|| read(j, pool, &set.home_id));
+    if let Some(Err(e)) = &record {
+        tracing::warn!(pool,home=%set.home_id,%e,"missing session proof, checking the whole set");
+        if let Err(e) = j.replace(&rejoined(pool, &set.home_id), &true) {
+            tracing::warn!(pool,home=%set.home_id,%e,"full check could not be recorded");
+            return Ok(None);
+        }
+        newest().insert((pool.into(), set.home_id.clone()), Newest::Unread);
+    }
     let known = newest().contains_key(&(pool.into(), set.home_id.clone()));
     if unproven(j, pool, &set.home_id) && (!known || !opened(pool, set)?) {
         newest().insert((pool.into(), set.home_id.clone()), Newest::Unread);
@@ -1609,7 +1618,8 @@ pub(in super::super) fn activate(
     let all_there = || set.groups().all(|(_, group)| group.iter().all(present));
     let unread = unread(pool, &set.home_id);
     let hold = hold && !(unread && all_there());
-    if hold && s.set.is_none() {
+    let cut = |r: Session| r.brief || (r.open && r.proves(set));
+    if hold && record.is_some_and(|r| r.is_ok_and(|r| !cut(r))) {
         // The proof of the last clean stop stays unused until the disk is back.
         let result = assemble_parity_set_ex(pool, set, members, None, cached, false, true);
         return Ok(result
@@ -1648,11 +1658,22 @@ pub(in super::super) fn activate(
         }
         let first = s.set.is_none();
         let eligible = s.open(j, pool, set)? && set.state == ParitySetState::Ready;
-        if first && s.marked {
-            // Opening the arrays can start the repair, and md forgets that it
-            // was needed if a disk drops out meanwhile.
+        let prepare = s.brief && !eligible && (first || !opened(pool, set)?);
+        // A restart must see the full check before we consume the short one.
+        if prepare {
+            j.replace(&rejoined(pool, &set.home_id), &true)?;
+        }
+        if prepare || first && s.marked {
+            s.brief = false;
             s.write(j, pool, set, false, true)?;
         }
+        // Until every member holds the union, another cut needs the full
+        // read and parity repair used for a set brought back together.
+        let joined = if prepare {
+            Some(super::missed::collect(pool, set, members))
+        } else {
+            None
+        };
         let ro = assemble_parity_set_ex(
             pool,
             set,
@@ -1662,9 +1683,41 @@ pub(in super::super) fn activate(
                 .as_ref(),
             cached,
             live,
-            hold || unread,
-        )?;
-        if ro {
+            hold || unread || prepare,
+        );
+        if let Some(joined) = joined
+            && matches!(ro, Ok(true))
+        {
+            match joined.and_then(super::missed::install) {
+                Ok(()) => {
+                    // The marks now cover any writes made by tree log replay.
+                    if !hold && !unread {
+                        // Btrfs remembers a read-only block device for the
+                        // lifetime of the mount, even after md allows writes.
+                        let dir = mount_path(pool, &set.home_id);
+                        let md = md_device_path(pool, &set.home_id);
+                        if !cached {
+                            super::super::guard::verified_unmount_opt(
+                                &dir,
+                                Some(&set.fs_uuid),
+                                Some(&md),
+                            )?;
+                        }
+                        allow_writes(pool, set)?;
+                        if !cached {
+                            mount_root(&md, &dir, "ro")?;
+                        }
+                    }
+                    j.replace(&rejoined(pool, &set.home_id), &false)?;
+                    s.brief = true;
+                }
+                Err(e) => {
+                    newest().insert((pool.into(), set.home_id.clone()), Newest::Unread);
+                    tracing::warn!(pool,home=%set.home_id,%e,"a full check follows");
+                }
+            }
+        }
+        if ro? {
             return Ok(true);
         }
         healthy(pool, set, false, false)?;

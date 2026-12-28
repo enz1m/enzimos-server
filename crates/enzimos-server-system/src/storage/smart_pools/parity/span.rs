@@ -507,12 +507,13 @@ pub fn try_salvage_extra_tiers(
     pool: &str,
     set: &ParitySet,
     present_members: &[Member],
+    hold: bool,
 ) -> Result<bool> {
     if !set.is_spanned() {
         return Ok(false);
     }
     let mut online_dev = None;
-    let closed = super::session::unread(pool, &set.home_id);
+    let closed = hold || super::session::unread(pool, &set.home_id);
     for tier in &set.extra_tiers {
         if assemble_extra_tier(
             pool,

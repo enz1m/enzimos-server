@@ -5,7 +5,7 @@
 //! and only all of their marks together are enough.
 use super::super::checksums::read_direct;
 use super::super::{Result, require, unavailable};
-use super::rebuild;
+use super::{ParitySet, rebuild, reshape, span};
 use std::collections::BTreeSet;
 
 const BLOCK: u64 = 4096;
@@ -93,15 +93,99 @@ impl Marks {
     }
 }
 
-/// Has md rebuild these parts of the disk that is added next. The array is
-/// running with only the `others`, and nobody uses it.
-pub(super) fn mark(
-    md: &str,
-    others: &[String],
-    parts: &BTreeSet<u64>,
-    sectors: u64,
-    chunk: u32,
-) -> Result<()> {
+pub(super) struct Joined {
+    md: String,
+    devices: Vec<String>,
+    marks: Marks,
+}
+
+/// Assembly copies the first bitmap page to every member, even read-only.
+/// Collect all tiers before starting the first one.
+pub(super) fn collect(pool: &str, set: &ParitySet, disks: &[super::Member]) -> Result<Vec<Joined>> {
+    require(!super::opened(pool, set)?, "array already assembled")?;
+    let mut joined = Vec::new();
+    for (tier, members) in set.groups() {
+        let extra = set.extra_tiers.iter().find(|t| t.tier_index == tier);
+        let mut devices = Vec::new();
+        for m in members {
+            require(!m.absent.0, "missing member")?;
+            let name = super::open_closed(pool, set, disks, extra, m)?;
+            devices.push(format!("/dev/mapper/{name}"));
+        }
+        let maps = devices
+            .iter()
+            .map(|d| Marks::read(d))
+            .collect::<Result<Vec<_>>>()?;
+        joined.push(Joined {
+            md: span::tier_md_path(pool, &set.home_id, tier),
+            devices,
+            marks: join(maps)?,
+        });
+    }
+    Ok(joined)
+}
+
+fn join(mut maps: Vec<Marks>) -> Result<Marks> {
+    let oldest = maps
+        .iter()
+        .map(|m| m.events)
+        .min()
+        .ok_or_else(|| super::invalid("no marks"))?;
+    let mut all = maps.pop().unwrap();
+    // md can write the next event to only some disks before a cut. Even
+    // then each bitmap must still cover the oldest member.
+    for m in maps.iter().chain([&all]) {
+        require(
+            !m.filling
+                && m.chunk == all.chunk
+                && m.sectors == all.sectors
+                && m.events - oldest <= 1
+                && m.cover(oldest),
+            "the disks do not agree on the last save",
+        )?;
+    }
+    for m in maps {
+        all.parts.extend(m.parts);
+    }
+    Ok(all)
+}
+
+pub(super) fn install(joined: Vec<Joined>) -> Result<()> {
+    for Joined { md, devices, marks } in joined {
+        require(
+            reshape::sys(&md, "array_state")? == "readonly"
+                && reshape::sys(&md, "degraded")? == "0"
+                && reshape::sys(&md, "raid_disks")? == devices.len().to_string()
+                && reshape::sys(&md, "component_size")? == (marks.sectors / 2).to_string()
+                && reshape::sys(&md, "bitmap/chunksize")? == marks.chunk.to_string(),
+            "the array is not complete and read-only",
+        )?;
+        set_bits(&md, &marks.parts, false)?;
+        for dev in devices {
+            let path = std::fs::canonicalize(&dev).map_err(unavailable)?;
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| super::invalid("missing member"))?;
+            require(
+                reshape::sys(&md, &format!("dev-{name}/state"))?
+                    .split(',')
+                    .any(|s| s == "in_sync"),
+                "member not in sync",
+            )?;
+            std::fs::File::open(&dev)
+                .and_then(|f| f.sync_all())
+                .map_err(unavailable)?;
+            require(
+                Marks::read(&dev)?.parts.is_superset(&marks.parts),
+                "missing saved marks",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn set_bits(md: &str, parts: &BTreeSet<u64>, adding: bool) -> Result<()> {
     if parts.is_empty() {
         return Ok(());
     }
@@ -114,9 +198,25 @@ pub(super) fn mark(
     let marked = (list.chunks(200)).try_for_each(|c| write("bitmap_set_bits", &c.join(" ")));
     // md now takes the array for one that was cut off, and would refuse to start
     // it with a disk missing. Its disks don't say so yet.
-    let clean = write("resync_start", "none");
+    let clean = if adding {
+        write("resync_start", "none")
+    } else {
+        Ok(())
+    };
     write("sync_action", "idle")?;
-    marked.and(clean)?;
+    marked.and(clean)
+}
+
+/// Has md rebuild these parts of the disk that is added next. The array is
+/// running with only the `others`, and nobody uses it.
+pub(super) fn mark(
+    md: &str,
+    others: &[String],
+    parts: &BTreeSet<u64>,
+    sectors: u64,
+    chunk: u32,
+) -> Result<()> {
+    set_bits(md, parts, true)?;
     // They have to be there also after a power cut from here on.
     for device in others {
         let saved = Marks::read(device)?;
@@ -165,4 +265,22 @@ fn a_disk_tells_which_parts_it_can_have_lost() {
         map[at] = other;
         assert!(Marks::parse(&head, &map).is_err());
     }
+}
+
+#[test]
+fn the_oldest_member_must_still_be_covered() {
+    let map = |events, since, part| Marks {
+        events,
+        since,
+        sectors: 4096,
+        chunk: 4096,
+        parts: BTreeSet::from([part]),
+        filling: false,
+    };
+    assert_eq!(
+        join(vec![map(9, 8, 7), map(10, 9, 0)]).unwrap().parts,
+        BTreeSet::from([0, 7])
+    );
+    assert!(join(vec![map(9, 8, 7), map(10, 10, 0)]).is_err());
+    assert!(join(vec![map(9, 8, 7), map(11, 9, 0)]).is_err());
 }

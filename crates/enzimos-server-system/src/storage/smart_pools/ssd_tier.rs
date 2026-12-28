@@ -7573,7 +7573,8 @@ pub fn mount_cache_home(
     let parsed = parse_dm_cache_status(&status_out)?;
     parsed.verify_active_mode(ca.mode)?;
     super::activation::mount_point(mount_dir)?;
-    if super::parity::session::unread(pool, &ca.home_id)
+    if (super::parity::session::unread(pool, &ca.home_id)
+        || read_only && super::linux::command("blockdev", &["--getro", origin_dev])?.trim() == "1")
         && super::activation::unreplayed(std::slice::from_ref(&dm_path))
     {
         require(read_only, "the last save has to be read first")?;
