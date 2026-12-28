@@ -5,10 +5,125 @@ use serde_json::{Value, json};
 
 use super::encryption::PENDING_SECRETS;
 use super::pool_crypto;
-use super::state::StateFiles;
+use super::state::{ManagedPool, StateFiles};
 use super::{import, inventory, pools, shares, snapshots};
 use crate::operation::Refusal;
 use crate::query::Query;
+
+/// Only the storage page can remember a negative lookup. A device name
+/// can be reused after hotplug, so compare the kernel disk sequence too.
+type Devices = Vec<(String, String, u64)>;
+
+#[derive(Default)]
+struct Missing {
+    devices: Devices,
+    pools: std::collections::BTreeSet<String>,
+}
+
+impl Missing {
+    fn skip(&mut self, devices: &Devices, uuid: &str, absent: bool) -> bool {
+        if self.devices != *devices {
+            self.devices.clone_from(devices);
+            self.pools.clear();
+        }
+        if !absent || devices.is_empty() {
+            self.pools.remove(uuid);
+            return false;
+        }
+        self.pools.contains(uuid)
+    }
+}
+
+fn stable(id: &str) -> bool {
+    ["wwn-", "serial-"]
+        .iter()
+        .any(|prefix| id.strip_prefix(prefix).is_some_and(|s| !s.is_empty()))
+}
+
+fn page_discovery(
+    disks: &[enzimos_server_protocol::StorageDisk],
+) -> impl FnMut(&ManagedPool) -> Option<String> {
+    use enzimos_server_protocol::DiskRole;
+    use std::collections::BTreeMap;
+    use std::sync::{LazyLock, Mutex};
+
+    static LAST: LazyLock<Mutex<Missing>> = LazyLock::new(Mutex::default);
+    let history = || LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let devices = disks
+        .iter()
+        .map(|d| {
+            if d.silent
+                || d.identity_shared
+                || !stable(&d.disk.id)
+                || matches!(d.role, DiskRole::Unknown { .. })
+            {
+                return None;
+            }
+            let seq = std::fs::read_to_string(format!("/sys/class/block/{}/diskseq", d.disk.name))
+                .ok()?;
+            Some((
+                d.disk.id.clone(),
+                d.disk.name.clone(),
+                seq.trim().parse().ok()?,
+            ))
+        })
+        .collect::<Option<Devices>>()
+        .unwrap_or_default();
+
+    let mut seen = BTreeMap::new();
+    move |pool| {
+        let uuid = &pool.uuid;
+        let absent = || {
+            let present = disks.iter().any(|d| {
+                pool.disks.contains(&d.disk.id)
+                    || matches!(&d.role, DiskRole::Pool { pool: name } if *name == pool.name)
+            });
+            let missing = |path: String| {
+                std::fs::symlink_metadata(path)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            };
+            !present
+                && !uuid.is_empty()
+                && !pool.disks.is_empty()
+                && pool.disks.iter().all(|id| stable(id))
+                && missing(format!("/dev/disk/by-uuid/{uuid}"))
+                && missing(format!("/sys/fs/btrfs/{uuid}"))
+        };
+        seen.entry(uuid.clone())
+            .or_insert_with(|| {
+                let absent = absent();
+                if history().skip(&devices, uuid, absent) {
+                    return None;
+                }
+                // Never hold the history lock over a disk operation.
+                let shown = super::mirror::show(pool);
+                if absent && shown.is_none() && !devices.is_empty() {
+                    let mut last = history();
+                    if last.devices == devices {
+                        last.pools.insert(uuid.clone());
+                    }
+                }
+                shown
+            })
+            .clone()
+    }
+}
+
+#[test]
+fn absent_pool_is_checked_again_after_hotplug_or_uncertain_identity() {
+    let mut last = Missing::default();
+    let mut disks = vec![("serial-A".into(), "sda".into(), 1)];
+    assert!(!last.skip(&disks, "pool", true));
+    last.pools.insert("pool".into());
+    assert!(last.skip(&disks, "pool", true));
+    disks[0].2 += 1;
+    assert!(!last.skip(&disks, "pool", true));
+    last.pools.insert("pool".into());
+    assert!(!last.skip(&disks, "pool", false));
+    assert!(!last.skip(&disks, "pool", true));
+    last.pools.insert("pool".into());
+    assert!(!last.skip(&Vec::new(), "pool", true));
+}
 
 /// `storage`: disks, pools, import candidates and shares.
 pub struct Storage {
@@ -25,7 +140,8 @@ impl Query for Storage {
         let runtime = self.state.runtime();
         let disks = inventory::gather_for_page(&durable)?;
         let scan = import::scan(&durable, &disks);
-        let mut listed = pools::list(&durable);
+        let mut show = page_discovery(&disks);
+        let mut listed = pools::list_with(&durable, &mut show);
         for pool in &mut listed {
             if let Some(reason) = runtime.locked_pools.get(&pool.name)
                 && (pool.locked == Some(true) || super::mirror::is_fence(reason))
@@ -119,7 +235,7 @@ impl Query for Storage {
                     });
             }
         }
-        super::health::annotate(&mut listed, &durable, &disks, super::now());
+        super::health::annotate(&mut listed, &durable, &disks, super::now(), show);
         let overview = StorageOverview {
             multichannel: durable.multichannel,
             imports: import::candidates(&disks, &runtime, &scan),

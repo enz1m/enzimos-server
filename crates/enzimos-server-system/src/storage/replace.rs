@@ -410,6 +410,19 @@ pub(super) fn needed_size(
     inventory: &[StorageDisk],
     sector: u64,
 ) -> u64 {
+    needed_size_with(pool, old_id, old, inventory, sector, || {
+        super::mirror::show(pool)
+    })
+}
+
+pub(super) fn needed_size_with(
+    pool: &ManagedPool,
+    old_id: &str,
+    old: Option<&StorageDisk>,
+    inventory: &[StorageDisk],
+    sector: u64,
+    show: impl FnOnce() -> Option<String>,
+) -> u64 {
     if let Some((slot, disk)) = array_slot(pool, old_id) {
         let array = pool.array.as_ref().expect("an array");
         return if slot == "parity" {
@@ -428,7 +441,7 @@ pub(super) fn needed_size(
         }
     }
     if pool.kind == PoolKind::Btrfs
-        && let Some(show) = super::mirror::show(pool)
+        && let Some(show) = show()
         && let Some(needed) = btrfs_needed(&show, old.map(|d| d.by_id.as_str()))
     {
         return needed;

@@ -810,6 +810,13 @@ pub(crate) fn space(durable: &Durable, path: &str) -> Option<(u64, u64)> {
 
 /// The managed pools with their current state.
 pub fn list(durable: &Durable) -> Vec<Pool> {
+    list_with(durable, super::mirror::show)
+}
+
+pub(super) fn list_with(
+    durable: &Durable,
+    mut show: impl FnMut(&ManagedPool) -> Option<String>,
+) -> Vec<Pool> {
     durable
         .pools
         .iter()
@@ -885,8 +892,7 @@ pub fn list(durable: &Durable) -> Vec<Pool> {
                 PoolKind::Btrfs => {
                     let mounted = try_run("findmnt", &["-n", "-o", "TARGET", &path]).is_some();
                     // A mirror with a disk gone does not mount by itself.
-                    let missing = !mounted
-                        && super::mirror::show(pool).is_some_and(|o| o.contains("missing"));
+                    let missing = !mounted && show(pool).is_some_and(|o| o.contains("missing"));
                     // Unmounted, the path is a folder on the system disk.
                     let (size, used) = if mounted { usage(&path) } else { (0, 0) };
                     let datasets = pool

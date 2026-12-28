@@ -134,7 +134,13 @@ fn next_due(record: &CheckRecord, schedule: &str, now: i64) -> Option<i64> {
     Some(base + interval)
 }
 
-pub fn annotate(pools: &mut [Pool], durable: &Durable, disks: &[StorageDisk], now: i64) {
+pub fn annotate(
+    pools: &mut [Pool],
+    durable: &Durable,
+    disks: &[StorageDisk],
+    now: i64,
+    mut show: impl FnMut(&ManagedPool) -> Option<String>,
+) {
     for pool in pools.iter_mut() {
         let Some(managed) = durable.pools.iter().find(|p| p.name == pool.name) else {
             continue;
@@ -197,7 +203,10 @@ pub fn annotate(pools: &mut [Pool], durable: &Durable, disks: &[StorageDisk], no
             .iter()
             .filter_map(|old_id| {
                 let old = disks.iter().find(|d| d.disk.id == *old_id);
-                let min = super::replace::needed_size(managed, old_id, old, disks, 512);
+                let min =
+                    super::replace::needed_size_with(managed, old_id, old, disks, 512, || {
+                        show(managed)
+                    });
                 (min > 0).then(|| (old_id.clone(), min))
             })
             .collect();
