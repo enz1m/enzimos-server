@@ -130,6 +130,16 @@ struct Record {
     waits: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_logs: Option<String>,
+    /// Images of earlier versions, by ID, to remove once this one runs.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    replaced: std::collections::BTreeSet<String>,
+}
+impl Record {
+    /// The images of this version and of the one it can go back to.
+    fn images(&self) -> impl Iterator<Item = &String> {
+        let plans = std::iter::once(&self.plan).chain(self.prior.as_ref().map(|p| &p.plan));
+        plans.flat_map(|plan| plan.images.values().map(|image| &image.config))
+    }
 }
 #[derive(Default, Serialize, Deserialize)]
 struct State {
@@ -611,6 +621,10 @@ fn put(
     let prior_mounts = old
         .map(|r| storage::owned_data_mounts(&r.plan.stack))
         .unwrap_or_default();
+    let replaced = old
+        .into_iter()
+        .flat_map(|r| r.images().chain(&r.replaced).cloned())
+        .collect();
     let mut record = Record {
         prepared: false,
         cleanup_pending: false,
@@ -640,6 +654,7 @@ fn put(
         attempts: 0,
         waits: false,
         last_logs: None,
+        replaced,
     };
     {
         let _network = network_guard().map_err(|e| e.1)?;
@@ -907,6 +922,9 @@ pub fn supervise() {
             match runtime::reconcile(&mut r, &db) {
                 Ok(up) => {
                     r.waits &= !up;
+                    if up && r.last_logs.is_none() {
+                        runtime::forget_replaced_images(&mut r, &db);
+                    }
                     if let Ok(mut paused) = REGISTRY_PAUSED.lock() {
                         paused.remove(&id);
                     }
@@ -1131,6 +1149,12 @@ pub(crate) struct Saved {
     /// What it takes to set the app up again, secrets included.
     pub definition: Value,
 }
+/// The IDs of all images that the custom apps run or can go back to.
+pub(super) fn images() -> Result<std::collections::BTreeSet<String>> {
+    let db = State::read()?;
+    Ok(db.apps.values().flat_map(Record::images).cloned().collect())
+}
+
 pub(crate) fn saved() -> Result<Vec<Saved>> {
     let apps = State::read()?.apps.into_iter();
     Ok(apps

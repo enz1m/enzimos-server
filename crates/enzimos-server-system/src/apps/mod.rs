@@ -9,7 +9,7 @@ pub mod custom;
 pub(crate) mod resume;
 pub mod runtime;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -3011,6 +3011,52 @@ fn prune_update_snapshots(kind: PoolKind, installed: &Installed) {
     }
 }
 
+fn compose_images(compose: &Value) -> impl Iterator<Item = &str> {
+    let services = compose["services"].as_object().into_iter().flatten();
+    services.filter_map(|(_, service)| service["image"].as_str())
+}
+
+/// The images of `old` that no compose file in `current` names. A tag beside a
+/// digest says nothing about the image, so only the digest counts then.
+fn replaced_images(old: &Value, current: &[Value]) -> BTreeSet<String> {
+    let known = |image: &str| {
+        let Some((name, digest)) = image.split_once('@') else {
+            return image.to_owned();
+        };
+        let start = name.rfind('/').map_or(0, |i| i + 1);
+        let end = name[start..].find(':').map_or(name.len(), |i| start + i);
+        format!("{}@{digest}", &name[..end])
+    };
+    let needed: BTreeSet<String> = current.iter().flat_map(compose_images).map(known).collect();
+    let old = compose_images(old).map(known);
+    old.filter(|image| !needed.contains(image)).collect()
+}
+
+/// Removes the images an update replaced, unless another app may need them.
+/// Docker itself refuses to remove one that a container uses.
+fn forget_replaced_images(apps: &Apps, old: &Path) {
+    let read = |path: &Path| serde_json::from_slice::<Value>(&std::fs::read(path).ok()?).ok();
+    let Ok(records) = apps.installation_records() else {
+        return;
+    };
+    let current: Option<Vec<Value>> = records
+        .iter()
+        .map(|app| read(&apps.compose_file(&app.id)))
+        .collect();
+    let (Some(old), Some(current), Ok(custom)) = (read(old), current, custom::images()) else {
+        return;
+    };
+    for image in replaced_images(&old, &current) {
+        let id = try_run(
+            "docker",
+            &["image", "inspect", "--format", "{{.Id}}", &image],
+        );
+        if id.is_some_and(|id| !custom.contains(id.trim())) {
+            let _ = try_run("docker", &["image", "rm", &image]);
+        }
+    }
+}
+
 fn data_deleted(app: &str, pool: &str) -> String {
     let pool = if pool.is_empty() {
         "The pool".to_owned()
@@ -3197,6 +3243,7 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
     })();
     let Err(failure) = attempt else {
         prune_update_snapshots(kind, &installed);
+        forget_replaced_images(apps, &previous.join("compose.json"));
         return Ok(
             json!({ "updated": id, "from": installed.version, "to": new.version, "snapshot": snapshot }),
         );
@@ -4386,6 +4433,29 @@ fn array_refusal() -> Refusal {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_update_only_forgets_images_nothing_else_names() {
+        let compose = |images: &[&str]| {
+            let named = images.iter().enumerate();
+            json!({"services": named.map(|(i, image)| (i.to_string(), json!({"image": image})))
+                .collect::<serde_json::Map<_, _>>()})
+        };
+        let old = compose(&[
+            "example.org:5000/app:1@sha256:aa",
+            "example.org/db:16@sha256:bb",
+            "example.org/cache:7@sha256:cc",
+        ]);
+        let updated = compose(&[
+            "example.org:5000/app:2@sha256:dd",
+            "example.org/db:16@sha256:bb",
+        ]);
+        let other = compose(&["example.org/cache:latest@sha256:cc"]);
+        assert_eq!(
+            replaced_images(&old, &[updated, other]),
+            BTreeSet::from(["example.org:5000/app@sha256:aa".to_owned()])
+        );
+    }
+
     #[test]
     fn apps_that_carry_the_way_in_are_known() {
         let app = |id: &str| {

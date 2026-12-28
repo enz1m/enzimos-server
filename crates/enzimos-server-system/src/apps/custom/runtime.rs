@@ -814,6 +814,20 @@ pub(super) fn reconcile(r: &mut Record, db: &State) -> Result<bool> {
     r.attempts = 0;
     Ok(true)
 }
+
+/// Images of custom apps are loaded without a name, so one with a name also
+/// belongs to something else.
+pub(super) fn forget_replaced_images(r: &mut Record, db: &State) {
+    let replaced = std::mem::take(&mut r.replaced);
+    let others = db.apps.values().filter(|other| other.plan.id != r.plan.id);
+    let needed: Vec<&String> = others.chain([&*r]).flat_map(Record::images).collect();
+    let names = "{{len .RepoTags}} {{len .RepoDigests}}";
+    for image in replaced.iter().filter(|image| !needed.contains(image)) {
+        if engine(&["image", "inspect", "--format", names, image]).is_ok_and(|n| n == "0 0") {
+            let _ = engine(&["image", "rm", image]);
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
