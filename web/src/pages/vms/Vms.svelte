@@ -487,6 +487,8 @@
     display: none;
   }
   .homes-bar:not(:empty) {
+    max-height: 50%;
+    overflow-y: auto;
     padding: var(--enz-space-5) var(--enz-space-7) 0;
     flex: none;
   }

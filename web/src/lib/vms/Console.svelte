@@ -59,7 +59,7 @@
       client.addEventListener("connect", () => {
         if (seq !== connectSeq) return;
         status = "connected";
-        client.focus();
+        client.focus({ preventScroll: true });
       });
       client.addEventListener("disconnect", (e) => {
         if (seq !== connectSeq) return;

@@ -8,6 +8,6 @@ declare module "@novnc/novnc" {
     background: string;
     disconnect(): void;
     sendCtrlAltDel(): void;
-    focus(): void;
+    focus(options?: FocusOptions): void;
   }
 }
