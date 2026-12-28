@@ -107,7 +107,7 @@ pub(super) fn review(s: &Store, state: &StateFiles, p: &Value) -> Result<Value> 
         super::crypto::ready(&s.journal, &base.pool, &layout.members),
         "Enter the recovery key of this pool first",
     )?;
-    super::found::settled(&base.pool, &layout, &found.superseded)?;
+    super::found::settled(&base.pool, &layout)?;
     require(p["confirm"] == layout.name, "type the pool name")?;
     require(
         !state

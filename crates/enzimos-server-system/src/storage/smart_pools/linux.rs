@@ -497,19 +497,33 @@ pub(super) fn expected_member_lvs(layout: &super::Layout, member_guid: &str) -> 
 }
 
 pub(super) const LV_FIELDS: &str = "lv_name,segtype,lv_tags,vg_uuid,lv_device_open,lv_size,lv_uuid";
+fn former_part(home: &str, uuid: &str) -> String {
+    format!("ezformer-{home}-{uuid}")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum MirrorPart {
+    Unmarked,
+    Superseded,
+}
+
+/// Check the identity and ownership of an extra closed volume.
+/// Only the original server can tolerate one without that proof.
 pub(super) fn unused_mirror_part(
     home: &str,
     name: &str,
     tags: &str,
     closed: bool,
     segment: &str,
-) -> bool {
-    let Some(id) = name.strip_prefix("fm") else {
-        return false;
-    };
-    closed
+    uuid: &str,
+) -> Option<MirrorPart> {
+    let id = name.strip_prefix("fm")?;
+    let proof = former_part(home, uuid);
+    let marked = tags.split(',').any(|tag| tag == proof);
+    (closed
+        && !uuid.is_empty()
         && segment == "linear"
-        && tags.split(',').count() == 2
+        && tags.split(',').count() == if marked { 3 } else { 2 }
         && tags.split(',').any(|tag| tag == "enz_lv")
         && id.len() == 12
         && home.starts_with(id)
@@ -517,16 +531,21 @@ pub(super) fn unused_mirror_part(
             tag.strip_prefix("ezfm-")
                 .or_else(|| tag.strip_prefix("ezfmr-"))
                 == Some(id)
-        })
+        }))
+    .then_some(if marked {
+        MirrorPart::Superseded
+    } else {
+        MirrorPart::Unmarked
+    })
 }
 
 /// Only the cutover knows which disks were part of the old stripe.
-pub(super) fn remove_old_stripe(
+pub(super) fn old_stripe(
     pool: &str,
     layout: &super::Layout,
     home: &str,
     old: &BTreeSet<String>,
-) -> Result<()> {
+) -> Result<Vec<super::guard::ValidatedLvRemoval>> {
     use super::guard;
     let name = super::ssd_tier::fast_mirror_lv_name(home);
     require(
@@ -552,7 +571,7 @@ pub(super) fn remove_old_stripe(
         require(
             f.len() == 7
                 && f[3] == m.vg_uuid
-                && unused_mirror_part(home, f[0], f[2], f[4].is_empty(), f[1]),
+                && unused_mirror_part(home, f[0], f[2], f[4].is_empty(), f[1], f[6]).is_some(),
             "cannot identify the closed part of the old mirror",
         )?;
         parts.push(guard::DiscoveredLv {
@@ -562,7 +581,7 @@ pub(super) fn remove_old_stripe(
             lv_tags: f[2].split(',').map(String::from).collect(),
         });
     }
-    let plan = guard::validate_lv_removal_batch(
+    guard::validate_lv_removal_batch(
         pool,
         &layout.members,
         old,
@@ -572,8 +591,33 @@ pub(super) fn remove_old_stripe(
         &parts,
         Some(layout),
         None,
-    )?;
-    guard::execute_validated_lv_removals(&layout.members, &plan)
+    )
+}
+
+/// While the old side is still on record, mark only its surviving volumes.
+/// The mark has no effect until the committed layout stops naming them.
+pub(super) fn mark_old_stripe(
+    pool: &str,
+    next: &super::Layout,
+    home: &str,
+    old: &BTreeSet<String>,
+) -> Result<()> {
+    for part in old_stripe(pool, next, home, old)? {
+        let member = next
+            .members
+            .iter()
+            .find(|m| m.records_guid == part.disk_guid)
+            .ok_or_else(|| invalid("missing mirror disk"))?;
+        let target = format!("{}/{}", part.vg_name, part.lv_name);
+        let tag = former_part(home, &part.lv_uuid);
+        let select = format!("lv_uuid={}", part.lv_uuid);
+        mutate_pv(
+            member,
+            "lvchange",
+            &["--select", &select, "--addtag", &tag, &target],
+        )?;
+    }
+    Ok(())
 }
 
 fn check_lvs(j: &Job, m: &Member, kept: Option<&super::parity::ParityExpandJob>) -> Result<()> {
@@ -613,10 +657,9 @@ fn check_lvs(j: &Job, m: &Member, kept: Option<&super::parity::ParityExpandJob>)
         // A previous release or an interrupted cleanup can leave closed
         // parts of a replaced stripe. They are still allocated.
         if !expected.contains(f[0])
-            && j.layout
-                .fast_mirrors
-                .iter()
-                .any(|fm| unused_mirror_part(&fm.home_id, f[0], f[2], f[4].is_empty(), f[1]))
+            && j.layout.fast_mirrors.iter().any(|fm| {
+                unused_mirror_part(&fm.home_id, f[0], f[2], f[4].is_empty(), f[1], f[6]).is_some()
+            })
         {
             continue;
         }
@@ -1348,11 +1391,26 @@ pub(super) mod fixture {
     #[test]
     fn only_a_closed_part_tagged_for_the_same_mirror_can_be_left_out() {
         let part = |name, tags, open: &str| {
-            super::unused_mirror_part("0123456789abcdef", name, tags, open.is_empty(), "linear")
+            super::unused_mirror_part(
+                "0123456789abcdef",
+                name,
+                tags,
+                open.is_empty(),
+                "linear",
+                "uuid",
+            )
+            .is_some()
         };
         let name = "fm0123456789ab";
         let tags = "enz_lv,ezfm-0123456789ab";
         assert!(part(name, tags, ""));
+        let marked = format!("{tags},ezformer-0123456789abcdef-uuid");
+        let proof = |tags: &str, uuid: &str| {
+            super::unused_mirror_part("0123456789abcdef", name, tags, true, "linear", uuid)
+        };
+        assert_eq!(proof(tags, "uuid"), Some(super::MirrorPart::Unmarked));
+        assert_eq!(proof(&marked, "uuid"), Some(super::MirrorPart::Superseded));
+        assert_eq!(proof(&marked, "different"), None);
         assert!(part(name, "ezfmr-0123456789ab,enz_lv", ""));
         assert!(!part(name, tags, "open"));
         assert!(!part(name, "ezfm-0123456789ab", ""));

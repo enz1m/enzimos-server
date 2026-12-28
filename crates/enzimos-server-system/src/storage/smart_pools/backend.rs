@@ -116,6 +116,19 @@ pub(super) fn cut_over_fast_mirror(
         super::one_side::note_unchecked(&s.journal, id, fm)?;
         *fm = job.with_new_side(fm);
     }
+    let old = find(&layout)?;
+    let stripe = old.side(&job.side);
+    if !leads
+        && !job.in_place
+        && stripe.len() > 1
+        && matches!(
+            ssd_tier::newer_copy(id, &home_id, &[], &s.journal),
+            Ok(None)
+        )
+        && let Err(e) = super::linux::mark_old_stripe(id, &next, &home_id, stripe)
+    {
+        tracing::warn!(pool = id, %e, "could not mark the old Fast mirror for import");
+    }
     let disks = next
         .members
         .iter()
@@ -157,8 +170,6 @@ pub(super) fn cut_over_fast_mirror(
     // Folders on other disks were kept read-only until now.
     drop(disks);
     let tidy = |s: &mut Store| -> Result<()> {
-        let old = find(&layout)?;
-        let stripe = old.side(&job.side);
         if leads || job.in_place || stripe.len() < 2 || s.has_active_job(id)? {
             return Ok(());
         }
@@ -178,7 +189,9 @@ pub(super) fn cut_over_fast_mirror(
                 && job.committed(&current),
             "the rebuilt mirror is not ready",
         )?;
-        super::linux::remove_old_stripe(id, &current, &home_id, stripe)
+        let plan = super::linux::old_stripe(id, &current, &home_id, stripe)?;
+        super::failpoint("before-removing-old-stripe")?;
+        super::guard::execute_validated_lv_removals(&current.members, &plan)
     };
     if let Err(e) = tidy(s) {
         tracing::warn!(pool = id, %e, "leaving parts of the old Fast mirror in place");
