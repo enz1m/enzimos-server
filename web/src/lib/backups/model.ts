@@ -103,6 +103,12 @@ export type AppBackupLast = {
   history?: AppBackupHistoryEntry[];
 };
 
+export function installedAppPools(apps: { id: string; dataset?: string }[]): Record<string, string> {
+  const pools: Record<string, string> = {};
+  for (const app of apps) if (app.dataset) pools[`app:${app.id}`] = app.dataset.split("/")[0];
+  return pools;
+}
+
 export type AppBackupInventory = {
   /** Somebody downloaded the recovery key that is in use now. */
   keySaved?: boolean;

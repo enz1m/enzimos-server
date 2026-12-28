@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   isCloudAuthError,
+  installedAppPools,
   isReplicationJobFailing,
   snapshotAccess,
   snapshotKeep,
@@ -116,4 +117,9 @@ test("snapshot guidance distinguishes missing access, unavailable storage and di
   assert.equal(snapshotAccess(folder, false, true, true), "smart-history-unavailable");
   assert.equal(snapshotAccess({ ...folder, editingHold: "diskMissing" }, false, true, false), "smart-history-unavailable");
   assert.equal(snapshotAccess({ ...folder, recovery: { connected: true } }, false, false, true), "smart-history-copy");
+});
+
+test("restore follows the installation even when the catalogue lists the app first", () => {
+  const pools = installedAppPools([{ id: "tools" }, { id: "removed" }, { id: "tools", dataset: "second/app-tools" }]);
+  assert.deepEqual(pools, { "app:tools": "second" });
 });

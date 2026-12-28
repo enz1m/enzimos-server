@@ -48,6 +48,7 @@
     appInventory,
     appPoints,
     appNames,
+    appPools,
     cloudStatus,
     cloudSnapshots = $bindable<CloudSnapshot[]>([]),
     cloudSources,
@@ -67,6 +68,7 @@
     appInventory: AppBackupInventory | null;
     appPoints: AppBackupPoint[];
     appNames: Record<string, string>;
+    appPools: Record<string, string>;
     cloudStatus: CloudStatus | null;
     cloudSnapshots?: CloudSnapshot[];
     cloudSources: Source[];
@@ -436,7 +438,9 @@
   const custom = $derived(selectedAppPoint?.item.startsWith("custom:"));
   const removed = $derived(custom && !appInventory?.items.includes(selectedAppPoint.item));
   const customId = $derived(custom ? selectedAppPoint.item.slice(7) : "");
-  const boundPool = $derived(appInventory?.customPools[customId] ?? appInventory?.keptPools?.[customId]);
+  const boundPool = $derived(custom
+    ? appInventory?.customPools[customId] ?? appInventory?.keptPools?.[customId]
+    : appPools[selectedAppPoint?.item]);
   const restorePool = $derived(boundPool ?? appTargetPool);
   const closed = $derived(appInventory?.closedPools?.includes(restorePool) || homes.some(h => h.name === restorePool && !h.available));
   const missingDefinition = $derived(custom && !selectedAppPoint.config?.name);

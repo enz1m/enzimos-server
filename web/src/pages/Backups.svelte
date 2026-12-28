@@ -14,6 +14,7 @@
     sharedAppBackups,
     snapshotAccess,
     snapshotFolders,
+    installedAppPools,
     type AppBackupInventory,
     type AppBackupJob,
     type AppBackupPoint,
@@ -83,6 +84,7 @@
   let appPoints = $state<AppBackupPoint[]>([]);
   let appPointCount = $state(0);
   let appJob = $state<AppBackupJob | null>(null);
+  let appPools = $state<Record<string, string>>({});
   let catalogueNames = $state<Record<string, string>>({});
   const appNames = $derived(
     Object.keys(catalogueNames).length ? { "": t("backups-app-removed"), ...catalogueNames, ...appInventory?.customNames } : {},
@@ -219,9 +221,10 @@
       api
         .apps(false)
         .then((overview) => {
+          appPools = installedAppPools(overview.installed);
           catalogueNames = Object.fromEntries([...overview.catalogue, ...overview.installed].map((a) => [a.id, a.name]));
         })
-        .catch(() => {}),
+        .catch(() => { appPools = {}; }),
 
       // 3. Cloud backup status (includes history[] and repositoryBytes)
       api
@@ -682,6 +685,7 @@
       {appInventory}
       {appPoints}
       {appNames}
+      {appPools}
       {cloudStatus}
       bind:cloudSnapshots
       {cloudSources}

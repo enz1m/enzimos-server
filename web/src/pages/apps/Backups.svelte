@@ -11,7 +11,7 @@
   import { targetOptions } from "../../lib/backups/targets";
   import type { Stack } from "./import";
   import { pollVisible } from "../../lib/poll";
-  import type { AppArchivePage } from "../../lib/backups/model";
+  import { installedAppPools, type AppArchivePage } from "../../lib/backups/model";
 
   type Schedule = { target: string; daily: number; weekly: number; hour: number };
   type Last = { at: number; status: string };
@@ -25,7 +25,7 @@
   let { homes = [], source, catalogue, onnavigate, onchanged, onreview }: {
     homes?: Home[];
     source?: string;
-    catalogue: { id: string; name: string }[];
+    catalogue: { id: string; name: string; dataset?: string }[];
     onnavigate?: (page: string) => void; onchanged: () => void; onreview: (definition: Definition) => void;
   } = $props();
   const send = api.appBackup;
@@ -43,6 +43,9 @@
   let unreadable = $state(0);
   let next = $state<AppArchivePage["next"]>(null);
   let selected = $state<Point>();
+  const appPools = $derived(installedAppPools(catalogue));
+  const appPool = $derived(selected && appPools[selected.item]);
+  const restorePool = $derived(appPool ?? pool);
   const mismatched = $derived(selected?.item.startsWith("custom:") && (!installedPool || installedPool !== pool));
   let show = $state(false);
   let reviewing = $state(false);
@@ -133,7 +136,7 @@
   }
   async function restore(definition = false) {
     if (!selected || (!definition && mismatched)) return;
-    const params = { item: selected.item, target, key, pool, id: selected.id, confirm: true };
+    const params = { item: selected.item, target, key, pool: restorePool, id: selected.id, confirm: true };
     if (selected.item.startsWith("vm:")) {
       plan = await send<Plan>("definition", params);
       reviewing = true;
@@ -212,7 +215,7 @@
   {#if selected && inventory}
     <div class="restore">
       <p>{t(selected.item.startsWith("vm:") ? "app-backup-vm" : "app-backup-replace")}</p>
-      <SelectField label={t("app-backup-pool")} hint={selected.item.startsWith("vm:") ? undefined : t("app-backup-pool-hint")} bind:value={pool} options={names(inventory.pools)} />
+      <SelectField label={t("app-backup-pool")} disabled={!!appPool} hint={selected.item.startsWith("custom:") ? t("app-backup-pool-hint") : undefined} bind:value={() => restorePool, (value) => pool = value} options={names(inventory.pools)} />
       {#if selected.item.startsWith("custom:")}
         <p>{t("app-backup-custom")}</p>
         <SelectField label={t("app-backup-stack")} bind:value={custom} options={sources(inventory.items.filter(i => i.startsWith("custom:")))} />
@@ -227,7 +230,7 @@
   {/if}
   {#snippet actions()}
     <Button onclick={() => show = false}>{t("cancel")}</Button>
-    <Button variant="destructive" disabled={busy || !pool || !!mismatched} onclick={() => run(() => restore())}>{t("app-backup-restore")}</Button>
+    <Button variant="destructive" disabled={busy || !restorePool || !!mismatched} onclick={() => run(() => restore())}>{t("app-backup-restore")}</Button>
   {/snippet}
 </Dialog>
 <ChangeDialog bind:open={reviewing} icon="archive" title={t("app-backup-vm-review")} confirm={t("app-backup-restore")} done={t("app-backup-vm-done")} request={() => plan ?? null} ondone={onchanged}/>
