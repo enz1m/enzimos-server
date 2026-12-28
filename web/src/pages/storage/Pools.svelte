@@ -288,7 +288,10 @@
       const fresh = checkDisks && !data.activity ? await loadStorage() : null;
       if (seq !== revision) return false;
       burnIns = allBurns;
-      if (fresh) latest = fresh;
+      if (fresh) {
+        latest = fresh;
+        replacing = "";
+      }
       unavailable = false;
       if (!data.busy) answer = answered();
       if (data.activity) live = t("ui-pools-storage-change-in-progress");
@@ -720,6 +723,7 @@
   });
 
   // Replacing a missing or failing disk.
+  let replacing = $state("");
   let replacePool = $state<Pool | null>(null);
   let replaceOld = $state("");
   let replaceNew = $state("");
@@ -764,7 +768,8 @@
   const isReturnedAlone = (pool: Pool) => pool.kind === "zfs" && !allConnected(pool) && (pool.secondCopy === "updating" || pool.secondCopy === "failed");
   // ZFS stopped it when it lost its disks. Only a restart opens it again.
   const isSuspended = (pool: Pool) => pool.health === "suspended";
-  const canReplace = (pool: Pool, id: string) => !isSuspended(pool) && pool.replaceable.includes(id) && !(mayBeOlder(pool) && member(id));
+  const replacementPending = (pool: Pool) => replacing === pool.name || classicRebuildInfo(pool, t)?.kind === "rebuild";
+  const canReplace = (pool: Pool, id: string) => !replacementPending(pool) && !isSuspended(pool) && pool.replaceable.includes(id) && !(mayBeOlder(pool) && member(id));
   // A connected mirror disk that only a clean full check can clear.
   function scrubNeeded(pool: Pool, id: string) {
     const scrub = pool.checks.find((c) => c.kind === "scrub");
@@ -1594,7 +1599,7 @@
               <strong>{t(`pool-second-copy-${pool.secondCopy}`)}</strong>
               <span>{t(`pool-second-copy-${pool.secondCopy}-hint`, { serial: pool.unprovenDisk ? shortId(pool.unprovenDisk) : "" })}</span>
             </div>
-            {#if pool.secondCopy === "damaged" && pool.unprovenDisk && pool.replaceable.includes(pool.unprovenDisk)}
+            {#if !replacementPending(pool) && pool.secondCopy === "damaged" && pool.unprovenDisk && pool.replaceable.includes(pool.unprovenDisk)}
               {@const away = pool.unprovenDisk}
               <Button size="md" icon="arrow-right-left" onclick={() => startReplace(pool, away)}>{t("pool-replace")}</Button>
             {/if}
@@ -2302,7 +2307,11 @@
       ? replaceRequest()
       : null}
   prepare={prepareReplace}
-  ondone={onchanged}
+  ondone={() => {
+    replacing = replacePool?.name ?? "";
+    void refresh(true);
+    onchanged();
+  }}
 >
   {#snippet form()}
     <div class="form">
@@ -2363,7 +2372,7 @@
 </Dialog>
 
 {#if changePool}
-  <PoolChange bind:open={changeOpen} mode={changeMode} pool={changePool} {storage} target={changeTarget} onreplace={(id) => changePool && startReplace(changePool, id)} onchanged={() => {
+  <PoolChange bind:open={changeOpen} mode={changeMode} pool={changePool} {storage} target={changeTarget} onreplace={changePool && replacementPending(changePool) ? undefined : (id) => changePool && startReplace(changePool, id)} onchanged={() => {
     if (changeMode === "delete") deleted = changePool?.name ?? "";
     onchanged();
   }} />

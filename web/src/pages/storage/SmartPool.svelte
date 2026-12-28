@@ -1436,7 +1436,7 @@
           </Button>
         {:else if fm.nextAction === "choose-copy"}
           {#each fm.keepSides ?? [] as keep (keep)}
-            <Button size="md" disabled={layoutSubmitting} onclick={() => startMirrorRebuild({ ...fm, rebuildInPlace: true }, keep === "ssd" ? "hdd" : "ssd")}>
+            <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => startMirrorRebuild({ ...fm, rebuildInPlace: true }, keep === "ssd" ? "hdd" : "ssd")}>
               {fm.losesNewer ? t("smart-older-open") : t("smart-mirror-keep", { side: keep.toUpperCase() })}
             </Button>
           {/each}
@@ -2170,7 +2170,7 @@
 {/snippet}
 {#snippet replaceSide(fm: FastMirrorStatus, primary = false)}
   {@const side = fm.missingSide as MirrorSide}
-  <Button size="md" variant={primary ? "primary" : undefined} disabled={layoutSubmitting} onclick={() => startMirrorRebuild(fm, side)}>
+  <Button size="md" variant={primary ? "primary" : undefined} disabled={!enabled || layoutSubmitting} onclick={() => startMirrorRebuild(fm, side)}>
     {t(fm.rebuildInPlace && !fm.slowDisk && !fm.stopped?.length ? "smart-mirror-rebuild" : "ui-smart-pool-replace")} {side.toUpperCase()} {t("ui-smart-pool-side")}{joined.length > 1 ? ` · ${onlyCopy(fm).folder}` : ""}
   </Button>
 {/snippet}
@@ -2372,7 +2372,7 @@
         {#if !fm.refusing?.length && fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd")}
           {@const side = fm.missingSide}
           {@render oneSideAction(fm)}
-          <button class="recovery" disabled={layoutSubmitting} onclick={() => startMirrorRebuild(fm, side)}>
+          <button class="recovery" disabled={!enabled || layoutSubmitting} onclick={() => startMirrorRebuild(fm, side)}>
             {t(fm.rebuildInPlace && !fm.slowDisk && !fm.stopped?.length ? "smart-mirror-rebuild" : "ui-smart-pool-replace")} {side.toUpperCase()} {t("ui-smart-pool-side")}
           </button>
         {:else if fm.nextAction === "open-older"}
@@ -2381,7 +2381,7 @@
           </button>
         {:else if fm.nextAction === "choose-copy"}
           {#each fm.keepSides ?? [] as keep (keep)}
-            <button class="recovery" disabled={layoutSubmitting} onclick={() => startMirrorRebuild({ ...fm, rebuildInPlace: true }, keep === "ssd" ? "hdd" : "ssd")}>
+            <button class="recovery" disabled={!enabled || layoutSubmitting} onclick={() => startMirrorRebuild({ ...fm, rebuildInPlace: true }, keep === "ssd" ? "hdd" : "ssd")}>
               {fm.losesNewer ? t("smart-older-open") : t("smart-mirror-keep", { side: keep.toUpperCase() })}
             </button>
           {/each}
