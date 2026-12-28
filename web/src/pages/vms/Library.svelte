@@ -188,7 +188,7 @@
   </Section>
 {/if}
 
-<ChangeDialog icon="archive" bind:open={setupOpen} title={t("vm-lib-setup-title")} confirm={t("vm-lib-setup")} done={t("vm-lib-ready")} request={() => (pool ? { operation: "vm-library-setup", params: { pool } } : null)} ondone={onchanged}>
+<ChangeDialog icon="archive" bind:open={setupOpen} facts={[{ label: t("vm-pool"), value: homeLabel(homes, pool) }]} title={t("vm-lib-setup-title")} confirm={t("vm-lib-setup")} done={t("vm-lib-ready")} request={() => (pool ? { operation: "vm-library-setup", params: { pool } } : null)} ondone={onchanged}>
   {#snippet form()}
     <div class="vm-form"><SelectField label={t("vm-pool")} bind:value={pool} options={pools.map((p) => ({ value: p, label: homeLabel(homes, p) }))} hint={t("vm-lib-setup-pool-hint")} /></div>
   {/snippet}
