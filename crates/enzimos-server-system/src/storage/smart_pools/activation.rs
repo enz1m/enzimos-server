@@ -161,6 +161,10 @@ pub(super) fn super_identity(out: &str, area: &str) -> Result<(u64, String)> {
 /// Accepts the target of an unfinished replace too. Only the relocation that
 /// recorded that target may use it.
 pub(super) fn read_super(out: &str, area: &str) -> Result<Super> {
+    require(
+        super::super::superblock_verified(out),
+        "unverified btrfs superblock",
+    )?;
     let field = |key: &str| -> Result<&str> {
         let mut matches = out.lines().filter_map(|line| {
             let mut f = line.split_whitespace();
@@ -3604,7 +3608,7 @@ mod tests {
     }
     #[test]
     fn superblock_requires_an_exact_unique_binding() {
-        let s = "fsid 00000000-0000-0000-0000-000000000001\ndev_item.uuid 00000000-0000-0000-0000-000000000002\ndev_item.devid 2\ngeneration 7\n";
+        let s = "csum 0x12345678 [match]\nfsid 00000000-0000-0000-0000-000000000001\ndev_item.uuid 00000000-0000-0000-0000-000000000002\ndev_item.devid 2\ngeneration 7\n";
         let id = "00000000-0000-0000-0000-000000000001";
         assert_eq!(super_identity(s, id).unwrap().0, 2);
         assert!(super_identity(&s.repeat(2), id).is_err());

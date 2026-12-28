@@ -368,7 +368,7 @@ fn parse_super(shown: &str, uuid: &str) -> Option<Super> {
             (key == name).then(|| value.trim())
         })
     };
-    if field("fsid")? != uuid {
+    if !super::superblock_verified(shown) || field("fsid")? != uuid {
         return None;
     }
     let number = |name| field(name)?.parse().ok();

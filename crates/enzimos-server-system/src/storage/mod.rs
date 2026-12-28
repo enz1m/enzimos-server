@@ -239,8 +239,29 @@ pub(crate) fn param_str<'a>(params: &'a serde_json::Value, key: &str) -> Result<
         .ok_or_else(|| Refusal("request-invalid", format!("{key} is required")))
 }
 
+// dump-super can exit successfully even when the checksum is wrong.
+fn superblock_verified(output: &str) -> bool {
+    let mut checksums = output.lines().filter_map(|line| {
+        let mut words = line.split_whitespace();
+        (words.next() == Some("csum")).then_some(words)
+    });
+    let Some(mut fields) = checksums.next() else {
+        return false;
+    };
+    fields.next().is_some() && fields.eq(["[match]"]) && checksums.next().is_none()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_one_matching_superblock_checksum_counts() {
+        let good = "csum\t0x12345678 [match]\n";
+        assert!(super::superblock_verified(good));
+        assert!(!super::superblock_verified("csum 0x12345678 [DON'T MATCH]"));
+        assert!(!super::superblock_verified("magic _BHRfS_M [match]"));
+        assert!(!super::superblock_verified(&good.repeat(2)));
+    }
+
     #[test]
     fn only_plain_names_zfs_does_not_keep_are_accepted() {
         for name in [
