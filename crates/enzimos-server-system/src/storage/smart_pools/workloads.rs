@@ -13,6 +13,7 @@ use crate::storage::{
 };
 use crate::vms::on_pool;
 use enzimos_server_protocol::{PoolKind, PoolLayout, SmartPreset};
+use enzimos_server_vms::layout::LIBRARY_PATH;
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -282,6 +283,11 @@ pub(crate) fn kept() -> Result<(BTreeMap<String, String>, Vec<String>)> {
 /// Give waiting homes back to their apps and VMs. A home that keeps failing is
 /// tried less often.
 pub(crate) fn readmit() -> Result<()> {
+    for home in active() {
+        if owns_library(&home.dest()) && home.verified() {
+            open_library(&home.dest());
+        }
+    }
     for name in waiting()? {
         let held = HELD.lock().unwrap_or_else(|e| e.into_inner());
         if pending(&name).is_some() || held.contains(&name) {
@@ -1051,6 +1057,7 @@ pub(crate) fn request(name: Option<&str>) -> Result<serde_json::Value> {
                     }
                     return Err(e);
                 }
+                open_library(&h.dest());
                 // The fence stops socket activation too. Only restore it after
                 // publication, when consumers can validate the data root. The
                 // store is held, and trouble with Docker leaves the home open.
@@ -1224,6 +1231,64 @@ fn running_vms(dir: &str) -> Result<BTreeSet<String>> {
     Ok(names.lines().filter(inside).map(str::to_owned).collect())
 }
 
+const LIBRARY_UNIT: &str = r"srv-vm\x2dlibrary.mount";
+
+fn owns_library(dir: &str) -> bool {
+    let source = format!("What={dir}/vm-library");
+    fs::read_to_string(format!("/etc/systemd/system/{LIBRARY_UNIT}"))
+        .is_ok_and(|unit| unit.lines().any(|line| line == source))
+}
+
+fn library_mounted() -> Result<bool> {
+    Ok(fs::read_to_string("/proc/self/mountinfo")
+        .map_err(unavailable)?
+        .lines()
+        .any(|line| line.split_whitespace().nth(4) == Some(LIBRARY_PATH)))
+}
+
+fn open_library(dir: &str) {
+    if owns_library(dir)
+        && matches!(library_mounted(), Ok(false))
+        && let Err(e) = command("systemctl", &["start", "--no-block", LIBRARY_UNIT])
+    {
+        tracing::warn!(%e, "The VM image library did not open with its storage");
+    }
+}
+
+fn release_library(dir: &str) -> Result<()> {
+    if !owns_library(dir) || !library_mounted()? {
+        return Ok(());
+    }
+    let source = fs::symlink_metadata(format!("{dir}/vm-library")).map_err(unavailable)?;
+    let mounted = fs::symlink_metadata(LIBRARY_PATH).map_err(unavailable)?;
+    require(
+        source.is_dir() && source.dev() == mounted.dev() && source.ino() == mounted.ino(),
+        "VM library mount changed",
+    )?;
+    // A guest on another pool can still hold an ISO on this one.
+    let prefix = format!("{LIBRARY_PATH}/");
+    for vm in virsh(dir, &["list", "--name"])
+        .unwrap_or_default()
+        .lines()
+        .filter(|vm| enzimos_server_vms::names::valid_vm_name(vm))
+    {
+        for line in virsh(dir, &["domblklist", vm, "--details"])?.lines() {
+            let mut fields = line.split_whitespace();
+            if let (Some("file"), Some("cdrom"), Some(target), Some(path)) =
+                (fields.next(), fields.next(), fields.next(), fields.next())
+                && path.starts_with(&prefix)
+            {
+                virsh(
+                    dir,
+                    &["change-media", vm, target, "--eject", "--live", "--force"],
+                )?;
+            }
+        }
+    }
+    detached(dir, "umount", &[LIBRARY_PATH])?;
+    require(!library_mounted()?, "VM library still mounted")
+}
+
 fn withdraw(dir: &str, backup: bool) -> Result<()> {
     let custom = crate::apps::custom::storage_guard();
     let command = |program: &str, args: &[&str]| detached(dir, program, args);
@@ -1285,6 +1350,8 @@ fn withdraw(dir: &str, backup: bool) -> Result<()> {
     }
     require(!backup, "waiting for backup files to close")?;
     let _custom = custom?;
+    // The library bind keeps the missing device open even after the home unmounts.
+    release_library(dir)?;
     if !attached(dir)? {
         return Ok(());
     }
