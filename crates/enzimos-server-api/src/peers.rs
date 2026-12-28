@@ -558,7 +558,9 @@ pub async fn this_summary(state: &AppState) -> PeerSummary {
             }
         }
     }
-    let (mut installed, mut running) = (0, 0);
+    let custom = crate::apps::custom_summary(state).await;
+    let mut installed = custom.len() as u32;
+    let mut running = custom.iter().filter(|a| a.running).count() as u32;
     if let Ok(answer) = state
         .system
         .call(crate::system::Call::Query {

@@ -100,6 +100,23 @@ async fn overview(
     ))
 }
 
+#[derive(Deserialize)]
+pub(crate) struct CustomSummary {
+    pub id: String,
+    pub name: String,
+    pub running: bool,
+}
+
+pub(crate) async fn custom_summary(state: &AppState) -> Vec<CustomSummary> {
+    state
+        .system
+        .query("custom-app-summary")
+        .await
+        .ok()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
 /// `GET /api/v1/apps/running`: the apps everyone may open, for the overview.
 /// Members see only names, state and addresses, never the configuration.
 async fn running(
@@ -113,6 +130,7 @@ async fn running(
     )
     .await?;
     let overview: AppsOverview = serde_json::from_value(answer).map_err(Error::internal)?;
+    let custom = custom_summary(&state).await;
     Ok(Json(
         overview
             .installed
@@ -125,6 +143,19 @@ async fn running(
                 waiting: a.waiting,
                 has_icon: a.has_icon,
             })
+            .chain(
+                custom
+                    .into_iter()
+                    .filter(|a| a.running)
+                    .map(|a| RunningApp {
+                        id: a.id,
+                        name: a.name,
+                        status: "running".into(),
+                        web_url: None,
+                        waiting: None,
+                        has_icon: false,
+                    }),
+            )
             .collect(),
     ))
 }

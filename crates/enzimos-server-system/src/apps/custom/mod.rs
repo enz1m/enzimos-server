@@ -135,6 +135,25 @@ struct State {
     #[serde(default)]
     kept: BTreeMap<String, kept::Kept>,
 }
+pub struct Summary;
+
+impl crate::query::Query for Summary {
+    fn name(&self) -> &'static str {
+        "custom-app-summary"
+    }
+
+    fn run(&self, _: &Value) -> std::result::Result<Value, Refusal> {
+        let db = State::read().map_err(|e| Refusal("state-unreadable", e))?;
+        let closed = crate::resume::closed(&StateFiles::system());
+        let rows = db.apps.values().map(|r| {
+            let running = status::state(&r.status, r.cleanup_pending)["code"] == "running"
+                && !pool_away(&r.plan, &closed);
+            json!({"id": r.plan.id, "name": r.plan.stack.name, "running": running})
+        });
+        Ok(Value::Array(rows.collect()))
+    }
+}
+
 impl State {
     fn read() -> Result<Self> {
         match std::fs::read(Path::new(DIR).join(RECORD)) {
