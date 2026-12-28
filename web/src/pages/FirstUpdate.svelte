@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { answered, api, runPlanned } from "../lib/api/client";
+  import { answered, api, ApiFailure, runPlanned } from "../lib/api/client";
   import { t } from "../lib/i18n";
   import { AuthCard, Button } from "../lib/ui";
 
@@ -9,6 +9,7 @@
   let sequence = $state(0);
   let progress = $state("");
   let active = true;
+  let installFailed = $state(false);
 
   onMount(() => {
     void check();
@@ -33,7 +34,9 @@
         }
         await new Promise(resolve => setTimeout(resolve, 1500));
       }
-    } catch { /* Setup works offline. */ }
+    } catch (e) {
+      if (e instanceof ApiFailure && e.status === 401) return location.reload();
+    }
     stage = "failed";
   }
 
@@ -42,27 +45,22 @@
     stage = "applying";
     try {
       const plan = await answered(api.plan("system-update", { sequence, setup: true }));
-      const result = await runPlanned(plan, { onprogress: step => { progress = step; } });
-      if (result.state !== "completed") { stage = "failed"; return; }
-      progress = "restart";
-      let missed = 0;
-      const end = Date.now() + 300_000;
-      while (active && Date.now() < end) {
-        await new Promise(resolve => setTimeout(resolve, 2000));
-        try {
-          await answered(api.health(), 5000);
-          if (missed > 1) break;
-          missed = 0;
-        } catch { missed++; }
-      }
+      const result = await runPlanned(plan, {
+        onprogress: step => { progress = step; },
+        onlost: lost => { if (lost) progress = "setup-update-starting"; },
+      });
+      if (result.state !== "completed") { installFailed = true; stage = "failed"; return; }
       if (active) location.reload();
-    } catch { stage = "failed"; }
+    } catch (e) {
+      if (e instanceof ApiFailure && e.status === 401) return location.reload();
+      stage = "failed";
+    }
   }
 </script>
 
-<AuthCard title={t("setup-update-title")} intro={stage === "failed" ? t(sequence ? "change-failed-unknown" : "setup-update-failed") : ""}>
+<AuthCard title={t("setup-update-title")} intro={stage === "failed" ? t(installFailed ? "updates-not-installed" : sequence ? "updates-check-failed" : "setup-update-failed") : ""}>
   {#if stage !== "failed"}
-    <p role="status">{stage === "applying" ? t(progress ? `step-${progress}` : "change-running")
+    <p role="status">{stage === "applying" ? t(progress === "setup-update-starting" ? progress : progress ? `step-${progress}` : "change-running")
       : stage === "ready" ? t("setup-update-ready", { sequence })
       : stage === "starting" ? t("setup-update-starting")
       : stage === "downloading" ? t("step-update-download") : t("updates-checking-short")}</p>

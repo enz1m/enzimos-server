@@ -1384,6 +1384,7 @@ updates-reinstall-needed = Instal ulang diperlukan
 plan-update-released = Dilepaskan
 plan-update-restore-point = Anda dapat kembali ke sistem yang sekarang. Jika sistem yang diperbarui tidak dapat dimulai, server kembali dengan sendirinya.
 plan-update-restore-point-replaced = Ini menggantikan titik pemulihan saat ini. Jika sistem yang diperbarui tidak dapat dimulai, server kembali dengan sendirinya.
+updates-not-installed = Pembaruan tidak selesai. Periksa pembaruan dan coba lagi.
 updates-start-failed = Versi ini gagal dimulai sebelumnya. Server kembali ke versi sebelumnya.
 plan-update-downtime = Aplikasi dan folder bersama tidak dapat digunakan selama satu atau dua menit. Simpan dahulu file yang terbuka.
 plan-update-restart = Server dimulai ulang ketika pembaruan diinstal.

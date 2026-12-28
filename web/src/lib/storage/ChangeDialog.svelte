@@ -124,6 +124,7 @@
   }
 
   function stepText(step: string) {
+    if (step === "setup-update-starting") return t(step);
     const key = `step-${step}`;
     const text = t(key);
     return step && text !== key ? text : t("change-running");
@@ -139,6 +140,10 @@
       password: password || undefined,
       onprogress: (step) => (stage = { kind: "running", step }),
       onlost: (lost) => {
+        if (op.operation === "system-update" && lost) {
+          stage = { kind: "running", step: "setup-update-starting" };
+          return;
+        }
         wasLost = true;
         reconnecting = lost ? [t("net-reconnecting"), ip?.address].filter(Boolean).join(" ") : "";
       },
@@ -170,11 +175,12 @@
         ondone?.(result);
         return;
       }
-      error = describeOperationError(result.error, result.result);
+      error = result.error === "update-failed" ? t("updates-not-installed") : describeOperationError(result.error, result.result);
       showToast("error", error);
       judge(result.error);
       stage = { kind: "review", op };
     } catch (e) {
+      if (op.operation === "system-update" && e instanceof ApiFailure && e.status === 401) return location.reload();
       if (e instanceof ApiFailure && e.code === "wrong-password") passwordError = sentence(e);
       else error = sentence(e);
       stage = { kind: "review", op };

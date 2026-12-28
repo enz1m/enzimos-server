@@ -1557,6 +1557,7 @@ updates-reinstall-needed = Reinstall needed
 plan-update-released = Released
 plan-update-restore-point = You can return to the system as it is now. If the updated one does not start, the server goes back by itself.
 plan-update-restore-point-replaced = This replaces the current restore point. If the updated system does not start, the server goes back by itself.
+updates-not-installed = The update did not finish. Check for updates and try again.
 updates-start-failed = This version did not start last time. The server went back to the previous version.
 plan-update-downtime = Apps and shared folders will be unavailable for a minute or two. Save open files first.
 plan-update-restart = The server restarts when the update is installed.

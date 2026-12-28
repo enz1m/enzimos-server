@@ -1384,6 +1384,7 @@ updates-reinstall-needed = 再インストールが必要です
 plan-update-released = リリースされました
 plan-update-restore-point = 今のシステムに戻すことができます。更新後のシステムが起動しない場合、サーバーは自動的に元に戻ります。
 plan-update-restore-point-replaced = 現在の復元ポイントは置き換えられます。更新後のシステムが起動しない場合、サーバーは自動的に元に戻ります。
+updates-not-installed = 更新が完了しませんでした。更新を確認して、もう一度お試しください。
 updates-start-failed = 前回はこのバージョンが起動しなかったため、サーバーは以前のバージョンに戻りました。
 plan-update-downtime = アプリと共有フォルダーが 1～2 分間使えなくなります。先に開いているファイルを保存してください。
 plan-update-restart = アップデートがインストールされるとサーバーが再起動します。

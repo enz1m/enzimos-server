@@ -1357,11 +1357,11 @@
   bind:open={updating}
   title={t("updates-install-title", { sequence: offeredRelease?.sequence ?? 0 })}
   confirm={t("updates-install-confirm")}
-  done={t("updates-installed")}
+  done={t("settings-back-online")}
   request={() => (offeredRelease ? { operation: "system-update", params: { sequence: offeredRelease.sequence } } : null)}
   prepare={() => beforeRestart({ operation: "system-update", params: { sequence: offeredRelease!.sequence } })}
   warning={restartWarning}
-  ondone={() => startPowerWatch("restart")}
+  ondone={() => location.reload()}
 />
 
 <ChangeDialog

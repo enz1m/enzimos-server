@@ -1384,6 +1384,7 @@ updates-reinstall-needed = 需要重新安装
 plan-update-released = 已发布
 plan-update-restore-point = 您可以恢复到现在的系统。如果更新后的系统无法启动，服务器会自动恢复。
 plan-update-restore-point-replaced = 这会替换当前的还原点。如果更新后的系统无法启动，服务器会自动恢复。
+updates-not-installed = 更新未完成。请检查更新并重试。
 updates-start-failed = 上次此版本未能启动，服务器已恢复到上一版本。
 plan-update-downtime = 应用和共享文件夹将有一两分钟无法使用。请先保存打开的文件。
 plan-update-restart = 安装更新后服务器将重新启动。

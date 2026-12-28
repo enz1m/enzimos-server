@@ -397,7 +397,38 @@ export async function finished(op: Operation, { onprogress, onlost, until }: Fol
 }
 
 /** Runs a reviewed operation and waits for it. A lost reply never runs it twice. */
-export async function runPlanned(op: Operation, { password, vmPoolWarning, ...follow }: Follow & { password?: string; vmPoolWarning?: string } = {}): Promise<Operation> {
+export async function runPlanned(op: Operation, options: Follow & { password?: string; vmPoolWarning?: string } = {}): Promise<Operation> {
+  if (op.operation !== "system-update") return submitPlan(op, options);
+  const previous = (await answered(api.updates())).outcome?.at;
+  let result: Operation;
+  try {
+    result = await submitPlan(op, options);
+    if (result.state !== "completed" && result.state !== "uncertain") return result;
+  } catch (e) {
+    if (e instanceof ApiFailure && e.status > 0 && e.status < 500 && e.status !== 404) throw e;
+    result = { ...op, state: "uncertain" };
+  }
+
+  // The operation finishes before reboot. Only the next boot records what actually started.
+  options.onlost?.(false);
+  options.onprogress?.("setup-update-starting");
+  for (;;) {
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    try {
+      const { installed, outcome } = await answered(api.updates(), 5000);
+      if (!outcome || outcome.at === previous || outcome.attempted?.sequence !== op.plan.sequence) continue;
+      if (outcome.outcome === "updated") {
+        if (installed?.sequence !== op.plan.sequence) continue;
+        return { ...result, state: "completed" };
+      }
+      return { ...result, state: "failed", error: "update-failed" };
+    } catch (e) {
+      if (e instanceof ApiFailure && e.status === 401) throw e;
+    }
+  }
+}
+
+async function submitPlan(op: Operation, { password, vmPoolWarning, ...follow }: Follow & { password?: string; vmPoolWarning?: string }): Promise<Operation> {
   const submit = () => answered(api.submit(op.id, op.planSha256, password, vmPoolWarning));
   let current: Operation;
   try {
