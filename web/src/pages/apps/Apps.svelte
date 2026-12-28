@@ -1279,7 +1279,7 @@
 
           <div class="detail-body">
             {#if activeTab === "overview"}
-              {#if selected.status !== "installing" && (selected.id === "gotify" || selected.id === "grafana")}
+              {#if selected.status !== "installing" && (selected.id === "gotify" || selected.id === "grafana" || selected.id === "nextcloud")}
                 {#key selected.id}<FirstLogin id={selected.id} />{/key}
               {/if}
               {@render usageSection(selected.status === "stopped")}
