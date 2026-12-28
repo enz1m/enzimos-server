@@ -111,7 +111,8 @@
     }
   }
 
-  const validDownload = $derived(/^https?:\/\/\S+$/.test(url.trim()) && ISO.test(fileName.trim()) && (!sha.trim() || /^[0-9a-fA-F]{64}$/.test(sha.trim())));
+  const validAddress = $derived(/^https?:\/\/\S+$/.test(url.trim()) && URL.canParse(url.trim()));
+  const validDownload = $derived(validAddress && ISO.test(fileName.trim()) && (!sha.trim() || /^[0-9a-fA-F]{64}$/.test(sha.trim())));
 </script>
 
 {#if !library?.dataset}
@@ -196,7 +197,8 @@
 
 <Dialog bind:open={downloadOpen} icon="download" title={t("vm-lib-download-title")}>
   <div class="vm-form">
-    <TextField type="url" label={t("vm-lib-url")} bind:value={url} placeholder="https://…" />
+    <TextField type="url" label={t("vm-lib-url")} bind:value={url} placeholder="https://…"
+      error={url.trim() && !validAddress ? t("vm-lib-url-invalid") : undefined} />
     <TextField label={t("vm-lib-file-name")} bind:value={fileName} hint={t("vm-lib-file-name-hint")} />
     <TextField label={t("vm-lib-sha")} bind:value={sha} hint={t("vm-lib-sha-hint")} />
     {#if downloadError}<p class="vm-error" role="alert">{downloadError}</p>{/if}

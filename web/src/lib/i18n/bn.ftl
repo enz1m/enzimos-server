@@ -2830,6 +2830,7 @@ vm-lib-upload = আপলোড করুন ISO
 vm-lib-download = ডাউনলোড করুন
 vm-lib-download-title = একটি ISO ডাউনলোড করুন
 vm-lib-url = ঠিকানা
+vm-lib-url-invalid = ইমেজের জন্য একটি বৈধ HTTP বা HTTPS ঠিকানা লিখুন।
 vm-lib-file-name = হিসাবে সংরক্ষণ করুন
 vm-lib-file-name-hint = .iso, .qcow2, .vmdk, .vhdx, .img বা .raw ব্যবহার করুন।
 vm-lib-sha = প্রত্যাশিত SHA-256 (ঐচ্ছিক)

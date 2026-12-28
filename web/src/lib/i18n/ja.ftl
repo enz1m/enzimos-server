@@ -2819,6 +2819,7 @@ vm-lib-upload = ISO をアップロード
 vm-lib-download = ダウンロード
 vm-lib-download-title = ISO をダウンロード
 vm-lib-url = 住所
+vm-lib-url-invalid = イメージの有効な HTTP または HTTPS アドレスを入力してください。
 vm-lib-file-name = 名前を付けて保存
 vm-lib-file-name-hint = .iso、.qcow2、.vmdk、.vhdx、.img、.raw のいずれかを使ってください。
 vm-lib-sha = 予期された SHA-256 (オプション)

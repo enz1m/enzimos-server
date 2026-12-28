@@ -2868,6 +2868,7 @@ vm-lib-upload = Загрузить ISO
 vm-lib-download = Скачать
 vm-lib-download-title = Загрузите ISO
 vm-lib-url = Адрес
+vm-lib-url-invalid = Введите действительный HTTP- или HTTPS-адрес образа.
 vm-lib-file-name = Сохранить как
 vm-lib-file-name-hint = Используйте .iso, .qcow2, .vmdk, .vhdx, .img или .raw.
 vm-lib-sha = Ожидается SHA-256 (необязательно)

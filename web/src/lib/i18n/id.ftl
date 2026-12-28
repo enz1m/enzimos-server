@@ -2819,6 +2819,7 @@ vm-lib-upload = Unggah ISO
 vm-lib-download = Unduh
 vm-lib-download-title = Unduh ISO
 vm-lib-url = Alamat
+vm-lib-url-invalid = Masukkan alamat HTTP atau HTTPS yang valid untuk citra.
 vm-lib-file-name = Simpan sebagai
 vm-lib-file-name-hint = Gunakan .iso, .qcow2, .vmdk, .vhdx, .img, atau .raw.
 vm-lib-sha = Diharapkan SHA-256 (opsional)

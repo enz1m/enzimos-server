@@ -3001,6 +3001,7 @@ vm-lib-upload = Upload image
 vm-lib-download = Download
 vm-lib-download-title = Download an ISO
 vm-lib-url = Address
+vm-lib-url-invalid = Enter a valid HTTP or HTTPS address for the image.
 vm-lib-file-name = Save as
 vm-lib-file-name-hint = Use .iso, .qcow2, .vmdk, .vhdx, .img or .raw.
 vm-lib-sha = Expected SHA-256 (optional)

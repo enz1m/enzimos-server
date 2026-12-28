@@ -2816,6 +2816,7 @@ vm-lib-upload = 上传ISO
 vm-lib-download = 下载
 vm-lib-download-title = 下载 ISO
 vm-lib-url = 地址
+vm-lib-url-invalid = 请输入有效的镜像 HTTP 或 HTTPS 地址。
 vm-lib-file-name = 另存为
 vm-lib-file-name-hint = 请使用 .iso、.qcow2、.vmdk、.vhdx、.img 或 .raw。
 vm-lib-sha = 预期 SHA-256 （可选）

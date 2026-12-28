@@ -2839,6 +2839,7 @@ vm-lib-upload = अपलोड करें ISO
 vm-lib-download = डाउनलोड करें
 vm-lib-download-title = एक ISO डाउनलोड करें
 vm-lib-url = पता
+vm-lib-url-invalid = इमेज के लिए मान्य HTTP या HTTPS पता डालें।
 vm-lib-file-name = के रूप रक्षित करें
 vm-lib-file-name-hint = .iso, .qcow2, .vmdk, .vhdx, .img या .raw इस्तेमाल करें।
 vm-lib-sha = अपेक्षित SHA-256 (वैकल्पिक)
