@@ -1116,6 +1116,7 @@ plan-app-changes = পরিবর্তন
 plan-app-share-change = { $label }: { $from } → { $to }
 plan-app-gpu-on = GPU ব্যবহার করুন
 plan-app-gpu-off = GPU ব্যবহার করা বন্ধ করুন
+apps-first-password = এটি ইনস্টল করার সময় সেট করা পাসওয়ার্ড। অ্যাপে পাসওয়ার্ড বদলালে এটি আর কাজ করবে না।
 apps-logs = লগ
 apps-version = সংস্করণ { $version }
 apps-licence = লাইসেন্স: { $licence }

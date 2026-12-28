@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import ContainerTools from "./ContainerTools.svelte";
+  import FirstLogin from "./FirstLogin.svelte";
   import { usage, totals } from "./usage";
   import WorkloadHomes, { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   import Backups from "./Backups.svelte";
@@ -1275,6 +1276,9 @@
 
           <div class="detail-body">
             {#if activeTab === "overview"}
+              {#if selected.status !== "installing" && (selected.id === "gotify" || selected.id === "grafana")}
+                {#key selected.id}<FirstLogin id={selected.id} />{/key}
+              {/if}
               {@render usageSection(selected.status === "stopped")}
 
               <div class="inspector-section">

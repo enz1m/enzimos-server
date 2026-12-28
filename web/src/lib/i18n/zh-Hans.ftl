@@ -1105,6 +1105,7 @@ plan-app-changes = 变化
 plan-app-share-change = { $label }: { $from } → { $to }
 plan-app-gpu-on = 使用 GPU
 plan-app-gpu-off = 停止使用 GPU
+apps-first-password = 这是安装时设置的密码。在应用中更改密码后，此密码将失效。
 apps-logs = 日志
 apps-version = 版本 { $version }
 apps-licence = 许可证：{ $licence }

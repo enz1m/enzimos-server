@@ -31,6 +31,17 @@ pub fn routes() -> Router<AppState> {
         .route("/apps/{id}/icon", get(icon))
         .route("/apps/{id}/screenshots/{index}", get(screenshot))
         .route("/apps/{id}/logs", get(logs))
+        .route("/apps/{id}/first-login", axum::routing::post(first_login))
+}
+
+async fn first_login(
+    State(state): State<AppState>,
+    _admin: crate::auth::LocalAdmin,
+    Path(id): Path<String>,
+) -> Result<Response> {
+    valid_id(&id)?;
+    let answer = query(&state, "app-first-login", json!({ "id": id })).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(answer)).into_response())
 }
 
 async fn backup(

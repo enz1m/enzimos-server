@@ -1154,6 +1154,7 @@ plan-app-changes = Изменения
 plan-app-share-change = { $label }: { $from } → { $to }
 plan-app-gpu-on = Используйте GPU
 plan-app-gpu-off = Прекратите использовать GPU
+apps-first-password = Это пароль, заданный при установке. Если вы измените пароль в приложении, этот пароль перестанет работать.
 apps-logs = Журналы
 apps-version = Версия { $version }
 apps-licence = Лицензия: { $licence }

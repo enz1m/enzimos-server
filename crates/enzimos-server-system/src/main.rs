@@ -554,6 +554,7 @@ async fn serve() -> ExitCode {
                     state: storage.clone(),
                 })
                 .with(apps::containers::Usage::new(apps.clone()))
+                .with(apps::FirstLogin(apps.clone()))
                 .with(apps::LogsQuery(apps.clone()))
                 .with(apps::AiTokensQuery(apps.clone()))
                 .with(queries::Snapshots {

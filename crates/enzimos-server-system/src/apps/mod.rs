@@ -1406,6 +1406,25 @@ fn without_secrets(installed: &Installed, log: &str) -> String {
     crate::diagnostics::redact_secrets(&log)
 }
 
+pub struct FirstLogin(pub Apps);
+
+impl Query for FirstLogin {
+    fn name(&self) -> &'static str {
+        "app-first-login"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        let id = param_str(params, "id")?;
+        let missing = || Refusal("not-found", "First password unavailable".into());
+        if !matches!(id, "gotify" | "grafana") || is_installing(id) {
+            return Err(missing());
+        }
+        let (installed, _) = self.0.read(id).ok_or_else(missing)?;
+        let password = installed.secrets.get("admin").ok_or_else(missing)?;
+        Ok(json!({ "password": password }))
+    }
+}
+
 /// `app-logs`: `{id, lines, clean}`. A `clean` log is for AI agents.
 pub struct LogsQuery(pub Apps);
 
@@ -1436,7 +1455,7 @@ impl Query for LogsQuery {
         let out = if clean {
             without_secrets(&installed, &by_time(&out))
         } else {
-            out
+            without_secrets(&installed, &out)
         };
         Ok(json!({ "logs": out }))
     }
@@ -2290,7 +2309,7 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
     })();
     if let Err(e) = outcome {
         undo(apps, &installed);
-        return Err(e);
+        return Err(Refusal(e.0, without_secrets(&installed, &e.1)));
     }
     if let Some(path) = record {
         let _ = std::fs::remove_file(path);
