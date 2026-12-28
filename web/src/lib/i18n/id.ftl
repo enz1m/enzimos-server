@@ -5042,6 +5042,7 @@ local-ai-import-gguf = Impor GGUF
 local-ai-import-title = Impor model GGUF kustom
 local-ai-import-hint = Unggah file .gguf atau tentukan jalur absolut di server. Header GGUF diperiksa otomatis.
 local-ai-import-choose-file = Pilih file .gguf untuk diunggah
+local-ai-import-required = Pilih berkas .gguf atau masukkan lokasinya di server.
 local-ai-import-path-label = Atau jalur file di server
 local-ai-import-title-label = Nama tampilan (opsional)
 local-ai-importing = Mengimpor…

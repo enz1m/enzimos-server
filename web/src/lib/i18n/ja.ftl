@@ -5042,6 +5042,7 @@ local-ai-import-gguf = GGUF をインポート
 local-ai-import-title = カスタム GGUF モデルのインポート
 local-ai-import-hint = .gguf ファイルをアップロードするか、サーバー上の絶対パスを指定してください。GGUF ヘッダーは自動で解析されます。
 local-ai-import-choose-file = アップロードする .gguf ファイルを選択
+local-ai-import-required = .gguf ファイルを選択するか、サーバー上のパスを入力してください。
 local-ai-import-path-label = またはサーバー上のファイルパス
 local-ai-import-title-label = 表示名（任意）
 local-ai-importing = インポート中…

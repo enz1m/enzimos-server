@@ -5078,6 +5078,7 @@ local-ai-import-gguf = GGUF ইমপোর্ট করুন
 local-ai-import-title = কাস্টম GGUF মডেল ইমপোর্ট করুন
 local-ai-import-hint = একটি .gguf ফাইল আপলোড করুন বা সার্ভারে সম্পূর্ণ পথ দিন। GGUF হেডার স্বয়ংক্রিয়ভাবে পরীক্ষা করা হয়।
 local-ai-import-choose-file = আপলোড করার জন্য একটি .gguf ফাইল বেছে নিন
+local-ai-import-required = একটি .gguf ফাইল বেছে নিন অথবা সার্ভারে তার পাথ লিখুন।
 local-ai-import-path-label = অথবা সার্ভার ফাইল পথ
 local-ai-import-title-label = প্রদর্শনের নাম (ঐচ্ছিক)
 local-ai-importing = ইমপোর্ট হচ্ছে…

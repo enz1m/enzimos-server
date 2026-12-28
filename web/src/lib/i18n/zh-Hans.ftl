@@ -5039,6 +5039,7 @@ local-ai-import-gguf = 导入 GGUF
 local-ai-import-title = 导入自定义 GGUF 模型
 local-ai-import-hint = 上传 .gguf 文件或填写服务器上的绝对路径，系统会自动解析 GGUF 头部信息。
 local-ai-import-choose-file = 选择要上传的 .gguf 文件
+local-ai-import-required = 请选择 .gguf 文件或输入它在服务器上的路径。
 local-ai-import-path-label = 或服务器文件路径
 local-ai-import-title-label = 显示名称（可选）
 local-ai-importing = 正在导入…

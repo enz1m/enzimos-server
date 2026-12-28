@@ -36,6 +36,7 @@
   let idleUnload = $state("300");
 
   let importOpen = $state(false);
+  let importAttempted = $state(false);
   let importPath = $state("");
   let importTitle = $state("");
   let importFile = $state<File | null>(null);
@@ -273,6 +274,8 @@
   }
 
   async function submitImport() {
+    importAttempted = true;
+    if (!importFile && !importPath.trim()) return;
     importing = true;
     uploadSent = 0;
     uploadTotal = 0;
@@ -282,10 +285,8 @@
           uploadSent = sent;
           uploadTotal = total;
         });
-      } else if (importPath.trim()) {
-        data = await aiApi.importPath(importPath.trim(), importTitle.trim() || undefined);
       } else {
-        return;
+        data = await aiApi.importPath(importPath.trim(), importTitle.trim() || undefined);
       }
       importOpen = false;
       importFile = null;
@@ -401,7 +402,7 @@
 
 <PageHeader title={t("local-ai-title")} description={t("local-ai-description")}>
   {#snippet actions()}
-    <Button disabled={!data || (data.enabled && !data.available)} onclick={() => (importOpen = true)}>{t("local-ai-import-gguf")}</Button>
+    <Button disabled={!data || (data.enabled && !data.available)} onclick={() => { importAttempted = false; importOpen = true; }}>{t("local-ai-import-gguf")}</Button>
     <Button variant="primary" disabled={benchmarking || !benchReady} onclick={runBench}>
       {benchmarking ? t("local-ai-bench-running") : t("local-ai-bench-run")}
     </Button>
@@ -807,12 +808,12 @@
     {#if importing && uploadTotal > 0}
       <Meter value={uploadSent} max={uploadTotal} label={t("local-ai-upload")} tone="accent" />
     {/if}
-    <TextField label={t("local-ai-import-path-label")} bind:value={importPath} placeholder="/srv/models/custom.gguf" />
+    <TextField label={t("local-ai-import-path-label")} bind:value={importPath} error={importAttempted && !importFile && !importPath.trim() ? t("local-ai-import-required") : ""} placeholder="/srv/models/custom.gguf" />
     <TextField label={t("local-ai-import-title-label")} bind:value={importTitle} placeholder={t("local-ai-import-title-placeholder")} />
   </div>
   {#snippet actions()}
     <Button onclick={() => (importOpen = false)}>{t("cancel")}</Button>
-    <Button variant="primary" disabled={importing || (!importFile && !importPath.trim())} onclick={submitImport}>
+    <Button variant="primary" disabled={importing} onclick={submitImport}>
       {importing ? t("local-ai-importing") : t("local-ai-import-submit")}
     </Button>
   {/snippet}

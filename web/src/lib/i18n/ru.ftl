@@ -5163,6 +5163,7 @@ local-ai-import-gguf = Импорт GGUF
 local-ai-import-title = Импорт пользовательской модели GGUF
 local-ai-import-hint = Загрузите файл .gguf или укажите абсолютный путь на сервере. Заголовок GGUF проверяется автоматически.
 local-ai-import-choose-file = Выберите файл .gguf для загрузки
+local-ai-import-required = Выберите файл .gguf или укажите путь к нему на сервере.
 local-ai-import-path-label = Или путь к файлу на сервере
 local-ai-import-title-label = Отображаемое имя (необязательно)
 local-ai-importing = Импорт…

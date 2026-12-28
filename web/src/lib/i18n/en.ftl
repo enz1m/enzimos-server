@@ -5254,6 +5254,7 @@ local-ai-import-gguf = Import GGUF
 local-ai-import-title = Import custom GGUF model
 local-ai-import-hint = Upload a .gguf file or specify an absolute path on the server. The GGUF header is probed automatically.
 local-ai-import-choose-file = Choose a .gguf file to upload
+local-ai-import-required = Choose a .gguf file or enter its path on the server.
 local-ai-import-path-label = Or server file path
 local-ai-import-title-label = Display name (optional)
 local-ai-importing = Importing…
