@@ -125,6 +125,37 @@ pub(super) fn settled(key: (String, String), failed: bool) {
     );
 }
 
+/// A concurrent change invalidates this attempt, not the disks. Keep the
+/// refresh pending so it checks the new revision and grants from scratch.
+fn record_reopen(key: (String, String), opened: &Result<()>) {
+    if opened.as_ref().is_err_and(|e| e.1 == CHANGED_MEANWHILE) {
+        let now = Instant::now();
+        attempts().insert(
+            key,
+            Attempt {
+                since: now,
+                next: now,
+                failures: 0,
+                shared: false,
+                pointless: false,
+            },
+        );
+    } else {
+        settled(key, opened.is_err());
+    }
+}
+
+#[test]
+fn a_concurrent_cache_change_leaves_editing_due_at_the_next_refresh() {
+    let key = ("cache-change".to_owned(), "photos".to_owned());
+    record_reopen(key.clone(), &Err(super::invalid(CHANGED_MEANWHILE)));
+    assert!(failed(&key) && due(&key));
+    record_reopen(key.clone(), &Err(super::invalid("disk unavailable")));
+    assert!(!due(&key));
+    record_reopen(key.clone(), &Ok(()));
+    assert!(!failed(&key));
+}
+
 fn note_shared(key: &(String, String), e: &super::Refusal) {
     if e.1 == super::readiness::STILL_SHARED
         && let Some(a) = attempts().get_mut(key)
@@ -1665,7 +1696,7 @@ impl Store {
                 continue;
             }
             let opened = self.reopen_home(pool, &area, &folders);
-            settled(key.clone(), opened.is_err());
+            record_reopen(key.clone(), &opened);
             if let Err(e) = &opened {
                 tracing::warn!(pool, %area, %e, "editing not reopened");
                 note_shared(&key, e);
@@ -1790,6 +1821,11 @@ impl Store {
                 self.begin_writers(&head, area)?
             }
         };
+        // Already open siblings have nothing to close. Letting go of Store
+        // here used to race cache removal even on an unrelated home.
+        if folders.iter().all(|id| cohort.permits_folder(id)) {
+            return cohort.validate(self).map(drop);
+        }
         // They are shared to look at until now.
         let changing = super::access::Changing::active(pool);
         self.close_folders(pool, || {

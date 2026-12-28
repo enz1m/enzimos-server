@@ -6193,7 +6193,12 @@ impl Provider for Operation {
                     tracing::warn!(%e, "folder not grown onto the new disk");
                     done["folderNotGrown"] = json!(e.to_string());
                 }
-                super::readiness::refresh_soon(&op.mount);
+                // Cache removal withdrew the shares. Recheck access as soon
+                // as the lease is released.
+                super::readiness::schedule_refresh(
+                    &op.mount,
+                    op.kind == "smart-cache-detach" && result.is_ok(),
+                );
                 result
             })
             .await

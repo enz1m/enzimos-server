@@ -1971,6 +1971,10 @@ fn a_new_account_can_get_a_folder_before_the_next_refresh() {
 static ENABLED: std::sync::Mutex<Option<BTreeMap<String, String>>> = std::sync::Mutex::new(None);
 
 pub(super) fn refresh_soon(mount: &super::IntentMount) {
+    schedule_refresh(mount, false);
+}
+
+pub(super) fn schedule_refresh(mount: &super::IntentMount, immediate: bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static WAITING: AtomicBool = AtomicBool::new(false);
     if WAITING.swap(true, Ordering::SeqCst) {
@@ -1980,8 +1984,10 @@ pub(super) fn refresh_soon(mount: &super::IntentMount) {
     let started = std::thread::Builder::new()
         .name("share-refresh".into())
         .spawn(move || {
-            for _ in 0..5 {
-                std::thread::sleep(std::time::Duration::from_secs(2));
+            for attempt in 0..5 {
+                if !immediate || attempt > 0 {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
                 WAITING.store(false, Ordering::SeqCst);
                 let enabled = ENABLED.lock().unwrap_or_else(|e| e.into_inner());
                 if enabled

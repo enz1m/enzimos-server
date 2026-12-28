@@ -659,15 +659,26 @@ pub fn parts(disk: &str) -> BTreeSet<String> {
 pub fn lvm(program: &str, args: &[&str]) -> Option<String> {
     scan(program, |silent| {
         let mut all: Vec<String> = args.iter().map(|&a| a.to_owned()).collect();
-        // A parity mapping and its array are never physical volumes.
-        // Probing either can wait forever for a spare during recovery.
+        // Neither Parity nor SSD cache mappings are physical volumes.
+        // A probe can wait forever for a spare or hold a drained cache
+        // open while it is suspended for removal.
         let mut skip = silent.clone();
         for entry in std::fs::read_dir("/dev/mapper")
             .into_iter()
             .flatten()
             .flatten()
         {
-            if entry.file_name().as_encoded_bytes().starts_with(b"ezp-")
+            let mapper = entry.file_name();
+            let mapper = mapper.as_encoded_bytes();
+            // Only the top-level ezc-<pool>-<home> target is suspended.
+            let cache = mapper.len() == 21
+                && mapper.starts_with(b"ezc-")
+                && mapper[12] == b'-'
+                && mapper[4..12]
+                    .iter()
+                    .chain(&mapper[13..])
+                    .all(u8::is_ascii_hexdigit);
+            if (mapper.starts_with(b"ezp-") || cache)
                 && let Ok(path) = entry.path().canonicalize()
                 && let Some(name) = path.file_name().and_then(|n| n.to_str())
                 && name.starts_with("dm-")
