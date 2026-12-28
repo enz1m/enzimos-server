@@ -4,6 +4,7 @@
 use super::journal::Journal;
 use super::writers::recent::{ErrorCounts, errors_of, new_errors, settle};
 use super::{Folder, Layout, Result, invalid, require, unavailable, writers};
+use crate::operation::Refusal;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -769,6 +770,7 @@ pub(super) fn read_clean(
     member: impl Fn(u64) -> Option<String>,
 ) -> Result<()> {
     let counts = read_all(home, paths)?;
+    super::parity::rebuild::forget_area_damage(j, home.pool, home.area)?;
     if !by_owner && let Some(names) = listed(home.unchecked(j, &counts)?) {
         let mut areas = home.layout.areas.iter();
         let one_copy = areas.any(|a| a.fs_uuid == home.area && a.legs.len() == 1);
@@ -782,6 +784,42 @@ pub(super) fn read_clean(
         )));
     }
     accept_new(j, home, counts, member)
+}
+
+/// Lets people save next to damaged files once all damage of a home that is
+/// closed for saving is tied to files with a name. They can then be replaced.
+/// Otherwise what the check said stands.
+pub(super) fn save_next_to_damage(j: &Journal, home: &Home, e: Refusal) -> Result<()> {
+    if !e.1.contains(UNREADABLE) && !e.1.contains(UNPLACED) {
+        return Err(e);
+    }
+    let named = || -> Result<Option<String>> {
+        // A failed write can also have left older data that has a checksum.
+        let whole = writers::recent::paths_to_read(home.root)? == [home.root];
+        if !whole || !home.unchecked(j, &errors_of(home.root)?)?.is_empty() {
+            return Ok(Some("a disk is away or lost saves".into()));
+        }
+        let scrub = super::linux::command("btrfs", &["scrub", "status", home.root])?;
+        let why =
+            super::parity::rebuild::name_area_damage(j, home.pool, home.layout, home.area, &scrub)?;
+        let dir = File::open(home.root).map_err(unavailable)?;
+        Ok(match why {
+            None if new_errors(&dir)? => Some("a disk reported other errors".into()),
+            why => why,
+        })
+    };
+    let why = match named() {
+        Ok(None) => return Ok(()),
+        Ok(Some(why)) => why,
+        Err(e) => e.to_string(),
+    };
+    tracing::warn!(
+        pool = home.pool,
+        area = home.area,
+        why,
+        "stays closed for saving"
+    );
+    Err(e)
 }
 
 /// Reads all of a home after a disk change, which also ends a check that still

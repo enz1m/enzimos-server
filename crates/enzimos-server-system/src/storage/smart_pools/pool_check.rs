@@ -1243,7 +1243,18 @@ fn read_and_repair(
     if let Err(e) = &closed {
         tracing::error!(pool, area, %e, "storage still open for writing after its check");
     }
-    checked?;
+    if let Err(e) = checked {
+        if !matches!(noted, Ok(false)) || closed.is_err() {
+            return Err(e);
+        }
+        let home = super::damage::Home {
+            pool,
+            area,
+            layout,
+            root: &root,
+        };
+        return super::damage::save_next_to_damage(&journal, &home, e);
+    }
     noted?;
     closed.map(drop)
 }

@@ -27,8 +27,8 @@ pub(super) fn sound(dir: &str) -> Result<bool> {
 }
 
 /// `scrub` is what a finished scrub of this read-only mount said, if Btrfs can
-/// scrub it.
-pub(super) fn find(dir: &str, scrub: Option<&str>) -> Result<Damage> {
+/// scrub it. `copies` is how many Btrfs keeps itself.
+pub(super) fn find(dir: &str, scrub: Option<&str>, copies: u64) -> Result<Damage> {
     let blocks = scrub.map(checksum_errors);
     if blocks == Some(None) {
         return Ok(Damage::Untied(
@@ -50,7 +50,7 @@ pub(super) fn find(dir: &str, scrub: Option<&str>) -> Result<Damage> {
     }
     let (_, list) = check(dev, &["--check-data-csum"])?;
     let bad = bad_blocks(&list);
-    if blocks.is_some_and(|n| n != bad.len() as u64) {
+    if scrub.is_some_and(|scrub| !all_in_files(scrub, bad.len() as u64, copies)) {
         return Ok(Damage::Untied(
             "some of the damage isn't in the content of files".into(),
         ));
@@ -63,6 +63,25 @@ pub(super) fn find(dir: &str, scrub: Option<&str>) -> Result<Damage> {
         files.extend(users(dir, block)?);
     }
     Ok(Damage::Files(files))
+}
+
+/// Whether these blocks are all that a scrub could not read. With copies, it
+/// also counts what it repaired.
+fn all_in_files(scrub: &str, blocks: u64, copies: u64) -> bool {
+    if copies > 1 {
+        super::super::linux::uncorrectable(scrub) <= blocks.saturating_mul(copies)
+    } else {
+        checksum_errors(scrub) == Some(blocks)
+    }
+}
+
+#[test]
+fn damage_outside_of_files_is_noticed_next_to_repaired_blocks() {
+    let scrub = "Error summary: csum=7\n  Corrected: 3\n  Uncorrectable: 4\n";
+    assert!(all_in_files(scrub, 2, 2));
+    assert!(!all_in_files(scrub, 1, 2));
+    assert!(!all_in_files(scrub, 4, 1));
+    assert!(!all_in_files("Error summary: csum=7\n", 9, 2));
 }
 
 /// The damaged blocks, if a scrub found no other errors.

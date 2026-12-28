@@ -213,23 +213,66 @@ pub(in super::super) fn name_damage(
     scrub: &str,
 ) -> Result<Option<String>> {
     let dir = mount_path(pool, &set.home_id);
-    let found = match list_damage(pool, layout, set, Some(scrub))? {
+    let found = list_damage(&dir, layout, Some(scrub), 1)?;
+    let home = (&set.home_id[..], &set.fs_uuid[..]);
+    let why = keep_damage(j, pool, home, found, gone(layout, set))?;
+    if why.is_none() {
+        super::super::activation::look_ahead(pool, &set.fs_uuid, 1);
+    }
+    Ok(why)
+}
+
+/// The same for a home that Btrfs keeps itself. It goes by its file system.
+pub(in super::super) fn name_area_damage(
+    j: &Journal,
+    pool: &str,
+    layout: &Layout,
+    area: &str,
+    scrub: &str,
+) -> Result<Option<String>> {
+    let dir = home_dir(pool, area, area);
+    let found = list_damage(&dir, layout, Some(scrub), copies(layout, area))?;
+    keep_damage(j, pool, (area, area), found, vec![])
+}
+
+pub(in super::super) fn forget_area_damage(j: &Journal, pool: &str, area: &str) -> Result<()> {
+    if !all_findings(j, pool)?.contains_key(area) {
+        return Ok(());
+    }
+    clear_damage(j, pool, (area, area), None)
+}
+
+fn home_dir(pool: &str, home: &str, area: &str) -> String {
+    if home == area {
+        super::super::activation::path(pool, area)
+    } else {
+        mount_path(pool, home)
+    }
+}
+
+fn keep_damage(
+    j: &Journal,
+    pool: &str,
+    (home, area): (&str, &str),
+    found: std::result::Result<Findings, String>,
+    without: Vec<String>,
+) -> Result<Option<String>> {
+    let found = match found {
         Ok(found) => found,
         Err(why) => return Ok(Some(why)),
     };
     if found.damaged.is_empty() {
-        clear_damage(j, pool, set, Some(set.fs_uuid.clone()))?;
+        clear_damage(j, pool, (home, area), Some(area.to_owned()))?;
         return Ok(None);
     }
     let mut all = all_findings(j, pool)?;
-    let known = all.entry(set.home_id.clone()).or_default();
+    let known = all.entry(home.to_owned()).or_default();
     known.damaged = found.damaged;
     known.unlisted = found.unlisted;
-    known.tied = Some(set.fs_uuid.clone());
-    known.without.extend(gone(layout, set));
+    known.tied = Some(area.to_owned());
+    known.without.extend(without);
     save_findings(j, pool, &all)?;
-    super::super::activation::look_ahead(pool, &set.fs_uuid, 1);
-    super::super::damage::settle_checksums(j, pool, &set.fs_uuid, &dir)?;
+    super::super::damage::settle_checksums(j, pool, area, &home_dir(pool, home, area))?;
     Ok(None)
 }
 
@@ -245,7 +288,8 @@ pub(super) fn nothing_new(
     if scrub.is_some() && known.is_none() {
         return Ok(false);
     }
-    Ok(list_damage(pool, layout, set, scrub)?.is_ok_and(|found| {
+    let dir = mount_path(pool, &set.home_id);
+    Ok(list_damage(&dir, layout, scrub, 1)?.is_ok_and(|found| {
         found.damaged.is_empty() && found.unlisted == 0
             || known.is_some_and(|known| {
                 found.unlisted <= known.unlisted
@@ -255,13 +299,12 @@ pub(super) fn nothing_new(
 }
 
 fn list_damage(
-    pool: &str,
+    dir: &str,
     layout: &Layout,
-    set: &ParitySet,
     scrub: Option<&str>,
+    copies: u64,
 ) -> Result<std::result::Result<Findings, String>> {
-    let dir = mount_path(pool, &set.home_id);
-    let bad = match damaged::find(&dir, scrub)? {
+    let bad = match damaged::find(dir, scrub, copies)? {
         damaged::Damage::Files(files) => files,
         damaged::Damage::Untied(why) => return Ok(Err(why)),
     };
@@ -279,7 +322,7 @@ fn list_damage(
         wanted: 0,
         blocks: BTreeSet::new(),
     };
-    found.walk(Path::new(&dir), 0)?;
+    found.walk(Path::new(dir), 0)?;
     if !found.accounted() {
         return Ok(Err("not all damaged files could be named".into()));
     }
@@ -294,23 +337,27 @@ pub(in super::super) fn forget_damage(j: &Journal, pool: &str, set: &ParitySet) 
     if known.is_none_or(|f| f.damaged.is_empty() && f.tied.is_none()) {
         return Ok(());
     }
-    clear_damage(j, pool, set, None)
+    clear_damage(j, pool, (&set.home_id, &set.fs_uuid), None)
 }
 
-fn clear_damage(j: &Journal, pool: &str, set: &ParitySet, unused: Option<String>) -> Result<()> {
+fn clear_damage(
+    j: &Journal,
+    pool: &str,
+    (home, area): (&str, &str),
+    unused: Option<String>,
+) -> Result<()> {
     let mut all = all_findings(j, pool)?;
-    let f = all.entry(set.home_id.clone()).or_default();
+    let f = all.entry(home.to_owned()).or_default();
     f.removed |= !f.damaged.is_empty() && !f.without.is_empty();
     f.damaged.clear();
     f.tied = unused;
     if f.unchecked.is_empty() {
         f.unlisted = 0;
         if f.tied.is_none() && !f.removed && !f.unsaved {
-            all.remove(&set.home_id);
+            all.remove(home);
         }
     }
-    let dir = mount_path(pool, &set.home_id);
-    super::super::damage::settle_checksums(j, pool, &set.fs_uuid, &dir)?;
+    super::super::damage::settle_checksums(j, pool, area, &home_dir(pool, home, area))?;
     save_findings(j, pool, &all)
 }
 
@@ -405,7 +452,7 @@ pub(in super::super) fn forget_findings(j: &Journal, pool: &str) -> Result<()> {
     let mut all = all_findings(j, pool)?;
     for (home, area) in all.iter().filter_map(|(h, f)| Some((h, f.explains()?))) {
         // These files raised the counts. From here on every new error counts.
-        let dir = mount_path(pool, home);
+        let dir = home_dir(pool, home, area);
         if let Err(e) = super::super::damage::settle_checksums(j, pool, area, &dir) {
             tracing::warn!(pool, home, %e, "errors of damaged files not settled");
         }
@@ -2665,7 +2712,7 @@ impl Repair<'_> {
         let bad = if clean {
             None
         } else {
-            match damaged::find(&dir, Some(&status)) {
+            match damaged::find(&dir, Some(&status), 1) {
                 Ok(damaged::Damage::Files(files)) => Some(files),
                 Ok(damaged::Damage::Untied(why)) => {
                     tracing::warn!(pool = self.pool, why, "damage not tied to files");
@@ -2961,7 +3008,10 @@ impl Repair<'_> {
         let clean = found.damaged.is_empty() && found.tied.is_none() && !found.unsaved;
         if found.damaged.is_empty() {
             match found.tied {
-                Some(area) => clear_damage(&self.journal, self.pool, set, Some(area))?,
+                Some(area) => {
+                    let home = (&set.home_id[..], &set.fs_uuid[..]);
+                    clear_damage(&self.journal, self.pool, home, Some(area))?;
+                }
                 None => forget_damage(&self.journal, self.pool, set)?,
             }
         } else {
@@ -3159,18 +3209,25 @@ impl Damage<'_> {
     }
 }
 
-pub(in super::super) fn unreadable_files(
-    root: &str,
-    layout: &Layout,
-    area: &str,
-    uncorrectable: u64,
-) -> (Vec<String>, usize, bool) {
+/// How many copies of a block Btrfs keeps in this home.
+fn copies(layout: &Layout, area: &str) -> u64 {
     let area = layout.areas.iter().find(|a| a.fs_uuid == area);
     let copies = area.map_or(1, |a| match a.preset {
         SmartPreset::Fast => 1,
         SmartPreset::Safe => a.legs.len().min(2),
         SmartPreset::SuperSafe => a.legs.len().min(3),
     });
+    copies.max(1) as u64
+}
+
+pub(in super::super) fn unreadable_files(
+    root: &str,
+    layout: &Layout,
+    area: &str,
+    uncorrectable: u64,
+) -> (Vec<String>, usize, bool) {
+    let copies = copies(layout, area);
+    let area = layout.areas.iter().find(|a| a.fs_uuid == area);
     let mut damage = Damage {
         root: format!("{root}/"),
         layout,
@@ -3182,7 +3239,7 @@ pub(in super::super) fn unreadable_files(
         bad: None,
         met: BTreeSet::new(),
         striped: area.is_some_and(|a| a.preset == SmartPreset::Fast && a.legs.len() > 1),
-        wanted: uncorrectable.div_ceil(copies.max(1) as u64),
+        wanted: uncorrectable.div_ceil(copies),
         blocks: BTreeSet::new(),
     };
     if damage.walk(Path::new(root), 0).is_err() {
