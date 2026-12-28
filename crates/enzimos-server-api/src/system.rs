@@ -176,6 +176,7 @@ const CODES: &[&str] = &[
     "new-key-kept",
     "already-imported",
     "already-set-up",
+    "restore-storage-exists",
     "already-shared",
     "dataset-not-found",
     "change-incomplete",

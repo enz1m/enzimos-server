@@ -88,6 +88,7 @@ error-backup-newer = 此备份由较新版本的 enzimOS Server 创建。请先�
 error-backups-changed = 打开此窗口后，备份已发生变化。请关闭窗口并重新打开。
 error-forbidden = 该代码不是服务器屏幕上的代码。
 error-already-set-up = 该服务器已经有管理员。请登录。
+error-restore-storage-exists = 未恢复任何内容，因为此服务器上仍有池或共享。请返回并选择“重新开始”，然后设置新的管理员。池中的文件会保留。
 error-unreachable = 服务器没有应答。
 error-change-unknown = 服务器没有应答。更改可能仍在进行。请先查看结果，再重试。
 error-generic = 出了点问题（{ $code }）。

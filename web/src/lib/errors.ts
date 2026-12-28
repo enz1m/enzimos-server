@@ -25,6 +25,7 @@ const KNOWN = new Set([
   "old-login",
   "forbidden",
   "already-set-up",
+  "restore-storage-exists",
   "unreachable",
   "change-unknown",
   "channel-unreachable",

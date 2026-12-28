@@ -88,6 +88,7 @@ error-backup-newer = このバックアップは enzimOS Server の新しいバ�
 error-backups-changed = このウィンドウを開いた後にバックアップが変更されました。閉じてからもう一度開いてください。
 error-forbidden = そのコードはサーバーの画面上のコードではありません。
 error-already-set-up = このサーバーにはすでに管理者がいます。代わりにサインインしてください。
+error-restore-storage-exists = このサーバーにはまだプールまたは共有があるため、何も復元されませんでした。戻って「代わりに新しく始める」を選び、新しい管理者を設定してください。プール上のファイルは残ります。
 error-unreachable = サーバーが応答していません。
 error-change-unknown = サーバーが応答していません。変更はまだ実行中の可能性があります。結果を確認してからやり直してください。
 error-generic = 問題が発生しました ({ $code })。

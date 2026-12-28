@@ -1139,7 +1139,7 @@ fn resume_point(
         Some(j) if j.phase != "started" => Ok(Some(j.report.clone())),
         Some(_) => Ok(None),
         None if !empty => Err(Refusal(
-            "already-set-up",
+            "restore-storage-exists",
             "this server already has pools or shares".into(),
         )),
         None => Ok(None),
@@ -1402,7 +1402,7 @@ mod tests {
         );
         assert_eq!(
             resume_point(None, "a", false).unwrap_err().0,
-            "already-set-up"
+            "restore-storage-exists"
         );
         assert_eq!(resume_point(None, "a", true).unwrap(), None);
         // A restart keeps shares off the network until the restore is done,

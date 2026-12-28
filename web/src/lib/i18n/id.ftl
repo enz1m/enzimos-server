@@ -88,6 +88,7 @@ error-backup-newer = Cadangan ini dibuat oleh versi enzimOS Server yang lebih ba
 error-backups-changed = Cadangan telah berubah sejak jendela ini dibuka. Tutup lalu buka lagi.
 error-forbidden = Kode itu bukan yang ada di layar server.
 error-already-set-up = Server ini sudah memiliki administrator. Masuk saja.
+error-restore-storage-exists = Tidak ada yang dipulihkan karena server ini masih memiliki pool atau folder berbagi. Kembali, pilih “Mulailah dari awal”, lalu buat administrator baru. File di pool Anda tetap ada.
 error-unreachable = Server tidak menjawab.
 error-change-unknown = Server tidak menjawab. Perubahan mungkin masih berjalan. Periksa hasilnya sebelum mencoba lagi.
 error-generic = Ada yang tidak beres ({ $code }).

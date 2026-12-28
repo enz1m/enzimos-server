@@ -88,6 +88,7 @@ error-backup-newer = This backup was made by a newer version of enzimOS Server. 
 error-backups-changed = The backups have changed since you opened this window. Close it and open it again.
 error-forbidden = That code is not the one on the server's screen.
 error-already-set-up = This server already has an administrator. Sign in instead.
+error-restore-storage-exists = Nothing was restored, because this server still has pools or shares. Go back, choose “Start fresh instead” and set up a new administrator. The files on your pools stay.
 error-starting = Your pools are still being opened. Try again in a moment.
 error-unreachable = The server is not answering.
 error-change-unknown = The server is not answering. The change may still be running. Check the result before you try again.
