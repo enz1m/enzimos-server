@@ -537,6 +537,9 @@ impl Operation {
         }
         let id = pool(params)?;
         s.history(id)?.check_excluded()?;
+        if self.kind == "smart-folder-share" {
+            super::returned::allow_share(id, &params["folder"])?;
+        }
         require(
             !super::go_back::checking(id),
             super::go_back::STILL_CHECKING,
@@ -573,6 +576,9 @@ impl Operation {
                 )?;
             }
             return Ok(json!({"params":params,"revision":h.tip(),"cacheReplacement":job}));
+        }
+        if self.kind == "smart-pool-job-control" && params["action"] == "cancel-folder-copy" {
+            return super::returned::cancel(id, params, false);
         }
         if self.kind == "smart-pool-job-control" && params["action"] == "stop-growing" {
             require(
@@ -628,12 +634,17 @@ impl Operation {
         if self.kind == "smart-pool-job-control"
             && matches!(
                 params["action"].as_str(),
-                Some("copy-newer-files" | "release-newer-files")
+                Some("copy-newer-files" | "release-newer-files" | "copy-retired-folder")
             )
         {
             s.check_pool_admitted(id)?;
             require(!super::pool_busy(id), "pool is busy with another operation")?;
-            super::returned::review(&s.journal, id, s.verified_layout(id)?.as_ref(), params)?;
+            let layout = s.verified_layout(id)?;
+            if params["action"] == "copy-retired-folder" {
+                super::returned::review_folder(s, id, &layout, params)?;
+            } else {
+                super::returned::review(&s.journal, id, &layout, params)?;
+            }
             return Ok(json!({"params":params,"revision":h.tip()}));
         }
         if self.kind == "smart-pool-job-control" && params["action"] == "finish-import" {
@@ -2806,6 +2817,9 @@ impl Operation {
                     && ["params", "steps"].iter().all(|k| plan[k] == current[k])),
             super::PLAN_CHANGED,
         )?;
+        if self.kind == "smart-pool-job-control" && params["action"] == "cancel-folder-copy" {
+            return super::returned::cancel(id, params, true);
+        }
         if self.kind == "smart-pool-job-control" && params["action"] == "stop-growing" {
             // The growth needs the lock to put away what it prepared.
             require(
@@ -3084,6 +3098,12 @@ impl Operation {
                 super::ssd_tier::open_older_copy(id, fm, &layout, &s.journal)?;
                 s.activate(id, false)?;
                 return Ok(json!({"pool":id}));
+            }
+            if params["action"] == "copy-retired-folder" {
+                progress("copying-folder");
+                drop(s);
+                drop(priority);
+                return super::returned::copy_folder(&self.mount, id, params);
             }
             if params["action"] == "copy-newer-files" {
                 progress("copying-newer-files");
@@ -6851,7 +6871,8 @@ fn inventory(
                "history":f.snapshots.iter().map(|s|json!({"name":s.id,"createdAt":s.created,"automatic":s.automatic})).collect::<Vec<_>>(),
                "previousVersions":f.previous_versions.unwrap_or(true),"recordedGrants":f.grants.len(),"publication":published.as_ref().map(|p| &p.0),
                "editors":published.as_ref().map(|p| &p.1),"canEdit":can_edit,
-               "changingAccess":rewriting.contains(&f.id),"editingHold":hold})
+               "changingAccess":rewriting.contains(&f.id),"editingHold":hold,
+               "retired":layout.home_given_up(&f.area),"recovery":super::returned::recovery(s,id,layout,f)})
         })
         .collect::<Vec<_>>();
     s.snapshot_status(id, &mut folders);

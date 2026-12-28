@@ -1,4 +1,4 @@
-//! Disks that left a pool with newer files of a Fast mirror. Such a disk is
+//! Retired disks with the only copy of a folder or newer mirror files. A disk is
 //! only ever read, through a volatile overlay, until the owner lets it go.
 use super::journal::Journal;
 use super::linux::{command, lvm};
@@ -16,6 +16,10 @@ use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 /// Room that stays free in the folder.
 const RESERVE: u64 = 512 << 20;
@@ -195,11 +199,425 @@ impl Store {
     }
 }
 
-/// The returned side, readable at `dir`. Everything that opening it writes
-/// goes to memory.
+pub(super) fn allow_share(pool: &str, folder: &Value) -> Result<()> {
+    require(
+        !RUNNING
+            .lock()
+            .map_err(unavailable)?
+            .values()
+            .any(|r| r.to == pool && folder == &r.destination),
+        "This folder is receiving files. Cancel the copy or wait for it to finish before changing sharing.",
+    )
+}
+
+struct Running {
+    to: String,
+    destination: String,
+    folder: String,
+    id: String,
+    stop: Arc<AtomicBool>,
+}
+static RUNNING: Mutex<BTreeMap<String, Running>> = Mutex::new(BTreeMap::new());
+pub(crate) fn copying_folder(pool: &str) -> bool {
+    RUNNING.lock().is_ok_and(|jobs| jobs.contains_key(pool))
+}
+
+struct Copying<'a>(&'a str);
+impl Drop for Copying<'_> {
+    fn drop(&mut self) {
+        RUNNING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(self.0);
+    }
+}
+
+pub(super) fn cancel(pool: &str, params: &Value, apply: bool) -> Result<Value> {
+    let running = RUNNING.lock().map_err(unavailable)?;
+    let job = running
+        .get(pool)
+        .filter(|r| params["copy"] == r.id)
+        .ok_or_else(|| invalid("This copy has already stopped."))?;
+    if apply {
+        job.stop.store(true, Ordering::Relaxed);
+    }
+    Ok(json!({"params":params}))
+}
+
+fn source<'a>(l: &'a Layout, f: &super::Folder) -> Option<(&'a super::Area, &'a Member)> {
+    let a = l.areas.iter().find(|a| a.fs_uuid == f.area)?;
+    let [leg] = a.legs.as_slice() else {
+        return None;
+    };
+    let m = l.retired.iter().find(|m| &m.records_guid == leg)?;
+    (a.preset == enzimos_server_protocol::SmartPreset::Fast
+        && a.exclusive_folder.as_ref() == Some(&f.id)
+        && f.retained_until.is_none()
+        && f.retained_from.is_none()
+        && a.devices.len() == 1
+        && a.devices.contains_key(leg)
+        && l.caches(&f.area).next().is_none()
+        && !l.local.damaged.contains(&f.area)
+        && !l.members.iter().any(|other| other.disk.id == m.disk.id))
+    .then_some((a, m))
+}
+
+fn check_source(
+    s: &Store,
+    pool: &str,
+    f: &super::Folder,
+    a: &super::Area,
+    m: &Member,
+) -> Result<()> {
+    let h = s.history(pool)?;
+    let mismatch = "This disk no longer matches the folder. Keep the disk and do not erase it.";
+    require(
+        h.settled() && !h.destroyed && h.head.as_ref().is_some_and(|d| d.kept().any(|k| k == m)),
+        mismatch,
+    )?;
+    super::activation::check_inventory(std::slice::from_ref(m))?;
+    let disk = RecordDisk::in_time(m.clone(), Some(s.journal.patience()), false, true)?;
+    require(
+        super::assembly::inspect(&h, &disk)?.state == super::MemberState::Stale,
+        mismatch,
+    )?;
+    let mut latest: Option<(usize, Box<super::media::Header>)> = None;
+    for i in 0..2 {
+        if let super::media::Slot::Valid(header) = disk.slot(i)?
+            && header.decided
+            && h.decided(&header.revision)
+            && latest
+                .as_ref()
+                .is_none_or(|(_, old)| old.revision.generation < header.revision.generation)
+        {
+            latest = Some((i, header));
+        }
+    }
+    let (i, header) = latest.ok_or_else(|| invalid(mismatch))?;
+    let bytes = disk.body(i, &header)?;
+    require(
+        header.disk == *m && super::records::digest(&bytes) == header.revision.digest,
+        mismatch,
+    )?;
+    let old: Layout = super::records::decode(&bytes)?;
+    require(
+        old.members.contains(m)
+            && old.areas.contains(a)
+            && old.folders.iter().any(|p| {
+                p.id == f.id
+                    && p.area == f.area
+                    && p.subvolume_id == f.subvolume_id
+                    && p.subvolume_uuid == f.subvolume_uuid
+                    && p.retained_until.is_none()
+            })
+            && old.caches(&f.area).next().is_none(),
+        mismatch,
+    )
+}
+
+pub(super) fn recovery(s: &Store, pool: &str, l: &Layout, f: &super::Folder) -> Option<Value> {
+    let (a, m) = source(l, f)?;
+    let running = RUNNING
+        .lock()
+        .ok()?
+        .get(pool)
+        .filter(|r| r.folder == f.id)
+        .map(|r| r.id.clone());
+    if running.is_none() && !connected(m) {
+        return gone(&m.disk.by_id)
+            .then(|| json!({"disk":named(m),"connected":false,"encrypted":m.luks.is_some()}));
+    }
+    if running.is_none() {
+        check_source(s, pool, f, a, m).ok()?;
+        if let Some(reason) = super::crypto::retired_key(&s.journal, pool, m).ok()? {
+            return Some(json!({"disk":named(m),"connected":true,"key":reason}));
+        }
+    }
+    Some(json!({"disk":named(m),"connected":true,"copy":running}))
+}
+
+fn destination(pool: &str, l: &Layout, f: &super::Folder, recipient: &str) -> Result<OwnedFd> {
+    require(
+        f.retained_until.is_none()
+            && !l.home_degraded(&f.area)
+            && super::readiness::publication(pool, &l.name, f)?
+                .1
+                .iter()
+                .any(|name| name == recipient),
+        "Choose a shared folder where you can save files.",
+    )?;
+    super::activation::home_writable(pool, l, &f.area)?;
+    let root = super::writers::home_mount_path(pool, l, &f.area)?;
+    let path = format!("{root}/f{}", f.id);
+    require(
+        super::folders::check(&path, f)?,
+        "The destination folder changed.",
+    )?;
+    open_root(&path)
+}
+
+fn available(folder: &OwnedFd, area: &str) -> Result<u64> {
+    let v = rustix::fs::fstatvfs(folder).map_err(unavailable)?;
+    let free = v
+        .f_bavail
+        .saturating_mul(v.f_frsize)
+        .min(super::keep::left(area));
+    Ok(free)
+}
+
+struct Recovery {
+    folder: super::Folder,
+    area: super::Area,
+    member: Member,
+    destination: String,
+    owner: rustix::fs::Uid,
+    dir: OwnedFd,
+    share: super::Folder,
+}
+
+fn target_pool<'a>(params: &'a Value, pool: &'a str) -> &'a str {
+    params["destinationPool"].as_str().unwrap_or(pool)
+}
+
+fn prepare(s: &Store, pool: &str, l: &Layout, params: &Value) -> Result<Recovery> {
+    let f = l
+        .folders
+        .iter()
+        .find(|f| params["folder"] == f.id)
+        .ok_or_else(|| invalid("This folder has been removed."))?;
+    let (a, m) = source(l, f).ok_or_else(|| invalid("The folder is no longer on this disk."))?;
+    check_source(s, pool, f, a, m)?;
+    let to = target_pool(params, pool);
+    let other;
+    let layout = if to == pool {
+        l
+    } else {
+        s.check_pool_admitted(to)?;
+        other = s.verified_layout(to)?;
+        require(
+            !other.members.iter().any(|d| d.disk.id == m.disk.id),
+            "The disk is in use.",
+        )?;
+        &other
+    };
+    let dest = layout
+        .folders
+        .iter()
+        .find(|d| params["destination"] == d.id)
+        .ok_or_else(|| invalid("Choose a shared folder."))?;
+    let recipient = params["recipient"]
+        .as_str()
+        .ok_or_else(|| invalid("Sign in again."))?;
+    require(
+        !super::access::Changing::active(to) && !s.journal.rewrites(to)?.contains(&dest.id),
+        "Wait for the sharing change to finish.",
+    )?;
+    let dir = destination(to, layout, dest, recipient)?;
+    let owner = nix::unistd::User::from_name(recipient)
+        .map_err(unavailable)?
+        .ok_or_else(|| invalid("The account no longer exists."))?;
+
+    Ok(Recovery {
+        folder: f.clone(),
+        area: a.clone(),
+        member: m.clone(),
+        owner: rustix::fs::Uid::from_raw(owner.uid.as_raw()),
+        destination: format!("{}/{}", layout.name, dest.name),
+        dir,
+        share: dest.clone(),
+    })
+}
+
+pub(super) fn review_folder(s: &Store, pool: &str, l: &Layout, params: &Value) -> Result<()> {
+    prepare(s, pool, l, params).map(drop)
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Partial {
+    folder: String,
+    uuid: String,
+    name: String,
+    inode: u64,
+    uid: u32,
+}
+
+fn partial_path(pool: &str) -> String {
+    format!("pools/{pool}/partial-copy")
+}
+
+pub(super) fn finish_partial(s: &Store, pool: &str) -> Result<()> {
+    let path = partial_path(pool);
+    if !s.journal.exists(&path)? {
+        return Ok(());
+    }
+    let record: Partial = s.journal.single(&path)?;
+    let l = s.verified_layout(pool)?;
+    let f = l
+        .folders
+        .iter()
+        .find(|f| f.id == record.folder && f.subvolume_uuid == record.uuid)
+        .ok_or_else(|| invalid("Destination changed."))?;
+    let root = super::writers::home_mount_path(pool, &l, &f.area)?;
+    let dir = format!("{root}/f{}", f.id);
+    require(super::folders::check(&dir, f)?, "Destination is closed.")?;
+    let parent = open_root(&dir)?;
+    match rustix::fs::openat(&parent, &record.name, DIR, Mode::empty()) {
+        Ok(fd) => {
+            let st = rustix::fs::fstat(&fd).map_err(failed)?;
+            if st.st_ino == record.inode && st.st_uid == 0 && st.st_mode & 0o077 == 0 {
+                hand_over(&fd, rustix::fs::Uid::from_raw(record.uid))?;
+            }
+        }
+        Err(Errno::NOENT) => (),
+        Err(e) => return Err(failed(e)),
+    }
+    s.journal.consume(&path)?;
+    Ok(())
+}
+
+fn hand_over(dir: &OwnedFd, owner: rustix::fs::Uid) -> Result<()> {
+    rustix::fs::fchown(dir, Some(owner), None).map_err(failed)?;
+    rustix::fs::fsync(dir).map_err(failed)
+}
+
+fn source_path(pool: &str) -> String {
+    format!("pools/{pool}/copy-source")
+}
+
+pub(super) fn release_folder(j: &Journal, pool: &str) -> Result<()> {
+    let path = source_path(pool);
+    if !j.exists(&path)? {
+        return Ok(());
+    }
+    let (m, area): (Member, String) = j.single(&path)?;
+    drop(Opened::folder(j, pool, &m, &area));
+    require(!j.exists(&path)?, "The last copy is still closing.")
+}
+
+pub(super) fn copy_folder(mount: &super::IntentMount, pool: &str, params: &Value) -> Result<Value> {
+    let _lease = super::acquire_pool_lease(pool, super::COPY)?;
+    let to = target_pool(params, pool);
+    let _to = (to != pool)
+        .then(|| super::acquire_pool_lease(to, super::COPY))
+        .transpose()?;
+    let journal = Journal::pin(mount.clone(), false)?;
+    let s = Store::open_wait(mount.clone(), std::time::Duration::from_secs(30))?;
+    s.check_pool_admitted(pool)?;
+    release_folder(&s.journal, pool)?;
+    finish_partial(&s, to)?;
+    let Recovery {
+        folder: f,
+        area: a,
+        member: m,
+        destination: dest,
+        owner,
+        dir: folder,
+        share,
+    } = prepare(&s, pool, s.verified_layout(pool)?.as_ref(), params)?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let id = params["copy"]
+        .as_str()
+        .filter(|id| crate::operation::valid_id(id))
+        .ok_or_else(|| invalid("Invalid copy request."))?
+        .to_owned();
+    RUNNING.lock().map_err(unavailable)?.insert(
+        pool.into(),
+        Running {
+            to: to.into(),
+            destination: share.id.clone(),
+            folder: f.id.clone(),
+            id: id.clone(),
+            stop: stop.clone(),
+        },
+    );
+    let _running = Copying(pool);
+    s.journal.replace(&source_path(pool), &(&m, &a.fs_uuid))?;
+    drop(s);
+    let opened = Opened::folder(&journal, pool, &m, &a.fs_uuid);
+    opened.mount_folder(&journal, &a, &m)?;
+    let path = format!("{}/f{}", opened.dir, f.id);
+    require(
+        super::folders::check(&path, &f)?,
+        "This folder is no longer on the disk.",
+    )?;
+    let from = open_root(&path)?;
+    let target = format!("Recovered {} {}", f.name, &super::nonce()?[..8]);
+    let partial = format!("Partial - {target}");
+    let name = CString::new(partial.clone()).map_err(invalid)?;
+    let mut count = Copier::new(true);
+    count.whole = Some(stop.clone());
+    count.home(&from, &folder, &name)?;
+    require(
+        count.unread == 0,
+        "Some files could not be counted. Check the disk and choose a destination with more room.",
+    )?;
+    require(
+        available(&folder, &share.area)? >= count.bytes.saturating_add(RESERVE),
+        &format!(
+            "Choose another folder or make room for {}.",
+            size(count.bytes.saturating_add(RESERVE))
+        ),
+    )?;
+    rustix::fs::mkdirat(&folder, &name, Mode::RWXU).map_err(failed)?;
+    let private = rustix::fs::openat(&folder, &name, DIR, Mode::empty()).map_err(failed)?;
+    let st = rustix::fs::fstat(&private).map_err(failed)?;
+    require(
+        st.st_uid == 0 && st.st_mode & 0o077 == 0,
+        "The new folder is not private.",
+    )?;
+    let mut run = Copier::new(false);
+    run.whole = Some(stop);
+    run.owner = Some(owner);
+    let marker = partial_path(to);
+    let result = (|| {
+        journal.replace(
+            &marker,
+            &Partial {
+                folder: share.id,
+                uuid: share.subvolume_uuid,
+                name: partial.clone(),
+                inode: st.st_ino,
+                uid: owner.as_raw(),
+            },
+        )?;
+        run.home(&from, &private, c".")?;
+        run.check_stop().map_err(failed)
+    })();
+    hand_over(&private, owner)?;
+    journal.consume(&marker)?;
+    result?;
+    require(
+        run.unread == 0 && run.bytes == count.bytes,
+        &format!(
+            "Some files could not be read: {}. The rest are in {}/{partial}. Keep the disk.",
+            run.unread_names.join(", "),
+            dest
+        ),
+    )?;
+    require(
+        stat(&folder, &name)
+            .map_err(failed)?
+            .is_some_and(|now| now.st_ino == st.st_ino && now.st_dev == st.st_dev),
+        "The new folder moved during the copy.",
+    )?;
+    rustix::fs::renameat_with(
+        &folder,
+        &name,
+        &folder,
+        &target,
+        rustix::fs::RenameFlags::NOREPLACE,
+    )
+    .map_err(failed)?;
+    rustix::fs::fsync(&folder).map_err(failed)?;
+    Ok(
+        json!({"pool":pool,"folder":format!("{}/{target}",dest),"files":run.files,"bytes":run.bytes}),
+    )
+}
+
 struct Opened<'a> {
+    recovery: Option<&'a Journal>,
     pool: &'a str,
-    copy: &'a NewerCopy,
+    disks: &'a [Member],
     members: &'a [Member],
     lv: String,
     name: String,
@@ -207,6 +625,22 @@ struct Opened<'a> {
 }
 
 impl<'a> Opened<'a> {
+    fn folder(j: &'a Journal, pool: &'a str, m: &'a Member, area: &str) -> Self {
+        let name = format!("ez-folder-{pool}-{area}");
+        Self {
+            pool,
+            recovery: Some(j),
+            disks: std::slice::from_ref(m),
+            members: &[],
+            lv: format!("a{area}"),
+            dir: format!("/run/enzimos-server/returned/{name}"),
+            name,
+        }
+    }
+    fn snapshot(&self) -> String {
+        format!("ez-rescue-folder-{}", self.pool)
+    }
+
     fn open(
         j: &Journal,
         pool: &'a str,
@@ -217,14 +651,15 @@ impl<'a> Opened<'a> {
         let name = format!("ez-newer-{}-{}", &pool[..8], &fm.home_id[..8]);
         let opened = Self {
             pool,
-            copy,
+            recovery: None,
+            disks: &copy.disks,
             members,
             lv: super::ssd_tier::fast_mirror_lv_name(&fm.home_id),
             dir: format!("/run/enzimos-server/returned/{name}"),
             name,
         };
         opened.close();
-        opened.mount(j)?;
+        opened.mount(j, &copy.md_uuid)?;
         Ok(opened)
     }
 
@@ -238,10 +673,52 @@ impl<'a> Opened<'a> {
         format!("{}/{}", super::provision::vg(self.pool, m), self.lv)
     }
 
-    fn mount(&self, j: &Journal) -> Result<()> {
-        super::crypto::open_members(j, self.pool, &self.copy.disks)?;
+    fn mount_folder(&self, j: &Journal, area: &super::Area, m: &Member) -> Result<()> {
+        super::crypto::open_retired(j, self.pool, m)?;
+        super::provision::report(self.pool, m)?;
+        let origin = super::activation::lv_path(self.pool, m, &area.fs_uuid);
+        let volume = self.volume(m);
+        super::activation::verify_lv(m, &volume)?;
+        super::linux::lvm_on(
+            m,
+            "lvchange",
+            &[
+                "--config",
+                &format!("activation/read_only_volume_list=[\"{volume}\"]"),
+                "-ay",
+                &volume,
+            ],
+        )?;
+        require(
+            command("blockdev", &["--getro", &origin])?.trim() == "1",
+            "The disk could not be opened read-only.",
+        )?;
+        let dump = command("btrfs", &["inspect-internal", "dump-super", &origin])?;
+        let (devid, uuid) = super::activation::super_identity(&dump, &area.fs_uuid)?;
+        let binding = &area.devices[&m.records_guid];
+        require(
+            devid == binding.devid
+                && uuid == binding.uuid
+                && command("blockdev", &["--getsize64", &origin])?.trim()
+                    == binding.bytes.to_string(),
+            "The files on this disk no longer match the folder.",
+        )?;
+        super::activation::private_dir(&self.dir)?;
+        let scratch = rustix::fs::statvfs("/run").map_err(unavailable)?;
+        require(
+            scratch.f_bavail.saturating_mul(scratch.f_frsize) >= 256 << 20,
+            "The server needs 256 MB of free temporary space in memory to open this disk safely.",
+        )?;
+        super::overlay::mount_with_snapshot(&[origin], &self.dir, &area.fs_uuid, "",Some(&self.snapshot())).map_err(|e| {
+            tracing::warn!(%e, "returned folder could not be opened");
+            invalid("The disk could not be opened safely. Check the disk and make sure the server has enough free memory for recovery.")
+        })
+    }
+
+    fn mount(&self, j: &Journal, mirror: &str) -> Result<()> {
+        super::crypto::open_members(j, self.pool, self.disks)?;
         let mut parts = Vec::new();
-        for (i, m) in self.copy.disks.iter().enumerate() {
+        for (i, m) in self.disks.iter().enumerate() {
             if super::provision::report(self.pool, m).is_err() {
                 let _hold = RecordDisk::preview(m.clone())?;
                 let pv = super::linux::pv(m);
@@ -273,7 +750,7 @@ impl<'a> Opened<'a> {
         super::checksums::open(&side, &name)?;
         let text = command("mdadm", &["--examine", &map])?;
         require(
-            super::ssd_tier::parse_md_examine(&text)?.array_uuid == self.copy.md_uuid,
+            super::ssd_tier::parse_md_examine(&text)?.array_uuid == mirror,
             "the disk belongs to another mirror",
         )?;
         let (offset, sectors) = extent(&text)?;
@@ -315,6 +792,27 @@ impl<'a> Opened<'a> {
             quiet("umount", &[&self.dir]);
         }
         let _ = std::fs::remove_dir(&self.dir);
+        if self.recovery.is_some() {
+            let name = self.snapshot();
+            let cow = format!("/run/{name}.cow");
+            if there(&cow)
+                && let Ok(rows) = command("losetup", &["-j", &cow])
+            {
+                for row in rows.lines() {
+                    if let Some((device, _)) = row.split_once(':') {
+                        quiet("losetup", &["-d", device]);
+                    }
+                }
+                let _ = std::fs::remove_file(cow);
+            }
+            if let Err(e) = super::guard::verified_dm_remove_deferred(
+                &name,
+                "ez-rescue-folder-",
+                Some("snapshot"),
+            ) {
+                tracing::warn!(%e,"snapshot still open");
+            }
+        }
         for part in ["fs", "i"] {
             let (name, path) = self.map(part);
             if there(&path) {
@@ -325,13 +823,29 @@ impl<'a> Opened<'a> {
         if there(&md) {
             quiet("mdadm", &["--stop", &md]);
         }
-        for (i, m) in self.copy.disks.iter().enumerate() {
+        for (i, m) in self.disks.iter().enumerate() {
             let (name, path) = self.map(&format!("{i}"));
             if there(&path) {
                 quiet("dmsetup", &["remove", "--retry", &name]);
             }
             if there(&format!("/dev/{}", self.volume(m))) {
-                quiet_lvm(&self.volume(m));
+                let volume = self.volume(m);
+                if let Err(e) = super::linux::lvm_on(m, "lvchange", &["-an", &volume]) {
+                    if self.recovery.is_some() && gone(&m.disk.by_id) {
+                        let name = format!(
+                            "{}-{}",
+                            super::provision::vg(self.pool, m),
+                            self.lv.replace('-', "--")
+                        );
+                        let _ = super::guard::verified_dm_remove(
+                            &name,
+                            &format!("ez{}d", self.pool),
+                            Some("linear"),
+                        );
+                    } else {
+                        tracing::warn!(volume,%e,"returned volume not closed");
+                    }
+                }
             }
             if self
                 .members
@@ -340,22 +854,32 @@ impl<'a> Opened<'a> {
             {
                 continue;
             }
-            if let Err(e) = super::crypto::close(m) {
+            let close = if self.recovery.is_some() {
+                super::crypto::close_cancelled
+            } else {
+                super::crypto::close
+            };
+            if let Err(e) = close(m) {
                 tracing::warn!(pool = self.pool, %e, "returned disk not locked");
             }
         }
     }
 }
 
-fn quiet_lvm(volume: &str) {
-    if let Err(e) = lvm("lvchange", &["-an", volume]) {
-        tracing::warn!(volume, %e, "returned volume not closed");
-    }
-}
-
 impl Drop for Opened<'_> {
     fn drop(&mut self) {
         self.close();
+        if let Some(j) = self.recovery {
+            let m = &self.disks[0];
+            let gone = |path: String| matches!(Path::new(&path).try_exists(), Ok(false));
+            if gone(format!("/dev/mapper/{}", self.snapshot()))
+                && gone(format!("/dev/{}", self.volume(m)))
+                && m.luks.as_ref().is_none_or(|c| gone(c.path()))
+                && let Err(e) = j.consume(&source_path(self.pool))
+            {
+                tracing::warn!(%e,"could not clear the returned folder record");
+            }
+        }
     }
 }
 
@@ -697,6 +1221,10 @@ fn adopt(from: &OwnedFd, to: &OwnedFd) -> rustix::io::Result<()> {
 }
 
 struct Copier {
+    owner: Option<rustix::fs::Uid>,
+    whole: Option<Arc<AtomicBool>>,
+    path: std::path::PathBuf,
+    unread_names: Vec<String>,
     /// Only adds up what a copy would write.
     count: bool,
     files: u64,
@@ -712,12 +1240,27 @@ impl Copier {
     fn new(count: bool) -> Self {
         Self {
             count,
+            owner: None,
+            whole: None,
+            path: Default::default(),
+            unread_names: vec![],
             files: 0,
             bytes: 0,
             unread: 0,
             pending: vec![],
             waiting: 0,
         }
+    }
+
+    fn check_stop(&self) -> rustix::io::Result<()> {
+        if self
+            .whole
+            .as_ref()
+            .is_some_and(|stop| stop.load(Ordering::Relaxed))
+        {
+            return Err(Errno::CANCELED);
+        }
+        Ok(())
     }
 
     fn home(&mut self, source: &OwnedFd, folder: &OwnedFd, name: &CStr) -> Result<()> {
@@ -730,12 +1273,15 @@ impl Copier {
             source: source.clone(),
             fd: OnceCell::new(),
         });
-        self.walk(&source, Some(folder), &target).map_err(failed)?;
+        self.walk(&source, self.whole.is_none().then_some(folder), &target)
+            .map_err(failed)?;
         self.settle().map_err(failed)?;
         if !self.count
             && let Some(fd) = target.existing().map_err(failed)?
         {
-            adopt(&source, &fd).map_err(failed)?;
+            if self.whole.is_none() {
+                adopt(&source, &fd).map_err(failed)?;
+            }
             rustix::fs::syncfs(&*fd).map_err(failed)?;
         }
         Ok(())
@@ -747,12 +1293,16 @@ impl Copier {
         live: Option<&OwnedFd>,
         target: &Rc<Target>,
     ) -> rustix::io::Result<()> {
-        if !self.count
+        self.check_stop()?;
+        if self.whole.is_some() && !self.count {
+            target.make()?;
+        } else if !self.count
             && let Some(dir) = target.existing()?
         {
             clear_unfinished(&dir)?;
         }
         let mut names = Vec::new();
+        let before = self.unread;
         match rustix::fs::Dir::read_from(&**source) {
             Ok(dir) => {
                 for entry in dir {
@@ -767,11 +1317,18 @@ impl Copier {
             }
             Err(_) => self.unread += 1,
         }
+        if self.unread != before {
+            self.note(&self.path.clone());
+        }
         for name in names {
+            self.check_stop()?;
             if matches!(name.to_bytes(), b"." | b"..") {
                 continue;
             }
+            use std::os::unix::ffi::OsStrExt;
+            let name_path = self.path.join(std::ffi::OsStr::from_bytes(name.to_bytes()));
             let Ok(Some(st)) = stat(&**source, &name) else {
+                self.note(&name_path);
                 self.unread += 1;
                 continue;
             };
@@ -782,6 +1339,7 @@ impl Copier {
             match kind(&st) {
                 FileType::Directory => {
                     let Ok(inner) = rustix::fs::openat(&**source, &name, DIR, Mode::empty()) else {
+                        self.note(&name_path);
                         self.unread += 1;
                         continue;
                     };
@@ -799,16 +1357,43 @@ impl Copier {
                         source: inner.clone(),
                         fd: OnceCell::new(),
                     });
+                    self.path = name_path;
+                    if let Some(owner) = self.owner {
+                        let dir = below.make()?;
+                        rustix::fs::fchown(&*dir, Some(owner), None)?;
+                        rustix::fs::fchmod(&*dir, Mode::RWXU)?;
+                    }
                     self.walk(&inner, beside.as_ref(), &below)?;
+                    self.path.pop();
                 }
                 FileType::RegularFile => {
+                    let before = self.unread;
                     self.file(source, live, target, &name, &st, other)?;
+                    if self.unread != before {
+                        self.note(&name_path);
+                    }
                 }
-                FileType::Symlink => self.link(source, live, target, &name)?,
+                FileType::Symlink => {
+                    let before = self.unread;
+                    self.link(source, live, target, &name)?;
+                    if self.unread != before {
+                        self.note(&name_path);
+                    }
+                }
+                _ if self.whole.is_some() => {
+                    self.note(&name_path);
+                    self.unread += 1;
+                }
                 _ => {}
             }
         }
         Ok(())
+    }
+
+    fn note(&mut self, path: &Path) {
+        if self.whole.is_some() && self.unread_names.len() < 10 {
+            self.unread_names.push(path.display().to_string());
+        }
     }
 
     fn link(
@@ -829,7 +1414,7 @@ impl Copier {
         }
         match rustix::fs::symlinkat(&*to, &*target.make()?, name) {
             Ok(()) => self.files += 1,
-            Err(Errno::EXIST) => {}
+            Err(Errno::EXIST) if self.whole.is_none() => {}
             Err(e) => return Err(e),
         }
         Ok(())
@@ -845,7 +1430,8 @@ impl Copier {
         other: Option<rustix::fs::Stat>,
     ) -> rustix::io::Result<()> {
         // Already copied by an earlier run.
-        if let Some(dir) = target.existing()?
+        if self.whole.is_none()
+            && let Some(dir) = target.existing()?
             && stat(&*dir, name)?.is_some()
         {
             return Ok(());
@@ -882,21 +1468,33 @@ impl Copier {
         let dir = target.make()?;
         let temp =
             CString::new(format!("{TEMP}-{}", self.pending.len())).map_err(|_| Errno::INVAL)?;
-        match rustix::fs::unlinkat(&*dir, &temp, AtFlags::empty()) {
-            Ok(()) | Err(Errno::NOENT) => {}
-            Err(e) => return Err(e),
-        }
-        let to = rustix::fs::openat(
-            &*dir,
-            &temp,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        )?;
+        let to = if self.whole.is_some() {
+            // The kernel discards an unfinished file even if the service dies.
+            rustix::fs::openat(
+                &*dir,
+                c".",
+                OFlags::WRONLY | OFlags::TMPFILE | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )?
+        } else {
+            match rustix::fs::unlinkat(&*dir, &temp, AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => (),
+                Err(e) => return Err(e),
+            }
+            rustix::fs::openat(
+                &*dir,
+                &temp,
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )?
+        };
         let mut to = std::fs::File::from(to);
         let mut buffer = vec![0; 1 << 20];
         use std::io::Seek;
         let mut broken = from.rewind().is_err();
+        let start = self.bytes;
         while !broken {
+            self.check_stop()?;
             match from.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(n) => {
@@ -908,12 +1506,28 @@ impl Copier {
                 Err(_) => broken = true,
             }
         }
-        if broken {
+        if broken || self.bytes - start != st.st_size as u64 {
             self.unread += 1;
+            if self.whole.is_some() {
+                return Ok(());
+            }
             return rustix::fs::unlinkat(&*dir, &temp, AtFlags::empty());
         }
-        adopt(&from.into(), &to.into())?;
+        let to: OwnedFd = to.into();
+        adopt(&from.into(), &to)?;
+        if let Some(owner) = self.owner {
+            rustix::fs::fchown(&to, Some(owner), None)?;
+            rustix::fs::fchmod(
+                &to,
+                Mode::RUSR | Mode::WUSR | Mode::from_raw_mode(st.st_mode & 0o100),
+            )?;
+        }
         self.files += 1;
+        if self.whole.is_some() {
+            rustix::fs::fsync(&to)?;
+            rustix::fs::linkat(&to, c"", &*dir, name, AtFlags::EMPTY_PATH)?;
+            return Ok(());
+        }
         self.pending.push((dir, temp, name.to_owned()));
         if self.pending.len() >= 256 || self.waiting >= 1 << 30 {
             self.settle()?;
@@ -945,7 +1559,9 @@ fn clear_unfinished(dir: &OwnedFd) -> rustix::io::Result<()> {
 }
 
 fn failed(e: Errno) -> super::Refusal {
-    unavailable(if matches!(e, Errno::NOSPC | Errno::DQUOT) {
+    unavailable(if e == Errno::CANCELED {
+        "Copy cancelled. Any files already copied are in the partial folder.".to_owned()
+    } else if matches!(e, Errno::NOSPC | Errno::DQUOT) {
         "The folder is full. Make room and copy again; files that are already copied stay"
             .to_owned()
     } else {
@@ -981,6 +1597,39 @@ fn equal(a: &mut std::fs::File, b: &mut std::fs::File) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_whole_folder_keeps_empty_directories_and_never_finishes_a_short_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |p: &str| dir.path().join(p);
+        std::fs::create_dir_all(at("source/empty")).unwrap();
+        std::fs::create_dir(at("share")).unwrap();
+        std::fs::write(at("source/same"), "saved").unwrap();
+        std::fs::write(at("share/same"), "saved").unwrap();
+        let open = |p: &str| open_root(at(p).to_str().unwrap()).unwrap();
+        let source = open("source");
+        let share = open("share");
+        let mut run = Copier::new(false);
+        run.whole = Some(Arc::new(AtomicBool::new(false)));
+        run.home(&source, &share, c"copy").unwrap();
+        assert_eq!(std::fs::read(at("share/copy/same")).unwrap(), b"saved");
+        assert!(at("share/copy/empty").is_dir());
+        std::fs::write(at("source/cut"), "short").unwrap();
+        let mut expected = stat(&source, c"cut").unwrap().unwrap();
+        expected.st_size += 1;
+        let target = Target {
+            parent: None,
+            root: Some(Rc::new(share)),
+            source: Rc::new(source),
+            name: c"copy".to_owned(),
+            fd: OnceCell::new(),
+        };
+        run.file(&target.source, None, &target, c"cut", &expected, None)
+            .unwrap();
+        run.settle().unwrap();
+        assert_eq!((run.files, run.unread), (1, 1));
+        assert!(!at("share/copy/cut").exists());
+    }
 
     #[test]
     fn copies_only_what_differs_and_continues_after_a_stop() {

@@ -66,7 +66,7 @@ pub mod writers;
 pub use assembly::{Assembly, MemberState};
 pub use media::RecordDisk;
 pub use records::{Area, Folder, Layout, Member, Revision};
-pub(crate) use returned::LEFT_BEFORE;
+pub(crate) use returned::{LEFT_BEFORE, copying_folder};
 pub use store::{AccountEvent, IntentMount, Store};
 
 use crate::operation::Refusal;

@@ -382,10 +382,14 @@ impl Service {
             .registry
             .get(&operation)
             .ok_or_else(|| Error::Refused(format!("unknown-operation: {operation}")))?;
-        let params: Value = serde_json::from_str(&params)
+        let mut params: Value = serde_json::from_str(&params)
             .map_err(|e| Error::Refused(format!("request-invalid: {e}")))?;
         if actor.is_empty() || actor.len() > 64 {
             return Err(Error::Refused("request-invalid: actor".into()));
+        }
+        if operation == "smart-pool-job-control" && params["action"] == "copy-retired-folder" {
+            params["recipient"] = Value::String(actor.clone());
+            params["copy"] = Value::String(request_id.clone());
         }
         let now = (self.clock)();
         // A repeated request returns its first plan without planning again.

@@ -17,7 +17,10 @@ impl Cow {
 }
 impl Drop for Cow {
     fn drop(&mut self) {
-        // Own just-created `ez-rescue-<nonce>` snapshot target routed through central guard.
+        // A returned folder owns its fixed mapping until after unmount.
+        if self.name.starts_with("ez-rescue-folder-") {
+            return;
+        }
         let _ =
             super::guard::verified_dm_remove_deferred(&self.name, "ez-rescue-", Some("snapshot"));
         let _ = command("losetup", &["-d", &self.device]);
@@ -54,6 +57,11 @@ pub(super) fn snapshot_as(path: &str, name: &str) -> Result<String> {
         }
         Ok(device)
     })();
+    if name.starts_with("ez-rescue-folder-")
+        && let Ok(device) = &result
+    {
+        command("losetup", &["-d", device])?;
+    }
     std::fs::remove_file(file).map_err(unavailable)?;
     result
 }
@@ -80,6 +88,15 @@ pub(super) fn try_out(paths: &[String], uuid: &str, more: &str) -> Result<()> {
     opened
 }
 pub(super) fn mount(paths: &[String], dir: &str, uuid: &str, more: &str) -> Result<()> {
+    mount_with_snapshot(paths, dir, uuid, more, None)
+}
+pub(super) fn mount_with_snapshot(
+    paths: &[String],
+    dir: &str,
+    uuid: &str,
+    more: &str,
+    fixed: Option<&str>,
+) -> Result<()> {
     require(
         command("stat", &["-f", "-c", "%T", "/run"])?.trim() == "tmpfs",
         "rescue requires volatile scratch",
@@ -97,7 +114,14 @@ pub(super) fn mount(paths: &[String], dir: &str, uuid: &str, more: &str) -> Resu
             "writable rescue origin",
         )?;
         command("btrfs", &["device", "scan", "--forget", path])?;
-        let cow = snapshot(path)?;
+        let cow = if let Some(name) = fixed {
+            Cow {
+                device: snapshot_as(path, name)?,
+                name: name.into(),
+            }
+        } else {
+            snapshot(path)?
+        };
         let dm = cow.path();
         devices.insert(canonicalize(&dm).map_err(unavailable)?);
         opts += &format!(",device={dm}");

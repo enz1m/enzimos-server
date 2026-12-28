@@ -1238,6 +1238,9 @@ impl Store {
     /// At service start an open epoch is not a clean boot, even if the
     /// watcher never got to record the incident. Verify before remounting.
     pub fn activate_at_start(&mut self, pool: &str) -> Result<()> {
+        if let Err(e) = super::returned::release_folder(&self.journal, pool) {
+            tracing::warn!(pool,%e,"interrupted recovery still mounted");
+        }
         self.journal.still()?;
         if let Err(e) = super::checksums::mark_sets(self, pool) {
             tracing::warn!(pool, %e, "saving doesn't get faster yet");
@@ -1248,6 +1251,9 @@ impl Store {
             super::topology::interrupted(&job);
         }
         let result = self.recover_writers(pool);
+        if let Err(e) = super::returned::finish_partial(self, pool) {
+            tracing::warn!(pool,%e,"interrupted folder copy still private");
+        }
         note_opened(&(pool.to_owned(), String::new()), &result);
         if result.is_err() {
             activation::isolate_pool(pool)?;

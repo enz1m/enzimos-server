@@ -580,11 +580,11 @@ impl Enrollment {
         )?;
         self.0.test(m, &self.1)?;
         self.0.ensure_token(m)?;
-        open(m, &self.0, &self.1)
+        open(m, &self.0, &self.1, false)
     }
 }
 
-fn open(m: &Member, g: &Generation, key: &LockedKey32) -> Result<()> {
+fn open(m: &Member, g: &Generation, key: &LockedKey32, readonly: bool) -> Result<()> {
     let c = container(m)?;
     let info = header(m)?;
     require(
@@ -592,21 +592,22 @@ fn open(m: &Member, g: &Generation, key: &LockedKey32) -> Result<()> {
         "recovery envelope does not match member",
     )?;
     if !Path::new(&c.path()).try_exists().map_err(unavailable)? {
-        b18::run_with_secret_bytes(
-            "cryptsetup",
-            &[
-                "open",
-                "--type",
-                "luks2",
-                "--key-slot",
-                g.slot(),
-                "--key-file",
-                "-",
-                &raw(m),
-                &c.name(),
-            ],
-            key.as_slice(),
-        )?;
+        let dev = raw(m);
+        let name = c.name();
+        let mut args = vec![
+            "open",
+            "--type",
+            "luks2",
+            "--key-slot",
+            g.slot(),
+            "--key-file",
+            "-",
+        ];
+        if readonly {
+            args.push("--readonly");
+        }
+        args.extend([dev.as_str(), name.as_str()]);
+        b18::run_with_secret_bytes("cryptsetup", &args, key.as_slice())?;
     }
     verify_mapper(m)
 }
@@ -802,6 +803,41 @@ pub(super) fn open_members(j: &Journal, pool: &str, members: &[Member]) -> Resul
     open_verified(pool, members, keys.current())
 }
 
+pub(super) fn retired_key(j: &Journal, pool: &str, m: &Member) -> Result<Option<&'static str>> {
+    if m.luks.is_none() {
+        return Ok(None);
+    }
+    let keys = Keys::load(j, pool)?;
+    let g = keys.current();
+    let generations = carried(pool, m)?;
+    if !generations.iter().any(|old| old.envelope == g.envelope) {
+        require(
+            generations
+                .first()
+                .is_some_and(|old| old.number() < g.number()),
+            "The disk's recovery key could not be identified.",
+        )?;
+        return Ok(Some("old"));
+    }
+    b18::check_secret_environment()?;
+    Ok(credential(pool, g).err().map(|_| "locked"))
+}
+
+pub(super) fn open_retired(j: &Journal, pool: &str, m: &Member) -> Result<()> {
+    let Some(c) = &m.luks else { return Ok(()) };
+    b18::check_secret_environment()?;
+    let keys = Keys::load(j, pool)?;
+    let g = keys.current();
+    let key = credential(pool, g)?;
+    // Hot-unplug can leave this UUID mapped to the previous partition device.
+    close_cancelled(m)?;
+    open(m, g, &key, true)?;
+    require(
+        command("blockdev", &["--getro", &c.path()])?.trim() == "1",
+        "The disk could not be opened read-only.",
+    )
+}
+
 fn open_verified(pool: &str, members: &[Member], generation: &Generation) -> Result<()> {
     let mut opened = Vec::new();
     let result = (|| {
@@ -823,6 +859,7 @@ fn open_verified(pool: &str, members: &[Member], generation: &Generation) -> Res
                 m,
                 generation,
                 key.as_ref().ok_or_else(|| invalid("locked"))?,
+                false,
             )?;
             opened.push(m);
         }

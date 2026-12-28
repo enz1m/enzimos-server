@@ -5,7 +5,7 @@
   import type { SmartArea } from "../../lib/api/generated/SmartArea";
   import type { StorageDisk } from "../../lib/api/generated/StorageDisk";
   import { describeOperationError, sentence } from "../../lib/errors";
-  import { Badge, Button, Dialog, Meter, ProblemBox, Question, Row, Icon, Sparkline, TextField } from "../../lib/ui";
+  import { Badge, Button, Dialog, Meter, ProblemBox, Question, Row, Icon, Select, Sparkline, TextField } from "../../lib/ui";
   import { bytes } from "../../lib/format";
   import { dateLocale, t } from "../../lib/i18n";
   import SmartFolder from "./SmartFolder.svelte";
@@ -78,6 +78,8 @@
   } from "../../lib/storage/smart";
   let {
     pool,
+    pools,
+    recipient,
     openingShares = false,
     storageDisks = [],
     hostBudget = null,
@@ -90,6 +92,8 @@
     previewRebuildPopup = false,
   }: {
     pool: Pool;
+    pools: Pool[];
+    recipient: string;
     openingShares?: boolean;
     storageDisks?: StorageDisk[];
     hostBudget?: HostBudgetSummary | null;
@@ -144,19 +148,23 @@
   const live = $derived(pool.decision?.review?.requiresOffline === false);
   const readable = $derived(folders.filter((f) => i?.areas.find((a) => a.id === f.area)?.readable || i?.fastMirrorStatus?.some(m => m.fsUuid === f.area && m.mounted) || i?.paritySetStatus?.some((s) => s.mounted && s.folders?.includes(f.name))).map((f) => f.name));
   const cacheDisks = $derived(new Set(i?.cacheAttachments?.flatMap((a) => a.cacheMembers)));
+  const returnedFolders = $derived(new Set(i?.bindings
+    .filter((a) => folders.some((f) => f.area === a.fs_uuid && f.recovery?.connected))
+    .flatMap((a) => a.legs)));
   const missing = $derived(i?.retired.filter((m) => holdsFiles(i, m.records_guid)) ?? []);
   const lostSaves = (m: { records_guid: string }) => [pool.leaveDisk?.member, pool.leaving?.member].includes(m.records_guid);
   const memberDisks = $derived<DiskEntry[]>(
     i
       ? [...i.members, ...missing.filter((m) => !i.members.includes(m))].map((m) => {
-          const gone = missing.includes(m) || lostDuringGrowth.includes(m.records_guid);
+          const back = returnedFolders.has(m.records_guid);
+          const gone = (missing.includes(m) && !back) || lostDuringGrowth.includes(m.records_guid);
           // Left out, erased and added back: the disk itself is the new member, this is only its old record.
           const again = missing.includes(m) && i.members.some((o) => o !== m && (o.disk.id === m.disk.id || o.disk.byId === m.disk.byId));
           const phys = again || lostDuringGrowth.includes(m.records_guid) ? null : memberStorageDisk(m.disk.id, m.disk.byId);
           const flash = cacheDisks.has(m.records_guid) || !!i.fastMirrors?.some((fm) => fm.ssdSide?.includes(m.records_guid));
           const found = gone ? "missing" : standingOf(phys?.disk, phys?.silent);
           const unsaved = !gone && lostSaves(m);
-          const standing = unsaved && ["good", "unknown"].includes(found) ? "attention" : found;
+          const standing = (unsaved || back) && ["good", "unknown"].includes(found) ? "attention" : found;
           return {
             key: m.records_guid,
             diskId: phys?.disk.id,
@@ -165,11 +173,11 @@
             tag: formatDiskSlot(phys?.disk, t) || (standing === "good" ? driveTag(m.disk, i.members.map((other) => other.disk), t) : m.disk.serial),
             sizeBytes: m.disk.sizeBytes,
             look: phys?.disk ?? { rotational: !flash, transport: "" },
-            notes: again ? [t("smart-disk-added-back")] : gone && phys ? [t("ui-smart-pool-retired-data-may-remain")] : [...(unsaved ? [t("smart-disk-lost-saves")] : []), ...(phys?.disk.healthNotes ?? [])],
+            notes: back ? [t("smart-return-retired")] : again ? [t("smart-disk-added-back")] : gone && phys ? [t("ui-smart-pool-retired-data-may-remain")] : [...(unsaved ? [t("smart-disk-lost-saves")] : []), ...(phys?.disk.healthNotes ?? [])],
             temperatureCelsius: gone ? undefined : phys?.disk.temperatureCelsius,
             powerOnHours: phys?.disk.powerOnHours,
             asleep: phys?.disk.asleep,
-            role: cacheDisks.has(m.records_guid) ? t("pool-role-cache") : flash ? t("disk-role-fast") : holdsFiles(i, m.records_guid) ? t("disk-role-data") : t("role-empty"),
+            role: back ? t("smart-retired") : cacheDisks.has(m.records_guid) ? t("pool-role-cache") : flash ? t("disk-role-fast") : holdsFiles(i, m.records_guid) ? t("disk-role-data") : t("role-empty"),
           };
         })
       : [],
@@ -290,6 +298,7 @@
       review(planned, { operation, params }, pool, storageDisks);
     }
     const opId = planned.id;
+    if (params.action === "copy-retired-folder") copyId = opId;
     onProgress?.(t("ui-smart-pool-queued"));
     let op = await runPlanned(planned, { password, until: () => true });
     const deadline = Date.now() + limit;
@@ -1073,6 +1082,48 @@
       layoutSubmitting = false;
     }
   }
+  const destinations = $derived(pools.flatMap((p) => {
+    const inv = p.inventory;
+    if (!inv) return [];
+    return inv.folders
+      .filter((f) => !f.retainedUntil && f.editors?.includes(recipient) && !f.full && !f.changingAccess && !inv.degradedHomes?.includes(f.area))
+      .map((f) => ({
+        id: f.id, pool: p.pool, name: inv.name + " / " + f.name,
+        free: inv.spaceByArea?.[f.area]?.freeBytes ?? 0,
+      }));
+  }).sort((a, b) => Number(b.pool === pool.pool) - Number(a.pool === pool.pool) || b.free - a.free));
+  let destination = $state("");
+  const chosen = $derived(destinations.find((f) => f.id === destination) ?? destinations[0]);
+  let copyingFolder = $state("");
+  let copyId = $state("");
+  async function copyFromDisk(id: string) {
+    if (!enabled || copyingFolder || !destinations.length) return;
+    copyingFolder = id;
+    const target = chosen;
+    message = "";
+    try {
+      const result = await runReviewedOp(
+        "smart-pool-job-control",
+        { pool: pool.pool, action: "copy-retired-folder", folder: id, destination: target.id, destinationPool: target.pool },
+        (status) => (poolNotice = status),
+        24 * 3_600_000,
+      );
+      poolNotice = t("smart-return-done", { target: String(result?.folder) });
+    } catch (e) {
+      trouble(e);
+    } finally {
+      copyingFolder = copyId = "";
+      if (folder?.id === id) message = poolProblem || poolNotice;
+    }
+  }
+  async function cancelFolderCopy(copy: string) {
+    try {
+      await follow("smart-pool-job-control", { pool: pool.pool, action: "cancel-folder-copy", copy }, undefined, 60_000, undefined);
+    } catch (e) {
+      message = sentence(e);
+    }
+  }
+
   let newerMirror = $state<FastMirrorStatus>();
   let newerOpen = $state(false);
   async function handleNewerFiles(fm: FastMirrorStatus, action: "copy-newer-files" | "release-newer-files") {
@@ -1911,7 +1962,7 @@
         {#each [...i.members, ...i.retired] as m (m.records_guid)}
           {@const phys = lostDuringGrowth.includes(m.records_guid) ? null : memberStorageDisk(m.disk.id, m.disk.byId)}
           {@const roleText = lostDuringGrowth.includes(m.records_guid) ? t("import-missing") : i.retired.includes(m)
-            ? missing.includes(m)
+            ? missing.includes(m) && !returnedFolders.has(m.records_guid)
               ? t("ui-smart-pool-missing-2")
               : t("ui-smart-pool-retired-data-may-remain")
             : i.bindings
@@ -1929,7 +1980,7 @@
               {#if lostDuringGrowth.includes(m.records_guid)}
                 <Badge tone="warning">{t("import-missing")}</Badge>
               {:else if i.retired.includes(m)}
-                <Badge tone="warning">{t(missing.includes(m) ? "import-missing" : "smart-retired")}</Badge>
+                <Badge tone="warning">{t(missing.includes(m) && !returnedFolders.has(m.records_guid) ? "import-missing" : "smart-retired")}</Badge>
               {:else if lostSaves(m)}
                 <Badge tone="warning">{t("smart-disk-lost-saves")}</Badge>
               {:else if phys}
@@ -2429,7 +2480,7 @@
         </div>
       {/if}
     {/each}
-    {#if blocked && !lostOnly}<p class="notice">{t("ui-smart-pool-changes-are-blocked-for")} {name}. {r.reason}</p>{/if}
+    {#if blocked && !lostOnly && !(panel === "folder" && folder?.recovery)}<p class="notice">{t("ui-smart-pool-changes-are-blocked-for")} {name}. {r.reason}</p>{/if}
 {/snippet}
 {#if open && panel === "newFolder" && i}
   {#key panelSession}
@@ -2569,6 +2620,32 @@
       {#if !folder.editors?.length && folder.editingHold}
         <p>{holdMessage(folder, i, t)}</p>
       {/if}
+      {#if folder.recovery?.key === "locked"}
+        <Button variant="primary" size="md" disabled={!enabled} onclick={() => { open = false; unlockOpen = true; }}>{t("pool-unlock")}</Button>
+      {:else if folder.recovery?.connected && !folder.recovery.key}
+        {#if folder.recovery.copy || copyingFolder === folder.id}
+          {@const copy = folder.recovery.copy || copyId}
+          <p role="status">{t("step-copying-folder")}</p>
+          {#if copy}<Button size="md" onclick={() => void cancelFolderCopy(copy)}>{t("smart-return-cancel")}</Button>{/if}
+        {:else if destinations.length}
+          <div class="copy-destination">
+            <span>{t("smart-return-to")}</span>
+            <Select
+              label={t("smart-return-to")}
+              value={chosen.id}
+              options={destinations.map((dest) => ({
+                value: dest.id,
+                label: dest.name + " · " + t("smart-return-free", { space: bytes(dest.free) }),
+              }))}
+              onchange={(id) => (destination = id)}
+            />
+          </div>
+          <p>{t("smart-return-private")}</p>
+          <Button variant="primary" size="md" disabled={!enabled || !!copyingFolder} onclick={() => folder && void copyFromDisk(folder.id)}>{t("smart-return-copy")}</Button>
+        {:else}
+          <p>{t("smart-return-empty")}</p>
+        {/if}
+      {/if}
       {#if folder.full && !folder.retainedUntil}
         <p>{t("error-folder-full")}</p>
       {/if}
@@ -2609,7 +2686,7 @@
           title={m.disk.model + " · " + bytes(m.disk.sizeBytes)}
           subtitle={m.disk.serial + " · " + m.disk.id}
           detail={i.retired.includes(m)
-            ? missing.includes(m)
+            ? missing.includes(m) && !returnedFolders.has(m.records_guid)
               ? t("ui-smart-pool-missing-2")
               : t("ui-smart-pool-retired-data-may-remain")
             : i.bindings
@@ -2931,6 +3008,8 @@
     font-size: var(--enz-text-footnote);
   }
   .intent-progress strong { display: block; }
+  .copy-destination { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-3); flex-wrap: wrap; }
+  .copy-destination :global(.select), .copy-destination :global(select) { max-width: 100%; min-width: 0; }
   .stack, fieldset { display: flex; flex-direction: column; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
   .confirm-fields { display: flex; flex-direction: column; gap: var(--enz-space-6); }
   .stack p { margin: 0; color: var(--enz-text-muted); line-height: 1.55; }

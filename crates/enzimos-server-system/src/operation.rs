@@ -139,6 +139,11 @@ impl Record {
     /// disk leaves it. That can take long too and keeps only this pool busy.
     pub(crate) fn is_preparing_disks(&self) -> bool {
         let pool = self.plan["params"]["pool"].as_str();
+        if self.operation == "smart-pool-job-control"
+            && self.plan["params"]["action"] == "copy-retired-folder"
+        {
+            return pool.is_some_and(crate::storage::smart_pools::copying_folder);
+        }
         if self.operation == "smart-pool-disk-replace" {
             return pool.is_some_and(crate::storage::smart_pools::refilling);
         }

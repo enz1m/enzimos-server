@@ -87,6 +87,14 @@ const asksForCopy = (i: Inventory | null | undefined, area: string) =>
   Boolean(i?.fastMirrorStatus?.some((m) => m.fsUuid === area && !m.mounted && m.nextAction === "choose-copy" && m.keepSides?.length));
 
 export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: Text): string | null => {
+  if (folder.recovery) {
+    if (folder.recovery.key) return t(folder.recovery.key === "old" ? "smart-return-old-key" : "smart-return-locked");
+    if (!folder.recovery.connected && folder.recovery.encrypted) return t("smart-return-check", { disk: folder.recovery.disk });
+    return folder.recovery.connected
+      ? t("smart-return-connected")
+      : t("smart-return-reconnect", { disk: folder.recovery.disk });
+  }
+  if (folder.retired) return t("smart-return-closed");
   const readable = !i || folderLayout(i, folder.area).readable;
   const copy = i && readable ? [t("smart-hold-copy")] : [];
   if (!readable && asksForCopy(i, folder.area)) return t("smart-closed-title", { folders: folder.name });
@@ -129,6 +137,8 @@ export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: 
   }
 };
 export type Folder = {
+  retired?: boolean;
+  recovery?: { disk: string; connected: boolean; encrypted?: boolean; key?: "old" | "locked"; copy?: string | null } | null;
   changingAccess?: boolean;
   name: string;
   share?: string | null;
@@ -259,6 +269,7 @@ export type CacheRuntimeStatus = {
   nextAction?: string | null;
 };
 type Inventory = {
+  spaceByArea?: Record<string, { freeBytes: number }>;
   name: string;
   health: string;
   members: Member[];

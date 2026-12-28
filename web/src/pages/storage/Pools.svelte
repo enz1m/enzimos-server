@@ -80,6 +80,7 @@
 
   let {
     storage: initialStorage,
+    recipient,
     loadAccounts = api.accounts,
     accounts,
     loadStorage,
@@ -93,6 +94,7 @@
     openDisk,
   }: {
     storage: StorageOverview;
+    recipient: string;
     accounts: Account[];
     loadAccounts?: typeof api.accounts;
     loadStorage: typeof api.storage;
@@ -1458,6 +1460,8 @@
       {#key selectedSmart.pool}
         <SmartPool
           pool={selectedSmart}
+          {recipient}
+          pools={smart?.pools ?? []}
           openingShares={networkFoldersOpening(selectedSmart, shareAccounts)}
           storageDisks={storage.disks}
           hostBudget={smart?.hostBudget ?? null}
