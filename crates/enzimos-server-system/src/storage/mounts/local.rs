@@ -155,7 +155,7 @@ fn options(kind: &str, rw: bool) -> Result<String> {
     })
 }
 
-pub(super) fn attach(state: &StateFiles, p: &mut Profile) -> Result<()> {
+pub(super) fn attach(state: &StateFiles, p: &mut Profile, returning: bool) -> Result<()> {
     let durable = state.durable_checked().map_err(|e| e.1)?;
     let selected = identities()?;
     let disks = inventory::gather(&durable).map_err(|e| e.1)?;
@@ -164,6 +164,12 @@ pub(super) fn attach(state: &StateFiles, p: &mut Profile) -> Result<()> {
         .find(|d| d.disk.id == p.disk)
         .ok_or("Disk is no longer attached")?;
     let kind = select(d)?;
+    if returning {
+        p.identity = selected
+            .get(&p.disk)
+            .ok_or("Disk is no longer attached")?
+            .clone();
+    }
     if selected.get(&p.disk) != Some(&p.identity) {
         return Err("Disk identity changed. Refresh the disk list.".into());
     }
@@ -176,6 +182,14 @@ pub(super) fn attach(state: &StateFiles, p: &mut Profile) -> Result<()> {
         return Err("Disk identity changed".into());
     };
     let v = volume(disk, kind, p.write)?;
+    if returning
+        && (p.by_id != d.by_id
+            || p.filesystem != kind
+            || p.uuid != v.uuid
+            || p.part_uuid != v.raw["partuuid"].as_str().unwrap_or_default())
+    {
+        return Err("The backup disk changed. Check the disk under Disks.".into());
+    }
     p.by_id = d.by_id.clone();
     p.uuid = v.uuid.clone();
     p.part_uuid = v.raw["partuuid"].as_str().unwrap_or_default().into();

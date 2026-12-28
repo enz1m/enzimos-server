@@ -104,6 +104,7 @@ struct Request {
     id: String,
     plan: Plan,
     known: Vec<String>,
+    endpoints: Vec<String>,
     /// What things are called that can't be read now.
     #[serde(skip)]
     names: HashMap<String, String>,
@@ -378,7 +379,7 @@ impl Job {
         let result = self.result.lock().unwrap();
         let mut status = json!({"id":self.id,"action":self.action,"bytes":self.bytes.load(Relaxed),"total":self.total.load(Relaxed),"missing":self.missing.load(Relaxed),
             "bytesAdded":*self.added.lock().unwrap(),"repositoryBytes":*self.repository_bytes.lock().unwrap(),"phase":*self.phase.lock().unwrap(),"stopped":*self.stopped.lock().unwrap(),"done":result.is_some(),
-            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS))),"damaged":matches!(&*result,Some(Err(DAMAGED))),"away":matches!(&*result,Some(Err(NO_DISK|NO_POOL|NOT_HERE|bring_smart::BUSY|UNREACHABLE|LOCKED|IN_USE|crate::apps::back::NO_DOCKER))),"gaveWay":matches!(&*result,Some(Err(GAVE_WAY))),"occupied":matches!(&*result,Some(Err(OCCUPIED)))});
+            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS))),"damaged":matches!(&*result,Some(Err(DAMAGED))),"diskAway":matches!(&*result,Some(Err(NO_DISK))),"away":matches!(&*result,Some(Err(NO_DISK|NO_POOL|NOT_HERE|bring_smart::BUSY|UNREACHABLE|LOCKED|IN_USE|crate::apps::back::NO_DOCKER))),"gaveWay":matches!(&*result,Some(Err(GAVE_WAY))),"occupied":matches!(&*result,Some(Err(OCCUPIED)))});
         if let Some(tok) = self.refreshed_token.lock().unwrap().as_ref() {
             status["refreshedToken"] = json!(tok);
         }
@@ -402,6 +403,20 @@ impl Job {
 }
 pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
     let mut req: Request = serde_json::from_str(raw).map_err(|_| INVALID)?;
+    if req.action == "reconnect" {
+        let names = req
+            .endpoints
+            .iter()
+            .filter_map(|path| {
+                let (external, rest) = local_root(path)?;
+                external.then_some(rest.split_once('/')?.0)
+            })
+            .collect();
+        return Ok(json!(storage::mounts::reconnect_backups(
+            &apps.storage,
+            names
+        )));
+    }
     if req.action == "sources" {
         let sizes = sizes();
         let size = |s: &Source| {

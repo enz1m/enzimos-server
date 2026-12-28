@@ -304,12 +304,13 @@ impl Profile {
         seal(&path, false);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o000))?;
         seal(&path, true);
+        let returning = self.local() && !self.boot.is_empty();
         self.boot = boot();
         if self.boot.is_empty() {
             return Err("Boot identity unavailable".into());
         }
         if self.local() {
-            local::attach(state, self)?;
+            local::attach(state, self, returning)?;
         } else if self.kind == "smb" {
             // Pass credentials directly to the kernel, never via argv, a
             // shell, a helper environment or a diagnostic command.
@@ -792,6 +793,60 @@ fn silent_servers(state: &StateFiles) -> HashSet<(String, String)> {
         asked.into_iter().filter_map(|a| a.join().ok()?).collect()
     })
 }
+pub(crate) fn reconnect_backups(state: &StateFiles, names: HashSet<&str>) -> bool {
+    let Ok(_guard) = crate::apps::backup::CHANGE.try_lock() else {
+        return false;
+    };
+    let Ok(mut list) = load(state) else {
+        return false;
+    };
+    let boot = boot();
+    if boot.is_empty() {
+        return false;
+    }
+    let mut attached = Vec::new();
+    let mut done = true;
+    let mut changed = false;
+    list.retain_mut(|p| {
+        if !p.local() || p.boot == boot || p.shared() {
+            return true;
+        }
+        if p.boot.is_empty()
+            || p.mount_id.is_empty()
+            || !p.write
+            || p.withdrawn
+            || !names.contains(p.name.as_str())
+        {
+            changed = true;
+            return false;
+        }
+        if !p.retry_due(now()) {
+            done = false;
+            return true;
+        }
+        changed = true;
+        let mut next = p.clone();
+        match next.attach(state) {
+            Ok(()) => {
+                attached.push(next.clone());
+                *p = next;
+            }
+            Err(e) => {
+                p.failed(e.as_ref(), now());
+                done = false;
+            }
+        }
+        true
+    });
+    if changed && save(state, &list).is_err() {
+        for p in attached.into_iter().filter(Profile::owns) {
+            let _ = umount(p.path().as_str());
+        }
+        return false;
+    }
+    done
+}
+
 pub fn reconnect(state: &StateFiles) {
     // Other storage and backup jobs wait for the lock below.
     let mut silent = silent_servers(state);
@@ -801,7 +856,7 @@ pub fn reconnect(state: &StateFiles) {
     let Ok(mut list) = load(state) else { return };
     let before = list.len();
     let boot = boot();
-    let gone = |p: &Profile| p.local() && p.boot != boot;
+    let gone = |p: &Profile| p.local() && p.boot != boot && (p.shared() || !p.write || p.withdrawn);
     let mut refresh = list.iter().any(|p| gone(p) && p.shared());
     list.retain(|p| !gone(p));
     let mut changed = list.len() != before;
@@ -810,6 +865,9 @@ pub fn reconnect(state: &StateFiles) {
             continue;
         }
         if p.local() {
+            if p.boot != boot {
+                continue;
+            }
             if !local::present(p) || !p.owns() {
                 p.withdrawn = true;
                 p.error = "Device disconnected. Eject the old mount before reconnecting.".into();

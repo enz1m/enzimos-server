@@ -682,6 +682,7 @@ impl Service {
         } else {
             None
         };
+        let disk_away = job["action"] == "backup" && job["diskAway"] == true;
         let is_cancelled = job["error"] == "Cancelled";
         let mut bad = false;
         let still = job["action"] == "try" && !job["error"].is_null() && t.damaged();
@@ -812,6 +813,9 @@ impl Service {
             }
             None if still => {}
             None if is_part => {}
+            None if disk_away => {
+                warn(state, &key, &format!("Nothing was saved to {name}. Check the backup disk under Disks and reconnect it for writing.")).await?;
+            }
             None if !is_cancelled && !is_refused => {
                 warn(
                     state,
@@ -982,7 +986,18 @@ pub fn start(state: &mut AppState, dir: PathBuf) {
         while state.system.started().await.is_none() {
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
+        let mut reconnected = false;
         loop {
+            if !reconnected && let Ok(record) = svc.load(&state.sealer) {
+                let endpoints: Vec<_> = std::iter::once(&record)
+                    .chain(&record.extra)
+                    .filter_map(|d| d.plan.as_ref())
+                    .filter(|p| p.kind == "local")
+                    .map(|p| &p.endpoint)
+                    .collect();
+                let call = cloud_call(json!({"action":"reconnect","endpoints":endpoints}));
+                reconnected = state.system.call(call).await.is_ok_and(|v| v == true);
+            }
             let seconds = match svc.tick(&state).await {
                 Ok(active) => {
                     if warned {
