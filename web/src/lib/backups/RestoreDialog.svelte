@@ -6,6 +6,7 @@
   import { describe } from "../errors";
   import { bytes } from "../format";
   import { currentLocale, t } from "../i18n";
+  import { homeLabel, type Home } from "../storage/WorkloadHomes.svelte";
   import { targetOptions } from "./targets";
   import { restoreChoices, type Source } from "../settings/cloudRestore";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
@@ -406,6 +407,15 @@
 
   let appPointId = $state("");
   let appTargetPool = $state("");
+  let homes = $state<Home[]>([]);
+  $effect(() => {
+    if (!open || tab !== "apps") return;
+    let active = true;
+    api.appBackup<Home[]>("smart-homes").then((result) => {
+      if (active) homes = result;
+    }).catch(() => { if (active) homes = []; });
+    return () => { active = false; };
+  });
   let foreignTarget = $state("");
   let foreignKey = $state("");
   let foreignPoints = $state<AppBackupPoint[] | null>(null);
@@ -979,7 +989,7 @@
           <SelectField
             label={t("backups-restore-pool")}
             bind:value={appTargetPool}
-            options={(appInventory?.pools ?? []).map((p) => ({ value: p, label: p }))}
+            options={(appInventory?.pools ?? []).map((p) => ({ value: p, label: homeLabel(homes, p) }))}
           />
         </div>
       {/if}
@@ -994,7 +1004,7 @@
             <SelectField
               label={t("backups-vault-target")}
               bind:value={foreignTarget}
-              options={targetOptions(appInventory)}
+              options={targetOptions(appInventory, (target) => homeLabel(homes, target))}
             />
           {/if}
           <TextField
