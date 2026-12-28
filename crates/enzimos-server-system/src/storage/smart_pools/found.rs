@@ -97,10 +97,10 @@ impl Problem {
             Self::Behind => "A disk of this pool was not up to date with the others",
             Self::Unusable => "A disk of this pool can't be used the way it is connected now",
             Self::Degraded => {
-                "This pool still needs the repair of a lost disk. Finish it on the server it came from before importing it here."
+                "No folder can open with the disks that are left. Keep all disks safe."
             }
             Self::Unfinished => {
-                "A change to this pool was not finished. Finish it on the server it came from before importing it here."
+                "A change to this pool was interrupted. Finish it on the old server if you can. If that server no longer works and you were replacing a disk, turn this server off, disconnect the replacement disk and look again. Keep the disk safe."
             }
         })
     }
@@ -169,12 +169,24 @@ pub(super) fn choose(disks: &[Seen]) -> Option<Choice> {
         .filter(|i| !used.contains(i))
         .collect::<Vec<_>>();
     let newest_snapshot = snapshot(&layout);
+    let mut identities = BTreeSet::new();
     for d in left.iter().map(|i| &disks[*i]) {
+        if !identities.insert(&d.records_guid) {
+            problems.insert(Problem::Copies);
+        }
         let Some(old) = d.newest() else { continue };
         let r = &old.header.revision;
-        // Within one server the records form a single chain, so a removed disk
-        // is older. Another server may have gone on with that disk.
+        // Retirement is permanent for a records GUID. A disk that retired a
+        // current member cannot be an ancestor, even with fewer decisions.
         if !layout.retired.contains(&old.header.disk)
+            || old.layout.as_ref().is_none_or(|prior| {
+                layout.members.iter().any(|m| {
+                    prior
+                        .retired
+                        .iter()
+                        .any(|d| d.records_guid == m.records_guid)
+                })
+            })
             || r.generation >= revision.generation
             || r.installation != revision.installation
                 && old.layout.as_ref().and_then(snapshot) > newest_snapshot
@@ -182,9 +194,11 @@ pub(super) fn choose(disks: &[Seen]) -> Option<Choice> {
             problems.insert(Problem::Conflict);
         }
     }
+    let missing = problems.remove(&Problem::Missing);
+    let incomplete = missing || layout.released().len() != layout.retired.len();
     // A surviving member may have only the current slot, or a preparation
     // may have overwritten the previous one. Reject a visible broken link.
-    if problems.contains(&Problem::Missing) {
+    if incomplete {
         for d in disks.iter().filter(|d| d.holds(&revision)) {
             for slot in &d.slots {
                 let r = &slot.header.revision;
@@ -209,7 +223,7 @@ pub(super) fn choose(disks: &[Seen]) -> Option<Choice> {
             && r.parent.as_ref() == Some(&revision.digest);
         if prepared {
             changing = true;
-            if problems.contains(&Problem::Missing)
+            if incomplete
                 && (child.replace(r).is_some_and(|prior| prior != r)
                     // Prepare writes the body before its header. A retry can
                     // find the previous server's undecided child header over
@@ -228,21 +242,19 @@ pub(super) fn choose(disks: &[Seen]) -> Option<Choice> {
             problems.insert(Problem::Conflict);
         }
     }
-    if layout.released().len() != layout.retired.len() {
-        problems.insert(Problem::Degraded);
-    }
     let mut problem = problems.first().copied();
-    if problem == Some(Problem::Missing) {
-        problem = problems.iter().copied().find(|p| *p != Problem::Missing);
-        if problem.is_none() {
-            let present = members
-                .iter()
-                .filter(|(_, state)| *state == "ready")
-                .map(|(m, _)| m.clone())
-                .collect::<Vec<_>>();
-            if project(&layout, &present).is_err() {
-                problem = Some(Problem::Missing);
-            }
+    if problem.is_none() && incomplete {
+        let present = members
+            .iter()
+            .filter(|(_, state)| *state == "ready")
+            .map(|(m, _)| m.clone())
+            .collect::<Vec<_>>();
+        if project(&layout, &present).is_err() {
+            problem = Some(if missing {
+                Problem::Missing
+            } else {
+                Problem::Degraded
+            });
         }
     }
     Some(Choice {
@@ -273,9 +285,9 @@ pub(super) fn project(original: &Layout, present: &[Member]) -> Result<Layout> {
         !present.is_empty() && next.members == present,
         "invalid import members",
     )?;
-    if next.members != original.members {
+    if next.members != original.members || next.released().len() != next.retired.len() {
         require(
-            original.released().len() == original.retired.len() && !folders(&next).0.is_empty(),
+            !folders(&next).0.is_empty(),
             "No folder can open without these disks",
         )?;
     }
@@ -304,6 +316,13 @@ pub(super) fn disconnected(m: &Member) -> bool {
 }
 
 impl Choice {
+    fn lost(&self) -> impl Iterator<Item = &Member> {
+        self.layout.retired.iter().filter(|m| {
+            !self.members.iter().any(|(active, _)| active == *m)
+                && super::topology::member_in_use(&self.layout, &m.records_guid)
+        })
+    }
+
     fn select(&mut self) -> Result<()> {
         if let Some(p) = self.problem {
             return Err(p.refusal());
@@ -330,7 +349,9 @@ impl Choice {
             .members
             .iter()
             .filter(|(_, state)| *state == "missing")
-            .map(|(m, _)| &m.records_guid)
+            .map(|(m, _)| m)
+            .chain(self.lost())
+            .map(|m| &m.records_guid)
             .collect();
         if missing.is_empty() && !self.changing {
             return Value::Null;
@@ -617,7 +638,7 @@ fn unlocked(s: &Store, pool: &str, layout: &Layout) -> bool {
     crypto::ready(&s.journal, pool, &layout.members)
 }
 
-/// Looks for one pool again and refuses anything but a complete, settled one.
+/// Recheck the surviving members before unlock or import.
 pub(super) fn complete(s: &Store, pool: &str) -> Result<Choice> {
     require(unknown(s, pool)?, "pool already local")?;
     let mut disks = scan()?;
@@ -701,6 +722,11 @@ fn describe(s: &Store, pool: &str, disks: &[Seen]) -> Result<Option<Value>> {
             })
         })
         .collect::<Vec<_>>();
+    let absent = c.lost().filter(|m| {
+        !c.left
+            .iter()
+            .any(|i| disks[*i].records_guid == m.records_guid)
+    });
     let show = |m: &Member, state: &str| json!({"model": m.disk.model, "serial": m.disk.serial, "sizeBytes": m.disk.size_bytes, "state": state});
     let mut folders = c
         .layout
@@ -742,7 +768,7 @@ fn describe(s: &Store, pool: &str, disks: &[Seen]) -> Result<Option<Value>> {
         "encrypted": encrypted,
         "locked": !open,
         "problem": problem.map(Problem::code),
-        "disks": c.members.iter().map(|(m, state)| show(m, state)).collect::<Vec<_>>(),
+        "disks": c.members.iter().map(|(m, state)| show(m, state)).chain(absent.map(|m| show(m, "retired"))).collect::<Vec<_>>(),
         "left": c.left.iter().map(|i| disks[*i].shown()).collect::<Vec<_>>(),
         "states": if matches!(problem, Some(Problem::Conflict | Problem::Behind)) && states.len() > 1 { states } else { vec![] },
         "folders": folders,
@@ -846,12 +872,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn retry_after_overwriting_part_of_the_alternate_body() {
-        use super::super::{records::Folder, store::Decision, tests::setup};
-        use enzimos_server_protocol::SmartOperation::SmartPoolImport;
-        use std::os::unix::fs::FileExt;
-        let (_dir, _store, _, mut l, devices, files) = setup();
+    fn add_folder(l: &mut Layout) {
+        use super::super::records::Folder;
         l.folders.push(Folder {
             previous_versions: None,
             snapshots: vec![],
@@ -864,6 +886,56 @@ mod tests {
             retained_until: None,
             retained_from: None,
         });
+    }
+
+    #[test]
+    fn import_reviews_a_previously_lost_disk_and_a_missing_spare() {
+        let (_, _, _, mut l, _, _) = super::super::tests::setup();
+        let lost = l.members.pop().unwrap();
+        l.retired.push(lost.clone());
+        let choose_one = |l: &Layout| choose(&[disk(1, &[(&revision(l, None), l, true)])]).unwrap();
+        assert_eq!(choose_one(&l).problem, Some(Problem::Degraded));
+        add_folder(&mut l);
+        let mut c = choose_one(&l);
+        c.select().unwrap();
+        assert_eq!(c.review()["missing"], json!([lost.records_guid]));
+        assert_eq!(c.review()["open"], json!(["docs"]));
+
+        let original = layout(&[1, 2], &[]);
+        let base = revision(&original, None);
+        let head = revision(&l, Some(&base));
+        let current = || disk(1, &[(&head, &l, true)]);
+        let old = || disk(2, &[(&base, &original, true)]);
+        let left = choose(&[current(), old()]).unwrap();
+        assert_eq!((left.problem, left.left), (None, vec![1]));
+        let mut copies = choose(&[current(), old(), old()]).unwrap();
+        assert_eq!(copies.problem, Some(Problem::Copies));
+        assert!(copies.select().is_err());
+
+        let apart = layout(&[2], &[1]);
+        let mut other = revision(&apart, None);
+        other.installation = "d".repeat(32);
+        let split = choose(&[current(), disk(2, &[(&other, &apart, true)])]).unwrap();
+        assert_eq!(split.problem, Some(Problem::Conflict));
+
+        let spare = member(3);
+        l.members.push(spare.clone());
+        let mut c = choose_one(&l);
+        c.select().unwrap();
+        assert_eq!(
+            c.review()["missing"],
+            json!([spare.records_guid, lost.records_guid])
+        );
+        assert_eq!(c.layout.released(), [spare.records_guid]);
+    }
+
+    #[test]
+    fn retry_after_overwriting_part_of_the_alternate_body() {
+        use super::super::{store::Decision, tests::setup};
+        use enzimos_server_protocol::SmartOperation::SmartPoolImport;
+        use std::os::unix::fs::FileExt;
+        let (_dir, _store, _, mut l, devices, files) = setup();
+        add_folder(&mut l);
         let body = encode(&l).unwrap();
         let mut first = revision(&l, None);
         first.digest = digest(&body);

@@ -1,4 +1,4 @@
-//! Adoption requires every disk of the pool and one state they all hold.
+//! Adoption requires one state held by all surviving members.
 //! The foreign head remains as the parent of the first local decision.
 //! Foreign account grants never become local grants.
 use super::linux::{DEVICES, command, lvm_on, pv};
@@ -73,8 +73,12 @@ pub(super) fn review(s: &Store, state: &StateFiles, p: &Value) -> Result<Value> 
     let origin = Decision {
         revision: base.clone(),
         required,
-        retired: retired.clone(),
-        released: retired.iter().map(|m| m.records_guid.clone()).collect(),
+        released: layout
+            .released()
+            .into_iter()
+            .filter(|id| retired.iter().any(|m| m.records_guid == *id))
+            .collect(),
+        retired,
     };
     let h = if s.enrolled_pools()?.contains(&base.pool) {
         let h = s.history(&base.pool)?;

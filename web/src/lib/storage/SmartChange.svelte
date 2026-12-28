@@ -977,8 +977,9 @@
         <p>{t("smart-found-review", { name: found.name ?? "" })}</p>
         {#if found.recovery?.changing}<p>{t("smart-found-changing")}</p>{/if}
         {#if found.recovery?.missing.length}
-          {#each found.disks.filter((m) => m.state === "missing") as m}
-            <strong>{t("smart-found-state-missing")} · {m.model} · {m.serial}</strong>
+          {@const away = found.disks.filter((m) => m.state === "missing" || m.state === "retired")}
+          {#each away as m}
+            <strong>{t("smart-found-state-" + m.state)} · {m.model} · {m.serial}</strong>
           {/each}
           <p>{t("smart-found-open", { names: found.recovery.open.join(", ") })}</p>
           {#if found.recovery.older.length}
@@ -992,8 +993,12 @@
             <p>{t("smart-found-closed", { names: uncertain.join(", ") })}</p>
           {/if}
           <p>{t("smart-found-save-time")}</p>
-          <strong>{t("smart-found-newer")}</strong>
-          <p>{t("smart-found-keep-away")}</p>
+          {#if away.some((m) => m.state === "missing")}
+            <strong>{t("smart-found-newer")}</strong>
+          {/if}
+          {#if away.length}
+            <p>{t("smart-found-keep-away")}</p>
+          {/if}
           <strong>{t("smart-found-old-server")}</strong>
         {:else}
           {#each found.disks as m}<p>{m.model} · {bytes(m.sizeBytes)} · {m.serial}</p>{/each}
