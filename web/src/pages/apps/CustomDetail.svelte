@@ -1,6 +1,6 @@
 <script lang="ts">
   import { dateLocale, t } from "../../lib/i18n";
-  import { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
+  import { deletedPool, homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   import { shownVersion } from "../../lib/apps/apps";
   import { Badge, Button, Icon } from "../../lib/ui";
   import { blockedOwner, blockedWrites, mainImage, pages, publisher, stateText, stateTone, type CustomApp } from "./custom";
@@ -60,7 +60,7 @@
       {/each}
       <div class="kv-row">
         <span class="kv-key">{t("ui-custom-apps-app-data")}</span>
-        <span class="kv-val">{t("custom-app-data", { pool: homeLabel(homes, stack.pool), size: stack.dataGib })}</span>
+        <span class="kv-val">{t("custom-app-data", { pool: app.poolDestroyed ? deletedPool(app.deletedPool) : homeLabel(homes, stack.pool), size: stack.dataGib })}</span>
       </div>
       {#each shares as m (m.kind + m.source + m.target)}
         <div class="kv-row">

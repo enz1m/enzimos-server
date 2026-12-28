@@ -371,10 +371,13 @@ pub(crate) fn destroyed(name: &str) -> Result<bool> {
 
 /// Positive local proof for forgetting an app without opening its data.
 pub(crate) fn destroyed_home(name: &str) -> bool {
-    destroyed_homes([name]).contains(name)
+    destroyed_homes([name]).contains_key(name)
 }
 
-pub(crate) fn destroyed_homes<'a>(names: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
+/// The destroyed homes among `names`, with the last known name of their pool.
+pub(crate) fn destroyed_homes<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+) -> BTreeMap<String, String> {
     let names = names
         .into_iter()
         .filter(|name| is_alias(name))
@@ -387,8 +390,11 @@ pub(crate) fn destroyed_homes<'a>(names: impl IntoIterator<Item = &'a str>) -> B
         .unwrap_or_default()
 }
 
-fn recorded_destroyed_homes(store: &Store, names: &BTreeSet<&str>) -> Result<BTreeSet<String>> {
-    let mut destroyed = BTreeSet::new();
+fn recorded_destroyed_homes(
+    store: &Store,
+    names: &BTreeSet<&str>,
+) -> Result<BTreeMap<String, String>> {
+    let mut destroyed = BTreeMap::new();
     for pool in store.enrolled_pools()? {
         let Ok(Some(layout)) = super::absence::known_layout(&store.journal, &pool) else {
             continue;
@@ -399,7 +405,7 @@ fn recorded_destroyed_homes(store: &Store, names: &BTreeSet<&str>) -> Result<BTr
             .filter(|home| names.contains(home.as_str()))
             .collect();
         if !matching.is_empty() && store.history(&pool).is_ok_and(|h| h.destroyed) {
-            destroyed.extend(matching);
+            destroyed.extend(matching.into_iter().map(|home| (home, layout.name.clone())));
         }
     }
     Ok(destroyed)
@@ -428,7 +434,7 @@ fn app_home_needs_a_matching_local_destruction_record() {
         .unwrap();
     assert_eq!(
         recorded_destroyed_homes(&store, &names).unwrap(),
-        BTreeSet::from([app, engine])
+        BTreeMap::from([app, engine].map(|home| (home, layout.name.clone())))
     );
     assert_eq!(crate::apps::docker_home("/var/lib/docker"), None);
 }

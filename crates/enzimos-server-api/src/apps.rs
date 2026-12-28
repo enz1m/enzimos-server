@@ -503,6 +503,7 @@ mod tests {
             needs_https: None,
             dataset: format!("tank/app-{id}"),
             pool_destroyed: None,
+            deleted_pool: None,
             gpu: false,
             coral: None,
             lan_address: None,

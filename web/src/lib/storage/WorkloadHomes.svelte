@@ -1,5 +1,8 @@
 <script lang="ts" module>
+  import { t } from "../i18n";
+
   export type Home = { name: string; label: string; active: boolean; available: boolean; pool: string; area: string; withdrawal?: {reason:string} };
+  export const deletedPool = (name?: string | null) => (name ? t("apps-data-deleted", { pool: name }) : t("apps-data-deleted-unnamed"));
   export function homeLabel(homes: Home[], value: string) {
     const name = value.split("/")[0];
     const home = homes.find(h => h.name === name);
@@ -10,7 +13,6 @@
   import { onMount } from "svelte";
   import { api } from "../api/client";
   import { describe } from "../errors";
-  import { t } from "../i18n";
   import { Badge, Button, Row, Section, showToast } from "../ui";
   import { pollVisible } from "../poll";
 

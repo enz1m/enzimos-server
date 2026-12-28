@@ -20,7 +20,11 @@ webUrl?: string, webPort?: number, plainUrl?: string,
 /**
  * Its pages only work over HTTPS.
  */
-needsHttps?: boolean, dataset: string, poolDestroyed?: boolean, gpu: boolean, coral?: boolean, lanAddress?: string, 
+needsHttps?: boolean, dataset: string, poolDestroyed?: boolean, 
+/**
+ * The last known name of its deleted pool.
+ */
+deletedPool?: string, gpu: boolean, coral?: boolean, lanAddress?: string, 
 /**
  * Storage key to the share or folder it uses.
  */

@@ -179,6 +179,10 @@ pub struct InstalledApp {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool_destroyed: Option<bool>,
+    /// The last known name of its deleted pool.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_pool: Option<String>,
     pub gpu: bool,
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]

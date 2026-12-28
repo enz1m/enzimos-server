@@ -3,7 +3,7 @@
   import ContainerTools from "./ContainerTools.svelte";
   import FirstLogin from "./FirstLogin.svelte";
   import { usage, totals } from "./usage";
-  import WorkloadHomes, { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
+  import WorkloadHomes, { deletedPool, homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   import Backups from "./Backups.svelte";
   import AdvancedDockerSettings from "./AdvancedDockerSettings.svelte";
   import CustomApps from "./CustomApps.svelte";
@@ -493,7 +493,11 @@
     return shown && t("apps-version", { version: shown });
   };
 
+  const poolDeletedText = (pool?: string | null) => (pool ? t("apps-pool-deleted", { pool }) : t("apps-pool-deleted-unnamed"));
+
   function displayDataset(dataset: string): string {
+    const deleted = apps.installed.find((app) => app.poolDestroyed && app.dataset === dataset);
+    if (deleted) return deletedPool(deleted.deletedPool);
     const slash = dataset.indexOf("/");
     const head = slash >= 0 ? dataset.slice(0, slash) : dataset;
     const match = homes.find((h) => h.name === head);
@@ -1183,6 +1187,7 @@
               </Button>
             </div>
           </header>
+          {#if app.poolDestroyed}<p class="hint-line" role="status">{poolDeletedText(app.deletedPool)}</p>{/if}
           {@render customPart("problem")}
           {@render tabBar()}
           <div class="detail-body">
@@ -1242,7 +1247,9 @@
             </div>
           </header>
 
-          {#if selected.waiting}
+          {#if selected.poolDestroyed}
+            <p class="hint-line" role="status">{poolDeletedText(selected.deletedPool)}</p>
+          {:else if selected.waiting}
             <p class="hint-line" role="status">{t(`apps-waiting-${selected.waiting}`)}</p>
           {/if}
 
@@ -1354,7 +1361,7 @@
                   <p class="meta">{t("loading")}</p>
                 {:else}
                   <div class="form">
-                    <p class="meta">{t("apps-settings-hint", { dataset: selected.dataset })}</p>
+                    <p class="meta">{t("apps-settings-hint", { dataset: displayDataset(selected.dataset) })}</p>
                     {#each configureStorage as s (s.key)}
                       {@const options = sharesFor(s.access)}
                       <SelectField

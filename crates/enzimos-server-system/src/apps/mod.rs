@@ -308,6 +308,15 @@ impl Apps {
         Some((installed, app))
     }
 
+    fn require_data(&self, app: &Installed) -> Result<(), Refusal> {
+        let destroyed =
+            crate::storage::smart_pools::workloads::destroyed_homes([app.pool.as_str()]);
+        match destroyed.get(&app.pool) {
+            Some(pool) => Err(Refusal("app-storage", data_deleted(&app.name, pool))),
+            None => self.storage.require_open(&app.dataset),
+        }
+    }
+
     /// Apps with no data mounts still need an empty dataset for update snapshots.
     /// Record the new location first so an interrupted creation can be retried.
     fn ensure_empty_dataset(&self, app: &mut Installed, template: &App) -> Result<(), Refusal> {
@@ -1168,7 +1177,10 @@ impl Query for AppsQuery {
                     },
                     needs_https: enzimos_server_apps::needs_https(&app.id).then_some(true),
                     dataset: installed.dataset.clone(),
-                    pool_destroyed: Some(destroyed.contains(&installed.pool)),
+                    pool_destroyed: Some(destroyed.contains_key(&installed.pool)),
+                    deleted_pool: (destroyed.get(&installed.pool))
+                        .filter(|name| !name.is_empty())
+                        .cloned(),
                     gpu: installed.gpu,
                     coral: installed.coral.then_some(true),
                     lan_address: installed.lan_address.clone(),
@@ -2999,6 +3011,23 @@ fn prune_update_snapshots(kind: PoolKind, installed: &Installed) {
     }
 }
 
+fn data_deleted(app: &str, pool: &str) -> String {
+    let pool = if pool.is_empty() {
+        "The pool".to_owned()
+    } else {
+        format!("The pool “{pool}”")
+    };
+    format!(
+        "{pool} with the data of {app} was deleted. Remove the app. If you have a backup, you can then restore it to another pool."
+    )
+}
+
+#[test]
+fn a_deleted_pool_is_named_only_when_its_name_is_known() {
+    assert!(data_deleted("Notes", "media").starts_with("The pool “media” with"));
+    assert!(data_deleted("Notes", "").starts_with("The pool with"));
+}
+
 fn snapshot_name(from: &str) -> String {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -3060,6 +3089,7 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
         ));
     }
     apps.ensure_empty_dataset(&mut installed, &old)?;
+    apps.require_data(&installed)?;
     let kind = apps
         .storage
         .workloads()
@@ -3068,7 +3098,6 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
         .find(|p| p.name == installed.pool)
         .map(|p| p.kind)
         .ok_or_else(|| Refusal("pool-not-found", installed.pool.clone()))?;
-    apps.storage.require_open(&installed.dataset)?;
     let mut next = installed.clone();
     next.version = new.version.clone();
     next.sha256 = entry.template.sha256.clone();
@@ -4315,7 +4344,7 @@ impl Provider for AppControl {
                         .read(&id)
                         .ok_or_else(|| Refusal("not-found", id.clone()))?;
                     apps.ensure_empty_dataset(&mut installed, &template)?;
-                    apps.storage.require_open(&installed.dataset)?;
+                    apps.require_data(&installed)?;
                     if !crate::storage::mounted_exactly(
                         &apps.storage,
                         &installed.dataset,

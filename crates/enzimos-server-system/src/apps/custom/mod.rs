@@ -706,7 +706,7 @@ fn answer(actor: &str, session: &str, raw: &str) -> Result<Value> {
                     };
                     json!({"path":path,"at":at})
                 });
-                json!({"id":r.plan.id,"revision":r.revision,"plan":visible(&r.plan),"state":state,"desired":r.desired,"poolDestroyed":destroyed.contains(&r.plan.stack.pool),"snapshot":r.snapshot,"beforeRestore":point,"previousDefinition":r.prior.is_some(),"log":r.last_logs.as_deref().map(runtime::last_lines)})
+                json!({"id":r.plan.id,"revision":r.revision,"plan":visible(&r.plan),"state":state,"desired":r.desired,"poolDestroyed":destroyed.contains_key(&r.plan.stack.pool),"deletedPool":destroyed.get(&r.plan.stack.pool).filter(|name| !name.is_empty()),"snapshot":r.snapshot,"beforeRestore":point,"previousDefinition":r.prior.is_some(),"log":r.last_logs.as_deref().map(runtime::last_lines)})
             }).collect();
             Ok(
                 json!({"apps":apps,"kept":kept::count(&db),"enabled":lock()?.state.enabled(),"pools":storage.pools.iter().filter(|p|p.kind!=enzimos_server_protocol::PoolKind::Array).map(|p|&p.name).collect::<Vec<_>>(),"shares":storage.shares.iter().map(|s|&s.name).collect::<Vec<_>>() }),
