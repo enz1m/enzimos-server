@@ -200,6 +200,7 @@ impl Store {
 struct Opened<'a> {
     pool: &'a str,
     copy: &'a NewerCopy,
+    members: &'a [Member],
     lv: String,
     name: String,
     dir: String,
@@ -211,11 +212,13 @@ impl<'a> Opened<'a> {
         pool: &'a str,
         fm: &FastMirrorRecord,
         copy: &'a NewerCopy,
+        members: &'a [Member],
     ) -> Result<Self> {
         let name = format!("ez-newer-{}-{}", &pool[..8], &fm.home_id[..8]);
         let opened = Self {
             pool,
             copy,
+            members,
             lv: super::ssd_tier::fast_mirror_lv_name(&fm.home_id),
             dir: format!("/run/enzimos-server/returned/{name}"),
             name,
@@ -330,6 +333,13 @@ impl<'a> Opened<'a> {
             if there(&format!("/dev/{}", self.volume(m))) {
                 quiet_lvm(&self.volume(m));
             }
+            if self
+                .members
+                .iter()
+                .any(|live| live.records_guid == m.records_guid)
+            {
+                continue;
+            }
             if let Err(e) = super::crypto::close(m) {
                 tracing::warn!(pool = self.pool, %e, "returned disk not locked");
             }
@@ -382,7 +392,32 @@ pub(super) fn copy_newer(mount: &super::IntentMount, pool: &str, params: &Value)
         super::linux::mounted_rw(&live, &fm.fs_uuid)?,
         "The folder must be open for saving first",
     )?;
-    let from = Opened::open(&journal, pool, fm, &copy)?;
+    // The notice lists only returned disks. A striped side also needs the
+    // volumes on disks that never left the pool.
+    let side = newer_copy(pool, &fm.home_id, &[], &journal)?
+        .ok_or_else(|| invalid("The record of the returned disks changed."))?;
+    let ids = side
+        .disks
+        .iter()
+        .map(|m| m.records_guid.clone())
+        .collect::<BTreeSet<_>>();
+    require(
+        ids.len() == side.disks.len()
+            && is_back(&side)
+            && side
+                .disks
+                .iter()
+                .all(|disk| copy.disks.contains(disk) || layout.members.contains(disk))
+            && (side.disks.len() == copy.disks.len()
+                || layout
+                    .side_left(fm)
+                    .is_some_and(|left| fm.side(super::ssd_tier::other_side(left)) == &ids)),
+        "Connect all the original disks of the missing copy and try again.",
+    )?;
+    let from = Opened::open(&journal, pool, fm, &side, &layout.members).map_err(|e| {
+        tracing::warn!(%pool,%e,"could not open the returned copy");
+        invalid("The returned copy could not be opened. Check the connections of all its disks and try again. Do not erase them.")
+    })?;
     let disks = copy.disks.iter().map(named).collect::<Vec<_>>().join(", ");
     let target =
         format!("Recovered from {disks}, {}", moment(copy.opened)?).replace(['/', '\0'], "-");
@@ -469,7 +504,7 @@ pub(super) fn copy_newer(mount: &super::IntentMount, pool: &str, params: &Value)
     if found {
         let copied = NewerCopy {
             copied: Some(target.clone()),
-            ..copy.clone()
+            ..side
         };
         journal.replace(&newer_copy_path(pool, &fm.home_id), &Some(copied))?;
     }
