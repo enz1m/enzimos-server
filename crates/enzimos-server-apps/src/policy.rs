@@ -631,7 +631,15 @@ pub fn check_rendered_with_overrides(
                 problems.push(format!("{name}: invalid published port {port}"));
                 continue;
             };
-            if p < 1024 || RESERVED_PORTS.contains(&p) {
+            let declared_dns_tls = p == 853
+                && port["target"] == p
+                && port["protocol"] == "tcp"
+                && app.network.lan_ports.iter().any(|lan| {
+                    &lan.service == name
+                        && lan.port == p
+                        && lan.protocol == crate::schema::Protocol::Tcp
+                });
+            if (p < 1024 && !declared_dns_tls) || RESERVED_PORTS.contains(&p) {
                 problems.push(format!("{name}: port {p} is privileged or reserved"));
             }
             if let Some(ip) = port["host_ip"].as_str()
