@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use enzimos_server_protocol::{
-    AppDetails, AppUpdatePolicy, AppsOverview, NotificationLevel, RunningApp,
+    AppDetails, AppUpdatePolicy, AppsOverview, CustomWebPort, NotificationLevel, RunningApp,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -105,6 +105,7 @@ pub(crate) struct CustomSummary {
     pub running: bool,
     #[serde(default)]
     pub ports: Vec<u16>,
+    pub web: Option<CustomWebPort>,
 }
 
 pub(crate) async fn custom_summary(state: &AppState) -> Vec<CustomSummary> {
@@ -140,6 +141,7 @@ async fn running(
                 name: a.name,
                 status: a.status,
                 web_url: a.web_url,
+                custom_web: None,
                 waiting: a.waiting,
                 has_icon: a.has_icon,
             })
@@ -152,6 +154,7 @@ async fn running(
                         name: a.name,
                         status: "running".into(),
                         web_url: None,
+                        custom_web: a.web,
                         waiting: None,
                         has_icon: false,
                     }),

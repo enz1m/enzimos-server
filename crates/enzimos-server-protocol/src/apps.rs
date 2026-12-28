@@ -262,6 +262,15 @@ pub struct AppsOverview {
     pub plain_web_ports: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(rename_all = "camelCase")]
+pub struct CustomWebPort {
+    pub host_ip: String,
+    pub published: u16,
+    pub target: u16,
+}
+
 /// `GET /api/v1/apps/running`: an installed app as everyone sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
@@ -274,6 +283,9 @@ pub struct RunningApp {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_url: Option<String>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_web: Option<CustomWebPort>,
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,

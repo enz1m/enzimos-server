@@ -1,4 +1,5 @@
 import { api } from "../../lib/api/client";
+import type { CustomWebPort } from "../../lib/api/generated/CustomWebPort";
 import { customReasonText, type CustomReason } from "../../lib/errors";
 import { bytes } from "../../lib/format";
 import { dateLocale, t } from "../../lib/i18n";
@@ -45,16 +46,18 @@ export function stateText({ state, plan }: CustomApp) {
   return service && Object.keys(plan.stack.services).length > 1 ? service + ": " + text : text;
 }
 
-export function pages(stack: Stack, server = "") {
+export function customWebUrl(port: CustomWebPort, server = "") {
   const hostName = server && /^(localhost|127\..*|\[::1\])$/i.test(location.hostname) ? `${server}.local` : location.hostname;
+  const host = ["", "0.0.0.0", "::"].includes(port.hostIp) ? hostName : port.hostIp;
+  const scheme = [443, 8443, 9443].includes(port.target) ? "https" : "http";
+  return `${scheme}://${host}:${port.published}/`;
+}
+
+export function pages(stack: Stack, server = "") {
   return Object.entries(stack.services).flatMap(([service, s]) =>
     s.ports
       .filter((p) => p.protocol === "tcp" && !p.hostIp.startsWith("127.") && p.hostIp !== "::1")
-      .map((p) => {
-        const host = ["", "0.0.0.0", "::"].includes(p.hostIp) ? hostName : p.hostIp;
-        const scheme = [443, 8443, 9443].includes(p.target) ? "https" : "http";
-        return { service, url: `${scheme}://${host}:${p.published}/` };
-      }),
+      .map((p) => ({ service, url: customWebUrl(p, server) })),
   );
 }
 

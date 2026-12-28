@@ -155,9 +155,12 @@ impl crate::query::Query for Summary {
                 .values()
                 .flat_map(|service| &service.ports)
                 .filter(|p| p.protocol == "tcp" && !p.host_ip.is_loopback())
-                .map(|p| p.published)
                 .collect();
-            json!({"id": r.plan.id, "name": r.plan.stack.name, "running": running, "ports": ports})
+            let web = ports.first().map(|p| {
+                json!({"hostIp": p.host_ip, "published": p.published, "target": p.target})
+            });
+            let published: Vec<_> = ports.iter().map(|p| p.published).collect();
+            json!({"id": r.plan.id, "name": r.plan.stack.name, "running": running, "ports": published, "web": web})
         });
         Ok(Value::Array(rows.collect()))
     }

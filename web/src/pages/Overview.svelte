@@ -41,6 +41,7 @@
   import { stateLabel, stateTone } from "../lib/vms/labels";
   import { source as vmSource } from "../lib/vms/source";
   import { pollVisible } from "../lib/poll";
+  import { customWebUrl } from "./apps/custom";
 
   export type OverviewActivityItem = {
     id: string;
@@ -951,6 +952,7 @@
       {:else}
         <div class="workload-list">
           {#each apps ?? [] as app (app.id)}
+            {@const url = app.webUrl ?? (app.customWeb ? customWebUrl(app.customWeb, stats?.hostname) : undefined)}
             {@const u = usageMap[app.id]}
             {@const updateVer = (appUpdates ?? installedUpdates)[app.id]}
             <div class="wl-row">
@@ -985,8 +987,7 @@
                   <Button onclick={() => controlApp(app, "start")}>
                     {t("overview-app-start-short")}
                   </Button>
-                {:else if app.webUrl && app.status === "running"}
-                  {@const url = app.webUrl}
+                {:else if url && app.status === "running"}
                   <Button onclick={() => openExternal(url)}>
                     {t("overview-app-open-short")}
                   </Button>
