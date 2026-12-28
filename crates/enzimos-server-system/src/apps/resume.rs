@@ -97,7 +97,21 @@ pub(super) fn open_folders(state: &Path, id: &str) -> Result<(), Refusal> {
     }
     let wants = smart_folders(&app, &installed);
     app_folders::release(id, &wants)?;
-    app_folders::prepare(id, &wants)
+    app_folders::prepare(id, &wants)?;
+    if id == "cloudflared"
+        && super::is_installing(id)
+        && let Some(path) = installed.storage.get("settings")
+        && crate::safe_fs::open_dir(Path::new(path))
+            .and_then(|dir| crate::safe_fs::open_file_beneath(&dir, Path::new("config.yml")))
+            .is_err()
+    {
+        app_folders::release(id, &[])?;
+        return Err(Refusal(
+            "app-storage",
+            "Put config.yml and the tunnel credentials in the selected folder and try again.".into(),
+        ));
+    }
+    Ok(())
 }
 
 impl Apps {
