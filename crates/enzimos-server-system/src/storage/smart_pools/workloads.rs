@@ -1293,17 +1293,8 @@ fn withdraw(dir: &str, backup: bool) -> Result<()> {
     let custom = crate::apps::custom::storage_guard();
     let command = |program: &str, args: &[&str]| detached(dir, program, args);
 
-    for vm in running_vms(dir).unwrap_or_default() {
-        virsh(dir, &["destroy", &vm])?;
-    }
-    if crate::apps::Apps::docker_root().is_some_and(|d| d == format!("{dir}/docker")) {
-        // At shutdown systemd completes these jobs only after this service.
-        command(
-            "systemctl",
-            &["stop", "--no-block", "docker.socket", "docker.service"],
-        )?;
-        let start = Instant::now();
-        while !matches!(
+    let docker_stopped = || -> Result<bool> {
+        Ok(matches!(
             command(
                 "systemctl",
                 &[
@@ -1315,7 +1306,19 @@ fn withdraw(dir: &str, backup: bool) -> Result<()> {
             )?
             .trim(),
             "inactive" | "failed"
-        ) {
+        ))
+    };
+    for vm in running_vms(dir).unwrap_or_default() {
+        virsh(dir, &["destroy", &vm])?;
+    }
+    if crate::apps::Apps::docker_root().is_some_and(|d| d == format!("{dir}/docker")) {
+        // At shutdown systemd completes these jobs only after this service.
+        command(
+            "systemctl",
+            &["stop", "--no-block", "docker.socket", "docker.service"],
+        )?;
+        let start = Instant::now();
+        while !docker_stopped()? {
             require(
                 start.elapsed() < Duration::from_secs(20),
                 "Docker is still stopping",
@@ -1332,19 +1335,26 @@ fn withdraw(dir: &str, backup: bool) -> Result<()> {
         }
     } else if Path::new("/run/docker.sock").exists() {
         // Other changes wait meanwhile, also for a Docker that hangs.
-        let docker = |args: &[&str]| {
+        let docker = |args: &[&str]| -> Result<Option<String>> {
+            if docker_stopped()? {
+                return Ok(None);
+            }
             let limit = ["--kill-after=1s", "15s", "docker"];
-            command("timeout", &[&limit, args].concat())
+            match command("timeout", &[&limit, args].concat()) {
+                Err(_) if docker_stopped()? => Ok(None),
+                result => result.map(Some),
+            }
         };
-        let ids = docker(&["ps", "-q"])?;
+        let ids = docker(&["ps", "-q"])?.unwrap_or_default();
         for id in ids
             .lines()
             .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()))
         {
-            if docker(&["inspect", "--format", "{{json .Mounts}}", id])?
-                .contains(&format!("{dir}/"))
-            {
-                docker(&["stop", "-t", "2", id])?;
+            let Some(mounts) = docker(&["inspect", "--format", "{{json .Mounts}}", id])? else {
+                break;
+            };
+            if mounts.contains(&format!("{dir}/")) && docker(&["stop", "-t", "2", id])?.is_none() {
+                break;
             }
         }
     }
