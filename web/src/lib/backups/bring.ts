@@ -4,6 +4,8 @@ import type { LocalPlace } from "./overview";
 
 export type Use = { kind: string; name?: string; write?: boolean | null };
 export type Person = { uid: string; number?: number | null; name: string; edit: boolean; here?: boolean };
+/** Somebody who had a folder in the backup. */
+export type Had = { name: string; edit: boolean };
 export type Smart = { kind?: string; people?: Person[] };
 export type Found = {
   id: string;
@@ -16,6 +18,7 @@ export type Found = {
   unreadable?: boolean;
   removed?: boolean;
   uses?: Use[];
+  people?: Had[];
   agreed?: string;
   smart?: Smart;
 };
@@ -37,7 +40,8 @@ export type Part = {
   /** Bytes its pool needs more. */
   missing?: number;
   smart?: Smart;
-  result?: { shared?: boolean; absent?: string[]; kind?: string; bytes?: number; badCount?: number; bad?: string[]; without?: boolean; approve?: boolean; removed?: boolean; uses?: Use[] } | true;
+  people?: Had[];
+  result?: { opens?: { pool: string; folder: string }; shared?: boolean; absent?: string[]; kind?: string; bytes?: number; badCount?: number; bad?: string[]; without?: boolean; approve?: boolean; removed?: boolean; uses?: Use[] } | true;
 };
 export type Bring = { since: number; ended: number | null; ending?: boolean; items: Part[]; rest?: Rest | null };
 export type Rest = { stayed: { id: string; name: string; path: string | null; time?: string | null }[]; unsaved: string[]; pools: string[]; skipped: boolean };
@@ -48,7 +52,12 @@ export const needsShare = (item: Part, sources: Source[]) =>
   (typeof item.result === "object" && item.result.shared !== undefined
     ? item.result.shared === false && !sources.some((s) => s.id.startsWith("smart:") && s.path === `/srv/pools/${item.place}`)
     : /^(share|smart):/.test(item.id) && sources.some((s) => s.id === `folder:${item.place}`));
-export const onSmart = (item: Part) => typeof item.result === "object" && item.result.shared !== undefined;
+/** What sharing a folder again starts with. */
+export type Again = { folder: string; name: string; people: Had[] };
+export const again = (item: Part): Again | undefined =>
+  typeof item.result === "object" && item.result.shared !== undefined
+    ? undefined
+    : { folder: item.place, name: item.id.startsWith("share:") ? item.id.slice(6) : "", people: item.people ?? [] };
 
 export const poolOf = (place: string) => place.split("/")[0];
 export const isFolder = (id: string) => /^(share|folder|smart):/.test(id);

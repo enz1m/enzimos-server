@@ -13,6 +13,7 @@
   import { t } from "../lib/i18n";
   import { Button, Row, Section } from "../lib/ui";
   import type { BackupsDemoData } from "./Backups.svelte";
+  import type { Again, Had } from "../lib/backups/bring";
   import type { AppsOverview } from "../lib/api/generated/AppsOverview";
   import type { AppDetails } from "../lib/api/generated/AppDetails";
   import type { ServerSettings } from "../lib/api/generated/ServerSettings";
@@ -77,8 +78,8 @@
   const me = $derived(account.name);
   const developer = $derived(page === "developer" || page.startsWith("sandbox:"));
 
-  let restoreFolder = $state<string>();
-  let openFolder = $state<{ pool: string; folder: string }>();
+  let restoreFolder = $state<Again>();
+  let openFolder = $state<{ pool: string; folder: string; people?: Had[] }>();
   let storage = $state<StorageOverview | null>(null);
   let accounts = $state<Account[]>([]);
   let accountsLoaded = $state(false);
@@ -283,7 +284,7 @@
   {#await pages.snapshots()}
     <p class="loading" role="status">{t("loading")}</p>
   {:then { default: Backups }}
-    <Backups {browse} {storage} onchanged={refresh} {loadSnapshots} demoData={backupsDemo} onopenservers={onnavigate ? () => onnavigate("servers") : undefined} onopenstorage={onnavigate && ((next, folder) => { restoreFolder = folder; onnavigate(next); })} onopenvms={onnavigate ? () => onnavigate("vms") : undefined} onopenfolder={onnavigate && ((pool, folder) => { openFolder = { pool, folder }; poolTab = "pools"; onnavigate("pools"); })} />
+    <Backups {browse} {storage} onchanged={refresh} {loadSnapshots} demoData={backupsDemo} onopenservers={onnavigate ? () => onnavigate("servers") : undefined} onopenstorage={onnavigate && ((next, folder) => { restoreFolder = folder; onnavigate(next); })} onopenvms={onnavigate ? () => onnavigate("vms") : undefined} onopenfolder={onnavigate && ((pool, folder, people) => { openFolder = { pool, folder, people }; poolTab = "pools"; onnavigate("pools"); })} />
   {:catch}
     <LoadError />
   {/await}

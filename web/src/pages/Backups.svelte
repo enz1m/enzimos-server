@@ -5,7 +5,7 @@
   import type { Peer } from "../lib/api/generated/Peer";
   import type { StorageOverview } from "../lib/api/generated/StorageOverview";
   import BringList from "../lib/backups/BringList.svelte";
-  import type { Contents } from "../lib/backups/bring";
+  import { again, type Again, type Contents, type Had, type Part } from "../lib/backups/bring";
   import FixPlace from "../lib/backups/FixPlace.svelte";
   import type { ManageKind } from "../lib/backups/ManageDialogs.svelte";
   import {
@@ -74,9 +74,9 @@
     browse?: (share: string, snapshot: FileSnapshot) => void;
     demoData?: BackupsDemoData;
     onopenservers?: () => void;
-    onopenstorage?: (page: "disks" | "pools" | "shares", folder?: string) => void;
+    onopenstorage?: (page: "disks" | "pools" | "shares", folder?: Again) => void;
     onopenvms?: () => void;
-    onopenfolder?: (pool: string, folder: string) => void;
+    onopenfolder?: (pool: string, folder: string, people?: Had[]) => void;
   } = $props();
 
   let nowSec = $state(Math.floor(Date.now() / 1000));
@@ -503,6 +503,12 @@
       runningAll = false;
     }
   }
+
+  function shareAgain(item: Part) {
+    const opens = typeof item.result === "object" ? item.result.opens : undefined;
+    if (opens && onopenfolder) onopenfolder(opens.pool, opens.folder, item.people);
+    else onopenstorage?.("shares", again(item));
+  }
 </script>
 
 {#snippet thing(i: Item)}
@@ -523,7 +529,7 @@
 {/snippet}
 
 {#if bringing}
-  <BringList dest={bringing} places={localPlaces ?? []} sources={cloudSources} {nowSec} demo={!!demoData} onopenshares={onopenstorage && ((folder) => onopenstorage("shares", folder))} onchanged={() => void loadAll()} />
+  <BringList dest={bringing} places={localPlaces ?? []} sources={cloudSources} {nowSec} demo={!!demoData} onopenshares={onopenstorage && shareAgain} onchanged={() => void loadAll()} />
 {:else}
 <PageHeader title={t("backups-title")}>
   {#snippet actions()}

@@ -4,6 +4,7 @@ import type { SmartGrant } from "../api/generated/SmartGrant";
 import type { SmartPreset } from "../api/generated/SmartPreset";
 import type { StorageDisk } from "../api/generated/StorageDisk";
 import type { Operation } from "../api/generated/Operation";
+import type { Had } from "../backups/bring";
 
 export type Text = (key: string, args?: Record<string, string | number>) => string;
 
@@ -532,7 +533,7 @@ export type Status = {
   busy?: boolean;
 };
 export type Params = Record<string, unknown>;
-export type Draft = { kind: string; folderName?: string; pool?: Pool; folder?: Folder; area?: string };
+export type Draft = { kind: string; folderName?: string; pool?: Pool; folder?: Folder; area?: string; /** Who had the folder in the backup it came from. */ people?: Had[] };
 export type Request = { operation: string; params: Params };
 export const presets: SmartPreset[] = ["safe", "superSafe", "fast"];
 export const minimum = { safe: 2, superSafe: 3, fast: 1 };

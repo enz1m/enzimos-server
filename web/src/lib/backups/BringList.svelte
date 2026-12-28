@@ -6,7 +6,7 @@
   import { bytes } from "../format";
   import { currentLocale, t } from "../i18n";
   import { Button, Dialog, Icon, Meter, PageHeader, Question, Row, Section, showToast } from "../ui";
-  import { isApp, isFolder, smartName, kindText, nameOf, needsShare, onSmart, poolOf, takes, timeLeft, useText, type Part } from "./bring";
+  import { isApp, isFolder, smartName, kindText, nameOf, needsShare, poolOf, takes, timeLeft, useText, type Part } from "./bring";
   import Protection from "./Protection.svelte";
   import Choice from "./Choice.svelte";
   import type { Source } from "../settings/cloudRestore";
@@ -14,7 +14,7 @@
   import { cloudTitle } from "./names";
   import type { LocalPlace } from "./overview";
 
-  let { dest, places, sources, nowSec, demo = false, onopenshares, onchanged }: { dest: CloudStatus; places: LocalPlace[]; sources: Source[]; nowSec: number; demo?: boolean; onopenshares?: (folder?: string) => void; onchanged: () => void } = $props();
+  let { dest, places, sources, nowSec, demo = false, onopenshares, onchanged }: { dest: CloudStatus; places: LocalPlace[]; sources: Source[]; nowSec: number; demo?: boolean; onopenshares?: (item: Part) => void; onchanged: () => void } = $props();
 
   const bring = $derived(dest.bring!);
   const job = $derived(dest.job && !dest.job.done && dest.job.action === "bring" ? dest.job : undefined);
@@ -114,7 +114,7 @@
   <Row title={nameOf(i)} subtitle={text(i) || undefined} icon={{ a: "box", v: "monitor", c: "box" }[i.id[0]] ?? "folder"} leading={i.id.startsWith("app:") ? tile : undefined}>
     {#snippet trailing()}
       {#if result(i)?.bad?.length}<Button onclick={() => { shown = i; filesOpen = true; }}>{t("bring-files")}</Button>{/if}
-      {#if needsShare(i, sources) && onopenshares}<Button onclick={() => onopenshares?.(onSmart(i) ? undefined : i.place)}>{t("bring-share-button")}</Button>{/if}
+      {#if needsShare(i, sources) && onopenshares}<Button onclick={() => onopenshares?.(i)}>{t("bring-share-button")}</Button>{/if}
       {#if held(i) && bring.ending}<span class="muted">{t("bring-item-left")}</span>
       {:else if held(i)}
         {#if movable(i)}<Button disabled={busy} onclick={() => { moved = i; target = others(i).find((p) => fits(i, p))?.name ?? ""; moveOpen = true; }}>{t("bring-another-pool")}</Button>{/if}

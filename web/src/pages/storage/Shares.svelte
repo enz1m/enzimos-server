@@ -29,6 +29,7 @@
     shareUsedBytes,
     smartShares,
     stackedAccessUsers,
+    suggested,
     timeMachineLimitValid,
     type ShareDraft,
     type ShareFilter,
@@ -36,6 +37,8 @@
   } from "../../lib/storage/shares";
   import { levelName } from "../../lib/storage/accessText";
   import { status } from "../../lib/storage/smart";
+  import type { Again } from "../../lib/backups/bring";
+  import ShareAgain from "../../lib/storage/ShareAgain.svelte";
   import {
     Question,
     Badge,
@@ -71,7 +74,7 @@
     onchanged: () => void;
     permissionsReady?: boolean;
     open?: string;
-    restoreFolder?: string;
+    restoreFolder?: Again;
   } = $props();
 
   let smart = $state(false);
@@ -194,6 +197,7 @@
 
   let saveOpen = $state(false);
   let createOpen = $state(false);
+  let sharedBefore = $state<{ folder: string; absent: string[] }>();
   let createDraft = $state<ShareDraft>({
     name: "",
     dataset: "",
@@ -226,16 +230,29 @@
     if (!creating || !permissionsReady) return;
     creating = false;
     const owner = currentUser || accounts.find((a) => a.role === "admin")?.name;
+    sharedBefore = undefined;
     createDraft = draftFromShare(null, accounts, unshared[0] ?? "", storage.groups, owner);
     createOpen = true;
   });
 
   $effect(() => {
-    if (permissionsReady && restoreFolder && unshared.includes(restoreFolder)) {
-      createDraft = draftFromShare(null, accounts, restoreFolder, storage.groups, currentUser);
+    if (permissionsReady && restoreFolder && unshared.includes(restoreFolder.folder)) {
+      const { folder, name, people } = restoreFolder;
+      const { here, absent } = suggested(people, accounts);
+      createDraft = draftFromShare(null, accounts, folder, storage.groups, people.length ? undefined : currentUser);
+      if (!storage.shares.some((s) => s.name === name)) createDraft.name = name;
+      for (const p of here) createDraft.levels[p.name] = p.edit ? "write" : "read";
+      sharedBefore = people.length ? { folder, absent } : undefined;
       restoreFolder = undefined;
       createOpen = true;
     }
+  });
+
+  // The people of one folder are no suggestion for another.
+  $effect(() => {
+    if (!sharedBefore || createDraft.dataset === sharedBefore.folder) return;
+    sharedBefore = undefined;
+    createDraft = draftFromShare(null, accounts, createDraft.dataset, storage.groups, currentUser);
   });
 
   function selectShare(share: Share) {
@@ -759,6 +776,7 @@
 
       <div class="create-section">
         <span class="legend">{t("share-access")}</span>
+        {#if sharedBefore?.folder === createDraft.dataset}<ShareAgain absent={sharedBefore.absent} />{/if}
         <ShareAccessForm bind:draft={createDraft} share={null} {accounts} groups={storage.groups} compact />
       </div>
 

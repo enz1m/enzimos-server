@@ -7,6 +7,7 @@ import type { ShareGroup } from "../api/generated/ShareGroup";
 import type { StorageOverview } from "../api/generated/StorageOverview";
 import { isPoolClosed, isPoolLocked } from "./pools.ts";
 import type { Pool as SmartPool } from "./smart";
+import type { Had } from "../backups/bring";
 
 export const SHARE_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 export const NFS_CLIENT = /^([0-9.]+|[0-9a-fA-F:]+)(\/\d{1,3})?$/;
@@ -204,6 +205,12 @@ export function timeMachineLimitValid(raw: string): boolean {
 /** A directory lookup must never decide which saved permissions to remove. */
 export function unmatchedAccess<T>(entries: T[], accounts: Account[], matches: (entry: T, account: Account) => boolean): T[] {
   return entries.filter((entry) => !accounts.some((account) => matches(entry, account)));
+}
+
+/** Those who had a folder in a backup, by whether an account here has their name. */
+export function suggested(people: Had[], accounts: Pick<Account, "name">[]) {
+  const here = (p: Had) => accounts.some((a) => a.name === p.name);
+  return { here: people.filter(here), absent: people.filter((p) => !here(p)).map((p) => p.name) };
 }
 
 export function draftFromShare(

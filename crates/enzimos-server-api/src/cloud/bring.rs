@@ -38,6 +38,9 @@ struct Item {
     /// What the backup says about a Smart folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     smart: Option<Smart>,
+    /// Who had the folder. They are only suggested when somebody shares it again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    people: Vec<Had>,
     state: State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
@@ -48,6 +51,13 @@ struct Item {
     result: Option<Value>,
     #[serde(default)]
     again: i64,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Had {
+    name: String,
+    edit: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -260,6 +270,8 @@ impl Bring {
                 (turn != 1).then_some(())?;
                 place = beside(&place, &found["time"])?;
             }
+            let had = found.pointer("/smart/people").or(found.get("people"));
+            let people = had.and_then(|had| Vec::deserialize(had).ok());
             let mut smart = serde_json::from_value::<Smart>(found["smart"].clone()).ok();
             if let Some(s) = &mut smart
                 && (s.people != w.people || !s.people.iter().all(|p| p.here && p.number.is_some()))
@@ -279,6 +291,7 @@ impl Bring {
                 resolved_only: false,
                 bytes: found["bytes"].as_u64(),
                 smart,
+                people: people.unwrap_or_default(),
                 path: text("path")?,
                 id: w.id,
                 place,

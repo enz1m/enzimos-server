@@ -9,6 +9,7 @@ import {
   hasWriter,
   nfsConflict,
   smartShares,
+  suggested,
 } from "../src/lib/storage/shares.ts";
 
 test("share candidates exclude private workload trees", () => {
@@ -240,4 +241,9 @@ test("unlisted access survives unrelated changes until explicitly removed", () =
   assert.deepEqual(buildShareRequest(draft, share).params.access, access.slice(1));
   const grants = [{ nameAtGrant: "anna", accountUid: "old", edit: true }];
   assert.deepEqual(unmatchedAccess(grants, ACCOUNTS, (g, a) => g.accountUid === a.uid128), grants);
+});
+
+test("a restored folder is offered only to the earlier people who are here", () => {
+  const people = [{ name: "anna", edit: false }, { name: "robin", edit: true }];
+  assert.deepEqual(suggested(people, ACCOUNTS), { here: people.slice(0, 1), absent: ["robin"] });
 });

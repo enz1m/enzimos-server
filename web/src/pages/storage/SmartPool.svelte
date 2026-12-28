@@ -31,6 +31,7 @@
     type LayoutPreviewResult,
     type ParitySetStatus,
   } from "../../lib/storage/layout";
+  import type { Had } from "../../lib/backups/bring";
   import {
     folderLayout,
     holdsFiles,
@@ -106,7 +107,7 @@
     change: (d: Draft) => void;
     refresh: (check: boolean) => Promise<boolean>;
     onInspectDisk?: (diskId: string) => void;
-    openFolder?: string;
+    openFolder?: { folder: string; people?: Had[] };
     onfolderopened?: () => void;
     previewRebuildPopup?: boolean;
   } = $props();
@@ -783,19 +784,21 @@
     lost = [];
   }
   $effect(() => {
-    const id = openFolder;
-    if (!id || !i?.folders.some((f) => f.id === id)) return;
+    const to = openFolder;
+    const found = i?.folders.find((f) => f.id === to?.folder);
+    if (!to || !found) return;
     untrack(() => {
-      show("folder", id);
+      show("folder", found.id);
+      if (to.people && enabled && folderWritable(pool, "share", found.area)) void begin("share", to.people);
       onfolderopened?.();
     });
   });
-  async function begin(kind: string) {
+  async function begin(kind: string, people?: Had[]) {
     if (kind === "inspect") {
       show("rescue");
       return;
     }
-    const draft = { kind, pool, folder: kind === "adjudicate" ? undefined : folder, area: level?.id };
+    const draft = { kind, pool, folder: kind === "adjudicate" ? undefined : folder, area: level?.id, people };
     open = false;
     await tick();
     change(draft);

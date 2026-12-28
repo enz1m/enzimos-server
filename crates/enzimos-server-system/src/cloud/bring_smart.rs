@@ -95,6 +95,7 @@ pub(super) fn bring(
     let folder = found.id;
     result["shared"] = json!(pool.shared(&folder).map_err(waits)?);
     result["kind"] = json!(pool.kind_of(&folder).map_err(waits)?);
+    result["opens"] = json!({"pool":pool.id(),"folder":folder});
     Ok(result)
 }
 
@@ -115,6 +116,7 @@ pub(super) fn share(r: &Request) -> Result<Value> {
                 .is_ok());
     (result["shared"], result["absent"]) = (json!(shared), json!(r.absent));
     result["kind"] = json!(pool.kind_of(&folder.id).map_err(|_| BUSY)?);
+    result["opens"] = json!({"pool":pool.id(),"folder":folder.id});
     Ok(result)
 }
 

@@ -1,7 +1,8 @@
 //! Brings whole folders back, with owners and rights, to a server that lost
 //! them. Each is one job that goes on where the last one stopped.
 use super::*;
-use crate::storage::{POOL_ROOT, run, state::ManagedPool};
+use crate::storage::{POOL_ROOT, run, state::ManagedPool, state::ShareConfig};
+use enzimos_server_protocol::{AccessLevel, ShareGroup};
 use std::collections::BTreeMap;
 
 pub(super) const CONTENTS: &str = "contents.json";
@@ -38,6 +39,7 @@ pub(super) fn describe(r: &Request, sources: &[Source]) -> Value {
         });
     }
     let sizes = sizes();
+    let state = storage::state::StateFiles::system().durable_checked().ok();
     let item = |id: &String| {
         let source = sources.iter().find(|s| s.id == *id);
         let name = source.map(Source::label);
@@ -54,6 +56,12 @@ pub(super) fn describe(r: &Request, sources: &[Source]) -> Value {
         if let Some(definition) = source.and_then(|s| s.definition.as_ref()) {
             item["definition"] = definition.clone();
         }
+        let share = id.strip_prefix("share:").zip(state.as_ref());
+        if let Some((share, state)) =
+            share.and_then(|(name, s)| Some((s.shares.iter().find(|s| s.name == name)?, s)))
+        {
+            item["people"] = json!(people(share, &state.groups));
+        }
         if let Some(note) = id.strip_prefix("smart:").and_then(|id| folders.get(id)) {
             let pool = pools.iter().find(|p| p.id == note.pool);
             let place = pool.zip(name).map(|(p, name)| format!("{}/{name}", p.name));
@@ -67,6 +75,23 @@ pub(super) fn describe(r: &Request, sources: &[Source]) -> Value {
     let group = nix::unistd::Group::from_name(storage::shares::GROUP);
     let group = group.ok().flatten().map(|g| g.gid.as_raw());
     json!({"server":server.trim(),"shareGroup":group,"smartPools":pools,"items":ids.map(item).collect::<Vec<_>>()})
+}
+
+/// Who could open a shared folder, for whoever shares it again after it came
+/// back. Groups are not in the backup, so their members are named.
+fn people(share: &ShareConfig, groups: &[ShareGroup]) -> Vec<Value> {
+    let members = groups
+        .iter()
+        .filter(|g| share.groups.iter().any(|entry| entry.group == g.id))
+        .flat_map(|g| &g.members);
+    let own = share.access.iter().map(|a| &a.user);
+    let named: std::collections::BTreeSet<&String> = own.chain(members).collect();
+    let level = |name: &String| storage::access::effective(share, groups, name).level;
+    named
+        .into_iter()
+        .filter(|name| *name != storage::shares::GUEST && level(name) != AccessLevel::None)
+        .map(|name| json!({"name":name,"edit":level(name) == AccessLevel::Write}))
+        .collect()
 }
 
 /// What a copy holds. What it has not whole comes from the last copy that has.

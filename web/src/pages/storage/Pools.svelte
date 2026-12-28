@@ -60,6 +60,7 @@
   import { bytes, relativeTime } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
+  import type { Had } from "../../lib/backups/bring";
   import { diskState, roleLabel, transportName } from "../../lib/storage/roles";
   import PoolChange, { type Mode as ChangeMode } from "../../lib/storage/PoolChange.svelte";
   import {
@@ -107,7 +108,7 @@
     tab?: string;
     preview?: string;
     openDisk?: string;
-    openFolder?: { pool: string; folder: string };
+    openFolder?: { pool: string; folder: string; people?: Had[] };
   } = $props();
 
   let smart = $state<Status | null>(null);
@@ -1477,7 +1478,7 @@
           change={openSmart}
           {refresh}
           onInspectDisk={openDiskSmart}
-          openFolder={openFolder?.pool === selectedSmart.pool ? openFolder.folder : undefined}
+          openFolder={openFolder?.pool === selectedSmart.pool ? openFolder : undefined}
           onfolderopened={() => (openFolder = undefined)}
           previewRebuildPopup={preview === "rebuild-popup"}
         />

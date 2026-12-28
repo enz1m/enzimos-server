@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { unmatchedAccess } from "./shares";
+  import { suggested, unmatchedAccess } from "./shares";
+  import ShareAgain from "./ShareAgain.svelte";
   import { tick, untrack } from "svelte";
   import { api, ApiFailure, finished } from "../api/client";
   import type { Account } from "../api/generated/Account";
@@ -178,8 +179,11 @@
   let retained = $state(unknown.map(g => g.accountUid));
   const kept = $derived(unknown.filter(g => retained.includes(g.accountUid)));
   let previousVersions = $state(f?.previousVersions ?? true);
-  let users = $state(kind === "share" ? validGrants.map((g) => g.nameAtGrant) : []);
-  let selectedEditors = $state<string[]>(validGrants.filter((g) => g.edit).map((g) => g.nameAtGrant));
+  const had = untrack(() => (kind === "share" && !f?.grants?.length ? (draft.people ?? []) : []));
+  const earlier = untrack(() => suggested(had, accounts));
+  const chosen = untrack(() => earlier.here.filter((h) => accounts.some((a) => a.name === h.name && a.sharePassword)));
+  let users = $state(kind === "share" ? [...validGrants.map((g) => g.nameAtGrant), ...chosen.map((h) => h.name)] : []);
+  let selectedEditors = $state<string[]>([...validGrants.filter((g) => g.edit), ...(f?.canEdit ? chosen.filter((h) => h.edit) : [])].map((g) => ("name" in g ? g.name : g.nameAtGrant)));
   const accessNames = $derived([...users, ...kept.map(g => g.nameAtGrant)]);
   const editors = $derived([...selectedEditors.filter(name => users.includes(name)), ...kept.filter(g => g.edit).map(g => g.nameAtGrant)]);
   // Agreeing to change the files counts only for the people chosen then.
@@ -826,6 +830,7 @@
       {/if}
       {#if kind === "share" || kind === "owners"}
         {#if kind === "share"}
+          {#if had.length}<ShareAgain absent={earlier.absent} />{/if}
           {#each unknown as grant}
             <label class="choice"><input type="checkbox" bind:group={retained} value={grant.accountUid} />
               {t("share-unknown-account")} · {grant.nameAtGrant} · {grant.edit ? "Can edit" : "Read only"}
