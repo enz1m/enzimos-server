@@ -26,6 +26,7 @@
   let ssid = $state("");
   let password = $state("");
   let mac = $state("");
+  const validMac = $derived(/^([\da-f]{2}:){5}[\da-f]{2}$/i.test(mac));
   let busy = $state(false);
   let error = $state("");
   let showTools = $state(false);
@@ -93,8 +94,8 @@
     </button>
     {#if showTools}
       <div class="controls">
-        <TextField label={t("settings-wol-send-label")} placeholder="00:11:22:33:44:55" bind:value={mac} />
-        <Button disabled={busy || !/^([\da-f]{2}:){5}[\da-f]{2}$/i.test(mac)} onclick={() => update("send", { mac })}>
+        <TextField label={t("settings-wol-send-label")} placeholder="00:11:22:33:44:55" bind:value={mac} error={mac && !validMac ? "00:11:22:33:44:55" : undefined} />
+        <Button disabled={busy || !validMac} onclick={() => update("send", { mac })}>
           {t("settings-wol-send-button")}
         </Button>
       </div>
