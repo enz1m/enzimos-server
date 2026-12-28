@@ -642,17 +642,27 @@ impl Layout {
 
     /// Whether only the SSD of this cache is gone, after it was taken out of use
     /// with every save on the other disks.
-    pub(super) fn lost_only_unused_cache(&self, home_id: &str, lost: &BTreeSet<String>) -> bool {
+    pub(super) fn lost_only_unused_cache(
+        &self,
+        home_id: &str,
+        generation: u64,
+        lost: &BTreeSet<String>,
+    ) -> bool {
+        use super::{policy::CacheMode, ssd_tier::CacheOwnership};
+
         !self.lacks_disk()
             && self.cache_attachments.iter().any(|c| {
                 c.home_id == home_id
-                    && c.mode == super::policy::CacheMode::WriteThrough
-                    && matches!(
-                        c.ownership,
-                        super::ssd_tier::CacheOwnership::CleanHandoff { .. }
-                            | super::ssd_tier::CacheOwnership::Bypassed { .. }
-                    )
+                    && c.attachment_generation == generation
                     && lost.is_subset(&c.cache_members)
+                    && match &c.ownership {
+                        CacheOwnership::CleanHandoff {
+                            attachment_generation,
+                            origin_uuid,
+                        } => *attachment_generation == generation && *origin_uuid == c.origin_uuid,
+                        CacheOwnership::Bypassed { .. } => c.mode == CacheMode::WriteThrough,
+                        _ => false,
+                    }
             })
     }
 

@@ -2198,26 +2198,38 @@ mod parity_retirement_tests {
         );
         let handoff = CacheOwnership::CleanHandoff {
             attachment_generation: 7,
-            origin_uuid: String::new(),
+            origin_uuid: layout.parity_sets[0].fs_uuid.clone(),
         };
         let mut cache = sample_record(CacheMode::WriteThrough, handoff);
         cache.home_id = home.clone();
+        cache.origin_uuid = layout.parity_sets[0].fs_uuid.clone();
         cache.cache_members = ssd.clone();
         layout.cache_attachments.push(cache);
-        assert!(layout.lost_only_unused_cache(&home, &ssd));
-        assert!(!layout.lost_only_unused_cache(&home, &both));
+        assert!(layout.lost_only_unused_cache(&home, 7, &ssd));
+        assert!(!layout.lost_only_unused_cache(&home, 7, &both));
         layout.local.missing = both;
-        assert!(!layout.lost_only_unused_cache(&home, &ssd));
+        assert!(!layout.lost_only_unused_cache(&home, 7, &ssd));
         layout.local.missing = ssd.clone();
         layout.cache_attachments[0].mode = CacheMode::WriteBack;
-        assert!(!layout.lost_only_unused_cache(&home, &ssd));
+        assert!(layout.lost_only_unused_cache(&home, 7, &ssd));
+        assert!(!layout.lost_only_unused_cache(&home, 8, &ssd));
+        assert!(!layout.lost_only_unused_cache("other", 7, &ssd));
+        layout.cache_attachments[0].attachment_generation = 8;
+        assert!(!layout.lost_only_unused_cache(&home, 8, &ssd));
+        layout.cache_attachments[0].attachment_generation = 7;
+        layout.cache_attachments[0].ownership = CacheOwnership::Bypassed {
+            attachment_generation: 7,
+            origin_uuid: layout.parity_sets[0].fs_uuid.clone(),
+        };
+        assert!(!layout.lost_only_unused_cache(&home, 7, &ssd));
         layout.cache_attachments[0].mode = CacheMode::WriteThrough;
+        assert!(layout.lost_only_unused_cache(&home, 7, &ssd));
         layout.cache_attachments[0].ownership = CacheOwnership::Attached {
             attachment_generation: 7,
             mode: CacheMode::WriteThrough,
             exclusively_writethrough: true,
         };
-        assert!(!layout.lost_only_unused_cache(&home, &ssd));
+        assert!(!layout.lost_only_unused_cache(&home, 7, &ssd));
     }
 
     #[test]

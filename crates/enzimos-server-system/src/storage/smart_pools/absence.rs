@@ -1890,8 +1890,12 @@ impl Store {
             return Ok(Some(Waits::CutOff(names)));
         }
         // Going on without the SSD finishes the removal of its cache.
-        let removal_ends = (self.cache_detach_job(pool))
-            .is_ok_and(|job| job.is_none_or(|j| layout.lost_only_unused_cache(&j.home_id, lost)));
+        let removal_ends = self.cache_detach_job(pool).is_ok_and(|job| {
+            job.is_none_or(|j| {
+                j.pool == pool
+                    && layout.lost_only_unused_cache(&j.home_id, j.attachment_generation, lost)
+            })
+        });
         let ready = !super::pool_busy(pool)
             && !super::pool_held(pool)
             && !self.has_job_beside_cache_detach(pool)?
