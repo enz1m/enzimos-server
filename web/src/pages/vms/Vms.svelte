@@ -42,6 +42,7 @@
     onnavigate?: (page: string) => void;
   } = $props();
 
+  let consoleConnected = $state(false);
   const initial = untrack(() => ({ open, screen }));
   const isCreateScreen = initial.screen === "create" || initial.screen?.startsWith("create-");
   const isLibraryScreen = initial.screen === "library";
@@ -168,7 +169,7 @@
 {:else}
   <div class="workspace-wrap">
     <div class="homes-bar">
-      <WorkloadHomes onchange={(next) => { homes = next; refresh(); }} />
+      <WorkloadHomes compact={consoleConnected} onchange={(next) => { homes = next; refresh(); }} />
     </div>
     <SplitView label={t("vms-title")} open={mobileDetail} width="348px">
     {#snippet list()}
@@ -405,6 +406,7 @@
       {:else if selectedVm}
         {#key selectedVm.name}
           <VmDetail {homes}
+            onconsole={(connected) => (consoleConnected = connected)}
             name={selectedVm.name}
             tab={activeTab}
             {host}

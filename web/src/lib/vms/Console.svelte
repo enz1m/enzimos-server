@@ -16,11 +16,13 @@
     running,
     onMonitor = false,
     initialTransport = "vnc",
+    onconnected,
   }: {
     name: string;
     running: boolean;
     onMonitor?: boolean;
     initialTransport?: Transport;
+    onconnected?: (connected: boolean) => void;
   } = $props();
 
   let transport = $state<Transport>(untrack(() => initialTransport));
@@ -30,6 +32,8 @@
   let status = $state<"idle" | "connecting" | "connected" | "closed" | "failed">("idle");
   let error = $state("");
   let rfb: Rfb | null = null;
+  $effect(() => onconnected?.(status === "connected"));
+  $effect(() => () => onconnected?.(false));
   let cleanupSerial: (() => void) | null = null;
   let connectSeq = 0;
 

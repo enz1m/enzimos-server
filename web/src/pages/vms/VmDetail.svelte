@@ -38,6 +38,7 @@
     onopen,
     homes = [],
     onchanged,
+    onconsole,
   }: {
     name: string;
     host: VmHost;
@@ -48,6 +49,7 @@
     ondeleted?: () => void;
     onopen: (name: string) => void;
     homes?: Home[];
+    onconsole?: (connected: boolean) => void;
     onchanged: () => void;
   } = $props();
 
@@ -493,7 +495,7 @@
       {#await import("../../lib/vms/Console.svelte")}
         <p class="loading" role="status">{t("loading")}</p>
       {:then { default: Console }}
-        <Console {name} running={details.state === "running"} onMonitor={!dashboardScreen(details.config)} initialTransport={consoleTransport} />
+        <Console {name} running={details.state === "running"} onMonitor={!dashboardScreen(details.config)} initialTransport={consoleTransport} onconnected={onconsole} />
       {:catch}
         <LoadError />
       {/await}

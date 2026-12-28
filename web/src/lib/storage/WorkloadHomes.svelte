@@ -13,10 +13,10 @@
   import { onMount } from "svelte";
   import { api } from "../api/client";
   import { describe } from "../errors";
-  import { Badge, Button, Row, Section, showToast } from "../ui";
+  import { Badge, Button, Icon, Row, Section, showToast } from "../ui";
   import { pollVisible } from "../poll";
 
-  let { onchange, pausedPool }: { pausedPool?: string; onchange: (homes: Home[]) => void } = $props();
+  let { onchange, pausedPool, compact = false }: { pausedPool?: string; compact?: boolean; onchange: (homes: Home[]) => void } = $props();
   let homes = $state<Home[]>([]);
   const shown = $derived(pausedPool == null ? homes : homes.filter(h => h.name === pausedPool && !h.active));
   let pending = $state("");
@@ -56,17 +56,30 @@
     return () => { ++generation; stop(); };
   });
 </script>
+{#snippet rows()}
+  {#each shown as home (home.name)}
+    <Row icon="database" title={home.label} subtitle={home.withdrawal ? t("workload-drain-" + home.withdrawal.reason) : home.active ? t("workload-active-subtitle") : t(home.available ? "workload-paused" : "workload-unavailable")}>
+      {#snippet trailing()}
+        {#if home.withdrawal}<Badge>{t("workload-withdrawing")}</Badge>
+        {:else if home.active}<Badge tone="success">{t("workload-ready")}</Badge><Button disabled={!!pending} onclick={() => enable(home)}>{t("workload-stop")}</Button>
+        {:else if home.available}<Button disabled={!!pending} onclick={() => enable(home)}>{pending === home.name ? t("loading") : t("workload-resume")}</Button>{/if}
+      {/snippet}
+    </Row>
+  {/each}
+  {#if error || refreshError}<Row icon="triangle-alert" title={error || refreshError} />{/if}
+{/snippet}
 {#if shown.length || error || refreshError}
-  <Section title={t("workload-homes")} description={t("workload-hint")}>
-    {#each shown as home (home.name)}
-      <Row icon="database" title={home.label} subtitle={home.withdrawal ? t("workload-drain-" + home.withdrawal.reason) : home.active ? t("workload-active-subtitle") : t(home.available ? "workload-paused" : "workload-unavailable")}>
-        {#snippet trailing()}
-          {#if home.withdrawal}<Badge>{t("workload-withdrawing")}</Badge>
-          {:else if home.active}<Badge tone="success">{t("workload-ready")}</Badge><Button disabled={!!pending} onclick={() => enable(home)}>{t("workload-stop")}</Button>
-          {:else if home.available}<Button disabled={!!pending} onclick={() => enable(home)}>{pending === home.name ? t("loading") : t("workload-resume")}</Button>{/if}
-        {/snippet}
-      </Row>
-    {/each}
-    {#if error || refreshError}<Row icon="triangle-alert" title={error || refreshError} />{/if}
-  </Section>
+  {#if compact}
+    <details>
+      <summary><Icon name={error || refreshError || shown.some((h) => !h.active) ? "triangle-alert" : "database"} size={16} />{t("workload-homes")}</summary>
+      {@render rows()}
+    </details>
+  {:else}
+    <Section title={t("workload-homes")} description={t("workload-hint")}>{@render rows()}</Section>
+  {/if}
 {/if}
+
+<style>
+  summary { cursor: pointer; }
+  summary :global(svg.icon) { display: inline-block; margin-inline: var(--enz-space-2); vertical-align: text-bottom; }
+</style>
