@@ -80,6 +80,7 @@ error-password-too-short = 少なくとも 12 文字を使用してください�
 error-invalid-name = 文字で始まる小文字、数字、-、_ を使用してください。
 error-name-reserved = この名前はサーバー自体が使用しています。別の名前を選んでください。
 error-exists = その名前のものがすでにあります。
+error-upload-disk = サーバーにファイルを保存できませんでした。ディスクの接続を確認して、もう一度お試しください。
 error-folder-full = このフォルダーは満杯です。ファイルを削除するか、ディスクを追加してください。
 error-pool-newer = このプールは enzimOS Server の新しいバージョンで変更されています。アップデートをもう一度インストールしてください。
 error-zfs-not-loaded = サーバーの起動時に ZFS が開始されなかったため、ZFS プールを開いたり作成したりできません。プール内のファイルは変更されていません。Secure Boot がオンの場合は、このサーバーの ZFS キーが登録されていないことを意味します。ファームウェアの設定で Secure Boot をオフにするか、ブートパーティションの ENROLL_ZFS_KEY.cer を登録して、サーバーを再起動してください。

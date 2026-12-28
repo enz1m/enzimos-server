@@ -80,6 +80,7 @@ error-password-too-short = Gunakan setidaknya 12 karakter.
 error-invalid-name = Gunakan huruf kecil, angka, - dan _, dimulai dengan huruf.
 error-name-reserved = Nama ini dipakai oleh server sendiri. Pilih nama lain.
 error-exists = Sudah ada sesuatu dengan nama itu.
+error-upload-disk = Server tidak dapat menyimpan file. Periksa sambungan disk dan coba lagi.
 error-folder-full = Folder ini penuh. Hapus file atau tambahkan disk.
 error-pool-newer = Pool ini diubah oleh versi enzimOS Server yang lebih baru. Pasang kembali pembaruannya.
 error-zfs-not-loaded = ZFS tidak ikut berjalan saat server dimulai, jadi pool ZFS tidak bisa dibuka atau dibuat. File Anda di dalamnya tidak berubah. Jika Secure Boot aktif, artinya kunci ZFS server ini belum didaftarkan. Matikan Secure Boot di pengaturan firmware, atau daftarkan ENROLL_ZFS_KEY.cer dari partisi boot, lalu mulai ulang server.

@@ -352,6 +352,13 @@ async fn upload(
             }
             if let Err(e) = written {
                 use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+                if e.raw_os_error() == Some(nix::libc::EIO) {
+                    return Err(Error::new(
+                        StatusCode::CONFLICT,
+                        "upload-disk",
+                        "The server couldn't save the file. Check the disk connection and try again.",
+                    ));
+                }
                 let code = match e.kind() {
                     QuotaExceeded | StorageFull => "folder-full",
                     std::io::ErrorKind::TimedOut => "upload-stalled",

@@ -80,6 +80,7 @@ error-password-too-short = 至少使用 12 个字符。
 error-invalid-name = 使用小写字母、数字、- 和 _，以字母开头。
 error-name-reserved = 服务器自身正在使用此名称。请换一个名称。
 error-exists = 已存在同名项目。
+error-upload-disk = 服务器无法保存文件。请检查磁盘连接，然后重试。
 error-folder-full = 此文件夹已满。请删除文件或添加磁盘。
 error-pool-newer = 此存储池已被较新版本的 enzimOS Server 更改。请重新安装更新。
 error-zfs-not-loaded = ZFS 没有随服务器启动，因此无法打开或创建 ZFS 存储池。其中的文件没有改变。如果 Secure Boot 已开启，这表示此服务器的 ZFS 密钥尚未注册。请在固件设置中关闭 Secure Boot，或从启动分区注册 ENROLL_ZFS_KEY.cer，然后重新启动服务器。

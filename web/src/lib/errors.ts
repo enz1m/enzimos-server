@@ -38,6 +38,7 @@ const KNOWN = new Set([
   "ai-disabled",
   "exists",
   "folder-full",
+  "upload-disk",
   "pool-newer",
   "zfs-not-loaded",
   "backup-newer",

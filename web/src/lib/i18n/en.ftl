@@ -80,6 +80,7 @@ error-password-too-short = Use at least 12 characters.
 error-invalid-name = Use lowercase letters, digits, - and _, starting with a letter.
 error-name-reserved = The server uses this name itself. Choose another one.
 error-exists = Something with that name is already there.
+error-upload-disk = The server couldn't save the file. Check the disk connection and try again.
 error-folder-full = This folder is full. Delete files or add a disk.
 error-pool-newer = This pool was changed by a newer version of enzimOS Server. Install the update again.
 error-zfs-not-loaded = ZFS didn't start with the server, so ZFS pools can't be opened or made. Your files on them aren't changed. With Secure Boot on, this means that this server's ZFS key isn't enrolled. Turn Secure Boot off in the firmware settings, or enroll ENROLL_ZFS_KEY.cer from the boot partition, and restart the server.
