@@ -558,6 +558,7 @@ export const changeable = (p: Pool, kind: string) => writable(p) || (besideLost(
 /** Folders with all their disks stay usable while another folder waits for a replacement. */
 export const folderWritable = (p: Pool, kind: string, area: string) =>
   writable(p) ||
+  (kind === "share" && mirrorWaits(p) && p.recovery.action === "inspect" && p.inventory?.areas.some((a) => a.id === area && a.readable) === true) ||
   (besideLost(p) && ["delete", "restore", "purge"].includes(kind) && !p.inventory?.degradedHomes?.includes(area)) ||
   (p.recordState === "enrolled" &&
     !p.job &&
