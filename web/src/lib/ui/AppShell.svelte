@@ -92,12 +92,12 @@
       position: fixed;
       inset: var(--bar-height) auto 0 0;
       z-index: 20;
-      transform: translateX(-100%);
+      translate: -100% 0;
       visibility: hidden;
       transition: transform var(--enz-motion-normal) ease, visibility 0s linear var(--enz-motion-normal);
     }
     .drawer-open .sidebar {
-      transform: none;
+      transform: translateX(100%);
       visibility: visible;
       box-shadow: var(--enz-elevation-4);
       transition: transform var(--enz-motion-normal) ease;
