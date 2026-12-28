@@ -3644,6 +3644,8 @@ impl Provider for AppRemove {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let id = param_str(&plan, "id")?.to_owned();
+                backup::before_removal(&apps, &format!("app:{id}"))
+                    .map_err(|e| Refusal("app-storage", e))?;
                 let (installed, _) = apps
                     .read(&id)
                     .ok_or_else(|| Refusal("not-found", id.clone()))?;

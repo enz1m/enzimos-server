@@ -491,6 +491,7 @@ fn apply(req: Request, actor: &str, session: &str) -> Result<Value> {
         .ok_or(refusal::REVIEW_EXPIRED)?;
     let mut db = State::read()?;
     let plan = &item.plan;
+    refuse_restore(&plan.id)?;
     let old = db.apps.get(&plan.id);
     if old.map_or("", |r| &r.revision) != plan.previous
         || storage::allocate(&db, &plan.id, &plan.stack)? != plan.users
@@ -672,6 +673,7 @@ fn answer(actor: &str, session: &str, raw: &str) -> Result<Value> {
         "custom-apply" => apply(req, actor, session),
         "custom-kept" => kept::list(),
         "custom-kept-delete" => {
+            recover_before_removal(&req.id)?;
             kept::delete(&change_guard()?, &req.id, req.removed)?;
             lock()?
                 .audit(actor, &req.action, &req.id, "complete")
@@ -680,12 +682,16 @@ fn answer(actor: &str, session: &str, raw: &str) -> Result<Value> {
         }
         "custom-stop" | "custom-remove" => {
             let id = &req.id;
+            if req.action == "custom-remove" {
+                recover_before_removal(id)?;
+            }
             let delete = req.action == "custom-remove" && req.delete_data;
             if delete && super::backup::running(&format!("custom:{id}")) {
                 return Err(status::refusal::DATA_BACKUP.into());
             }
             let _work = change_guard()?;
             let mut db = State::read()?;
+            refuse_restore(id)?;
             let current = checked_record(&db, &req)?;
             let pool = &current.plan.stack.pool;
             let removing = req.action == "custom-remove";
@@ -1231,8 +1237,16 @@ pub(super) fn with_backup<T>(
     outcome
 }
 
-/// Ends an interrupted restore of a stack with `work` while its services are
-/// gone. The supervisor starts them again. Returns false without the stack.
+fn recover_before_removal(id: &str) -> Result<()> {
+    let apps = super::Apps::system(StateFiles::system());
+    super::backup::before_removal(&apps, &format!("custom:{id}"))
+}
+
+fn refuse_restore(id: &str) -> Result<()> {
+    let apps = super::Apps::system(StateFiles::system());
+    super::backup::refuse_pending(&apps.state, &format!("custom:{id}"))
+}
+
 pub(super) fn settle(
     id: &str,
     root: &Path,
@@ -1240,13 +1254,19 @@ pub(super) fn settle(
     work: impl FnOnce() -> Result<()>,
 ) -> Result<bool> {
     let _work = WORK.lock().map_err(|_| "App change failed")?;
-    let Some(mut r) = State::read()?.apps.remove(id) else {
-        return Ok(false);
+    let mut db = State::read()?;
+    let Some(mut r) = db.apps.remove(id) else {
+        let kept = kept::find(&db, id)?;
+        if Path::new(&kept.held().data.root) != root {
+            return Err("The kept data is on another pool".into());
+        }
+        work()?;
+        return Ok(true);
     };
     if Path::new(&r.plan.storage.root) != root {
         return Err("The stack now keeps its data elsewhere".into());
     }
-    let _pins = storage::verify(&r.plan, &r.storage_id)?;
+    storage::Held::of(&r).verify()?;
     if !done {
         runtime::stop(&r)?;
         r.containers.clear();
@@ -1255,6 +1275,7 @@ pub(super) fn settle(
         runtime::persist(&lock()?, &r)?;
     }
     work()?;
+    storage::verify(&r.plan, &r.storage_id)?;
     Ok(true)
 }
 

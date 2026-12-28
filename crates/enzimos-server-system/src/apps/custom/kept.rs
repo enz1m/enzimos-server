@@ -54,7 +54,7 @@ impl Kept {
             ..Self::found(&stack.pool, id)?
         })
     }
-    fn held(&self) -> Held<'_> {
+    pub(super) fn held(&self) -> Held<'_> {
         Held {
             pool: &self.pool,
             data: &self.storage,
@@ -256,6 +256,7 @@ pub(super) fn list() -> Result<Value> {
 /// Deletes kept data for good, unless it was used since the page showed it
 /// with this date. A second call finishes what the first one left.
 pub(super) fn delete(_work: &Work, id: &str, removed: Option<i64>) -> Result<()> {
+    super::refuse_restore(id)?;
     let db = State::read()?;
     if db.apps.contains_key(id) {
         return Err(refusal::KEPT_USED.into());

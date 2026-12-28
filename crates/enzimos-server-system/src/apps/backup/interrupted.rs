@@ -199,6 +199,13 @@ pub(crate) fn unsettled(state: &Path, item: &str) -> bool {
     !serde_json::from_slice::<Mark>(&raw).is_ok_and(|m| at_work(&m.job))
 }
 
+pub(crate) fn refuse_pending(state: &Path, item: &str) -> std::result::Result<(), String> {
+    if exists(&file(state, item)) {
+        return Err(REFUSED.into());
+    }
+    Ok(())
+}
+
 pub(crate) fn refuse(state: &Path, item: &str) -> std::result::Result<(), String> {
     if unsettled(state, item) {
         return Err(REFUSED.into());
@@ -261,12 +268,14 @@ pub(crate) fn settle(apps: &Apps, item: &str) -> Result<()> {
     })
 }
 
-/// Returns false when the app is gone. Its data then stays as it is.
+pub(crate) fn before_removal(apps: &Apps, item: &str) -> std::result::Result<(), String> {
+    settle(apps, item)
+        .map_err(|e| format!("Finish restore recovery before removing this app: {e}"))?;
+    refuse_pending(&apps.state, item)
+}
+
 fn settle_app(apps: &Apps, id: &str, mark: &mut Mark) -> Result<bool> {
     let previous = apps.state.join(format!("prior-{}", mark.job));
-    if !mark.fresh && !previous.exists() && !apps.dir(id).exists() {
-        return Ok(false);
-    }
     let root = mark.root.clone();
     let root = root.to_str().ok_or("Invalid app data path")?;
     if !storage::mounted_exactly(&apps.storage, &mark.dataset, root) {
@@ -279,6 +288,10 @@ fn settle_app(apps: &Apps, id: &str, mark: &mut Mark) -> Result<bool> {
             fs::remove_dir_all(previous)?;
         }
         return Ok(true);
+    }
+    if !mark.fresh && !previous.exists() && !apps.dir(id).exists() {
+        mark.put_back()?;
+        return Ok(false);
     }
     docker_storage(apps, &mark.pool).map_err(reason)?;
     runtime::start_docker("60s").map_err(|error| {
