@@ -44,8 +44,9 @@ export type Rest = { stayed: { id: string; name: string; path: string | null; ti
 // Only unshared destinations have a folder ID. A share name may now point elsewhere.
 export const needsShare = (item: Part, sources: Source[]) =>
   item.state === "back" &&
-  ((typeof item.result === "object" && item.result.shared === false) ||
-    (/^(share|smart):/.test(item.id) && sources.some((s) => s.id === `folder:${item.place}`)));
+  (typeof item.result === "object" && item.result.shared !== undefined
+    ? item.result.shared === false && !sources.some((s) => s.id.startsWith("smart:") && s.path === `/srv/pools/${item.place}`)
+    : /^(share|smart):/.test(item.id) && sources.some((s) => s.id === `folder:${item.place}`));
 export const onSmart = (item: Part) => typeof item.result === "object" && item.result.shared !== undefined;
 
 export const poolOf = (place: string) => place.split("/")[0];

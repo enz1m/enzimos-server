@@ -20,3 +20,10 @@ test("a reused share name does not hide the restored folder", () => {
   assert.equal(needsShare(item, [old, { id: "folder:new/docs" }]), true);
   assert.equal(needsShare(item, [old, { id: "share:other", path: item.path }]), false);
 });
+
+test("the restored Smart folder stops asking to share once it is published", () => {
+  const item = { ...it("share:docs", "new/docs"), state: "back", result: { shared: false } };
+  assert.equal(needsShare(item, [{ id: "smart:copy", path: "/run/closed/docs" }]), true);
+  assert.equal(needsShare(item, [{ id: "share:docs", path: "/srv/pools/old/docs" }]), true);
+  assert.equal(needsShare(item, [{ id: "smart:copy", path: item.path, writable: false }]), false);
+});
