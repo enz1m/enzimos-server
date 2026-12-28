@@ -180,7 +180,7 @@ pub fn classify_tier_examine(
         if !super::torn(&headers) {
             return ExamineDecision::AmbiguousOffline;
         }
-        any_dirty = true;
+        any_dirty |= !any_degraded && roles.len() == expected_width as usize;
     }
 
     let missing = (expected_width as usize).saturating_sub(roles.len());

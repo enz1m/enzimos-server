@@ -364,6 +364,12 @@ fn current<'a>(headers: impl Iterator<Item = &'a MemberExamine> + Clone) -> Opti
         .then(|| headers.filter(known).map(|m| m.device_role).collect())
 }
 
+fn same_events(outputs: &[&str]) -> bool {
+    let mut events = (outputs.iter()).map(|out| parse_member_header(out).ok().map(|m| m.events));
+    let first = events.next().flatten();
+    first.is_some() && events.all(|n| n == first)
+}
+
 /// Whether a cut while md wrote its headers is all that sets them apart.
 fn torn(headers: &[MemberExamine]) -> bool {
     headers.windows(2).any(|w| w[0].events != w[1].events)
@@ -487,7 +493,9 @@ pub fn classify_per_member_examine(
             // A stale member: never assemble it.
             return ExamineDecision::AmbiguousOffline;
         }
-        any_dirty = true;
+        // Saves wait until every disk has the record, so clean headers mean
+        // that none was under way. A full array can check itself anyway.
+        any_dirty |= !any_degraded;
     }
 
     match (any_dirty, any_degraded) {
@@ -2539,7 +2547,8 @@ fn assemble_parity_set_ex(
     }
 
     // Compare the captured headers before assembly can update any superblock.
-    let mut effective_ro = want_ro || hold || decision != clean(&set.members);
+    let mut effective_ro =
+        want_ro || hold || decision != clean(&set.members) || !same_events(&refs);
     if !effective_ro {
         let captured = check_running_events(
             dual(set),
@@ -4296,6 +4305,19 @@ Consistency Policy : ppl
             classify_per_member_examine(u, 4096, 3, &[&d0, &d1]),
             ExamineDecision::DirtyDegradedOffline
         );
+
+        // The cut came while md recorded the loss of a disk.
+        let first = hdr(u, 0, 55, "clean", "AAA");
+        for (state, decision) in [
+            ("clean", ExamineDecision::CleanDegraded),
+            ("active", ExamineDecision::DirtyDegradedOffline),
+        ] {
+            let second = hdr(u, 1, 56, state, "AA.");
+            assert_eq!(
+                classify_per_member_examine(u, 4096, 3, &[&first, &second]),
+                decision
+            );
+        }
     }
 
     #[test]
