@@ -24,7 +24,17 @@ const DAY = 24 * HOUR;
 const NIGHT = 36 * HOUR;
 const SNAPSHOT_GRACE = [["hourly", 2 * HOUR], ["daily", 2 * DAY], ["weekly", 9 * DAY], ["monthly", 33 * DAY]] as const;
 
-export type LocalPlace = { path: string; name: string; disk: boolean; total: number; free: number };
+export type LocalPlace = {
+  path: string;
+  name: string;
+  disk: boolean;
+  total: number;
+  free: number;
+  /** Holds only apps and virtual machines. */
+  apps?: boolean;
+  /** A Smart Pool: the kinds of folder it can hold now, with their free space. */
+  smart?: Record<string, number>;
+};
 export type Place = {
   dest: CloudStatus;
   local: { disk: boolean; name: string } | null;

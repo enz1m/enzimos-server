@@ -6225,7 +6225,24 @@ bring-done-kept = { $count ->
    *[other] { $count } things were not brought back
 }
 bring-done-kept-help = { $names }: something was here already, and it was kept. The backup still has its copy. New backups run again.
-bring-smart-ordinary = Smart folders come back as ordinary folders. You can share them again after the restore.
+bring-kind-parity = Parity
+bring-kind-ordinary = { $name } will be an ordinary folder without Smart Pool protection.
+bring-smart-name = Smart Pool folder names must start with a lowercase letter and use up to 32 lowercase English letters, digits, hyphens or underscores.
+bring-kind-room = { $name } will be { $safe } instead if there isn’t enough room for { $kind }.
+bring-kind-other = { $name } was { $was }. This pool can’t do that, so it will be { $kind }.
+bring-kind-single = { $name } was on one disk without a copy. Here it will be { $kind }.
+bring-kind-plain = { $names } will be { $kind }: every file on 2 disks.
+bring-kind-now = Now { $kind }
+bring-people = Who can open them again
+bring-people-help = The same people as before. If the files don’t fit them, a folder stays closed until you share it.
+bring-people-edit = Can edit: { $names }
+bring-people-view = Can only view: { $names }
+bring-people-absent = No matching account or share password here: { $names }
+bring-people-closed = Nobody can open these over the network until you share them again: { $names }.
+bring-pool-folders = Only for folders.
+bring-apps-wait = These stay in the backup for now, because this pool can take only folders: { $names }.
+bring-nothing-fits = Nothing you chose can go there. Go back to choose another pool.
+bring-making = Making the folder
 bring-settings = Accounts and settings are not part of this. If the backup has them, they are in the file settings.enzimos-backup. Get it with “{ $action }” and choose it when you set up a server.
 
 sandbox-intro = Claude Code, Codex and others can make small throwaway computers here to build and test in. They can’t see your files, apps or home network, and they stop by themselves.

@@ -12,7 +12,7 @@
   import type { CloudStatus } from "./model";
   import WhatList, { sum } from "./WhatList.svelte";
 
-  type Place = { path: string; name: string; disk: boolean; total: number; free: number };
+  type Place = { path: string; name: string; disk: boolean; total: number; free: number; smart?: object };
   let {
     open = $bindable(false),
     internet: startOnline = false,
@@ -64,7 +64,7 @@
 
   const fits = (place: Place) => need === null || need < place.free;
   const disks = $derived((places ?? []).filter((p) => p.disk));
-  const pools = $derived((places ?? []).filter((p) => !p.disk));
+  const pools = $derived((places ?? []).filter((p) => !p.disk && !p.smart));
   const chosen = $derived(picked || (places?.find((p) => p.disk && fits(p))?.path ?? ""));
   const place = $derived(places?.find((p) => p.path === chosen));
   const poolText = (p: Place) =>

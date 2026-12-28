@@ -51,7 +51,7 @@ pub(super) struct New {
     pub(super) member_bytes: u64,
     pub(super) journal_mib: u32,
     /// The name of its first folder.
-    pub(super) folder: Option<String>,
+    pub(super) folder: Option<NewFolder>,
 }
 
 pub(super) struct Made {
@@ -69,13 +69,7 @@ pub(super) fn start(
     digest: &str,
     guard: &mut PendingJobCacheGuard,
 ) -> Result<Made> {
-    let folder = match new.folder {
-        Some(name) => Some(NewFolder {
-            id: super::nonce()?,
-            name,
-        }),
-        None => None,
-    };
+    let folder = new.folder;
     let mut job = ParityCreateJob {
         pool: pool.to_owned(),
         home_id: super::nonce()?,

@@ -1,8 +1,8 @@
 //! What a backup needs to know about Smart Pools: the folders that no share
 //! shows, and what a new pool can't know about the one it replaces.
 use super::{
-    Folder, Layout, Result, Store, audit, policy::LayoutPolicy, records::Area, require, schedule,
-    workloads, writers,
+    Folder, Layout, Result, Store, audit, bring, policy::LayoutPolicy, records::Area, require,
+    schedule, workloads, writers,
 };
 use crate::storage::{inventory, state::StateFiles};
 use enzimos_server_protocol::SnapshotPolicy;
@@ -26,6 +26,8 @@ pub(crate) struct Unshared {
 struct Person {
     uid: String,
     name: String,
+    /// The number of the account, which the rights on the files have.
+    number: Option<u32>,
     edit: bool,
 }
 
@@ -95,8 +97,12 @@ pub(crate) fn unshared(shown: &BTreeSet<String>) -> Result<Vec<Unshared>> {
             match audit::root_in_layout(pool, Some(layout), folder) {
                 Ok(_) => {
                     let home = audit::home_path(pool, Some(layout), folder);
+                    let path = format!("{home}/f{}", folder.id);
+                    if bring::owned(&folder.name, &path) {
+                        continue;
+                    }
                     found.push(Unshared {
-                        path: format!("{home}/f{}", folder.id),
+                        path,
                         published: super::readiness::target(&layout.name, &folder.name),
                         folder: folder.clone(),
                         home,
@@ -115,6 +121,20 @@ fn mirror(area: &Area) -> (&'static str, u8) {
     let policy = area.policy.as_ref().unwrap_or(&policy);
     let survives = policy.healthy_survivability();
     (if survives == 0 { "single" } else { "mirror" }, survives)
+}
+
+/// What a storage is called that keeps files safe in this way.
+pub(super) fn kind(layout: &Layout, home: &str) -> Option<&'static str> {
+    if let Some(area) = layout.areas.iter().find(|a| a.fs_uuid == home) {
+        return Some(match mirror(area) {
+            (_, 0) => "single",
+            (_, 1) => "safe",
+            _ => "superSafe",
+        });
+    }
+    let parity = layout.parity_sets.iter().any(|p| p.fs_uuid == home);
+    let fast = layout.fast_mirrors.iter().any(|m| m.fs_uuid == home);
+    parity.then_some("parity").or(fast.then_some("fastMirror"))
 }
 
 fn homes(pool: &str, layout: &Layout) -> Vec<Home> {
@@ -160,6 +180,7 @@ pub(crate) fn notes() -> Result<(Vec<PoolNote>, BTreeMap<String, FolderNote>)> {
                 people: people
                     .map(|g| Person {
                         uid: g.account_uid.clone(),
+                        number: bring::number(&g.name_at_grant),
                         name: g.name_at_grant.clone(),
                         edit: g.edit == Some(true),
                     })

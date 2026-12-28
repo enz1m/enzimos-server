@@ -8,7 +8,8 @@
   import { currentLocale, t } from "../i18n";
   import type { Source } from "../settings/cloudRestore";
   import { Button, Dialog, Icon, SelectField } from "../ui";
-  import { able, isApp, isFull, isHere, isWide, nameOf, poolOf, useText, wanted, type Contents, type Found } from "./bring";
+  import { able, goesTo, isApp, isFolder, isFull, isHere, isWide, smartName, nameOf, poolOf, takes, useText, wanted, type Contents, type Found, type Person } from "./bring";
+  import Protection from "./Protection.svelte";
   import Choice from "./Choice.svelte";
   import type { CloudStatus } from "./model";
   import { cloudTitle } from "./names";
@@ -87,9 +88,21 @@
   const here = $derived(chosen.filter((i) => isHere(i, sources)));
   const hereToo = $derived(here.filter((i) => !isApp(i.id)));
   const coming = $derived(chosen.filter((i) => !here.includes(i) || (there === "beside" && !isApp(i.id))));
-  const gone = $derived([...new Set(coming.map((i) => poolOf(i.place!)))].filter((name) => !pools.some((p) => p.name === name)));
+  const gone = $derived([...new Set(coming.map((i) => poolOf(i.place!)))].filter((name) => !pools.some((p) => p.name === name && !(p.smart && coming.some((i) => poolOf(i.place!) === name && invalid(i))))));
   const of = (pool: string) => coming.filter((i) => poolOf(i.place!) === pool);
-  const request = $derived(wanted(chosen, sources, moves, there === "beside"));
+  const request = $derived(wanted(chosen, sources, moves, there === "beside", places));
+  const offered = $derived(pools.filter((p) => of(pool).some((i) => takes(p, i.id)) && !(p.smart && of(pool).some(invalid)) && !(p.apps && of(pool).some((i) => isFolder(i.id)))));
+  const taken = (p: LocalPlace) => coming.filter((i) => poolOf(i.place!) === pool && takes(p, i.id));
+  const stay = $derived(coming.filter((i) => { const p = goesTo(i, places, moves); return p && !takes(p, i.id); }));
+  const smart = $derived(request.flatMap((r) => {
+    const i = coming.find((c) => c.id === r.id);
+    const p = i && isFolder(i.id) ? goesTo(i, places, moves) : undefined;
+    return i && p?.smart ? [{ i, people: i.smart?.people ?? [] }] : [];
+  }));
+  const invalid = (i: Found) => isFolder(i.id) && !smartName(i.place!, here.includes(i) && there === "beside" ? i.time : undefined);
+  const opened = $derived(smart.filter(({ people }) => people.length && people.every((p) => p.here)));
+  const closed = $derived(coming.filter((i) => /^(share|smart):/.test(i.id) && request.some((r) => r.id === i.id) && !opened.some((o) => o.i === i)));
+  const absent = $derived([...new Set(smart.flatMap(({ people }) => people.filter((p) => !p.here).map((p) => p.name)))]);
   const apps = $derived(chosen.filter((i) => i.uses?.length && request.some((r) => r.id === i.id)));
   const need = $derived(sum(list.filter((i) => request.some((r) => r.id === i.id)).map(asSource)));
   const steps = $derived(["what", ...(hereToo.length ? ["there"] : []), ...gone.map((name) => `pool ${name}`), "start"]);
@@ -97,10 +110,14 @@
   const pool = $derived(now.startsWith("pool ") ? now.slice(5) : "");
   const room = (p: LocalPlace, name: string) => {
     const all = [name, ...gone.filter((other) => other !== name && moves[other] === p.name)];
-    const size = sum(all.flatMap(of).map(asSource));
+    const size = sum(all.flatMap(of).filter((i) => takes(p, i.id)).map(asSource));
     return size === null || size < p.free;
   };
   const names = (items: { id: string; name: string | null }[]) => new Intl.ListFormat(currentLocale()).format(items.map(nameOf));
+  const who = (people: Person[]) => {
+    const some = (key: string, which: Person[]) => (which.length ? t(key, { names: new Intl.ListFormat(currentLocale()).format(which.map((p) => p.name)) }) : "");
+    return [some("bring-people-edit", people.filter((p) => p.edit)), some("bring-people-view", people.filter((p) => !p.edit))].filter(Boolean).join(" · ");
+  };
   const date = (time: string) => new Date(time).toLocaleString(currentLocale(), { dateStyle: "long", timeStyle: "short" });
   const dated = (i: Found) => `${nameOf(i)}-${i.time!.slice(0, 10)}`;
 
@@ -143,15 +160,15 @@
           <SelectField label={t("bring-night")} bind:value={() => found!.snapshot, (id) => void read(id)} options={found.copies.map((c) => ({ value: c.snapshot, label: date(c.time) }))} />
         {/if}
         <WhatList bind:except sources={list.map(asSource)} stops={false} config={false} />
-        {#if chosen.some((i) => i.id.startsWith("smart:"))}<p class="fine">{t("bring-smart-ordinary")}</p>{/if}
         <p class="fine">{t("bring-settings", { action: t("backups-restore-title") })}</p>
         {#if unable.length}<p class="fine">{t("bring-unable", { names: names(unable) })}</p>{/if}
       {/if}
     {:else if pool}
       <p>{t("bring-pool-held", { pool, names: names(of(pool)) })}</p>
       {#if onopenpools}<div class="again"><Icon name="database" size={20} /><span><b>{t("bring-pool-again", { pool })}</b><small>{t("bring-pool-again-help")}</small></span><Button onclick={() => { open = false; onopenpools(); }}>{t("overview-next-step-pool-action")}</Button></div>{/if}
-      {#each pools as p (p.path)}
-        <Choice bind:picked={() => moves[pool], (v) => (moves[pool] = v)} name="bring-pool" value={p.name} icon="database" title={t("bring-pool-other", { pool: p.name })} text={t(room(p, pool) ? "bring-pool-free" : "backup-setup-small", { free: bytes(p.free) })} disabled={!room(p, pool)} />
+      {#if pools.some((p) => p.smart) && of(pool).some(invalid)}<p>{t("bring-smart-name")}</p>{/if}
+      {#each offered as p (p.path)}
+        <Choice bind:picked={() => moves[pool], (v) => (moves[pool] = v)} name="bring-pool" value={p.name} icon="database" title={t("bring-pool-other", { pool: p.name })} text={[t(room(p, pool) ? "bring-pool-free" : "backup-setup-small", { free: bytes(p.free) }), taken(p).length < of(pool).length ? t("bring-pool-folders") : ""].filter(Boolean).join(" ")} disabled={!room(p, pool)} />
       {/each}
       <Choice bind:picked={() => moves[pool], (v) => (moves[pool] = v)} name="bring-pool" value="" icon="clock" title={t("bring-pool-later")} text={t("bring-pool-later-help")} />
     {:else if now === "there"}
@@ -161,8 +178,23 @@
       <p class="fine">{t("bring-nothing-replaced")}</p>
     {:else}
       {#if here.some((i) => isApp(i.id))}<p class="fine">{t("bring-apps-stay", { names: names(here.filter((i) => isApp(i.id))) })}</p>{/if}
+      {#if coming.some((i) => invalid(i) && goesTo(i, places, moves)?.smart)}<p>{t("bring-smart-name")}</p>{/if}
       {#if request.length}
         <p>{t("bring-start-help")}</p>
+        {#each coming.filter((item) => isFolder(item.id) && request.some((r) => r.id === item.id)) as i (i.id)}
+          {@const destPool = goesTo(i, places, moves)}
+          {#if destPool}<Protection item={i} pool={destPool} />{/if}
+        {/each}
+        {#if opened.length}
+          <div class="uses">
+            <b>{t("bring-people")}</b>
+            <small>{t("bring-people-help")}</small>
+            <ul class="people">
+              {#each opened as { i, people } (i.id)}<li><b>{nameOf(i)}</b><small>{who(people)}</small></li>{/each}
+            </ul>
+          </div>
+        {/if}
+        {#if closed.length}<p>{t("bring-people-closed", { names: names(closed) })}{#if absent.length}<br />{t("bring-people-absent", { names: new Intl.ListFormat(currentLocale()).format(absent) })}{/if}</p>{/if}
         {#if apps.length}
           <div class="uses">
             <b>{t("bring-uses")}</b>
@@ -177,8 +209,9 @@
           </div>
         {/if}
       {:else}
-        <p>{t("bring-nothing")}</p>
+        <p>{t(stay.length ? "bring-nothing-fits" : "bring-nothing")}</p>
       {/if}
+      {#if stay.length}<p>{t("bring-apps-wait", { names: names(stay) })}</p>{/if}
     {/if}
   </div>
   {#snippet actions()}
@@ -204,6 +237,8 @@
   summary::-webkit-details-marker { display: none; }
   details[open] summary :global(.icon) { transform: rotate(180deg); }
   ul { display: grid; gap: 4px; margin: 0; padding: 0 14px 12px 32px; overflow-wrap: anywhere; }
+  .people { gap: 10px; padding: 8px 0 0; list-style: none; }
+  .people li { display: grid; gap: 2px; }
   details .fine { padding: 0 14px 12px; }
   b { color: var(--enz-text); }
   small { color: var(--enz-text-muted); font-size: var(--enz-text-footnote); }

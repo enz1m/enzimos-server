@@ -10,6 +10,7 @@ const NO_LIST: &str = "The list of files in this backup is damaged. Choose an ea
 pub(super) const NO_ROOM: &str = "There is not enough free space on this pool.";
 const NOT_MADE: &str = "The folder could not be made on this pool.";
 const NO_DEFINITION: &str = "This backup doesn't say how to set the app up. Its data is back.";
+const APPS_ONLY: &str = "This pool holds only apps and VMs. Choose another pool for folders.";
 const NO_APPS: &str = "Apps need a pool of another kind. Choose a ZFS or btrfs pool.";
 const NOT_SET_UP: &str = "The app couldn't be set up again. Its data is back.";
 const NOT_STARTED: &str =
@@ -85,8 +86,9 @@ pub(super) fn contents(job: &Job, r: &Request, dir: &Path) -> Result<Value> {
         }
         let mut cmd = repository(&r.plan, dir)?;
         cmd.args(["--no-lock", "dump", id, &format!("/{CONTENTS}")]);
-        let list: Value =
+        let mut list: Value =
             serde_json::from_slice(&execute(job, cmd, "browse", None)?).map_err(|_| FAILED)?;
+        kinds(&mut list);
         lists.insert(id, list.clone());
         Ok(list)
     };
@@ -153,6 +155,38 @@ pub(super) fn contents(job: &Job, r: &Request, dir: &Path) -> Result<Value> {
         .map(|row| json!({"snapshot":row["id"],"time":row["time"],"host":row["hostname"]}))
         .collect();
     Ok(result)
+}
+
+/// Says with each Smart folder of a list how its pool protected it, and whose
+/// name another account has here.
+fn kinds(list: &mut Value) {
+    let pools = list["smartPools"].take();
+    let homes = pools.as_array().into_iter().flatten();
+    let homes: Vec<_> = homes
+        .filter_map(|p| p["homes"].as_array())
+        .flatten()
+        .collect();
+    for item in list["items"].as_array_mut().into_iter().flatten() {
+        let Some(home) = homes.iter().find(|h| h["id"] == item["smart"]["home"]) else {
+            continue;
+        };
+        let kind = match (home["kind"].as_str(), home["survives"].as_u64()) {
+            (Some("parity"), Some(2..)) => "doubleParity",
+            (Some("mirror"), Some(2..)) => "superSafe",
+            (Some("mirror"), _) => "safe",
+            (Some(kind), _) => kind,
+            _ => continue,
+        };
+        item["smart"]["kind"] = json!(kind);
+    }
+    let items = list["items"].as_array_mut().into_iter().flatten();
+    let people = items.filter_map(|i| i.pointer_mut("/smart/people")?.as_array_mut());
+    for person in people.flatten() {
+        let name = person["name"].as_str().unwrap_or_default();
+        let here = storage::smart_pools::bring::number(name);
+        person["other"] = json!(here.is_none() || person["number"] != json!(here));
+    }
+    list["smartPools"] = pools;
 }
 
 /// What the page sends back once somebody has seen what an app may use.
@@ -368,6 +402,30 @@ pub(super) fn came_back(folder: &Path, run: &str, item: &str) -> bool {
     marked(folder, &stage).is_some()
 }
 
+pub(crate) fn coming_back(folder: &str) -> std::io::Result<Option<String>> {
+    let dir = safe_fs::open_dir(Path::new(folder))?;
+    let mut buf = [0; 128];
+    match fs::fgetxattr(&dir, STARTED, &mut buf[..]) {
+        Ok(len) => Ok(Some(String::from_utf8_lossy(&buf[..len]).into_owned())),
+        Err(rustix::io::Errno::NODATA) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub(super) fn published(path: &Path) -> Result<()> {
+    let dir = safe_fs::open_dir(path).map_err(|_| NOT_MADE)?;
+    match fs::fremovexattr(&dir, STARTED) {
+        Ok(()) | Err(rustix::io::Errno::NODATA) => Ok(()),
+        Err(_) => Err(NOT_MADE),
+    }
+}
+
+pub(crate) fn start(folder: &Path, stage: &str) -> Result<()> {
+    let folder = safe_fs::open_dir(folder).map_err(|_| NOT_MADE)?;
+    let flags = fs::XattrFlags::empty();
+    fs::fsetxattr(&folder, STARTED, stage.as_bytes(), flags).map_err(|_| NOT_MADE)
+}
+
 pub(super) fn marked(folder: &Path, stage: &str) -> Option<Value> {
     let folder = safe_fs::open_dir(folder).ok()?;
     let mut buf = vec![0; 64 * 1024];
@@ -378,10 +436,16 @@ pub(super) fn marked(folder: &Path, stage: &str) -> Option<Value> {
 
 /// Says on the finished folder what it is, before it gets its name.
 pub(super) fn mark(folder: &Path, done: &Value) -> Result<()> {
+    mark_folder(folder, done, false)
+}
+
+pub(super) fn mark_folder(folder: &Path, done: &Value, smart: bool) -> Result<()> {
     let folder = safe_fs::open_dir(folder).map_err(|_| NOT_MADE)?;
     let done = done.to_string();
     fs::fsetxattr(&folder, MARK, done.as_bytes(), fs::XattrFlags::empty()).map_err(|_| NOT_MADE)?;
-    let _ = fs::fremovexattr(&folder, STARTED);
+    if !smart {
+        let _ = fs::fremovexattr(&folder, STARTED);
+    }
     fs::syncfs(&folder).map_err(|_| NOT_MADE)
 }
 
@@ -544,6 +608,16 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
     }
     let state = &vms.storage;
     let durable = state.workloads_checked().map_err(|_| NOT_HERE)?;
+    if app.is_none() {
+        if storage::smart_pools::workloads::is_alias(home) {
+            return Err(APPS_ONLY);
+        }
+        if !durable.pools.iter().any(|p| p.name == home)
+            && let Some(pool) = bring_smart::named(home)?
+        {
+            return bring_smart::bring(job, r, dir, &pool, name);
+        }
+    }
     state.require_unlocked(home).map_err(|_| NOT_HERE)?;
     let pool = pool(&durable, home)?;
     if app.is_some() && pool.kind == PoolKind::Array {
@@ -570,9 +644,7 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
             }
             let new = stage.make()?;
             if new {
-                let folder = safe_fs::open_dir(&stage.path).map_err(|_| NOT_MADE)?;
-                let flags = fs::XattrFlags::empty();
-                fs::fsetxattr(&folder, STARTED, hidden.as_bytes(), flags).map_err(|_| NOT_MADE)?;
+                start(&stage.path, &hidden)?;
             }
             let mut done = if app.is_some() && r.accept_partial {
                 // Use exactly the files the person reviewed, without another restore.
@@ -638,7 +710,12 @@ pub(super) fn forget(r: &Request, vms: &Vms) -> Result<Value> {
         .filter(|(id, home)| match pool(&durable, home) {
             Ok(pool) if id.starts_with("vm:") => bring_vm::forget(pool.kind, home, &r.run, id),
             Ok(pool) => Place::new(&pool, &stage(id)).discard(&stage(id)).is_ok(),
-            Err(_) => !durable.pools.iter().any(|p| p.name == *home),
+            Err(_) if durable.pools.iter().any(|p| p.name == *home) => false,
+            Err(_) => match bring_smart::named(home) {
+                Ok(Some(pool)) => bring_smart::forget(&pool, &r.run, id),
+                Ok(None) => true,
+                Err(_) => false,
+            },
         });
     Ok(json!({"run":r.run,"gone":gone.collect::<Vec<_>>()}))
 }
@@ -703,41 +780,64 @@ pub(super) fn room(job: &Job, space: &fs::StatVfs, need: u64) -> Result<()> {
     if missing == 0 { Ok(()) } else { Err(NO_ROOM) }
 }
 
+/// Every file and folder of a copy, by its path in there.
+fn walk(
+    job: &Job,
+    r: &Request,
+    dir: &Path,
+    visit: &mut (dyn FnMut(&Path, &Value) + Send),
+) -> Result<()> {
+    let root = Path::new(&r.path);
+    let mut list = repository(&r.plan, dir)?;
+    list.args([
+        "--no-lock",
+        "--json",
+        "ls",
+        "--recursive",
+        &r.snapshot,
+        &r.path,
+    ]);
+    let mut found = false;
+    let mut visit = |node: &Value| {
+        let path = Path::new(node["path"].as_str().unwrap_or_default());
+        found |= path == root;
+        if let Ok(rel) = path.strip_prefix(root)
+            && rel != Path::new("")
+        {
+            visit(rel, node);
+        }
+    };
+    match execute(job, list, "restore", Some(Output::Nodes(&mut visit))) {
+        Err(FAILED | NO_REPOSITORY) => still_there(job, &r.plan, dir, "restore").and(Err(NO_LIST)),
+        Ok(_) if !found => Err(NO_LIST),
+        done => done.map(drop),
+    }
+}
+
+pub(super) fn size(job: &Job, r: &Request, dir: &Path) -> Result<u64> {
+    let mut total = 0u64;
+    walk(job, r, dir, &mut |_, node| {
+        total = total.saturating_add(node["size"].as_u64().unwrap_or(0));
+    })?;
+    job.total.store(total, Relaxed);
+    Ok(total)
+}
+
 /// Restores into `stage`, skipping what is there already, and looks whether
 /// every file arrived. Those that are damaged are left out and named.
 pub(super) fn fill(job: &Job, r: &Request, dir: &Path, stage: &Path, new: bool) -> Result<Value> {
+    fill_sized(job, r, dir, stage, new, size(job, r, dir)?)
+}
+
+pub(super) fn fill_sized(
+    job: &Job,
+    r: &Request,
+    dir: &Path,
+    stage: &Path,
+    new: bool,
+    total: u64,
+) -> Result<Value> {
     let root = Path::new(&r.path);
-    let walk = |visit: &mut (dyn FnMut(&Path, &Value) + Send)| {
-        let mut list = repository(&r.plan, dir)?;
-        list.args([
-            "--no-lock",
-            "--json",
-            "ls",
-            "--recursive",
-            &r.snapshot,
-            &r.path,
-        ]);
-        let mut found = false;
-        let mut visit = |node: &Value| {
-            let path = Path::new(node["path"].as_str().unwrap_or_default());
-            found |= path == root;
-            if let Ok(rel) = path.strip_prefix(root)
-                && rel != Path::new("")
-            {
-                visit(rel, node);
-            }
-        };
-        match execute(job, list, "restore", Some(Output::Nodes(&mut visit))) {
-            Err(FAILED | NO_REPOSITORY) => {
-                still_there(job, &r.plan, dir, "restore").and(Err(NO_LIST))
-            }
-            Ok(_) if !found => Err(NO_LIST),
-            done => done.map(drop),
-        }
-    };
-    let mut total = 0u64;
-    walk(&mut |_, node| total = total.saturating_add(node["size"].as_u64().unwrap_or(0)))?;
-    job.total.store(total, Relaxed);
     let folder = safe_fs::open_dir(stage).map_err(|_| NOT_MADE)?;
     let space = fs::fstatvfs(&folder).map_err(|_| NOT_MADE)?;
     if new {
@@ -822,7 +922,7 @@ pub(super) fn fill(job: &Job, r: &Request, dir: &Path, stage: &Path, new: bool) 
         }
     }
     let mut files = 0u64;
-    walk(&mut |rel, node| {
+    walk(job, r, dir, &mut |rel, node| {
         let whole = match node["type"].as_str() {
             Some("file") => {
                 files += 1;

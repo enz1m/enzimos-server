@@ -10,6 +10,7 @@ mod assembly;
 pub(super) mod audit;
 pub mod backend;
 pub(crate) mod backup;
+pub(crate) mod bring;
 mod cache_replace;
 mod cache_ssd;
 pub mod checksums;

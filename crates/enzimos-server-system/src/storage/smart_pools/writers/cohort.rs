@@ -378,6 +378,44 @@ impl Cohort {
             .lock()
             .map_or(true, |gate| gate.workload.is_some())
     }
+    /// Keeps the home open while the server itself writes into it.
+    pub(in super::super) fn begin_filling(&self, flag: super::super::audit::Flag) -> Result<()> {
+        let mut gate = self.gate.lock().map_err(unavailable)?;
+        require(
+            gate.open_for_workloads() && gate.filling.is_none(),
+            "writer fenced",
+        )?;
+        gate.filling = Some(flag);
+        Ok(())
+    }
+    /// Call when nothing writes any more.
+    pub(in super::super) fn filled(&self) {
+        let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        gate.filling = None;
+    }
+    pub(in super::super) fn is_filling(&self) -> bool {
+        self.gate.lock().is_ok_and(|gate| gate.filling.is_some())
+    }
+    pub(in super::super) fn stop_filling(&self) {
+        if let Some(filling) = &self.gate.lock().unwrap_or_else(|e| e.into_inner()).filling {
+            filling.stop();
+        }
+    }
+    fn end_filling(&self) -> bool {
+        let start = std::time::Instant::now();
+        loop {
+            let gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(filling) = &gate.filling else {
+                return true;
+            };
+            filling.stop();
+            drop(gate);
+            if start.elapsed() > std::time::Duration::from_secs(20) {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
     pub(in super::super) fn has_editors(&self) -> bool {
         self.gate.lock().map_or(true, |gate| gate.has_editors())
     }
@@ -689,6 +727,9 @@ impl Cohort {
     fn close(&self, close: impl FnOnce(&mut Gate) -> bool) -> Result<bool> {
         const SOON: std::time::Duration = std::time::Duration::from_secs(3);
         self.end_abandoned();
+        if !self.end_filling() {
+            return Ok(false);
+        }
         // Most of it before the pause, which clients notice.
         let sync = || self.permits.sync(&self.revision.pool, &self.area);
         let mut synced = sync();

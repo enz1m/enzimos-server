@@ -41,6 +41,16 @@ fn files(layout: &Layout) -> Result<String> {
 /// keeps the home's mount busy and gives way when that has to go.
 pub(crate) struct Reading(Arc<(String, AtomicBool)>);
 
+/// Asks a [`Reading`] to end.
+#[derive(Clone)]
+pub(super) struct Flag(Arc<(String, AtomicBool)>);
+
+impl Flag {
+    pub(super) fn stop(&self) {
+        self.0.1.store(true, Relaxed);
+    }
+}
+
 static READING: Mutex<Vec<Arc<(String, AtomicBool)>>> = Mutex::new(Vec::new());
 
 impl Reading {
@@ -52,6 +62,10 @@ impl Reading {
         let reading = Arc::new((home, AtomicBool::new(false)));
         READING.lock().map_err(unavailable)?.push(reading.clone());
         Ok(Self(reading))
+    }
+
+    pub(super) fn flag(&self) -> Flag {
+        Flag(self.0.clone())
     }
 
     pub(crate) fn going(&self) -> Result<()> {

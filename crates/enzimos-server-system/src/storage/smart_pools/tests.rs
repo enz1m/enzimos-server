@@ -904,7 +904,7 @@ fn folder_deletion_replays_once_and_restoration_never_resurrects_grants() {
         });
         let base = create(&mut s, &p, &l, &d).unwrap();
         let mut params = json!({"folder":id,"confirm":"docs","name":"docs"});
-        let (op, steps) = folders::steps("smart-folder-delete", &l, &params, 100).unwrap();
+        let (op, steps) = folders::steps("smart-folder-delete", &l, &params, 100, None).unwrap();
         let job = s
             .begin_job(&base, &l, op, &digest(b"delete"), steps)
             .unwrap();
@@ -927,10 +927,25 @@ fn folder_deletion_replays_once_and_restoration_never_resurrects_grants() {
         other.subvolume_uuid = member(4).data_guid;
         other.subvolume_id = 258;
         occupied.folders.push(other);
-        assert!(folders::steps("smart-folder-restore-deleted", &occupied, &params, 200).is_err());
+        assert!(
+            folders::steps(
+                "smart-folder-restore-deleted",
+                &occupied,
+                &params,
+                200,
+                None
+            )
+            .is_err()
+        );
         params["name"] = json!("recovered");
-        let (operation, steps) =
-            folders::steps("smart-folder-restore-deleted", &occupied, &params, 200).unwrap();
+        let (operation, steps) = folders::steps(
+            "smart-folder-restore-deleted",
+            &occupied,
+            &params,
+            200,
+            None,
+        )
+        .unwrap();
         let restored = folders::changed(
             &jobs::Job {
                 operation,
@@ -946,7 +961,7 @@ fn folder_deletion_replays_once_and_restoration_never_resurrects_grants() {
         );
         assert_eq!(restored.folders[0].name, "recovered");
         params["confirm"] = json!("wrong");
-        assert!(folders::steps("smart-folder-purge-deleted", &next, &params, 201).is_err());
+        assert!(folders::steps("smart-folder-purge-deleted", &next, &params, 201, None).is_err());
     }
 }
 
@@ -1156,7 +1171,7 @@ fn snapshot_records_bind_unique_private_subvolumes_and_require_live_sources() {
         snapshots: vec![snap.clone()],
     });
     let args = serde_json::json!({"folder":folder,"confirm":"docs"});
-    let (op, steps) = folders::steps("smart-folder-snapshot", &l, &args, 50).unwrap();
+    let (op, steps) = folders::steps("smart-folder-snapshot", &l, &args, 50, None).unwrap();
     assert_eq!(op, SmartFolderSnapshot);
     assert!(matches!(
         steps.as_slice(),
@@ -1166,7 +1181,7 @@ fn snapshot_records_bind_unique_private_subvolumes_and_require_live_sources() {
     let bytes = encode(&l).unwrap();
     assert_eq!(decode::<Layout>(&bytes).unwrap(), l);
     l.folders[0].retained_until = Some(100);
-    assert!(folders::steps("smart-folder-snapshot", &l, &args, 51).is_err());
+    assert!(folders::steps("smart-folder-snapshot", &l, &args, 51, None).is_err());
     for corrupt in ["alias", "subvolume", "uuid", "count"] {
         let mut bad = l.clone();
         let f = &mut bad.folders[0];
@@ -1220,6 +1235,7 @@ fn purge_interruption_does_not_lock_out_owner_after_loss() {
             &l,
             &serde_json::json!({"folder":id,"confirm":"docs"}),
             101,
+            None,
         )
         .unwrap();
         // Another folder may be mounted under the deleted one's name.

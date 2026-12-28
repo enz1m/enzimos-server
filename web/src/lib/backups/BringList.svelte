@@ -6,14 +6,15 @@
   import { bytes } from "../format";
   import { currentLocale, t } from "../i18n";
   import { Button, Dialog, Icon, Meter, PageHeader, Question, Row, Section, showToast } from "../ui";
-  import { isApp, nameOf, needsShare, poolOf, timeLeft, useText, type Part } from "./bring";
+  import { isApp, isFolder, smartName, kindText, nameOf, needsShare, onSmart, poolOf, takes, timeLeft, useText, type Part } from "./bring";
+  import Protection from "./Protection.svelte";
   import Choice from "./Choice.svelte";
   import type { Source } from "../settings/cloudRestore";
   import type { CloudStatus } from "./model";
   import { cloudTitle } from "./names";
   import type { LocalPlace } from "./overview";
 
-  let { dest, places, sources, nowSec, demo = false, onopenshares, onchanged }: { dest: CloudStatus; places: LocalPlace[]; sources: Source[]; nowSec: number; demo?: boolean; onopenshares?: (folder: string) => void; onchanged: () => void } = $props();
+  let { dest, places, sources, nowSec, demo = false, onopenshares, onchanged }: { dest: CloudStatus; places: LocalPlace[]; sources: Source[]; nowSec: number; demo?: boolean; onopenshares?: (folder?: string) => void; onchanged: () => void } = $props();
 
   const bring = $derived(dest.bring!);
   const job = $derived(dest.job && !dest.job.done && dest.job.action === "bring" ? dest.job : undefined);
@@ -64,8 +65,9 @@
     const size = i.bytes === null ? "" : bytes(i.bytes);
     const bad = result(i)?.badCount ?? 0;
     return [
-      moving(i) && job?.phase === "locked" ? `${t("backups-place-busy")} · ${t("backups-place-busy-help").replace(/[.。।]$/, "")}` : moving(i) && job?.total ? t("bring-progress", { done: bytes(job.bytes), total: bytes(job.total) }) : size,
+      moving(i) && job?.phase === "locked" ? `${t("backups-place-busy")} · ${t("backups-place-busy-help").replace(/[.。।]$/, "")}` : moving(i) && job?.phase === "making" ? t(i.smart?.kind === "parity" ? "step-syncing" : "bring-making") : moving(i) && job?.total ? t("bring-progress", { done: bytes(job.bytes), total: bytes(job.total) }) : size,
       i.time.slice(0, 10) !== newest.slice(0, 10) ? t("bring-older", { date: new Date(i.time).toLocaleDateString(currentLocale(), { dateStyle: "long" }) }) : "",
+      isFolder(i.id) && !smartName(i.place) && pools.some((p) => p.smart) ? t("bring-smart-name") : "",
       i.error && !taken(i) ? i.error.replace(/\.$/, "") : "",
       i.state === "failed" && i.missing ? t("bring-missing", { size: bytes(i.missing), pool: poolOf(i.place) }) : "",
       bad ? t("bring-bad", { count: bad }) : "",
@@ -74,13 +76,15 @@
       result(i)?.approve ? t(i.id.startsWith("custom:") ? "bring-app-off" : "bring-app-install") : "",
       ...(result(i)?.uses ?? []).map((u) => t(...useText(u))),
       result(i)?.without ? t("bring-vm-without") : "",
+      i.smart?.kind && i.smart.kind !== "ordinary" && result(i)?.kind && i.smart.kind !== result(i)!.kind ? t("bring-kind-now", { kind: t(kindText(result(i)!.kind!)) }) : "",
+      result(i)?.absent?.length ? t("bring-people-absent", { names: list(result(i)!.absent!) }) : "",
       needsShare(i, sources) ? t("bring-share-again") : "",
     ].filter(Boolean).join(" · ");
   }
 
   const pools = $derived(places.filter((p) => !p.disk));
-  const others = (i: Part) => pools.filter((p) => p.name !== poolOf(i.place));
-  const movable = (i: Part) => others(i).length > 0 && (!isApp(i.id) || !!i.missing || !pools.some((p) => p.name === poolOf(i.place)) || !!i.error?.startsWith("Apps need a pool"));
+  const others = (i: Part) => pools.filter((p) => (p.name !== poolOf(i.place) || (p.smart && !i.smart?.kind)) && (!p.smart || smartName(i.place)) && takes(p, i.id));
+  const movable = (i: Part) => others(i).length > 0 && (!isApp(i.id) || !!i.missing || !pools.some((p) => p.name === poolOf(i.place) && takes(p, i.id)) || !!i.error?.startsWith("Apps need a pool"));
   const fits = (i: Part, p: LocalPlace) => i.bytes === null || i.bytes < p.free;
 
   let busy = $state(false);
@@ -109,7 +113,7 @@
   <Row title={nameOf(i)} subtitle={text(i) || undefined} icon={{ a: "box", v: "monitor", c: "box" }[i.id[0]] ?? "folder"} leading={i.id.startsWith("app:") ? tile : undefined}>
     {#snippet trailing()}
       {#if result(i)?.bad?.length}<Button onclick={() => { shown = i; filesOpen = true; }}>{t("bring-files")}</Button>{/if}
-      {#if needsShare(i, sources) && onopenshares}<Button onclick={() => onopenshares?.(i.place)}>{t("bring-share-button")}</Button>{/if}
+      {#if needsShare(i, sources) && onopenshares}<Button onclick={() => onopenshares?.(onSmart(i) ? undefined : i.place)}>{t("bring-share-button")}</Button>{/if}
       {#if held(i) && bring.ending}<span class="muted">{t("bring-item-left")}</span>
       {:else if held(i)}
         {#if movable(i)}<Button disabled={busy} onclick={() => { moved = i; target = others(i).find((p) => fits(i, p))?.name ?? ""; moveOpen = true; }}>{t("bring-another-pool")}</Button>{/if}
@@ -163,8 +167,10 @@
 
 <Dialog bind:open={moveOpen} icon="database" title={t("bring-move-title", { name: moved ? nameOf(moved) : "" })}>
   <div class="stack">
+    {#if moved && isFolder(moved.id) && !smartName(moved.place) && pools.some((p) => p.smart)}<p>{t("bring-smart-name")}</p>{/if}
     {#each moved ? others(moved) : [] as p (p.path)}
       <Choice bind:picked={target} name="bring-move" value={p.name} icon="database" title={t("backups-place-pool", { name: p.name })} text={t(fits(moved!, p) ? "bring-pool-free" : "backup-setup-small", { free: bytes(p.free) })} disabled={!fits(moved!, p)} />
+      {#if moved && target === p.name && isFolder(moved.id)}<Protection item={moved} pool={p} />{/if}
     {/each}
   </div>
   {#snippet actions()}

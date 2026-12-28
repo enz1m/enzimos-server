@@ -32,6 +32,9 @@ struct Item {
     accept_partial: bool,
     #[serde(default)]
     bytes: Option<u64>,
+    /// What the backup says about a Smart folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    smart: Option<Smart>,
     state: State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
@@ -42,6 +45,52 @@ struct Item {
     result: Option<Value>,
     #[serde(default)]
     again: i64,
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Smart {
+    kind: String,
+    people: Vec<Person>,
+    previous_versions: Option<bool>,
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Person {
+    uid: String,
+    name: String,
+    edit: bool,
+    number: Option<u32>,
+    here: bool,
+    other: bool,
+}
+
+/// The ID of this person's account here, if it can open shares. A restored
+/// account has a new ID, so its name and number decide.
+fn account_of(conn: &rusqlite::Connection, person: &Person) -> Result<Option<String>> {
+    let row = crate::store::account_by_name(conn, &person.name)?;
+    let row = row.filter(|r| {
+        person.number.is_some() && !person.other && !r.disabled && r.share_password_at.is_some()
+    });
+    Ok(row.map(|r| r.uid128))
+}
+
+/// Says with each person of a listed folder whether they have an account here.
+pub(super) async fn who_is_here(state: &AppState, mut items: Value) -> Result<Value> {
+    let check = move |conn: &mut rusqlite::Connection| {
+        for item in items.as_array_mut().into_iter().flatten() {
+            let people = item.pointer_mut("/smart/people");
+            for person in people.and_then(Value::as_array_mut).into_iter().flatten() {
+                let who = serde_json::from_value(person.clone()).unwrap_or_default();
+                let account = account_of(conn, &who)?;
+                person["here"] = json!(account.is_some());
+                person["uid"] = json!(account.unwrap_or_default());
+            }
+        }
+        Ok(items)
+    };
+    state.store.run(check).await
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -148,6 +197,8 @@ pub(super) struct Owed {
 
 #[derive(Deserialize)]
 struct Wanted {
+    #[serde(default)]
+    people: Vec<Person>,
     id: String,
     #[serde(default)]
     place: Option<String>,
@@ -186,6 +237,12 @@ fn litter_of(run: &str, item: &Item) -> Litter {
     }
 }
 
+fn parity(i: &Item) -> bool {
+    i.smart
+        .as_ref()
+        .is_some_and(|s| matches!(s.kind.as_str(), "parity" | "doubleParity"))
+}
+
 impl Bring {
     pub(super) fn new(listed: &Value, wanted: &Value, here: &Value, now: i64) -> Result<Self> {
         let wanted: Vec<Wanted> = serde_json::from_value(wanted.clone()).map_err(|_| invalid())?;
@@ -200,11 +257,24 @@ impl Bring {
                 (turn != 1).then_some(())?;
                 place = beside(&place, &found["time"])?;
             }
+            let mut smart = serde_json::from_value::<Smart>(found["smart"].clone()).ok();
+            if let Some(s) = &mut smart
+                && (s.people != w.people || !s.people.iter().all(|p| p.here && p.number.is_some()))
+            {
+                s.people.clear();
+            }
+            if turn == 0 && smart.is_none() {
+                smart = Some(Smart {
+                    kind: "ordinary".into(),
+                    ..Default::default()
+                });
+            }
             Some(Item {
                 name: text("name"),
                 snapshot: text("snapshot")?,
                 time: found["time"].clone(),
                 bytes: found["bytes"].as_u64(),
+                smart,
                 path: text("path")?,
                 id: w.id,
                 place,
@@ -222,7 +292,11 @@ impl Bring {
         let uses = listed.iter().filter_map(|i| i["uses"].as_array()).flatten();
         let vpn = uses.filter(|u| u["kind"] == "vpn");
         let vpn: Vec<_> = vpn.map(|u| u["name"].as_str()).collect();
-        items.sort_by_key(|i| (turn(&i.id), !vpn.contains(&i.id.strip_prefix("app:"))));
+        // New storage with parity can take hours until it is ready.
+        items.sort_by_key(|i| {
+            let first = vpn.contains(&i.id.strip_prefix("app:"));
+            (turn(&i.id), !first, parity(i))
+        });
         Ok(Self {
             run: crate::random::token(),
             since: now,
@@ -242,8 +316,17 @@ impl Bring {
     fn next(&self, now: i64) -> Option<Value> {
         let mut items = self.items.iter();
         let item = items.find(|i| i.state == State::Waits && i.again <= now)?;
+        let pool = |i: &Item| i.place.split('/').next().map(str::to_owned);
+        let others = self.items.iter().filter(|i| {
+            turn(&i.id) == Some(0)
+                && i.id != item.id
+                && i.state != State::Kept
+                && pool(i) == pool(item)
+                && !(parity(i) && parity(item))
+        });
+        let others = others.count();
         Some(
-            json!({"run":self.run,"item":item.id,"snapshot":item.snapshot,"path":item.path,"destination":item.place,"agreed":item.agreed,"acceptPartial":item.accept_partial}),
+            json!({"shareOnly":item.result.is_some(),"others":others,"smart":item.smart,"run":self.run,"item":item.id,"snapshot":item.snapshot,"path":item.path,"destination":item.place,"agreed":item.agreed,"acceptPartial":item.accept_partial}),
         )
     }
     fn finish(&mut self, id: &str, job: &Value, now: i64) {
@@ -255,7 +338,13 @@ impl Bring {
         item.missing = item.error.as_ref().and(missing);
         item.state = match &item.error {
             None => {
+                let share = item.result.is_none()
+                    && job["data"]["shared"] == false
+                    && item.smart.as_ref().is_some_and(|s| !s.people.is_empty());
                 item.result = Some(job["data"].clone());
+                if share {
+                    return;
+                }
                 if job["data"]["needsChoice"] == true {
                     State::Failed
                 } else {
@@ -264,7 +353,7 @@ impl Bring {
             }
             Some(_) if job["refused"] == true => State::Kept,
             // It goes on when the disk or the pool is there again.
-            Some(_) if job["away"] == true => {
+            Some(_) if job["away"] == true || job["gaveWay"] == true => {
                 item.again = now + AWAY_SECONDS;
                 State::Waits
             }
@@ -285,7 +374,8 @@ impl Bring {
             if open && id.is_none_or(|id| item.id == id) {
                 let accept = args["acceptPartial"] == true;
                 if accept
-                    && (id.is_none()
+                    && (turn(&item.id) != Some(1)
+                        || id.is_none()
                         || place.is_some()
                         || !item
                             .result
@@ -298,10 +388,19 @@ impl Bring {
                 if let (Some(place), true) = (place, id.is_some()) {
                     let before = litter_of(&self.run, item);
                     item.place = place.to_owned();
+                    if turn(&item.id) == Some(0) && item.smart.is_none() {
+                        item.smart = Some(Smart {
+                            kind: "ordinary".into(),
+                            ..Default::default()
+                        });
+                    }
                     let now = litter_of(&self.run, item);
                     litter
                         .retain(|l| (&l.run, &l.item, &l.pool) != (&now.run, &now.item, &now.pool));
                     if before != now {
+                        if let Some(smart) = &mut item.smart {
+                            smart.people.clear();
+                        }
                         litter.push(before);
                     }
                 }
@@ -394,6 +493,36 @@ impl Record {
     }
 }
 
+/// Accounts can change until a folder is back, so they are looked up last.
+async fn with_people(state: &AppState, mut args: Value) -> Result<Value> {
+    let Ok(smart) = serde_json::from_value::<Smart>(args["smart"].take()) else {
+        return Ok(args);
+    };
+    args["kind"] = json!(smart.kind);
+    if args["shareOnly"] != true {
+        return Ok(args);
+    }
+    let people = smart.people;
+    let split = move |conn: &mut rusqlite::Connection| {
+        let (mut here, mut absent) = (Vec::new(), Vec::new());
+        for person in people {
+            match account_of(conn, &person)? {
+                Some(uid) if person.here && uid == person.uid => here.push(person),
+                _ => absent.push(person.name),
+            }
+        }
+        // The files still name the others, so it can't open for a part of them.
+        if !absent.is_empty() {
+            here.clear();
+        }
+        Ok((here, absent))
+    };
+    let (here, absent) = state.store.run(split).await?;
+    (args["people"], args["absent"]) = (json!(here), json!(absent));
+    args["previousVersions"] = json!(smart.previous_versions);
+    Ok(args)
+}
+
 impl Service {
     pub(super) async fn bring_next(
         &self,
@@ -407,6 +536,8 @@ impl Service {
             let Some(args) = t.bring.as_ref().and_then(|b| b.next(now)) else {
                 continue;
             };
+            let args = with_people(state, args).await?;
+            let t = r.target_mut(Some(id))?;
             t.now_back = args["item"].as_str().map(str::to_owned);
             let by = Trigger::Scheduler;
             self.begin_target(state, r, Some(id), "bring", &args, by)
@@ -452,6 +583,29 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_reviewed_accounts_can_get_the_folder_after_the_copy() {
+        let person = json!({"uid":"local","name":"editor","number":20010,"edit":true,"here":true});
+        let item = json!({"id":"smart:1","place":"tank/docs","path":"/docs","snapshot":"a","smart":{"people":[person]}});
+        let queue = |listed: Value, users: Value| {
+            let wanted = json!([{"id":"smart:1","people":users}]);
+            let mut queue = Bring::new(&json!([listed]), &wanted, &Value::Null, 1).unwrap();
+            queue.finish("smart:1", &json!({"data":{"shared":false,"badCount":0}}), 2);
+            queue.next(3)
+        };
+        assert_eq!(
+            queue(item.clone(), json!([person])).unwrap()["shareOnly"],
+            true
+        );
+        assert!(queue(item.clone(), json!([])).is_none());
+        let mut missing = item.clone();
+        missing["smart"]["people"][0]["number"] = Value::Null;
+        assert!(queue(missing.clone(), missing["smart"]["people"].clone()).is_none());
+        let mut changed = item;
+        changed["smart"]["people"][0]["uid"] = json!("replacement");
+        assert!(queue(changed, json!([person])).is_none());
+    }
 
     #[test]
     fn restore_tracks_pending_and_retained_items() {

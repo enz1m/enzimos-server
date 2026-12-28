@@ -31,6 +31,9 @@ struct Share {
 #[derive(Default)]
 pub struct Gate {
     pub(super) workload: Option<String>,
+    /// The server fills a folder itself, without a permit for each write. Set
+    /// to ask it to stop.
+    pub(super) filling: Option<super::super::audit::Flag>,
     pub(super) restore_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     serial: u64,
     epoch: Option<String>,
@@ -51,6 +54,7 @@ impl Gate {
     pub fn open(&mut self, epoch: &str) -> Result<(), Refused> {
         if self.epoch.is_some()
             || self.workload.is_some()
+            || self.filling.is_some()
             || self.count != 0
             || !crate::operation::valid_id(epoch)
         {
@@ -76,7 +80,7 @@ impl Gate {
     }
 
     pub(super) fn idle(&self) -> bool {
-        !self.has_editors() && self.workload.is_none()
+        !self.has_editors() && self.workload.is_none() && self.filling.is_none()
     }
 
     pub(super) fn has_editors(&self) -> bool {
@@ -162,6 +166,9 @@ impl Gate {
         if let Some(cancelled) = self.restore_cancel.take() {
             cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        if let Some(filling) = &self.filling {
+            filling.stop();
+        }
         if let Some(name) = &self.workload
             && super::super::workloads::fence(name)
         {
@@ -197,7 +204,8 @@ impl Gate {
     }
 
     pub fn drained(&self) -> bool {
-        self.count == 0 && (self.epoch.is_some() || self.workload.is_none())
+        self.count == 0
+            && (self.epoch.is_some() || (self.workload.is_none() && self.filling.is_none()))
     }
 
     /// Called only after the outcome, sync and fresh budget are known.

@@ -4,6 +4,7 @@ pub(crate) mod rewrite;
 pub const WRITERS_ACTIVE_REFUSAL: &str = "App or VM storage is currently writable on this pool. Pause app or VM storage first, then try again.";
 const EDITORS_ACTIVE_REFUSAL: &str =
     "Someone can edit files in this pool. Share its folders as view only, then try again.";
+const FILLING_REFUSAL: &str = "A folder is still coming back from a backup into this pool. Wait until that is done, or finish without it on the Backups page.";
 const BOTH_ACTIVE_REFUSAL: &str = "App or VM storage is currently writable on this pool, and someone can edit files in it. Pause app or VM storage and share its folders as view only, then try again.";
 
 /// Names everything that keeps the pool open for writing.
@@ -13,6 +14,7 @@ pub(super) fn writers_refusal(pool: &str) -> &'static str {
         open.iter().any(|c| c.hosts_workloads()),
         open.iter().any(|c| c.has_editors()),
     ) {
+        (false, false) if open.iter().any(|c| c.is_filling()) => FILLING_REFUSAL,
         (true, true) => BOTH_ACTIVE_REFUSAL,
         (true, false) => WRITERS_ACTIVE_REFUSAL,
         _ => EDITORS_ACTIVE_REFUSAL,
@@ -364,6 +366,8 @@ fn parse_journal_mib(params: &Value) -> Result<u32> {
 
 #[derive(Clone)]
 pub(super) struct Operation {
+    restoring: bool,
+    stage_id: Option<String>,
     kind: &'static str,
     mount: IntentMount,
     state: StateFiles,
@@ -372,10 +376,22 @@ pub(super) struct Operation {
 impl Operation {
     pub(super) fn new(kind: &'static str, mount: &IntentMount, state: &StateFiles) -> Self {
         Self {
+            restoring: false,
+            stage_id: None,
             kind,
             mount: mount.clone(),
             state: state.clone(),
         }
+    }
+
+    pub(super) fn for_restore(mut self, stage_id: Option<String>) -> Self {
+        self.stage_id = stage_id;
+        self.restoring = true;
+        self
+    }
+
+    fn folder_id(&self) -> Result<String> {
+        self.stage_id.clone().map_or_else(super::nonce, Ok)
     }
 
     /// Reviews and does the change without a person in between.
@@ -838,6 +854,9 @@ impl Operation {
                         .is_none_or(|job| self.kind == "smart-pool-destroy" && stopped(job)),
                 super::disk_move::BUSY,
             )?;
+        }
+        if !(self.restoring && self.kind == "smart-folder-delete") {
+            super::bring::guard(id, self.kind, &layout, params)?;
         }
         if matches!(self.kind, "smart-folder-delete" | "smart-pool-destroy") {
             self.require_unused(&layout, params)?;
@@ -3791,7 +3810,7 @@ impl Operation {
                     "not enough free space on one of the selected HDDs (after recovery reserve)",
                 )?;
                 let home_id = super::nonce()?;
-                let folder_id = super::nonce()?;
+                let folder_id = self.folder_id()?;
                 let mut ledger = s.admission_ledger()?;
                 let journal_mib = ledger.default_journal_mib;
                 let charge_key = format!("{id}:{home_id}:fast-mirror");
@@ -4752,7 +4771,7 @@ impl Operation {
 
                 if let Some(ps) = matching {
                     // Path A: attach a new subvolume folder to an existing Ready parity set.
-                    let folder_id = super::nonce()?;
+                    let folder_id = self.folder_id()?;
                     let dir = super::parity::mount_path(id, &ps.home_id);
                     super::parity::session::writable(&s.journal, id, &ps)?;
                     // Persist ParityAttachJob before creating the subvolume.
@@ -4919,7 +4938,10 @@ impl Operation {
                         members: selected.iter().cloned().collect(),
                         member_bytes,
                         journal_mib: parse_journal_mib(params)?,
-                        folder: Some(fname),
+                        folder: Some(super::parity::NewFolder {
+                            name: fname,
+                            id: self.folder_id()?,
+                        }),
                     },
                     &digest,
                     &mut pending_guard,
@@ -5814,9 +5836,17 @@ impl Operation {
                 }));
             }
             kind if kind.starts_with("smart-folder-") => {
-                let (op, steps) =
-                    super::folders::steps(kind, &layout, params, crate::storage::now())?;
+                let (op, steps) = super::folders::steps(
+                    kind,
+                    &layout,
+                    params,
+                    crate::storage::now(),
+                    self.stage_id.clone(),
+                )?;
                 let answer = match steps.first() {
+                    Some(super::jobs::Step::CreateFolder { folder, .. }) if self.restoring => {
+                        json!({"pool":id,"folder":folder})
+                    }
                     Some(super::jobs::Step::Snapshot { target, .. }) => {
                         json!({"pool":id,"snapshot":target})
                     }
@@ -5972,7 +6002,7 @@ fn the_other_folders_follow_only_when_nothing_but_the_fast_half_changed() {
 }
 
 /// Editing needs the home open. The first editor of a home opens it.
-fn open_home(
+pub(super) fn open_home(
     s: &mut Store,
     revision: &super::Revision,
     area: &str,
@@ -9630,6 +9660,10 @@ impl Query for Status {
     }
 }
 
+pub(super) fn layout_preview(params: &Value) -> Result<Value> {
+    LayoutPreviewQuery.run(params)
+}
+
 struct LayoutPreviewQuery;
 impl Query for LayoutPreviewQuery {
     fn name(&self) -> &'static str {
@@ -9936,11 +9970,7 @@ pub fn register(
         "smart-pool-job-control",
         "smart-pool-adjudicate",
     ] {
-        registry = registry.with(Operation {
-            kind,
-            mount: mount.clone(),
-            state: state.clone(),
-        });
+        registry = registry.with(Operation::new(kind, &mount, state));
     }
     let mut queries = queries
         .with(super::crypto::Control(mount.clone(), "smart-pool-unlock"))

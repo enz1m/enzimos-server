@@ -983,6 +983,10 @@ pub(super) fn held_open(pool: &str, layout: &Layout, area: &str) -> Result<bool>
 /// Refuse while a program has something of a home or folder open, before
 /// anything is closed. Without one, the whole pool counts.
 pub(super) fn require_closed(pool: &str, layout: &Layout, of: Option<&str>) -> Result<()> {
+    // A backup or restore of the server goes on by itself later.
+    for home in layout.homes().filter(|a| of.is_none_or(|of| of == *a)) {
+        super::audit::Reading::end(&super::writers::home_mount_path(pool, layout, home)?);
+    }
     let start = std::time::Instant::now();
     while let Some(program) = program_inside(pool, layout, of)? {
         if start.elapsed() < std::time::Duration::from_secs(2) {

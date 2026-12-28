@@ -486,11 +486,14 @@ impl Service {
         let left = args["left"].as_array().cloned().unwrap_or_default();
         let again = r.tried.as_ref().and_then(|t| t["again"].as_array());
         let again = again.cloned().unwrap_or_default();
+        let list = |k: &str| args[k].as_array().cloned().unwrap_or_default();
         state.system.call(cloud_call(json!({"action":r.job["action"],"id":r.job["id"],"plan":plan,"known":r.names.keys().collect::<Vec<_>>(),"owed":r.owed,"config":config,"again":again,
             "manual":r.manual && plan.policy.hour.is_some(),
             "folder":args["folder"].as_bool().unwrap_or(false),
+            "shareOnly":args["shareOnly"] == true,
             "acceptPartial":args["acceptPartial"] == true,
-            "uid":arg("uid"),"account":arg("account"),"snapshot":arg("snapshot"),"path":arg("path"),"destination":arg("destination"),"name":arg("name"),"run":arg("run"),"item":arg("item"),"agreed":arg("agreed"),"left":left}))).await
+            "uid":arg("uid"),"account":arg("account"),"snapshot":arg("snapshot"),"path":arg("path"),"destination":arg("destination"),"name":arg("name"),"run":arg("run"),"item":arg("item"),"agreed":arg("agreed"),"left":left,
+            "kind":arg("kind"),"others":args["others"].as_u64().unwrap_or(0),"people":list("people"),"absent":list("absent"),"previousVersions":args["previousVersions"]}))).await
     }
     #[cfg(test)]
     async fn begin(
@@ -618,6 +621,8 @@ impl Service {
             t.started = None;
         }
         if job["action"] == "contents" && job["error"].is_null() {
+            let items = job["data"]["items"].take();
+            job["data"]["items"] = bring::who_is_here(state, items).await?;
             t.listed = Some(job["data"]["items"].clone());
         }
         if job["action"] == "backup" {

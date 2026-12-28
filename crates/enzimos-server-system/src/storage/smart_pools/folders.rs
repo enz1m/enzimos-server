@@ -77,6 +77,7 @@ pub(super) fn steps(
     layout: &Layout,
     p: &Value,
     now: i64,
+    stage_id: Option<String>,
 ) -> Result<(SmartOperation, Vec<Step>)> {
     let op = validate(kind, layout, p)?;
     if op == SmartFolderCreate {
@@ -85,7 +86,7 @@ pub(super) fn steps(
             vec![Step::CreateFolder {
                 area: p["area"].as_str().ok_or_else(|| invalid("no area"))?.into(),
                 name: name(&p["name"])?,
-                folder: nonce()?,
+                folder: stage_id.map_or_else(nonce, Ok)?,
             }],
         ));
     }
@@ -556,7 +557,7 @@ impl Store {
         kind: &str,
         plan: &Value,
     ) -> Result<()> {
-        let (operation, steps) = steps(kind, layout, &plan["params"], crate::storage::now())?;
+        let (operation, steps) = steps(kind, layout, &plan["params"], crate::storage::now(), None)?;
         let job = Job {
             id: String::new(),
             pool: base.pool.clone(),
@@ -610,6 +611,42 @@ impl Store {
             &disks,
         )?;
         Ok(())
+    }
+
+    /// Only the record knows the name of a folder, so nothing moves.
+    pub(super) fn rename_unfinished(
+        &mut self,
+        base: &Revision,
+        mut layout: Layout,
+        id: &str,
+        name: &str,
+    ) -> Result<()> {
+        require(valid_name(name), "invalid folder name")?;
+        free_name(&layout, name)?;
+        let of = layout
+            .folders
+            .iter_mut()
+            .find(|f| f.id == id && f.retained_until.is_none())
+            .filter(|f| super::bring::unfinished(&f.name) && f.grants.is_empty())
+            .ok_or_else(|| invalid("not an unfinished folder"))?;
+        of.name = name.into();
+        let disks = layout
+            .members
+            .iter()
+            .cloned()
+            .map(RecordDisk::open)
+            .collect::<Result<Vec<_>>>()?;
+        let digest = super::records::digest(&super::records::encode(&(base, id, name))?);
+        self.commit(
+            &base.pool,
+            Some(base),
+            SmartFolderCreate,
+            &digest,
+            &layout,
+            &disks,
+        )?;
+        drop(disks);
+        self.advance_live(base)
     }
 
     /// Tell live shares about a commit that kept their folders and epochs.

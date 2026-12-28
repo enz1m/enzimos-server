@@ -1,7 +1,10 @@
 import type { Source } from "../settings/cloudRestore";
 import type { CloudJob } from "./model";
+import type { LocalPlace } from "./overview";
 
 export type Use = { kind: string; name?: string; write?: boolean | null };
+export type Person = { uid: string; number?: number | null; name: string; edit: boolean; here?: boolean };
+export type Smart = { kind?: string; people?: Person[] };
 export type Found = {
   id: string;
   name: string | null;
@@ -13,6 +16,7 @@ export type Found = {
   unreadable?: boolean;
   uses?: Use[];
   agreed?: string;
+  smart?: Smart;
 };
 export type Contents = {
   server: string;
@@ -31,16 +35,34 @@ export type Part = {
   error?: string;
   /** Bytes its pool needs more. */
   missing?: number;
-  result?: { bytes?: number; badCount?: number; bad?: string[]; without?: boolean; approve?: boolean; uses?: Use[] } | true;
+  smart?: Smart;
+  result?: { shared?: boolean; absent?: string[]; kind?: string; bytes?: number; badCount?: number; bad?: string[]; without?: boolean; approve?: boolean; uses?: Use[] } | true;
 };
 export type Bring = { since: number; ended: number | null; ending?: boolean; items: Part[]; rest?: Rest | null };
 export type Rest = { stayed: { id: string; name: string; path: string | null; time?: string | null }[]; unsaved: string[]; pools: string[]; skipped: boolean };
 
 // Only unshared destinations have a folder ID. A share name may now point elsewhere.
 export const needsShare = (item: Part, sources: Source[]) =>
-  item.state === "back" && item.id.startsWith("share:") && sources.some((s) => s.id === `folder:${item.place}`);
+  item.state === "back" &&
+  ((typeof item.result === "object" && item.result.shared === false) ||
+    (/^(share|smart):/.test(item.id) && sources.some((s) => s.id === `folder:${item.place}`)));
+export const onSmart = (item: Part) => typeof item.result === "object" && item.result.shared !== undefined;
 
 export const poolOf = (place: string) => place.split("/")[0];
+export const isFolder = (id: string) => /^(share|folder|smart):/.test(id);
+/** Whether a pool can take this at all. */
+export const smartName = (place: string, date?: string) => {
+  const name = place.split("/").slice(1).join("/");
+  const final = date ? name.slice(0, 21).replace(/-+$/, "") + "-" + date.slice(0, 10) : name;
+  return /^[a-z][a-z0-9_-]{0,31}$/.test(final);
+};
+export const takes = (p: LocalPlace, id: string) => !p.disk && (isFolder(id) ? !p.apps : !p.smart);
+/** What protects a folder on a Smart Pool. Any other kind becomes Safe there. */
+export const kindOn = (p: LocalPlace, i: { smart?: Smart }) => {
+  const kind = i.smart?.kind === "doubleParity" ? "parity" : i.smart?.kind;
+  return kind && p.smart?.[kind] !== undefined ? kind : "safe";
+};
+export const kindText = (kind: string) => (kind === "doubleParity" ? "smart-parity-double" : kind === "parity" ? "bring-kind-parity" : `folder-level-${{ single: "unsafe", fastMirror: "superFast" }[kind] ?? kind}`);
 export const isApp = (id: string) => /^(app|custom):/.test(id);
 export const nameOf = (i: { id: string; name: string | null }) => i.name ?? i.id.split(/[:/]/).pop()!;
 export const useText = (u: Use) => [`bring-use-${u.kind}`, { name: u.name ?? "", write: u.write == null ? "unknown" : u.write ? "yes" : "no" }] as const;
@@ -50,13 +72,22 @@ export const isWide = (i: Found) => !!i.uses?.some((u) => u.write || !["folder",
 export const able = (i: Found) => !!(i.snapshot && i.path && i.place && !i.unreadable) && /^(share|folder|smart|app|custom|vm):/.test(i.id);
 export const isHere = (i: Found, sources: Source[]) => sources.some((s) => s.path === i.path || (s.id === i.id && !(i.path && i.id.startsWith("share:"))));
 
-export function wanted(items: Found[], sources: Source[], moves: Record<string, string>, beside: boolean) {
+/** Where it goes, if that is a pool that is here. */
+export const goesTo = (i: Found, places: LocalPlace[], moves: Record<string, string>) => {
+  const old = poolOf(i.place!);
+  const name = moves[old] ?? old;
+  return places.find((p) => !p.disk && p.name === name && takes(p, i.id)) ?? places.find((p) => !p.disk && p.name === name);
+};
+
+export function wanted(items: Found[], sources: Source[], moves: Record<string, string>, beside: boolean, places: LocalPlace[] = []) {
   return items.flatMap((i) => {
     const here = isHere(i, sources);
     const pool = moves[poolOf(i.place!)];
-    if (pool === "" || (here && (!beside || isApp(i.id)))) return [];
+    const to = goesTo(i, places, moves);
+    if ((to?.smart && !smartName(i.place!, here && beside ? i.time : undefined)) || pool === "" || (to && !takes(to, i.id)) || (here && (!beside || isApp(i.id)))) return [];
     const place = pool && [pool, ...i.place!.split("/").slice(1)].join("/");
-    return [{ id: i.id, ...(place ? { place } : {}), ...(here ? { beside } : {}), ...(i.agreed ? { agreed: i.agreed } : {}) }];
+    const people = isFolder(i.id) && to?.smart ? i.smart?.people : undefined;
+    return [{ id: i.id, ...(people?.length && people.every((p) => p.here) ? { people } : {}), ...(place ? { place } : {}), ...(here ? { beside } : {}), ...(i.agreed ? { agreed: i.agreed } : {}) }];
   });
 }
 

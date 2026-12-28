@@ -26,6 +26,12 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 mod bring;
+mod bring_smart;
+
+pub(crate) fn restored(path: &str, stage: &str) -> bool {
+    bring::marked(std::path::Path::new(path), stage).is_some()
+}
+pub(crate) use bring::{coming_back, start as start_restore};
 mod bring_vm;
 mod everything;
 mod inventory;
@@ -119,6 +125,15 @@ struct Request {
     item: String,
     agreed: String,
     accept_partial: bool,
+    share_only: bool,
+    /// How the pool that a folder comes from protected it.
+    kind: String,
+    /// How many more folders come back to the same pool.
+    others: u32,
+    people: Vec<storage::smart_pools::bring::Person>,
+    /// Who had the folder and has no account here.
+    absent: Vec<String>,
+    previous_versions: Option<bool>,
     left: Vec<(String, String)>,
     owed: Vec<everything::Owed>,
 }
@@ -360,7 +375,7 @@ impl Job {
         let result = self.result.lock().unwrap();
         let mut status = json!({"id":self.id,"action":self.action,"bytes":self.bytes.load(Relaxed),"total":self.total.load(Relaxed),"missing":self.missing.load(Relaxed),
             "bytesAdded":*self.added.lock().unwrap(),"repositoryBytes":*self.repository_bytes.lock().unwrap(),"phase":*self.phase.lock().unwrap(),"stopped":*self.stopped.lock().unwrap(),"done":result.is_some(),
-            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS))),"damaged":matches!(&*result,Some(Err(DAMAGED))),"away":matches!(&*result,Some(Err(NO_DISK|NO_POOL|NOT_HERE|UNREACHABLE|LOCKED|IN_USE|crate::apps::back::NO_DOCKER))),"gaveWay":matches!(&*result,Some(Err(GAVE_WAY))),"occupied":matches!(&*result,Some(Err(OCCUPIED)))});
+            "error":result.as_ref().and_then(|r|r.as_ref().err()),"data":result.as_ref().and_then(|r|r.as_ref().ok()),"refused":matches!(&*result,Some(Err(EXISTS))),"damaged":matches!(&*result,Some(Err(DAMAGED))),"away":matches!(&*result,Some(Err(NO_DISK|NO_POOL|NOT_HERE|bring_smart::BUSY|UNREACHABLE|LOCKED|IN_USE|crate::apps::back::NO_DOCKER))),"gaveWay":matches!(&*result,Some(Err(GAVE_WAY))),"occupied":matches!(&*result,Some(Err(OCCUPIED)))});
         if let Some(tok) = self.refreshed_token.lock().unwrap().as_ref() {
             status["refreshedToken"] = json!(tok);
         }
@@ -432,6 +447,12 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
     std::thread::spawn(move || {
         let _runtime = runtime.as_ref().map(tokio::runtime::Handle::enter);
         let result = (|| {
+            if req.action == "bring-forget" {
+                return bring::forget(&req, &vms);
+            }
+            if req.action == "bring" && req.share_only {
+                return bring_smart::share(&req);
+            }
             let local = req.plan.kind == "local";
             if local {
                 let (folder, pool) = hold_destination(&apps.storage, &req.plan.endpoint)?;
@@ -484,9 +505,6 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
                     })
                 {
                     return Err(INSIDE);
-                }
-                if req.action == "bring-forget" {
-                    return bring::forget(&req, &vms);
                 }
                 run_in_dir(&job, &req, &sources, &vms, dir)
             })
@@ -568,10 +586,13 @@ fn places(apps: &Apps) -> Result<Value> {
         asked.into_iter().filter_map(|a| a.join().ok()?).collect()
     });
     let pools = apps.storage.workloads_checked().map_err(|_| NO_POOL)?.pools;
-    let pools = pools
-        .iter()
-        .filter_map(|p| place(format!("{}/{}", storage::POOL_ROOT, p.name), false));
-    Ok(Value::Array(disks.into_iter().chain(pools).collect()))
+    let pools = pools.iter().filter_map(|p| {
+        let mut place = place(format!("{}/{}", storage::POOL_ROOT, p.name), false)?;
+        place["apps"] = json!(storage::smart_pools::workloads::is_alias(&p.name));
+        Some(place)
+    });
+    let smart = bring_smart::places();
+    Ok(disks.into_iter().chain(pools).chain(smart).collect())
 }
 
 /// Opens the disk or dataset a local repository is on, so that it can't be
