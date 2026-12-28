@@ -7,6 +7,7 @@ use super::super::writers::recent::errors_of;
 use super::super::writers::stripes::Stripes;
 use super::super::{Layout, RecordDisk, Store, guard, policy::DiskScope};
 use super::super::{damage, media};
+use super::missed::Marks;
 use super::*;
 use enzimos_server_protocol::{SmartOperation, SmartPreset};
 use serde_json::Value;
@@ -872,7 +873,12 @@ pub(in super::super) fn spawn(mount: &IntentMount, pool: &str) -> Result<()> {
         .name("pool-repair".into())
         .spawn(move || {
             let result = super::super::acquire_pool_lease(&pool, super::super::REPAIR)
-                .and_then(|_lease| run(&mount, &pool));
+                .and_then(|_lease| run(&mount, &pool))
+                // Nobody can save in a set that waits for its check.
+                .and_then(|()| {
+                    let now = crate::storage::now();
+                    super::super::pool_check::check_interrupted(&mount, &pool, now)
+                });
             if let Err(e) = result {
                 tracing::warn!(pool, %e, "disk repair stopped");
             }
@@ -1056,6 +1062,107 @@ pub(in super::super) fn overdue(
         )?;
     }
     Ok(disk)
+}
+
+/// An array, the devices that went on, and the parts that the disk needs.
+type Missed<'a> = (Tier<'a>, Vec<String>, BTreeSet<u64>, u64, u32);
+
+/// The arrays of a set in which this disk only needs marked parts. Fails if
+/// anything else is different, or not certain.
+fn missed<'a>(
+    pool: &str,
+    layout: &Layout,
+    set: &'a ParitySet,
+    disk: &str,
+) -> Result<Vec<Missed<'a>>> {
+    let mut found = Vec::new();
+    for tier in tiers(pool, set) {
+        let Some(slot) = tier.members.iter().position(|m| m.member_guid == disk) else {
+            continue;
+        };
+        // This opens the volumes.
+        let heads = headers(pool, layout, set, &tier)?;
+        let whole = heads.len() == tier.members.len()
+            && heads.iter().all(|(s, m)| {
+                m.array_uuid == tier.uuid
+                    && m.device_role as usize == *s
+                    && m.data_offset_sectors == tier.offset
+                    && m.protected
+                    && !m.has_ppl
+                    && !m.bad
+            });
+        require(whole, "the array does not have all disks and marks")?;
+        let device = |m: &ParityMember| {
+            let name = span::tier_dm_name(pool, &m.member_guid, &set.home_id, tier.index);
+            format!("/dev/mapper/{name}")
+        };
+        let marks: Vec<_> = (tier.members.iter())
+            .map(|m| Marks::read(&device(m)))
+            .collect::<Result<_>>()?;
+        let own = &marks[slot];
+        require(
+            marks
+                .iter()
+                .all(|m| m.sectors == own.sectors && m.chunk == own.chunk),
+            "the disks have different bitmap sizes",
+        )?;
+        let parts: BTreeSet<_> = marks.iter().flat_map(|m| &m.parts).copied().collect();
+        // A cut in the middle of this leaves equal counts.
+        let same = !own.filling
+            && heads
+                .iter()
+                .all(|(_, m)| m.events == own.events && !m.array_degraded);
+        if same && parts.is_empty() {
+            continue;
+        }
+        let spare = 1 + usize::from(tier.kind.is_none() && dual(set));
+        let behind = left_behind(tier.members, tier.uuid, tier.offset, spare, &heads);
+        require(
+            own.filling || same || behind == Some(vec![slot]),
+            "not only this disk is behind",
+        )?;
+        let mut others = Vec::new();
+        for (s, m) in heads.iter().filter(|(s, _)| *s != slot) {
+            require(
+                !m.state_dirty
+                    && !marks[*s].filling
+                    && m.events == marks[(slot + 1) % marks.len()].events,
+                "the other disks are not of one age",
+            )?;
+            require(
+                marks[*s].cover(own.events),
+                "the marks don't cover its absence",
+            )?;
+            others.push(device(&tier.members[*s]));
+        }
+        found.push((tier, others, parts, own.sectors, own.chunk));
+    }
+    Ok(found)
+}
+
+/// The set once this disk has its part again.
+fn filled(set: &ParitySet, disk: &str) -> ParitySet {
+    let mut set = set.clone();
+    let tiers = set.extra_tiers.iter_mut().flat_map(|t| &mut t.members);
+    for m in set.members.iter_mut().chain(tiers) {
+        m.absent.0 &= m.member_guid != disk;
+    }
+    set
+}
+
+/// Fails unless md can bring this disk up to date without filling all of its part.
+pub(in super::super) fn can_rejoin(
+    pool: &str,
+    layout: &Layout,
+    set: &ParitySet,
+    disk: &str,
+) -> Result<()> {
+    let found = missed(pool, layout, set, disk);
+    for (tier, _) in (set.groups()).filter(|(_, g)| g.iter().any(|m| m.member_guid == disk)) {
+        let name = span::tier_dm_name(pool, disk, &set.home_id, tier);
+        guard::verified_dm_close(&name, None, None)?;
+    }
+    found.map(drop)
 }
 
 pub(in super::super) fn safe_to_refill(j: &Journal, pool: &str, set: &ParitySet) -> bool {
@@ -1333,6 +1440,20 @@ impl Repair<'_> {
                 None
             };
             super::super::readiness::refresh_soon(self.mount);
+            if !committed && job.in_place() && !job.accept_damage && !self.begun(&job) {
+                drop(s);
+                let set = filled(&set, &job.target);
+                if self.rejoin(&layout, &set, &job.target)? {
+                    let s = self.store()?;
+                    s.check_loss(self.pool)?;
+                    session::caught_up(&s.journal, self.pool, &set)?;
+                    job.home = None;
+                    job.again.retain(|id| *id != home);
+                    job.save(&s.journal, self.pool)?;
+                    continue;
+                }
+                s = self.store()?;
+            }
             let set = if committed {
                 drop(s);
                 let away = self.outdated(&layout, &set)?;
@@ -1350,12 +1471,7 @@ impl Repair<'_> {
                     session::prove(&self.journal, self.pool, &set.home_id)?;
                     self.home(&mut job)?.committed = true;
                     job.save(&self.journal, self.pool)?;
-                    let mut set = set;
-                    let tiers = set.extra_tiers.iter_mut().flat_map(|t| &mut t.members);
-                    for m in set.members.iter_mut().chain(tiers) {
-                        m.absent.0 &= m.member_guid != job.source;
-                    }
-                    set
+                    filled(&set, &job.source)
                 } else {
                     self.commit(&mut job, &set, false)?
                 }
@@ -1750,6 +1866,62 @@ impl Repair<'_> {
             // The files were read and reviewed, so derive them again.
             self.derive_parity(set, lost)?;
         }
+        Ok(true)
+    }
+
+    /// Puts a disk that only missed saves back into its arrays, so that md writes
+    /// no more than what it marked meanwhile. False if all of it is needed.
+    fn rejoin(&self, layout: &Layout, set: &ParitySet, disk: &str) -> Result<bool> {
+        let dir = mount_path(self.pool, &set.home_id);
+        guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), None)
+            .or_else(|e| self.detach_reading(layout, set, e))?;
+        self.stop(set, disk)?;
+        let certain = !session::marked(&self.journal, self.pool, set)
+            && !forced(&self.journal, self.pool, &set.home_id)?;
+        let arrays = require(certain, "the set was cut off")
+            .and_then(|()| missed(self.pool, layout, set, disk));
+        let arrays = match arrays {
+            Ok(arrays) => arrays,
+            Err(e) => {
+                tracing::warn!(pool = self.pool, home = %set.home_id, %e, "md can't just update the disk");
+                return Ok(false);
+            }
+        };
+        for (tier, others, parts, sectors, chunk) in &arrays {
+            let uuid = format!("--uuid={}", tier.uuid);
+            let mut args = vec!["--assemble", "--run", &tier.md, &uuid];
+            args.extend(others.iter().map(String::as_str));
+            command("mdadm", &args)?;
+            if reshape::sys(&tier.md, "array_state")?.starts_with("read") {
+                command("mdadm", &["--readwrite", &tier.md])?;
+            }
+            let dev = self.device(set, tier.index, disk);
+            let added = missed::mark(&tier.md, others, parts, *sectors, *chunk).and_then(|()| {
+                let added = session::manage_spare(self.pool, &tier.md, "--re-add", &dev);
+                added.ok_or_else(unknown_spare)?
+            });
+            if let Err(e) = added {
+                if e.0 == UNKNOWN_SPARE {
+                    return Err(e);
+                }
+                tracing::warn!(pool = self.pool, home = %set.home_id, %e, "md does not take the disk back as it is");
+                self.stop(set, disk)?;
+                return Ok(false);
+            }
+            let name = std::fs::canonicalize(&dev).map_err(unavailable)?;
+            let name = name.file_name().and_then(|n| n.to_str());
+            let name = name.ok_or_else(|| invalid("invalid md member"))?;
+            let away = tier.members.len() - others.len() - 1;
+            if let Err(e) = settle(&tier.md, away, Some((name, true))) {
+                tracing::warn!(pool = self.pool, home = %set.home_id, %e, "a disk did not get all that it missed");
+                self.stop(set, disk)?;
+                self.store()?.check_loss(self.pool)?;
+                return Ok(false);
+            }
+        }
+        self.stop(set, disk)?;
+        super::same_age(self.pool, set, &layout.members)?;
+        tracing::info!(pool = self.pool, home = %set.home_id, arrays = arrays.len(), "a disk got the saves that it missed");
         Ok(true)
     }
 

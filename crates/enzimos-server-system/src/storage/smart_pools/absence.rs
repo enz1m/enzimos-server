@@ -2129,18 +2129,31 @@ impl Store {
             && !crypto::changing(&self.journal, pool)?)
     }
 
-    /// Whether the others are known to be right wherever this disk is older, and
-    /// can bring it up to date without filling all of it. One that keeps missing
-    /// saves is left to the owner.
-    fn can_catch_up(&self, pool: &str, layout: &Layout, disk: &str) -> Result<bool> {
+    /// Fails unless the others are known to be right wherever this disk is
+    /// older, and can bring it up to date without filling all of it. One that
+    /// keeps missing saves is left to the owner.
+    fn can_catch_up(&self, pool: &str, layout: &Layout, disk: &str) -> Result<()> {
         let older = self.older_now(pool, disk)?.unwrap_or_default();
+        require(!older.is_empty(), "not known to be only older")?;
         let returns = self.returns(pool)?;
-        if older.is_empty() || returns.iter().filter(|(g, _)| g == disk).count() >= RETURNS_PER_HOUR
-        {
-            return Ok(false);
+        require(
+            returns.iter().filter(|(g, _)| g == disk).count() < RETURNS_PER_HOUR,
+            "it keeps missing saves",
+        )?;
+        let sets = layout.parity_sets.iter();
+        let disks = &layout.members;
+        for set in sets.filter(|set| older.contains(&set.fs_uuid)) {
+            // The comparison closed them.
+            for m in disks.iter().filter(|m| m.records_guid == disk) {
+                open_volumes(&self.journal, pool, m, Some((layout, &[&set.fs_uuid])))?;
+            }
+            require(
+                parity::rebuild::safe_to_refill(&self.journal, pool, set),
+                "the other disks are not known to be right",
+            )?;
+            parity::rebuild::can_rejoin(pool, layout, set, disk)?;
         }
-        let mut sets = layout.parity_sets.iter();
-        Ok(!sets.any(|set| older.contains(&set.fs_uuid)))
+        Ok(())
     }
 
     /// When disks of this pool came back during the last hour.
@@ -2232,7 +2245,8 @@ impl Store {
             if !writers::due(&key) {
                 return Ok(());
             }
-            if !self.can_catch_up(pool, &layout, &disk)? {
+            if let Err(e) = self.can_catch_up(pool, &layout, &disk) {
+                tracing::warn!(pool, member = %disk, %e, "not known whether the disk can just be updated");
                 writers::settled(key, true);
                 return Ok(());
             }

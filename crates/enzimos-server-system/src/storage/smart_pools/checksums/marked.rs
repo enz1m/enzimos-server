@@ -81,6 +81,15 @@ impl Buffer {
     }
 }
 
+/// Reads what a device holds, past what the system remembers of it.
+pub(in super::super) fn read_direct(device: &str, at: u64, len: usize) -> Result<Vec<u8>> {
+    let file = super::direct(device, false).map_err(unavailable)?;
+    let mut room = Buffer::new(len.next_multiple_of(BLOCK));
+    file.read_exact_at(room.get_mut(), at)
+        .map_err(unavailable)?;
+    Ok(room.get()[..len].to_vec())
+}
+
 /// What the checksums of a mirror can't say about its blocks. The server keeps
 /// it, because a disk can't: any contents can be somebody's file.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]

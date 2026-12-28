@@ -211,7 +211,7 @@ fn held(pool: &str, layout: &Layout, set: &super::records::ParitySet) -> bool {
     super::readiness::held_open(pool, layout, &set.fs_uuid).unwrap_or(true)
 }
 
-fn check_interrupted(mount: &IntentMount, pool: &str, now: i64) -> Result<()> {
+pub(super) fn check_interrupted(mount: &IntentMount, pool: &str, now: i64) -> Result<()> {
     let _lease = super::acquire_pool_lease(pool, "smart-parity-set-scrub")?;
     let layout = {
         let s = Store::open_wait(mount.clone(), STORE_WAIT)?;

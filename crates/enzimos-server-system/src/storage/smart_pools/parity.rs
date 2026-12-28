@@ -1554,6 +1554,7 @@ pub(super) fn restore_bitmap(pool: &str, set: &ParitySet) -> Result<bool> {
 mod damaged;
 mod flush;
 mod header;
+mod missed;
 mod protection;
 pub(super) mod rebuild;
 pub(super) mod reshape;

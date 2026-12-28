@@ -14,7 +14,7 @@ use super::ssd_tier::{self, FastMirrorRecord};
 use super::writers::cohort::stopping;
 use super::{IntentMount, Result, Store, invalid, require, unavailable};
 use enzimos_server_protocol::SmartOperation;
-pub(super) use marked::{DOUBTFUL, Notes, crc32c, read_marked};
+pub(super) use marked::{DOUBTFUL, Notes, crc32c, read_direct, read_marked};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;

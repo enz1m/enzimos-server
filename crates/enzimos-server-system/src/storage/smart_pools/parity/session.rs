@@ -1470,6 +1470,21 @@ pub(in super::super) fn fence_for_check(j: &Journal, pool: &str, set: &ParitySet
     fence(j, pool, set)
 }
 
+/// Closes a set whose disk got what it missed. Like after a power cut, nothing
+/// but what md still marks has to be checked before somebody saves.
+pub(super) fn caught_up(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+    let h = home(pool, &set.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    require(s.admitted.is_none() && !s.in_use(), INTERRUPTED)?;
+    (s.marked, s.brief, s.intact) = (true, true, false);
+    (s.began, s.dropped, s.whole) = (false, None, None);
+    s.paused = Some(Pause::UncleanStop);
+    s.write(j, pool, set, false, true)?;
+    s.monitoring = false;
+    s.set = None;
+    Ok(())
+}
+
 pub(in super::super) fn paused(pool: &str, id: &str) -> Option<Pause> {
     let h = home(pool, id);
     let s = h.lock().ok()?;
