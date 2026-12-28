@@ -2442,6 +2442,7 @@
         p.recipe.kind === "single" ||
         p.recipe.kind === "fastMirror" ||
         (p.recipe.kind === "parity" && !matchingReadyParitySet(members))}
+      hasFastMirror={!!i.fastMirrors?.length}
       hasParity={i.paritySets?.some((s) => s.state === "ready")}
       submitting={layoutSubmitting}
       {message}

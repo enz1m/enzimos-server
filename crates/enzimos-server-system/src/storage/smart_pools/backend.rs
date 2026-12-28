@@ -6420,6 +6420,18 @@ impl Query for Forecast {
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
+            if let Some(rev) = &revision {
+                super::store::cache_free_extents(
+                    id,
+                    &rev.digest,
+                    rev.generation,
+                    crate::storage::now(),
+                    disks
+                        .iter()
+                        .map(|d| (d.member.clone(), d.free_extents))
+                        .collect(),
+                );
+            }
             let mut presets = Vec::new();
             for preset in [Safe, SuperSafe, Fast] {
                 // LV capacity cannot authorize a filesystem write.

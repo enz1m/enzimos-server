@@ -42,6 +42,7 @@
     prereqError,
     needsNewAllocation,
     hasParity = false,
+    hasFastMirror = false,
     submitting = false,
     message = "",
     takenNames = [],
@@ -71,6 +72,7 @@
     initialUseParity?: boolean;
     prereqError?: (policy: LayoutPolicySpec, participatingMembers: string[], preview: LayoutPreviewResult) => string | null;
     hasParity?: boolean;
+    hasFastMirror?: boolean;
     needsNewAllocation?: (policy: LayoutPolicySpec, participatingMembers: string[]) => boolean;
     submitting?: boolean;
     /** Progress, or why a change failed. Stands with the buttons, which stay in view. */
@@ -167,6 +169,7 @@
   let previewState = $state<"loading" | "verified" | "error">("loading");
   let previewError = $state("");
   let previewSeq = 0;
+  let measured: Promise<unknown> | undefined;
 
   // Bind server preview strictly to current policy & requested allocation size; clear stale response immediately on change.
   $effect(() => {
@@ -182,8 +185,11 @@
       requestedBytes: reqBytes,
       ...(mode === "change" && folderId ? { op: { op: "changeFolder", folder_id: folderId } } : {}),
     };
-    void api
-      .smartForecast("layout-preview", payload)
+    const space = hasFastMirror && reqPolicy.recipe.kind === "parity"
+      ? (measured ??= api.smartForecast("space", { pool: poolId }))
+      : Promise.resolve();
+    void space
+      .then(() => api.smartForecast("layout-preview", payload))
       .then((res) => {
         if (seq !== previewSeq) return;
         if (res && typeof res === "object" && "allocationPerTb" in res) {
