@@ -186,7 +186,10 @@
       ...(mode === "change" && folderId ? { op: { op: "changeFolder", folder_id: folderId } } : {}),
     };
     const space = hasFastMirror && reqPolicy.recipe.kind === "parity"
-      ? (measured ??= api.smartForecast("space", { pool: poolId }))
+      ? (measured ??= api.smartForecast("space", { pool: poolId }).catch((error) => {
+          measured = undefined;
+          throw error;
+        }))
       : Promise.resolve();
     void space
       .then(() => api.smartForecast("layout-preview", payload))
