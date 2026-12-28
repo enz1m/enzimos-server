@@ -1564,7 +1564,16 @@ impl Repair<'_> {
                 None
             };
             super::super::readiness::refresh_soon(self.mount);
-            if !committed && job.in_place() && !job.accept_damage && !self.begun(&job) {
+            // Assembly can overwrite a survivor's only mark before re-add.
+            // Keep the note even if another loss replaces the repair job.
+            let returning = missed::note(self.pool, &home, &job.target);
+            if fresh
+                && !committed
+                && job.in_place()
+                && !self.begun(&job)
+                && !job.accept_damage
+                && missed::start(&s.journal, &returning)
+            {
                 drop(s);
                 let set = filled(&set, &job.target);
                 if self.rejoin(&mut job, &layout, &set)? {
@@ -1574,6 +1583,7 @@ impl Repair<'_> {
                     job.home = None;
                     job.again.retain(|id| *id != home);
                     job.save(&s.journal, self.pool)?;
+                    missed::finish(&s.journal, &returning);
                     continue;
                 }
                 s = self.store()?;
@@ -1626,6 +1636,9 @@ impl Repair<'_> {
             job.home = None;
             job.again.retain(|id| *id != home);
             job.save(&s.journal, self.pool)?;
+            if job.in_place() {
+                missed::finish(&s.journal, &returning);
+            }
         }
     }
 
@@ -1992,7 +2005,9 @@ impl Repair<'_> {
         let home = self.home(job)?;
         if home.committed {
             // A damaged log keeps the normal activation from mounting it.
-            if !home.broken || assemble_readonly(self.pool, set, &layout.members).is_ok() {
+            if !home.broken
+                || assemble_readonly(&self.journal, self.pool, set, &layout.members).is_ok()
+            {
                 return Ok(());
             }
         } else {
@@ -2019,8 +2034,7 @@ impl Repair<'_> {
     /// Whether the files can be read while the new disk is filled. Any doubt
     /// about them keeps the folder closed.
     fn readable(&self, s: &Store, job: &Job, layout: &Layout, set: &ParitySet) -> Result<bool> {
-        Ok(!job.in_place()
-            && !job.accept_damage
+        Ok(!job.accept_damage
             && sound(s, self.pool, set)?
             && !damage::recorded(&s.journal, self.pool)?.contains(&set.fs_uuid)
             && candidate(s, self.pool, layout, set, &job.source)?)
@@ -2249,6 +2263,14 @@ impl Repair<'_> {
             let uuid = format!("--uuid={}", tier.uuid);
             let mut args = vec!["--assemble", "--run", &tier.md, &uuid];
             args.extend(others.iter().map(String::as_str));
+            missed::before_assembly(
+                &self.journal,
+                self.pool,
+                &set.home_id,
+                tier.index,
+                tier.members,
+                &args,
+            );
             command("mdadm", &args)?;
             if reshape::sys(&tier.md, "array_state")?.starts_with("read") {
                 command("mdadm", &["--readwrite", &tier.md])?;
@@ -2281,7 +2303,16 @@ impl Repair<'_> {
             }
         }
         self.stop(set, disk)?;
+        let clean = arrays.iter().all(|(tier, ..)| {
+            tier.members.iter().all(|m| {
+                let dev = self.device(set, tier.index, &m.member_guid);
+                Marks::read(&dev).is_ok_and(|map| !map.filling && map.parts.is_empty())
+            })
+        });
         super::same_age(self.pool, set, &layout.members)?;
+        if !clean {
+            return Ok(false);
+        }
         tracing::info!(pool = self.pool, home = %set.home_id, arrays = arrays.len(), "a disk got the saves that it missed");
         Ok(true)
     }
@@ -2531,6 +2562,14 @@ impl Repair<'_> {
                 args.push("--force");
             }
             args.extend(start.devices.iter().map(String::as_str));
+            missed::before_assembly(
+                &self.journal,
+                self.pool,
+                &set.home_id,
+                tier.index,
+                tier.members,
+                &args,
+            );
             command("mdadm", &args)?;
             if tier.index > 0 {
                 command("btrfs", &["device", "scan", &tier.md])?;
@@ -2833,7 +2872,7 @@ impl Repair<'_> {
         self.home(job)?.protected = true;
         job.save(&self.journal, self.pool)?;
         let mut generation = session::begin(&self.journal, self.pool, set)?;
-        if let Err(e) = assemble_readonly(self.pool, set, &layout.members) {
+        if let Err(e) = assemble_readonly(&self.journal, self.pool, set, &layout.members) {
             // Without the newest saves the files can at least be copied.
             if !self
                 .mount(set, &mount_path(self.pool, &set.home_id))

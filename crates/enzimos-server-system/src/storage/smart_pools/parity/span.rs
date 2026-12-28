@@ -299,7 +299,9 @@ fn torn_without_log(tier: &ParityTier, headers: &[&str]) -> bool {
 }
 
 /// Assembles an extra tier (`tier_index >= 1`) without mounting Btrfs; returns `Ok(true)` if degraded.
+#[allow(clippy::too_many_arguments)]
 pub fn assemble_extra_tier(
+    j: &super::super::journal::Journal,
     pool: &str,
     home_id: &str,
     tier: &ParityTier,
@@ -397,6 +399,10 @@ pub fn assemble_extra_tier(
         tier.members.len() as u32,
         &refs,
     );
+    let assemble = |args: &[&str]| {
+        super::missed::before_assembly(j, pool, home_id, tier.tier_index, &tier.members, args);
+        command("mdadm", args)
+    };
     match decision {
         ExamineDecision::CleanFullWidth => {
             let mut args: Vec<&str> = vec!["--assemble", &md_dev, "--uuid", &tier.md_uuid];
@@ -404,7 +410,7 @@ pub fn assemble_extra_tier(
             for p in &dm_paths {
                 args.push(p);
             }
-            command("mdadm", &args)?;
+            assemble(&args)?;
             let _ = command("btrfs", &["device", "scan", &md_dev]);
             let md = super::md_dir(&md_dev)?;
             Ok(want_ro || !tier_protects(tier, &super::md_field(&md, "consistency_policy")?))
@@ -415,7 +421,7 @@ pub fn assemble_extra_tier(
             for p in &dm_paths {
                 args.push(p);
             }
-            command("mdadm", &args)?;
+            assemble(&args)?;
             let _ = command("btrfs", &["device", "scan", &md_dev]);
             Ok(want_ro || clean(&tier.members) != ExamineDecision::CleanDegraded)
         }
@@ -425,7 +431,7 @@ pub fn assemble_extra_tier(
             let mut args: Vec<&str> = vec!["--assemble", "--run", &md_dev, "--uuid", &tier.md_uuid];
             args.extend(closed.then_some("--readonly"));
             args.extend(dm_paths.iter().map(String::as_str));
-            command("mdadm", &args)?;
+            assemble(&args)?;
             let _ = command("btrfs", &["device", "scan", &md_dev]);
             Ok(true)
         }
@@ -435,7 +441,7 @@ pub fn assemble_extra_tier(
             for p in &dm_paths {
                 args.push(p);
             }
-            command("mdadm", &args)?;
+            assemble(&args)?;
             let _ = command("btrfs", &["device", "scan", &md_dev]);
             Ok(true)
         }
@@ -504,6 +510,7 @@ pub fn mount_spanned_salvage(pool: &str, set: &ParitySet, online_dev: &str) -> R
 /// Attempt tier-independent read-only degraded salvage by assembling any surviving
 /// extra tiers (used when Tier 0 itself is offline, e.g., 2 disks dead in Tier 0).
 pub fn try_salvage_extra_tiers(
+    j: &super::super::journal::Journal,
     pool: &str,
     set: &ParitySet,
     present_members: &[Member],
@@ -516,6 +523,7 @@ pub fn try_salvage_extra_tiers(
     let closed = hold || super::session::unread(pool, &set.home_id);
     for tier in &set.extra_tiers {
         if assemble_extra_tier(
+            j,
             pool,
             &set.home_id,
             tier,
@@ -540,6 +548,7 @@ pub fn try_salvage_extra_tiers(
 
 /// Opens existing dm-integrity mappings and assembles an interrupted expand tier; never falls back to `mdadm --create`.
 pub fn assemble_expand_tier_existing(
+    j: &super::super::journal::Journal,
     pool: &str,
     job: &ParityExpandJob,
     members: &[Member],
@@ -595,6 +604,14 @@ pub fn assemble_expand_tier_existing(
         for m in &mappers {
             args.push(m);
         }
+        super::missed::before_assembly(
+            j,
+            pool,
+            &job.home_id,
+            job.tier_index,
+            &job.proved_members,
+            &args,
+        );
         command("mdadm", &args)?;
     }
     let detail = command("mdadm", &["--detail", "--export", &md_dev])?;
@@ -940,6 +957,8 @@ pub fn create_extra_tier_array(pool: &str, job: &ParityExpandJob) -> Result<(Str
         // Created with the log, every disk has room for it when it is needed.
         super::protection::Group {
             journal: None,
+            members: &job.proved_members,
+            tier: job.tier_index,
             pool,
             home: &job.home_id,
             layout: &[],

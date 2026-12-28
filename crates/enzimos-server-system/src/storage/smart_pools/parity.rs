@@ -1149,6 +1149,7 @@ pub(super) fn create_parity_set_on_linux(
     args.extend(size.as_deref());
     if let Some((md_uuid, _)) = &made {
         args = vec!["--assemble", &md_dev, "--uuid", md_uuid];
+        missed::before_assembly(journal, pool, home_id, 0, &members, &dm_paths);
     }
     args.extend(dm_paths.iter().map(String::as_str));
     command("mdadm", &args)?;
@@ -2248,15 +2249,22 @@ pub(super) fn validate_parity_for_smb(
     })
 }
 
-pub(super) fn assemble_readonly(pool: &str, set: &ParitySet, members: &[Member]) -> Result<()> {
-    assemble_parity_set_ex(pool, set, members, None, false, false, false).map(|_| ())
+pub(super) fn assemble_readonly(
+    j: &super::journal::Journal,
+    pool: &str,
+    set: &ParitySet,
+    members: &[Member],
+) -> Result<()> {
+    assemble_parity_set_ex(j, pool, set, members, None, false, false, false).map(|_| ())
 }
 
 /// The md event counts of the first group, and of the others by array UUID.
 type EventProof = (Vec<u64>, BTreeMap<String, Vec<u64>>);
 
 // The session guard is the only caller allowed to request writable assembly.
+#[allow(clippy::too_many_arguments)]
 fn assemble_parity_set_ex(
+    j: &super::journal::Journal,
     pool: &str,
     set: &ParitySet,
     present_members: &[Member],
@@ -2318,6 +2326,7 @@ fn assemble_parity_set_ex(
                     // A service restart may have left only the first array.
                     for tier in &set.extra_tiers {
                         span::assemble_extra_tier(
+                            j,
                             pool,
                             &set.home_id,
                             tier,
@@ -2411,7 +2420,7 @@ fn assemble_parity_set_ex(
     if dm_paths.is_empty() {
         if set.is_spanned()
             && !skip_mount
-            && span::try_salvage_extra_tiers(pool, set, present_members, hold)?
+            && span::try_salvage_extra_tiers(j, pool, set, present_members, hold)?
         {
             return Ok(true);
         }
@@ -2432,7 +2441,7 @@ fn assemble_parity_set_ex(
                 close_opened(&opened_names);
                 if set.is_spanned()
                     && !skip_mount
-                    && span::try_salvage_extra_tiers(pool, set, present_members, hold)?
+                    && span::try_salvage_extra_tiers(j, pool, set, present_members, hold)?
                 {
                     return Ok(true);
                 }
@@ -2442,7 +2451,7 @@ fn assemble_parity_set_ex(
                 close_opened(&opened_names);
                 if set.is_spanned()
                     && !skip_mount
-                    && span::try_salvage_extra_tiers(pool, set, present_members, hold)?
+                    && span::try_salvage_extra_tiers(j, pool, set, present_members, hold)?
                 {
                     return Ok(true);
                 }
@@ -2518,7 +2527,7 @@ fn assemble_parity_set_ex(
             // assemble surviving extra tiers and mount ro,degraded,rescue=nologreplay.
             if set.is_spanned()
                 && !skip_mount
-                && span::try_salvage_extra_tiers(pool, set, present_members, hold)?
+                && span::try_salvage_extra_tiers(j, pool, set, present_members, hold)?
             {
                 return Ok(true);
             }
@@ -2562,11 +2571,12 @@ fn assemble_parity_set_ex(
     for p in &dm_paths {
         asm_args.push(p);
     }
+    missed::before_assembly(j, pool, &set.home_id, 0, &set.members, &asm_args);
     if let Err(e) = command("mdadm", &asm_args) {
         close_opened(&opened_names);
         if set.is_spanned()
             && !skip_mount
-            && span::try_salvage_extra_tiers(pool, set, present_members, hold)?
+            && span::try_salvage_extra_tiers(j, pool, set, present_members, hold)?
         {
             return Ok(true);
         }
@@ -2602,6 +2612,7 @@ fn assemble_parity_set_ex(
     let mut missing_tier = false;
     for tier in &set.extra_tiers {
         match span::assemble_extra_tier(
+            j,
             pool,
             &set.home_id,
             tier,
@@ -3213,6 +3224,7 @@ pub(super) fn dropped_out(
                     .map(|guid| span::tier_dm_name(pool, guid, &set.home_id, tier))
                     .collect();
 
+                missed::before_assembly(j, pool, &set.home_id, tier, group, &names);
                 if slots.len() == group.len() {
                     let lost = at_loss.iter().flatten();
                     let lost = lost.map(|slot| group[*slot].member_guid.clone());
@@ -3260,6 +3272,7 @@ pub(super) fn dropped_out(
 /// Has the headers of a closed set say again that it stopped without these
 /// disks. Its other disks stay as they are.
 pub(super) fn part(
+    j: &super::journal::Journal,
     pool: &str,
     set: &ParitySet,
     members: &[Member],
@@ -3271,6 +3284,8 @@ pub(super) fn part(
             opened.push(open_closed(pool, set, members, None, pm)?);
         }
         let md_dev = md_device_path(pool, &set.home_id);
+
+        missed::before_assembly(j, pool, &set.home_id, 0, &set.members, &opened);
         bring_together(&md_dev, &opened, &opened.iter().cloned().collect(), false)
     })();
     for name in &opened {

@@ -1639,7 +1639,7 @@ pub(in super::super) fn activate(
     let cut = |r: Session| r.brief || (r.open && r.proves(set));
     if hold && record.is_some_and(|r| r.is_ok_and(|r| !cut(r))) {
         // The proof of the last clean stop stays unused until the disk is back.
-        let result = assemble_parity_set_ex(pool, set, members, None, cached, false, true);
+        let result = assemble_parity_set_ex(j, pool, set, members, None, cached, false, true);
         return Ok(result
             .inspect_err(
                 |e| tracing::warn!(pool, home = %set.home_id, %e, "parity set not readable"),
@@ -1693,6 +1693,7 @@ pub(in super::super) fn activate(
             None
         };
         let ro = assemble_parity_set_ex(
+            j,
             pool,
             set,
             members,

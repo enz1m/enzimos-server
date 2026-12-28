@@ -4,6 +4,7 @@
 //! that stayed can have fewer marks than the one that went away with its cache,
 //! and only all of their marks together are enough.
 use super::super::checksums::read_direct;
+use super::super::journal::Journal;
 use super::super::{Result, require, unavailable};
 use super::{ParitySet, rebuild, reshape, span};
 use std::collections::BTreeSet;
@@ -32,6 +33,10 @@ impl Marks {
     /// From the open volume of a disk in an array that is not running.
     pub fn read(device: &str) -> Result<Self> {
         let head = read_direct(device, BLOCK, BLOCK as usize)?;
+        Self::read_map(device, &head)
+    }
+
+    fn read_map(device: &str, head: &[u8]) -> Result<Self> {
         let at = BLOCK + number(&head[96..100]) * 512;
         let first = read_direct(device, at, BLOCK as usize)?;
         let len = Self::len(&first)?;
@@ -40,7 +45,7 @@ impl Marks {
             first[40..48] == map[40..48] && first[52..56] == map[52..56],
             "the marks changed size",
         )?;
-        Self::parse(&head, &map)
+        Self::parse(head, &map)
     }
 
     fn len(map: &[u8]) -> Result<usize> {
@@ -90,6 +95,96 @@ impl Marks {
     /// Whether these name all that was saved without a disk of this count.
     pub fn cover(&self, events: u64) -> bool {
         self.since <= events && events <= self.events
+    }
+}
+
+static UNSAVED: super::Mutex<BTreeSet<String>> = super::Mutex::new(BTreeSet::new());
+
+pub(super) fn note(pool: &str, home: &str, disk: &str) -> String {
+    format!("pools/{pool}/parity-return-{home}-{disk}")
+}
+
+pub(super) fn start(j: &Journal, path: &str) -> bool {
+    UNSAVED.lock().is_ok_and(|set| !set.contains(path))
+        && matches!(j.exists(path), Ok(false))
+        && j.replace(path, &true).is_ok()
+}
+
+pub(super) fn finish(j: &Journal, path: &str) {
+    if j.consume(path).is_ok()
+        && let Ok(mut set) = UNSAVED.lock()
+    {
+        set.remove(path);
+    }
+}
+
+fn agree(mut maps: impl Iterator<Item = Result<Marks>>) -> bool {
+    let Some(Ok(first)) = maps.next() else {
+        return false;
+    };
+    !first.filling && maps.all(|m| m.is_ok_and(|m| m == first))
+}
+
+// Even read-only assembly can copy one survivor's bitmap over another's.
+pub(super) fn before_assembly(
+    j: &Journal,
+    pool: &str,
+    home: &str,
+    tier: u32,
+    members: &[super::ParityMember],
+    args: &[impl AsRef<str>],
+) {
+    let mut present = Vec::new();
+    let mut missing = BTreeSet::new();
+    let mut unknown = false;
+    for m in members {
+        let disk = m.member_guid.as_str();
+        let name = span::tier_dm_name(pool, disk, home, tier);
+        if !args
+            .iter()
+            .any(|arg| arg.as_ref().trim_start_matches("/dev/mapper/") == name)
+        {
+            missing.insert(disk);
+            continue;
+        }
+        let dev = format!("/dev/mapper/{name}");
+        let Some(head) = read_direct(&dev, BLOCK, BLOCK as usize)
+            .ok()
+            .filter(|h| h[..4] == 0xa92b_4efc_u32.to_le_bytes())
+        else {
+            unknown = true;
+            missing.insert(disk);
+            continue;
+        };
+        present.push((disk, dev, number(&head[200..208]), head));
+    }
+    let newest = present.iter().map(|(_, _, n, _)| *n).max();
+    let mut survivors = Vec::new();
+    for (disk, dev, count, head) in &present {
+        if Some(*count) == newest {
+            survivors.push((dev, head));
+        } else {
+            missing.insert(*disk);
+        }
+    }
+    if missing.is_empty()
+        || (!unknown
+            && agree(
+                survivors
+                    .into_iter()
+                    .map(|(dev, head)| Marks::read_map(dev, head)),
+            ))
+    {
+        return;
+    }
+    for disk in missing {
+        let path = note(pool, home, disk);
+        if let Err(e) = j.replace(&path, &true) {
+            tracing::warn!(pool, home, disk, %e, "could not save the need for a full copy");
+            if let Ok(mut set) = UNSAVED.lock() {
+                set.insert(path);
+            }
+        }
     }
 }
 
@@ -277,6 +372,16 @@ fn the_oldest_member_must_still_be_covered() {
         parts: BTreeSet::from([part]),
         filling: false,
     };
+    assert!(agree([Ok(map(9, 8, 7)), Ok(map(9, 8, 7))].into_iter()));
+    assert!(!agree([Err(super::invalid("missing marks"))].into_iter()));
+    assert!(!agree([Ok(map(9, 8, 7)), Ok(map(9, 8, 0))].into_iter()));
+    assert!(!agree(
+        [Ok(Marks {
+            filling: true,
+            ..map(9, 8, 7)
+        })]
+        .into_iter()
+    ));
     assert_eq!(
         join(vec![map(9, 8, 7), map(10, 9, 0)]).unwrap().parts,
         BTreeSet::from([0, 7])

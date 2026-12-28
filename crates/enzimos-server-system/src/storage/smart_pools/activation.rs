@@ -941,13 +941,19 @@ impl Store {
                             // Open existing dm-integrity/md only; never fall back to `mdadm --create` on a live tier.
                             let (md_uuid, data_offset_sectors) =
                                 super::parity::span::assemble_expand_tier_existing(
+                                    &self.journal,
                                     pool,
                                     &ejob,
                                     &layout.members,
                                 )?;
                             ejob.md_uuid = Some(md_uuid.clone());
                             ejob.data_offset_sectors = Some(data_offset_sectors);
-                            let _ = super::parity::assemble_readonly(pool, &ps, &layout.members);
+                            let _ = super::parity::assemble_readonly(
+                                &self.journal,
+                                pool,
+                                &ps,
+                                &layout.members,
+                            );
                             let dir = super::parity::mount_path(pool, &ps.home_id);
                             // Without `skip_balance` the kernel goes on with the interrupted
                             // conversion by itself, and ours could not start.
@@ -1111,7 +1117,8 @@ impl Store {
                     .find(|p| p.home_id == evjob.home_id)
                     .cloned()
                 {
-                    let _ = super::parity::assemble_readonly(pool, &ps, &layout.members);
+                    let _ =
+                        super::parity::assemble_readonly(&self.journal, pool, &ps, &layout.members);
                     let dir = super::parity::mount_path(pool, &ps.home_id);
                     let tmd =
                         super::parity::span::tier_md_path(pool, &ps.home_id, evjob.tier_index);

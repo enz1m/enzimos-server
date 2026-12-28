@@ -5527,7 +5527,7 @@ impl Operation {
                     )?;
                     let mut ro_set = set.clone();
                     ro_set.state = super::records::ParitySetState::Ready;
-                    super::parity::assemble_readonly(id, &ro_set, &members_snap)?;
+                    super::parity::assemble_readonly(&journal, id, &ro_set, &members_snap)?;
                     Ok(())
                 });
                 if let Err(e) = mounted {

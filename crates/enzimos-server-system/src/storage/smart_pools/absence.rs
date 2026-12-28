@@ -1017,7 +1017,7 @@ pub(super) fn part_again(
     // Rows that were being written then can be wrong, and the headers no longer
     // say so.
     parity::rebuild::note_forced(j, pool, &set.home_id)?;
-    parity::part(pool, set, &layout.members, &lost)?;
+    parity::part(j, pool, set, &layout.members, &lost)?;
     tracing::warn!(pool, home = %set.home_id, ?lost, "disks that were lost first are left out");
     parity::session::prove(j, pool, &set.home_id)
 }

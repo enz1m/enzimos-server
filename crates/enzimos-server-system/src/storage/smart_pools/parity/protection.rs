@@ -9,6 +9,8 @@ use super::*;
 /// One array of a set and the disks of it that are there.
 pub(super) struct Group<'a> {
     pub journal: Option<&'a Journal>,
+    pub members: &'a [ParityMember],
+    pub tier: u32,
     pub pool: &'a str,
     pub home: &'a str,
     pub layout: &'a [Member],
@@ -38,6 +40,8 @@ pub(super) fn groups<'a>(
         };
         Group {
             journal: Some(journal),
+            members,
+            tier,
             pool,
             home: &set.home_id,
             layout,
@@ -96,6 +100,9 @@ impl Group<'_> {
         }
         args.extend(update);
         args.extend(self.devices.iter().map(|(dev, _)| dev.as_str()));
+        if let Some(j) = self.journal {
+            missed::before_assembly(j, self.pool, self.home, self.tier, self.members, &args);
+        }
         command("mdadm", &args).map(drop)
     }
 

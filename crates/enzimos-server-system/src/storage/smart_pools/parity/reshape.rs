@@ -780,6 +780,14 @@ impl Array<'_> {
             args.extend(["--backup-file", &self.backup]);
         }
         args.extend(devices.iter().map(String::as_str));
+        missed::before_assembly(
+            self.journal,
+            self.pool,
+            &self.target.home_id,
+            0,
+            &self.target.members,
+            &args,
+        );
         command("mdadm", &args)?;
         self.detail()?;
         Ok(())
@@ -860,6 +868,7 @@ impl Array<'_> {
         // The file system of a grown home needs all of its groups.
         for tier in &before.extra_tiers {
             super::span::assemble_extra_tier(
+                self.journal,
                 self.pool,
                 &before.home_id,
                 tier,
@@ -994,6 +1003,8 @@ impl Array<'_> {
             .collect();
         let group = super::protection::Group {
             journal: Some(self.journal),
+            members: &self.target.members,
+            tier: 0,
             pool: self.pool,
             home: &self.target.home_id,
             layout: &self.layout.members,
@@ -1447,7 +1458,7 @@ fn rollback(mut s: Store, pool: &str, layout: &Layout, job: &Job) -> Result<()> 
         for m in &set.members {
             open_member(pool, layout, set, m, true)?;
         }
-        assemble_readonly(pool, set, &layout.members)?;
+        assemble_readonly(&s.journal, pool, set, &layout.members)?;
         check_source(pool, set, None)?;
         healthy(pool, set, true, false)?;
     }
@@ -1459,7 +1470,7 @@ fn rollback(mut s: Store, pool: &str, layout: &Layout, job: &Job) -> Result<()> 
         // barrier. Return the filesystem to the original array capacity.
         let restore = || -> Result<()> {
             if !complete {
-                assemble_readonly(pool, set, &layout.members)?;
+                assemble_readonly(&s.journal, pool, set, &layout.members)?;
             }
             let dir = mount_path(pool, &set.home_id);
             let md = md_device_path(pool, &set.home_id);
