@@ -57,10 +57,6 @@ impl TempFileGuard {
         Self(Some(path))
     }
 
-    fn path(&self) -> &Path {
-        self.0.as_deref().expect("temp file guard still armed")
-    }
-
     fn disarm(&mut self) {
         self.0 = None;
     }
@@ -72,6 +68,61 @@ impl Drop for TempFileGuard {
             let _ = std::fs::remove_file(path);
         }
     }
+}
+
+fn discard_download_parts(dir: &Path) -> std::io::Result<()> {
+    use std::fs::{File, TryLockError, read_dir, remove_file};
+    use std::os::unix::fs::MetadataExt;
+
+    let lock = File::open(dir)?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Ok(()),
+        Err(TryLockError::Error(e)) => return Err(e),
+    }
+    for entry in read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some((id, token)) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix('.')?.strip_suffix(".part")?.rsplit_once('.'))
+        else {
+            continue;
+        };
+        if !CATALOGUE.iter().any(|spec| spec.id == id)
+            || !data_encoding::BASE64URL_NOPAD
+                .decode(token.as_bytes())
+                .is_ok_and(|v| v.len() == 32)
+        {
+            continue;
+        }
+        let info = entry.metadata()?;
+        if info.is_file() && info.uid() == nix::unistd::geteuid().as_raw() {
+            remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn old_download_parts_are_only_removed_when_no_download_holds_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let id = CATALOGUE[0].id;
+    let stale = dir.join(format!(".{id}.{}.part", random::token()));
+    let final_model = dir.join(format!("{id}.gguf"));
+    let other = dir.join(format!(".import-{}.part", random::token()));
+    std::fs::write(&stale, b"staged").unwrap();
+    std::fs::hard_link(&stale, &final_model).unwrap();
+    std::fs::write(&other, b"import").unwrap();
+    let active = std::fs::File::open(dir).unwrap();
+    active.lock_shared().unwrap();
+    discard_download_parts(dir).unwrap();
+    assert!(stale.exists());
+    drop(active);
+    discard_download_parts(dir).unwrap();
+    assert!(!stale.exists() && other.exists());
+    assert_eq!(std::fs::read(final_model).unwrap(), b"staged");
 }
 
 const DEFAULT_AI_CONFIG: &str = "/var/lib/enzimos-server-ai/config/enzimos/inference.json";
@@ -297,10 +348,16 @@ impl Ai {
         config_path: Option<PathBuf>,
         models_dir: Option<PathBuf>,
     ) -> Self {
+        let models_dir = models_dir.unwrap_or_else(|| PathBuf::from(DEFAULT_AI_MODELS_DIR));
+        if let Err(e) = discard_download_parts(&models_dir)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(error = %e, "could not clear unfinished model downloads");
+        }
         Self {
             socket,
             config_path: config_path.unwrap_or_else(|| PathBuf::from(DEFAULT_AI_CONFIG)),
-            models_dir: models_dir.unwrap_or_else(|| PathBuf::from(DEFAULT_AI_MODELS_DIR)),
+            models_dir,
             app_tokens: Mutex::default(),
             service: Mutex::new((
                 DEFAULT_CONCURRENT as u32,
@@ -1315,11 +1372,14 @@ async fn start_download(
         ));
     }
     let dir = state.ai.models_storage_dir()?;
+    discard_download_parts(&dir).map_err(Error::internal)?;
+    let dir_lock = std::fs::File::open(&dir).map_err(Error::internal)?;
+    dir_lock.lock_shared().map_err(Error::internal)?;
     let cancelled = Arc::new(AtomicBool::new(false));
     let already_downloading = {
         let mut dls = state.ai.downloads.lock().expect("ai lock");
         if let Some(existing) = dls.get(&id)
-            && existing.progress.status == "downloading"
+            && existing.progress.status != "failed"
         {
             true
         } else {
@@ -1349,19 +1409,25 @@ async fn start_download(
     let total_bytes = spec.size_bytes;
 
     tokio::spawn(async move {
+        let _dir_lock = dir_lock;
         let dest = dir.join(format!("{model_id}.gguf"));
         let tmp = dir.join(format!(".{model_id}.{}.part", random::token()));
-        let tmp_guard = TempFileGuard::new(tmp.clone());
-
-        let res = download_file(
-            &state_bg,
-            &model_id,
-            &url,
-            tmp_guard.path(),
-            total_bytes,
-            Arc::clone(&cancelled),
-        )
-        .await;
+        let (res, _temporary) = match std::fs::File::create_new(&tmp) {
+            Ok(file) => {
+                let guard = TempFileGuard::new(tmp.clone());
+                let result = download_file(
+                    &state_bg,
+                    &model_id,
+                    &url,
+                    file,
+                    total_bytes,
+                    Arc::clone(&cancelled),
+                )
+                .await;
+                (result, Some(guard))
+            }
+            Err(e) => (Err(format!("cannot create file: {e}")), None),
+        };
         match res {
             Ok(()) => {
                 if let Some(dl) = state_bg
@@ -1395,16 +1461,26 @@ async fn start_download(
                     return;
                 }
                 let _guard = state_bg.ai.config_update.lock().await;
+                if cancelled.load(Ordering::Relaxed) {
+                    state_bg
+                        .ai
+                        .downloads
+                        .lock()
+                        .expect("ai lock")
+                        .remove(&model_id);
+                    return;
+                }
                 let install: Result<()> = async {
                     let mut cfg = load_config(&state_bg).await?;
                     let hw = state_bg.ai.detect_hardware_cached(false).await?;
                     set_shared_model_mode(&tmp).map_err(Error::internal)?;
-                    std::fs::hard_link(&tmp, &dest).map_err(Error::internal)?;
-                    let mut staged = TempFileGuard::new(dest.clone());
+                    let staged = publish_verified_model(&tmp, &dest, spec.sha256).await?;
                     cfg.installed_catalogue
                         .insert(model_id.clone(), dest.to_string_lossy().into_owned());
                     sync_inference_config(&state_bg, &cfg, &hw).await?;
-                    staged.disarm();
+                    if let Some(mut staged) = staged {
+                        staged.disarm();
+                    }
                     save_config(&state_bg, &cfg).await
                 }
                 .await;
@@ -1454,21 +1530,49 @@ async fn start_download(
     Ok(Json(build_overview(&state).await?))
 }
 
+async fn publish_verified_model(
+    tmp: &Path,
+    dest: &Path,
+    expected: &'static str,
+) -> Result<Option<TempFileGuard>> {
+    match std::fs::hard_link(tmp, dest) {
+        Ok(()) => Ok(Some(TempFileGuard::new(dest.to_path_buf()))),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let path = dest.to_path_buf();
+            let verified = tokio::task::spawn_blocking(move || {
+                std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+                    && file_sha256_hex(&path).is_ok_and(|got| got == expected)
+            })
+            .await
+            .map_err(Error::internal)?;
+            if verified {
+                Ok(None)
+            } else {
+                Err(Error::internal(e))
+            }
+        }
+        Err(e) => Err(Error::internal(e)),
+    }
+}
+
 async fn download_file(
     state: &AppState,
     model_id: &str,
     url: &str,
-    dest: &Path,
+    mut file: std::fs::File,
     expected_total: u64,
     cancelled: Arc<AtomicBool>,
 ) -> std::result::Result<(), String> {
     let state = state.clone();
     let model_id = model_id.to_owned();
     let url = url.to_owned();
-    let dest = dest.to_path_buf();
     tokio::task::spawn_blocking(move || {
         use std::io::{Read, Write};
-        let agent = ureq::Agent::new_with_defaults();
+        let agent = ureq::Agent::config_builder()
+            .timeout_connect(Some(CONNECT))
+            .timeout_per_read(Some(Duration::from_secs(30)))
+            .build()
+            .new_agent();
         let resp = agent
             .get(&url)
             .call()
@@ -1484,8 +1588,6 @@ async fn download_file(
             return Err("download exceeds expected model size".to_owned());
         }
         let mut reader = resp.into_body().into_reader();
-        let mut file =
-            std::fs::File::create(&dest).map_err(|e| format!("cannot create file: {e}"))?;
         let mut buf = vec![0u8; 256 * 1024];
         let mut downloaded = 0u64;
         loop {
@@ -1528,10 +1630,16 @@ async fn cancel_download(
     _admin: Admin,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<AiOverview>> {
-    if let Some(dl) = state.ai.downloads.lock().expect("ai lock").get(&id) {
-        dl.cancelled.store(true, Ordering::Relaxed);
+    {
+        let mut downloads = state.ai.downloads.lock().expect("ai lock");
+        if let Some(dl) = downloads.get(&id) {
+            if dl.progress.status == "failed" {
+                downloads.remove(&id);
+            } else {
+                dl.cancelled.store(true, Ordering::Relaxed);
+            }
+        }
     }
-    state.ai.downloads.lock().expect("ai lock").remove(&id);
     Ok(Json(build_overview(&state).await?))
 }
 
