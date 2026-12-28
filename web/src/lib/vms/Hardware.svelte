@@ -499,7 +499,11 @@
         {#if pinning.length}<div><Button variant="ghost" onclick={() => (pinning = [])}>{t("vm-cpu-unpin")}</Button></div>{/if}
       </div>
     {:else if kind === "memory"}
-      <TextField type="number" label={t("vm-memory-max")} bind:value={f.max} hint={t("vm-memory-host", { total: binaryBytes(host.memoryTotalBytes), free: binaryBytes(host.memoryAvailableBytes) })} />
+      {#if stopped}
+        <TextField type="number" label={t("vm-memory-max")} bind:value={f.max} hint={t("vm-memory-host", { total: binaryBytes(host.memoryTotalBytes), free: binaryBytes(host.memoryAvailableBytes) })} />
+      {:else}
+        <Row title={t("vm-memory-max")} subtitle={t("vm-settings-stop-first")}>{#snippet trailing()}{f.max}{/snippet}</Row>
+      {/if}
       <div class="vm-line"><span>{t("vm-memory-balloon")}<span class="vm-hint">{t("vm-memory-balloon-hint")}</span></span><Switch label={t("vm-memory-balloon")} bind:checked={flags.balloon} disabled={flags.hugepages || !stopped} /></div>
       {#if flags.balloon}<TextField type="number" label={t("vm-memory-current")} bind:value={f.current} hint={stopped ? undefined : t("vm-memory-live")} />{/if}
       <div class="vm-line"><span>{t("vm-memory-hugepages")}<span class="vm-hint">{t("vm-memory-hugepages-hint")}</span></span><Switch label={t("vm-memory-hugepages")} bind:checked={flags.hugepages} disabled={flags.balloon || !stopped} /></div>
