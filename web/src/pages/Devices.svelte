@@ -156,7 +156,7 @@
       {:else if !smartPools}
         <Row icon="clock" title={t("storage-starting")} subtitle={t("storage-updates-itself")} />
       {:else if smartPools.length > 0}
-        <Row icon="archive" title={t("devices-backups-none")} subtitle={t("devices-backups-smart-pool-attention")} />
+        <Row icon="archive" title={t("devices-backups-none")} subtitle={t("devices-backups-pool-required")} />
       {:else}
         <Row icon="archive" title={t("devices-backups-none")} subtitle={t("devices-backups-no-pool")} />
       {/if}
