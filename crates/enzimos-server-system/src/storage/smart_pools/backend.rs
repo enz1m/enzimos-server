@@ -820,11 +820,21 @@ impl Operation {
             "finish adoption first",
         )?;
         // Per-pool ownership fence and pending-job check before any mutation.
-        if let Some(job) = super::parity::rebuild::current(&s.journal, id, &layout)? {
+        let repair = super::parity::rebuild::current(&s.journal, id, &layout)?;
+        let removing_stopped = self.kind == "smart-folder-delete"
+            && repair.as_ref().is_some_and(|job| {
+                layout
+                    .folders
+                    .iter()
+                    .any(|f| params["folder"] == f.id && job.read_view(&layout, &f.area).is_some())
+            });
+        if let Some(job) = repair {
             require(
                 self.kind == "smart-pool-adjudicate"
                     || self.kind == "smart-pool-destroy" && !job.unattended()
-                    || self.everyday() && job.checking(),
+                    || self.everyday() && job.checking()
+                    || self.kind == "smart-pool-disk-replace" && job.another_disk(params)
+                    || removing_stopped,
                 "a lost disk is being replaced. Finish that repair first",
             )?;
         }
@@ -888,7 +898,7 @@ impl Operation {
         if matches!(self.kind, "smart-folder-delete" | "smart-pool-destroy") {
             self.require_unused(&layout, params)?;
         }
-        if !owner {
+        if !owner && !removing_stopped {
             let degraded = super::activation::degraded(&layout);
             // A repair goes on beside homes that a lost disk has fenced.
             // Deleting the pool stops its apps and VMs itself.
@@ -7950,6 +7960,30 @@ fn rebuild_guidance(r: &Value) -> (&'static str, &'static str, String, &'static 
             .collect::<Vec<_>>()
     };
     let folders = names(&r["folders"]).join(", ");
+    if r["retryingRead"] == true {
+        return (
+            "inspect",
+            "The repair stopped because another disk could not read part of its data.",
+            "The server will try again to open the readable files. Copy them to another place when they open.".into(),
+            "You can remove the affected folder if you no longer need it.",
+        );
+    }
+    if r["unreadable"] == true {
+        let files = names(&r["findings"]["examples"]);
+        let detail = if files.is_empty() {
+            "The server could not identify which files are affected.".into()
+        } else {
+            format!("Files that could not be read include {}.", files.join(", "))
+        };
+        return (
+            "inspect",
+            "The repair stopped because another disk could not read part of its data.",
+            format!(
+                "{detail} Copy the files you can open to another place. Restore damaged files from a backup."
+            ),
+            "The new disk cannot replace missing data.",
+        );
+    }
     if r["broken"] == true {
         return (
             "inspect",

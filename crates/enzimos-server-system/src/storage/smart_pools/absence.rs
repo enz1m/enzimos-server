@@ -874,20 +874,22 @@ pub(super) fn mapping(dev: &str) -> Result<Option<String>> {
 }
 
 /// Volumes of this home on one member, whether or not the disk still answers.
-fn volumes(pool: &str, layout: &Layout, m: &Member, area: &str) -> Vec<String> {
+fn volumes(pool: &str, layout: &Layout, m: &Member, area: &str, opening: bool) -> Vec<String> {
     let mut devs = Vec::new();
     if layout.areas.iter().any(|a| a.fs_uuid == area) {
         devs.push(activation::lv_path(pool, m, area));
     }
     for set in layout.parity_sets.iter().filter(|p| p.fs_uuid == area) {
-        devs.push(parity::parity_lv_path(pool, m, &set.home_id));
-        for t in &set.extra_tiers {
-            devs.push(parity::span::tier_lv_path(
-                pool,
-                m,
-                &set.home_id,
-                t.tier_index,
-            ));
+        // A stale repair target can still have a volume outside the layout.
+        // On return only activate tiers this disk actually belongs to.
+        for (tier, members) in set.groups() {
+            if !opening
+                || members
+                    .iter()
+                    .any(|part| part.member_guid == m.records_guid)
+            {
+                devs.push(parity::span::tier_lv_path(pool, m, &set.home_id, tier));
+            }
         }
     }
     for fm in layout.fast_mirrors.iter().filter(|f| f.fs_uuid == area) {
@@ -939,7 +941,7 @@ impl Layout {
                     || self.areas.iter().any(|a| a.fs_uuid == area)
                     || sets.any(|p| p.has_member(&m.records_guid))
             })
-            .flat_map(|m| volumes(pool, self, m, area))
+            .flat_map(|m| volumes(pool, self, m, area, false))
             .filter(|dev| Path::new(dev).exists())
             .collect()
     }
@@ -1599,7 +1601,16 @@ impl Store {
             }
             let result: Result<()> = (|| {
                 let root = writers::home_mount_path(pool, layout, area)?;
-                let devs = writers::home_expected_backing_devs(pool, layout, area)?;
+                let mut devs = writers::home_expected_backing_devs(pool, layout, area)?;
+                // This read-only view replaces just the unreadable blocks.
+                // Only this repair can name it. It never admits a writer.
+                if let Some(view) = parity::rebuild::pending(&self.journal, pool)?
+                    .and_then(|job| job.read_view(layout, area))
+                    && mounted(&root, area, 5)?
+                    && activation::option(&root, "ro")?
+                {
+                    devs.push(view);
+                }
                 let devs: Vec<&str> = devs.iter().map(String::as_str).collect();
                 let stale = !layout.stale_volumes(pool, area).is_empty()
                     || super::damage::stopped(&root)?
@@ -3474,7 +3485,7 @@ fn open_volumes(
     if let Some((layout, homes)) = selected {
         for area in homes {
             if layout.home_stored_on(area, |id| id == m.records_guid) {
-                for lv in volumes(pool, layout, m, area) {
+                for lv in volumes(pool, layout, m, area, true) {
                     lvm_on(m, "lvchange", &["-ay", "--activationmode", "complete", &lv])?;
                 }
             }

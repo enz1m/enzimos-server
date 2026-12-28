@@ -1282,70 +1282,77 @@ impl Store {
         saving: bool,
     ) -> Result<()> {
         let id = f.id.as_str();
-        let (source, allowed_devs) =
-            if let Some(a) = layout.areas.iter().find(|a| a.fs_uuid == f.area) {
-                let home = super::activation::path(&revision.pool, &f.area);
-                require(mounted(&home, &f.area, 5)?, "area unavailable")?;
-                let bare_id = a.fs_uuid.replace('-', "");
-                if let Some(ca) = layout.cache_attachments.iter().find(|c| {
-                    (c.home_id == bare_id || c.home_id == a.fs_uuid)
-                        && matches!(
-                            c.ownership,
-                            super::ssd_tier::CacheOwnership::Attached { .. }
-                        )
-                }) {
-                    let dm = format!(
-                        "/dev/mapper/{}",
-                        super::ssd_tier::cache_dm_name(&revision.pool, &ca.home_id)
-                    );
-                    require(
-                        verify_mount_backing_device_in_set(&home, &[dm.as_str()])?,
-                        "cached area root backing device mismatch",
-                    )?;
-                    (dm.clone(), vec![dm])
-                } else {
-                    let paths = area_devices(&revision.pool, layout, a, &mut turn.devices)?;
-                    let allowed_refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-                    require(
-                        verify_mount_backing_device_in_set(&home, &allowed_refs)?,
-                        "area root backing device mismatch",
-                    )?;
-                    (paths[0].clone(), paths)
-                }
-            } else if let Some(ps) = layout.parity_sets.iter().find(|ps| ps.fs_uuid == f.area) {
-                let home = super::parity::mount_path(&revision.pool, &ps.home_id);
-                require(mounted(&home, &f.area, 5)?, "parity set unavailable")?;
-                let dev = if let Some(ca) = layout.cache_attachments.iter().find(|c| {
-                    c.home_id == ps.home_id
-                        && matches!(
-                            c.ownership,
-                            super::ssd_tier::CacheOwnership::Attached { .. }
-                        )
-                }) {
-                    format!(
-                        "/dev/mapper/{}",
-                        super::ssd_tier::cache_dm_name(&revision.pool, &ca.home_id)
+        let (source, allowed_devs) = if let Some(a) =
+            layout.areas.iter().find(|a| a.fs_uuid == f.area)
+        {
+            let home = super::activation::path(&revision.pool, &f.area);
+            require(mounted(&home, &f.area, 5)?, "area unavailable")?;
+            let bare_id = a.fs_uuid.replace('-', "");
+            if let Some(ca) = layout.cache_attachments.iter().find(|c| {
+                (c.home_id == bare_id || c.home_id == a.fs_uuid)
+                    && matches!(
+                        c.ownership,
+                        super::ssd_tier::CacheOwnership::Attached { .. }
                     )
-                } else {
-                    super::parity::md_device_path(&revision.pool, &ps.home_id)
-                };
+            }) {
+                let dm = format!(
+                    "/dev/mapper/{}",
+                    super::ssd_tier::cache_dm_name(&revision.pool, &ca.home_id)
+                );
                 require(
-                    verify_mount_backing_device_in_set(&home, &[dev.as_str()])?,
-                    "parity root backing device mismatch",
+                    verify_mount_backing_device_in_set(&home, &[dm.as_str()])?,
+                    "cached area root backing device mismatch",
                 )?;
-                (dev.clone(), vec![dev])
-            } else if let Some(fm) = layout.fast_mirrors.iter().find(|fm| fm.fs_uuid == f.area) {
-                let home = super::ssd_tier::fast_mirror_mount_path(&revision.pool, &fm.home_id);
-                require(mounted(&home, &f.area, 5)?, "fast mirror unavailable")?;
-                let md = super::ssd_tier::fast_mirror_md_path(&revision.pool, &fm.home_id);
-                require(
-                    verify_mount_backing_device_in_set(&home, &[md.as_str()])?,
-                    "fast mirror root backing device mismatch",
-                )?;
-                (md.clone(), vec![md])
+                (dm.clone(), vec![dm])
             } else {
-                return Err(invalid("missing home"));
+                let paths = area_devices(&revision.pool, layout, a, &mut turn.devices)?;
+                let allowed_refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+                require(
+                    verify_mount_backing_device_in_set(&home, &allowed_refs)?,
+                    "area root backing device mismatch",
+                )?;
+                (paths[0].clone(), paths)
+            }
+        } else if let Some(ps) = layout.parity_sets.iter().find(|ps| ps.fs_uuid == f.area) {
+            let home = super::parity::mount_path(&revision.pool, &ps.home_id);
+            require(mounted(&home, &f.area, 5)?, "parity set unavailable")?;
+            let dev = if let Some(ca) = layout.cache_attachments.iter().find(|c| {
+                c.home_id == ps.home_id
+                    && matches!(
+                        c.ownership,
+                        super::ssd_tier::CacheOwnership::Attached { .. }
+                    )
+            }) {
+                format!(
+                    "/dev/mapper/{}",
+                    super::ssd_tier::cache_dm_name(&revision.pool, &ca.home_id)
+                )
+            } else if !saving
+                && let Some(view) = super::parity::rebuild::pending(&self.journal, &revision.pool)?
+                    .and_then(|job| job.read_view(layout, &f.area))
+                && super::activation::option(&home, "ro")?
+            {
+                view
+            } else {
+                super::parity::md_device_path(&revision.pool, &ps.home_id)
             };
+            require(
+                verify_mount_backing_device_in_set(&home, &[dev.as_str()])?,
+                "parity root backing device mismatch",
+            )?;
+            (dev.clone(), vec![dev])
+        } else if let Some(fm) = layout.fast_mirrors.iter().find(|fm| fm.fs_uuid == f.area) {
+            let home = super::ssd_tier::fast_mirror_mount_path(&revision.pool, &fm.home_id);
+            require(mounted(&home, &f.area, 5)?, "fast mirror unavailable")?;
+            let md = super::ssd_tier::fast_mirror_md_path(&revision.pool, &fm.home_id);
+            require(
+                verify_mount_backing_device_in_set(&home, &[md.as_str()])?,
+                "fast mirror root backing device mismatch",
+            )?;
+            (md.clone(), vec![md])
+        } else {
+            return Err(invalid("missing home"));
+        };
         let allowed_refs: Vec<&str> = allowed_devs.iter().map(String::as_str).collect();
         let editors = if editing_available()
             && saving

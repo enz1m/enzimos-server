@@ -50,6 +50,8 @@ struct Home {
     /// replace the damaged one.
     #[serde(default)]
     spare_superblock: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stopped: Option<Stopped>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -114,6 +116,7 @@ pub(super) fn check_all(
             protected: true,
             outdated: 0,
             spare_superblock: false,
+            stopped: None,
         }),
         failed: None,
         again: vec![],
@@ -453,7 +456,9 @@ pub(in super::super) fn blocks(j: &Journal, pool: &str, l: &Layout, area: &str) 
 }
 
 pub(in super::super) fn current(j: &Journal, pool: &str, l: &Layout) -> Result<Option<Job>> {
-    Ok(pending(j, pool)?.filter(|job| l.members.iter().any(|m| m.records_guid == job.target)))
+    Ok(pending(j, pool)?.filter(|job| {
+        job.stopped().is_some() || l.members.iter().any(|m| m.records_guid == job.target)
+    }))
 }
 
 impl Job {
@@ -505,8 +510,28 @@ impl Job {
         let gone = |m: &str| m != self.source && l.retired.iter().any(|r| r.records_guid == m);
         Ok(!l.home_complete(&set.fs_uuid, gone) || !full()?)
     }
+    fn stopped(&self) -> Option<&Stopped> {
+        self.home.as_ref()?.stopped.as_ref()
+    }
+    pub(in super::super) fn read_view(&self, layout: &Layout, area: &str) -> Option<String> {
+        let home = self.home.as_ref()?;
+        let stop = home.stopped.as_ref()?;
+        layout
+            .parity_sets
+            .iter()
+            .find(|p| p.fs_uuid == area && p.home_id == home.id)?;
+        Some(format!("/dev/mapper/ez-rescue-{}", stop.view))
+    }
+    pub(in super::super) fn another_disk(&self, request: &Value) -> bool {
+        self.stopped().is_some()
+            && request["member"] == self.source
+            && request["target"].as_str().is_some_and(|t| t != self.target)
+    }
+
     fn needs_review(&self) -> bool {
-        self.home.as_ref().is_some_and(|h| h.found && !h.accepted)
+        self.home
+            .as_ref()
+            .is_some_and(|h| h.stopped.is_some() || h.found && !h.accepted)
     }
     /// The new disk is in place. What remains is a check of the files.
     pub(in super::super) fn checking(&self) -> bool {
@@ -523,6 +548,10 @@ impl Job {
         let Some(set) = l.parity_sets.iter().find(|s| s.home_id == home.id) else {
             return Ok(false);
         };
+        if let Some(stop) = self.stopped() {
+            return Ok(super::super::writers::due(&stop.key(pool))
+                && (!stop.scanned || !stop.mounted(pool, set)?));
+        }
         Ok(self.failed.is_none() && !mounted(&mount_path(pool, &home.id), &set.fs_uuid, 5)?)
     }
     pub(in super::super) fn live(&self, pool: &str, set: &ParitySet) -> bool {
@@ -532,8 +561,8 @@ impl Job {
     /// Activation must leave the array to the repair worker.
     pub(in super::super) fn holds(&self, home: &str) -> bool {
         match self.home.as_ref().filter(|h| h.id == home) {
-            Some(h) => !h.protected && !self.needs_review(),
-            None => self.again.iter().any(|h| h == home),
+            Some(h) => !h.protected && (!self.needs_review() || h.stopped.is_some()),
+            None => self.stopped().is_none() && self.again.iter().any(|h| h == home),
         }
     }
     /// The owner went on without a lost disk, so a failed repair can go on.
@@ -542,6 +571,10 @@ impl Job {
         self.save(j, pool)
     }
     pub(in super::super) fn resume(&mut self, j: &Journal, pool: &str) -> Result<()> {
+        require(
+            self.stopped().is_none(),
+            "A disk cannot read part of a file. Copy the files you can open to another place.",
+        )?;
         if self.in_place() && self.failed.as_deref() == Some(CUT_OFF) {
             // Only the owner's explicit Continue can authorize a forced start.
             self.accept_damage = true;
@@ -772,7 +805,7 @@ pub(in super::super) fn start(
     digest: &str,
 ) -> Result<()> {
     require(
-        current(&s.journal, pool, l)?.is_none(),
+        current(&s.journal, pool, l)?.is_none_or(|job| job.another_disk(request)),
         "a repair is already running",
     )?;
     let disk = |key: &str| {
@@ -823,7 +856,9 @@ pub(super) fn run(mount: &IntentMount, pool: &str) -> Result<()> {
         mount,
         pool,
     };
-    let result = repair.run();
+    let result = repair
+        .run()
+        .or_else(|e| if e.0 == STOPPED { repair.run() } else { Err(e) });
     (READING.lock().unwrap_or_else(|e| e.into_inner())).retain(|(p, _), _| p != pool);
     if let Err(e) = &result {
         if super::super::writers::cohort::ended_by_stop() {
@@ -834,13 +869,18 @@ pub(super) fn run(mount: &IntentMount, pool: &str) -> Result<()> {
         if let Some(mut job) = pending(&s.journal, pool)? {
             // No record names the new member yet, so nothing else could close
             // the array for a disk that is gone.
-            if e.0 != UNKNOWN_SPARE
+            if job.stopped().is_none()
+                && e.0 != UNKNOWN_SPARE
                 && let Err(e) = repair.close(&s, &job)
             {
                 tracing::warn!(pool, %e, "array of a stopped repair not closed");
             }
-            job.failed = Some(e.1.clone());
-            job.save(&s.journal, pool)?;
+            if let Some(stop) = job.stopped() {
+                super::super::writers::settled(stop.key(pool), true);
+            } else {
+                job.failed = Some(e.1.clone());
+                job.save(&s.journal, pool)?;
+            }
         }
         if e.0 == UNKNOWN_SPARE {
             // Do not probe a suspended volume during activation.
@@ -1234,7 +1274,15 @@ pub(in super::super) fn fill_again(
     digest: &str,
     accept_damage: bool,
 ) -> Result<()> {
-    let homes: BTreeSet<String> = homes.into_iter().collect();
+    let mut homes: BTreeSet<String> = homes.into_iter().collect();
+    if let Some(mut job) = pending(j, pool)?.filter(|job| job.stopped().is_some()) {
+        // A second loss can change the decision, never the saved stop.
+        require(job.in_place() && job.target == disk, OLDER)?;
+        homes.extend(job.again);
+        job.again = homes.into_iter().collect();
+        job.digest = digest.into();
+        return job.save(j, pool);
+    }
     Job {
         source: disk.into(),
         target: disk.into(),
@@ -1348,6 +1396,16 @@ impl Repair<'_> {
                 // The copies outside the parity storage come first.
                 return Ok(());
             }
+            if let Some(stop) = job.stopped() {
+                let set = layout
+                    .parity_sets
+                    .iter()
+                    .find(|p| job.home.as_ref().is_some_and(|h| h.id == p.home_id))
+                    .ok_or_else(|| invalid("missing parity storage"))?;
+                drop(s);
+                self.review_stopped(&job, &layout, set, stop)?;
+                return Ok(());
+            }
             if self.let_go(&mut job, &layout)? {
                 continue;
             }
@@ -1402,6 +1460,7 @@ impl Repair<'_> {
                     protected: false,
                     outdated: 0,
                     spare_superblock: false,
+                    stopped: None,
                 });
                 match self.begin_live(&s, &job, &layout, &set) {
                     Ok(()) => {
@@ -1416,7 +1475,9 @@ impl Repair<'_> {
                         let complete = match copied {
                             Ok(None) => return Ok(()),
                             Ok(Some(set)) => set,
-                            Err(e) if e.0 == UNKNOWN_SPARE => return Err(e),
+                            Err(e) if e.0 == UNKNOWN_SPARE || job.stopped().is_some() => {
+                                return Err(e);
+                            }
                             Err(e) => {
                                 tracing::warn!(pool = self.pool, home, %e, "continuing the repair with the folder closed");
                                 let mut s = self.store()?;
@@ -1506,7 +1567,7 @@ impl Repair<'_> {
             if !committed && job.in_place() && !job.accept_damage && !self.begun(&job) {
                 drop(s);
                 let set = filled(&set, &job.target);
-                if self.rejoin(&layout, &set, &job.target)? {
+                if self.rejoin(&mut job, &layout, &set)? {
                     let s = self.store()?;
                     s.check_loss(self.pool)?;
                     session::caught_up(&s.journal, self.pool, &set)?;
@@ -1581,6 +1642,232 @@ impl Repair<'_> {
         session::begin_copy(&s.journal, self.pool, set, &job.digest, &job.target)
     }
 
+    fn wait_for_copy(
+        &self,
+        job: &mut Job,
+        set: &ParitySet,
+        tier: &Tier,
+        lost: usize,
+        name: &str,
+    ) -> Result<()> {
+        let Some((bad, sector)) = settle(&tier.md, lost, Some((name, job.in_place())))? else {
+            return Ok(());
+        };
+        let slot = tier
+            .members
+            .iter()
+            .position(|m| m.member_guid == job.source)
+            .ok_or_else(|| invalid("missing repair slot"))?;
+        let survivor = tier
+            .members
+            .iter()
+            .find(|m| {
+                m.member_guid != job.source
+                    && std::fs::canonicalize(self.device(set, tier.index, &m.member_guid))
+                        .is_ok_and(|p| p == Path::new("/dev").join(&bad))
+            })
+            .ok_or_else(|| invalid("unknown disk read error"))?;
+        let h = self.home(job)?;
+        h.stopped = Some(Stopped {
+            scanned: false,
+            view: super::super::nonce()?,
+            tier: tier.index,
+            slot,
+            survivor: survivor.member_guid.clone(),
+            sector,
+        });
+        job.save(&self.journal, self.pool)?;
+        Err(crate::operation::Refusal(
+            STOPPED,
+            "A disk could not read the same block again.".into(),
+        ))
+    }
+
+    /// The stop is durable before touching the spare. A service restart may
+    /// find md still trying, while after a power cut there is nothing to stop.
+    fn withdraw_spare(&self, job: &Job, set: &ParitySet, stop: &Stopped) -> Result<()> {
+        let tier = tiers(self.pool, set)
+            .into_iter()
+            .find(|t| t.index == stop.tier)
+            .ok_or_else(|| invalid("missing repair array"))?;
+        if !Path::new(&tier.md).try_exists().map_err(unavailable)?
+            || reshape::sys(&tier.md, "sync_action")? != "recover"
+        {
+            return Ok(());
+        }
+        let target = self.device(set, tier.index, &job.target);
+        let path = std::fs::canonicalize(&target).map_err(unavailable)?;
+        let name = path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .ok_or_else(|| invalid("invalid spare"))?;
+        let key = |k: &str| format!("dev-{name}/{k}");
+        let mut state = OpenOptions::new()
+            .write(true)
+            .open(sysfs(&tier.md, &key("state"))?)
+            .map_err(unavailable)?;
+        let new = job
+            .home
+            .as_ref()
+            .and_then(|h| h.slices.get(&tier.index))
+            .and_then(|s| s.added.as_ref());
+        self.places(set, &tier, new)?;
+        require(
+            tier.members
+                .get(stop.slot)
+                .is_some_and(|m| m.member_guid == job.source)
+                && tier.members.iter().any(|m| {
+                    m.member_guid == stop.survivor && !m.absent.0 && m.member_guid != job.source
+                })
+                && session::survivors_in_sync(self.pool, set, &job.source, Some(tier.index))
+                && std::fs::canonicalize(&target).map_err(unavailable)? == path
+                && reshape::sys(&tier.md, &key("slot"))? == stop.slot.to_string()
+                && reshape::sys(&tier.md, &key("recovery_start"))?
+                    .parse::<u64>()
+                    .is_ok()
+                && reshape::sys(&tier.md, &key("state"))? == "spare"
+                && reshape::sys(&tier.md, "sync_action")? == "recover",
+            "the repair disk or the remaining disks changed",
+        )?;
+        std::io::Write::write_all(&mut state, b"faulty").map_err(unavailable)
+    }
+
+    /// A degraded md can also repeat the failed read forever during a
+    /// scrub. Let Btrfs see EIO for the block and any reconstruction that
+    /// needs it. The temporary view goes away with the read-only mount.
+    fn read_around(&self, set: &ParitySet, stop: &Stopped) -> Result<()> {
+        let tier = tiers(self.pool, set)
+            .into_iter()
+            .find(|t| t.index == stop.tier)
+            .ok_or_else(|| invalid("missing repair array"))?;
+        let path = &tier.md;
+        let field = |key| reshape::sys(path, key);
+        let n = tier.members.len();
+        let bad = tier
+            .members
+            .iter()
+            .position(|m| m.member_guid == stop.survivor)
+            .ok_or_else(|| invalid("missing damaged disk"))?;
+        let md = md_dir(path)?;
+        let member = md_slot(&md, bad)?;
+        let chunk = set.chunk_bytes / 512;
+        require(
+            field("level")? == "raid5"
+                && field("layout")? == "2"
+                && field("degraded")? == "1"
+                && field("raid_disks")? == n.to_string()
+                && n >= 3
+                && stop.slot < n
+                && stop.slot != bad
+                && find_slot(&md, stop.slot)?.is_none()
+                && field("array_state")? == "readonly"
+                && field("chunk_size")? == set.chunk_bytes.to_string()
+                && chunk >= 8
+                && chunk.is_multiple_of(8)
+                && field(&format!("{member}/offset"))? == tier.offset.to_string()
+                && stop.sector >= tier.offset,
+            "cannot locate the unreadable block safely",
+        )?;
+        let size = command("blockdev", &["--getsz", path])?
+            .trim()
+            .parse::<u64>()
+            .map_err(invalid)?;
+        let block = (stop.sector - tier.offset) / 8 * 8;
+        let row = block / chunk;
+        require(
+            row < size / chunk / (n - 1) as u64,
+            "block outside the array",
+        )?;
+        // Left symmetric RAID5 places the first data chunk after parity.
+        let parity = n - 1 - (row % n as u64) as usize;
+        let mut table = String::new();
+        let mut next = 0;
+        for i in 0..n - 1 {
+            let slot = (parity + 1 + i) % n;
+            if slot != bad && slot != stop.slot {
+                continue;
+            }
+            let at = (row * (n - 1) as u64 + i as u64) * chunk + block % chunk;
+            if at > next {
+                table += &format!("{next} {} linear {path} {next}\n", at - next);
+            }
+            table += &format!("{at} 8 error\n");
+            next = at + 8;
+        }
+        if size > next {
+            table += &format!("{next} {} linear {path} {next}\n", size - next);
+        }
+        let name = format!("ez-rescue-{}", stop.view);
+        command("btrfs", &["device", "scan", "--forget", path])?;
+        command(
+            "dmsetup",
+            &["create", &name, "--readonly", "--table", &table],
+        )?;
+        let view = format!("/dev/mapper/{name}");
+        let mut devices = span::all_tier_md_paths(self.pool, set);
+        for dev in &mut devices {
+            if dev == path {
+                *dev = view.clone();
+            }
+        }
+        let dir = mount_path(self.pool, &set.home_id);
+        let result = if super::super::activation::unreplayed(&devices) {
+            mount_unreplayed(&view, &dir)
+        } else {
+            mount_root(&view, &dir, "ro")
+        };
+        let removed = guard::verified_dm_remove_deferred(&name, "ez-rescue-", None);
+        result?;
+        removed?;
+        require(mounted(&dir, &set.fs_uuid, 5)?, "wrong recovery mount")
+    }
+
+    fn review_stopped(
+        &self,
+        job: &Job,
+        layout: &Layout,
+        set: &ParitySet,
+        stop: &Stopped,
+    ) -> Result<()> {
+        self.withdraw_spare(job, set, stop)?;
+        let name = format!("ez-rescue-{}", stop.view);
+        require(
+            stop.view.len() == 32 && stop.view.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid recovery identity",
+        )?;
+        let mut job = job.clone();
+        if stop.mounted(self.pool, set)? {
+            // A restart may have interrupted the mount before deferred removal.
+            if !stop.scanned {
+                guard::verified_dm_remove_deferred(&name, "ez-rescue-", None)?;
+            }
+        } else {
+            self.store()?
+                .withdraw_home(self.pool, layout, &set.fs_uuid)?;
+            session::end_copy(self.pool, &set.home_id);
+            // An unmounted mapping can still pin the array after a restart.
+            guard::verified_dm_remove(&name, "ez-rescue-", None)?;
+            self.stop(set, &job.target)?;
+            self.assemble(&mut job, layout, set)?;
+            self.read_around(set, stop)?;
+        }
+        if !stop.scanned {
+            let (mut found, broken) = self.inspect(layout, set, true)?;
+            found.tied = None;
+            self.keep_findings(&job, layout, set, found)?;
+            let h = self.home(&mut job)?;
+            h.broken = broken;
+            h.stopped
+                .as_mut()
+                .ok_or_else(|| invalid("missing repair stop"))?
+                .scanned = true;
+            job.failed = None;
+            job.save(&self.journal, self.pool)?;
+        }
+        super::super::writers::settled(stop.key(self.pool), false);
+        Ok(())
+    }
+
     fn fill_live(&self, job: &mut Job, layout: &Layout, set: &ParitySet) -> Result<bool> {
         let tier = &tiers(self.pool, set)[0];
         let target = layout
@@ -1604,7 +1891,10 @@ impl Repair<'_> {
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or_else(|| invalid("invalid md member"))?;
-        if let Err(e) = settle(&tier.md, 0, Some((name, false))) {
+        if let Err(e) = self.wait_for_copy(job, set, tier, 0, name) {
+            if job.stopped().is_some() {
+                return Err(e);
+            }
             // A disconnected spare cannot be resumed after more saves. Leave
             // only the original survivors and forget its recovery offset.
             let state = reshape::sys(&tier.md, &format!("dev-{name}/state"));
@@ -1913,8 +2203,11 @@ impl Repair<'_> {
             if readable && away == 0 {
                 self.open_reading(set, &tier.md);
             }
-            let filled = settle(&tier.md, away, Some((name, job.in_place())));
-            if filled.is_err() && reading(self.pool, &set.fs_uuid).is_some() {
+            let filled = self.wait_for_copy(job, set, &tier, away, name);
+            if job.stopped().is_none()
+                && filled.is_err()
+                && reading(self.pool, &set.fs_uuid).is_some()
+            {
                 let _ = self.end_reading(layout, set, false);
             }
             filled?;
@@ -1934,7 +2227,9 @@ impl Repair<'_> {
 
     /// Puts a disk that only missed saves back into its arrays, so that md writes
     /// no more than what it marked meanwhile. False if all of it is needed.
-    fn rejoin(&self, layout: &Layout, set: &ParitySet, disk: &str) -> Result<bool> {
+    fn rejoin(&self, job: &mut Job, layout: &Layout, set: &ParitySet) -> Result<bool> {
+        let target = job.target.clone();
+        let disk = target.as_str();
         let dir = mount_path(self.pool, &set.home_id);
         guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), None)
             .or_else(|e| self.detach_reading(layout, set, e))?;
@@ -1975,7 +2270,10 @@ impl Repair<'_> {
             let name = name.file_name().and_then(|n| n.to_str());
             let name = name.ok_or_else(|| invalid("invalid md member"))?;
             let away = tier.members.len() - others.len() - 1;
-            if let Err(e) = settle(&tier.md, away, Some((name, true))) {
+            if let Err(e) = self.wait_for_copy(job, set, tier, away, name) {
+                if job.stopped().is_some() {
+                    return Err(e);
+                }
                 tracing::warn!(pool = self.pool, home = %set.home_id, %e, "a disk did not get all that it missed");
                 self.stop(set, disk)?;
                 self.store()?.check_loss(self.pool)?;
@@ -2195,6 +2493,12 @@ impl Repair<'_> {
             tiers.iter().map(one).collect()
         };
         let mut found = find(job)?;
+        if job.stopped().is_some() {
+            require(
+                !found.iter().flatten().any(|s| s.force || s.parted),
+                CUT_OFF,
+            )?;
+        }
         if found.iter().flatten().any(|s| s.force) {
             if found.iter().any(Option::is_none) {
                 self.stop(set, &job.target)?;
@@ -2219,6 +2523,9 @@ impl Repair<'_> {
             let Some(start) = start else { continue };
             let uuid = format!("--uuid={}", tier.uuid);
             let mut args = vec!["--assemble", "--run", &tier.md, &uuid];
+            if job.stopped().is_some() {
+                args.push("--readonly");
+            }
             if start.force || start.parted {
                 require(job.accept_damage, CUT_OFF)?;
                 args.push("--force");
@@ -2285,7 +2592,9 @@ impl Repair<'_> {
         let added = (job.home.as_ref())
             .and_then(|home| home.slices.get(&tier.index))
             .and_then(|s| s.added.clone());
-        if let Some(new) = &added {
+        if job.stopped().is_none()
+            && let Some(new) = &added
+        {
             let dev = open(self.pool, layout, set, tier.index, new)?;
             // As a spare it has no place yet, and md would choose one.
             if parted && !blank_header(&dev)? {
@@ -2953,13 +3262,102 @@ impl Drop for RecoveryLimits {
     }
 }
 
-fn settle(md: &str, lost: usize, new: Option<(&str, bool)>) -> Result<()> {
+const STOPPED: &str = "smart-repair-unreadable";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Stopped {
+    view: String,
+    tier: u32,
+    slot: usize,
+    survivor: String,
+    sector: u64,
+    #[serde(default)]
+    scanned: bool,
+}
+
+impl Stopped {
+    fn key(&self, pool: &str) -> (String, String) {
+        (pool.into(), format!("rescue-{}", self.view))
+    }
+
+    fn mounted(&self, pool: &str, set: &ParitySet) -> Result<bool> {
+        let dir = mount_path(pool, &set.home_id);
+        let view = format!("/dev/mapper/ez-rescue-{}", self.view);
+        Ok(mounted(&dir, &set.fs_uuid, 5)?
+            && super::super::activation::option(&dir, "ro")?
+            && super::super::readiness::verify_mount_backing_device_in_set(&dir, &[&view])?)
+    }
+}
+
+/// Only fresh reports from this recovery count. A slow disk or an increasing
+/// error count alone says nothing about whether md is retrying one block.
+struct Watch {
+    log: std::fs::File,
+    prefix: String,
+    first: Option<(String, u64, Instant)>,
+}
+
+impl Watch {
+    fn start(md: &str) -> Option<Self> {
+        let path = std::fs::canonicalize(md).ok()?;
+        let name = path.file_name()?.to_str()?;
+        let log = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open("/dev/kmsg")
+            .ok()?;
+        Some(Self {
+            log,
+            prefix: format!("md/raid:{name}: read error not correctable (sector "),
+            first: None,
+        })
+    }
+
+    fn reset(&mut self) {
+        use std::io::{Seek, SeekFrom};
+        self.first = None;
+        let _ = self.log.seek(SeekFrom::End(0));
+    }
+
+    fn repeated(&mut self) -> Option<(String, u64)> {
+        let mut buf = [0; 8192];
+        for _ in 0..2048 {
+            let n = self.log.read(&mut buf).ok()?;
+            let line = String::from_utf8_lossy(&buf[..n]);
+            let Some((sector, dev)) = parse_kmsg_line(&line).and_then(|(_, msg)| {
+                msg.lines()
+                    .next()?
+                    .strip_prefix(&self.prefix)?
+                    .strip_suffix(").")?
+                    .split_once(" on ")
+            }) else {
+                continue;
+            };
+            let sector = sector.parse().ok()?;
+            match &self.first {
+                Some((disk, at, since))
+                    if disk == dev
+                        && *at == sector
+                        && since.elapsed() >= Duration::from_secs(5) =>
+                {
+                    return Some((dev.into(), sector));
+                }
+                None => self.first = Some((dev.into(), sector, Instant::now())),
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
+fn settle(md: &str, lost: usize, new: Option<(&str, bool)>) -> Result<Option<(String, u64)>> {
+    let mut watch = new.and_then(|_| Watch::start(md));
     let mut previous = String::new();
     let mut updated = Instant::now();
     loop {
         let action = reshape::sys(md, "sync_action")?;
         if action == "idle" && reshape::sys(md, "degraded")? == lost.to_string() {
-            return Ok(());
+            return Ok(None);
         }
         if let Some((new, own)) = new {
             let state = reshape::sys(md, &format!("dev-{new}/state"));
@@ -2981,6 +3379,14 @@ fn settle(md: &str, lost: usize, new: Option<(&str, bool)>) -> Result<()> {
         if progress != previous {
             previous = progress;
             updated = Instant::now();
+            if let Some(w) = &mut watch {
+                w.reset();
+            }
+        } else if action == "recover"
+            && let Some(w) = &mut watch
+            && let Some(bad) = w.repeated()
+        {
+            return Ok(Some(bad));
         }
         require(
             updated.elapsed() < STALL_TIMEOUT,
@@ -3068,6 +3474,8 @@ pub(in super::super) fn status(pool: &str, layout: &Layout, job: &Job) -> Value 
         "etaSeconds": eta,
         "failed": job.failed,
         "review": job.needs_review(),
+        "unreadable": job.stopped().is_some(),
+        "retryingRead": job.stopped().is_some_and(|stop| super::super::writers::failed(&stop.key(pool))),
         "broken": home.is_some_and(|h| h.broken),
         "unattended": job.unattended(),
     })
@@ -3152,6 +3560,7 @@ mod tests {
             protected: false,
             outdated: 0,
             spare_superblock: false,
+            stopped: None,
         });
         job.save(&j, "p").unwrap();
         layout.complete(local(&j));
@@ -3227,6 +3636,7 @@ mod tests {
                 protected: false,
                 outdated: 0,
                 spare_superblock: false,
+                stopped: None,
             }),
             failed: None,
             again: vec![],
@@ -3243,6 +3653,22 @@ mod tests {
         assert!(job.unattended() && job.holds("h"));
         job.home.as_mut().unwrap().broken = true;
         assert!(job.resume(&j, "p").is_err());
+        let home = job.home.as_mut().unwrap();
+        home.broken = false;
+        home.stopped = Some(Stopped {
+            scanned: false,
+            view: "view".into(),
+            tier: 0,
+            slot: 1,
+            survivor: "c".into(),
+            sector: 256,
+        });
+        job.source.clone_from(&job.target);
+        job.retry(&j, "p").unwrap();
+        fill_again(&j, "p", &job.target, vec!["h".into()], "later", false).unwrap();
+        let mut saved = pending(&j, "p").unwrap().unwrap();
+        assert!(!saved.unattended() && saved.holds("h"));
+        assert!(saved.resume(&j, "p").is_err());
     }
 
     /// Home x is on disks 1 to 3 and home y on 1, 4 and 5. Disk 6 is new.

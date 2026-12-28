@@ -1290,9 +1290,27 @@ pub(in super::super) fn free(pool: &str, id: &str) -> bool {
 }
 
 pub(super) fn others_in_sync(pool: &str, set: &ParitySet, member: &str) -> bool {
+    survivors_in_sync(pool, set, member, None)
+}
+
+pub(super) fn survivors_in_sync(
+    pool: &str,
+    set: &ParitySet,
+    member: &str,
+    withdrawing: Option<u32>,
+) -> bool {
     set.groups().all(|(tier, members)| {
+        // A short repair starts one tier at a time. Only withdrawal can
+        // tolerate another tier being offline, never an unknown state.
+        let path = span::tier_md_path(pool, &set.home_id, tier);
+        if withdrawing.is_some_and(|active| active != tier)
+            && std::fs::symlink_metadata(&path)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return true;
+        }
         let name = |path: String| Some(std::fs::canonicalize(path).ok()?.file_name()?.to_owned());
-        let Some(md) = name(span::tier_md_path(pool, &set.home_id, tier)) else {
+        let Some(md) = name(path) else {
             return false;
         };
         let md = Path::new("/sys/block").join(md).join("md");

@@ -572,6 +572,13 @@ impl Store {
             .last()
             .ok_or_else(|| invalid("missing folder step"))?;
         match step {
+            // Deleting here only moves the record to Recently deleted. A
+            // stopped repair may have no readable mount to inspect yet.
+            Step::Retain { folder: id, .. }
+                if operation == SmartFolderDelete
+                    && super::parity::rebuild::pending(&self.journal, &base.pool)?
+                        .and_then(|job| job.read_view(layout, &folder(layout, id).ok()?.area))
+                        .is_some() => {}
             Step::Retain { folder: id, .. } => {
                 let from = deleted_at(&job, folder(layout, id)?)?;
                 let from = from.ok_or_else(|| invalid("the folder's files are missing"))?;
