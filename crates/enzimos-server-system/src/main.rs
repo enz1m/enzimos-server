@@ -524,6 +524,7 @@ async fn serve() -> ExitCode {
                 .with(update::UpdateStatus)
                 .with(update::UpdateCheck)
                 .with(apps::AppsQuery(apps.clone()))
+                .with(apps::custom::Summary)
                 .with(apps::DetailsQuery(apps.clone()))
                 .with(apps::IconQuery(apps.clone()))
                 .with(apps::ScreenshotQuery(apps.clone()))
