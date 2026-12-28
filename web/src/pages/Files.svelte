@@ -643,7 +643,9 @@
 <Dialog bind:open={changeOpen} icon={changeIcon[change || "rename"]} dismissible={!busy} title={change ? t(`files-${change}-title`, { count: selected.length, name: selected[0] ?? "" }) : ""}>
   <div class="form">
     {#if change === "mkdir" || change === "rename"}
-      <TextField label={t("files-name")} bind:value={newName} autocomplete="off" error={badName ? t("files-name-bad") : undefined} />
+      <form onsubmit={(e) => { e.preventDefault(); if (!busy && nameOk) void confirm(); }}>
+        <TextField autofocus label={t("files-name")} bind:value={newName} autocomplete="off" error={badName ? t("files-name-bad") : undefined} />
+      </form>
     {:else if change === "delete"}
       <p>{deleteHasSnapshots ? t("files-delete-body-snapshots") : t("files-delete-body")}</p>
       {#if selected.length > 1}<ul>{#each selected.slice(0, 8) as n (n)}<li>{n}</li>{/each}{#if selected.length > 8}<li>…</li>{/if}</ul>{/if}
