@@ -1105,6 +1105,7 @@ plan-app-changes = 変更点
 plan-app-share-change = { $label }: { $from } → { $to }
 plan-app-gpu-on = GPU を使用してください
 plan-app-gpu-off = GPU の使用をやめる
+apps-first-password = 初期パスワードは一度だけ表示できます。表示したら保存してください。
 apps-logs = ログ
 apps-version = バージョン { $version }
 apps-licence = ライセンス: { $licence }

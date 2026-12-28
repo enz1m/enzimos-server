@@ -1105,6 +1105,7 @@ plan-app-changes = Perubahan
 plan-app-share-change = { $label }: { $from } → { $to }
 plan-app-gpu-on = Gunakan GPU
 plan-app-gpu-off = Berhenti menggunakan GPU
+apps-first-password = Simpan kata sandi awal saat membukanya. Anda hanya bisa melihatnya sekali.
 apps-logs = Log
 apps-version = Versi { $version }
 apps-licence = Lisensi: { $licence }
