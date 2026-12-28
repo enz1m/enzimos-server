@@ -140,6 +140,14 @@ export type AppBackupPoint = {
   target?: string;
 };
 
+export type AppArchivePage = {
+  points: AppBackupPoint[];
+  unreadable: number;
+  newer: number;
+  total: number;
+  next?: [number, string] | null;
+};
+
 export type AppBackupJob = {
   id: string;
   item: string;

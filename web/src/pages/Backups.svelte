@@ -16,6 +16,7 @@
     type AppBackupInventory,
     type AppBackupJob,
     type AppBackupPoint,
+    type AppArchivePage,
     type CloudEntry,
     type CloudSnapshot,
     type CloudStatus,
@@ -79,6 +80,7 @@
   let smartFolders = $state<SmartFolderSnapshots[]>([]);
   let appInventory = $state<AppBackupInventory | null>(null);
   let appPoints = $state<AppBackupPoint[]>([]);
+  let appPointCount = $state(0);
   let appJob = $state<AppBackupJob | null>(null);
   let catalogueNames = $state<Record<string, string>>({});
   const appNames = $derived(
@@ -124,6 +126,7 @@
       smartFolders = demoData.smartFolders;
       appInventory = demoData.appInventory;
       appPoints = demoData.appPoints;
+      appPointCount = appPoints.length;
       catalogueNames = demoData.appNames;
       cloudStatus = demoData.cloudStatus;
       cloudSnapshots = demoData.cloudSnapshots;
@@ -195,18 +198,19 @@
           appInventory = inv;
           const perTarget = await Promise.all(
             inv.targets.map(async (target) => {
-              const arch = await api
-                .appBackup<{ points: AppBackupPoint[]; unreadable: number }>("archives", { target, key: "" })
-                .catch(() => ({ points: [] as AppBackupPoint[], unreadable: 0 }));
-              return arch.points.map((pt) => ({ ...pt, target }));
+              const arch = await api.appBackup<AppArchivePage>("archives", { target, key: "", summary: true })
+                .catch(() => ({ points: [] as AppBackupPoint[], total: 0 }));
+              return { points: arch.points.map((pt) => ({ ...pt, target })), total: arch.total };
             }),
           );
-          appPoints = perTarget.flat().sort((a, b) => b.at - a.at);
+          appPoints = perTarget.flatMap((page) => page.points).sort((a, b) => b.at - a.at);
+          appPointCount = perTarget.reduce((sum, page) => sum + page.total, 0);
           appJob = await api.appBackup<AppBackupJob | null>("status").catch(() => null);
         })
         .catch((e) => {
           appInventory = null;
           appPoints = [];
+          appPointCount = 0;
           nextErrors.apps = describe(e);
         }),
 
@@ -592,7 +596,7 @@
           {#if appRunning}
             <Badge tone="accent">{t("change-running")}</Badge>
           {:else if appPoints.length && !apps.planned.length && !apps.failed.length && !apps.overdue.length}
-            <Badge tone="neutral">{t("app-backup-manual")} · {appPoints.length}</Badge>
+            <Badge tone="neutral">{t("app-backup-manual")} · {appPointCount}</Badge>
           {:else}
             <Badge tone={apps.failed.length ? "error" : apps.overdue.length ? "warning" : apps.planned.length ? "success" : "neutral"}>{apps.failed.length ? t("backups-badge-failed") : apps.overdue.length ? t("backups-overdue") : t(apps.planned.length ? "backups-on" : "backups-off")}</Badge>
           {/if}

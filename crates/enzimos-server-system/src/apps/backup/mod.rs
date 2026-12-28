@@ -434,9 +434,6 @@ impl Target {
             else {
                 continue;
             };
-            if points.len() + unreadable + newer >= 4096 {
-                return Err("Too many archives in this dataset".into());
-            }
             match self.reader(id, key) {
                 Ok(r) => points.push(Point {
                     config: Value::Null,
@@ -446,9 +443,20 @@ impl Target {
                 Err(_) => unreadable += 1,
             }
         }
-        points.sort_by_key(|p| std::cmp::Reverse(p.at));
+        points.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
         Ok((points, unreadable, newer))
     }
+}
+
+const ARCHIVE_PAGE: usize = 256;
+
+fn archive_page(points: &[Point], after: Option<(i64, String)>) -> (&[Point], Option<(i64, &str)>) {
+    let start = after.map_or(0, |(at, id)| {
+        points.partition_point(|p| p.at > at || (p.at == at && p.id <= id))
+    });
+    let end = (start + ARCHIVE_PAGE).min(points.len());
+    let next = (end < points.len()).then(|| (points[end - 1].at, points[end - 1].id.as_str()));
+    (&points[start..end], next)
 }
 
 // One newest recovery point per local day and Monday-based week. Manual
@@ -707,6 +715,8 @@ struct Request {
     schedule: Option<Schedule>,
     confirm: bool,
     custom_id: String,
+    after: Option<(i64, String)>,
+    summary: bool,
 }
 
 pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
@@ -767,11 +777,27 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
             if req.target.ends_with(&format!("/{PRIVATE}"))
                 && !Path::new(POOL_ROOT).join(&req.target).try_exists()?
             {
-                return Ok(json!({"points":[],"unreadable":0,"newer":0}));
+                return Ok(json!({"points":[],"unreadable":0,"newer":0,"total":0}));
             }
             let (points, unreadable, newer) =
                 Target::open(&apps, &req.target, false)?.points(&key(&apps, &req.key)?)?;
-            Ok(json!({"points":points,"unreadable":unreadable,"newer":newer}))
+            let total = points.len();
+            if req.summary {
+                let mut seen = BTreeSet::new();
+                let newest: Vec<_> = points.iter().filter(|p| seen.insert(&p.item)).collect();
+                return Ok(
+                    json!({"points":newest,"unreadable":unreadable,"newer":newer,"total":total}),
+                );
+            }
+            let points = if req.item.is_empty() {
+                points
+            } else {
+                points.into_iter().filter(|p| p.item == req.item).collect()
+            };
+            let (page, next) = archive_page(&points, req.after);
+            Ok(
+                json!({"points":page,"unreadable":unreadable,"newer":newer,"total":total,"next":next}),
+            )
         }
         "schedule" => {
             if let Some(s) = &req.schedule {
@@ -932,6 +958,52 @@ mod tests {
             .collect();
         assert_eq!(kept, ["17", "16", "10", "3", "manual", "other"]);
     }
+    #[test]
+    fn large_archive_inventory_is_paged_and_trimmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = Target(File::open(dir.path()).unwrap());
+        let key = [1; 32];
+        let policy = Schedule {
+            daily: 1,
+            hour: 0,
+            weekly: 0,
+            target: "pool/copies".into(),
+        };
+        for n in 0..4100 {
+            let point = Point {
+                id: format!("{n:032x}"),
+                item: "app:notes".into(),
+                at: i64::from(n) * 86_400,
+                scheduled: true,
+                ..Point::default()
+            };
+            let mut out = File::create(target.path(&point.id).unwrap()).unwrap();
+            archive::write(&mut out, &key, &point, std::io::empty(), &Job::default()).unwrap();
+        }
+        let (points, unreadable, newer) = target.points(&key).unwrap();
+        assert_eq!((points.len(), unreadable, newer), (4100, 0, 0));
+        let mut after = None;
+        let mut seen = BTreeSet::new();
+        loop {
+            let (page, next) = archive_page(&points, after);
+            assert!(page.len() <= ARCHIVE_PAGE);
+            assert!(page.iter().all(|p| seen.insert(&p.id)));
+            let Some((at, id)) = next else { break };
+            after = Some((at, id.to_owned()));
+        }
+        assert_eq!(seen.len(), 4100);
+        let job = Job {
+            id: points[0].id.clone(),
+            item: points[0].item.clone(),
+            ..Job::default()
+        };
+        let damaged = target.path(&"f".repeat(32)).unwrap();
+        fs::write(&damaged, "broken").unwrap();
+        verify_and_retain(&target, &key, &job, Some(&policy)).unwrap();
+        assert_eq!(target.points(&key).unwrap().0.len(), 1);
+        assert!(damaged.exists());
+    }
+
     #[test]
     fn archive_cleanup_checks_ownership_and_completeness() {
         let dir = tempfile::tempdir().unwrap();

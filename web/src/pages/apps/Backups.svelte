@@ -11,6 +11,7 @@
   import { targetOptions } from "../../lib/backups/targets";
   import type { Stack } from "./import";
   import { pollVisible } from "../../lib/poll";
+  import type { AppArchivePage } from "../../lib/backups/model";
 
   type Schedule = { target: string; daily: number; weekly: number; hour: number };
   type Last = { at: number; status: string };
@@ -40,6 +41,7 @@
   let key = $state("");
   let points = $state<Point[]>([]);
   let unreadable = $state(0);
+  let next = $state<AppArchivePage["next"]>(null);
   let selected = $state<Point>();
   const mismatched = $derived(selected?.item.startsWith("custom:") && (!installedPool || installedPool !== pool));
   let show = $state(false);
@@ -82,13 +84,17 @@
     target ||= inventory.targets[0] ?? "";
     pool ||= inventory.pools[0] ?? "";
   }
-  async function browse(dataset: string, recovery: string) {
+  async function browse(dataset: string, recovery: string, after?: AppArchivePage["next"]) {
     const current = ++request;
-    points = []; unreadable = 0;
+    if (!after) { points = []; unreadable = 0; next = null; }
     if (!dataset || (recovery && recovery.trim().length !== 64)) return;
     try {
-      const result = await send<{points: Point[]; unreadable: number}>("archives", {target: dataset, key: recovery});
-      if (current === request) { points = result.points; unreadable = result.unreadable; }
+      const result = await send<AppArchivePage>("archives", {target: dataset, key: recovery, after, item: source});
+      if (current === request) {
+        points = after ? [...points, ...result.points] : result.points;
+        unreadable = result.unreadable;
+        next = result.next;
+      }
     } catch (e) { if (current === request) error = describe(e); }
   }
   $effect(() => { void browse(target, key); });
@@ -198,6 +204,7 @@
         {#snippet trailing()}<Button disabled={busy || active} onclick={() => review(point)}>{t("app-backup-restore")}</Button>{/snippet}
       </Row>
     {:else}<Row title={t("app-backup-empty")} />{/each}
+    {#if next}<Button disabled={busy} onclick={() => run(() => browse(target, key, next))}>{t("files-load-more")}</Button>{/if}
   </Section>
 {:else if !error && !pollError}<p>{t("loading")}</p>{/if}
 

@@ -15,6 +15,7 @@
     cloudDestinations,
     type AppBackupInventory,
     type AppBackupPoint,
+    type AppArchivePage,
     type CloudEntry,
     type CloudSnapshot,
     type CloudStatus,
@@ -408,6 +409,7 @@
   let foreignTarget = $state("");
   let foreignKey = $state("");
   let foreignPoints = $state<AppBackupPoint[] | null>(null);
+  let archiveNext = $state<Record<string, NonNullable<AppArchivePage["next"]>>>({});
   let foreignUnreadable = $state(0);
   let foreignNewer = $state(0);
   let foreignLoading = $state(false);
@@ -419,35 +421,52 @@
   const visibleAppPoints = $derived(foreignPoints !== null ? foreignPoints : appPoints);
   const selectedAppPoint = $derived(visibleAppPoints.find((p) => p.id === appPointId) ?? visibleAppPoints[0]);
 
-  async function loadForeignArchives(targetDataset: string, key: string) {
+  async function loadForeignArchives(targetDataset: string, key: string, more = false) {
     const req = ++foreignReqId;
     const trimmed = key.trim();
-    if (!trimmed) {
+    if (!more) {
+      archiveNext = {};
       foreignPoints = null;
       foreignUnreadable = foreignNewer = 0;
-      return;
     }
-    if (trimmed.length !== 64 || !targetDataset) {
+    if (trimmed && (trimmed.length !== 64 || !targetDataset)) {
       foreignPoints = [];
-      foreignUnreadable = foreignNewer = 0;
+      foreignLoading = false;
       return;
     }
+    const targets = more ? Object.keys(archiveNext)
+      : trimmed ? [targetDataset] : appInventory?.targets ?? [];
+    if (!targets.length) return;
     foreignLoading = true;
     error = "";
     try {
-      const res = await api.appBackup<{ points: AppBackupPoint[]; unreadable: number; newer: number }>("archives", {
-        target: targetDataset,
-        key: trimmed,
-      });
+      const results = await Promise.allSettled(targets.map(async (target) => {
+        const res = await api.appBackup<AppArchivePage>("archives", {
+          target, key: trimmed, after: more ? archiveNext[target] : undefined,
+        });
+        return { target, res };
+      }));
       if (req !== foreignReqId) return;
-      foreignPoints = res.points.map((p) => ({ ...p, target: targetDataset }));
-      foreignUnreadable = res.unreadable;
-      foreignNewer = res.newer;
-      appPointId = foreignPoints[0]?.id ?? "";
+      const loaded = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed) error = describe(failed.reason);
+      const next = { ...archiveNext };
+      for (const { target, res } of loaded) {
+        if (res.next) next[target] = res.next;
+        else delete next[target];
+      }
+      archiveNext = next;
+      const points = loaded.flatMap(({ target, res }) => res.points.map((point) => ({ ...point, target })));
+      foreignPoints = [...(more ? foreignPoints ?? [] : []), ...points].sort((a, b) => b.at - a.at);
+      if (!more) {
+        foreignUnreadable = loaded.reduce((sum, { res }) => sum + res.unreadable, 0);
+        foreignNewer = loaded.reduce((sum, { res }) => sum + res.newer, 0);
+        if (!foreignPoints.some((p) => p.id === appPointId)) appPointId = foreignPoints[0]?.id ?? "";
+      }
     } catch (e) {
       if (req !== foreignReqId) return;
       error = describe(e);
-      foreignPoints = [];
+      if (!more) foreignPoints = [];
     } finally {
       if (req === foreignReqId) foreignLoading = false;
     }
@@ -673,7 +692,8 @@
 
   $effect(() => {
     if (!open || tab !== "apps") return;
-    void loadForeignArchives(foreignTarget, foreignKey);
+    const target = foreignTarget, key = foreignKey;
+    if (appInventory?.targets.length) untrack(() => void loadForeignArchives(target, key));
   });
 
   const when = (seconds: number) =>
@@ -964,6 +984,9 @@
         </div>
       {/if}
 
+      {#if Object.keys(archiveNext).length}
+        <Button disabled={foreignLoading} onclick={() => loadForeignArchives(foreignTarget, foreignKey, true)}>{t("files-load-more")}</Button>
+      {/if}
       <details class="advanced" bind:open={showForeignKey}>
         <summary>{t("backups-restore-foreign")}</summary>
         <div class="advanced-body">
