@@ -291,6 +291,21 @@
   const available = $derived(enabled && unchanged);
   let estimates = $state<Record<string, string>>({});
   let free = $state<Record<string, number>>({});
+  const sizeError = $derived.by(() => {
+    if (!capacity) return "";
+    if (!/^[1-9]\d*$/.test(size)) return t("folder-size-whole");
+    if (kind === "grow") {
+      const legs = i?.bindings.find((b) => b.fs_uuid === area)?.legs;
+      if (legs?.length && legs.every((id) => free[id] != null)) {
+        // Each disk must also fit the growth reserve before rounding up.
+        const max = Math.min(...legs.map((id) => Math.floor(free[id] / 2 ** 30 - 0.5)));
+        if (max < 1) return t("folder-size-none");
+        if (Number(size) > max) return t("folder-size-max", { max });
+      }
+    }
+    const max = Math.floor(Number.MAX_SAFE_INTEGER / 2 ** 30);
+    return Number(size) > max ? t("folder-size-max", { max }) : "";
+  });
   const slices = $derived(protectedSlices([...(i?.members ?? []).filter(m => kind !== "replace" || m.records_guid !== source).map(m => m.disk.sizeBytes),
        ...(kind === "add" && disk ? [disk.disk.sizeBytes] : [])]));
   function disksFor(id: string) {
@@ -336,7 +351,7 @@
       folder = f?.id,
       confirm = asksPassword ? (f?.name ?? nameOf(p!)) : goBack ? d?.review?.confirm : typed;
     const amount = Number(size) * 2 ** 30;
-    if (capacity && (!/^[1-9]\d*$/.test(size) || !Number.isSafeInteger(amount))) return;
+    if (sizeError) return;
     const make = (key: string, params: Record<string, unknown>) => ({ operation: "smart-" + key, params });
     switch (kind) {
       case "create":
@@ -765,6 +780,7 @@
             ? "Additional space requested (GiB)"
             : "How much space should these folders share to start? (GiB)"}
           bind:value={size}
+          error={sizeError}
         />
         <p>Excludes extra space for copies and filesystem overhead. Actual file capacity isn’t guaranteed.</p>
       {/if}
