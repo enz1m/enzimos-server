@@ -1416,7 +1416,7 @@ impl Query for FirstLogin {
     fn run(&self, params: &Value) -> Result<Value, Refusal> {
         let id = param_str(params, "id")?;
         let missing = || Refusal("not-found", "First password unavailable".into());
-        if !matches!(id, "gotify" | "grafana") || is_installing(id) {
+        if !matches!(id, "gotify" | "grafana" | "nextcloud") || is_installing(id) {
             return Err(missing());
         }
         let (installed, _) = self.0.read(id).ok_or_else(missing)?;
@@ -1947,6 +1947,16 @@ fn prepare_folders(app: &App, installed: &Installed, uid: u32, gid: u32) -> Resu
                 .unwrap_or(Path::new("."));
             let base = crate::safe_fs::open_dir(share).map_err(|e| fail(&folder, e))?;
             crate::safe_fs::ensure_dirs(&base, rel, 0o2770).map_err(|e| fail(&folder, e))?;
+        }
+    }
+    if app.id == "nextcloud" {
+        // The nested share makes Docker create data as root before Nextcloud
+        // can give the empty directory to its web server.
+        let base = crate::safe_fs::open_dir(data).map_err(|e| fail(&installed.data_path, e))?;
+        for path in ["data/html", "data/html/data"] {
+            let dir = crate::safe_fs::ensure_dirs(&base, Path::new(path), 0o2770)
+                .map_err(|e| fail(path, e))?;
+            crate::safe_fs::own(&dir, 33, 33, 0o2770).map_err(|e| fail(path, e))?;
         }
     }
     Ok(())
