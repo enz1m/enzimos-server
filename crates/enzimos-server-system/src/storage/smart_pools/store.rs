@@ -871,8 +871,14 @@ impl Store {
                 "adjudication must preserve survivor layout",
             )?;
             survivors = approved;
-            if let Some((_, homes)) = super::parity::rebuild::filled_again(&self.journal, pool)? {
-                super::parity::rebuild::bypass_caches(&mut survivors, &homes)?;
+            if let Some(job) = super::parity::rebuild::pending(&self.journal, pool)?
+                && let Some(homes) = job.decision_homes(
+                    &survivors,
+                    &super::absence::incident(&self.journal, pool)?,
+                    plan_digest,
+                )
+            {
+                super::parity::rebuild::bypass_caches(&mut survivors, homes)?;
             }
             &survivors
         } else {

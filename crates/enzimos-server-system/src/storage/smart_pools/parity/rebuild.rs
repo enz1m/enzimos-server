@@ -464,6 +464,19 @@ impl Job {
     fn in_place(&self) -> bool {
         self.source == self.target
     }
+    pub(in super::super) fn decision_homes(
+        &self,
+        layout: &Layout,
+        returning: &BTreeSet<String>,
+        digest: &str,
+    ) -> Option<&[String]> {
+        (self.in_place()
+            && self.digest == digest
+            && returning.contains(&self.target)
+            && layout.members.iter().any(|m| m.records_guid == self.target))
+        .then_some(&self.again)
+    }
+
     fn fills(&self, set: &ParitySet) -> bool {
         if self.in_place() {
             self.again.contains(&set.home_id)
@@ -1351,6 +1364,15 @@ impl Repair<'_> {
                 .find(|p| p.home_id == home)
                 .ok_or_else(|| invalid("missing parity storage"))?
                 .clone();
+            if job.in_place() {
+                require(
+                    layout.caches(&set.fs_uuid).all(|c| {
+                        matches!(c.ownership, CacheOwnership::Bypassed { .. })
+                            && can_bypass(c, &set)
+                    }),
+                    OLDER,
+                )?;
+            }
             let fresh = job.home.is_none();
             if fresh {
                 if !job.in_place() {
@@ -3100,6 +3122,10 @@ mod tests {
         fill_again(&j, "p", disk, vec!["other".into()], "", false).unwrap();
         let job = pending(&j, "p").unwrap().unwrap();
         assert!(!job.accept_damage);
+        let returning = BTreeSet::from([disk.clone()]);
+        assert!(job.decision_homes(&layout, &returning, "").is_some());
+        assert!(job.decision_homes(&layout, &returning, "another").is_none());
+        assert!(job.decision_homes(&layout, &BTreeSet::new(), "").is_none());
         assert!(job.unattended() && job.holds("other") && !job.holds(&set.home_id));
         assert!(!blocks(&j, "p", &layout, &set.fs_uuid).unwrap());
         fill_again(&j, "p", disk, vec![set.home_id.clone()], "", false).unwrap();

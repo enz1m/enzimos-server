@@ -8887,15 +8887,9 @@ pub(super) fn probe_cache_status(
         )
     } else if bypassed {
         (
-            Some(if gone.is_empty() {
-                format!(
-                    "The SSD cache of {folders} was turned off after disk errors. The folder works without it, and its files are complete. Check the disks of this pool, then remove the cache or replace its SSD ({ssds})."
-                )
-            } else {
-                format!(
-                    "The SSD of the cache of {folders} is missing ({ssds}). The folder works without it, and its files are complete. Remove the cache, or replace the SSD."
-                )
-            }),
+            Some(format!(
+                "{folders} works without the SSD cache. To use the cache again, detach it and add it again."
+            )),
             Some("detach-cache".into()),
         )
     } else if let Some(broken) = broken {

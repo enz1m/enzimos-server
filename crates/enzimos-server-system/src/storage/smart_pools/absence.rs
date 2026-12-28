@@ -2733,7 +2733,7 @@ impl Store {
     /// Take back missing disks that are attached again and hold the same data
     /// as the others. Everything else waits for the owner.
     pub(super) fn take_back(&mut self, pool: &str) -> Result<()> {
-        let Some((_, layout)) = self.without_missing(pool)? else {
+        let Some((_, mut layout)) = self.without_missing(pool)? else {
             self.keep_stopped(pool)?;
             let path = copy_path(pool);
             if incident(&self.journal, pool)?.is_empty() && self.journal.exists(&path)? {
@@ -2741,6 +2741,18 @@ impl Store {
             }
             return Ok(());
         };
+        // A cut after saving the job but before bypassing its cache must
+        // leave this member in the comparison, not count it as filling.
+        if layout.cache_attachments.iter().any(|c| {
+            layout.local.filling.contains_key(&c.home_id)
+                && matches!(
+                    c.ownership,
+                    super::ssd_tier::CacheOwnership::Attached { .. }
+                )
+        }) {
+            parity::rebuild::forget_unbegun(&self.journal, pool, &layout.local.missing)?;
+            layout.local.filling = parity::rebuild::filling(&self.journal, pool)?;
+        }
         let mut known = self.returned(pool)?;
         let mut verdicts = known.clone();
         let stopped = stopped(&self.journal, pool)?;

@@ -1985,7 +1985,11 @@
         {#each i.cacheStatus as ca (ca.homeId)}
           <div class="cache-item">
             <div class="cache-item-top">
-              <strong>{t("ui-smart-pool-ssd-cache-active")}{ca.mode === "writeBack" ? t("ui-smart-pool-write-back") : t("ui-smart-pool-write-through")})</strong>
+              {#if ca.bypassed}
+                <strong>{t("ui-smart-pool-ssd-cache")} {t("ui-smart-pool-bypassed-write-through")}</strong>
+              {:else}
+                <strong>{t("ui-smart-pool-ssd-cache-active")}{ca.mode === "writeBack" ? t("ui-smart-pool-write-back") : t("ui-smart-pool-write-through")})</strong>
+              {/if}
               {#if !ca.fenced}
                 <Button size="md" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>{t("ui-smart-pool-detach-ssd-cache")}</Button>
               {/if}
