@@ -246,10 +246,27 @@ pub(super) fn check_interrupted(mount: &IntentMount, pool: &str, now: i64) -> Re
     Err(invalid(problem))
 }
 
+static ATTEMPTED: Mutex<BTreeMap<(String, String), String>> = Mutex::new(BTreeMap::new());
+
+fn returned(pool: &str, layout: &Layout, area: &str) -> Option<String> {
+    let home = layout.areas.iter().find(|a| a.fs_uuid == area)?;
+    let [leg] = home.legs.as_slice() else {
+        return None;
+    };
+    if layout.lost(leg) || layout.caches(area).next().is_some() || layout.home_given_up(area) {
+        return None;
+    }
+    let member = layout.members.iter().find(|m| m.records_guid == *leg)?;
+    let seq = super::failing::seq(member)?;
+    let mount = super::readiness::mount_id(&super::activation::path(pool, area)).ok()?;
+    super::damage::reopened(pool, area, mount).then_some(seq)
+}
+
 fn to_read(s: &Store, pool: &str, now: i64) -> Result<Vec<String>> {
-    let homes = super::damage::reported(&s.journal, pool)?;
+    let mut homes = super::damage::reported(&s.journal, pool)?;
+    let mut closed = super::damage::file_system_errors(&s.journal, pool)?;
     let h = s.history(pool)?;
-    if homes.is_empty()
+    if (homes.is_empty() && closed.is_empty())
         || h.destroyed
         || !h.settled()
         || h.tip().is_none()
@@ -266,16 +283,29 @@ fn to_read(s: &Store, pool: &str, now: i64) -> Result<Vec<String>> {
     {
         return Ok(vec![]);
     }
-    let mut closed = super::damage::file_system_errors(&s.journal, pool)?;
     for home in super::damage::cache_faults(&s.journal, pool)? {
         closed.remove(&home);
+    }
+    for area in &closed {
+        homes.entry(area.clone()).or_default();
     }
     Ok(homes
         .into_iter()
         .filter(|(area, tried)| {
-            now - tried >= RETRY
-                && !closed.contains(area)
-                && !layout.parity_sets.iter().any(|set| {
+            if closed.contains(area) {
+                returned(pool, &layout, area).is_some_and(|seq| {
+                    ATTEMPTED
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&(pool.to_owned(), area.clone()))
+                        != Some(&seq)
+                })
+            } else {
+                now - tried >= RETRY
+            }
+        })
+        .filter(|(area, _)| {
+            !layout.parity_sets.iter().any(|set| {
                     set.fs_uuid == *area
                         && super::parity::session::unproven(&s.journal, pool, &set.home_id)
                 })
@@ -301,12 +331,19 @@ fn check_reported(mount: &IntentMount, pool: &str, now: i64) -> Result<()> {
     let mut problems = BTreeMap::new();
     for area in &homes {
         let set = layout.parity_sets.iter().find(|set| set.fs_uuid == *area);
+        let connection = returned(pool, &layout, area);
         let checked = check_damaged(mount, pool, area, false).and_then(|_| match set {
             Some(set) => check_parity_set(mount, pool, &set.home_id, &review, false).map(drop),
             None => Ok(()),
         });
         if checked.is_err() && cut_short(pool) {
             return checked;
+        }
+        if let Some(seq) = connection {
+            ATTEMPTED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert((pool.to_owned(), area.clone()), seq);
         }
         super::damage::tried(&journal, pool, area, now)?;
         note(&mut problems, &layout, area, checked);

@@ -90,7 +90,7 @@ pub(super) fn left(j: &Journal, pool: &str) -> Result<BTreeSet<String>> {
 }
 
 /// Changes each time a disk is connected.
-fn seq(m: &Member) -> Option<String> {
+pub(super) fn seq(m: &Member) -> Option<String> {
     let dev = std::fs::canonicalize(&m.disk.by_id).ok()?;
     let seq = Path::new("/sys/class/block").join(dev.file_name()?);
     let seq = std::fs::read_to_string(seq.join("diskseq")).ok()?;
