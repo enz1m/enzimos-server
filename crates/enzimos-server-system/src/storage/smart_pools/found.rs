@@ -96,7 +96,9 @@ impl Problem {
             Self::Missing => "A disk of this pool is missing",
             Self::Behind => "A disk of this pool was not up to date with the others",
             Self::Unusable => "A disk of this pool can't be used the way it is connected now",
-            Self::Degraded => "This pool still needs the repair of a lost disk",
+            Self::Degraded => {
+                "This pool still needs the repair of a lost disk. Finish it on the server it came from before importing it here."
+            }
             Self::Unfinished => {
                 "A change to this pool was not finished. Finish it on the server it came from before importing it here."
             }
