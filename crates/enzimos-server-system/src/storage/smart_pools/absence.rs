@@ -1147,14 +1147,20 @@ fn offered(pool: &str, layout: &Layout, known: &BTreeMap<String, Returned>, home
     found
 }
 
+// A verdict about another volume on this disk cannot put the only copy
+// in doubt. A cache can hold newer saves unless its history rules that out.
+fn single_origin(layout: &Layout, area: &super::records::Area) -> bool {
+    area.legs.len() == 1
+        && layout
+            .caches(&area.fs_uuid)
+            .all(|c| c.exclusively_write_through())
+}
+
 fn undecided(layout: &Layout, known: &BTreeMap<String, Returned>, home: &str) -> bool {
-    // Different describes a whole disk. Another folder on it can be behind
-    // even when this one has no second copy to disagree with.
     if layout
         .areas
         .iter()
-        .any(|a| a.fs_uuid == home && a.legs.len() == 1)
-        && layout.caches(home).next().is_none()
+        .any(|a| a.fs_uuid == home && single_origin(layout, a))
     {
         return false;
     }
@@ -1189,7 +1195,7 @@ fn all_newer_elsewhere(
         if let Some(a) = layout.areas.iter().find(|a| a.fs_uuid == home) {
             let commits = area_commits(pool, layout, a)?;
             let own = commits.get(guid).ok_or_else(|| invalid("unknown copy"))?;
-            if a.legs.len() == 1 && layout.caches(home).next().is_none() {
+            if single_origin(layout, a) {
                 continue;
             }
             require(
@@ -3492,6 +3498,28 @@ fn a_single_copy_can_share_a_returning_disk_with_an_older_mirror_leg() {
     assert_eq!(single_and_mirrors(&layout, &missing), Some(disk.as_str()));
     missing.insert(layout.areas[0].legs[1].clone());
     assert_eq!(single_and_mirrors(&layout, &missing), None);
+}
+
+#[test]
+fn a_read_cache_only_has_copies_when_every_save_went_to_the_origin() {
+    use super::{
+        policy::CacheMode,
+        ssd_tier::{CacheOwnership, tests::sample_record},
+    };
+    let (_dir, _, _, mut layout, _, _) = super::tests::setup();
+    layout.areas[0].legs.truncate(1);
+    let area = &layout.areas[0];
+    for exclusively_writethrough in [true, false] {
+        let ownership = CacheOwnership::Attached {
+            attachment_generation: 1,
+            mode: CacheMode::WriteThrough,
+            exclusively_writethrough,
+        };
+        let mut cache = sample_record(CacheMode::WriteThrough, ownership);
+        cache.home_id = area.fs_uuid.replace('-', "");
+        layout.cache_attachments = vec![cache];
+        assert_eq!(single_origin(&layout, area), exclusively_writethrough);
+    }
 }
 
 #[test]
