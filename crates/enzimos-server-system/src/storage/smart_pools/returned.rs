@@ -402,18 +402,36 @@ pub(super) fn copy_newer(mount: &super::IntentMount, pool: &str, params: &Value)
         .map(|m| m.records_guid.clone())
         .collect::<BTreeSet<_>>();
     require(
-        ids.len() == side.disks.len()
-            && is_back(&side)
+        is_back(&side),
+        "Connect all the original disks of the missing copy and try again.",
+    )?;
+    require(
+        side.md_uuid == fm.md_uuid
+            && ids.len() == side.disks.len()
             && side
                 .disks
                 .iter()
                 .all(|disk| copy.disks.contains(disk) || layout.members.contains(disk))
-            && (side.disks.len() == copy.disks.len()
+            && ((ids.is_disjoint(&fm.ssd_side) && ids.is_disjoint(&fm.hdd_side))
                 || layout
                     .side_left(fm)
                     .is_some_and(|left| fm.side(super::ssd_tier::other_side(left)) == &ids)),
-        "Connect all the original disks of the missing copy and try again.",
+        "The original copy no longer matches the disks in use. Keep the disks and restore from a backup.",
     )?;
+    for m in side.disks.iter().filter(|m| layout.members.contains(m)) {
+        let group = super::provision::vg(pool, m);
+        let volumes = super::linux::lvm_on(m, "lvs", &["--noheadings", "-o", "lv_name", &group])
+            .map_err(|_| {
+                invalid(
+                    "The server couldn't check the original copy. Keep the disks and try again.",
+                )
+            })?;
+        let lv = super::ssd_tier::fast_mirror_lv_name(&fm.home_id);
+        require(
+            volumes.lines().any(|name| name.trim() == lv),
+            "Part of the original copy is gone. The newer files can only be restored from a backup.",
+        )?;
+    }
     let from = Opened::open(&journal, pool, fm, &side, &layout.members).map_err(|e| {
         tracing::warn!(%pool,%e,"could not open the returned copy");
         invalid("The returned copy could not be opened. Check the connections of all its disks and try again. Do not erase them.")
