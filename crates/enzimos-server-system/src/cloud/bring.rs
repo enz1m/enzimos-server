@@ -611,7 +611,7 @@ impl<'a> App<'a> {
                         format!("share:{choice}")
                     };
                     let Some(place) = r.restored_folders.get(&item) else {
-                        return Ok(());
+                        return Ok(true);
                     };
                     let (name, folder) = place.split_once('/').ok_or(INVALID)?;
                     const WRONG: &str = "The shared folder couldn't be matched to this backup. Bring the folder back before starting the app.";
@@ -623,7 +623,7 @@ impl<'a> App<'a> {
                             .iter()
                             .any(|s| s.name == *choice && Path::new(&s.path) == path);
                         return if matches && came_back(&path, &r.run, &item) {
-                            Ok(())
+                            Ok(true)
                         } else {
                             Err(WRONG)
                         };
@@ -638,7 +638,7 @@ impl<'a> App<'a> {
                         return Err(WRONG);
                     }
                     *choice = format!("smart:{}", found.id);
-                    Ok(())
+                    pool.shared(&found.id).map_err(|_| bring_smart::BUSY)
                 });
                 if done.is_err() {
                     data.rewind()?;

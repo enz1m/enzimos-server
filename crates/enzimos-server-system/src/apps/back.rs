@@ -7,6 +7,8 @@ const NO_STORE: &str = "The Store can't be reached. The app's data is back.";
 const NEEDS_NEWER: &str = "This app needs a newer enzimOS Server. The app's data is back. Update the server, then try again.";
 const STORE_BEHIND: &str = "The Store's list on this server is older than the backup. The app's data is back. Connect the server to the internet, then try again.";
 pub(crate) const NO_FOLDER: &str = "A shared folder this app uses isn't there. The app's data is back. Bring the folder back first.";
+const PRIVATE_FOLDER: &str = "The app's data is back. The restored folder isn't shared. On the Shares page, share it with someone who should have access, then come back and choose Try again.";
+const CLOSED_FOLDER: &str = "The app's data is back, but its shared folder isn't open. Check the folder on the Pools page, then choose Try again.";
 const NOT_STARTED: &str = "The app didn't start with its earlier data, so it was removed. The data stays as it was saved.";
 const NOT_AGAIN: &str = "The app didn't start. It is still there, with everything it saved. To start over with its data from the backup, remove the app but keep its data, then try again.";
 const NO_VPN: &str = "The VPN app it goes through isn't there. The app's data is back. Bring the VPN app back first.";
@@ -140,7 +142,7 @@ pub(crate) fn bring(
     id: &str,
     pool: &str,
     saved: &Value,
-    resolve: impl Fn(&mut String) -> std::result::Result<(), &'static str>,
+    resolve: impl Fn(&mut String) -> std::result::Result<bool, &'static str>,
 ) -> std::result::Result<(), &'static str> {
     let _installing = InstallGuard::new(id);
     offered(apps, id)?;
@@ -154,7 +156,9 @@ pub(crate) fn bring(
         return Err(NO_VPN);
     }
     for choice in app.shares.values_mut() {
-        resolve(choice)?;
+        if !resolve(choice)? {
+            return Err(PRIVATE_FOLDER);
+        }
     }
     for mount in &mut app.advanced.extra_mounts {
         if mount.source_kind == MountSourceKind::Share {
@@ -171,7 +175,8 @@ pub(crate) fn bring(
         tracing::error!(%id, %e, "setting an app up again");
         match e.0 {
             "app-unhealthy" => NOT_STARTED,
-            "not-found" | app_folders::CLOSED => NO_FOLDER,
+            "not-found" => NO_FOLDER,
+            app_folders::CLOSED => CLOSED_FOLDER,
             app_folders::NOBODY => "The app needs to save files in a shared folder. Let someone edit that folder and try again.",
             app_folders::FULL => "The shared folder is almost full. Free up some space and try again.",
             "app-needs-newer-server" => NEEDS_NEWER,
