@@ -872,6 +872,7 @@
     Boolean(mirrorRebuild?.fm.slowDisk || mirrorRebuild?.fm.rebuildFailed || mirrorRebuild?.fm.unreadable?.length || mirrorRebuild?.fm.stopped?.length) || mirrorDisks.own.some(hadTrouble),
   );
   const soundSpare = $derived(mirrorDisks.spares.find((d) => !d.some(hadTrouble)));
+  const needsDisk = $derived(!mirrorDisks.own.length && !mirrorDisks.spares.length);
   const mirrorChoice = $derived(
     mirrorDisks.own.length ? mirrorDisks.spares.length > 0 || mirrorDiskFailed : mirrorDisks.spares.length > 0 && !soundSpare,
   );
@@ -935,6 +936,16 @@
   );
   const gone = $derived(missingDisks(pool));
   const goneCount = $derived(gone.disks.length + gone.rest.length);
+  const reconnectFirst = $derived(pool.decision && !ready(pool) && goneCount > 0 && !["oneSsd", "unclear", "copy"].includes(pool.decision.waiting?.for ?? ""));
+  const addBlock = $derived(
+    !enabled ? offReason || t("ui-pools-busy") :
+    locked(pool) ? t("pool-unlock") :
+    needsRestart ? t("smart-restart-review") :
+    reconnectFirst ? t("ui-smart-pool-reconnect-missing-disks-and-check-the") :
+    pool.decision ? t("smart-mirror-review-first") :
+    blocked && !takesDisk(pool) ? t("smart-mirror-recovery-first") :
+    reason("add"),
+  );
   const goneNames = $derived([...gone.disks.map((d) => `${d.model} (${d.serial})`), ...gone.rest].join(", "));
   const MISSING = "A disk of this pool is missing.";
   const plainlyMissing = $derived(gone.disks.length > 0 && r.reason === MISSING);
@@ -1758,7 +1769,7 @@
           {#if !blockTitle.names && othersWork}<span class="banner-meta">{t("smart-other-folders-work")}</span>{/if}
           {#if needsRestart}
             <span class="banner-meta">{t("smart-restart-review")}</span>
-          {:else if pool.decision && !ready(pool) && goneCount > 0 && !["oneSsd", "unclear", "copy"].includes(pool.decision.waiting?.for ?? "")}<span class="banner-meta">{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</span>{/if}
+          {:else if reconnectFirst}<span class="banner-meta">{t("ui-smart-pool-reconnect-missing-disks-and-check-the")}</span>{/if}
       </ProblemBox>
     {/if}
 
@@ -2159,44 +2170,57 @@
   bind:open={mirrorOpen}
   title={t("smart-mirror-confirm", { side: (mirrorRebuild?.side ?? "").toUpperCase() })}
 >
-  {#if mirrorRebuild?.fm.rebuildInPlace}
-    <p>{t("smart-mirror-confirm-body", {
-      side: (mirrorRebuild?.side ?? "").toUpperCase(),
-      keep: mirrorRebuild?.side === "ssd" ? "HDD" : "SSD",
-    })}</p>
+  {#if needsDisk}
+    <p>{t("ui-smart-pool-no-replacement-arg1-disk-is-available-in", { arg1: mirrorRebuild?.side.toUpperCase() ?? "", arg2: String(name) })}</p>
+    {#if addBlock}<p>{addBlock}</p>{/if}
+  {:else}
+    {#if mirrorRebuild?.fm.rebuildInPlace}
+      <p>{t("smart-mirror-confirm-body", {
+        side: (mirrorRebuild?.side ?? "").toUpperCase(),
+        keep: mirrorRebuild?.side === "ssd" ? "HDD" : "SSD",
+      })}</p>
+    {/if}
+    {#if mirrorRebuild?.fm.losesNewer}
+      <p><strong>{t("smart-older-confirm-body", { disks: mirrorRebuild.fm.unreadable?.join(", ") ?? "" })}</strong></p>
+    {/if}
+    {#if mirrorChoice}
+      <fieldset class="mirror-disks">
+        <legend>{t("smart-mirror-target")}</legend>
+        {#if !mirrorDiskFailed}{@render sameDisk()}{/if}
+        {#each mirrorDisks.spares as spare (spare[0])}
+          <label>
+            <input type="radio" name="mirror-disk" checked={mirrorTarget[0] === spare[0]} onchange={() => (mirrorTarget = spare)} />
+            <span>{diskList(spare)}</span>
+          </label>
+        {:else}
+          <p>{t("smart-mirror-no-spare", { side: (mirrorRebuild?.side ?? "").toUpperCase() })}</p>
+        {/each}
+        {#if mirrorDiskFailed}{@render sameDisk()}{/if}
+      </fieldset>
+    {/if}
+    {#if !mirrorRebuild?.fm.savesOn}<p>{t("smart-mirror-confirm-wait")}</p>{/if}
+    {#each i?.fastMirrorStatus?.filter((fm) => fm.savesOn && fm.homeId === mirrorRebuild?.fm.homeId) ?? [] as fm (fm.homeId)}
+      <p>{t("smart-one-rebuild-body", onlyCopy(fm))}</p>
+    {/each}
   {/if}
-  {#if mirrorRebuild?.fm.losesNewer}
-    <p><strong>{t("smart-older-confirm-body", { disks: mirrorRebuild.fm.unreadable?.join(", ") ?? "" })}</strong></p>
-  {/if}
-  {#if mirrorChoice}
-    <fieldset class="mirror-disks">
-      <legend>{t("smart-mirror-target")}</legend>
-      {#if !mirrorDiskFailed}{@render sameDisk()}{/if}
-      {#each mirrorDisks.spares as spare (spare[0])}
-        <label>
-          <input type="radio" name="mirror-disk" checked={mirrorTarget[0] === spare[0]} onchange={() => (mirrorTarget = spare)} />
-          <span>{diskList(spare)}</span>
-        </label>
-      {:else}
-        <p>{t("smart-mirror-no-spare", { side: (mirrorRebuild?.side ?? "").toUpperCase() })}</p>
-      {/each}
-      {#if mirrorDiskFailed}{@render sameDisk()}{/if}
-    </fieldset>
-  {/if}
-  {#if !mirrorRebuild?.fm.savesOn}<p>{t("smart-mirror-confirm-wait")}</p>{/if}
-  {#each i?.fastMirrorStatus?.filter((fm) => fm.savesOn && fm.homeId === mirrorRebuild?.fm.homeId) ?? [] as fm (fm.homeId)}
-    <p>{t("smart-one-rebuild-body", onlyCopy(fm))}</p>
-  {/each}
   {#snippet actions()}
     <Button autofocus onclick={() => (mirrorOpen = false)}>{t("cancel")}</Button>
-    <Button
-      variant={mirrorRebuild?.fm.rebuildInPlace ? "destructive" : "primary"}
-      disabled={mirrorChoice && !mirrorTarget.length}
-      onclick={() => {
-        mirrorOpen = false;
-        if (mirrorRebuild) void replaceFastMirrorSide(mirrorRebuild.fm, mirrorRebuild.side, mirrorTarget);
-      }}
-    >{t(mirrorRebuild?.fm.rebuildInPlace ? "smart-mirror-confirm-action" : "smart-mirror-rebuild")}</Button>
+    {#if needsDisk}
+      {#if !addBlock}
+        <Button variant="primary" onclick={() => { mirrorOpen = false; void begin("add"); }}>{t("pool-add-disk")}</Button>
+      {:else if enabled && !locked(pool) && action === "adjudicate"}
+        <Button variant="primary" onclick={() => { mirrorOpen = false; void begin("adjudicate"); }}>{t("ui-smart-pool-check-recovery")}</Button>
+      {/if}
+    {:else}
+      <Button
+        variant={mirrorRebuild?.fm.rebuildInPlace ? "destructive" : "primary"}
+        disabled={!mirrorTarget.length}
+        onclick={() => {
+          mirrorOpen = false;
+          if (mirrorRebuild) void replaceFastMirrorSide(mirrorRebuild.fm, mirrorRebuild.side, mirrorTarget);
+        }}
+      >{t(mirrorRebuild?.fm.rebuildInPlace ? "smart-mirror-confirm-action" : "smart-mirror-rebuild")}</Button>
+    {/if}
   {/snippet}
 </Dialog>
 {#snippet sameDisk()}
