@@ -5537,7 +5537,23 @@ impl Operation {
 
                 let mut damage_reason: Option<String> = None;
                 let mut incomplete_reason: Option<String> = None;
-                match super::parity::session::check(&journal, id, &set, cache) {
+                let mut scrubbed = None;
+                let mut checked = super::parity::session::check(&journal, id, &set, cache);
+                if let Ok(proof) = &checked
+                    && proof.mismatch_cnt > 0
+                    && !proof.degraded_during_check
+                {
+                    use super::parity::rebuild::match_parity;
+                    match match_parity(&journal, id, &layout, &set, cache) {
+                        Ok(Some((proof, status))) => {
+                            scrubbed = Some(status);
+                            checked = Ok(proof);
+                        }
+                        Ok(None) => {}
+                        Err(e) => checked = Err(e),
+                    }
+                }
+                match checked {
                     Ok(proof) => {
                         if proof.mismatch_cnt > 0 {
                             damage_reason = Some(format!(
@@ -5566,9 +5582,11 @@ impl Operation {
                 }
                 if damage_reason.is_none() && incomplete_reason.is_none() {
                     use super::parity::rebuild;
-                    match super::parity::check_source(id, &set, cache)
-                        .and_then(|()| super::damage::read_closed(&journal, id, &set.fs_uuid, &dir))
-                    {
+                    let read = || match scrubbed {
+                        Some(status) => Ok(status),
+                        None => super::damage::read_closed(&journal, id, &set.fs_uuid, &dir),
+                    };
+                    match super::parity::check_source(id, &set, cache).and_then(|()| read()) {
                         Ok(status) if super::linux::clean_scrub(&status) => {
                             if let Err(e) = rebuild::forget_damage(&journal, id, &set) {
                                 incomplete_reason = Some(e.to_string());

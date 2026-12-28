@@ -1575,6 +1575,26 @@ pub(super) fn check_parity_set(
     } else {
         super::parity::session::check(&journal, id, &set, cache).map(Some)
     };
+    let wrong =
+        |proof: &super::parity::ScrubProof| proof.mismatch_cnt > 0 && !proof.degraded_during_check;
+    if generation.is_none() && matches!(&md_res, Ok(Some(proof)) if wrong(proof)) {
+        super::parity::session::fence_for_check(&journal, id, &set)?;
+        return check_parity_set(mount, id, home_id, digest, false);
+    }
+    let mut scrubbed = None;
+    let md_res = match md_res {
+        Ok(Some(proof)) if wrong(&proof) => {
+            match super::parity::rebuild::match_parity(&journal, id, &layout, &set, cache) {
+                Ok(Some((proof, status))) => {
+                    scrubbed = Some(status);
+                    Ok(Some(proof))
+                }
+                Ok(None) => Ok(Some(proof)),
+                Err(e) => Err(e),
+            }
+        }
+        other => other,
+    };
     // What the check itself found counts first.
     let settled = match generation {
         None => super::parity::session::settle(mount, id, &set),
@@ -1629,9 +1649,10 @@ pub(super) fn check_parity_set(
     if !repaired && damage_reason.is_none() && incomplete_reason.is_none() {
         super::pause("parity-after-md-proof");
         let dir = super::parity::mount_path(id, home_id);
-        let read = || match generation {
-            None => super::linux::scrub_status(&dir, true),
-            Some(_) => super::damage::read_closed(&journal, id, &set.fs_uuid, &dir),
+        let read = || match (scrubbed, generation) {
+            (Some(status), _) => Ok(status),
+            (None, None) => super::linux::scrub_status(&dir, true),
+            (None, Some(_)) => super::damage::read_closed(&journal, id, &set.fs_uuid, &dir),
         };
         match super::parity::check_source(id, &set, cache).and_then(|()| read()) {
             Ok(status) if super::linux::clean_scrub(&status) => {

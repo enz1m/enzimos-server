@@ -3273,6 +3273,35 @@ pub(super) fn derive(pool: &str, set: &ParitySet, lost: usize) -> Result<()> {
     Ok(())
 }
 
+/// Derives the parity of a closed set from its files again if they are all
+/// right, and returns the check and the scrub that prove it.
+pub(in super::super) fn match_parity(
+    j: &Journal,
+    pool: &str,
+    layout: &Layout,
+    set: &ParitySet,
+    cache: Option<&super::Cache>,
+) -> Result<Option<(super::ScrubProof, String)>> {
+    // A scrub reads what the SSD has, not what is on the disks below it, and
+    // the mismatch may be in an added tier, whose parity isn't derived here.
+    if cache.is_some() || set.is_spanned() {
+        return Ok(None);
+    }
+    let dir = mount_path(pool, &set.home_id);
+    check_source(pool, set, cache)?;
+    let status = super::super::damage::read_closed(j, pool, &set.fs_uuid, &dir)?;
+    if !super::super::linux::clean_scrub(&status) || !damaged::sound(&dir)? {
+        return Ok(None);
+    }
+    // For a file without checksums the parity may be what is right.
+    if !unchecked_files(&dir, layout)?.is_empty() {
+        return Ok(None);
+    }
+    tracing::warn!(pool, home = %set.home_id, "deriving the parity from the files again");
+    derive(pool, set, 0)?;
+    session::check(j, pool, set, cache).map(|proof| Some((proof, status)))
+}
+
 /// Only change arrays that still use both system defaults.
 struct RecoveryLimits(PathBuf);
 impl RecoveryLimits {
