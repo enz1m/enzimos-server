@@ -196,7 +196,7 @@
   steps={form && facts.length ? [t("nav-settings"), t("change-review")] : []}
   step={stage.kind === "review" || stage.kind === "running" ? 1 : 0}
 >
-  <div class="content" bind:this={content}>
+  <div class="content" bind:this={content} oninput={() => { if (stage.kind === "form") error = ""; }}>
     {#if stage.kind === "review"}
       {#if warning}<p class="outcome">{warning}</p>{/if}
       <svelte:boundary>
