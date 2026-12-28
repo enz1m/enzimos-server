@@ -743,6 +743,17 @@
         <Icon name="search" size={15} />
         <input
           bind:this={searchInput}
+          onkeydown={(e) => {
+            if (e.isComposing || !searchQuery.trim() || !searchResults.length) return;
+            if (e.key === "Enter") {
+              e.preventDefault();
+              const item = searchResults[0];
+              jumpToSetting(item.tab, item.anchor, !!item.armReset, item.expand);
+            } else if (e.key === "Tab" && !e.shiftKey) {
+              const first = document.querySelector<HTMLButtonElement>(".main-col button");
+              if (first) { e.preventDefault(); first.focus(); }
+            }
+          }}
           type="search"
           bind:value={searchQuery}
           placeholder={t("settings-search-placeholder")}
