@@ -308,7 +308,12 @@ fn open_private(apps: &Apps, pool: &str, create: bool) -> Result<File> {
             }
             _ => return Err("Choose a managed backup dataset".into()),
         }
-        .map_err(reason)?;
+        .map_err(|e| {
+            if e.1.contains("I/O is currently suspended") {
+                return "The destination pool has stopped. Connect its disks and restart the server, then try again.".into();
+            }
+            reason(e)
+        })?;
     }
     if !storage::mounted_exactly(&apps.storage, &dataset, &path) {
         return Err("Unlock and mount the destination first".into());
