@@ -6,6 +6,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use enzimos_server_protocol::{DiskRole, StorageDisk};
 use enzimos_server_system::recovery_key;
@@ -197,7 +198,18 @@ fn disk_status() -> Result<std::collections::BTreeMap<String, (bool, bool)>, Str
         .collect())
 }
 
+static CLEANUP_PENDING: AtomicBool = AtomicBool::new(false);
+
 pub fn inventory() -> Result<Vec<(StorageDisk, bool)>, String> {
+    // A helper may have kept the failed install mounted past the first
+    // unmount attempt. Retry before deciding which disks are busy.
+    if CLEANUP_PENDING.load(Ordering::Relaxed)
+        && let Ok(lock) = File::create(LOCK)
+        && lock.try_lock().is_ok()
+        && let Err(e) = release()
+    {
+        log(&format!("cleaning up: {e}"));
+    }
     let disks = enzimos_server_system::storage::inventory::gather(&Default::default())
         .map_err(|e| e.to_string())?;
     let status = disk_status()?;
@@ -241,6 +253,7 @@ fn recheck(plan: &Plan) -> Result<(), String> {
 
 fn release() -> Result<(), String> {
     let closed = close_target();
+    CLEANUP_PENDING.store(closed.is_err(), Ordering::Relaxed);
     match std::fs::remove_file(INSTALL_KEY) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             closed.and(Err(format!("{INSTALL_KEY}: {e}")))
@@ -398,7 +411,7 @@ fn write_system(
     // pacstrap copies the medium's keyring; the installed system must not
     // keep trusting the media key for packages from anywhere.
     if let Some(signer) = media["signer"].as_str() {
-        run(
+        let deleted = run(
             "pacman-key",
             &[
                 "--gpgdir",
@@ -406,7 +419,7 @@ fn write_system(
                 "--delete",
                 signer,
             ],
-        )?;
+        );
         // The agent this started would keep the target busy.
         let _ = run(
             "gpgconf",
@@ -417,6 +430,7 @@ fn write_system(
                 "all",
             ],
         );
+        deleted?;
     }
     let uuid = |device: &str| {
         run("blkid", &["-s", "UUID", "-o", "value", device]).map(|u| u.trim().to_owned())
