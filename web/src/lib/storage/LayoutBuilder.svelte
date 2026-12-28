@@ -643,7 +643,7 @@
       <div class="form" tabindex="-1" bind:this={review}>
         <div class="notices" bind:this={top}>{@render notices?.()}</div>
         <dl class="review">
-          <div><dt>{t("folder-protection")}</dt><dd>{t(`folder-level-${preset}`)}</dd></div>
+          <div><dt>{t("folder-protection")}</dt><dd>{t(parity ? "pool-parity" : `folder-level-${preset}`)}</dd></div>
           <div><dt>{t("disks-title")}</dt>{#each combinedBars as b (b.memberGuid)}<dd>{b.label}</dd>{/each}</div>
           {#if takesNow}<div><dt>{t("folder-takes-now")}</dt><dd>{takesNow}</dd></div>{/if}
         </dl>
