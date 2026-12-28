@@ -87,6 +87,8 @@
     if (!(await actions.read(item))) return;
     if (item.action?.route && onnavigate) {
       onnavigate(routeToPage(item.action.route));
+    } else if (item.category === "backups") {
+      onnavigate?.("snapshots");
     }
   }
 
@@ -266,6 +268,8 @@
                       <Button onclick={() => handleAction(item)}>
                         {item.action.label}
                       </Button>
+                    {:else if item.category === "backups" && onnavigate}
+                      <Button onclick={() => handleAction(item)}>{t("nav-snapshots")}</Button>
                     {/if}
                     {#if item.missing_disk}
                       <Button onclick={() => askForget(item)}>{t("disk-forget")}</Button>
