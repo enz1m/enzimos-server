@@ -361,6 +361,9 @@ pub fn render(app: &App, install: &Install) -> Result<Value, String> {
         }
         if vpn_tunnel == Some(name.as_str()) && host != Some(name.as_str()) {
             devices.push(Value::from("/dev/net/tun:/dev/net/tun"));
+            if app.id == "gluetun" {
+                s.insert("group_add".into(), json!([install.gid.to_string()]));
+            }
         }
         if is_primary {
             for dev in &install.advanced.extra_devices {
