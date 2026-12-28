@@ -497,6 +497,20 @@ pub(super) fn expected_member_lvs(layout: &super::Layout, member_guid: &str) -> 
 }
 
 pub(super) const LV_FIELDS: &str = "lv_name,segtype,lv_tags,vg_uuid,lv_device_open,lv_size,lv_uuid";
+fn unused_mirror_part(home: &str, name: &str, tags: &str, open: &str) -> bool {
+    let Some(id) = name.strip_prefix("fm") else {
+        return false;
+    };
+    open.is_empty()
+        && id.len() == 12
+        && home.starts_with(id)
+        && tags.split(',').any(|tag| {
+            tag.strip_prefix("ezfm-")
+                .or_else(|| tag.strip_prefix("ezfmr-"))
+                == Some(id)
+        })
+}
+
 fn check_lvs(j: &Job, m: &Member, kept: Option<&super::parity::ParityExpandJob>) -> Result<()> {
     let out = lvm_on(
         m,
@@ -528,6 +542,17 @@ fn check_lvs(j: &Job, m: &Member, kept: Option<&super::parity::ParityExpandJob>)
         if !expected.contains(f[0])
             && (super::expand::prepares(&j.pool, &m.records_guid, f[0])
                 || kept.is_some_and(|job| super::expand::reserved(job, &j.pool, &j.layout, m, &f)))
+        {
+            continue;
+        }
+        // Replacing a striped side leaves its closed parts on surviving
+        // disks. A snapshot neither opens nor reclaims those volumes.
+        if j.operation == SmartOperation::SmartFolderSnapshot
+            && !expected.contains(f[0])
+            && j.layout
+                .fast_mirrors
+                .iter()
+                .any(|fm| unused_mirror_part(&fm.home_id, f[0], f[2], f[4]))
         {
             continue;
         }
@@ -1254,6 +1279,19 @@ pub(super) mod fixture {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn only_a_closed_part_tagged_for_the_same_mirror_can_be_left_out() {
+        let part =
+            |name, tags, open| super::unused_mirror_part("0123456789abcdef", name, tags, open);
+        let name = "fm0123456789ab";
+        let tags = "enz_lv,ezfm-0123456789ab";
+        assert!(part(name, tags, ""));
+        assert!(part(name, "ezfmr-0123456789ab,enz_lv", ""));
+        assert!(!part(name, tags, "open"));
+        assert!(!part(name, "enz_lv,ezfm-0123456789ac", ""));
+        assert!(!part("fm0123456789ac", tags, ""));
     }
 
     #[test]
