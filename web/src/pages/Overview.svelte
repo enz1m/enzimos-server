@@ -35,6 +35,7 @@
     type HistorySample,
     type TelemetryTab,
   } from "../lib/overview/telemetry";
+  import { notificationsApi } from "../lib/notifications/client";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
   import { Badge, Button, Icon, Row, Section, Segmented } from "../lib/ui";
   import { stateLabel, stateTone } from "../lib/vms/labels";
@@ -142,6 +143,21 @@
         })
       : [],
   );
+  let recentBackups = $state<OverviewActivityItem[]>([]);
+  function loadBackupActivity() {
+    notificationsApi.list({ limit: 30 }).then(({ items }) => {
+      recentBackups = items.filter((item) => item.category === "backups")
+        .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
+        .slice(0, 2).map((item) => ({
+          id: `backup-${item.id}`,
+          icon: "history",
+          title: item.title,
+          detail: fmtRelative(Date.parse(item.updated_at) / 1000),
+          tone: item.severity === "info" ? "info" : "warning",
+          route: "snapshots",
+        }));
+    }).catch(() => {});
+  }
   let recentActivity = $state<ActivityEntry[]>([]);
   let nowTick = $state(Date.now());
   function fmtRelative(at: number): string {
@@ -250,6 +266,7 @@
       loadVms().then((v) => (vmsOverview = v)).catch(() => {});
       loadUpdates().then((u) => (updateStatus = u)).catch(() => {});
       if (!activityOverride) {
+        loadBackupActivity();
         loadCloudStatus()
           .then((status) => {
             cloudStatus = status;
@@ -304,6 +321,7 @@
       loadApps().then((a) => (apps = a)).catch(() => {});
       nowTick = Date.now();
       if (!activityOverride) {
+        loadBackupActivity();
         loadCloudStatus()
           .then((status) => (cloudLastRun = backupResult(status)))
           .catch(() => (cloudLastRun = null));
@@ -435,7 +453,7 @@
 
   const activityItems = $derived.by<OverviewActivityItem[]>(() => {
     if (activityOverride) return activityOverride;
-    const list: OverviewActivityItem[] = [];
+    const list: OverviewActivityItem[] = [...recentBackups];
     if (cloudLastRun) {
       list.push({
         id: "cloud-backup",
@@ -497,7 +515,7 @@
         });
       }
     }
-    return list;
+    return list.slice(0, 3);
   });
 
   let controlled = $state<RunningApp | null>(null);
