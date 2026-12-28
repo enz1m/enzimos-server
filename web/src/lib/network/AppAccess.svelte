@@ -16,6 +16,7 @@
 
   let {
     current = null,
+    onapps,
     error = "",
     setExposure = api.setAppExposure,
     onchanged,
@@ -24,6 +25,7 @@
     onmanagenetbird,
   }: {
     current: AppAccess | null;
+    onapps?: () => void;
     error?: string;
     setExposure?: typeof api.setAppExposure;
     onchanged?: () => void | Promise<void>;
@@ -147,7 +149,7 @@
     <div class="state-row error" role="alert">{error}</div>
   {:else if !current}
     <div class="state-row">{t("loading")}</div>
-  {:else if current.apps.length === 0}
+  {:else if current.apps.length === 0 && !current.custom?.length}
     <div class="state-row">{t("ui-app-access-no-web-apps-installed")}</div>
   {:else}
     <div class="app-list">
@@ -214,6 +216,15 @@
           {#if modeHint[item.id]}
             <p class="mode-hint" role="status">{modeHint[item.id]}</p>
           {/if}
+        </div>
+      {/each}
+      {#each current.custom ?? [] as app}
+        <div class="app-row">
+          <div class="app-meta">
+            <div class="app-name">{app.name} <Badge tone="neutral">{t("ui-custom-apps-custom-supplied-by-you")}</Badge></div>
+            <div class="app-sub">{app.running ? t("apps-web-ports") : t("ui-app-access-app-stopped")} · TCP {app.ports.join(", ")}</div>
+          </div>
+          <Button onclick={onapps}>{t("nav-apps")}</Button>
         </div>
       {/each}
     </div>
