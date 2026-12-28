@@ -2504,6 +2504,13 @@ impl Store {
                 // One disk at a time, and nothing else may change the sets.
                 require(again.len() == 1 && !other, parity::rebuild::OLDER)?;
                 for (disk, homes) in again {
+                    for set in &layout.parity_sets {
+                        if homes.contains(&set.home_id)
+                            && layout.caches(&set.fs_uuid).next().is_some()
+                        {
+                            self.release_all(pool, layout, &[&set.fs_uuid])?;
+                        }
+                    }
                     parity::rebuild::fill_again(&self.journal, pool, &disk, homes, digest, owner)?;
                 }
             }

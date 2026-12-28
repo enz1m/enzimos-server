@@ -3,6 +3,7 @@
 //! member, so md can never trust old blocks on it.
 use super::super::journal::{IntentMount, Journal};
 use super::super::records::{Snapshot, TierKind};
+use super::super::ssd_tier::{CacheAttachmentRecord, CacheOwnership};
 use super::super::writers::recent::errors_of;
 use super::super::writers::stripes::Stripes;
 use super::super::{Layout, RecordDisk, Store, guard, policy::DiskScope};
@@ -1023,6 +1024,46 @@ fn headers(
     Ok(found)
 }
 
+fn can_bypass(cache: &CacheAttachmentRecord, set: &ParitySet) -> bool {
+    cache.finish_durable
+        && cache.mode == super::super::policy::CacheMode::WriteThrough
+        && cache.origin_uuid == set.fs_uuid
+        && cache.exclusively_write_through()
+        && match &cache.ownership {
+            CacheOwnership::Attached {
+                attachment_generation,
+                ..
+            } => *attachment_generation == cache.attachment_generation,
+            CacheOwnership::Bypassed {
+                attachment_generation,
+                origin_uuid,
+            } => {
+                *attachment_generation == cache.attachment_generation && *origin_uuid == set.fs_uuid
+            }
+            _ => false,
+        }
+}
+
+/// The decision that admits the repair must also invalidate the old cache.
+/// The rebuilt set can be mounted without it even after a power cut.
+pub(in super::super) fn bypass_caches(layout: &mut Layout, homes: &[String]) -> Result<()> {
+    for cache in &mut layout.cache_attachments {
+        if !homes.contains(&cache.home_id) {
+            continue;
+        }
+        let set = layout
+            .parity_sets
+            .iter()
+            .find(|p| p.home_id == cache.home_id);
+        require(set.is_some_and(|p| can_bypass(cache, p)), OLDER)?;
+        cache.ownership = CacheOwnership::Bypassed {
+            attachment_generation: cache.attachment_generation,
+            origin_uuid: cache.origin_uuid.clone(),
+        };
+    }
+    Ok(())
+}
+
 // Returns a disk that must be refilled because the set ran without it (it may have lost confirmed writes).
 pub(in super::super) fn overdue(
     pool: &str,
@@ -1057,7 +1098,7 @@ pub(in super::super) fn overdue(
                 && next
                     .cache_attachments
                     .iter()
-                    .all(|c| c.home_id != set.home_id),
+                    .all(|c| c.home_id != set.home_id || can_bypass(c, set)),
             OLDER,
         )?;
     }
@@ -3013,6 +3054,39 @@ pub(in super::super) fn status(pool: &str, layout: &Layout, job: &Job) -> Value 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_cache_of_copies_can_be_bypassed_for_a_return() {
+        use super::super::super::{policy::CacheMode, ssd_tier::tests::sample_record};
+        let mut layout = super::super::reshape::tests::fixture(8);
+        let set = &layout.parity_sets[0];
+        let homes = [set.home_id.clone()];
+        let mode = CacheMode::WriteThrough;
+        let mut cache = sample_record(
+            mode,
+            CacheOwnership::Attached {
+                attachment_generation: 7,
+                mode,
+                exclusively_writethrough: false,
+            },
+        );
+        cache.home_id = set.home_id.clone();
+        cache.origin_uuid = set.fs_uuid.clone();
+        layout.cache_attachments.push(cache);
+        assert!(bypass_caches(&mut layout, &homes).is_err());
+        let cache = &mut layout.cache_attachments[0];
+        cache.ownership = CacheOwnership::Attached {
+            attachment_generation: cache.attachment_generation,
+            mode,
+            exclusively_writethrough: true,
+        };
+        bypass_caches(&mut layout, &homes).unwrap();
+        bypass_caches(&mut layout, &homes).unwrap();
+        assert!(matches!(
+            layout.cache_attachments[0].ownership,
+            CacheOwnership::Bypassed { .. }
+        ));
+    }
 
     #[test]
     fn a_part_that_is_filled_again_keeps_only_its_homes_closed() {

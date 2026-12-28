@@ -863,13 +863,21 @@ impl Store {
                     == (expected.is_none() && h.origin.is_some()),
             "unexpected creation",
         )?;
-        if owner {
+        let mut survivors;
+        let layout = if owner {
             let (prior, approved) = self.resolution(pool, devices)?;
             require(
                 Some(&prior) == expected && *layout == approved,
                 "adjudication must preserve survivor layout",
             )?;
-        }
+            survivors = approved;
+            if let Some((_, homes)) = super::parity::rebuild::filled_again(&self.journal, pool)? {
+                super::parity::rebuild::bypass_caches(&mut survivors, &homes)?;
+            }
+            &survivors
+        } else {
+            layout
+        };
         layout.validate(&self.installation)?;
         assembly::unique(devices)?;
         let (old, retired) = h
