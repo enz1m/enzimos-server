@@ -230,7 +230,8 @@ async fn download(
         .await?;
     let size = details["size"].as_u64().unwrap_or(0);
     let name = details["name"].as_str().unwrap_or("file").to_owned();
-    let mut file = tokio::fs::File::from_std(std::fs::File::from(fd));
+    let file = tokio::fs::File::from_std(std::fs::File::from(fd));
+    let mut file = lent::Lent::new(file, &details);
     let shown = at.inline.then(|| preview_type(&name)).flatten();
     let (status, start, length) = match range(&headers, size) {
         Some((start, end)) => (StatusCode::PARTIAL_CONTENT, start, end - start + 1),
@@ -241,7 +242,6 @@ async fn download(
             .await
             .map_err(Error::internal)?;
     }
-    let file = lent::Lent::new(file, &details);
     let lease = Lease::new(&state, &me);
     let mut response = Response::new(Body::from_stream(
         lease.stream(tokio_util::io::ReaderStream::new(file.take(length))),
@@ -320,35 +320,66 @@ async fn upload(
     params["temp"] = json!(temp);
     // Discards the hidden file unless it is named: on a failed commit and
     // on a cancelled request (the browser went away mid-upload) too.
+    let mut discard = params.clone();
+    if let Some(details) = details.get("cleanup") {
+        discard["cleanup"] = details.clone();
+    }
     let mut cleanup = Discard {
         state: state.clone(),
         account: account.clone(),
-        params: Some(params.clone()),
+        params: Some(discard),
     };
     let file = tokio::fs::File::from_std(std::fs::File::from(fd));
     let mut file = lent::Lent::new(file, &details);
     let lease = Lease::new(&state, &me);
     let body = Body::from_stream(lease.clone().stream(body.into_data_stream()));
-    let written = write_upload(&mut file, body).await;
-    drop(file);
-    lease.check().await?;
-    if let Err(e) = written {
-        use std::io::ErrorKind::{QuotaExceeded, StorageFull};
-        let code = match e.kind() {
-            QuotaExceeded | StorageFull => "folder-full",
-            _ => "upload-failed",
-        };
-        return Err(Error::new(StatusCode::BAD_REQUEST, code, e.to_string()));
-    }
-    params["name"] = json!(name);
-    let committed = files(&state, &account, "commit", params).await?;
+    let recalled = file.recall();
+    let closed = || {
+        let message = details["pool"].as_str().map_or_else(
+            || "The folder is no longer available.".into(),
+            |pool| format!("{pool} isn't connected."),
+        );
+        Error::new(StatusCode::CONFLICT, "pool-unavailable", message)
+    };
+    let committed = tokio::select! {
+        biased;
+        _ = recalled.cancelled() => return Err(closed()),
+        result = async {
+            let written = write_upload(&mut file, body).await;
+            lease.check().await?;
+            if recalled.is_cancelled() {
+                return Err(closed());
+            }
+            if let Err(e) = written {
+                use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+                let code = match e.kind() {
+                    QuotaExceeded | StorageFull => "folder-full",
+                    std::io::ErrorKind::TimedOut => "upload-stalled",
+                    _ => "upload-failed",
+                };
+                return Err(Error::new(StatusCode::BAD_REQUEST, code, e.to_string()));
+            }
+            params["name"] = json!(name);
+            files(&state, &account, "commit", params).await
+        } => result?,
+    };
     cleanup.params = None;
     Ok(Json(committed))
 }
 
 async fn write_upload(file: &mut lent::Lent<tokio::fs::File>, body: Body) -> std::io::Result<()> {
     let mut stream = body.into_data_stream();
-    while let Some(chunk) = stream.next().await {
+    // Bound a silent browser connection without timing writes or a final sync.
+    const NO_INPUT: std::time::Duration = std::time::Duration::from_secs(120);
+    while let Some(chunk) = tokio::time::timeout(NO_INPUT, stream.next())
+        .await
+        .map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "The upload stopped sending data",
+            )
+        })?
+    {
         file.write_all(&chunk.map_err(std::io::Error::other)?)
             .await?;
     }

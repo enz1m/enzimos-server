@@ -48,6 +48,9 @@ pub fn watch(state: &StateFiles) {
     loop {
         let now = look(state, trouble);
         lock(&UNREADABLE).clone_from(&now);
+        for pool in &now {
+            crate::service::closing(&format!("{POOL_ROOT}/{pool}"));
+        }
         if now != applied {
             for pool in now.difference(&applied) {
                 tracing::error!(pool, "can't be read any more, its shares are closed");

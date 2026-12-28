@@ -30,6 +30,8 @@ pub struct Visible {
     pub(crate) history: Option<(String, Folder)>,
 }
 
+pub mod uploads;
+
 impl Visible {
     fn pool(&self) -> Option<&str> {
         let below = self.path.strip_prefix(POOL_ROOT)?.strip_prefix('/')?;
@@ -37,9 +39,15 @@ impl Visible {
     }
 
     /// What a pool can need back while a file is open.
-    fn mounts(&self) -> Vec<&str> {
-        let home = self.history.as_ref().map(|(home, _)| home.as_str());
-        home.map_or(vec![], |home| vec![&self.path, home])
+    fn mounts(&self) -> Vec<String> {
+        let mut mounts = Vec::new();
+        if let Some((home, _)) = &self.history {
+            mounts.extend([self.path.clone(), home.clone()]);
+        }
+        if let Some(pool) = self.pool() {
+            mounts.push(format!("{POOL_ROOT}/{pool}"));
+        }
+        mounts
     }
 
     fn imported(&self) -> bool {
@@ -469,7 +477,11 @@ pub fn handle(
         }
         "list" => {
             let p = place(state, account, params, false)?;
-            as_caller(account, &p, || list(&p, params["cursor"].as_str()))
+            let mut answer = as_caller(account, &p, || list(&p, params["cursor"].as_str()))?;
+            if params["borrow"] == true {
+                answer["mounts"] = json!(p.share.mounts());
+            }
+            Ok(answer)
         }
         "snapshots" => {
             let p = place(state, account, params, false)?;
@@ -536,6 +548,10 @@ pub fn handle(
                 Ok(background)
             })?;
             restores::start(state, account, params, live, from, paths, background)
+        }
+        "discard" if params.get("cleanup").is_some() => {
+            uploads::discard(state, params["cleanup"].clone())?;
+            Ok(Value::Null)
         }
         "mkdir" | "start-folder" | "rename" | "move" | "delete" | "commit" | "discard" => {
             let _editing = Editing::begin(params)?;
@@ -790,7 +806,19 @@ pub fn open(
                     0o660,
                 )?;
                 chown_fd(&fd, owner(account)?, 0o660)?;
-                Ok((fd, json!({ "temp": temp, "mounts": p.share.mounts() })))
+                let cleanup = uploads::Temporary::new(&dir, &fd, &temp, p.share.pool());
+                match cleanup {
+                    Ok(cleanup) => Ok((
+                        fd,
+                        json!({
+                            "temp": temp, "mounts": p.share.mounts(), "pool": p.share.pool(), "cleanup": cleanup,
+                        }),
+                    )),
+                    Err(error) => {
+                        let _ = unlink_at(&dir, &temp, false);
+                        Err(error)
+                    }
+                }
             })
         }
         _ => Err(refuse("request-invalid", "mode is read or upload")),

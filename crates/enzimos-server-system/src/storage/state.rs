@@ -449,6 +449,10 @@ impl StateFiles {
         )
     }
 
+    pub(crate) fn upload_cleanup(&self) -> PathBuf {
+        self.durable.with_file_name("upload-cleanup")
+    }
+
     pub(crate) fn restore_journal(&self) -> PathBuf {
         self.durable.with_file_name("smart-restores")
     }

@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, BufWriter, Read, Write};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{Semaphore, mpsc};
-use tokio_stream::wrappers::ReceiverStream;
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 // A slow download holds a blocking writer and the ZIP central directory.
@@ -68,6 +67,7 @@ impl Folder {
     async fn page(&self, path: &str, cursor: Option<&str>) -> Result<Value> {
         let mut params = self.params(path);
         params["cursor"] = json!(cursor);
+        params["borrow"] = json!(true);
         files(&self.state, &self.account, "list", params).await
     }
 
@@ -94,6 +94,7 @@ impl Folder {
         };
         let permit = DOWNLOADS.try_acquire().map_err(|_| Error::too_many(5))?;
         let first = self.page(&path, None).await?;
+        let held = lent::Lent::new((), &first);
         let (tx, rx) = mpsc::channel(4);
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
@@ -101,7 +102,16 @@ impl Folder {
                 let _ = tx.blocking_send(Err(io::Error::other("Folder download interrupted")));
             }
         });
-        let mut response = Response::new(Body::from_stream(ReceiverStream::new(rx)));
+        let stream = futures_util::stream::unfold(Some((rx, held)), |state| async move {
+            let (mut rx, held) = state?;
+            let recalled = held.recall();
+            tokio::select! {
+                biased;
+                _ = recalled.cancelled() => Some((Err(io::Error::other("Folder download interrupted")), None)),
+                chunk = rx.recv() => chunk.map(|chunk| (chunk, Some((rx, held)))),
+            }
+        });
+        let mut response = Response::new(Body::from_stream(stream));
         let headers = response.headers_mut();
         headers.insert(
             header::CONTENT_TYPE,

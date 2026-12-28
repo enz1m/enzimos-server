@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::task::{Context, Poll, Waker};
 
 use serde_json::Value;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncSeek, AsyncWrite, ReadBuf};
+use tokio_util::sync::CancellationToken;
 
 struct Held<F> {
     file: Option<F>,
@@ -35,20 +36,25 @@ impl<F: Send> Slot for Mutex<Held<F>> {
     }
 }
 
-type Open = (Vec<String>, Weak<dyn Slot>);
+type Open = (Vec<String>, Weak<dyn Slot>, CancellationToken);
 
 static LENT: Mutex<Vec<Open>> = Mutex::new(Vec::new());
 
-/// The system service is about to unmount `path`.
+/// The system service is closing `path` or its pool has gone away.
 pub(crate) fn closing(path: &str) {
     let mut all = LENT.lock().unwrap_or_else(|e| e.into_inner());
-    all.retain(|(mounts, file)| {
-        file.upgrade()
-            .is_some_and(|file| !mounts.iter().any(|m| m == path) || !file.close())
+    all.retain(|(mounts, file, recalled)| {
+        file.upgrade().is_some_and(|file| {
+            if !mounts.iter().any(|m| m == path) {
+                return true;
+            }
+            recalled.cancel();
+            !file.close()
+        })
     });
 }
 
-pub(super) struct Lent<F>(Arc<Mutex<Held<F>>>);
+pub(super) struct Lent<F>(Arc<Mutex<Held<F>>>, CancellationToken);
 
 impl<F: Send + 'static> Lent<F> {
     /// `details` are what the system service said about the file.
@@ -59,13 +65,18 @@ impl<F: Send + 'static> Lent<F> {
         }));
         let mounts = details["mounts"].as_array().into_iter().flatten();
         let mounts: Vec<_> = mounts.filter_map(Value::as_str).map(Into::into).collect();
+        let recalled = CancellationToken::new();
         if !mounts.is_empty() {
             let mut all = LENT.lock().unwrap_or_else(|e| e.into_inner());
-            all.retain(|(_, file)| file.strong_count() > 0);
+            all.retain(|(_, file, _)| file.strong_count() > 0);
             let file: Arc<dyn Slot> = slot.clone();
-            all.push((mounts, Arc::downgrade(&file)));
+            all.push((mounts, Arc::downgrade(&file), recalled.clone()));
         }
-        Self(slot)
+        Self(slot, recalled)
+    }
+
+    pub(super) fn recall(&self) -> CancellationToken {
+        self.1.clone()
     }
 
     /// The file itself, for its last step.
@@ -82,6 +93,9 @@ impl<F: Send + 'static> Lent<F> {
         cx: &mut Context<'_>,
         step: impl FnOnce(&mut F, &mut Context<'_>) -> Poll<io::Result<T>>,
     ) -> Poll<io::Result<T>> {
+        if self.1.is_cancelled() {
+            return Poll::Ready(Err(closed()));
+        }
         let mut held = self.slot();
         let done = step(held.file.as_mut().ok_or_else(closed)?, cx);
         held.waiting = done.is_pending().then(|| cx.waker().clone());
@@ -95,6 +109,9 @@ fn closed() -> io::Error {
 
 impl<F: io::Read + Send + 'static> io::Read for Lent<F> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.1.is_cancelled() {
+            return Err(closed());
+        }
         self.slot().file.as_mut().ok_or_else(closed)?.read(buf)
     }
 }
@@ -106,6 +123,16 @@ impl<F: AsyncRead + Unpin + Send + 'static> AsyncRead for Lent<F> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         self.poll(cx, |file, cx| Pin::new(file).poll_read(cx, buf))
+    }
+}
+
+impl<F: AsyncSeek + Unpin + Send + 'static> AsyncSeek for Lent<F> {
+    fn start_seek(self: Pin<&mut Self>, position: io::SeekFrom) -> io::Result<()> {
+        Pin::new(self.slot().file.as_mut().ok_or_else(closed)?).start_seek(position)
+    }
+
+    fn poll_complete(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
+        self.poll(cx, |file, cx| Pin::new(file).poll_complete(cx))
     }
 }
 

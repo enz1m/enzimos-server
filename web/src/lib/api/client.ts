@@ -52,7 +52,7 @@ export function setCsrfToken(token: string): void {
   csrfToken = token;
 }
 
-export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+export async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (method !== "GET" && csrfToken) headers["X-CSRF-Token"] = csrfToken;
@@ -62,9 +62,11 @@ export async function request<T>(method: string, path: string, body?: unknown): 
       method,
       credentials: "same-origin",
       headers,
+      signal,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
+    if (signal?.aborted) throw signal.reason;
     throw new ApiFailure(0, "unreachable", "network error");
   }
   if (!response.ok) {
@@ -476,9 +478,9 @@ export const files = {
   shares: () => request<FileShare[]>("GET", "/files"),
   list: (share: string, path: string, snapshot?: string, cursor?: string) => request<FileListing>("GET", `${at(share)}/list?${query({ path, snapshot, cursor })}`),
   snapshots: (share: string) => request<FileSnapshot[]>("GET", `${at(share)}/snapshots`),
-  startFolder: (share: string, path: string, name: string) => request<{stage: string}>("POST", `${at(share)}/start-folder`, { path, name }),
-  mkdir: (share: string, path: string, name: string) => request<unknown>("POST", `${at(share)}/mkdir`, { path, name }),
-  rename: (share: string, path: string, name: string) => request<unknown>("POST", `${at(share)}/rename`, { path, name }),
+  startFolder: (share: string, path: string, name: string, signal?: AbortSignal) => request<{stage: string}>("POST", `${at(share)}/start-folder`, { path, name }, signal),
+  mkdir: (share: string, path: string, name: string, signal?: AbortSignal) => request<unknown>("POST", `${at(share)}/mkdir`, { path, name }, signal),
+  rename: (share: string, path: string, name: string, signal?: AbortSignal) => request<unknown>("POST", `${at(share)}/rename`, { path, name }, signal),
   move: (share: string, paths: string[], to: string) => request<unknown>("POST", `${at(share)}/move`, { paths, to }),
   remove: (share: string, paths: string[]) => request<unknown>("POST", `${at(share)}/delete`, { paths }),
   restore: (share: string, snapshot: string, paths: string[]) => request<RestoreResult>("POST", `${at(share)}/restore`, { snapshot, paths, background: true }),
@@ -494,13 +496,38 @@ export const files = {
     `/api/v1${at(share)}/archive?${query({ path, snapshot })}`,
   url: (share: string, path: string, opts: { snapshot?: string; inline?: boolean } = {}) =>
     `/api/v1${at(share)}/download?${query({ path, snapshot: opts.snapshot, inline: opts.inline ? "true" : undefined })}`,
-  upload: (share: string, path: string, file: File, progress: (done: number) => void) =>
+  upload: (share: string, path: string, file: File, progress: (done: number) => void, signal?: AbortSignal) =>
     new Promise<{ name: string }>((resolve, reject) => {
+      signal?.throwIfAborted();
       const xhr = new XMLHttpRequest();
+      let idle: ReturnType<typeof setTimeout>;
+      let sent = 0;
+      let stopped: ApiFailure | undefined;
+      const abort = () => xhr.abort();
+      function waitForProgress() {
+        clearTimeout(idle);
+        idle = setTimeout(() => {
+          stopped = new ApiFailure(0, "upload-stalled", "upload stopped making progress");
+          xhr.abort();
+        }, 120_000);
+      }
+      signal?.addEventListener("abort", abort, { once: true });
+      xhr.onloadend = () => {
+        clearTimeout(idle);
+        signal?.removeEventListener("abort", abort);
+      };
       xhr.open("POST", `/api/v1${at(share)}/upload?${query({ path, name: file.name })}`);
       xhr.setRequestHeader("X-CSRF-Token", csrfToken);
       xhr.setRequestHeader("Content-Type", "application/octet-stream");
-      xhr.upload.onprogress = (e) => e.lengthComputable && progress(e.loaded / e.total);
+      xhr.upload.onprogress = (e) => {
+        if (e.loaded > sent) {
+          sent = e.loaded;
+          waitForProgress();
+        }
+        if (e.lengthComputable && e.total) progress(e.loaded / e.total);
+      };
+      // Once the bytes are sent the server may still be syncing the file.
+      xhr.upload.onloadend = () => clearTimeout(idle);
       xhr.onload = () => {
         let body: { code?: string; message?: string; name?: string } = {};
         try {
@@ -511,6 +538,8 @@ export const files = {
         else reject(new ApiFailure(xhr.status, body.code ?? "http-error", body.message ?? xhr.statusText));
       };
       xhr.onerror = () => reject(new ApiFailure(0, "unreachable", "network error"));
+      xhr.onabort = () => reject(stopped ?? signal?.reason ?? new DOMException("Upload cancelled", "AbortError"));
+      waitForProgress();
       xhr.send(file);
     }),
 };

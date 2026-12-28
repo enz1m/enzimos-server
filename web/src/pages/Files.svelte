@@ -2,12 +2,12 @@
   // The file browser: the shares this person may open, their folders and
   // files, uploads, and getting files back from snapshots. The server checks
   // every step against the person's access to the share.
-  import { onMount, untrack } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { ApiFailure, api as serverApi, files as liveFiles, keepAsking, type FileEntry, type FileListing, type FileShare, type FileSnapshot } from "../lib/api/client";
   import RestoreFolder from "../lib/files/RestoreFolder.svelte";
   import { matchingEntries, selection, tooLarge } from "../lib/files/filter";
   import { shareTitle } from "../lib/files/names";
-  import { dropped, picked, transfer } from "../lib/files/transfers";
+  import { dropped, picked, transfer, type UploadItem } from "../lib/files/transfers";
   import { describe } from "../lib/errors";
   import { askBeforeLeaving, holdTab } from "../lib/leaving.svelte";
   import { bytes, relativeTime } from "../lib/format";
@@ -420,26 +420,56 @@
   let failures = $state<{name:string; reason:string}[]>([]);
 
   askBeforeLeaving(() => (uploading ? { title: t("leave-upload-title"), text: t("leave-upload-text"), confirm: t("leave-page") } : null));
-  async function upload(source: FileList | DataTransfer) {
-    if (selecting || uploading || !writable) return;
-    const into = { share, path };
+  type Destination = { share: string; path: string };
+  let retry = $state<{ into: Destination; items: UploadItem[] } | null>(null);
+  let uploadController: AbortController | null = null;
+  onDestroy(() => uploadController?.abort());
+
+  function uploadReason(error: unknown) {
+    if (error instanceof DOMException && error.name === "AbortError") return t("files-upload-cancelled");
+    if (error instanceof ApiFailure && error.code === "upload-stalled") return t("files-upload-stalled");
+    if (error instanceof ApiFailure && error.code === "upload-offline") return t("files-upload-offline");
+    return describe(error);
+  }
+
+  async function runUpload(into: Destination, source: UploadItem[] | Promise<UploadItem[]>) {
+    const controller = new AbortController();
+    const offline = () => controller.abort(new ApiFailure(0, "upload-offline", "network disconnected"));
+    const pending: UploadItem[] = [];
+    uploadController = controller;
+    window.addEventListener("offline", offline);
     uploading = true;
     const release = holdTab();
     active = "";
     fraction = 0;
     failures = [];
+    retry = null;
     try {
-      const items = "items" in source ? await dropped(source) : picked(source);
-      await transfer(api, into.share, into.path, items,
+      await transfer(api, into.share, into.path, await source,
         (name, done) => { active = name; fraction = done; },
-        (name, error) => failures.push({ name, reason: describe(error) }));
-    } catch (e) {
-      failures.push({name: t("files-upload"), reason: describe(e)});
+        (name, error, items) => {
+          failures.push({ name, reason: uploadReason(error) });
+          pending.push(...items);
+        }, controller.signal);
+    } catch (error) {
+      failures.push({ name: t("files-upload"), reason: uploadReason(error) });
     } finally {
+      window.removeEventListener("offline", offline);
+      uploadController = null;
+      retry = pending.length ? { into, items: pending } : null;
       release();
       uploading = false;
       if (into.share === share && into.path === path && !snapshot) await load();
     }
+  }
+
+  function upload(source: FileList | DataTransfer) {
+    if (selecting || uploading || !writable) return;
+    void runUpload({ share, path }, "items" in source ? dropped(source) : picked(source));
+  }
+
+  function retryUpload() {
+    if (retry && !uploading) void runUpload(retry.into, retry.items);
   }
   function choose(input: HTMLInputElement) {
     if (input.files?.length) void upload(input.files);
@@ -554,10 +584,20 @@
   {/if}
 
   {#if uploading || failures.length}
-    <Section title={uploading ? t("files-uploads") : t("files-upload-failed")}>
-      {#if uploading}<Row icon="upload" title={active || t("loading")} subtitle={`${Math.floor(fraction * 100)}%`} />{/if}
-      {#each failures as failure}
-        <Row icon="triangle-alert" title={failure.name} subtitle={failure.reason} />
+    <Section title={uploading ? t("files-uploads") : t("files-upload-stopped")}>
+      {#if uploading}
+        <Row icon="upload" title={active || t("loading")} subtitle={`${Math.floor(fraction * 100)}%`}>
+          {#snippet trailing()}<Button onclick={() => uploadController?.abort()}>{t("cancel")}</Button>{/snippet}
+        </Row>
+      {/if}
+      {#each failures as failure, index}
+        <Row icon="triangle-alert" title={failure.name} subtitle={failure.reason}>
+          {#snippet trailing()}
+            {#if index === 0 && retry && !uploading}
+              <Button onclick={retryUpload}>{t("files-upload-retry")}</Button>
+            {/if}
+          {/snippet}
+        </Row>
       {/each}
     </Section>
   {/if}

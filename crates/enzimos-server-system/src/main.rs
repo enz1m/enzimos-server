@@ -348,6 +348,7 @@ async fn serve() -> ExitCode {
         tracing::warn!(%e,"unfinished array mounts");
     }
     enzimos_server_system::files::recover_staged_restores(&storage);
+    enzimos_server_system::files::uploads::recover(storage.clone());
     let apps = apps::Apps::system(storage.clone());
     let vms = vms::Vms::system(storage.clone());
     vms::disks::remember_soon(&storage);
