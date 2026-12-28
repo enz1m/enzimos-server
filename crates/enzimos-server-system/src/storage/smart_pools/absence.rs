@@ -1028,9 +1028,15 @@ pub(super) fn close(pool: &str, layout: &Layout, area: &str) -> Result<()> {
 }
 
 /// Checksummed header fields that change with every commit.
-fn commit_of(dev: &str, area: &str) -> Result<[u64; 5]> {
+fn commit_of(dev: &str, a: &super::records::Area, leg: &str) -> Result<[u64; 5]> {
     let sb = command("btrfs", &["inspect-internal", "dump-super", dev])?;
-    activation::super_identity(&sb, area)?;
+    let (devid, uuid) = activation::super_identity(&sb, &a.fs_uuid)?;
+    require(
+        a.devices
+            .get(leg)
+            .is_some_and(|d| d.devid == devid && d.uuid == uuid),
+        "a different volume came back",
+    )?;
     let mut found = [0; 5];
     for (slot, key) in
         found
@@ -1142,6 +1148,16 @@ fn offered(pool: &str, layout: &Layout, known: &BTreeMap<String, Returned>, home
 }
 
 fn undecided(layout: &Layout, known: &BTreeMap<String, Returned>, home: &str) -> bool {
+    // Different describes a whole disk. Another folder on it can be behind
+    // even when this one has no second copy to disagree with.
+    if layout
+        .areas
+        .iter()
+        .any(|a| a.fs_uuid == home && a.legs.len() == 1)
+        && layout.caches(home).next().is_none()
+    {
+        return false;
+    }
     let mut members = layout
         .members
         .iter()
@@ -1173,6 +1189,13 @@ fn all_newer_elsewhere(
         if let Some(a) = layout.areas.iter().find(|a| a.fs_uuid == home) {
             let commits = area_commits(pool, layout, a)?;
             let own = commits.get(guid).ok_or_else(|| invalid("unknown copy"))?;
+            if a.legs.len() == 1 && layout.caches(home).next().is_none() {
+                continue;
+            }
+            require(
+                commits.values().all(|c| c[3] == 0),
+                "pending file system log",
+            )?;
             let others: BTreeSet<_> = (commits.iter())
                 .filter(|(m, _)| *m != guid)
                 .map(|(_, commit)| commit)
@@ -1217,7 +1240,7 @@ fn area_commits(
         let m = members
             .find(|m| m.records_guid == *leg)
             .ok_or_else(|| invalid("a disk of the folder is missing"))?;
-        let commit = commit_of(&activation::lv_path(pool, m, &a.fs_uuid), &a.fs_uuid)?;
+        let commit = commit_of(&activation::lv_path(pool, m, &a.fs_uuid), a, leg)?;
         commits.insert(leg.clone(), commit);
     }
     Ok(commits)
@@ -1253,15 +1276,7 @@ fn unchanged(
             if !Path::new(&dev).try_exists().map_err(unavailable)? {
                 return Err(unavailable("a disk of the folder is not open"));
             }
-            let sb = command("btrfs", &["inspect-internal", "dump-super", &dev])?;
-            let (devid, uuid) = activation::super_identity(&sb, area)?;
-            require(
-                a.devices
-                    .get(&m.records_guid)
-                    .is_some_and(|d| d.devid == devid && d.uuid == uuid),
-                "a different volume came back",
-            )?;
-            let commit = commit_of(&dev, area)?;
+            let commit = commit_of(&dev, a, &m.records_guid)?;
             newest = newest.max(commit[0]);
             if m.records_guid == guid {
                 own = Some(commit);
@@ -1404,6 +1419,32 @@ pub(super) fn dual_only(layout: &Layout) -> Option<&str> {
         used = true;
     }
     used.then_some(disk)
+}
+
+fn single_and_mirrors<'a>(layout: &Layout, missing: &'a BTreeSet<String>) -> Option<&'a str> {
+    let disk = missing.first()?;
+    if missing.len() != 1 || !layout.retired.is_empty() {
+        return None;
+    }
+    let mut single = false;
+    let mut mirror = false;
+    for home in layout
+        .homes()
+        .filter(|h| layout.home_uses(h, |m| m == disk))
+    {
+        let a = layout.areas.iter().find(|a| a.fs_uuid == home)?;
+        if layout.caches(home).next().is_some() || layout.local.damaged.contains(home) {
+            return None;
+        }
+        if a.legs.len() == 1 {
+            single = true;
+        } else if layout.home_readable(home, |m| m == disk) {
+            mirror = true;
+        } else {
+            return None;
+        }
+    }
+    (single && mirror).then_some(disk)
 }
 
 impl Store {
@@ -2049,6 +2090,10 @@ impl Store {
         let Some(disk) = dual_only(layout) else {
             return Ok(false);
         };
+        self.can_reuse(pool, disk)
+    }
+
+    fn can_reuse(&self, pool: &str, disk: &str) -> Result<bool> {
         let path = format!("pools/{pool}/failed-disks");
         if self.journal.exists(&path)? {
             let left: BTreeMap<String, BTreeSet<String>> = self.journal.single(&path)?;
@@ -2077,7 +2122,7 @@ impl Store {
             only_older()
                 .get(&(pool.to_owned(), disk.to_owned()))
                 .is_some_and(|homes| !homes.is_empty()),
-            "no older parity slice",
+            "no older copy",
         )?;
         let epoch = self
             .loss_epoch(pool)?
@@ -2323,6 +2368,12 @@ impl Store {
             let gone: Vec<&str> = gone.map(|m| m.records_guid.as_str()).collect();
             let back_ids = incident(&self.journal, pool)?;
             let back = |m: &Member| back_ids.contains(&m.records_guid);
+            if !owner
+                && gone.is_empty()
+                && let Some(disk) = single_and_mirrors(layout, &back_ids)
+            {
+                all_newer_elsewhere(&self.journal, pool, layout, disk)?;
+            }
             let mut again = BTreeMap::<String, Vec<String>>::new();
             for set in &layout.parity_sets {
                 if layout.home_given_up(&set.fs_uuid) {
@@ -2692,8 +2743,13 @@ impl Store {
             .cloned()
             .collect();
         let compared = !asked.is_empty() && writers::due(&key);
-        let automatic =
-            compared && back == layout.local.missing && self.waits_for_return(pool, &layout)?;
+        let single = single_and_mirrors(&layout, &layout.local.missing);
+        let automatic = compared
+            && back == layout.local.missing
+            && match single {
+                Some(disk) => self.can_reuse(pool, disk)?,
+                None => self.waits_for_return(pool, &layout)?,
+            };
         let reunion = layout
             .lost_together()
             .any(|group| group.iter().any(|g| asked.contains(*g)));
@@ -2726,12 +2782,13 @@ impl Store {
                 .cloned()
                 .unwrap_or_default();
             if !older.is_empty()
-                && older.iter().all(|area| {
-                    layout.parity_sets.iter().any(|set| {
-                        set.fs_uuid == *area
-                            && parity::rebuild::safe_to_refill(&self.journal, pool, set)
-                    })
-                })
+                && (single.is_some()
+                    || older.iter().all(|area| {
+                        layout.parity_sets.iter().any(|set| {
+                            set.fs_uuid == *area
+                                && parity::rebuild::safe_to_refill(&self.journal, pool, set)
+                        })
+                    }))
             {
                 let result = self.catch_up(pool, &layout, disk);
                 if incident(&self.journal, pool)?.contains(disk) {
@@ -3419,6 +3476,22 @@ fn a_disk_with_the_only_copy_of_a_folder_never_leaves_by_itself() {
     l.areas[0].preset = enzimos_server_protocol::SmartPreset::Fast;
     l.areas[0].legs.pop();
     assert!(can(&l, &ids[1]) && !can(&l, &ids[0]));
+}
+
+#[test]
+fn a_single_copy_can_share_a_returning_disk_with_an_older_mirror_leg() {
+    let (_dir, _, _, mut layout, _, _) = super::tests::setup();
+    let mut single = layout.areas[0].clone();
+    let disk = single.legs[0].clone();
+    let mut missing = BTreeSet::from([disk.clone()]);
+    assert_eq!(single_and_mirrors(&layout, &missing), None);
+    single.fs_uuid = "single".into();
+    single.legs.truncate(1);
+    single.preset = enzimos_server_protocol::SmartPreset::Fast;
+    layout.areas.push(single);
+    assert_eq!(single_and_mirrors(&layout, &missing), Some(disk.as_str()));
+    missing.insert(layout.areas[0].legs[1].clone());
+    assert_eq!(single_and_mirrors(&layout, &missing), None);
 }
 
 #[test]
