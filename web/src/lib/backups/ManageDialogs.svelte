@@ -448,8 +448,10 @@
           </div>
         {/if}
         {#if sf.folder.history?.length}
-          {#if !sf.accessible}<p class="muted">{t("smart-history-private")}</p>{/if}
-          <SmartSnapshots pool={sf.pool} folder={sf.folder} onbrowse={sf.accessible ? (name) => onbrowse(sf.share, name) : undefined} {onchanged} />
+          {#if sf.snapshotHint}
+            <p class="muted">{t(sf.snapshotHint)}</p>
+          {/if}
+          <SmartSnapshots pool={sf.pool} folder={sf.folder} onbrowse={!sf.snapshotHint ? (name) => onbrowse(sf.share, name) : undefined} {onchanged} />
         {/if}
       {/each}
     {/if}

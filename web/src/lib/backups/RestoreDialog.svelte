@@ -97,7 +97,7 @@
       }
     }
     for (const sf of smartFolders) {
-      if (sf.accessible && (sf.folder.history?.length ?? 0) > 0) {
+      if (!sf.snapshotHint && (sf.folder.history?.length ?? 0) > 0) {
         list.push({
           value: sf.share,
           label: sf.folder.name,

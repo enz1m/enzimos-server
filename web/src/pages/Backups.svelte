@@ -12,6 +12,7 @@
     cloudDestinations,
     isReplicationJobFailing,
     sharedAppBackups,
+    snapshotAccess,
     snapshotFolders,
     type AppBackupInventory,
     type AppBackupJob,
@@ -32,7 +33,7 @@
   import { bytes } from "../lib/format";
   import { currentLocale, t } from "../lib/i18n";
   import type { Source } from "../lib/settings/cloudRestore";
-  import { status as parseSmartPools } from "../lib/storage/smart";
+  import { folderLayout, status as parseSmartPools } from "../lib/storage/smart";
   import { Badge, Button, Icon, PageHeader, Row, Section, Switch, showToast } from "../lib/ui";
   import { pollVisible } from "../lib/poll";
 
@@ -171,19 +172,20 @@
         .smartPools()
         .then(async (raw) => {
           const parsed = parseSmartPools(raw).pools;
-          const grants = parsed.length ? await files.shares().catch(() => []) : [];
+          const access = parsed.length ? await files.shares().catch(() => []) : [];
           smartFolders = parsed.flatMap((p) =>
             (p.inventory?.folders ?? [])
               .filter((f) => !f.retainedUntil)
               .map((folder) => {
                 const share = "sp-" + folder.id;
+                const damaged = p.damagedFolders?.includes(folder.id) ?? false;
                 return {
                   pool: p.pool,
                   folder,
                   share,
                   label: `${p.inventory?.name ?? p.pool} / ${folder.name}`,
-                  damaged: p.damagedFolders?.includes(folder.id),
-                  accessible: grants.some((s) => s.name === share),
+                  damaged,
+                  snapshotHint: snapshotAccess(folder, access.some((s) => s.name === share && s.snapshots), folderLayout(p.inventory, folder.area).readable, damaged),
                 };
               }),
           );

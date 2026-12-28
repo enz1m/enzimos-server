@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   isCloudAuthError,
   isReplicationJobFailing,
+  snapshotAccess,
   snapshotKeep,
 } from "../src/lib/backups/model.ts";
 import { changed, items, places, snapshotState, verdict } from "../src/lib/backups/overview.ts";
@@ -105,4 +106,14 @@ test("the page is only green after a fresh backup of everything chosen, away fro
   assert.deepEqual(said, { kind: "missed", names: ["Films"] });
   assert.equal(list.find((i) => i.id === "smart:7").state, "missed");
   assert.deepEqual(changed({ all: true, except: ["app:notes"], sources: [] }, ["app:notes"], ["smart:7"], [...sources, { ...gone, path: "" }]).except, ["smart:7"]);
+});
+
+test("snapshot guidance distinguishes missing access, unavailable storage and disk recovery", () => {
+  const folder = { share: null, history: [{ name: "manual" }] };
+  assert.equal(snapshotAccess(folder, true, true, false), null);
+  assert.equal(snapshotAccess(folder, false, true, false), "smart-history-private");
+  assert.equal(snapshotAccess(folder, false, false, false), "smart-history-unavailable");
+  assert.equal(snapshotAccess(folder, false, true, true), "smart-history-unavailable");
+  assert.equal(snapshotAccess({ ...folder, editingHold: "diskMissing" }, false, true, false), "smart-history-unavailable");
+  assert.equal(snapshotAccess({ ...folder, recovery: { connected: true } }, false, false, true), "smart-history-copy");
 });

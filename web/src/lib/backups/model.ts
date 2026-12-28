@@ -205,8 +205,20 @@ export type SmartFolderSnapshots = {
   share: string;
   label: string;
   damaged?: boolean;
-  accessible: boolean;
+  snapshotHint: ReturnType<typeof snapshotAccess>;
 };
+
+export function snapshotAccess(
+  folder: Folder & { retired?: boolean; recovery?: { connected: boolean } | null },
+  hasAccess: boolean,
+  readable: boolean,
+  damaged: boolean,
+) {
+  if (folder.recovery?.connected) return "smart-history-copy";
+  if (folder.retired || folder.recovery || !readable || folder.editingHold === "unreadable") return "smart-history-unavailable";
+  if (hasAccess) return null;
+  return damaged || folder.editingHold ? "smart-history-unavailable" : "smart-history-private";
+}
 
 export function smartHistory(sf: SmartFolderSnapshots) {
   return [...(sf.folder.history ?? [])].sort((a, b) => b.createdAt - a.createdAt);
