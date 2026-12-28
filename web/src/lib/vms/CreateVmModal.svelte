@@ -308,7 +308,7 @@
         <SelectField label={t("vm-template")} bind:value={fromTemplate} options={templates.map((v) => ({ value: v.name, label: v.name }))} />
       {/if}
       <div class="vm-grid">
-        <TextField autofocus label={t("vm-name")} bind:value={name} placeholder="ubuntu-server" autocomplete="off" error={nameError || undefined} />
+        <TextField autofocus label={t("vm-name")} bind:value={name} hint={!name ? t("vm-name-hint") : undefined} autocomplete="off" error={nameError || undefined} />
         {#if !fromTemplate}
           <SelectField
             label={t("vm-create-step-os")}
