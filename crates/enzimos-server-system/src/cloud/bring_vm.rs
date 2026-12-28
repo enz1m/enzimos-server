@@ -354,12 +354,10 @@ fn build(
         let size = size.saturating_sub(empty.copied().unwrap_or(0));
         images.push((size, image && *format != VmImageFormat::Qcow2));
     }
+    let need = needed(images.into_iter()).saturating_add(SPARE);
+    bring::grow(&stage.pool, need)?;
     let space = fs::fstatvfs(&pool).map_err(|_| NOT_BUILT)?;
-    bring::room(
-        job,
-        &space,
-        needed(images.into_iter()).saturating_add(SPARE),
-    )?;
+    bring::room(job, &space, need)?;
     let mut done = 0;
     for (disk, format, size, file) in disks {
         let whole = folder.join(format!("{}.whole", disk.id));

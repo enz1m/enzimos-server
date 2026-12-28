@@ -455,6 +455,63 @@ pub(super) fn alias(pool: &str, area: &str) -> String {
     )
 }
 
+/// Prefer storage already in use. A cache on a parity area is not a mirror.
+pub(super) fn restore_home(
+    store: &Store,
+    pool: &str,
+    layout: &Layout,
+    bytes: u64,
+) -> Option<String> {
+    let open = admitted();
+    homes(store, pool, layout)
+        .into_iter()
+        .filter(|h| h.copies && pending(&h.name).is_none())
+        .filter(|h| {
+            matches!(
+                headroom(
+                    h,
+                    layout,
+                    writers::budget::Charge {
+                        data: bytes,
+                        ..RESERVE
+                    },
+                    0
+                ),
+                Ok(writers::Capacity::Ready | writers::Capacity::Grow(_))
+            )
+        })
+        .min_by_key(|h| !open.contains_key(&h.name))
+        .map(|h| h.name)
+}
+
+/// The initial free-space check runs before the normal growth monitor can
+/// see the copy. Ask the same writers to make room for it.
+pub(crate) fn make_room(name: &str, bytes: u64) -> Result<bool> {
+    let home = active()
+        .into_iter()
+        .find(|h| h.name == name)
+        .ok_or_else(|| invalid("missing app storage"))?;
+    let mount = inventory::SMART
+        .get()
+        .ok_or_else(|| invalid("missing Smart Pool"))?;
+    let mut store = Store::open_wait(mount.clone(), Duration::from_secs(20))?;
+    let cohort =
+        Cohort::lookup_home(&home.pool, &home.area).ok_or_else(|| invalid("missing writers"))?;
+    let layout = cohort.validate(&store)?;
+    let charge = writers::budget::Charge {
+        data: bytes,
+        ..RESERVE
+    };
+    match headroom(&home, &layout, charge, 0)? {
+        writers::Capacity::Ready => Ok(true),
+        writers::Capacity::Full => Ok(false),
+        writers::Capacity::Grow(delta) => {
+            cohort.extend(&mut store, &layout, delta, &BTreeMap::new())?;
+            Ok(true)
+        }
+    }
+}
+
 fn homes(store: &Store, pool: &str, l: &Layout) -> Vec<Home> {
     let mut result = Vec::new();
     for area in l

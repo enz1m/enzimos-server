@@ -32,6 +32,9 @@ struct Item {
     accept_partial: bool,
     #[serde(default)]
     bytes: Option<u64>,
+    /// We have picked app storage but have not dispatched its first copy.
+    #[serde(default)]
+    resolved_only: bool,
     /// What the backup says about a Smart folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     smart: Option<Smart>,
@@ -273,6 +276,7 @@ impl Bring {
                 name: text("name"),
                 snapshot: text("snapshot")?,
                 time: found["time"].clone(),
+                resolved_only: false,
                 bytes: found["bytes"].as_u64(),
                 smart,
                 path: text("path")?,
@@ -325,8 +329,18 @@ impl Bring {
                 && !(parity(i) && parity(item))
         });
         let others = others.count();
+        let mut folders = serde_json::Map::new();
+        if item.id.starts_with("app:") {
+            for i in self
+                .items
+                .iter()
+                .filter(|i| i.id.starts_with("smart:") || i.id.starts_with("share:"))
+            {
+                folders.insert(i.id.clone(), json!(i.place));
+            }
+        }
         Some(
-            json!({"shareOnly":item.result.is_some(),"others":others,"smart":item.smart,"run":self.run,"item":item.id,"snapshot":item.snapshot,"path":item.path,"destination":item.place,"agreed":item.agreed,"acceptPartial":item.accept_partial}),
+            json!({"restoredFolders":folders,"shareOnly":item.result.is_some(),"others":others,"smart":item.smart,"run":self.run,"item":item.id,"snapshot":item.snapshot,"path":item.path,"destination":item.place,"agreed":item.agreed,"acceptPartial":item.accept_partial}),
         )
     }
     fn finish(&mut self, id: &str, job: &Value, now: i64) {
@@ -338,6 +352,13 @@ impl Bring {
         item.missing = item.error.as_ref().and(missing);
         item.state = match &item.error {
             None => {
+                if let Some(home) = job["data"]["appHome"].as_str()
+                    && let Some((_, name)) = item.place.split_once('/')
+                {
+                    item.place = format!("{home}/{name}");
+                    item.resolved_only = true;
+                    return;
+                }
                 let share = item.result.is_none()
                     && job["data"]["shared"] == false
                     && item.smart.as_ref().is_some_and(|s| !s.people.is_empty());
@@ -401,7 +422,9 @@ impl Bring {
                         if let Some(smart) = &mut item.smart {
                             smart.people.clear();
                         }
-                        litter.push(before);
+                        if !item.resolved_only {
+                            litter.push(before);
+                        }
                     }
                 }
                 (item.state, item.error, item.again) = (State::Waits, None, 0);
@@ -414,7 +437,10 @@ impl Bring {
     }
     /// What to clean up when nothing more comes back.
     pub(super) fn left(&self) -> impl Iterator<Item = Litter> {
-        let left = self.items.iter().filter(|i| i.state != State::Back);
+        let left = self
+            .items
+            .iter()
+            .filter(|i| i.state != State::Back && !i.resolved_only);
         left.map(|i| litter_of(&self.run, i))
     }
     pub(super) fn view(&self) -> Value {
@@ -539,6 +565,13 @@ impl Service {
             let args = with_people(state, args).await?;
             let t = r.target_mut(Some(id))?;
             t.now_back = args["item"].as_str().map(str::to_owned);
+            if let Some(item) = t
+                .bring
+                .as_mut()
+                .and_then(|b| b.items.iter_mut().find(|i| args["item"] == i.id))
+            {
+                item.resolved_only = false;
+            }
             let by = Trigger::Scheduler;
             self.begin_target(state, r, Some(id), "bring", &args, by)
                 .await?;
@@ -583,6 +616,24 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restart_keeps_the_app_home_and_the_folder_it_uses() {
+        let items = json!([
+            {"id":"smart:old","place":"family/photos","path":"/photos","snapshot":"a"},
+            {"id":"app:photos","place":"family/app-photos","path":"/app","snapshot":"a"}
+        ]);
+        let wanted = json!([{"id":"smart:old"},{"id":"app:photos"}]);
+        let mut queue = Bring::new(&items, &wanted, &json!([]), 1).unwrap();
+        queue.finish("smart:old", &json!({"data":{"badCount":0}}), 2);
+        queue.finish("app:photos", &json!({"data":{"appHome":"chosen"}}), 3);
+        let saved = serde_json::to_value(queue).unwrap();
+        let queue: Bring = serde_json::from_value(saved).unwrap();
+        let next = queue.next(4).unwrap();
+        assert_eq!(next["destination"], "chosen/app-photos");
+        assert_eq!(next["restoredFolders"]["smart:old"], "family/photos");
+        assert!(queue.left().next().is_none());
+    }
 
     #[test]
     fn only_the_reviewed_accounts_can_get_the_folder_after_the_copy() {

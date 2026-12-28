@@ -126,6 +126,7 @@ struct Request {
     agreed: String,
     accept_partial: bool,
     share_only: bool,
+    restored_folders: HashMap<String, String>,
     /// How the pool that a folder comes from protected it.
     kind: String,
     /// How many more folders come back to the same pool.
@@ -2263,8 +2264,16 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
         "restore" => return restore(job, r, dir, sources),
         "try" => return tryout::run(job, r, dir, sources),
         "contents" => return bring::contents(job, r, dir),
-        "bring" if r.item.starts_with("vm:") => return bring_vm::bring(job, r, dir, vms),
-        "bring" => return bring::bring(job, r, dir, vms),
+        "bring" => {
+            if let Some(place) = bring::app_home(job, r, dir, &vms.storage)? {
+                return Ok(place);
+            }
+            return if r.item.starts_with("vm:") {
+                bring_vm::bring(job, r, dir, vms)
+            } else {
+                bring::bring(job, r, dir, vms)
+            };
+        }
         _ => return Err(INVALID),
     }
     if r.action != "update-credentials" {

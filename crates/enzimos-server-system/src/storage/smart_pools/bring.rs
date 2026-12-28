@@ -390,6 +390,24 @@ impl Target {
         })
     }
 
+    pub(crate) fn app_home(&self, bytes: u64) -> Result<Option<String>> {
+        let store = self.store()?;
+        let layout = store.verified_layout(&self.id)?;
+        if let Some(home) = workloads::restore_home(&store, &self.id, &layout, bytes) {
+            return Ok(Some(home));
+        }
+        drop(store);
+        let Some(offer) = self.offer(&layout, Kind::Safe) else {
+            return Ok(None);
+        };
+        if !offer.params["area"].is_null() || offer.free.saturating_sub(SPARE) < bytes {
+            return Ok(None);
+        }
+        let made = self.run("smart-pool-area-create", offer.params)?;
+        let area = made["area"].as_str().ok_or_else(|| invalid(STILL_COMING))?;
+        Ok(Some(workloads::alias(&self.id, area)))
+    }
+
     /// The kinds that this pool can hold now, each with its free space.
     pub(crate) fn kinds(&self) -> Result<BTreeMap<&'static str, u64>> {
         let layout = self.layout()?;

@@ -491,6 +491,7 @@ impl Service {
             "manual":r.manual && plan.policy.hour.is_some(),
             "folder":args["folder"].as_bool().unwrap_or(false),
             "shareOnly":args["shareOnly"] == true,
+            "restoredFolders":args["restoredFolders"].as_object().cloned().unwrap_or_default(),
             "acceptPartial":args["acceptPartial"] == true,
             "uid":arg("uid"),"account":arg("account"),"snapshot":arg("snapshot"),"path":arg("path"),"destination":arg("destination"),"name":arg("name"),"run":arg("run"),"item":arg("item"),"agreed":arg("agreed"),"left":left,
             "kind":arg("kind"),"others":args["others"].as_u64().unwrap_or(0),"people":list("people"),"absent":list("absent"),"previousVersions":args["previousVersions"]}))).await

@@ -83,8 +83,8 @@
   }
 
   const pools = $derived(places.filter((p) => !p.disk));
-  const others = (i: Part) => pools.filter((p) => (p.name !== poolOf(i.place) || (p.smart && !i.smart?.kind)) && (!p.smart || smartName(i.place)) && takes(p, i.id));
-  const movable = (i: Part) => others(i).length > 0 && (!isApp(i.id) || !!i.missing || !pools.some((p) => p.name === poolOf(i.place) && takes(p, i.id)) || !!i.error?.startsWith("Apps need a pool"));
+  const others = (i: Part) => pools.filter((p) => (p.name !== poolOf(i.place) || (p.smart && isFolder(i.id) && !i.smart?.kind)) && (!isFolder(i.id) || !p.smart || smartName(i.place)) && takes(p, i.id));
+  const movable = (i: Part) => others(i).length > 0 && (!isApp(i.id) || !!i.missing || !pools.some((p) => p.name === poolOf(i.place) && takes(p, i.id)) || !!i.error?.startsWith("Apps need ") || !!i.error?.includes("not enough free space"));
   const fits = (i: Part, p: LocalPlace) => i.bytes === null || i.bytes < p.free;
 
   let busy = $state(false);

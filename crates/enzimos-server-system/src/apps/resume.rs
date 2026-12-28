@@ -128,6 +128,10 @@ impl Apps {
         for (app, template) in &installed {
             let Ok(_turn) = turn() else { return Ok(()) };
             let id = app.id.as_str();
+            // The installer starts the container after pulling its image.
+            if super::is_installing(id) {
+                continue;
+            }
             let wants = smart_folders(template, app);
             if wants.is_empty() || self.stopped(id) {
                 app_folders::release(id, &[])?;

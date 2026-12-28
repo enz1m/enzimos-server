@@ -92,7 +92,6 @@
   const of = (pool: string) => coming.filter((i) => poolOf(i.place!) === pool);
   const request = $derived(wanted(chosen, sources, moves, there === "beside", places));
   const offered = $derived(pools.filter((p) => of(pool).some((i) => takes(p, i.id)) && !(p.smart && of(pool).some(invalid)) && !(p.apps && of(pool).some((i) => isFolder(i.id)))));
-  const taken = (p: LocalPlace) => coming.filter((i) => poolOf(i.place!) === pool && takes(p, i.id));
   const stay = $derived(coming.filter((i) => { const p = goesTo(i, places, moves); return p && !takes(p, i.id); }));
   const smart = $derived(request.flatMap((r) => {
     const i = coming.find((c) => c.id === r.id);
@@ -168,7 +167,7 @@
       {#if onopenpools}<div class="again"><Icon name="database" size={20} /><span><b>{t("bring-pool-again", { pool })}</b><small>{t("bring-pool-again-help")}</small></span><Button onclick={() => { open = false; onopenpools(); }}>{t("overview-next-step-pool-action")}</Button></div>{/if}
       {#if pools.some((p) => p.smart) && of(pool).some(invalid)}<p>{t("bring-smart-name")}</p>{/if}
       {#each offered as p (p.path)}
-        <Choice bind:picked={() => moves[pool], (v) => (moves[pool] = v)} name="bring-pool" value={p.name} icon="database" title={t("bring-pool-other", { pool: p.name })} text={[t(room(p, pool) ? "bring-pool-free" : "backup-setup-small", { free: bytes(p.free) }), taken(p).length < of(pool).length ? t("bring-pool-folders") : ""].filter(Boolean).join(" ")} disabled={!room(p, pool)} />
+        <Choice bind:picked={() => moves[pool], (v) => (moves[pool] = v)} name="bring-pool" value={p.name} icon="database" title={t("bring-pool-other", { pool: p.name })} text={t(room(p, pool) ? "bring-pool-free" : "backup-setup-small", { free: bytes(p.free) })} disabled={!room(p, pool)} />
       {/each}
       <Choice bind:picked={() => moves[pool], (v) => (moves[pool] = v)} name="bring-pool" value="" icon="clock" title={t("bring-pool-later")} text={t("bring-pool-later-help")} />
     {:else if now === "there"}
@@ -202,7 +201,7 @@
             {#each apps as app (app.id)}
               <details open={isWide(app)}>
                 <summary>{nameOf(app)}<Icon name="chevron-down" size={16} /></summary>
-                <ul>{#each app.uses! as use, n (n)}<li>{t(...useText(use))}</li>{/each}</ul>
+                <ul>{#each app.uses! as use, n (n)}<li>{t(...useText(use, list))}</li>{/each}</ul>
                 {#if isFull(app)}<p class="fine">{t("bring-use-full")}</p>{/if}
               </details>
             {/each}

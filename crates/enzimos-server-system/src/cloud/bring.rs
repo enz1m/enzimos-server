@@ -475,6 +475,53 @@ fn copy_subvolume(from: &Path, to: &Path, read_only: bool) -> Result<()> {
     made(run("command-failed", "btrfs", &args))
 }
 
+/// Resolve the destination once, before creating anything in it. The queue
+/// saves the actual home in its existing place field, including for cleanup.
+pub(super) fn app_home(
+    job: &Job,
+    r: &Request,
+    dir: &Path,
+    state: &storage::state::StateFiles,
+) -> Result<Option<Value>> {
+    use storage::smart_pools::workloads;
+    if App::of(&r.item).is_none() && !r.item.starts_with("vm:") {
+        return Ok(None);
+    }
+    let (home, _) = r.destination.split_once('/').ok_or(INVALID)?;
+    if state
+        .durable_checked()
+        .map_err(|_| NOT_HERE)?
+        .pools
+        .iter()
+        .any(|p| p.name == home)
+    {
+        return Ok(None);
+    }
+    if workloads::is_alias(home) {
+        if !workloads::admitted().contains_key(home) {
+            workloads::request(Some(home)).map_err(|_| bring_smart::BUSY)?;
+        }
+        return Ok(None);
+    }
+    let Some(pool) = bring_smart::named(home)? else {
+        return Err(NOT_HERE);
+    };
+    if !snapshot_id(&r.snapshot) || !directory(&r.path) {
+        return Err(INVALID);
+    }
+    let bytes = size(job, r, dir)?;
+    let alias = pool
+        .app_home(bytes)
+        .map_err(|e| {
+            tracing::warn!(%e, "opening storage for restored apps");
+            bring_smart::BUSY
+        })?
+        .ok_or(
+            "Apps need room for Safe storage on this pool. Free some space or choose another pool.",
+        )?;
+    Ok(Some(json!({"appHome":alias})))
+}
+
 pub(super) fn pool(state: &storage::state::Durable, name: &str) -> Result<ManagedPool> {
     let pool = state
         .pools
@@ -557,7 +604,42 @@ impl<'a> App<'a> {
                 } else {
                     return Ok(true);
                 }
-                let done = crate::apps::back::bring(apps, id, pool, saved);
+                let done = crate::apps::back::bring(apps, id, pool, saved, |choice| {
+                    let item = if choice.starts_with("smart:") {
+                        choice.clone()
+                    } else {
+                        format!("share:{choice}")
+                    };
+                    let Some(place) = r.restored_folders.get(&item) else {
+                        return Ok(());
+                    };
+                    let (name, folder) = place.split_once('/').ok_or(INVALID)?;
+                    const WRONG: &str = "The shared folder couldn't be matched to this backup. Bring the folder back before starting the app.";
+                    let Some(pool) = bring_smart::named(name)? else {
+                        let path = Path::new(POOL_ROOT).join(place);
+                        let state = apps.storage.durable_checked().map_err(|_| NOT_HERE)?;
+                        let matches = state
+                            .shares
+                            .iter()
+                            .any(|s| s.name == *choice && Path::new(&s.path) == path);
+                        return if matches && came_back(&path, &r.run, &item) {
+                            Ok(())
+                        } else {
+                            Err(WRONG)
+                        };
+                    };
+                    let found = pool
+                        .named(folder)
+                        .map_err(|_| bring_smart::BUSY)?
+                        .ok_or(WRONG)?;
+                    let mark =
+                        marked(Path::new(&found.path), &stage_name(&r.run, &item)).ok_or(WRONG)?;
+                    if mark["was"] != item {
+                        return Err(WRONG);
+                    }
+                    *choice = format!("smart:{}", found.id);
+                    Ok(())
+                });
                 if done.is_err() {
                     data.rewind()?;
                 }
@@ -711,6 +793,9 @@ pub(super) fn forget(r: &Request, vms: &Vms) -> Result<Value> {
             Ok(pool) if id.starts_with("vm:") => bring_vm::forget(pool.kind, home, &r.run, id),
             Ok(pool) => Place::new(&pool, &stage(id)).discard(&stage(id)).is_ok(),
             Err(_) if durable.pools.iter().any(|p| p.name == *home) => false,
+            Err(_) if storage::smart_pools::workloads::is_alias(home) => {
+                storage::smart_pools::workloads::destroyed(home).unwrap_or(false)
+            }
             Err(_) => match bring_smart::named(home) {
                 Ok(Some(pool)) => bring_smart::forget(&pool, &r.run, id),
                 Ok(None) => true,
@@ -771,6 +856,16 @@ fn confine(dir: &Path, stage: &Path, at: &Path) -> Result<()> {
     // A device file would open a disk to whoever may write to the folder.
     rustix::thread::remove_capability_from_bounding_set(rustix::thread::CapabilitySet::MKNOD)
         .map_err(|_| FAILED)
+}
+
+pub(super) fn grow(home: &str, need: u64) -> Result<()> {
+    use storage::smart_pools::workloads;
+    if workloads::is_alias(home)
+        && !workloads::make_room(home, need).map_err(|_| bring_smart::BUSY)?
+    {
+        return Err(NO_ROOM);
+    }
+    Ok(())
 }
 
 pub(super) fn room(job: &Job, space: &fs::StatVfs, need: u64) -> Result<()> {
@@ -839,8 +934,24 @@ pub(super) fn fill_sized(
 ) -> Result<Value> {
     let root = Path::new(&r.path);
     let folder = safe_fs::open_dir(stage).map_err(|_| NOT_MADE)?;
-    let space = fs::fstatvfs(&folder).map_err(|_| NOT_MADE)?;
-    if new {
+    if let Some((home, _)) = r.destination.split_once('/')
+        && App::of(&r.item).is_some()
+        && storage::smart_pools::workloads::is_alias(home)
+    {
+        let mut need = total;
+        if !new {
+            walk(job, r, dir, &mut |rel, node| {
+                if let Some(bytes) = node["size"].as_u64()
+                    && same_size(&folder, rel, Some(bytes))
+                {
+                    need = need.saturating_sub(bytes);
+                }
+            })?;
+        }
+        grow(home, need)?;
+        room(job, &fs::fstatvfs(&folder).map_err(|_| NOT_MADE)?, need)?;
+    } else if new {
+        let space = fs::fstatvfs(&folder).map_err(|_| NOT_MADE)?;
         room(job, &space, total)?;
     }
 

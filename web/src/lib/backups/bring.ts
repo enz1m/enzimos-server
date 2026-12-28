@@ -56,7 +56,7 @@ export const smartName = (place: string, date?: string) => {
   const final = date ? name.slice(0, 21).replace(/-+$/, "") + "-" + date.slice(0, 10) : name;
   return /^[a-z][a-z0-9_-]{0,31}$/.test(final);
 };
-export const takes = (p: LocalPlace, id: string) => !p.disk && (isFolder(id) ? !p.apps : !p.smart);
+export const takes = (p: LocalPlace, id: string) => !p.disk && (!isFolder(id) || !p.apps);
 /** What protects a folder on a Smart Pool. Any other kind becomes Safe there. */
 export const kindOn = (p: LocalPlace, i: { smart?: Smart }) => {
   const kind = i.smart?.kind === "doubleParity" ? "parity" : i.smart?.kind;
@@ -65,7 +65,10 @@ export const kindOn = (p: LocalPlace, i: { smart?: Smart }) => {
 export const kindText = (kind: string) => (kind === "doubleParity" ? "smart-parity-double" : kind === "parity" ? "bring-kind-parity" : `folder-level-${{ single: "unsafe", fastMirror: "superFast" }[kind] ?? kind}`);
 export const isApp = (id: string) => /^(app|custom):/.test(id);
 export const nameOf = (i: { id: string; name: string | null }) => i.name ?? i.id.split(/[:/]/).pop()!;
-export const useText = (u: Use) => [`bring-use-${u.kind}`, { name: u.name ?? "", write: u.write == null ? "unknown" : u.write ? "yes" : "no" }] as const;
+export function useText(u: Use, items: Found[] = []) {
+  const folder = u.kind === "folder" && u.name?.startsWith("smart:") ? items.find((i) => i.id === u.name) : undefined;
+  return [`bring-use-${u.kind}`, { name: folder?.place ?? u.name ?? "", write: u.write == null ? "unknown" : u.write ? "yes" : "no" }] as const;
+}
 const FULL = ["everything", "root", "network", "programs", "device", "server"];
 export const isFull = (i: Found) => i.id.startsWith("custom:") && !!i.uses?.some((u) => FULL.includes(u.kind));
 export const isWide = (i: Found) => !!i.uses?.some((u) => u.write || !["folder", "image", "port", "command", "variables"].includes(u.kind));
@@ -84,7 +87,7 @@ export function wanted(items: Found[], sources: Source[], moves: Record<string, 
     const here = isHere(i, sources);
     const pool = moves[poolOf(i.place!)];
     const to = goesTo(i, places, moves);
-    if ((to?.smart && !smartName(i.place!, here && beside ? i.time : undefined)) || pool === "" || (to && !takes(to, i.id)) || (here && (!beside || isApp(i.id)))) return [];
+    if ((isFolder(i.id) && to?.smart && !smartName(i.place!, here && beside ? i.time : undefined)) || pool === "" || (to && !takes(to, i.id)) || (here && (!beside || isApp(i.id)))) return [];
     const place = pool && [pool, ...i.place!.split("/").slice(1)].join("/");
     const people = isFolder(i.id) && to?.smart ? i.smart?.people : undefined;
     return [{ id: i.id, ...(people?.length && people.every((p) => p.here) ? { people } : {}), ...(place ? { place } : {}), ...(here ? { beside } : {}), ...(i.agreed ? { agreed: i.agreed } : {}) }];

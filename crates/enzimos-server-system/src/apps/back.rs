@@ -6,7 +6,7 @@ const GONE: &str = "This app isn't in the Store any more. Its data is back.";
 const NO_STORE: &str = "The Store can't be reached. The app's data is back.";
 const NEEDS_NEWER: &str = "This app needs a newer enzimOS Server. The app's data is back. Update the server, then try again.";
 const STORE_BEHIND: &str = "The Store's list on this server is older than the backup. The app's data is back. Connect the server to the internet, then try again.";
-const NO_FOLDER: &str = "A shared folder this app uses isn't there. The app's data is back. Bring the folder back first.";
+pub(crate) const NO_FOLDER: &str = "A shared folder this app uses isn't there. The app's data is back. Bring the folder back first.";
 const NOT_STARTED: &str = "The app didn't start with its earlier data, so it was removed. The data stays as it was saved.";
 const NOT_AGAIN: &str = "The app didn't start. It is still there, with everything it saved. To start over with its data from the backup, remove the app but keep its data, then try again.";
 const NO_VPN: &str = "The VPN app it goes through isn't there. The app's data is back. Bring the VPN app back first.";
@@ -140,6 +140,7 @@ pub(crate) fn bring(
     id: &str,
     pool: &str,
     saved: &Value,
+    resolve: impl Fn(&mut String) -> std::result::Result<(), &'static str>,
 ) -> std::result::Result<(), &'static str> {
     let _installing = InstallGuard::new(id);
     offered(apps, id)?;
@@ -152,12 +153,27 @@ pub(crate) fn bring(
     {
         return Err(NO_VPN);
     }
+    for choice in app.shares.values_mut() {
+        resolve(choice)?;
+    }
+    for mount in &mut app.advanced.extra_mounts {
+        if mount.source_kind == MountSourceKind::Share {
+            resolve(&mut mount.source)?;
+            if app_folders::chosen(&mount.source).is_some() {
+                return Err(
+                    "An extra folder this app uses is now on a Smart Pool. Choose an ordinary pool for that folder.",
+                );
+            }
+        }
+    }
     app.pool = pool.into();
     reinstall(apps, &app).map(drop).map_err(|e| {
         tracing::error!(%id, %e, "setting an app up again");
         match e.0 {
             "app-unhealthy" => NOT_STARTED,
-            "not-found" => NO_FOLDER,
+            "not-found" | app_folders::CLOSED => NO_FOLDER,
+            app_folders::NOBODY => "The app needs to save files in a shared folder. Let someone edit that folder and try again.",
+            app_folders::FULL => "The shared folder is almost full. Free up some space and try again.",
             "app-needs-newer-server" => NEEDS_NEWER,
             "app-catalogue-older" => STORE_BEHIND,
             "catalogue-unavailable" => NO_STORE,
