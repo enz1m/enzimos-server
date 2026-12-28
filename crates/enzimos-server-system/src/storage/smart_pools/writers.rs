@@ -1756,6 +1756,11 @@ impl Store {
             None => {
                 self.journal.still()?;
                 let (revision, layout) = self.ready(pool)?;
+                // A check on another home can keep verify_returned from
+                // closing this epoch. Let it try again without a backoff.
+                if layout.writer_epoch_for(area).is_some() {
+                    return Ok(());
+                }
                 require(
                     home_eligible(self, pool, &layout, area),
                     "home not eligible for editing",
