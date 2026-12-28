@@ -45,12 +45,13 @@ export function stateText({ state, plan }: CustomApp) {
   return service && Object.keys(plan.stack.services).length > 1 ? service + ": " + text : text;
 }
 
-export function pages(stack: Stack) {
+export function pages(stack: Stack, server = "") {
+  const hostName = server && /^(localhost|127\..*|\[::1\])$/i.test(location.hostname) ? `${server}.local` : location.hostname;
   return Object.entries(stack.services).flatMap(([service, s]) =>
     s.ports
       .filter((p) => p.protocol === "tcp" && !p.hostIp.startsWith("127.") && p.hostIp !== "::1")
       .map((p) => {
-        const host = ["", "0.0.0.0", "::"].includes(p.hostIp) ? location.hostname : p.hostIp;
+        const host = ["", "0.0.0.0", "::"].includes(p.hostIp) ? hostName : p.hostIp;
         const scheme = [443, 8443, 9443].includes(p.target) ? "https" : "http";
         return { service, url: `${scheme}://${host}:${p.published}/` };
       }),

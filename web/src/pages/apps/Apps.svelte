@@ -41,6 +41,7 @@
 
   let {
     mode = "installed",
+    server,
     resetTick = 0,
     apps,
     storage,
@@ -56,6 +57,7 @@
     onnavigate,
   }: {
     mode?: "installed" | "store";
+    server: string;
     resetTick?: number;
     apps: AppsOverview;
     storage: StorageOverview;
@@ -276,7 +278,7 @@
   const selected = $derived(apps.installed.find((a) => a.id === selectedId) ?? null);
   const selectedInstalledId = $derived(selected?.id);
   const customApp = $derived(inventory?.apps.find((a) => a.id === selectedId) ?? null);
-  const customPages = $derived(customApp?.state.code === "running" ? pages(customApp.plan.stack) : []);
+  const customPages = $derived(customApp?.state.code === "running" ? pages(customApp.plan.stack, server) : []);
 
   function selectApp(id: string) {
     subview = "list";
@@ -872,6 +874,7 @@
   {#if customApp}
     {@const app = customApp}
     <CustomDetail
+      {server}
       {app}
       {homes}
       {part}

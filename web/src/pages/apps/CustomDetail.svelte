@@ -5,8 +5,9 @@
   import { Badge, Button, Icon } from "../../lib/ui";
   import { blockedOwner, blockedWrites, mainImage, pages, publisher, stateText, stateTone, type CustomApp } from "./custom";
 
-  let { app, homes, part, onreview, onreplace, onlogs }: {
+  let { app, server, homes, part, onreview, onreplace, onlogs }: {
     app: CustomApp;
+    server: string;
     homes: Home[];
     part: "problem" | "facts" | "settings";
     onreview: (change?: { prior?: boolean; writable?: string[] }) => void;
@@ -48,7 +49,7 @@
   <div class="inspector-section">
     <h3>{t("custom-app-facts")}</h3>
     <div class="kv-card">
-      {#each pages(stack) as page (page.url)}
+      {#each pages(stack, server) as page (page.url)}
         <div class="kv-row">
           <span class="kv-key">{t("custom-app-page")}</span>
           <span class="kv-val">

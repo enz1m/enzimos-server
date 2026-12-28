@@ -235,7 +235,7 @@
     {#await pages.apps()}
       <p class="loading" role="status">{t("loading")}</p>
     {:then { default: Apps }}
-      <Apps mode={page === "app-store" ? "store" : "installed"} resetTick={appsReset} {apps} {storage} onchanged={(fresh) => { refresh(); refreshApps(fresh); }} loadDetails={loadAppDetails} loadLogs={loadAppLogs} loadHistory={loadAppHistory} {loadRestore} {showRestoreFailure} show={showApp} installId={installApp} manageId={manageApp} {onnavigate} />
+      <Apps {server} mode={page === "app-store" ? "store" : "installed"} resetTick={appsReset} {apps} {storage} onchanged={(fresh) => { refresh(); refreshApps(fresh); }} loadDetails={loadAppDetails} loadLogs={loadAppLogs} loadHistory={loadAppHistory} {loadRestore} {showRestoreFailure} show={showApp} installId={installApp} manageId={manageApp} {onnavigate} />
     {:catch}
       <LoadError />
     {/await}
