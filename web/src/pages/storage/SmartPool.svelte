@@ -769,7 +769,7 @@
       show("rescue");
       return;
     }
-    const draft = { kind, pool, folder, area: level?.id };
+    const draft = { kind, pool, folder: kind === "adjudicate" ? undefined : folder, area: level?.id };
     open = false;
     await tick();
     change(draft);
