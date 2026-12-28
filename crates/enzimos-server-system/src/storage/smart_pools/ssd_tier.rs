@@ -3748,7 +3748,7 @@ fn stopped_sides_path(pool: &str) -> String {
     format!("pools/{pool}/stopped-sides")
 }
 
-type StoppedSides = BTreeMap<String, BTreeSet<String>>;
+pub(super) type StoppedSides = BTreeMap<String, BTreeSet<String>>;
 
 /// Sides that failed a moment ago, and since when.
 static FAILED_SIDES: std::sync::Mutex<FailedSides> = std::sync::Mutex::new(BTreeMap::new());

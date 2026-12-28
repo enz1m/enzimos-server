@@ -133,17 +133,32 @@ fn others_whole(j: &Journal, pool: &str, layout: &Layout, a: &Area, disk: &str) 
         && others.all(|leg| member(layout, leg).is_some_and(absence::attached)))
 }
 
-/// The only disk that lost writes, if a home is closed because of that and
-/// every other copy of the mirrors on it is complete.
+/// The disks that md dropped from Fast mirrors. A side of several disks doesn't
+/// tell which of them failed.
+pub(super) fn stopped_disks(layout: &Layout, stopped: &ssd_tier::StoppedSides) -> BTreeSet<String> {
+    let mirrors = layout.fast_mirrors.iter();
+    let mirrors = mirrors.filter(|fm| !layout.home_given_up(&fm.fs_uuid));
+    let sides = mirrors.filter_map(|fm| {
+        let disks = stopped.get(&fm.home_id)?;
+        let side = [&fm.ssd_side, &fm.hdd_side].contains(&disks);
+        (side && disks.len() == 1).then_some(disks)
+    });
+    sides.flatten().cloned().collect()
+}
+
+/// The only disk that lost writes, if a home takes no saves because of that and
+/// every other copy of the homes on it is complete.
 fn find(j: &Journal, pool: &str) -> Result<Option<(Layout, Member)>> {
     let reported = damage::reported(j, pool)?;
-    if reported.is_empty() || !absence::incident(j, pool)?.is_empty() {
+    let stopped = ssd_tier::stopped_sides(pool, j)?;
+    if reported.is_empty() && stopped.is_empty() || !absence::incident(j, pool)?.is_empty() {
         return Ok(None);
     }
     let Some(layout) = absence::known_layout(j, pool)? else {
         return Ok(None);
     };
-    let mut found = BTreeSet::new();
+    let mut found = stopped_disks(&layout, &stopped);
+    let dropped = found.clone();
     for a in live_mirrors(&layout) {
         let lost = recent::lost_writes(&a.fs_uuid).unwrap_or_default();
         let disks = a.devices.iter().filter(|(_, d)| lost.contains(&d.devid));
@@ -152,7 +167,8 @@ fn find(j: &Journal, pool: &str) -> Result<Option<(Layout, Member)>> {
     let (Some(disk), true) = (found.pop_first(), found.is_empty()) else {
         return Ok(None);
     };
-    let closed = mirrors(&layout, &disk).any(|a| reported.contains_key(&a.fs_uuid));
+    let closed = dropped.contains(&disk)
+        || mirrors(&layout, &disk).any(|a| reported.contains_key(&a.fs_uuid));
     let Some(m) = member(&layout, &disk).filter(|m| closed && absence::attached(m)) else {
         return Ok(None);
     };
@@ -185,6 +201,8 @@ pub(super) fn offer(s: &Store, state: &StateFiles, pool: &str) -> Result<Option<
         return Ok(None);
     }
     let (vms, apps) = workloads::on_disk(state, pool, &layout, disk);
+    let mut mirrors = layout.fast_mirrors.iter();
+    let in_mirror = mirrors.any(|fm| fm.ssd_side.contains(disk) || fm.hdd_side.contains(disk));
     Ok(Some(json!({
         "member": disk,
         "name": format!("{} ({})", m.disk.model.trim(), m.disk.serial),
@@ -194,6 +212,7 @@ pub(super) fn offer(s: &Store, state: &StateFiles, pool: &str) -> Result<Option<
             .map(|(name, deleted)| json!({"name": name, "deleted": deleted}))
             .collect::<Vec<_>>(),
         "cache": caches_saves(pool, &layout, disk),
+        "mirror": in_mirror,
         "vms": vms,
         "apps": apps,
     })))

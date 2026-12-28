@@ -292,6 +292,14 @@ mod tests {
         let plain = encode(&l.fast_mirrors[0]).unwrap();
         assert!(!String::from_utf8(plain).unwrap().contains("saves"));
 
+        let stopped = |disk: &str| {
+            let disks = BTreeSet::from([disk.to_owned()]);
+            super::super::failing::stopped_disks(&l, &[(id.clone(), disks)].into())
+        };
+        let ssd = &members[0].records_guid;
+        assert_eq!(stopped(ssd), BTreeSet::from([ssd.clone()]));
+        assert!(stopped("an earlier disk").is_empty());
+
         l.retired.push(members[0].clone());
         assert_eq!(l.side_left(&l.fast_mirrors[0]), Some("hdd"));
         assert!(l.home_closed(&home) && l.home_waits(&home));

@@ -4236,6 +4236,7 @@ smart-disk-lost-saves = Tidak menyimpan semuanya
 smart-leave = Lanjutkan tanpa disk ini
 smart-leave-confirm = Lanjutkan tanpa { $disk }?
 smart-leave-effect = Berkas bisa disimpan lagi di foldernya. Disk lain yang memiliki berkas ini tidak melaporkan kesalahan.
+smart-leave-effect-mirror = Setelah itu, Anda bisa memilih “Simpan di satu disk” untuk Fast mirror agar bisa menyimpan di sana lagi.
 smart-leave-risk = Folder ini memiliki satu salinan lebih sedikit sampai Anda menambahkan disk lain. Disk yang sama bisa digunakan lagi nanti, tetapi semua isinya dihapus dulu.
 smart-leave-stops = Ini terputus sebentar, seperti saat listrik padam, lalu berjalan lagi: { $names }
 smart-check-unchecked = Satu perubahan tidak tersimpan di salah satu disk

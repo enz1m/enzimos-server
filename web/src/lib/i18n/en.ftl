@@ -4453,6 +4453,7 @@ smart-disk-lost-saves = Didn’t save everything
 smart-leave = Continue without this disk
 smart-leave-confirm = Continue without { $disk }?
 smart-leave-effect = People can save in its folders again. The other disks with these files reported no errors.
+smart-leave-effect-mirror = You can then choose “Save on one disk” for the Fast mirror to save there again.
 smart-leave-risk = These folders have one copy less until you add another disk. You can use the same disk again later, but everything on it is erased first.
 smart-leave-stops = These are cut off for a moment, as if the power failed, and then start again: { $names }
 smart-check-unchecked = One disk didn’t save a change

@@ -477,7 +477,7 @@ export type Pool = {
   };
   /** A connected disk that lost saves. The pool can go on without it unless
    *  folders need it. Going on without it cuts off these VMs and apps. */
-  leaveDisk?: { member: string; name: string; seq: string | null; needed: { name: string; deleted: boolean }[]; cache: boolean; vms: string[]; apps: string[] };
+  leaveDisk?: { member: string; name: string; seq: string | null; needed: { name: string; deleted: boolean }[]; cache: boolean; mirror: boolean; vms: string[]; apps: string[] };
   /** The disk that the pool is just going on without. */
   leaving?: { member: string; name: string };
   /** Folders with files that the last check could not read. */

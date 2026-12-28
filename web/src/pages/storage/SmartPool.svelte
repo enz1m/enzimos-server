@@ -2314,9 +2314,9 @@
   <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => { newerMirror = fm; newerOpen = true; }}>{t("smart-newer-release")}</Button>
 {/snippet}
 {#if pool.leaveDisk}
-  {@const { name, vms, apps } = pool.leaveDisk}
+  {@const { name, mirror, vms, apps } = pool.leaveDisk}
   <Dialog bind:open={leaveOpen} title={t("smart-leave-confirm", { disk: name })}>
-    <p>{t("smart-leave-effect")}</p>
+    <p>{t(mirror ? "smart-leave-effect-mirror" : "smart-leave-effect")}</p>
     <p>{t("smart-leave-risk")}</p>
     {#if vms.length + apps.length}<p>{t("smart-leave-stops", { names: [...vms, ...apps].join(", ") })}</p>{/if}
     {#snippet actions()}

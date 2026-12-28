@@ -4233,6 +4233,7 @@ smart-disk-lost-saves = 未能保存全部内容
 smart-leave = 不使用此磁盘继续
 smart-leave-confirm = 不使用 { $disk } 继续？
 smart-leave-effect = 可以再次向其文件夹保存文件。存有这些文件的其他磁盘没有报告错误。
+smart-leave-effect-mirror = 之后可以为 Fast mirror 选择“保存到一块磁盘”，以便再次向其保存文件。
 smart-leave-risk = 在您添加另一块磁盘之前，这些文件夹会少一份副本。以后可以再次使用同一块磁盘，但会先清除其中的所有内容。
 smart-leave-stops = 以下项目会像断电一样短暂中断，然后重新启动：{ $names }
 smart-check-unchecked = 有一项更改未保存到其中一块磁盘

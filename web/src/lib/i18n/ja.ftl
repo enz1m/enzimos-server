@@ -4236,6 +4236,7 @@ smart-disk-lost-saves = 保存できなかったデータがあります
 smart-leave = このディスクなしで続ける
 smart-leave-confirm = { $disk } なしで続けますか？
 smart-leave-effect = フォルダーに再び保存できるようになります。これらのファイルを持つ他のディスクはエラーを報告していません。
+smart-leave-effect-mirror = その後、Fast mirror で「1 台のディスクに保存」を選ぶと、再び保存できます。
 smart-leave-risk = 別のディスクを追加するまで、これらのフォルダーのコピーは 1 つ少なくなります。同じディスクは後で再び使えますが、先に中身がすべて消去されます。
 smart-leave-stops = 次のものは停電のときのように一時的に切断され、その後再び起動します: { $names }
 smart-check-unchecked = 1台のディスクに変更が保存されませんでした
