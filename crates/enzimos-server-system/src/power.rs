@@ -119,7 +119,7 @@ impl Query for LogsQuery {
             .to_string();
         let mut command = Command::new("journalctl");
         command
-            .args(["--no-pager", "-o", "short-iso", "-n", &lines])
+            .args(["--no-pager", "--reverse", "-o", "short-iso", "-n", &lines])
             .args(args);
         // `boot`, `hour`, `day` or `week`; the whole journal otherwise.
         match params["since"].as_str().unwrap_or("") {
