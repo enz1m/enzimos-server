@@ -144,9 +144,8 @@ fn subvolume(path: &str, field: &str) -> Result<Option<String>> {
         .find_map(|line| line.trim().strip_prefix(field))
         .map(|value| value.trim().to_owned()))
 }
-fn quota(plan: &Plan, kind: PoolKind, create: bool) -> Result<()> {
-    let data = &plan.storage;
-    let bytes = (u64::from(plan.stack.data_gib) << 30).to_string();
+fn quota(data: &Storage, kind: PoolKind, bytes: u64, create: bool) -> Result<()> {
+    let bytes = bytes.to_string();
     let limit = match kind {
         PoolKind::Zfs => {
             if create {
@@ -180,6 +179,58 @@ fn quota(plan: &Plan, kind: PoolKind, create: bool) -> Result<()> {
         return Err("The app data quota has not been enforced".into());
     }
     Ok(())
+}
+
+fn restore_quota(data: &Storage, kind: PoolKind, limit: u64) -> Result<()> {
+    // Deleting the staging tree can leave its blocks charged until the next transaction.
+    match kind {
+        PoolKind::Zfs => command("zpool", &["sync", data.dataset.split('/').next().unwrap()])?,
+        PoolKind::Btrfs => command("btrfs", &["filesystem", "sync", &data.root])?,
+        _ => return Err("Unsupported quota".into()),
+    };
+    quota(data, kind, limit, true)
+}
+
+pub(in crate::apps) struct RestoreSpace {
+    data: Storage,
+    kind: PoolKind,
+    original: u64,
+    normal: u64,
+    pub(in crate::apps) temporary: u64,
+}
+
+impl RestoreSpace {
+    pub(super) fn new(plan: &Plan, original_gib: u32) -> Result<Self> {
+        let home = &plan.stack.pool;
+        let normal = u64::from(plan.stack.data_gib) << 30;
+        let used = size(home, &plan.storage)?.1;
+        Ok(Self {
+            data: plan.storage.clone(),
+            kind: pool(&StateFiles::system(), home)?.0,
+            original: u64::from(original_gib) << 30,
+            normal,
+            temporary: used.checked_add(normal).ok_or("App size overflow")?,
+        })
+    }
+
+    pub(in crate::apps) fn expand(&self) -> Result<()> {
+        quota(&self.data, self.kind, self.temporary, true)
+    }
+
+    pub(in crate::apps) fn finish(&self, success: bool) -> Result<()> {
+        let limit = if success { self.normal } else { self.original };
+        restore_quota(&self.data, self.kind, limit)
+    }
+}
+
+impl Held<'_> {
+    pub(super) fn reset_limit(&self, gib: u32) -> Result<()> {
+        restore_quota(
+            self.data,
+            pool(&StateFiles::system(), self.pool)?.0,
+            u64::from(gib) << 30,
+        )
+    }
 }
 
 pub(super) fn setup(plan: &Plan, existing: Option<&str>) -> Result<String> {
@@ -335,11 +386,17 @@ pub(super) fn prepare(
     {
         return Err("App data changed before initialization".into());
     }
-    quota(plan, kind, true)?;
+    quota(
+        &plan.storage,
+        kind,
+        u64::from(plan.stack.data_gib) << 30,
+        true,
+    )?;
     prepare_folders(Path::new(&data.root), plan, current_mounts)
 }
 
 fn check_no_nested_mounts(root: &Path, dataset: &str, mountinfo: &str) -> Result<()> {
+    let snapshots = root.join(".zfs/snapshot");
     for line in mountinfo.lines() {
         let mut fields = line.split_whitespace();
         let mroot = fields.nth(3).ok_or("Mount table unavailable")?;
@@ -349,6 +406,12 @@ fn check_no_nested_mounts(root: &Path, dataset: &str, mountinfo: &str) -> Result
             .replace("\\040", " ")
             .replace("\\134", "\\");
         let p = Path::new(&point);
+        if mroot == "/" && let Ok(snapshot) = p.strip_prefix(&snapshots)
+            && snapshot.components().count() == 1
+            && line.contains(&format!(" - zfs {dataset}@{} ", snapshot.display()))
+        {
+            continue;
+        }
         if p.starts_with(root)
             && (p != root || mroot != "/" || !line.contains(&format!(" - zfs {dataset} ")))
         {
@@ -387,11 +450,18 @@ pub(super) fn verify(plan: &Plan, id: &str) -> Result<Vec<File>> {
         std::fs::read_to_string("/proc/self/mountinfo").map_err(|_| "Mount table unavailable")?;
     check_no_nested_mounts(root_path, &data.dataset, &mountinfo)?;
     pins.push(root_file);
+    let kind = pool(&StateFiles::system(), &plan.stack.pool)?.0;
     quota(
-        plan,
-        pool(&StateFiles::system(), &plan.stack.pool)?.0,
+        &plan.storage,
+        kind,
+        plan.restore_limit
+            .unwrap_or(u64::from(plan.stack.data_gib) << 30),
         false,
-    )?;
+    )
+    .or_else(|error| {
+        let temporary = super::super::backup::cleaning_limit(&plan.id, root_path).ok_or(error)?;
+        quota(&plan.storage, kind, temporary, false)
+    })?;
     for (key, s) in &plan.stack.services {
         for (m, path) in s.mounts.iter().zip(&data.paths[key]) {
             if m.kind == Kind::Data {
@@ -806,6 +876,10 @@ mod tests {
         let root = Path::new("/srv/pools/vault/app-custom-1");
         let zfs_ok = "101 20 0:50 / /srv/pools/vault/app-custom-1 rw - zfs vault/app-custom-1 rw\n";
         assert!(check_no_nested_mounts(root, "vault/app-custom-1", zfs_ok).is_ok());
+        let snapshot = "102 101 0:52 / /srv/pools/vault/app-custom-1/.zfs/snapshot/before rw - zfs vault/app-custom-1@before ro";
+        assert!(check_no_nested_mounts(root, "vault/app-custom-1", snapshot).is_ok());
+        let foreign = snapshot.replace("app-custom-1@", "other@");
+        assert!(check_no_nested_mounts(root, "vault/app-custom-1", &foreign).is_err());
 
         let btrfs_root = Path::new("/srv/pools/fast/app-custom-1");
         let btrfs_ok = "102 20 0:51 / /srv/pools/fast rw - btrfs /dev/sda1 rw\n";
@@ -856,6 +930,7 @@ mod tests {
         };
         let make_plan = |stack: Stack, uid: u32, svc: &str, confirmed: BTreeSet<String>| -> Plan {
             Plan {
+                restore_limit: None,
                 policy: 1,
                 id: "c123".into(),
                 previous: String::new(),

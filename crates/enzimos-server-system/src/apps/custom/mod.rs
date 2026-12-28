@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+pub(super) use storage::RestoreSpace;
 
 type Result<T> = std::result::Result<T, String>;
 type Work = MutexGuard<'static, ()>;
@@ -51,6 +52,8 @@ pub(crate) fn network_guard() -> std::result::Result<MutexGuard<'static, ()>, Re
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Plan {
+    #[serde(skip)]
+    restore_limit: Option<u64>,
     policy: u16,
     id: String,
     previous: String,
@@ -432,6 +435,7 @@ fn propose(
         .values()
         .any(|s| s.root_user && !s.privileged);
     let plan = Plan {
+        restore_limit: None,
         policy: 1,
         id,
         previous: req.revision,
@@ -1156,7 +1160,12 @@ pub(super) fn with_backup<T>(
     pool: &str,
     fenced: &std::sync::atomic::AtomicBool,
     half_moved: &std::cell::Cell<bool>,
-    work: impl FnOnce(Value, &Path, &mut dyn FnMut(&mut bool) -> Result<()>) -> Result<T>,
+    work: impl FnOnce(
+        Value,
+        &Path,
+        Option<RestoreSpace>,
+        &mut dyn FnMut(&mut bool) -> Result<()>,
+    ) -> Result<T>,
 ) -> Result<T> {
     let _work = WORK.try_lock().map_err(|_| "App change in progress")?;
     let db = State::read()?;
@@ -1209,8 +1218,15 @@ pub(super) fn with_backup<T>(
         }
         // Keep the admitted container IDs across capture. During restore the
         // caller still owns both volume trees while activation is attempted.
-        work(config, Path::new(&root), &mut |can_rollback| {
-            if let Err(error) = resume(&mut r) {
+        let space = restore
+            .map(|_| RestoreSpace::new(&r.plan, r.plan.stack.data_gib))
+            .transpose()?;
+        let limit = space.as_ref().map(|s| s.temporary);
+        work(config, Path::new(&root), space, &mut |can_rollback| {
+            r.plan.restore_limit = limit;
+            let started = resume(&mut r);
+            r.plan.restore_limit = None;
+            if let Err(error) = started {
                 if let Err(stop) = runtime::pause(&r) {
                     blocked = true;
                     *can_rollback = false;
@@ -1224,6 +1240,14 @@ pub(super) fn with_backup<T>(
             Ok(())
         })
     })();
+    if let Err(error) = &outcome
+        && activated
+        && r.desired
+        && half_moved.get()
+        && let Err(stop) = runtime::pause(&r).or_else(|_| runtime::stop(&r))
+    {
+        return Err(format!("{error}. Cannot stop restored services: {stop}"));
+    }
     if !activated
         && !blocked
         && !half_moved.get()
@@ -1275,6 +1299,7 @@ pub(super) fn settle(
         runtime::persist(&lock()?, &r)?;
     }
     work()?;
+    storage::Held::of(&r).reset_limit(r.plan.stack.data_gib)?;
     storage::verify(&r.plan, &r.storage_id)?;
     Ok(true)
 }

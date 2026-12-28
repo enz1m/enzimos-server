@@ -27,11 +27,15 @@ pub(super) struct Mark {
     pub(super) fresh: bool,
     /// The restore succeeded. Only the earlier data is left to delete.
     done: bool,
+    #[serde(default)]
+    temporary: Option<u64>,
     #[serde(skip)]
     file: PathBuf,
     /// The earlier data is still in the restore folder.
     #[serde(skip)]
     pub(super) stuck: bool,
+    #[serde(skip)]
+    pub(super) space: Option<custom::RestoreSpace>,
 }
 
 fn file(state: &Path, item: &str) -> PathBuf {
@@ -56,6 +60,7 @@ impl Mark {
 
     pub(super) fn start(&mut self, root: &Path, stage: &Path) -> Result<()> {
         self.root = root.into();
+        self.temporary = self.space.as_ref().map(|space| space.temporary);
         self.stage = stage.file_name().ok_or("No restore folder")?.into();
         self.names.clear();
         self.returning = false;
@@ -78,6 +83,8 @@ impl Mark {
     }
 
     pub(super) fn clear(&self) -> Result<()> {
+        // The atomic writer can leave an empty temporary file on a full disk.
+        let _ = fs::remove_file(self.file.with_extension("tmp"));
         match fs::remove_file(&self.file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
@@ -92,12 +99,10 @@ impl Mark {
         Ok(rustix::fs::syncfs(&File::open(&self.root)?)?)
     }
 
-    fn drop_stage(&self) {
-        let stage = self.root.join(&self.stage);
-        if exists(&stage)
-            && let Err(e) = fs::remove_dir_all(&stage)
-        {
-            tracing::warn!(item = self.item, %e, "a restore folder is left over");
+    fn drop_stage(&self) -> Result<()> {
+        match fs::remove_dir_all(self.root.join(&self.stage)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => self.sync(),
         }
     }
 
@@ -105,25 +110,27 @@ impl Mark {
     pub(super) fn finish(&mut self) -> Result<()> {
         // On failure the mark decides later which data stays, so data and
         // definition can't end up from different sides.
-        let result = self.release();
-        self.stuck = result.is_err();
-        result
+        self.stuck = true;
+        if let Err(error) = self.commit() {
+            self.done = false;
+            return Err(format!("Restore unfinished. Free space on the server’s system disk so it can recover. {error}").into());
+        }
+        self.drop_stage()?;
+        self.stuck = false;
+        Ok(())
     }
 
-    fn release(&mut self) -> Result<()> {
+    pub(super) fn needs_rollback(&self) -> bool {
+        self.stuck && !self.done
+    }
+
+    fn commit(&mut self) -> Result<()> {
         self.sync()?;
         if let Some(state) = self.file.ancestors().nth(2) {
             rustix::fs::syncfs(&File::open(state)?)?;
         }
         self.done = true;
-        if let Err(e) = self.save() {
-            // Without the record, a crash while deleting could bring back
-            // half of the earlier data. Leave it.
-            tracing::warn!(item = self.item, %e, "the earlier data stays in its restore folder");
-            return self.clear();
-        }
-        self.drop_stage();
-        Ok(())
+        self.save()
     }
 
     /// Puts the earlier data back, from wherever the restore stopped. It can
@@ -133,9 +140,8 @@ impl Mark {
         let stage = self.root.join(&self.stage);
         let (new, prior) = (stage.join("new"), stage.join("prior"));
         // The folder with the earlier data goes last.
-        if !exists(&prior) {
-            self.drop_stage();
-            return Ok(());
+        if !prior.try_exists()? {
+            return self.drop_stage();
         }
         let meta = stage.symlink_metadata()?;
         if !meta.is_dir()
@@ -175,8 +181,7 @@ impl Mark {
         }
         self.sync()?;
         fs::remove_dir(&prior)?;
-        self.drop_stage();
-        Ok(())
+        self.drop_stage()
     }
 }
 
@@ -196,7 +201,15 @@ pub(crate) fn unsettled(state: &Path, item: &str) -> bool {
     let Ok(raw) = fs::read(file(state, item)) else {
         return exists(&file(state, item));
     };
-    !serde_json::from_slice::<Mark>(&raw).is_ok_and(|m| at_work(&m.job))
+    !serde_json::from_slice::<Mark>(&raw).is_ok_and(|m| m.done || at_work(&m.job))
+}
+
+/// A committed restore may still be waiting for the filesystem to free blocks.
+pub(crate) fn cleaning_limit(id: &str, root: &Path) -> Option<u64> {
+    let apps = Apps::system(crate::storage::state::StateFiles::system());
+    let raw = fs::read(file(&apps.state, &format!("custom:{id}"))).ok()?;
+    let mark: Mark = serde_json::from_slice(&raw).ok()?;
+    mark.temporary.filter(|_| mark.done && mark.root == root)
 }
 
 pub(crate) fn refuse_pending(state: &Path, item: &str) -> std::result::Result<(), String> {
@@ -237,8 +250,7 @@ pub(crate) fn settle(apps: &Apps, item: &str) -> Result<()> {
     let back = match kind {
         "custom" => custom::settle(id, &mark.root.clone(), mark.done, || {
             if mark.done {
-                mark.drop_stage();
-                return Ok(());
+                return mark.drop_stage().map_err(|e| e.to_string());
             }
             mark.put_back().map_err(|e| e.to_string())
         })?,
@@ -283,7 +295,7 @@ fn settle_app(apps: &Apps, id: &str, mark: &mut Mark) -> Result<bool> {
     }
     boundary::directory(&mark.root).map_err(reason)?;
     if mark.done {
-        mark.drop_stage();
+        mark.drop_stage()?;
         if previous.exists() {
             fs::remove_dir_all(previous)?;
         }

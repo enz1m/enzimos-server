@@ -13,7 +13,9 @@ use data_encoding::HEXLOWER;
 use enzimos_server_protocol::PoolKind;
 use enzimos_server_vms::schedule::last_daily;
 pub use interrupted::settle_all;
-pub(crate) use interrupted::{before_removal, refuse, refuse_pending, settle, unsettled};
+pub(crate) use interrupted::{
+    before_removal, cleaning_limit, refuse, refuse_pending, settle, unsettled,
+};
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -690,7 +692,7 @@ fn launch(apps: Apps, request: Request, at: i64, policy: Option<Schedule>) -> Re
             let last = s.last.entry(job.item.clone()).or_insert(json!({}));
             record_run(last, at, &request.action, &status, policy.is_some());
         });
-        job.phase(if saved.is_ok() {
+        job.phase(if saved.is_ok() || status != "complete" {
             &status
         } else {
             "Cannot save job status"

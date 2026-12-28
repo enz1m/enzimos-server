@@ -462,7 +462,7 @@ pub(super) fn capture(
             &job.workload_pool,
             &job.fenced,
             &Cell::new(false),
-            |config, path, _| write(config, path).map_err(|e| e.to_string()),
+            |config, path, _, _| write(config, path).map_err(|e| e.to_string()),
         )
         .map_err(Into::into),
         "app" => {
@@ -562,6 +562,9 @@ fn replace(
     let _stage = stage.keep();
     let mut can_rollback = true;
     let result = (|| {
+        if let Some(space) = &mark.space {
+            space.expand()?;
+        }
         unpack(&data, reader, job)?;
         remap(&data, users, job)?;
         let list = |dir: &Path| -> Result<Vec<_>> {
@@ -612,6 +615,15 @@ pub(super) fn restore(
 ) -> Result<()> {
     let (kind, id) = job.item.split_once(':').ok_or("Invalid workload")?;
     job.phase("restoring");
+    if !storage::valid_name(pool) {
+        return Err("Choose an app pool".into());
+    }
+    let free = rustix::fs::statvfs(format!("{}/{pool}", storage::POOL_ROOT))?;
+    if free.f_bavail.saturating_mul(free.f_frsize)
+        < reader.point.bytes.ok_or("Backup size unavailable")?
+    {
+        return Err("Not enough free space on the pool to restore this app".into());
+    }
     if kind == "custom" {
         let config = reader.point.config.clone();
         let target = if custom_id.is_empty() { id } else { custom_id };
@@ -623,7 +635,7 @@ pub(super) fn restore(
             pool,
             &job.fenced,
             &half,
-            |local, path, activate| {
+            |local, path, space, activate| {
                 let mut users = Vec::new();
                 for (name, uid) in local["users"]
                     .as_object()
@@ -644,10 +656,21 @@ pub(super) fn restore(
                         });
                     }
                 }
+                mark.space = space;
                 let result = replace(path, reader, job, &users, &mut mark, |safe| {
                     Ok(activate(safe)?)
                 });
-                half.set(mark.stuck);
+                if !mark.stuck && let Some(space) = &mark.space
+                    && let Err(error) = space.finish(result.is_ok())
+                {
+                    mark.stuck = true;
+                    if result.is_err() {
+                        half.set(true);
+                        return Err(error);
+                    }
+                    tracing::warn!(%error, "will retry lowering the app limit");
+                }
+                half.set(mark.needs_rollback());
                 result.map_err(|e| e.to_string())
             },
         );
@@ -656,7 +679,7 @@ pub(super) fn restore(
         }
         return result.map_err(Into::into);
     }
-    if kind != "app" || !storage::valid_name(id) || !storage::valid_name(pool) {
+    if kind != "app" || !storage::valid_name(id) {
         return Err("Choose a catalogue app and destination pool".into());
     }
     let _custom = custom::storage_guard().map_err(reason)?;
@@ -736,6 +759,13 @@ pub(super) fn restore(
         Ok(())
     });
     if mark.stuck {
+        if let Err(failure) = &result
+            && mark.needs_rollback()
+            && !files_only
+            && let Err(error) = runtime::backup_compose(id, &apps.compose_file(id), &["stop"])
+        {
+            return Err(format!("{failure}. Cannot stop restored services: {}", error.1).into());
+        }
         return result;
     }
     if result.is_err() {
