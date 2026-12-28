@@ -105,6 +105,8 @@ pub(crate) struct CustomSummary {
     pub id: String,
     pub name: String,
     pub running: bool,
+    #[serde(default)]
+    pub ports: Vec<u16>,
 }
 
 pub(crate) async fn custom_summary(state: &AppState) -> Vec<CustomSummary> {

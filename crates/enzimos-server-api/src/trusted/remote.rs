@@ -415,7 +415,16 @@ pub(super) fn spawn(state: AppState) {
     });
 }
 async fn read(State(state): State<AppState>, _: Admin) -> Result<Json<Value>> {
-    reconcile(&state, true).await.map(Json)
+    let mut view = reconcile(&state, true).await?;
+    let custom = crate::apps::custom_summary(&state).await;
+    view["custom"] = Value::Array(
+        custom
+            .into_iter()
+            .filter(|app| !app.ports.is_empty())
+            .map(|app| json!({"name":app.name,"ports":app.ports,"running":app.running}))
+            .collect(),
+    );
+    Ok(Json(view))
 }
 fn spawn_serve(dir: &Path, port: u16) -> Result<Child> {
     cli(dir)

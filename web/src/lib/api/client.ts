@@ -92,6 +92,7 @@ export type RemoteApp = {
   id: string; name: string; running: boolean; port: number; public: boolean; tailnet: boolean; netbird?: boolean;
 };
 export type AppAccess = {
+  custom?: { name: string; ports: number[]; running: boolean }[];
   netbird?: {
     status: string; controlUrl: string; ip?: string; login?: string; code?: string; reason?: string; retryable?: boolean;
     peerCount?: number; peers?: Pick<TailscalePeer, "name" | "online">[];

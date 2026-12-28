@@ -148,7 +148,16 @@ impl crate::query::Query for Summary {
         let rows = db.apps.values().map(|r| {
             let running = status::state(&r.status, r.cleanup_pending)["code"] == "running"
                 && !pool_away(&r.plan, &closed);
-            json!({"id": r.plan.id, "name": r.plan.stack.name, "running": running})
+            let ports: Vec<_> = r
+                .plan
+                .stack
+                .services
+                .values()
+                .flat_map(|service| &service.ports)
+                .filter(|p| p.protocol == "tcp" && !p.host_ip.is_loopback())
+                .map(|p| p.published)
+                .collect();
+            json!({"id": r.plan.id, "name": r.plan.stack.name, "running": running, "ports": ports})
         });
         Ok(Value::Array(rows.collect()))
     }

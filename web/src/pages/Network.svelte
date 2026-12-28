@@ -730,6 +730,7 @@
           </section>
 
           <AppAccess
+            onapps={() => onnavigate?.("apps")}
             current={appAccess}
             error={appAccessError}
             setExposure={setAppExposure}
