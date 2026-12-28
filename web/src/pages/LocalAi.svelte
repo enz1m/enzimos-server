@@ -109,7 +109,7 @@
     { value: "sycl", label: "SYCL (Intel)" },
     { value: "vulkan", label: "Vulkan" },
     { value: "cpu", label: "CPU" },
-  ]);
+  ].filter((option) => option.value === "auto" || data?.hardware.runtimes.some((runtime) => runtime.id === option.value && runtime.installed)));
 
   function downloading(model: AiModelEntry): boolean {
     const status = model.downloadProgress?.status;
