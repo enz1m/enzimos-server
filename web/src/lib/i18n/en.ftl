@@ -2306,7 +2306,7 @@ disk-silent = Doesn't answer
 
 ## Settings backup
 config-backup = Settings backup
-config-backup-hint = Saves accounts, shares, pools, apps and notifications in one encrypted file, so a new system disk can be set up the same way. Files on the pools aren't included.
+config-backup-hint = Saves accounts, shares, pools, apps and notifications in one encrypted file, so a new system disk can be set up the same way. Not included: files on the pools, network settings such as Wi-Fi, and the places your backups go to.
 config-backup-download = Download…
 config-backup-title = Download a settings backup
 config-backup-intro = Choose a passphrase to encrypt the file. You'll need it to restore; nobody can recover it for you.
@@ -5933,8 +5933,8 @@ backup-setup-vms = { $count ->
 }
 backup-setup-apps-help = Each stops for a few seconds so that nothing is half saved.
 backup-setup-choose = Choose from { $group }
-backup-setup-settings = All settings
-backup-setup-settings-help = People, shares, network
+backup-setup-settings = Settings
+backup-setup-settings-help = People, shares, pools and apps. Not included: network settings such as Wi-Fi, and the places your backups go to.
 backup-setup-kept = New folders, apps and virtual machines are added by themselves. Kept: the last 7 nights, 4 weeks and 12 months.
 backup-setup-key-help = Backups are locked with this key. You need it if this server breaks. Nobody can open the backups without it.
 backup-setup-password-help = Only an administrator may see the key.
@@ -6036,7 +6036,7 @@ backups-group-folders = Folders
 backups-group-apps = Apps
 backups-group-vms = Virtual machines
 backups-group-server = This server
-backups-server-settings = People, shares, network and all other settings
+backups-server-settings = Settings: people, shares, pools and apps
 backups-not-shared = Not shared with anyone
 backups-own-app = Your own app
 backups-all-on-pool = Everything on { $name }
