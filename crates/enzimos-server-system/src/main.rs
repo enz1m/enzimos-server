@@ -942,11 +942,16 @@ async fn serve() -> ExitCode {
     }
     enzimos_server_system::storage::smart_pools::writers::cohort::begin_stop();
     vms::jobs::stopping();
-    let _turn = tokio::time::timeout(
-        std::time::Duration::from_secs(60),
-        apps::backup::CHANGE.lock(),
-    )
-    .await;
+    let _turn = if enzimos_server_system::update::scheduled_restart_queued() {
+        None
+    } else {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            apps::backup::CHANGE.lock(),
+        )
+        .await
+        .ok()
+    };
     worker.abort();
     schedule.abort();
     ups_watch.abort();

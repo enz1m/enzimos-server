@@ -502,6 +502,7 @@ async fn setup(
                         return Ok(None);
                     }
                     let id = store::insert_account(&tx, &written, Role::Admin, &hash, now)?;
+                    crate::updates::hold_setup(&tx, now)?;
                     let row = store::account_by_id(&tx, id)?;
                     tx.commit()?;
                     Ok(row)

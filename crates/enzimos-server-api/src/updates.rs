@@ -5,6 +5,8 @@
 
 use std::time::Duration;
 
+use tokio::time::Instant;
+
 use axum::extract::State;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -18,17 +20,78 @@ use crate::{AppState, random, store};
 
 const ONCE: &str = "update-install-at";
 const SCHEDULE: &str = "update-schedule";
+const ENABLED_NOTICE: &str = "update-schedule-enabled-notice";
 /// The outcome last notified, by its time.
 const NOTIFIED: &str = "update-notified";
 /// The day automatic updates last ran, `YYYY-MM-DD`.
 const RAN_ON: &str = "update-auto-ran-on";
 const ACTOR: &str = "automatic updates";
+const BUSY_RETRY_INTERVAL: Duration = Duration::from_secs(10 * 60);
+const BUSY_RETRY_WINDOW: Duration = Duration::from_secs(4 * 60 * 60);
+
+const AUTO_NOT_BEFORE: &str = "update-auto-not-before";
+const SETUP_HOLD: &str = "update-setup-started";
+const SETUP_GRACE: i64 = 24 * 60 * 60;
+const MAX_ONCE_LEAD: i64 = 25 * 60 * 60;
+
+#[derive(Clone, PartialEq, Eq)]
+enum Trigger {
+    Daily(String),
+    Once(i64),
+}
+
+struct Retry {
+    trigger: Trigger,
+    last_try: Option<Instant>,
+    give_up_at: Instant,
+    reason: &'static str,
+}
+
+impl Retry {
+    fn new(trigger: Trigger, give_up_at: Instant) -> Self {
+        Self {
+            trigger,
+            last_try: None,
+            give_up_at,
+            reason: "The server was busy.",
+        }
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        now < self.give_up_at
+            && self
+                .last_try
+                .is_none_or(|last| now.duration_since(last) >= BUSY_RETRY_INTERVAL)
+    }
+}
+
+#[derive(Default)]
+struct Night {
+    daily: Option<Retry>,
+    once: Option<Retry>,
+    running: Option<(
+        Trigger,
+        tokio::task::JoinHandle<std::result::Result<(), AttemptError>>,
+    )>,
+}
+
+enum AttemptError {
+    Retry(&'static str),
+    Failed(&'static str),
+}
+
+impl From<&'static str> for AttemptError {
+    fn from(reason: &'static str) -> Self {
+        Self::Failed(reason)
+    }
+}
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/updates", get(status))
         .route("/updates/check", post(check))
         .route("/updates/schedule", put(set_schedule))
+        .route("/updates/setup-finished", post(setup_finished))
         .route(
             "/updates/install-at",
             put(install_at).delete(cancel_install),
@@ -46,7 +109,7 @@ async fn install_at(
     _admin: Admin,
     Json(req): Json<Once>,
 ) -> Result<Json<Once>> {
-    if !(1..=25 * 3600).contains(&req.install_at.saturating_sub(state.now())) {
+    if !(1..=MAX_ONCE_LEAD).contains(&req.install_at.saturating_sub(state.now())) {
         return Err(Error::bad_request(
             "request-invalid",
             "Choose a time in the next 25 hours",
@@ -71,33 +134,96 @@ async fn cancel_install(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
-fn claim_once(conn: &rusqlite::Connection, now: i64) -> Result<bool> {
-    let Some(at) = store::setting(conn, ONCE)?.and_then(|v| v.parse::<i64>().ok()) else {
-        return Ok(false);
-    };
-    if at > now {
-        return Ok(false);
-    }
-    store::set_setting(conn, ONCE, None)?;
-    Ok(now.saturating_sub(at) < 300)
+pub(crate) fn hold_setup(conn: &rusqlite::Connection, now: i64) -> Result<()> {
+    initialize_schedule(conn)?;
+    store::set_setting(conn, SETUP_HOLD, Some(&now.to_string()))
+}
+
+async fn setup_finished(
+    State(state): State<AppState>,
+    _admin: Admin,
+) -> Result<axum::http::StatusCode> {
+    state
+        .store
+        .run(|conn| store::set_setting(conn, SETUP_HOLD, None))
+        .await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+async fn setup_held(state: &AppState) -> bool {
+    setting(state, SETUP_HOLD)
+        .await
+        .and_then(|value| value.parse::<i64>().ok())
+        .is_some_and(|at| state.now().saturating_sub(at) < SETUP_GRACE)
 }
 
 fn default_schedule() -> UpdateSchedule {
     UpdateSchedule {
-        enabled: false,
+        enabled: true,
         time: "03:30".into(),
     }
 }
 
-async fn schedule(state: &AppState) -> UpdateSchedule {
-    state
+pub(crate) fn initialize_schedule(conn: &rusqlite::Connection) -> Result<()> {
+    let text = serde_json::to_string(&default_schedule()).map_err(Error::internal)?;
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO NOTHING",
+        [SCHEDULE, &text],
+    )?;
+    Ok(())
+}
+
+async fn schedule(state: &AppState) -> Result<UpdateSchedule> {
+    let configured = state.is_configured();
+    let now = state.now();
+    let (schedule, notice) = state.store.run(move |conn| {
+        if let Some(text) = store::setting(conn, SCHEDULE)? {
+            return Ok((serde_json::from_str(&text).map_err(Error::internal)?, None));
+        }
+        let mut schedule = default_schedule();
+        if !configured {
+            schedule.enabled = false;
+            return Ok((schedule, None));
+        }
+        let tx = conn.transaction()?;
+        initialize_schedule(&tx)?;
+        let note = store::insert_notification(
+            &tx, now, NotificationLevel::Info,
+            "Automatic updates are on",
+            "After a 24-hour notice period, the server installs updates at 03:30 and restarts if needed. You can change the time or turn this off under Updates.",
+        )?;
+        tx.execute("UPDATE notifications SET category='updates' WHERE id=?1", [note.id])?;
+        store::set_setting(&tx, ENABLED_NOTICE, Some(&note.id.to_string()))?;
+        store::set_setting(&tx, AUTO_NOT_BEFORE, Some(&now.saturating_add(SETUP_GRACE).to_string()))?;
+        tx.commit()?;
+        Ok((schedule, Some(note)))
+    }).await?;
+    if let Some(note) = notice {
+        let _ = state
+            .updates
+            .send(crate::dashboard::Update::Notification(note));
+    }
+    Ok(schedule)
+}
+
+async fn status_for(state: &AppState, account: i64) -> Result<UpdateStatus> {
+    let mut status = read_status(state).await?;
+    status.schedule_notice = state
         .store
-        .run(|conn| store::setting(conn, SCHEDULE))
-        .await
-        .ok()
-        .flatten()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_else(default_schedule)
+        .run(move |conn| {
+            use rusqlite::OptionalExtension;
+            let id = store::setting(conn, ENABLED_NOTICE)?.and_then(|id| id.parse::<i64>().ok());
+            Ok(conn
+                .query_row(
+                    "SELECT id FROM notifications WHERE id=?1 AND NOT EXISTS
+                (SELECT 1 FROM notification_state WHERE item=?1 AND account=?2)",
+                    rusqlite::params![id, account],
+                    |r| r.get(0),
+                )
+                .optional()?)
+        })
+        .await?;
+    Ok(status)
 }
 
 async fn read_status(state: &AppState) -> Result<UpdateStatus> {
@@ -105,21 +231,21 @@ async fn read_status(state: &AppState) -> Result<UpdateStatus> {
     answer["installAt"] = json!(
         setting(state, ONCE)
             .await
-            .and_then(|v| v.parse::<i64>().ok())
+            .and_then(|value| value.parse::<i64>().ok())
     );
-    answer["schedule"] = serde_json::to_value(schedule(state).await).map_err(Error::internal)?;
+    answer["schedule"] = serde_json::to_value(schedule(state).await?).map_err(Error::internal)?;
     serde_json::from_value(answer).map_err(Error::internal)
 }
 
-async fn status(State(state): State<AppState>, _admin: Admin) -> Result<Json<UpdateStatus>> {
-    Ok(Json(read_status(&state).await?))
+async fn status(State(state): State<AppState>, Admin(admin): Admin) -> Result<Json<UpdateStatus>> {
+    Ok(Json(status_for(&state, admin.account.id).await?))
 }
 
 /// `POST /api/v1/updates/check`: asks the channel; the answer arrives in
 /// `GET /updates` once `checking` is false.
-async fn check(State(state): State<AppState>, _admin: Admin) -> Result<Json<UpdateStatus>> {
+async fn check(State(state): State<AppState>, Admin(admin): Admin) -> Result<Json<UpdateStatus>> {
     state.system.query("update-check").await?;
-    Ok(Json(read_status(&state).await?))
+    Ok(Json(status_for(&state, admin.account.id).await?))
 }
 
 /// `HH:MM`.
@@ -207,6 +333,25 @@ async fn notify_outcome(state: &AppState) {
     let Some(outcome) = status.outcome else {
         return;
     };
+    if outcome.outcome == UpdateOutcomeKind::FailedToStart
+        && let Some(release) = outcome.attempted.as_ref()
+    {
+        let key = failed_release_key(release);
+        if let Err(e) = state
+            .store
+            .run(move |conn| {
+                conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, '1') ON CONFLICT(key) DO NOTHING",
+                [&key],
+            )?;
+                Ok(())
+            })
+            .await
+        {
+            tracing::error!(?e, "could not remember a failed update");
+            return;
+        }
+    }
     let notified: i64 = setting(state, NOTIFIED)
         .await
         .and_then(|v| v.parse().ok())
@@ -245,43 +390,145 @@ async fn local_now(state: &AppState) -> Option<(String, String)> {
     ))
 }
 
-/// At the scheduled time, once a day: check, then install a newer release.
-async fn automatic(state: &AppState) {
-    let schedule = schedule(state).await;
-    let now = state.now();
-    let once = state
+async fn consume_once(state: &AppState, saved: String) -> Result<bool> {
+    state
         .store
-        .run(move |conn| claim_once(conn, now))
+        .run(move |conn| {
+            Ok(conn.execute(
+                "DELETE FROM settings WHERE key=?1 AND value=?2",
+                [ONCE, &saved],
+            )? != 0)
+        })
         .await
-        .unwrap_or(false);
-    if !schedule.enabled && !once {
+}
+
+async fn warn_once(state: &AppState, reason: &str) {
+    if let Err(e) = crate::dashboard::notify_about(
+        state,
+        "updates",
+        NotificationLevel::Warning,
+        "Scheduled update did not start".into(),
+        format!("{reason} Check for updates and schedule another installation."),
+    )
+    .await
+    {
+        tracing::error!(?e, "could not record scheduled update failure");
+    }
+}
+
+/// Claim the daily minute on the regular tick, even while Install tonight is working.
+async fn automatic(state: &AppState, night: &mut Night) {
+    if !state.is_configured() || setup_held(state).await {
         return;
     }
-    let Some((today, time)) = local_now(state).await else {
+    let Ok(schedule) = schedule(state).await else {
         return;
     };
-    if schedule.enabled
+    let tick = Instant::now();
+    if night.daily.as_ref().is_some_and(|run| {
+        !schedule.enabled || run.trigger != Trigger::Daily(schedule.time.clone())
+    }) {
+        night.daily = None;
+    }
+    if night.daily.is_none()
+        && schedule.enabled
+        && setting(state, AUTO_NOT_BEFORE)
+            .await
+            .and_then(|value| value.parse::<i64>().ok())
+            .is_none_or(|at| state.now() >= at)
+        && let Some((today, time)) = local_now(state).await
         && time == schedule.time
-        && setting(state, RAN_ON).await.as_deref() != Some(today.as_str())
+        && setting(state, RAN_ON).await.as_deref() != Some(&today)
     {
         set(state, RAN_ON, today).await;
-    } else if !once {
-        return;
+        night.daily = Some(Retry::new(Trigger::Daily(time), tick + BUSY_RETRY_WINDOW));
     }
-    if let Err(reason) = attempt(state, once).await {
-        tracing::warn!(reason, "scheduled update failed");
-        if once
-            && let Err(e) = crate::dashboard::notify_about(
-                state,
-                "updates",
-                NotificationLevel::Warning,
-                "Scheduled update did not start".into(),
-                format!("{reason} Check for updates and schedule another installation."),
-            )
-            .await
+
+    if night.once.is_none()
+        && let Some(saved) = setting(state, ONCE).await
+    {
+        let now = state.now();
+        let window = BUSY_RETRY_WINDOW.as_secs() as i64;
+        match saved
+            .parse::<i64>()
+            .ok()
+            .map(|at| (at, now.saturating_sub(at)))
         {
-            tracing::error!(?e, "could not record scheduled update failure");
+            Some((at, age)) if (0..window).contains(&age) => {
+                // A rollback must never restore the request that started the update.
+                if matches!(consume_once(state, saved).await, Ok(true)) {
+                    let remaining = Duration::from_secs((window - age) as u64);
+                    night.once = Some(Retry::new(Trigger::Once(at), tick + remaining));
+                }
+            }
+            Some((_, age)) if (-MAX_ONCE_LEAD..0).contains(&age) => {}
+            _ => {
+                if matches!(consume_once(state, saved).await, Ok(true)) {
+                    warn_once(state, "The scheduled time is no longer valid.").await;
+                }
+            }
         }
+    }
+
+    if let Some((_, work)) = night.running.as_ref() {
+        if !work.is_finished() {
+            return;
+        }
+        let (trigger, work) = night.running.take().expect("finished attempt");
+        let slot = match trigger {
+            Trigger::Daily(_) => &mut night.daily,
+            Trigger::Once(_) => &mut night.once,
+        };
+        if let Some(run) = slot.as_mut().filter(|run| run.trigger == trigger) {
+            match work.await.unwrap_or(Err(AttemptError::Failed(
+                "The update could not be started.",
+            ))) {
+                Err(AttemptError::Retry(reason)) => run.reason = reason,
+                result => {
+                    *slot = None;
+                    let reason = match result {
+                        Err(AttemptError::Failed(reason)) => Some(reason),
+                        _ => None,
+                    };
+                    if let Some(reason) = reason {
+                        if matches!(trigger, Trigger::Once(_)) {
+                            warn_once(state, reason).await;
+                        } else {
+                            tracing::warn!(reason, "scheduled update failed");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if night
+        .daily
+        .as_ref()
+        .is_some_and(|run| tick >= run.give_up_at)
+    {
+        night.daily = None;
+    }
+    if night
+        .once
+        .as_ref()
+        .is_some_and(|run| tick >= run.give_up_at)
+        && let Some(run) = night.once.take()
+    {
+        warn_once(state, run.reason).await;
+    }
+    if let Some(run) = night
+        .once
+        .as_mut()
+        .filter(|run| run.due(tick))
+        .or_else(|| night.daily.as_mut().filter(|run| run.due(tick)))
+    {
+        run.last_try = Some(tick);
+        let (trigger, deadline) = (run.trigger.clone(), run.give_up_at);
+        let state = state.clone();
+        let choice = trigger.clone();
+        let work = tokio::spawn(async move { attempt(&state, &choice, deadline).await });
+        night.running = Some((trigger, work));
     }
 }
 
@@ -301,38 +548,44 @@ async fn checked_status(state: &AppState) -> Result<UpdateStatus, &'static str> 
     }
 }
 
-async fn prepares_new_disk(state: &AppState) -> bool {
-    let Ok(status) = state.system.query("smart-pool-status").await else {
-        return false;
-    };
-    let pools = status["pools"].as_array().into_iter().flatten();
-    pools
-        .flat_map(|p| p["inventory"]["fastMirrorStatus"].as_array())
-        .flatten()
-        .any(|mirror| mirror["preparing"].is_u64())
+fn failed_release_key(release: &enzimos_server_protocol::Release) -> String {
+    format!(
+        "update-failed-start:{}:{}",
+        release.channel, release.sequence
+    )
 }
 
 fn skip_trial(
-    once: bool,
+    requested_at: Option<i64>,
     outcome: &enzimos_server_protocol::UpdateOutcome,
     release: &enzimos_server_protocol::Release,
 ) -> bool {
-    !once
+    requested_at.is_none_or(|at| at <= outcome.at)
         && outcome.outcome == UpdateOutcomeKind::FailedToStart
         && outcome.attempted.as_ref().is_some_and(|last| {
             last.channel == release.channel && last.sequence == release.sequence
         })
 }
 
-async fn attempt(state: &AppState, once: bool) -> Result<(), &'static str> {
-    if prepares_new_disk(state).await {
-        return Err("A lost disk is being replaced.");
-    }
+async fn attempt(
+    state: &AppState,
+    trigger: &Trigger,
+    deadline: Instant,
+) -> std::result::Result<(), AttemptError> {
     let status = tokio::time::timeout(Duration::from_secs(600), checked_status(state))
         .await
-        .map_err(|_| "The update check timed out.")??;
+        .map_err(|_| AttemptError::Retry("The update check timed out."))?
+        .map_err(AttemptError::Retry)?;
+    if status
+        .last_check
+        .as_ref()
+        .is_some_and(|check| check.error.is_some())
+    {
+        return Err(AttemptError::Retry("The update check failed."));
+    }
+    let once = matches!(trigger, Trigger::Once(_));
     if !status.supported {
-        return Err("This server cannot install updates.");
+        return Err("This server cannot install updates.".into());
     }
     let release = status
         .last_check
@@ -344,14 +597,37 @@ async fn attempt(state: &AppState, once: bool) -> Result<(), &'static str> {
         .installed
         .as_ref()
         .is_none_or(|i| release.sequence > i.sequence);
-    // Only the daily schedule stands down. Install tonight is an explicit retry.
-    if !newer
-        || status
-            .outcome
-            .as_ref()
-            .is_some_and(|last| skip_trial(once, last, release))
+    if !newer {
+        return Ok(());
+    }
+    let requested_at = match trigger {
+        Trigger::Once(at) => Some(*at),
+        Trigger::Daily(_) => None,
+    };
+    if status
+        .outcome
+        .as_ref()
+        .is_some_and(|last| skip_trial(requested_at, last, release))
     {
         return Ok(());
+    }
+    if !once {
+        let key = failed_release_key(release);
+        let known_failure = state
+            .store
+            .run(move |conn| store::setting(conn, &key))
+            .await
+            .map_err(|_| "The server could not check for failed updates.")?
+            .is_some();
+        if known_failure {
+            return Ok(());
+        }
+    }
+    if !requested(state, trigger).await {
+        return Ok(());
+    }
+    if Instant::now() >= deadline {
+        return Err(AttemptError::Retry("The update could not start in time."));
     }
     let id: String = random::bytes::<16>()
         .iter()
@@ -370,26 +646,64 @@ async fn attempt(state: &AppState, once: bool) -> Result<(), &'static str> {
     let digest = record["planSha256"]
         .as_str()
         .ok_or("The update plan was incomplete.")?;
-    state
+    if !requested(state, trigger).await {
+        let _ = state.system.call(Call::Cancel { id }).await;
+        return Ok(());
+    }
+    let mut record = match state
         .system
         .call(Call::Submit {
-            id,
+            id: id.clone(),
             plan_sha256: digest.to_owned(),
         })
         .await
-        .map_err(|_| "The update could not be submitted.")?;
+    {
+        Ok(record) => record,
+        Err(e) if e.code == "server-busy" => {
+            let _ = state.system.call(Call::Cancel { id }).await;
+            return Err(AttemptError::Retry("The server was busy."));
+        }
+        Err(_) => return Err("The update could not be submitted.".into()),
+    };
+    while record["state"] == "queued" || record["state"] == "running" {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        record = state
+            .system
+            .call(Call::Status { id: id.clone() })
+            .await
+            .map_err(|_| "The update status could not be read.")?;
+    }
+    match (record["state"].as_str(), record["error"].as_str()) {
+        (Some("completed"), _) => {}
+        (Some("cancelled"), Some("server-busy")) => {
+            return Err(AttemptError::Retry("The server was busy."));
+        }
+        (_, Some("channel-unreachable" | "plan-stale")) => {
+            return Err(AttemptError::Retry("The update check failed."));
+        }
+        _ => return Err("The update did not finish.".into()),
+    }
     let _ = crate::dashboard::notify_about(
         state,
         "updates",
         NotificationLevel::Info,
-        "Updating the server".into(),
+        "Restarting after the update".into(),
         format!(
-            "Automatic updates are installing release {} of {}. The server restarts when it is done.",
+            "The server is restarting after installing release {} of {}.",
             release.sequence, release.released
         ),
     )
     .await;
     Ok(())
+}
+
+async fn requested(state: &AppState, trigger: &Trigger) -> bool {
+    match trigger {
+        Trigger::Daily(time) => schedule(state)
+            .await
+            .is_ok_and(|s| s.enabled && s.time == *time),
+        Trigger::Once(_) => true,
+    }
 }
 
 /// Notifications for update outcomes, and automatic updates.
@@ -413,10 +727,12 @@ pub fn spawn(state: AppState) {
         // Give the root service time to finish what a restart left to do.
         tokio::time::sleep(Duration::from_secs(20)).await;
         let mut interval = tokio::time::interval(Duration::from_secs(30));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut night = Night::default();
         loop {
             interval.tick().await;
             notify_outcome(&state).await;
-            automatic(&state).await;
+            automatic(&state, &mut night).await;
         }
     });
 }
@@ -438,32 +754,30 @@ mod tests {
             running: None,
             at: 0,
         };
-        assert!(skip_trial(false, &outcome, &release));
-        assert!(!skip_trial(true, &outcome, &release));
+        assert!(skip_trial(None, &outcome, &release));
+        assert!(skip_trial(Some(0), &outcome, &release));
+        assert!(!skip_trial(Some(1), &outcome, &release));
         release.sequence += 1;
-        assert!(!skip_trial(false, &outcome, &release));
+        assert!(!skip_trial(None, &outcome, &release));
         release.sequence -= 1;
         release.channel = "other".into();
-        assert!(!skip_trial(false, &outcome, &release));
+        assert!(!skip_trial(None, &outcome, &release));
         outcome.outcome = UpdateOutcomeKind::Updated;
         assert!(!skip_trial(
-            false,
+            None,
             &outcome,
             outcome.attempted.as_ref().unwrap()
         ));
     }
 
     #[test]
-    fn a_one_shot_is_claimed_only_once_and_never_hours_late() {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-            .unwrap();
-        store::set_setting(&conn, ONCE, Some("300")).unwrap();
-        assert!(!claim_once(&conn, 299).unwrap());
-        assert!(claim_once(&conn, 301).unwrap());
-        assert!(!claim_once(&conn, 302).unwrap());
-        store::set_setting(&conn, ONCE, Some("300")).unwrap();
-        assert!(!claim_once(&conn, 1000).unwrap());
-        assert!(store::setting(&conn, ONCE).unwrap().is_none());
+    fn retries_are_spaced_and_stop_at_the_deadline() {
+        let first = Instant::now();
+        let mut retry = Retry::new(Trigger::Once(1), first + BUSY_RETRY_WINDOW);
+        assert!(retry.due(first));
+        retry.last_try = Some(first);
+        assert!(!retry.due(first + BUSY_RETRY_INTERVAL - Duration::from_secs(1)));
+        assert!(retry.due(first + BUSY_RETRY_INTERVAL));
+        assert!(!retry.due(first + BUSY_RETRY_WINDOW));
     }
 }

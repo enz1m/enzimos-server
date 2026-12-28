@@ -312,6 +312,9 @@
         </header>
 
         {#if updateReady && offered}
+          {#if updates.lastCheck?.error}
+            <p class="meta">{t("updates-check-error", { error: describeOperationError(updates.lastCheck.error) })}</p>
+          {/if}
           <p class="meta">
             {#if installed}
               {t("settings-rail-update-transition", { from: installed.sequence, to: offered.sequence })}

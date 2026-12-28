@@ -1394,8 +1394,8 @@ updates-roll-back-title = পুনরুদ্ধার পয়েন্ট�
 updates-roll-back-confirm = রোল ব্যাক এবং রিস্টার্ট করুন
 updates-rolling-back = সার্ভার পুনরায় চালু হয় এবং পুনরুদ্ধার পয়েন্টে ফিরে আসে।
 updates-automatic = স্বয়ংক্রিয় আপডেট
-updates-automatic-hint-on = প্রতিদিন এই সময়ে নতুন রিলিজ ইনস্টল করে, তারপর পুনরায় চালু হয়। অ্যাপগুলি কয়েক মিনিটের জন্য বন্ধ হয়ে যায়।
-updates-automatic-hint-off = বন্ধ আপনি যখন চয়ন করেন তখনই আপডেটগুলি ইনস্টল হয়৷
+updates-automatic-hint-on = প্রতিদিন এই সময়ে নতুন সংস্করণ ইনস্টল করে। সার্ভার পুনরায় চালু হওয়ার সময় অ্যাপ এবং ভার্চুয়াল মেশিন কয়েক মিনিটের জন্য বন্ধ থাকে।
+updates-automatic-hint-off = ইতিমধ্যে ডাউনলোড হচ্ছে এমন আপডেট শেষ হবে।
 updates-automatic-time = দিনের সময়
 updates-schedule-failed = স্বয়ংক্রিয় আপডেট পরিবর্তন করা যায়নি
 updates-custom = কাস্টম
@@ -6341,6 +6341,7 @@ smart-changing-access = এখনও প্রবেশাধিকার পর
 smart-expand-closed = জায়গা বাড়ানোর সময় সংশ্লিষ্ট ফোল্ডারগুলো বন্ধ আছে।
 
 setup-update-title = সর্বশেষ সংস্করণ
+setup-update-current = সার্ভারটি আপ টু ডেট।
 setup-update-ready = আপডেট { $sequence } প্রস্তুত।
 setup-update-install = ইনস্টল করে আবার চালু করুন (প্রায় এক মিনিট)
 setup-update-later = পরে
@@ -6356,3 +6357,7 @@ smart-network-folders-opening = নেটওয়ার্ক ফোল্ড�
 smart-destroy-app-storage = এই পুলের অ্যাপ স্টোরেজ থেকে { $names }-এর ডেটা মুছে যাবে। রাখতে চাইলে ব্যাকআপ নিন।
 smart-destroy-app-storage-unnamed = এই পুলের অ্যাপ স্টোরেজ মুছে যাবে।
 smart-destroy-stops = এগুলো আগে থামবে: { $names }। পুলটি মুছে ফেলা না গেলে এগুলো আবার চালু হবে।
+
+setup-update-automatic = রাতে স্বয়ংক্রিয়ভাবে আপডেট ইনস্টল করুন
+setup-update-automatic-hint = { $time }-এ। প্রয়োজনে সার্ভার পুনরায় চালু হয়। সার্ভার পুনরায় চালু হওয়ার সময় অ্যাপ এবং ভার্চুয়াল মেশিন কয়েক মিনিটের জন্য বন্ধ থাকে।
+updates-automatic-enabled-notice = স্বয়ংক্রিয় আপডেট চালু আছে

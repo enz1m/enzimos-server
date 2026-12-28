@@ -94,7 +94,7 @@ pub struct UpdateOutcome {
 }
 
 api_type! {
-/// Automatic updates: off by default.
+/// The server’s automatic update preferences.
 pub struct UpdateSchedule {
     pub enabled: bool,
     /// `HH:MM`, in the server's time zone.
@@ -139,6 +139,9 @@ pub struct UpdateStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<UpdateOutcome>,
     pub schedule: UpdateSchedule,
+    #[ts(optional, type = "number")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_notice: Option<i64>,
     pub source: UpdateSource,
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]

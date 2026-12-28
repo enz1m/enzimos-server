@@ -6,6 +6,7 @@
     answered,
     api,
     runPlanned,
+    request,
     vmApi,
     type FactoryResetPreview,
     type FactoryResetResult,
@@ -377,6 +378,15 @@
       updateTimer = setTimeout(refreshUpdates, 1500);
     } catch (e) {
       showToast("error", t("updates-check-failed"), describe(e));
+    }
+  }
+
+  async function dismissScheduleNotice(id: number) {
+    try {
+      await request<void>("POST", `/notifications/${id}/read`, {});
+      if (updateStatus?.scheduleNotice === id) updateStatus = { ...updateStatus, scheduleNotice: undefined };
+    } catch (e) {
+      showToast("error", t("updates-schedule-failed"), describe(e));
     }
   }
 
@@ -951,6 +961,13 @@
                     {#snippet trailing()}<Badge tone="warning">{t("updates-reinstall-needed")}</Badge>{/snippet}
                   </Row>
                 {:else if updateStatus}
+                  {#if updateStatus.scheduleNotice && updateStatus.schedule.enabled}
+                    <Row icon="bell" title={t("updates-automatic-enabled-notice")} subtitle={t("setup-update-automatic-hint", { time: updateStatus.schedule.time })}>
+                      {#snippet trailing()}
+                        <Button onclick={() => dismissScheduleNotice(updateStatus?.scheduleNotice ?? 0)}>{t("notifications-dismiss-short")}</Button>
+                      {/snippet}
+                    </Row>
+                  {/if}
                   <Row
                     icon="clock"
                     title={t("updates-automatic")}

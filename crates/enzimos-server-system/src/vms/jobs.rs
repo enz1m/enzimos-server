@@ -698,6 +698,7 @@ fn run_all_cmds(commands: &[Vec<String>]) -> Result<(), Refusal> {
 
 pub async fn run_jobs(vms: Vms) {
     loop {
+        let admission = crate::cloud::UPDATE_GATE.read().await;
         // Jobs run one after another, so nothing writes a local backup
         // here. Off-site backups have snapshots of their own.
         let v = vms.clone();
@@ -714,6 +715,7 @@ pub async fn run_jobs(vms: Vms) {
         .await;
         let next = vms.jobs.queue.lock().expect("jobs").pop_front();
         let Some((id, spec)) = next else {
+            drop(admission);
             vms.jobs.wake.notified().await;
             continue;
         };

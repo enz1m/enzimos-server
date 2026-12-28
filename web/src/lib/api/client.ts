@@ -337,6 +337,7 @@ export const api = {
   updates: () => request<UpdateStatus>("GET", "/updates"),
   checkUpdates: () => request<UpdateStatus>("POST", "/updates/check", {}),
   setUpdateSchedule: (schedule: UpdateSchedule) => request<UpdateSchedule>("PUT", "/updates/schedule", schedule),
+  finishUpdateSetup: () => request<void>("POST", "/updates/setup-finished"),
   scheduleUpdateOnce: (installAt: number) => request<{ installAt: number }>("PUT", "/updates/install-at", { installAt }),
   cancelScheduledUpdate: () => request<void>("DELETE", "/updates/install-at"),
   replication: <T,>(body: unknown) => request<T>("POST", "/replication", body),

@@ -1383,8 +1383,8 @@ updates-roll-back-title = 返回恢复点
 updates-roll-back-confirm = 回滚并重新启动
 updates-rolling-back = 服务器重新启动并返回到恢复点。
 updates-automatic = 自动更新
-updates-automatic-hint-on = 每天的这个时间安装新版本，然后重新启动。应用程序会停止几分钟。
-updates-automatic-hint-off = 离开。仅当您选择时才会安装更新。
+updates-automatic-hint-on = 每天在此时间安装新版本。 服务器重启期间，应用和虚拟机将停止运行几分钟。
+updates-automatic-hint-off = 已经开始下载的更新仍会完成。
 updates-automatic-time = 一天中的时间
 updates-schedule-failed = 无法更改自动更新
 updates-custom = 自定义
@@ -6270,6 +6270,7 @@ smart-changing-access = 仍在更改访问权限。
 smart-expand-closed = 扩容期间暂停访问相关文件夹。
 
 setup-update-title = 最新版本
+setup-update-current = 服务器已是最新版本。
 setup-update-ready = 更新 { $sequence } 已就绪。
 setup-update-install = 安装并重启（约一分钟）
 setup-update-later = 稍后
@@ -6285,3 +6286,7 @@ smart-network-folders-opening = 网络文件夹仍在打开
 smart-destroy-app-storage = 此池的应用存储中 { $names } 的数据将被擦除。请备份要保留的数据。
 smart-destroy-app-storage-unnamed = 此池的应用存储将被擦除。
 smart-destroy-stops = 以下项目会先停止：{ $names }。如果池无法删除，它们会重新启动。
+
+setup-update-automatic = 在夜间自动安装更新
+setup-update-automatic-hint = { $time } 安装，必要时重启服务器。 服务器重启期间，应用和虚拟机将停止运行几分钟。
+updates-automatic-enabled-notice = 自动更新已开启

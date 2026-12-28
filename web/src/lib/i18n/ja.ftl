@@ -1383,8 +1383,8 @@ updates-roll-back-title = 復元ポイントに戻る
 updates-roll-back-confirm = ロールバックして再起動する
 updates-rolling-back = サーバーが再起動し、復元ポイントに戻ります。
 updates-automatic = 自動更新
-updates-automatic-hint-on = 毎日この時間に新しいリリースをインストールし、その後再起動します。アプリが数分間停止します。
-updates-automatic-hint-off = オフ。アップデートは、選択した場合にのみインストールされます。
+updates-automatic-hint-on = 毎日この時刻に新しいバージョンをインストールします。 サーバーの再起動中、アプリと仮想マシンは数分間停止します。
+updates-automatic-hint-off = すでにダウンロード中のアップデートは最後まで実行されます。
 updates-automatic-time = 時刻
 updates-schedule-failed = 自動更新を変更できませんでした
 updates-custom = カスタム
@@ -6273,6 +6273,7 @@ smart-changing-access = アクセス権を変更中です。
 smart-expand-closed = 容量を追加する間、対象のフォルダは利用できません。
 
 setup-update-title = 最新バージョン
+setup-update-current = サーバーは最新です。
 setup-update-ready = 更新 { $sequence } の準備ができました。
 setup-update-install = インストールして再起動（約1分）
 setup-update-later = 後で
@@ -6288,3 +6289,7 @@ smart-network-folders-opening = ネットワークフォルダーを開いてい
 smart-destroy-app-storage = このプールのアプリストレージにある { $names } のデータは消去されます。残すデータはバックアップしてください。
 smart-destroy-app-storage-unnamed = このプールのアプリストレージは消去されます。
 smart-destroy-stops = 先に停止するもの: { $names }。プールを削除できない場合は、もう一度起動します。
+
+setup-update-automatic = 夜間にアップデートを自動でインストール
+setup-update-automatic-hint = { $time } に実行。必要に応じてサーバーを再起動します。 サーバーの再起動中、アプリと仮想マシンは数分間停止します。
+updates-automatic-enabled-notice = 自動アップデートはオンです

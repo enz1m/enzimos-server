@@ -1383,8 +1383,8 @@ updates-roll-back-title = Kembali ke titik pemulihan
 updates-roll-back-confirm = Putar kembali dan mulai ulang
 updates-rolling-back = Server dimulai ulang dan kembali ke titik pemulihan.
 updates-automatic = Pembaruan otomatis
-updates-automatic-hint-on = Menginstal rilis baru pada waktu ini setiap hari, lalu memulai ulang. Aplikasi berhenti selama beberapa menit.
-updates-automatic-hint-off = Mati. Pembaruan hanya diinstal jika Anda memilihnya.
+updates-automatic-hint-on = Versi baru dipasang setiap hari pada waktu ini. Aplikasi dan mesin virtual berhenti selama beberapa menit saat server dimulai ulang.
+updates-automatic-hint-off = Pembaruan yang sedang diunduh akan tetap diselesaikan.
 updates-automatic-time = Waktu hari ini
 updates-schedule-failed = Tidak dapat mengubah pembaruan otomatis
 updates-custom = Kustom
@@ -6273,6 +6273,7 @@ smart-changing-access = Akses masih diubah.
 smart-expand-closed = Akses ke folder terkait dijeda selama penambahan ruang.
 
 setup-update-title = Versi terbaru
+setup-update-current = Server sudah mutakhir.
 setup-update-ready = Pembaruan { $sequence } siap.
 setup-update-install = Pasang dan mulai ulang (sekitar satu menit)
 setup-update-later = Nanti
@@ -6288,3 +6289,7 @@ smart-network-folders-opening = Folder jaringan masih dibuka
 smart-destroy-app-storage = Data { $names } di penyimpanan aplikasi pool ini akan dihapus. Cadangkan data yang ingin disimpan.
 smart-destroy-app-storage-unnamed = Penyimpanan aplikasi pool ini akan dihapus.
 smart-destroy-stops = Ini dihentikan lebih dulu: { $names }. Jika pool tidak dapat dihapus, semuanya dimulai lagi.
+
+setup-update-automatic = Instal pembaruan secara otomatis pada malam hari
+setup-update-automatic-hint = Pukul { $time }. Server dimulai ulang jika perlu. Aplikasi dan mesin virtual berhenti selama beberapa menit saat server dimulai ulang.
+updates-automatic-enabled-notice = Pembaruan otomatis aktif

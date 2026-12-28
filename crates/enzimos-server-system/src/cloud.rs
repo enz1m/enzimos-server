@@ -347,6 +347,8 @@ struct Job {
     result: Mutex<Option<Result<Value>>>,
 }
 static ACTIVE: Mutex<Option<Arc<Job>>> = Mutex::new(None);
+pub(crate) static UPDATE_GATE: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
 /// The workload watcher must be able to drain an active transfer before
 /// retiring a Smart app mount, even while the remote peer is stalled.
 pub(crate) fn cancel_home(name: &str) -> bool {
@@ -432,6 +434,11 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
     {
         return Err("Another backup task is running. Try again when it finishes.");
     }
+    let restarting = "A server update is preparing to restart. Try the backup or restore again after the update.";
+    let gate = UPDATE_GATE.try_read().map_err(|_| restarting)?;
+    if crate::update::scheduled_update_preparing() {
+        return Err(restarting);
+    }
     let job = Arc::new(Job {
         id: req.id.clone(),
         action: req.action.clone(),
@@ -446,6 +453,7 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
     *active = Some(job.clone());
     let runtime = tokio::runtime::Handle::try_current().ok();
     std::thread::spawn(move || {
+        let _gate = gate;
         let _runtime = runtime.as_ref().map(tokio::runtime::Handle::enter);
         let result = (|| {
             if req.action == "bring-forget" {

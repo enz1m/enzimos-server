@@ -126,6 +126,10 @@ fn canonicalize(value: &Value) -> Value {
 }
 
 impl Record {
+    pub(crate) fn is_scheduled_update(&self) -> bool {
+        self.operation == "system-update" && self.actor == "automatic updates"
+    }
+
     /// Pool checks take hours and only read, so the pools and everything else
     /// stay in use meanwhile.
     pub(crate) fn is_check(&self) -> bool {
@@ -338,6 +342,20 @@ impl Store {
                 "the digest does not match the reviewed plan",
             ));
         }
+        if record.state == State::Planned
+            && record.is_scheduled_update()
+            && (self.busy()
+                || self.records.values().any(|other| {
+                    other.id != record.id
+                        && other.operation == "system-update"
+                        && other.actor != record.actor
+                        && other.state == State::Planned
+                        && now.saturating_sub(other.created_at) <= PLAN_LIFETIME_SECONDS
+                })
+                || crate::update::scheduled_admission().is_err())
+        {
+            return Err(refuse("server-busy", "wait for running operations"));
+        }
         match record.state {
             State::Planned => self.update(record, now, |r| r.state = State::Queued),
             State::Uncertain => Err(refuse(
@@ -368,6 +386,24 @@ impl Store {
             )),
             _ => Ok(record),
         }
+    }
+
+    pub(crate) fn defer_scheduled_update(&mut self, id: &str, now: i64) -> Result<Record, Refusal> {
+        let mut record = self
+            .records
+            .get(id)
+            .filter(|r| {
+                r.is_scheduled_update() && matches!(r.state, State::Queued | State::Running)
+            })
+            .ok_or_else(|| refuse("transition-refused", "no scheduled update to defer"))?
+            .clone();
+        // The provider can also defer after download, before changing the system.
+        record.state = State::Cancelled;
+        record.error = Some("server-busy".into());
+        record.updated_at = now;
+        self.write(&record)
+            .map_err(|e| refuse("storage-failed", e.to_string()))?;
+        Ok(record)
     }
 
     /// Marks a queued operation as running. This is written before the provider changes anything.

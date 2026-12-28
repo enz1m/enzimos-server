@@ -1164,6 +1164,9 @@ fn setup_status() -> Option<&'static str> {
 }
 
 fn download_for_setup(check: &LastCheck) -> Option<SetupDownload> {
+    if check.error.is_some() {
+        return Some(SetupDownload::Failed);
+    }
     let Some(channel) = &check.channel else {
         return Some(SetupDownload::Failed);
     };
@@ -1229,11 +1232,15 @@ fn check_now(setup: bool) -> LastCheck {
             error: None,
         },
         Err(e) => LastCheck {
-            size_bytes: None,
             at: now(),
-            channel: None,
-            changes: Vec::new(),
             error: Some(e.to_string()),
+            ..read_json(&state("last-check.json")).unwrap_or(LastCheck {
+                size_bytes: None,
+                at: 0,
+                channel: None,
+                changes: Vec::new(),
+                error: None,
+            })
         },
     };
     let _ = write_json(&state("last-check.json"), &check);
@@ -1997,6 +2004,13 @@ impl Provider for SystemUpdate {
     fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
         let apps = self.0.clone();
         Box::pin(async move {
+            let _preparation = if plan["scheduled"] == true {
+                let _admission = scheduled_admission()?;
+                SCHEDULED_PHASE.store(PREPARING, std::sync::atomic::Ordering::Release);
+                Some(ScheduledPreparation)
+            } else {
+                None
+            };
             let updater_worked =
                 updater_answers(std::time::Duration::from_secs(15)).await == Some(true);
             tokio::task::spawn_blocking(move || apply(&plan, &*apps, &*progress, updater_worked))
@@ -2279,6 +2293,17 @@ fn apply(
             return Err(e);
         }
     };
+    let gate = if plan["scheduled"] == true {
+        match scheduled_admission() {
+            Ok(guard) => Some(guard),
+            Err(error) => {
+                restore_includes();
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
     progress("apps-stop");
     let running = apps.running();
     write_json(&state("apps.json"), &to_start(&running))?;
@@ -2351,7 +2376,7 @@ fn apply(
     std::fs::write(TRIAL_FLAG, b"").map_err(|e| refuse("state-write-failed", e.to_string()))?;
     if let Err(e) = verify_staged_packages(&staged_tx.pinned, &staged_tx.staged) {
         let _ = staged_tx.cleanup();
-        restart_soon();
+        restart_update(gate);
         return Err(e);
     }
     // Commit ONLY the verified, digest-pinned staged archive files via `pacman -U`
@@ -2366,7 +2391,7 @@ fn apply(
     };
     if let Err(e) = installed_ok {
         let _ = staged_tx.cleanup();
-        restart_soon();
+        restart_update(gate);
         return Err(refuse(
             "update-install-failed",
             format!(
@@ -2390,7 +2415,7 @@ fn apply(
     });
     if let Err(e) = post_verify {
         let _ = staged_tx.cleanup();
-        restart_soon();
+        restart_update(gate);
         return Err(refuse(
             "update-install-failed",
             format!(
@@ -2419,20 +2444,73 @@ fn apply(
     // system, with three tries.
     run(SECURE_BOOT, &["trial"]).map_err(|e| refuse("boot-update-failed", e.1))?;
     progress("restart");
-    restart_soon();
+    restart_update(gate);
     Ok(json!({ "sequence": to.sequence, "released": to.released, "restart": true }))
 }
 
+pub(crate) struct ScheduledAdmission {
+    _change: tokio::sync::MutexGuard<'static, ()>,
+    _jobs: tokio::sync::RwLockWriteGuard<'static, ()>,
+}
+
+pub(crate) fn scheduled_admission() -> Result<ScheduledAdmission, Refusal> {
+    let busy = |_| refuse("server-busy", "wait for running operations");
+    let change = crate::apps::backup::CHANGE.try_lock().map_err(busy)?;
+    let jobs = crate::cloud::UPDATE_GATE.try_write().map_err(busy)?;
+    if crate::storage::smart_pools::maintenance_running() {
+        return Err(refuse("server-busy", "wait for running operations"));
+    }
+    Ok(ScheduledAdmission {
+        _change: change,
+        _jobs: jobs,
+    })
+}
+
+const IDLE: u8 = 0;
+const PREPARING: u8 = 1;
+const RESTART_QUEUED: u8 = 2;
+static SCHEDULED_PHASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(IDLE);
+
+struct ScheduledPreparation;
+
+impl Drop for ScheduledPreparation {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering;
+        let _ =
+            SCHEDULED_PHASE.compare_exchange(PREPARING, IDLE, Ordering::AcqRel, Ordering::Acquire);
+    }
+}
+
+pub(crate) fn scheduled_update_preparing() -> bool {
+    SCHEDULED_PHASE.load(std::sync::atomic::Ordering::Acquire) != IDLE
+}
+
+/// A queued restart holds admission itself, so shutdown has no backup to drain.
+pub fn scheduled_restart_queued() -> bool {
+    SCHEDULED_PHASE.load(std::sync::atomic::Ordering::Acquire) == RESTART_QUEUED
+}
+
+fn restart_update(gate: Option<ScheduledAdmission>) {
+    // Keep admission closed once the restart is queued.
+    if restart_soon()
+        && let Some(gate) = gate
+    {
+        SCHEDULED_PHASE.store(RESTART_QUEUED, std::sync::atomic::Ordering::Release);
+        std::mem::forget(gate);
+    }
+}
+
 // Defer reboot so the operation can record its outcome.
-fn restart_soon() {
-    let _ = Command::new("systemd-run")
+fn restart_soon() -> bool {
+    Command::new("systemd-run")
         .args([
             "--on-active=8",
             "--unit=enzimos-server-update-restart",
             "systemctl",
             "reboot",
         ])
-        .output();
+        .output()
+        .is_ok_and(|output| output.status.success())
 }
 
 /// `system-rollback`: returns to the restore point.

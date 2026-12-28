@@ -1556,8 +1556,8 @@ updates-roll-back-title = Return to the restore point
 updates-roll-back-confirm = Roll back and restart
 updates-rolling-back = The server restarts and returns to the restore point.
 updates-automatic = Automatic updates
-updates-automatic-hint-on = Installs new releases at this time each day, then restarts. Apps stop for a few minutes.
-updates-automatic-hint-off = Off. Updates install only when you choose.
+updates-automatic-hint-on = Installs new releases at this time each day. Apps and VMs stop for a few minutes while the server restarts.
+updates-automatic-hint-off = An update that is already downloading still finishes.
 updates-automatic-time = Time of day
 updates-schedule-failed = Could not change automatic updates
 updates-custom = Custom
@@ -6451,6 +6451,7 @@ smart-changing-access = Access is still being changed.
 smart-expand-closed = The affected folders are closed until the server finishes adding space.
 
 setup-update-title = Newest version
+setup-update-current = The server is up to date.
 setup-update-ready = Update { $sequence } is ready.
 setup-update-install = Install and restart (about a minute)
 setup-update-later = Later
@@ -6460,3 +6461,7 @@ smart-replace-close = Save open files first. The folders listed below close whil
 smart-replace-time = Estimated time based on space used and disk speed: about { $time }.
 smart-replace-growth = These folders can’t get more space until the copy and check finish. Free space now, shared by the folders on each line:
 smart-replace-vms = Stop these virtual machines first: { $names }.
+
+setup-update-automatic = Install updates automatically at night
+setup-update-automatic-hint = At { $time }. Restarts the server if needed. Apps and VMs stop for a few minutes while the server restarts.
+updates-automatic-enabled-notice = Automatic updates are on

@@ -178,6 +178,9 @@ impl Drop for MoreParts {
 }
 
 pub(super) fn acquire_pool_lease(pool: &str, owner: &str) -> Result<PoolLease> {
+    let _admission = crate::cloud::UPDATE_GATE
+        .try_read()
+        .map_err(|_| unavailable(BUSY))?;
     let mut map = pool_owners()
         .lock()
         .map_err(|_| unavailable("pool ownership lock poisoned"))?;
@@ -205,6 +208,13 @@ pub(super) fn pool_busy(pool: &str) -> bool {
         .map(|map| map.get(pool).is_some_and(|by| !asks(by)))
         .unwrap_or(true)
         || between_parts(pool)
+}
+
+pub(crate) fn maintenance_running() -> bool {
+    pool_owners()
+        .lock()
+        .map_or(true, |owners| !owners.is_empty())
+        || !more_parts().is_empty()
 }
 
 /// A lock was not free in time. The pools themselves are fine.

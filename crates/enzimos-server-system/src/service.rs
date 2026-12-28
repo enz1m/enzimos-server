@@ -271,7 +271,20 @@ impl Worker {
         while let Some(id) = self.receiver.recv().await {
             let service = &self.service;
             let now = (service.clock)();
-            let started = service.store.lock().await.start(&id, now);
+            let mut store = service.store.lock().await;
+            let scheduled = store
+                .get(&id)
+                .is_some_and(|r| r.state == crate::State::Queued && r.is_scheduled_update());
+            if scheduled && crate::update::scheduled_admission().is_err() {
+                let deferred = store.defer_scheduled_update(&id, now);
+                drop(store);
+                if deferred.is_ok() {
+                    let _ = Service::changed(&emitter, &id, "cancelled").await;
+                }
+                continue;
+            }
+            let started = store.start(&id, now);
+            drop(store);
             let record = match started {
                 Ok(record) => record,
                 Err(Refusal("plan-expired", _)) => {
@@ -288,7 +301,11 @@ impl Worker {
             if beside {
                 tokio::spawn(work);
             } else {
-                let _guard = crate::apps::backup::CHANGE.lock().await;
+                let _guard = if scheduled {
+                    None
+                } else {
+                    Some(crate::apps::backup::CHANGE.lock().await)
+                };
                 let mut work = tokio::spawn(work);
                 loop {
                     tokio::select! {
@@ -331,7 +348,24 @@ async fn perform(
             let _ = store.lock().await.progress(&id, &step, now);
         });
     });
-    let outcome = provider.run(record.plan.clone(), progress).await;
+    let scheduled = record.is_scheduled_update();
+    let mut plan = record.plan;
+    if scheduled {
+        plan["scheduled"] = Value::Bool(true);
+    }
+    let outcome = provider.run(plan, progress).await;
+    if scheduled && matches!(outcome, Err(Refusal("server-busy", _))) {
+        if service
+            .store
+            .lock()
+            .await
+            .defer_scheduled_update(&id, (service.clock)())
+            .is_ok()
+        {
+            let _ = Service::changed(&emitter, &id, "cancelled").await;
+        }
+        return;
+    }
     if let Err(e) = &outcome {
         tracing::warn!(id, operation = record.operation, %e, "operation failed");
     }

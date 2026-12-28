@@ -227,6 +227,12 @@ pub(super) fn start(
     if merge.is_some() && merging(&jobs, &live.share.source) {
         return Err(refuse("busy", "A folder restore is already running."));
     }
+    let admission = crate::cloud::UPDATE_GATE.try_read().map_err(|_| {
+        refuse(
+            "server-busy",
+            "The server is preparing to restart after an update. Try again after it restarts.",
+        )
+    })?;
     let approved = match merge.as_deref() {
         None | Some("review") => None,
         Some(id) => Some(
@@ -281,6 +287,7 @@ pub(super) fn start(
     // Only the copy thread drops credentials. The supervisor must still read durable grants.
     let handle = std::thread::Builder::new()
         .spawn(move || {
+            let _admission = admission;
             let params = serde_json::json!({"uid":worker.uid});
             let result = std::thread::scope(|scope| {
                 let supervisor = std::thread::current();

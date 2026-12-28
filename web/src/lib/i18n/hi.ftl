@@ -1403,8 +1403,8 @@ updates-roll-back-title = पुनर्स्थापना बिंदु �
 updates-roll-back-confirm = वापस रोल करें और पुनरारंभ करें
 updates-rolling-back = सर्वर पुनरारंभ होता है और पुनर्स्थापना बिंदु पर वापस आ जाता है।
 updates-automatic = स्वचालित अद्यतन
-updates-automatic-hint-on = प्रत्येक दिन इस समय नई रिलीज़ इंस्टॉल करता है, फिर पुनरारंभ करता है। ऐप्स कुछ मिनटों के लिए रुक जाते हैं.
-updates-automatic-hint-off = बंद। अपडेट तभी इंस्टॉल होते हैं जब आप चुनते हैं।
+updates-automatic-hint-on = हर दिन इस समय नए रिलीज़ इंस्टॉल होते हैं। सर्वर के फिर से शुरू होने के दौरान ऐप और वर्चुअल मशीनें कुछ मिनटों के लिए रुकती हैं।
+updates-automatic-hint-off = जिस अपडेट का डाउनलोड शुरू हो चुका है, वह पूरा होगा।
 updates-automatic-time = अपना समय
 updates-schedule-failed = स्वचालित अपडेट नहीं बदला जा सका
 updates-custom = कस्टम
@@ -6358,6 +6358,7 @@ smart-changing-access = ऐक्सेस अभी बदला जा रह�
 smart-expand-closed = जगह बढ़ाते समय संबंधित फ़ोल्डर बंद हैं।
 
 setup-update-title = नवीनतम संस्करण
+setup-update-current = सर्वर अप टू डेट है।
 setup-update-ready = अपडेट { $sequence } तैयार है।
 setup-update-install = इंस्टॉल करके रीस्टार्ट करें (लगभग एक मिनट)
 setup-update-later = बाद में
@@ -6373,3 +6374,7 @@ smart-network-folders-opening = नेटवर्क फ़ोल्डर अ�
 smart-destroy-app-storage = इस पूल के ऐप स्टोरेज में { $names } का डेटा मिट जाएगा। जो डेटा रखना है उसका बैकअप लें।
 smart-destroy-app-storage-unnamed = इस पूल का ऐप स्टोरेज मिट जाएगा।
 smart-destroy-stops = ये पहले रुकेंगे: { $names }। अगर पूल मिटाया नहीं जा सका, तो ये फिर से शुरू होंगे।
+
+setup-update-automatic = रात में अपडेट अपने आप इंस्टॉल करें
+setup-update-automatic-hint = { $time } पर। ज़रूरत पड़ने पर सर्वर रीस्टार्ट होगा। सर्वर के फिर से शुरू होने के दौरान ऐप और वर्चुअल मशीनें कुछ मिनटों के लिए रुकती हैं।
+updates-automatic-enabled-notice = स्वचालित अपडेट चालू हैं
