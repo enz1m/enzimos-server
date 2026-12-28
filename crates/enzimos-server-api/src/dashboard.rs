@@ -1040,6 +1040,11 @@ async fn check_workloads(state: &AppState) -> Result<()> {
         }
     }
     if let Ok(serde_json::Value::Object(results)) = backups {
+        if results.keys().any(|item| item.starts_with("custom:")) {
+            for app in crate::apps::custom_summary(state).await {
+                names.insert(format!("custom:{}", app.id), app.name);
+            }
+        }
         for (item, result) in results {
             let Some(at) = result["at"].as_i64() else {
                 continue;
