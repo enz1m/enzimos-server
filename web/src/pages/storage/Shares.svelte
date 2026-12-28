@@ -317,7 +317,7 @@
         <h1>{t("shares-title")}</h1>
         <p>{t("shares-description", { server })}</p>
       </div>
-      <Button variant="primary" size="lg" icon="plus" disabled={!permissionsReady || unshared.length === 0} onclick={openCreate}>
+      <Button variant="primary" size="lg" icon="plus" disabled={!permissionsReady} onclick={openCreate}>
         {t("shares-new")}
       </Button>
     </div>
