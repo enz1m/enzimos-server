@@ -78,6 +78,7 @@
   const developer = $derived(page === "developer" || page.startsWith("sandbox:"));
 
   let restoreFolder = $state<string>();
+  let openFolder = $state<{ pool: string; folder: string }>();
   let storage = $state<StorageOverview | null>(null);
   let accounts = $state<Account[]>([]);
   let accountsLoaded = $state(false);
@@ -141,6 +142,7 @@
   }
   $effect(() => {
     if (page !== "shares") restoreFolder = undefined;
+    if (page !== "pools") openFolder = undefined;
     if (page === "settings" || page === "system-devices" || page === "vms" || page.startsWith("vm:") || developer) return;
     preload(page);
     refresh();
@@ -252,7 +254,7 @@
   {#await pages.pools()}
     <p class="loading" role="status">{t("loading")}</p>
   {:then { default: Pools }}
-    <Pools recipient={account.name} {loadAccounts} openBackups={onnavigate ? () => onnavigate?.("snapshots") : undefined} openShares={onnavigate ? () => onnavigate?.("shares") : undefined} openApps={onnavigate ? () => onnavigate?.("app-store") : undefined} openVms={onnavigate ? () => onnavigate?.("vms") : undefined} {storage} {accounts} {loadStorage} onchanged={refresh} bind:tab={poolTab} preview={poolPreview} openDisk={diskPreview} />
+    <Pools recipient={account.name} {loadAccounts} openBackups={onnavigate ? () => onnavigate?.("snapshots") : undefined} openShares={onnavigate ? () => onnavigate?.("shares") : undefined} openApps={onnavigate ? () => onnavigate?.("app-store") : undefined} openVms={onnavigate ? () => onnavigate?.("vms") : undefined} {storage} {accounts} {loadStorage} onchanged={refresh} bind:tab={poolTab} preview={poolPreview} openDisk={diskPreview} bind:openFolder />
   {:catch}
     <LoadError />
   {/await}
@@ -281,7 +283,7 @@
   {#await pages.snapshots()}
     <p class="loading" role="status">{t("loading")}</p>
   {:then { default: Backups }}
-    <Backups {browse} {storage} onchanged={refresh} {loadSnapshots} demoData={backupsDemo} onopenservers={onnavigate ? () => onnavigate("servers") : undefined} onopenstorage={onnavigate && ((next, folder) => { restoreFolder = folder; onnavigate(next); })} onopenvms={onnavigate ? () => onnavigate("vms") : undefined} />
+    <Backups {browse} {storage} onchanged={refresh} {loadSnapshots} demoData={backupsDemo} onopenservers={onnavigate ? () => onnavigate("servers") : undefined} onopenstorage={onnavigate && ((next, folder) => { restoreFolder = folder; onnavigate(next); })} onopenvms={onnavigate ? () => onnavigate("vms") : undefined} onopenfolder={onnavigate && ((pool, folder) => { openFolder = { pool, folder }; poolTab = "pools"; onnavigate("pools"); })} />
   {:catch}
     <LoadError />
   {/await}

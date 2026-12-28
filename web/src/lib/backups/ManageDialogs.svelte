@@ -45,6 +45,7 @@
     onchanged,
     onopenservers,
     onopenvms,
+    onopenfolder,
     onbrowse,
   }: {
     active: ManageKind;
@@ -62,6 +63,7 @@
     onbrowse: (share: string, snapshot: string) => void;
     onopenservers?: () => void;
     onopenvms?: () => void;
+    onopenfolder?: (pool: string, folder: string) => void;
   } = $props();
 
   let busy = $state(false);
@@ -452,7 +454,8 @@
         {/if}
         {#if sf.folder.history?.length}
           {#if sf.snapshotHint}
-            <p class="muted">{t(sf.snapshotHint)}</p>
+            {@const [before, after = ""] = t(sf.snapshotHint, { folder: "\n" }).split("\n")}
+            <p class="muted">{before}{#if sf.snapshotHint !== "smart-history-private"}{#if onopenfolder}<button type="button" class="link" onclick={() => { active = null; onopenfolder(sf.pool, sf.folder.id); }}>{sf.label}</button>{:else}{sf.label}{/if}{/if}{after}</p>
           {/if}
           <SmartSnapshots pool={sf.pool} folder={sf.folder} label={sf.label} onbrowse={!sf.snapshotHint ? (name) => onbrowse(sf.share, name) : undefined} {onchanged} />
         {/if}
@@ -699,6 +702,9 @@
     color: var(--enz-text-muted);
     font-size: var(--enz-text-footnote);
   }
+
+  .link { padding: 0; border: 0; background: none; color: var(--enz-accent); font: inherit; text-align: start; cursor: pointer; }
+  .link:hover { text-decoration: underline; }
 
   .snap-list {
     max-height: 220px;

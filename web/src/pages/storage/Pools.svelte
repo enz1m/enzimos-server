@@ -92,6 +92,7 @@
     tab = $bindable("pools"),
     preview,
     openDisk,
+    openFolder = $bindable(),
   }: {
     storage: StorageOverview;
     recipient: string;
@@ -106,6 +107,7 @@
     tab?: string;
     preview?: string;
     openDisk?: string;
+    openFolder?: { pool: string; folder: string };
   } = $props();
 
   let smart = $state<Status | null>(null);
@@ -506,6 +508,10 @@
     activeTab = "overview";
   });
 
+  $effect(() => {
+    const key = `smart:${openFolder?.pool}`;
+    if (openFolder && allPoolKeys.includes(key)) untrack(() => selectPool(key));
+  });
   function selectPool(key: string) {
     userSelected = true;
     tab = "pools";
@@ -1471,6 +1477,8 @@
           change={openSmart}
           {refresh}
           onInspectDisk={openDiskSmart}
+          openFolder={openFolder?.pool === selectedSmart.pool ? openFolder.folder : undefined}
+          onfolderopened={() => (openFolder = undefined)}
           previewRebuildPopup={preview === "rebuild-popup"}
         />
       {/key}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { api, keepAsking, runPlanned } from "../../lib/api/client";
   import type { PresetCapacity } from "../../lib/api/generated/PresetCapacity";
   import type { SmartArea } from "../../lib/api/generated/SmartArea";
@@ -89,6 +89,8 @@
     change,
     refresh,
     onInspectDisk,
+    openFolder,
+    onfolderopened,
     previewRebuildPopup = false,
   }: {
     pool: Pool;
@@ -103,6 +105,8 @@
     change: (d: Draft) => void;
     refresh: (check: boolean) => Promise<boolean>;
     onInspectDisk?: (diskId: string) => void;
+    openFolder?: string;
+    onfolderopened?: () => void;
     previewRebuildPopup?: boolean;
   } = $props();
   let activeTab = $state<"overview" | "disks" | "folders" | "details">("overview");
@@ -777,6 +781,14 @@
     forecast = [];
     lost = [];
   }
+  $effect(() => {
+    const id = openFolder;
+    if (!id || !i?.folders.some((f) => f.id === id)) return;
+    untrack(() => {
+      show("folder", id);
+      onfolderopened?.();
+    });
+  });
   async function begin(kind: string) {
     if (kind === "inspect") {
       show("rescue");

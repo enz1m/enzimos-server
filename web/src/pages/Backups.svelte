@@ -66,6 +66,7 @@
     onopenservers,
     onopenstorage,
     onopenvms,
+    onopenfolder,
   }: {
     storage: StorageOverview;
     onchanged: () => void;
@@ -75,6 +76,7 @@
     onopenservers?: () => void;
     onopenstorage?: (page: "disks" | "pools" | "shares", folder?: string) => void;
     onopenvms?: () => void;
+    onopenfolder?: (pool: string, folder: string) => void;
   } = $props();
 
   let nowSec = $state(Math.floor(Date.now() / 1000));
@@ -755,6 +757,7 @@
       {peers}
       {onopenservers}
       {onopenvms}
+      {onopenfolder}
       onchanged={() => {
         onchanged();
         void loadAll();
