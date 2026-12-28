@@ -5076,7 +5076,7 @@ local-ai-disabled-toast = लोकल AI बंद किया गया
 local-ai-ram-cap = RAM सीमा MiB में (सुरक्षित अधिकतम { $max })
 local-ai-vram-cap = VRAM सीमा MiB में (सुरक्षित अधिकतम { $max })
 local-ai-max-concurrent = अधिकतम समवर्ती अनुरोध
-local-ai-max-concurrent-hint = इस सीमा से अधिक अनुरोध प्रति डिवाइस निष्पक्ष रूप से कतार में लगते हैं। 1 से ज़्यादा होने पर हर सवाल के लिए कम जगह बचती है। enzimOS डेस्कटॉप के Assistant को 1 चाहिए।
+local-ai-max-concurrent-hint = इस सीमा से अधिक अनुरोध प्रति डिवाइस निष्पक्ष रूप से कतार में लगते हैं। 1 से ज़्यादा होने पर हर सवाल के लिए कम जगह बचती है। enzimOS डेस्कटॉप के Assistant को 1 चाहिए।
 local-ai-max-concurrent-lowered = हर अनुरोध के लिए पर्याप्त कॉन्टेक्स्ट रखने हेतु डिफ़ॉल्ट मॉडल एक साथ { $count } अनुरोधों का उत्तर देता है। बाकी प्रतीक्षा करते हैं।
 local-ai-idle-unload = निष्क्रिय अनलोड समय
 local-ai-idle-unload-hint = निष्क्रियता के बाद मेमोरी से मॉडल अनलोड करें।
@@ -5529,7 +5529,7 @@ backups-restored = { $count ->
     [one] 1 आइटम पुनर्स्थापित किया गया।
    *[other] { $count } आइटम पुनर्स्थापित किए गए।
 }
-backups-restored-renamed = यह नाम पहले से मौजूद था, इसलिए इन्हें देखें: { $names }
+backups-restored-renamed = मौजूदा फ़ाइलें रखी गईं। नए नाम से बहाल की गई कॉपी यहाँ खोजें: { $names }
 plan-power-vms-restart = ये वर्चुअल मशीन रुकेंगी (अगर इन्हें फिर से शुरू होना चाहिए, तो ऑटोस्टार्ट जाँचें): { $vms }
 plan-power-vms-shutdown = ये वर्चुअल मशीन रुकेंगी: { $vms }
 workload-verified = { $name } तैयार है। जो ऐप या वर्चुअल मशीन अब भी रुकी हैं, उन्हें शुरू करें।

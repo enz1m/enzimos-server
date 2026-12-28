@@ -5031,7 +5031,7 @@ local-ai-disabled-toast = AI Lokal dimatikan
 local-ai-ram-cap = Batas RAM dalam MiB (maks aman { $max })
 local-ai-vram-cap = Batas VRAM dalam MiB (maks aman { $max })
 local-ai-max-concurrent = Maks permintaan bersamaan
-local-ai-max-concurrent-hint = Permintaan melebihi batas ini diantrekan secara adil per perangkat. Lebih dari 1 menyisakan lebih sedikit ruang untuk setiap pertanyaan. Assistant di desktop enzimOS membutuhkan 1.
+local-ai-max-concurrent-hint = Permintaan melebihi batas ini diantrekan secara adil per perangkat. Lebih dari 1 menyisakan lebih sedikit ruang untuk setiap pertanyaan. Assistant di desktop enzimOS membutuhkan 1.
 local-ai-max-concurrent-lowered = Model default menjawab { $count } permintaan sekaligus agar masing-masing punya cukup konteks. Sisanya menunggu.
 local-ai-idle-unload = Batas waktu bongkar idle
 local-ai-idle-unload-hint = Bongkar model dari memori setelah tidak aktif.
@@ -5484,7 +5484,7 @@ backups-restored = { $count ->
     [one] 1 item dipulihkan.
    *[other] { $count } item dipulihkan.
 }
-backups-restored-renamed = Nama itu sudah dipakai, jadi cari: { $names }
+backups-restored-renamed = Berkas yang sudah ada tetap disimpan. Cari salinan yang dipulihkan dengan nama baru: { $names }
 plan-power-vms-restart = Mesin virtual ini akan berhenti (periksa mulai otomatis jika harus menyala lagi): { $vms }
 plan-power-vms-shutdown = Mesin virtual ini berhenti: { $vms }
 workload-verified = { $name } siap. Mulai aplikasi atau mesin virtual yang masih berhenti.

@@ -2561,7 +2561,7 @@ vm-hw-cpu-value = { $count ->
     [one]1 виртуальный CPU
    *[other]{ $count } виртуальных процессоров
 }
-vm-hw-topology = Сокет { $sockets } × ядра { $cores } × потоки { $threads }
+vm-hw-topology = Сокетов: { $sockets } × ядер: { $cores } × потоков: { $threads }
 vm-hw-pinned = закреплено на { $cpus }
 vm-hw-balloon-on = Регулируемый, начинается с { $current }
 vm-hw-balloon-off = Фиксированный размер
@@ -5152,7 +5152,7 @@ local-ai-disabled-toast = Локальный ИИ выключен
 local-ai-ram-cap = Лимит ОЗУ в МиБ (безопасный макс. { $max })
 local-ai-vram-cap = Лимит VRAM в МиБ (безопасный макс. { $max })
 local-ai-max-concurrent = Макс. одновременных запросов
-local-ai-max-concurrent-hint = Запросы сверх лимита честно распределяются в очереди по устройствам. Если больше 1, на каждый вопрос остаётся меньше места. Для Assistant на компьютерах с enzimOS нужно значение 1.
+local-ai-max-concurrent-hint = Запросы сверх лимита честно распределяются в очереди по устройствам. Если больше 1, на каждый вопрос остаётся меньше места. Для Assistant на компьютерах с enzimOS нужно значение 1.
 local-ai-max-concurrent-lowered = Модель по умолчанию обрабатывает одновременно запросов: { $count }, чтобы каждому хватало контекста. Остальные ждут.
 local-ai-idle-unload = Выгрузка при простое
 local-ai-idle-unload-hint = Выгружать модели из памяти после периода бездействия.
@@ -5610,7 +5610,7 @@ backups-restored = { $count ->
     [few] Восстановлено { $count } элемента.
    *[other] Восстановлено { $count } элементов.
 }
-backups-restored-renamed = Такое имя уже занято, ищите: { $names }
+backups-restored-renamed = Существующие файлы сохранены. Новые имена восстановленных копий: { $names }
 plan-power-vms-restart = Эти виртуальные машины остановятся (если они должны запуститься снова, проверьте автозапуск): { $vms }
 plan-power-vms-shutdown = Эти виртуальные машины остановятся: { $vms }
 workload-verified = { $name }: всё готово. Запустите приложения и виртуальные машины, которые ещё остановлены.

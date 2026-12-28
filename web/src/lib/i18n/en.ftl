@@ -2685,7 +2685,16 @@ vm-hw-cpu-value = { $count ->
     [one] 1 virtual CPU
    *[other] { $count } virtual CPUs
 }
-vm-hw-topology = { $sockets } socket × { $cores } cores × { $threads } threads
+vm-hw-topology = { $sockets ->
+    [one] { $sockets } socket
+   *[other] { $sockets } sockets
+    } × { $cores ->
+    [one] { $cores } core
+   *[other] { $cores } cores
+    } × { $threads ->
+    [one] { $threads } thread
+   *[other] { $threads } threads
+    }
 vm-hw-pinned = pinned to { $cpus }
 vm-hw-balloon-on = Adjustable, starts with { $current }
 vm-hw-balloon-off = Fixed size
@@ -5243,7 +5252,7 @@ local-ai-disabled-toast = Local AI turned off
 local-ai-ram-cap = RAM cap in MiB (safe max { $max })
 local-ai-vram-cap = VRAM cap in MiB (safe max { $max })
 local-ai-max-concurrent = Max concurrent requests
-local-ai-max-concurrent-hint = Requests beyond this limit queue fairly per device. More than 1 leaves less room for each question. The Assistant on enzimOS desktops needs 1.
+local-ai-max-concurrent-hint = Requests beyond this limit queue fairly per device. More than 1 leaves less room for each question. The Assistant on enzimOS desktops needs 1.
 local-ai-max-concurrent-lowered = The default model answers { $count } at a time to keep enough context for each. The rest wait.
 local-ai-idle-unload = Idle unload timeout
 local-ai-idle-unload-hint = Unload models from memory after inactivity.
@@ -5690,7 +5699,10 @@ backups-restored = { $count ->
     [one] Restored 1 item.
    *[other] Restored { $count } items.
 }
-backups-restored-renamed = That name was taken, so look for: { $names }
+backups-restored-renamed = Existing files were kept. { $count ->
+    [one] The restored copy is now called { $names }.
+   *[other] The restored copies have new names: { $names }.
+    }
 plan-power-vms-restart = These virtual machines will stop (check autostart if they should start again): { $vms }
 plan-power-vms-shutdown = These virtual machines stop: { $vms }
 smart-writers-editors = Someone can edit files in this pool. Share its folders as view only, then try again.

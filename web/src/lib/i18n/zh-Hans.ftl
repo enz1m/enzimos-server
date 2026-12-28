@@ -5028,7 +5028,7 @@ local-ai-disabled-toast = 已关闭本地 AI
 local-ai-ram-cap = 内存上限（MiB，安全上限 { $max }）
 local-ai-vram-cap = 显存上限（MiB，安全上限 { $max }）
 local-ai-max-concurrent = 最大并发请求数
-local-ai-max-concurrent-hint = 超出此限制的请求将按设备公平排队。大于 1 时，每个问题可用的空间会变少。enzimOS 桌面端的 Assistant 需要设为 1。
+local-ai-max-concurrent-hint = 超出此限制的请求将按设备公平排队。大于 1 时，每个问题可用的空间会变少。enzimOS 桌面端的 Assistant 需要设为 1。
 local-ai-max-concurrent-lowered = 为保证每个请求有足够的上下文，默认模型一次处理 { $count } 个请求，其余请求排队等候。
 local-ai-idle-unload = 空闲卸载超时
 local-ai-idle-unload-hint = 空闲一段时间后自动从内存中卸载模型。
@@ -5481,7 +5481,7 @@ backups-restored = { $count ->
     [one] 已恢复 1 个项目。
    *[other] 已恢复 { $count } 个项目。
 }
-backups-restored-renamed = 该名称已被占用，请查找：{ $names }
+backups-restored-renamed = 已保留原有文件。请按新名称查找还原的副本：{ $names }
 plan-power-vms-restart = 这些虚拟机将停止（如果需要重新启动，请检查自动启动）：{ $vms }
 plan-power-vms-shutdown = 这些虚拟机将停止：{ $vms }
 workload-verified = { $name } 已就绪。请启动仍处于停止状态的应用或虚拟机。

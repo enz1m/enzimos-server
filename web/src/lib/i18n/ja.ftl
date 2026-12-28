@@ -5031,7 +5031,7 @@ local-ai-disabled-toast = ローカル AI をオフにしました
 local-ai-ram-cap = RAM 上限 (MiB、安全上限 { $max })
 local-ai-vram-cap = VRAM 上限 (MiB、安全上限 { $max })
 local-ai-max-concurrent = 最大同時リクエスト数
-local-ai-max-concurrent-hint = 上限を超えるリクエストはデバイスごとに公平にキューイングされます。1 より大きくすると、質問ごとに使える量が減ります。enzimOS デスクトップの Assistant には 1 が必要です。
+local-ai-max-concurrent-hint = 上限を超えるリクエストはデバイスごとに公平にキューイングされます。1 より大きくすると、質問ごとに使える量が減ります。enzimOS デスクトップの Assistant には 1 が必要です。
 local-ai-max-concurrent-lowered = 各リクエストに十分なコンテキストを確保するため、既定のモデルは一度に { $count } 件ずつ処理します。残りは待機します。
 local-ai-idle-unload = アイドル時のアンロード時間
 local-ai-idle-unload-hint = 非アクティブ状態が続いた後にモデルをメモリから解放します。
@@ -5484,7 +5484,7 @@ backups-restored = { $count ->
     [one] 1 件を復元しました。
    *[other] { $count } 件を復元しました。
 }
-backups-restored-renamed = 同じ名前があったため、次の名前で保存しました: { $names }
+backups-restored-renamed = 既存のファイルはそのまま残しました。復元したコピーの新しい名前: { $names }
 plan-power-vms-restart = 次の仮想マシンは停止します（再び起動させる場合は自動起動を確認してください）: { $vms }
 plan-power-vms-shutdown = 次の仮想マシンは停止します: { $vms }
 workload-verified = { $name } の準備ができました。まだ停止しているアプリや仮想マシンを起動してください。

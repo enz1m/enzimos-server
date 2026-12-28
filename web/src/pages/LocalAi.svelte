@@ -375,7 +375,7 @@
 
 {#snippet progress(model: AiModelEntry)}
   {#if model.downloadProgress}
-    <div class="meter-pad">
+    <div class="meter-pad download-meter">
       <div class="dl-meta">
         <span>
           {model.downloadProgress.status === "verifying"
@@ -858,6 +858,9 @@
   }
   .meter-pad {
     padding: 0 var(--enz-space-5) var(--enz-space-4);
+  }
+  .download-meter {
+    padding-block: var(--enz-space-4) var(--enz-space-5);
   }
   .dl-meta {
     display: flex;

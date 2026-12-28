@@ -142,11 +142,11 @@
   }
   pre { margin: 5px 0 0; font: 12px/1.55 var(--enz-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--enz-text); }
   .buttons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--enz-space-3); }
-  .action-row { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); padding: var(--enz-space-5); }
+  .action-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--enz-space-6); padding: var(--enz-space-5); }
   .action-row + .action-row { border-top: var(--enz-stroke-hairline) solid var(--enz-border); }
-  .action-row > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .action-row > span { flex: 1 1 16em; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .action-row strong { font-weight: var(--enz-weight-medium); }
   @media (max-width: 700px) {
-    .action-row { flex-direction: column; align-items: flex-start; }
+    .action-row > span { flex-basis: 100%; }
   }
 </style>

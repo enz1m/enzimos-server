@@ -175,11 +175,10 @@
     }
   }
 
-  /** Items whose name was taken come back under a numbered name; say which. */
   function restoredNotice(paths: string[], restored: string[]): string {
     const renamed = restored.filter((name, i) => name !== paths[i]);
     const done = t("backups-restored", { count: restored.length });
-    return renamed.length ? `${done} ${t("backups-restored-renamed", { names: renamed.join(", ") })}` : done;
+    return renamed.length ? `${done} ${t("backups-restored-renamed", { count: renamed.length, names: renamed.join(", ") })}` : done;
   }
 
   async function restoreLocalSelected() {
