@@ -2906,9 +2906,9 @@ impl Store {
             self.journal.replace(&returned_path(pool), &verdicts)?;
         }
         if !same.is_empty() {
-            subtract(&self.journal, pool, &same)?;
             returns.extend(same.iter().map(|g| (g.clone(), now)));
             self.journal.replace(&path, &returns)?;
+            subtract(&self.journal, pool, &same)?;
             tracing::info!(pool, disks = same.len(), "missing disks are back unchanged");
         }
         let moved = layout.local.missing == back && self.move_newest(pool, &layout, &verdicts)?;
