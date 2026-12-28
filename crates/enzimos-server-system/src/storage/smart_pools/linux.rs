@@ -497,11 +497,20 @@ pub(super) fn expected_member_lvs(layout: &super::Layout, member_guid: &str) -> 
 }
 
 pub(super) const LV_FIELDS: &str = "lv_name,segtype,lv_tags,vg_uuid,lv_device_open,lv_size,lv_uuid";
-fn unused_mirror_part(home: &str, name: &str, tags: &str, open: &str) -> bool {
+pub(super) fn unused_mirror_part(
+    home: &str,
+    name: &str,
+    tags: &str,
+    closed: bool,
+    segment: &str,
+) -> bool {
     let Some(id) = name.strip_prefix("fm") else {
         return false;
     };
-    open.is_empty()
+    closed
+        && segment == "linear"
+        && tags.split(',').count() == 2
+        && tags.split(',').any(|tag| tag == "enz_lv")
         && id.len() == 12
         && home.starts_with(id)
         && tags.split(',').any(|tag| {
@@ -509,6 +518,62 @@ fn unused_mirror_part(home: &str, name: &str, tags: &str, open: &str) -> bool {
                 .or_else(|| tag.strip_prefix("ezfmr-"))
                 == Some(id)
         })
+}
+
+/// Only the cutover knows which disks were part of the old stripe.
+pub(super) fn remove_old_stripe(
+    pool: &str,
+    layout: &super::Layout,
+    home: &str,
+    old: &BTreeSet<String>,
+) -> Result<()> {
+    use super::guard;
+    let name = super::ssd_tier::fast_mirror_lv_name(home);
+    require(
+        !layout.fast_mirrors.iter().any(|fm| {
+            fm.home_id != home && super::ssd_tier::fast_mirror_lv_name(&fm.home_id) == name
+        }),
+        "ambiguous mirror name",
+    )?;
+    let mut parts = Vec::new();
+    for m in layout
+        .members
+        .iter()
+        .filter(|m| old.contains(&m.records_guid))
+    {
+        let vg = super::provision::vg(pool, m);
+        let target = format!("{vg}/{name}");
+        let out = lvm_on(
+            m,
+            "lvs",
+            &["--noheadings", "--separator", "|", "-o", LV_FIELDS, &target],
+        )?;
+        let f = out.trim().split('|').map(str::trim).collect::<Vec<_>>();
+        require(
+            f.len() == 7
+                && f[3] == m.vg_uuid
+                && unused_mirror_part(home, f[0], f[2], f[4].is_empty(), f[1]),
+            "cannot identify the closed part of the old mirror",
+        )?;
+        parts.push(guard::DiscoveredLv {
+            vg_name: vg,
+            lv_name: f[0].into(),
+            lv_uuid: f[6].into(),
+            lv_tags: f[2].split(',').map(String::from).collect(),
+        });
+    }
+    let plan = guard::validate_lv_removal_batch(
+        pool,
+        &layout.members,
+        old,
+        &name,
+        Some("enz_lv"),
+        &Default::default(),
+        &parts,
+        Some(layout),
+        None,
+    )?;
+    guard::execute_validated_lv_removals(&layout.members, &plan)
 }
 
 fn check_lvs(j: &Job, m: &Member, kept: Option<&super::parity::ParityExpandJob>) -> Result<()> {
@@ -545,14 +610,13 @@ fn check_lvs(j: &Job, m: &Member, kept: Option<&super::parity::ParityExpandJob>)
         {
             continue;
         }
-        // Replacing a striped side leaves its closed parts on surviving
-        // disks. A snapshot neither opens nor reclaims those volumes.
-        if j.operation == SmartOperation::SmartFolderSnapshot
-            && !expected.contains(f[0])
+        // A previous release or an interrupted cleanup can leave closed
+        // parts of a replaced stripe. They are still allocated.
+        if !expected.contains(f[0])
             && j.layout
                 .fast_mirrors
                 .iter()
-                .any(|fm| unused_mirror_part(&fm.home_id, f[0], f[2], f[4]))
+                .any(|fm| unused_mirror_part(&fm.home_id, f[0], f[2], f[4].is_empty(), f[1]))
         {
             continue;
         }
@@ -1283,13 +1347,16 @@ pub(super) mod fixture {
 
     #[test]
     fn only_a_closed_part_tagged_for_the_same_mirror_can_be_left_out() {
-        let part =
-            |name, tags, open| super::unused_mirror_part("0123456789abcdef", name, tags, open);
+        let part = |name, tags, open: &str| {
+            super::unused_mirror_part("0123456789abcdef", name, tags, open.is_empty(), "linear")
+        };
         let name = "fm0123456789ab";
         let tags = "enz_lv,ezfm-0123456789ab";
         assert!(part(name, tags, ""));
         assert!(part(name, "ezfmr-0123456789ab,enz_lv", ""));
         assert!(!part(name, tags, "open"));
+        assert!(!part(name, "ezfm-0123456789ab", ""));
+        assert!(!part(name, "enz_lv,ezfm-0123456789ab,other", ""));
         assert!(!part(name, "enz_lv,ezfm-0123456789ac", ""));
         assert!(!part("fm0123456789ac", tags, ""));
     }

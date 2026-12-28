@@ -2404,6 +2404,8 @@ pub struct FastMirrorReplaceJob {
     pub replacement_members: Vec<String>,
     pub side_bytes: u64,
     pub journal_mib: u32,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lv_uuids: BTreeMap<String, String>,
     pub lv_tag: String,
     #[serde(default)]
     pub base_txid: String,
@@ -6719,12 +6721,37 @@ fn format_integrity(backing: &str, journal_mib: u32, wipe: bool) -> Result<()> {
     super::linux::command("blockdev", &["--flushbufs", backing]).map(drop)
 }
 
+pub(super) fn check_replacement_targets(
+    pool: &str,
+    job: &FastMirrorReplaceJob,
+    members: &[super::Member],
+) -> Result<()> {
+    let name = fast_mirror_lv_name(&job.home_id);
+    for guid in &job.replacement_members {
+        let m = members
+            .iter()
+            .find(|m| &m.records_guid == guid)
+            .ok_or_else(|| invalid("unknown replacement disk"))?;
+        let vg = super::provision::vg(pool, m);
+        let out = super::linux::lvm_on(m, "lvs", &["--all", "--noheadings", "-o", "lv_name", &vg])?;
+        require(
+            !out.lines().any(|line| line.trim() == name),
+            &format!(
+                "On {}, the volume name for this folder is already in use by an older part. Choose another disk.",
+                super::backend::disk_name(m)
+            ),
+        )?;
+    }
+    Ok(())
+}
+
 /// Makes the new side on its disks and returns its integrity mapping, which
 /// isn't part of the mirror yet.
 fn make_replacement_side(
     pool: &str,
     fm: &FastMirrorRecord,
-    job: &FastMirrorReplaceJob,
+    job: &mut FastMirrorReplaceJob,
+    save: &mut dyn FnMut(&FastMirrorReplaceJob) -> Result<()>,
     members: &[super::Member],
 ) -> Result<String> {
     let lv_name = fast_mirror_lv_name(&fm.home_id);
@@ -6763,6 +6790,22 @@ fn make_replacement_side(
             ],
         )
         .map_err(replacement_error)?;
+        let uuid = super::linux::lvm_on(
+            m,
+            "lvs",
+            &[
+                "--noheadings",
+                "-o",
+                "lv_uuid",
+                &format!("{vg_name}/{lv_name}"),
+            ],
+        )?;
+        require(
+            uuid.split_whitespace().count() == 1,
+            "missing replacement volume ID",
+        )?;
+        job.lv_uuids.insert(g.clone(), uuid.trim().to_owned());
+        save(job)?;
         new_lvs.push(format!("/dev/{vg_name}/{lv_name}"));
     }
 
@@ -6846,7 +6889,7 @@ pub(super) fn rebuild_fast_mirror_side(
     let map = if job.in_place {
         clear_stale_side(pool, fm, job, members)?
     } else {
-        make_replacement_side(pool, fm, job, members)?
+        make_replacement_side(pool, fm, job, save, members)?
     };
     job.phase = FastMirrorReplacePhase::Rebuilding;
     save(job)?;
@@ -6979,44 +7022,16 @@ pub fn teardown_aborted_fast_mirror_replace(
     }
     let lv_name = fast_mirror_lv_name(&job.home_id);
     let allowed: BTreeSet<String> = job.replacement_members.iter().cloned().collect();
+    // A crash before the UUID was saved can leave a closed part. Its
+    // name and tag alone cannot distinguish it from a previous attempt.
     let mut discovered = Vec::new();
     for m in &committed_layout.members {
-        if !allowed.contains(&m.records_guid) {
+        let Some(uuid) = job.lv_uuids.get(&m.records_guid) else {
             continue;
-        }
-        let vg_name = super::provision::vg(pool, m);
-        // Fail closed on lvs errors unless the LV genuinely does not exist.
-        let out = match super::linux::command(
-            "lvs",
-            &[
-                "--noheadings",
-                "--separator",
-                "|",
-                "-o",
-                "vg_name,lv_name,lv_uuid,lv_tags",
-                &format!("{vg_name}/{lv_name}"),
-            ],
-        ) {
-            Ok(o) => o,
-            Err(e) if e.to_string().contains("Failed to find logical volume") => continue,
-            Err(e) => return Err(e),
         };
-        for line in out.lines() {
-            let parts: Vec<&str> = line.trim().split('|').collect();
-            if parts.len() >= 4 {
-                discovered.push(super::guard::DiscoveredLv {
-                    vg_name: parts[0].trim().to_owned(),
-                    lv_name: parts[1].trim().to_owned(),
-                    lv_uuid: parts[2].trim().to_owned(),
-                    lv_tags: parts[3]
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                        .collect(),
-                });
-            }
-        }
+        let vg = super::provision::vg(pool, m);
+        let rows = super::guard::query_lvs_select(&format!("vg_name={vg} && lv_name={lv_name}"))?;
+        discovered.extend(rows.into_iter().filter(|row| row.lv_uuid == *uuid));
     }
     let plan = super::guard::validate_lv_removal_batch(
         pool,
@@ -7024,7 +7039,7 @@ pub fn teardown_aborted_fast_mirror_replace(
         &allowed,
         &lv_name,
         Some(&job.lv_tag),
-        &std::collections::BTreeMap::new(),
+        &job.lv_uuids,
         &discovered,
         Some(committed_layout),
         None,
@@ -9646,6 +9661,7 @@ pub(super) mod tests {
             replacement_members: vec!["00000000-0000-0000-0000-000000000004".into()],
             side_bytes: 256 << 20,
             journal_mib: 8,
+            lv_uuids: BTreeMap::new(),
             lv_tag: "ezfmr-0123456789ab".into(),
             base_txid: "tx-base-1".into(),
             base_generation: 7,

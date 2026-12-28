@@ -98,7 +98,7 @@ impl Problem {
             Self::Unusable => "A disk of this pool can't be used the way it is connected now",
             Self::Degraded => "This pool still needs the repair of a lost disk",
             Self::Unfinished => {
-                "The old server stopped while it changed the disks of this pool. Nothing was changed now"
+                "A change to this pool was not finished. Finish it on the server it came from before importing it here."
             }
         })
     }
@@ -113,6 +113,7 @@ pub(super) struct Choice {
     pub left: Vec<usize>,
     pub problem: Option<Problem>,
     pub changing: bool,
+    pub superseded: BTreeSet<(String, String)>,
 }
 
 /// Takes the newest revision that was decided on any disk. A power cut during a
@@ -243,7 +244,37 @@ pub(super) fn choose(disks: &[Seen]) -> Option<Choice> {
             }
         }
     }
+    // Only the preceding decision can show that a stripe was replaced.
+    // Once its slot has been reused, leave the question to the original server.
+    let mut superseded = BTreeSet::new();
+    for d in disks.iter().filter(|d| d.genuine && d.holds(&revision)) {
+        for slot in &d.slots {
+            let r = &slot.header.revision;
+            if !slot.header.decided
+                || r.pool != revision.pool
+                || r.installation != revision.installation
+                || r.generation.checked_add(1) != Some(revision.generation)
+                || revision.parent.as_ref() != Some(&r.digest)
+            {
+                continue;
+            }
+            let Some(parent) = &slot.layout else { continue };
+            for old in &parent.fast_mirrors {
+                if let Some(now) = layout.fast_mirrors.iter().find(|f| {
+                    f.home_id == old.home_id && f.md_uuid == old.md_uuid && f.fs_uuid == old.fs_uuid
+                }) && [&old.ssd_side, &old.hdd_side].iter().any(|side| {
+                    side.len() > 1
+                        && side.contains(&d.records_guid)
+                        && side.is_disjoint(&now.ssd_side)
+                        && side.is_disjoint(&now.hdd_side)
+                }) {
+                    superseded.insert((d.records_guid.clone(), old.home_id.clone()));
+                }
+            }
+        }
+    }
     Some(Choice {
+        superseded,
         changing,
         problem,
         revision,
@@ -487,7 +518,11 @@ enum Volumes {
     Behind(BTreeSet<String>),
 }
 
-fn volumes(pool: &str, layout: &Layout) -> Result<Volumes> {
+fn volumes(
+    pool: &str,
+    layout: &Layout,
+    superseded: &BTreeSet<(String, String)>,
+) -> Result<Volumes> {
     let mut commits = BTreeMap::<&str, Vec<(&str, (u64, u64))>>::new();
     let mut owner = None;
     let degraded = layout.retired.len() != layout.released().len();
@@ -523,13 +558,37 @@ fn volumes(pool: &str, layout: &Layout) -> Result<Volumes> {
         };
         let out = show(
             "lvs",
-            "lv_name,lv_size,vg_uuid,vg_extent_size,seg_start_pe,seg_pe_ranges",
+            "lv_name,lv_size,vg_uuid,vg_extent_size,seg_start_pe,seg_pe_ranges,lv_tags,lv_uuid,segtype",
             &vg(pool, m),
         )?;
+        let expected = expected_member_lvs(layout, &m.records_guid);
         let mut found = BTreeMap::new();
         for row in out.lines().filter(|l| !l.trim().is_empty()) {
             let f = row.split('|').map(str::trim).collect::<Vec<_>>();
-            require(f.len() == 6 && f[2] == m.vg_uuid, "volume group changed")?;
+            require(f.len() == 9 && f[2] == m.vg_uuid, "volume group changed")?;
+            if !expected.contains(f[0]) {
+                // A replacement tag can belong to a newer, uncommitted side.
+                if f[6].split(',').any(|tag| tag.starts_with("ezfmr-")) {
+                    return Ok(Volumes::Changed);
+                }
+                // In read-only mode lvs reports every open count as unknown.
+                // Only accept an extra part with no live mapping at all.
+                let uuid = format!(
+                    "LVM-{}{}",
+                    m.vg_uuid.replace('-', ""),
+                    f[7].replace('-', "")
+                );
+                let maps = command("dmsetup", &["info", "-c", "--noheadings", "-o", "uuid"])?;
+                let closed =
+                    !f[7].is_empty() && !maps.lines().any(|line| line.trim().starts_with(&uuid));
+                if layout.fast_mirrors.iter().any(|fm| {
+                    superseded.contains(&(m.records_guid.clone(), fm.home_id.clone()))
+                        && super::linux::unused_mirror_part(&fm.home_id, f[0], f[6], closed, f[8])
+                }) {
+                    continue;
+                }
+                return Ok(Volumes::Changed);
+            }
             let first = found
                 .entry(f[0].to_owned())
                 .or_insert((f[1].parse::<u64>().map_err(invalid)?, None));
@@ -542,7 +601,7 @@ fn volumes(pool: &str, layout: &Layout) -> Result<Volumes> {
             }
         }
         let names: BTreeSet<String> = found.keys().cloned().collect();
-        if names != expected_member_lvs(layout, &m.records_guid) {
+        if names != expected {
             return Ok(Volumes::Changed);
         }
         let start = show("pvs", "pe_start", &dev)?;
@@ -620,8 +679,12 @@ pub(super) fn unlock(s: &Store, pool: &str, secret: &str) -> Result<u64> {
     crypto::unlock_found(pool, &choice.layout.members, secret)
 }
 
-pub(super) fn settled(pool: &str, layout: &Layout) -> Result<()> {
-    match volumes(pool, layout)? {
+pub(super) fn settled(
+    pool: &str,
+    layout: &Layout,
+    superseded: &BTreeSet<(String, String)>,
+) -> Result<()> {
+    match volumes(pool, layout, superseded)? {
         Volumes::AsRecorded => Ok(()),
         Volumes::Changed => Err(Problem::Unfinished.refusal()),
         Volumes::Behind(_) => Err(Problem::Behind.refusal()),
@@ -645,7 +708,7 @@ fn describe(s: &Store, pool: &str, disks: &[Seen]) -> Result<Option<Value>> {
     if newer {
         problem = Some(Problem::Newer);
     } else if problem.is_none() && open {
-        problem = match volumes(pool, &c.layout) {
+        problem = match volumes(pool, &c.layout, &c.superseded) {
             Ok(Volumes::AsRecorded) => None,
             Ok(Volumes::Changed) => Some(Problem::Unfinished),
             Ok(Volumes::Behind(late)) => {

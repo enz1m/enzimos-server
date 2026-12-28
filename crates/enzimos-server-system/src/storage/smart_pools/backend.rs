@@ -156,6 +156,33 @@ pub(super) fn cut_over_fast_mirror(
     }
     // Folders on other disks were kept read-only until now.
     drop(disks);
+    let tidy = |s: &mut Store| -> Result<()> {
+        let old = find(&layout)?;
+        let stripe = old.side(&job.side);
+        if leads || job.in_place || stripe.len() < 2 || s.has_active_job(id)? {
+            return Ok(());
+        }
+        if ssd_tier::newer_copy(id, &home_id, &[], &s.journal)?.is_some()
+            || ssd_tier::stopped_sides(id, &s.journal)?.contains_key(&home_id)
+            || ssd_tier::newest_side(id, &old, &s.journal)?.is_some()
+            || s.copy_agreed(id, &old, "ssd")?
+            || s.copy_agreed(id, &old, "hdd")?
+        {
+            return Ok(());
+        }
+        let (head, current) = ready(s)?;
+        require(
+            head == r
+                && current.local.missing.is_empty()
+                && !current.local.damaged.contains(&area)
+                && job.committed(&current),
+            "the rebuilt mirror is not ready",
+        )?;
+        super::linux::remove_old_stripe(id, &current, &home_id, stripe)
+    };
+    if let Err(e) = tidy(s) {
+        tracing::warn!(pool = id, %e, "leaving parts of the old Fast mirror in place");
+    }
     // What failed without the new side doesn't count any more.
     super::writers::settled((id.to_owned(), area), false);
     if let Err(e) = s.after_repair(id) {
@@ -4089,6 +4116,7 @@ impl Operation {
                     replacement_members: rep.iter().cloned().collect(),
                     side_bytes,
                     journal_mib,
+                    lv_uuids: BTreeMap::new(),
                     lv_tag: format!("ezfmr-{}", &home_id[..home_id.len().min(12)]),
                     base_txid: base.txid.clone(),
                     base_generation: base.generation,
@@ -4137,6 +4165,7 @@ impl Operation {
                     }
                 }
                 if !fmrjob.in_place {
+                    super::ssd_tier::check_replacement_targets(id, &fmrjob, &layout.members)?;
                     super::ssd_tier::forget_slow_disk(id, &home_id, &s.journal)?;
                 }
                 s.journal.replace(&fmrjob_path, &Some(&fmrjob))?;
@@ -8281,7 +8310,7 @@ fn a_paused_change_names_the_disk_that_stopped() {
     assert!(!ask(false, json!(["X (1)", "Y (2)"])).2.contains("take out"));
 }
 
-fn disk_name(m: &super::Member) -> String {
+pub(super) fn disk_name(m: &super::Member) -> String {
     format!("{} ({})", m.disk.model.trim(), m.disk.serial)
 }
 

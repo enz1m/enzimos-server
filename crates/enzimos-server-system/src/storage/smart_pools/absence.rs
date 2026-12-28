@@ -3188,7 +3188,7 @@ impl Store {
         Ok(())
     }
 
-    fn copy_agreed(
+    pub(super) fn copy_agreed(
         &self,
         pool: &str,
         fm: &super::ssd_tier::FastMirrorRecord,
