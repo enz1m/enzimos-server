@@ -315,8 +315,9 @@ impl Apps {
     }
 
     pub(super) fn ready_to_start(&self, id: &str) -> bool {
-        self.read(id).is_some_and(|(app, _)| {
-            mounted_exactly(&self.storage, &app.dataset, &app.data_path)
+        self.read(id).is_some_and(|(mut app, template)| {
+            self.ensure_empty_dataset(&mut app, &template).is_ok()
+                && mounted_exactly(&self.storage, &app.dataset, &app.data_path)
                 && Self::docker_root().is_some()
                 && docker_storage(self, &app.pool).is_ok()
                 && runtime::start_docker("60s").is_ok()

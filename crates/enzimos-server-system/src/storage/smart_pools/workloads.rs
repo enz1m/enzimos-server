@@ -201,7 +201,15 @@ pub(super) fn running_on(state: &StateFiles, pool: &str) -> BTreeSet<String> {
     let homes: Vec<Home> = active().into_iter().filter(|h| h.pool == pool).collect();
     let names: BTreeSet<String> = homes.iter().map(|h| h.name.clone()).collect();
     let apps = crate::apps::Apps::system(state.clone());
-    let own = apps.installed().into_iter().map(|(app, _)| app);
+    let docker_here = crate::apps::Apps::docker_root()
+        .as_deref()
+        .and_then(crate::apps::docker_home)
+        .is_some_and(|p| names.contains(p));
+    let own = apps
+        .installed()
+        .into_iter()
+        .filter(|(app, template)| docker_here || !app.without_data(template))
+        .map(|(app, _)| app);
     own.filter(|app| !apps.stopped(&app.id) && !apps.pools_of(app).is_disjoint(&names))
         .map(|app| app.name)
         .chain(crate::apps::custom::running_on(&names).unwrap_or_default())

@@ -95,6 +95,12 @@ fn higher_version(a: &str, b: &str) -> bool {
 }
 
 impl Installed {
+    pub(crate) fn without_data(&self, template: &App) -> bool {
+        template.storage.is_empty()
+            && self.storage.is_empty()
+            && self.effective_advanced().extra_mounts.is_empty()
+    }
+
     /// Whether `entry` updates this app. Its catalogue must be a later one:
     /// the held catalogue can also go back, for example to the installed copy.
     fn updated_by(&self, entry: &Entry) -> bool {
@@ -300,6 +306,68 @@ impl Apps {
         let app = enzimos_server_apps::parse(&std::fs::read_to_string(dir.join("app.toml")).ok()?)
             .ok()?;
         Some((installed, app))
+    }
+
+    /// Apps with no data mounts still need an empty dataset for update snapshots.
+    /// Record the new location first so an interrupted creation can be retried.
+    fn ensure_empty_dataset(&self, app: &mut Installed, template: &App) -> Result<(), Refusal> {
+        if !app.without_data(template)
+            || Path::new(&app.data_path)
+                .try_exists()
+                .map_err(|e| Refusal("app-storage", e.to_string()))?
+        {
+            return Ok(());
+        }
+        let Some(pool) = Self::docker_root()
+            .as_deref()
+            .and_then(docker_home)
+            .map(str::to_owned)
+        else {
+            return Ok(());
+        };
+        if pool != app.pool {
+            use crate::storage::smart_pools::workloads;
+            let deleted = if workloads::is_alias(&app.pool) {
+                workloads::destroyed_home(&app.pool)
+            } else {
+                !self
+                    .storage
+                    .durable_checked()?
+                    .pools
+                    .iter()
+                    .any(|p| p.name == app.pool)
+            };
+            if !deleted {
+                return Ok(());
+            }
+        }
+        if backup::Moving::pending(self, &app.id)
+            || backup::unsettled(&self.state, &format!("app:{}", app.id))
+        {
+            return Err(Refusal(
+                "app-storage",
+                format!("Finish moving or restoring {} first.", app.name),
+            ));
+        }
+        docker_storage(self, &pool)?;
+        let dataset = format!("{pool}/app-{}", app.id);
+        let path = format!("{POOL_ROOT}/{dataset}");
+        if pool != app.pool {
+            if Path::new(&path)
+                .try_exists()
+                .map_err(|e| Refusal("app-storage", e.to_string()))?
+            {
+                return Err(Refusal("name-taken", format!("{dataset} exists")));
+            }
+            app.pool = pool.clone();
+            app.dataset = dataset.clone();
+            app.data_path = path.clone();
+            write_private(
+                &self.dir(&app.id).join("install.json"),
+                &serde_json::to_vec_pretty(app).expect("json"),
+            )?;
+        }
+        create_dataset(self, &pool, &dataset, &path)
     }
 
     fn save(&self, installed: &Installed, template: &[u8], compose: &Value) -> Result<(), Refusal> {
@@ -2966,7 +3034,7 @@ fn pull_beside(
 
 fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Refusal> {
     let id = param_str(plan, "id")?.to_owned();
-    let (installed, old) = apps
+    let (mut installed, old) = apps
         .read(&id)
         .ok_or_else(|| Refusal("not-found", id.clone()))?;
     progress("checking");
@@ -2991,6 +3059,7 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
             "the permissions changed since the review".into(),
         ));
     }
+    apps.ensure_empty_dataset(&mut installed, &old)?;
     let kind = apps
         .storage
         .workloads()
@@ -4240,9 +4309,10 @@ impl Provider for AppControl {
                 let id = param_str(&plan, "id")?.to_owned();
                 let file = apps.compose_file(&id);
                 if plan["action"] != "stop" {
-                    let (installed, _) = apps
+                    let (mut installed, template) = apps
                         .read(&id)
                         .ok_or_else(|| Refusal("not-found", id.clone()))?;
+                    apps.ensure_empty_dataset(&mut installed, &template)?;
                     apps.storage.require_open(&installed.dataset)?;
                     if !crate::storage::mounted_exactly(
                         &apps.storage,

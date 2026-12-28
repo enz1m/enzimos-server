@@ -1074,7 +1074,10 @@ pub(super) fn dependents(
         apps: apps
             .installed()
             .into_iter()
-            .filter(|(i, _)| i.pool == pool.name || i.storage.values().any(|p| inside(p)))
+            .filter(|(i, template)| {
+                (i.pool == pool.name && (docker_here || !i.without_data(template)))
+                    || i.storage.values().any(|p| inside(p))
+            })
             .map(|(i, _)| (i.id, i.name))
             .collect(),
         vms: stored.vms.into_iter().collect(),
