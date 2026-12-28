@@ -332,7 +332,8 @@
                     {#if ip}
                       <span class="spec-item spec-ip"><Icon name="network" size={12} /><span>{ip}</span></span>
                     {:else}
-                      <span class="spec-item"><Icon name="hard-drive" size={12} />{homeLabel(homes, vm.pool)}</span>
+                      {@const label = homeLabel(homes, vm.pool)}
+                      <span class="spec-item"><Icon name="hard-drive" size={12} />{(/^smart-[a-f0-9]{24}$/.test(label)) ? t("ui-smart-pool-smart-pool") : label}</span>
                     {/if}
                   </div>
                 </div>
