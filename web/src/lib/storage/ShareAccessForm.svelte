@@ -82,7 +82,7 @@
           {#if compact}
             <Select label={t("share-access-for", { user: group.name })} bind:value={draft.groupLevels[group.id]} options={groupOptions(readOnly)} />
           {:else}
-            <Segmented label={t("share-access-for", { user: group.name })} bind:value={draft.groupLevels[group.id]} options={groupOptions(readOnly)} />
+            <Segmented target={group.name} label={t("share-access-for", { user: group.name })} bind:value={draft.groupLevels[group.id]} options={groupOptions(readOnly)} />
           {/if}
         </div>
       {/each}
@@ -101,7 +101,7 @@
         {#if compact}
           <Select label={t("share-access-for", { user: account.name })} bind:value={draft.levels[account.name]} {options} />
         {:else}
-          <Segmented label={t("share-access-for", { user: account.name })} bind:value={draft.levels[account.name]} {options} />
+          <Segmented target={account.name} label={t("share-access-for", { user: account.name })} bind:value={draft.levels[account.name]} {options} />
         {/if}
       </div>
     {/each}

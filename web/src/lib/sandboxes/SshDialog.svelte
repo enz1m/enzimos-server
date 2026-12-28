@@ -59,7 +59,7 @@
       {#each [{ label: t("sandbox-ssh-config"), text: told.config }, { label: t("sandbox-ssh-known"), text: told.knownHosts }] as file (file.label)}
         <div class="file">
           <p>{file.label}</p>
-          <IconButton icon="copy" label={t("copy")} onclick={() => copy(file.text)} />
+          <IconButton target={file.label} icon="copy" label={t("copy")} onclick={() => copy(file.text)} />
           <pre>{file.text}</pre>
         </div>
       {/each}

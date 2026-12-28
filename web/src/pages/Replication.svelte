@@ -93,7 +93,7 @@
         {#if j.enabled}<p>{t("ui-replication-next-run")} {date(j.nextRun)}</p>{/if}
         {#if j.missed}<p>{t("ui-replication-skipped-scheduled-run")} {date(j.missed)}{t("ui-replication-missed-runs-are-not-replayed")}</p>{/if}
         <p>{t("ui-replication-last-success")} {j.lastSuccess?date(j.lastSuccess):t("ui-replication-never")}{j.lastSuccess?" · "+Math.max(0,Math.floor((Date.now()/1000-j.lastSuccess)/60))+" "+t("ui-replication-min-ago"):""}</p>
-        {#if j.enabled}<div class="line"><Button disabled={busy} onclick={()=>run(()=>action("run",j))}>{t("ui-replication-run-now")}</Button><Button disabled={busy} onclick={()=>run(()=>action("retire",j))}>{t("ui-replication-retire-job")}</Button></div>{/if}
+        {#if j.enabled}<div class="line"><Button target={j.source.dataset + " → " + title(j.peer)} disabled={busy} onclick={()=>run(()=>action("run",j))}>{t("ui-replication-run-now")}</Button><Button target={j.source.dataset + " → " + title(j.peer)} disabled={busy} onclick={()=>run(()=>action("retire",j))}>{t("ui-replication-retire-job")}</Button></div>{/if}
       </article>
     {/each}
     {#each data.targets as r (r.id)}
@@ -102,12 +102,12 @@
         <p>{r.raw?t("ui-replication-source-encryption-preserved"):t("ui-replication-tls-transfer")} · {r.quota/2**30} {t("ui-replication-gib-limit")} {r.points.length} {t("ui-replication-verified")}</p>
         <p>{r.cleanup?t("ui-replication-cleanup-pending"):r.partial?t("ui-replication-uncommitted-transfer"):r.enabled?t("ui-replication-receiving-enabled"):t("ui-replication-revoked")}</p>
         {#if r.expires}<p>{t("ui-replication-uncommitted-transfer-expires")} {date(r.expires)}</p>{/if}
-        {#if r.enabled}<Button disabled={busy} onclick={()=>run(()=>action("revoke",r))}>{t("ui-replication-revoke-access")}</Button>{/if}
+        {#if r.enabled}<Button target={title(r.peer) + " · " + r.dataset + " → " + r.pool} disabled={busy} onclick={()=>run(()=>action("revoke",r))}>{t("ui-replication-revoke-access")}</Button>{/if}
         <details><summary>{t("ui-replication-recovery-points")}</summary>
           {#each r.points as p,i (p.id)}
             <div class="line"><span>{date(p.created)} · {p.guid}</span>
-            <Button disabled={busy} onclick={()=>run(()=>action("clone",r,p))}>{t("ui-replication-create-isolated-clone")}</Button>
-            {#if i+2<r.points.length}<Button disabled={busy||r.partial} onclick={()=>run(()=>action("prune",r,p))}>{t("ui-replication-prune")}</Button>{/if}</div>
+            <Button target={title(r.peer) + " · " + r.dataset + " · " + date(p.created) + " · " + p.guid} disabled={busy} onclick={()=>run(()=>action("clone",r,p))}>{t("ui-replication-create-isolated-clone")}</Button>
+            {#if i+2<r.points.length}<Button target={title(r.peer) + " · " + r.dataset + " · " + date(p.created) + " · " + p.guid} disabled={busy||r.partial} onclick={()=>run(()=>action("prune",r,p))}>{t("ui-replication-prune")}</Button>{/if}</div>
           {/each}
           <p>{t("ui-replication-keep-at-least-two-verified-points")}</p>
         </details>

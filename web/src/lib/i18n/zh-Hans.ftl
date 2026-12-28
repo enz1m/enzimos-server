@@ -1169,7 +1169,7 @@ plan-app-images = { $count ->
    *[other]图片 ({ $count })
 }
 plan-app-host-network = 它直接使用服务器的网络。审核原因：{ $reason }
-plan-app-expansions = 新版本还将被允许：
+plan-app-expansions = 更新后，应用还将获准执行以下操作：
 plan-app-migrations = 此更新可能会更改应用程序的数据库。首先对其数据进行快照。
 plan-app-own-image = 应用会继续使用您选择的镜像：{ $image }。可在其设置中选择更新的镜像。
 plan-app-remove-local = 此操作会从这台服务器移除应用。已销毁的存储池磁盘上的文件不会被改动。
@@ -1204,6 +1204,9 @@ user-sign-in-password = 登录密码
 user-sign-in-password-hint = 对于仪表板。结束该账户的每个会话。
 user-change = 更改…
 apps-badge-update = 有可用更新
+apps-badge-setup = 配置更新
+apps-update-setup = 版本不变，应用的运行方式将改变
+apps-update-setup-snapshot = 服务器会先创建快照。如果应用无法启动，服务器将恢复之前的配置和数据。
 apps-needs-newer-server = 需要更新版本的 enzimOS Server
 apps-withdrawn = 此应用已不再提供。它仍可继续使用，但不会再有更新。
 apps-update-needs-newer-server = 下一版本需要更新版本的 enzimOS Server。

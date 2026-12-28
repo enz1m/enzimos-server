@@ -3,7 +3,7 @@
   import { nextTabIndex } from "./tabs";
 
   type Option = { value: string; label: string; icon?: string };
-  let { options, value = $bindable(), label }: { options: Option[]; value: string; label: string } = $props();
+  let { options, value = $bindable(), label, target }: { options: Option[]; value: string; label: string; target?: string } = $props();
 
   // A radio group: Tab reaches the chosen option, the arrow keys choose.
   function move(event: KeyboardEvent, i: number) {
@@ -21,6 +21,7 @@
     <button
       type="button"
       role="radio"
+      aria-label={target ? option.label + " " + target : undefined}
       aria-checked={value === option.value}
       class:selected={value === option.value}
       tabindex={value === option.value || (!options.some((o) => o.value === value) && i === 0) ? 0 : -1}

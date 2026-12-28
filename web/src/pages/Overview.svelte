@@ -852,7 +852,7 @@
                         {:else}<Badge tone={poolTone(displayedPoolHealth(pool))}>{t(`health-pool-${displayedPoolHealth(pool)}`)}</Badge>{/if}
                       {:else}
                         <Badge tone="neutral">{t("health-pool-locked")}</Badge>
-                        <Button onclick={() => onnavigate?.("pools")}>
+                        <Button target={pool.name} onclick={() => onnavigate?.("pools")}>
                           {t("overview-pool-unlock")}
                         </Button>
                       {/if}
@@ -980,15 +980,15 @@
                 {/if}
 
                 {#if app.status === "unhealthy" && admin}
-                  <Button onclick={() => controlApp(app, "restart")}>
+                  <Button target={app.name} onclick={() => controlApp(app, "restart")}>
                     {t("overview-app-restart")}
                   </Button>
                 {:else if app.status === "stopped" && admin}
-                  <Button onclick={() => controlApp(app, "start")}>
+                  <Button target={app.name} onclick={() => controlApp(app, "start")}>
                     {t("overview-app-start-short")}
                   </Button>
                 {:else if url && app.status === "running"}
-                  <Button onclick={() => openExternal(url)}>
+                  <Button target={app.name} onclick={() => openExternal(url)}>
                     {t("overview-app-open-short")}
                   </Button>
                 {/if}

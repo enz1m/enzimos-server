@@ -1344,7 +1344,7 @@ plan-app-images = { $count ->
    *[other] Images ({ $count })
 }
 plan-app-host-network = It uses the server's network directly. Reviewed reason: { $reason }
-plan-app-expansions = The new version would also be allowed to:
+plan-app-expansions = The updated app would also be allowed to:
 plan-app-migrations = This update can change the app's database. Its data is snapshotted first.
 plan-app-own-image = The app keeps the image you chose: { $image }. Choose a newer one in its settings.
 plan-app-remove-local = This app’s pool was destroyed. Only the app is removed from this server.
@@ -1377,6 +1377,9 @@ user-sign-in-password = Sign-in password
 user-sign-in-password-hint = For the dashboard. Ends every session of this account.
 user-change = Change…
 apps-badge-update = Update available
+apps-badge-setup = Setup update
+apps-update-setup = Same version, with a change to how the app runs
+apps-update-setup-snapshot = The server takes a snapshot first. If the app fails to start, the server restores its previous setup and data.
 apps-needs-newer-server = Needs a newer enzimOS Server
 apps-withdrawn = No longer offered. The app keeps working but gets no more updates.
 apps-update-needs-newer-server = The next version needs a newer enzimOS Server.

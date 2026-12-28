@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   advancedConfigToDraft,
   emptyAdvancedDraft,
+  sameAppVersion,
   validateAdvancedDraft,
   validateInstallOverrides,
 } from "../src/lib/apps/apps.ts";
@@ -94,4 +95,10 @@ test("a pinned image shows its tag and keeps its version until asked for a newer
   assert.equal(saved(draft), image);
   assert.equal(saved({ ...draft, imagePinned: "" }), "docker.io/org/app:latest");
   assert.equal(saved({ ...draft, image: "docker.io/org/app:2" }), "docker.io/org/app:2");
+});
+
+test("setup updates require matching visible app versions", () => {
+  assert.equal(sameAppVersion("2.5.13", "2.5.13 "), true);
+  assert.equal(sameAppVersion("2.5.13", "2.5.14"), false);
+  assert.equal(sameAppVersion("abcdef123456", "abcdef123456"), false);
 });

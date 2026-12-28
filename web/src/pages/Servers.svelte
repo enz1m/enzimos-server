@@ -115,8 +115,8 @@
         lastSeen={peer.lastSeen}
       >
         {#snippet actions()}
-          {#if peer.state === "online" || peer.state === "updateOther"}<Button icon="external-link" onclick={() => window.open(address(peer), "_blank", "noopener")}>{t("servers-open")}</Button>{/if}
-          <Button variant="destructive" onclick={() => { unlinking = peer; unlinkOpen = true; }}>{t("servers-unlink")}</Button>
+          {#if peer.state === "online" || peer.state === "updateOther"}<Button target={peer.name} icon="external-link" onclick={() => window.open(address(peer), "_blank", "noopener")}>{t("servers-open")}</Button>{/if}
+          <Button target={peer.name} variant="destructive" onclick={() => { unlinking = peer; unlinkOpen = true; }}>{t("servers-unlink")}</Button>
         {/snippet}
       </ServerCard>
     {:else}

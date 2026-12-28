@@ -127,7 +127,7 @@
             {#if !readOnlySystem(s)}<span class="hint">{t("ui-custom-apps-system-files-are-lost")}</span>{/if}
           </span>
           <Switch
-            label={t("ui-custom-apps-keep-system-files-read-only")}
+            label={t("ui-custom-apps-keep-system-files-read-only") + (several ? " · " + key : "")}
             disabled={busy}
             bind:checked={() => readOnlySystem(s), (on) => void run(() => onreadonly(key, on))}
           />

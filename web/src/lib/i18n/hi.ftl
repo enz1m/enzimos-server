@@ -1189,7 +1189,7 @@ plan-app-images = { $count ->
    *[other]छवियाँ ({ $count })
 }
 plan-app-host-network = यह सीधे सर्वर के नेटवर्क का उपयोग करता है। समीक्षित कारण: { $reason }
-plan-app-expansions = नए संस्करण को इसकी भी अनुमति होगी:
+plan-app-expansions = अपडेट के बाद ऐप को ये अनुमतियाँ भी मिलेंगी:
 plan-app-migrations = यह अपडेट ऐप के डेटाबेस को बदल सकता है. सबसे पहले इसका डेटा स्नैपशॉट किया जाता है.
 plan-app-own-image = ऐप आपकी चुनी हुई इमेज ही रखेगा: { $image }। उसकी सेटिंग्स में नई इमेज चुनें।
 plan-app-remove-local = ऐप इस सर्वर से हट जाएगा। नष्ट किए गए पूल की डिस्क पर मौजूद फ़ाइलें नहीं बदली जाएँगी।
@@ -1224,6 +1224,9 @@ user-sign-in-password = साइन-इन पासवर्ड
 user-sign-in-password-hint = डैशबोर्ड के लिए. इस खाते का प्रत्येक सत्र समाप्त होता है.
 user-change = बदलें…
 apps-badge-update = अपडेट उपलब्ध
+apps-badge-setup = सेटअप अपडेट
+apps-update-setup = संस्करण वही रहेगा, लेकिन ऐप चलाने का तरीका बदलेगा
+apps-update-setup-snapshot = सर्वर पहले स्नैपशॉट लेगा। अगर ऐप शुरू नहीं हुआ, तो सर्वर पिछला सेटअप और डेटा बहाल कर देगा।
 apps-needs-newer-server = enzimOS Server का नया संस्करण चाहिए
 apps-withdrawn = यह ऐप अब उपलब्ध नहीं कराया जाता। यह चलता रहेगा, लेकिन इसे और अपडेट नहीं मिलेंगे।
 apps-update-needs-newer-server = अगले संस्करण के लिए enzimOS Server का नया संस्करण चाहिए।

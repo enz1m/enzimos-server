@@ -186,7 +186,7 @@
     {#if candidate.encrypted}
       <Row icon={candidate.unlocked ? "lock-open" : "lock"} title={t("import-encrypted")} subtitle={t(candidate.unlocked ? `import-unlocked-${candidate.unlocked}` : "import-encrypted-hint")}>
         {#snippet trailing()}
-          {#if candidate.unlocked && !candidate.imported}<Button variant="ghost" onclick={lock}>{t("import-lock")}</Button>{/if}
+          {#if candidate.unlocked && !candidate.imported}<Button target={candidate.name} variant="ghost" onclick={lock}>{t("import-lock")}</Button>{/if}
         {/snippet}
       </Row>
     {/if}
@@ -208,13 +208,13 @@
     {/if}
     <div class="footer">
       {#if candidate.imported}
-        <Button onclick={() => { chosen = candidate; releaseOpen = true; }}>{t("import-release")}</Button>
+        <Button target={candidate.name} onclick={() => { chosen = candidate; releaseOpen = true; }}>{t("import-release")}</Button>
       {:else}
         {#if candidate.kind === "unraidArray" || candidate.kind === "unraidCache"}
-          <Button disabled={!candidate.importable} onclick={() => beginAdopt(candidate)}>{t("import-adopt")}</Button>
+          <Button target={candidate.name} disabled={!candidate.importable} onclick={() => beginAdopt(candidate)}>{t("import-adopt")}</Button>
         {/if}
         {#if candidate.kind !== "unraidCache"}
-          <Button variant={candidate.notes.some((n) => n.id === "system-pool") ? "default" : "primary"} icon="eye" disabled={!candidate.importable} onclick={() => startImport(candidate)}>
+          <Button target={candidate.name} variant={candidate.notes.some((n) => n.id === "system-pool") ? "default" : "primary"} icon="eye" disabled={!candidate.importable} onclick={() => startImport(candidate)}>
             {t("import-show")}
           </Button>
         {/if}

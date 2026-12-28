@@ -147,6 +147,10 @@
   const lossAccess = $derived(reviewedLossAccess(i));
   const live = $derived(pool.decision?.review?.requiresOffline === false);
   const readable = $derived(folders.filter((f) => i?.areas.find((a) => a.id === f.area)?.readable || i?.fastMirrorStatus?.some(m => m.fsUuid === f.area && m.mounted) || i?.paritySetStatus?.some((s) => s.mounted && s.folders?.includes(f.name))).map((f) => f.name));
+  function cacheTarget(homeId: string) {
+    const area = i?.cacheAttachments?.find((a) => a.homeId === homeId)?.originUuid;
+    return (area && folders.filter((f) => f.area === area).map((f) => f.name).join(", ")) || homeId;
+  }
   const cacheDisks = $derived(new Set(i?.cacheAttachments?.flatMap((a) => a.cacheMembers)));
   const returnedFolders = $derived(new Set(i?.bindings
     .filter((a) => folders.some((f) => f.area === a.fs_uuid && f.recovery?.connected))
@@ -1278,9 +1282,8 @@
 {#snippet cacheControls(homeId: string)}
   {@const attachment = i?.cacheAttachments?.find((a) => a.homeId === homeId)}
   {#if attachment}
-    {@const owners = folders.filter((f) => f.area === attachment.originUuid).map((f) => f.name)}
     <details class="cache-controls">
-      <summary>{t("ui-smart-pool-replace-cache-ssd")} {owners.join(", ") || homeId}</summary>
+      <summary>{t("ui-smart-pool-replace-cache-ssd")} {cacheTarget(homeId)}</summary>
       <p>{t("ui-smart-pool-access-pauses-while-the-cache-is")}</p>
       {#each attachment.cacheMembers as member (member)}
         {@const current = diskInfos.find((d) => d.memberGuid === member)}
@@ -1296,7 +1299,7 @@
               {/each}
             </select>
           </label>
-          <button class="recovery" disabled={!can || layoutSubmitting || !candidates.some((d) => d.memberGuid === spares[member])}
+          <button class="recovery" aria-label={t("ui-smart-pool-replace-ssd") + " " + (current?.serial || member)} disabled={!can || layoutSubmitting || !candidates.some((d) => d.memberGuid === spares[member])}
             onclick={() => replaceCache(homeId, member)}>{t("ui-smart-pool-replace-ssd")}</button>
         </div>
       {/each}
@@ -1472,7 +1475,7 @@
           {/if}
         </div>
         {#if b.actionLabel}
-          <Button size="md" disabled={layoutSubmitting} onclick={() => handleBannerAction(b)}>{b.actionLabel}</Button>
+          <Button target={b.title} size="md" disabled={layoutSubmitting} onclick={() => handleBannerAction(b)}>{b.actionLabel}</Button>
         {/if}
       </div>
     {/each}
@@ -1486,19 +1489,19 @@
     {#each mirrorsOut.filter((fm) => !joined.includes(fm)) as fm (fm.homeId)}
       {@const adds = blocked && mirrorWaits(pool)}
       {#snippet others()}
-        {#if adds}<Button size="md" disabled={!enabled || !!reason("add")} onclick={() => begin("add")}>{t("pool-add-disk")}</Button>{/if}
+        {#if adds}<Button target={onlyCopy(fm).folder || fm.homeId} size="md" disabled={!enabled || !!reason("add")} onclick={() => begin("add")}>{t("pool-add-disk")}</Button>{/if}
         {@render oneSideAction(fm)}
       {/snippet}
       {#snippet action()}
         {#if losesSide(fm)}
           {@render replaceSide(fm)}
         {:else if fm.nextAction === "open-older"}
-          <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => { olderMirror = fm; olderOpen = true; }}>
+          <Button target={onlyCopy(fm).folder || fm.homeId} size="md" disabled={!enabled || layoutSubmitting} onclick={() => { olderMirror = fm; olderOpen = true; }}>
             {t("smart-older-open")}
           </Button>
         {:else if fm.nextAction === "choose-copy"}
           {#each fm.keepSides ?? [] as keep (keep)}
-            <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => startMirrorRebuild({ ...fm, rebuildInPlace: true }, keep === "ssd" ? "hdd" : "ssd")}>
+            <Button target={(onlyCopy(fm).folder || fm.homeId) + (fm.losesNewer ? " " + keep.toUpperCase() : "")} size="md" disabled={!enabled || layoutSubmitting} onclick={() => startMirrorRebuild({ ...fm, rebuildInPlace: true }, keep === "ssd" ? "hdd" : "ssd")}>
               {fm.losesNewer ? t("smart-older-open") : t("smart-mirror-keep", { side: keep.toUpperCase() })}
             </Button>
           {/each}
@@ -1518,7 +1521,7 @@
           <strong>{t("smart-unchecked-title", onlyCopy(fm))}</strong>
           <div>{t("smart-unchecked-body")}</div>
         </div>
-        <Button size="md" disabled={!enabled || !!reason("scrub")} onclick={() => begin("scrub")}>{t("smart-unchecked-check")}</Button>
+        <Button target={onlyCopy(fm).folder || fm.homeId} size="md" disabled={!enabled || !!reason("scrub")} onclick={() => begin("scrub")}>{t("smart-unchecked-check")}</Button>
       </div>
     {/each}
     {#each (i?.cacheStatus ?? []).filter((ca) => ca.degraded || ca.bypassed || ca.fenced) as ca (ca.homeId)}
@@ -1530,9 +1533,9 @@
           {#if ca.failed}<span>{t("smart-cache-restart")}</span>{/if}
         </div>
         {#if !ca.fenced}
-          <Button size="md" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>{t("ui-smart-pool-detach-ssd-cache")}</Button>
+          <Button target={cacheTarget(ca.homeId)} size="md" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>{t("ui-smart-pool-detach-ssd-cache")}</Button>
         {:else if ca.nextAction === "discard-cache"}
-          <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => discardCache(ca)}>{t("smart-cache-discard")}</Button>
+          <Button target={cacheTarget(ca.homeId)} size="md" disabled={!enabled || layoutSubmitting} onclick={() => discardCache(ca)}>{t("smart-cache-discard")}</Button>
         {/if}
       </div>
     {/each}
@@ -1859,13 +1862,13 @@
                     <p>{t("smart-cache-disabled")}</p>
                     {#if can && choices.length}
                       <div class="cache-swap">
-                        <select aria-label={t("ui-smart-pool-choose-an-ssd")} bind:value={spares[ps.home_id]}>
+                        <select aria-label={t("ui-smart-pool-choose-an-ssd") + " " + ps.home_id} bind:value={spares[ps.home_id]}>
                           <option value="">{t("ui-smart-pool-choose-an-ssd")}</option>
                           {#each choices as d}
                             <option value={d.memberGuid}>{d.model} · {d.serial || d.memberGuid}</option>
                           {/each}
                         </select>
-                        <Button size="md" disabled={working || layoutSubmitting || !choices.some((d) => d.memberGuid === spares[ps.home_id])} onclick={() => enableCache(ps.home_id, spares[ps.home_id])}>{t("smart-cache-enable")}</Button>
+                        <Button target={ps.home_id} size="md" disabled={working || layoutSubmitting || !choices.some((d) => d.memberGuid === spares[ps.home_id])} onclick={() => enableCache(ps.home_id, spares[ps.home_id])}>{t("smart-cache-enable")}</Button>
                       </div>
                     {/if}
                   {/if}
@@ -2053,7 +2056,7 @@
                 <strong>{t("ui-smart-pool-ssd-cache-active")}{ca.mode === "writeBack" ? t("ui-smart-pool-write-back") : t("ui-smart-pool-write-through")})</strong>
               {/if}
               {#if !ca.fenced}
-                <Button size="md" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>{t("ui-smart-pool-detach-ssd-cache")}</Button>
+                <Button target={cacheTarget(ca.homeId)} size="md" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>{t("ui-smart-pool-detach-ssd-cache")}</Button>
               {/if}
             </div>
             <p class="muted">{ca.warning || `${t("ui-smart-pool-mounted-and-healthy")}${ca.nrDirty != null ? ` · ${t("smart-dirty-blocks", { count: ca.nrDirty })}` : ""}.`}</p>
@@ -2429,7 +2432,7 @@
           {/if}
         </div>
         {#if b.actionLabel}
-          <button class="recovery" disabled={layoutSubmitting} onclick={() => handleBannerAction(b)}>
+          <button class="recovery" aria-label={b.actionLabel + " " + b.title} disabled={layoutSubmitting} onclick={() => handleBannerAction(b)}>
             {b.actionLabel}
           </button>
         {/if}
@@ -2451,17 +2454,19 @@
         {#if !fm.refusing?.length && fm.nextAction === "replace-side" && (fm.missingSide === "ssd" || fm.missingSide === "hdd")}
           {@const side = fm.missingSide}
           {@render oneSideAction(fm)}
-          <button class="recovery" disabled={!enabled || layoutSubmitting} onclick={() => startMirrorRebuild(fm, side)}>
-            {t(fm.rebuildInPlace && !fm.slowDisk && !fm.stopped?.length ? "smart-mirror-rebuild" : "ui-smart-pool-replace")} {side.toUpperCase()} {t("ui-smart-pool-side")}
+          {@const replaceLabel = t(fm.rebuildInPlace && !fm.slowDisk && !fm.stopped?.length ? "smart-mirror-rebuild" : "ui-smart-pool-replace") + " " + side.toUpperCase() + " " + t("ui-smart-pool-side")}
+          <button class="recovery" aria-label={replaceLabel + " " + (onlyCopy(fm).folder || fm.homeId)} disabled={!enabled || layoutSubmitting} onclick={() => startMirrorRebuild(fm, side)}>
+            {replaceLabel}
           </button>
         {:else if fm.nextAction === "open-older"}
-          <button class="recovery" disabled={!enabled || layoutSubmitting} onclick={() => { olderMirror = fm; olderOpen = true; }}>
+          <button class="recovery" aria-label={t("smart-older-open") + " " + (onlyCopy(fm).folder || fm.homeId)} disabled={!enabled || layoutSubmitting} onclick={() => { olderMirror = fm; olderOpen = true; }}>
             {t("smart-older-open")}
           </button>
         {:else if fm.nextAction === "choose-copy"}
           {#each fm.keepSides ?? [] as keep (keep)}
-            <button class="recovery" disabled={!enabled || layoutSubmitting} onclick={() => startMirrorRebuild({ ...fm, rebuildInPlace: true }, keep === "ssd" ? "hdd" : "ssd")}>
-              {fm.losesNewer ? t("smart-older-open") : t("smart-mirror-keep", { side: keep.toUpperCase() })}
+            {@const keepLabel = fm.losesNewer ? t("smart-older-open") : t("smart-mirror-keep", { side: keep.toUpperCase() })}
+            <button class="recovery" aria-label={keepLabel + " " + (onlyCopy(fm).folder || fm.homeId) + (fm.losesNewer ? " " + keep.toUpperCase() : "")} disabled={!enabled || layoutSubmitting} onclick={() => startMirrorRebuild({ ...fm, rebuildInPlace: true }, keep === "ssd" ? "hdd" : "ssd")}>
+              {keepLabel}
             </button>
           {/each}
         {/if}
@@ -2479,11 +2484,11 @@
             {#if ca.failed}<div>{t("smart-cache-restart")}</div>{/if}
           </div>
           {#if !ca.fenced}
-            <button class="recovery" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
+            <button class="recovery" aria-label={t("ui-smart-pool-detach-ssd-cache") + " " + cacheTarget(ca.homeId)} disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
               {t("ui-smart-pool-detach-ssd-cache")}
             </button>
           {:else if ca.nextAction === "discard-cache"}
-            <button class="recovery" disabled={!enabled || layoutSubmitting} onclick={() => discardCache(ca)}>
+            <button class="recovery" aria-label={t("smart-cache-discard") + " " + cacheTarget(ca.homeId)} disabled={!enabled || layoutSubmitting} onclick={() => discardCache(ca)}>
               {t("smart-cache-discard")}
             </button>
           {/if}
@@ -2498,7 +2503,7 @@
             {@render cacheControls(ca.homeId)}
             <div>{t("ui-smart-pool-mounted-and-healthy")}{ca.nrDirty != null ? ` · ${t("smart-dirty-blocks", { count: ca.nrDirty })}` : ""}.</div>
           </div>
-          <button class="recovery" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
+          <button class="recovery" aria-label={t("ui-smart-pool-detach-ssd-cache") + " " + cacheTarget(ca.homeId)} disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>
             {t("ui-smart-pool-detach-ssd-cache")}
           </button>
         </div>

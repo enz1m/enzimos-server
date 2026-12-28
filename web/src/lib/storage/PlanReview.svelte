@@ -8,7 +8,7 @@
   import type { AccessLevel } from "../api/generated/AccessLevel";
   import type { AppExpansion } from "../api/generated/AppExpansion";
   import type { EffectiveAccess } from "../api/generated/EffectiveAccess";
-  import { shownVersion } from "../apps/apps";
+  import { sameAppVersion, shownVersion } from "../apps/apps";
   import { describeExpansion } from "../apps/permissions";
   import { Icon } from "../ui";
   import VmPlan from "../vms/VmPlan.svelte";
@@ -424,7 +424,11 @@
   {/if}
   {#if typeof plan.from === "string" && typeof plan.to === "string" && typeof plan.dataset === "string"}
     {@const versions = [plan.from, plan.to].map(shownVersion).filter(Boolean)}
-    {#if versions.length}<dl><dt>{t("plan-app-version")}</dt><dd>{versions.join(" → ")}</dd></dl>{/if}
+    {#if sameAppVersion(plan.from, plan.to)}
+      <dl><dt>{t("plan-app-version")}</dt><dd>{versions[0]} · {t("apps-update-setup")}</dd></dl>
+    {:else if versions.length}
+      <dl><dt>{t("plan-app-version")}</dt><dd>{versions.join(" → ")}</dd></dl>
+    {/if}
   {:else if typeof plan.from === "string" && typeof plan.to === "string"}
     <dl><dt>{t("plan-app-update-policy")}</dt><dd>{plan.from} → {plan.to}</dd></dl>
   {:else if typeof plan.version === "string" && shownVersion(plan.version)}

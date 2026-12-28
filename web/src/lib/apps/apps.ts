@@ -694,6 +694,11 @@ export function extractAppSeries(samples: HistorySample[]): AppMetricSeries {
   };
 }
 
+export function sameAppVersion(from: string, to: string): boolean {
+  const version = shownVersion(from);
+  return version !== "" && version === shownVersion(to);
+}
+
 /** An image pinned only by its digest has no version to show. */
 export function shownVersion(version: string): string {
   const v = version.trim();

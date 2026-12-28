@@ -153,7 +153,7 @@
     {/if}
     <Section title={t(overview.connections.length ? "agents-connect-another" : "agents-connect-one")}>
       <Row icon="globe" title={overview.address} subtitle={t("agents-connect-hint")}>
-        {#snippet trailing()}<IconButton icon="copy" label={t("copy")} onclick={copy} />{/snippet}
+        {#snippet trailing()}<IconButton target={overview?.address} icon="copy" label={t("copy")} onclick={copy} />{/snippet}
       </Row>
       <Row icon="shield-check" title={t("agents-certificate")} subtitle={t("agents-certificate-hint")}>
         {#snippet trailing()}<Button onclick={saveCertificate}>{t("agents-certificate-download")}</Button>{/snippet}

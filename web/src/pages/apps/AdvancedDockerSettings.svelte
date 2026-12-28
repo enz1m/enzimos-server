@@ -255,7 +255,7 @@
               <button
                 type="button"
                 class="icon-btn"
-                aria-label={t("apps-adv-remove")}
+                aria-label={t("apps-adv-remove") + " " + (mount.target || mount.source || idx + 1)}
                 onclick={() => removeMountRow(idx)}
               >
                 <Icon name="x" size={14} />
@@ -358,7 +358,7 @@
                 <option value="lan">{t("apps-adv-bind-lan")}</option>
                 <option value="loopback">{t("apps-adv-bind-loopback")}</option>
               </select>
-              <button type="button" class="icon-btn" aria-label={t("apps-adv-remove")} onclick={() => removePortRow(idx)}>
+              <button type="button" class="icon-btn" aria-label={t("apps-adv-remove") + " " + p.hostPort + " " + p.protocol} onclick={() => removePortRow(idx)}>
                 <Icon name="x" size={14} />
               </button>
             </div>
@@ -377,7 +377,7 @@
           <div class="kv-edit-row">
             <input class="grid-input mono" type="text" bind:value={row.key} placeholder={t("apps-adv-ph-env-key")} />
             <input class="grid-input mono" type="text" bind:value={row.value} placeholder={t("apps-adv-ph-env-value")} />
-            <button type="button" class="icon-btn" aria-label={t("apps-adv-remove")} onclick={() => removeEnvRow(idx)}>
+            <button type="button" class="icon-btn" aria-label={t("apps-adv-remove") + " " + t("apps-adv-env-title") + " " + (row.key || idx + 1)} onclick={() => removeEnvRow(idx)}>
               <Icon name="x" size={14} />
             </button>
           </div>
@@ -520,7 +520,7 @@
           <div class="kv-edit-row">
             <input class="grid-input mono" type="text" bind:value={row.key} placeholder={t("apps-adv-ph-label-key")} />
             <input class="grid-input mono" type="text" bind:value={row.value} placeholder={t("apps-adv-ph-label-value")} />
-            <button type="button" class="icon-btn" aria-label={t("apps-adv-remove")} onclick={() => removeLabelRow(idx)}>
+            <button type="button" class="icon-btn" aria-label={t("apps-adv-remove") + " " + t("apps-adv-labels") + " " + (row.key || idx + 1)} onclick={() => removeLabelRow(idx)}>
               <Icon name="x" size={14} />
             </button>
           </div>
@@ -552,7 +552,7 @@
               {#each draft.extraDevices as dev (dev)}
                 <span class="tag mono">
                   {dev}
-                  <button type="button" class="tag-x" aria-label={t("apps-adv-remove")} onclick={() => removeDevice(dev)}>×</button>
+                  <button type="button" class="tag-x" aria-label={t("apps-adv-remove") + " " + dev} onclick={() => removeDevice(dev)}>×</button>
                 </span>
               {/each}
             </div>

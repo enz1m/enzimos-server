@@ -184,7 +184,7 @@
                 <div class="vpn-sub">{peerLine(peer)}</div>
               </div>
             </div>
-            <Button onclick={() => ((removing = peer), (removeOpen = true))}>{t("vpn-peer-remove-button")}</Button>
+            <Button target={peer.name} onclick={() => ((removing = peer), (removeOpen = true))}>{t("vpn-peer-remove-button")}</Button>
           </div>
         {:else}
           <div class="peer-empty">{t("vpn-no-peers")}</div>

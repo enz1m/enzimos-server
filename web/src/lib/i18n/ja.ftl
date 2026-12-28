@@ -1169,7 +1169,7 @@ plan-app-images = { $count ->
    *[other]画像 ({ $count })
 }
 plan-app-host-network = サーバーのネットワークを直接使用します。確認された理由: { $reason }
-plan-app-expansions = 新しいバージョンでは次のことも許可されます。
+plan-app-expansions = 更新後、アプリには次の操作も許可されます。
 plan-app-migrations = この更新により、アプリのデータベースが変更される可能性があります。そのデータは最初にスナップショットを作成されます。
 plan-app-own-image = アプリは選択したイメージ（{ $image }）を使い続けます。新しいものはアプリの設定で選べます。
 plan-app-remove-local = このサーバーからアプリを削除します。破棄されたプールのディスク上にあるファイルには変更を加えません。
@@ -1204,6 +1204,9 @@ user-sign-in-password = サインインパスワード
 user-sign-in-password-hint = ダッシュボード用。このアカウントのすべてのセッションを終了します。
 user-change = 変更…
 apps-badge-update = 更新があります
+apps-badge-setup = 設定の更新
+apps-update-setup = バージョンは同じまま、アプリの実行方法が変わります
+apps-update-setup-snapshot = サーバーはまずスナップショットを作成します。アプリが起動しない場合は、以前の設定とデータを復元します。
 apps-needs-newer-server = 新しいバージョンの enzimOS Server が必要です
 apps-withdrawn = このアプリの提供は終了しました。引き続き使えますが、今後は更新されません。
 apps-update-needs-newer-server = 次のバージョンには、新しいバージョンの enzimOS Server が必要です。

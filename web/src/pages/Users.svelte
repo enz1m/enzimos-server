@@ -512,6 +512,7 @@
                       <button
                         type="button"
                         class="mini-seg"
+                        aria-label={opt.label + " " + share.name}
                         disabled={!permissionsReady}
                         class:active={level === opt.value}
                         aria-pressed={level === opt.value}

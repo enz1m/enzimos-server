@@ -1169,7 +1169,7 @@ plan-app-images = { $count ->
    *[other]Gambar ({ $count })
 }
 plan-app-host-network = Ia menggunakan jaringan server secara langsung. Alasan yang ditinjau: { $reason }
-plan-app-expansions = Versi baru juga diperbolehkan untuk:
+plan-app-expansions = Setelah diperbarui, aplikasi juga diizinkan untuk:
 plan-app-migrations = Pembaruan ini dapat mengubah database aplikasi. Datanya diambil terlebih dahulu.
 plan-app-own-image = Aplikasi tetap memakai image pilihan Anda: { $image }. Pilih yang lebih baru di pengaturannya.
 plan-app-remove-local = Ini menghapus aplikasi dari server ini. Berkas pada disk dari pool yang sudah dihancurkan dibiarkan apa adanya.
@@ -1204,6 +1204,9 @@ user-sign-in-password = Kata sandi masuk
 user-sign-in-password-hint = Untuk dasbor. Mengakhiri setiap sesi akun ini.
 user-change = Ubah…
 apps-badge-update = Pembaruan Tersedia
+apps-badge-setup = Pembaruan pengaturan
+apps-update-setup = Versi tetap sama, cara menjalankan aplikasi berubah
+apps-update-setup-snapshot = Server mengambil snapshot terlebih dahulu. Jika aplikasi gagal dimulai, server memulihkan pengaturan dan data sebelumnya.
 apps-needs-newer-server = Perlu enzimOS Server yang lebih baru
 apps-withdrawn = Tidak lagi ditawarkan. Aplikasi tetap berjalan, tetapi tidak mendapat pembaruan lagi.
 apps-update-needs-newer-server = Versi berikutnya memerlukan enzimOS Server yang lebih baru.

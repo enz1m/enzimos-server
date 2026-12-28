@@ -203,6 +203,7 @@
                 <button
                   type="button"
                   role="radio"
+                  aria-label={option.label + " " + item.name}
                   aria-checked={mode === option.value}
                   class:active={mode === option.value}
                   disabled={option.disabled}
@@ -224,7 +225,7 @@
             <div class="app-name">{app.name} <Badge tone="neutral">{t("ui-custom-apps-custom-supplied-by-you")}</Badge></div>
             <div class="app-sub">{app.running ? t("apps-web-ports") : t("ui-app-access-app-stopped")} · TCP {app.ports.join(", ")}</div>
           </div>
-          <Button onclick={onapps}>{t("nav-apps")}</Button>
+          <Button target={app.name} onclick={onapps}>{t("nav-apps")}</Button>
         </div>
       {/each}
     </div>

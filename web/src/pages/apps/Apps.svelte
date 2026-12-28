@@ -25,6 +25,7 @@
     featuredApp,
     filterCatalogue,
     filterInstalled,
+    sameAppVersion,
     shownVersion,
     suggestShareForStorage,
     validateAdvancedDraft,
@@ -244,6 +245,7 @@
         tone: statusTone[app.status as keyof typeof statusTone] ?? ("neutral" as const),
         status: t(app.waiting ? "apps-waiting" : `apps-status-${app.status}`),
         update: Boolean(app.update),
+        setupUpdate: !!app.update && sameAppVersion(app.version, app.update),
         custom: undefined as CustomApp | undefined,
       })),
       ...(inventory?.apps ?? []).map((app) => ({
@@ -255,6 +257,7 @@
         tone: stateTone(app.state),
         status: t("ui-custom-state-" + app.state.code),
         update: false,
+        setupUpdate: false,
         custom: app,
       })),
     ].sort((a, b) => a.name.localeCompare(b.name)),
@@ -1129,7 +1132,7 @@
                     </span>
                     <div class="row-badges">
                       <Badge tone={app.tone}>{app.status}</Badge>
-                      {#if app.update}<Badge tone="accent">{t("apps-badge-update")}</Badge>{/if}
+                      {#if app.update}<Badge tone="accent">{t(app.setupUpdate ? "apps-badge-setup" : "apps-badge-update")}</Badge>{/if}
                       {#if app.custom}<Badge>{t("ui-custom-apps-custom-supplied-by-you")}</Badge>{/if}
                       {#if app.custom?.plan.full}<Badge tone="warning">{t("custom-app-full")}</Badge>{/if}
                     </div>
@@ -1166,16 +1169,16 @@
             </div>
             <div class="detail-actions">
               {#if customPages.length}
-                <Button variant="primary" icon="external-link" onclick={() => window.open(customPages[0].url, "_blank", "noopener,noreferrer")}>
+                <Button target={app.plan.stack.name} variant="primary" icon="external-link" onclick={() => window.open(customPages[0].url, "_blank", "noopener,noreferrer")}>
                   {t("apps-open")}
                 </Button>
               {/if}
               {#if app.desired}
-                <Button icon="power" onclick={() => { changeError = ""; stopOpen = true; }}>{t("apps-stop")}</Button>
+                <Button target={app.plan.stack.name} icon="power" onclick={() => { changeError = ""; stopOpen = true; }}>{t("apps-stop")}</Button>
               {:else}
-                <Button icon="play" onclick={() => startTask({ kind: "review", app })}>{t("apps-start")}</Button>
+                <Button target={app.plan.stack.name} icon="play" onclick={() => startTask({ kind: "review", app })}>{t("apps-start")}</Button>
               {/if}
-              <Button variant="destructive" icon="trash-2" onclick={() => { changeError = ""; keepCustomData = true; removeCustomOpen = true; }}>
+              <Button target={app.plan.stack.name} variant="destructive" icon="trash-2" onclick={() => { changeError = ""; keepCustomData = true; removeCustomOpen = true; }}>
                 {t("apps-remove")}
               </Button>
             </div>
@@ -1217,7 +1220,7 @@
             <div class="detail-actions">
               {#if selected.webUrl && selected.status === "running"}
                 {@const url = selected.webUrl}
-                <Button variant="primary" icon="external-link" onclick={() => window.open(url, "_blank", "noopener,noreferrer")}>
+                <Button target={selected.name} variant="primary" icon="external-link" onclick={() => window.open(url, "_blank", "noopener,noreferrer")}>
                   {t("apps-open")}
                 </Button>
               {/if}
@@ -1225,14 +1228,14 @@
                 <span class="meta" role="status">{t("apps-installing-hint")}</span>
               {:else}
                 {#if selected.waiting}
-                  <Button icon="power" onclick={() => triggerControl("stop")}>{t("apps-stop")}</Button>
+                  <Button target={selected.name} icon="power" onclick={() => triggerControl("stop")}>{t("apps-stop")}</Button>
                 {:else if selected.status === "stopped"}
-                  <Button icon="power" onclick={() => triggerControl("start")}>{t("apps-start")}</Button>
+                  <Button target={selected.name} icon="power" onclick={() => triggerControl("start")}>{t("apps-start")}</Button>
                 {:else}
-                  <Button icon="refresh-cw" onclick={() => triggerControl("restart")}>{t("apps-restart")}</Button>
-                  <Button icon="power" onclick={() => triggerControl("stop")}>{t("apps-stop")}</Button>
+                  <Button target={selected.name} icon="refresh-cw" onclick={() => triggerControl("restart")}>{t("apps-restart")}</Button>
+                  <Button target={selected.name} icon="power" onclick={() => triggerControl("stop")}>{t("apps-stop")}</Button>
                 {/if}
-                <Button variant="destructive" icon="trash-2" onclick={() => { keepData = true; removeOpen = true; }}>
+                <Button target={selected.name} variant="destructive" icon="trash-2" onclick={() => { keepData = true; removeOpen = true; }}>
                   {t("apps-remove")}
                 </Button>
               {/if}
@@ -1259,8 +1262,13 @@
           {#if selected.update}
             <div class="update-banner">
               <div class="update-copy">
-                <strong>{shownVersion(selected.update) ? t("apps-update-to", { version: shownVersion(selected.update) }) : t("apps-badge-update")}</strong>
-                <span class="meta">{t("apps-update-snapshot")}</span>
+                {#if sameAppVersion(selected.version, selected.update)}
+                  <strong>{t("apps-update-setup")}</strong>
+                  <span class="meta">{t("apps-update-setup-snapshot")}</span>
+                {:else}
+                  <strong>{shownVersion(selected.update) ? t("apps-update-to", { version: shownVersion(selected.update) }) : t("apps-badge-update")}</strong>
+                  <span class="meta">{t("apps-update-snapshot")}</span>
+                {/if}
                 {#if selected.updateExpansions.length}
                   <ul class="expansion-list">
                     {#each selected.updateExpansions as x, i (i)}
@@ -1269,7 +1277,7 @@
                   </ul>
                 {/if}
               </div>
-              <Button variant="primary" icon="download" onclick={() => (updateOpen = true)}>
+              <Button target={selected.name} variant="primary" icon="download" onclick={() => (updateOpen = true)}>
                 {t("apps-update")}
               </Button>
             </div>
@@ -1292,7 +1300,7 @@
                       <span class="kv-key">{t("plan-app-web")}</span>
                       <span class="kv-val">
                         <a href={selected.webUrl} target="_blank" rel="noopener noreferrer">{selected.webUrl}</a>
-                        <button type="button" class="copy-btn" onclick={() => copyUrl(selected.webUrl!)}>{t("copy")}</button>
+                        <button type="button" class="copy-btn" aria-label={t("copy") + " " + t("plan-app-web") + " · " + selected.name} onclick={() => copyUrl(selected.webUrl!)}>{t("copy")}</button>
                       </span>
                     </div>
                   {/if}

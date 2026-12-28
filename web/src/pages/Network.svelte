@@ -783,7 +783,7 @@
                       {#key wifiRadioKnown}
                         <Switch
                           size="row"
-                          label={t("net-kind-wifi")}
+                          label={t("net-kind-wifi") + " " + iface.name}
                           checked={wifiRadioKnown}
                           disabled={hardwareBusy}
                           onchange={(next) => void toggleWifiRadio(next)}
@@ -811,6 +811,7 @@
                       <button
                         type="button"
                         class="inline-action"
+                        aria-label={(isSelected ? t("net-editing-ip-dns") : t("net-edit-ip-dns")) + " " + iface.name}
                         onclick={() => onInterfaceClick(iface)}
                       >
                         {isSelected ? t("net-editing-ip-dns") : t("net-edit-ip-dns")}
@@ -820,6 +821,7 @@
                       <button
                         type="button"
                         class="inline-action"
+                        aria-label={(wolMap.get(iface.name) ? t("net-wol-disable") : t("net-wol-enable")) + " " + iface.name}
                         disabled={hardwareBusy}
                         onclick={() => void toggleWol(iface.name, !wolMap.get(iface.name))}
                       >
@@ -831,6 +833,7 @@
                       <button
                         type="button"
                         class="inline-action"
+                        aria-label={(wifiMeta?.ssid ? t("net-wifi-switch") : t("net-wifi-connect")) + " " + iface.name}
                         disabled={hardwareBusy || wifiRadioKnown === false}
                         onclick={() => openWifiDialog(iface.name)}
                       >
@@ -840,6 +843,7 @@
                         <button
                           type="button"
                           class="inline-action danger"
+                          aria-label={t("ui-app-access-disconnect") + " " + iface.name}
                           disabled={hardwareBusy}
                           onclick={() => void disconnectWifi(iface.name)}
                         >
@@ -851,6 +855,7 @@
                       <button
                         type="button"
                         class="inline-action danger"
+                        aria-label={t("net-remove") + " " + iface.name}
                         onclick={() => {
                           removing = iface;
                           removeOpen = true;
@@ -871,7 +876,7 @@
                       {#key adapter.enabled}
                         <Switch
                           size="row"
-                          label={t("net-kind-wifi")}
+                          label={t("net-kind-wifi") + " " + adapter.device}
                           checked={adapter.enabled}
                           disabled={hardwareBusy}
                           onchange={(next) => void toggleWifiRadio(next)}
@@ -892,6 +897,7 @@
                     <button
                       type="button"
                       class="inline-action"
+                      aria-label={(adapter.ssid ? t("net-wifi-switch") : t("net-wifi-connect")) + " " + adapter.device}
                       disabled={hardwareBusy || adapter.enabled === false}
                       onclick={() => openWifiDialog(adapter.device)}
                     >
@@ -901,6 +907,7 @@
                       <button
                         type="button"
                         class="inline-action danger"
+                        aria-label={t("ui-app-access-disconnect") + " " + adapter.device}
                         disabled={hardwareBusy}
                         onclick={() => void disconnectWifi(adapter.device)}
                       >

@@ -392,8 +392,8 @@
   {#each config.networks as nic, i (nic.mac || i)}
     <Row icon="network" title={modeLabel(i)} subtitle={`${nic.mac || t("vm-hw-mac-auto")} · ${t(`vm-nic-${nic.model}`)}`}>
       {#snippet trailing()}
-        {#if stopped}<Button onclick={() => edit("nic", i)}>{t("vm-change")}</Button>{/if}
-        {#if stopped}<Button variant="ghost" icon="trash-2" onclick={() => edit("nic-remove", i)}>{t("vm-remove")}</Button>{/if}
+        {#if stopped}<Button target={modeLabel(i) + " · " + (nic.mac || i + 1)} onclick={() => edit("nic", i)}>{t("vm-change")}</Button>{/if}
+        {#if stopped}<Button target={modeLabel(i) + " · " + (nic.mac || i + 1)} variant="ghost" icon="trash-2" onclick={() => edit("nic-remove", i)}>{t("vm-remove")}</Button>{/if}
       {/snippet}
     </Row>
   {/each}
@@ -427,7 +427,7 @@
         {#snippet trailing()}
           <Badge tone={dev.connected ? "success" : "warning"}>{dev.connected ? t("vm-usb-state-connected") : t("vm-usb-state-reconnecting")}</Badge>
           <Badge tone={dev.persistent ? "neutral" : "accent"}>{dev.persistent ? t("vm-usb-permanent") : t("vm-usb-this-run")}</Badge>
-          <Button variant="ghost" disabled={liveUsbBusy === usbKey(dev)} onclick={() => liveDetachUsb(dev)}>{t("vm-usb-detach")}</Button>
+          <Button target={[dev.name, dev.serial || dev.port].filter(Boolean).join(" · ")} variant="ghost" disabled={liveUsbBusy === usbKey(dev)} onclick={() => liveDetachUsb(dev)}>{t("vm-usb-detach")}</Button>
         {/snippet}
       </Row>
     {/each}
@@ -638,7 +638,7 @@
               <span class="vm-hint">{t("vm-usb-state-connected")}</span>
             {/if}
           </span>
-          <Button
+          <Button target={dev.name + " · " + dev.port}
             variant={alreadyHere ? "ghost" : "primary"}
             disabled={blocked || liveUsbBusy === dev.port}
             onclick={() => liveAttachUsb(dev)}

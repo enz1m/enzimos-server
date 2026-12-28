@@ -94,6 +94,7 @@
         </div>
       </div>
       <Segmented
+        target={share.name}
         label={t("share-access-for", { user: `${group.name}, ${share.name}` })}
         options={groupOptions(share.readOnly, share.guest !== null)}
         bind:value={() => level, (next) => {

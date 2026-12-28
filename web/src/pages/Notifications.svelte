@@ -265,17 +265,17 @@
                 <div class="card-foot">
                   <div class="foot-left">
                     {#if item.action}
-                      <Button onclick={() => handleAction(item)}>
+                      <Button target={item.title} onclick={() => handleAction(item)}>
                         {item.action.label}
                       </Button>
                     {:else if item.category === "backups" && onnavigate}
-                      <Button onclick={() => handleAction(item)}>{t("nav-snapshots")}</Button>
+                      <Button target={item.title} onclick={() => handleAction(item)}>{t("nav-snapshots")}</Button>
                     {/if}
                     {#if item.missing_disk}
-                      <Button onclick={() => askForget(item)}>{t("disk-forget")}</Button>
+                      <Button target={item.title} onclick={() => askForget(item)}>{t("disk-forget")}</Button>
                     {/if}
                     {#if !item.read && !item.dismissed}
-                      <Button variant="ghost" onclick={() => actions.read(item)}>
+                      <Button target={item.title} variant="ghost" onclick={() => actions.read(item)}>
                         {t("notifications-mark-one-read")}
                       </Button>
                     {/if}
