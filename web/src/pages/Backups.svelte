@@ -587,9 +587,15 @@
       </Row>
     {/if}
     {#if appInventory?.items.length || appPoints.length}
-      <Row icon="package" title={t("backups-app-copies")} subtitle={appRunning ? `${appDisplayName(appJob!.item, appNames)} · ${bytes(appJob!.bytes)}` : apps.failed.length ? t("backups-apps-failed", { names: apps.failed.map((i) => appDisplayName(i, appNames)).join(", ") }) : apps.overdue.length ? t("backups-apps-overdue", { names: apps.overdue.map((i) => appDisplayName(i, appNames)).join(", ") }) : t("backups-app-copies-help")} onclick={() => (manageOpen = "apps")}>
+      <Row icon="package" title={t("backups-app-copies")} subtitle={appRunning ? `${appDisplayName(appJob!.item, appNames)}${appJob!.bytes ? " · " + bytes(appJob!.bytes) : ""}` : apps.failed.length ? t("backups-apps-failed", { names: apps.failed.map((i) => appDisplayName(i, appNames)).join(", ") }) : apps.overdue.length ? t("backups-apps-overdue", { names: apps.overdue.map((i) => appDisplayName(i, appNames)).join(", ") }) : t("backups-app-copies-help")} onclick={() => (manageOpen = "apps")}>
         {#snippet trailing()}
-          <Badge tone={apps.failed.length ? "error" : apps.overdue.length ? "warning" : apps.planned.length ? "success" : "neutral"}>{apps.failed.length ? t("backups-badge-failed") : apps.overdue.length ? t("backups-overdue") : t(apps.planned.length ? "backups-on" : "backups-off")}</Badge>
+          {#if appRunning}
+            <Badge tone="accent">{t("change-running")}</Badge>
+          {:else if appPoints.length && !apps.planned.length && !apps.failed.length && !apps.overdue.length}
+            <Badge tone="neutral">{t("app-backup-manual")} · {appPoints.length}</Badge>
+          {:else}
+            <Badge tone={apps.failed.length ? "error" : apps.overdue.length ? "warning" : apps.planned.length ? "success" : "neutral"}>{apps.failed.length ? t("backups-badge-failed") : apps.overdue.length ? t("backups-overdue") : t(apps.planned.length ? "backups-on" : "backups-off")}</Badge>
+          {/if}
         {/snippet}
       </Row>
     {/if}
