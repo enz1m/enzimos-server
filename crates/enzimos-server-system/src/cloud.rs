@@ -430,7 +430,7 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
         .as_ref()
         .is_some_and(|j| j.result.lock().unwrap().is_none())
     {
-        return Err("Another cloud job is running.");
+        return Err("Another backup task is running. Try again when it finishes.");
     }
     let job = Arc::new(Job {
         id: req.id.clone(),

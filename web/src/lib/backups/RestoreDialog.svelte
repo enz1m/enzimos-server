@@ -318,7 +318,7 @@
         else otherSnapshots = loaded;
         if (!cloudSnapId && loaded.length) {
           cloudSnapId = loaded[0].id;
-          void browseCloud(cloudSnapId, "/");
+          await browseCloud(cloudSnapId, "/");
         }
       }
     } catch (e) {
@@ -829,6 +829,7 @@
         <div class="picker-row">
           <SelectField
             label={t("backups-restore-point")}
+            disabled={cloudLoading || busy}
             bind:value={cloudSnapId}
             options={snapshots.map((s) => ({
               value: s.id,

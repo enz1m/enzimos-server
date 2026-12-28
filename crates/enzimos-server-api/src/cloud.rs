@@ -1142,7 +1142,10 @@ async fn handle(
         _ => false,
     };
     if r.any_busy() && !meanwhile {
-        return Err(Error::bad_request("busy", "A cloud job is running."));
+        return Err(Error::bad_request(
+            "busy",
+            "Another backup task is running. Try again when it finishes.",
+        ));
     }
     let adds = args["addDestination"] == true;
     if matches!(action, "disconnect" | "init" | "connect" | "backup")
