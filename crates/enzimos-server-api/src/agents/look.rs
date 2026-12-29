@@ -8,6 +8,7 @@ use enzimos_server_protocol::{
 use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
+use crate::system::Call;
 use crate::{AppState, apps};
 
 const LIMIT: usize = 3000;
@@ -230,6 +231,86 @@ pub(super) async fn vms(state: &AppState, one: Option<&str>) -> Result<Value> {
     })))
 }
 
+/// The protection of a Smart Pool area, named as in the dashboard.
+fn protection(inventory: &Value, area: &str) -> Option<&'static str> {
+    let find = |list: &str, key: &str| {
+        let mut entries = inventory[list].as_array().into_iter().flatten();
+        entries.find(|entry| entry[key] == area)
+    };
+    if find("fastMirrors", "fsUuid").is_some() {
+        return Some("mirror");
+    }
+    if let Some(set) = find("paritySets", "fs_uuid") {
+        let double = set["policy"]["recipe"]["p"] == 2;
+        return Some(if double { "parityDouble" } else { "parity" });
+    }
+    let disks = find("bindings", "fs_uuid")?["legs"].as_array()?.len();
+    match find("areas", "id")?["preset"].as_str()? {
+        "safe" => Some("safe"),
+        "superSafe" => Some("superSafe"),
+        "fast" if disks == 1 => Some("unsafe"),
+        "fast" => Some("fast"),
+        _ => None,
+    }
+}
+
+/// The room for new files under each protection a Smart Pool uses, counted
+/// like the dashboard does. Null when the server can't tell.
+fn room(inventory: &Value, forecast: Option<&Value>) -> std::collections::BTreeMap<String, Value> {
+    let presets = forecast.and_then(|f| f["presets"].as_array());
+    let free = |area: &str| {
+        let shut = inventory["degradedHomes"]
+            .as_array()
+            .is_some_and(|homes| homes.iter().any(|home| home == area))
+            || (inventory["areas"].as_array().into_iter().flatten())
+                .any(|a| a["id"] == area && a["readable"] == false);
+        if shut {
+            return None;
+        }
+        let estimate = presets
+            .into_iter()
+            .flatten()
+            .find_map(|preset| preset["estimates"][area].as_u64());
+        estimate.or_else(|| {
+            let free = inventory["spaceByArea"][area]["freeBytes"].as_u64()?;
+            // A striped area reports 0 when its space is unknown.
+            let striped = (inventory["bindings"].as_array().into_iter().flatten())
+                .any(|b| b["fs_uuid"] == area && b["striped"] == true);
+            (free > 0 || !striped).then_some(free)
+        })
+    };
+    let mut areas = std::collections::BTreeMap::<_, std::collections::BTreeSet<_>>::new();
+    for folder in live_folders(inventory) {
+        if let Some(area) = folder["area"].as_str()
+            && let Some(kind) = protection(inventory, area)
+        {
+            areas.entry(kind).or_default().insert(area);
+        }
+    }
+    areas
+        .into_iter()
+        .map(|(kind, areas)| {
+            let inside = areas.into_iter().map(free).sum::<Option<u64>>();
+            let unused = if matches!(kind, "safe" | "superSafe" | "fast") {
+                presets
+                    .into_iter()
+                    .flatten()
+                    .find(|preset| preset["capacity"]["preset"] == kind)
+                    .and_then(|preset| preset["capacity"]["allocatableBytes"].as_u64())
+            } else {
+                Some(0)
+            };
+            let room = inside.zip(unused).map(|(a, b)| a.saturating_add(b));
+            (kind.to_owned(), json!(room))
+        })
+        .collect()
+}
+
+fn live_folders(inventory: &Value) -> impl Iterator<Item = &Value> {
+    let folders = inventory["folders"].as_array().into_iter().flatten();
+    folders.filter(|folder| folder["retainedUntil"].is_null())
+}
+
 pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Value> {
     let (storage, smart) = tokio::join!(
         query::<StorageOverview>(state, "storage", json!({})),
@@ -249,6 +330,7 @@ pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Valu
             "health": plain(&pool.health),
             "sizeBytes": pool.size_bytes,
             "usedBytes": pool.used_bytes,
+            "freeBytes": pool.size_bytes.saturating_sub(pool.used_bytes),
             "locked": pool.locked,
             "disksToReplace": pool.replaceable.len(),
             "busyWith": pool.activity.as_deref().map(plain),
@@ -263,33 +345,78 @@ pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Valu
             |dataset| json!({"folder": plain(&dataset.name), "usedBytes": dataset.used_bytes}),
         ));
     }
+    let mut smart_shares = Vec::new();
     let smart_pools = smart.as_ref().ok().and_then(|s| s["pools"].as_array());
     for pool in smart_pools.into_iter().flatten() {
         if pool["recordState"] == "destroyed" {
             continue;
         }
-        let inventory = &pool["inventory"];
-        let name = plain(inventory["name"].as_str().unwrap_or("Smart Pool"));
+        let (inventory, decision) = (&pool["inventory"], &pool["decision"]);
+        let name = inventory["name"].as_str().or(decision["poolName"].as_str());
+        let name = plain(name.unwrap_or("Smart Pool"));
         for member in inventory["members"].as_array().into_iter().flatten() {
             if let Some(id) = member["disk"]["id"].as_str() {
                 pool_of.insert(id.to_owned(), name.clone());
             }
+        }
+        let forecast = if matches!(only, None | Some("pools" | "folders")) && inventory.is_object()
+        {
+            let space = state.system.call(Call::Query {
+                name: "smart-pool-space".into(),
+                params: json!({"pool": pool["pool"]}),
+            });
+            space.await.ok()
+        } else {
+            None
+        };
+        let room = room(inventory, forecast.as_ref());
+        // A pool that isn't open has its folders only in the decision.
+        let closed = decision["folders"]
+            .as_array()
+            .filter(|_| inventory.is_null());
+        for folder in live_folders(inventory).chain(closed.into_iter().flatten()) {
+            let path = format!(
+                "{name}/{}",
+                plain(folder["name"].as_str().unwrap_or_default())
+            );
+            let kind = folder["area"]
+                .as_str()
+                .and_then(|area| protection(inventory, area));
+            folders.push(json!({
+                "folder": path,
+                "protection": kind,
+                "freeBytes": kind.and_then(|kind| room.get(kind)),
+            }));
+            let Some(share) = folder["share"].as_str() else {
+                continue;
+            };
+            let who = |edit: bool| {
+                let grants = folder["grants"].as_array().into_iter().flatten();
+                grants
+                    .filter(|grant| (grant["edit"] == true) == edit)
+                    .filter_map(|grant| grant["nameAtGrant"].as_str().map(plain))
+                    .collect::<Vec<_>>()
+            };
+            smart_shares.push(json!({
+                "share": plain(share),
+                "folder": path,
+                "open": folder["publication"].is_array(),
+                "readOnly": !folder["editingHold"].is_null(),
+                "mayRead": who(false),
+                "mayWrite": who(true),
+                "everyone": false,
+            }));
         }
         pools.push(json!({
             "pool": name,
             "kind": "smart",
             "state": pool["recordState"],
             "health": inventory["health"],
-            "sizeBytes": pool["space"]["sizeBytes"],
+            // All disks together, before copies and parity take their part.
+            "rawDiskBytes": pool["space"]["sizeBytes"],
             "usedBytes": pool["space"]["usedBytes"],
+            "freeBytesByProtection": room,
             "busyWith": pool["job"]["kind"],
-        }));
-        let live = inventory["folders"].as_array().into_iter().flatten();
-        folders.extend(live.filter(|f| f["retainedUntil"].is_null()).map(|folder| {
-            json!({
-                "folder": format!("{name}/{}", plain(folder["name"].as_str().unwrap_or_default())),
-                "sharedAs": folder["share"].as_str().map(plain),
-            })
         }));
     }
     let disks: Vec<_> = storage
@@ -309,7 +436,7 @@ pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Valu
             })
         })
         .collect();
-    let shares: Vec<_> = storage
+    let mut shares: Vec<_> = storage
         .shares
         .iter()
         .map(|share| {
@@ -333,6 +460,7 @@ pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Valu
             })
         })
         .collect();
+    shares.append(&mut smart_shares);
     let mut answer = json!({
         "pools": pools, "disks": disks, "folders": folders, "shares": shares,
     });

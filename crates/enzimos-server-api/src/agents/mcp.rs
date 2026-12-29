@@ -276,7 +276,7 @@ const TOOLS: &[Entry] = &[
     Entry {
         name: "server_status",
         title: "Server status",
-        description: "How the server is doing: load, memory, how full the pools are, the busiest apps, current problems and whether an update is waiting. Start here when something is slow.",
+        description: "How the server is doing: load, memory, the state of the pools, the busiest apps, current problems and whether an update is waiting. Start here when something is slow. The space in the pools is in `get_storage`.",
         needs: server(AgentLevel::Look),
         looks: true,
         plans: None,
@@ -313,7 +313,7 @@ const TOOLS: &[Entry] = &[
     Entry {
         name: "get_storage",
         title: "Storage",
-        description: "Pools with their checks, the health of the disks, folders, and shares with who may use them. Long lists are cut and `leftOut` says by how much: use `only` to see more of one.",
+        description: "Pools with their checks, the health of the disks, folders, and shares with who may use them. `freeBytes` is the room for new files: Smart Pool folders with the same protection share it, and null means unknown. `rawDiskBytes` is not room for files. Long lists are cut and `leftOut` says by how much: use `only` to see more of one.",
         needs: server(AgentLevel::Look),
         looks: true,
         plans: None,
@@ -1064,7 +1064,9 @@ async fn status(state: &AppState) -> Result<Value> {
         "load": stats.as_ref().map(|s| s.load),
         "memoryTotalBytes": stats.as_ref().map(|s| s.memory_total_bytes),
         "memoryAvailableBytes": stats.as_ref().map(|s| s.memory_available_bytes),
-        "pools": pools,
+        "pools": pools.iter()
+            .map(|pool| json!({"name": plain(&pool.name), "state": pool.state}))
+            .collect::<Vec<_>>(),
         // Null when Docker gives no answer.
         "busiestApps": usage.ok().map(|rows| busiest(&rows)),
         "problems": problems?.iter().map(|p| plain(p)).collect::<Vec<_>>(),
