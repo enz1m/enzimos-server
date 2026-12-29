@@ -2163,6 +2163,7 @@ pub fn clone_config(
         .disks
         .retain(|d| matches!(d.source, VmDiskSource::Volume { .. }));
     config.pci.clear();
+    config.mdev.clear();
     config.usb.clear();
     config.console_loss_accepted = false;
     for nic in &mut config.networks {
@@ -3550,12 +3551,20 @@ mod tests {
             path: String::new(),
             serial: String::new(),
         }];
+        c.mdev.push(enzimos_server_protocol::VmMdev {
+            parent_address: "0000:02:00.0".into(),
+            type_name: "virtual".into(),
+            uuid: "assigned".into(),
+            name: String::new(),
+            display: true,
+        });
         c.console_loss_accepted = true;
         c.autostart.enabled = true;
         let copy = clone_config(&c, "copy", true, 5, "u".into());
         assert!(
             copy.usb.is_empty()
                 && copy.pci.is_empty()
+                && copy.mdev.is_empty()
                 && !copy.console_loss_accepted
                 && !copy.autostart.enabled
         );
