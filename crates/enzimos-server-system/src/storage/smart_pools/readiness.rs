@@ -1496,7 +1496,10 @@ impl Store {
                     "-t",
                     "btrfs",
                     "-o",
-                    &format!("{mode},nodev,nosuid,noexec,subvolid={}", f.subvolume_id),
+                    &format!(
+                        "{mode},noatime,nodev,nosuid,noexec,subvolid={}",
+                        f.subvolume_id
+                    ),
                     &source,
                     &path,
                 ],
