@@ -1131,6 +1131,7 @@ plan-app-share-change = { $label }: { $from } → { $to }
 plan-app-gpu-on = 使用 GPU
 plan-app-gpu-off = 停止使用 GPU
 apps-first-password = 这是安装时设置的密码。在应用中更改密码后，此密码将失效。
+apps-first-password-added = 此应用安装时还没有自动生成的密码。如果此密码无效，请使用你在应用中设置的登录信息，或现在就在应用中设置。
 apps-logs = 日志
 apps-version = 版本 { $version }
 apps-licence = 许可证：{ $licence }

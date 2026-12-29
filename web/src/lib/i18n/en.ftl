@@ -1314,6 +1314,7 @@ plan-app-share-change = { $label }: { $from } → { $to }
 plan-app-gpu-on = Use the GPU
 plan-app-gpu-off = Stop using the GPU
 apps-first-password = This is the password set during installation. It stops working if you change it in the app.
+apps-first-password-added = This app was installed before it had a generated password. If this one doesn’t work, use the sign-in you set in the app, or set one there now.
 apps-logs = Logs
 apps-version = Version { $version }
 apps-licence = Licence: { $licence }

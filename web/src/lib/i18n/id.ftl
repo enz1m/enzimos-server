@@ -1131,6 +1131,7 @@ plan-app-share-change = { $label }: { $from } → { $to }
 plan-app-gpu-on = Gunakan GPU
 plan-app-gpu-off = Berhenti menggunakan GPU
 apps-first-password = Ini kata sandi yang dibuat saat pemasangan. Kata sandi ini tidak berlaku lagi jika Anda mengubahnya di aplikasi.
+apps-first-password-added = Aplikasi ini dipasang sebelum memiliki kata sandi yang dibuat otomatis. Jika kata sandi ini tidak berfungsi, gunakan info masuk yang Anda atur di aplikasi, atau atur sekarang di sana.
 apps-logs = Log
 apps-version = Versi { $version }
 apps-licence = Lisensi: { $licence }

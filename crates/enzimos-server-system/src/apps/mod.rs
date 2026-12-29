@@ -68,6 +68,9 @@ pub struct Installed {
     pub lan_network: Option<String>,
     pub web_port: Option<u16>,
     pub secrets: BTreeMap<String, String>,
+    /// The first password came with an update, so the app may not use it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub password_added: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env_overrides: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -96,12 +99,17 @@ fn higher_version(a: &str, b: &str) -> bool {
 
 impl Installed {
     fn first_password(&self) -> Option<&str> {
-        let key = if self.id == "kopia" {
+        self.secrets
+            .get(self.first_password_key())
+            .map(String::as_str)
+    }
+
+    fn first_password_key(&self) -> &'static str {
+        if self.id == "kopia" {
             "server_password"
         } else {
             "admin"
-        };
-        self.secrets.get(key).map(String::as_str)
+        }
     }
 
     pub(crate) fn without_data(&self, template: &App) -> bool {
@@ -333,6 +341,17 @@ impl Apps {
             Some(new) if new.differs_only_in_texts(&app) => (None, new),
             _ => (Some(entry), app),
         }
+    }
+
+    /// Whether the first password came with an update. Updates by older
+    /// servers left that only in the files kept from before.
+    fn password_added(&self, installed: &Installed) -> bool {
+        installed.password_added
+            || installed.first_password().is_some()
+                && std::fs::read(self.dir(&installed.id).join("previous/install.json"))
+                    .ok()
+                    .and_then(|body| serde_json::from_slice::<Installed>(&body).ok())
+                    .is_some_and(|previous| previous.first_password().is_none())
     }
 
     fn require_data(&self, app: &Installed) -> Result<(), Refusal> {
@@ -1192,6 +1211,7 @@ impl Query for AppsQuery {
                     has_first_password: (status_name != "installing"
                         && installed.first_password().is_some())
                     .then_some(true),
+                    first_password_added: apps.password_added(&installed).then_some(true),
                     waiting: match status_name {
                         "stopped" => resume::waiting(&installed.id),
                         // Only the services that use the folder are off.
@@ -2362,6 +2382,7 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
         lan_network,
         web_port: plan["webPort"].as_u64().and_then(|p| u16::try_from(p).ok()),
         secrets,
+        password_added: false,
         env_overrides: advanced.env.clone(),
         memory_mb: advanced.memory_mb,
         update_policy: AppUpdatePolicy::default(),
@@ -2681,6 +2702,7 @@ fn set_up_again(apps: &Apps, backed: &Installed, definition: Definition) -> Resu
         lan_network,
         web_port,
         secrets,
+        password_added: backed.password_added,
         env_overrides: backed.env_overrides.clone(),
         memory_mb: backed.memory_mb,
         update_policy: backed.update_policy,
@@ -3218,6 +3240,11 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
     next.sha256 = entry.template.sha256.clone();
     next.catalogue = entry.sequence;
     next.name = new.name.clone();
+    next.password_added = apps.password_added(&installed)
+        || installed.first_password().is_none()
+            && render::secret_names(&new)
+                .iter()
+                .any(|name| name == installed.first_password_key());
     for name in render::secret_names(&new) {
         if let std::collections::btree_map::Entry::Vacant(slot) = next.secrets.entry(name) {
             slot.insert(random_secret()?);
@@ -5135,6 +5162,7 @@ mod tests {
             lan_network: None,
             web_port: Some(3001),
             secrets: BTreeMap::new(),
+            password_added: false,
             env_overrides: BTreeMap::new(),
             memory_mb: None,
             update_policy: AppUpdatePolicy::Off,
@@ -5347,6 +5375,7 @@ mod tests {
             lan_network: None,
             web_port: Some(7878),
             secrets: BTreeMap::new(),
+            password_added: false,
             env_overrides: BTreeMap::new(),
             memory_mb: None,
             update_policy: AppUpdatePolicy::Off,

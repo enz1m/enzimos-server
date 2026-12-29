@@ -8,6 +8,10 @@ export type InstalledApp = { id: string, name: string, version: string,
  */
 status: string, hasFirstPassword?: boolean, 
 /**
+ * It came with an update, so the app may use another one or none.
+ */
+firstPasswordAdded?: boolean, 
+/**
  * Why it is stopped although nobody stopped it: `app-folder-closed`, `app-folder-nobody`,
  * `app-folder-full` or `mount-away`. It starts again by itself. `app-registry` while an
  * install waits for the image registry.

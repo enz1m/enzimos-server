@@ -1330,7 +1330,7 @@
           <div class="detail-body">
             {#if activeTab === "overview"}
               {#if selected.hasFirstPassword}
-                {#key selected.id}<FirstLogin id={selected.id} />{/key}
+                {#key selected.id}<FirstLogin id={selected.id} added={selected.firstPasswordAdded ?? false} />{/key}
               {/if}
               {@render usageSection(selected.status === "stopped")}
 

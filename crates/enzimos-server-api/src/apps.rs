@@ -497,6 +497,7 @@ mod tests {
             version: "1.0.0".into(),
             status: "running".into(),
             has_first_password: None,
+            first_password_added: None,
             waiting: None,
             web_url: None,
             web_port: None,

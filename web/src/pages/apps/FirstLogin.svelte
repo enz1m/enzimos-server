@@ -4,7 +4,7 @@
   import { t } from "../../lib/i18n";
   import { Button, Row } from "../../lib/ui";
 
-  let { id }: { id: string } = $props();
+  let { id, added }: { id: string; added: boolean } = $props();
   let busy = $state(false);
   let password = $state("");
   let error = $state("");
@@ -21,7 +21,7 @@
   }
 </script>
 
-<Row title={id === "pihole" ? t("login-password") : "admin"} subtitle={error || t("apps-first-password")}>
+<Row title={id === "pihole" ? t("login-password") : "admin"} subtitle={error || t(added ? "apps-first-password-added" : "apps-first-password")}>
   {#snippet trailing()}
     {#if password}
       <code>{password}</code>

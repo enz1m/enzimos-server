@@ -158,6 +158,10 @@ pub struct InstalledApp {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_first_password: Option<bool>,
+    /// It came with an update, so the app may use another one or none.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_password_added: Option<bool>,
     /// Why it is stopped although nobody stopped it: `app-folder-closed`, `app-folder-nobody`,
     /// `app-folder-full` or `mount-away`. It starts again by itself. `app-registry` while an
     /// install waits for the image registry.
