@@ -259,6 +259,8 @@ pub fn render(shares: &[ShareConfig], groups: &[ShareGroup]) -> String {
     configured(shares, groups, false)
 }
 fn configured(shares: &[ShareConfig], groups: &[ShareGroup], multichannel: bool) -> String {
+    // Samba takes a directory lease back only for changes made through Samba. With leases, a
+    // connected computer never sees files that the server or its apps add.
     let mut out = String::from(
         "# Written by enzimOS Server; changes here are replaced.\n\
          [global]\n\
@@ -277,6 +279,7 @@ fn configured(shares: &[ShareConfig], groups: &[ShareGroup], multichannel: bool)
          \tprintcap name = /dev/null\n\
          \tdisable spoolss = yes\n\
          \tunix extensions = no\n\
+         \tsmb3 directory leases = no\n\
          \tmulticast dns register = no\n\
          \tlog level = 1\n",
     );
