@@ -404,7 +404,7 @@
       const { ticket } = await api.prepareSelection(target, from, names, version?.name);
       const a = document.createElement("a");
       a.href = api.selection(target, ticket);
-      a.download = "selection.zip";
+      a.download = `${from.split("/").pop() || shareNamed(target)}.zip`;
       a.click();
     } catch (e) {
       showToast("error", t("files-download"), describe(e));

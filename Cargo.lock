@@ -648,6 +648,7 @@ dependencies = [
  "axum",
  "bytes",
  "chacha20poly1305",
+ "crc32fast",
  "data-encoding",
  "enzimos-pairing",
  "enzimos-server-client",

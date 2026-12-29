@@ -1,13 +1,14 @@
+use super::stored::Stored;
 use super::*;
 use crate::auth::lease::Lease;
 use axum::body::Bytes;
 use std::collections::{HashMap, HashSet};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Write};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{Semaphore, mpsc};
-use zip::{ZipWriter, write::SimpleFileOptions};
+use tokio_util::sync::CancellationToken;
 
-// A slow download holds a blocking writer and the ZIP central directory.
+// A slow download holds a blocking writer and the list of its files.
 static DOWNLOADS: Semaphore = Semaphore::const_new(4);
 
 struct Sink {
@@ -59,6 +60,17 @@ fn zip_name(path: &str) -> String {
     encoded
 }
 
+/// Names the files that couldn't be read, one on each line.
+const NOT_INCLUDED: &str = "Not included";
+
+/// Whether only this one file or folder is out of reach.
+fn left_out(e: &Error) -> bool {
+    matches!(
+        e.code,
+        "not-found" | "request-invalid" | "command-failed" | "disk-read-failed"
+    )
+}
+
 impl Folder {
     fn params(&self, path: &str) -> Value {
         json!({"uid":self.uid, "share":self.share, "path":path, "snapshot":self.snapshot})
@@ -87,18 +99,22 @@ impl Folder {
         if !(path.is_empty() && names.is_some()) && !path.split('/').all(valid) {
             return Err(Error::bad_request("request-invalid", "Choose a folder"));
         }
-        let name = if names.is_some() {
-            "selection".to_owned()
-        } else {
-            zip_name(path.rsplit('/').next().unwrap_or_default())
+        // The page names a selection, after the folder as it shows it.
+        let name = match &names {
+            Some(_) => HeaderValue::from_static("attachment"),
+            None => {
+                let name = zip_name(path.rsplit('/').next().unwrap_or_default());
+                disposition("attachment", &format!("{name}.zip"))
+            }
         };
         let permit = DOWNLOADS.try_acquire().map_err(|_| Error::too_many(5))?;
         let first = self.page(&path, None).await?;
         let held = lent::Lent::new((), &first);
+        let recalled = held.recall();
         let (tx, rx) = mpsc::channel(4);
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            if self.write(&path, first, names, &tx).is_err() {
+            if self.write(&path, first, names, &recalled, &tx).is_err() {
                 let _ = tx.blocking_send(Err(io::Error::other("Folder download interrupted")));
             }
         });
@@ -117,10 +133,7 @@ impl Folder {
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/zip"),
         );
-        headers.insert(
-            header::CONTENT_DISPOSITION,
-            disposition("attachment", &format!("{name}.zip")),
-        );
+        headers.insert(header::CONTENT_DISPOSITION, name);
         headers.insert(
             header::CACHE_CONTROL,
             HeaderValue::from_static("private, no-store"),
@@ -137,31 +150,44 @@ impl Folder {
         root: &str,
         first: Value,
         mut names: Option<HashSet<String>>,
+        recalled: &CancellationToken,
         tx: &mpsc::Sender<io::Result<Bytes>>,
     ) -> io::Result<()> {
         let runtime = tokio::runtime::Handle::current();
-        let mut out = BufWriter::with_capacity(
+        let out = BufWriter::with_capacity(
             128 * 1024,
             Sink {
                 tx: tx.clone(),
                 lease: self.lease.clone(),
             },
         );
-        let mut zip = ZipWriter::new_stream(&mut out);
-        let options =
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        let mut zip = Stored::new(out, enzimos_server_system::timezone::current());
+        let now = jiff::Timestamp::now().as_second();
+        let top = root.rsplit('/').next().unwrap_or_default();
+        let taken = |name: &str| match &names {
+            Some(names) => names.iter().any(|n| n.eq_ignore_ascii_case(name)),
+            None => top.eq_ignore_ascii_case(name),
+        };
+        let mut note = format!("{NOT_INCLUDED}.txt");
+        let mut copy = 1;
+        while taken(&note) {
+            copy += 1;
+            note = format!("{NOT_INCLUDED} ({copy}).txt");
+        }
+        let mut missing = Vec::new();
         let prefix = if names.is_some() {
             root.len() + usize::from(!root.is_empty())
         } else {
             root.rfind('/').map_or(0, |i| i + 1)
         };
-        let mut pending = vec![root.to_owned()];
+        let below = |folder: &str, name: &str| match folder {
+            "" => name.to_owned(),
+            folder => format!("{folder}/{name}"),
+        };
+        let mut pending = vec![(root.to_owned(), now)];
         let mut first = Some(first);
-        while let Some(folder) = pending.pop() {
+        while let Some((folder, modified)) = pending.pop() {
             let selecting = folder == root && names.is_some();
-            if !selecting {
-                zip.add_directory(zip_name(&folder[prefix..]), options)?;
-            }
             let mut cursor = None;
             loop {
                 if tx.is_closed() {
@@ -172,10 +198,23 @@ impl Folder {
                 }
                 let page = match first.take() {
                     Some(page) => page,
-                    None => runtime
-                        .block_on(self.page(&folder, cursor.as_deref()))
-                        .map_err(|e| io::Error::other(e.code))?,
+                    None => match runtime.block_on(self.page(&folder, cursor.as_deref())) {
+                        Ok(page) => page,
+                        Err(e) if folder != root && left_out(&e) => {
+                            missing.push(format!("{folder}/"));
+                            break;
+                        }
+                        Err(e) => return Err(io::Error::other(e.code)),
+                    },
                 };
+                if !selecting {
+                    if cursor.is_none() {
+                        zip.folder(&zip_name(&folder[prefix..]), modified)?;
+                    }
+                    let unread = page["unreadable"].as_array().into_iter().flatten();
+                    let unread = unread.filter_map(Value::as_str);
+                    missing.extend(unread.map(|name| below(&folder, name)));
+                }
                 for item in page["entries"]
                     .as_array()
                     .ok_or(io::ErrorKind::InvalidData)?
@@ -189,40 +228,34 @@ impl Folder {
                     if selecting && !names.as_mut().is_some_and(|set| set.remove(name)) {
                         continue;
                     }
-                    let path = if folder.is_empty() {
-                        name.to_owned()
-                    } else {
-                        format!("{folder}/{name}")
-                    };
+                    let path = below(&folder, name);
                     match item["kind"].as_str() {
-                        Some("folder") => pending.push(path),
+                        Some("folder") => {
+                            pending.push((path, item["modified"].as_i64().unwrap_or(now)));
+                        }
                         Some("file") => {
-                            let (fd, info) = runtime
-                                .block_on(self.state.system.open_file(
-                                    &self.account,
-                                    "read",
-                                    self.params(&path),
-                                ))
-                                .map_err(|e| io::Error::other(e.code))?;
+                            let opened = runtime.block_on(self.state.system.open_file(
+                                &self.account,
+                                "read",
+                                self.params(&path),
+                            ));
+                            let (fd, info) = match opened {
+                                Ok(opened) => opened,
+                                Err(e) if left_out(&e) => {
+                                    missing.push(path);
+                                    continue;
+                                }
+                                Err(e) => return Err(io::Error::other(e.code)),
+                            };
                             let size = info["size"].as_u64().ok_or(io::ErrorKind::InvalidData)?;
-                            let mut opts = options.large_file(size >= u32::MAX as u64);
-                            if let Some(time) = info["modified"].as_i64().and_then(|stamp| {
-                                time::OffsetDateTime::from_unix_timestamp(stamp).ok()
-                            }) && let Ok(date) = zip::DateTime::from_date_and_time(
-                                time.year() as u16,
-                                time.month() as u8,
-                                time.day(),
-                                time.hour(),
-                                time.minute(),
-                                time.second(),
-                            ) {
-                                opts = opts.last_modified_time(date);
-                            }
-                            zip.start_file(zip_name(&path[prefix..]), opts)?;
+                            let modified = info["modified"].as_i64().unwrap_or(now);
                             let file = lent::Lent::new(std::fs::File::from(fd), &info);
-                            let mut file = file.take(size);
-                            if io::copy(&mut file, &mut zip)? != size {
-                                return Err(io::ErrorKind::UnexpectedEof.into());
+                            let closed = file.recall();
+                            if !zip.file(zip_name(&path[prefix..]), modified, size, file)? {
+                                if closed.is_cancelled() || recalled.is_cancelled() {
+                                    return Err(io::Error::other("The folder was closed"));
+                                }
+                                missing.push(path);
                             }
                         }
                         Some("other") => continue,
@@ -230,19 +263,27 @@ impl Folder {
                     }
                 }
                 cursor = page["next"].as_str().map(str::to_owned);
-                if selecting && names.as_ref().is_some_and(HashSet::is_empty) {
-                    break;
-                }
-                if cursor.is_none() {
-                    if selecting {
-                        return Err(io::ErrorKind::NotFound.into());
-                    }
+                if cursor.is_none() || (selecting && names.as_ref().is_some_and(HashSet::is_empty))
+                {
                     break;
                 }
             }
         }
-        zip.finish()?;
-        out.flush()
+        missing.extend(names.into_iter().flatten().map(|name| below(root, &name)));
+        if !missing.is_empty() {
+            // Everything is missing once the share itself is closed or no longer theirs.
+            runtime
+                .block_on(self.page(root, None))
+                .map_err(|e| io::Error::other(e.code))?;
+            missing.sort_unstable();
+            let mut list = String::new();
+            for path in &missing {
+                list.push_str(&zip_name(&path[prefix..]));
+                list.push_str("\r\n");
+            }
+            zip.file(note, now, list.len() as u64, list.as_bytes())?;
+        }
+        zip.finish()
     }
 }
 
@@ -547,7 +588,10 @@ pub(super) async fn download(
 mod tests {
     use super::*;
     use crate::system::{OpenedFuture, QueryFuture, SystemClient};
-    use std::{io::Cursor, sync::Arc};
+    use std::{
+        io::{Cursor, Read},
+        sync::Arc,
+    };
 
     struct Library;
     impl SystemClient for Library {
@@ -567,28 +611,16 @@ mod tests {
                 assert_eq!(params["share"], "photos");
                 assert_eq!(params["snapshot"], "before");
                 match (params["path"].as_str().unwrap(), params["cursor"].as_str()) {
-                    ("", None) => Ok(
-                        json!({"entries":[{"kind":"folder","name":"home"},{"kind":"file","name":"ignored"}],"next":"more"}),
-                    ),
-                    ("", Some("more")) => Ok(json!({"entries":[{"kind":"folder","name":"empty"}]})),
-                    ("home", None) => Ok(json!({"entries":[{"kind":"folder","name":"trip"}]})),
-                    ("empty", None) => Ok(json!({"entries":[]})),
-                    ("home/trip", None) => {
-                        Ok(json!({"entries":[{"kind":"folder","name":"empty"}],"next":"dempty"}))
-                    }
-                    ("home/trip", Some("dempty")) => {
-                        Ok(json!({"entries":[{"kind":"file","name":"été.txt"}]}))
-                    }
-                    ("home/trip/empty", None) => Ok(json!({"entries":[]})),
-                    ("a:b", None) => Ok(json!({"entries":[
-                        {"kind":"other","name":"link"},
-                        {"kind":"file","name":"x:y"},
-                        {"kind":"file","name":"x%3Ay"},
-                        {"kind":"file","name":"..\\escape"},
-                        {"kind":"other","name":"pipe"}
-                    ]})),
                     ("unsafe", None) => Ok(json!({"entries":[{"kind":"file","name":"../escape"}]})),
-                    ("changed", None) => Ok(json!({"entries":[{"kind":"file","name":"missing"}]})),
+                    ("revoked", None) => Ok(json!({"entries":[{"kind":"file","name":"file"}]})),
+                    ("changed", None) => Ok(json!({"entries":[
+                        {"kind":"file","name":"missing"},
+                        {"kind":"file","name":"damaged"},
+                        {"kind":"other","name":"link"},
+                        {"kind":"folder","name":"gone"},
+                        {"kind":"file","name":"été.txt"}
+                    ],"unreadable":["bad"]})),
+                    ("changed/gone", None) => Err(crate::system::refusal("not-found: gone")),
                     _ => Err(Error::forbidden("no access")),
                 }
             })
@@ -605,16 +637,24 @@ mod tests {
                 assert_eq!(params["share"], "photos");
                 assert_eq!(params["snapshot"], "before");
                 if params["path"] == "changed/missing" {
+                    return Err(crate::system::refusal("not-found: no such file or folder"));
+                }
+                if params["path"] == "revoked/file" {
                     return Err(Error::forbidden("access revoked"));
                 }
                 assert!(matches!(
                     params["path"].as_str(),
-                    Some("home/trip/été.txt" | "a:b/x:y" | "a:b/x%3Ay" | "a:b/..\\escape")
+                    Some("changed/damaged" | "changed/été.txt")
                 ));
+                let size = if params["path"] == "changed/damaged" {
+                    9
+                } else {
+                    7
+                };
                 let mut file = tempfile::tempfile().unwrap();
                 file.write_all(b"holiday").unwrap();
                 std::io::Seek::rewind(&mut file).unwrap();
-                Ok((file.into(), json!({"size":7})))
+                Ok((file.into(), json!({"size":size,"modified":1_700_000_000})))
             })
         }
     }
@@ -640,7 +680,7 @@ mod tests {
                 .status,
             StatusCode::FORBIDDEN
         );
-        for path in ["unsafe", "changed"] {
+        for path in ["unsafe", "revoked"] {
             let response = folder().response(path.into()).await.unwrap();
             assert!(
                 axum::body::to_bytes(response.into_body(), 4096)
@@ -659,6 +699,40 @@ mod tests {
                     StatusCode::BAD_REQUEST
                 );
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn what_cannot_be_read_is_named_and_the_rest_arrives() {
+        let picked = ["damaged", "été.txt", "Not included.txt"].map(str::to_owned);
+        for (names, note, expected) in [
+            (
+                None,
+                "Not included.txt",
+                "changed/bad\r\nchanged/damaged\r\nchanged/gone/\r\nchanged/missing\r\n",
+            ),
+            (
+                Some(HashSet::from(picked)),
+                "Not included (2).txt",
+                "Not included.txt\r\ndamaged\r\n",
+            ),
+        ] {
+            let file = if names.is_some() { "" } else { "changed/" };
+            let response = folder().stream("changed".into(), names).await.unwrap();
+            let bytes = axum::body::to_bytes(response.into_body(), 4096).await;
+            let mut zip = zip::ZipArchive::new(Cursor::new(bytes.unwrap())).unwrap();
+            let mut read = |name: &str| {
+                let mut file = zip.by_name(name).unwrap();
+                let mut text = String::new();
+                file.read_to_string(&mut text).unwrap();
+                (text, file.extra_data())
+            };
+            assert_eq!(read(note).0, expected);
+            let (text, extra) = read(&format!("{file}été.txt"));
+            assert_eq!(text, "holiday");
+            let date = 1_700_000_000_i32.to_le_bytes();
+            assert!(extra.unwrap().ends_with(&date));
+            assert_eq!(zip.len(), if file.is_empty() { 2 } else { 3 });
         }
     }
 

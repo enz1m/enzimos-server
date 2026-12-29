@@ -1312,11 +1312,12 @@ fn list(p: &Place, cursor: Option<&str>, order: Order) -> Result<Value, Refusal>
         entries.truncate(end);
         order.cursor(entries[end - 1].0)
     });
-    let all = entries.len();
+    let (entries, unreadable): (Vec<_>, Vec<_>) =
+        entries.into_iter().partition(|(_, item)| item.is_some());
     let entries: Vec<_> = entries.into_iter().filter_map(|(_, item)| item).collect();
-    let unread = all - entries.len();
+    let unreadable: Vec<_> = unreadable.iter().map(|(key, _)| &key.name).collect();
     Ok(
-        json!({ "share": p.share.name, "path": p.path, "writable": p.live.is_none() && p.share.level == ShareLevel::Write, "entries": entries, "unread": unread, "next": next }),
+        json!({ "share": p.share.name, "path": p.path, "writable": p.live.is_none() && p.share.level == ShareLevel::Write, "entries": entries, "unread": unreadable.len(), "unreadable": unreadable, "next": next }),
     )
 }
 

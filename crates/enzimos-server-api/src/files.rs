@@ -20,6 +20,7 @@ use crate::system::Call;
 
 pub(crate) mod archive;
 pub(crate) mod lent;
+mod stored;
 
 pub fn routes() -> Router<AppState> {
     let mut routes = Router::new()
