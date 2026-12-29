@@ -93,6 +93,7 @@ impl Dashboard {
 #[derive(Debug)]
 pub struct Certificates {
     server: RwLock<Dashboard>,
+    previous: RwLock<HashMap<String, (i64, Arc<CertifiedKey>)>>,
     pub(crate) public: RwLock<Option<crate::trusted::Public>>,
     pub(crate) apps: RwLock<crate::trusted::AppRoutes>,
     names: RwLock<HashMap<String, Arc<CertifiedKey>>>,
@@ -101,6 +102,7 @@ pub struct Certificates {
 impl Certificates {
     pub fn new(server: CertifiedKey) -> Self {
         Self {
+            previous: Default::default(),
             server: RwLock::new(Dashboard::new(server)),
             apps: RwLock::default(),
             names: RwLock::default(),
@@ -110,6 +112,55 @@ impl Certificates {
 
     pub fn set_server(&self, key: CertifiedKey) {
         *self.server.write().expect("certificate lock") = Dashboard::new(key);
+    }
+
+    pub fn renew_aliases(
+        &self,
+        pki: &crate::tls::Pki,
+        identity: &crate::tls::Identity,
+    ) -> Result<()> {
+        let now = time::OffsetDateTime::now_utc();
+        let mut keys = HashMap::new();
+        let mut issue = |host: String, ca: &str, addresses, at| -> Result<()> {
+            let until = at + 90 * 86400;
+            if until > now.unix_timestamp() {
+                let (chain, key) = pki.issue(ca, std::slice::from_ref(&host), addresses, now)?;
+                keys.insert(host, (until, Arc::new(certified_key(&chain, &key)?)));
+            }
+            Ok(())
+        };
+        let history = pki.history();
+        if let Some(last) = history.first() {
+            issue(
+                "localhost".into(),
+                &pki.ca_pem()?,
+                identity.all_addresses(),
+                last.at,
+            )?;
+        }
+        for alias in history {
+            let Some(label) = alias.host.strip_suffix(".local") else {
+                continue;
+            };
+            let names = crate::tls::Pki::permitted(&alias.ca).unwrap_or_default();
+            for suffix in ["local", "lan", "home.arpa", "internal"] {
+                let host = format!("{label}.{suffix}");
+                if !(alias.collided && host == alias.host)
+                    && names.contains(&host)
+                    && issue(host, &alias.ca, vec![], alias.at).is_err()
+                {
+                    crate::tls::warn_history();
+                }
+            }
+        }
+        *self.previous.write().expect("certificate lock") = keys;
+        Ok(())
+    }
+
+    pub(crate) fn alias(&self, name: &str) -> Option<Arc<CertifiedKey>> {
+        let keys = self.previous.read().expect("certificate lock");
+        let (until, key) = keys.get(name)?;
+        (*until > time::OffsetDateTime::now_utc().unix_timestamp()).then(|| key.clone())
     }
 
     pub(crate) fn dashboard_host(&self, host: &str) -> bool {
@@ -176,6 +227,18 @@ pub fn browser_config(certificates: Arc<Certificates>) -> Result<ServerConfig> {
     Ok(config)
 }
 
+#[derive(Debug)]
+struct Device(Arc<Certificates>);
+impl ResolvesServerCert for Device {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let name = hello
+            .server_name()
+            .unwrap_or("localhost")
+            .to_ascii_lowercase();
+        self.0.alias(&name).or_else(|| self.0.resolve(hello))
+    }
+}
+
 /// The device port's TLS configuration: the same certificates, and a client
 /// certificate signed by the device authority in `device_ca` is required.
 pub fn device_config(certificates: Arc<Certificates>, device_ca: Vec<u8>) -> Result<ServerConfig> {
@@ -190,7 +253,7 @@ pub fn device_config(certificates: Arc<Certificates>, device_ca: Vec<u8>) -> Res
         .with_safe_default_protocol_versions()
         .map_err(|e| Error::internal(format_args!("TLS: {e}")))?
         .with_client_cert_verifier(verifier)
-        .with_cert_resolver(certificates);
+        .with_cert_resolver(Arc::new(Device(certificates)));
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(config)
 }
@@ -274,9 +337,69 @@ pub fn https_config(pki: &crate::tls::Pki, identity: &crate::tls::Identity) -> R
     pki.ensure_device_ca(identity, time::OffsetDateTime::now_utc())?;
     let (chain, key) = pki.leaf_pem()?;
     let certificates = Arc::new(Certificates::new(certified_key(&chain, &key)?));
+    certificates.renew_aliases(pki, identity)?;
     Ok(Https {
         browser: Arc::new(browser_config(certificates.clone())?),
         device: Arc::new(device_config(certificates.clone(), pki.device_ca_der()?)?),
         certificates,
     })
+}
+
+#[cfg(test)]
+#[test]
+fn old_pins_verify_only_their_own_names_after_repeated_renames() {
+    use crate::tls::{Identity, Pki};
+    use rustls::client::{WebPkiServerVerifier, danger::ServerCertVerifier};
+    use rustls::pki_types::{ServerName, UnixTime};
+    let dir = tempfile::tempdir().unwrap();
+    let pki = Pki::new(dir.path());
+    let now = time::OffsetDateTime::now_utc();
+    let mut id = Identity {
+        hostname: "demo1".into(),
+        addresses: vec![],
+    };
+    pki.ensure_current(&id, now).unwrap();
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(CertificateDer::from_pem_slice(pki.ca_pem().unwrap().as_bytes()).unwrap())
+        .unwrap();
+    let pin = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider())
+        .build()
+        .unwrap();
+    for label in ["demo2", "demo3"] {
+        id.hostname = label.into();
+        pki.rename(&id, now).unwrap();
+    }
+    let history = pki.history();
+    let mut wrong = history[0].clone();
+    wrong.host = "demo3.local".into();
+    let mut mismatch = wrong.clone();
+    mismatch.host = "demo4.local".into();
+    let mixed = serde_json::json!([null, wrong, mismatch, history[0], history[0], history[1]]);
+    std::fs::write(dir.path().join("rename-history.json"), mixed.to_string()).unwrap();
+    assert_eq!(pki.history(), history);
+    let keys = https_config(&Pki::new(dir.path()), &id)
+        .unwrap()
+        .certificates;
+    let check = |host: &'static str, leaf: &CertifiedKey| {
+        pin.verify_server_cert(
+            &leaf.cert[0],
+            &leaf.cert[1..],
+            &ServerName::try_from(host).unwrap(),
+            &[],
+            UnixTime::now(),
+        )
+    };
+    for host in [
+        "demo1.local",
+        "demo1.lan",
+        "demo1.home.arpa",
+        "demo1.internal",
+    ] {
+        check(host, &keys.alias(host).unwrap()).unwrap();
+    }
+    check("127.0.0.1", &keys.alias("localhost").unwrap()).unwrap();
+    check("localhost", &keys.alias("localhost").unwrap()).unwrap();
+    assert!(check("demo2.local", &keys.alias("demo2.local").unwrap()).is_err());
+    assert!(keys.alias("demo3.local").is_none());
 }

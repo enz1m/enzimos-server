@@ -251,9 +251,14 @@ async fn main() -> ExitCode {
                 continue;
             }
             let pki = pki.clone();
+            let aliases = renewing.clone();
             let renewed = tokio::task::spawn_blocking(move || {
-                pki.ensure_current(&Identity::current(), now())
-                    .and_then(|r| Ok((r, pki.leaf_pem()?)))
+                let identity = Identity::current();
+                let r = pki.ensure_current(&identity, now())?;
+                if r == Renewal::Issued {
+                    aliases.renew_aliases(&pki, &identity)?;
+                }
+                Ok::<_, enzimos_server_api::error::Error>((r, pki.leaf_pem()?))
             })
             .await;
             match renewed {

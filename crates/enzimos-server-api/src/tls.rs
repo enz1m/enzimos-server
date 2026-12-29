@@ -153,7 +153,7 @@ impl Identity {
         names
     }
 
-    fn all_addresses(&self) -> Vec<IpAddr> {
+    pub(crate) fn all_addresses(&self) -> Vec<IpAddr> {
         let mut all = self.addresses.clone();
         all.push(IpAddr::from([127, 0, 0, 1]));
         all.push(IpAddr::from(std::net::Ipv6Addr::LOCALHOST));
@@ -178,6 +178,23 @@ fn is_link_local(ip: IpAddr) -> bool {
         IpAddr::V4(v4) => v4.is_link_local(),
         IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) == 0xfe80,
     }
+}
+
+const HISTORY: &str = "rename-history.json";
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Alias {
+    pub host: String,
+    pub at: i64,
+    pub ca: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collided: bool,
+}
+
+pub(crate) fn warn_history() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| tracing::warn!("Ignoring unusable server rename history"));
 }
 
 pub struct Pki {
@@ -221,7 +238,10 @@ impl Pki {
 
     /// The DNS subtrees the CA's name constraints permit.
     fn ca_permitted_dns(&self) -> Result<Vec<String>> {
-        let pem = self.ca_pem()?;
+        Self::permitted(&self.ca_pem()?)
+    }
+
+    pub(crate) fn permitted(pem: &str) -> Result<Vec<String>> {
         let (_, pem) = x509_parser::pem::parse_x509_pem(pem.as_bytes()).map_err(tls_error)?;
         let cert = pem.parse_x509().map_err(tls_error)?;
         let constraints = cert
@@ -285,19 +305,42 @@ impl Pki {
         }
         let next = Self::new(self.path("rename-stage"));
         create_private_dir(&next.dir)?;
-        if self
-            .ca_permitted_dns()?
-            .contains(&format!("{}.local", identity.hostname))
-        {
-            for name in [CA_KEY, CA_CERT] {
-                self.copy_to(name, &next.path(name))?;
-            }
+        let mut history = self.history();
+        let old = self.local_name()?;
+        let host = format!("{}.local", identity.hostname);
+        self.copy_to(CA_KEY, &next.path(CA_KEY))?;
+        if old == host {
+            self.copy_to(CA_CERT, &next.path(CA_CERT))?;
         } else {
-            for name in [CA_KEY, CA_CERT] {
-                self.copy_to(name, &self.path(&format!("previous-{name}")))?;
-            }
-            next.create_ca(identity, now)?;
+            // Previous pins require both the same issuer DN and the same signing key.
+            let ca = self.ca_pem()?;
+            let key = self.signer()?;
+            let mut params = ca_params(identity, now);
+            let (_, pem) = x509_parser::pem::parse_x509_pem(ca.as_bytes()).map_err(tls_error)?;
+            let cert = pem.parse_x509().map_err(tls_error)?;
+            let cn = cert
+                .subject()
+                .iter_common_name()
+                .next()
+                .ok_or_else(|| tls_error("missing CA name"))?
+                .as_str()
+                .map_err(tls_error)?;
+            params.distinguished_name.push(DnType::CommonName, cn);
+            let cert = params.self_signed(&key).map_err(tls_error)?;
+            write_atomic(&next.path(CA_CERT), cert.pem().as_bytes(), 0o644)?;
+            history.retain(|a| a.host != host && a.host != old);
+            history.insert(
+                0,
+                Alias {
+                    host: old,
+                    collided: false,
+                    at: now.unix_timestamp(),
+                    ca,
+                },
+            );
+            history.truncate(3);
         }
+        next.save_history(&history)?;
         let names = identity.dns_names(&next.ca_permitted_dns()?);
         next.issue_leaf(&names, identity, now)?;
         write_atomic(
@@ -326,6 +369,9 @@ impl Pki {
             || !next.ca_permitted_dns()?.contains(&format!("{name}.local"))
         {
             return Err(tls_error("rename stage mismatch"));
+        }
+        if next.path(HISTORY).exists() {
+            next.copy_to(HISTORY, &self.path(HISTORY))?;
         }
         for part in [CA_KEY, CA_CERT, LEAF_KEY, LEAF_CHAIN] {
             next.copy_to(part, &self.path(part))?;
@@ -515,21 +561,98 @@ impl Pki {
     }
 
     fn issue_leaf(&self, names: &[String], identity: &Identity, now: OffsetDateTime) -> Result<()> {
-        let ca_key_path = self.path(CA_KEY);
-        let ca_key_pem =
-            std::fs::read_to_string(&ca_key_path).map_err(|e| io_error(&ca_key_path, e))?;
-        let ca_key = KeyPair::from_pem(&ca_key_pem).map_err(tls_error)?;
-        let ca_pem = self.ca_pem()?;
-        let issuer = Issuer::from_ca_cert_pem(&ca_pem, &ca_key).map_err(tls_error)?;
+        let (chain, key) = self.issue(&self.ca_pem()?, names, identity.all_addresses(), now)?;
+        write_atomic(&self.path(LEAF_KEY), &key, 0o600)?;
+        write_atomic(&self.path(LEAF_CHAIN), &chain, 0o644)
+    }
+
+    fn signer(&self) -> Result<KeyPair> {
+        let path = self.path(CA_KEY);
+        let pem = std::fs::read_to_string(&path).map_err(|e| io_error(&path, e))?;
+        KeyPair::from_pem(&pem).map_err(tls_error)
+    }
+
+    pub(crate) fn local_name(&self) -> Result<String> {
+        self.ca_permitted_dns()?
+            .into_iter()
+            .find(|n| n.ends_with(".local"))
+            .ok_or_else(|| tls_error("missing local name"))
+    }
+
+    pub(crate) fn history(&self) -> Vec<Alias> {
+        self.read_history().unwrap_or_else(|_| {
+            warn_history();
+            vec![]
+        })
+    }
+
+    fn read_history(&self) -> Result<Vec<Alias>> {
+        let path = self.path(HISTORY);
+        use std::io::Read;
+        let file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(io_error(&path, e)),
+        };
+        let entries: Vec<serde_json::Value> =
+            serde_json::from_reader(file.take(65536)).map_err(tls_error)?;
+        let current = self.local_name()?;
+        use rcgen::PublicKeyData;
+        let key = self.signer()?.subject_public_key_info();
+        let mut history = Vec::new();
+        for entry in entries {
+            if let Ok(a) = serde_json::from_value::<Alias>(entry)
+                && a.at.checked_add(90 * 86400).is_some()
+                && a.host != current
+                && a.host
+                    .strip_suffix(".local")
+                    .is_some_and(enzimos_server_system::network::valid_hostname)
+                && !history.iter().any(|old: &Alias| old.host == a.host)
+                && enzimos_server_client::trust::check(&a.ca).is_ok()
+                && Self::permitted(&a.ca).is_ok_and(|names| names.contains(&a.host))
+                && x509_parser::pem::parse_x509_pem(a.ca.as_bytes())
+                    .is_ok_and(|(_, pem)| pem.parse_x509().is_ok_and(|c| c.public_key().raw == key))
+            {
+                history.push(a);
+                if history.len() == 3 {
+                    break;
+                }
+            } else {
+                warn_history();
+            }
+        }
+        Ok(history)
+    }
+
+    pub(crate) fn save_history(&self, history: &[Alias]) -> Result<()> {
+        write_atomic(
+            &self.path(HISTORY),
+            &serde_json::to_vec(history).map_err(tls_error)?,
+            0o644,
+        )
+    }
+
+    pub(crate) fn issue(
+        &self,
+        ca_pem: &str,
+        names: &[String],
+        addresses: Vec<IpAddr>,
+        now: OffsetDateTime,
+    ) -> Result<(Vec<u8>, Vec<u8>)> {
+        let ca_key = self.signer()?;
+        let issuer = Issuer::from_ca_cert_pem(ca_pem, &ca_key).map_err(tls_error)?;
 
         let mut params = CertificateParams::default();
         let mut dn = DistinguishedName::new();
-        dn.push(DnType::CommonName, identity.hostname.clone());
+        dn.push(
+            DnType::CommonName,
+            names.first().cloned().unwrap_or_default(),
+        );
         params.distinguished_name = dn;
         params.subject_alt_names = names
             .iter()
             .filter_map(|n| n.clone().try_into().ok().map(SanType::DnsName))
-            .chain(identity.all_addresses().into_iter().map(SanType::IpAddress))
+            .chain(addresses.into_iter().map(SanType::IpAddress))
             .collect();
         params.not_before = now - Duration::days(7);
         params.not_after = now + Duration::days(LEAF_DAYS);
@@ -541,12 +664,10 @@ impl Pki {
 
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_error)?;
         let cert = params.signed_by(&key, &issuer).map_err(tls_error)?;
-        write_atomic(&self.path(LEAF_KEY), key.serialize_pem().as_bytes(), 0o600)?;
-        write_atomic(
-            &self.path(LEAF_CHAIN),
-            format!("{}{}", cert.pem(), ca_pem).as_bytes(),
-            0o644,
-        )
+        Ok((
+            format!("{}{}", cert.pem(), ca_pem).into_bytes(),
+            key.serialize_pem().into_bytes(),
+        ))
     }
 }
 

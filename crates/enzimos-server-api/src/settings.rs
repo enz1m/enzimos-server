@@ -36,7 +36,6 @@ pub fn routes() -> Router<AppState> {
         .route("/settings/name", get(offline_devices).put(rename))
 }
 
-/// Last contact is not enough. Only a live event stream receives the new certificate.
 async fn offline_devices(State(state): State<AppState>, _: Admin) -> Result<Json<Vec<String>>> {
     let devices = state
         .store
@@ -114,6 +113,7 @@ async fn rename(
         if let Some(certificates) = state.certificates.clone() {
             let key = crate::serve::certified_key(&chain, &key)?;
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            certificates.renew_aliases(&pki, &identity)?;
             certificates.set_server(key);
         }
         audit(

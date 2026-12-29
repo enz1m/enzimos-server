@@ -59,9 +59,80 @@ pub fn spawn(state: AppState) {
         let mut interval = tokio::time::interval(REFRESH);
         loop {
             interval.tick().await;
+            aliases(&state).await;
             refresh(&state).await;
         }
     });
+}
+
+async fn aliases(state: &AppState) {
+    let (Some(pki), Some(certs)) = (&state.pki, &state.certificates) else {
+        return;
+    };
+    let names = &state.alias_names;
+    let Ok(guard) = crate::settings::RENAME.try_lock() else {
+        return;
+    };
+    if !matches!(pki.pending_name(), Ok(None)) {
+        return;
+    }
+    let mut history = pki.history();
+    if history.is_empty() && names.groups.lock().await.is_empty() {
+        return;
+    }
+    drop(guard);
+    let before = history.clone();
+    if let Ok(devices) = state
+        .store
+        .run(|conn| crate::store::devices(conn, None))
+        .await
+    {
+        history.retain(|a| {
+            a.at + 90 * 86400 > state.now()
+                && devices
+                    .iter()
+                    .any(|d| !d.is_linked_server() && d.paired_at <= a.at)
+        });
+    }
+    let mut hosts = HashSet::new();
+    for a in &mut history {
+        if a.collided || certs.alias(&a.host).is_none() {
+            continue;
+        }
+        let group = names.groups.lock().await.get(&a.host).cloned();
+        if let (Some((path, _)), Some(bus)) = (group, names.bus.get()) {
+            let reply = bus
+                .call_method(
+                    Some(AVAHI),
+                    &path,
+                    Some("org.freedesktop.Avahi.EntryGroup"),
+                    "GetState",
+                    &(),
+                )
+                .await;
+            // Avahi withdraws collided records immediately. Keep replay for IP pairings.
+            if reply.is_err() {
+                names.groups.lock().await.remove(&a.host);
+            } else if reply.is_ok_and(|r| r.body().deserialize::<i32>().ok() == Some(3)) {
+                a.collided = true;
+                continue;
+            }
+        }
+        hosts.insert(a.host.clone());
+    }
+    if history != before {
+        let _guard = crate::settings::RENAME.lock().await;
+        if !matches!(pki.pending_name(), Ok(None))
+            || pki.history() != before
+            || pki.save_history(&history).is_err()
+        {
+            return;
+        }
+        let _ = certs.renew_aliases(pki, &crate::tls::Identity::current());
+    }
+    if let Err(e) = announce(names, &hosts, true).await {
+        tracing::warn!(%e,"previous server names not announced");
+    }
 }
 
 async fn refresh(state: &AppState) {
@@ -119,7 +190,7 @@ pub(crate) async fn publish(state: &AppState) {
     if let Some(certificates) = &state.certificates {
         certificates.set_names(issued.clone());
     }
-    if let Err(e) = announce(names, &hosts).await {
+    if let Err(e) = announce(names, &hosts, false).await {
         tracing::warn!(%e, "app names not announced");
     }
 }
@@ -144,8 +215,13 @@ pub(crate) async fn settled(state: &AppState, name: &str) {
 }
 
 /// Publishes each name for the server's addresses and withdraws names of removed apps.
-async fn announce(names: &AppNames, hosts: &HashSet<String>) -> zbus::Result<()> {
+async fn announce(names: &AppNames, hosts: &HashSet<String>, scoped: bool) -> zbus::Result<()> {
     let addresses = crate::tls::Identity::current().addresses;
+    let interfaces = if scoped {
+        if_addrs::get_if_addrs().unwrap_or_default()
+    } else {
+        vec![]
+    };
     let connection = names.bus.get_or_try_init(zbus::Connection::system).await?;
     let mut groups = names.groups.lock().await;
     let stale: Vec<String> = groups
@@ -182,6 +258,11 @@ async fn announce(names: &AppNames, hosts: &HashSet<String>) -> zbus::Result<()>
             .body()
             .deserialize()?;
         for address in &addresses {
+            let index = interfaces
+                .iter()
+                .find(|i| i.ip() == *address)
+                .and_then(|i| i.index)
+                .map_or(-1, |i| i as i32);
             connection
                 .call_method(
                     Some(AVAHI),
@@ -189,7 +270,7 @@ async fn announce(names: &AppNames, hosts: &HashSet<String>) -> zbus::Result<()>
                     Some("org.freedesktop.Avahi.EntryGroup"),
                     "AddAddress",
                     &(
-                        -1i32,
+                        index,
                         -1i32,
                         NO_REVERSE,
                         name.as_str(),
@@ -290,6 +371,19 @@ pub async fn route(State(state): State<AppState>, request: Request, next: Next) 
         .get::<crate::serve::ServerName>()
         .and_then(|s| s.0.as_deref());
     if let Some(certs) = state.certificates.as_deref() {
+        if sni == Some(host.as_str())
+            && host != "localhost"
+            && request
+                .extensions()
+                .get::<crate::serve::PeerCertificate>()
+                .is_some_and(|p| p.0.is_some())
+            && certs.alias(&host).is_some()
+        {
+            if request.uri().path().starts_with("/api/v1/device") {
+                return next.run(request).await;
+            }
+            return refused();
+        }
         let route = |h: &str| crate::trusted::app_port(certs, h);
         let target = route(&host);
         if target.is_some() || sni.and_then(route).is_some() {

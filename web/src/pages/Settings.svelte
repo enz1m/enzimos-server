@@ -1514,6 +1514,7 @@
     <div class="notes-body">
       <p>{t("net-renamed-body", { host: renamed.host })}</p>
       <p class="dialog-hint">{t("net-renamed-ca")}</p>
+      <p class="dialog-hint">{t("net-rename-effect-devices")}</p>
       <div>
         <Button icon="download" onclick={saveRenamedCa}>{t("net-renamed-download")}</Button>
       </div>

@@ -1754,13 +1754,36 @@ async fn device_events(
     let notifications = auth.device.features.contains(&DeviceFeature::Notifications);
     let account = auth.account.name.clone();
     let device = auth.device.id.clone();
+    let guard = crate::settings::RENAME.lock().await;
     let mut live = state.updates.subscribe();
+    // Subscribe before reading the current generation so a concurrent rename cannot be missed.
+    let replay = if let Some(pki) = &state.pki {
+        (|| -> Option<Event> {
+            let last = pki.history().into_iter().next()?;
+            if last.at < auth.device.paired_at || last.at + 90 * 86400 <= state.now() {
+                return None;
+            }
+            let host = pki.local_name().ok()?;
+            Event::default()
+                .event("renamed")
+                .json_data(serde_json::json!({
+                    "host":host,"name":host.strip_suffix(".local")?,"caPem":pki.ca_pem().ok()?
+                }))
+                .ok()
+        })()
+    } else {
+        None
+    };
+    drop(guard);
     state
         .device_listeners
         .lock()
         .expect("device streams")
         .push(device.clone());
     let (tx, rx) = tokio::sync::mpsc::channel(32);
+    if let Some(event) = replay {
+        let _ = tx.try_send(Ok(event));
+    }
 
     tokio::spawn(async move {
         loop {
