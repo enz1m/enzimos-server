@@ -11,10 +11,11 @@
     sidebar, route,
     status,
     trailing,
+    panel,
     flush = false,
     wide = false,
     children,
-  }: { sidebar: Snippet; route?: string; /** Figures in the bar. */ status?: Snippet; /** Buttons at the end of the bar. */ trailing?: Snippet; flush?: boolean; wide?: boolean; children: Snippet } = $props();
+  }: { sidebar: Snippet; route?: string; /** Figures in the bar. */ status?: Snippet; /** Buttons at the end of the bar. */ trailing?: Snippet; /** At the end edge: beside the page where there is room, over it where there is not. */ panel?: Snippet; flush?: boolean; wide?: boolean; children: Snippet } = $props();
   let drawerOpen = $state(false);
   $effect(()=>{void route; drawerOpen=false});
 </script>
@@ -28,13 +29,14 @@
   </header>
   <div class="sidebar">{@render sidebar()}</div>
   <button type="button" class="scrim" aria-label={t("ops-close-nav")} tabindex="-1" onclick={() => (drawerOpen = false)}></button>
-  <div class="scroller" class:flush>
+  <div class="scroller" class:flush class:beside={!!panel}>
     <div class="content" class:flush class:wide>{@render children()}</div>
   </div>
+  {#if panel}<div class="panel">{@render panel()}</div>{/if}
 </div>
 
 <style>
-  .shell { --bar-height: 40px; display: grid; grid-template: var(--bar-height) minmax(0, 1fr) / auto minmax(0, 1fr); height: 100vh; overflow: hidden; }
+  .shell { --bar-height: 40px; display: grid; grid-template: var(--bar-height) minmax(0, 1fr) / auto minmax(0, 1fr) auto; height: 100vh; overflow: hidden; }
   .bar {
     position: relative;
     z-index: 21;
@@ -73,7 +75,16 @@
     flex: 1;
     min-height: 0;
   }
+  .panel { display: flex; width: 460px; min-height: 0; border-inline-start: var(--enz-stroke-hairline) solid var(--enz-border); }
   .menu, .scrim { display: none; }
+
+  @media (min-width: 1361px) and (max-width: 1680px) {
+    .beside { --list-room: 270px; }
+  }
+
+  @media (max-width: 1360px) {
+    .panel { position: fixed; inset: var(--bar-height) 0 0 auto; z-index: 18; max-width: 100%; box-sizing: border-box; box-shadow: var(--enz-elevation-4); }
+  }
 
   @media (max-width: 960px) {
     .sidebar { --enz-sidebar-width: 220px; }
@@ -88,6 +99,7 @@
     .tools { gap: var(--enz-space-2); margin-inline-start: var(--enz-space-2); }
     .tools::before { display: none; }
     .scroller { grid-column: 1 / -1; }
+    .panel { inset-inline-start: 0; width: auto; border: 0; box-shadow: none; }
     .sidebar {
       position: fixed;
       inset: var(--bar-height) auto 0 0;

@@ -1543,6 +1543,7 @@
 
 <style>
   .settings-scroll {
+    container-type: inline-size;
     flex: 1;
     min-height: 0;
     overflow-y: auto;
@@ -1913,7 +1914,7 @@
     word-break: break-all;
   }
 
-  @media (max-width: 980px) {
+  @container (max-width: 720px) {
     .workspace {
       grid-template-columns: 1fr;
     }

@@ -30,7 +30,7 @@
 <style>
   .split-view {
     display: grid;
-    grid-template-columns: var(--list-width) minmax(0, 1fr);
+    grid-template-columns: min(var(--list-width), var(--list-room, 100%)) minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
     flex: 1;
     min-height: 0;

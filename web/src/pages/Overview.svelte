@@ -1049,6 +1049,7 @@
 
 <style>
   .dashboard {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     gap: var(--enz-space-7);
@@ -1522,6 +1523,12 @@
   }
 
   @media (max-width: 1120px) {
+    .hw-grid,
+    .work-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  @container (max-width: 780px) {
     .hw-grid,
     .work-grid {
       grid-template-columns: 1fr;

@@ -1379,6 +1379,7 @@
 
 <style>
   .net-scroll {
+    container-type: inline-size;
     flex: 1;
     min-height: 0;
     overflow-y: auto;
@@ -1819,7 +1820,7 @@
   .renamed p { margin: 0; }
   .effects { margin: 0; padding-left: var(--enz-space-7); color: var(--enz-text-muted); font-size: var(--enz-text-label); }
 
-  @media (max-width: 1020px) {
+  @container (max-width: 760px) {
     .asym { grid-template-columns: minmax(0, 1fr); }
     .side-rail { position: static; }
   }
