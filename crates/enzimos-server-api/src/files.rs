@@ -39,7 +39,7 @@ pub fn routes() -> Router<AppState> {
             post(upload).layer(DefaultBodyLimit::disable()),
         )
         .route("/files/{share}/{action}", post(change));
-    for action in ["move", "delete", "restore"] {
+    for action in ["move", "copy", "delete", "restore"] {
         routes = routes.route(
             &format!("/files/{{share}}/{action}"),
             post(move |state, me, Path(share): Path<String>, body| {
@@ -108,7 +108,7 @@ async fn snapshots(
     ))
 }
 
-/// `mkdir`, `rename`, `move`, `delete` and `restore`, with a JSON body.
+/// `mkdir`, `rename`, `move`, `copy`, `delete` and `restore`, with a JSON body.
 async fn change(
     State(state): State<AppState>,
     me: SignedIn,
@@ -120,6 +120,7 @@ async fn change(
         "start-folder",
         "rename",
         "move",
+        "copy",
         "delete",
         "restore",
         "restore-status",

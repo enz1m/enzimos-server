@@ -79,6 +79,7 @@ impl Way {
 
 #[derive(Default)]
 pub(super) struct Job {
+    copy_from: Option<(String, String)>,
     merge: Option<String>,
     scope: String,
     safety: Mutex<String>,
@@ -99,11 +100,53 @@ pub(super) struct Job {
 }
 
 impl Job {
+    pub(super) fn copying(&self) -> bool {
+        self.copy_from.is_some()
+    }
+
+    pub(super) fn access(
+        &self,
+        source: &impl std::os::fd::AsFd,
+        dest: &New,
+        mode: u32,
+    ) -> Result<(), Refusal> {
+        if self.copying() {
+            chown_fd(
+                dest,
+                (
+                    nix::unistd::geteuid().as_raw(),
+                    nix::unistd::getegid().as_raw(),
+                ),
+                mode,
+            )
+        } else {
+            same_access(source, dest)
+        }
+    }
+
+    pub(super) fn publish(
+        &self,
+        stage: &OwnedFd,
+        dir: &OwnedFd,
+        name: &str,
+    ) -> Result<(), Refusal> {
+        self.check()?;
+        if self.copying() {
+            rename(stage, "item", dir, name)
+        } else {
+            privileged(|| rename(stage, "item", dir, name))
+        }
+    }
+
     pub(super) fn check(&self) -> Result<(), Refusal> {
         if self.cancelled.load(Relaxed) {
             return Err(refuse(
                 "request-invalid",
-                "restore cancelled or share access withdrawn",
+                if self.copying() {
+                    "copy cancelled or share access withdrawn"
+                } else {
+                    "restore cancelled or share access withdrawn"
+                },
             ));
         }
         Ok(())
@@ -112,10 +155,7 @@ impl Job {
         self.check()?;
         let index = self.entries.fetch_add(1, Relaxed);
         if index >= MAX_ENTRIES {
-            return Err(refuse(
-                "request-invalid",
-                "restore exceeds 5,000,000 entries",
-            ));
+            return Err(refuse("request-invalid", "too many entries to copy"));
         }
         self.space(dir, size)
     }
@@ -124,7 +164,7 @@ impl Job {
         if !fits(v.f_bavail.saturating_mul(v.f_frsize), size) {
             return Err(refuse(
                 "folder-full",
-                "restore requires 64 MiB free after copying",
+                "the destination needs 64 MiB free after copying",
             ));
         }
         Ok(())
@@ -197,7 +237,20 @@ pub(super) fn start(
     background: bool,
 ) -> Result<Value, Refusal> {
     let uid = param_str(params, "uid")?;
-    let snapshot = param_str(params, "snapshot")?;
+    let copy_from = from
+        .live
+        .is_none()
+        .then(|| (from.share.name.clone(), from.share.source.clone()));
+    let snapshot = if copy_from.is_some() {
+        ""
+    } else {
+        param_str(params, "snapshot")?
+    };
+    let scope = if copy_from.is_some() {
+        &live.path
+    } else {
+        &from.path
+    };
     let who = owner(account)?;
     let merge = params
         .get("merge")
@@ -215,7 +268,8 @@ pub(super) fn start(
     });
     if let Some(job) = jobs.iter().find(|j| {
         j.merge == merge
-            && j.scope == from.path
+            && j.copy_from == copy_from
+            && j.scope == *scope
             && j.uid == uid
             && j.source == live.share.source
             && j.snapshot == snapshot
@@ -271,7 +325,8 @@ pub(super) fn start(
         .transpose()?;
     let job = Arc::new(Job {
         merge,
-        scope: from.path.clone(),
+        scope: scope.clone(),
+        copy_from,
         id,
         journal,
         uid: uid.into(),
@@ -309,8 +364,17 @@ pub(super) fn start(
                     .map_err(io)?;
                 while !copy.is_finished() {
                     std::thread::park_timeout(Duration::from_millis(250));
-                    if !copy.is_finished()
-                        && !visible(&state, &account, &params).iter().any(|s| {
+                    if copy.is_finished() {
+                        break;
+                    }
+                    let shares = visible(&state, &account, &params);
+                    let can_read = worker.copy_from.as_ref().is_none_or(|(name, source)| {
+                        shares
+                            .iter()
+                            .any(|s| s.name == *name && s.source == *source)
+                    });
+                    if !can_read
+                        || !shares.iter().any(|s| {
                             s.name == name
                                 && s.source == worker.source
                                 && restorable(s, &worker.uid, &account)
@@ -355,6 +419,43 @@ pub(super) fn status(uid: &str, source: &str, id: &str, cancel: bool) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn copying_a_tree_publishes_new_files_without_replacing_a_destination() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        let from = open_root(src.path().to_str().unwrap()).unwrap();
+        let to = open_root(dst.path().to_str().unwrap()).unwrap();
+        let job = Job {
+            copy_from: Some(("photos".into(), "albums".into())),
+            ..Default::default()
+        };
+        let run = || {
+            publish(&to, "album", &job, |stage| {
+                copy(&from, "album", stage, "item", &job, None, 0)
+            })
+        };
+        let file = src.path().join("album/picture");
+        let target = dst.path().join("album/picture");
+        std::fs::create_dir(src.path().join("album")).unwrap();
+        std::fs::write(&file, "original").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let link = src.path().join("album/link");
+        symlink(dst.path(), &link).unwrap();
+        assert!(run().is_err());
+        assert_eq!(dst.path().read_dir().unwrap().count(), 0);
+        std::fs::remove_file(link).unwrap();
+        run().unwrap();
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o660
+        );
+        std::fs::write(&file, "later").unwrap();
+        assert_eq!(run().unwrap_err().0, "exists");
+        assert_eq!(std::fs::read(target).unwrap(), b"original");
+        assert_eq!(std::fs::read(file).unwrap(), b"later");
+    }
+
     #[test]
     fn cancellation_and_progress_require_the_same_account_and_dataset() {
         let job = Arc::new(Job {

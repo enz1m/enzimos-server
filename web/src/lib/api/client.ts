@@ -482,6 +482,8 @@ export const files = {
   startFolder: (share: string, path: string, name: string, signal?: AbortSignal) => request<{stage: string}>("POST", `${at(share)}/start-folder`, { path, name }, signal),
   mkdir: (share: string, path: string, name: string, signal?: AbortSignal) => request<unknown>("POST", `${at(share)}/mkdir`, { path, name }, signal),
   rename: (share: string, path: string, name: string, signal?: AbortSignal) => request<unknown>("POST", `${at(share)}/rename`, { path, name }, signal),
+  copy: (from: string, paths: string[], destination: string, to: string) =>
+    request<RestoreResult>("POST", `${at(destination)}/copy`, { from, paths, to }),
   move: (share: string, paths: string[], to: string) => request<unknown>("POST", `${at(share)}/move`, { paths, to }),
   remove: (share: string, paths: string[]) => request<unknown>("POST", `${at(share)}/delete`, { paths }),
   restore: (share: string, snapshot: string, paths: string[]) => request<RestoreResult>("POST", `${at(share)}/restore`, { snapshot, paths, background: true }),

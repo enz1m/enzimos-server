@@ -502,6 +502,41 @@ pub fn handle(
                     .collect::<Vec<_>>()
             ))
         }
+        "copy" => {
+            let uid = param_str(params, "uid")?;
+            let destination = json!({"uid":uid,"share":param_str(params,"share")?,"path":param_str(params,"to")?});
+            let copy_path = |path: &str| {
+                let parts = components(path)?;
+                if parts.iter().any(|part| part.starts_with(UPLOAD_PREFIX)) {
+                    return Err(refuse(
+                        "request-invalid",
+                        "cannot copy an upload in progress",
+                    ));
+                }
+                Ok(parts.join("/"))
+            };
+            copy_path(param_str(params, "to")?)?;
+            let live = place(state, account, &destination, true)?;
+            if !restorable(&live.share, uid, account) {
+                return Err(refuse("read-only", "editor access required"));
+            }
+            let source = json!({"uid":uid,"share":param_str(params,"from")?});
+            let from = place(state, account, &source, false)?;
+            let mut paths = string_list(params, "paths")?;
+            for path in &mut paths {
+                *path = copy_path(path)?;
+                if path.is_empty()
+                    || from.share.source == live.share.source
+                        && (live.path == *path || live.path.starts_with(&format!("{path}/")))
+                {
+                    return Err(refuse(
+                        "request-invalid",
+                        "invalid copy destination or name",
+                    ));
+                }
+            }
+            restores::start(state, account, &destination, live, from, paths, true)
+        }
         "restore" | "restore-status" | "restore-cancel" => {
             let mut live_params = params.clone();
             live_params["snapshot"] = Value::Null;
@@ -1052,7 +1087,25 @@ fn restore(
     job: &restores::Job,
 ) -> Result<Value, Refusal> {
     drop_privileges(who, true)?;
-    restore_paths(job, |paths| restore_next(&live, &from, paths, job))
+    restore_paths(job, |paths| {
+        if job.copying() {
+            let (parent, name) = parent_and_name(&paths[0])?;
+            let source =
+                restores::open_beneath(&from.root, &parent, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
+            let dest = restores::open_beneath(
+                &live.root,
+                &live.path,
+                libc::O_DIRECTORY | libc::O_RDONLY,
+                0,
+            )?;
+            publish(&dest, &name, job, |stage| {
+                copy(&source, &name, stage, "item", job, None, 0)
+            })?;
+            Ok(vec![name])
+        } else {
+            restore_next(&live, &from, paths, job)
+        }
+    })
 }
 
 /// `next` restores the first of the paths left, or several that go together.
@@ -1070,7 +1123,8 @@ fn restore_paths(
             }
             Err(mut e) => {
                 if !restored.is_empty() {
-                    e.1.push_str(&format!("; already restored {}", restored.join(", ")));
+                    let action = if job.copying() { "copied" } else { "restored" };
+                    e.1.push_str(&format!("; already {action} {}", restored.join(", ")));
                 }
                 return Err(e);
             }
@@ -1289,7 +1343,7 @@ fn publish(
         nix::unistd::fsync(&stage.0).map_err(errno)?;
         still(&stage, "item", made)?;
         // Moving a folder needs write access to the folder itself.
-        privileged(|| rename(&stage, "item", dir, name))
+        job.publish(&stage, dir, name)
     })();
     if result.is_err() && stat_at(&stage, "item").is_ok() {
         result = remove_tree(&stage, "item", Some(job), &AtomicBool::new(false)).and(result);
@@ -1351,7 +1405,7 @@ fn copy(
     let st = stat_at(from, name)?;
     job.admit(to, if is_file(&st) { st.st_size as u64 } else { 0 })?;
     if is_dir(&st) {
-        let source = open_beneath(
+        let source = restores::open_beneath(
             from,
             name,
             libc::O_DIRECTORY | libc::O_RDONLY | libc::O_NOFOLLOW,
@@ -1389,19 +1443,23 @@ fn copy(
                 depth + 1,
             )?;
         }
-        same_access(&source, &target)?;
+        job.access(&source, &target, 0o2770)?;
         nix::unistd::fsync(&target.0).map_err(errno)?;
         Ok(Some(made))
     } else if is_file(&st) {
-        let mut source = std::fs::File::from(open_beneath(
+        let mut source = std::fs::File::from(restores::open_beneath(
             from,
             name,
-            libc::O_RDONLY | libc::O_NOFOLLOW,
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
             0,
         )?);
+        let before = source.metadata().map_err(io)?;
+        if !before.is_file() {
+            return Err(swapped());
+        }
         let file = New::file(to, as_name, 0o600)?;
         let made = file.id()?;
-        same_access(&source, &file)?;
+        job.access(&source, &file, 0o660)?;
         let mut target = std::fs::File::from(file.0);
         use std::io::{Read, Write};
         let mut buffer = vec![0; 1024 * 1024];
@@ -1413,10 +1471,25 @@ fn copy(
             job.chunk(to, n as u64)?;
             target.write_all(&buffer[..n]).map_err(io)?;
         }
-        keep_date(&source, &target)?;
+        if job.copying() {
+            let after = source.metadata().map_err(io)?;
+            if before.len() != after.len()
+                || before.len() != target.metadata().map_err(io)?.len()
+                || before.modified().map_err(io)? != after.modified().map_err(io)?
+            {
+                return Err(swapped());
+            }
+        } else {
+            keep_date(&source, &target)?;
+        }
         target.sync_all().map_err(io)?;
         job.copied();
         Ok(Some(made))
+    } else if job.copying() {
+        Err(refuse(
+            "request-invalid",
+            "only files and folders can be copied",
+        ))
     } else {
         Ok(None)
     }

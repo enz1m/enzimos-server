@@ -33,7 +33,20 @@ pub(super) fn restore(
             relative: path,
             cancelled: job.cancelled.clone(),
         };
-        let mut item = as_caller(account, from, || Item::new(path, &live.root, &from.root))?;
+        let mut item = as_caller(account, live, || {
+            if job.copying() {
+                let (parent, name) = parent_and_name(path)?;
+                let way = Way {
+                    parent: open_beneath(&live.root, &live.path, DIR, 0)?,
+                    existing: live.path.clone(),
+                    missing: Vec::new(),
+                    source: open_beneath(&from.root, &parent, DIR, 0)?,
+                };
+                Item::at(path, name, way)
+            } else {
+                Item::new(path, &live.root, &from.root)
+            }
+        })?;
         if item.missing.is_empty() {
             return Ok(vec![item.publish(live, &target, job, state)?.0]);
         }
@@ -161,7 +174,7 @@ impl Stage {
         nix::unistd::fsync(stage).map_err(errno)?;
         job.check()?;
         still(stage, "item", self.item)?;
-        privileged(|| rename(stage, "item", &self.parent, top))?;
+        job.publish(stage, &self.parent, top)?;
         self.close()
     }
 
@@ -224,7 +237,10 @@ impl Item {
 
     fn new(path: &str, live: &OwnedFd, snapshot: &OwnedFd) -> Result<Self, Refusal> {
         let (prefix, name) = parent_and_name(path)?;
-        let way = Way::new(live, snapshot, &prefix)?;
+        Self::at(path, name, Way::new(live, snapshot, &prefix)?)
+    }
+
+    fn at(path: &str, name: String, way: Way) -> Result<Self, Refusal> {
         Ok(Self {
             path: path.to_owned(),
             tree: Stage::new(way.existing, way.parent)?,
@@ -270,7 +286,11 @@ impl Item {
                 (top.clone(), self.path.clone())
             } else {
                 readable(parent, &self.names[0])?;
-                let free = free_name(parent, &self.names[0])?;
+                let free = if job.copying() {
+                    self.names[0].clone()
+                } else {
+                    free_name(parent, &self.names[0])?
+                };
                 let path = if self.tree.ancestor.is_empty() {
                     free.clone()
                 } else {
@@ -385,10 +405,11 @@ impl Item {
                         self.stack.push(child);
                     }
                 }
-                Work::Seal(dir, original) => same_access(&original, &dir)?,
+                Work::Seal(dir, original) => job.access(&original, &dir, 0o2770)?,
                 Work::Copy {
                     mut source,
                     mut output,
+                    before,
                     mut left,
                 } => {
                     let mut buf = vec![0; left.min(1024 * 1024) as usize];
@@ -402,12 +423,19 @@ impl Item {
                         left -= n as u64;
                     }
                     if left == 0 {
-                        keep_date(&source, &output)?;
+                        if job.copying() {
+                            if version(&source)? != before {
+                                return Err(swapped());
+                            }
+                        } else {
+                            keep_date(&source, &output)?;
+                        }
                         job.copied();
                     } else {
                         self.stack.push(Work::Copy {
                             source,
                             output,
+                            before,
                             left,
                         });
                     }
@@ -439,6 +467,7 @@ enum Work {
     Copy {
         source: File,
         output: File,
+        before: (u64, std::time::SystemTime),
         left: u64,
     },
 }
@@ -473,15 +502,22 @@ fn start(
     let st = stat_at(from, name)?;
     let current = existing.map(|fd| readable(fd, name)).transpose()?.flatten();
     if is_file(&st) {
-        let size = st.st_size as u64;
-        job.admit(out, size)?;
-        let source = open_beneath(from, name, libc::O_RDONLY | libc::O_NOFOLLOW, 0)?;
+        let source = open_beneath(
+            from,
+            name,
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+            0,
+        )?;
+        let source = File::from(source);
+        let before = version(&source)?;
+        job.admit(out, before.0)?;
         let fd = cleanup::create(log, out, dest, false, 0o600)?;
-        same_access(&source, &fd)?;
+        job.access(&source, &fd, 0o660)?;
         Ok(Some(Work::Copy {
-            source: source.into(),
+            source,
             output: fd.0.into(),
-            left: size,
+            before,
+            left: before.0,
         }))
     } else if is_dir(&st) {
         job.admit(out, 0)?;
@@ -497,6 +533,11 @@ fn start(
             out: create_dir(out, dest, 0o700, log)?,
             existing,
         }))
+    } else if job.copying() {
+        Err(refuse(
+            "request-invalid",
+            "only files and folders can be copied",
+        ))
     } else {
         Ok(None)
     }
@@ -504,3 +545,11 @@ fn start(
 
 #[cfg(test)]
 mod tests;
+
+fn version(source: &File) -> Result<(u64, std::time::SystemTime), Refusal> {
+    let meta = source.metadata().map_err(io)?;
+    if !meta.is_file() {
+        return Err(swapped());
+    }
+    Ok((meta.len(), meta.modified().map_err(io)?))
+}

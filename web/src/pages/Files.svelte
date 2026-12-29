@@ -230,9 +230,9 @@
     }
   }
 
-  type Change = "mkdir" | "rename" | "delete" | "move" | "restore";
+  type Change = "mkdir" | "rename" | "delete" | "move" | "copy" | "restore";
   let change = $state<Change | null>(null);
-  const changeIcon: Record<Change, string> = { mkdir: "folder-plus", rename: "pencil", delete: "trash-2", move: "folder-input", restore: "history" };
+  const changeIcon: Record<Change, string> = { mkdir: "folder-plus", rename: "pencil", delete: "trash-2", move: "folder-input", copy: "copy", restore: "history" };
   let changeOpen = $state(false);
   let deleteHasSnapshots = $state(false);
   let newName = $state("");
@@ -251,7 +251,10 @@
     change = next;
     changeError = "";
     newName = next === "rename" ? selected[0] : "";
-    if (next === "move") browse("");
+    if (next === "move" || next === "copy") {
+      moveShare = writable ? share : destinations[0]?.name ?? "";
+      void browse("");
+    }
     changeOpen = true;
   }
   let activeRestore = $state<{ share: string; job: string } | null>(null);
@@ -275,6 +278,7 @@
     try {
       const paths = selected.map((n) => join(path, n));
       if ((c === "move" && tooLarge({ paths, to: movePath })) ||
+          (c === "copy" && tooLarge({ from: share, paths, to: movePath })) ||
           (c === "delete" && tooLarge({ paths })) ||
           (c === "restore" && tooLarge({ snapshot: snapshot?.name, paths, background: true }))) {
         changeError = t("files-selection-bytes");
@@ -284,20 +288,24 @@
       if (c === "rename") await api.rename(share, paths[0], newName.trim());
       if (c === "delete") await api.remove(share, paths);
       if (c === "move") await api.move(share, paths, movePath);
-      if (c === "restore" && snapshot) {
-        const destination = share;
-        let result = await api.restore(destination, snapshot.name, paths);
+      if (c === "copy" || (c === "restore" && snapshot)) {
+        const destination = c === "copy" ? moveShare : share;
+        let result = c === "copy"
+          ? await api.copy(share, paths, destination, movePath)
+          : await api.restore(destination, snapshot!.name, paths);
         while ("job" in result) {
           activeRestore = { share: destination, job: result.job };
-          progress = t("files-restore-progress", { count: result.files ?? 0, size: bytes(result.bytes ?? 0) });
+          progress = t(c === "copy" ? "files-copy-progress" : "files-restore-progress", { count: result.files ?? 0, size: bytes(result.bytes ?? 0) });
           await new Promise((resolve) => setTimeout(resolve, 500));
           const { job } = result;
           result = await keepAsking(() => api.restoreStatus(destination, job));
         }
         const { restored } = result;
-        showToast("success", t("files-restored", { count: restored.length }), restored.join(", "));
-        if (share !== destination) return;
-        snapshot = null;
+        showToast("success", t(c === "copy" ? "files-copy-done" : "files-restored", { count: restored.length }), restored.join(", "));
+        if (c === "restore") {
+          if (share !== destination) return;
+          snapshot = null;
+        }
       } else {
         showToast("success", t(`files-${c}-done`, { count: paths.length }));
       }
@@ -325,7 +333,9 @@
     changeError = "";
   });
 
-  // Moving: a small folder browser inside the share.
+  const destinations = $derived((shares ?? []).filter((s) => s.level === "write" && !s.readOnly && s.restore !== false));
+  let moveShare = $state("");
+  let browsed = $state(false);
   let movePath = $state("");
   let moveFolders = $state<string[]>([]);
   let moveCursor = $state<string | null>(null);
@@ -333,18 +343,24 @@
   async function browse(to: string, cursor?: string) {
     const request = ++moveRequest;
     moveCursor = null;
-    if (!cursor) moveFolders = [];
+    changeError = "";
+    if (!cursor) {
+      browsed = false;
+      moveFolders = [];
+    }
     movePath = to;
     try {
-      const l = await api.list(share, to, undefined, cursor);
+      const l = await api.list(moveShare, to, undefined, cursor);
       if (request !== moveRequest) return;
-      moveFolders.push(...l.entries.filter((e) => e.kind === "folder").map((e) => e.name));
+      browsed = l.writable;
+      moveFolders.push(...l.entries.filter((e) => e.kind === "folder" &&
+        !(moveShare === share && to === path && chosen.has(e.name))).map((e) => e.name));
       if (l.entries.every(e => e.kind === "folder")) moveCursor = l.next ?? null;
     } catch (e) {
-      changeError = describe(e);
+      if (request === moveRequest) changeError = describe(e);
     }
   }
-  const moveBlocked = $derived(selected.some((n) => movePath === join(path, n) || movePath.startsWith(join(path, n) + "/")) || movePath === path);
+  const moveBlocked = $derived(!browsed || (moveShare === share && (selected.some((n) => movePath === join(path, n) || movePath.startsWith(join(path, n) + "/")) || movePath === path)));
 
   let snapshots = $state<FileSnapshot[] | null>(null);
   let snapshotError = $state("");
@@ -551,8 +567,10 @@
         {:else if writable}
           {#if selected.length === 1}<Button icon="pencil" onclick={() => start("rename")}>{t("files-rename")}</Button>{/if}
           <Button icon="folder-input" disabled={tooMany} onclick={() => start("move")}>{t("files-move")}</Button>
+          <Button icon="copy" disabled={tooMany || !destinations.length} onclick={() => start("copy")}>{t("copy")}</Button>
           <Button variant="destructive" icon="trash-2" disabled={tooMany} onclick={() => start("delete")}>{t("files-delete")}</Button>
         {:else if !snapshot}
+          {#if destinations.length}<Button icon="copy" disabled={tooMany} onclick={() => start("copy")}>{t("copy")}</Button>{/if}
           <span class="readonly-tag">{t("files-read-only-tag")}</span>
         {/if}
       {:else if current?.snapshots}
@@ -673,6 +691,7 @@
       {#if writable}
         <Button icon="pencil" onclick={() => actOnPreview("rename")}>{t("files-rename")}</Button>
         <Button icon="folder-input" onclick={() => actOnPreview("move")}>{t("files-move")}</Button>
+        <Button icon="copy" disabled={!destinations.length} onclick={() => actOnPreview("copy")}>{t("copy")}</Button>
         <Button variant="destructive" icon="trash-2" onclick={() => actOnPreview("delete")}>{t("files-delete")}</Button>
       {/if}
     {/if}
@@ -692,19 +711,25 @@
     {:else if change === "restore" && snapshot}
       <p>{t("files-restore-body", { when: when(snapshot.createdAt) })}</p>
       {#if selected.length > 1}<ul>{#each selected.slice(0, 8) as n (n)}<li>{n}</li>{/each}{#if selected.length > 8}<li>…</li>{/if}</ul>{/if}
-    {:else if change === "move"}
-      <nav class="crumbs small" aria-label={t("files-move-to")}>
-        <button type="button" onclick={() => browse("")}><Icon name="share-2" size={14} />{share}</button>
+    {:else if (change === "move" || change === "copy") && !busy}
+      {#if change === "copy" && destinations.length > 1}
+        <Select label={t("files-share")} value={moveShare} options={destinations.map((s) => ({ value: s.name, label: shareLabel(s) }))}
+          onchange={(v) => { moveShare = v; void browse(""); }} />
+      {/if}
+      {#if change === "move" || destinations.length < 2 || movePath}
+      <nav class="crumbs small" aria-label={t(change === "copy" ? "files-copy-title" : "files-move-to")}>
+        <button type="button" onclick={() => browse("")}><Icon name="share-2" size={14} />{shareLabel(shares?.find((s) => s.name === moveShare), moveShare)}</button>
         {#each movePath ? movePath.split("/") : [] as crumb, i (i)}
           <Icon name="chevron-right" size={14} />
           <button type="button" onclick={() => browse(movePath.split("/").slice(0, i + 1).join("/"))}>{crumb}</button>
         {/each}
       </nav>
+      {/if}
       <div class="folders">
         {#each moveFolders as f (f)}
           <Row icon="folder" title={f} onclick={() => browse(join(movePath, f))} />
         {:else}
-          <p class="muted">{t("files-move-no-folders")}</p>
+          {#if !changeError}<p class="muted">{t(browsed ? "files-move-no-folders" : "loading")}</p>{/if}
         {/each}
         {#if moveCursor}
           <Button onclick={() => browse(movePath, moveCursor!)}>{t("files-load-more")}</Button>
@@ -718,7 +743,7 @@
     <Button disabled={busy && !activeRestore} autofocus onclick={cancel}>{t("cancel")}</Button>
     <Button
       variant={change === "delete" ? "destructive" : "primary"}
-      disabled={busy || ((change === "mkdir" || change === "rename") && !nameOk) || (change === "move" && moveBlocked)}
+      disabled={busy || ((change === "mkdir" || change === "rename") && !nameOk) || ((change === "move" || change === "copy") && moveBlocked)}
       onclick={confirm}
     >
       {change ? t(`files-${change}-confirm`, { count: selected.length }) : ""}
