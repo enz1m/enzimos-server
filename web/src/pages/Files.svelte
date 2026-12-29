@@ -164,7 +164,7 @@
   const kindOf = (e: FileEntry) => {
     if (e.kind === "folder") return "folder";
     const ext = e.name.split(".").pop()?.toLowerCase() ?? "";
-    if (["jpg", "jpeg", "png", "gif", "webp", "avif"].includes(ext)) return "image";
+    if (["jpg", "jpeg", "png", "gif", "webp", "avif", "svg"].includes(ext)) return "image";
     if (["mp4", "m4v", "webm", "mov"].includes(ext)) return "video";
     if (["mp3", "m4a", "ogg", "opus", "flac", "wav"].includes(ext)) return "audio";
     if (["txt", "md", "log", "csv", "json", "toml", "yaml", "yml", "ini", "conf", "srt"].includes(ext)) return "text";

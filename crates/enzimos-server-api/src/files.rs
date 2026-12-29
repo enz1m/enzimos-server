@@ -140,8 +140,6 @@ async fn change(
     ))
 }
 
-/// Types a browser may show from the dashboard's own origin: pictures, video, sound and plain
-/// text. Anything that can run script (HTML, SVG, PDF) is only ever downloaded.
 fn preview_type(name: &str) -> Option<&'static str> {
     let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
     Some(match ext.as_str() {
@@ -150,6 +148,7 @@ fn preview_type(name: &str) -> Option<&'static str> {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "avif" => "image/avif",
+        "svg" => "image/svg+xml",
         "mp4" | "m4v" => "video/mp4",
         "webm" => "video/webm",
         "mov" => "video/quicktime",
@@ -162,6 +161,14 @@ fn preview_type(name: &str) -> Option<&'static str> {
         | "srt" => "text/plain; charset=utf-8",
         _ => return None,
     })
+}
+
+// SVG needs its MIME type for <img>, but direct navigation must download it.
+fn file_disposition(shown: Option<&str>) -> &'static str {
+    match shown {
+        None | Some("image/svg+xml") => "attachment",
+        Some(_) => "inline",
+    }
 }
 
 /// `bytes=START-END` (one range), against a file of `size` bytes.
@@ -264,14 +271,7 @@ async fn download(
     }
     h.insert(
         header::CONTENT_DISPOSITION,
-        disposition(
-            if shown.is_some() {
-                "inline"
-            } else {
-                "attachment"
-            },
-            &name,
-        ),
+        disposition(file_disposition(shown), &name),
     );
     h.insert(
         header::CONTENT_SECURITY_POLICY,
@@ -437,14 +437,10 @@ mod tests {
         assert_eq!(preview_type("Beach.JPG"), Some("image/jpeg"));
         assert_eq!(preview_type("film.mp4"), Some("video/mp4"));
         assert_eq!(preview_type("notes.txt"), Some("text/plain; charset=utf-8"));
-        for active in [
-            "page.html",
-            "logo.svg",
-            "doc.pdf",
-            "x.htm",
-            "x.xhtml",
-            "noext",
-        ] {
+        let svg = preview_type("logo.SVG");
+        assert_eq!(svg, Some("image/svg+xml"));
+        assert_eq!(file_disposition(svg), "attachment");
+        for active in ["page.html", "doc.pdf", "x.htm", "x.xhtml", "noext"] {
             assert_eq!(preview_type(active), None, "{active}");
         }
     }
