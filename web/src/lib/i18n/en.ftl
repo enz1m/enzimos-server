@@ -6136,6 +6136,7 @@ backups-restore-no-share = Share a folder that can be written to first. It is re
 backups-restore-press-refresh = Choose “Refresh” to load the backups from { $name }.
 backups-restore-refresh = Refresh
 backups-restore-wrong-key = This recovery key opens none of the backups.
+backups-restore-empty = This place holds no app backups.
 backups-restore-no-apps = No app backups found. To open those of another server, enter its recovery key below.
 backups-restore-archive = Backup
 backups-restore-pool = Restore to pool

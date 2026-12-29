@@ -6052,6 +6052,7 @@ backups-restore-no-share = Сначала откройте общий досту
 backups-restore-press-refresh = Нажмите «Обновить», чтобы загрузить копии из { $name }.
 backups-restore-refresh = Обновить
 backups-restore-wrong-key = Этот ключ восстановления не открывает ни одной копии.
+backups-restore-empty = В этом месте нет копий приложений.
 backups-restore-no-apps = Копий приложений не найдено. Чтобы открыть копии другого сервера, введите ниже его ключ восстановления.
 backups-restore-archive = Резервная копия
 backups-restore-pool = Восстановить в пул

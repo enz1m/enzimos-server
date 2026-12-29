@@ -5942,6 +5942,7 @@ backups-restore-no-share = আগে লেখা যায় এমন এক�
 backups-restore-press-refresh = { $name } থেকে ব্যাকআপ আনতে “রিফ্রেশ” বাছুন।
 backups-restore-refresh = রিফ্রেশ
 backups-restore-wrong-key = এই রিকভারি কী দিয়ে কোনো ব্যাকআপ খোলে না।
+backups-restore-empty = এই জায়গায় কোনো অ্যাপ ব্যাকআপ নেই।
 backups-restore-no-apps = কোনো অ্যাপ ব্যাকআপ পাওয়া যায়নি। অন্য সার্ভারের ব্যাকআপ খুলতে নিচে তার রিকভারি কী লিখুন।
 backups-restore-archive = ব্যাকআপ
 backups-restore-pool = যে পুলে ফিরিয়ে আনা হবে

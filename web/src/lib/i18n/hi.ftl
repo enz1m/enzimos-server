@@ -5955,6 +5955,7 @@ backups-restore-no-share = पहले ऐसा फ़ोल्डर सा�
 backups-restore-press-refresh = { $name } से बैकअप लोड करने के लिए “रीफ़्रेश” चुनें।
 backups-restore-refresh = रीफ़्रेश
 backups-restore-wrong-key = यह रिकवरी कुंजी कोई बैकअप नहीं खोलती।
+backups-restore-empty = इस जगह पर कोई ऐप बैकअप नहीं है।
 backups-restore-no-apps = कोई ऐप बैकअप नहीं मिला। दूसरे सर्वर के बैकअप खोलने के लिए नीचे उसकी रिकवरी कुंजी लिखें।
 backups-restore-archive = बैकअप
 backups-restore-pool = किस पूल में वापस लाएँ

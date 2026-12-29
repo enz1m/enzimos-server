@@ -423,6 +423,7 @@
   let archiveNext = $state<Record<string, NonNullable<AppArchivePage["next"]>>>({});
   let foreignUnreadable = $state(0);
   let foreignNewer = $state(0);
+  let foreignEmpty = $state(false);
   let foreignLoading = $state(false);
   let showForeignKey = $state(false);
   let vmPlan = $state<{ operation: string; params: Record<string, unknown> } | null>(null);
@@ -453,6 +454,7 @@
       archiveNext = {};
       foreignPoints = null;
       foreignUnreadable = foreignNewer = 0;
+      foreignEmpty = false;
     }
     if (trimmed && (trimmed.length !== 64 || !targetDataset)) {
       foreignPoints = [];
@@ -486,6 +488,7 @@
       if (!more) {
         foreignUnreadable = loaded.reduce((sum, { res }) => sum + res.unreadable, 0);
         foreignNewer = loaded.reduce((sum, { res }) => sum + res.newer, 0);
+        foreignEmpty = !failed && !points.length && !foreignUnreadable && !foreignNewer;
         if (!foreignPoints.some((p) => p.id === appPointId)) appPointId = foreignPoints[0]?.id ?? "";
       }
     } catch (e) {
@@ -986,7 +989,7 @@
         <p class="empty">{t("loading")}</p>
       {:else if !visibleAppPoints.length}
         <p class="empty">
-          {t(foreignKey.trim() ? "backups-restore-wrong-key" : "backups-restore-no-apps")}
+          {t(!foreignKey.trim() ? "backups-restore-no-apps" : foreignEmpty ? "backups-restore-empty" : "backups-restore-wrong-key")}
         </p>
       {:else}
         <div class="picker-row">

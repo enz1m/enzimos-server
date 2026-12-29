@@ -5900,6 +5900,7 @@ backups-restore-no-share = 请先共享一个可写入的文件夹，内容会�
 backups-restore-press-refresh = 选择“刷新”以加载 { $name } 中的备份。
 backups-restore-refresh = 刷新
 backups-restore-wrong-key = 此恢复密钥无法打开任何备份。
+backups-restore-empty = 此位置没有应用备份。
 backups-restore-no-apps = 没有找到应用备份。要打开其他服务器的备份，请在下方输入其恢复密钥。
 backups-restore-archive = 备份
 backups-restore-pool = 恢复到存储池

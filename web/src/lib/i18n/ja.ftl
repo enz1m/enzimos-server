@@ -5903,6 +5903,7 @@ backups-restore-no-share = 先に書き込みできるフォルダーを共有�
 backups-restore-press-refresh = 「更新」を選ぶと、{ $name } のバックアップを読み込みます。
 backups-restore-refresh = 更新
 backups-restore-wrong-key = このリカバリーキーで開けるバックアップはありません。
+backups-restore-empty = この場所にアプリのバックアップはありません。
 backups-restore-no-apps = アプリのバックアップが見つかりません。別のサーバーのものを開くには、そのリカバリーキーを下に入力してください。
 backups-restore-archive = バックアップ
 backups-restore-pool = 復元先のプール

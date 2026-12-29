@@ -5903,6 +5903,7 @@ backups-restore-no-share = Bagikan dulu folder yang dapat ditulisi. Hasil pemuli
 backups-restore-press-refresh = Pilih “Segarkan” untuk memuat cadangan dari { $name }.
 backups-restore-refresh = Segarkan
 backups-restore-wrong-key = Kunci pemulihan ini tidak membuka cadangan apa pun.
+backups-restore-empty = Tidak ada cadangan aplikasi di tempat ini.
 backups-restore-no-apps = Tidak ada cadangan aplikasi. Untuk membuka milik server lain, masukkan kunci pemulihannya di bawah.
 backups-restore-archive = Cadangan
 backups-restore-pool = Pulihkan ke pool
