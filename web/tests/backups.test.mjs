@@ -76,7 +76,7 @@ test("the page is only green after a fresh backup of everything chosen, away fro
     const dest = { id: "default", plan: { kind: "local", endpoint, policy: { all: true, except: [], sources: [], keep: 14, limit: 0, hour: 3, ...policy } }, last: now - 60, saved: fresh, ...extra };
     const all = places({ destinations: [dest] }, connected);
     const list = items(all, sources, now);
-    return { list, said: verdict(all, list, now) };
+    return { all, list, said: verdict(all, list, now) };
   };
   assert.deepEqual(look().said, { kind: "ok", all: true });
   assert.deepEqual(look({ policy: { except: ["app:notes"] } }).said, { kind: "ok", all: false });
@@ -103,7 +103,8 @@ test("the page is only green after a fresh backup of everything chosen, away fro
   assert.equal(look({ unsound: now - 9 * DAY }).said.kind, "unsound");
 
   const gone = { id: "smart:7", name: "Films" };
-  const { list, said } = look({ history: [{ endedAt: now - 60, result: "partial", missed: [gone] }] });
+  const { all, list, said } = look({ last: null, history: [{ endedAt: now - 60, result: "partial", missed: [gone] }] });
+  assert.equal(all[0].last, now - 60);
   assert.deepEqual(said, { kind: "missed", names: ["Films"] });
   assert.equal(list.find((i) => i.id === "smart:7").state, "missed");
   assert.deepEqual(changed({ all: true, except: ["app:notes"], sources: [] }, ["app:notes"], ["smart:7"], [...sources, { ...gone, path: "" }]).except, ["smart:7"]);

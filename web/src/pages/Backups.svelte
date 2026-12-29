@@ -305,8 +305,7 @@
     smartFolders.filter((s) => s.damaged && list.some((i) => i.id === "smart:" + s.folder.id && i.state !== "out")).map((s) => s.folder.name),
   );
   const running = $derived(all.find((p) => p.running) ?? null);
-  // Only a run that saved everything sets "last".
-  const first = $derived(!!running && !running.last && !running.dest.history?.some((h) => h.result === "success" || h.result === "partial"));
+  const first = $derived(!!running && !running.last);
   const newest = $derived(Math.max(0, ...all.map((p) => p.last ?? 0)));
   const next = $derived(Math.min(...all.flatMap((p) => p.dest.due ?? [])));
   const groups = $derived(

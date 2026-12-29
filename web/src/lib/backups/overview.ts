@@ -83,7 +83,8 @@ export function places(status: CloudStatus | null, connected: LocalPlace[] | nul
       trying: !!dest.trying || (!!job && !job.done && job.action === "try"),
       error,
       authError: isCloudAuthError(error),
-      last: dest.last ?? null,
+      // A run that left something out still saved the rest.
+      last: Math.max(dest.last ?? 0, history?.find((h) => h.result === "success" || h.result === "partial")?.endedAt ?? 0) || null,
     };
   });
 }
