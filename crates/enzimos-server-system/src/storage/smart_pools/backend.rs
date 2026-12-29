@@ -756,6 +756,7 @@ impl Operation {
             .iter()
             .map(|m| m.records_guid.clone())
             .collect::<BTreeSet<_>>();
+        let mut resume_creation = false;
         if owner {
             let ids: Vec<String> =
                 serde_json::from_value(params["keep"].clone()).map_err(invalid)?;
@@ -765,6 +766,7 @@ impl Operation {
                 "unknown or duplicate survivor",
             )?;
             let decision = decision_inventory(s, id)?;
+            resume_creation = decision["resumeCreation"] == true;
             require(
                 decision["review"]["keep"] == params["keep"] && decision["offlineReady"] == true,
                 "verified survivors or offline prerequisites changed",
@@ -888,10 +890,12 @@ impl Operation {
                     .is_none_or(|job| self.kind == "smart-pool-destroy" && !job.unattended()),
             "resume the offline parity change before further mutations",
         )?;
-        require(
-            self.everyday() || super::create::pending(s, id)?.is_none(),
-            CREATING,
-        )?;
+        if !self.everyday()
+            && let Some(job) = super::create::pending(s, id)?
+        {
+            // Activation clears the job only after the decided set can open.
+            require(resume_creation && decided_creation(&job, &layout), CREATING)?;
+        }
         if matches!(
             self.kind,
             "smart-parity-set-reshape"
@@ -7171,6 +7175,15 @@ fn inventory(
     )
 }
 
+fn decided_creation(job: &super::parity::ParityCreateJob, layout: &super::Layout) -> bool {
+    job.phase == super::parity::ParityCreatePhase::Committing
+        && layout.parity_sets.iter().any(|set| {
+            set.home_id == job.home_id
+                && job.md_uuid.as_ref() == Some(&set.md_uuid)
+                && job.fs_uuid.as_ref() == Some(&set.fs_uuid)
+        })
+}
+
 // Inventory never activates groups or authorizes a decision. Plan and
 // Submit both re-read the disks under the mutation lock.
 pub(super) fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
@@ -7407,8 +7420,23 @@ pub(super) fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     let decision_encrypted = resolved
         .as_ref()
         .is_some_and(|l| l.members.iter().any(|m| m.luks.is_some()));
+    let resume_creation = !h.settled()
+        && !h.preparing()
+        && offline
+        && members.iter().any(|m| m["state"] == "missing")
+        && members.iter().all(|m| {
+            matches!(
+                m["state"].as_str(),
+                Some("current" | "prepared" | "missing")
+            )
+        })
+        && super::create::pending(s, id)?.is_some_and(|job| {
+            resolved
+                .as_ref()
+                .is_some_and(|layout| decided_creation(&job, layout))
+        });
     Ok(
-        json!({"expected":members,"retired":head.retired,"verified":keep,"review":choice,"waiting":waiting,"again":again,"usableAgain":usable,"apart":apart,"needed":needed,"revision":head.revision,"offlineReady":offline,"affected":affected,"poolName":decision_pool_name,"encrypted":decision_encrypted,"folders":decision_folders}),
+        json!({"resumeCreation":resume_creation,"expected":members,"retired":head.retired,"verified":keep,"review":choice,"waiting":waiting,"again":again,"usableAgain":usable,"apart":apart,"needed":needed,"revision":head.revision,"offlineReady":offline,"affected":affected,"poolName":decision_pool_name,"encrypted":decision_encrypted,"folders":decision_folders}),
     )
 }
 
@@ -8560,7 +8588,9 @@ fn guidance(v: &Value) -> Value {
         .or(v["provision"]["action"].as_str())
         .or(v["repair"]["action"].as_str());
     let action = explicit.unwrap_or_else(|| {
-        if v["decision"]["review"].is_object() && state != "needsReplay" {
+        if v["decision"]["review"].is_object()
+            && (state != "needsReplay" || v["decision"]["resumeCreation"] == true)
+        {
             "adjudicate"
         } else if state == "enrolled" && v["inventory"]["health"] == "ok"
             || state == "destroyed" && v["job"].is_null()
@@ -9351,7 +9381,7 @@ fn guidance(v: &Value) -> Value {
     }
     let next = &v["inventory"]["disksBehind"];
     let expected = v["decision"]["expected"].as_array();
-    if state == "needsReplay" {
+    if state == "needsReplay" && action != "adjudicate" {
         let missing: Vec<_> = expected
             .into_iter()
             .flatten()

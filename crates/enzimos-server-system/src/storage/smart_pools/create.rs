@@ -137,8 +137,9 @@ pub(super) fn resume(mount: &IntentMount) -> bool {
 }
 
 fn resume_one(mount: &IntentMount, pool: &str) -> Result<()> {
-    let _lease = super::acquire_pool_lease(pool, "smart-parity-folder-create")?;
     let mut s = Store::open_wait(mount.clone(), super::pool_check::STORE_WAIT)?;
+    // A recovery decision may hold the store while checking for this lease.
+    let _lease = super::acquire_pool_lease(pool, "smart-parity-folder-create")?;
     let Some(mut job) = pending(&s, pool)? else {
         return Ok(());
     };
