@@ -429,7 +429,7 @@
     {/if}
     <div class="end">
       <Button onclick={() => (raw = EXAMPLE)}>{t("ui-custom-apps-use-example")}</Button>
-      <Button variant="primary" disabled={!raw.trim()} onclick={convert}>{t("ui-custom-apps-check-and-convert")}</Button>
+      <Button variant="primary" invalid={!raw.trim()} onclick={convert}>{t("ui-custom-apps-check-and-convert")}</Button>
     </div>
   {:else}
     {#if converted && how === "paste"}
@@ -478,7 +478,7 @@
     {/if}
     <div class="end">
       <span class="hint" role="status">{t(busy ? "ui-custom-apps-resolving-images" : "custom-form-next")}</span>
-      <Button variant="primary" disabled={busy || (needsFull && !inventory.enabled) || (registries.length > 0 && !askRegistry)} onclick={submit}>{t("ui-custom-apps-contact-registries-and-review")}</Button>
+      <Button variant="primary" disabled={busy || (needsFull && !inventory.enabled)} invalid={registries.length > 0 && !askRegistry && t("custom-form-registry", { names: registries.join(", ") })} onclick={submit}>{t("ui-custom-apps-contact-registries-and-review")}</Button>
     </div>
   {/if}
 {/if}

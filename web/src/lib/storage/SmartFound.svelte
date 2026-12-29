@@ -20,6 +20,7 @@
 </script>
 
 <script lang="ts">
+  import { validate } from "../ui/validation";
   // Smart pools of another server on the connected disks. Looking for them and
   // entering a recovery key change nothing on the disks.
   import { onMount } from "svelte";
@@ -124,9 +125,9 @@
       {/if}
       {#if p.folders?.length}<p>{t("smart-found-folders", { names: p.folders.join(", ") })}</p>{/if}
       {#if p === current && p.locked}
-        <form onsubmit={unlock}>
+        <form use:validate={() => !key.trim()} onsubmit={unlock}>
           <TextField label={t("smart-found-key")} hint={t("smart-found-key-hint")} type="password" autocomplete="off" bind:value={key} />
-          <Button type="submit" disabled={!key.trim() || busy}>{t("pool-unlock-confirm")}</Button>
+          <Button type="submit" disabled={busy} invalid={!key.trim()}>{t("pool-unlock-confirm")}</Button>
         </form>
       {/if}
     </div>

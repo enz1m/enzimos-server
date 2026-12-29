@@ -31,3 +31,13 @@ button, input, select, textarea { font-family: inherit; font-feature-settings: i
   unicode-range: U+0000-024F, U+02C6-02C7, U+02D8-02DD, U+2000-206F, U+20AC, U+2122, U+2190-2193, U+2212, U+2215, U+2713;
 }
 body { font-feature-settings: "calt" 1; }
+
+.field-error {
+  display: block;
+  color: var(--enz-tone-error-fg);
+  font-size: var(--enz-text-footnote);
+  overflow-wrap: anywhere;
+}
+.body > .field-error { margin-bottom: var(--enz-space-4); }
+.field:has(.field-error) > .hint { display: none; }
+.field :is(input, textarea, select)[aria-invalid="true"] { border-color: var(--enz-tone-error-fg); }

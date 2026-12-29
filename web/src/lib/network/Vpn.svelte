@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { validate } from "../ui/validation";
   // The WireGuard VPN: on or off, the address phones dial, whether peers
   // reach the home network, and the peers. A phone's configuration and QR
   // code are shown once: the server keeps no private keys.
@@ -236,7 +237,7 @@
       <Button icon="download" onclick={saveConfig}>{t("vpn-added-download")}</Button>
     </div>
   {:else}
-    <form onsubmit={(e) => { e.preventDefault(); add(); }}>
+    <form use:validate={() => !peerName.trim()} onsubmit={(e) => { e.preventDefault(); add(); }}>
       <TextField label={t("vpn-peer-name")} bind:value={peerName} placeholder={t("vpn-peer-name-placeholder")} autocomplete="off" />
       <p class="hint">{t("vpn-add-hint")}</p>
       {#if addError}<p class="error" role="alert">{addError}</p>{/if}
@@ -247,7 +248,7 @@
       <Button variant="primary" autofocus onclick={() => (addOpen = false)}>{t("vpn-added-done")}</Button>
     {:else}
       <Button onclick={() => (addOpen = false)}>{t("cancel")}</Button>
-      <Button variant="primary" disabled={adding || !peerName.trim()} onclick={add}>{t("vpn-add-create")}</Button>
+      <Button variant="primary" disabled={adding} invalid={!peerName.trim()} onclick={add}>{t("vpn-add-create")}</Button>
     {/if}
   {/snippet}
 </Dialog>

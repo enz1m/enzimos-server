@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { validate } from "../lib/ui/validation";
   import { onMount } from "svelte";
   import { api } from "../lib/api/client";
   import type { LoginResponse } from "../lib/api/generated/LoginResponse";
@@ -87,19 +88,19 @@
 
 {#if choosing}
   <AuthCard title={t("login-new-title")} intro={t("login-new-intro")}>
-    <form onsubmit={choose}>
+    <form use:validate={() => !own || !repeated} onsubmit={choose}>
       <TextField label={t("login-new-password")} type="password" bind:value={own} autocomplete="new-password" hint={t("login-new-hint")} />
       <TextField label={t("login-new-repeat")} type="password" bind:value={repeated} autocomplete="new-password" />
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <div class="actions">
         <Button onclick={restart}>{t("login-back")}</Button>
-        <Button type="submit" variant="primary" disabled={busy || !own}>{t("login-new-submit")}</Button>
+        <Button type="submit" variant="primary" disabled={busy} invalid={!own || !repeated}>{t("login-new-submit")}</Button>
       </div>
     </form>
   </AuthCard>
 {:else if !pending}
   <AuthCard title={t("login-title", { server })}>
-    <form onsubmit={signIn}>
+    <form use:validate={() => !name.trim() || !password} onsubmit={signIn}>
       {#if sso}
         <Button size="lg" icon="shield" onclick={() => location.assign("/api/v1/auth/oidc/start")}>{t("login-sso")}</Button>
         <div class="local">{t("login-local")}</div>
@@ -121,7 +122,7 @@
   </AuthCard>
 {:else}
   <AuthCard title={t("login-code-title")} intro={t("login-code-intro", { server })}>
-    <form onsubmit={sendCode}>
+    <form use:validate={() => !code.trim()} onsubmit={sendCode}>
       <TextField label={t("login-code")} bind:value={code} autocomplete="one-time-code" />
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <div class="actions">

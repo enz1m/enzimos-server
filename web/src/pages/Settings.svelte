@@ -862,8 +862,8 @@
                       bind:value={hostNameInput}
                       autocomplete="off"
                     />
-                    {#if hostNameInput.trim() && hostNameInput.trim() !== activeServerName}
-                      <Button type="submit" variant="primary" disabled={renaming}>{t("settings-save")}</Button>
+                    {#if hostNameInput.trim() !== activeServerName}
+                      <Button type="submit" variant="primary" disabled={renaming} invalid={!hostNameInput.trim()}>{t("settings-save")}</Button>
                     {/if}
                   </form>
                 {/snippet}

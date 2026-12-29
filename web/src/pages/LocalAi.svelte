@@ -695,7 +695,7 @@
     <div class="limits-grid">
       <TextField
         label={t("local-ai-ram-cap", { max: String(data.limits.ramSafeMaxMib) + " MiB" })}
-        bind:value={ramCapMib}
+        need={!!ramError} bind:value={ramCapMib}
         error={ramError}
         inputmode="numeric"
         type="text"
@@ -703,7 +703,7 @@
       {#if data.limits.vramSafeMaxMib > 0}
         <TextField
           label={t("local-ai-vram-cap", { max: String(data.limits.vramSafeMaxMib) + " MiB" })}
-          bind:value={vramCapMib}
+          need={!!vramError} bind:value={vramCapMib}
           error={vramError}
           inputmode="numeric"
           type="text"
@@ -733,7 +733,7 @@
       {#if !settingsReady}
         <span class="muted">{t("local-ai-service-required")}</span>
       {/if}
-      <Button variant="primary" disabled={saving || !settingsReady || !!ramError || !!vramError} onclick={saveLimits}>{t("local-ai-save-limits")}</Button>
+      <Button variant="primary" disabled={saving || !settingsReady} invalid={!!ramError || !!vramError} onclick={saveLimits}>{t("local-ai-save-limits")}</Button>
     </div>
   </Section>
 

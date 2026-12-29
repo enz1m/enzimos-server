@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { validate as validateForm } from "../ui/validation";
   // Asks for the Unraid passphrase of encrypted disks. The passphrase goes to
   // the server once and is cleared here; the server never stores it.
   import { describe } from "../errors";
@@ -74,7 +75,7 @@
 </script>
 
 <Dialog bind:open icon="lock-open" {title} dismissible={!busy}>
-  <form class="form" onsubmit={submit}>
+  <form use:validateForm={() => !passphrase} class="form" onsubmit={submit}>
     <p class="intro">{body}</p>
     {#if keyFile}
       <input type="file" hidden bind:this={fileInput} accept=".json,.txt,application/json,text/plain" onchange={chooseFile} />
@@ -91,7 +92,7 @@
   </form>
   {#snippet actions()}
     <Button disabled={busy} onclick={() => (open = false)}>{t("cancel")}</Button>
-    <Button variant="primary" disabled={!passphrase || busy} onclick={() => submit()}>
+    <Button variant="primary" disabled={busy} invalid={!passphrase} onclick={() => submit()}>
       {#if busy}<span class="spinner" aria-hidden="true"></span>{/if}{confirm}
     </Button>
   {/snippet}

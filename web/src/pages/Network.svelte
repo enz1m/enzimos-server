@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { validate } from "../lib/ui/validation";
   import RenameWarning from "../lib/settings/RenameWarning.svelte";
   // Network page: reachability feed with a sticky safe-edit rail on desktop.
   // Desktop shows a 2-column feed + sticky right rail (Live Traffic, Safe IP/DNS,
@@ -168,6 +169,7 @@
   let wifiNetworks = $state<WifiNetwork[]>([]);
   let wolSendOpen = $state(false);
   let wolMac = $state("");
+  const validMac = $derived(/^([\da-f]{2}:){5}[\da-f]{2}$/i.test(wolMac.trim()));
   let wolError = $state("");
 
   async function refresh() {
@@ -1236,7 +1238,7 @@
   </div>
   {#snippet actions()}
     <Button disabled={birdBusy} onclick={() => (birdOpen = false)}>{t("ui-certificate-cancel")}</Button>
-    <Button variant={birdEnable ? "primary" : "destructive"} disabled={birdBusy || (birdEnable && !!birdControl.trim() && !validateControlUrl(birdControl))} onclick={saveBird}>
+    <Button variant={birdEnable ? "primary" : "destructive"} disabled={birdBusy} invalid={(birdEnable && !!birdControl.trim() && !validateControlUrl(birdControl))} onclick={saveBird}>
       {birdEnable ? t("ui-app-access-enable") : t("ui-app-access-disconnect")}
     </Button>
   {/snippet}
@@ -1277,7 +1279,7 @@
     <Button disabled={tailscaleBusy} onclick={() => (tailscaleOpen = false)}>{t("ui-certificate-cancel")}</Button>
     <Button
       variant={tailscaleEnable ? "primary" : "destructive"}
-      disabled={tailscaleBusy || (tailscaleEnable && controlMode === "custom" && !normalizedCustomControl)}
+      disabled={tailscaleBusy} invalid={(tailscaleEnable && controlMode === "custom" && !normalizedCustomControl)}
       onclick={saveTailscale}
     >
       {tailscaleEnable ? t("ui-app-access-enable") : t("ui-automation-stop")}
@@ -1286,7 +1288,7 @@
 </Dialog>
 
 <Dialog bind:open={wifiOpen} icon="network" title={t("net-wifi-title")} dismissible={!hardwareBusy && !wifiScanning}>
-  <form onsubmit={(e) => { e.preventDefault(); void connectWifi(); }}>
+  <form use:validate={() => !wifiSsid.trim() || wifiPassword.length < 8} onsubmit={(e) => { e.preventDefault(); void connectWifi(); }}>
     {#if wifiAdapters.length > 1}
       <SelectField
         label={t("settings-wifi-adapter")}
@@ -1319,25 +1321,25 @@
         {/each}
       </div>
     {/if}
-    <TextField label={t("settings-wifi-ssid")} bind:value={wifiSsid} autocomplete="off" />
-    <TextField label={t("settings-wifi-password")} type="password" autocomplete="new-password" bind:value={wifiPassword} />
+    <TextField label={t("settings-wifi-ssid")} need={!wifiSsid.trim()} bind:value={wifiSsid} autocomplete="off" />
+    <TextField label={t("settings-wifi-password")} type="password" autocomplete="new-password" need={wifiPassword.length < 8 && t("form-wifi")} bind:value={wifiPassword} />
     <p class="hint">{t("net-wifi-note")}</p>
     {#if wifiError}<p class="error" role="alert">{wifiError}</p>{/if}
   </form>
   {#snippet actions()}
     <Button disabled={hardwareBusy || wifiScanning} onclick={() => (wifiOpen = false)}>{t("cancel")}</Button>
-    <Button variant="primary" disabled={hardwareBusy || !wifiSsid.trim() || wifiPassword.length < 8} onclick={connectWifi}>{t("settings-wifi-connect")}</Button>
+    <Button variant="primary" disabled={hardwareBusy} invalid={!wifiSsid.trim() || wifiPassword.length < 8} onclick={connectWifi}>{t("settings-wifi-connect")}</Button>
   {/snippet}
 </Dialog>
 
 <Dialog bind:open={wolSendOpen} icon="power" title={t("net-wake-another-machine")} dismissible={!hardwareBusy}>
-  <form onsubmit={(e) => { e.preventDefault(); void sendWolPacket(); }}>
-    <TextField label={t("net-mac")} placeholder="00:11:22:33:44:55" bind:value={wolMac} autocomplete="off" />
+  <form use:validate={() => !validMac} onsubmit={(e) => { e.preventDefault(); void sendWolPacket(); }}>
+    <TextField label={t("net-mac")} placeholder="00:11:22:33:44:55" need={!validMac && t("form-mac")} bind:value={wolMac} autocomplete="off" />
     {#if wolError}<p class="error" role="alert">{wolError}</p>{/if}
   </form>
   {#snippet actions()}
     <Button disabled={hardwareBusy} onclick={() => (wolSendOpen = false)}>{t("cancel")}</Button>
-    <Button variant="primary" disabled={hardwareBusy || !/^([\da-f]{2}:){5}[\da-f]{2}$/i.test(wolMac.trim())} onclick={sendWolPacket}>{t("settings-wol-send-button")}</Button>
+    <Button variant="primary" disabled={hardwareBusy} invalid={!validMac} onclick={sendWolPacket}>{t("settings-wol-send-button")}</Button>
   {/snippet}
 </Dialog>
 
@@ -1353,7 +1355,7 @@
       </div>
     </div>
   {:else}
-    <form onsubmit={(e) => { e.preventDefault(); void doRename(); }}>
+    <form use:validate={() => !newName.trim()} onsubmit={(e) => { e.preventDefault(); void doRename(); }}>
       <TextField label={t("net-rename-name")} bind:value={newName} hint={t("net-rename-hint")} autocomplete="off" error={renameError} />
       <ul class="effects">
         <li>{t("net-rename-effect-address")}</li>
@@ -1370,7 +1372,7 @@
       </Button>
     {:else}
       <Button onclick={() => (renameOpen = false)}>{t("cancel")}</Button>
-      <Button variant="primary" disabled={renaming || !newName.trim()} onclick={() => doRename()}>{t("net-rename-confirm")}</Button>
+      <Button variant="primary" disabled={renaming} invalid={!newName.trim()} onclick={() => doRename()}>{t("net-rename-confirm")}</Button>
     {/if}
   {/snippet}
 </Dialog>

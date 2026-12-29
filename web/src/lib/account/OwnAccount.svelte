@@ -120,8 +120,8 @@
 <Dialog bind:open icon={mode?.kind === "password" ? "lock" : mode?.kind === "totp-codes" ? "key-round" : "shield-check"} {title} dismissible={mode?.kind !== "totp-codes"}>
   <div class="form">
     {#if mode?.kind === "password"}
-      <TextField label={t("account-password-current")} type="password" autocomplete="current-password" bind:value={current} />
-      <TextField label={t("account-password-new")} type="password" autocomplete="new-password" bind:value={next} hint={t("user-password-hint")} />
+      <TextField label={t("account-password-current")} type="password" autocomplete="current-password" need={!current} bind:value={current} />
+      <TextField label={t("account-password-new")} type="password" autocomplete="new-password" need={next.length < 12 && t("user-password-hint")} bind:value={next} hint={t("user-password-hint")} />
       <p>{t("account-password-sessions")}</p>
     {:else if mode?.kind === "totp-on"}
       <p>{t("account-totp-scan")}</p>
@@ -134,7 +134,7 @@
     {:else if mode?.kind === "totp-off"}
       <p>{t("account-totp-off-body")}</p>
       {#if account.localPassword !== false}
-        <TextField label={t("account-password-current")} type="password" autocomplete="current-password" bind:value={current} />
+        <TextField label={t("account-password-current")} type="password" autocomplete="current-password" need={!current} bind:value={current} />
       {/if}
       <TextField label={t("login-code")} autocomplete="one-time-code" bind:value={code} />
     {/if}
@@ -145,7 +145,7 @@
       <Button variant="primary" autofocus onclick={close}>{t("account-totp-codes-saved")}</Button>
     {:else}
       <Button autofocus onclick={close}>{t("cancel")}</Button>
-      <Button variant={mode?.kind === "totp-off" ? "destructive" : "primary"} disabled={!valid || busy} onclick={confirm}>
+      <Button variant={mode?.kind === "totp-off" ? "destructive" : "primary"} disabled={busy} invalid={!valid} onclick={confirm}>
         {mode?.kind === "password" ? t("user-password-save") : mode?.kind === "totp-off" ? t("account-totp-turn-off") : t("account-totp-turn-on")}
       </Button>
     {/if}

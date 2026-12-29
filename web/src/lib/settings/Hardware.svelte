@@ -93,19 +93,19 @@
       {t("settings-lan-wifi-tools")}
     </button>
     {#if showTools}
-      <div class="controls">
-        <TextField label={t("settings-wol-send-label")} placeholder="00:11:22:33:44:55" bind:value={mac} error={mac && !validMac ? "00:11:22:33:44:55" : undefined} />
-        <Button disabled={busy || !validMac} onclick={() => update("send", { mac })}>
+      <div class="controls" data-form>
+        <TextField label={t("settings-wol-send-label")} placeholder="00:11:22:33:44:55" bind:value={mac} need={!validMac && t("form-mac")} />
+        <Button disabled={busy} invalid={!validMac} onclick={() => update("send", { mac })}>
           {t("settings-wol-send-button")}
         </Button>
       </div>
       {#if status?.wifi.length}
         <Row icon="globe" title={t("settings-wifi-join")} subtitle={t("settings-wifi-hint")} />
-        <div class="controls">
+        <div class="controls" data-form>
           <Select label={t("settings-wifi-adapter")} bind:value={device} options={choices(status.wifi)} />
-          <TextField label={t("settings-wifi-ssid")} bind:value={ssid} />
-          <TextField label={t("settings-wifi-password")} type="password" autocomplete="new-password" bind:value={password} />
-          <Button disabled={busy || !ssid || password.length < 8} onclick={() => update("wifi", { device, ssid, password })}>
+          <TextField label={t("settings-wifi-ssid")} need={!ssid.trim()} bind:value={ssid} />
+          <TextField label={t("settings-wifi-password")} type="password" autocomplete="new-password" need={password.length < 8 && t("form-wifi")} bind:value={password} />
+          <Button disabled={busy} invalid={!ssid.trim() || password.length < 8} onclick={() => update("wifi", { device, ssid, password })}>
             {t("settings-wifi-connect")}
           </Button>
         </div>

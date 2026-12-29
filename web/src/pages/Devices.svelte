@@ -234,7 +234,7 @@
   </div>
   {#snippet actions()}
     <Button disabled={busy} onclick={() => (quotaOpen = false)}>{t("cancel")}</Button>
-    <Button variant="primary" disabled={busy || !quotaValid} onclick={saveQuota}>{t("device-quota-save")}</Button>
+    <Button variant="primary" disabled={busy} invalid={!quotaValid} onclick={saveQuota}>{t("device-quota-save")}</Button>
   {/snippet}
 </Dialog>
 

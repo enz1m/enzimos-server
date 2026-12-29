@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { validate } from "../ui/validation";
   import { onMount } from "svelte";
   import { agentsApi } from "../api/client";
   import type { AgentAccess } from "../api/generated/AgentAccess";
@@ -163,7 +164,7 @@
 </div>
 
 <Dialog bind:open={turningOn} icon="sparkles" title={t("agents-turn-on-title")} dismissible={!busy}>
-  <form onsubmit={(e) => { e.preventDefault(); void turnOn(); }}>
+  <form use:validate={() => !password} onsubmit={(e) => { e.preventDefault(); void turnOn(); }}>
     <p>{t("agents-turn-on-text")}</p>
     <ul>
       <li>{t("agents-turn-on-network")}</li>
@@ -173,13 +174,13 @@
   </form>
   {#snippet actions()}
     <Button disabled={busy} onclick={() => (turningOn = false)}>{t("cancel")}</Button>
-    <Button variant="primary" disabled={busy || !password} onclick={turnOn}>{t("agents-turn-on")}</Button>
+    <Button variant="primary" disabled={busy} invalid={!password} onclick={turnOn}>{t("agents-turn-on")}</Button>
   {/snippet}
 </Dialog>
 
 <Dialog bind:open={changing} icon="sparkles" title={shown?.name ?? ""} dismissible={!busy}>
   {#if shown && overview}
-    <form onsubmit={(e) => { e.preventDefault(); void save(); }}>
+    <form use:validate={() => !ready} onsubmit={(e) => { e.preventDefault(); void save(); }}>
       <AgentAccessFields bind:access bind:days levels={overview.levels} sandboxes={overview.sandboxes} ends={date(shown.expiresAt)}>
         {#if wider}
           <TextField label={t("server-password")} type="password" autocomplete="current-password" bind:value={password} {error} />
@@ -190,7 +191,7 @@
   {/if}
   {#snippet actions()}
     <Button disabled={busy} onclick={() => (changing = false)}>{t("cancel")}</Button>
-    <Button variant="primary" disabled={!ready} onclick={save}>{t("settings-save")}</Button>
+    <Button variant="primary" disabled={busy} invalid={!ready} onclick={save}>{t("settings-save")}</Button>
   {/snippet}
 </Dialog>
 

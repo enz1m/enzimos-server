@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { validate } from "../ui/validation";
   // Downloading the encrypted settings backup, which a new system disk can be set up from.
   import { ApiFailure, api } from "../api/client";
   import { describe } from "../errors";
@@ -74,11 +75,11 @@
       <p>{t("config-backup-done-hint")}</p>
     </div>
   {:else}
-  <form onsubmit={submit}>
+  <form use:validate={() => passphrase.length < 12 || confirm !== passphrase || !password} onsubmit={submit}>
     <p class="hint">{t("config-backup-intro")}</p>
-    <TextField label={t("config-backup-passphrase")} type="password" bind:value={passphrase} autocomplete="new-password" hint={t("config-backup-passphrase-hint")} error={errors.passphrase} />
-    <TextField label={t("config-backup-confirm")} type="password" bind:value={confirm} autocomplete="new-password" error={errors.confirm} />
-    <TextField label={t("config-backup-password")} type="password" bind:value={password} autocomplete="current-password" error={errors.password} />
+    <TextField label={t("config-backup-passphrase")} type="password" need={passphrase.length < 12 && t("config-backup-short")} bind:value={passphrase} autocomplete="new-password" hint={t("config-backup-passphrase-hint")} error={errors.passphrase} />
+    <TextField label={t("config-backup-confirm")} type="password" need={(!confirm || confirm !== passphrase) && t("config-backup-differ")} bind:value={confirm} autocomplete="new-password" error={errors.confirm} />
+    <TextField label={t("config-backup-password")} type="password" need={!password} bind:value={password} autocomplete="current-password" error={errors.password} />
     {#if errors.form}<p class="error" role="alert">{errors.form}</p>{/if}
   </form>
   {/if}
@@ -87,7 +88,7 @@
       <Button variant="primary" autofocus onclick={() => (open = false)}>{t("close")}</Button>
     {:else}
       <Button onclick={() => (open = false)}>{t("cancel")}</Button>
-      <Button variant="primary" onclick={() => submit()} icon="download" disabled={busy || !passphrase || !password}>{t("config-backup-download")}</Button>
+      <Button variant="primary" onclick={() => submit()} icon="download" disabled={busy} invalid={passphrase.length < 12 || confirm !== passphrase || !password}>{t("config-backup-download")}</Button>
     {/if}
   {/snippet}
 </Dialog>

@@ -224,9 +224,9 @@
   {#snippet actions()}
     {#if step}<Button disabled={busy} onclick={() => { error = ""; step -= 1; }}>{t("ui-cloud-back")}</Button>{:else}<Button onclick={() => (open = false)}>{t("ui-cloud-cancel")}</Button>{/if}
     {#if now === "start"}
-      <Button variant="primary" disabled={busy || !request.length} onclick={start}>{t(apps.length ? "bring-allow" : "bring-back")}</Button>
+      <Button variant="primary" disabled={busy} invalid={!request.length} onclick={start}>{t(apps.length ? "bring-allow" : "bring-back")}</Button>
     {:else}
-      <Button variant="primary" disabled={now === "what" ? !chosen.length : !!pool && moves[pool] === undefined} onclick={() => { error = ""; step += 1; }}>{t("backup-setup-next")}</Button>
+      <Button variant="primary" invalid={now === "what" ? !chosen.length : !!pool && moves[pool] === undefined} onclick={() => { error = ""; step += 1; }}>{t("backup-setup-next")}</Button>
     {/if}
   {/snippet}
 </Dialog>

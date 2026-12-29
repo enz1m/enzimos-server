@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { validate } from "../ui/validation";
   import { backupHomes } from "../storage/homes";
   // New sign-in details for a place that refuses the old ones.
   import { api, keepAsking } from "../api/client";
@@ -38,7 +39,7 @@
   }
 </script>
 
-<form onsubmit={(e) => { e.preventDefault(); void save(); }}>
+<form use:validate={() => !access.trim() || !secret.trim()} onsubmit={(e) => { e.preventDefault(); void save(); }}>
   <p>{t("backups-fix-hint")}</p>
   <TextField label={t(ssh ? "ui-cloud-ssh-user" : "ui-cloud-access-key")} autocomplete="off" bind:value={access} />
   {#if ssh}
@@ -47,7 +48,7 @@
     <TextField label={t("ui-cloud-secret-key")} type="password" autocomplete="off" bind:value={secret} />
   {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
-  <div><Button target={cloudTitle(dest, $backupHomes)} variant="primary" disabled={busy || !access.trim() || !secret.trim()} onclick={save}>{t("backups-fix-save")}</Button></div>
+  <div><Button target={cloudTitle(dest, $backupHomes)} variant="primary" disabled={busy} invalid={!access.trim() || !secret.trim()} onclick={save}>{t("backups-fix-save")}</Button></div>
 </form>
 
 <style>

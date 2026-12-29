@@ -92,7 +92,7 @@
     <p>{t("ssh-revoke", {user})}</p><code>{removal.fingerprint}</code>
   {:else}
     <SelectField label={t("ssh-user")} bind:value={user} options={(status?.users ?? []).map(value => ({value, label:value}))}/>
-    <label>{t("ssh-public")}<textarea rows="4" bind:value={key} maxlength="8192" autocomplete="off" spellcheck="false" placeholder="ssh-ed25519 …"></textarea></label>
+    <label>{t("ssh-public")}<textarea data-need={!valid ? t("ssh-formats") : undefined} rows="4" bind:value={key} maxlength="8192" autocomplete="off" spellcheck="false" placeholder="ssh-ed25519 …"></textarea></label>
     <input hidden type="file" accept=".pub,text/plain" bind:this={file} onchange={upload} />
     <Button icon="upload" onclick={() => file?.click()}>{t("ssh-upload")}</Button>
     <p>{t(key && !valid ? "ssh-invalid" : "ssh-formats")}</p>
@@ -103,7 +103,7 @@
     {#if removal}
       <Button variant="destructive" disabled={busy} onclick={() => change("remove", {fingerprint:removal?.fingerprint})}>{t("ssh-remove")}</Button>
     {:else}
-      <Button variant="primary" disabled={busy || !valid || !user} onclick={() => change("add", {user,key:key.trim()})}>{t("ssh-add")}</Button>
+      <Button variant="primary" disabled={busy} invalid={!valid || !user} onclick={() => change("add", {user,key:key.trim()})}>{t("ssh-add")}</Button>
     {/if}
   {/snippet}
 </Dialog>

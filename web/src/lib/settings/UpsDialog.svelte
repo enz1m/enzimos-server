@@ -126,16 +126,16 @@
     <p class="hint">{t(`power-ups-mode-${mode}-hint`)}</p>
     {#if mode === "network"}
       <div class="pair">
-        <TextField label={t("power-ups-host")} bind:value={host} placeholder="nas.local" autocomplete="off" />
+        <TextField label={t("power-ups-host")} need={!host.trim()} bind:value={host} placeholder="nas.local" autocomplete="off" />
         <TextField label={t("power-ups-port")} bind:value={port} type="number" />
       </div>
       <TextField label={t("power-ups-name")} bind:value={name} hint={t("power-ups-name-hint")} autocomplete="off" />
       <div class="pair">
-        <TextField label={t("power-ups-user")} bind:value={user} autocomplete="off" />
+        <TextField label={t("power-ups-user")} need={!user.trim()} bind:value={user} autocomplete="off" />
         <TextField
           label={t("power-ups-password")}
           type="password"
-          bind:value={password}
+          need={!password && !overview.settings.passwordSet} bind:value={password}
           autocomplete="new-password"
           placeholder={overview.settings.passwordSet ? t("alerts-secret-kept") : ""}
         />
@@ -189,7 +189,7 @@
   </div>
   {#snippet actions()}
     <Button onclick={() => (open = false)}>{t("cancel")}</Button>
-    <Button variant="primary" disabled={busy || missing} onclick={submit}>{t("power-ups-save")}</Button>
+    <Button variant="primary" disabled={busy} invalid={missing} onclick={submit}>{t("power-ups-save")}</Button>
   {/snippet}
 </Dialog>
 

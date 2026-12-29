@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { validate } from "../ui/validation";
   import type { SandboxesOverview } from "../api/generated/SandboxesOverview";
   import type { SandboxReach } from "../api/generated/SandboxReach";
   import { t } from "../i18n";
@@ -75,7 +76,7 @@
     { label: t("sandbox-deleted-label"), value: t("sandbox-deleted-later", { time: days(Number(keep)) }) },
   ]}
 >
-  <form id="new-sandbox" onsubmit={(e) => { e.preventDefault(); void make(); }}>
+  <form use:validate={() => !validName(name) || !disk} id="new-sandbox" onsubmit={(e) => { e.preventDefault(); void make(); }}>
     <TextField label={t("sandbox-name")} bind:value={name} maxlength={40} autocomplete="off" hint={t("sandbox-name-hint")} error={name && !validName(name) ? t("sandbox-name-invalid") : undefined} autofocus />
     <div class="sizes" role="radiogroup" aria-label={t("sandbox-size")}>
       {#each offered as s (s.name)}
@@ -97,7 +98,7 @@
   </form>
   {#snippet actions()}
     <Button disabled={busy} onclick={() => (open = false)}>{t("cancel")}</Button>
-    <Button variant="primary" disabled={busy || !validName(name) || !disk} onclick={make}>{t("sandbox-make")}</Button>
+    <Button variant="primary" disabled={busy} invalid={!validName(name) || !disk} onclick={make}>{t("sandbox-make")}</Button>
   {/snippet}
 </Dialog>
 

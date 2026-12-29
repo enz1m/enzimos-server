@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { validate } from "../lib/ui/validation";
   import LoadError from "../lib/LoadError.svelte";
   import { USER_NAME } from "../lib/account/users";
   import { setupCode, watchConsoleSetup } from "../lib/account/setup";
@@ -108,11 +109,11 @@
   {#if urls.length}
     <ul class="urls">{#each urls as url (url)}<li>{url}</li>{/each}</ul>
   {/if}
-  <form onsubmit={submit}>
-    <TextField label={t("setup-code")} bind:value={code} inputmode="numeric" placeholder="0000-0000-0000" autocomplete="one-time-code" error={errors.code} />
-    <TextField label={t("setup-name")} bind:value={name} autocomplete="username" hint={t("setup-name-hint")} error={errors.name} />
-    <TextField label={t("setup-password")} type="password" bind:value={password} autocomplete="new-password" hint={t("setup-password-hint")} error={errors.password} />
-    <TextField label={t("setup-password-confirm")} type="password" bind:value={confirm} autocomplete="new-password" error={errors.confirm} />
+  <form use:validate={() => !setupCode(code) || !USER_NAME.test(name.trim()) || Array.from(password).length < 12 || !confirm || password !== confirm} onsubmit={submit}>
+    <TextField label={t("setup-code")} need={!setupCode(code) && t("setup-code-length")} bind:value={code} inputmode="numeric" placeholder="0000-0000-0000" autocomplete="one-time-code" error={errors.code} />
+    <TextField label={t("setup-name")} need={!USER_NAME.test(name.trim()) && t("setup-name-hint")} bind:value={name} autocomplete="username" hint={t("setup-name-hint")} error={errors.name} />
+    <TextField label={t("setup-password")} type="password" need={Array.from(password).length < 12 && t("error-password-too-short")} bind:value={password} autocomplete="new-password" hint={t("setup-password-hint")} error={errors.password} />
+    <TextField label={t("setup-password-confirm")} type="password" need={(!confirm || password !== confirm) && t("setup-passwords-differ")} bind:value={confirm} autocomplete="new-password" error={errors.confirm} />
     <SelectField label={t("setup-time-zone")} bind:value={timeZone} options={zones} hint={t("setup-time-zone-hint")} />
     {#if errors.form}<p class="error" role="alert">{errors.form}</p>{/if}
     <div class="actions">

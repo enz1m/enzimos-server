@@ -70,7 +70,7 @@
     {/each}
     {#if invalid}<p class="error">{t("disk-checks-invalid")}</p>{/if}
     {#if changed}
-      <div class="save"><Button variant="primary" disabled={busy || invalid} onclick={save}>{t("disk-checks-save")}</Button></div>
+      <div class="save"><Button variant="primary" disabled={busy} invalid={invalid && t("disk-checks-invalid")} onclick={save}>{t("disk-checks-save")}</Button></div>
     {/if}
   {/if}
 </Section>

@@ -973,14 +973,14 @@
                 <div class="picker-row">
                   <SelectField
                     label={t("ui-cloud-restore-to")}
-                    bind:value={cloudDest}
+                    need={!cloudDest} bind:value={cloudDest}
                     options={cloudChoices.options}
                     hint={cloudDest === "original" ? t("backups-restore-original-hint") : ""}
                   />
                   {#if cloudDest && cloudDest !== "original"}
                     <TextField
                       label={t(cloudRestoringFolder ? "backups-restore-new-folder" : "backups-restore-new-path")}
-                      bind:value={cloudName}
+                      need={!cloudName || cloudSamePath || cloudInvalidFolder} bind:value={cloudName}
                       error={cloudInvalidFolder
                         ? t("backups-restore-bad-folder")
                         : cloudSamePath
@@ -1110,7 +1110,7 @@
     {#if tab === "snapshots"}
       <Button
         variant="primary"
-        disabled={busy || localLoading || !localSelected.length}
+        disabled={busy || localLoading} invalid={!localSelected.length && t("form-restore")}
         onclick={restoreLocalSelected}
       >
         {t("backups-restore-selected", { count: localSelected.length })}
@@ -1118,7 +1118,7 @@
     {:else if tab === "cloud" && cloudChosenPath}
       <Button
         variant="primary"
-        disabled={busy || !cloudDest || cloudInvalidFolder || cloudSamePath || (cloudDest !== "original" && !cloudName)}
+        disabled={busy} invalid={!cloudDest || cloudInvalidFolder || cloudSamePath || (cloudDest !== "original" && !cloudName)}
         onclick={runCloudRestore}
       >
         {t(cloudRestoringFolder ? "backups-restore-folder" : "backups-restore-file")}

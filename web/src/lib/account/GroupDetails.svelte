@@ -74,11 +74,11 @@
   <GroupMembers {accounts} bind:members />
   <div class="actions">
     <Button disabled={!dirty} onclick={reset}>{t("ui-shares-reset")}</Button>
-    <Button variant="primary" disabled={!dirty || !groupNameValid(name)} onclick={() => (saveOpen = true)}>{t("groups-save")}</Button>
+    <Button variant="primary" disabled={!dirty} invalid={!groupNameValid(name)} onclick={() => (saveOpen = true)}>{t("groups-save")}</Button>
   </div>
 </div>
 
-<div class="card">
+<div class="card" data-form>
   <div class="head">
     <h3>{t("shares-title")}</h3>
     <p>{t("groups-shares-hint", { name: group.name })}</p>

@@ -632,7 +632,7 @@
     {#if step === "edit"}
       <div class="form">
         <div class="notices" bind:this={top}>{@render notices?.()}</div>
-        <TextField label={t("plan-name")} autofocus={!told} bind:value={folderName} error={nameError || undefined} />
+        <TextField label={t("plan-name")} autofocus={!told} need={!folderName.trim() && t("form-folder")} bind:value={folderName} error={nameError || undefined} />
         {@render presets()}
         {@render roles()}
         {#if policy.recipe.kind === "single"}{@render sizeField()}{/if}
@@ -669,7 +669,7 @@
       {#if message}<p class="message" role="status">{message}</p>{/if}
       {#if step === "edit"}
         <Button size="lg" onclick={onCancel}>{t("cancel")}</Button>
-        <Button size="lg" variant="primary" disabled={!canProceed} onclick={() => go("confirm")}>{t("vm-next")}</Button>
+        <Button size="lg" variant="primary" invalid={!canProceed} onclick={() => go("confirm")}>{t("vm-next")}</Button>
       {:else}
         <Button size="lg" disabled={submitting} onclick={() => go("edit")}>{t("change-back")}</Button>
         <Button
@@ -881,7 +881,7 @@
       {#if onSubmit}
         <Button
           variant="primary"
-          disabled={!canProceed}
+          invalid={!canProceed}
           onclick={() => {
             ackRisk = false;
             step = "confirm";

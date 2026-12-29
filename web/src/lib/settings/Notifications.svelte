@@ -207,6 +207,7 @@
           label={t(`alerts-field-${field.key}`) + (field.optional ? ` ${t("alerts-optional")}` : "")}
           type={field.secret ? "password" : "text"}
           autocomplete="off"
+          need={!field.optional && !(config[field.key] ?? "").trim() && !(field.secret && editing?.secretsSet.includes(field.key))}
           bind:value={config[field.key]}
           placeholder={field.secret && editing?.secretsSet.includes(field.key) ? t("alerts-secret-kept") : (field.placeholder ?? "")}
         />
@@ -235,8 +236,8 @@
   </div>
   {#snippet actions()}
     <Button onclick={() => (open = false)}>{t("cancel")}</Button>
-    <Button disabled={busy || missing || events.length === 0} onclick={() => save(true)}>{t("alerts-save-test")}</Button>
-    <Button variant="primary" disabled={busy || missing || events.length === 0} onclick={() => save(false)}>{t("alerts-save")}</Button>
+    <Button disabled={busy} invalid={missing || (!events.length && t("alerts-needs-event"))} onclick={() => save(true)}>{t("alerts-save-test")}</Button>
+    <Button variant="primary" disabled={busy} invalid={missing || (!events.length && t("alerts-needs-event"))} onclick={() => save(false)}>{t("alerts-save")}</Button>
   {/snippet}
 </Dialog>
 

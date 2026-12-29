@@ -9,6 +9,7 @@
   // about, the right half holds what to decide. - no `icon`: something to look at, such as a
   // file, a log or an app's page. For a plain yes or no, use Question, which fills this in.
   import { tick, type Snippet } from "svelte";
+  import { clearErrors } from "./validation";
   import Icon from "./Icon.svelte";
 
   let {
@@ -105,6 +106,7 @@
     return () => {
       changes.disconnect();
       dialogs.splice(dialogs.indexOf(dialog), 1);
+      clearErrors(dialog);
       dialog.close();
     };
   });
@@ -214,8 +216,8 @@
   .body:last-child { padding-bottom: var(--enz-space-10); }
   .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--enz-space-4); flex: none; padding: calc(var(--enz-space-8) - 2px) var(--enz-space-10) var(--enz-space-10); }
 
-  .badge { display: grid; flex: none; place-items: center; background: var(--enz-accent-soft); color: var(--enz-accent-ink-on-soft); }
-  dialog:has(.actions :global(.destructive)) .badge { background: var(--enz-danger-soft); color: var(--enz-tone-error-fg); }
+  .badge { display: grid; flex: none; place-items: center; color: var(--enz-accent); }
+  dialog:has(.actions :global(.destructive)) .badge { color: var(--enz-tone-error-fg); }
 
   dialog.question { width: min(400px, calc(100vw - 32px)); border-radius: 26px; }
   .question .badge { width: 54px; height: 54px; margin: 24px auto 0; border-radius: 50%; }

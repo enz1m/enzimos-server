@@ -123,7 +123,7 @@
   </div>
   {#snippet actions()}
     <Button onclick={() => (binding = false)}>{t("cancel")}</Button>
-    <Button variant="primary" disabled={!recoveryKey.trim() || busy} onclick={confirm}>{t("boot-rebind-confirm")}</Button>
+    <Button variant="primary" disabled={busy} invalid={!recoveryKey.trim()} onclick={confirm}>{t("boot-rebind-confirm")}</Button>
   {/snippet}
 </Dialog>
 

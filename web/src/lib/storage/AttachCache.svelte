@@ -16,7 +16,7 @@
     && members.every((id) => choices.some((d) => d.memberGuid === id)));
 </script>
 
-<details>
+<details data-form>
   <summary>{t("smart-cache-attach")}</summary>
   {#if choices.length}
     {#each choices as disk (disk.memberGuid)}
@@ -34,7 +34,7 @@
     {#if mode === "writeBack"}<p role="alert">{t("smart-write-back-risk")}</p>{/if}
     <p>{t("folder-warn-cache")}</p>
     <p>{t("smart-cache-pause")}</p>
-    <Button {target} size="md" disabled={busy || !valid} onclick={() => attach(mode, members)}>{t("smart-cache-attach")}</Button>
+    <Button {target} size="md" disabled={busy} invalid={!valid && t(mode === "writeBack" ? "form-two-ssds" : "pool-change-cache-disks")} onclick={() => attach(mode, members)}>{t("smart-cache-attach")}</Button>
   {:else}
     <p>{t("ui-smart-pool-add-another-ssd-to-the-pool")}</p>
   {/if}

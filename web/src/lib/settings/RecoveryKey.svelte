@@ -113,7 +113,7 @@
       <Button variant="primary" onclick={() => go("")}>{t("done")}</Button>
     {:else}
       <Button onclick={() => go("")}>{t("cancel")}</Button>
-      <Button variant="primary" disabled={!typed.trim() || busy} onclick={check}>{t("disk-key-check")}</Button>
+      <Button variant="primary" disabled={busy} invalid={!typed.trim()} onclick={check}>{t("disk-key-check")}</Button>
     {/if}
   {/snippet}
 </Dialog>
@@ -127,7 +127,7 @@
   </div>
   {#snippet actions()}
     <Button onclick={() => go("")}>{t("cancel")}</Button>
-    <Button variant="primary" disabled={!password || (needsKey && !typed.trim()) || busy} onclick={prepare}>{t("disk-key-show")}</Button>
+    <Button variant="primary" disabled={busy} invalid={!password || (needsKey && !typed.trim())} onclick={prepare}>{t("disk-key-show")}</Button>
   {/snippet}
 </Dialog>
 
@@ -143,7 +143,7 @@
   </div>
   {#snippet actions()}
     <Button onclick={() => go("")}>{t("cancel")}</Button>
-    <Button variant="primary" disabled={!last.trim() || busy} onclick={replace}>{t(boot.recoveryKey ? "disk-key-replace" : "disk-key-use")}</Button>
+    <Button variant="primary" disabled={busy || (!!boot.recoveryKey && !last.trim())} invalid={!last.trim()} onclick={replace}>{t(boot.recoveryKey ? "disk-key-replace" : "disk-key-use")}</Button>
   {/snippet}
 </Dialog>
 

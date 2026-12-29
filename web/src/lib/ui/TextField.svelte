@@ -11,6 +11,7 @@
     max,
     maxlength,
     hint,
+    need,
     error,
   }: {
     value?: string;
@@ -25,6 +26,7 @@
     max?: number;
     maxlength?: number;
     hint?: string;
+    need?: string | boolean;
     error?: string;
   } = $props();
   const id = $props.id();
@@ -32,7 +34,7 @@
 
 <div class="field" class:invalid={!!error}>
   <label for={id}>{label}</label>
-  <input {id} {type} {inputmode} {placeholder} {autocomplete} {min} {max} {maxlength} data-autofocus={autofocus || undefined} {value} oninput={(e) => (value = e.currentTarget.value)} aria-invalid={!!error} aria-describedby={error || hint ? `${id}-note` : undefined} />
+  <input data-need={need === true ? "" : need || undefined} {id} {type} {inputmode} {placeholder} {autocomplete} {min} {max} {maxlength} data-autofocus={autofocus || undefined} {value} oninput={(e) => (value = e.currentTarget.value)} aria-invalid={!!error} aria-describedby={error || hint ? `${id}-note` : undefined} />
   {#if error}<span class="error" id="{id}-note" role="alert">{error}</span>{:else if hint}<span class="hint" id="{id}-note">{hint}</span>{/if}
 </div>
 

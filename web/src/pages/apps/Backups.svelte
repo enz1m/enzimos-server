@@ -9,7 +9,7 @@
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import AppKey from "../../lib/backups/AppKey.svelte";
   import { equivalent } from "../../lib/storage/homes";
-  import { targetOptions } from "../../lib/backups/targets";
+  import { retention, targetOptions } from "../../lib/backups/targets";
   import type { Stack } from "./import";
   import { pollVisible } from "../../lib/poll";
   import { installedAppPools, type AppArchivePage } from "../../lib/backups/model";
@@ -40,6 +40,7 @@
   let hour = $state("2");
   let daily = $state("7");
   let weekly = $state("4");
+  const counts = $derived(retention(daily, weekly));
   let key = $state("");
   let points = $state<Point[]>([]);
   let unreadable = $state(0);
@@ -205,12 +206,12 @@
         {#if scheduled}
           <div class="grid three">
             <SelectField label={t("app-backup-hour")} bind:value={hour} options={hours}/>
-            <TextField label={t("app-backup-daily")} type="number" bind:value={daily}/>
-            <TextField label={t("app-backup-weekly")} type="number" bind:value={weekly}/>
+            <TextField label={t("app-backup-daily")} type="number" need={counts.daily && t("form-copies")} bind:value={daily}/>
+            <TextField label={t("app-backup-weekly")} type="number" need={counts.weekly && t("form-copies")} bind:value={weekly}/>
           </div>
         {/if}
         <div class="actions">
-          <Button disabled={busy || (scheduled ? !target || !inventory.keySaved || !inventory.items.includes(item) : !configured)} onclick={() => run(() => schedule(scheduled))}>{t(!scheduled && configured ? "app-backup-stop" : "app-backup-save")}</Button>
+          <Button invalid={scheduled && (counts.daily || counts.weekly)} disabled={busy || (scheduled ? !target || !inventory.keySaved || !inventory.items.includes(item) : !configured)} onclick={() => run(() => schedule(scheduled))}>{t(!scheduled && configured ? "app-backup-stop" : "app-backup-save")}</Button>
           {#if last}<p>{time(last.at)} · {phase(last.status)}</p>{/if}
         </div>
       </div>

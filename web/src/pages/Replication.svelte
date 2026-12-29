@@ -71,7 +71,7 @@
 </script>
 
 <Section title={t("ui-replication-zfs-replication")}>
- <div class="panel">
+ <div class="panel" data-form>
   {#if error}<p role="alert">{error}</p>{/if}
   {#if message}<p role="status">{message}</p>{/if}
   {#if mode==="list"}
@@ -129,9 +129,9 @@
         <p>{t("ui-replication-incoming-data-stays-unmounted-and-unshared")}</p>
       {/if}
     {/if}
-    <label>{t("ui-replication-remote-console-sha-256-fingerprint")}<input autocomplete="off" bind:value={pin}/></label>
-    <label class="line"><input type="checkbox" bind:checked={agreed}/> {t("ui-replication-i-checked-the-fingerprint-at")} {title(peer)} {t("ui-replication-and-approve-this-data-transfer")}</label>
-    <div class="line"><Button disabled={busy} onclick={()=>edit("list")}>{t("ui-certificate-cancel")}</Button><Button variant="primary" disabled={busy||!agreed||!pin||!peer||(mode==="accept"?!selected||!pool:!dataset)} onclick={()=>run(save)}>{mode==="source"?t("ui-replication-offer-replication"):t("ui-replication-approve-receive")}</Button></div>
+    <label>{t("ui-replication-remote-console-sha-256-fingerprint")}<input autocomplete="off" data-need={!pin.trim() ? t("ui-replication-remote-console-sha-256-fingerprint") : undefined} bind:value={pin}/></label>
+    <label class="line"><input type="checkbox" data-need={!agreed ? t("ui-replication-i-checked-the-fingerprint-at") + " " + title(peer) : undefined} bind:checked={agreed}/> {t("ui-replication-i-checked-the-fingerprint-at")} {title(peer)} {t("ui-replication-and-approve-this-data-transfer")}</label>
+    <div class="line"><Button disabled={busy} onclick={()=>edit("list")}>{t("ui-certificate-cancel")}</Button><Button variant="primary" disabled={busy} invalid={!agreed || !pin.trim() || !peer || (mode === "accept" ? !selected || !pool : !dataset || !cron.trim() || !zone.trim())} onclick={()=>run(save)}>{mode==="source"?t("ui-replication-offer-replication"):t("ui-replication-approve-receive")}</Button></div>
   {/if}
  </div>
 </Section>

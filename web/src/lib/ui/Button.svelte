@@ -1,5 +1,6 @@
 <script lang="ts">
   import { getContext, type Snippet } from "svelte";
+  import { explain } from "./validation";
   import Icon from "./Icon.svelte";
 
   type Variant = "default" | "primary" | "ghost" | "destructive";
@@ -9,6 +10,8 @@
     size = "md",
     icon,
     disabled = false,
+    invalid = false,
+    need,
     autofocus = false,
     type = "button",
     onclick,
@@ -19,6 +22,8 @@
     size?: Size;
     icon?: string;
     disabled?: boolean;
+    invalid?: boolean | string;
+    need?: string;
     /** Receives focus when its dialog opens or changes step. */
     autofocus?: boolean;
     type?: "button" | "submit";
@@ -26,11 +31,18 @@
     target?: string;
     children?: Snippet;
   } = $props();
+  function activate(event: MouseEvent) {
+    if (!invalid) return onclick?.(event);
+    event.preventDefault();
+    const button = event.currentTarget as HTMLButtonElement;
+    const root = button.closest<HTMLElement>("[data-form], form, dialog, fieldset") ?? button.closest("section") ?? button.parentElement!;
+    explain(root, invalid);
+  }
   const rowTitle = getContext<(() => string) | undefined>("rowTitle");
   const subject = $derived(target ?? rowTitle?.());
 </script>
 
-<button class="button {variant} {size}" {type} {disabled} {onclick} data-autofocus={autofocus || undefined}>
+<button class="button {variant} {size}" {type} disabled={disabled || (variant === "destructive" && !!invalid)} data-need={need || undefined} onclick={activate} data-autofocus={autofocus || undefined}>
   {#if icon}<Icon name={icon} size={size === "lg" ? 16 : 14} />{/if}
   {#if children}<span>{@render children()}</span>{/if}
   {#if subject}<span class="subject"> {subject}</span>{/if}

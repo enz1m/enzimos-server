@@ -5,14 +5,15 @@
     placeholder,
     rows = 3,
     hint,
+    need,
     invalid = false,
-  }: { value?: string; label: string; placeholder?: string; rows?: number; hint?: string; invalid?: boolean } = $props();
+  }: { value?: string; label: string; placeholder?: string; rows?: number; hint?: string; need?: string | boolean; invalid?: boolean } = $props();
   const id = $props.id();
 </script>
 
 <div class="field">
   <label for={id}>{label}</label>
-  <textarea {id} {rows} {placeholder} spellcheck="false" class:invalid bind:value aria-invalid={invalid} aria-describedby={hint ? `${id}-note` : undefined}></textarea>
+  <textarea data-need={need === true ? "" : need || undefined} {id} {rows} {placeholder} spellcheck="false" class:invalid bind:value aria-invalid={invalid} aria-describedby={hint ? `${id}-note` : undefined}></textarea>
   {#if hint}<span class="hint" id="{id}-note">{hint}</span>{/if}
 </div>
 

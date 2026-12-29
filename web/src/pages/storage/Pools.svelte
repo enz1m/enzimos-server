@@ -2259,7 +2259,7 @@
   </div>
   {#snippet actions()}
     <Button onclick={() => (recoveryModalOpen = false)}>{t("cancel")}</Button>
-    <Button variant="primary" disabled={confirmingKey || !confirmLastTwo.trim()} onclick={confirmKey}>{t("pool-recovery-confirm-btn")}</Button>
+    <Button variant="primary" disabled={confirmingKey} invalid={!confirmLastTwo.trim()} onclick={confirmKey}>{t("pool-recovery-confirm-btn")}</Button>
   {/snippet}
 </Dialog>
 

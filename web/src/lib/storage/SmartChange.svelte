@@ -1177,7 +1177,7 @@
       >
         {button}
       </Button>
-    {:else}<Button variant="primary" disabled={!request || busy} onclick={plan}>
+    {:else}<Button variant="primary" disabled={busy || (!request && (asksPassword || !!discard || resumingErase || required !== undefined))} invalid={!request} onclick={plan}>
         {busy ? "Checking…" : capacity ? "Preview capacity" : "Review change"}
       </Button>{/if}
   {/snippet}

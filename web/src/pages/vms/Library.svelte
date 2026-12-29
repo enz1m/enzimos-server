@@ -161,10 +161,10 @@
       <Button variant="ghost" icon="plus" onclick={() => input?.click()}>{t("vm-lib-upload")}</Button>
     </div>
     {#if seedOpen}
-      <div class="vm-form pad">
+      <div class="vm-form pad" data-form>
         <TextField label="Linux username" bind:value={user} hint="Creates an account with passwordless sudo on a cloud-ready guest." />
         <TextField label="SSH public key" placeholder="ssh-ed25519 …" bind:value={key} />
-        <Button disabled={making || !user || !key} onclick={seed}>Create NoCloud ISO</Button>
+        <Button disabled={making} invalid={!user.trim() || !key.trim()} onclick={seed}>Create NoCloud ISO</Button>
       </div>
     {/if}
   </Section>
@@ -197,15 +197,15 @@
 
 <Dialog submitOnEnter bind:open={downloadOpen} icon="download" title={t("vm-lib-download-title")}>
   <div class="vm-form">
-    <TextField type="url" label={t("vm-lib-url")} bind:value={url} placeholder="https://…"
+    <TextField type="url" label={t("vm-lib-url")} need={!validAddress} bind:value={url} placeholder="https://…"
       error={url.trim() && !validAddress ? t("vm-lib-url-invalid") : undefined} />
-    <TextField label={t("vm-lib-file-name")} bind:value={fileName} hint={t("vm-lib-file-name-hint")} />
-    <TextField label={t("vm-lib-sha")} bind:value={sha} hint={t("vm-lib-sha-hint")} />
+    <TextField label={t("vm-lib-file-name")} need={!ISO.test(fileName.trim())} bind:value={fileName} hint={t("vm-lib-file-name-hint")} />
+    <TextField label={t("vm-lib-sha")} need={!!sha.trim() && !/^[0-9a-fA-F]{64}$/.test(sha.trim())} bind:value={sha} hint={t("vm-lib-sha-hint")} />
     {#if downloadError}<p class="vm-error" role="alert">{downloadError}</p>{/if}
   </div>
   {#snippet actions()}
     <Button onclick={() => (downloadOpen = false)}>{t("cancel")}</Button>
-    <Button variant="primary" disabled={!validDownload} onclick={download}>{t("vm-lib-download")}</Button>
+    <Button variant="primary" invalid={!validDownload} onclick={download}>{t("vm-lib-download")}</Button>
   {/snippet}
 </Dialog>
 

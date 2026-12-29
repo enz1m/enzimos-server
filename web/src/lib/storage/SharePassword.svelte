@@ -118,12 +118,12 @@
 
 <Dialog bind:open={choosing} icon="lock" title={t("share-password-choose-title")}>
   <div class="form">
-    <TextField label={t("share-password")} type="password" autocomplete="new-password" bind:value={chosen} hint={t("user-password-hint")} />
+    <TextField label={t("share-password")} type="password" autocomplete="new-password" need={chosen.length < 12 && t("user-password-hint")} bind:value={chosen} hint={t("user-password-hint")} />
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   </div>
   {#snippet actions()}
     <Button onclick={() => (choosing = false)}>{t("cancel")}</Button>
-    <Button variant="primary" disabled={chosen.length < 12 || busy} onclick={choose}>{t("share-password-save")}</Button>
+    <Button variant="primary" disabled={busy} invalid={chosen.length < 12} onclick={choose}>{t("share-password-save")}</Button>
   {/snippet}
 </Dialog>
 

@@ -109,15 +109,15 @@
 ]}>
   <div class="fields">
     <SelectField label={t("mount-kind")} bind:value={kind} options={sources} />
-    <TextField label={t("mount-name")} bind:value={name} />
+    <TextField label={t("mount-name")} need={!name.trim()} bind:value={name} />
     {#if kind === "local"}
-      <div class="full"><SelectField label={t("mount-disk")} bind:value={device} options={available} /></div>
+      <div class="full"><SelectField label={t("mount-disk")} need={!available.some(d => d.value === device)} bind:value={device} options={available} /></div>
     {:else}
-      <TextField label={t("mount-server")} bind:value={server} />
-      <TextField label={t(kind === "smb" ? "mount-share" : "mount-export")} bind:value={share} />
+      <TextField label={t("mount-server")} need={!server.trim()} bind:value={server} />
+      <TextField label={t(kind === "smb" ? "mount-share" : "mount-export")} need={!share.trim()} bind:value={share} />
       {#if kind === "smb"}
-        <TextField label={t("mount-user")} bind:value={username} autocomplete="off" />
-        <TextField label={t("mount-password")} type="password" bind:value={password} autocomplete="new-password" />
+        <TextField label={t("mount-user")} need={!username.trim()} bind:value={username} autocomplete="off" />
+        <TextField label={t("mount-password")} type="password" need={!password} bind:value={password} autocomplete="new-password" />
       {/if}
     {/if}
     <p class="full">{t(kind === "local" ? "mount-local-help" : "mount-remote-help")}</p>
@@ -130,7 +130,7 @@
   </div>
   {#snippet actions()}
     <Button disabled={busy} onclick={() => opened = false}>{t("cancel")}</Button>
-    <Button variant={write ? "destructive" : "primary"} disabled={busy || !name || (kind === "local" ? !available.some(d => d.value === device) : !server || !share || (kind === "smb" && (!username || !password)))} onclick={() => change()}>{t(busy ? "mount-working" : write ? "mount-rw" : "mount-ro")}</Button>
+    <Button variant={write ? "destructive" : "primary"} disabled={busy} invalid={!name.trim() || (kind === "local" ? !available.some(d => d.value === device) : !server.trim() || !share.trim() || (kind === "smb" && (!username.trim() || !password)))} onclick={() => change()}>{t(busy ? "mount-working" : write ? "mount-rw" : "mount-ro")}</Button>
   {/snippet}
 </Dialog>
 <style>

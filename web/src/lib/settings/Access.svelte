@@ -133,13 +133,13 @@
       <p>{t("access-keys-callback")}</p>
       <code>{form.origin}/api/v1/auth/oidc/callback</code>
       <div class="pair">
-        <TextField label={t("access-keys-issuer")} placeholder="https://id.example.com" bind:value={form.issuer} />
-        <TextField label={t("access-keys-origin")} bind:value={form.origin} />
-        <TextField label={t("access-keys-client-id")} bind:value={form.clientId} />
-        <TextField label={t("access-keys-client-secret")} type="password" autocomplete="new-password" bind:value={form.secret} />
+        <TextField label={t("access-keys-issuer")} placeholder="https://id.example.com" need={!form.issuer.trim()} bind:value={form.issuer} />
+        <TextField label={t("access-keys-origin")} need={!form.origin.trim()} bind:value={form.origin} />
+        <TextField label={t("access-keys-client-id")} need={!form.clientId.trim()} bind:value={form.clientId} />
+        <TextField label={t("access-keys-client-secret")} type="password" autocomplete="new-password" need={!form.secret.trim()} bind:value={form.secret} />
         <TextField label={t("access-keys-scopes")} bind:value={form.scopes} />
-        <TextField label={t("access-keys-claim")} bind:value={form.claim} />
-        <TextField label={t("access-keys-member-value")} placeholder="server-users" bind:value={form.memberValue} />
+        <TextField label={t("access-keys-claim")} need={!form.claim.trim()} bind:value={form.claim} />
+        <TextField label={t("access-keys-member-value")} placeholder="server-users" need={!form.memberValue && !form.adminValue} bind:value={form.memberValue} />
         <TextField label={t("access-keys-admin-value")} placeholder="server-admins" bind:value={form.adminValue} />
       </div>
       <p>{t("access-keys-claim-hint")}</p>
@@ -156,7 +156,7 @@
       <Button variant="primary" onclick={() => open = false}>{t("done")}</Button>
     {:else}
       <Button disabled={busy} onclick={() => open = false}>{t("cancel")}</Button>
-      <Button variant={mode === "revoke" || mode === "disable" ? "destructive" : "primary"} disabled={busy || (mode === "create" && !label.trim()) || (mode === "configure" && !valid)} onclick={save}>
+      <Button variant={mode === "revoke" || mode === "disable" ? "destructive" : "primary"} disabled={busy} invalid={(mode === "create" && !label.trim()) || (mode === "configure" && !valid)} onclick={save}>
         {mode === "create" ? t("access-keys-create") : mode === "revoke" ? t("access-keys-revoke-confirm") : mode === "disable" ? t("settings-disable") : t("access-keys-save")}
       </Button>
     {/if}

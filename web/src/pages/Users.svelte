@@ -558,7 +558,7 @@
       {#if mode.kind === "add"}
         <TextField
           label={t("user-name")}
-          bind:value={name}
+          need={!USER_NAME.test(name) && t("name-invalid")} bind:value={name}
           autocomplete="off"
           hint={t("name-hint")}
           error={name && !USER_NAME.test(name) ? t("name-invalid") : undefined}
@@ -579,7 +579,7 @@
         label={t("user-sign-in-password")}
         type="password"
         autocomplete="new-password"
-        bind:value={password}
+        need={password.length < 12 && t("user-password-hint")} bind:value={password}
         hint={t("user-password-hint")}
       />
       {#if mode.kind === "password"}
@@ -606,7 +606,7 @@
   </div>
   {#snippet actions()}
     <Button onclick={() => (open = false)}>{t("cancel")}</Button>
-    <Button variant={mode.kind === "remove" ? "destructive" : "primary"} disabled={!valid || busy} onclick={confirm}>
+    <Button variant={mode.kind === "remove" ? "destructive" : "primary"} disabled={busy} invalid={!valid} onclick={confirm}>
       {mode.kind === "add" ? t("users-add") : mode.kind === "password" ? t("user-password-save") : t("user-remove")}
     </Button>
   {/snippet}

@@ -151,26 +151,26 @@
           {/each}
         </div>
       {/if}
-      <TextField label={t("servers-link-address")} bind:value={address} hint={t("servers-link-address-hint")} />
-      <TextField label={t("servers-link-fingerprint-label")} hint={t("servers-link-fingerprint-hint")} error={fingerprintError} bind:value={caFingerprint} autocomplete="off" />
-      <TextField label={t("servers-link-account")} bind:value={name} autocomplete="off" hint={t("servers-link-account-hint")} />
-      <TextField label={t("login-password")} type="password" bind:value={password} autocomplete="off" />
-      {#if needsTotp}<TextField label={t("servers-link-totp-label")} bind:value={totp} autocomplete="one-time-code" />{/if}
+      <TextField label={t("servers-link-address")} need={!address.trim() && t("servers-link-address-hint")} bind:value={address} hint={t("servers-link-address-hint")} />
+      <TextField label={t("servers-link-fingerprint-label")} hint={t("servers-link-fingerprint-hint")} error={fingerprintError} need={!fingerprintValid && t("servers-link-fingerprint-hint")} bind:value={caFingerprint} autocomplete="off" />
+      <TextField label={t("servers-link-account")} need={!name.trim() && t("form-admin")} bind:value={name} autocomplete="off" hint={t("servers-link-account-hint")} />
+      <TextField label={t("login-password")} type="password" need={!password && t("form-admin-password")} bind:value={password} autocomplete="off" />
+      {#if needsTotp}<TextField label={t("servers-link-totp-label")} need={!totp.trim()} bind:value={totp} autocomplete="one-time-code" />{/if}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
     </div>
   {:else}
     <div class="form" bind:this={codeForm}>
       <p class="body">{t("servers-link-code-body", { server: started?.server ?? "" })}</p>
-      <TextField label={t("servers-link-code")} bind:value={code} autocomplete="one-time-code" placeholder="123 456" />
+      <TextField label={t("servers-link-code")} need={!canFinish && t("servers-link-code-body", { server: address })} bind:value={code} autocomplete="one-time-code" placeholder="123 456" />
       {#if error}<p class="error" role="alert">{error}</p>{/if}
     </div>
   {/if}
   {#snippet actions()}
     <Button disabled={busy} onclick={() => (open = false)}>{t("cancel")}</Button>
     {#if step === "sign-in"}
-      <Button variant="primary" disabled={busy || !canStart} onclick={signIn}>{t("servers-link-continue")}</Button>
+      <Button variant="primary" disabled={busy} invalid={!canStart} onclick={signIn}>{t("servers-link-continue")}</Button>
     {:else}
-      <Button variant="primary" disabled={busy || !canFinish} onclick={link}>{t("servers-link-confirm")}</Button>
+      <Button variant="primary" disabled={busy} invalid={!canFinish} onclick={link}>{t("servers-link-confirm")}</Button>
     {/if}
   {/snippet}
 </Dialog>

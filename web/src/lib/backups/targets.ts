@@ -15,3 +15,9 @@ export function targetOptions(
         : label,
   }));
 }
+
+export function retention(daily: string, weekly: string) {
+  const count = (value: string, max: number) => /^\d+$/.test(value) && Number(value) <= max;
+  const empty = !Number(daily) && !Number(weekly);
+  return { daily: empty || !count(daily, 365), weekly: empty || !count(weekly, 104) };
+}

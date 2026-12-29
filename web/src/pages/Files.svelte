@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { validate } from "../lib/ui/validation";
   // The file browser: the shares this person may open, their folders and
   // files, uploads, and getting files back from snapshots. The server checks
   // every step against the person's access to the share.
@@ -702,7 +703,7 @@
 <Dialog bind:open={changeOpen} icon={changeIcon[change || "rename"]} dismissible={!busy} title={change ? t(`files-${change}-title`, { count: selected.length, name: selected[0] ?? "" }) : ""}>
   <div class="form">
     {#if change === "mkdir" || change === "rename"}
-      <form onsubmit={(e) => { e.preventDefault(); if (!busy && nameOk) void confirm(); }}>
+      <form use:validate={() => !nameOk} onsubmit={(e) => { e.preventDefault(); if (!busy && nameOk) void confirm(); }}>
         <TextField autofocus label={t("files-name")} bind:value={newName} autocomplete="off" error={badName ? t("files-name-bad") : undefined} />
       </form>
     {:else if change === "delete"}
@@ -743,7 +744,7 @@
     <Button disabled={busy && !activeRestore} autofocus onclick={cancel}>{t("cancel")}</Button>
     <Button
       variant={change === "delete" ? "destructive" : "primary"}
-      disabled={busy || ((change === "mkdir" || change === "rename") && !nameOk) || ((change === "move" || change === "copy") && moveBlocked)}
+      disabled={busy} invalid={((change === "mkdir" || change === "rename") && !nameOk) || ((change === "move" || change === "copy") && moveBlocked)}
       onclick={confirm}
     >
       {change ? t(`files-${change}-confirm`, { count: selected.length }) : ""}

@@ -61,7 +61,7 @@
   </div>
   {#snippet actions()}
     <Button disabled={busy} onclick={() => (open = false)}>{t("ui-cloud-cancel")}</Button>
-    <Button variant="primary" disabled={busy || (sources.every((s) => except.includes(s.id)) && except.includes("config"))} onclick={save}>{t("ui-cloud-save-plan")}</Button>
+    <Button variant="primary" disabled={busy} invalid={sources.every(s => except.includes(s.id)) && except.includes("config") && t("form-backup-what")} onclick={save}>{t("ui-cloud-save-plan")}</Button>
   {/snippet}
 </Dialog>
 

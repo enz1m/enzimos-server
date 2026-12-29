@@ -55,26 +55,26 @@
   <TextField
     label={signsIn(value.kind) ? t("ui-cloud-remote-folder") : t("backup-setup-address")}
     placeholder={value.kind === "s3" ? "https://s3.example.com/bucket/server" : value.kind === "sftp" ? "sftp://host:22/folder" : ""}
-    bind:value={value.endpoint}
+    need={!value.endpoint.trim()} bind:value={value.endpoint}
   />
   {#if value.kind === "s3"}
     <TextField label={t("ui-cloud-region")} bind:value={value.region} />
-    <TextField label={t("ui-cloud-access-key")} autocomplete="off" bind:value={value.access} />
-    <TextField label={t("ui-cloud-secret-key")} type="password" autocomplete="off" bind:value={value.secret} />
+    <TextField label={t("ui-cloud-access-key")} autocomplete="off" need={!value.access.trim()} bind:value={value.access} />
+    <TextField label={t("ui-cloud-secret-key")} type="password" autocomplete="off" need={!value.secret} bind:value={value.secret} />
   {:else if value.kind === "sftp"}
-    <TextField label={t("ui-cloud-ssh-user")} autocomplete="off" bind:value={value.access} />
-    <TextField label={t("ui-cloud-host-key")} placeholder="ssh-ed25519 …" bind:value={value.hostKey} />
-    <TextArea label={t("ui-cloud-private-key")} bind:value={value.secret} />
+    <TextField label={t("ui-cloud-ssh-user")} autocomplete="off" need={!value.access.trim()} bind:value={value.access} />
+    <TextField label={t("ui-cloud-host-key")} placeholder="ssh-ed25519 …" need={!value.hostKey.trim()} bind:value={value.hostKey} />
+    <TextArea label={t("ui-cloud-private-key")} need={!value.secret} bind:value={value.secret} />
   {:else}
-    <TextField label={t("ui-cloud-oauth-client-id")} autocomplete="off" bind:value={value.access} />
+    <TextField label={t("ui-cloud-oauth-client-id")} autocomplete="off" need={!value.access.trim()} bind:value={value.access} />
     <TextField label={t("ui-cloud-oauth-client-secret")} type="password" autocomplete="off" bind:value={value.hostKey} />
     {#if signIn}
       <p>{t("ui-cloud-oauth-open")} <a href={signIn.authUrl} target="_blank" rel="noreferrer">{signIn.authUrl}</a></p>
       {#if signIn.userCode}<p><strong>{t("ui-cloud-oauth-user-code")}: {signIn.userCode}</strong></p>{/if}
-      {#if signIn.flow === "code"}<TextField label={t("ui-cloud-oauth-code-input")} autocomplete="off" bind:value={code} />{/if}
-      <div><Button disabled={busy || (signIn.flow === "code" && !code.trim())} onclick={complete}>{t("ui-cloud-oauth-complete")}</Button></div>
+      {#if signIn.flow === "code"}<TextField label={t("ui-cloud-oauth-code-input")} autocomplete="off" need={!code.trim()} bind:value={code} />{/if}
+      <div><Button disabled={busy} invalid={signIn.flow === "code" && !code.trim()} need={t("form-authorize")} onclick={complete}>{t("ui-cloud-oauth-complete")}</Button></div>
     {:else}
-      <div><Button disabled={busy || !value.access.trim()} onclick={start}>{value.oauthTokenId ? t("ui-cloud-oauth-reauthorize") : t("ui-cloud-oauth-authorize")}</Button></div>
+      <div><Button disabled={busy} invalid={!value.access.trim()} need={value.access.trim() && !value.oauthTokenId ? t("form-authorize") : undefined} onclick={start}>{value.oauthTokenId ? t("ui-cloud-oauth-reauthorize") : t("ui-cloud-oauth-authorize")}</Button></div>
     {/if}
     {#if note || value.oauthTokenId}<p role="status">{note || t("ui-cloud-oauth-authorized")}</p>{/if}
   {/if}

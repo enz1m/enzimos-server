@@ -1427,7 +1427,7 @@
                     </div>
 
                     <div>
-                      <Button variant="primary" disabled={!configureValidation.valid} onclick={() => (configureConfirmOpen = true)}>
+                      <Button variant="primary" invalid={!configureValidation.valid} onclick={() => (configureConfirmOpen = true)}>
                         {t("apps-settings-confirm")}
                       </Button>
                     </div>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { validate } from "../ui/validation";
   // Backups in three steps: where they go, what is saved, and the key.
   import { untrack } from "svelte";
   import { api, keepAsking } from "../api/client";
@@ -193,7 +194,7 @@
       <TextField label={t("backup-setup-key")} autocomplete="off" bind:value={oldKey} />
     {:else if !key}
       <p>{t("backup-setup-key-help")}</p>
-      <form onsubmit={(e) => { e.preventDefault(); if (password && !busy) void showKey(); }}>
+      <form use:validate={() => !password} onsubmit={(e) => { e.preventDefault(); if (password && !busy) void showKey(); }}>
         <TextField label={t("ui-cloud-current-password")} type="password" autocomplete="current-password" hint={t("backup-setup-password-help")} bind:value={password} />
       </form>
     {:else}
@@ -211,11 +212,11 @@
   {#snippet actions()}
     {#if step}<Button disabled={busy} onclick={back}>{t("ui-cloud-back")}</Button>{:else}<Button onclick={() => (open = false)}>{t("ui-cloud-cancel")}</Button>{/if}
     {#if step < 2}
-      <Button variant="primary" disabled={!ready} onclick={() => { error = ""; step += 1; }}>{t("backup-setup-next")}</Button>
+      <Button variant="primary" invalid={!ready && (step ? t("form-backup-what") : chosen === "internet" ? true : t("form-backup-where"))} onclick={() => { error = ""; step += 1; }}>{t("backup-setup-next")}</Button>
     {:else if occupied}
-      <Button variant="primary" disabled={busy || !oldKey.trim()} onclick={finish}>{t("backup-setup-open")}</Button>
+      <Button variant="primary" disabled={busy} invalid={!oldKey.trim()} onclick={finish}>{t("backup-setup-open")}</Button>
     {:else if !key}
-      <Button variant="primary" disabled={busy || !password} onclick={showKey}>{t("backup-setup-next")}</Button>
+      <Button variant="primary" disabled={busy} invalid={!password} onclick={showKey}>{t("backup-setup-next")}</Button>
     {:else}
       <Button variant="primary" disabled={busy} onclick={finish}>{t("backup-setup-start")}</Button>
     {/if}

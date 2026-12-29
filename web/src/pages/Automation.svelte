@@ -207,14 +207,14 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
       <Button variant="ghost" icon="plus" disabled={!library.enabled} onclick={() => guardedSwitch(() => {select();draft.name="Nightly rsync preview";draft.mode="root";draft.source=preview;draft.cron="0 2 * * *";})}>{t("ui-automation-rsync-preview")}</Button>
     </div>
     <div class="fields">
-      <TextField label={t("ui-automation-name")} maxlength={100} bind:value={draft.name} />
+      <TextField label={t("ui-automation-name")} maxlength={100} need={!draft.name.trim() && t("form-script")} bind:value={draft.name} />
       <SelectField label={t("ui-automation-mode")} bind:value={() => draft.mode, (v) => (draft.mode = v as Mode)} options={modes} />
     </div>
     {#if draft.source === report}<small>{t("ui-automation-example-output-media-87-no-output")}</small>{/if}
     {#if draft.source === preview}<strong>{t("ui-automation-preview-only-no-files-copied-set")}</strong>{/if}
-    <TextArea label={t("ui-automation-bash-source")} rows={9} bind:value={draft.source} />
+    <TextArea label={t("ui-automation-bash-source")} rows={9} need={!draft.source.trim()} bind:value={draft.source} />
     <div class="fields">
-      <TextField label={t("ui-automation-cron-schedule-optional")} placeholder="0 2 * * *" bind:value={draft.cron} error={cronError || undefined} />
+      <TextField label={t("ui-automation-cron-schedule-optional")} placeholder="0 2 * * *" need={!!cronError} bind:value={draft.cron} error={cronError || undefined} />
       <SelectField label={t("ui-automation-time-zone")} bind:value={draft.zone} options={timeZones.map((z) => ({ value: z, label: zoneLabel(z) }))} />
     </div>
     {#if saved?.armed && !changed && draft.cron}
@@ -225,7 +225,7 @@ rsync -a --dry-run --itemize-changes -- "$source/" "$destination/"`;
       <small>{t("ui-automation-minute-hour-day-of-month-month")}</small>
     </div>
     <div class="buttons">
-      <Button variant="primary" disabled={!changed || !draft.name.trim() || !draft.source.trim() || !!cronError} onclick={() => act("save")}>{t("ui-automation-save")}</Button>
+      <Button variant="primary" disabled={!changed && !!draft.name.trim() && !!draft.source.trim()} invalid={!draft.name.trim() || !draft.source.trim() || !!cronError} onclick={() => act("save")}>{t("ui-automation-save")}</Button>
       <Button disabled={changed || (root && !library.enabled)} onclick={() => review("run")}>{t("ui-automation-run-once-2")}</Button>
       {#if saved?.armed}<Button onclick={() => act("disarm")}>{t("ui-automation-disarm")}</Button>{:else}<Button disabled={changed || !draft.cron || (root && !library.enabled)} onclick={() => review("arm")}>{t("ui-automation-arm-schedule-2")}</Button>{/if}
       {#if saved}<Button variant="ghost" onclick={() => review("delete")}>{t("ui-automation-delete")}</Button>{/if}

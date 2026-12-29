@@ -36,7 +36,7 @@
   const invalidStatic = $derived((ip.v4 === "manual" && !ip.address.trim()) || noPrimaryGw);
 </script>
 
-<section class:rail-card={!embedded} class:embedded aria-label={t("net-card-safe-edit")}>
+<section data-form class:rail-card={!embedded} class:embedded aria-label={t("net-card-safe-edit")}>
   {#if !embedded}
     <div class="card-head">
       <h3 class="card-title"><Icon name="sliders-horizontal" size={15} /> {t("net-card-safe-edit")}</h3>
@@ -99,13 +99,13 @@
     {#if ip.v4 === "manual"}
       <TextField
         label={t("net-ipv4")}
-        bind:value={ip.address}
+        need={ip.v4 === "manual" && !ip.address.trim()} bind:value={ip.address}
         placeholder="192.168.1.20/24"
         autocomplete="off"
       />
       <TextField
         label={t("net-gateway")}
-        bind:value={ip.gateway}
+        need={noPrimaryGw && t("net-primary-gateway-required")} bind:value={ip.gateway}
         placeholder="192.168.1.1"
         autocomplete="off"
       />
@@ -146,7 +146,7 @@
           <TextField label={t("net-ipv6-gateway")} bind:value={ip.gateway6} placeholder="fd00::1" autocomplete="off" />
         {/if}
         {#if canMtu}
-          <TextField label={t("net-mtu")} type="number" bind:value={mtu} min={1280} max={maxMtu} placeholder="1500" hint={mtuHint} error={invalidMtu ? mtuHint : undefined} />
+          <TextField label={t("net-mtu")} type="number" need={invalidMtu} bind:value={mtu} min={1280} max={maxMtu} placeholder="1500" hint={mtuHint} error={invalidMtu ? mtuHint : undefined} />
         {/if}
       </div>
     </details>
@@ -160,7 +160,7 @@
       <Button
         variant="primary"
         size="lg"
-        disabled={pending || invalidStatic || invalidMtu}
+        disabled={pending} invalid={invalidStatic || invalidMtu}
         onclick={onapply}
       >
         {t("net-test-save-changes")}

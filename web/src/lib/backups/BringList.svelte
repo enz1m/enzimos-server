@@ -180,7 +180,7 @@
   </div>
   {#snippet actions()}
     <Button onclick={() => (moveOpen = false)}>{t("ui-cloud-cancel")}</Button>
-    <Button variant="primary" disabled={busy || !target} onclick={async () => { if (moved && (await send("bring-again", { item: moved.id, place: [target, ...moved.place.split("/").slice(1)].join("/") }))) moveOpen = false; }}>{t("bring-back")}</Button>
+    <Button variant="primary" disabled={busy} invalid={!target} onclick={async () => { if (moved && (await send("bring-again", { item: moved.id, place: [target, ...moved.place.split("/").slice(1)].join("/") }))) moveOpen = false; }}>{t("bring-back")}</Button>
   {/snippet}
 </Dialog>
 

@@ -308,7 +308,7 @@
         <SelectField label={t("vm-template")} bind:value={fromTemplate} options={templates.map((v) => ({ value: v.name, label: v.name }))} />
       {/if}
       <div class="vm-grid">
-        <TextField autofocus label={t("vm-name")} bind:value={name} hint={!name ? t("vm-name-hint") : undefined} autocomplete="off" error={nameError || undefined} />
+        <TextField autofocus label={t("vm-name")} need={!!nameIssue} bind:value={name} hint={!name ? t("vm-name-hint") : undefined} autocomplete="off" error={nameError || undefined} />
         {#if !fromTemplate}
           <SelectField
             label={t("vm-create-step-os")}
@@ -322,7 +322,7 @@
           {#if mode === "iso"}
             <SelectField label={t("vm-create-iso")} bind:value={() => iso, (next) => { iso = next; matchSystem(); }} disabled={!library?.dataset} options={optional(t("vm-create-no-iso"), installers.map((n) => ({ value: n, label: pendingIsos.includes(n) ? t("vm-iso-downloading-name", { name: n }) : n })))} />
           {:else}
-            <SelectField label={t("vm-create-disk-image")} bind:value={() => diskImage, (next) => { diskImage = next; matchSystem(); }} disabled={!library?.dataset || !diskImages.length} options={diskImages.length ? diskImages.map((n) => ({ value: n, label: n })) : [{ value: "", label: t("vm-create-no-disks") }]} />
+            <SelectField label={t("vm-create-disk-image")} need={needsDisk && !diskImage} bind:value={() => diskImage, (next) => { diskImage = next; matchSystem(); }} disabled={!library?.dataset || !diskImages.length} options={diskImages.length ? diskImages.map((n) => ({ value: n, label: n })) : [{ value: "", label: t("vm-create-no-disks") }]} />
           {/if}
           <Button variant="ghost" onclick={openLibrary}>{t("vms-library")}</Button>
         </div>
@@ -336,9 +336,9 @@
         {/if}
         {#if mode === "cloud"}{@render signIn()}{/if}
         <div class="sizes">
-          <TextField type="number" label={t("vm-cpu-count")} bind:value={vcpus} />
-          <TextField type="number" label={t("vm-memory-max")} bind:value={memory} />
-          <TextField type="number" label={t("vm-create-disk-size")} bind:value={size} />
+          <TextField type="number" label={t("vm-cpu-count")} need={!(vcpuNum >= 1)} bind:value={vcpus} />
+          <TextField type="number" label={t("vm-memory-max")} need={!(memNum > 0)} bind:value={memory} />
+          <TextField type="number" label={t("vm-create-disk-size")} need={!(sizeNum >= 1)} bind:value={size} />
         </div>
         <p class="vm-hint">{t("vm-create-host-headroom", { threads: onlineThreads, free: binaryBytes(host.memoryAvailableBytes) })}</p>
         <SelectField label={t("vm-pool")} bind:value={pool} disabled={!host.pools.length} options={homeOptions(homes, host.pools)} />
@@ -375,7 +375,7 @@
 
 {#snippet signIn()}
   <div class="vm-grid">
-    <TextField label={t("login-name")} bind:value={cloudUser} placeholder="ubuntu" autocomplete="off" />
+    <TextField label={t("login-name")} need={!!cloudKey.trim() && !cloudUser.trim()} bind:value={cloudUser} placeholder="ubuntu" autocomplete="off" />
     <TextField label={t("vm-create-ssh-key")} bind:value={cloudKey} placeholder="ssh-ed25519 AAAA…" autocomplete="off" />
   </div>
   <p class="vm-hint">{t("vm-create-cloud-init-hint")}</p>

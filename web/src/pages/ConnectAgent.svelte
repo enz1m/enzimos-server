@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { validate } from "../lib/ui/validation";
   // The page an agent opens in the browser to ask for access to the server.
   import { onMount } from "svelte";
   import { agentsApi } from "../lib/api/client";
@@ -79,7 +80,7 @@
         ...(allowed(access).length ? [{ label: t("connect-agent-can"), value: allowed(access).join(", ") }] : []),
       ]}
     >
-      <form onsubmit={(e) => { e.preventDefault(); void connect(); }}>
+      <form use:validate={() => !ready} onsubmit={(e) => { e.preventDefault(); void connect(); }}>
         <p>{t("connect-agent-check")}</p>
         <AgentAccessFields bind:access bind:days levels={asking.levels} sandboxes={asking.sandboxes}>
           <TextField label={t("server-password")} type="password" autocomplete="current-password" bind:value={password} {error} />
@@ -88,7 +89,7 @@
       </form>
       {#snippet actions()}
         <Button disabled={busy} onclick={() => leave(asking.decline)}>{t("cancel")}</Button>
-        <Button variant="primary" disabled={!ready} onclick={connect}>{t("connect-agent-connect")}</Button>
+        <Button variant="primary" disabled={busy} invalid={!ready} onclick={connect}>{t("connect-agent-connect")}</Button>
       {/snippet}
     </Dialog>
   </div>

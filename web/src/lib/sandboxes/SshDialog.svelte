@@ -74,7 +74,7 @@
       <Button variant="primary" onclick={() => (open = false)}>{t("done")}</Button>
     {:else}
       <Button disabled={busy} onclick={() => (open = false)}>{t("cancel")}</Button>
-      <Button variant="primary" disabled={busy || !key.trim()} onclick={add}>{t("sandbox-ssh-add")}</Button>
+      <Button variant="primary" disabled={busy} invalid={!key.trim()} onclick={add}>{t("sandbox-ssh-add")}</Button>
     {/if}
   {/snippet}
 </Dialog>

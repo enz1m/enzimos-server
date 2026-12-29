@@ -13,7 +13,7 @@
   import AppKey from "./AppKey.svelte";
   import SourceList from "./SourceList.svelte";
   import { backupHomes } from "../storage/homes";
-  import { targetOptions } from "./targets";
+  import { retention, targetOptions } from "./targets";
   import Replication from "../../pages/Replication.svelte";
   import { Button, Dialog, Row, Switch, SelectField, TextField, showToast } from "../ui";
   import {
@@ -163,6 +163,7 @@
   let appHour = $state("3");
   let appDaily = $state("7");
   let appWeekly = $state("4");
+  const counts = $derived(retention(appDaily, appWeekly));
   const appHours = Array.from({ length: 24 }, (_, h) => ({
     value: String(h),
     label: `${String(h).padStart(2, "0")}:00`,
@@ -313,7 +314,7 @@
       {#if cloudStatus.plan.policy.all}<p class="muted">{t("backup-setup-kept")}</p>{/if}
 
       <div class="row-actions">
-        <Button disabled={busy || !cSelected.length} onclick={() => cloudSend("backup")}>{t("ui-cloud-backup-now")}</Button>
+        <Button disabled={busy} invalid={!cSelected.length && t("form-backup-what")} onclick={() => cloudSend("backup")}>{t("ui-cloud-backup-now")}</Button>
         <Button disabled={busy} onclick={() => cloudSend("check")}>{t("backups-verify")}</Button>
         <Button variant="ghost" disabled={busy} onclick={() => { cDisconnecting = !cDisconnecting; cCurrentPassword = ""; }}>
           {t(cDisconnecting ? "cancel" : "mount-disconnect")}
@@ -341,7 +342,7 @@
 
   {#snippet actions()}
     <Button onclick={() => (active = null)}>{t("close")}</Button>
-      <Button variant="primary" disabled={busy || !cSelected.length || !cKeepValid || !cLimitValid} onclick={() => cloudSend("policy", { policy: buildCloudPolicy() })}>
+      <Button variant="primary" disabled={busy} invalid={!cSelected.length ? t("form-backup-what") : !cKeepValid || !cLimitValid} onclick={() => cloudSend("policy", { policy: buildCloudPolicy() })}>
         {t("ui-cloud-save-plan")}
       </Button>
   {/snippet}
@@ -363,18 +364,18 @@
           <TextField
             type="number"
             label={t(`backups-keep-${kind}`)}
-            bind:value={keep[kind]}
+            need={!snapTotalOk || !Number.isInteger(snapCounts[kind]) || snapCounts[kind] < 0 || snapCounts[kind] > 1000} bind:value={keep[kind]}
           />
         {/each}
       </div>
       {#if !hasSchedule(snapPolicy)}<p class="muted">{t("snapshots-suggested")}</p>{/if}
       {#if !snapTotalOk}<p class="muted">{t("snapshots-smart-most")}</p>{/if}
       <div class="row-actions">
-        <Button variant="primary" disabled={!snapCountsOk} onclick={() => (policyReviewOpen = true)}>
+        <Button variant="primary" invalid={!snapCountsOk} onclick={() => (policyReviewOpen = true)}>
           {t("app-backup-save")}
         </Button>
         {#if datasets.length > 1 && !snapSmart}
-          <Button disabled={!snapCountsOk || KINDS.every((k) => !snapCounts[k])} onclick={() => (policyAllOpen = true)}>
+          <Button invalid={!snapCountsOk || KINDS.every((k) => !snapCounts[k])} onclick={() => (policyAllOpen = true)}>
             {t("backups-use-for-all")}
           </Button>
         {/if}
@@ -383,11 +384,11 @@
       {#if !snapSmart}
         <div class="divider"></div>
         <div class="section-label">{t("backups-snap-now")}</div>
-        <div class="inline-field">
-          <TextField label={t("backups-snap-name")} placeholder="before-upgrade" bind:value={takeSnapName} />
+        <div class="inline-field" data-form>
+          <TextField label={t("backups-snap-name")} placeholder="before-upgrade" need={!takeSnapName ? t("form-snapshot") : !SNAP_NAME.test(takeSnapName) || takeSnapName.startsWith("auto-") ? t("form-snapshot-format") : undefined} bind:value={takeSnapName} />
           <Button
             target={snapDataset}
-            disabled={!SNAP_NAME.test(takeSnapName) || takeSnapName.startsWith("auto-")}
+            invalid={!SNAP_NAME.test(takeSnapName) || takeSnapName.startsWith("auto-")}
             onclick={() => (takeReviewOpen = true)}
           >
             {t("vm-snap-take")}
@@ -572,8 +573,8 @@
       {#if scheduled}
         <div class="grid short">
           <SelectField label={t("backups-daily-time")} bind:value={appHour} options={appHours} />
-          <TextField label={t("backups-keep-daily")} type="number" bind:value={appDaily} />
-          <TextField label={t("backups-keep-weekly")} type="number" bind:value={appWeekly} />
+          <TextField label={t("backups-keep-daily")} type="number" need={counts.daily && t("form-copies")} bind:value={appDaily} />
+          <TextField label={t("backups-keep-weekly")} type="number" need={counts.weekly && t("form-copies")} bind:value={appWeekly} />
         </div>
       {/if}
       <div class="row-actions">
@@ -594,7 +595,7 @@
   {#snippet actions()}
     <Button onclick={() => (active = null)}>{t("close")}</Button>
     {#if allAppItems.length}
-      <Button variant="primary" disabled={busy || (scheduled ? !appTarget || !appInventory?.keySaved : !appInventory?.settings.schedules[appItem])} onclick={() => saveAppSchedule(scheduled)}>{t(!scheduled && appInventory?.settings.schedules[appItem] ? "app-backup-stop" : "app-backup-save")}</Button>
+      <Button variant="primary" invalid={scheduled && (counts.daily || counts.weekly)} disabled={busy || (scheduled ? !appTarget || !appInventory?.keySaved : !appInventory?.settings.schedules[appItem])} onclick={() => saveAppSchedule(scheduled)}>{t(!scheduled && appInventory?.settings.schedules[appItem] ? "app-backup-stop" : "app-backup-save")}</Button>
     {/if}
   {/snippet}
 </Dialog>

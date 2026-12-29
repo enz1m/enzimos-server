@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { validate } from "../lib/ui/validation";
   import { setupCode } from "../lib/account/setup";
   // Setting the server up from a settings backup instead of a new account:
   // read the file, show what it holds, then restore.
@@ -168,7 +169,7 @@
   </AuthCard>
 {:else}
   <AuthCard title={t("restore-title")} intro={t("restore-intro")}>
-    <form onsubmit={check}>
+    <form use:validate={() => !passphrase || !code.trim()} onsubmit={check}>
       <TextField label={t("setup-code")} bind:value={code} inputmode="numeric" placeholder="0000-0000-0000" autocomplete="one-time-code" error={errors.code} />
       <label class="file">
         <span class="label">{t("restore-file")}</span>
@@ -184,7 +185,7 @@
       {#if errors.form}<p class="error" role="alert">{errors.form}</p>{/if}
       <div class="actions">
         <Button onclick={oncancel}>{t("restore-new-instead")}</Button>
-        <Button type="submit" variant="primary" disabled={busy || !passphrase}>{busy ? t("restore-reading") : t("restore-read")}</Button>
+        <Button type="submit" variant="primary" disabled={busy} invalid={!passphrase || !code.trim()}>{busy ? t("restore-reading") : t("restore-read")}</Button>
       </div>
     </form>
   </AuthCard>

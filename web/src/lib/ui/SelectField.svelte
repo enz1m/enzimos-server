@@ -4,14 +4,14 @@
   import Icon from "./Icon.svelte";
 
   type Option = { value: string; label: string };
-  let { value = $bindable(), options, label, hint, disabled = false }: { value: string; options: Option[]; label: string; hint?: string; disabled?: boolean } = $props();
+  let { value = $bindable(), options, label, hint, need, disabled = false }: { value: string; options: Option[]; label: string; hint?: string; need?: boolean | string; disabled?: boolean } = $props();
   const id = $props.id();
 </script>
 
 <div class="field">
   <label for={id}>{label}</label>
   <span class="control">
-    <select {id} {disabled} bind:value aria-describedby={hint ? `${id}-note` : undefined}>
+    <select data-need={need === true ? "" : need || undefined} {id} {disabled} bind:value aria-describedby={hint ? `${id}-note` : undefined}>
       {#each options as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
     </select>
     <Icon name="chevron-down" size={14} />

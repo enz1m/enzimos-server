@@ -186,7 +186,7 @@
   </div>
   {#snippet actions()}
     <Button disabled={saving} onclick={() => (open = false)}>{t("cancel")}</Button>
-    <Button variant={remove ? "destructive" : "primary"} disabled={saving || (!remove && !reuse && !ready)} onclick={save}>
+    <Button variant={remove ? "destructive" : "primary"} disabled={saving} invalid={!remove && !reuse && !ready} onclick={save}>
       {remove ? t("ui-certificate-use-private-ca") : reuse ? t("ui-certificate-save-dns-options") : t("ui-certificate-request-certificate")}
     </Button>
   {/snippet}

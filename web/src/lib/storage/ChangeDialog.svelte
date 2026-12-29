@@ -6,6 +6,7 @@
   import type { Operation } from "../api/generated/Operation";
   import { describe, describeOperationError, sentence } from "../errors";
   import { t } from "../i18n";
+  import { explain } from "../ui/validation";
   import { Button, Dialog, showToast, TextField } from "../ui";
   import PlanReview from "./PlanReview.svelte";
 
@@ -117,7 +118,10 @@
     recorded=guard;
     invalidated=false;
     let req = request();
-    if (!req) return;
+    if (!req) {
+      if (form && content) explain(content);
+      return;
+    }
     error = "";
     nothing = false;
     outcome = "";
@@ -248,7 +252,7 @@
       {#if outcome}
         <Button variant="primary" onclick={plan}>{t("change-review-again")}</Button>
       {:else}
-        <Button variant={destructive ? "destructive" : "primary"} disabled={(!!op.plan.vmPoolWarning&&!riskAccepted)||invalidated||recorded!==guard||(op.needsPassword&&!password)} onclick={() => run(op)}>{confirmFor?.(op) ?? confirm}</Button>
+        <Button variant={destructive ? "destructive" : "primary"} disabled={(!!op.plan.vmPoolWarning&&!riskAccepted)||invalidated||recorded!==guard} invalid={!!op.needsPassword && !password} onclick={() => run(op)}>{confirmFor?.(op) ?? confirm}</Button>
       {/if}
     {:else if busy}
       <Button disabled>{t("cancel")}</Button>
@@ -257,7 +261,7 @@
       </Button>
     {:else if form}
       <Button onclick={() => (open = false)}>{t("cancel")}</Button>
-      <Button variant="primary" disabled={!request()} onclick={plan}>{t("change-review")}</Button>
+      <Button variant="primary" disabled={destructive && !request()} onclick={plan}>{t("change-review")}</Button>
     {:else}
       <Button onclick={() => (open = false)}>{t("close")}</Button>
     {/if}

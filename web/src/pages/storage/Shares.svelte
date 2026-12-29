@@ -534,7 +534,7 @@
         </Section>
       </section>
     {:else if selected}
-      <section class="inspector" inert={!permissionsReady} aria-label={t("share-edit", { name: selected.name })}>
+      <section data-form class="inspector" inert={!permissionsReady} aria-label={t("share-edit", { name: selected.name })}>
         <button type="button" class="mobile-back" onclick={() => (mobileInspector = false)}>
           <Icon name="chevron-left" size={16} />
           <span>{t("shares-title")}</span>
@@ -696,7 +696,7 @@
           </span>
           <div class="sticky-actions">
             <Button disabled={!dirty} onclick={() => syncDraft(selected)}>{t("ui-shares-reset")}</Button>
-            <Button variant="primary" disabled={!permissionsReady || !dirty || !draftRequest} onclick={() => (saveOpen = true)}>
+            <Button variant="primary" disabled={!permissionsReady || !dirty} invalid={!draftRequest} onclick={() => (saveOpen = true)}>
               {t("share-save")}
             </Button>
           </div>
