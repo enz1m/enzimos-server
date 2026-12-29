@@ -1,0 +1,168 @@
+//! The Assistant in the dashboard: its chats and the changes it asks for.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+macro_rules! api_type {
+    ($item:item) => {
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+        #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+        #[serde(rename_all = "camelCase")]
+        $item
+    };
+}
+
+api_type! {
+/// Why nobody can answer now.
+pub enum AssistantProblem {
+    NoModel,
+    Off,
+    Unavailable,
+}
+}
+
+api_type! {
+pub struct AssistantModel {
+    pub id: String,
+    pub title: String,
+}
+}
+
+api_type! {
+pub struct AssistantChatEntry {
+    pub id: String,
+    pub title: String,
+    #[ts(type = "number")]
+    pub updated: i64,
+}
+}
+
+api_type! {
+/// `GET /api/v1/assistant`.
+pub struct AssistantOverview {
+    pub problem: Option<AssistantProblem>,
+    pub models: Vec<AssistantModel>,
+    /// The model that answers when none is chosen.
+    pub default_model: Option<String>,
+    /// The administrator's own chats, newest first.
+    pub chats: Vec<AssistantChatEntry>,
+}
+}
+
+api_type! {
+#[derive(Copy)]
+pub enum AssistantCardState {
+    /// Nothing happens until the administrator allows it.
+    Waiting,
+    Running,
+    Done,
+    /// It was started and goes on in the background.
+    Started,
+    Failed,
+    /// The server refused it when it was allowed.
+    Refused,
+    Declined,
+    Expired,
+    /// The server doesn't know whether it worked.
+    Unknown,
+}
+}
+
+api_type! {
+pub struct AssistantFact {
+    pub key: String,
+    pub value: String,
+}
+}
+
+api_type! {
+/// A change the Assistant asks for. Everything here comes from the server's own plan,
+/// nothing from the model's words.
+pub struct AssistantCard {
+    pub state: AssistantCardState,
+    /// What would happen, such as `app-stop`.
+    pub action: String,
+    /// What it happens to.
+    pub name: String,
+    pub facts: Vec<AssistantFact>,
+    pub needs_password: bool,
+    /// The plan has to be shown before it can be allowed.
+    pub review: bool,
+    /// The planned operation, if it is one.
+    pub operation: Option<String>,
+    #[ts(type = "number")]
+    pub expires: i64,
+    /// The error of a change that failed or was refused.
+    pub error: Option<String>,
+}
+}
+
+/// One entry of a chat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../web/src/lib/api/generated/")]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AssistantEntry {
+    User {
+        text: String,
+    },
+    Answer {
+        text: String,
+    },
+    /// The Assistant looked at something with this tool.
+    Look {
+        tool: String,
+        about: Option<String>,
+    },
+    Card {
+        card: AssistantCard,
+    },
+    /// An answer that didn't come, by its error code.
+    Problem {
+        code: String,
+    },
+}
+
+api_type! {
+pub struct AssistantItem {
+    #[ts(type = "number")]
+    pub id: i64,
+    #[ts(type = "number")]
+    pub at: i64,
+    pub entry: AssistantEntry,
+}
+}
+
+api_type! {
+/// `GET /api/v1/assistant/chats/{id}`.
+pub struct AssistantChat {
+    pub id: String,
+    pub title: String,
+    pub items: Vec<AssistantItem>,
+    /// An answer is being written.
+    pub running: bool,
+    /// What there is of it so far.
+    pub partial: String,
+}
+}
+
+api_type! {
+/// `POST /api/v1/assistant/messages`.
+pub struct AssistantMessage {
+    /// A new chat begins without it.
+    #[ts(optional)]
+    pub chat: Option<String>,
+    pub text: String,
+    #[ts(optional)]
+    pub model: Option<String>,
+    /// It may only look, not ask for changes.
+    pub look_only: bool,
+}
+}
+
+api_type! {
+/// `POST /api/v1/assistant/cards/{id}/allow`.
+pub struct AssistantAllow {
+    #[ts(optional)]
+    pub password: Option<String>,
+}
+}

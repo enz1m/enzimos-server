@@ -116,6 +116,7 @@ pub struct AppState {
     pub(crate) selection_tickets: Arc<Mutex<files::archive::SelectionTickets>>,
     pub(crate) access_limits: Arc<auth::keys::Limits>,
     pub(crate) agent_jobs: Arc<agents::Jobs>,
+    pub(crate) assistant: Arc<agents::Answers>,
     pub store: Store,
     pub hasher: Hasher,
     pub limiter: Arc<Limiter>,
@@ -182,6 +183,7 @@ impl AppState {
             limiter: Arc::default(),
             access_limits: Arc::default(),
             agent_jobs: Arc::default(),
+            assistant: Arc::default(),
             oidc_flows: Arc::default(),
             selection_tickets: Arc::default(),
             pending: Arc::default(),
@@ -229,6 +231,7 @@ impl AppState {
             limiter: Arc::default(),
             access_limits: Arc::default(),
             agent_jobs: Arc::default(),
+            assistant: Arc::default(),
             oidc_flows: Arc::default(),
             selection_tickets: Arc::default(),
             pending: Arc::default(),
@@ -386,7 +389,8 @@ pub async fn resume_agent_changes(state: AppState) {
         tokio::spawn(agents::follow_sandboxes(state.clone()));
         tokio::spawn(sandbox_pages::follow(state.clone()));
     }
-    agents::resume(state).await;
+    agents::resume(state.clone()).await;
+    agents::resume_cards(state).await;
 }
 
 /// Once the server has an administrator, finishes a restore that was cut

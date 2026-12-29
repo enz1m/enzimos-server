@@ -1,6 +1,7 @@
 //! AI agents: who is connected, for whom and with what access. People decide that here, signed in
 //! with the server password; agents themselves only reach [`oauth`] and [`mcp`].
 
+mod assistant;
 mod decide;
 mod look;
 mod mcp;
@@ -8,6 +9,7 @@ mod oauth;
 mod sandboxes;
 mod work;
 
+pub(crate) use assistant::{Answers, SCHEMA as ASSISTANT_SCHEMA, resume as resume_cards};
 pub(crate) use work::Jobs;
 
 use std::collections::HashMap;
@@ -94,6 +96,7 @@ pub(crate) use work::resume;
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .merge(assistant::routes())
         .route("/agents", get(overview))
         .route("/agents/enabled", put(switch))
         .route("/agents/ask", post(oauth::ask))

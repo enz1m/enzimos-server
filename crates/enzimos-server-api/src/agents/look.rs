@@ -40,7 +40,7 @@ fn fit(mut answer: Value) -> Value {
 }
 
 /// Refuses a name that doesn't exist and gives the closest that do.
-fn unknown(kind: &str, asked: &str, names: impl Iterator<Item = String>) -> Error {
+pub(super) fn unknown(kind: &str, asked: &str, names: impl Iterator<Item = String>) -> Error {
     let pairs = |text: &str| {
         let letters: Vec<char> = text.to_lowercase().chars().take(120).collect();
         letters
@@ -65,7 +65,7 @@ fn unknown(kind: &str, asked: &str, names: impl Iterator<Item = String>) -> Erro
     )
 }
 
-async fn query<T: serde::de::DeserializeOwned>(
+pub(super) async fn query<T: serde::de::DeserializeOwned>(
     state: &AppState,
     name: &str,
     params: Value,
@@ -74,7 +74,7 @@ async fn query<T: serde::de::DeserializeOwned>(
     serde_json::from_value(answer).map_err(Error::internal)
 }
 
-async fn installed(state: &AppState) -> Result<AppsOverview> {
+pub(super) async fn installed(state: &AppState) -> Result<AppsOverview> {
     query(state, "apps", json!({"refresh": false, "dashboard": true})).await
 }
 
@@ -230,7 +230,7 @@ pub(super) async fn vms(state: &AppState, one: Option<&str>) -> Result<Value> {
     })))
 }
 
-fn live_folders(inventory: &Value) -> impl Iterator<Item = &Value> {
+pub(super) fn live_folders(inventory: &Value) -> impl Iterator<Item = &Value> {
     let folders = inventory["folders"].as_array().into_iter().flatten();
     folders.filter(|folder| folder["retainedUntil"].is_null())
 }

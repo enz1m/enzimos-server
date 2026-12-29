@@ -11,9 +11,12 @@ use crate::random;
 use crate::storage::{Confirm, OPERATIONS};
 use crate::system::Call;
 
+#[derive(Clone)]
 pub(crate) struct Caller {
     pub signed_in: SignedIn,
     pub client: String,
+    /// Who asked for it on the account's behalf.
+    pub agent: Option<&'static str>,
 }
 
 pub(crate) fn new_id() -> String {
@@ -138,6 +141,7 @@ fn activity_detail(action: &str, data: &Value) -> Value {
 async fn record_change(
     state: &AppState,
     actor: String,
+    agent: Option<&'static str>,
     action: &'static str,
     client: String,
     outcome: &'static str,
@@ -148,8 +152,17 @@ async fn record_change(
         .store
         .run(move |conn| {
             conn.execute(
-                "INSERT INTO audit (at,actor,action,client,outcome,detail) VALUES (?,?,?,?,?,?)",
-                rusqlite::params![now, actor, action, client, outcome, detail.to_string()],
+                "INSERT INTO audit (at,actor,agent,action,client,outcome,detail)
+                 VALUES (?,?,?,?,?,?,?)",
+                rusqlite::params![
+                    now,
+                    actor,
+                    agent,
+                    action,
+                    client,
+                    outcome,
+                    detail.to_string()
+                ],
             )?;
             Ok(())
         })
@@ -243,7 +256,16 @@ pub(crate) async fn plan(
     if let Err(error) = &record {
         detail["reason"] = json!(error.code);
     }
-    record_change(state, account, name, caller.client, outcome, detail).await;
+    record_change(
+        state,
+        account,
+        caller.agent,
+        name,
+        caller.client,
+        outcome,
+        detail,
+    )
+    .await;
     operation(record?)
 }
 
@@ -305,6 +327,7 @@ pub(crate) async fn submit(
     record_change(
         state,
         caller.signed_in.account.name,
+        caller.agent,
         action,
         caller.client,
         outcome,

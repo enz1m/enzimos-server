@@ -1021,6 +1021,32 @@ pub fn start(state: &mut AppState, dir: PathBuf) {
 pub(crate) fn routes() -> Router<AppState> {
     Router::new().route("/settings/cloud-backup", post(handle))
 }
+/// The off-site destinations that something is saved to.
+pub(crate) async fn destinations(state: &AppState) -> Result<Vec<String>> {
+    let Some(svc) = &state.cloud else {
+        return Ok(Vec::new());
+    };
+    let _lock = svc.lock.lock().await;
+    let r = svc.load(&state.sealer)?;
+    Ok(std::iter::once(&r)
+        .chain(&r.extra)
+        .filter(|d| d.plan.as_ref().is_some_and(|p| p.policy.saves()))
+        .map(Record::name)
+        .collect())
+}
+
+/// Saves everything to every off-site destination now.
+pub(crate) async fn back_up_now(state: &AppState) -> Result<()> {
+    let svc = state.cloud.as_ref().ok_or_else(invalid)?;
+    let lock = svc.lock.lock().await;
+    let mut r = svc.load(&state.sealer)?;
+    r.run_all();
+    svc.save(&state.sealer, &r)?;
+    drop(lock);
+    svc.tick(state).await?;
+    Ok(())
+}
+
 async fn handle(
     State(state): State<AppState>,
     Admin(admin): Admin,
@@ -1120,10 +1146,8 @@ async fn handle(
         return Ok(reply(view));
     }
     if action == "backup-all" {
-        r.run_all();
-        svc.save(&state.sealer, &r)?;
         drop(lock);
-        svc.tick(&state).await?;
+        back_up_now(&state).await?;
         audit(
             &state,
             Some(admin.account.name),

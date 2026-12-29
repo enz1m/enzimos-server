@@ -893,7 +893,11 @@ async fn plan(
     Client(client): Client,
     Json(req): Json<OperationRequest>,
 ) -> Result<Json<Operation>> {
-    let caller = Caller { signed_in, client };
+    let caller = Caller {
+        signed_in,
+        client,
+        agent: None,
+    };
     Ok(Json(operations::plan(&state, caller, req).await?))
 }
 
@@ -904,7 +908,11 @@ async fn submit(
     Path(id): Path<String>,
     Json(req): Json<OperationSubmit>,
 ) -> Result<Json<Operation>> {
-    let caller = Caller { signed_in, client };
+    let caller = Caller {
+        signed_in,
+        client,
+        agent: None,
+    };
     Ok(Json(operations::submit(&state, caller, id, req).await?))
 }
 

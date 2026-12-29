@@ -159,6 +159,7 @@ fn session_token(headers: &HeaderMap) -> Option<String> {
 
 /// A signed-in request. For any method other than GET and HEAD it also
 /// requires the session's CSRF token and a same-origin request.
+#[derive(Clone)]
 pub struct SignedIn {
     pub account: AccountRow,
     pub token_hash: [u8; 32],

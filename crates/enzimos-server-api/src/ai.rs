@@ -2486,6 +2486,54 @@ async fn transcribe(
     queued(&state, &auth, "/v1/audio/transcriptions", headers, body).await
 }
 
+/// The text models that can answer now, by id and title, and the default one. An error says
+/// that Local AI is off or gives no answer.
+pub(crate) async fn chat_models(
+    state: &AppState,
+) -> Result<(Vec<(String, String)>, Option<String>)> {
+    let cfg = load_config(state).await?;
+    if !cfg.enabled {
+        return Err(disabled_err());
+    }
+    let none = cfg.installed_catalogue.is_empty() && cfg.custom_models.is_empty();
+    let live = match answered_models(state).await {
+        Some(live) => live,
+        None if none => Vec::new(),
+        None => return Err(unavailable()),
+    };
+    let title = |id: &str| {
+        let spec = CATALOGUE.iter().find(|spec| spec.id == id);
+        spec.map(|spec| spec.title.to_owned())
+            .or_else(|| cfg.custom_models.get(id).map(|own| own.title.clone()))
+    };
+    // Others, such as one for speech, have no title here.
+    let models: Vec<_> = live
+        .into_iter()
+        .filter_map(|model| Some((title(&model.id)?, model.id)))
+        .map(|(title, id)| (id, title))
+        .collect();
+    let default = cfg
+        .default_model
+        .filter(|id| models.iter().any(|(known, _)| known == id))
+        .or_else(|| models.first().map(|(id, _)| id.clone()));
+    Ok((models, default))
+}
+
+/// Asks a model for `client`, with the same limits as every other request.
+pub(crate) async fn ask(
+    state: &AppState,
+    client: &str,
+    body: &serde_json::Value,
+) -> Result<Response> {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    let body = Bytes::from(body.to_string());
+    turn(state, client, "/v1/chat/completions", headers, body).await
+}
+
 async fn queued(
     state: &AppState,
     auth: &DeviceAuth,

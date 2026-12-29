@@ -1033,7 +1033,7 @@ async fn in_sandboxes(
     }
 }
 
-async fn status(state: &AppState) -> Result<Value> {
+pub(super) async fn status(state: &AppState) -> Result<Value> {
     let stats = state.latest_stats.lock().expect("stats lock").clone();
     let pools = state.latest_pools.lock().expect("pools lock").clone();
     let usage = state.system.call(Call::Query {

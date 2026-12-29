@@ -47,7 +47,7 @@ pub(super) struct Asker {
 }
 
 pub(super) struct Change {
-    params: Value,
+    pub(super) params: Value,
     asked: Value,
     detail: String,
     page: Option<String>,
@@ -603,7 +603,7 @@ pub(super) async fn record(state: &AppState, change: AgentChange) {
     }
 }
 
-async fn cancel(state: &AppState, id: &str) -> bool {
+pub(super) async fn cancel(state: &AppState, id: &str) -> bool {
     let answer = state.system.call(Call::Cancel { id: id.into() }).await;
     answer
         .and_then(operations::operation)
