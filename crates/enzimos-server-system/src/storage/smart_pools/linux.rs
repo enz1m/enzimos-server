@@ -1281,8 +1281,11 @@ impl Store {
             if a.preset == enzimos_server_protocol::SmartPreset::Fast {
                 return self.retire_lost_fast_job(&j);
             }
-            let v = super::activation::probe(pool, &j.layout, a)?;
-            require(v.status.readable, "no readable recovery map")?;
+            let v = super::activation::probe_growth(pool, &j.layout, a, Some(&j))?;
+            require(
+                v.status.readable && (!a.striped() || v.status.writable),
+                "no readable recovery map",
+            )?;
             let result = super::activation::isolated(pool, &[&a.fs_uuid], || {
                 let path = area_path(&j, &a.fs_uuid)?;
                 v.mount("rw,degraded,nodev,nosuid,noexec,subvolid=5", &path)?;
@@ -1321,13 +1324,24 @@ impl Store {
                         member, area, to, ..
                     } = step
                     {
-                        let d = next
+                        let home = next
                             .areas
                             .iter_mut()
                             .find(|a| &a.fs_uuid == area)
-                            .and_then(|a| a.devices.get_mut(member))
-                            .ok_or_else(|| invalid("growth lost binding"))?;
-                        d.bytes = *to;
+                            .ok_or_else(|| invalid("growth lost area"))?;
+                        home.devices
+                            .get_mut(member)
+                            .ok_or_else(|| invalid("growth lost binding"))?
+                            .bytes = *to;
+                        if home.striped() {
+                            // Reserve the same size for the replacement. The absent
+                            // device keeps its old Btrfs size until it is rebuilt.
+                            for lost in &next.retired {
+                                if let Some(d) = home.devices.get_mut(&lost.records_guid) {
+                                    d.bytes = *to;
+                                }
+                            }
+                        }
                     }
                 }
                 let disks = next

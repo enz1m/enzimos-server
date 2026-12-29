@@ -377,7 +377,10 @@ fn assess_fixed_home(
             let needed = backing(deficit, telemetry.meta_chunk_size)?;
             let data = charge.data.saturating_sub(telemetry.free_data);
             let extra = if data > 0 {
-                backing(data, growth::allocation(fs_uuid, "data/chunk_size")?)?
+                let chunk = growth::allocation(fs_uuid, "data/chunk_size")?;
+                require(valid_data_chunk(chunk), "unknown data chunk limit")?;
+                data.checked_add(chunk)
+                    .ok_or_else(|| invalid("data reservation overflow"))?
             } else {
                 0
             };
@@ -558,7 +561,7 @@ pub fn assess(
         0
     };
     require(
-        !charge.allocate || (MIB..=10 << 30).contains(&data_cap),
+        !charge.allocate || valid_data_chunk(data_cap),
         "unknown data chunk limit",
     )?;
     let size = home
@@ -689,6 +692,10 @@ fn metadata_budget(free: u64, global: u64, floor: u64, charge: Charge) -> Result
         free.saturating_sub(global).saturating_sub(8 * MIB),
         target.saturating_sub(free),
     ))
+}
+
+fn valid_data_chunk(chunk: u64) -> bool {
+    (MIB..=10 << 30).contains(&chunk)
 }
 
 // Hold back full metadata deficit plus one chunk of rounding slack on each leg (LV extension only adds unallocated space).

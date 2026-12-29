@@ -3233,7 +3233,7 @@ impl Operation {
                 let job = s.pending_job(id)?;
                 let before = s.verified_layout(id).ok();
                 if job.as_ref().is_some_and(|j| {
-                    j.interrupted_area().is_some() && super::growth::mirror(j).is_some()
+                    j.interrupted_area().is_some() && super::growth::replay_area(j).is_some()
                 }) {
                     s.activate_at_start(id)?;
                 } else {

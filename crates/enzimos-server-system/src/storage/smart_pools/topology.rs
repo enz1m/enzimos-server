@@ -1568,11 +1568,12 @@ impl Store {
                     .find(|a| a.fs_uuid == *id)
                     .ok_or_else(|| invalid("unknown area"))?;
                 let extended = target.as_ref().filter(|_| {
-                    a.preset == SmartPreset::Safe
-                        && a.legs.len() == 2
-                        && a.devices
-                            .values()
-                            .any(|d| d.bytes > a.devices[source].bytes)
+                    a.striped() && j.layout.retired.iter().any(|m| &m.records_guid == source)
+                        || a.preset == SmartPreset::Safe
+                            && a.legs.len() == 2
+                            && a.devices
+                                .values()
+                                .any(|d| d.bytes > a.devices[source].bytes)
                 });
                 *a = outcome(j, a, source, target.as_deref())?
                     .ok_or_else(|| invalid("relocation not verified"))?;

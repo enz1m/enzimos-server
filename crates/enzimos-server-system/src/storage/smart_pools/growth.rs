@@ -123,10 +123,149 @@ pub(super) fn striped_free(a: &Area, tree: &str, live: usize, available: u64) ->
     health::striped_free(a, tree, live, &space).ok_or_else(|| invalid("unknown striped capacity"))
 }
 
+fn mounted_sizes(dir: &std::fs::File, a: &Area) -> Result<(u64, BTreeMap<u64, u64>)> {
+    let info = super::writers::recent::fs_info(dir)?;
+    require(
+        info.fsid == super::journal::uuid_bytes(&a.fs_uuid)?
+            && info.num_devices == a.legs.len() as u64,
+        "unexpected mounted membership",
+    )?;
+    let mut sizes = BTreeMap::new();
+    for d in super::keep::devices(dir, info.max_id)? {
+        let expected = a
+            .devices
+            .values()
+            .find(|e| e.devid == d.devid)
+            .ok_or_else(|| invalid("unknown mounted device"))?;
+        require(
+            d.uuid == super::journal::uuid_bytes(&expected.uuid)?
+                && d.path[0] != 0
+                && sizes.insert(d.devid, d.total_bytes).is_none(),
+            "mounted device changed",
+        )?;
+    }
+    require(sizes.len() == a.legs.len(), "missing mounted member")?;
+    Ok((info.generation, sizes))
+}
+
+pub(super) fn finish_replacement(
+    pool: &str,
+    l: &Layout,
+    a: &Area,
+    v: &activation::VerifiedArea,
+) -> Result<()> {
+    require(
+        a.striped()
+            && !l.home_degraded(&a.fs_uuid)
+            && v.status.writable
+            && v.bindings == a.devices
+            && v.paths.len() == a.legs.len(),
+        "incomplete striped replacement",
+    )?;
+    let root = online(pool, a)?;
+    let dir = std::fs::File::open(&root).map_err(unavailable)?;
+    let inspect = || {
+        let (generation, mounted) = mounted_sizes(&dir, a)?;
+        let mut commits = BTreeMap::new();
+        let mut pending = None;
+        let mut stale = None;
+        for (id, d) in &a.devices {
+            let m = leg(l, id)?;
+            let (lv, fs) = sizes(pool, m, &a.fs_uuid, d.devid)?;
+            let path = activation::lv_path(pool, m, &a.fs_uuid);
+            let commit = super::absence::commit_of(&path, a, id)?;
+            require(
+                commits
+                    .insert(commit[0], commit)
+                    .is_none_or(|old| old == commit),
+                "conflicting replacement commits",
+            )?;
+            require(lv == d.bytes, "replacement volume changed")?;
+            if mounted.get(&d.devid) != Some(&fs) {
+                stale = Some(commit[0]);
+            }
+            if fs != lv {
+                require(
+                    fs > 0 && fs < lv && (lv - fs).is_multiple_of(QUANTUM) && pending.is_none(),
+                    "unexpected replacement size",
+                )?;
+                pending = Some(d);
+            }
+        }
+        let latest = *commits
+            .last_key_value()
+            .ok_or_else(|| invalid("missing replacement commit"))?
+            .0;
+        let split = commits.len() > 1;
+        if split {
+            require(
+                commits.len() == 2
+                    && commits
+                        .first_key_value()
+                        .is_some_and(|(old, _)| old.checked_add(1) == Some(latest))
+                    && stale.is_none_or(|old| old.checked_add(1) == Some(latest))
+                    && a.devices
+                        .values()
+                        .all(|d| mounted.get(&d.devid) == Some(&d.bytes)),
+                "unverified replacement split",
+            )?;
+        } else {
+            require(stale.is_none(), "replacement size changed")?;
+        }
+        require(
+            generation == super::writers::recent::fs_info(&dir)?.generation
+                && (generation == latest || latest.checked_add(1) == Some(generation)),
+            "mounted replacement commit changed",
+        )?;
+        Ok((pending, split, generation == latest))
+    };
+    let (mut pending, mut split, mut settled) = inspect()?;
+    if pending.is_none() && !split {
+        return Ok(());
+    }
+    // A writable mount can already have an open transaction above the newest superblock.
+    if !settled {
+        command("btrfs", &["filesystem", "sync", &root])?;
+        (pending, split, settled) = inspect()?;
+    }
+    require(settled, "mounted replacement commit changed")?;
+    super::linux::no_device_errors(&root)?;
+    if split {
+        refresh_superblocks(&dir, &root)?;
+    } else if let Some(d) = pending {
+        command(
+            "btrfs",
+            &[
+                "filesystem",
+                "resize",
+                &format!("{}:{}", d.devid, d.bytes),
+                &root,
+            ],
+        )?;
+        command("btrfs", &["filesystem", "sync", &root])?;
+    } else {
+        return Ok(());
+    }
+    let (pending, split, settled) = inspect()?;
+    require(
+        pending.is_none() && !split && settled,
+        "replacement did not converge",
+    )
+}
+
 pub(super) fn measure(
     pool: &str,
     layout: &Layout,
     a: &Area,
+) -> Result<(health::LiveSpace, activation::VerifiedArea)> {
+    measured(pool, layout, a, true)
+}
+
+fn measured(
+    pool: &str,
+    layout: &Layout,
+    a: &Area,
+    repair: bool,
 ) -> Result<(health::LiveSpace, activation::VerifiedArea)> {
     let path = online(pool, a)?;
     let v = activation::probe(pool, layout, a)?;
@@ -139,6 +278,10 @@ pub(super) fn measure(
     let mut device_bytes = BTreeMap::new();
     for (&id, member) in &v.devices {
         let (lv, size) = sizes(pool, leg(layout, member)?, &a.fs_uuid, id)?;
+        if lv != size && repair && a.striped() {
+            finish_replacement(pool, layout, a, &v)?;
+            return measured(pool, layout, a, false);
+        }
         require(lv == size, "resize pending")?;
         device_bytes.insert(id, size);
     }
@@ -163,7 +306,7 @@ pub(super) fn measure(
     Ok((space, v))
 }
 fn budget(pool: &str, layout: &Layout, a: &Area, already_allocated: bool) -> Result<u64> {
-    let (space, v) = measure(pool, layout, a)?;
+    let (space, v) = measured(pool, layout, a, false)?;
     // A fenced transfer can also fit entirely inside existing chunks.
     // This says nothing about further allocation on wider geometries.
     health::estimate(a, &v.tree, &space)
@@ -362,7 +505,7 @@ pub(super) fn verify_interrupted_size(
 }
 
 fn split_resize(store: &super::Store, job: &Job, root: &str) -> Result<Option<std::fs::File>> {
-    let Some(a) = mirror(job) else {
+    let Some(a) = replay_area(job) else {
         return Ok(None);
     };
     if store.loss_epoch(&job.pool)?.is_some() {
@@ -371,57 +514,58 @@ fn split_resize(store: &super::Store, job: &Job, root: &str) -> Result<Option<st
     let Some(step) = store.interrupted_step(job)? else {
         return Ok(None);
     };
-    let Step::Resize {
-        member, devid, to, ..
-    } = step
-    else {
+    let Step::Resize { devid, to, .. } = step else {
         return Ok(None);
     };
-    if job.layout.home_degraded(&a.fs_uuid) || run(job, step, false)? != Observation::Before {
+    if job.layout.home_degraded(&a.fs_uuid) || run(job, step, false)? == Observation::Ambiguous {
         return Ok(None);
     }
     let generation = |id: &str| -> Result<u64> {
         let lv = activation::lv_path(&job.pool, leg(&job.layout, id)?, &a.fs_uuid);
         Ok(super::absence::commit_of(&lv, a, id)?[0])
     };
-    let other = a
+    let generations = a
         .legs
         .iter()
-        .find(|id| *id != member)
-        .ok_or_else(|| invalid("missing peer"))?;
-    let latest = generation(other)?;
-    if generation(member)?.checked_add(1) != Some(latest) {
+        .map(|id| generation(id))
+        .collect::<Result<std::collections::BTreeSet<_>>>()?;
+    let mut commits = generations.into_iter();
+    let (Some(older), Some(latest), None) = (commits.next(), commits.next(), commits.next()) else {
+        return Ok(None);
+    };
+    if older.checked_add(1) != Some(latest) {
         return Ok(None);
     }
     let dir = std::fs::File::open(root).map_err(unavailable)?;
-    let info = super::writers::recent::fs_info(&dir)?;
-    if info.generation == latest
-        && info.num_devices == 2
-        && super::keep::devices(&dir, info.max_id)?
-            .iter()
-            .any(|d| d.devid == *devid && d.total_bytes == *to)
-    {
+    let (generation, sizes) = mounted_sizes(&dir, a)?;
+    if generation == latest && sizes.get(devid) == Some(to) {
         return Ok(Some(dir));
     }
     Ok(None)
 }
 
 pub(super) fn finish_split_resize(store: &super::Store, job: &Job, root: &str) -> Result<()> {
-    use rustix::fs::{Mode, OFlags};
     if let Ok(Some(dir)) = split_resize(store, job, root) {
-        // Resizing to the mounted size starts no transaction. An unnamed inode
-        // gives Btrfs a commit to refresh both superblocks without publishing a file.
-        drop(
-            rustix::fs::openat(
-                &dir,
-                c".",
-                OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
-                Mode::RUSR | Mode::WUSR,
-            )
-            .map_err(unavailable)?,
-        );
-        command("btrfs", &["filesystem", "sync", root])?;
+        refresh_superblocks(&dir, root)?;
     }
+    Ok(())
+}
+
+fn refresh_superblocks(dir: &std::fs::File, root: &str) -> Result<()> {
+    use rustix::fs::{Mode, OFlags};
+
+    // Resizing to the mounted size starts no transaction. An unnamed inode
+    // gives Btrfs a commit to refresh the superblocks without publishing a file.
+    drop(
+        rustix::fs::openat(
+            dir,
+            c".",
+            OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(unavailable)?,
+    );
+    command("btrfs", &["filesystem", "sync", root])?;
     Ok(())
 }
 
@@ -505,15 +649,18 @@ fn targets_are_absolute_and_replay_distinguishes_both_layers() {
     assert_eq!(classify(1, 2, 1, 2, true), Ambiguous);
 }
 
-pub(super) fn mirror(job: &Job) -> Option<&Area> {
+fn mirror(job: &Job) -> Option<&Area> {
+    replay_area(job).filter(|a| !a.striped())
+}
+
+pub(super) fn replay_area(job: &Job) -> Option<&Area> {
     let id = super::writers::growth_target_area(job)?;
     let l = &job.layout;
     l.areas.iter().find(|a| {
         job.operation == enzimos_server_protocol::SmartOperation::SmartPoolGrow
             && a.fs_uuid == id
             && a.preset == enzimos_server_protocol::SmartPreset::Safe
-            && a.legs.len() == 2
-            && !a.striped()
+            && (a.legs.len() == 2 || a.striped())
             && super::writers::eligible(l, a)
             && super::writers::cache_attachment_for_home(l, &id).is_none()
             && l.recorded_epoch(&id).is_some()

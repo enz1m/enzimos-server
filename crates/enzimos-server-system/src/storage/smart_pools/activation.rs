@@ -332,6 +332,10 @@ pub(super) fn probe_growth(
                 devices.insert(d.devid, id.clone()).is_none() && seen.insert(d.uuid.clone()),
                 "duplicate missing device",
             )?;
+            if growing.is_some() && layout.retired.contains(lost) {
+                // Check the absent stripes against their last recorded bounds.
+                sizes.insert(d.devid, d.bytes);
+            }
             bindings.insert(id.clone(), d.clone());
             continue;
         }
@@ -1531,6 +1535,16 @@ impl Store {
                     .any(|v| v == if readonly { "ro" } else { "rw" }),
                 "unexpected area write policy",
             )?;
+            if a.striped()
+                && !readonly
+                && !degraded
+                && !recovered
+                && growth.is_none()
+                && !layout.home_degraded(&a.fs_uuid)
+                && let Err(e) = super::growth::finish_replacement(pool, &layout, a, &verified)
+            {
+                tracing::warn!(pool, area = %a.fs_uuid, %e, "replacement resize deferred");
+            }
             if degraded && !readonly && a.legs.len() > 2 && !a.striped() {
                 keep_two_copies(&dir).unwrap_or_else(
                     |e| tracing::warn!(pool, area = %a.fs_uuid, %e, "no space for two copies"),

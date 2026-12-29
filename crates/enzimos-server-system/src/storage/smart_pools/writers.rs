@@ -1101,8 +1101,8 @@ impl Store {
                 }
                 require(
                     seen.len() == a.legs.len()
-                        || growth::mirror(job) == Some(a)
-                            && seen.len() == 1
+                        || growth::replay_area(job) == Some(a)
+                            && seen.len() + 1 == a.legs.len()
                             && a.legs.iter().all(|id| seen.contains(id) != layout.lost(id)),
                     "incomplete growth ledger",
                 )?;
@@ -1270,7 +1270,7 @@ impl Store {
             .find(|a| a.fs_uuid == area)
             .ok_or_else(|| invalid("lost resize area"))?;
         let verified = activation::probe_growth(&pool, &job.layout, home, Some(&job))?;
-        if job.interrupted_area() == Some(home) && growth::mirror(&job) == Some(home) {
+        if job.interrupted_area() == Some(home) && growth::replay_area(&job) == Some(home) {
             require(
                 cohort::offline_generation(&pool)? == observed && verified.status.writable,
                 "loss before private resize",
@@ -1389,7 +1389,7 @@ impl Store {
         if h.head.is_some()
             && let Some(job) = self.pending_job(pool)?
             && job.base.as_ref() != h.tip()
-            && growth::mirror(&job).is_some()
+            && growth::replay_area(&job).is_some()
         {
             self.follow_decision(pool)?;
         }
