@@ -2761,6 +2761,7 @@ fn fence(j: &super::journal::Journal, pool: &str) -> Result<()> {
     let known = missing.as_ref().is_ok_and(BTreeSet::is_empty);
     // A pool being deleted loses its disks one by one while they are erased.
     if lost.is_empty() && known || super::store::deleted(j, pool).unwrap_or(false) {
+        super::absence::layout_warning(pool, None);
         return home_result;
     }
     super::pause("before-loss-record");
@@ -2890,10 +2891,11 @@ pub fn watch(mount: super::IntentMount) -> Result<()> {
     let j = journal?;
     let mut changed = false;
     for pool in j.pools()? {
-        if let Err(e) = fence(&j, &pool) {
-            tracing::warn!(%pool,%e,"loss isolation incomplete");
-            result = Err(e);
+        let isolated = fence(&j, &pool);
+        if let Some(e) = super::news(&pool, "isolation", &isolated) {
+            tracing::warn!(%pool, %e, "loss isolation incomplete");
         }
+        result = isolated.and(result);
         super::cache_ssd::watch(&j, &pool);
         // A power cut before the next refresh would hide the error.
         match super::damage::notice(&j, &pool) {

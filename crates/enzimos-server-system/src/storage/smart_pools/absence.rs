@@ -828,19 +828,57 @@ fn still_lost(
     }
 }
 
+pub(super) fn layout_warning(pool: &str, missing: Option<&BTreeSet<String>>) -> bool {
+    static LAST: Mutex<BTreeMap<String, BTreeSet<String>>> = Mutex::new(BTreeMap::new());
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    match missing {
+        Some(disks) if last.get(pool) != Some(disks) => {
+            last.insert(pool.to_owned(), disks.clone());
+            true
+        }
+        Some(_) => false,
+        None => {
+            last.remove(pool);
+            false
+        }
+    }
+}
+
+#[test]
+fn missing_layout_is_reported_once_until_the_disks_change_or_recover() {
+    let pool = "layout-warning";
+    let failed: Result<()> = Err(invalid("folder remount failed"));
+    assert!(super::news(pool, "isolation", &failed).is_some());
+    assert!(super::news(pool, "isolation", &failed).is_none());
+    assert!(super::news(pool, "isolation", &Ok(())).is_none());
+    assert!(super::news(pool, "isolation", &failed).is_some());
+    let mut disks = BTreeSet::from(["a".to_owned(), "b".to_owned()]);
+    assert!(layout_warning(pool, Some(&disks)));
+    assert!(!layout_warning(pool, Some(&disks)));
+    disks.remove("b");
+    assert!(layout_warning(pool, Some(&disks)));
+    assert!(!layout_warning(pool, None));
+    assert!(layout_warning(pool, Some(&disks)));
+}
+
 /// Runs in the loss watcher. Homes that lost a disk stop accepting writes at
 /// once. A layout that can't be read gives no way to tell them apart.
 pub(super) fn isolate(j: &Journal, pool: &str, lost: &BTreeSet<String>) -> Result<()> {
     let (lost, layout) = still_lost(j, pool, lost)?;
-    if lost.is_empty() {
-        return Ok(());
-    }
-    let Some(layout) = layout else {
+    if layout_warning(
+        pool,
+        (layout.is_none() && !lost.is_empty()).then_some(&lost),
+    ) {
         tracing::warn!(
             pool,
             ?lost,
             "disks missing and the current layout is not known, closing the whole pool"
         );
+    }
+    if lost.is_empty() {
+        return Ok(());
+    }
+    let Some(layout) = layout else {
         return activation::isolate_pool(pool);
     };
     let mut result = super::damage::record(j, pool, &layout).map(drop);

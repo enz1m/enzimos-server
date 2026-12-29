@@ -657,7 +657,10 @@ async fn serve() -> ExitCode {
                     enzimos_server_system::storage::smart_pools::activation::watch(mount)
                 })
                 .await;
-                if !matches!(result, Ok(Ok(()))) {
+                if !result.as_ref().is_ok_and(|status| {
+                    enzimos_server_system::storage::smart_pools::news("", "loss-watch", status)
+                        .is_none()
+                }) {
                     tracing::warn!(?result, "Smart loss fence needs attention");
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
