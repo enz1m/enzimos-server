@@ -9,6 +9,7 @@
     variant = "default",
     size = "md",
     icon,
+    label,
     disabled = false,
     invalid = false,
     need,
@@ -21,6 +22,7 @@
     variant?: Variant;
     size?: Size;
     icon?: string;
+    label?: string;
     disabled?: boolean;
     invalid?: boolean | string;
     need?: string;
@@ -42,7 +44,7 @@
   const subject = $derived(target ?? rowTitle?.());
 </script>
 
-<button class="button {variant} {size}" {type} disabled={disabled || (variant === "destructive" && !!invalid)} data-need={need || undefined} onclick={activate} data-autofocus={autofocus || undefined}>
+<button aria-label={label} class="button {variant} {size}" {type} disabled={disabled || (variant === "destructive" && !!invalid)} data-need={need || undefined} onclick={activate} data-autofocus={autofocus || undefined}>
   {#if icon}<Icon name={icon} size={size === "lg" ? 16 : 14} />{/if}
   {#if children}<span>{@render children()}</span>{/if}
   {#if subject}<span class="subject"> {subject}</span>{/if}

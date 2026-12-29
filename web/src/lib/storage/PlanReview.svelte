@@ -140,7 +140,7 @@
     {/if}
     {#if Array.isArray(plan.properties)}<p>{plan.properties.join(" · ")}</p>{/if}
   {:else if typeof plan.multichannel==="boolean"}
-    <p>{t("ui-shares-smb-multichannel")} {t(plan.multichannel?"boot-on":"boot-off")}</p>
+    <p>{t("connect-multi")}</p>
   {:else if typeof plan.mirror === "string"}
     <p>{plan.mirror || t("ui-plan-review-locally-configured-source")} {t("ui-plan-review-signing-key-unchanged")}</p>
   {:else if typeof plan.revertSeconds === "number"}

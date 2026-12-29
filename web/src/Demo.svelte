@@ -450,7 +450,7 @@
       {#await pages.devices()}
         <p role="status">{t("loading")}</p>
       {:then { default: Devices }}
-        <Devices admin server="demo1" load={async () => (initial === "devices-setup" ? { ...demoDevices, backupsReady: false } : demoDevices)} loadStorage={async () => (initial === "devices-setup" ? storage : { ...storage, backups: "tank/backups" })} />
+        <Devices openShares={() => page = 'shares'} admin server="demo1" load={async () => (initial === "devices-setup" ? { ...demoDevices, backupsReady: false } : demoDevices)} loadStorage={async () => (initial === "devices-setup" ? storage : { ...storage, backups: "tank/backups" })} />
       {:catch}
         <LoadError />
       {/await}

@@ -16,12 +16,14 @@
   let {
     admin,
     server,
+    openShares,
     version = 0,
     load = api.devices,
     loadStorage = api.storage,
   }: {
     admin: boolean;
     server: string;
+    openShares?: () => void;
     version?: number;
     load?: () => Promise<DeviceList>;
     loadStorage?: () => Promise<StorageOverview>;
@@ -147,6 +149,9 @@
 {:else if list}
   {#if admin && storage}
     <Section title={t("devices-backups-title")}>
+      {#if openShares}
+        <Row icon="laptop" title={t("share-tm-badge")} subtitle={t("connect-mac-backup")} onclick={openShares} />
+      {/if}
       {#if storage.backups}
         <Row icon="archive" title={t("devices-backups-kept", { dataset: storage.backups })} subtitle={t("devices-backups-kept-hint")} />
       {:else if storage.pools.length}

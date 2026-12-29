@@ -9,6 +9,7 @@
   import { t } from "../../lib/i18n";
   import { askBeforeLeaving, holdTab, type Leaving } from "../../lib/leaving.svelte";
   let smbOpen = $state(false);
+  import Connect from "../../lib/storage/Connect.svelte";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import { isPoolLocked } from "../../lib/storage/pools";
   import ShareAccessForm from "../../lib/storage/ShareAccessForm.svelte";
@@ -52,7 +53,7 @@
     Switch,
     TextField,
     UserAvatar,
-    showToast,
+
   } from "../../lib/ui";
 
   let {
@@ -286,19 +287,6 @@
     });
   }
 
-  let copied = $state(false);
-  async function copySmbAddress(name: string) {
-    const addr = `\\\\${server}\\${name}`;
-    try {
-      await navigator.clipboard.writeText(addr);
-      copied = true;
-      showToast("success", t("share-password-copied"));
-      setTimeout(() => (copied = false), 1800);
-    } catch {
-      showToast("error", t("share-password-copy-failed"));
-    }
-  }
-
   function rowSubtitle(share: Share): string {
     const pool = sharePool(share, storage);
     if (pool && isPoolLocked(pool)) return `${share.source} · Locked`;
@@ -519,13 +507,7 @@
         </header>
         {#if folder.name !== folder.folder}<p class="muted">{t("smart-share-renamed", { folder: folder.folder })}</p>{/if}
         <div class="card connect-card">
-          <div class="connect-top">
-            <span class="card-kicker">{t("ui-shares-smb-address")}</span>
-            <Button variant="ghost" icon={copied ? "check" : "copy"} onclick={() => copySmbAddress(folder.name)}>
-              {copied ? t("share-password-copied") : t("share-password-copy")}
-            </Button>
-          </div>
-          <code class="smb-addr">\\{server}\{folder.name}</code>
+          <Connect {server} share={folder.name} />
         </div>
         <Section title={t("share-access")}>
           {#each folder.people as person (person.user)}
@@ -610,19 +592,12 @@
         {/if}
 
         <div class="card connect-card">
-          <div class="connect-top">
-            <span class="card-kicker">{t("ui-shares-smb-address")}</span>
-            <Button variant="ghost" icon={copied ? "check" : "copy"} onclick={() => copySmbAddress(selected.name)}>
-              {copied ? t("share-password-copied") : t("share-password-copy")}
-            </Button>
-          </div>
-          <code class="smb-addr">\\{server}\{selected.name}</code>
+          <Connect {server} share={selected.name} guest={!!selected.guest} timeMachine={!!selected.timeMachine} />
         </div>
 
         <div class="card">
           <div class="card-head">
             <h3>{t("share-access")}</h3>
-            <span class="card-hint">{t("shares-description", { server })}</span>
           </div>
 
           <ShareAccessForm bind:draft share={selected} {accounts} groups={storage.groups} saved={!dirty} />
@@ -1163,28 +1138,8 @@
     flex-direction: column;
     gap: 3px;
   }
-  .card-hint { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
 
   .connect-card { gap: var(--enz-space-3); padding: var(--enz-space-6) var(--enz-space-8); }
-  .connect-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--enz-space-4);
-  }
-  .card-kicker {
-    font-size: var(--enz-text-label);
-    font-weight: var(--enz-weight-semibold);
-    color: var(--enz-text-muted);
-  }
-  .smb-addr {
-    font-family: var(--enz-font-mono);
-    font-size: 13px;
-    color: var(--enz-text);
-    user-select: all;
-    overflow-wrap: anywhere;
-  }
-
   .toggles-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

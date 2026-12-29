@@ -306,7 +306,7 @@
       {#await pages.devices()}
         <p role="status">{t("loading")}</p>
       {:then { default: Devices }}
-        <Devices admin={session.account.role === "admin"} {server} version={devicesVersion} />
+        <Devices openShares={() => go('shares')} admin={session.account.role === "admin"} {server} version={devicesVersion} />
       {:catch}
         <LoadError />
       {/await}
