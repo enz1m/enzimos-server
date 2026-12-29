@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { archivePool, backupHomes, homeLabel } from "../lib/storage/homes";
   import LoadError from "../lib/LoadError.svelte";
   import { onMount } from "svelte";
   import { api, files, iconUrl, keepAsking, type FileEntry, type FileSnapshot, type SnapshotWithSize } from "../lib/api/client";
@@ -188,7 +189,7 @@
                   pool: p.pool,
                   folder,
                   share,
-                  label: `${p.inventory?.name ?? p.pool} / ${folder.name}`,
+                  label: `${p.inventory?.name ?? t("ui-smart-pool-smart-pool")} / ${folder.name}`,
                   damaged,
                   snapshotHint: snapshotAccess(folder, access.some((s) => s.name === share && s.snapshots), folderLayout(p.inventory, folder.area).readable, damaged),
                 };
@@ -292,7 +293,7 @@
   });
 
   const all = $derived(places(cloudStatus, localPlaces));
-  const list = $derived(items(all, cloudSources, nowSec).map((i) => (i.id.startsWith("pool:") ? { ...i, name: t("backups-all-on-pool", { name: i.name }) } : i)));
+  const list = $derived(items(all, cloudSources, nowSec).map((i) => (i.id.startsWith("pool:") ? { ...i, name: t("backups-all-on-pool", { name: homeLabel($backupHomes, i.name) }) } : i)));
   const main = $derived(verdict(all, list, nowSec));
   const choices = $derived([
     ...cloudSources,
@@ -309,8 +310,26 @@
   const first = $derived(!!running && !running.last);
   const newest = $derived(Math.max(0, ...all.map((p) => p.last ?? 0)));
   const next = $derived(Math.min(...all.flatMap((p) => p.dest.due ?? [])));
+  function visibleItems(items: Item[]) {
+    const rows = new Map<string, Item>();
+    for (const item of items) {
+      const pool = archivePool($backupHomes, item.id);
+      if (!pool) {
+        rows.set(item.id, item);
+        continue;
+      }
+      const key = JSON.stringify([pool, item.state, item.partly]);
+      const row = rows.get(key);
+      if (!row) rows.set(key, { ...item, name: pool + " · " + t("backup-app-copies") });
+      else {
+        row.bytes = row.bytes === null || item.bytes === null ? null : row.bytes + item.bytes;
+        row.at = row.at === null || item.at === null ? null : Math.min(row.at, item.at);
+      }
+    }
+    return [...rows.values()];
+  }
   const groups = $derived(
-    (["folders", "apps", "vms", "server"] as const).map((id) => ({ id, items: list.filter((i) => i.group === id) })).filter((g) => g.items.length),
+    (["folders", "apps", "vms", "server"] as const).map((id) => ({ id, items: visibleItems(list.filter((i) => i.group === id)) })).filter((g) => g.items.length),
   );
   const joins = $derived(all.length > 0 && all.every((p) => p.dest.plan!.policy.all));
   const versions = $derived(snapshotState(storage, datasetSnapshots, smartFolders, nowSec));
@@ -353,7 +372,7 @@
   const when = (sec: number) => t("backups-day-at", { day: day(sec), time: new Date(sec * 1000).toLocaleTimeString(currentLocale(), { timeStyle: "short" }) });
   const capital = (text: string) => text.charAt(0).toLocaleUpperCase(currentLocale()) + text.slice(1);
 
-  const gone = (p: Place) => t("backups-place-gone", { name: cloudTitle(p.dest) });
+  const gone = (p: Place) => t("backups-place-gone", { name: cloudTitle(p.dest, $backupHomes) });
   const reason = (p: Place) => (p.gone ? t(p.local!.disk ? "backups-gone-disk" : "backups-gone-pool") : p.error);
   const headline = $derived.by((): { tone: "ok" | "warn" | "bad" | "calm"; icon: string; title: string; text: string } => {
     const bad = { tone: "bad", icon: "triangle-alert" } as const;
@@ -366,9 +385,9 @@
       case "failed":
         return { ...bad, title: main.place.gone ? gone(main.place) : t("backups-failed"), text: [last, reason(main.place)].filter(Boolean).join(" ") };
       case "unsound":
-        return { ...bad, title: t("backups-unsound"), text: t("backups-unsound-help", { name: cloudTitle(main.place.dest) }) };
+        return { ...bad, title: t("backups-unsound"), text: t("backups-unsound-help", { name: cloudTitle(main.place.dest, $backupHomes) }) };
       case "damaged":
-        return { ...bad, title: t("backups-tried-damaged"), text: cloudTitle(main.place.dest) };
+        return { ...bad, title: t("backups-tried-damaged"), text: cloudTitle(main.place.dest, $backupHomes) };
       case "untried":
         return { ...bad, title: t("backups-untried"), text: main.place.dest.tried!.error! };
       case "missed":
@@ -471,9 +490,9 @@
           .cloudBackup<CloudStatus>("backup-all")
           .then((st) => {
             cloudStatus = st;
-            started.push(...clouds.map(cloudTitle));
+            started.push(...clouds.map(d => cloudTitle(d, $backupHomes)));
           })
-          .catch(() => failed.push(...clouds.map(cloudTitle)));
+          .catch(() => failed.push(...clouds.map(d => cloudTitle(d, $backupHomes))));
       }
       for (const job of replication?.jobs ?? []) {
         if (job.enabled) {
@@ -582,7 +601,7 @@
 {#if !loading && (all.length || versions.state !== "none" || appInventory?.items.length)}
   <Section title={t(all.length ? "backups-where" : "backups-on-these-disks")}>
     {#each all as p (p.dest.id)}
-      <Row icon={placeIcon(p)} title={cloudTitle(p.dest)} subtitle={placeText(p)} onclick={() => openManageCloud(p.dest)}>
+      <Row icon={placeIcon(p)} title={cloudTitle(p.dest, $backupHomes)} subtitle={placeText(p)} onclick={() => openManageCloud(p.dest)}>
         {#snippet trailing()}
           {#if p.running}<Badge tone="accent">{t("backups-badge-running")}</Badge>
           {:else if p.gone}<Badge tone="error">{t("backups-badge-gone")}</Badge>
@@ -591,7 +610,7 @@
         {/snippet}
       </Row>
       {#if waits(p)}
-        {#snippet stop()}<Button target={cloudTitle(p.dest)} onclick={stopWaiting}>{t("cancel")}</Button>{/snippet}
+        {#snippet stop()}<Button target={cloudTitle(p.dest, $backupHomes)} onclick={stopWaiting}>{t("cancel")}</Button>{/snippet}
         <Row icon="clock" title={t("backups-place-busy")} subtitle={t("backups-place-busy-help")} trailing={stop} />
       {/if}
       {#if p.authError && !p.running && !p.local}<FixPlace dest={p.dest} onfixed={() => void loadAll()} />{/if}
@@ -639,7 +658,7 @@
       {#snippet button()}<Button disabled={!!running || p.trying || p.gone || !p.last} onclick={() => tryNow(p.dest)}>{t("backups-try")}</Button>{/snippet}
       <Row
         icon="check-check"
-        title={all.length > 1 ? cloudTitle(p.dest) : triedText(p)}
+        title={all.length > 1 ? cloudTitle(p.dest, $backupHomes) : triedText(p)}
         subtitle={all.length > 1 ? triedText(p) : t("backups-tried-help")}
         detail={p.trying ? undefined : tried?.error || omittedAtTry(p.dest).map((name) => t("backups-tried-omitted", { name })).join(" · ") || undefined}
         onclick={opens ? () => openTried(p.dest.id) : undefined}

@@ -182,7 +182,7 @@
     {#if lost.apps.length}<p class="note warning">{t("smart-destroy-app-storage", { names: lost.apps.join(", ") })}</p>{/if}
     {#if lost.vms.length}<p class="note warning">{t("plan-removes-vms", { vms: lost.vms.join(", ") })}</p>{:else}<p class="hint">{t("plan-vms-unreadable")}</p>{/if}
   {/if}
-  {#if plan.vm}<VmPlan {plan} />{/if}
+  {#if plan.vm}<VmPlan {plan} {datasetName} />{/if}
   {#if lostCache}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("smart-cache-discard-loss", { folders: lostCache })}{#if plan.damaged}{" "}{t("smart-cache-discard-damaged")}{/if}</span></p>
     <p class="hint">{t(cacheGone ? "smart-cache-discard-backup" : "smart-cache-discard-reconnect")}</p>

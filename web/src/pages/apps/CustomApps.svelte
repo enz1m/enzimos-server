@@ -2,7 +2,7 @@
   import { onMount, tick } from "svelte";
   import { t } from "../../lib/i18n";
   import { customReason, customReasonText, describe } from "../../lib/errors";
-  import { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
+  import { homeOptions, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   import { Button, Icon, IconButton, Question, Segmented, SelectField, Switch, TextArea, TextField } from "../../lib/ui";
   import { full, ImportError, parse, service, type Mount, type Port, type Remark, type Service, type Stack } from "./import";
   import { keptDetails, keptName, send, type Inventory, type Kept, type Review, type Task } from "./custom";
@@ -88,7 +88,7 @@
     }
     const saved = existing?.plan.stack;
     draft.name = saved?.name ?? "";
-    draft.pool = saved?.pool ?? inventory.pools[0] ?? "";
+    draft.pool = saved?.pool ?? homeOptions(homes, inventory.pools)[0]?.value ?? "";
     draft.dataGib = saved?.dataGib ?? 10;
     if (task.kind === "replace" && task.root && saved && !Object.values(saved.services).some((s) => Object.keys(s.environment).length)) {
       const copy: Stack = JSON.parse(JSON.stringify(saved, (_, value) => value ?? undefined));
@@ -450,7 +450,7 @@
           {#each services as [key, s] (key)}
             <TextField label={t("custom-field-image") + (several ? " · " + key : "")} placeholder="busybox:1.37" bind:value={() => s.image, (value) => { s.image = value; askRegistry = false; }} error={problems["image:" + key]} hint={t("custom-form-image-hint")} />
           {/each}
-          <SelectField label={t("custom-form-pool")} disabled={!!existing} bind:value={draft.pool} options={inventory.pools.map((pool) => ({ value: pool, label: homeLabel(homes, pool) }))} />
+          <SelectField label={t("custom-form-pool")} disabled={!!existing} bind:value={draft.pool} options={homeOptions(homes, inventory.pools, existing ? [draft.pool] : [])} />
           {@render numberField(t("custom-form-data-limit"), () => draft.dataGib, (v) => (draft.dataGib = v), "limit")}
         </div>
         {#if keptHere.length}

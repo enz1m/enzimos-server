@@ -1,14 +1,15 @@
+import { homeLabel, type Home } from "../storage/homes";
 import { t } from "../i18n";
 import type { CloudStatus } from "./model";
 
-export function cloudTitle(dest: CloudStatus): string {
-  return dest.label || cloudProviderLabel(dest.plan);
+export function cloudTitle(dest: CloudStatus, homes: Home[] = []): string {
+  return dest.label || cloudProviderLabel(dest.plan, homes);
 }
 
-export function cloudProviderLabel(plan?: { kind: string; endpoint: string }): string {
+export function cloudProviderLabel(plan?: { kind: string; endpoint: string }, homes: Home[] = []): string {
   if (!plan) return "";
   const [, area, disk] = plan.endpoint.match(/^\/srv\/(enzimos-mounts|pools)\/([^/]+)/) ?? [];
-  if (plan.kind === "local") return t(area === "pools" ? "backups-place-pool" : "backup-setup-disk", { name: disk ?? "" });
+  if (plan.kind === "local") return t(area === "pools" ? "backups-place-pool" : "backup-setup-disk", { name: homeLabel(homes, disk ?? "") });
   if (plan.kind === "sftp") return t("backups-over", { name: "SFTP" });
   const name = { gdrive: "Google Drive", onedrive: "OneDrive", dropbox: "Dropbox" }[plan.kind];
   if (name) return name;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { backupHomes } from "../storage/homes";
   // New sign-in details for a place that refuses the old ones.
   import { api, keepAsking } from "../api/client";
   import { describe } from "../errors";
@@ -46,7 +47,7 @@
     <TextField label={t("ui-cloud-secret-key")} type="password" autocomplete="off" bind:value={secret} />
   {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
-  <div><Button target={cloudTitle(dest)} variant="primary" disabled={busy || !access.trim() || !secret.trim()} onclick={save}>{t("backups-fix-save")}</Button></div>
+  <div><Button target={cloudTitle(dest, $backupHomes)} variant="primary" disabled={busy || !access.trim() || !secret.trim()} onclick={save}>{t("backups-fix-save")}</Button></div>
 </form>
 
 <style>

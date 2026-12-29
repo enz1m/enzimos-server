@@ -33,6 +33,11 @@ struct Home {
     area: String,
     name: String,
     label: String,
+    #[serde(rename = "poolName")]
+    pool_name: String,
+    protection: &'static str,
+    free: Option<u64>,
+    preferred: bool,
     active: bool,
     available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -646,6 +651,20 @@ fn homes(store: &Store, pool: &str, l: &Layout) -> Vec<Home> {
             area: area.clone(),
             name: alias(pool, area),
             label: format!("{} · {kind} · {}", l.name, &area[..8]),
+            pool_name: l.name.clone(),
+            protection: match l
+                .areas
+                .iter()
+                .find(|a| a.fs_uuid == *area)
+                .map(|a| &a.preset)
+            {
+                Some(SmartPreset::SuperSafe) => "superSafe",
+                Some(SmartPreset::Safe) => "safe",
+                Some(SmartPreset::Fast) => "fast",
+                None => "fastMirror",
+            },
+            free: None,
+            preferred: false,
             root,
             withdrawal: None,
             active: false,
@@ -1088,6 +1107,10 @@ pub(crate) fn request(name: Option<&str>) -> Result<serde_json::Value> {
                 root: String::new(),
                 name: pool.clone(),
                 label: layout.name.clone(),
+                pool_name: layout.name.clone(),
+                protection: "",
+                free: None,
+                preferred: false,
                 available: false,
                 withdrawal: None,
                 active: false,
@@ -1178,6 +1201,11 @@ pub(crate) fn request(name: Option<&str>) -> Result<serde_json::Value> {
                 .lock()
                 .is_ok_and(|map| map.get(&h.name).is_some_and(|v| v.active))
                 && h.verified();
+            if h.active && h.available {
+                h.free = rustix::fs::statvfs(h.root.as_str())
+                    .ok()
+                    .map(|s| s.f_bavail.saturating_mul(s.f_frsize));
+            }
             list.push(h);
         }
     }
@@ -1191,6 +1219,20 @@ pub(crate) fn request(name: Option<&str>) -> Result<serde_json::Value> {
                 list.push(old)
             }
         }
+    }
+    let mut best = BTreeMap::new();
+    for h in list.iter_mut().filter(|h| h.active && h.available) {
+        let candidate = best
+            .entry((h.pool.clone(), h.protection))
+            .or_insert((None, h.name.clone()));
+        if h.free > candidate.0 {
+            *candidate = (h.free, h.name.clone());
+        }
+    }
+    for h in &mut list {
+        h.preferred = best
+            .get(&(h.pool.clone(), h.protection))
+            .is_some_and(|(_, name)| *name == h.name);
     }
     Ok(serde_json::json!(list))
 }
@@ -1554,6 +1596,10 @@ mod tests {
             name: alias("pool", "area"),
             root: String::new(),
             label: "example".into(),
+            pool_name: "example".into(),
+            protection: "",
+            free: None,
+            preferred: false,
             withdrawal: None,
             active: true,
             available: true,

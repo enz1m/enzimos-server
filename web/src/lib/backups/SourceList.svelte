@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { archivePool, backupHomes, homeLabel } from "../storage/homes";
   import { t } from "../i18n";
   import type { Source } from "../settings/cloudRestore";
 
@@ -9,10 +10,14 @@
     stops = false,
   }: { selected: string[]; sources: Source[]; failed?: boolean; /** Apps stop while they are saved. */ stops?: boolean } = $props();
 
+  const display = (id: string) => {
+    const pool = archivePool($backupHomes, id);
+    return pool ? pool + " · " + t("backup-app-copies") : id.replace(/^folder:(.+)$/, (_, path) => "folder:" + homeLabel($backupHomes, path));
+  };
   const label = (source: Source) =>
     source.id.startsWith("smart:")
       ? `Smart · ${sources.some((s) => s !== source && s.name === source.name) ? source.path : name(source)}`
-      : source.id
+      : display(source.id)
           .replace("share:", t("ui-cloud-share-prefix") + " · ")
           .replace("folder:", t("ui-cloud-folder-prefix") + " · ")
           .replace("vm:", t("ui-cloud-vm-prefix") + " · ")
@@ -32,7 +37,7 @@
       <label><input type="checkbox" value={source.id} bind:group={selected} />{label(source)}</label>
     {/each}
     {#each missing as id (id)}
-      <label><input type="checkbox" value={id} bind:group={selected} />{isApp(id) ? t("backups-app-removed") : id.replace(/^(folder|vm|share):/, "")} · {t("ui-cloud-unavailable")}</label>
+      <label><input type="checkbox" value={id} bind:group={selected} />{isApp(id) ? t("backups-app-removed") : display(id).replace(/^(folder|vm|share):/, "")} · {t("ui-cloud-unavailable")}</label>
     {/each}
   </div>
   {#if failed}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
+  import { homeLabel, homeOptions, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   import { onMount } from "svelte";
   import { api } from "../../lib/api/client";
   import { describe } from "../../lib/errors";
@@ -8,6 +8,7 @@
   import { Badge, Button, Dialog, Row, Section, Switch, SelectField, TextField } from "../../lib/ui";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import AppKey from "../../lib/backups/AppKey.svelte";
+  import { equivalent } from "../../lib/storage/homes";
   import { targetOptions } from "../../lib/backups/targets";
   import type { Stack } from "./import";
   import { pollVisible } from "../../lib/poll";
@@ -18,7 +19,7 @@
   type Inventory = { keySaved?: boolean; customPools: Record<string,string>; customNames?: Record<string,string>; items: string[]; targets: string[]; shared?: Record<string,string[]>; pools: string[]; settings: {
     schedules: Record<string, Schedule>; last: Record<string, Last>;
   }};
-  type Point = { id: string; item: string; at: number; scheduled: boolean };
+  type Point = { target: string; id: string; item: string; at: number; scheduled: boolean };
   type Job = { id: string; item: string; phase: string; bytes: number; done: boolean; warning?: string };
   type Definition = { stack: Stack; secrets: Record<string,Record<string,string>> };
   type Plan = { operation: string; params: Record<string, unknown> };
@@ -42,7 +43,7 @@
   let key = $state("");
   let points = $state<Point[]>([]);
   let unreadable = $state(0);
-  let next = $state<AppArchivePage["next"]>(null);
+  let next = $state<Record<string, NonNullable<AppArchivePage["next"]>>>({});
   let selected = $state<Point>();
   const appPools = $derived(installedAppPools(catalogue));
   const appPool = $derived(selected && appPools[selected.item]);
@@ -65,7 +66,7 @@
     return t("app-backup-stack-name", { id: inventory?.customNames?.[id] ?? gone });
   }
   const sources = (values: string[]) => values.map(value => ({ value, label: label(value) }));
-  const names = (values: string[]) => values.map(value => ({ value, label: homeLabel(homes,value) }));
+  const names = (values: string[]) => homeOptions(homes, values, appPool ? [appPool] : []);
   const time = (at: number) => new Date(at * 1000).toLocaleString(dateLocale());
   const phase = (value: string) => ["waiting", "copying", "stopping", "restoring", "activating", "restarting", "complete"].includes(value) ? t("app-backup-" + value) : value;
   const items = $derived([...new Set([...(inventory?.items ?? []), ...Object.keys(inventory?.settings.schedules ?? {})])]);
@@ -86,21 +87,32 @@
   async function load() {
     inventory = await send<Inventory>("list");
     item ||= source ?? items[0] ?? "";
-    target ||= inventory.targets[0] ?? "";
-    pool ||= inventory.pools[0] ?? "";
+    target ||= targetOptions(inventory, homes)[0]?.value ?? "";
+    pool ||= homeOptions(homes, inventory.pools)[0]?.value ?? "";
   }
-  async function browse(dataset: string, recovery: string, after?: AppArchivePage["next"]) {
+  async function browse(dataset: string, recovery: string, more = false) {
     const current = ++request;
-    if (!after) { points = []; unreadable = 0; next = null; }
+    if (!more) { points = []; unreadable = 0; next = {}; }
     if (!dataset || (recovery && recovery.trim().length !== 64)) return;
-    try {
-      const result = await send<AppArchivePage>("archives", {target: dataset, key: recovery, after, item: source});
-      if (current === request) {
-        points = after ? [...points, ...result.points] : result.points;
-        unreadable = result.unreadable;
-        next = result.next;
+    const targets = more ? Object.keys(next) : inventory?.targets.filter(t => equivalent(homes, dataset, t)) ?? [];
+    const results = await Promise.allSettled(targets.map(target =>
+      send<AppArchivePage>("archives", { target, key: recovery, after: more ? next[target] : undefined, item: source })
+    ));
+    if (current !== request) return;
+    const loaded: Point[] = [];
+    results.forEach((result, index) => {
+      const target = targets[index];
+      if (result.status === "rejected") {
+        error = describe(result.reason);
+        return;
       }
-    } catch (e) { if (current === request) error = describe(e); }
+      const page = result.value;
+      loaded.push(...page.points.map(point => ({ ...point, target })));
+      unreadable += page.unreadable;
+      if (page.next) next[target] = page.next;
+      else delete next[target];
+    });
+    points = [...points, ...loaded].sort((a, b) => b.at - a.at);
   }
   $effect(() => { void browse(target, key); });
   async function run(work: () => Promise<void>) {
@@ -138,7 +150,7 @@
   }
   async function restore(definition = false) {
     if (!selected || (!definition && mismatched)) return;
-    const params = { item: selected.item, target, key, pool: restorePool, id: selected.id, confirm: true };
+    const params = { item: selected.item, target: selected.target, key, pool: restorePool, id: selected.id, confirm: true };
     if (selected.item.startsWith("vm:")) {
       plan = await send<Plan>("definition", params);
       reviewing = true;
@@ -160,7 +172,7 @@
     <div class="form">
       <div class="grid">
         <SelectField label={t("app-backup-app")} bind:value={item} options={sources(source ? [source] : items)} />
-        <SelectField label={t("app-backup-target")} bind:value={target} options={targetOptions(inventory, (name) => homeLabel(homes,name))} hint={inventory.shared?.[target] ? t("backups-shared-warning") : ""} />
+        <SelectField label={t("app-backup-target")} bind:value={target} options={targetOptions(inventory, homes, [target])} hint={inventory.shared?.[target] ? t("backups-shared-warning") : ""} />
       </div>
       {#if !inventory.targets.length}<p>{t("app-backup-no-target")}</p>{/if}
       <div class="actions">
@@ -185,7 +197,7 @@
     {/if}
   </Section>
   {#if item}
-    <Section title={t("app-backup-schedule")} description={configured ? configured.target + " · " + hours[configured.hour].label : t("app-backup-off")}>
+    <Section title={t("app-backup-schedule")} description={configured ? (targetOptions(inventory, homes, [configured.target]).find(o => o.value === configured.target)?.label ?? homeLabel(homes, configured.target)) + " · " + hours[configured.hour].label : t("app-backup-off")}>
       <div class="form">
         <Row title={t("app-backup-schedule")}>
           {#snippet trailing()}<Switch label={t("app-backup-schedule")} bind:checked={scheduled} disabled={busy} />{/snippet}
@@ -209,12 +221,12 @@
       <TextField label={t("app-backup-foreign-key")} bind:value={key} type="password" autocomplete="off" />
       {#if unreadable}<p>{t("app-backup-unreadable", {count: unreadable})}</p>{/if}
     </div>
-    {#each points.filter(point => !source || point.item === source) as point (point.id)}
+    {#each points.filter(point => !source || point.item === source) as point (point.target + "/" + point.id)}
       <Row icon="archive" title={label(point.item)} subtitle={time(point.at) + " · " + t(point.scheduled ? "app-backup-automatic" : "app-backup-manual")}>
         {#snippet trailing()}<Button target={label(point.item) + " · " + time(point.at)} disabled={busy || active} onclick={() => review(point)}>{t("app-backup-restore")}</Button>{/snippet}
       </Row>
     {:else}<Row title={t("app-backup-empty")} />{/each}
-    {#if next}<Button disabled={busy} onclick={() => run(() => browse(target, key, next))}>{t("files-load-more")}</Button>{/if}
+    {#if Object.keys(next).length}<Button disabled={busy} onclick={() => run(() => browse(target, key, true))}>{t("files-load-more")}</Button>{/if}
   </Section>
 {:else if !error && !pollError}<p>{t("loading")}</p>{/if}
 
@@ -240,7 +252,7 @@
     <Button variant="destructive" disabled={busy || !restorePool || !!mismatched} onclick={() => run(() => restore())}>{t("app-backup-restore")}</Button>
   {/snippet}
 </Dialog>
-<ChangeDialog bind:open={reviewing} icon="archive" title={t("app-backup-vm-review")} confirm={t("app-backup-restore")} done={t("app-backup-vm-done")} request={() => plan ?? null} ondone={onchanged}/>
+<ChangeDialog datasetName={name => homeLabel(homes, name)} bind:open={reviewing} icon="archive" title={t("app-backup-vm-review")} confirm={t("app-backup-restore")} done={t("app-backup-vm-done")} request={() => plan ?? null} ondone={onchanged}/>
 
 <style>
   .form { padding: var(--enz-space-8); display: grid; gap: var(--enz-space-6); }

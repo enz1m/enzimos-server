@@ -12,6 +12,7 @@
   import SmartSnapshots from "../storage/SmartSnapshots.svelte";
   import AppKey from "./AppKey.svelte";
   import SourceList from "./SourceList.svelte";
+  import { backupHomes } from "../storage/homes";
   import { targetOptions } from "./targets";
   import Replication from "../../pages/Replication.svelte";
   import { Button, Dialog, Row, Switch, SelectField, TextField, showToast } from "../ui";
@@ -187,7 +188,7 @@
 
   function syncAppSchedule(item: string) {
     const sc = appInventory?.settings.schedules[item];
-    appTarget = sc?.target ?? appInventory?.targets[0] ?? "";
+    appTarget = sc?.target ?? targetOptions(appInventory, $backupHomes)[0]?.value ?? "";
     scheduled = !!sc;
     appHour = String(sc?.hour ?? 3);
     appDaily = String(sc?.daily ?? 7);
@@ -289,7 +290,7 @@
     }
   });
 
-  const cloudDialogTitle = $derived(cloudStatus?.plan ? t("backups-manage-title", { name: cloudTitle(cloudStatus) }) : "");
+  const cloudDialogTitle = $derived(cloudStatus?.plan ? t("backups-manage-title", { name: cloudTitle(cloudStatus, $backupHomes) }) : "");
 </script>
 
 <Dialog
@@ -560,7 +561,7 @@
         <SelectField
           label={t("backups-vault-target")}
           bind:value={appTarget}
-          options={targetOptions(appInventory)}
+          options={targetOptions(appInventory, $backupHomes, [appTarget])}
           hint={appInventory?.shared?.[appTarget] ? t("backups-shared-warning") : ""}
         />
       </div>

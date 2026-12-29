@@ -6422,3 +6422,5 @@ smart-destroy-stops = এগুলো আগে থামবে: { $names }। �
 setup-update-automatic = রাতে স্বয়ংক্রিয়ভাবে আপডেট ইনস্টল করুন
 setup-update-automatic-hint = { $time }-এ। প্রয়োজনে সার্ভার পুনরায় চালু হয়। সার্ভার পুনরায় চালু হওয়ার সময় অ্যাপ এবং ভার্চুয়াল মেশিন কয়েক মিনিটের জন্য বন্ধ থাকে।
 updates-automatic-enabled-notice = স্বয়ংক্রিয় আপডেট চালু আছে
+
+backup-app-copies = অ্যাপের কপি

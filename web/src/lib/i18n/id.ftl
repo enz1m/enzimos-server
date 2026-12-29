@@ -6354,3 +6354,5 @@ smart-destroy-stops = Ini dihentikan lebih dulu: { $names }. Jika pool tidak dap
 setup-update-automatic = Instal pembaruan secara otomatis pada malam hari
 setup-update-automatic-hint = Pukul { $time }. Server dimulai ulang jika perlu. Aplikasi dan mesin virtual berhenti selama beberapa menit saat server dimulai ulang.
 updates-automatic-enabled-notice = Pembaruan otomatis aktif
+
+backup-app-copies = Salinan aplikasi

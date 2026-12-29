@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { backupHomes, homeOptions, homeLabel } from "../storage/homes";
   // What is back, what comes next and what needs an answer. Stands in for the
   // Backups page until the list is finished.
   import { api, iconUrl } from "../api/client";
@@ -37,7 +38,7 @@
   const rest = $derived([
     stayed.length ? t("bring-part-help", { names: list(stayed.map((i) => i.name)) }) : "",
     unsaved.length ? t("bring-unsaved", { names: list(unsaved) }) : "",
-    unread.length ? t("bring-unread", { names: list(unread) }) : "",
+    unread.length ? t("bring-unread", { names: list(unread.map(name => label(name))) }) : "",
   ].filter(Boolean).join(" "));
   const head = $derived(
     bring.ended
@@ -69,7 +70,7 @@
       i.time.slice(0, 10) !== newest.slice(0, 10) ? t("bring-older", { date: new Date(i.time).toLocaleDateString(currentLocale(), { dateStyle: "long" }) }) : "",
       isFolder(i.id) && !smartName(i.place) && pools.some((p) => p.smart) ? t("bring-smart-name") : "",
       i.error && !taken(i) ? i.error.replace(/\.$/, "") : "",
-      i.state === "failed" && i.missing ? t("bring-missing", { size: bytes(i.missing), pool: poolOf(i.place) }) : "",
+      i.state === "failed" && i.missing ? t("bring-missing", { size: bytes(i.missing), pool: label(poolOf(i.place)) }) : "",
       bad ? t("bring-bad", { count: bad }) : "",
       i.state === "back" && i.id.startsWith("vm:") ? t("bring-vm-off") : "",
       taken(i) ? t("bring-same-name", { name: i.place.split("/").pop()! }) : "",
@@ -83,9 +84,12 @@
     ].filter(Boolean).join(" · ");
   }
 
-  const pools = $derived(places.filter((p) => !p.disk));
+  const destinations = $derived(places.filter(p => !p.disk));
+  const options = $derived(homeOptions($backupHomes, destinations.map(p => p.name)));
+  const pools = $derived(options.map(o => destinations.find(p => p.name === o.value)!));
+  const label = (name: string) => options.find(o => o.value === name)?.label ?? homeLabel($backupHomes, name);
   const others = (i: Part) => pools.filter((p) => (p.name !== poolOf(i.place) || (p.smart && isFolder(i.id) && !i.smart?.kind)) && (!isFolder(i.id) || !p.smart || smartName(i.place)) && takes(p, i.id));
-  const movable = (i: Part) => others(i).length > 0 && (!isApp(i.id) || !!i.missing || !pools.some((p) => p.name === poolOf(i.place) && takes(p, i.id)) || !!i.error?.startsWith("Apps need ") || !!i.error?.includes("not enough free space"));
+  const movable = (i: Part) => others(i).length > 0 && (!isApp(i.id) || !!i.missing || !destinations.some((p) => p.name === poolOf(i.place) && takes(p, i.id)) || !!i.error?.startsWith("Apps need ") || !!i.error?.includes("not enough free space"));
   const fits = (i: Part, p: LocalPlace) => i.bytes === null || i.bytes < p.free;
 
   let busy = $state(false);
@@ -141,7 +145,7 @@
   <div><h2>{head.title}</h2><p>{head.text}</p></div>
 </div>
 
-<Section title={t("bring-list-from", { place: cloudTitle(dest), date: date(newest) })}>
+<Section title={t("bring-list-from", { place: cloudTitle(dest, $backupHomes), date: date(newest) })}>
   {#each groups as g (g.id)}
     <h3>{t(`backups-group-${g.id}`)}</h3>
     {#each g.items as i (i.id)}{@render part(i)}{/each}
@@ -170,7 +174,7 @@
   <div class="stack">
     {#if moved && isFolder(moved.id) && !smartName(moved.place) && pools.some((p) => p.smart)}<p>{t("bring-smart-name")}</p>{/if}
     {#each moved ? others(moved) : [] as p (p.path)}
-      <Choice bind:picked={target} name="bring-move" value={p.name} icon="database" title={t("backups-place-pool", { name: p.name })} text={t(fits(moved!, p) ? "bring-pool-free" : "backup-setup-small", { free: bytes(p.free) })} disabled={!fits(moved!, p)} />
+      <Choice bind:picked={target} name="bring-move" value={p.name} icon="database" title={t("backups-place-pool", { name: label(p.name) })} text={t(fits(moved!, p) ? "bring-pool-free" : "backup-setup-small", { free: bytes(p.free) })} disabled={!fits(moved!, p)} />
       {#if moved && target === p.name && isFolder(moved.id)}<Protection item={moved} pool={p} />{/if}
     {/each}
   </div>

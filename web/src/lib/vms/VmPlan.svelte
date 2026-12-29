@@ -2,7 +2,8 @@
   import { t } from "../i18n";
   import { Icon } from "../ui";
 
-  let { plan }: { plan: Record<string, unknown> } = $props();
+  let { plan, datasetName = (s) => s }: { datasetName?: (s: string) => string; plan: Record<string, unknown> } = $props();
+  const display = (s: string) => s.replace(/\bsmart-[a-f0-9]{24}\b/gi, datasetName);
   const strings = (key: string) => (Array.isArray(plan[key]) ? (plan[key] as unknown[]).filter((s): s is string => typeof s === "string") : []);
   const vm = $derived(plan.vm as { name?: string; action?: string } | undefined);
   const changes = $derived(strings("changes"));
@@ -15,13 +16,13 @@
     <dl><dt>{t("vm-plan-vm")}</dt><dd>{vm.name}</dd></dl>
   {/if}
   {#if changes.length}
-    <ul class="changes">{#each changes as change, i (i)}<li>{change}</li>{/each}</ul>
+    <ul class="changes">{#each changes as change, i (i)}<li>{display(change)}</li>{/each}</ul>
   {/if}
   {#each erases as erase, i (i)}
-    <p class="note error"><Icon name="triangle-alert" size={16} /><span>{erase}</span></p>
+    <p class="note error"><Icon name="triangle-alert" size={16} /><span>{display(erase)}</span></p>
   {/each}
   {#each warnings as warning, i (i)}
-    <p class="note warning"><Icon name="info" size={16} /><span>{warning}</span></p>
+    <p class="note warning"><Icon name="info" size={16} /><span>{display(warning)}</span></p>
   {/each}
 </div>
 

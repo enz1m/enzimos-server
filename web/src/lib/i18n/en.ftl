@@ -6538,3 +6538,5 @@ smart-replace-vms = Stop these virtual machines first: { $names }.
 setup-update-automatic = Install updates automatically at night
 setup-update-automatic-hint = At { $time }. Restarts the server if needed. Apps and VMs stop for a few minutes while the server restarts.
 updates-automatic-enabled-notice = Automatic updates are on
+
+backup-app-copies = App copies

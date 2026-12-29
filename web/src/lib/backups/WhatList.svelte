@@ -9,6 +9,7 @@
   import { bytes } from "../format";
   import { t } from "../i18n";
   import { Icon } from "../ui";
+  import { archivePool, backupHomes, homeLabel } from "../storage/homes";
   import { sourceName } from "./model";
 
   let { except = $bindable(), sources, failed = false, stops = true, config = true }: { except: string[]; sources: Source[]; failed?: boolean; /** Apps stop for a moment, which only a plan for everything does. */ stops?: boolean; /** The settings and accounts can be ticked too. */ config?: boolean } = $props();
@@ -21,6 +22,20 @@
     { id: "vms", icon: "monitor", items: has(["vm"]) },
   ].filter((g) => g.items.length));
 
+  function rows(items: Source[]) {
+    const groups = new Map<string, { pool: string; name: string; sources: Source[] }>();
+    for (const s of items) {
+      const folder = /^(folder|smart|share):/.test(s.id);
+      const root = folder ? s.path.match(/^\/srv\/pools\/([^/]+)/)?.[1] ?? "" : "";
+      const copies = archivePool($backupHomes, s.id);
+      const pool = copies ?? homeLabel($backupHomes, root);
+      const key = copies ? "copies:" + pool : s.id;
+      if (!groups.has(key)) groups.set(key, { pool, name: copies ? t("backup-app-copies") : sourceName(s), sources: [] });
+      groups.get(key)!.sources.push(s);
+    }
+    return [...groups.values()].sort((a, b) => a.pool.localeCompare(b.pool));
+  }
+
   function toggle(ids: string[], on: boolean) {
     except = on ? except.filter((id) => !ids.includes(id)) : [...new Set([...except, ...ids])];
   }
@@ -28,6 +43,7 @@
 
 {#if failed}<p class="alert" role="alert">{t("ui-cloud-sources-failed")}</p>{/if}
 {#each groups as g (g.id)}
+  {@const grouped = rows(g.items)}
   {@const ids = g.items.map((s) => s.id)}
   {@const on = ids.filter((id) => !except.includes(id)).length}
   {@const size = sum(g.items.filter((s) => !except.includes(s.id)))}
@@ -35,15 +51,19 @@
     <label>
       <input type="checkbox" checked={on === ids.length} indeterminate={on > 0 && on < ids.length} onchange={(e) => toggle(ids, e.currentTarget.checked)} />
       <Icon name={g.icon} size={18} />
-      <span class="text"><b>{t(`backup-setup-${g.id}`, { count: ids.length })}</b><small>{g.id === "apps" && stops ? t("backup-setup-apps-help") : g.items.map(sourceName).join(", ")}</small></span>
+      <span class="text"><b>{t(`backup-setup-${g.id}`, { count: grouped.length })}</b><small>{g.id === "apps" && stops ? t("backup-setup-apps-help") : grouped.map(row => row.name).join(", ")}</small></span>
     </label>
     {#if size !== null}<small>{bytes(size)}</small>{/if}
-    <button type="button" class="fold" aria-expanded={unfolded === g.id} aria-label={t("backup-setup-choose", { group: t(`backup-setup-${g.id}`, { count: ids.length }) })} onclick={() => (unfolded = unfolded === g.id ? "" : g.id)}><Icon name="chevron-down" size={14} /></button>
+    <button type="button" class="fold" aria-expanded={unfolded === g.id} aria-label={t("backup-setup-choose", { group: t(`backup-setup-${g.id}`, { count: grouped.length }) })} onclick={() => (unfolded = unfolded === g.id ? "" : g.id)}><Icon name="chevron-down" size={14} /></button>
   </div>
   {#if unfolded === g.id}
     <div class="items">
-      {#each g.items as s (s.id)}
-        <label><input type="checkbox" checked={!except.includes(s.id)} onchange={(e) => toggle([s.id], e.currentTarget.checked)} /><span class="text">{sourceName(s)}</span>{#if s.bytes != null}<small>{bytes(s.bytes)}</small>{/if}</label>
+      {#each grouped as row, index (row.sources[0].id)}
+        {@const keys = row.sources.map(s => s.id)}
+        {@const count = keys.filter(id => !except.includes(id)).length}
+        {@const total = sum(row.sources)}
+        {#if row.pool && row.pool !== grouped[index - 1]?.pool}<small>{row.pool}</small>{/if}
+        <label><input type="checkbox" checked={count === keys.length} indeterminate={count > 0 && count < keys.length} onchange={e => toggle(keys, e.currentTarget.checked)} /><span class="text">{row.name}</span>{#if total != null}<small>{bytes(total)}</small>{/if}</label>
       {/each}
     </div>
   {/if}

@@ -3,6 +3,8 @@
   import ContainerTools from "./ContainerTools.svelte";
   import FirstLogin from "./FirstLogin.svelte";
   import { usage, totals } from "./usage";
+  import Choice from "../../lib/backups/Choice.svelte";
+  import { equivalent, homeOptions, protection, level } from "../../lib/storage/homes";
   import WorkloadHomes, { deletedPool, homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   import Backups from "./Backups.svelte";
   import AdvancedDockerSettings from "./AdvancedDockerSettings.svelte";
@@ -172,10 +174,28 @@
     updateOpen = false;
   });
 
-  const targets = $derived([
-    ...homes.filter((h) => h.active).map((h) => ({ name: h.name, label: h.label })),
-    ...storage.pools.filter((p) => p.kind !== "array").map((p) => ({ name: p.name, label: p.name })),
+  let details = $state<AppDetails | null>(null);
+  let pool = $state("");
+  const availablePools = $derived([
+    ...homes.filter(h => h.active && h.available).map(h => h.name),
+    ...storage.pools.filter(p => p.kind !== "array").map(p => p.name),
   ]);
+  const targets = $derived(homeOptions(homes, availablePools, [...(details?.existingDataPools ?? []), pool]));
+  const selectedHome = $derived(homes.find(h => h.name === pool));
+  const poolChoices = $derived(targets.filter((o, i) => targets.findIndex(p => samePool(p.value, o.value)) === i));
+  const levels = $derived(targets.flatMap(o => homes.filter(h => h.name === o.value && h.pool === selectedHome?.pool)));
+  function protectionHint(home: Home) {
+    const kind = home.protection;
+    const hint = kind === "fastMirror" ? t("folder-preset-superFast")
+      : kind === "fast" ? t("smart-fast-help")
+      : kind && home.label.includes(" · Mirror · ") ? t("folder-preset-" + kind) : "";
+    const free = home.free == null ? "" : t("smart-return-free", { space: bytes(home.free) });
+    return [hint, free].filter(Boolean).join(" · ");
+  }
+  function samePool(a: string, b: string) {
+    const home = homes.find(h => h.name === a);
+    return home ? homes.some(h => h.name === b && h.pool === home.pool) : a === b;
+  }
 
   let restoring = $state<[string, string][]>([]);
   let restoreTimer: ReturnType<typeof setTimeout> | undefined;
@@ -387,7 +407,7 @@
   let moveOpen = $state(false);
 
   const selectedPool = $derived(selected ? selected.dataset.split("/")[0] ?? "" : customApp?.plan.stack.pool ?? "");
-  const moveTargets = $derived(targets.filter((target) => target.name !== selectedPool));
+  const moveTargets = $derived(homeOptions(homes, availablePools).filter(target => !equivalent(homes, target.value, selectedPool)));
   const updatePolicyOptions = $derived([
     { value: "off", label: t("apps-auto-updates-off") },
     { value: "notify", label: t("apps-auto-updates-notify") },
@@ -395,7 +415,7 @@
   ]);
 
   $effect(() => {
-    if (!moveTargets.some((target) => target.name === movePool)) movePool = moveTargets[0]?.name ?? "";
+    if (!moveTargets.some((target) => target.value === movePool)) movePool = moveTargets[0]?.value ?? "";
   });
   $effect(() => {
     // The list is read again every few seconds: only another app resets the form.
@@ -498,12 +518,7 @@
   function displayDataset(dataset: string): string {
     const deleted = apps.installed.find((app) => app.poolDestroyed && app.dataset === dataset);
     if (deleted) return deletedPool(deleted.deletedPool);
-    const slash = dataset.indexOf("/");
-    const head = slash >= 0 ? dataset.slice(0, slash) : dataset;
-    const match = homes.find((h) => h.name === head);
-    if (!match) return dataset;
-    const poolName = match.label.split(" · ")[0] || match.label;
-    return slash >= 0 ? `${poolName}${dataset.slice(slash)}` : poolName;
+    return homeLabel(homes, dataset);
   }
 
   async function copyUrl(url: string) {
@@ -531,12 +546,10 @@
     !query.trim() && category === "all" ? featuredApp(apps.catalogue, installedIds) : null,
   );
   let chosen = $state<CatalogueApp | null>(null);
-  let details = $state<AppDetails | null>(null);
   let detailsError = $state("");
   let detailsOpen = $state(false);
   let installOpen = $state(false);
   let advancedOpen = $state(false);
-  let pool = $state("");
   let shareChoice = $state<Record<string, string>>({});
   let createShares = $state<string[]>([]);
   let gpu = $state(false);
@@ -604,7 +617,7 @@
   );
 
   function startInstall(expandAdvanced = false) {
-    pool = targets[0]?.name ?? "";
+    pool = homeOptions(homes, availablePools, details?.existingDataPools ?? [])[0]?.value ?? "";
     const toCreate = new Set<string>();
     const choices: Record<string, string> = {};
     for (const s of shareStorage) {
@@ -630,7 +643,7 @@
 
   const installFacts = $derived([
     ...(chosen && shownVersion(chosen.version) ? [{ label: t("plan-app-version"), value: shownVersion(chosen.version) }] : []),
-    { label: t("apps-pool"), value: targets.find((p) => p.name === pool)?.label ?? pool },
+    { label: t("apps-pool"), value: targets.find((p) => p.value === pool)?.label ?? homeLabel(homes, pool) },
   ]);
   function installRequest() {
     if (!chosen || !pool || shareStorage.some((s) => !shareChoice[s.key]) || !installValidation.valid) return null;
@@ -1449,7 +1462,7 @@
                     <SelectField
                       label={t("apps-move-target")}
                       bind:value={movePool}
-                      options={moveTargets.map((target) => ({ value: target.name, label: target.label }))}
+                      options={moveTargets}
                       hint={t("apps-move-hint")}
                     />
                     <div>
@@ -1581,8 +1594,18 @@
 >
   {#snippet form()}
     <div class="install-form">
-      {#if targets.length > 1}
-        <SelectField label={t("apps-pool")} hint={t("apps-pool-hint")} bind:value={pool} options={targets.map((p) => ({ value: p.name, label: p.label }))} />
+      {#if targets.length}
+        <SelectField label={t("apps-pool")} hint={t("apps-pool-hint")}
+          bind:value={() => poolChoices.find(o => samePool(o.value, pool))?.value ?? pool, v => pool = v}
+          options={poolChoices.map(o => ({ value: o.value, label: homeLabel(homes, o.value) }))} />
+        {#if levels.length > 1}
+          <span class="field-title">{t("folder-protection")}</span>
+          {#each levels as h (h.name)}
+            <Choice bind:picked={pool} name="app-protection" value={h.name}
+              icon={level(h).startsWith("fast") ? "zap" : "shield"} title={protection(h)}
+              text={protectionHint(h)} />
+          {/each}
+        {/if}
       {/if}
       {#if hasExistingData}
         <div class="existing">

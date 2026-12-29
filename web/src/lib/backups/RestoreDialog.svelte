@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { backupHomes, equivalent } from "../storage/homes";
   import { untrack } from "svelte";
   import { api, files, keepAsking, type FileEntry, type FileSnapshot, type SnapshotWithSize } from "../api/client";
   import type { Peer } from "../api/generated/Peer";
@@ -6,7 +7,7 @@
   import { describe } from "../errors";
   import { bytes } from "../format";
   import { currentLocale, t } from "../i18n";
-  import { homeLabel, type Home } from "../storage/WorkloadHomes.svelte";
+  import { homeLabel, homeOptions } from "../storage/WorkloadHomes.svelte";
   import { targetOptions } from "./targets";
   import { restoreChoices, type Source } from "../settings/cloudRestore";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
@@ -411,15 +412,7 @@
 
   let appPointId = $state("");
   let appTargetPool = $state("");
-  let homes = $state<Home[]>([]);
-  $effect(() => {
-    if (!open || tab !== "apps") return;
-    let active = true;
-    api.appBackup<Home[]>("smart-homes").then((result) => {
-      if (active) homes = result;
-    }).catch(() => { if (active) homes = []; });
-    return () => { active = false; };
-  });
+  const homes = $derived($backupHomes);
   let foreignTarget = $state("");
   let foreignKey = $state("");
   let foreignPoints = $state<AppBackupPoint[] | null>(null);
@@ -467,7 +460,7 @@
       return;
     }
     const targets = more ? Object.keys(archiveNext)
-      : trimmed ? [targetDataset] : appInventory?.targets ?? [];
+      : (appInventory?.targets ?? []).filter(target => !trimmed || equivalent(homes, target, targetDataset));
     if (!targets.length) return;
     foreignLoading = true;
     error = "";
@@ -624,7 +617,7 @@
   const tabs = $derived.by(() => {
     const items: { value: DestinationKind; label: string }[] = [];
     items.push({ value: "snapshots", label: t("snapshots-title") });
-    if (cloud) items.push({ value: "cloud", label: clouds.length > 1 ? t("backups-off-site") : cloudTitle(cloud) });
+    if (cloud) items.push({ value: "cloud", label: clouds.length > 1 ? t("backups-off-site") : cloudTitle(cloud, $backupHomes) });
     if (appPoints.length || appInventory?.targets.length) items.push({ value: "apps", label: "App Vault" });
     if (sortedReplicaPoints.length) items.push({ value: "replication", label: t("backups-restore-tab-copies") });
     return items;
@@ -665,7 +658,7 @@
       prevCloudSnapId = cloudSnapId;
 
       appPointId = initial?.appPointId ?? appPoints[0]?.id ?? "";
-      appTargetPool = appInventory?.pools[0] ?? "";
+      appTargetPool = homeOptions(homes, appInventory?.pools ?? [])[0]?.value ?? "";
       foreignTarget = initial?.appTarget ?? appInventory?.targets[0] ?? "";
       foreignKey = "";
       foreignPoints = null;
@@ -754,8 +747,11 @@
     return facts;
   });
 
+  function displayPath(path: string) {
+    return path.replace(/^\/srv\/pools\/(smart-[a-f0-9]{24})(?=\/|$)/i, (_, name) => "/" + homeLabel(homes, name));
+  }
   function leaf(path: string): string {
-    return path.slice(path.lastIndexOf("/") + 1) || "/";
+    return displayPath(path).split("/").pop() || "/";
   }
 </script>
 
@@ -812,7 +808,7 @@
                   <Icon name="chevron-left" size={14} /> {t("backups-restore-up")}
                 </button>
               {/if}
-              <span>/{localShare}{localPath ? "/" + localPath : ""}</span>
+              <span>{currentShareOption?.label}{localPath ? "/" + localPath : ""}</span>
             </span>
             {#if browseInFiles && currentShareOption && localSnap}
               {@const found = currentShareOption.snapshots.find((s) => s.name === localSnap)}
@@ -894,7 +890,7 @@
             label={t("backups-restore-from")}
             disabled={cloudLoading || busy}
             bind:value={() => cloudId(cloud), useCloud}
-            options={clouds.map((d) => ({ value: cloudId(d), label: cloudTitle(d) }))}
+            options={clouds.map((d) => ({ value: cloudId(d), label: cloudTitle(d, $backupHomes) }))}
           />
         {/if}
         <div class="picker-row">
@@ -930,7 +926,7 @@
                     <Icon name="chevron-left" size={14} /> {t("backups-restore-up")}
                   </button>
                 {/if}
-                <span>{cloudFolder}</span>
+                <span>{displayPath(cloudFolder)}</span>
               </span>
               {#if cloudFolder !== "/"}
                 <Button disabled={cloudLoading || busy} onclick={() => chooseCloudItem(cloudFolder)}>
@@ -999,7 +995,7 @@
             </div>
           {/if}
         {:else if !cloudLoading}
-          <p class="empty">{t("backups-restore-press-refresh", { name: cloudTitle(cloud) })}</p>
+          <p class="empty">{t("backups-restore-press-refresh", { name: cloudTitle(cloud, $backupHomes) })}</p>
         {/if}
       {/if}
 
@@ -1037,7 +1033,7 @@
             label={t("backups-restore-pool")}
             disabled={!!boundPool}
             bind:value={() => restorePool, (pool) => appTargetPool = pool}
-            options={(appInventory?.pools ?? []).map((p) => ({ value: p, label: homeLabel(homes, p) }))}
+            options={homeOptions(homes, appInventory?.pools ?? [], boundPool ? [boundPool] : [])}
           />
         </div>
       {/if}
@@ -1057,7 +1053,7 @@
             <SelectField
               label={t("backups-vault-target")}
               bind:value={foreignTarget}
-              options={targetOptions(appInventory, (target) => homeLabel(homes, target))}
+              options={targetOptions(appInventory, homes, [foreignTarget])}
             />
           {/if}
           {#if visibleAppPoints.length && archiveErrors[foreignTarget]}
@@ -1153,6 +1149,7 @@
 />
 
 <ChangeDialog
+  datasetName={name => homeLabel(homes, name)}
   bind:open={vmReviewOpen}
   title={t("backups-restore-vm-settings")}
   icon="monitor"

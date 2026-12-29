@@ -6351,3 +6351,5 @@ smart-destroy-stops = 以下项目会先停止：{ $names }。如果池无法删
 setup-update-automatic = 在夜间自动安装更新
 setup-update-automatic-hint = { $time } 安装，必要时重启服务器。 服务器重启期间，应用和虚拟机将停止运行几分钟。
 updates-automatic-enabled-notice = 自动更新已开启
+
+backup-app-copies = 应用副本

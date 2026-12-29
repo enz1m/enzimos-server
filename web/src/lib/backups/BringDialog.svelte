@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { backupHomes, homeOptions, homeLabel } from "../storage/homes";
   // Whole folders, apps and virtual machines from a backup: what, where to, and
   // what happens to things that are here already.
   import { untrack } from "svelte";
@@ -87,11 +88,14 @@
   const unable = $derived((found?.items ?? []).filter((i) => !able(i)));
   const asSource = (i: Found): Source => ({ id: i.id, name: nameOf(i), path: i.path!, writable: false, bytes: i.bytes });
   const chosen = $derived(list.filter((i) => !except.includes(i.id)));
-  const pools = $derived(places.filter((p) => !p.disk));
+  const destinations = $derived(places.filter(p => !p.disk));
+  const options = $derived(homeOptions($backupHomes, destinations.map(p => p.name)));
+  const pools = $derived(options.map(o => destinations.find(p => p.name === o.value)!));
+  const label = (name: string) => options.find(o => o.value === name)?.label ?? homeLabel($backupHomes, name);
   const here = $derived(chosen.filter((i) => isHere(i, sources)));
   const hereToo = $derived(here.filter((i) => !isApp(i.id)));
   const coming = $derived(chosen.filter((i) => !here.includes(i) || (there === "beside" && !isApp(i.id))));
-  const gone = $derived([...new Set(coming.map((i) => poolOf(i.place!)))].filter((name) => !pools.some((p) => p.name === name && !(p.smart && coming.some((i) => poolOf(i.place!) === name && invalid(i))))));
+  const gone = $derived([...new Set(coming.map((i) => poolOf(i.place!)))].filter((name) => !destinations.some((p) => p.name === name && !(p.smart && coming.some((i) => poolOf(i.place!) === name && invalid(i))))));
   const of = (pool: string) => coming.filter((i) => poolOf(i.place!) === pool);
   const request = $derived(wanted(chosen, sources, moves, there === "beside", places));
   const offered = $derived(pools.filter((p) => of(pool).some((i) => takes(p, i.id)) && !(p.smart && of(pool).some(invalid)) && !(p.apps && of(pool).some((i) => isFolder(i.id)))));
@@ -129,7 +133,7 @@
   const facts = $derived([
     ...(found ? [{ label: t("bring-from"), value: date(found.time) }] : []),
     ...(need === null || !request.length ? [] : [{ label: t("bring-amount"), value: bytes(need) }]),
-    ...(pool ? [{ label: t("backups-place-pool", { name: pool }), value: t("bring-pool-gone") }] : []),
+    ...(pool ? [{ label: t("backups-place-pool", { name: label(pool) }), value: t("bring-pool-gone") }] : []),
   ]);
 
   async function start() {
@@ -153,7 +157,7 @@
     {#if error}<p class="alert" role="alert">{error}</p>{/if}
     {#if now === "what"}
       {#if dests.length > 1}
-        <SelectField label={t("backups-restore-from")} bind:value={() => from, (id) => { from = id; void read(""); }} options={dests.map((d) => ({ value: d.id ?? "default", label: cloudTitle(d) }))} />
+        <SelectField label={t("backups-restore-from")} bind:value={() => from, (id) => { from = id; void read(""); }} options={dests.map((d) => ({ value: d.id ?? "default", label: cloudTitle(d, $backupHomes) }))} />
       {/if}
       {#if !found}
         {#if !error}<p role="status">{busyPlace ? `${t("backups-place-busy")}. ${t("backups-place-busy-help")}` : t("bring-reading")}</p>{/if}
@@ -166,11 +170,11 @@
         {#if unable.length}<p class="fine">{t("bring-unable", { names: names(unable) })}</p>{/if}
       {/if}
     {:else if pool}
-      <p>{t("bring-pool-held", { pool, names: names(of(pool)) })}</p>
-      {#if onopenpools}<div class="again"><Icon name="database" size={20} /><span><b>{t("bring-pool-again", { pool })}</b><small>{t("bring-pool-again-help")}</small></span><Button onclick={() => { open = false; onopenpools(); }}>{t("overview-next-step-pool-action")}</Button></div>{/if}
+      <p>{t("bring-pool-held", { pool: label(pool), names: names(of(pool)) })}</p>
+      {#if onopenpools}<div class="again"><Icon name="database" size={20} /><span><b>{t("bring-pool-again", { pool: label(pool) })}</b><small>{t("bring-pool-again-help")}</small></span><Button onclick={() => { open = false; onopenpools(); }}>{t("overview-next-step-pool-action")}</Button></div>{/if}
       {#if pools.some((p) => p.smart) && of(pool).some(invalid)}<p>{t("bring-smart-name")}</p>{/if}
       {#each offered as p (p.path)}
-        <Choice bind:picked={() => moves[pool], (v) => (moves[pool] = v)} name="bring-pool" value={p.name} icon="database" title={t("bring-pool-other", { pool: p.name })} text={t(room(p, pool) ? "bring-pool-free" : "backup-setup-small", { free: bytes(p.free) })} disabled={!room(p, pool)} />
+        <Choice bind:picked={() => moves[pool], (v) => (moves[pool] = v)} name="bring-pool" value={p.name} icon="database" title={t("bring-pool-other", { pool: label(p.name) })} text={t(room(p, pool) ? "bring-pool-free" : "backup-setup-small", { free: bytes(p.free) })} disabled={!room(p, pool)} />
       {/each}
       <Choice bind:picked={() => moves[pool], (v) => (moves[pool] = v)} name="bring-pool" value="" icon="clock" title={t("bring-pool-later")} text={t("bring-pool-later-help")} />
     {:else if now === "there"}

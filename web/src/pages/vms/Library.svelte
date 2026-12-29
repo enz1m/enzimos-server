@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
+  import { homeLabel, homeOptions, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   // Installer images and GPU option ROMs, on a pool dataset the dashboard
   // writes into. Every image shows the SHA-256 the server computed.
   import { onMount } from "svelte";
@@ -118,7 +118,7 @@
 {#if !library?.dataset}
   <Section title={t("vm-lib-title")}>
     <Row icon="archive" title={t("vm-lib-setup-title")} subtitle={pools.length ? t("vm-lib-setup-hint") : t("vm-lib-need-pool")}>
-      {#snippet trailing()}<Button variant="primary" disabled={!pools.length} onclick={() => { pool = pools[0]; setupOpen = true; }}>{t("vm-lib-setup")}</Button>{/snippet}
+      {#snippet trailing()}<Button variant="primary" disabled={!pools.length} onclick={() => { pool = homeOptions(homes, pools)[0]?.value ?? ""; setupOpen = true; }}>{t("vm-lib-setup")}</Button>{/snippet}
     </Row>
   </Section>
 {:else}
@@ -189,9 +189,9 @@
   </Section>
 {/if}
 
-<ChangeDialog icon="archive" bind:open={setupOpen} facts={[{ label: t("vm-pool"), value: homeLabel(homes, pool) }]} title={t("vm-lib-setup-title")} confirm={t("vm-lib-setup")} done={t("vm-lib-ready")} request={() => (pool ? { operation: "vm-library-setup", params: { pool } } : null)} ondone={onchanged}>
+<ChangeDialog datasetName={name => homeLabel(homes, name)} icon="archive" bind:open={setupOpen} facts={[{ label: t("vm-pool"), value: homeLabel(homes, pool) }]} title={t("vm-lib-setup-title")} confirm={t("vm-lib-setup")} done={t("vm-lib-ready")} request={() => (pool ? { operation: "vm-library-setup", params: { pool } } : null)} ondone={onchanged}>
   {#snippet form()}
-    <div class="vm-form"><SelectField label={t("vm-pool")} bind:value={pool} options={pools.map((p) => ({ value: p, label: homeLabel(homes, p) }))} hint={t("vm-lib-setup-pool-hint")} /></div>
+    <div class="vm-form"><SelectField label={t("vm-pool")} bind:value={pool} options={homeOptions(homes, pools)} hint={t("vm-lib-setup-pool-hint")} /></div>
   {/snippet}
 </ChangeDialog>
 

@@ -1,13 +1,8 @@
 <script lang="ts" module>
   import { t } from "../i18n";
-
-  export type Home = { name: string; label: string; active: boolean; available: boolean; pool: string; area: string; withdrawal?: {reason:string} };
+  import { poolName, type Home } from "./homes";
+  export { homeLabel, homeOptions, type Home } from "./homes";
   export const deletedPool = (name?: string | null) => (name ? t("apps-data-deleted", { pool: name }) : t("apps-data-deleted-unnamed"));
-  export function homeLabel(homes: Home[], value: string) {
-    const name = value.split("/")[0];
-    const home = homes.find(h => h.name === name);
-    return home ? home.label + value.slice(name.length) : value;
-  }
 </script>
 <script lang="ts">
   import { onMount } from "svelte";
@@ -18,7 +13,9 @@
 
   let { onchange, pausedPool, compact = false }: { pausedPool?: string; compact?: boolean; onchange: (homes: Home[]) => void } = $props();
   let homes = $state<Home[]>([]);
-  const shown = $derived(pausedPool == null ? homes : homes.filter(h => h.name === pausedPool && !h.active));
+  const candidates = $derived(pausedPool == null ? homes : homes.filter(h => h.name === pausedPool && !h.active));
+  const group = (home: Home) => candidates.filter(h => h.pool === home.pool && h.active === home.active && h.available === home.available && h.withdrawal?.reason === home.withdrawal?.reason);
+  const shown = $derived(candidates.filter(h => group(h)[0] === h));
   let pending = $state("");
   let pausing = $state<Home>();
   let error = $state("");
@@ -41,14 +38,19 @@
   async function change(home: Home) {
     pending = home.name;
     error = "";
+    const members = group(home);
     try {
-      await api.appBackup(home.active ? "smart-pause" : "smart-admit", { pool: home.name, confirm: true });
-      await refresh();
-      if (!home.active && homes.some(h => h.name === home.name && h.active)) {
-        showToast("success", t("workload-verified", { name: home.label }));
+      for (const member of members) {
+        await api.appBackup(home.active ? "smart-pause" : "smart-admit", { pool: member.name, confirm: true });
       }
     } catch (e) { error = describe(e); }
-    finally { pending = ""; }
+    finally {
+      await refresh();
+      pending = "";
+      if (!error && !home.active && members.every(m => homes.some(h => h.name === m.name && h.active))) {
+        showToast("success", t("workload-verified", { name: poolName(home) }));
+      }
+    }
   }
   onMount(() => {
     refresh();
@@ -58,7 +60,7 @@
 </script>
 {#snippet rows()}
   {#each shown as home (home.name)}
-    <Row icon="database" title={home.label} subtitle={home.withdrawal ? t("workload-drain-" + home.withdrawal.reason) : home.active ? t("workload-active-subtitle") : t(home.available ? "workload-paused" : "workload-unavailable")}>
+    <Row icon="database" title={poolName(home)} subtitle={home.withdrawal ? t("workload-drain-" + home.withdrawal.reason) : home.active ? t("workload-active-subtitle") : t(home.available ? "workload-paused" : "workload-unavailable")}>
       {#snippet trailing()}
         {#if home.withdrawal}<Badge>{t("workload-withdrawing")}</Badge>
         {:else if home.active}<Badge tone="success">{t("workload-ready")}</Badge><Button disabled={!!pending} onclick={() => (pausing = home)}>{pending === home.name ? t("loading") : t("workload-stop")}</Button>
@@ -71,7 +73,7 @@
 <Question
   bind:open={() => !!pausing, (open) => { if (!open) pausing = undefined; }}
   icon="triangle-alert"
-  title={pausing?.label ?? ""}
+  title={pausing ? poolName(pausing) : ""}
   text={t("workload-stop-confirm")}
   confirm={t("workload-stop")}
   onconfirm={() => { const home = pausing!; pausing = undefined; void change(home); }}

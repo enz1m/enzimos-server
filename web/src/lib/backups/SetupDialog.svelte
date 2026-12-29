@@ -7,6 +7,7 @@
   import { currentLocale, t } from "../i18n";
   import type { Source } from "../settings/cloudRestore";
   import { Button, Dialog, TextField, showToast } from "../ui";
+  import { backupHomes, homeOptions, homeLabel } from "../storage/homes";
   import Choice from "./Choice.svelte";
   import InternetPlace, { internetReady, newInternet, type Internet } from "./InternetPlace.svelte";
   import type { CloudStatus } from "./model";
@@ -64,12 +65,14 @@
 
   const fits = (place: Place) => need === null || need < place.free;
   const disks = $derived((places ?? []).filter((p) => p.disk));
-  const pools = $derived((places ?? []).filter((p) => !p.disk && !p.smart));
+  const destinations = $derived((places ?? []).filter(p => !p.disk && !p.smart));
+  const options = $derived(homeOptions($backupHomes, destinations.map(p => p.name)));
+  const pools = $derived(options.map(o => destinations.find(p => p.name === o.value)!));
   const chosen = $derived(picked || (places?.find((p) => p.disk && fits(p))?.path ?? ""));
   const place = $derived(places?.find((p) => p.path === chosen));
   const poolText = (p: Place) =>
-    t(!fits(p) ? "backup-setup-small" : saved.some((s) => s.path.startsWith(`${p.path}/`)) ? "backup-setup-pool-same" : "backup-setup-pool-free", { free: bytes(p.free) });
-  const title = (p: Place) => t(p.disk ? "backup-setup-disk" : "backup-setup-pool", { name: p.name });
+    t(!fits(p) ? "backup-setup-small" : saved.some((s) => homeLabel($backupHomes, s.path.replace(/^\/srv\/pools\//, "")).startsWith(homeLabel($backupHomes, p.name) + "/")) ? "backup-setup-pool-same" : "backup-setup-pool-free", { free: bytes(p.free) });
+  const title = (p: Place) => t(p.disk ? "backup-setup-disk" : "backup-setup-pool", { name: p.disk ? p.name : options.find(o => o.value === p.name)?.label ?? homeLabel($backupHomes, p.name) });
   const placeTitle = $derived(place ? title(place) : t("backup-setup-internet"));
 
   const facts = $derived([
@@ -177,7 +180,7 @@
       {/each}
       {@render choice("internet", "globe", t("backup-setup-internet"), t("backup-setup-internet-help"))}
       {#if chosen === "internet"}<InternetPlace bind:value={online} />{/if}
-      {#if pools.length > 1}
+      {#if destinations.length > 1}
         {#each pools as pool (pool.path)}
           {@render choice(pool.path, "database", title(pool), poolText(pool), false, !fits(pool))}
         {/each}

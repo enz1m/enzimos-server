@@ -16,7 +16,7 @@
   import { binaryBytes } from "../format";
   import { t } from "../i18n";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
-  import { homeLabel, type Home } from "../storage/WorkloadHomes.svelte";
+  import { homeLabel, homeOptions, type Home } from "../storage/WorkloadHomes.svelte";
   import { Button, Icon, Segmented, SelectField, Switch, TextField } from "../ui";
   import { GIB } from "./labels";
   import { source } from "./source";
@@ -56,7 +56,7 @@
   let fromTemplate = $state("");
   let name = $state("");
   let os = $state<VmOs>("linux");
-  let pool = $state(untrack(() => host.pools[0] ?? ""));
+  let pool = $state(untrack(() => homeOptions(homes, host.pools)[0]?.value ?? ""));
   let iso = $state("");
   let diskImage = $state("");
   let vcpus = $state("2");
@@ -106,7 +106,7 @@
 
   function syncMediaDefaults() {
     error = "";
-    if (!pool && host.pools.length) pool = host.pools[0];
+    if (!pool && host.pools.length) pool = homeOptions(homes, host.pools)[0]?.value ?? "";
     if (!netIface) netIface = defaultLan;
     if (!iso && installers.length) iso = installers[0];
     if (!diskImage && diskImages.length) diskImage = diskImages[0];
@@ -289,7 +289,7 @@
   const optional = (none: string, items: { value: string; label: string }[]) => [{ value: "", label: none }, ...items];
 </script>
 
-<ChangeDialog
+<ChangeDialog datasetName={name => homeLabel(homes, name)}
   bind:open
   icon="monitor"
   {facts}
@@ -341,7 +341,7 @@
           <TextField type="number" label={t("vm-create-disk-size")} bind:value={size} />
         </div>
         <p class="vm-hint">{t("vm-create-host-headroom", { threads: onlineThreads, free: binaryBytes(host.memoryAvailableBytes) })}</p>
-        <SelectField label={t("vm-pool")} bind:value={pool} disabled={!host.pools.length} options={host.pools.map((p) => ({ value: p, label: homeLabel(homes, p) }))} />
+        <SelectField label={t("vm-pool")} bind:value={pool} disabled={!host.pools.length} options={homeOptions(homes, host.pools)} />
         <details bind:open={advanced}>
           <summary>{t("net-advanced")}</summary>
           <div class="vm-form">

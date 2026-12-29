@@ -6354,3 +6354,5 @@ smart-destroy-stops = 先に停止するもの: { $names }。プールを削除�
 setup-update-automatic = 夜間にアップデートを自動でインストール
 setup-update-automatic-hint = { $time } に実行。必要に応じてサーバーを再起動します。 サーバーの再起動中、アプリと仮想マシンは数分間停止します。
 updates-automatic-enabled-notice = 自動アップデートはオンです
+
+backup-app-copies = アプリのコピー

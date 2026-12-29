@@ -507,7 +507,7 @@
   {:else if tab === "snapshots"}
     <Snapshots {details} onchanged={changed} oncloned={onopen} {cloneRequest} />
   {:else if tab === "backups"}
-    <Backups {details} {host} {jobs} onchanged={changed} />
+    <Backups {homes} {details} {host} {jobs} onchanged={changed} />
   {:else if tab === "logs"}
     <div class="logs-bar">
       <div>

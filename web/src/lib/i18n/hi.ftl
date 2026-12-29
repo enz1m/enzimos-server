@@ -6439,3 +6439,5 @@ smart-destroy-stops = ये पहले रुकेंगे: { $names }। �
 setup-update-automatic = रात में अपडेट अपने आप इंस्टॉल करें
 setup-update-automatic-hint = { $time } पर। ज़रूरत पड़ने पर सर्वर रीस्टार्ट होगा। सर्वर के फिर से शुरू होने के दौरान ऐप और वर्चुअल मशीनें कुछ मिनटों के लिए रुकती हैं।
 updates-automatic-enabled-notice = स्वचालित अपडेट चालू हैं
+
+backup-app-copies = ऐप की प्रतियाँ
