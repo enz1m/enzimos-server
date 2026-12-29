@@ -743,10 +743,11 @@ fn gather_by(
                 );
                 let role = match role {
                     DiskRole::Pool { pool } if replaced(managed, &pool, &disk) => {
-                        DiskRole::Replaced {
-                            pool,
-                            changed: false,
-                        }
+                        let changed = managed
+                            .away
+                            .get(&disk.id)
+                            .is_some_and(|a| a.changed.is_some());
+                        DiskRole::Replaced { pool, changed }
                     }
                     DiskRole::ZfsMember { pool, guid, .. } if left_zfs(&context, &pool, &guid) => {
                         let changed = managed

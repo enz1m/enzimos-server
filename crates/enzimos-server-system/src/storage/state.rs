@@ -127,12 +127,13 @@ pub struct ShareConfig {
     pub guest: Option<enzimos_server_protocol::ShareLevel>,
 }
 
-/// A device missing from an open ZFS pool.
+/// A device missing from an open ZFS pool or Btrfs mirror.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Away {
     pub pool: String,
-    /// First transaction with this device missing.
+    /// First transaction with this device missing. For Btrfs, the last commit of
+    /// the other disks when it was noticed.
     pub since: u64,
     /// First transaction missing since it last had all data.
     #[serde(default)]
@@ -176,7 +177,7 @@ pub struct Durable {
     pub one_copy: BTreeSet<String>,
     /// Btrfs mirror members needing a full check after errors, absence, or interrupted replacement.
     pub unproven: BTreeMap<String, String>,
-    /// Missing ZFS devices by ZFS ID.
+    /// Missing ZFS devices by ZFS ID, and missing Btrfs mirror disks by disk ID.
     pub away: BTreeMap<String, Away>,
     /// Unrestored file count for a replaced array disk, by pool.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]

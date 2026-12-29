@@ -204,7 +204,7 @@ impl Query for Storage {
             );
             // Also while the disk is disconnected: replacing it gives up what
             // only it has.
-            if pool.health == "degraded"
+            if (pool.health == "degraded" || pool.kind == PoolKind::Btrfs)
                 && let Some(managed) = durable.pools.iter().find(|p| p.name == pool.name)
             {
                 if super::zfs_return::changed_disk(&durable, managed).is_some() {

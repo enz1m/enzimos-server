@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::encryption::LockedString;
 use super::pool_crypto::{self, PendingMappings};
-use super::state::{LuksMember, ManagedPool, StateFiles};
+use super::state::{Away, LuksMember, ManagedPool, StateFiles};
 use super::{POOL_ROOT, health, inventory, run, try_run, zfs_older};
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
@@ -740,6 +740,13 @@ fn late_disk(state: &StateFiles, pool: &ManagedPool) -> Result<Option<String>, R
     let durable = state.durable();
     let marked = |id: &String| durable.unproven.get(id) == Some(&pool.name);
     let found = on_disks(pool);
+    if pool.disks.iter().all(|id| found.contains_key(id))
+        && let Some(id) =
+            (pool.disks.iter()).find(|id| marked(id) && used_alone(&durable, pool, id, &found[*id]))
+    {
+        keep_apart(state, id)?;
+        return Ok(Some(id.clone()));
+    }
     // One that was emptied for a copy says nothing any more.
     if let Some(unread) = pool
         .disks
@@ -766,6 +773,38 @@ fn late_disk(state: &StateFiles, pool: &ManagedPool) -> Result<Option<String>, R
             ))
         }
     }
+}
+
+/// Whether a disk was written to after the pool went on without it. Copying the
+/// pool to it would drop those changes.
+fn used_alone(
+    durable: &super::state::Durable,
+    pool: &ManagedPool,
+    id: &str,
+    found: &Super,
+) -> bool {
+    let record = durable.away.get(id).filter(|a| a.pool == pool.name);
+    let Some(away) = record.filter(|a| a.returned.is_none()) else {
+        return false;
+    };
+    let later = || {
+        let device = contents(pool, id)?;
+        Some(last_change(&[device])? > away.time?)
+    };
+    // The pool can commit a few times before the loss is recorded, so the
+    // number alone doesn't show every change.
+    away.changed.is_some()
+        || found.device > 0 && (found.generation > away.since || later() == Some(true))
+}
+
+fn keep_apart(state: &StateFiles, id: &str) -> Result<(), Refusal> {
+    tracing::warn!(disk = id, "a returned disk has changes of its own");
+    state.update_durable(|s| {
+        if let Some(away) = s.away.get_mut(id) {
+            away.changed = Some(id.to_owned());
+        }
+        Ok(())
+    })
 }
 
 /// The disks of a pool's `own` that don't have everything that was saved
@@ -2189,8 +2228,11 @@ fn note_dropped(state: &StateFiles, pool: &ManagedPool) -> Result<bool, Refusal>
 fn note_away(state: &StateFiles, pool: &ManagedPool, away: &[String]) -> Result<bool, Refusal> {
     let mut after = state.durable();
     let before = after.clone();
-    mark_away(&mut after, pool, away);
-    if (&after.one_copy, &after.unproven) == (&before.one_copy, &before.unproven) {
+    let since = newest_commit(pool, away);
+    mark_away(&mut after, pool, away, since);
+    if (&after.one_copy, &after.unproven, &after.away)
+        == (&before.one_copy, &before.unproven, &before.away)
+    {
         return Ok(false);
     }
     if !pool.encrypted {
@@ -2198,9 +2240,18 @@ fn note_away(state: &StateFiles, pool: &ManagedPool, away: &[String]) -> Result<
         super::pools::remove_unit(&pool.name)?;
     }
     state.update_durable(|s| {
-        mark_away(s, pool, away);
+        mark_away(s, pool, away, since);
         Ok(true)
     })
+}
+
+/// The newest commit on the disks a mirror goes on with.
+fn newest_commit(pool: &ManagedPool, away: &[String]) -> Option<u64> {
+    let others = pool.disks.iter().filter(|id| !away.contains(id));
+    others
+        .filter_map(|id| superblock(&contents(pool, id)?, &pool.uuid))
+        .map(|s| s.generation)
+        .max()
 }
 
 /// Saves that a mirror goes on without `disk`, once it is open. The marks of
@@ -2215,16 +2266,36 @@ pub fn goes_on_without(state: &StateFiles, pool: &ManagedPool, disk: &str) -> Re
     })
 }
 
-fn mark_away(durable: &mut super::state::Durable, pool: &ManagedPool, away: &[String]) {
+fn mark_away(
+    durable: &mut super::state::Durable,
+    pool: &ManagedPool,
+    away: &[String],
+    since: Option<u64>,
+) {
     durable.one_copy.insert(pool.name.clone());
     if away.is_empty() {
         return;
     }
     for id in &pool.disks {
-        if away.contains(id) {
-            durable.unproven.insert(id.clone(), pool.name.clone());
-        } else {
+        if !away.contains(id) {
             durable.unproven.remove(id);
+            durable.away.remove(id);
+            continue;
+        }
+        durable.unproven.insert(id.clone(), pool.name.clone());
+        let open = durable.away.get(id).is_some_and(|a| a.returned.is_none());
+        if let Some(since) = since.filter(|_| !open) {
+            durable.away.insert(
+                id.clone(),
+                Away {
+                    pool: pool.name.clone(),
+                    since,
+                    lacks: since,
+                    time: Some(super::now()),
+                    returned: None,
+                    changed: None,
+                },
+            );
         }
     }
 }
@@ -2358,6 +2429,11 @@ pub fn copies_are_good(state: &StateFiles, pool: &str) -> Result<(), Refusal> {
     }
     state.update_durable(|s| {
         s.one_copy.remove(pool);
+        let own = s.pools.iter().find(|p| p.name == pool);
+        let own = own.map(|p| p.disks.clone()).unwrap_or_default();
+        // What a replaced disk has of its own stays known until it is erased.
+        s.away
+            .retain(|id, a| a.pool != pool || a.changed.is_some() && !own.contains(id));
         Ok(())
     })?;
     copy_again(pool);
@@ -2377,12 +2453,31 @@ fn bring_back(state: &StateFiles, pool: &ManagedPool, id: &str) -> Result<(), Re
             )
         })
     };
+    let unchanged = || {
+        let found = contents(pool, id).and_then(|path| superblock(&path, &pool.uuid));
+        if found.is_some_and(|s| used_alone(&state.durable(), pool, id, &s)) {
+            keep_apart(state, id)?;
+            return Err(Refusal(
+                "missing-member",
+                format!("{id} has changes of its own"),
+            ));
+        }
+        Ok(())
+    };
     usable()?;
+    unchanged()?;
     // Btrfs doesn't read a disk while an interrupted copy waits to go on.
     cancel(&format!("{POOL_ROOT}/{}", pool.name))?;
     read_others(pool, id)?;
     // The reading can take hours.
     usable()?;
+    unchanged()?;
+    state.update_durable(|s| {
+        if let Some(away) = s.away.get_mut(id) {
+            away.returned = Some(away.since);
+        }
+        Ok(())
+    })?;
     renew(pool, id)
 }
 
@@ -2919,7 +3014,21 @@ mod tests {
         let mut durable = super::super::state::Durable::default();
         let mut marked = |away: &[&str]| {
             let away: Vec<String> = away.iter().map(|id| (*id).to_owned()).collect();
-            mark_away(&mut durable, &pool, &away);
+            mark_away(&mut durable, &pool, &away, Some(9));
+            let own = |id: &str, generation| {
+                let found = Super {
+                    device: 1,
+                    generation,
+                    devices: 2,
+                    root: 1,
+                    log: 0,
+                };
+                used_alone(&durable, &pool, id, &found)
+            };
+            for id in ["a", "b"] {
+                let marked = durable.unproven.contains_key(id);
+                assert!(!own(id, 9) && own(id, 10) == marked, "{id}");
+            }
             durable.unproven.keys().cloned().collect::<String>()
         };
         assert_eq!(marked(&["a"]), "a");
