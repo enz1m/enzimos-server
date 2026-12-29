@@ -25,9 +25,13 @@ build() {
     -o "$srcdir/$module.so"; done
   cc $CFLAGS "${flags[@]}" -fvisibility=hidden -ffunction-sections -fdata-sections -Wl,--gc-sections \
     "$startdir/permissions.c" -o "$srcdir/permissions"
+  cc $CFLAGS "${flags[@]}" -fvisibility=hidden -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    "$startdir/names.c" -L"$lib/samba" -L"$lib" -Wl,-rpath-link,"$lib/samba:$lib" \
+    -l:libsamba-util.so.0 -ltalloc -o "$srcdir/names"
 }
 check() {
   "$srcdir/permissions"
+  LD_LIBRARY_PATH="${SAMBA_ROOT:-}/usr/lib/samba:${SAMBA_ROOT:-}/usr/lib" "$srcdir/names"
 }
 package() {
   install -Dm755 -t "$pkgdir/usr/lib/samba/vfs" "$srcdir"/enzim_{smart,list}.so

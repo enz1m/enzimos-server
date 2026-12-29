@@ -12,7 +12,7 @@ The VFS interface is versioned and requires matching source headers.
 `build-in-container` sets `SAMBA_SRC` to the configured source tree and
 `SAMBA_ROOT` to the extracted Arch packages. The PKGBUILD checks the
 header and library hashes, links against the stock exports and runs the
-permissions test. It installs `enzim_smart.so`, and `enzim_list.so`
+permissions and names tests. It installs `enzim_smart.so`, and `enzim_list.so`
 for every share: Samba leaves out what it cannot read, and a client that
 mirrors the folder then deletes its own copies. The module lists such an entry
 with its name and type, and refuses a folder whose names cannot all be read.
@@ -22,7 +22,11 @@ Samba also reports a file as missing if it cannot open the file's folder; the
 module turns that into an access error.
 It also makes long lists faster. Samba looks at one entry after the other,
 which takes seconds if they are spread over a hard disk, so threads look ahead
-and leave the entries in the kernel's cache.
+and leave the entries in the kernel's cache. For each name that a folder does
+not have, Samba reads the whole folder to look for other capitals. The module
+remembers hashes of the names it saw then, and answers from them while the
+folder's change time stays the same. `names` checks in the build that names
+Samba takes for equal have the same hash.
 Stock Samba 4.25.4 needs talloc 2.6.0 without saying so in its package, so
 the module package asks for it.
 

@@ -5,6 +5,8 @@
 #include <dirent.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <linux/magic.h>
+#include <sys/vfs.h>
 #if SMB_VFS_INTERFACE_VERSION != 53
 #error "enzim_list needs the Samba 4.25 VFS interface"
 #endif
@@ -179,6 +181,159 @@ static bool read_names(vfs_handle_struct *handle, struct names *names)
     return errno == 0;
 }
 
+/* Computers often ask for files that a folder does not have, such as
+ * desktop.ini, and Samba reads the whole folder each time in case the name is
+ * there in other capitals. The hashes of the names from the last such look
+ * answer that until the folder changes. */
+#define KNOWN 8
+#define MOST_NAMES 262144
+struct known {
+    const connection_struct *conn;
+    dev_t dev;
+    ino_t ino;
+    struct timespec changed;
+    size_t count;
+    uint32_t *hashes;
+};
+static struct known known[KNOWN];
+static unsigned oldest;
+
+/* The folder that Samba is about to read for a name. */
+static struct known wanted;
+
+/* The same for all names that Samba takes for equal, so also for some others:
+ * one letter outside of ASCII counts like any other. */
+static bool hash_name(const char *name, uint32_t *hash)
+{
+    uint32_t h = 2166136261U;
+    while (*name) {
+        size_t size = 1;
+        unsigned char c = *name;
+        if (c & 0x80) {
+            if (next_codepoint(name, &size) == INVALID_CODEPOINT)
+                return false;
+            c = '?';
+        } else if (c >= 'A' && c <= 'Z') {
+            c += 'a' - 'A';
+        }
+        h = (h ^ c) * 16777619U;
+        name += size;
+    }
+    *hash = h;
+    return true;
+}
+
+static int by_hash(const void *a, const void *b)
+{
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
+static void forget(struct known *k)
+{
+    free(k->hashes);
+    *k = (struct known){0};
+}
+
+static bool same_folder(const struct known *k, const connection_struct *conn,
+                        const struct stat *st)
+{
+    return k->conn == conn && k->dev == st->st_dev && k->ino == st->st_ino;
+}
+
+static bool unchanged(const struct known *k, const struct stat *st)
+{
+    return k->changed.tv_sec == st->st_ctim.tv_sec &&
+           k->changed.tv_nsec == st->st_ctim.tv_nsec;
+}
+
+/* Some file systems give two changes in a row the same time, and a merged
+ * folder does not show each change in its own time. */
+static bool time_tells(int fd, const struct stat *st)
+{
+    struct timespec now;
+    struct statfs fs;
+    if (clock_gettime(CLOCK_REALTIME, &now) != 0 || now.tv_sec - st->st_ctim.tv_sec < 2 ||
+        fstatfs(fd, &fs) != 0)
+        return false;
+    switch ((uint32_t)fs.f_type) {
+    case BTRFS_SUPER_MAGIC:
+    case XFS_SUPER_MAGIC:
+    case EXT4_SUPER_MAGIC:
+    case 0x2fc12fc1: /* ZFS */
+        return true;
+    }
+    return false;
+}
+
+static void remember(const struct names *names)
+{
+    struct known k = wanted;
+    struct stat st;
+    wanted = (struct known){0};
+    if (k.conn == NULL || names->fsp->conn != k.conn ||
+        fstat(fsp_get_pathref_fd(names->fsp), &st) != 0 || !same_folder(&k, k.conn, &st) ||
+        !unchanged(&k, &st))
+        return;
+    k.count = 0;
+    for (size_t at = 0; at < names->size; k.count++)
+        at += ((const struct dirent *)(names->entries + at))->d_reclen;
+    if (k.count > MOST_NAMES || (k.hashes = malloc((k.count + 1) * sizeof(uint32_t))) == NULL)
+        return;
+    k.count = 0;
+    for (size_t at = 0; at < names->size;) {
+        const struct dirent *next = (const struct dirent *)(names->entries + at);
+        if (!hash_name(next->d_name, &k.hashes[k.count++])) {
+            free(k.hashes);
+            return;
+        }
+        at += next->d_reclen;
+    }
+    qsort(k.hashes, k.count, sizeof(uint32_t), by_hash);
+    forget(&known[oldest]);
+    known[oldest] = k;
+    oldest = (oldest + 1) % KNOWN;
+}
+
+static NTSTATUS list_get_real_filename_at(vfs_handle_struct *handle,
+                                          struct files_struct *dirfsp, const char *name,
+                                          TALLOC_CTX *ctx, char **found)
+{
+    NTSTATUS status = SMB_VFS_NEXT_GET_REAL_FILENAME_AT(handle, dirfsp, name, ctx, found);
+    int fd = fsp_get_pathref_fd(dirfsp);
+    struct stat st;
+    uint32_t hash;
+    wanted = (struct known){0};
+    if (!NT_STATUS_EQUAL(status, NT_STATUS_NOT_SUPPORTED) || dirfsp->fsp_name->twrp != 0 ||
+        !hash_name(name, &hash) || fstat(fd, &st) != 0)
+        return status;
+    for (unsigned i = 0; i < KNOWN; i++) {
+        struct known *k = &known[i];
+        if (!same_folder(k, handle->conn, &st))
+            continue;
+        if (unchanged(k, &st) &&
+            faccessat(fd, "", R_OK, AT_EACCESS | AT_EMPTY_PATH) == 0)
+            return bsearch(&hash, k->hashes, k->count, sizeof(hash), by_hash) == NULL
+                       ? NT_STATUS_OBJECT_NAME_NOT_FOUND
+                       : status;
+        if (unchanged(k, &st))
+            return status;
+        forget(k);
+    }
+    if (time_tells(fd, &st))
+        wanted = (struct known){
+            .conn = handle->conn, .dev = st.st_dev, .ino = st.st_ino, .changed = st.st_ctim};
+    return status;
+}
+
+static void list_disconnect(vfs_handle_struct *handle)
+{
+    for (unsigned i = 0; i < KNOWN; i++)
+        if (known[i].conn == handle->conn)
+            forget(&known[i]);
+    SMB_VFS_NEXT_DISCONNECT(handle);
+}
+
 static DIR *list_fdopendir(vfs_handle_struct *handle, files_struct *fsp,
                            const char *mask, uint32_t attributes)
 {
@@ -192,6 +347,7 @@ static DIR *list_fdopendir(vfs_handle_struct *handle, files_struct *fsp,
         names->dir = dir;
         names->fsp = fsp;
         if (read_names(handle, names)) {
+            remember(names);
             DLIST_ADD(open_folders, names);
             return dir;
         }
@@ -355,6 +511,7 @@ static NTSTATUS list_freaddir_attr(vfs_handle_struct *handle, files_struct *fsp,
 }
 
 static struct vfs_fn_pointers list = {
+    .disconnect_fn = list_disconnect,
     .fdopendir_fn = list_fdopendir,
     .readdir_fn = list_readdir,
     .rewind_dir_fn = list_rewinddir,
@@ -363,6 +520,7 @@ static struct vfs_fn_pointers list = {
     .fstat_fn = list_fstat,
     .fstatat_fn = list_fstatat,
     .freaddir_attr_fn = list_freaddir_attr,
+    .get_real_filename_at_fn = list_get_real_filename_at,
 };
 
 NTSTATUS samba_init_module(TALLOC_CTX *ctx)
