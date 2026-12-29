@@ -355,4 +355,5 @@ pub fn settle_all(apps: &Apps) {
         }
     }
     super::workloads::resume_paused(apps, None);
+    crate::apps::stop_after_checks(apps);
 }

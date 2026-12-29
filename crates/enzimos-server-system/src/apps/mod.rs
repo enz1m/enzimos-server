@@ -2949,13 +2949,40 @@ fn keep_stopped(
 ) -> Result<Value, Refusal> {
     let id = param_str(plan, "id")?;
     let marker = apps.compose_file(id).with_file_name(runtime::STOPPED);
-    let stopped = marker.exists();
-    let result = change();
-    if !stopped {
-        return result;
+    let checking = marker.with_file_name(CHECKING);
+    if !marker.exists() && !checking.exists() {
+        return change();
     }
+    // Starting the app removes the marker. This one outlives a crash.
+    write_private(&checking, b"")?;
+    let result = change();
     let again = apps.stop_for_owner(id);
+    if again.is_ok() {
+        let _ = std::fs::remove_file(&checking);
+    }
     result.and_then(|done| again.map(|_| done))
+}
+
+/// Next to the compose file of an app that its owner stopped, while a change
+/// runs it.
+const CHECKING: &str = "stop-after-check";
+
+/// Stops the apps again that a crash or a power cut left running after such a
+/// change. For a caller that holds [`backup::CHANGE`].
+pub(in crate::apps) fn stop_after_checks(apps: &Apps) {
+    for (app, _) in apps.installed() {
+        let checking = apps.compose_file(&app.id).with_file_name(CHECKING);
+        // Its move settles first, which can need the app running.
+        if !checking.exists() || backup::Moving::pending(apps, &app.id) {
+            continue;
+        }
+        match apps.stop_for_owner(&app.id) {
+            Ok(_) => {
+                let _ = std::fs::remove_file(&checking);
+            }
+            Err(e) => tracing::warn!(id = app.id, error = %e.1, "app not stopped again yet"),
+        }
+    }
 }
 
 /// The snapshots of earlier updates to remove. Keep the newest ones until uninstall.
@@ -4407,6 +4434,9 @@ impl Provider for AppControl {
                     backup::settle(&apps, &format!("app:{id}"))
                         .map_err(|e| Refusal("app-storage", e.to_string()))?;
                 }
+                if plan["action"] != "stop" {
+                    let _ = std::fs::remove_file(file.with_file_name(CHECKING));
+                }
                 match param_str(&plan, "action")? {
                     "start" => runtime::compose(&id, &file, &["up", "--detach"])?,
                     "stop" => apps.stop_for_owner(&id)?,
@@ -5362,7 +5392,9 @@ mod tests {
         let marker = apps.dir("gotify").join(runtime::STOPPED);
         std::fs::create_dir_all(apps.dir("gotify")).unwrap();
         let plan = json!({ "id": "gotify" });
+        let checking = marker.with_file_name(CHECKING);
         let start = || {
+            assert_eq!(checking.exists(), marker.exists());
             let _ = std::fs::remove_file(&marker);
             Ok(Value::Null)
         };
