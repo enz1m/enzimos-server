@@ -28,6 +28,9 @@
 
   const current = $derived(interfaces.find((i) => i.name === selected) ?? interfaces[0] ?? null);
   const canMtu = $derived(current?.kind === "ethernet" || current?.kind === "bond");
+  const maxMtu = $derived(current?.maxMtu ?? 9216);
+  const invalidMtu = $derived(canMtu && mtu !== "" && (!Number.isInteger(Number(mtu)) || Number(mtu) < 1280 || Number(mtu) > maxMtu));
+  const mtuHint = $derived(t("net-mtu-range", { max: String(maxMtu) }));
   const currentIpv4 = $derived(primaryIpv4(current, true) || t("net-ip-from-router"));
   const noPrimaryGw = $derived(missingPrimaryGateway(current, ip));
   const invalidStatic = $derived((ip.v4 === "manual" && !ip.address.trim()) || noPrimaryGw);
@@ -143,7 +146,7 @@
           <TextField label={t("net-ipv6-gateway")} bind:value={ip.gateway6} placeholder="fd00::1" autocomplete="off" />
         {/if}
         {#if canMtu}
-          <TextField label={t("net-mtu")} type="number" bind:value={mtu} placeholder="1500" />
+          <TextField label={t("net-mtu")} type="number" bind:value={mtu} min={1280} max={maxMtu} placeholder="1500" hint={mtuHint} error={invalidMtu ? mtuHint : undefined} />
         {/if}
       </div>
     </details>
@@ -157,7 +160,7 @@
       <Button
         variant="primary"
         size="lg"
-        disabled={pending || invalidStatic}
+        disabled={pending || invalidStatic || invalidMtu}
         onclick={onapply}
       >
         {t("net-test-save-changes")}

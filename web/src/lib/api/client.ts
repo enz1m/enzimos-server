@@ -608,7 +608,7 @@ export type NetProfile = {
   ipv6Method: string; ipv6Addresses: string[]; ipv6Gateway: string; mac: string;
 };
 export type NetInterface = {
-  name: string; kind: "ethernet" | "bond" | "bridge" | "vlan" | "wifi" | "wireguard"; state: string; mac: string; mtu: number;
+  name: string; kind: "ethernet" | "bond" | "bridge" | "vlan" | "wifi" | "wireguard"; state: string; mac: string; mtu: number; maxMtu?: number;
   speedMbps: number | null; carrier: boolean | null; addresses: string[]; gateway4: string; gateway6: string; dns: string[];
   portOf: string; ports: string[]; vlan: { id: number | null; parent: string | null } | null; primary: boolean; managed: boolean;
   profile: NetProfile | null;

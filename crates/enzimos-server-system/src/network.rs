@@ -169,6 +169,7 @@ pub struct Interface {
     pub state: String,
     pub mac: String,
     pub mtu: u32,
+    pub max_mtu: u32,
     pub speed_mbps: Option<u32>,
     pub carrier: Option<bool>,
     pub addresses: Vec<String>,
@@ -219,6 +220,9 @@ fn active_connections() -> BTreeMap<String, String> {
 
 pub fn interfaces() -> Vec<Interface> {
     let text = try_run("nmcli", &["-t", "-m", "multiline", "device", "show"]).unwrap_or_default();
+    let links = try_run("ip", &["-j", "-d", "link", "show"])
+        .and_then(|s| serde_json::from_str::<Vec<Value>>(&s).ok())
+        .unwrap_or_default();
     let primary = default_route_device();
     let records = parse_records(&text, "GENERAL.DEVICE");
     let active = active_connections();
@@ -271,6 +275,13 @@ pub fn interfaces() -> Vec<Interface> {
                     .is_some_and(|p| p.id.starts_with(PREFIX) && kind != "ethernet"),
             primary: name == primary,
             mac: one(r, "GENERAL.HWADDR"),
+            max_mtu: links
+                .iter()
+                .find(|link| link["ifname"] == name)
+                .and_then(|link| link["max_mtu"].as_u64())
+                .and_then(|m| u32::try_from(m).ok())
+                .filter(|m| *m > 0)
+                .unwrap_or(9216),
             mtu: one(r, "GENERAL.MTU").parse().unwrap_or(0),
             addresses: [list(r, "IP4.ADDRESS"), list(r, "IP6.ADDRESS")].concat(),
             gateway4: one(r, "IP4.GATEWAY"),
@@ -438,14 +449,15 @@ pub fn ip_args(params: &Value) -> Result<Vec<String>, Refusal> {
     Ok(args)
 }
 
-fn mtu(params: &Value) -> Result<Option<u32>, Refusal> {
-    match params["mtu"].as_u64() {
-        None => Ok(None),
-        Some(0) => Ok(Some(0)),
-        Some(m) if (1280..=9000).contains(&m) => Ok(Some(m as u32)),
-        Some(_) => Err(bad(
-            "The MTU is between 1280 and 9000. 1500 is usual, 9000 is for jumbo frames.",
-        )),
+fn mtu(params: &Value, max: u32) -> Result<Option<u32>, Refusal> {
+    let value = &params["mtu"];
+    if value.is_null() {
+        return Ok(None);
+    }
+    match value.as_u64() {
+        Some(0) => Ok(Some(0)), // NetworkManager's automatic setting.
+        Some(m) if (1280..=u64::from(max)).contains(&m) => Ok(Some(m as u32)),
+        _ => Err(bad(format!("Enter an MTU between 1280 and {max}."))),
     }
 }
 
@@ -742,7 +754,7 @@ pub fn plan_change(params: &Value) -> Result<Value, Refusal> {
                     "The main connection needs a gateway, or the server loses its way to the internet.",
                 ));
             }
-            let mtu = mtu(params)?;
+            let mtu = mtu(params, i.max_mtu)?;
             if mtu.is_some() && !["ethernet", "bond"].contains(&i.kind.as_str()) {
                 return Err(bad(
                     "The MTU can only be set on wired connections and bonds.",
@@ -877,7 +889,7 @@ fn apply(plan: &Value) -> Result<Saved, Refusal> {
             let p = device_profile(&all, name)?;
             let mut args = s(&["connection", "modify", &p.uuid]);
             args.extend(ip_args(plan)?);
-            if let Some(m) = mtu(plan)? {
+            if let Some(m) = mtu(plan, find(&all, name)?.max_mtu)? {
                 args.extend(s(&["802-3-ethernet.mtu", &m.to_string()]));
             }
             nmcli(&args)?;
@@ -1391,6 +1403,16 @@ mod tests {
         assert!(ip_args(&json!({"ipv4": {"method": "auto", "dns": ["nope"]}})).is_err());
         assert!(ip_args(&json!({"ipv6": {"method": "manual", "address": "fd00::20/64"}})).is_ok());
         assert!(ip_args(&json!({"ipv6": {"method": "manual", "address": "10.0.0.1/24"}})).is_err());
-        assert!(mtu(&json!({"mtu": 9000})).is_ok() && mtu(&json!({"mtu": 100})).is_err());
+        for (value, valid) in [
+            (1, false),
+            (1279, false),
+            (1280, true),
+            (9216, true),
+            (9217, false),
+        ] {
+            assert_eq!(mtu(&json!({"mtu":value}), 9216).is_ok(), valid);
+        }
+        assert!(mtu(&json!({"mtu": 1501}), 1500).is_err());
+        assert!(mtu(&json!({"mtu": 1500.5}), 9216).is_err());
     }
 }

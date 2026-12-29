@@ -2456,6 +2456,7 @@ net-dns-override = DNS servers (optional)
 net-dns-hint = Separated by commas. Empty: the router's.
 net-auto-hint = The router gives the address (DHCP). Reserve it there to keep it the same.
 net-v6-off-hint = The server won't use IPv6 on this connection.
+net-mtu-range = Enter 1280 to { $max } bytes.
 net-mtu = MTU
 net-revert-note = If the dashboard can't reach the server afterwards, the old settings come back by themselves after two minutes.
 net-control-server = Control server

@@ -2275,6 +2275,7 @@ net-dns-override = Server DNS (opsional)
 net-dns-hint = Dipisahkan dengan koma. Kosong: milik router.
 net-auto-hint = Router memberikan alamat (DHCP). Cadangan di sana agar tetap sama.
 net-v6-off-hint = Server tidak akan menggunakan IPv6 pada koneksi ini.
+net-mtu-range = Masukkan 1280 hingga { $max } byte.
 net-mtu = MTU
 net-revert-note = Jika dasbor tidak dapat menjangkau server setelahnya, pengaturan lama akan kembali dengan sendirinya setelah dua menit.
 net-control-server = Server kendali

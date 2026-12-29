@@ -2275,6 +2275,7 @@ net-dns-override = DNS サーバー (オプション)
 net-dns-hint = カンマで区切ります。空: ルーターのもの。
 net-auto-hint = ルーターはアドレス (DHCP) を与えます。同じ状態を維持するには、そこに予約してください。
 net-v6-off-hint = サーバーはこの接続で IPv6 を使用しません。
+net-mtu-range = 1280～{ $max } バイトで入力してください。
 net-mtu = MTU
 net-revert-note = その後ダッシュボードがサーバーにアクセスできなくなった場合、2 分後に古い設定が自動的に戻ります。
 net-control-server = コントロールサーバー

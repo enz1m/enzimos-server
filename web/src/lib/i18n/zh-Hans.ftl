@@ -2272,6 +2272,7 @@ net-dns-override = DNS 服务器（可选）
 net-dns-hint = 用逗号分隔。空：路由器的。
 net-auto-hint = 路由器给出地址 (DHCP)。将其保留在那里以保持不变。
 net-v6-off-hint = 服务器不会在此连接上使用 IPv6 。
+net-mtu-range = 请输入 1280 到 { $max } 字节之间的值。
 net-mtu = MTU
 net-revert-note = 如果仪表板随后无法到达服务器，则旧设置会在两分钟后自行恢复。
 net-control-server = 控制服务器
