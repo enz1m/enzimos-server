@@ -297,7 +297,7 @@ export type CacheRuntimeStatus = {
   nextAction?: string | null;
 };
 type Inventory = {
-  spaceByArea?: Record<string, { freeBytes: number }>;
+  spaceByArea?: Record<string, { totalBytes?: number; freeBytes: number }>;
   missingPairs?: Record<string, string[]>;
   name: string;
   health: string;
@@ -368,6 +368,8 @@ function parityGroups(inventory: Inventory | null | undefined, set: ParitySetRec
     return { known: typeof now?.missing === "number", missing, spare: (n ? 1 : parity) - missing, filling: now?.missing === 1 && now.filling };
   });
 }
+/** How many more disks the least protected group can lose. Negative when files are lost. */
+export const paritySpare = (inventory: Inventory, set: ParitySetRecord) => Math.min(...parityGroups(inventory, set).map((g) => g.spare));
 /** What the next failed disk means for a Parity folder, by the group that has lost the most. Null when the server can't tell. */
 export function parityOutlook(inventory: Inventory | null | undefined, set: ParitySetRecord): string | null {
   const job = inventory?.activeExpandJob;

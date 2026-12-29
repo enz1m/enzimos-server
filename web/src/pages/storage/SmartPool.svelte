@@ -1,8 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import { api, keepAsking, runPlanned } from "../../lib/api/client";
-  import type { PresetCapacity } from "../../lib/api/generated/PresetCapacity";
-  import type { SmartArea } from "../../lib/api/generated/SmartArea";
   import type { StorageDisk } from "../../lib/api/generated/StorageDisk";
   import { describeOperationError, sentence } from "../../lib/errors";
   import { Badge, Button, Dialog, Meter, ProblemBox, Question, Row, Icon, Select, Sparkline, TextField } from "../../lib/ui";
@@ -16,9 +14,11 @@
   import UnlockDialog from "../../lib/storage/UnlockDialog.svelte";
   import ParityMaintenanceDialog from "../../lib/storage/ParityMaintenanceDialog.svelte";
   import DriveIcon from "../../lib/storage/DriveIcon.svelte";
+  import PoolProtection from "../../lib/storage/PoolProtection.svelte";
+  import { protectionTypes, type SpaceForecast } from "../../lib/storage/protection";
   import MemberDisks from "../../lib/storage/MemberDisks.svelte";
   import { standingOf, type DiskEntry } from "../../lib/storage/standing";
-  import { driveName, driveTag } from "../../lib/storage/drives";
+  import { driveLabel, driveName, driveTag } from "../../lib/storage/drives";
   import { formatDurationSeconds, formatDiskSlot, newDiskTitle, reopeningFolders, smartNeedsAttention, smartRebuildInfo } from "../../lib/storage/pools";
   import { diskState, transportName } from "../../lib/storage/roles";
   import {
@@ -53,14 +53,12 @@
     disksBehind,
     recoveryFolders,
     ready,
-    diskNames,
     holdMessage,
     returnedButton,
     waitingForReplacement,
     mirrorWaits,
     newestWaiting,
     oldDisk,
-    parityOutlook,
     folderWritable,
     besideLost,
     changeable,
@@ -73,10 +71,13 @@
     takesDisk,
     writable,
     destroyable,
+    distinctId,
     locked,
+    type Disk,
     type Draft,
     type CacheRuntimeStatus,
     type FastMirrorStatus,
+    type ParitySetRecord,
     type Pool,
     type Revision,
   } from "../../lib/storage/smart";
@@ -127,6 +128,14 @@
     name = $derived(nameOf(pool, t("smart-unnamed-pool"))),
     disconnectedDisks = $derived(pool.disconnectedDisks ?? []),
     r = $derived(pool.recovery);
+  const everyDisk = $derived([...(i?.members ?? []), ...(i?.retired ?? []), ...(pool.decision?.expected.map((e) => e.expected) ?? [])]);
+  // A connected disk is listed with its bay, which the records of the pool don't have.
+  const shown = (d: Pick<Disk, "id" | "byId" | "model" | "serial" | "sizeBytes">) => memberStorageDisk(d.id, d.byId)?.disk ?? d;
+  const label = (d: Disk) => driveLabel(shown(d), everyDisk.map((m) => shown(m.disk)), t);
+  /** Puts the name used on this page where the server writes a model and serial number. */
+  const plain = (text: string) =>
+    everyDisk.reduce((s, m) => (m.disk.serial ? s.replaceAll(`${m.disk.model.trim()} (${m.disk.serial})`, label(m.disk)) : s), text);
+  const namesOf = (list: { disk: Disk }[]) => list.map((m) => label(m.disk)).join(", ");
   const can = $derived(enabled && writable(pool));
   const blocked = $derived(!writable(pool));
   const lostOnly = $derived(besideLost(pool));
@@ -139,7 +148,9 @@
   const closed = $derived(folders.filter((f) => f.editingHold === "unreadable").map((f) => f.name));
   const shut = $derived(closedFolders(pool));
   const shutFiles = $derived(folders.filter((f) => shut.includes(f.name)).map((f) => ({ name: f.name, there: filesOnDisks(i, f.area) })));
-  const partly = $derived(shutFiles.filter((f) => f.there === false).map((f) => f.name));
+  /** Closed folders that need the box about them. The protection types tell the rest, unless recent changes may be missing. */
+  const shutBox = $derived(!blocked || i?.disksBehind ? shutFiles : shutFiles.filter((f) => f.there === true || !told.closed.includes(f.name)));
+  const partly = $derived(shutBox.filter((f) => f.there === false).map((f) => f.name));
   const held = $derived(folders.filter((f) => f.editingHold === "needsRepair" && waitingForReplacement(i, f.area)).map((f) => f.name));
   const lostDuringGrowth = $derived(i?.activeExpandJob?.missingMembers ?? []);
   const growthHint = $derived.by(() => {
@@ -187,7 +198,7 @@
             diskId: phys?.disk.id,
             standing,
             name: driveName(m.disk, t),
-            tag: formatDiskSlot(phys?.disk, t) || (standing === "good" ? driveTag(m.disk, i.members.map((other) => other.disk), t) : m.disk.serial),
+            tag: formatDiskSlot(phys?.disk, t) || driveTag(m.disk, everyDisk.map((other) => other.disk), t) || (standing === "good" ? "" : m.disk.serial),
             sizeBytes: m.disk.sizeBytes,
             look: phys?.disk ?? { rotational: !flash, transport: "" },
             notes: back ? [t("smart-return-retired")] : again ? [t("smart-disk-added-back")] : gone && phys ? [t("ui-smart-pool-retired-data-may-remain")] : [...(unsaved ? [t("smart-disk-lost-saves")] : []), ...(phys?.disk.healthNotes ?? [])],
@@ -204,20 +215,15 @@
     open = $state(false),
     selected = $state("");
   let message = $state("");
-  let capacity = $state<
-    { capacity: PresetCapacity; writableEstimateKnown: boolean; estimates?: Record<string, number | null>; witness?: { member: string; extents: number }[] }[]
-  >([]);
   let heading = $state<HTMLElement>();
   let region = $state<HTMLElement>();
   let retainedHeading = $state<HTMLElement>();
   const folder = $derived(i?.folders.find((f) => f.id === selected));
   const newer = $derived(folder && i?.fastMirrorStatus?.find((fm) => fm.fsUuid === folder.area)?.newerCopy);
-  const level = $derived(i?.areas.find((a) => a.id === selected));
   const titles: Record<string, string> = {
     folder: t("ui-smart-pool-folder"),
     newFolder: t("ui-smart-pool-new-folder"),
     changeLayout: t("ui-smart-pool-change-layout"),
-    space: t("ui-smart-pool-space-and-protection"),
     change: t("ui-smart-pool-change-pool"),
     rescue: t("ui-smart-pool-check-recovery"),
     disks: t("ui-smart-pool-pool-disks"),
@@ -800,12 +806,12 @@
       onfolderopened?.();
     });
   });
-  async function begin(kind: string, people?: Had[]) {
+  async function begin(kind: string, people?: Had[], area?: string) {
     if (kind === "inspect") {
       show("rescue");
       return;
     }
-    const draft = { kind, pool, folder: ["adjudicate", "scrub", "audit", "schedule"].includes(kind) ? undefined : folder, area: level?.id, people };
+    const draft = { kind, pool, folder: ["adjudicate", "scrub", "audit", "schedule"].includes(kind) ? undefined : folder, area, people };
     open = false;
     await tick();
     change(draft);
@@ -831,32 +837,52 @@
       active = false;
     };
   });
-  async function inspect(kind: "space" | "recovery-kit") {
+  /** Undefined while the server reads the disks, null when it can't tell. */
+  let forecast = $state<SpaceForecast | null>();
+  const forecastFor = $derived(
+    activeTab === "overview" && i?.folders.some((f) => !f.retainedUntil) ? `${pool.pool} ${pool.revision?.digest} ${blocked}` : "",
+  );
+  let forecastPool = "";
+  $effect(() => {
+    // The last numbers stay while the same pool is read again.
+    if (!forecastFor || forecastPool !== pool.pool) forecast = undefined;
+    forecastPool = pool.pool;
+    if (!forecastFor) return;
+    let active = true;
+    let again: ReturnType<typeof setTimeout>;
+    const [target, rev] = untrack(() => [pool.pool, pool.revision]);
+    const retries = untrack(() => !blocked);
+    const load = async () => {
+      try {
+        const data = (await api.smartForecast("space", { pool: target })) as SpaceForecast;
+        if (!active) return;
+        ensure(rev && same(data.revision, rev) && Array.isArray(data.presets));
+        forecast = data;
+      } catch {
+        if (!active) return;
+        forecast = null;
+        if (retries) again = setTimeout(load, 30_000);
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+      clearTimeout(again);
+    };
+  });
+  async function downloadKit() {
     const seq = ++request,
       rev = pool.revision;
     message = t("ui-smart-pool-checking");
     try {
-      const data = (await api.smartForecast(kind, {
-        pool: pool.pool,
-      })) as {
-        revision: Revision;
-        presets: typeof capacity;
-        readOnly: boolean;
-        schema: number;
-      };
+      const data = (await api.smartForecast("recovery-kit", { pool: pool.pool })) as { revision: Revision; readOnly: boolean; schema: number };
       if (!open || seq !== request || !same(pool.revision, rev)) return;
-      ensure(rev && same(data.revision, rev));
-      if (kind === "space") {
-        ensure(Array.isArray(data.presets));
-        capacity = data.presets;
-      } else {
-        ensure(data.readOnly && data.schema === 1);
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
-        a.download = name + "-recovery.json";
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-      }
+      ensure(rev && same(data.revision, rev) && data.readOnly && data.schema === 1);
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+      a.download = name + "-recovery.json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
       message = "";
     } catch {
       if (seq === request) message = t("ui-smart-pool-the-current-pool-could-not-be-verified");
@@ -897,7 +923,7 @@
     mirrorDisks.own.length ? mirrorDisks.spares.length > 0 || mirrorDiskFailed : mirrorDisks.spares.length > 0 && !soundSpare,
   );
   const diskList = (guids: string[]) =>
-    diskInfos.filter((d) => guids.includes(d.memberGuid)).map((d) => `${d.model} (${d.serial})`).join(", ");
+    namesOf((i?.members ?? []).filter((m) => guids.includes(m.records_guid)));
   function startMirrorRebuild(fm: Mirror, side: MirrorSide) {
     mirrorRebuild = { fm, side };
     mirrorTarget = mirrorDisks.own.length && !mirrorDiskFailed ? mirrorDisks.own : (soundSpare ?? []);
@@ -918,8 +944,7 @@
         replacementMembers: members,
         ...(fm.losesNewer ? { loseNewer: true } : {}),
       });
-      const models = diskInfos.filter((d) => members.includes(d.memberGuid)).map((d) => d.model);
-      poolNotice = t("ui-smart-pool-rebuilt-fast-mirror-arg1-side-on-arg2", {arg1: side.toUpperCase(), arg2: models.join(", ")});
+            poolNotice = t("ui-smart-pool-rebuilt-fast-mirror-arg1-side-on-arg2", {arg1: side.toUpperCase(), arg2: diskList(members)});
     } catch (e) {
       trouble(e);
     } finally {
@@ -966,19 +991,17 @@
     blocked && !takesDisk(pool) ? t("smart-mirror-recovery-first") :
     reason("add"),
   );
-  const goneNames = $derived([...gone.disks.map((d) => `${d.model} (${d.serial})`), ...gone.rest].join(", "));
+  const goneNames = $derived([...gone.disks.map(label), ...gone.rest.map(plain)].join(", "));
   const MISSING = "A disk of this pool is missing.";
   const plainlyMissing = $derived(gone.disks.length > 0 && r.reason === MISSING);
   /** The title of the box about a blocked pool. `names` says that it names every missing disk or counts them. */
   const blockTitle = $derived.by((): { text: string; names?: boolean; reason?: boolean } => {
-    const everyone = [...(i?.members ?? []).map((m) => m.disk), ...gone.disks, ...gone.back];
-    const label = (d: (typeof gone.disks)[number]) => [driveName(d, t), driveTag(d, everyone, t)].filter(Boolean).join(" ");
-    const disks = { count: goneCount, disks: firstOf([...gone.disks.map(label), ...gone.rest]) };
+    const disks = { count: goneCount, disks: firstOf([...gone.disks.map(label), ...gone.rest.map(plain)]) };
     const names = goneCount > 0;
     if (disconnectedDisks.length) return { text: t("smart-no-disks-connected", { count: disconnectedDisks.length }), reason: true };
-    if (r.movePaused || copiesNewest(pool) || pool.repair?.closed) return { text: r.reason, reason: true };
+    if (r.movePaused || copiesNewest(pool) || pool.repair?.closed) return { text: plain(r.reason), reason: true };
     if (action === "scrub") return { text: t("smart-partly-read-only") };
-    if (i?.fastMirrorStatus?.some((fm) => fm.newDisk) && r.reason) return { text: r.reason, reason: true };
+    if (i?.fastMirrorStatus?.some((fm) => fm.newDisk) && r.reason) return { text: plain(r.reason), reason: true };
     if (missingCopy.length && !closed.length && !held.length) return { text: t("smart-missing-copy", { folders: missingCopy.join(", ") }), reason: true };
     if (givenUp.length) return { text: t(lossAccess.allWritable ? "smart-goes-on-title" : "smart-missing-title", disks), names };
     if (disksBehind(pool)) return { text: t("smart-disk-behind-title") };
@@ -989,7 +1012,7 @@
     }
     if (partlyAffected(pool)) return { text: t("smart-disk-missing-title", disks), names };
     if (gone.disks.length && r.reason.startsWith(MISSING)) return { text: t("smart-missing-title", disks), names };
-    if (diskAway && r.reason) return { text: r.reason, reason: true };
+    if (diskAway && r.reason) return { text: plain(r.reason), reason: true };
     return { text: `${t("ui-smart-pool-changes-are-blocked-for")} ${name}.` };
   });
   const blockReason = $derived(
@@ -997,7 +1020,7 @@
       ? ""
       : blockTitle.names && goneCount === 1 && r.reason.startsWith(MISSING)
         ? r.reason.slice(MISSING.length).trim()
-        : r.reason,
+        : plain(r.reason),
   );
   const othersWork = $derived(partlyAffected(pool) && Boolean(pool.decision || held.length));
   const reconnect = $derived(pool.decision?.waiting?.held ? "held" : pool.decision?.waiting?.for === "pause" ? "pause" : "now");
@@ -1009,7 +1032,7 @@
     return {
       kind: guids.length > 1 ? "copy" : "disk",
       folder: i?.folders.find((f) => f.area === fm.fsUuid)?.name ?? "",
-      disks: diskNames((i?.members ?? []).filter((m) => guids.includes(m.records_guid))),
+      disks: namesOf((i?.members ?? []).filter((m) => guids.includes(m.records_guid))),
       hours: Math.max(1, Math.round(((mirror?.exportedSectors ?? 0) * 512) / 130e6 / 3600)),
     };
   }
@@ -1091,7 +1114,7 @@
   const returned = $derived((i?.fastMirrorStatus ?? []).filter((fm) => fm.newerConnected && fm.newerCopy));
   const newerText = (fm: FastMirrorStatus) => ({
     folder: fm.newerCopy?.folders.join(", ") ?? "",
-    disks: diskNames(fm.newerCopy?.disks ?? []),
+    disks: namesOf(fm.newerCopy?.disks ?? []),
     target: fm.newerCopy?.copied ?? "",
   });
   let leaveOpen = $state(false);
@@ -1264,7 +1287,6 @@
   $effect(() => {
     revision;
     request++;
-    capacity = [];
     message = "";
   });
   $effect.pre(() => {
@@ -1275,30 +1297,23 @@
         if ((!focus.isConnected || focus.matches(":disabled")) && !document.querySelector("dialog[open]")) heading?.focus();
       });
   });
-  const tolerance = (a: SmartArea) =>
-    a.preset === "fast"
-      ? t("ui-smart-pool-no-protection")
-      : !i?.scrubVerified || a.salvage === "unknown"
-        ? t("ui-smart-pool-protection-hasn-t-been-checked")
-        : t("smart-tolerates", { count: a.redundancy });
-  const usedAreas = $derived(i?.areas.filter((a) => folders.some((f) => f.area === a.id)) ?? []);
-  const mirrors = $derived(i?.fastMirrors?.filter((fm) => folders.some((f) => f.area === fm.fsUuid)) ?? []);
-  const mirrorFolders = $derived(folders.filter((f) => mirrors.some((fm) => fm.fsUuid === f.area)));
-  const mirrorTolerance = $derived.by(() => {
-    const known = mirrors.map((fm) => i?.fastMirrorStatus?.find((s) => s.homeId === fm.homeId)?.failuresTolerated);
-    return known.some((n) => n == null)
-      ? t("ui-smart-pool-protection-hasn-t-been-checked")
-      : t("smart-tolerates", { count: Math.min(...(known as number[])) });
+  const away = $derived([
+    ...memberDisks.filter((d) => d.standing === "missing").map((d) => d.key),
+    ...everyDisk.filter((m) => gone.disks.some((d) => d.id === m.disk.id)).map((m) => m.records_guid),
+  ]);
+  const types = $derived(i ? protectionTypes(i, away, forecast) : []);
+  /** Folders whose state the protection types on this page already explain. */
+  const told = $derived({
+    closed: types.flatMap((k) => (k.missing.length && !k.growing ? k.closed : [])),
+    paused: types.flatMap((k) => (k.missing.length && !k.growing && k.readable && !k.saves ? k.folders : [])),
+    exposed: types.flatMap((k) => (k.readable && k.spare === 0 ? k.folders : [])),
   });
-  const estimate = (a: SmartArea) => {
-    const entry = capacity.find((x) => x.capacity.preset === a.preset);
-    const available = entry?.estimates?.[a.id];
-    return changes && available != null
-      ? bytes(available)
-      : blocked
-        ? t("ui-smart-pool-writes-blocked")
-        : t("ui-smart-pool-unknown");
-  };
+  const paused = $derived(givenUp.length ? lossAccess.readOnly.filter((name) => !held.includes(name)) : unsaved);
+  function memberOf(guid: string) {
+    const m = everyDisk.find((d) => d.records_guid === guid);
+    return { name: m ? label(m.disk) : t("smart-disk-missing"), look: memberDisks.find((d) => d.key === guid)?.look ?? { rotational: true, transport: "" } };
+  }
+  const growable = (area: string) => Boolean(i?.areas.some((a) => a.id === area)) && (can || (changes && !i?.degradedHomes?.includes(area)));
 </script>
 
 {#snippet checkButton()}
@@ -1366,6 +1381,29 @@
   {/if}
 {/snippet}
 
+{#snippet parityGroups(ps: ParitySetRecord)}
+  {@const double = ps.policy?.recipe?.p === 2}
+  {@const cached = (i?.cacheAttachments ?? []).some((c) => c.homeId === ps.home_id)}
+  {@const tiers = ps.extra_tiers ?? []}
+  <p class="muted">
+    {t(double ? "smart-parity-fixed" : cached ? "smart-parity-fixed-cache" : (ps.policy?.scope?.mode ?? "auto") === "auto" ? "smart-parity-grows" : "smart-parity-fixed")}
+    {#if i?.paritySetStatus?.find((s) => s.homeId === ps.home_id)?.fasterAfterRestart}{t("smart-parity-faster")}{/if}
+  </p>
+  {#if ps.state !== "ready" && !folderLayout(i, ps.fs_uuid).growing}<p class="muted">{t(`smart-parity-state-${ps.state}`)}</p>{/if}
+  {#if tiers.length}
+    <div class="parity-tier-item">
+      <span>{t(double ? "smart-parity-group-double" : "smart-parity-group", { number: 1, count: ps.members.length })}</span>
+      <strong>{bytes((ps.ready?.bytes ?? ps.member_bytes) * Math.max(1, ps.members.length - (double ? 2 : 1)))}</strong>
+    </div>
+    {#each tiers as tier (tier.tier_index)}
+      <div class="parity-tier-item">
+        <span>{t(tier.kind === "raid1Mirror" ? "smart-parity-group-mirror" : "smart-parity-group", { number: tier.tier_index + 1, count: tier.members.length })}{tier.state === "ready" ? "" : ` · ${t(`smart-parity-state-${tier.state}`)}`}</span>
+        <strong>{bytes(tier.member_bytes * (tier.kind === "raid1Mirror" ? 1 : Math.max(1, tier.members.length - 1)))}</strong>
+      </div>
+    {/each}
+  {/if}
+{/snippet}
+
 {#snippet cacheControls(homeId: string)}
   {@const attachment = i?.cacheAttachments?.find((a) => a.homeId === homeId)}
   {#if attachment}
@@ -1378,11 +1416,11 @@
           && !i?.bindings.some((b) => b.fs_uuid === attachment.originUuid && b.legs.includes(d.memberGuid)))}
         <div class="cache-swap">
           <label>
-            {t("ui-smart-pool-replace")} {current?.model} · {current?.serial || member}
+            {t("ui-smart-pool-replace")} {current ? diskList([member]) : member}
             <select bind:value={spares[member]} disabled={!can || layoutSubmitting}>
               <option value="">{candidates.length ? t("ui-smart-pool-choose-an-ssd") : t("ui-smart-pool-add-another-ssd-to-the-pool")}</option>
               {#each candidates as d (d.memberGuid)}
-                <option value={d.memberGuid}>{d.model} · {d.serial || d.memberGuid}</option>
+                <option value={d.memberGuid}>{diskList([d.memberGuid])}</option>
               {/each}
             </select>
           </label>
@@ -1522,7 +1560,7 @@
           {#each lostFolders as lost (lost.area)}
             {@const names = lost.folders || t("smart-lost-remove-part")}
             <Row icon="clock" title={t("smart-lost-remove-named", { folders: names })}
-              subtitle={lost.back ? t("smart-lost-remove-back", { folders: names, disks: lost.back }) : t(lost.copied ? "smart-lost-copied" : "smart-lost-not-copied", { folders: names })}>
+              subtitle={lost.back ? t("smart-lost-remove-back", { folders: names, disks: plain(lost.back) }) : t(lost.copied ? "smart-lost-copied" : "smart-lost-not-copied", { folders: names })}>
               {#snippet trailing()}
                 {#if !lost.back}
                   <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => { removing = { ...lost, folders: names }; removingLost = true; }}>{t("smart-lost-remove-named", { folders: names })}…</Button>
@@ -1546,7 +1584,7 @@
               {/snippet}
             </Row>
           {:else}
-            <Row icon="info" title={r.reason} subtitle={r.prerequisite} />
+            <Row icon="info" title={plain(r.reason)} subtitle={plain(r.prerequisite)} />
           {/if}
         </div>
         {#if destroyable(pool)}
@@ -1717,7 +1755,7 @@
       <div class="callout warning">
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body">
-          <strong>{t("smart-leave-title", { disk: name })}</strong>
+          <strong>{t("smart-leave-title", { disk: plain(name) })}</strong>
           <span>{t(needed.length ? "smart-leave-needed" : cache ? "smart-leave-cache" : "smart-leave-body", { folders: needed.map((f) => (f.deleted ? `${f.name} (${t("ui-smart-pool-recently-deleted-and-old-copies")})` : f.name)).join(", ") })}</span>
         </div>
         {#if !needed.length && !cache && pool.leaveDisk.seq}
@@ -1730,7 +1768,7 @@
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body">
           <strong>{t(diskErrors.key)}</strong>
-          <span>{t(`${diskErrors.key}-body`, { disks: diskErrors.disks.map((d) => `${d.model} (${d.serial})`).join(", "), files: firstOf(pool.checkFindings?.unchecked ?? []) })}</span>
+          <span>{t(`${diskErrors.key}-body`, { disks: plain(diskErrors.disks.map((d) => `${d.model.trim()} (${d.serial})`).join(", ")), files: firstOf(pool.checkFindings?.unchecked ?? []) })}</span>
         </div>
         {#if pool.checkFindings?.unchecked.length}
           <Button size="md" disabled={!enabled} onclick={() => askForget("forget-unchecked")}>{t("smart-findings-forget")}</Button>
@@ -1774,7 +1812,7 @@
             unchecked: pool.findings.unchecked,
           })}</span>
           {#if pool.findings.savable}<span>{t("smart-findings-savable")}</span>{/if}
-          {#if pool.keepDisks}<span>{t("smart-keep-disks", { disks: pool.keepDisks.join(", ") })}</span>{/if}
+          {#if pool.keepDisks}<span>{t("smart-keep-disks", { disks: plain(pool.keepDisks.join(", ")) })}</span>{/if}
         </div>
         <Button size="md" onclick={showFindings}>{t("smart-findings-show")}</Button>
       </div>
@@ -1787,14 +1825,14 @@
           <span>{t("smart-closed-repair")}</span>
         </div>
       </div>
-    {:else if shut.length && !repairSteps}
+    {:else if shutBox.length && !repairSteps}
       <div class="callout danger">
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body">
-          <strong>{t("smart-closed-title", { folders: shut.join(", ") })}</strong>
-          <span>{partly.length ? t("smart-closed-parts", { folders: partly.join(", ") }) : t(shutFiles.every((f) => f.there) ? "smart-closed-files" : "smart-closed-unknown")}</span>
+          <strong>{t("smart-closed-title", { folders: shutBox.map((f) => f.name).join(", ") })}</strong>
+          <span>{partly.length ? t("smart-closed-parts", { folders: partly.join(", ") }) : t(shutBox.every((f) => f.there) ? "smart-closed-files" : "smart-closed-unknown")}</span>
           {#if i?.disksBehind}
-            <span>{t("smart-closed-needed", { disks: i.disksBehind.disks.join(", "), folders: i.disksBehind.folders.join(", ") })}</span>
+            <span>{t("smart-closed-needed", { disks: plain(i.disksBehind.disks.join(", ")), folders: i.disksBehind.folders.join(", ") })}</span>
             {#if i.disksBehind.comparing?.length}<span>{t("smart-closed-comparing", { folders: i.disksBehind.comparing.join(", ") })}</span>{/if}
             {#if i.disksBehind.comparedPercent != null}<span>{t("smart-closed-compared", { percent: i.disksBehind.comparedPercent })}</span>{/if}
             {#if i.disksBehind.cached.length}<span>{t("smart-closed-cache", { folders: i.disksBehind.cached.join(", ") })}</span>{/if}
@@ -1878,18 +1916,27 @@
           <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => replaceCache(undefined, undefined, true)}>{t("ui-smart-pool-cancel-replacement-and-restore-original-cache")}</Button>
         {/if}
       {/snippet}
+      {@const toldBelow = paused.some((n) => told.paused.includes(n)) || closed.some((n) => told.closed.includes(n)) || exposed.some((n) => told.exposed.includes(n))}
+      {#snippet folderStates(below: boolean)}
+        {@const pick = (names: string[], known: string[]) => names.filter((n) => known.includes(n) === below).join(", ")}
+        {@const states = { paused: pick(paused, told.paused), closed: pick(closed, told.closed), exposed: pick(exposed, told.exposed) }}
+        {#if states.paused}<span class="banner-meta">{t("smart-nothing-saved", { folders: states.paused })}</span>{/if}
+        {#if states.closed}<span class="banner-meta">{t("smart-folders-closed", { count: goneCount || 1, folders: states.closed })}</span>{/if}
+        {#if states.exposed}<span class="banner-meta">{t("smart-exposed-folders", { folders: states.exposed })}</span>{/if}
+      {/snippet}
       {#snippet missingDetails()}
         {#if disconnectedDisks.length}
           <span>{t("ui-smart-pool-pool-id")} {pool.pool.slice(0, 8)}</span>
-        {:else}
+        {:else if blockTitle.names}
           <span>{t("smart-missing-disks", { disks: goneNames })}</span>
           {#if plainlyMissing && reconnect !== "pause"}<span>{t(`smart-reconnect-${reconnect}-more`)}</span>{/if}
           {#if othersWork}<span>{t("smart-other-folders-work")}</span>{/if}
         {/if}
+        {@render folderStates(true)}
       {/snippet}
       <ProblemBox
         textId={id + "-warning"}
-        details={blockTitle.names || disconnectedDisks.length ? missingDetails : undefined}
+        details={blockTitle.names || disconnectedDisks.length || toldBelow ? missingDetails : undefined}
         action={usual ? nextStep : destroys ? giveUp : undefined}
         others={(usual && locked(pool)) || joined.length || cancels || (usual && destroys) || aborts || oldDiskWaits || removableNow.length ? otherOptions : undefined}
       >
@@ -1907,28 +1954,25 @@
               {@const lost = lostFast(i, pool.repair?.area)}
               {lost.folder && !pool.repair?.unreadable && lost.alone ? `${r.reason} ${r.prerequisite} ${r.effect}` : t(pool.repair?.unreadable ? "smart-part-unreadable" : pool.repair?.empty ? "smart-fast-empty" : lost.folder ? "smart-fast-lost" : "smart-fast-unchecked", lost)}
             {:else}
-              {blockReason} {plainlyMissing ? t(`smart-reconnect-${reconnect}`, { count: goneCount }) : r.prerequisite}
+              {blockReason} {plainlyMissing ? t(`smart-reconnect-${reconnect}`, { count: goneCount }) : plain(r.prerequisite)}
             {/if}
           </span>
           {#if disconnectedDisks.length}
-            <span class="banner-meta">{t("smart-missing-disks", { disks: disconnectedDisks.map((disk) => disk.serial ? `${disk.model} (${disk.serial})` : disk.model).join(", ") })}</span>
+            <span class="banner-meta">{t("smart-missing-disks", { disks: disconnectedDisks.map((disk) => driveLabel(disk, disconnectedDisks, t)).join(", ") })}</span>
           {/if}
           {#if pool.repair?.mayBeDamaged && !pool.checkFindings?.mayBeDamaged}<span class="banner-meta">{t("smart-may-be-damaged")}</span>{/if}
           {#if !blockTitle.names && !keepsReturned(pool) && !disksBehind(pool) && goneCount}<span class="banner-meta">{t("smart-missing-disks", { disks: goneNames })}</span>{/if}
           {#if i?.deviceChange}<span class="banner-meta">{t("smart-move-waits", { folder: i.deviceChange.folder ?? t("smart-move-folder") })}</span>{/if}
-          {@const paused = givenUp.length ? lossAccess.readOnly.filter((name) => !held.includes(name)) : unsaved}
-          {#if paused.length}<span class="banner-meta">{t("smart-nothing-saved", { folders: paused.join(", ") })}</span>{/if}
+          {@render folderStates(false)}
           {#if givenUp.length && lossAccess.awaitingParityReplacement.length}
             <span class="banner-meta">{t("smart-read-only-until-parity-replaced", { folders: lossAccess.awaitingParityReplacement.join(", ") })}</span>
           {/if}
           {@const heldNotice = givenUp.length ? held.filter((name) => !lossAccess.awaitingParityReplacement.includes(name)) : held}
           {#if heldNotice.length}<span class="banner-meta">{t("smart-held-folders", { count: goneCount || 1, folders: heldNotice.join(", ") })}</span>{/if}
-          {#if closed.length}<span class="banner-meta">{t("smart-folders-closed", { count: goneCount || 1, folders: closed.join(", ") })}</span>{/if}
           {#each joined.filter((fm) => fm.savesOn) as fm (fm.homeId)}<span class="banner-meta">{t(`smart-one-${onlyCopy(fm).kind}-title`, onlyCopy(fm))}. {t(`smart-one-${onlyCopy(fm).kind}-body`, onlyCopy(fm))}</span>{/each}
-          {#each lostFolders.filter((lost) => lost.back) as lost (lost.area)}<span class="banner-meta">{t("smart-lost-remove-back", { folders: lost.folders || t("smart-lost-remove-part"), disks: lost.back })}</span>{/each}
-          {#if exposed.length}<span class="banner-meta">{t("smart-exposed-folders", { folders: exposed.join(", ") })}</span>{/if}
+          {#each lostFolders.filter((lost) => lost.back) as lost (lost.area)}<span class="banner-meta">{t("smart-lost-remove-back", { folders: lost.folders || t("smart-lost-remove-part"), disks: plain(lost.back) })}</span>{/each}
           {#if i?.unguardedSaves?.length}<span class="banner-meta">{t("smart-unguarded-saves", { folders: i.unguardedSaves.join(", ") })}</span>{/if}
-          {#if pool.keepDisks && !namedFiles}<span class="banner-meta">{t("smart-keep-disks", { disks: pool.keepDisks.join(", ") })}</span>{/if}
+          {#if pool.keepDisks && !namedFiles}<span class="banner-meta">{t("smart-keep-disks", { disks: plain(pool.keepDisks.join(", ")) })}</span>{/if}
           {#if newestWaiting(pool)}{#if readable.length}<span class="banner-meta">{t("smart-newest-waiting")}</span>{/if}{:else if pool.decision && !allMembersCurrent(pool) && !disksBehind(pool) && !copiesNewest(pool)}<span class="banner-meta">{t("smart-newest-hidden", { count: goneCount || 1 })}</span>{/if}
           {#if !blockTitle.names && othersWork}<span class="banner-meta">{t("smart-other-folders-work")}</span>{/if}
           {#if needsRestart}
@@ -1945,119 +1989,24 @@
             {#if (i.cacheStatus ?? []).some((c) => !c.degraded && !c.bypassed && !c.fenced && !c.readErrorSsds)}
               <Badge tone="accent">{t("smart-cache-active")}</Badge>
             {/if}
-            {#if i.usedBytes != null && totalRawBytes > 0}
-              <span class="kicker-meta">{t("smart-raw-percent", { percent: Math.min(100, Math.round((i.usedBytes / totalRawBytes) * 100)) })}</span>
-            {:else}
-              <span class="kicker-meta">{t("plan-disks", { count: i.members.length })}</span>
-            {/if}
+            <span class="kicker-meta">{[t("overview-bays-count", { count: i.members.length }), bytes(totalRawBytes || i.members.reduce((sum, m) => sum + m.disk.sizeBytes, 0)), i.usedBytes == null ? "" : t("protection-used", { size: bytes(i.usedBytes) })].filter(Boolean).join(" · ")}</span>
           </div>
         </div>
-        {#if i.usedBytes != null}
-          <div class="cap-headline">
-            <strong>{bytes(i.usedBytes)}</strong>
-            <span>{t("smart-used-of-raw", { size: bytes(totalRawBytes), count: i.members.length })}</span>
-          </div>
-          <Meter label={name} value={i.usedBytes} max={Math.max(totalRawBytes, 1)} />
-          {#if totalRawBytes > 0 && i.usedBytes >= totalRawBytes * 0.85}
-            <p class="muted">{t("smart-space-held")}</p>
-            <div class="held-actions">
-              <Button size="md" onclick={() => showFolders()}>{t("smart-space-snapshots")}</Button>
-              {#if retained.length}
-                <Button size="md" onclick={() => showFolders(true)}>{t("smart-space-deleted")}</Button>
-              {/if}
-            </div>
-          {/if}
-        {:else}
-          <div class="cap-headline">
-            <strong>{bytes(totalRawBytes)}</strong>
-            <span>{t("smart-raw-across", { count: i.members.length })}</span>
-          </div>
-        {/if}
-        {#if i.paritySets?.length}
-          <div class="tier-list">
-            {#each i.paritySets as ps (ps.home_id)}
-              {@const parityDisks = ps.policy?.recipe?.p === 2 ? 2 : 1}
-              {@const outlook = parityOutlook(i, ps)}
-              {@const isAuto = (ps.policy?.scope?.mode ?? "auto") === "auto"}
-              {@const hasCache = (i.cacheAttachments ?? []).some((c) => c.homeId === ps.home_id)}
-              {@const autoGrowEligible = parityDisks === 1 && isAuto && !hasCache}
-              {@const tier0Usable = (ps.ready?.bytes ?? ps.member_bytes) * Math.max(1, ps.members.length - parityDisks)}
-              {@const extraUsable = (ps.extra_tiers ?? []).reduce((acc, t) => acc + t.member_bytes * (t.kind === "raid1Mirror" ? 1 : Math.max(1, t.members.length - 1)), 0)}
-              {@const totalProtected = tier0Usable + extraUsable}
-              {@const tierCount = 1 + (ps.extra_tiers?.length ?? 0)}
-              <details class="parity-tiers-drawer">
-                <summary class="tier-row">
-                  <span class="tier-icon"><Icon name="shield" size={15} /></span>
-                  <span class="tier-body">
-                    <strong>{t(parityDisks === 2 ? "smart-parity-double" : "smart-parity-single")} · {tierCount > 1 ? t("smart-parity-groups", { size: bytes(totalProtected), count: tierCount }) : bytes(totalProtected)}</strong>
-                    <small>
-                      {#if parityDisks === 2}
-                        {t("smart-parity-fixed-double")}
-                      {:else if autoGrowEligible}
-                        {t("smart-parity-grows")}
-                      {:else}
-                        {t(hasCache ? "smart-parity-fixed-cache" : "smart-parity-fixed-pinned")}
-                      {/if}
-                      {#if i.paritySetStatus?.find((s) => s.homeId === ps.home_id)?.fasterAfterRestart}
-                        {t("smart-parity-faster")}
-                      {/if}
-                    </small>
-                  </span>
-                  {#if !folderLayout(i, ps.fs_uuid).growing}<Badge tone={ps.state === "ready" ? "neutral" : "warning"}>{t(`smart-parity-state-${ps.state}`)}</Badge>{/if}
-                </summary>
-                <div class="parity-tiers-body">
-                  <div class="parity-tier-item">
-                    <strong>{t(parityDisks === 2 ? "smart-parity-group-double" : "smart-parity-group", { number: 1, count: ps.members.length })}</strong>
-                    <span>{bytes(tier0Usable)} · {t(`smart-parity-state-${ps.state}`)}</span>
-                  </div>
-                  {#each ps.extra_tiers ?? [] as tier (tier.tier_index)}
-                    {@const tUsable = tier.member_bytes * (tier.kind === "raid1Mirror" ? 1 : Math.max(1, tier.members.length - 1))}
-                    <div class="parity-tier-item">
-                      <strong>{t(tier.kind === "raid1Mirror" ? "smart-parity-group-mirror" : "smart-parity-group", { number: tier.tier_index + 1, count: tier.members.length })}</strong>
-                      <span>{bytes(tUsable)} · {t(`smart-parity-state-${tier.state}`)}</span>
-                    </div>
-                  {/each}
-                  {#if !hasCache && !ps.extra_tiers?.length && ps.state === "ready"}
-                    <p>{t("smart-cache-disabled")}</p>
-                    {@render attachCache(ps.fs_uuid)}
-                  {/if}
-                  {#if outlook}<p class="parity-failure-note">{t(outlook)}</p>{/if}
-                </div>
-              </details>
-            {/each}
-          </div>
-        {/if}
-        {#if usedAreas.length || mirrorFolders.length}
-          <div class="tier-list">
-            {#if mirrorFolders.length}
-              <button type="button" class="tier-row" onclick={() => showFolders()}>
-                <span class="tier-icon"><Icon name="shield" size={15} /></span>
-                <span class="tier-body">
-                  <strong>{t("ui-smart-pool-fast-mirror")}</strong>
-                  <small>{mirrorTolerance} · {i.members.filter((m) => mirrors.some((fm) => fm.ssdSide?.includes(m.records_guid) || fm.hddSide?.includes(m.records_guid))).map((m) => m.disk.serial || m.disk.id).join(", ")}</small>
-                </span>
-                <Badge tone={blocked ? "warning" : "neutral"}>{t("pool-folder-count", { count: mirrorFolders.length })}</Badge>
-              </button>
+        {#if i.usedBytes != null && totalRawBytes > 0 && i.usedBytes >= totalRawBytes * 0.85}
+          <p class="muted">{t("smart-space-held")}</p>
+          <div class="held-actions">
+            <Button size="md" onclick={() => showFolders()}>{t("smart-space-snapshots")}</Button>
+            {#if retained.length}
+              <Button size="md" onclick={() => showFolders(true)}>{t("smart-space-deleted")}</Button>
             {/if}
-            {#each usedAreas as a (a.id)}
-              {@const count = folders.filter((f) => f.area === a.id).length}
-              <button
-                type="button"
-                class="tier-row"
-                onclick={() => {
-                  show("space", a.id);
-                  void inspect("space");
-                }}
-              >
-                <span class="tier-icon"><Icon name={a.preset === "fast" ? "zap" : "shield"} size={15} /></span>
-                <span class="tier-body">
-                  <strong>{t("smart-" + a.preset)}</strong>
-                  <small>{tolerance(a)} · {i.members.filter(m => i.bindings.find(b => b.fs_uuid === a.id)?.legs.includes(m.records_guid)).map(m => m.disk.serial || m.disk.id).join(", ")}</small>
-                </span>
-                <Badge tone={a.preset === "fast" || blocked ? "warning" : "neutral"}>{t("pool-folder-count", { count })}</Badge>
-              </button>
-            {/each}
           </div>
+        {/if}
+        {#if types.length}
+          <PoolProtection {types} loading={forecast === undefined} disk={memberOf} grows={(k) => k.areas.some(growable)} ongrow={(k) => begin("grow", undefined, k.areas.find(growable))}>
+            {#snippet more(k)}
+              {#each i.paritySets?.filter((ps) => !k.missing.length && k.areas.includes(ps.fs_uuid)) ?? [] as ps (ps.home_id)}{@render parityGroups(ps)}{/each}
+            {/snippet}
+          </PoolProtection>
         {/if}
       </div>
 
@@ -2097,7 +2046,7 @@
   {:else if activeTab === "disks" && !i && pool.decision}
     <div class="card">
       {#each pool.decision.expected as row}
-        <Row title={row.expected.disk.serial || row.expected.disk.id} subtitle={t(`smart-disk-state-${row.state}`)} />
+        <Row title={label(row.expected.disk)} subtitle={t(`smart-disk-state-${row.state}`)} />
       {/each}
     </div>
   {:else if activeTab === "folders" && !i}
@@ -2388,7 +2337,7 @@
     <strong>{t(fm.olderCopy.certain ? "smart-older-title" : "smart-older-title-maybe", olderFolder(i, fm))}</strong>
     <div>{t(fm.olderCopy.certain ? "smart-older-body" : "smart-older-body-maybe", olderFolder(i, fm))}</div>
   {:else if fm.refusing?.length}
-    {@const disks = diskNames((i?.members ?? []).filter((m) => fm.refusing?.includes(m.records_guid)))}
+    {@const disks = namesOf((i?.members ?? []).filter((m) => fm.refusing?.includes(m.records_guid)))}
     <strong>{t("smart-refuses-title", { folder: onlyCopy(fm).folder })}</strong>
     <div>{t("smart-refuses-body", { disks })}</div>
   {:else if fm.savesOn}
@@ -2765,24 +2714,6 @@
         {#if pool.schedule?.next}
           · {t("ui-smart-pool-next-due")} {new Date(pool.schedule.next * 1000).toLocaleString(dateLocale())}{/if}
       </p>
-    {:else if panel === "space" && level}
-      <strong>{t("smart-" + level.preset)}</strong>
-      <p>{t("smart-" + level.preset + "-help")}</p>
-      <p>{t("ui-smart-pool-estimated-available")} {estimate(level)}</p>
-      {#each capacity.filter((x) => x.capacity.preset === level?.preset) as entry}
-        <p>{t("ui-smart-pool-physical-disks")} {bytes(i?.members.reduce((n, m) => n + m.disk.sizeBytes, 0) ?? 0)}</p>
-        <p>
-          {t("ui-smart-pool-before-reserves")} {bytes(entry.capacity.rawBytes)}<br />{t("ui-smart-pool-additional-allocation")} {bytes(
-            entry.capacity.allocatableBytes,
-          )}<br />{t("ui-smart-pool-recovery-reserve")} {bytes(entry.capacity.reservedBytes)}
-        </p>
-        {#each entry.witness ?? [] as leg}
-          {@const disk = i?.members.find((m) => m.records_guid === leg.member)?.disk}
-          {#if disk}<p>{disk.serial} · {disk.id} · {bytes(leg.extents * 4194304)} {t("ui-smart-pool-available-for-allocation")}</p>{/if}
-        {/each}
-        <p>{t("ui-smart-pool-levels-share-the-same-disks-their")}</p>
-      {/each}
-      {#if can || (changes && !i?.degradedHomes?.includes(level.id))}<Row title={t(labels.grow)} onclick={() => begin("grow")} />{/if}
     {:else if panel === "folder" && folder}
       {@const layout = folderLayout(i, folder.area)}
       {@const folderLayoutLabel = t(layout.label)}
@@ -2790,7 +2721,7 @@
       {@const status = i?.areas.find((a) => a.id === folder.area)}
       {#if striped}
         {#each i?.missingPairs?.[folder.area] ?? [] as pair}
-          <p>{t("smart-disk-missing")} · {pair}</p>
+          <p>{t("smart-disk-missing")} · {plain(pair)}</p>
         {/each}
         {#if status?.readable && !status.writable && folder.publication?.length}
           <p>{t("ui-smart-pool-read-only")} · {t("smart-hold-copy")}</p>
@@ -2854,7 +2785,7 @@
         <p>{t("error-folder-full")}</p>
       {/if}
       {#if newer}
-        <p>{t(newer.certain ? "smart-newer-kept" : "smart-newer-kept-maybe", { date: new Date(newer.opened * 1000).toLocaleDateString(dateLocale()), disks: diskNames(newer.disks) })}</p>
+        <p>{t(newer.certain ? "smart-newer-kept" : "smart-newer-kept-maybe", { date: new Date(newer.opened * 1000).toLocaleDateString(dateLocale()), disks: namesOf(newer.disks) })}</p>
       {/if}
       {#if (can || (changes && !i?.degradedHomes?.includes(folder.area))) && !folder.retainedUntil && folder.history?.length}
         <SmartSnapshots pool={pool.pool} {folder} onchanged={() => void refresh(true)} />
@@ -2887,8 +2818,8 @@
       {#each [...i.members, ...i.retired] as m (m.records_guid)}
         <Row
           icon="hard-drive"
-          title={m.disk.model + " · " + bytes(m.disk.sizeBytes)}
-          subtitle={m.disk.serial + " · " + m.disk.id}
+          title={label(m.disk) + " · " + bytes(m.disk.sizeBytes)}
+          subtitle={[m.disk.serial, distinctId(m.disk)].filter(Boolean).join(" · ")}
           detail={i.retired.includes(m)
             ? missing.includes(m) && !returnedFolders.has(m.records_guid)
               ? t("ui-smart-pool-missing-2")
@@ -2902,14 +2833,14 @@
     {:else if panel === "rescue"}
       <div class="steps">
         {@render statusRows()}
-        {#if blocked}<Row icon="info" title={r.reason} subtitle={r.prerequisite} />{/if}
+        {#if blocked}<Row icon="info" title={plain(r.reason)} subtitle={plain(r.prerequisite)} />{/if}
         {#if action === "scrub"}{@render recoveryCheck()}{/if}
       </div>
       <details>
         <summary>{t("recovery-offline")}</summary>
         <p>{t("ui-smart-pool-take-the-pool-offline-use-the")}</p>
         {#if i}
-          <Button onclick={() => inspect("recovery-kit")}>{t("ui-smart-pool-download-recovery-kit")}</Button>
+          <Button onclick={() => downloadKit()}>{t("ui-smart-pool-download-recovery-kit")}</Button>
           <p>{t("smart-kit-hint")}</p>
         {/if}
       </details>
@@ -3092,31 +3023,6 @@
   .btn-group { display: flex; align-items: center; gap: var(--enz-space-3); flex-wrap: wrap; }
   .sub-head { margin: var(--enz-space-4) 0 0; font-size: var(--enz-text-label); color: var(--enz-text-muted); font-weight: var(--enz-weight-semibold); }
 
-  .cap-headline { display: flex; align-items: baseline; gap: var(--enz-space-3); flex-wrap: wrap; }
-  .cap-headline strong { font-size: 24px; font-weight: var(--enz-weight-extrabold); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
-  .cap-headline span { font-size: var(--enz-text-footnote); color: var(--enz-text-muted); }
-
-  .tier-list { display: flex; flex-direction: column; gap: var(--enz-space-3); }
-  .tier-row {
-    display: flex;
-    align-items: center;
-    gap: var(--enz-space-4);
-    width: 100%;
-    padding: var(--enz-space-4) var(--enz-space-5);
-    border: 1px solid var(--enz-border);
-    border-radius: var(--enz-radius-lg);
-    background: var(--enz-background);
-    color: inherit;
-    font: inherit;
-    text-align: start;
-    cursor: pointer;
-  }
-  .tier-row:hover { background: var(--enz-surface-hover); }
-  .tier-icon { color: var(--enz-text-muted); display: grid; place-items: center; flex: none; }
-  .tier-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-  .tier-body strong { font-size: var(--enz-text-body); font-weight: var(--enz-weight-semibold); }
-  .tier-body small { font-size: var(--enz-text-label); color: var(--enz-text-muted); }
-
   .metric-label { font-size: 11px; color: var(--enz-text-muted); }
 
   .rows-flush { display: flex; flex-direction: column; }
@@ -3207,11 +3113,7 @@
   .mirror-disks p { margin: 0; }
   label { display: flex; gap: 8px; align-items: center; }
 
-  .parity-tiers-drawer { border: 1px solid var(--enz-border); border-radius: 10px; overflow: hidden; }
-  .parity-tiers-drawer summary { list-style: none; cursor: pointer; }
-  .parity-tiers-body { padding: 10px 14px 12px; border-top: 1px solid var(--enz-border); display: flex; flex-direction: column; gap: 6px; font-size: var(--enz-text-footnote); }
   .parity-tier-item { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
-  .parity-failure-note { margin: 6px 0 0; color: var(--enz-text-muted); line-height: 1.45; }
 
   @media (max-width: 640px) {
     .kv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

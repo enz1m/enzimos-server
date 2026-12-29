@@ -3710,7 +3710,6 @@ ui-smart-pool-for = для
 ui-smart-pool-cancel-replacement-and-restore-original-cache = Отмена замены и восстановление первоначального кэша
 ui-smart-pool-readable = Читаемое
 ui-smart-pool-unavailable = Недоступно
-ui-smart-pool-writes-blocked = Запись заблокирована
 ui-smart-pool-writable = Вписываемый
 ui-smart-pool-changes-paused = Изменения приостановлены
 ui-smart-pool-recently-deleted-and-old-copies = Недавно удаленные и старые копии
@@ -3725,13 +3724,6 @@ ui-smart-pool-last-completed = Последняя завершена
 ui-smart-pool-unknown = Неизвестно
 ui-smart-pool-failed = · Неудача
 ui-smart-pool-next-due = Следующая
-ui-smart-pool-estimated-available = Оценка доступности ·
-ui-smart-pool-physical-disks = Физические диски ·
-ui-smart-pool-before-reserves = До резервов
-ui-smart-pool-additional-allocation = Дополнительные ассигнования
-ui-smart-pool-recovery-reserve = Резерв на восстановление
-ui-smart-pool-available-for-allocation = имеющиеся для распределения
-ui-smart-pool-levels-share-the-same-disks-their = Уровни делят одни и те же диски. Их оценки не могут быть сложены вместе.
 ui-smart-pool-snapshots = снимки ·
 ui-smart-pool-files-outside-protection-checks = файлы вне защиты проверок
 ui-smart-pool-file-coverage-not-checked = Файлы ещё не проверены
@@ -3902,7 +3894,6 @@ ui-plan-review-replication-datasets-recovery-points-and-clones = Наборы д
 ui-plan-review-review-names-and-guids = Просмотр имен и GUID
 ui-plan-review-dataset-quota-including-snapshots = Квота папки, включая снимки
 ui-smart-pool-folder = Папка
-ui-smart-pool-space-and-protection = Космос и защита
 ui-smart-pool-check-recovery = Проверка восстановления
 ui-smart-pool-pool-disks = Диски пула
 ui-smart-pool-server-did-not-return-a-valid-operation = Сервер не возвратил действительного плана операций.
@@ -3939,7 +3930,6 @@ ui-smart-pool-the-current-pool-could-not-be-verified = Текущий пул н�
 ui-smart-pool-replacement-cancelled-the-original-cache-was-retained = Замена отменена. Первоначальный кэш сохранен.
 ui-smart-pool-cache-maintenance-completed-the-old-ssd-is = Обслуживание кэша завершено. Старый SSD по-прежнему является членом пула.
 ui-smart-pool-drained-and-detached-ssd-cache-cleanly = Сбросил и отделил SSD кэш чисто.
-ui-smart-pool-no-protection = Нет защиты
 ui-smart-pool-protection-hasn-t-been-checked = Защита не проверена
 ui-smart-pool-queued-operation-arg1 = В очереди (операция { $arg1 })…
 ui-smart-pool-still-running-arg1 = Все еще работает ({ $arg1 })…
@@ -4133,7 +4123,6 @@ smart-repair-offline = На время восстановления эти па�
 smart-repair-may-close = Если оставлять эти папки открытыми небезопасно, они могут закрыться: { $folders }.
 smart-replace-cache = Сервер запишет оставшиеся файлы в пул перед отключением SSD-кеша. После ремонта кеш можно включить в сведениях о папке Parity.
 smart-replace-both = Сначала восстанавливается Fast mirror, затем остальные папки. Вместе они займут { $total } на новом диске, из них { $mirror } для Fast mirror. Если сервер перезапустится между этими шагами, запустите вторую часть на этой странице.
-smart-cache-disabled = SSD-кеш отключён.
 smart-cache-attach = Подключить SSD-кеш
 smart-cache-enable = Включить кеш со сквозной записью
 smart-cache-off = SSD-кэш отключён. Проверьте файлы после восстановления диска.
@@ -4194,43 +4183,16 @@ smart-new-disk-copy = Копирование файлов на новый дис
 smart-new-disk-copy-help = До завершения папку «{ $folder }» можно открывать, но сохранять в неё нельзя. На больших дисках это может занять сутки или больше.
 smart-new-disk-body = Файлы можно открывать, но сохранять новые нельзя, пока все файлы не окажутся на новом диске.
 smart-restart-review = Если можно, подключите отсутствующий диск снова. Если нет, остановите приложения и виртуальные машины и перезапустите сервер в настройках. Затем вернитесь сюда и проверьте оставшиеся диски, прежде чем снова открыть доступ.
-smart-tolerates = { $count ->
-    [one] Выдержит отказ ещё { $count } диска
-    [few] Выдержит отказ ещё { $count } дисков
-    [many] Выдержит отказ ещё { $count } дисков
-   *[other] Выдержит отказ ещё { $count } диска
-}
 smart-cache-read-errors = Не удалось прочитать некоторые данные в { $folders }. До проверки пула оставьте оба SSD кэша подключёнными ({ $disks }).
 smart-cache-degraded = работает с неполной защитой
 smart-mirror-degraded = работает с неполной защитой
 smart-mirror-offline = отключён
 smart-capacity = Ёмкость и защита
 smart-cache-active = Кэш на SSD включён
-smart-raw-percent = { $percent }% от общего объёма
-smart-used-of-raw = { $count ->
-    [one] занято из { $size } ({ $count } диск)
-    [few] занято из { $size } ({ $count } диска)
-    [many] занято из { $size } ({ $count } дисков)
-   *[other] занято из { $size } ({ $count } диска)
-}
-smart-raw-across = { $count ->
-    [one] всего на { $count } диске
-    [few] всего на { $count } дисках
-    [many] всего на { $count } дисках
-   *[other] всего на { $count } диска
-}
 smart-parity-double = Двойная чётность
-smart-parity-single = Чётность с защитой
-smart-parity-groups = { $count ->
-    [one] { $size } в { $count } группе
-    [few] { $size } в { $count } группах
-    [many] { $size } в { $count } группах
-   *[other] { $size } в { $count } группы
-}
-smart-parity-grows = Одно общее пространство на весь пул — растёт само, когда вы добавляете диски
-smart-parity-fixed-double = Постоянный набор с двойной чётностью (сам не расширяется)
-smart-parity-fixed-cache = Постоянный набор с одинарной чётностью (перед расширением отключите кэш на SSD)
-smart-parity-fixed-pinned = Постоянный набор с одинарной чётностью (на выбранных дисках)
+smart-parity-grows = Увеличивается сама, когда вы добавляете диски.
+smart-parity-fixed-cache = Не увеличивается, пока использует SSD-кэш.
+smart-parity-fixed = Не увеличивается сама, когда вы добавляете диски.
 smart-parity-state-initialising = Подготовка
 smart-parity-state-ready = Готов
 smart-parity-state-dirtyDegraded = Защита неполная, нужна проверка
@@ -6647,3 +6609,78 @@ files-kept = Файлы хранятся здесь 30 дней и занима�
 files-erase = Удалить навсегда
 files-moved-recent = Перемещено в «Недавно удалённые»
 files-no-bin = В этой сетевой папке нельзя хранить удалённые файлы.
+protection-type-fast = Быстрый
+protection-type-parity = Чётность
+protection-used = занято { $size }
+protection-room = для новых файлов
+protection-ready = Сейчас готово около { $size }
+protection-ready-unknown = Сколько готово сейчас, неизвестно
+protection-room-unknown = Сейчас свободное место неизвестно
+protection-room-back = Свободное место снова появится здесь, когда в пуле будут все диски.
+protection-survives = { $count ->
+    [one] Выдержит отказ { $count } диска
+    [few] Выдержит отказ { $count } дисков
+    [many] Выдержит отказ { $count } дисков
+   *[other] Выдержит отказ { $count } дисков
+}
+protection-survives-more = { $count ->
+    [one] Выдержит отказ ещё { $count } диска
+    [few] Выдержит отказ ещё { $count } дисков
+    [many] Выдержит отказ ещё { $count } дисков
+   *[other] Выдержит отказ ещё { $count } дисков
+}
+protection-none = Нет защиты
+protection-none-now = Сейчас нет защиты
+protection-closed = Сейчас нельзя открыть
+protection-copies = Каждый файл хранится на { $count } дисках.
+protection-copies-meant = Каждый файл должен быть на { $count } дисках. Это подтвердит «{ smart-action-scrub }».
+protection-copies-fewer = Каждый файл должен быть на { $count } дисках, но у некоторых копий меньше.
+protection-fast-help = Отказ одного диска может уничтожить все файлы здесь.
+protection-unsafe-help = Каждый файл хранится только на одном диске. Если он откажет, файлы пропадут.
+protection-mirror-help = Одна копия на SSD, другая на жёстких дисках.
+protection-missing = { $count ->
+    [one] Диск отсутствует: { $disks }.
+   *[other] Диски отсутствуют: { $disks }.
+}
+protection-opens-saves = Файлы в { $folders } по-прежнему можно открывать и сохранять.
+protection-opens = Файлы в { $folders } по-прежнему можно открывать, но сохранять новые пока нельзя.
+protection-replace = { $count ->
+    [one] Подключите диск как можно скорее. Если это невозможно, замените его.
+   *[other] Подключите диски как можно скорее. Если это невозможно, замените их.
+}
+protection-add-disk = Чтобы снова защитить файлы, используйте «{ pool-add-disk }».
+protection-parts = Части файлов из { $folders } есть только там.
+protection-bring-back = { $count ->
+    [one] Подключите диск, чтобы вернуть файлы. Не стирайте диски этого пула.
+   *[other] Подключите диски, чтобы вернуть файлы. Не стирайте диски этого пула.
+}
+protection-reconnect = { $count ->
+    [one] Подключите диск. Не стирайте диски этого пула.
+   *[other] Подключите диски. Не стирайте диски этого пула.
+}
+protection-part-files = Новые файлы
+protection-part-free = Свободно
+protection-part-copies = { $count ->
+    [one] Вторая копия
+   *[other] Ещё две копии
+}
+protection-part-rest = Занято или недоступно
+protection-part-stuck = Часть { $disk }
+protection-part-stuck-many = { $count ->
+    [one] Часть { $count } диска
+    [few] Части { $count } дисков
+    [many] Части { $count } дисков
+   *[other] Части { $count } дисков
+}
+protection-stuck-why = На других дисках нет места для копий.
+protection-part-reserve = Оставлено для ремонта
+protection-grow = Увеличить
+protection-grow-most = Добавит до { $size }.
+protection-grow-limited = Добавит до { $size } к нынешним папкам. Остальное смогут занять новые папки.
+protection-grow-none = На одном из дисков не осталось места для добавления.
+protection-shared = { $types }: свободное место у них общее, поэтому эти числа нельзя складывать.
+protection-type-safe = { smart-safe }
+protection-type-superSafe = { smart-superSafe }
+protection-type-parityDouble = { smart-parity-double }
+protection-type-mirror = { ui-smart-pool-fast-mirror }
+protection-type-unsafe = { ui-smart-pool-unsafe }

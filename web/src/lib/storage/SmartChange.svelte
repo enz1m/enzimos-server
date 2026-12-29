@@ -48,6 +48,7 @@
     type Revision,
   } from "./smart";
   import { transportName } from "./roles";
+  import { driveName } from "./drives";
   import SmartFound, { type FoundPool } from "./SmartFound.svelte";
 
   let {
@@ -649,11 +650,11 @@
         <div class="line">
           <strong>{d.verified.includes(row.expected.records_guid) ? "Keep" : "Leave out"} · {row.state === "current" ? "Disk record matches" : row.state === "prepared" ? "Ready" : row.state === "returned" ? "Reconnected" : row.state === "stale" ? "Older disk record" : row.state === "missing" ? "Missing" : "Needs checking"}</strong>
           <span>
-            {[row.expected.disk.model, bytes(row.expected.disk.sizeBytes), row.expected.disk.serial, row.expected.disk.id === `serial-${row.expected.disk.serial}` || row.expected.disk.id === row.expected.disk.serial ? "" : row.expected.disk.id].filter(Boolean).join(" · ")}
+            {[driveName(row.expected.disk, t), bytes(row.expected.disk.sizeBytes), row.expected.disk.serial, distinctId(row.expected.disk)].filter(Boolean).join(" · ")}
           </span>
         </div>
       {/each}
-      {#each d.retired as m}<p>Already left out · {[m.disk.model, m.disk.serial, m.disk.id === `serial-${m.disk.serial}` || m.disk.id === m.disk.serial ? "" : m.disk.id].filter(Boolean).join(" · ")}</p>{/each}
+      {#each d.retired as m}<p>Already left out · {[driveName(m.disk, t), m.disk.serial, distinctId(m.disk)].filter(Boolean).join(" · ")}</p>{/each}
       {#if reconnected && !keepsReturned(p)}
         <p>{t("smart-reconnected-hint")}</p>
       {:else if !reconnected}
@@ -719,7 +720,7 @@
               <span>
                 <strong>
                   {[
-                    entry.disk.model || "Model unavailable",
+                    driveName(entry.disk, t),
                     bytes(entry.disk.sizeBytes),
                     t(entry.disk.rotational ? "disk-kind-hdd" : "disk-kind-ssd"),
                     transportName(entry.disk.transport),
@@ -866,7 +867,7 @@
                   typed = "";
                 }}
               /><span>
-                {m.disk.model} · {bytes(m.disk.sizeBytes)} · {m.disk.serial || "Serial required for replacement"}{distinctId(m.disk) ? " · " + distinctId(m.disk) : ""}
+                {driveName(m.disk, t)} · {bytes(m.disk.sizeBytes)} · {m.disk.serial || "Serial required for replacement"}{distinctId(m.disk) ? " · " + distinctId(m.disk) : ""}
                 {sourceReason(m.records_guid)}
               </span>
             </label>
@@ -876,7 +877,7 @@
           <fieldset>
             <legend>Replacement spare</legend>
             {#each spare as m}<label class="choice">
-                <input type="radio" bind:group={target} value={m.records_guid} />{[m.disk.model, bytes(m.disk.sizeBytes), m.disk.serial, distinctId(m.disk)].filter(Boolean).join(" · ")}
+                <input type="radio" bind:group={target} value={m.records_guid} />{[driveName(m.disk, t), bytes(m.disk.sizeBytes), m.disk.serial, distinctId(m.disk)].filter(Boolean).join(" · ")}
               </label>
             {:else}<p>Add an unused disk first. A spare does not grow the level.</p>{/each}
           </fieldset>
@@ -989,14 +990,14 @@
           after allocation.
         </p>
         {#each summary.allocation as a}<p>
-            {a.disk.model} · {a.disk.serial} · {a.disk.id} · {#if kind === "grow"}{a.from / 2 ** 30} → {a.to / 2 ** 30} GiB ·
+            {[driveName(a.disk, t), a.disk.serial, distinctId(a.disk)].filter(Boolean).join(" · ")} · {#if kind === "grow"}{a.from / 2 ** 30} → {a.to / 2 ** 30} GiB ·
             {/if}+{a.amount / 2 ** 30} GiB
           </p>{/each}
         {#if kind === "grow"}<p class="warning">Growth cannot be undone. It leaves less room for other levels.</p>{/if}
       {/if}
       {#if summary.growth}
         <p>{t("smart-expand-review", { folder: summary.growth.folders.join(", "), size: bytes(summary.growth.bytes) })}</p>
-        {#each summary.growth.disks as d}<p>{d.model} · {d.serial}</p>{/each}
+        {#each summary.growth.disks as d}<p>{driveName(d, t)} · {d.serial}</p>{/each}
         <p>{t("smart-expand-help")}</p>
       {/if}
       {#if resumingErase}<p class="danger">
@@ -1007,8 +1008,8 @@
         <p class="danger"><strong>Everything on these disks will be erased.</strong> This cannot be undone.</p>
         {#each summary.erase as entry}
           <div class="line">
-            <strong>{entry.disk.model} · {bytes(entry.disk.sizeBytes)}</strong><span>
-              {entry.disk.serial || "No serial"} · {entry.disk.id}
+            <strong>{driveName(entry.disk, t)} · {bytes(entry.disk.sizeBytes)}</strong><span>
+              {[entry.disk.serial || "No serial", distinctId(entry.disk)].filter(Boolean).join(" · ")}
             </span>
             {#if entry.contents}<span>
                 {entry.contents.partitions.length} partitions · {entry.contents.signatures.length} signatures
@@ -1018,9 +1019,9 @@
         {/each}
       {/if}
       {#if topology}
-        <p>Source · {sourceMember?.disk.model} · {sourceMember?.disk.serial} · {sourceMember?.disk.id}</p>
+        <p>Source · {sourceMember ? [driveName(sourceMember.disk, t), sourceMember.disk.serial, distinctId(sourceMember.disk)].filter(Boolean).join(" · ") : ""}</p>
         {#each spare.filter((m) => m.records_guid === target) as m}<p>
-            Replacement · {m.disk.model} · {m.disk.serial} · {m.disk.id}
+            Replacement · {[driveName(m.disk, t), m.disk.serial, distinctId(m.disk)].filter(Boolean).join(" · ")}
           </p>{/each}
         {#if !i?.retired.some((m) => m.records_guid === source)}<p class="warning">
           Folders and shares below will go offline during relocation and checks. Moves may become irreversible once started. Keep

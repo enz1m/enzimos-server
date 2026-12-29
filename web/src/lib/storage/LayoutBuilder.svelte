@@ -3,6 +3,7 @@
   import { t } from "../i18n";
   import { tick, untrack, type Snippet } from "svelte";
   import { api } from "../api/client";
+  import { driveName } from "./drives";
   import { binaryBytes, bytes } from "../format";
   import { Badge, Button, Dialog, Icon, Segmented, Select, Switch, TextField } from "../ui";
   import {
@@ -327,7 +328,7 @@
       const a = afterMap.get(guid);
       const d = disks.find((x) => x.memberGuid === guid);
       const serial = d?.serial ? ` · ${d.serial}` : "";
-      const model = d?.model ?? a?.model ?? b?.model ?? guid.slice(0, 8);
+      const model = (d && driveName(d, t)) ?? a?.model ?? b?.model ?? guid.slice(0, 8);
       rows.push({
         memberGuid: guid,
         label: `${model}${serial}`,
@@ -519,7 +520,7 @@
 {#snippet about(d: DiskInfo)}
   {@const free = roomOn(d.memberGuid)}
   <span class="copy">
-    <strong>{d.model}</strong>
+    <strong>{driveName(d, t)}</strong>
     <small>{[d.serial, d.media === "unknown" ? "" : d.media.toUpperCase(), free == null ? "" : t("folder-disk-free", { size: bytes(free) })].filter(Boolean).join(" · ")}</small>
   </span>
 {/snippet}
@@ -554,7 +555,7 @@
         <div class="disk">
           {@render about(d)}
           <Select
-            label={`${d.model} ${d.serial}`}
+            label={`${driveName(d, t)} ${d.serial}`}
             options={availableRolesForMedia(d.media).map((role) => ({ value: role, label: t(`folder-role-${role}`), disabled: role === "fastMirror" && useParity }))}
             bind:value={() => diskRoles[d.memberGuid] ?? "data", (v) => setRole(d.memberGuid, v as DiskRole)}
           />
@@ -658,7 +659,7 @@
             <div>
               <dt>{t("ui-smart-pool-ssd-cache")}</dt>
               {#each disks.filter((d) => policy.cache?.members.includes(d.memberGuid)) as d (d.memberGuid)}
-                <dd>{d.model} · {d.serial || d.memberGuid}</dd>
+                <dd>{driveName(d, t)} · {d.serial || d.memberGuid}</dd>
               {/each}
               <dd class="muted">{t(cacheMode === "writeBack" ? "cache-save-help" : "cache-read-help")}</dd>
             </div>

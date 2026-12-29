@@ -3845,7 +3845,6 @@ ui-smart-pool-for = for
 ui-smart-pool-cancel-replacement-and-restore-original-cache = Cancel replacement and restore original cache
 ui-smart-pool-readable = Readable
 ui-smart-pool-unavailable = Unavailable
-ui-smart-pool-writes-blocked = Writes blocked
 ui-smart-pool-writable = Writable
 smart-destroy-app-storage = The data of { $names } in this pool’s app storage will be erased. Back up anything you want to keep.
 smart-destroy-app-storage-unnamed = The app storage of this pool will be erased.
@@ -3864,13 +3863,6 @@ ui-smart-pool-last-completed = Last completed
 ui-smart-pool-unknown = Unknown
 ui-smart-pool-failed = · Failed
 ui-smart-pool-next-due = Next due
-ui-smart-pool-estimated-available = Estimated available ·
-ui-smart-pool-physical-disks = Physical disks ·
-ui-smart-pool-before-reserves = Before reserves ·
-ui-smart-pool-additional-allocation = Additional allocation ·
-ui-smart-pool-recovery-reserve = Recovery reserve ·
-ui-smart-pool-available-for-allocation = available for allocation
-ui-smart-pool-levels-share-the-same-disks-their = Levels share the same disks. Their estimates cannot be added together.
 ui-smart-pool-snapshots = snapshots ·
 ui-smart-pool-files-outside-protection-checks = files outside protection checks
 ui-smart-pool-file-coverage-not-checked = Files not checked yet
@@ -4040,7 +4032,6 @@ ui-plan-review-replication-datasets-recovery-points-and-clones = replication dat
 ui-plan-review-review-names-and-guids = Review names and GUIDs
 ui-plan-review-dataset-quota-including-snapshots = Folder quota including snapshots
 ui-smart-pool-folder = Folder
-ui-smart-pool-space-and-protection = Space and protection
 ui-smart-pool-check-recovery = Check recovery
 ui-smart-pool-pool-disks = Pool disks
 ui-smart-pool-server-did-not-return-a-valid-operation = Server did not return a valid operation plan.
@@ -4077,7 +4068,6 @@ ui-smart-pool-the-current-pool-could-not-be-verified = The current pool could no
 ui-smart-pool-replacement-cancelled-the-original-cache-was-retained = Replacement cancelled. The original cache was retained.
 ui-smart-pool-cache-maintenance-completed-the-old-ssd-is = Cache maintenance completed. The old SSD is still a pool member.
 ui-smart-pool-drained-and-detached-ssd-cache-cleanly = Drained and detached SSD cache cleanly.
-ui-smart-pool-no-protection = No protection
 ui-smart-pool-protection-hasn-t-been-checked = Protection hasn’t been checked
 ui-smart-pool-queued-operation-arg1 = Queued (operation { $arg1 })…
 ui-smart-pool-still-running-arg1 = Still running ({ $arg1 })…
@@ -4271,7 +4261,6 @@ smart-repair-offline = The repair will close these folders: { $folders }.
 smart-repair-may-close = These folders may close if the server can’t safely keep them open: { $folders }.
 smart-replace-cache = The server will save any pending files to the pool before turning off the SSD cache. After the repair, you can turn it back on in the Parity folder details.
 smart-replace-both = The Fast mirror is repaired first, then the other folders. Together they take { $total } on the new disk, { $mirror } of it for the Fast mirror. If the server restarts in between, start the second part on this page.
-smart-cache-disabled = SSD cache is off.
 smart-cache-attach = Attach SSD cache
 smart-cache-enable = Enable write-through cache
 smart-cache-off = The SSD cache is off. Check your files after the disk is repaired.
@@ -4324,35 +4313,16 @@ smart-new-disk-copy = Copying files to the new disk
 smart-new-disk-copy-help = You can open “{ $folder }”, but not save there until that is done. On large disks this can take a day or more.
 smart-new-disk-body = You can open the files, but not save new ones until all files are on the new disk.
 smart-restart-review = Stop running apps and virtual machines, then restart the server from Settings. Return here to review the disks.
-smart-tolerates = { $count ->
-    [one] { $count } more disk failure tolerated
-   *[other] { $count } more disk failures tolerated
-}
 smart-cache-read-errors = Some reads failed in { $folders }. Keep both cache SSDs connected until you check the pool ({ $disks }).
 smart-cache-degraded = degraded
 smart-mirror-degraded = degraded
 smart-mirror-offline = offline
 smart-capacity = Storage capacity & protection
 smart-cache-active = SSD cache active
-smart-raw-percent = { $percent }% of raw
-smart-used-of-raw = { $count ->
-    [one] used of { $size } raw ({ $count } disk)
-   *[other] used of { $size } raw ({ $count } disks)
-}
-smart-raw-across = { $count ->
-    [one] raw across { $count } disk
-   *[other] raw across { $count } disks
-}
 smart-parity-double = Double parity
-smart-parity-single = Protected parity
-smart-parity-groups = { $count ->
-    [one] { $size } across { $count } group
-   *[other] { $size } across { $count } groups
-}
-smart-parity-grows = One shared space across the pool — grows automatically when you add disks
-smart-parity-fixed-double = Fixed double-parity set (no automatic spanning)
-smart-parity-fixed-cache = Fixed single-parity set (detach SSD cache before expanding)
-smart-parity-fixed-pinned = Fixed single-parity set (pinned disks)
+smart-parity-grows = Grows by itself when you add disks.
+smart-parity-fixed-cache = Doesn’t grow while it uses an SSD cache.
+smart-parity-fixed = Doesn’t grow by itself when you add disks.
 smart-parity-state-initialising = Setting up
 smart-parity-state-ready = Ready
 smart-parity-state-dirtyDegraded = Degraded, needs a check
@@ -6628,3 +6598,75 @@ files-kept = Files stay here for 30 days and still use space.
 files-erase = Delete permanently
 files-moved-recent = Moved to Recently deleted
 files-no-bin = This network folder can’t keep deleted files.
+protection-type-fast = Fast
+protection-type-parity = Parity
+protection-used = { $size } used
+protection-room = for new files
+protection-ready = About { $size } ready now
+protection-ready-unknown = How much is ready now is unknown
+protection-room-unknown = The free space is unknown right now
+protection-room-back = The free space shows again once the pool has all its disks.
+protection-survives = { $count ->
+    [one] Survives { $count } failed disk
+   *[other] Survives { $count } failed disks
+}
+protection-survives-more = { $count ->
+    [one] Survives { $count } more failed disk
+   *[other] Survives { $count } more failed disks
+}
+protection-none = Not protected
+protection-none-now = Not protected now
+protection-closed = Can’t be opened now
+protection-copies = Every file is on { $count } disks.
+protection-copies-meant = Every file should be on { $count } disks. “{ smart-action-scrub }” makes sure.
+protection-copies-fewer = Every file should be on { $count } disks, but some have fewer copies.
+protection-fast-help = One failed disk can cost you every file here.
+protection-unsafe-help = Every file is on one disk only. If it fails, the files are lost.
+protection-mirror-help = One copy is on SSDs and one on hard disks.
+protection-missing = { $count ->
+    [one] { $disks } is missing.
+   *[other] { $disks } are missing.
+}
+protection-opens-saves = You can still open and save files in { $folders }.
+protection-opens = You can still open files in { $folders }, but not save new ones for now.
+protection-replace = { $count ->
+    [one] Reconnect the disk soon. If that isn’t possible, replace it.
+   *[other] Reconnect the disks soon. If that isn’t possible, replace them.
+}
+protection-add-disk = To protect the files again, use “{ pool-add-disk }”.
+protection-parts = { $count ->
+    [one] Parts of the files in { $folders } are only on that disk.
+   *[other] Parts of the files in { $folders } are only on those disks.
+}
+protection-bring-back = { $count ->
+    [one] Reconnect it to get them back. Don’t erase any disk of this pool.
+   *[other] Reconnect them to get the files back. Don’t erase any disk of this pool.
+}
+protection-reconnect = { $count ->
+    [one] Reconnect the disk. Don’t erase any disk of this pool.
+   *[other] Reconnect the disks. Don’t erase any disk of this pool.
+}
+protection-part-files = New files
+protection-part-free = Free
+protection-part-copies = { $count ->
+    [one] Second copy
+   *[other] Two more copies
+}
+protection-part-rest = In use or not available
+protection-part-stuck = Part of { $disk }
+protection-part-stuck-many = { $count ->
+    [one] Part of { $count } disk
+   *[other] Parts of { $count } disks
+}
+protection-stuck-why = The other disks have no room for its copies.
+protection-part-reserve = Kept free for repairs
+protection-grow = Make bigger
+protection-grow-most = Adds up to { $size }.
+protection-grow-limited = Adds up to { $size } to the folders it has now. New folders can use the rest.
+protection-grow-none = One of its disks has no space left to add.
+protection-shared = { $types } share the same free space, so their numbers can’t be added together.
+protection-type-safe = { smart-safe }
+protection-type-superSafe = { smart-superSafe }
+protection-type-parityDouble = { smart-parity-double }
+protection-type-mirror = { ui-smart-pool-fast-mirror }
+protection-type-unsafe = { ui-smart-pool-unsafe }

@@ -527,16 +527,23 @@ export function smartDemo(path: string, init?: RequestInit) {
       },
     });
   }
-  if (path === "/api/v1/storage/smart-pools/space")
+  if (path === "/api/v1/storage/smart-pools/space") {
+    const space = (preset: string, allocatableBytes: number, reservedBytes: number, witness: Record<number, number>) => ({
+      capacity: { preset, aggregateFreeBytes: 3.6e12, rawBytes: 24e12, allocatableBytes, reservedBytes },
+      witness: Object.entries(witness).map(([n, bytes]) => ({ member: slot(Number(n)), extents: Math.floor(bytes / 2 ** 22) })),
+      estimates: { [area]: preset === "safe" ? 41e9 : null },
+      writableEstimateKnown: preset === "safe",
+    });
     return Response.json({
       revision,
       presets: [
-        {
-          capacity: { preset: "safe", aggregateFreeBytes: 485e9, rawBytes: 8e12, allocatableBytes: 3e12, reservedBytes: 240e9 },
-          writableEstimateKnown: true,
-        },
+        space("safe", 1.6e12, 240e9, { 1: 1e12, 2: 1e12, 3: 1.2e12 }),
+        space("superSafe", 1e12, 360e9, { 1: 1e12, 2: 1e12, 3: 1e12 }),
+        space("fast", 3.6e12, 0, { 1: 1e12, 2: 1e12, 3: 1.6e12 }),
       ],
+      available: { [slot(1)]: 1e12, [slot(2)]: 1e12, [slot(3)]: 1.6e12 },
     });
+  }
   if (path === "/api/v1/operations" && mode) {
     const { operation, params } = JSON.parse(String(init?.body));
     const planned = { id: "7".repeat(32), operation, state: "planned", planSha256: "8".repeat(64), progress: "", result: null };

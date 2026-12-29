@@ -30,6 +30,7 @@
     type Status,
     type Draft,
     type Pool as SmartPoolEntry,
+    distinctId,
   } from "../../lib/storage/smart";
   import {
     classicCapacitySegments,
@@ -2141,7 +2142,7 @@
               <input type="checkbox" checked={chosen.includes(d.disk.id)} onchange={() => toggle(d.disk.id)} />
             {/if}
             <span class="model">{driveName(d.disk, t)}</span>
-            <span class="detail">{[bytes(d.disk.sizeBytes), transportName(d.disk.transport), d.disk.serial, d.disk.id].filter(Boolean).join(" · ")}</span>
+            <span class="detail">{[bytes(d.disk.sizeBytes), transportName(d.disk.transport), d.disk.serial, distinctId(d.disk)].filter(Boolean).join(" · ")}</span>
           </label>
         {/each}
       </fieldset>
@@ -2351,7 +2352,7 @@
           <label class="disk">
             <input type="radio" name="replace-new" value={d.disk.id} bind:group={replaceNew} />
             <span class="model">{driveName(d.disk, t)}</span>
-            <span class="detail">{[bytes(d.disk.sizeBytes), transportName(d.disk.transport), d.disk.serial, d.disk.id].filter(Boolean).join(" · ")}</span>
+            <span class="detail">{[bytes(d.disk.sizeBytes), transportName(d.disk.transport), d.disk.serial, distinctId(d.disk)].filter(Boolean).join(" · ")}</span>
           </label>
         {:else}
           <p class="hint-text">{t("pool-replace-no-disk")}</p>

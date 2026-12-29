@@ -1,6 +1,7 @@
 <script lang="ts">
   import { t } from "../i18n";
   import { Button, Segmented } from "../ui";
+  import { driveName } from "./drives";
   import type { DiskInfo } from "./layout";
 
   let { choices, target, busy, attach }: {
@@ -23,7 +24,7 @@
       <label>
         <input type="checkbox" value={disk.memberGuid} bind:group={members}
           disabled={busy || (members.length >= 2 && !members.includes(disk.memberGuid))} />
-        {disk.model} · {disk.serial || disk.memberGuid}
+        {driveName(disk, t)} · {disk.serial || disk.memberGuid}
       </label>
     {/each}
     <Segmented

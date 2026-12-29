@@ -2,7 +2,7 @@
   // Changing how a pool is built: a read cache, more space, one more disk,
   // a larger disk, a special vdev, removing a cache disk, deleting the pool.
   // Every change is planned by the server and reviewed before it runs.
-  import {eligible,stable} from "./smart";
+  import {distinctId,eligible,stable} from "./smart";
   import type { Pool } from "../api/generated/Pool";
   import type { StorageOverview } from "../api/generated/StorageOverview";
   import { untrack } from "svelte";
@@ -160,7 +160,7 @@
             <label class="disk">
               <input type="radio" name="old" checked={old === d.disk.id} onchange={() => (old = d.disk.id)} />
               <span class="model">{driveName(d.disk, t)}</span>
-              <span class="detail">{[bytes(d.disk.sizeBytes), transportName(d.disk.transport), d.disk.serial, d.disk.id].filter(Boolean).join(" · ")}</span>
+              <span class="detail">{[bytes(d.disk.sizeBytes), transportName(d.disk.transport), d.disk.serial, distinctId(d.disk)].filter(Boolean).join(" · ")}</span>
             </label>
           {/each}
         </fieldset>
@@ -194,7 +194,7 @@
                 <input type="checkbox" checked={chosen.includes(d.disk.id)} onchange={() => pick(d.disk.id)} />
               {/if}
               <span class="model">{driveName(d.disk, t)}{d.disk.rotational ? "" : ` · ${t("disk-kind-ssd")}`}</span>
-              <span class="detail">{[bytes(d.disk.sizeBytes), transportName(d.disk.transport), d.disk.serial, d.disk.id].filter(Boolean).join(" · ")}</span>
+              <span class="detail">{[bytes(d.disk.sizeBytes), transportName(d.disk.transport), d.disk.serial, distinctId(d.disk)].filter(Boolean).join(" · ")}</span>
             </label>
           {/each}
         </fieldset>

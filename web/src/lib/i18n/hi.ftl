@@ -3669,7 +3669,6 @@ ui-smart-pool-for = के लिए
 ui-smart-pool-cancel-replacement-and-restore-original-cache = बदलें रद्द करें तथा मूल कैश बहाल करें
 ui-smart-pool-readable = पढ़ने योग्य
 ui-smart-pool-unavailable = अनुपलब्ध
-ui-smart-pool-writes-blocked = लिखना अवैध
 ui-smart-pool-writable = लिखने योग्य
 ui-smart-pool-changes-paused = परिवर्तन ठहरा
 ui-smart-pool-recently-deleted-and-old-copies = हाल ही में मिटाई गई और पुरानी प्रतियां
@@ -3684,13 +3683,6 @@ ui-smart-pool-last-completed = पिछली बार पूरी हुई
 ui-smart-pool-unknown = अज्ञात
 ui-smart-pool-failed = · असफल
 ui-smart-pool-next-due = अगली
-ui-smart-pool-estimated-available = उपलब्ध
-ui-smart-pool-physical-disks = भौतिक डिस्क
-ui-smart-pool-before-reserves = रिजर्व से पहले ·
-ui-smart-pool-additional-allocation = अतिरिक्त आवंटन
-ui-smart-pool-recovery-reserve = रिकवरी रिज़र्व
-ui-smart-pool-available-for-allocation = आवंटन के लिए उपलब्ध
-ui-smart-pool-levels-share-the-same-disks-their = स्तर एक ही डिस्क साझा करते हैं. उनके अनुमान एक साथ जोड़े नहीं जा सकते.
 ui-smart-pool-snapshots = स्नैपशॉट ·
 ui-smart-pool-files-outside-protection-checks = सुरक्षा जाँच से बाहर की फ़ाइलें
 ui-smart-pool-file-coverage-not-checked = फ़ाइलें अभी जाँची नहीं गईं
@@ -3860,7 +3852,6 @@ ui-plan-review-replication-datasets-recovery-points-and-clones = प्रति
 ui-plan-review-review-names-and-guids = नाम तथा GUIDs की समीक्षा करें
 ui-plan-review-dataset-quota-including-snapshots = स्नैपशॉट सहित फ़ोल्डर कोटा
 ui-smart-pool-folder = फ़ोल्डर
-ui-smart-pool-space-and-protection = अंतरिक्ष और सुरक्षा
 ui-smart-pool-check-recovery = रिकवरी जाँचें
 ui-smart-pool-pool-disks = पूल डिस्क
 ui-smart-pool-server-did-not-return-a-valid-operation = सर्वर ने वैध ऑपरेशन योजना लौटाया नहीं.
@@ -3897,7 +3888,6 @@ ui-smart-pool-the-current-pool-could-not-be-verified = मौज़ूदा प
 ui-smart-pool-replacement-cancelled-the-original-cache-was-retained = बदलना रद्द. मूल कैश रखा गया.
 ui-smart-pool-cache-maintenance-completed-the-old-ssd-is = कैश रखरखाव पूरा. पुराना SSD अभी भी पूल सदस्य है.
 ui-smart-pool-drained-and-detached-ssd-cache-cleanly = 10. वायुमंडलीय और जलवायु परिवर्तनों से निपटने के लिए आवश्यक उपाय।
-ui-smart-pool-no-protection = कोई सुरक्षा नहीं
 ui-smart-pool-protection-hasn-t-been-checked = सुरक्षा जाँचा नहीं गया है
 ui-smart-pool-queued-operation-arg1 = क़तार में (ऑपरेशन { $arg1 })...
 ui-smart-pool-still-running-arg1 = अभी भी चल रहा है ({ $arg1 })...
@@ -4091,7 +4081,6 @@ smart-repair-offline = मरम्मत के दौरान ये फ़�
 smart-repair-may-close = अगर इन फ़ोल्डरों को खुला रखना सुरक्षित नहीं है, तो ये बंद हो सकते हैं: { $folders }।
 smart-replace-cache = SSD कैश बंद करने से पहले सर्वर बची हुई फ़ाइलें पूल में सहेजेगा। मरम्मत के बाद पैरिटी फ़ोल्डर के विवरण में इसे फिर चालू कर सकते हैं।
 smart-replace-both = पहले Fast mirror की मरम्मत होगी, फिर बाकी फ़ोल्डरों की। नई डिस्क पर कुल { $total } लगेगा, जिसमें से { $mirror } Fast mirror के लिए है। अगर बीच में सर्वर फिर से शुरू हो, तो दूसरा हिस्सा इस पेज से शुरू करें।
-smart-cache-disabled = SSD कैश बंद है।
 smart-cache-attach = SSD कैश जोड़ें
 smart-cache-enable = राइट-थ्रू कैश चालू करें
 smart-cache-off = SSD कैश बंद है। डिस्क की मरम्मत के बाद अपनी फ़ाइलें जाँचें।
@@ -4152,35 +4141,16 @@ smart-new-disk-copy = फ़ाइलें नई डिस्क पर कॉ
 smart-new-disk-copy-help = यह पूरा होने तक आप “{ $folder }” खोल सकते हैं, लेकिन उसमें सहेज नहीं सकते। बड़ी डिस्क पर इसमें एक दिन या ज़्यादा लग सकता है।
 smart-new-disk-body = जब तक सभी फ़ाइलें नई डिस्क पर नहीं आ जातीं, आप फ़ाइलें खोल सकते हैं, लेकिन नई फ़ाइलें सहेज नहीं सकते।
 smart-restart-review = हो सके तो गायब डिस्क फिर से जोड़ें। नहीं तो ऐप और वर्चुअल मशीनें बंद करके सेटिंग्स से सर्वर रीस्टार्ट करें। दोबारा इस्तेमाल शुरू करने से पहले यहाँ लौटकर बची हुई डिस्क देखें।
-smart-tolerates = { $count ->
-    [one] { $count } और डिस्क खराब होने पर भी चलेगा
-   *[other] { $count } और डिस्क खराब होने पर भी चलेगा
-}
 smart-cache-read-errors = { $folders } का कुछ डेटा पढ़ा नहीं जा सका। पूल की जाँच होने तक दोनों कैश SSD जोड़े रखें ({ $disks })।
 smart-cache-degraded = सुरक्षा कम है
 smart-mirror-degraded = सुरक्षा कम है
 smart-mirror-offline = ऑफ़लाइन
 smart-capacity = स्टोरेज क्षमता और सुरक्षा
 smart-cache-active = SSD कैश चालू
-smart-raw-percent = कुल का { $percent }%
-smart-used-of-raw = { $count ->
-    [one] उपयोग में, कुल { $size } ({ $count } डिस्क)
-   *[other] उपयोग में, कुल { $size } ({ $count } डिस्क)
-}
-smart-raw-across = { $count ->
-    [one] कुल, { $count } डिस्क पर
-   *[other] कुल, { $count } डिस्क पर
-}
 smart-parity-double = दोहरी पैरिटी
-smart-parity-single = सुरक्षित पैरिटी
-smart-parity-groups = { $count ->
-    [one] { $count } समूह में { $size }
-   *[other] { $count } समूहों में { $size }
-}
-smart-parity-grows = पूरे पूल में एक साझा जगह — डिस्क जोड़ने पर अपने आप बढ़ती है
-smart-parity-fixed-double = तय दोहरी पैरिटी सेट (अपने आप नहीं बढ़ता)
-smart-parity-fixed-cache = तय एकल पैरिटी सेट (बढ़ाने से पहले SSD कैश हटाएँ)
-smart-parity-fixed-pinned = तय एकल पैरिटी सेट (चुनी हुई डिस्क)
+smart-parity-grows = डिस्क जोड़ने पर अपने आप बढ़ता है।
+smart-parity-fixed-cache = SSD कैश इस्तेमाल करते समय नहीं बढ़ता।
+smart-parity-fixed = डिस्क जोड़ने पर अपने आप नहीं बढ़ता।
 smart-parity-state-initialising = तैयार हो रहा है
 smart-parity-state-ready = तैयार
 smart-parity-state-dirtyDegraded = सुरक्षा कम है, जाँच ज़रूरी
@@ -6529,3 +6499,54 @@ files-kept = फ़ाइलें यहाँ 30 दिनों तक जग
 files-erase = हमेशा के लिए हटाएँ
 files-moved-recent = हाल ही में हटाई गई फ़ाइलों में भेजा गया
 files-no-bin = इस नेटवर्क फ़ोल्डर में हटाई गई फ़ाइलें नहीं रख सकते।
+protection-type-fast = तेज़
+protection-type-parity = पैरिटी
+protection-used = { $size } इस्तेमाल में
+protection-room = नई फ़ाइलों के लिए
+protection-ready = अभी लगभग { $size } तैयार है
+protection-ready-unknown = अभी कितनी जगह तैयार है, यह पता नहीं
+protection-room-unknown = अभी खाली जगह का पता नहीं है
+protection-room-back = पूल में सभी डिस्क फिर से होने पर खाली जगह दिखेगी।
+protection-survives = { $count } डिस्क खराब होने पर भी फ़ाइलें बचेंगी
+protection-survives-more = { $count } और डिस्क खराब होने पर भी फ़ाइलें बचेंगी
+protection-none = सुरक्षित नहीं
+protection-none-now = अभी सुरक्षित नहीं
+protection-closed = अभी नहीं खुल सकता
+protection-copies = हर फ़ाइल { $count } डिस्क पर है।
+protection-copies-meant = हर फ़ाइल { $count } डिस्क पर होनी चाहिए। “{ smart-action-scrub }” से यह पक्का होता है।
+protection-copies-fewer = हर फ़ाइल { $count } डिस्क पर होनी चाहिए, लेकिन कुछ की प्रतियाँ कम हैं।
+protection-fast-help = एक डिस्क खराब होने से यहाँ की सारी फ़ाइलें जा सकती हैं।
+protection-unsafe-help = हर फ़ाइल सिर्फ़ एक डिस्क पर है। उसके खराब होने पर फ़ाइलें चली जाएँगी।
+protection-mirror-help = एक प्रति SSD पर और एक हार्ड डिस्क पर रहती है।
+protection-missing = { $count ->
+    [one] { $disks } गायब है।
+   *[other] { $disks } गायब हैं।
+}
+protection-opens-saves = { $folders } में फ़ाइलें अब भी खोली और सेव की जा सकती हैं।
+protection-opens = { $folders } में फ़ाइलें अब भी खोली जा सकती हैं, लेकिन फ़िलहाल नई फ़ाइलें सेव नहीं होंगी।
+protection-replace = डिस्क को जल्द फिर से जोड़ें। अगर यह संभव न हो, तो उसे बदल दें।
+protection-add-disk = फ़ाइलों को फिर से सुरक्षित करने के लिए “{ pool-add-disk }” का उपयोग करें।
+protection-parts = { $folders } की फ़ाइलों के कुछ हिस्से सिर्फ़ वहीं हैं।
+protection-bring-back = फ़ाइलें वापस पाने के लिए डिस्क फिर से जोड़ें। इस पूल की कोई डिस्क न मिटाएँ।
+protection-reconnect = डिस्क फिर से जोड़ें। इस पूल की कोई डिस्क न मिटाएँ।
+protection-part-files = नई फ़ाइलें
+protection-part-free = खाली
+protection-part-copies = { $count ->
+    [one] दूसरी प्रति
+   *[other] दो और प्रतियाँ
+}
+protection-part-rest = इस्तेमाल में या उपलब्ध नहीं
+protection-part-stuck = { $disk } का एक हिस्सा
+protection-part-stuck-many = { $count } डिस्क के कुछ हिस्से
+protection-stuck-why = दूसरी डिस्क पर इसकी प्रतियों के लिए जगह नहीं है।
+protection-part-reserve = मरम्मत के लिए खाली रखा
+protection-grow = बड़ा करें
+protection-grow-most = { $size } तक जुड़ेगा।
+protection-grow-limited = मौजूदा फ़ोल्डरों में { $size } तक जुड़ेगा। बाकी जगह नए फ़ोल्डर इस्तेमाल कर सकते हैं।
+protection-grow-none = इसकी एक डिस्क पर जोड़ने के लिए जगह नहीं बची है।
+protection-shared = { $types } एक ही खाली जगह साझा करते हैं, इसलिए इनकी संख्याओं को जोड़ा नहीं जा सकता।
+protection-type-safe = { smart-safe }
+protection-type-superSafe = { smart-superSafe }
+protection-type-parityDouble = { smart-parity-double }
+protection-type-mirror = { ui-smart-pool-fast-mirror }
+protection-type-unsafe = { ui-smart-pool-unsafe }
