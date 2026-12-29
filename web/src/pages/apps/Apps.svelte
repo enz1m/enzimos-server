@@ -1294,7 +1294,7 @@
 
           <div class="detail-body">
             {#if activeTab === "overview"}
-              {#if selected.status !== "installing" && (selected.id === "gotify" || selected.id === "grafana" || selected.id === "nextcloud")}
+              {#if selected.status !== "installing" && ["gotify", "grafana", "kopia", "linkding", "nextcloud", "pihole"].includes(selected.id)}
                 {#key selected.id}<FirstLogin id={selected.id} />{/key}
               {/if}
               {@render usageSection(selected.status === "stopped")}

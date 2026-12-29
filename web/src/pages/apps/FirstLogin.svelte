@@ -21,7 +21,7 @@
   }
 </script>
 
-<Row title="admin" subtitle={error || t("apps-first-password")}>
+<Row title={id === "pihole" ? t("login-password") : "admin"} subtitle={error || t("apps-first-password")}>
   {#snippet trailing()}
     {#if password}
       <code>{password}</code>

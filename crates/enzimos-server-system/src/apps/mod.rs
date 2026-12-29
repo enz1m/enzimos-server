@@ -1497,11 +1497,16 @@ impl Query for FirstLogin {
     fn run(&self, params: &Value) -> Result<Value, Refusal> {
         let id = param_str(params, "id")?;
         let missing = || Refusal("not-found", "First password unavailable".into());
-        if !matches!(id, "gotify" | "grafana" | "nextcloud") || is_installing(id) {
+        let key = match id {
+            "gotify" | "grafana" | "linkding" | "nextcloud" | "pihole" => "admin",
+            "kopia" => "server_password",
+            _ => return Err(missing()),
+        };
+        if is_installing(id) {
             return Err(missing());
         }
         let (installed, _) = self.0.read(id).ok_or_else(missing)?;
-        let password = installed.secrets.get("admin").ok_or_else(missing)?;
+        let password = installed.secrets.get(key).ok_or_else(missing)?;
         Ok(json!({ "password": password }))
     }
 }
