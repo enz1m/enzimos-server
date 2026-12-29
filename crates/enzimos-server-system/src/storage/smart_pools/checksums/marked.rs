@@ -447,10 +447,12 @@ fn compare(
     let mut sides = Vec::new();
     let mut offsets = BTreeSet::new();
     let mut windows = BTreeSet::new();
-    for (i, (name, path)) in volumes.iter().enumerate() {
-        let side = Side::open(name, path, limit).map_err(at(i))?;
-        windows.extend(side.windows().map_err(at(i))?);
-        offsets.insert(side.offset().map_err(at(i))?);
+    // A busy volume or a failed header read says nothing about which copy
+    // to use. Only attribute failures to a side once the comparison starts.
+    for (name, path) in volumes {
+        let side = Side::open(name, path, limit)?;
+        windows.extend(side.windows()?);
+        offsets.insert(side.offset()?);
         sides.push(side);
     }
     if sides.len() == 2 {

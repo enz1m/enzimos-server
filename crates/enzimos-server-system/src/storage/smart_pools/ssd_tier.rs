@@ -2493,7 +2493,7 @@ fn examine_side_readonly(backing: &str, tmp_name: &str) -> Result<MdExamineInfo>
         )?;
     }
     let info = examine_mapping(&map);
-    let _ = super::linux::command("integritysetup", &["close", tmp_name]);
+    super::linux::command("integritysetup", &["close", tmp_name])?;
     info
 }
 
@@ -2529,7 +2529,26 @@ fn heads() -> std::sync::MutexGuard<'static, Heads> {
     HEADS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// `only` is the side to open, if that is decided. The other one isn't touched.
+// An interrupted start can leave one volume busy while the other still has marks.
+fn close_leftovers(name: &str, volume: &str) -> Result<()> {
+    for name in [name, &format!("{name}-ro")] {
+        let mapper = format!("/dev/mapper/{name}");
+        if !Path::new(&mapper).try_exists().map_err(unavailable)? {
+            continue;
+        }
+        verify_dm_zero_holders(name)?;
+        let table = super::linux::command("dmsetup", &["table", name])?;
+        if name.ends_with("-ro") && table.split_whitespace().nth(2) == Some("linear") {
+            super::guard::verify_backing(&mapper, volume)?;
+            super::guard::verified_dm_remove(name, name, Some("linear"))?;
+        } else {
+            super::guard::verified_dm_close(name, None, Some(volume))?;
+        }
+    }
+    Ok(())
+}
+
+// When authority is decided, the other side must stay untouched.
 fn sides_to_read(
     pool: &str,
     fm: &FastMirrorRecord,
@@ -2538,27 +2557,25 @@ fn sides_to_read(
     only: Option<&str>,
 ) -> Result<Option<ToRead>> {
     let mut found = Vec::new();
-    let mut unreadable = false;
     let key = (pool.to_owned(), fm.home_id.clone());
     if only.is_none() {
         heads().remove(&key);
     }
+    if Path::new(&fast_mirror_md_path(pool, &fm.home_id))
+        .try_exists()
+        .map_err(unavailable)?
+    {
+        return Ok(None);
+    }
     for side in ["ssd", "hdd"] {
-        let name = fast_mirror_integrity_name(pool, &fm.home_id, side);
-        if Path::new(&format!("/dev/mapper/{name}")).exists() {
-            return Ok(None);
-        }
         if only.is_some_and(|only| only != side) {
             continue;
         }
-        if let Some(backing) = side_backing(pool, fm, side, members) {
-            match super::checksums::cut_off(&backing) {
-                Ok(marked) => found.push((side, backing, format!("{name}-ro"), marked)),
-                Err(e) => {
-                    tracing::warn!(pool, home = %fm.home_id, side, %e, "FastMirror side not readable");
-                    unreadable = true;
-                }
-            }
+        let name = fast_mirror_integrity_name(pool, &fm.home_id, side);
+        if let Some(backing) = connected_backing(pool, fm, side, members)? {
+            close_leftovers(&name, &backing)?;
+            let marked = super::checksums::cut_off(&backing)?;
+            found.push((side, backing, name, marked));
         }
     }
     let marked = found.iter().any(|(.., marked)| *marked);
@@ -2566,35 +2583,21 @@ fn sides_to_read(
         return Ok(None);
     }
     let mut together = false;
-    if found.len() == 2 {
-        found.retain(|(side, backing, name, marked)| {
-            // Its newest blocks can still be in its journal.
-            let replayed = *marked || {
-                examine_side_opened(backing, name, &fm.md_uuid, None)
-                    .and_then(|_| super::linux::command("integritysetup", &["close", name]))
-                    .inspect_err(|e| {
-                        tracing::warn!(pool, home = %fm.home_id, side, %e, "FastMirror side not readable");
-                    })
-                    .is_ok()
-            };
-            unreadable |= !replayed;
-            replayed
-        });
-    }
-    if let [ssd, hdd] = &found[..]
-        && !unreadable
-    {
-        let head =
-            |side: &(&str, String, String, bool)| examine_side_readonly(&side.1, &side.2).ok();
-        let marked = [ssd.3, hdd.3];
-        let (ssd, hdd) = (head(ssd), head(hdd));
-        heads().insert(key, [ssd.clone(), hdd.clone()]);
-        if read_what_can_win(marked, [ssd.is_some(), hdd.is_some()]) {
-            return Ok(None);
+    if let [ssd, hdd] = &found[..] {
+        // A newer superblock can still be in the integrity journal.
+        for (_, backing, name, marked) in &found {
+            if !marked {
+                examine_side_opened(backing, name, &fm.md_uuid, None)?;
+                super::linux::command("integritysetup", &["close", name])?;
+            }
         }
-        match evaluate_p12_authority(ssd.as_ref(), hdd.as_ref(), &fm.md_uuid, None, false) {
+        let ssd = examine_side_readonly(&ssd.1, &format!("{}-ro", ssd.2))?;
+        let hdd = examine_side_readonly(&hdd.1, &format!("{}-ro", hdd.2))?;
+        let verdict = evaluate_p12_authority(Some(&ssd), Some(&hdd), &fm.md_uuid, None, false);
+        heads().insert(key, [Some(ssd), Some(hdd)]);
+        match verdict {
             P12Verdict::HealthyMatch => together = true,
-            P12Verdict::DegradedSingleSide { side } if ssd.is_some() && hdd.is_some() => {
+            P12Verdict::DegradedSingleSide { side } => {
                 found.retain(|(name, ..)| *name == side);
             }
             _ => {}
@@ -2602,18 +2605,9 @@ fn sides_to_read(
     }
     let sides: Vec<_> = (found.into_iter())
         .filter(|(.., marked)| together || *marked)
-        .map(|(side, backing, name, _)| (side, backing, name))
+        .map(|(side, backing, name, _)| (side, backing, format!("{name}-ro")))
         .collect();
     Ok((!sides.is_empty()).then_some(ToRead { sides, together }))
-}
-
-/// Whether one side can be used and is read already, while md can't use the
-/// other one. More reading doesn't help then.
-fn read_what_can_win(marked: [bool; 2], usable: [bool; 2]) -> bool {
-    matches!(
-        (marked, usable),
-        ([false, true], [true, false]) | ([true, false], [false, true])
-    )
 }
 
 impl ToRead {
@@ -2672,15 +2666,8 @@ impl ToRead {
         if failed.is_some() {
             return Ok(failed);
         }
-        for (i, (side, volume, name)) in sides.iter().enumerate() {
-            if let Err(e) = super::checksums::end_marks(volume, name) {
-                require(
-                    !super::writers::cohort::stopping(),
-                    "the server is stopping",
-                )?;
-                tracing::warn!(side, %e, "FastMirror side not usable");
-                return Ok(Some(i));
-            }
+        for (_, volume, name) in sides {
+            super::checksums::end_marks(volume, name)?;
         }
         Ok(None)
     }
@@ -2891,8 +2878,14 @@ pub(super) fn read_sides_first(
     let Some(mount) = journal.intents() else {
         return Ok(false);
     };
-    let Some(unread) = Unread::find(pool, fm, members, journal)? else {
-        return Ok(false);
+    let unread = match Unread::find(pool, fm, members, journal) {
+        Ok(Some(unread)) => unread,
+        Ok(None) => return Ok(false),
+        Err(e) => {
+            tracing::warn!(pool, home = %fm.home_id, %e, "the mirror is not ready to compare");
+            read_sides_later(mount, pool, fm, members)?;
+            return Ok(true);
+        }
     };
     let store = mount.clone();
     super::checksums::read_first(mount, pool, &fm.home_id, move || unread.read(&store))?;
@@ -2961,8 +2954,15 @@ fn read_sides_again(mount: &super::IntentMount, pool: &str, home: &str) -> Resul
             .cloned()
             .collect();
         match layout.fast_mirrors.iter().find(|f| f.home_id == home) {
-            Some(fm) => Unread::find(pool, fm, &present, &s.journal)?,
-            None => None,
+            Some(fm) => Unread::find(pool, fm, &present, &s.journal),
+            None => Ok(None),
+        }
+    };
+    let unread = match unread {
+        Ok(unread) => unread,
+        // Neither side may be opened on its own if the comparison could not start.
+        Err(e) => {
+            return super::checksums::read_again(mount, pool, home, vec!["ssd", "hdd"], || Err(e));
         }
     };
     let sides = (unread.iter().flat_map(|unread| &unread.sides.sides))
@@ -5645,37 +5645,56 @@ pub(super) fn validate_cache_for_smb(
 }
 
 /// The device below a side's integrity layer, when all of its disks are here.
+fn connected_backing(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    side: &str,
+    members: &[super::Member],
+) -> Result<Option<String>> {
+    if fm
+        .side(side)
+        .iter()
+        .any(|g| !members.iter().any(|m| &m.records_guid == g))
+    {
+        return Ok(None);
+    }
+    let lv_name = fast_mirror_lv_name(&fm.home_id);
+    let mut lvs = Vec::new();
+    for g in fm.side(side) {
+        let m = members
+            .iter()
+            .find(|m| &m.records_guid == g)
+            .ok_or_else(|| invalid("missing member"))?;
+        let path = format!("/dev/{}/{lv_name}", super::provision::vg(pool, m));
+        require(
+            Path::new(&path).try_exists().map_err(unavailable)?,
+            "Fast mirror volume missing",
+        )?;
+        lvs.push(path);
+    }
+    if lvs.len() < 2 {
+        return Ok(lvs.pop());
+    }
+    let r0 = fast_mirror_side_md_path(pool, &fm.home_id, &side[..1]);
+    if !Path::new(&r0).try_exists().map_err(unavailable)? {
+        let mut args = vec!["--assemble", "--run", &r0];
+        args.extend(lvs.iter().map(String::as_str));
+        super::linux::command("mdadm", &args)?;
+        require(
+            Path::new(&r0).try_exists().map_err(unavailable)?,
+            "Fast mirror stripe missing",
+        )?;
+    }
+    Ok(Some(r0))
+}
+
 fn side_backing(
     pool: &str,
     fm: &FastMirrorRecord,
     side: &str,
     members: &[super::Member],
 ) -> Option<String> {
-    let guids = if side == "ssd" {
-        &fm.ssd_side
-    } else {
-        &fm.hdd_side
-    };
-    let lv_name = fast_mirror_lv_name(&fm.home_id);
-    let mut lvs = Vec::new();
-    for g in guids {
-        let m = members.iter().find(|m| &m.records_guid == g)?;
-        let path = format!("/dev/{}/{lv_name}", super::provision::vg(pool, m));
-        if !Path::new(&path).try_exists().unwrap_or(false) {
-            return None;
-        }
-        lvs.push(path);
-    }
-    if lvs.len() < 2 {
-        return lvs.pop();
-    }
-    let r0 = fast_mirror_side_md_path(pool, &fm.home_id, &side[..1]);
-    if !Path::new(&r0).try_exists().unwrap_or(false) {
-        let mut args = vec!["--assemble", "--run", &r0];
-        args.extend(lvs.iter().map(String::as_str));
-        super::linux::command("mdadm", &args).ok()?;
-    }
-    Some(r0)
+    connected_backing(pool, fm, side, members).ok().flatten()
 }
 
 /// Integrity mappings opened to compare the sides. Those that don't end up in
@@ -5802,7 +5821,12 @@ fn show_fast_mirror(
         .into_iter()
         .filter(|side| newest.as_deref().is_none_or(|newest| newest == *side))
         .filter(|side| rebuild_from.is_none_or(|from| from == *side))
-        .find_map(|side| Some((side, side_backing(pool, fm, side, present)?)))
+        .find_map(|side| {
+            connected_backing(pool, fm, side, present)
+                .transpose()
+                .map(|b| b.map(|b| (side, b)))
+        })
+        .transpose()?
         .ok_or_else(|| invalid("the FastMirror side with the newest files is missing"))?;
     let name = fast_mirror_integrity_name(pool, &fm.home_id, side);
     let info = examine_side_readonly(&backing, &format!("{name}-ro"))?;
@@ -5945,8 +5969,8 @@ fn assemble_sides(
         )?;
         return Ok(fm.saves_on.is_some());
     }
-    let ssd_backing = side_backing(pool, fm, "ssd", members);
-    let hdd_backing = side_backing(pool, fm, "hdd", members);
+    let ssd_backing = connected_backing(pool, fm, "ssd", members)?;
+    let hdd_backing = connected_backing(pool, fm, "hdd", members)?;
     require(
         ssd_backing.is_some() || hdd_backing.is_some(),
         "both FastMirror sides are missing; keeping offline",
