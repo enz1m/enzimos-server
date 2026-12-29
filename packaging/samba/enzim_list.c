@@ -2,6 +2,7 @@
 #include "includes.h"
 #include "smbd/smbd.h"
 #include "libcli/security/security.h"
+#include "leases.h"
 #include <dirent.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -512,6 +513,9 @@ static NTSTATUS list_freaddir_attr(vfs_handle_struct *handle, files_struct *fsp,
 
 static struct vfs_fn_pointers list = {
     .disconnect_fn = list_disconnect,
+    .create_file_fn = lease_create_file,
+    .durable_disconnect_fn = lease_durable_disconnect,
+    .durable_reconnect_fn = lease_durable_reconnect,
     .fdopendir_fn = list_fdopendir,
     .readdir_fn = list_readdir,
     .rewind_dir_fn = list_rewinddir,

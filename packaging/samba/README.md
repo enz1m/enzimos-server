@@ -27,6 +27,15 @@ not have, Samba reads the whole folder to look for other capitals. The module
 remembers hashes of the names it saw then, and answers from them while the
 folder's change time stays the same. `names` checks in the build that names
 Samba takes for equal have the same hash.
+A client with a read lease keeps what it read until Samba takes the lease back,
+and Samba only does that for changes by other clients. The module watches such
+files and takes the lease back when a program on the server changes one, also
+after a client lost its connection and came back. It gives no read lease for a
+file that changed in the last minute: a Linux client that still has the smaller
+size from a list fills the rest with zeros then. It does not notice writes
+through a memory map or straight to one disk of an adopted array, leaves the
+lease of a client that has the file open for writing alone, and gives a lease
+for a moment before it takes it back when the system has no watches left.
 Stock Samba 4.25.4 needs talloc 2.6.0 without saying so in its package, so
 the module package asks for it.
 

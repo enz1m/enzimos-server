@@ -22,7 +22,7 @@ done
 curl -fsSL --retry 3 "https://download.samba.org/pub/samba/stable/samba-$version.tar.gz" -o samba.tar.gz
 echo '1a9e4545100e412e5404879689e07be8d9ded2b9675745984dbe115ec3e61355  samba.tar.gz' | sha256sum -c -
 mkdir module
-cp /recipe/{PKGBUILD,*.c} module/
+cp /recipe/{PKGBUILD,*.c,*.h} module/
 useradd -m builder
 chown builder /build module
 runuser -u builder -- bash -euo pipefail <<'BUILD'
