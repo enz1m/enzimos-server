@@ -308,6 +308,49 @@ struct StoredLan {
     created_at: Option<i64>,
 }
 
+impl StoredConfig {
+    fn backend_for(&self, model: Option<&str>) -> &str {
+        model
+            .and_then(|id| self.model_backends.get(id))
+            .map(String::as_str)
+            .filter(|b| *b != "auto")
+            .unwrap_or(&self.backend_override)
+    }
+}
+
+type Backend = tokio::sync::OwnedRwLockReadGuard<Option<String>>;
+
+// Applying a backend stops the service's worker. Keep the read lock through the last streamed byte.
+async fn select_backend(ai: &Ai, wanted: &str) -> Result<Backend> {
+    let current = ai.backend.clone().read_owned().await;
+    if current.as_deref() == Some(wanted) {
+        return Ok(current);
+    }
+    drop(current);
+    let mut active = ai.backend.clone().write_owned().await;
+    if active.as_deref() != Some(wanted) {
+        let socket = ai.socket.as_deref().ok_or_else(unavailable)?;
+        *active = None;
+        let response = forward(
+            socket,
+            "POST",
+            "/v1/config/apply",
+            Some(HeaderValue::from_static("application/json")),
+            Bytes::from(serde_json::json!({"backend":wanted}).to_string()),
+        )
+        .await?;
+        if !response.status().is_success() {
+            return Err(Error::new(
+                response.status(),
+                "ai-config-rejected",
+                "Could not switch the model's processing unit",
+            ));
+        }
+        *active = Some(wanted.to_owned());
+    }
+    Ok(active.downgrade())
+}
+
 struct ActiveDownload {
     progress: AiDownloadProgress,
     cancelled: Arc<AtomicBool>,
@@ -330,6 +373,7 @@ pub struct Ai {
     sync_note: Mutex<Option<String>>,
     deferred_reload_active: AtomicBool,
     config_update: tokio::sync::Mutex<()>,
+    backend: Arc<tokio::sync::RwLock<Option<String>>>,
 }
 
 impl Default for Ai {
@@ -370,6 +414,7 @@ impl Ai {
             sync_note: Mutex::default(),
             deferred_reload_active: AtomicBool::new(false),
             config_update: tokio::sync::Mutex::new(()),
+            backend: Arc::default(),
         }
     }
 
@@ -557,12 +602,7 @@ fn build_apply_rpc_payload(cfg: &StoredConfig, hw: &AiHardware) -> serde_json::V
                 .or_else(|| cfg.custom_models.get(id).map(|c| c.estimated_memory_mib))
         })
         .unwrap_or(2400);
-    let effective_backend = default_model
-        .as_deref()
-        .and_then(|id| cfg.model_backends.get(id))
-        .map(String::as_str)
-        .filter(|b| *b != "auto")
-        .unwrap_or(cfg.backend_override.as_str());
+    let effective_backend = cfg.backend_for(default_model.as_deref());
     let decision = ai_hardware::recommend_backend(
         hw,
         default_mem,
@@ -645,6 +685,10 @@ fn spawn_deferred_reload(state: AppState) {
             let Ok(bytes) = serde_json::to_vec(&rpc_body) else {
                 break;
             };
+            let Ok(mut active) = state.ai.backend.try_write() else {
+                continue;
+            };
+            *active = None;
             match forward(
                 &socket,
                 "POST",
@@ -655,6 +699,7 @@ fn spawn_deferred_reload(state: AppState) {
             .await
             {
                 Ok(resp) if resp.status().is_success() => {
+                    *active = rpc_body["backend"].as_str().map(str::to_owned);
                     state.ai.set_sync_note(None);
                     break;
                 }
@@ -688,6 +733,14 @@ async fn sync_inference_config(
             .map_err(Error::internal)?;
     let payload = Bytes::from(serde_json::to_vec(&rpc_body).map_err(Error::internal)?);
 
+    let Ok(mut active) = state.ai.backend.try_write() else {
+        state
+            .ai
+            .set_sync_note(Some("Applies when the current request finishes".to_owned()));
+        spawn_deferred_reload(state.clone());
+        return Ok(());
+    };
+    *active = None;
     match forward(
         socket,
         "POST",
@@ -698,6 +751,7 @@ async fn sync_inference_config(
     .await
     {
         Ok(resp) if resp.status().is_success() => {
+            *active = rpc_body["backend"].as_str().map(str::to_owned);
             state.ai.set_sync_note(None);
             Ok(())
         }
@@ -1115,7 +1169,7 @@ async fn build_overview(state: &AppState) -> Result<AiOverview> {
     let default_decision = ai_hardware::recommend_backend(
         &hw,
         default_mem,
-        Some(cfg.backend_override.as_str()),
+        Some(cfg.backend_for(default_model.as_deref())),
         ram_cap(&cfg, &hw),
         cfg.vram_cap_mib,
     );
@@ -2092,21 +2146,31 @@ async fn run_benchmark(
         .model
         .or(overview_before.default_model.clone())
         .unwrap_or_else(|| "qwen3.5-2b".to_owned());
-    let backend_choice = req
+    let wanted = req
         .backend
-        .unwrap_or_else(|| overview_before.default_decision.backend.clone());
-    let unit_label = if backend_choice == overview_before.default_decision.backend {
-        overview_before.default_decision.unit_label.clone()
-    } else {
-        ai_hardware::recommend_backend(
-            &overview_before.hardware,
-            overview_before.default_decision.estimated_memory_mib,
-            Some(&backend_choice),
-            ram_cap(&cfg, &overview_before.hardware),
-            cfg.vram_cap_mib,
-        )
-        .unit_label
-    };
+        .as_deref()
+        .unwrap_or_else(|| cfg.backend_for(Some(&model)));
+    if !valid_backend_choice(wanted) {
+        return Err(Error::bad_request(
+            "invalid-backend",
+            "unknown processing unit",
+        ));
+    }
+    let memory = overview_before
+        .models
+        .iter()
+        .find(|m| m.id == model)
+        .map_or(2400, |m| m.estimated_memory_mib);
+    let decision = ai_hardware::recommend_backend(
+        &overview_before.hardware,
+        memory,
+        Some(wanted),
+        ram_cap(&cfg, &overview_before.hardware),
+        cfg.vram_cap_mib,
+    );
+    let backend_choice = decision.backend;
+    let unit_label = decision.unit_label;
+    let _backend = select_backend(&state.ai, wanted).await?;
 
     let socket = state.ai.socket.clone().ok_or_else(unavailable)?;
     let prompt_body = serde_json::json!({
@@ -2180,7 +2244,7 @@ async fn run_benchmark(
         prompt_tps: (prompt_tps * 10.0).round() / 10.0,
         generation_tps: (generation_tps * 10.0).round() / 10.0,
         ttft_ms: (prompt_ms * 10.0).round() / 10.0,
-        peak_memory_mib: overview_before.default_decision.estimated_memory_mib,
+        peak_memory_mib: memory,
         measured_at: state.now(),
     };
 
@@ -2444,6 +2508,7 @@ async fn turn(
     if !cfg.enabled {
         return Err(disabled_err());
     }
+    let mut wanted = None;
     if matches!(path, "/v1/chat/completions" | "/v1/embeddings") {
         let requested_model = serde_json::from_slice::<serde_json::Value>(&body)
             .ok()
@@ -2453,6 +2518,8 @@ async fn turn(
                     .map(str::to_owned)
             })
             .or_else(|| cfg.default_model.clone());
+        let effective = cfg.backend_for(requested_model.as_deref());
+        wanted = Some(effective);
         if let Some(model_id) = requested_model {
             let est_mib = CATALOGUE
                 .iter()
@@ -2465,12 +2532,6 @@ async fn turn(
                 });
             if let Some(est_mib) = est_mib {
                 let hw = state.ai.detect_hardware_cached(false).await?;
-                let effective = cfg
-                    .model_backends
-                    .get(&model_id)
-                    .map(String::as_str)
-                    .filter(|b| *b != "auto")
-                    .unwrap_or(cfg.backend_override.as_str());
                 let decision = ai_hardware::recommend_backend(
                     &hw,
                     est_mib,
@@ -2498,7 +2559,11 @@ async fn turn(
             .await
             .map_err(Error::internal)?;
         let service = service_sem.acquire_owned().await.map_err(Error::internal)?;
-        Ok::<_, Error>((device, service))
+        let backend = match wanted {
+            Some(wanted) => Some(select_backend(&state.ai, wanted).await?),
+            None => None,
+        };
+        Ok::<_, Error>((device, service, backend))
     })
     .await
     .map_err(|_| unavailable())??;
@@ -2518,6 +2583,7 @@ async fn turn(
 type Turn = (
     tokio::sync::OwnedSemaphorePermit,
     tokio::sync::OwnedSemaphorePermit,
+    Option<Backend>,
 );
 
 fn relay(response: hyper::Response<hyper::body::Incoming>, turns: Vec<Turn>) -> Result<Response> {
@@ -2933,6 +2999,32 @@ mod container_tests {
         assert_eq!(last["idle_seconds"], 120);
         assert_eq!(last["default_model"], "ext-model");
         assert_eq!(last["memory_policy"]["cap_mib"], 2048);
+        let mut cfg = load_config(&state).await.unwrap();
+        let mut other = cfg.custom_models["ext-model"].clone();
+        other.id = "other".into();
+        other.path = models_dir.join("other.gguf").to_string_lossy().into_owned();
+        std::fs::copy(&imported_file, &other.path).unwrap();
+        cfg.custom_models.insert(other.id.clone(), other);
+        cfg.model_backends.insert("other".into(), "cpu".into());
+        save_config(&state, &cfg).await.unwrap();
+        let hw = state.ai.detect_hardware_cached(false).await.unwrap();
+        sync_inference_config(&state, &cfg, &hw).await.unwrap();
+        for (model, expected) in [("other", "cpu"), ("ext-model", "auto")] {
+            let body = Bytes::from(serde_json::json!({"model":model}).to_string());
+            let response = turn(
+                &state,
+                "client",
+                "/v1/chat/completions",
+                HeaderMap::new(),
+                body,
+            )
+            .await
+            .unwrap();
+            assert!(response.status().is_success());
+            drop(response);
+            let backend = applied_payloads.lock().unwrap().last().unwrap()["backend"].clone();
+            assert_eq!(backend, expected);
+        }
 
         let resp = app
             .clone()

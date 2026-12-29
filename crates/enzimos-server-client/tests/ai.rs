@@ -13,6 +13,7 @@ fn inference(socket: &std::path::Path) -> tokio::task::JoinHandle<()> {
     let listener = tokio::net::UnixListener::bind(socket).unwrap();
     let app = Router::new()
         .route("/v1/models", get(|| async { axum::Json(json!({"object": "list", "data": [{"id": "qwen-32b"}]})) }))
+        .route("/v1/config/apply", post(|| async { axum::Json(json!({})) }))
         .route(
             "/v1/chat/completions",
             post(|body: axum::body::Bytes| async move {

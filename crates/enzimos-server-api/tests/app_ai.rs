@@ -13,10 +13,14 @@ async fn apps_use_their_own_token() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("inference.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-    let inference = axum::Router::new().route(
-        "/v1/chat/completions",
-        post(|| async { axum::Json(json!({"choices": [{"message": {"content": "hello app"}}]})) }),
-    );
+    let inference = axum::Router::new()
+        .route(
+            "/v1/chat/completions",
+            post(|| async {
+                axum::Json(json!({"choices": [{"message": {"content": "hello app"}}]}))
+            }),
+        )
+        .route("/v1/config/apply", post(|| async { axum::Json(json!({})) }));
     tokio::spawn(async move { axum::serve(listener, inference).await.unwrap() });
 
     let digest: String = sha2::Sha256::digest(b"app-token")
