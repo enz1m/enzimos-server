@@ -123,7 +123,14 @@ impl Paused {
         apps: &Apps,
         id: &str,
     ) -> std::result::Result<Option<Self>, Refusal> {
+        // CHANGE excludes a live backup here. An owner stop supersedes a
+        // failed restart. Otherwise this change starts the entire app, so
+        // atomically replace any old service list with a whole-app note.
         if apps.stopped(id) {
+            let path = Self::dir(apps).join(format!("{id}.json"));
+            if path.exists() {
+                drop(Self(path));
+            }
             return Ok(None);
         }
         Self::note(apps, id, &[])
@@ -135,9 +142,6 @@ impl Paused {
         let dir = Self::dir(apps);
         private_dir(&dir).map_err(reason)?;
         let file = dir.join(format!("{id}.json"));
-        if file.try_exists()? {
-            return Err("The previous app restart is still pending".into());
-        }
         write_private(&file, &serde_json::to_vec(running)?).map_err(reason)?;
         File::open(&dir)?.sync_all()?;
         File::open(&apps.state)?.sync_all()?;
@@ -875,6 +879,33 @@ fn refused(e: Refusal) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_whole_app_change_takes_over_a_failed_backup_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let apps = Apps {
+            state: root.path().into(),
+            storage: storage::state::StateFiles::new(
+                root.path().join("durable.json"),
+                root.path().join("runtime.json"),
+            ),
+        };
+        let id = "uptime-kuma";
+        let pending = Paused::dir(&apps).join("uptime-kuma.json");
+        let leave_pending = || Paused::note(&apps, id, &["server".into()]).unwrap().retry();
+        leave_pending();
+        let note = Paused::whole(&apps, id).unwrap().unwrap();
+        assert_eq!(fs::read(&pending).unwrap(), b"[]");
+        drop(note);
+        assert!(!pending.exists());
+
+        leave_pending();
+        fs::create_dir_all(apps.dir(id)).unwrap();
+        let stopped = apps.dir(id).join(runtime::STOPPED);
+        fs::write(&stopped, "").unwrap();
+        assert!(Paused::whole(&apps, id).unwrap().is_none());
+        assert!(stopped.exists() && !pending.exists());
+    }
+
     #[test]
     fn restored_permissions_follow_service_accounts_and_omit_unknown_ids() {
         use rustix::fs::{XattrFlags, getxattr, setxattr};

@@ -2889,6 +2889,12 @@ impl Provider for AppUpdate {
         let (installed, old) = apps
             .read(id)
             .ok_or_else(|| Refusal("not-found", format!("{id} is not installed")))?;
+        if backup::running(&format!("app:{id}")) {
+            return Err(Refusal(
+                "app-busy",
+                format!("A backup or restore of {} is in progress", installed.name),
+            ));
+        }
         let entry = apps.entry(id)?;
         if !installed.updated_by(&entry) {
             return Err(Refusal(
