@@ -7022,16 +7022,25 @@ pub fn teardown_aborted_fast_mirror_replace(
     }
     let lv_name = fast_mirror_lv_name(&job.home_id);
     let allowed: BTreeSet<String> = job.replacement_members.iter().cloned().collect();
-    // A crash before the UUID was saved can leave a closed part. Its
-    // name and tag alone cannot distinguish it from a previous attempt.
+    // Before the UUID is saved, only a tag unique to this attempt proves
+    // ownership. Older jobs reused the same tag for the whole mirror.
+    let unique = job.pool == pool && super::linux::replacement_attempt(&job.lv_tag, &lv_name[2..]);
     let mut discovered = Vec::new();
     for m in &committed_layout.members {
-        let Some(uuid) = job.lv_uuids.get(&m.records_guid) else {
+        let uuid = job.lv_uuids.get(&m.records_guid);
+        if uuid.is_none() && !(unique && allowed.contains(&m.records_guid)) {
             continue;
-        };
+        }
         let vg = super::provision::vg(pool, m);
         let rows = super::guard::query_lvs_select(&format!("vg_name={vg} && lv_name={lv_name}"))?;
-        discovered.extend(rows.into_iter().filter(|row| row.lv_uuid == *uuid));
+        discovered.extend(rows.into_iter().filter(|row| match uuid {
+            Some(id) => row.lv_uuid == *id,
+            None => {
+                row.lv_tags.len() == 2
+                    && row.lv_tags.iter().any(|tag| tag == "enz_lv")
+                    && row.lv_tags.contains(&job.lv_tag)
+            }
+        }));
     }
     let plan = super::guard::validate_lv_removal_batch(
         pool,

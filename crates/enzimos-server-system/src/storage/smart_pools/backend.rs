@@ -4179,7 +4179,7 @@ impl Operation {
                     side_bytes,
                     journal_mib,
                     lv_uuids: BTreeMap::new(),
-                    lv_tag: format!("ezfmr-{}", &home_id[..home_id.len().min(12)]),
+                    lv_tag: format!("ezfmr-{}-{}", &home_id[..12], super::nonce()?),
                     base_txid: base.txid.clone(),
                     base_generation: base.generation,
                     phase: super::ssd_tier::FastMirrorReplacePhase::Allocating,

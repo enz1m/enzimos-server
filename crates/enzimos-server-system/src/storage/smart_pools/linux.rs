@@ -507,6 +507,13 @@ pub(super) enum MirrorPart {
     Superseded,
 }
 
+pub(super) fn replacement_attempt(tag: &str, id: &str) -> bool {
+    tag.strip_prefix("ezfmr-")
+        .and_then(|s| s.strip_prefix(id))
+        .and_then(|s| s.strip_prefix('-'))
+        .is_some_and(crate::operation::valid_id)
+}
+
 /// Check the identity and ownership of an extra closed volume.
 /// Only the original server can tolerate one without that proof.
 pub(super) fn unused_mirror_part(
@@ -531,6 +538,7 @@ pub(super) fn unused_mirror_part(
             tag.strip_prefix("ezfm-")
                 .or_else(|| tag.strip_prefix("ezfmr-"))
                 == Some(id)
+                || replacement_attempt(tag, id)
         }))
     .then_some(if marked {
         MirrorPart::Superseded
@@ -1390,7 +1398,7 @@ pub(super) mod fixture {
 
     #[test]
     fn only_a_closed_part_tagged_for_the_same_mirror_can_be_left_out() {
-        let part = |name, tags, open: &str| {
+        let part = |name, tags: &str, open: &str| {
             super::unused_mirror_part(
                 "0123456789abcdef",
                 name,
@@ -1411,7 +1419,13 @@ pub(super) mod fixture {
         assert_eq!(proof(tags, "uuid"), Some(super::MirrorPart::Unmarked));
         assert_eq!(proof(&marked, "uuid"), Some(super::MirrorPart::Superseded));
         assert_eq!(proof(&marked, "different"), None);
-        assert!(part(name, "ezfmr-0123456789ab,enz_lv", ""));
+        let old = "ezfmr-0123456789ab";
+        let attempt = format!("{old}-{}", "a".repeat(32));
+        assert!(part(name, &format!("{old},enz_lv"), ""));
+        assert!(part(name, &format!("{attempt},enz_lv"), ""));
+        assert!(!super::replacement_attempt(old, &name[2..]));
+        assert!(super::replacement_attempt(&attempt, &name[2..]));
+        assert!(!super::replacement_attempt(&attempt, "0123456789ac"));
         assert!(!part(name, tags, "open"));
         assert!(!part(name, "ezfm-0123456789ab", ""));
         assert!(!part(name, "enz_lv,ezfm-0123456789ab,other", ""));
