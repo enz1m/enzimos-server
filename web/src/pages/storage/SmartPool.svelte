@@ -1794,6 +1794,8 @@
           <span>
             {#if disconnectedDisks.length}
               {t("smart-no-disks-reconnect")}
+            {:else if goneCount && pool.decision?.waiting?.for === "cutOff" && pool.decision.waiting.folders?.length && !pool.job?.goBack && !r.movePaused}
+              {t("smart-saving-decision", { folders: pool.decision.waiting.folders.join(", ") })}
             {:else if action === "adjudicate" && live && !pool.job?.goBack && disksBehind(pool) && pool.decision?.waiting?.for === "cutOff" && gone.back.length === 1 && !keepsReturned(pool)}
               {blockReason} {t("smart-reuse-after-check")}
             {:else if action === "adjudicate" && allMembersCurrent(pool) && !keepsReturned(pool) && !copiesNewest(pool)}

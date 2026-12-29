@@ -1730,7 +1730,7 @@ fn assess(pool: &serde_json::Value, known_name: Option<&str>) -> Option<SmartPoo
                         list(&waiting["folders"])
                     ),
                     Some("cutOff") => format!(
-                        "The server stopped while files were being saved to {}. Check the disk's cable and power, so that all files can be checked. Continue without it in Pools only if it is broken: some files may then be damaged.",
+                        "The server stopped while saving to {}. Saving in affected folders is paused until you reconnect the disk or decide in Pools. Continue without the disk only if it has failed. Some files may be damaged.",
                         list(&waiting["folders"])
                     ),
                     Some("older") => format!(
@@ -3137,6 +3137,12 @@ mod tests {
         let body = assess_smart_pool(&lost).unwrap().problem.unwrap().2;
         assert!(
             body.contains("DiskB") && body.contains("only copy of photos"),
+            "{body}"
+        );
+        lost["decision"]["waiting"]["for"] = json!("cutOff");
+        let body = assess_smart_pool(&lost).unwrap().problem.unwrap().2;
+        assert!(
+            body.contains("photos") && body.contains("decide in Pools") && body.contains("damaged"),
             "{body}"
         );
         lost.as_object_mut().unwrap().remove("decision");

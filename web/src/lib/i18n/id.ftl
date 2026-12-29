@@ -5988,7 +5988,7 @@ smart-disk-back-partly =
     }
 smart-reconnect-now = Sambungkan kembali jika bisa.
 smart-reconnect-now-more = Disk yang berkasnya masih sama dipakai lagi secara otomatis.
-smart-reconnect-pause = Sambungkan kembali jika bisa. Jika tidak, dalam beberapa menit pool berlanjut tanpa disk itu.
+smart-reconnect-pause = Sambungkan kembali disk yang hilang jika bisa. Server menunggu hingga 3 menit, lalu pool otomatis melanjutkan tanpa disk yang hilang.
 smart-reconnect-held = Sambungkan kembali jika bisa. Jika tidak, pool berlanjut tanpa disk itu setelah sebuah program di server menutup berkas yang dibukanya.
 smart-reconnect-held-more = Folder lain yang memakai disk yang hilang juga menunggu hal itu.
 smart-partly-read-only = Sebagian hanya baca
@@ -6011,6 +6011,7 @@ smart-hold-closed = Folder ini belum bisa dibuka. Jangan hapus isi disk mana pun
 smart-hold-closed-parts = Saat ini tidak dapat dibuka. Sebagian isi filenya ada di disk yang hilang. Jangan hapus isi disk mana pun.
 smart-hold-closed-unknown = Saat ini tidak dapat dibuka. Jangan hapus isi disk mana pun.
 smart-folders-closed = Tidak bisa dibuka tanpa disk yang hilang: { $folders }
+smart-saving-decision = Penyimpanan di folder yang terdampak dijeda sampai Anda menyambungkan kembali disk yang hilang atau memutuskan untuk melanjutkan tanpanya. Lanjutkan hanya jika disk rusak. File di { $folders } mungkin rusak.
 smart-continue-without =
     { $count ->
         [1] Lanjutkan tanpa disk ini

@@ -5985,7 +5985,7 @@ smart-disk-back-partly =
     }
 smart-reconnect-now = 如果可以，请重新连接。
 smart-reconnect-now-more = 文件没有变化的磁盘会自动重新使用。
-smart-reconnect-pause = 如果可以，请重新连接。否则存储池会在几分钟后不使用缺少的磁盘继续运行。
+smart-reconnect-pause = 请尽量重新连接缺失的磁盘。服务器最多等待 3 分钟，之后存储池将自动在缺少这些磁盘的情况下继续运行。
 smart-reconnect-held = 如果可以，请重新连接。否则，等服务器上的某个程序关闭它打开的文件后，存储池会不使用缺少的磁盘继续运行。
 smart-reconnect-held-more = 使用缺少磁盘的其他文件夹也要等待。
 smart-partly-read-only = 部分仅可读取
@@ -6008,6 +6008,7 @@ smart-hold-closed = 暂时无法打开此文件夹。请勿擦除任何磁盘。
 smart-hold-closed-parts = 目前无法打开。部分文件内容在缺失的磁盘上。请勿擦除任何磁盘。
 smart-hold-closed-unknown = 目前无法打开。请勿擦除任何磁盘。
 smart-folders-closed = 没有缺失的磁盘就无法打开：{ $folders }
+smart-saving-decision = 在您重新连接缺失的磁盘或决定不使用它继续之前，受影响的文件夹将暂停保存。仅在磁盘已损坏时才继续。{ $folders } 中的文件可能已损坏。
 smart-continue-without =
     { $count ->
         [1] 不使用该磁盘继续

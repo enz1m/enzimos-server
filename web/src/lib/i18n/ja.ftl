@@ -5988,7 +5988,7 @@ smart-disk-back-partly =
     }
 smart-reconnect-now = できれば接続し直してください。
 smart-reconnect-now-more = ファイルが変わっていないディスクは、自動的に再び使われます。
-smart-reconnect-pause = できれば接続し直してください。接続しない場合、プールは数分後にそのディスクなしで続行します。
+smart-reconnect-pause = できれば見つからないディスクを接続し直してください。サーバーは最長3分間待ち、その後は見つからないディスクなしでプールが自動的に動作を続けます。
 smart-reconnect-held = できれば接続し直してください。接続しない場合、サーバー上のプログラムが開いているファイルを閉じると、プールはそのディスクなしで続行します。
 smart-reconnect-held-more = 見つからないディスクを使うほかのフォルダーも、それを待ちます。
 smart-partly-read-only = 一部が読み取り専用
@@ -6011,6 +6011,7 @@ smart-hold-closed = このフォルダーはまだ開けません。ディスク
 smart-hold-closed-parts = 現在開けません。ファイルの一部は、見つからないディスクにあります。どのディスクも消去しないでください。
 smart-hold-closed-unknown = 現在開けません。どのディスクも消去しないでください。
 smart-folders-closed = 見つからないディスクがないと開けません: { $folders }
+smart-saving-decision = 見つからないディスクを再接続するか、ディスクなしで続行することを選ぶまで、影響を受けたフォルダには保存できません。ディスクが故障した場合にのみ続行してください。{ $folders } のファイルが破損している可能性があります。
 smart-continue-without =
     { $count ->
         [1] このディスクなしで続行

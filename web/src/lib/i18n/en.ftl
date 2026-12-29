@@ -3773,8 +3773,8 @@ smart-reconnect-now =
 smart-reconnect-now-more = A disk whose files are still the same is used again by itself.
 smart-reconnect-pause =
     { $count ->
-        [one] Reconnect it if you can. Otherwise the pool goes on without it in a few minutes.
-       *[other] Reconnect them if you can. Otherwise the pool goes on without them in a few minutes.
+        [one] Reconnect it if you can. The server waits up to 3 minutes, then the pool continues automatically without it.
+       *[other] Reconnect them if you can. The server waits up to 3 minutes, then the pool continues automatically without them.
     }
 smart-reconnect-held =
     { $count ->
@@ -3806,9 +3806,10 @@ smart-folders-closed =
         [one] Can’t be opened without the missing disk: { $folders }
        *[other] Can’t be opened without the missing disks: { $folders }
     }
+smart-saving-decision = Saving in affected folders is paused until you reconnect the missing disk or decide to continue without it. Only continue if the disk has failed. Files in { $folders } may be damaged.
 smart-continue-without =
     { $count ->
-        [1] Continue without the disk
+        [1] Continue without this disk
        *[other] Continue without the disks
     }
 smart-go-back = Go back to the old disk
