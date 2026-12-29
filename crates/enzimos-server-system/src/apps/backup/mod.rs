@@ -389,35 +389,44 @@ impl Target {
                 && meta.mode() & 0o077 == 0
                 && meta.nlink() == 1
                 && archive::Reader::open(&file, key).is_ok()
-                && fs::symlink_metadata(&path)
-                    .is_ok_and(|m| m.dev() == meta.dev() && m.ino() == meta.ino())
             {
-                // A share writer can exchange the name. Check again in a
-                // private directory before unlinking, never overwrite a replacement.
-                use rustix::fs::{CWD, RenameFlags, renameat_with};
-                let private = tempfile::Builder::new()
-                    .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
-                    .tempdir_in(self.dir())?
-                    .keep();
-                let held = crate::safe_fs::open_dir_beneath(
-                    &self.0.try_clone()?.into(),
-                    Path::new(private.file_name().unwrap()),
-                )?;
-                let here = PathBuf::from(format!("/proc/self/fd/{}/archive", held.as_raw_fd()));
-                let owner = rustix::fs::fstat(&held)?;
-                if owner.st_uid != meta.uid() || owner.st_mode & 0o777 != 0o700 {
-                    return Err("Cannot secure unfinished archive".into());
-                }
-                renameat_with(CWD, &path, CWD, &here, RenameFlags::NOREPLACE)?;
-                let now = fs::symlink_metadata(&here)?;
-                if now.dev() == meta.dev() && now.ino() == meta.ino() {
-                    fs::remove_file(here)?;
-                } else {
-                    renameat_with(CWD, &here, CWD, &path, RenameFlags::NOREPLACE)?;
-                }
-                let _ = fs::remove_dir(private);
+                self.discard_file(&path, &file)?;
             }
         }
+        Ok(())
+    }
+
+    fn discard_file(&self, path: &Path, file: &File) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata()?;
+        if !fs::symlink_metadata(path).is_ok_and(|m| m.dev() == meta.dev() && m.ino() == meta.ino())
+        {
+            return Ok(());
+        }
+        // A share writer can exchange the name. Check again in a
+        // private directory before unlinking, never overwrite a replacement.
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        let private = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir_in(self.dir())?
+            .keep();
+        let held = crate::safe_fs::open_dir_beneath(
+            &self.0.try_clone()?.into(),
+            Path::new(private.file_name().unwrap()),
+        )?;
+        let here = PathBuf::from(format!("/proc/self/fd/{}/archive", held.as_raw_fd()));
+        let owner = rustix::fs::fstat(&held)?;
+        if owner.st_uid != meta.uid() || owner.st_mode & 0o777 != 0o700 {
+            return Err("Cannot secure unfinished archive".into());
+        }
+        renameat_with(CWD, path, CWD, &here, RenameFlags::NOREPLACE)?;
+        let now = fs::symlink_metadata(&here)?;
+        if now.dev() == meta.dev() && now.ino() == meta.ino() {
+            fs::remove_file(here)?;
+        } else {
+            renameat_with(CWD, &here, CWD, path, RenameFlags::NOREPLACE)?;
+        }
+        let _ = fs::remove_dir(private);
         Ok(())
     }
     fn reader(&self, id: &str, key: &[u8; 32]) -> Result<archive::Reader<File>> {
@@ -563,12 +572,13 @@ fn backup(
     job.phase("activating");
     job.check()?;
     let path = target.path(&job.id)?;
-    out.persist_noclobber(&path)?;
-    verify_and_retain(target, &key, job, policy)
+    let published = out.persist_noclobber(&path)?;
+    verify_and_retain(target, &published, &key, job, policy)
 }
 
 fn verify_and_retain(
     target: &Target,
+    published: &File,
     key: &[u8; 32],
     job: &Job,
     policy: Option<&Schedule>,
@@ -585,7 +595,7 @@ fn verify_and_retain(
             },
         )
     }) {
-        fs::remove_file(target.path(&job.id)?)?;
+        target.discard_file(&target.path(&job.id)?, published)?;
         target.0.sync_all()?;
         return Err(format!("Backup verification failed: {error}").into());
     }
@@ -1026,7 +1036,14 @@ mod tests {
         };
         let damaged = target.path(&"f".repeat(32)).unwrap();
         fs::write(&damaged, "broken").unwrap();
-        verify_and_retain(&target, &key, &job, Some(&policy)).unwrap();
+        verify_and_retain(
+            &target,
+            &File::open(target.path(&job.id).unwrap()).unwrap(),
+            &key,
+            &job,
+            Some(&policy),
+        )
+        .unwrap();
         assert_eq!(target.points(&key).unwrap().0.len(), 1);
         assert!(damaged.exists());
     }
@@ -1103,7 +1120,14 @@ mod tests {
             points[0].bytes,
             Some(fs::metadata(target.path(&old.id).unwrap()).unwrap().len())
         );
-        verify_and_retain(&target, &key, &old, Some(&policy)).unwrap();
+        verify_and_retain(
+            &target,
+            &File::open(target.path(&old.id).unwrap()).unwrap(),
+            &key,
+            &old,
+            Some(&policy),
+        )
+        .unwrap();
         let pipe = data.path().join("pipe");
         assert!(
             std::process::Command::new("mkfifo")
@@ -1121,15 +1145,25 @@ mod tests {
         let out = File::options().write(true).open(&path).unwrap();
         out.set_len(out.metadata().unwrap().len() - 1).unwrap();
         assert!(target.reader(&broken.id, &key).is_ok());
-        assert!(verify_and_retain(&target, &key, &broken, Some(&policy)).is_err());
+        assert!(verify_and_retain(&target, &out, &key, &broken, Some(&policy)).is_err());
         assert!(!path.exists());
+        fs::write(&path, "replacement").unwrap();
+        assert!(verify_and_retain(&target, &out, &key, &broken, Some(&policy)).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "replacement");
         target
             .reader(&old.id, &key)
             .unwrap()
             .extract(std::io::sink(), &Job::default())
             .unwrap();
         let good = make(3);
-        verify_and_retain(&target, &key, &good, Some(&policy)).unwrap();
+        verify_and_retain(
+            &target,
+            &File::open(target.path(&good.id).unwrap()).unwrap(),
+            &key,
+            &good,
+            Some(&policy),
+        )
+        .unwrap();
         assert!(!target.path(&old.id).unwrap().exists());
     }
     #[test]
