@@ -130,10 +130,6 @@
         return;
       }
     } catch {
-      if (view.kind === "starting") {
-        setTimeout(start, 2000);
-        return;
-      }
       view = { kind: "unreachable" };
       return;
     }
