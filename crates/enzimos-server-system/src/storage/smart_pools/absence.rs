@@ -2161,6 +2161,13 @@ impl Store {
     }
 
     pub(super) fn waits_for_return(&self, pool: &str, layout: &Layout) -> Result<bool> {
+        let missing = &layout.local.missing;
+        if missing.len() == 1
+            && let Some(disk) = missing.first()
+            && !super::topology::member_in_use(layout, disk)
+        {
+            return self.can_reuse(pool, disk);
+        }
         let Some(disk) = dual_only(layout) else {
             return Ok(false);
         };
