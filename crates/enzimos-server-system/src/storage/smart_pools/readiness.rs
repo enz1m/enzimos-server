@@ -1238,7 +1238,6 @@ impl Store {
         let reading = super::parity::rebuild::reading(&revision.pool, &f.area);
         let saving = reading.is_none()
             && super::activation::home_writable(&revision.pool, layout, &f.area).is_ok();
-        let publish = || self.publish_home(revision, layout, f, users, turn, saving);
         let parity = layout.parity_sets.iter().find(|p| p.fs_uuid == f.area);
         if let Some(ps) = parity {
             // A repair can mount it only to look at the files, and stops the
@@ -1253,7 +1252,24 @@ impl Store {
                 }),
                 "the disks of this folder are being changed",
             )?;
+            // The editor's ACL check needs the folder offline. Sharing it now
+            // would disconnect readers as soon as the restart check finishes.
+            if turn.refreshing
+                && !saving
+                && reading.is_none()
+                && editing_available()
+                && !layout.home_degraded(&f.area)
+                && f.grants
+                    .iter()
+                    .any(|g| g.edit == Some(true) && users.contains_key(&g.account_uid))
+                && !published(&f.id)?
+                && super::parity::session::defer_share(&revision.pool, &ps.home_id)
+            {
+                turn.deferred = true;
+                return Ok(());
+            }
         }
+        let publish = || self.publish_home(revision, layout, f, users, turn, saving);
         if !saving {
             // A change of the disks closes these shares and takes the set offline.
             require(
@@ -2056,7 +2072,12 @@ fn refresh(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Res
                 }
             }
             Err(e) => failure = Some(e),
-            Ok(()) if !rewriting && store.settled_shares(pool) && !store.member_gone(pool)? => {
+            Ok(())
+                if !round.deferred
+                    && !rewriting
+                    && store.settled_shares(pool)
+                    && !store.member_gone(pool)? =>
+            {
                 last.insert(
                     pool.clone(),
                     Refreshed {
@@ -2090,6 +2111,8 @@ const CLOSE_FIRST: &str = "still shared the way it was";
 
 #[derive(Default)]
 struct Turn {
+    refreshing: bool,
+    deferred: bool,
     devices: BTreeMap<String, Vec<String>>,
     /// A folder that is shared another way is left for now. It gets closed
     /// while saves elsewhere go on.
@@ -2102,6 +2125,7 @@ struct Round {
     limit: std::time::Duration,
     tried: BTreeMap<String, bool>,
     left: bool,
+    deferred: bool,
     /// Folders to close before they are shared again, if a turn asks for them.
     outdated: Option<Vec<String>>,
     failure: Option<crate::operation::Refusal>,
@@ -2113,6 +2137,7 @@ impl Round {
             limit,
             tried: BTreeMap::new(),
             left: false,
+            deferred: false,
             outdated: None,
             failure: None,
         }
@@ -2384,6 +2409,7 @@ impl Store {
             self.reopen_writers(pool, enabled)?
         };
         let mut turn = Turn {
+            refreshing: true,
             closes_first: round.outdated.is_some(),
             ..Default::default()
         };
@@ -2404,13 +2430,15 @@ impl Store {
                 && (layout.home_readable(&f.area, |id| layout.lost(id))
                     || self.shows_source(pool, &layout, &f.area))
         });
-        round.publish(folders.collect(), keep, |f| {
+        let result = round.publish(folders.collect(), keep, |f| {
             if fenced {
                 self.publish(&revision, &layout, &f.id, enabled)
             } else {
                 self.publish_ready(&revision, &layout, &f.id, enabled, &mut turn)
             }
-        })
+        });
+        round.deferred |= turn.deferred;
+        result
     }
 }
 

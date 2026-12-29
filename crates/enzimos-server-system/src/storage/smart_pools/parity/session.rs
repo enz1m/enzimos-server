@@ -100,6 +100,7 @@ struct State {
     intact: bool,
     marked: bool,
     brief: bool,
+    share_wait_until: Option<Instant>,
     fits: bool,
     /// A connected member that md dropped while the set was open with a proof,
     /// and since when.
@@ -728,6 +729,21 @@ impl State {
         Ok(())
     }
 
+    fn short_recovery(&self, now: Instant) -> bool {
+        self.brief
+            && (self.interrupted() || self.running)
+            && self.share_wait_until.is_none_or(|end| now < end)
+    }
+
+    fn defer_share(&mut self, now: Instant) -> bool {
+        if !self.short_recovery(now) {
+            return false;
+        }
+        self.share_wait_until
+            .get_or_insert(now + Duration::from_secs(40));
+        true
+    }
+
     fn interrupted(&self) -> bool {
         !self.began
             && self.admitted.is_none()
@@ -1003,6 +1019,7 @@ impl State {
         let cut = record.open && record.proves(set) && whole;
         self.marked = cut || record.marked;
         self.brief = cut || (record.brief && whole);
+        self.share_wait_until = None;
         self.intact = record.intact && !self.marked && !unproven;
         // A set closed while it grew has no proof for its new tier.
         let grown = record.tier_events.len() != set.extra_tiers.len();
@@ -1511,6 +1528,13 @@ pub(in super::super) fn paused(pool: &str, id: &str) -> Option<Pause> {
     } else {
         s.paused
     }
+}
+
+pub(in super::super) fn defer_share(pool: &str, id: &str) -> bool {
+    !cut_off(pool, id)
+        && home(pool, id)
+            .lock()
+            .is_ok_and(|mut s| s.defer_share(Instant::now()))
 }
 
 pub(in super::super) fn changing(pool: &str, id: &str) -> bool {
@@ -3215,6 +3239,26 @@ mod tests {
         assert!(!starts(), "a disk is still missing");
         check_when_whole(&j, "p", &set, |_| true).unwrap();
         assert!(starts());
+    }
+
+    #[test]
+    fn only_short_recovery_defers_the_first_read_only_share() {
+        let start = Instant::now();
+        let mut s = State {
+            paused: Some(Pause::UncleanStop),
+            brief: true,
+            ..State::default()
+        };
+        assert!(s.defer_share(start));
+        s.began = true;
+        s.running = true;
+        assert!(s.defer_share(start + Duration::from_secs(10)));
+        assert!(!s.defer_share(start + Duration::from_secs(40)));
+        s.brief = false;
+        assert!(!s.defer_share(start));
+        s.brief = true;
+        s.running = false;
+        assert!(!s.defer_share(start));
     }
 
     #[test]
