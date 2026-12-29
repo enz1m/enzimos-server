@@ -5,7 +5,7 @@
   import { describe } from "../../lib/errors";
   import { bytes } from "../../lib/format";
   import { dateLocale, t } from "../../lib/i18n";
-  import { Badge, Button, Dialog, Row, Section, SelectField, TextField } from "../../lib/ui";
+  import { Badge, Button, Dialog, Row, Section, Switch, SelectField, TextField } from "../../lib/ui";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import AppKey from "../../lib/backups/AppKey.svelte";
   import { targetOptions } from "../../lib/backups/targets";
@@ -35,6 +35,7 @@
   let pool = $state("");
   let custom = $state("");
   const installedPool = $derived(inventory?.customPools?.[custom.replace(/^custom:/, "")]);
+  let scheduled = $state(false);
   let hour = $state("2");
   let daily = $state("7");
   let weekly = $state("4");
@@ -77,6 +78,7 @@
     if (!inventory || !item || item === previousItem) return;
     previousItem = item;
     target = configured?.target ?? target;
+    scheduled = !!configured;
     hour = String(configured?.hour ?? 2);
     daily = String(configured?.daily ?? 7);
     weekly = String(configured?.weekly ?? 4);
@@ -185,14 +187,18 @@
   {#if item}
     <Section title={t("app-backup-schedule")} description={configured ? configured.target + " · " + hours[configured.hour].label : t("app-backup-off")}>
       <div class="form">
-        <div class="grid three">
-          <SelectField label={t("app-backup-hour")} bind:value={hour} options={hours}/>
-          <TextField label={t("app-backup-daily")} type="number" bind:value={daily}/>
-          <TextField label={t("app-backup-weekly")} type="number" bind:value={weekly}/>
-        </div>
+        <Row title={t("app-backup-schedule")}>
+          {#snippet trailing()}<Switch label={t("app-backup-schedule")} bind:checked={scheduled} disabled={busy} />{/snippet}
+        </Row>
+        {#if scheduled}
+          <div class="grid three">
+            <SelectField label={t("app-backup-hour")} bind:value={hour} options={hours}/>
+            <TextField label={t("app-backup-daily")} type="number" bind:value={daily}/>
+            <TextField label={t("app-backup-weekly")} type="number" bind:value={weekly}/>
+          </div>
+        {/if}
         <div class="actions">
-          <Button disabled={busy || !target || !inventory.keySaved || !inventory.items.includes(item)} onclick={() => run(() => schedule(true))}>{t("app-backup-save")}</Button>
-          {#if configured}<Button disabled={busy} onclick={() => run(() => schedule(false))}>{t("app-backup-stop")}</Button>{/if}
+          <Button disabled={busy || (scheduled ? !target || !inventory.keySaved || !inventory.items.includes(item) : !configured)} onclick={() => run(() => schedule(scheduled))}>{t(!scheduled && configured ? "app-backup-stop" : "app-backup-save")}</Button>
           {#if last}<p>{time(last.at)} · {phase(last.status)}</p>{/if}
         </div>
       </div>

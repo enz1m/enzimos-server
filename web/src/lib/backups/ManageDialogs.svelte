@@ -14,7 +14,7 @@
   import SourceList from "./SourceList.svelte";
   import { targetOptions } from "./targets";
   import Replication from "../../pages/Replication.svelte";
-  import { Button, Dialog, SelectField, TextField, showToast } from "../ui";
+  import { Button, Dialog, Row, Switch, SelectField, TextField, showToast } from "../ui";
   import {
     hasSchedule,
     snapshotFolders,
@@ -158,6 +158,7 @@
 
   let appItem = $state("");
   let appTarget = $state("");
+  let scheduled = $state(false);
   let appHour = $state("3");
   let appDaily = $state("7");
   let appWeekly = $state("4");
@@ -187,6 +188,7 @@
   function syncAppSchedule(item: string) {
     const sc = appInventory?.settings.schedules[item];
     appTarget = sc?.target ?? appInventory?.targets[0] ?? "";
+    scheduled = !!sc;
     appHour = String(sc?.hour ?? 3);
     appDaily = String(sc?.daily ?? 7);
     appWeekly = String(sc?.weekly ?? 4);
@@ -563,16 +565,18 @@
         />
       </div>
       {#if appInventory && !appInventory.keySaved}{@render appKey(false)}{/if}
-      <div class="grid short">
-        <SelectField label={t("backups-daily-time")} bind:value={appHour} options={appHours} />
-        <TextField label={t("backups-keep-daily")} type="number" bind:value={appDaily} />
-        <TextField label={t("backups-keep-weekly")} type="number" bind:value={appWeekly} />
-      </div>
+      <Row title={t("app-backup-schedule")}>
+        {#snippet trailing()}<Switch label={t("app-backup-schedule")} bind:checked={scheduled} disabled={busy} />{/snippet}
+      </Row>
+      {#if scheduled}
+        <div class="grid short">
+          <SelectField label={t("backups-daily-time")} bind:value={appHour} options={appHours} />
+          <TextField label={t("backups-keep-daily")} type="number" bind:value={appDaily} />
+          <TextField label={t("backups-keep-weekly")} type="number" bind:value={appWeekly} />
+        </div>
+      {/if}
       <div class="row-actions">
         <Button disabled={busy || !appTarget || !appInventory?.keySaved} onclick={runAppBackupNow}>{t("backups-now")}</Button>
-        {#if appInventory?.settings.schedules[appItem]}
-          <Button variant="ghost" disabled={busy} onclick={() => saveAppSchedule(false)}>{t("ops-off")}</Button>
-        {/if}
       </div>
       {#if appInventory?.keySaved}
         <div class="divider"></div>
@@ -589,7 +593,7 @@
   {#snippet actions()}
     <Button onclick={() => (active = null)}>{t("close")}</Button>
     {#if allAppItems.length}
-      <Button variant="primary" disabled={busy || !appTarget || !appInventory?.keySaved} onclick={() => saveAppSchedule(true)}>{t("app-backup-save")}</Button>
+      <Button variant="primary" disabled={busy || (scheduled ? !appTarget || !appInventory?.keySaved : !appInventory?.settings.schedules[appItem])} onclick={() => saveAppSchedule(scheduled)}>{t(!scheduled && appInventory?.settings.schedules[appItem] ? "app-backup-stop" : "app-backup-save")}</Button>
     {/if}
   {/snippet}
 </Dialog>
