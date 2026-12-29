@@ -1311,6 +1311,8 @@ fn read_area(
         layout,
         root: &root,
     };
+    let _pace = (paths.as_slice() == std::slice::from_ref(&root))
+        .then(|| super::scrub_pace::watch(pool, &root, area).ok());
     super::damage::read_clean(&journal, &home, &paths, by_owner, member)
 }
 
@@ -1664,7 +1666,10 @@ pub(super) fn check_parity_set(
         let dir = super::parity::mount_path(id, home_id);
         let read = || match (scrubbed, generation) {
             (Some(status), _) => Ok(status),
-            (None, None) => super::linux::scrub_status(&dir, true),
+            (None, None) => {
+                let _pace = super::scrub_pace::watch(id, &dir, &set.fs_uuid).ok();
+                super::linux::scrub_status(&dir, true)
+            }
             (None, Some(_)) => super::damage::read_closed(&journal, id, &set.fs_uuid, &dir),
         };
         match super::parity::check_source(id, &set, cache).and_then(|()| read()) {

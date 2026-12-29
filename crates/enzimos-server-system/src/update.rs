@@ -2454,6 +2454,7 @@ pub(crate) struct ScheduledAdmission {
 }
 
 pub(crate) fn scheduled_admission() -> Result<ScheduledAdmission, Refusal> {
+    crate::storage::smart_pools::scrub_pace::waiting(None);
     let busy = |_| refuse("server-busy", "wait for running operations");
     let change = crate::apps::backup::CHANGE.try_lock().map_err(busy)?;
     let jobs = crate::cloud::UPDATE_GATE.try_write().map_err(busy)?;

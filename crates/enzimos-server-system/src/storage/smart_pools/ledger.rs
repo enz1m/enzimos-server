@@ -1323,6 +1323,11 @@ impl Store {
             }
             match self.verified_layout(&pool) {
                 Ok(layout) => {
+                    // Startup already verified these homes. Reclaim a killed
+                    // worker's limit without a second scan of the disks.
+                    for uuid in layout.homes() {
+                        super::scrub_pace::reset(uuid);
+                    }
                     let tip = h.tip().cloned().unwrap_or_else(|| super::Revision {
                         pool: pool.clone(),
                         installation: self.installation().to_owned(),

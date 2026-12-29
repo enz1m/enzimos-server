@@ -549,6 +549,9 @@ impl Operation {
             return super::adoption::review(s, &self.state, params);
         }
         let id = pool(params)?;
+        if !self.everyday() {
+            super::scrub_pace::waiting(Some(id));
+        }
         s.history(id)?.check_excluded()?;
         if self.kind == "smart-folder-share" {
             super::returned::allow_share(id, &params["folder"])?;

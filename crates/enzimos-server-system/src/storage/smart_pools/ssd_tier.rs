@@ -5753,6 +5753,7 @@ pub(super) fn check_fast_mirror(
     let status = if closed {
         super::damage::read_closed(journal, pool, &fm.fs_uuid, &dir)?
     } else {
+        let _pace = super::scrub_pace::watch(pool, &dir, &fm.fs_uuid).ok();
         super::linux::scrub_status(&dir, true)?
     };
     if !super::linux::clean_scrub(&status) {

@@ -342,6 +342,11 @@ impl Store {
                 "the digest does not match the reviewed plan",
             ));
         }
+        // A running manual check can block the queue before the scheduled
+        // update even reaches its admission gate.
+        if record.state == State::Planned && record.operation == "system-update" {
+            crate::storage::smart_pools::scrub_pace::waiting(None);
+        }
         if record.state == State::Planned
             && record.is_scheduled_update()
             && (self.busy()

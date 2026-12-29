@@ -54,6 +54,7 @@ pub mod ready;
 mod records;
 mod returned;
 pub mod schedule;
+pub(crate) mod scrub_pace;
 pub mod silent_disk;
 mod snapshots;
 pub mod ssd_tier;
@@ -117,6 +118,7 @@ impl Drop for PoolLease {
             {
                 *done = true;
             }
+            scrub_pace::finished(&self.pool);
             map.remove(&self.pool);
         }
     }
@@ -185,6 +187,7 @@ pub(super) fn acquire_pool_lease(pool: &str, owner: &str) -> Result<PoolLease> {
         .lock()
         .map_err(|_| unavailable("pool ownership lock poisoned"))?;
     if let Some((existing, _)) = map.get(pool) {
+        scrub_pace::expedite(pool, existing);
         return Err(unavailable(format!(
             "pool {pool} is currently owned by active operation '{existing}'"
         )));
