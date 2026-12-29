@@ -1426,6 +1426,12 @@ pub(super) fn spares_gone(j: &Journal, pool: &str) -> Result<Vec<String>> {
         .collect())
 }
 
+pub(super) fn missing_spare(layout: &Layout) -> Option<&str> {
+    let missing = &layout.local.missing;
+    let disk = missing.first()?;
+    (missing.len() == 1 && !super::topology::member_in_use(layout, disk)).then_some(disk)
+}
+
 /// Retiring a disk changes the entire pool. Wait only when none of its
 /// slices could resume saving as a result of that decision.
 pub(super) fn dual_only(layout: &Layout) -> Option<&str> {
@@ -2159,14 +2165,7 @@ impl Store {
     }
 
     pub(super) fn waits_for_return(&self, pool: &str, layout: &Layout) -> Result<bool> {
-        let missing = &layout.local.missing;
-        if missing.len() == 1
-            && let Some(disk) = missing.first()
-            && !super::topology::member_in_use(layout, disk)
-        {
-            return self.can_reuse(pool, disk);
-        }
-        let Some(disk) = dual_only(layout) else {
+        let Some(disk) = missing_spare(layout).or_else(|| dual_only(layout)) else {
             return Ok(false);
         };
         self.can_reuse(pool, disk)

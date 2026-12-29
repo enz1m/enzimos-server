@@ -7223,15 +7223,18 @@ pub(super) fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
         }
     }
     let mut wait_return = false;
+    let mut spare = false;
     let mut held = false;
     if let (Some(Waits::Pause), Some((_, layout))) = (&waiting, s.without_missing(id)?) {
         wait_return = s.waits_for_return(id, &layout)?;
+        spare = super::absence::missing_spare(&layout).is_some();
         held = layout.homes().any(|home| {
             layout.home_uses(home, |m| set_aside.contains(m))
                 && super::readiness::program_holds(id, &layout, home)
         });
     }
     let waiting = waiting.map(|w| match w {
+        Waits::Pause if wait_return && spare => json!({"for":"spare"}),
         Waits::Pause if wait_return => json!({"for":"return"}),
         Waits::Pause => json!({"for":"pause","held":held}),
         Waits::OnlyCopy(folders) => json!({"for":"onlyCopy","folders":folders}),
@@ -9019,6 +9022,12 @@ fn guidance(v: &Value) -> Value {
                     only_copy.as_str(),
                     connect_first.as_str(),
                     stay_closed.as_str(),
+                )
+            } else if waiting["for"] == "spare" {
+                (
+                    "An unused disk is missing. You can still save files.",
+                    "Before creating a folder or adding space, reconnect the disk or choose Continue without the disk.",
+                    "The disk leaves the pool. No folder needs to be rebuilt.",
                 )
             } else if waiting["for"] == "return" && !away {
                 (
