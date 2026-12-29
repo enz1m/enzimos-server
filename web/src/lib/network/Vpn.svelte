@@ -135,7 +135,7 @@
         </div>
       </div>
       <div class="vpn-actions">
-        <Button onclick={editSettings}>{t("vpn-set-up")}</Button>
+        <Button target={t("vpn-settings-title")} onclick={editSettings}>{t("vpn-set-up")}</Button>
       </div>
     </div>
   {:else if vpn}
@@ -162,7 +162,7 @@
           {peersOpen ? t("net-devices-hide") : t("net-devices-show", { count: vpn.peers.length })}
         </Button>
         <Button icon="plus" onclick={startAdd}>{t("vpn-add")}</Button>
-        <Button onclick={editSettings}>{t("vpn-change")}</Button>
+        <Button target={t("vpn-settings-title")} onclick={editSettings}>{t("vpn-change")}</Button>
       </div>
     </div>
 

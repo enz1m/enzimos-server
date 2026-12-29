@@ -990,12 +990,12 @@
                     </Button>
                   {/if}
                   {#if !tailscaleConnected && !appAccess.login}
-                    <Button onclick={() => openTailscale(true)}>
+                    <Button target={tailscaleCustomControl ? "Headscale" : "Tailscale"} onclick={() => openTailscale(true)}>
                       {appAccess.enabled ? t("ui-app-access-retry-login") : t("ui-certificate-set-up")}
                     </Button>
                   {/if}
                   {#if appAccess.enabled}
-                    <Button onclick={() => openTailscale(false)}>{t("ui-app-access-disconnect")}</Button>
+                    <Button target={tailscaleCustomControl ? "Headscale" : "Tailscale"} onclick={() => openTailscale(false)}>{t("ui-app-access-disconnect")}</Button>
                   {/if}
                 </div>
               </div>
@@ -1050,9 +1050,9 @@
                     </Button>
                   {/if}
                   {#if bird?.retryable}
-                    <Button onclick={() => openBird(true)}>{t("ui-app-access-retry-login")}</Button>
+                    <Button target="NetBird" onclick={() => openBird(true)}>{t("ui-app-access-retry-login")}</Button>
                   {/if}
-                  <Button onclick={() => openBird()}>{bird ? t("ui-app-access-disconnect") : t("ui-certificate-set-up")}</Button>
+                  <Button target="NetBird" onclick={() => openBird()}>{bird ? t("ui-app-access-disconnect") : t("ui-certificate-set-up")}</Button>
                 </div>
               </div>
               {#if birdOnline && birdPeers && bird?.peers?.length}

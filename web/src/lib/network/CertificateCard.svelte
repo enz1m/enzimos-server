@@ -40,7 +40,7 @@
     <div class="ddns-ip">{t("net-external-ip")} · <span class="mono">{status.dns.address}</span></div>
   {/if}
   <div class="card-actions">
-    <Button disabled={status?.busy} onclick={() => configure(false)}>
+    <Button disabled={status?.busy} target={t("net-card-cert-ddns")} onclick={() => configure(false)}>
       {status?.domain ? t("ui-certificate-change") : t("ui-certificate-set-up")}
     </Button>
     {#if status?.domain}
