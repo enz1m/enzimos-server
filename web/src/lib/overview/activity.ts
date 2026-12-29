@@ -16,7 +16,7 @@ export const loadActivity = (limit: number) => request<ActivityEntry[]>("GET", `
 type Change = { target?: string; verb?: string; reason?: string; operation?: string };
 
 export function changeOf(entry: ActivityEntry): Change {
-  if (!entry.agent && entry.detail?.startsWith("{")) {
+  if (entry.detail?.startsWith("{")) {
     try { return JSON.parse(entry.detail); } catch { return {}; }
   }
   return {};

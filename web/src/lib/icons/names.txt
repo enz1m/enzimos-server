@@ -1,5 +1,6 @@
 archive
 arrow-right-left
+arrow-up
 battery-charging
 bell
 box
@@ -72,6 +73,7 @@ sliders-horizontal
 smartphone
 sparkles
 square
+square-pen
 sun
 trash-2
 triangle-alert

@@ -7,12 +7,13 @@
   import type { Session } from "./lib/api/generated/Session";
   import type { SystemStats } from "./lib/api/generated/SystemStats";
   import NotificationBell from "./lib/notifications/NotificationBell.svelte";
+  import Assistant from "./lib/assistant/Assistant.svelte";
   import AccountMenu from "./lib/account/AccountMenu.svelte";
   import StatusIndicators from "./lib/StatusIndicators.svelte";
   import type { PoolGlance } from "./lib/api/generated/PoolGlance";
   import { setLocale, t } from "./lib/i18n";
   import { leaving, type Leaving } from "./lib/leaving.svelte";
-  import { AppShell, AuthCard, Button, Question, Sidebar, Toasts, showToast, type SidebarGroup } from "./lib/ui";
+  import { AppShell, AuthCard, Button, IconButton, Question, Sidebar, Toasts, showToast, type SidebarGroup } from "./lib/ui";
   import Workspace from "./pages/Workspace.svelte";
   import { navigation } from "./lib/storage/navigation";
   import type { PendingPairing } from "./lib/api/generated/PendingPairing";
@@ -71,6 +72,8 @@
   let cpuHistory = $state<number[]>([]);
   let networkHistory = $state<number[]>([]);
   let notifRefresh = $state(0);
+  let assistantOpen = $state(false);
+  let assistantChat = $state("");
   let events: EventSource | null = null;
   let pairings = $state<PendingPairing[]>([]);
   let hidden = $state<string[]>([]);
@@ -228,6 +231,8 @@
     } finally {
       session = null;
       setCsrfToken("");
+      assistantOpen = false;
+      assistantChat = "";
       page = "overview";
       poolTab = "pools";
       if (typeof history !== "undefined" && typeof location !== "undefined" && location.pathname !== "/") {
@@ -241,6 +246,13 @@
   const groups = $derived<SidebarGroup[]>(navigation(admin));
   const refreshSession = () => api.session().then((s) => (session = s)).catch(() => {});
 </script>
+
+{#snippet assistant()}
+  <Assistant bind:chatId={assistantChat} onclose={() => (assistantOpen = false)} onnavigate={(next) => {
+    if (window.innerWidth <= 1360) assistantOpen = false;
+    go(next);
+  }} />
+{/snippet}
 
 {#if view.kind === "setup"}
   {#await pages.setup()}
@@ -273,10 +285,11 @@
     <LoadError />
   {/await}
 {:else if view.kind === "app" && session}
-  <AppShell route={page} flush={page === "shares" || page === "files" || (page === "users" && admin) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications" || page === "activity" || page === "developer" || page.startsWith("sandbox:")}>
+  <AppShell route={page} panel={admin && assistantOpen ? assistant : undefined} flush={page === "shares" || page === "files" || (page === "users" && admin) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications" || page === "activity" || page === "developer" || page.startsWith("sandbox:")}>
     {#snippet sidebar()}<Sidebar {preload} {groups} selected={page.startsWith("sandbox:") ? "developer" : page} onselect={(id) => { if (id === "apps") appsReset += 1; go(id); }} />{/snippet}
     {#snippet status()}<StatusIndicators {stats} pools={poolGlances} onnavigate={go} />{/snippet}
     {#snippet trailing()}
+      {#if admin}<IconButton icon="sparkles" label={t("assistant")} onclick={() => (assistantOpen = !assistantOpen)} />{/if}
       <NotificationBell onnavigate={go} refreshSignal={notifRefresh} onchanged={() => notifRefresh++} />
       <AccountMenu name={session?.account.name ?? ""} onsignout={signOut} />
     {/snippet}

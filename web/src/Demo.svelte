@@ -10,7 +10,9 @@
   import { t } from "./lib/i18n";
   import NotificationBell from "./lib/notifications/NotificationBell.svelte";
   import { createDemoNotificationsClient } from "./demo-notifications";
-  import { AppShell, Sidebar } from "./lib/ui";
+  import { AppShell, IconButton, Sidebar } from "./lib/ui";
+  import Assistant from "./lib/assistant/Assistant.svelte";
+  import { assistantChatOf, demoAssistant } from "./demo-assistant";
   import type { OverviewActivityItem } from "./pages/Overview.svelte";
   import type { HistoryRange, HistorySample } from "./lib/overview/telemetry";
   import Workspace from "./pages/Workspace.svelte";
@@ -183,6 +185,10 @@
   const initial = untrack(() => screen);
   let page = $state(["pools", "shares", "import", "snapshots", "users", "settings", "apps", "app-store", "devices", "servers", "vms", "files", "notifications", "activity"].includes(initial) ? initial : "overview");
   // "account" and "share-…" show a member's view of their own account; "disks" the pools page's disks.
+  let assistantOpen = $state(initial.startsWith("assistant"));
+  let assistantChat = $state(assistantChatOf(initial));
+  const assistantMenu = initial.match(/^assistant-menu-(chats|mode|model)$/)?.[1] as "chats" | "mode" | "model" | undefined;
+  const assistantClient = demoAssistant(initial);
   const member = initial === "account" || initial.startsWith("share-");
   const diskScreens = ["disks", "disk-details", "disk-burn-in", "disk-erase", "erase-review"];
   let poolTab = $state(diskScreens.includes(initial) ? "disks" : "pools");
@@ -367,6 +373,10 @@
   const vmTab = initial.startsWith("vm-create") ? initial.slice(3) : initial.startsWith("library") ? "library" : initial.startsWith("vm-") ? initial.slice(3) : undefined;
 </script>
 
+{#snippet assistant()}
+  <Assistant client={assistantClient} bind:chatId={assistantChat} menuOpen={assistantMenu ?? ""} onclose={() => (assistantOpen = false)} onnavigate={(next) => { page = next; }} />
+{/snippet}
+
 {#if screen === "setup"}
   {#await pages.setup()}
     <p role="status">{t("loading")}</p>
@@ -413,7 +423,7 @@
     <LoadError />
   {/await}
 {:else}
-  <AppShell route={page} flush={page === "shares" || page === "files" || (page === "users" && !member) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications" || page === "activity" || page === "developer" || page.startsWith("sandbox:")}>
+  <AppShell route={page} panel={assistantOpen ? assistant : undefined} flush={page === "shares" || page === "files" || (page === "users" && !member) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications" || page === "activity" || page === "developer" || page.startsWith("sandbox:")}>
     {#snippet sidebar()}
       <Sidebar {preload} groups={navigation(!member)} bind:selected={() => (page.startsWith("sandbox:") ? "developer" : page), (next) => (page = next)} />
     {/snippet}
@@ -421,6 +431,7 @@
       <StatusIndicators stats={barTrouble ? { ...stats, cpuPercent: 38, memoryAvailableBytes: 2_405_181_685 } : stats} pools={member ? [] : barTrouble ? poolGlances.map((p) => (p.name === "tank" ? { ...p, state: "problem" } : p)) : poolGlances} onnavigate={(next) => { page = next; }} />
     {/snippet}
     {#snippet trailing()}
+      {#if !member}<IconButton icon="sparkles" label={t("assistant")} onclick={() => (assistantOpen = !assistantOpen)} />{/if}
       <NotificationBell
         client={demoNotificationsClient}
         initialOpen={initial === "overview-bell"}
