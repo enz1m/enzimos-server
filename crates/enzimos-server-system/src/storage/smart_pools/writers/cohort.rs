@@ -1076,7 +1076,18 @@ impl Cohort {
             let mut decision = assess(charge)?;
             if let Capacity::Grow(delta) = decision {
                 // Defer before entering the part that fences on a failed resize.
-                super::allow_resize(store, pool)?;
+                if let Err(e) = super::allow_resize(store, pool) {
+                    // The watermark is a preference. Only the current edit has to fit.
+                    if super::super::parity::pending(&e)
+                        && preferred > charge.data
+                        && budget::checked_assess(
+                            store, pool, &layout, &self.area, charge, 0, &held,
+                        )? == Capacity::Ready
+                    {
+                        return Ok((binding, Capacity::Ready));
+                    }
+                    return Err(e);
+                }
                 // A scheduled turn has no permit yet. All earlier completions
                 // have completed their VFS callbacks. No waiting under Store.
                 require(

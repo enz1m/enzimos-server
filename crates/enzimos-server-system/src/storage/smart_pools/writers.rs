@@ -448,9 +448,17 @@ pub fn capacity(available: u64, required: u64, preferred: u64, extendable: [u64;
     capacity_for_legs(available, required, preferred, &extendable)
 }
 
-// A second job cannot publish a larger home under the replacement's base.
+// Growth checks every volume against the committed layout. A mirror being
+// created has private volumes, and a replacement needs its original base.
 // Return the normal temporary hold before draining permits or fencing writers.
 fn allow_resize(s: &Store, pool: &str) -> Result<()> {
+    if super::ssd_tier::FastMirrorCreateJob::pending(s, pool)?.is_some() {
+        return Err(crate::operation::Refusal(
+            super::parity::PENDING,
+            "This folder can grow again after Fast mirror creation finishes or is cancelled."
+                .into(),
+        ));
+    }
     if super::replacing(pool)
         || s.pending_job(pool)?
             .is_some_and(|job| job.native_replacement())

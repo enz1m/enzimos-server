@@ -1469,8 +1469,12 @@ impl Cohort {
         let small =
             budget::checked_assess(store, pool, &layout, &self.area, smallest, preferred, &none)?;
         if let Capacity::Grow(delta) = small {
-            super::allow_resize(store, pool)?;
-            layout = self.extend(store, &layout, delta, &none)?;
+            match super::allow_resize(store, pool) {
+                Ok(()) => layout = self.extend(store, &layout, delta, &none)?,
+                // Try smaller batches or let Samba ask for the exact edit.
+                Err(e) if super::super::parity::pending(&e) => {}
+                Err(e) => return Err(e),
+            }
         }
         let path = super::home_mount_path(pool, &layout, &self.area)?;
         let then = super::recent::free(&path, &self.area)?;
