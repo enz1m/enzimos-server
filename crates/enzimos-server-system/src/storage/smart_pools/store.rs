@@ -1015,9 +1015,10 @@ impl Store {
                 self.journal
                     .append(&log(pool), &Event::Abort(revision.txid.clone()))?;
                 self.journal.close_intent(&revision.txid)?;
-                return Err(e);
+                return Err(super::failing::note_refusal(pool, disk, e));
             }
         }
+        super::failing::forget_refusal(pool);
         #[cfg(test)]
         require(self.stop != Some("prepare"), "simulated crash")?;
         super::boundary("prepared", revision.generation);

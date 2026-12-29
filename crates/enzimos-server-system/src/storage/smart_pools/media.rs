@@ -183,13 +183,15 @@ pub(super) fn claim(file: &File, index: usize) -> Result<Claim> {
 /// The pool can't record anything while one of its disks refuses writes. Asked
 /// before something is closed that only a new record would open again.
 pub(super) fn records_take_writes(layout: &Layout) -> Result<()> {
-    for m in layout.members.iter().cloned() {
-        in_time(&m.records_guid.clone(), AWAKE, || {
-            RecordDisk::open(m)?.takes_writes()
-        })
-        .unwrap_or_else(|| Err(unavailable("a disk of the pool does not answer")))?;
-    }
-    Ok(())
+    layout.members.iter().try_for_each(records_take_write)
+}
+
+pub(super) fn records_take_write(m: &Member) -> Result<()> {
+    let m = m.clone();
+    in_time(&m.records_guid.clone(), AWAKE, || {
+        RecordDisk::open(m)?.takes_writes()
+    })
+    .unwrap_or_else(|| Err(unavailable("a disk of the pool does not answer")))
 }
 
 /// A disk that sleeps needs a while to start.
@@ -442,12 +444,30 @@ impl RecordDisk {
     /// Whether the disk still takes writes. Changes nothing: the end of the
     /// second slot is written as it is.
     fn takes_writes(&self) -> Result<()> {
+        self.write_again()?.map_err(unavailable)
+    }
+
+    fn write_again(&self) -> Result<std::io::Result<()>> {
         let last = OFFSETS[1] + SLOT_BYTES - BLOCK as u64;
         let block = self.read_block(last)?;
-        self.file
-            .write_all_at(&block.0, last)
-            .and_then(|()| self.file.sync_data())
-            .map_err(unavailable)
+        let written = self.file.write_all_at(&block.0, last);
+        Ok(written.and_then(|()| self.file.sync_data()))
+    }
+
+    /// Whether the disk answers reads but fails writes. One that times out or
+    /// is gone doesn't count.
+    pub(super) fn refuses_writes(&self) -> bool {
+        let refused = |e: std::io::Error| {
+            matches!(
+                e.raw_os_error(),
+                Some(libc::EIO | libc::EREMOTEIO | libc::EROFS)
+            )
+        };
+        // The other pools wait meanwhile.
+        self.ask(AWAKE, move |disk| {
+            Ok(disk.write_again()?.is_err_and(refused) && disk.slot(0).is_ok())
+        })
+        .unwrap_or(false)
     }
 
     pub(super) fn sync(&self) -> Result<()> {

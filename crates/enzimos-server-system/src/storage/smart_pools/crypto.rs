@@ -939,14 +939,20 @@ impl crate::query::Query for Control {
                 keys.current().test(m, &key)?;
             }
             remember(pool, keys.current(), &key)?;
+            // Only a refusal during this unlock explains a failure below.
+            super::failing::forget_refusal(pool);
             let result = if activate && members.iter().any(|m| verify_mapper(m).is_err()) {
                 s.activate_at_start(pool)
             } else {
                 open_verified(pool, &members, keys.current()).and_then(|()| s.open_for_review(pool))
             };
             if let Err(e) = result {
-                MANUAL.lock().map_err(unavailable)?.remove(pool);
-                return Err(e);
+                // The key is right. The pool then offers to go on without the disk.
+                if super::failing::refusal(pool).is_none() {
+                    MANUAL.lock().map_err(unavailable)?.remove(pool);
+                    return Err(e);
+                }
+                tracing::warn!(pool, %e, "unlocked, but not every folder opened");
             }
             if let Err(e) = keys.renew_tpm(&s.journal, pool, &key) {
                 tracing::warn!(pool, error = %e, "unlocked manually but could not renew automatic unlock");

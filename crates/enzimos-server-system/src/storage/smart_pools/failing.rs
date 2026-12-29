@@ -1,10 +1,12 @@
 //! A connected disk that lost writes of a mirrored home while its other copies
 //! have everything. The owner can have the pool go on without it. It then
 //! leaves like one that was unplugged, and stays out until it is added again.
+use super::backend::disk_name;
 use super::journal::Journal;
 use super::linux::{command, mounted};
 use super::writers::recent;
-use super::{Area, IntentMount, Layout, Member, Result, Store, absence, activation, damage};
+use super::{Area, IntentMount, Layout, Member, RecordDisk, Refusal, Result, Store};
+use super::{absence, activation, damage};
 use super::{invalid, pool_check, require, silent_disk, ssd_tier, unavailable, workloads};
 use crate::storage::silent;
 use crate::storage::state::StateFiles;
@@ -62,6 +64,35 @@ impl Drop for Leaving {
 /// the disk keeps requests waiting, so only this pool is busy meanwhile.
 pub(super) fn leaving(pool: &str) -> Option<String> {
     let all = LEAVING.lock().unwrap_or_else(|e| e.into_inner());
+    all.get(pool).cloned()
+}
+
+/// The connected disk of each pool that refused its newest record, and its
+/// connection. Each start writes a record, so this needs no place on disk.
+static REFUSED: Mutex<BTreeMap<String, (String, String)>> = Mutex::new(BTreeMap::new());
+
+/// Remembers a disk that can be read but refuses the records of its pool.
+pub(super) fn note_refusal(pool: &str, disk: &RecordDisk, e: Refusal) -> Refusal {
+    let m = &disk.member;
+    let Some(seq) = seq(m).filter(|_| disk.refuses_writes()) else {
+        return e;
+    };
+    tracing::warn!(pool, disk = %m.records_guid, %e, "a disk refuses the pool records");
+    let mut all = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+    all.insert(pool.to_owned(), (m.records_guid.clone(), seq));
+    invalid(format!(
+        "{} can be read, but nothing can be saved on it. Until the pool goes on without this disk, nothing in the pool can be changed. Open the pool on the Storage page.",
+        disk_name(m)
+    ))
+}
+
+pub(super) fn forget_refusal(pool: &str) {
+    let mut all = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+    all.remove(pool);
+}
+
+pub(super) fn refusal(pool: &str) -> Option<(String, String)> {
+    let all = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
     all.get(pool).cloned()
 }
 
@@ -146,18 +177,25 @@ pub(super) fn stopped_disks(layout: &Layout, stopped: &ssd_tier::StoppedSides) -
     sides.flatten().cloned().collect()
 }
 
-/// The only disk that lost writes, if a home takes no saves because of that and
+/// The only disk that lost writes, if something takes no saves because of that and
 /// every other copy of the homes on it is complete.
 fn find(j: &Journal, pool: &str) -> Result<Option<(Layout, Member)>> {
     let reported = damage::reported(j, pool)?;
     let stopped = ssd_tier::stopped_sides(pool, j)?;
-    if reported.is_empty() && stopped.is_empty() || !absence::incident(j, pool)?.is_empty() {
+    let refusal = refusal(pool);
+    if reported.is_empty() && stopped.is_empty() && refusal.is_none()
+        || !absence::incident(j, pool)?.is_empty()
+    {
         return Ok(None);
     }
     let Some(layout) = absence::known_layout(j, pool)? else {
         return Ok(None);
     };
     let mut found = stopped_disks(&layout, &stopped);
+    let refusal = refusal.filter(|(disk, connected)| {
+        member(&layout, disk).and_then(seq).as_ref() == Some(connected)
+    });
+    found.extend(refusal.map(|(disk, _)| disk));
     let dropped = found.clone();
     for a in live_mirrors(&layout) {
         let lost = recent::lost_writes(&a.fs_uuid).unwrap_or_default();
@@ -295,7 +333,15 @@ pub(super) fn leave(mount: &IntentMount, pool: &str, disk: &str, connected: &str
         // Only a write shows whether the others still take one.
         save_once(&activation::path(pool, &a.fs_uuid))?;
     }
-    reviewed(&open()?, pool, disk, connected)?;
+    let s = open()?;
+    let refused = refusal(pool).is_some_and(|(refused, _)| refused == disk);
+    if refused && super::media::records_take_write(&m).is_ok() {
+        // It was only a short fault. Something else can still be wrong with it.
+        forget_refusal(pool);
+        require(find(&j, pool)?.is_some(), CHANGED)?;
+    }
+    reviewed(&s, pool, disk, connected)?;
+    drop(s);
     ask(&j, pool, disk, connected)?;
     switch_off(pool, &layout, &m);
     drop(lease);
