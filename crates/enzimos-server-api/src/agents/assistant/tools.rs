@@ -1490,10 +1490,19 @@ async fn delete(state: &AppState, said: &Said) -> Result<Did> {
                     "smart-folder-delete",
                     json!({"pool": pool, "folder": now["id"], "confirm": folder.name}),
                 ),
-                None => (
-                    "dataset-change",
-                    json!({"action": "delete", "dataset": path, "confirm": path}),
-                ),
+                None => {
+                    let of = json!({"dataset": path});
+                    let kept = look::query::<Vec<Value>>(state, "snapshots", of).await;
+                    if kept.is_ok_and(|kept| !kept.is_empty()) {
+                        return Err(wrong(
+                            "This folder has snapshots. The person has to delete them on the Backups page first.",
+                        ));
+                    }
+                    (
+                        "dataset-change",
+                        json!({"action": "delete", "dataset": path, "confirm": path}),
+                    )
+                }
             };
             Ok(wish("folder-delete", path, operation, params, Vec::new()))
         }
