@@ -182,6 +182,9 @@ fn all_findings(j: &Journal, pool: &str) -> Result<BTreeMap<String, Findings>> {
 }
 
 fn save_findings(j: &Journal, pool: &str, all: &BTreeMap<String, Findings>) -> Result<()> {
+    if let Ok(mut recent) = RECENT_BLOCKS.lock() {
+        recent.remove(pool);
+    }
     j.replace(&findings_path(pool), all)?;
     expect_damage(j, pool)
 }
@@ -191,11 +194,36 @@ pub(in super::super) fn expect_damage(j: &Journal, pool: &str) -> Result<()> {
     super::super::writers::recent::expect(pool, all.values().filter_map(Findings::explains))
 }
 
-/// Whether a check of this set finds damage that is already accounted for. It
-/// counts errors, which would close the set if people saved meanwhile.
-pub(in super::super) fn has_known_damage(j: &Journal, pool: &str, set: &ParitySet) -> Result<bool> {
+// Keep a short list only until the next check or change of findings.
+// Losing it on restart just means checking with saving stopped.
+struct DamagedBlocks {
+    area: String,
+    blocks: BTreeSet<u64>,
+}
+
+static RECENT_BLOCKS: Mutex<BTreeMap<String, DamagedBlocks>> = Mutex::new(BTreeMap::new());
+
+/// A scrub of known damage raises error counts while people save. Use the
+/// ordinary online check only if no file or snapshot still uses those blocks.
+/// The findings stay in place until the full check succeeds.
+pub(in super::super) fn needs_closed_check(
+    j: &Journal,
+    pool: &str,
+    set: &ParitySet,
+) -> Result<bool> {
     let all = all_findings(j, pool)?;
-    Ok(all.get(&set.home_id).is_some_and(|f| f.tied.is_some()))
+    let Some(area) = all.get(&set.home_id).and_then(|f| f.tied.as_ref()) else {
+        return Ok(false);
+    };
+    let recent = RECENT_BLOCKS.lock().ok().and_then(|mut r| r.remove(pool));
+    let dir = mount_path(pool, &set.home_id);
+    Ok(!recent.is_some_and(|r| {
+        r.area == *area
+            && *area == set.fs_uuid
+            && r.blocks
+                .into_iter()
+                .all(|block| damaged::users(&dir, block).is_ok_and(|files| files.is_empty()))
+    }))
 }
 
 pub(in super::super) fn has_named_damage(j: &Journal, pool: &str, set: &ParitySet) -> Result<bool> {
@@ -213,10 +241,24 @@ pub(in super::super) fn name_damage(
     scrub: &str,
 ) -> Result<Option<String>> {
     let dir = mount_path(pool, &set.home_id);
-    let found = list_damage(&dir, layout, Some(scrub), 1)?;
+    let mut blocks = BTreeSet::new();
+    let found = list_damage(&dir, layout, Some(scrub), 1, Some(&mut blocks))?;
     let home = (&set.home_id[..], &set.fs_uuid[..]);
     let why = keep_damage(j, pool, home, found, gone(layout, set))?;
     if why.is_none() {
+        if !blocks.is_empty()
+            && blocks.len() <= 8
+            && let Ok(mut recent) = RECENT_BLOCKS.lock()
+            && recent.len() < 64
+        {
+            recent.insert(
+                pool.to_owned(),
+                DamagedBlocks {
+                    area: set.fs_uuid.clone(),
+                    blocks,
+                },
+            );
+        }
         super::super::activation::look_ahead(pool, &set.fs_uuid, 1);
     }
     Ok(why)
@@ -231,7 +273,7 @@ pub(in super::super) fn name_area_damage(
     scrub: &str,
 ) -> Result<Option<String>> {
     let dir = home_dir(pool, area, area);
-    let found = list_damage(&dir, layout, Some(scrub), copies(layout, area))?;
+    let found = list_damage(&dir, layout, Some(scrub), copies(layout, area), None)?;
     keep_damage(j, pool, (area, area), found, vec![])
 }
 
@@ -289,13 +331,15 @@ pub(super) fn nothing_new(
         return Ok(false);
     }
     let dir = mount_path(pool, &set.home_id);
-    Ok(list_damage(&dir, layout, scrub, 1)?.is_ok_and(|found| {
-        found.damaged.is_empty() && found.unlisted == 0
-            || known.is_some_and(|known| {
-                found.unlisted <= known.unlisted
-                    && found.damaged.iter().all(|f| known.damaged.contains(f))
-            })
-    }))
+    Ok(
+        list_damage(&dir, layout, scrub, 1, None)?.is_ok_and(|found| {
+            found.damaged.is_empty() && found.unlisted == 0
+                || known.is_some_and(|known| {
+                    found.unlisted <= known.unlisted
+                        && found.damaged.iter().all(|f| known.damaged.contains(f))
+                })
+        }),
+    )
 }
 
 fn list_damage(
@@ -303,9 +347,15 @@ fn list_damage(
     layout: &Layout,
     scrub: Option<&str>,
     copies: u64,
+    blocks: Option<&mut BTreeSet<u64>>,
 ) -> Result<std::result::Result<Findings, String>> {
     let bad = match damaged::find(dir, scrub, copies)? {
-        damaged::Damage::Files(files) => files,
+        damaged::Damage::Files(files, bad) => {
+            if let Some(blocks) = blocks {
+                *blocks = bad;
+            }
+            files
+        }
         damaged::Damage::Untied(why) => return Ok(Err(why)),
     };
     let mut found = Damage {
@@ -2721,7 +2771,7 @@ impl Repair<'_> {
             None
         } else {
             match damaged::find(&dir, Some(&status), 1) {
-                Ok(damaged::Damage::Files(files)) => Some(files),
+                Ok(damaged::Damage::Files(files, _)) => Some(files),
                 Ok(damaged::Damage::Untied(why)) => {
                     tracing::warn!(pool = self.pool, why, "damage not tied to files");
                     None

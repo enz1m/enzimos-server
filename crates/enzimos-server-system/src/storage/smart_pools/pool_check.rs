@@ -1495,8 +1495,8 @@ pub(super) fn begin_in_use(
     let set = checkable_set(&layout, home_id)?;
     s.check_parity_admitted(id, home_id)?;
     // Damaged files are looked up while nobody saves.
-    let ready = !super::parity::rebuild::has_known_damage(&s.journal, id, set)?
-        && super::linux::mounted(&super::parity::mount_path(id, home_id), &set.fs_uuid, 5)?
+    let ready = super::linux::mounted(&super::parity::mount_path(id, home_id), &set.fs_uuid, 5)?
+        && !super::parity::rebuild::needs_closed_check(&s.journal, id, set)?
         && super::parity::session::begin_in_use(&s.journal, id, set)?;
     Ok(ready.then_some(layout))
 }

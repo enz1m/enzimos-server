@@ -12,7 +12,7 @@ use std::process::{Command, ExitStatus, Stdio};
 pub(super) type File = (u64, u64);
 
 pub(super) enum Damage {
-    Files(BTreeSet<File>),
+    Files(BTreeSet<File>, BTreeSet<u64>),
     /// Why it can't be tied to files.
     Untied(String),
 }
@@ -59,10 +59,10 @@ pub(super) fn find(dir: &str, scrub: Option<&str>, copies: u64) -> Result<Damage
         return Ok(Damage::Untied("too much of it is damaged".into()));
     }
     let mut files = BTreeSet::new();
-    for block in bad {
+    for &block in &bad {
         files.extend(users(dir, block)?);
     }
-    Ok(Damage::Files(files))
+    Ok(Damage::Files(files, bad))
 }
 
 /// Whether these blocks are all that a scrub could not read. With copies, it
@@ -183,7 +183,7 @@ fn bad_blocks(list: &str) -> BTreeSet<u64> {
         .collect()
 }
 
-fn users(dir: &str, block: u64) -> Result<Vec<File>> {
+pub(super) fn users(dir: &str, block: u64) -> Result<Vec<File>> {
     let out = Command::new("btrfs")
         .args(["inspect-internal", "logical-resolve", "-P", "-s", "1048576"])
         .args([&block.to_string(), dir])
