@@ -9766,7 +9766,7 @@ impl Query for Status {
                     }
                     value["givenUp"] = json!(given_up_folders(&layout));
                     value["audit"] = json!(s.recent_scan(&id, &layout, crate::storage::now()));
-                    lost_layout = Some(layout);
+                    lost_layout = Some((super::returned::copied(&s.journal, &id, &layout), layout));
                 }
                 Ok(value)
             })();
@@ -9809,9 +9809,11 @@ impl Query for Status {
                 tracing::warn!(pool = id, %e, "stopped disks not named");
             }
             drop(s);
-            if let Some(layout) = lost_layout {
-                item["lostFolders"] =
-                    json!(super::discard::removable(&id, &layout).unwrap_or_default());
+            if let Some((copied, layout)) = lost_layout {
+                item["lostFolders"] = json!(
+                    super::discard::removable(&id, &layout, &copied, &mut item["inventory"])
+                        .unwrap_or_default()
+                );
             }
             let mut recovery = item["recovery"].take();
             tell_given_up(&item, &mut recovery);

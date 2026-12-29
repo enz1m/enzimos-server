@@ -365,7 +365,159 @@ fn available(folder: &OwnedFd, area: &str) -> Result<u64> {
     Ok(free)
 }
 
+pub(super) fn survivor<'a>(l: &'a Layout, a: &super::Area) -> Option<&'a Member> {
+    let area = &a.fs_uuid;
+    let mut live = l
+        .members
+        .iter()
+        .filter(|m| a.legs.contains(&m.records_guid));
+    let m = live.next()?;
+    (live.next().is_none()
+        && a.preset == enzimos_server_protocol::SmartPreset::Safe
+        && l.home_given_up(area)
+        && !l.home_held(area)
+        && !l.local.outdated.contains(area)
+        && l.caches(area).next().is_none()
+        && super::discard::back(l, a).is_ok_and(|back| back.is_empty()))
+    .then_some(m)
+}
+
+pub(super) fn survivor_offer(pool: &str, m: &Member, f: &super::Folder) -> Value {
+    let copy = RUNNING.lock().ok().and_then(|jobs| {
+        jobs.get(pool)
+            .filter(|r| r.folder == f.id)
+            .map(|r| r.id.clone())
+    });
+    json!({"disk":named(m),"connected":true,"copy":copy})
+}
+
+fn receipt(pool: &str, f: &super::Folder) -> String {
+    format!("pools/{pool}/copied-{}", f.id)
+}
+
+pub(super) fn copied(j: &Journal, pool: &str, l: &Layout) -> BTreeSet<String> {
+    l.folders
+        .iter()
+        .filter(|f| {
+            let Some(m) = l
+                .areas
+                .iter()
+                .find(|a| a.fs_uuid == f.area)
+                .and_then(|a| survivor(l, a))
+            else {
+                return false;
+            };
+            let path = receipt(pool, f);
+            j.exists(&path).unwrap_or(false)
+                && j.single::<(String, String, String)>(&path)
+                    .is_ok_and(|(area, uuid, disk)| {
+                        area == f.area && uuid == f.subvolume_uuid && disk == m.records_guid
+                    })
+        })
+        .map(|f| f.id.clone())
+        .collect()
+}
+
+fn release_survivor(pool: &str) -> Result<()> {
+    let name = format!("ez-survivor-{pool}");
+    if !Path::new(&format!("/dev/mapper/{name}"))
+        .try_exists()
+        .map_err(unavailable)?
+    {
+        return Ok(());
+    }
+    require(
+        command(
+            "dmsetup",
+            &["info", "-c", "--noheadings", "-o", "uuid", &name],
+        )?
+        .trim()
+            == name,
+        "unexpected recovery mapping",
+    )?;
+    super::guard::verified_dm_remove_deferred(&name, "ez-survivor-", Some("linear"))
+}
+
+// Only the open directory leaves the private mount namespace. Closing it also
+// releases the deferred mapping, even if the service stops during the copy.
+fn open_survivor(pool: &str, f: &super::Folder, origin: &str) -> Result<OwnedFd> {
+    let name = format!("ez-survivor-{pool}");
+    let path = format!("/dev/mapper/{name}");
+    let dir = format!("/run/enzimos-server/returned/{name}");
+    super::activation::private_dir(&dir)?;
+    let sectors = command("blockdev", &["--getsz", origin])?
+        .trim()
+        .parse::<u64>()
+        .map_err(invalid)?;
+    command(
+        "dmsetup",
+        &[
+            "create",
+            &name,
+            "--uuid",
+            &name,
+            "--readonly",
+            "--table",
+            &format!("0 {sectors} linear {origin} 0"),
+        ],
+    )?;
+    let result = std::thread::scope(|scope| {
+        scope
+            .spawn(|| survivor_root(f, origin, &path, &dir))
+            .join()
+            .map_err(|_| invalid("recovery mount stopped"))
+    });
+    release_survivor(pool)?;
+    result?
+}
+
+fn survivor_root(f: &super::Folder, origin: &str, path: &str, dir: &str) -> Result<OwnedFd> {
+    nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNS).map_err(unavailable)?;
+    command("mount", &["--make-rprivate", "/"])?;
+    super::guard::verify_backing(path, origin)?;
+    require(
+        command("blockdev", &["--getro", path])?.trim() == "1",
+        "recovery mapping is writable",
+    )?;
+    command("btrfs", &["device", "scan", "--forget", origin])?;
+    command(
+        "mount",
+        &[
+            "-t",
+            "btrfs",
+            "-o",
+            "ro,degraded,rescue=nologreplay,skip_balance,nodev,nosuid,noexec,subvolid=5",
+            path,
+            dir,
+        ],
+    )?;
+    let devices =
+        std::fs::read_dir(format!("/sys/fs/btrfs/{}/devices", f.area)).map_err(unavailable)?;
+    let found = devices
+        .map(|d| d.and_then(|e| e.path().canonicalize()))
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(unavailable)?;
+    let mapped = std::fs::canonicalize(path).map_err(unavailable)?;
+    let device = mapped
+        .file_name()
+        .ok_or_else(|| invalid("missing mapping"))?;
+    let expected = Path::new("/sys/class/block")
+        .join(device)
+        .canonicalize()
+        .map_err(unavailable)?;
+    let root = format!("{dir}/f{}", f.id);
+    require(
+        super::linux::mounted(dir, &f.area, 5)?
+            && super::activation::option(dir, "ro")?
+            && found == [expected]
+            && super::folders::check(&root, f)?,
+        "The surviving disk no longer matches this folder.",
+    )?;
+    open_root(&root)
+}
+
 struct Recovery {
+    origin: Option<String>,
     folder: super::Folder,
     area: super::Area,
     member: Member,
@@ -385,8 +537,29 @@ fn prepare(s: &Store, pool: &str, l: &Layout, params: &Value) -> Result<Recovery
         .iter()
         .find(|f| params["folder"] == f.id)
         .ok_or_else(|| invalid("This folder has been removed."))?;
-    let (a, m) = source(l, f).ok_or_else(|| invalid("The folder is no longer on this disk."))?;
-    check_source(s, pool, f, a, m)?;
+    let (a, m, origin) = if let Some((a, m)) = source(l, f) {
+        check_source(s, pool, f, a, m)?;
+        (a, m, None)
+    } else {
+        let a = l
+            .areas
+            .iter()
+            .find(|a| a.fs_uuid == f.area)
+            .ok_or_else(|| invalid("unknown folder"))?;
+        let m = survivor(l, a).ok_or_else(|| invalid("The folder is no longer on this disk."))?;
+        require(
+            f.retained_until.is_none()
+                && !s.has_active_job(pool)?
+                && !super::linux::in_use(&f.area)?,
+            super::BUSY,
+        )?;
+        let verified = super::activation::probe(pool, l, a)?;
+        require(
+            verified.status.readable && verified.paths.len() == 1,
+            "Parts of this folder are missing.",
+        )?;
+        (a, m, Some(verified.source))
+    };
     let to = target_pool(params, pool);
     let other;
     let layout = if to == pool {
@@ -418,6 +591,7 @@ fn prepare(s: &Store, pool: &str, l: &Layout, params: &Value) -> Result<Recovery
         .ok_or_else(|| invalid("The account no longer exists."))?;
 
     Ok(Recovery {
+        origin,
         folder: f.clone(),
         area: a.clone(),
         member: m.clone(),
@@ -485,6 +659,7 @@ fn source_path(pool: &str) -> String {
 }
 
 pub(super) fn release_folder(j: &Journal, pool: &str) -> Result<()> {
+    release_survivor(pool)?;
     let path = source_path(pool);
     if !j.exists(&path)? {
         return Ok(());
@@ -506,6 +681,7 @@ pub(super) fn copy_folder(mount: &super::IntentMount, pool: &str, params: &Value
     release_folder(&s.journal, pool)?;
     finish_partial(&s, to)?;
     let Recovery {
+        origin,
         folder: f,
         area: a,
         member: m,
@@ -531,16 +707,25 @@ pub(super) fn copy_folder(mount: &super::IntentMount, pool: &str, params: &Value
         },
     );
     let _running = Copying(pool);
-    s.journal.replace(&source_path(pool), &(&m, &a.fs_uuid))?;
-    drop(s);
-    let opened = Opened::folder(&journal, pool, &m, &a.fs_uuid);
-    opened.mount_folder(&journal, &a, &m)?;
-    let path = format!("{}/f{}", opened.dir, f.id);
-    require(
-        super::folders::check(&path, &f)?,
-        "This folder is no longer on the disk.",
-    )?;
-    let from = open_root(&path)?;
+    let opened;
+    let unreplayed = origin
+        .as_ref()
+        .is_some_and(|path| super::activation::unreplayed(std::slice::from_ref(path)));
+    let from = if let Some(origin) = &origin {
+        drop(s);
+        open_survivor(pool, &f, origin)?
+    } else {
+        s.journal.replace(&source_path(pool), &(&m, &a.fs_uuid))?;
+        drop(s);
+        opened = Opened::folder(&journal, pool, &m, &a.fs_uuid);
+        opened.mount_folder(&journal, &a, &m)?;
+        let path = format!("{}/f{}", opened.dir, f.id);
+        require(
+            super::folders::check(&path, &f)?,
+            "This folder is no longer on the disk.",
+        )?;
+        open_root(&path)?
+    };
     let target = format!("Recovered {} {}", f.name, &super::nonce()?[..8]);
     let partial = format!("Partial - {target}");
     let name = CString::new(partial.clone()).map_err(invalid)?;
@@ -609,8 +794,14 @@ pub(super) fn copy_folder(mount: &super::IntentMount, pool: &str, params: &Value
     )
     .map_err(failed)?;
     rustix::fs::fsync(&folder).map_err(failed)?;
+    if origin.is_some() {
+        journal.replace(
+            &receipt(pool, &f),
+            &(&f.area, &f.subvolume_uuid, &m.records_guid),
+        )?;
+    }
     Ok(
-        json!({"pool":pool,"folder":format!("{}/{target}",dest),"files":run.files,"bytes":run.bytes}),
+        json!({"pool":pool,"folder":format!("{}/{target}",dest),"survivor":origin.is_some(),"unreplayed":unreplayed,"files":run.files,"bytes":run.bytes}),
     )
 }
 

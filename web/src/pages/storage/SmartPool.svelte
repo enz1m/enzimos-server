@@ -159,7 +159,7 @@
   }
   const cacheDisks = $derived(new Set(i?.cacheAttachments?.flatMap((a) => a.cacheMembers)));
   const returnedFolders = $derived(new Set(i?.bindings
-    .filter((a) => folders.some((f) => f.area === a.fs_uuid && f.recovery?.connected))
+    .filter((a) => folders.some((f) => f.area === a.fs_uuid && !f.survivor && f.recovery?.connected))
     .flatMap((a) => a.legs)));
   const missing = $derived(i?.retired.filter((m) => holdsFiles(i, m.records_guid)) ?? []);
   const lostSaves = (m: { records_guid: string }) => [pool.leaveDisk?.member, pool.leaving?.member].includes(m.records_guid);
@@ -1139,7 +1139,8 @@
         (status) => (poolNotice = status),
         24 * 3_600_000,
       );
-      poolNotice = t("smart-return-done", { target: String(result?.folder) });
+      poolNotice = t(result?.survivor ? "smart-survivor-done" : "smart-return-done", { target: String(result?.folder) });
+      if (result?.unreplayed) poolNotice += " " + t("smart-survivor-log");
     } catch (e) {
       trouble(e);
     } finally {
@@ -1214,7 +1215,8 @@
   }
   let lostCache = $state("");
   let discardingCache = $state(false);
-  let removing = $state({ area: "", folders: "", disks: "" });
+  let removing = $state({ copied: false, area: "", folders: "", disks: "" });
+  const removedWithFolder = $derived(retained.filter((f) => f.area === removing.area).map((f) => `“${f.name}”`).join(", "));
   let removingLost = $state(false);
   const lostFolders = $derived(pool.lostFolders ?? []);
   function discardCache(ca: { homeId: string }) {
@@ -2403,7 +2405,7 @@
   title={t("smart-lost-remove-title", { folders: removing.folders })}
   confirm={t("smart-lost-remove")}
   destructive
-  warning={t("smart-lost-remove-warning", { folders: removing.folders, disks: removing.disks })}
+  warning={t(removing.copied ? "smart-lost-copied" : "smart-lost-not-copied", { folders: removing.folders }) + " " + t("smart-lost-remove-warning", { folders: removing.folders, disks: removing.disks }) + (removedWithFolder ? " " + t("smart-lost-retained", { folders: removedWithFolder }) : "")}
   done={t("smart-lost-remove-done")}
   request={() => ({
     operation: "smart-fast-discard",
@@ -2688,6 +2690,8 @@
       {#if !folder.editors?.length && folder.editingHold}
         <p>{holdMessage(folder, i, t, pool)}</p>
       {/if}
+      {#if folder.survivor && !folder.editingHold}<p>{holdMessage(folder, i, t, pool)}</p>{/if}
+      {#if folder.unreplayed}<p>{t("smart-survivor-log")}</p>{/if}
       {#if folder.recovery?.key === "locked"}
         <Button variant="primary" size="md" disabled={!enabled} onclick={() => { open = false; unlockOpen = true; }}>{t("pool-unlock")}</Button>
       {:else if folder.recovery?.connected && !folder.recovery.key}

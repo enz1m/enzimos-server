@@ -100,6 +100,7 @@ export const returnedButton = (pool: Pool) =>
           : null;
 
 export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: Text, pool?: Pool): string | null => {
+  if (folder.survivor) return t("smart-survivor-" + folder.survivor, { folder: folder.name });
   if (folder.recovery) {
     if (folder.recovery.key) return t(folder.recovery.key === "old" ? "smart-return-old-key" : "smart-return-locked");
     if (!folder.recovery.connected && folder.recovery.encrypted) return t("smart-return-check", { disk: folder.recovery.disk });
@@ -155,6 +156,8 @@ export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: 
 };
 export type Folder = {
   retired?: boolean;
+  unreplayed?: boolean;
+  survivor?: "available" | "incomplete" | "copied";
   recovery?: { disk: string; connected: boolean; encrypted?: boolean; key?: "old" | "locked"; copy?: string | null } | null;
   changingAccess?: boolean;
   name: string;
@@ -521,7 +524,7 @@ export type Pool = {
     effect: string;
   };
   /** Parity folders no repair brings back. `back` names their disks that are connected again. */
-  lostFolders?: { area: string; folders: string; disks: string; back: string }[];
+  lostFolders?: { copied: boolean; area: string; folders: string; disks: string; back: string }[];
   audit?: { folders: Record<string, { uncheckedFiles: number; owners: Record<string, number> }> };
   schedule?: { interrupted?: boolean; days: number; lastCompleted?: number; failedAt?: number; next?: number };
 };

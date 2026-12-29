@@ -82,11 +82,12 @@ fn missing_chunk(pool: &str, l: &Layout, a: &Area, directory: bool) -> Result<bo
         supers.push(text);
     }
     let Some(first) = supers.first() else {
-        return Ok(gone.len() == a.devices.len());
+        require(gone.len() == a.devices.len(), "unverified missing disk")?;
+        return Ok(true);
     };
     let generation = field(first, "generation");
     if generation.is_none() || supers.iter().any(|s| field(s, "generation") != generation) {
-        return Ok(false);
+        return Err(invalid("inconsistent filesystem generations"));
     }
     let dump = |tree| {
         let mut args = vec!["inspect-internal", "dump-tree", "--noscan", "-t", tree];
@@ -96,9 +97,18 @@ fn missing_chunk(pool: &str, l: &Layout, a: &Area, directory: bool) -> Result<bo
     if directory {
         directory_gone(first, dump, &gone)
     } else {
-        Ok(super::health::parse(&dump("chunk")?)?
+        let devices = a
+            .devices
             .iter()
-            .any(|chunk| chunk.stripes.iter().all(|(id, _)| gone.contains(id))))
+            .map(|(id, d)| (d.devid, id.clone()))
+            .collect();
+        let present = l.members.iter().map(|m| m.records_guid.clone()).collect();
+        let status = super::health::assess(a, &dump("chunk")?, &devices, &present, false);
+        require(
+            matches!(status.salvage, enzimos_server_protocol::Salvage::Known),
+            "incomplete chunk inventory",
+        )?;
+        Ok(!status.readable)
     }
 }
 /// Whether no trace of the disk is left. One that is silent or gives errors can
@@ -123,21 +133,21 @@ fn given_up_and_back(l: &Layout, had: impl Fn(&str) -> bool) -> Result<Vec<&Memb
 pub(super) const REMOVE_FOLDER: &str = "Remove lost folder";
 // An offline mirror cannot gain chunks between page visits. Review and execution
 // still read the current disks before giving up any files.
-fn missing_for_page(pool: &str, l: &Layout, a: &Area) -> bool {
+fn missing_for_page(pool: &str, l: &Layout, a: &Area) -> Option<(bool, bool)> {
     use std::sync::{Mutex, mpsc};
-    type Answer = (Vec<String>, bool);
+    type Answer = (Vec<String>, Option<(bool, bool)>, std::time::Instant);
     static CHECKED: Mutex<std::collections::BTreeMap<String, Answer>> =
         Mutex::new(std::collections::BTreeMap::new());
     let key = format!("{pool}/{}", a.fs_uuid);
     let Ok(guard) = super::linux::try_reserve_probe(&key) else {
-        return false;
+        return None;
     };
     if !back(l, a).is_ok_and(|disks| disks.is_empty())
         || l.members.iter().any(|m| {
             a.legs.contains(&m.records_guid) && !Path::new(&lv_path(pool, m, &a.fs_uuid)).exists()
         })
     {
-        return false;
+        return None;
     }
     let legs: Vec<_> = a
         .legs
@@ -145,8 +155,9 @@ fn missing_for_page(pool: &str, l: &Layout, a: &Area) -> bool {
         .filter(|id| l.members.iter().any(|m| m.records_guid == **id))
         .cloned()
         .collect();
-    if let Some((then, lost)) = CHECKED.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
+    if let Some((then, lost, checked)) = CHECKED.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
         && *then == legs
+        && (lost.is_some() || checked.elapsed().as_secs() < 60)
     {
         return *lost;
     }
@@ -154,19 +165,28 @@ fn missing_for_page(pool: &str, l: &Layout, a: &Area) -> bool {
     let (pool, layout, area) = (pool.to_owned(), l.clone(), a.clone());
     let _ = std::thread::Builder::new().spawn(move || {
         let _guard = guard;
-        let lost = missing_chunk(&pool, &layout, &area, false).unwrap_or(false);
+        let lost = missing_chunk(&pool, &layout, &area, false)
+            .ok()
+            .map(|missing| {
+                let logged = !missing
+                    && super::returned::survivor(&layout, &area).is_some_and(|m| {
+                        super::activation::unreplayed(&[lv_path(&pool, m, &area.fs_uuid)])
+                    });
+                (missing, logged)
+            });
         CHECKED
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(key, (legs, lost));
+            .insert(key, (legs, lost, std::time::Instant::now()));
         let _ = send.send(lost);
     });
     answer
         .recv_timeout(std::time::Duration::from_secs(2))
-        .unwrap_or(false)
+        .ok()
+        .flatten()
 }
 
-fn removable_home(pool: &str, l: &Layout, area: &str, page: bool) -> bool {
+fn removable_home(pool: &str, l: &Layout, area: &str, page: bool, copied: bool) -> bool {
     l.home_given_up(area)
         && !l.filling(area)
         && !l.home_uses(area, |id| l.local.missing.contains(id))
@@ -178,17 +198,62 @@ fn removable_home(pool: &str, l: &Layout, area: &str, page: bool) -> bool {
                     .legs
                     .iter()
                     .all(|id| l.retired.iter().any(|m| m.records_guid == *id))
+                    || copied
                     || if page {
-                        missing_for_page(pool, l, a)
+                        matches!(missing_for_page(pool, l, a), Some((true, _)))
                     } else {
                         missing_chunk(pool, l, a, false).unwrap_or(false)
                     })
         })
 }
 
-pub(super) fn removable(pool: &str, l: &Layout) -> Result<Vec<Value>> {
+fn copied_all(l: &Layout, area: &str, copied: &BTreeSet<String>) -> bool {
+    let mut folders = l
+        .folders
+        .iter()
+        .filter(|f| f.area == area && f.retained_until.is_none())
+        .peekable();
+    folders.peek().is_some() && folders.all(|f| copied.contains(&f.id))
+}
+
+pub(super) fn removable(
+    pool: &str,
+    l: &Layout,
+    copied: &BTreeSet<String>,
+    inventory: &mut Value,
+) -> Result<Vec<Value>> {
+    for a in &l.areas {
+        let Some(m) = super::returned::survivor(l, a) else {
+            continue;
+        };
+        let Some((missing, logged)) = missing_for_page(pool, l, a) else {
+            continue;
+        };
+        for f in l
+            .folders
+            .iter()
+            .filter(|f| f.area == a.fs_uuid && f.retained_until.is_none())
+        {
+            if let Some(row) = inventory["folders"]
+                .as_array_mut()
+                .and_then(|rows| rows.iter_mut().find(|row| row["id"] == f.id))
+            {
+                row["unreplayed"] = json!(logged);
+                row["survivor"] = json!(if missing {
+                    "incomplete"
+                } else if copied.contains(&f.id) {
+                    "copied"
+                } else {
+                    "available"
+                });
+                if !missing {
+                    row["recovery"] = super::returned::survivor_offer(pool, m, f);
+                }
+            }
+        }
+    }
     l.homes()
-        .filter(|area| removable_home(pool, l, area, true))
+        .filter(|area| removable_home(pool, l, area, true, copied_all(l, area, copied)))
         .map(|area| {
             let had = |id: &str| l.home_uses(area, |m| m == id);
             let gone = l
@@ -200,6 +265,7 @@ pub(super) fn removable(pool: &str, l: &Layout) -> Result<Vec<Value>> {
             let back = back.iter().map(|m| m.records_guid.as_str());
             Ok(json!({
                 "area": area,
+                "copied": copied_all(l, area, copied),
                 "folders": l.folder_names(area),
                 "disks": l.disk_names(gone),
                 "back": l.disk_names(back),
@@ -215,7 +281,13 @@ pub(super) fn plan_removal(
     area: &str,
 ) -> Result<Vec<ReclaimEntry>> {
     require(
-        removable_home(pool, l, area, false),
+        removable_home(
+            pool,
+            l,
+            area,
+            false,
+            copied_all(l, area, &super::returned::copied(&store.journal, pool, l)),
+        ),
         "This folder isn't lost, so it can't be removed this way.",
     )?;
     require(
@@ -648,6 +720,33 @@ mod tests {
     use crate::storage::smart_pools::invalid;
 
     #[test]
+    fn a_shared_home_needs_a_finished_copy_of_each_folder() {
+        let (_dir, _, _, mut l, _, _) = super::super::tests::setup();
+        let area = l.areas[0].fs_uuid.clone();
+        let mut copied = std::collections::BTreeSet::new();
+        for (index, name) in ["photos", "music"].into_iter().enumerate() {
+            l.folders.push(super::super::Folder {
+                id: name.into(),
+                name: name.into(),
+                area: area.clone(),
+                subvolume_id: 257 + index as u64,
+                subvolume_uuid: super::super::nonce().unwrap(),
+                grants: vec![],
+                snapshots: vec![],
+                previous_versions: None,
+                retained_from: None,
+                retained_until: None,
+            });
+            assert!(!super::copied_all(&l, &area, &copied));
+            l.folders[index].retained_until = Some(1);
+            assert_eq!(super::copied_all(&l, &area, &copied), index > 0);
+            l.folders[index].retained_until = None;
+            copied.insert(name.into());
+            assert!(super::copied_all(&l, &area, &copied));
+        }
+    }
+
+    #[test]
     fn a_protected_home_needs_permanent_loss_and_another_home_to_keep() {
         let (_dir, _, _, mut l, _, _) = super::super::tests::setup();
         let area = l.areas[0].fs_uuid.clone();
@@ -656,12 +755,12 @@ mod tests {
         l.areas.push(other);
         l.retired.push(l.members.pop().unwrap());
         l.local.missing.insert(l.members[0].records_guid.clone());
-        assert!(!super::removable_home("pool", &l, &area, false));
+        assert!(!super::removable_home("pool", &l, &area, false, false));
         l.local.missing.clear();
         l.retired.push(l.members.pop().unwrap());
-        assert!(super::removable_home("pool", &l, &area, false));
+        assert!(super::removable_home("pool", &l, &area, false, false));
         l.areas.pop();
-        assert!(!super::removable_home("pool", &l, &area, false));
+        assert!(!super::removable_home("pool", &l, &area, false, false));
     }
 
     #[test]
