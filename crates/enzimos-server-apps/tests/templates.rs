@@ -207,3 +207,34 @@ fn coral_shm_and_macvlan_policy_are_enforced() {
     let bad_shm = with_coral.replace("shm_mb = 256", "shm_mb = 4096");
     assert!(!policy::check(&parse(&bad_shm).unwrap()).is_empty());
 }
+
+#[test]
+fn only_new_texts_are_not_an_update() {
+    let text = include_str!("apps/uptime-kuma.toml");
+    let old = parse(text).unwrap();
+    let changed = |from: &str, to: &str| {
+        assert!(text.contains(from), "{from}");
+        parse(&text.replacen(from, to, 1)).unwrap()
+    };
+    for (from, to) in [
+        ("name = \"Uptime Kuma\"", "name = \"Kuma\""),
+        ("Watches websites", "Looks at websites"),
+        ("https://uptime.kuma.pet", "https://example.org"),
+        ("[\"monitoring\", \"network\"]", "[\"monitoring\"]"),
+    ] {
+        assert!(changed(from, to).differs_only_in_texts(&old), "{from}");
+    }
+    for (from, to) in [
+        ("version = \"2\"", "version = \"3\""),
+        ("port = 3001", "port = 3002"),
+        ("access = \"rw\"", "access = \"ro\""),
+        ("TZ = \"{{time_zone}}\"", "TZ = \"{{secret:admin}}\""),
+        ("@sha256:d4", "@sha256:d5"),
+        (
+            "[storage.data]",
+            "[integrations]\nai = true\n\n[storage.data]",
+        ),
+    ] {
+        assert!(!changed(from, to).differs_only_in_texts(&old), "{from}");
+    }
+}

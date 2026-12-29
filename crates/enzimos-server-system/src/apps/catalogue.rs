@@ -447,6 +447,11 @@ impl Client {
         Ok((app, body))
     }
 
+    /// The same for a template that is already here.
+    pub fn held_app(&self, entry: &Entry) -> Option<App> {
+        catalogue::verify(entry, &self.local(&entry.template, "toml")?).ok()
+    }
+
     pub async fn icon(&self, entry: &Entry) -> Result<Vec<u8>, Refusal> {
         let icon = entry
             .icon

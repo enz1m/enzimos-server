@@ -42,6 +42,22 @@ pub struct App {
     pub services: BTreeMap<String, Service>,
 }
 
+impl App {
+    /// Whether the two differ at most in texts about the app. A field that
+    /// isn't listed here counts as a difference.
+    pub fn differs_only_in_texts(&self, other: &Self) -> bool {
+        Self {
+            name: other.name.clone(),
+            summary: other.summary.clone(),
+            description: other.description.clone(),
+            categories: other.categories.clone(),
+            license: other.license.clone(),
+            homepage: other.homepage.clone(),
+            ..self.clone()
+        } == *other
+    }
+}
+
 fn first_format() -> u32 {
     1
 }

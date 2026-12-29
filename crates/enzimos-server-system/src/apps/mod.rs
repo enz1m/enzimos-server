@@ -318,6 +318,23 @@ impl Apps {
         Some((installed, app))
     }
 
+    /// The entry that updates an installed app, and otherwise the app with the
+    /// catalogue's texts. New texts alone aren't an update.
+    fn offered<'e>(
+        &self,
+        installed: &Installed,
+        app: App,
+        entry: Option<&'e Entry>,
+    ) -> (Option<&'e Entry>, App) {
+        let Some(entry) = entry.filter(|e| installed.updated_by(e)) else {
+            return (None, app);
+        };
+        match self.client().held_app(entry) {
+            Some(new) if new.differs_only_in_texts(&app) => (None, new),
+            _ => (Some(entry), app),
+        }
+    }
+
     fn require_data(&self, app: &Installed) -> Result<(), Refusal> {
         let destroyed =
             crate::storage::smart_pools::workloads::destroyed_homes([app.pool.as_str()]);
@@ -1162,12 +1179,14 @@ impl Query for AppsQuery {
                         .unwrap_or_else(|| runtime::status(&installed.id, &file, &services))
                         .name()
                 };
-                let newer = entries
-                    .iter()
-                    .find(|e| e.id == installed.id && installed.updated_by(e));
+                let (newer, app) = apps.offered(
+                    &installed,
+                    app,
+                    entries.iter().find(|e| e.id == installed.id),
+                );
                 InstalledApp {
                     id: installed.id.clone(),
-                    name: installed.name.clone(),
+                    name: app.name.clone(),
                     version: installed.version.clone(),
                     status: status_name.into(),
                     has_first_password: (status_name != "installing"
@@ -1294,7 +1313,7 @@ impl Query for DetailsQuery {
         // An installed app's settings are those of its own template, whatever
         // the catalogue says now.
         let app = match self.0.read(id) {
-            Some((_, app)) => app,
+            Some((installed, app)) => self.0.offered(&installed, app, entry.as_ref().ok()).1,
             None => block(self.0.client().app(entry.as_ref().map_err(Clone::clone)?))?.0,
         };
         let primary_image = app
@@ -2903,7 +2922,11 @@ impl Provider for AppUpdate {
             ));
         }
         let entry = apps.entry(id)?;
-        if !installed.updated_by(&entry) {
+        if apps
+            .offered(&installed, old.clone(), Some(&entry))
+            .0
+            .is_none()
+        {
             return Err(Refusal(
                 "up-to-date",
                 format!("{} {} is the newest", installed.name, installed.version),
