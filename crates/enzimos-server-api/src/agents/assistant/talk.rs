@@ -318,10 +318,13 @@ async fn carry_out(state: &AppState, who: &Caller, turn: &Turn, call: Called) ->
         .collect();
     let names = before.iter().find(|item| item.kind == "names");
     let names = names.map_or("", |item| item.data["text"].as_str().unwrap_or_default());
+    let logged = |items: &[Item]| items.iter().any(|item| item.data["tool"] == tools::LOGS);
     let stopped = if again {
         Some(AGAIN)
     } else if tools::RISKY.contains(&call.name.as_str())
-        && now.iter().any(|item| item.data["tool"] == tools::LOGS)
+        && (logged(now)
+            || logged(&before)
+                && tools::unnamed(&call.name, &kept["arguments"], &said.join("\n"), names))
     {
         Some(STRANGERS)
     } else if said.len() == 1 && tools::unnamed(&call.name, &kept["arguments"], said[0], names) {

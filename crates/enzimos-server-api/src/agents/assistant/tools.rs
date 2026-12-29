@@ -223,7 +223,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "delete",
-        description: "Deletes an app, virtual machine, folder, share or pool, or wipes a disk.",
+        description: "Deletes an app, virtual machine, folder or pool, stops sharing a folder, or wipes a disk.",
         looks: false,
         asks: || {
             vec![
@@ -524,7 +524,14 @@ pub(super) async fn run(
         "get_activity" => look::activity(state).await,
         LOGS => {
             let (app, _) = installed(state, said.given("app")).await?;
-            look::app_logs(state, &app, said.text("with")).await
+            let with = said.text("with");
+            let mut found = look::app_logs(state, &app, with).await?;
+            if with.is_some() && found["lines"].as_array().is_some_and(Vec::is_empty) {
+                // Many logs write ERR or FATAL, so no match doesn't mean that nothing is wrong.
+                found = look::app_logs(state, &app, None).await?;
+                found["with"] = json!("No line has this text. These are the newest lines.");
+            }
+            Ok(found)
         }
         "find_app" => find_app(state, said.given("text")).await,
         "control_app" => return control_app(state, &said).await,
