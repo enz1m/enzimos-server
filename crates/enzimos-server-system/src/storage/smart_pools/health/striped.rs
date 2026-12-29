@@ -16,7 +16,7 @@ pub(super) fn coverage(
     present: &BTreeSet<u64>,
 ) -> Result<Coverage> {
     require(
-        (3..=4).contains(&sizes.len()) && present.iter().all(|d| sizes.contains_key(d)),
+        (3..=32).contains(&sizes.len()) && present.iter().all(|d| sizes.contains_key(d)),
         "invalid members",
     )?;
     let mut runs = BTreeMap::<u64, Vec<(u64, u64)>>::new();
@@ -133,6 +133,43 @@ mod tests {
             }
         }
         tree
+    }
+
+    #[test]
+    fn wide_chunks_cover_each_pair_even_when_one_member_sits_out() {
+        for n in 3..=32u64 {
+            let width = n - n % 2;
+            let sizes = (1..=n).map(|id| (id, 128 << 20)).collect();
+            let mut tree = fixture([1, 2, 3, 4]);
+            tree = tree[tree
+                .find("key (FIRST_CHUNK_TREE CHUNK_ITEM 2097152)")
+                .unwrap()..]
+                .to_string();
+            for offset in [4u64 << 20, 32 << 20] {
+                let length = width / 2 * (1 << 20);
+                tree += &format!(
+                    "key (FIRST_CHUNK_TREE CHUNK_ITEM {offset})\nlength {length} owner 2 stripe_len 65536 type DATA|RAID10\nnum_stripes {width} sub_stripes 2\n"
+                );
+                for j in 0..width {
+                    let id = (j + u64::from(offset > 4 << 20)) % n + 1;
+                    tree += &format!("stripe {j} devid {id} offset {offset}\n");
+                }
+            }
+            for lost in 1..=n {
+                let live = (1..=n).filter(|&id| id != lost).collect();
+                let c = coverage(&tree, &sizes, &live).unwrap();
+                assert_eq!(c.copies, 1);
+                assert_eq!(c.data_bytes, width << 20);
+                assert_eq!(c.physical.values().sum::<u64>(), (2 * width + 6) << 20);
+            }
+            let live = (3..=n).collect();
+            assert!(
+                coverage(&tree, &sizes, &live)
+                    .unwrap()
+                    .missing
+                    .contains(&[1, 2])
+            );
+        }
     }
 
     #[test]

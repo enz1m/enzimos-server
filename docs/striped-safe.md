@@ -1,6 +1,6 @@
 # Managing striped Safe folders
 
-Four equal logical members initially, Btrfs RAID10 data, RAID1C3 metadata and system chunks.
+Three to 32 equal logical members, Btrfs RAID10 data, RAID1C3 metadata and system chunks.
 Keep the existing Safe preset. Do not silently reinterpret its old RAID1
 areas. The management reader requires an explicit marker. Creation stays disabled.
 

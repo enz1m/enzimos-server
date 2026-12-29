@@ -30,8 +30,8 @@ impl Geometry {
     fn profiles(self, n: usize) -> Result<(&'static str, &'static str)> {
         if self.striped {
             require(
-                (3..=4).contains(&n) && self.preset == SmartPreset::Safe,
-                "striped Safe requires three or four disks",
+                (3..=32).contains(&n) && self.preset == SmartPreset::Safe,
+                "striped Safe requires 3 to 32 disks",
             )?;
             Ok(("raid10", "raid1c3"))
         } else {

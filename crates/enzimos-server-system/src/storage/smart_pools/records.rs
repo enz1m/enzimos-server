@@ -160,7 +160,7 @@ impl Area {
         require(
             marker.min_reader == 5
                 && self.preset == SmartPreset::Safe
-                && (3..=4).contains(&self.legs.len())
+                && (3..=32).contains(&self.legs.len())
                 && self.devices.len() == self.legs.len()
                 && ids.len() == self.legs.len()
                 && !ids.contains(&0)
