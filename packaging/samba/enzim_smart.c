@@ -160,6 +160,8 @@ static bool over_now(int fd)
 /* Written by the service and mapped read-only here. */
 struct control {
     _Atomic uint64_t state, expiry, allowance;
+    /* Not 0 if a file may go to the disks alone. Then the service answers K. */
+    _Atomic uint64_t lone;
 };
 enum { OPEN, PAUSED, WITHDRAWN };
 /* Read by the service to find a quiet moment. */
@@ -191,6 +193,11 @@ struct waiter {
     struct tevent_req *req;
     struct changes changed;
     uint64_t group;
+    /* Set if only this file goes to the disks. Then `group` counts the
+     * questions, or is 0 while the disks are still busy. */
+    files_struct *file;
+    /* The last group that was safe before that. */
+    uint64_t safe;
 };
 
 /* A write that waits for room, or runs on one of Samba's worker threads. The
@@ -265,7 +272,9 @@ struct permit {
     struct writing *queue, *running, *alone;
     struct tevent_timer *retry, *withdrawal;
     uint64_t withdraw_by;
-    struct waiter *waiters;
+    struct waiter *waiters, *files;
+    /* Questions whether the disks were well, and answers to them. */
+    uint64_t checks, checked;
     /* The filesystem of the share, and the mount it was read from. */
     uint8_t fsid[16];
     dev_t dev;
@@ -380,6 +389,37 @@ static void settle(struct permit *p, uint64_t upto, bool ok)
     }
 }
 
+static void changed(const struct permit *p, struct changes *c);
+
+/* Linux reports an error of the disks only once. So a later flush of the same
+ * contents must not count, even through a handle that did not write them. */
+static void unsaved(struct permit *p, struct waiter *w)
+{
+    struct connection_struct *conn = w->file->conn;
+    for (files_struct *g = file_find_di_first(conn->sconn, w->file->file_id, true); g;
+         g = file_find_di_next(g, true)) {
+        struct changes *c = g->conn == conn ? VFS_FETCH_FSP_EXTENSION(p->handle, g) : NULL;
+        if (c) changed(p, c);
+    }
+    lose(p, w->safe, p->next.id);
+}
+
+static void settle_files(struct permit *p, uint64_t upto, bool ok)
+{
+    struct waiter *w, *after;
+    p->checked = upto;
+    for (w = p->files; w; w = after) {
+        after = w->next;
+        if (!w->group || w->group > upto) continue;
+        /* Without a permit, the batches tell what was lost. */
+        if (!ok && p->fd >= 0) unsaved(p, w);
+        DLIST_REMOVE(p->files, w);
+        w->permit = NULL;
+        if (ok && !lost(p, &w->changed)) tevent_req_done(w->req);
+        else tevent_req_error(w->req, EIO);
+    }
+}
+
 /* Unless everything is `safe`, nothing that was waiting for an answer may be
  * reported as saved. */
 static void push(struct permit *p);
@@ -417,10 +457,11 @@ static void drop(struct permit *p, bool safe)
     if (safe) p->loose = 0;
     else if (p->sent.data || p->next.data || p->flying) p->loose = monotonic();
     p->flying = 0;
-    safe |= !p->sent.steps && !p->next.steps;
+    bool empty = !p->sent.steps && !p->next.steps;
     p->sent = (struct batch){0};
     p->next = (struct batch){ .id = p->next.id + 1 };
-    settle(p, p->next.id - 1, safe);
+    settle(p, p->next.id - 1, safe || empty);
+    settle_files(p, p->checks, safe);
     poke(p, 0);
 }
 
@@ -501,6 +542,8 @@ static void collect(struct permit *p)
             else if (g.data) p->loose = monotonic();
             settle(p, g.id, ok);
             schedule(p);
+        } else if (answer == 'K' || answer == 'N') {
+            settle_files(p, p->checked + 1, answer == 'K' && valid(p));
         } else {
             p->answer = answer;
             p->asking = false;
@@ -556,6 +599,7 @@ static void closed(void **data)
         tevent_req_error(w->req, EIO);
     }
     if (p->alone) p->alone->permit = NULL;
+    for (struct waiter *f = p->files; f; f = f->next) f->permit = NULL;
     TALLOC_FREE(p);
 }
 
@@ -1601,7 +1645,8 @@ static NTSTATUS no_copy_recv(vfs_handle_struct *h, struct tevent_req *req, off_t
 
 static int waiter_gone(struct waiter *w)
 {
-    if (w->permit) DLIST_REMOVE(w->permit->waiters, w);
+    if (w->permit && w->file) DLIST_REMOVE(w->permit->files, w);
+    else if (w->permit) DLIST_REMOVE(w->permit->waiters, w);
     return 0;
 }
 
@@ -1678,19 +1723,77 @@ static ssize_t write_recv(struct tevent_req *req, struct vfs_aio_state *aio)
     return count;
 }
 
-/* Contents may have been saved through another handle, so wait for all that
- * this connection has edited. */
+/* Wait for all that this connection has edited. */
+static bool wait_for_all(struct waiter *w, struct permit *p)
+{
+    if (p->fd < 0 && !current_soon(p->handle)) return false;
+    struct batch *b = last(p);
+    b->waiting++;
+    join(w, p, b->id);
+    confirm(p);
+    return true;
+}
+
+/* The file is on the disks. The service still has to look whether they were
+ * all there. */
+static void file_synced(struct tevent_req *done)
+{
+    struct waiter *w = tevent_req_callback_data(done, struct waiter);
+    struct permit *p = w->permit;
+    struct vfs_aio_state aio = {0};
+    files_struct *f = w->file;
+    int result = SMB_VFS_FSYNC_RECV(done, &aio);
+    TALLOC_FREE(done);
+    if (!p) {
+        tevent_req_error(w->req, EIO);
+    } else if (result == 0 && !lost(p, &w->changed) && p->fd >= 0 && valid(p) &&
+               tell(p, 'K')) {
+        w->group = ++p->checks;
+    } else {
+        if (result) unsaved(p, w);
+        DLIST_REMOVE(p->files, w);
+        w->permit = NULL;
+        w->file = NULL;
+        if (result || lost(p, &w->changed)) tevent_req_error(w->req, result ? aio.error : EIO);
+        else if (!change_to_user_and_service_by_fsp(f)) tevent_req_error(w->req, EACCES);
+        else if (!wait_for_all(w, p)) tevent_req_error(w->req, errno);
+    }
+}
+
+/* An older file can go to the disks without everything else. What was edited
+ * before stays in its batch, which nobody waits for. After a rename or delete
+ * everything goes together, so that names and contents stay in order. */
+static bool sync_alone(vfs_handle_struct *h, struct waiter *w, struct tevent_context *ev,
+                       files_struct *f)
+{
+    struct permit *p = h->data;
+    struct tevent_req *next;
+    int fd = fsp_get_io_fd(f);
+    /* Several flushes at once are quicker together. */
+    if (p->files || p->sent.waiting || p->next.waiting) return false;
+    if (p->moved && monotonic() - p->moved < NEW) return false;
+    if (p->fd < 0 || !valid(p) || !atomic_load(&p->control->lone) || p->loose || p->losses ||
+        fd < 0 || age_of(fd, "") != OLDER || f->fsp_flags.is_directory ||
+        !(next = SMB_VFS_NEXT_FSYNC_SEND(w, ev, h, f))) return false;
+    w->permit = p;
+    w->file = f;
+    w->safe = p->safe;
+    DLIST_ADD_END(p->files, w);
+    talloc_set_destructor(w, waiter_gone);
+    tevent_req_set_callback(next, file_synced, w);
+    return true;
+}
+
+/* A client can write through one handle and flush through another. */
 static struct tevent_req *sync_send(vfs_handle_struct *h, TALLOC_CTX *mem,
         struct tevent_context *ev, files_struct *f)
 {
     struct permit *p = h->data;
     const struct changes *c = VFS_FETCH_FSP_EXTENSION(h, f);
     struct waiter *w = wait_for(mem, ev);
-    struct batch *b;
     if (!w) return NULL;
     errno = EIO;
     if (c) w->changed = *c;
-    /* A client can write through one handle and flush through another. */
     for (files_struct *g = file_find_di_first(h->conn->sconn, f->file_id, true); g;
          g = file_find_di_next(g, true)) {
         struct changes *other = g->conn == h->conn ? changes(h, g) : NULL;
@@ -1707,12 +1810,8 @@ static struct tevent_req *sync_send(vfs_handle_struct *h, TALLOC_CTX *mem,
         bool ok = barrier(h, monotonic() + WAIT);
         return posted(w, ev, ok && !lost(p, &w->changed));
     }
-    if (p->fd < 0 && !current_soon(h)) return posted(w, ev, false);
-    b = last(p);
-    b->waiting++;
-    join(w, p, b->id);
-    confirm(p);
-    return w->req;
+    if (sync_alone(h, w, ev, f) || wait_for_all(w, p)) return w->req;
+    return posted(w, ev, false);
 }
 static int sync_recv(struct tevent_req *req, struct vfs_aio_state *aio)
 {

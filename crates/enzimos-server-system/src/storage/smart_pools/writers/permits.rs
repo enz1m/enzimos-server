@@ -34,7 +34,7 @@ const GAP: Duration = Duration::from_millis(250);
 const IDLE: Duration = Duration::from_secs(5);
 const MIB: u64 = 1 << 20;
 
-/// Three counters in memory shared with one Samba process.
+/// A few counters in memory shared with one Samba process.
 struct Page(std::ptr::NonNull<AtomicU64>);
 
 #[allow(unsafe_code, reason = "The mapping holds only atomics")]
@@ -120,6 +120,8 @@ struct Seen {
     /// Samba waits for an answer about its edits.
     asked: bool,
     ended: Option<Instant>,
+    /// When somebody last waited for the disks here.
+    flushed: Option<Instant>,
 }
 
 /// When to repeat a check that has failed for so long, if at all.
@@ -173,6 +175,11 @@ impl Permit {
     }
     fn allowance(&self) -> &AtomicU64 {
         self.control.word(2)
+    }
+    /// Whether Samba may bring a flushed file to the disks by itself. Several
+    /// connections that flush are quicker with one barrier for all.
+    fn lone(&self) -> &AtomicU64 {
+        self.control.word(3)
     }
     fn running(&self) -> bool {
         self.usage.word(0).load(SeqCst) != 0
@@ -233,12 +240,12 @@ impl Permit {
         }
     }
     fn answer(&self, c: u8) {
-        // A full or closed socket ends the connection on its own.
-        let _ = rustix::net::send(
-            &self.stream,
-            &[c],
-            rustix::net::SendFlags::NOSIGNAL | rustix::net::SendFlags::DONTWAIT,
-        );
+        let flags = rustix::net::SendFlags::NOSIGNAL | rustix::net::SendFlags::DONTWAIT;
+        let sent = rustix::io::retry_on_intr(|| rustix::net::send(&self.stream, &[c], flags));
+        if sent.is_err() {
+            // Samba would wait for this answer for ever.
+            let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        }
     }
 }
 
@@ -865,11 +872,17 @@ impl Cohort {
         let mut buf = [0u8; 16];
         match rustix::net::recv(&p.stream, &mut buf, rustix::net::RecvFlags::DONTWAIT) {
             Err(Errno::AGAIN | Errno::INTR) => {}
-            Ok((n, _)) if n > 0 && buf[..n].iter().all(|c| b"SLFM".contains(c)) => {
+            Ok((n, _)) if n > 0 && buf[..n].iter().all(|c| b"SLFMK".contains(c)) => {
                 p.seen().used = Instant::now();
                 self.meet(p, buf[..n].contains(&b'F'));
+                if buf[..n].iter().any(|c| b"FK".contains(c)) {
+                    self.flushing(p);
+                }
                 if buf[..n].contains(&b'M') {
                     self.asked(p);
+                }
+                for _ in buf[..n].iter().filter(|c| **c == b'K') {
+                    self.file_synced(p);
                 }
                 // L if there was more to write than fits.
                 let large = buf[..n].contains(&b'L');
@@ -887,6 +900,43 @@ impl Cohort {
                 wake(&self.permits.sync);
             }
         }
+    }
+
+    fn flushing(&self, p: &Arc<Permit>) {
+        p.seen().flushed = Some(Instant::now());
+        let inner = self.permits.inner();
+        let recent = |o: &Arc<Permit>| o.seen().flushed.is_some_and(|t| t.elapsed() < COMPANY);
+        let pool = &self.revision.pool;
+        let whole = inner.home.as_ref().is_some_and(|h| {
+            !h.layout.home_degraded(&self.area)
+                && !super::super::pool_repairing(pool)
+                && !super::home_has_attached_cache(&h.layout, &self.area)
+        });
+        let lone = whole && inner.list.iter().filter(|o| recent(o)).count() < 2;
+        for o in &inner.list {
+            o.lone().store(lone.into(), SeqCst);
+        }
+    }
+
+    /// Samba brought one file to the disks by itself. Its flush counts once
+    /// nothing is wrong with them.
+    fn file_synced(&self, p: &Arc<Permit>) {
+        let home = self.permits.inner().home.clone();
+        let result = home
+            .ok_or_else(|| invalid("writer home not verified"))
+            .and_then(|h| {
+                self.calm(&h)?;
+                h.mirrors.unchanged()
+            });
+        if let Err(e) = &result {
+            // The next renewal looks into it.
+            tracing::warn!(pool = %self.revision.pool, area = %self.area, %e, "Smart file not confirmed");
+        }
+        let ok = result.is_ok() && !p.withdrawn();
+        if ok {
+            p.renew();
+        }
+        p.answer(if ok { b'K' } else { b'N' });
     }
 
     /// Whoever comes while somebody saves waits for what is in memory then, but
@@ -1260,6 +1310,7 @@ impl Cohort {
                     used: Instant::now(),
                     asked: false,
                     ended: None,
+                    flushed: None,
                 }),
                 share: Mutex::default(),
             };
