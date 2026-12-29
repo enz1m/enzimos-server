@@ -1,13 +1,14 @@
 //! Btrfs metadata-headroom quota: reserves trailing space so CoW writes on snapshot-shared files cannot force read-only; deletes remain allowed.
 use super::linux::command;
 use super::writers::extents::take;
-use super::{IntentMount, Result, growth::allocation, invalid, unavailable};
+use super::{IntentMount, Result, growth::allocation, invalid, require, unavailable};
 use linux_raw_sys::btrfs as sys;
 use linux_raw_sys::ioctl;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::mem::{offset_of, size_of};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -180,6 +181,16 @@ pub(super) fn devices(dir: &File, max_id: u64) -> Result<Vec<sys::btrfs_ioctl_de
         out.push(dev);
     }
     Ok(out)
+}
+
+/// The ID and UUID of the subvolume whose top is at this path.
+pub(super) fn subvolume(path: &str) -> Result<(u64, String)> {
+    let dir = File::open(path).map_err(unavailable)?;
+    let top = dir.metadata().map_err(unavailable)?;
+    require(top.is_dir() && top.ino() == 256, "expected btrfs subvolume")?;
+    let mut args = zeroed::<sys::btrfs_ioctl_get_subvol_info_args>();
+    control(&dir, ioctl::BTRFS_IOC_GET_SUBVOL_INFO, &mut args).map_err(unavailable)?;
+    Ok((args.treeid, name(&args.uuid)))
 }
 
 fn name(fsid: &[u8; 16]) -> String {

@@ -17,6 +17,22 @@ pub(crate) fn at(path: &str) -> Result<Vec<Mount>> {
     Ok(parse(&table, path))
 }
 
+/// The kernel's ID of the mount at exactly this path when it shows that
+/// subvolume, and whether it is read-only. The table of mounts names every
+/// subvolume, which the kernel can have to read from a disk. This never does.
+pub(crate) fn shown(path: &str, uuid: &str, subvolume: u64) -> Result<Option<(u64, bool)>> {
+    use rustix::fs::{AtFlags, Mode, OFlags, StatVfsMountFlags, StatxAttributes, StatxFlags};
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let dir = rustix::fs::open(path, flags, Mode::empty())?;
+    let what = StatxFlags::BASIC_STATS | StatxFlags::MNT_ID;
+    let st = rustix::fs::statx(&dir, c"", AtFlags::EMPTY_PATH, what)?;
+    let fs = rustix::fs::fstatvfs(&dir)?;
+    let there = st.stx_attributes.contains(StatxAttributes::MOUNT_ROOT)
+        && fsid(uuid, subvolume) == Some(fs.f_fsid);
+    let read_only = fs.f_flag.contains(StatVfsMountFlags::RDONLY);
+    Ok(there.then_some((st.stx_mnt_id, read_only)))
+}
+
 fn parse(table: &str, path: &str) -> Vec<Mount> {
     let mount = |line: &str| {
         let (mount, fs) = line.split_once(" - ")?;

@@ -4,7 +4,7 @@
 use super::linux::{command, mounted};
 use super::{Folder, Layout, Result, Revision, Store, invalid, require, unavailable};
 use crate::operation::valid_id;
-use crate::storage::{shares, state::StateFiles, valid_name};
+use crate::storage::{btrfs_mounts, shares, state::StateFiles, valid_name};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
@@ -119,16 +119,11 @@ impl Binding {
         self.validate(id)?;
         let f = &self.folder;
         let path = target(&self.pool, &f.name);
+        // The file browser needs this for every request, so it starts no programs.
+        let now = btrfs_mounts::shown(&path, &f.area, f.subvolume_id).map_err(unavailable)?;
         require(
-            mount_id(&path)? == self.mount_id
-                && mounted(&path, &f.area, f.subvolume_id)?
-                && super::activation::option(
-                    &path,
-                    if self.editors.is_empty() { "ro" } else { "rw" },
-                )?
-                && super::folders::identity(&path)?
-                    == Some((f.subvolume_id, f.subvolume_uuid.clone()))
-                && mount_id(&path)? == self.mount_id,
+            now == Some((self.mount_id, self.editors.is_empty()))
+                && super::keep::subvolume(&path)? == (f.subvolume_id, f.subvolume_uuid.clone()),
             "mount or subvolume changed",
         )
     }
