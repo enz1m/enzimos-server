@@ -6432,3 +6432,7 @@ app-needs = 需要准备
 app-calibre = 选择根目录中含 metadata.db 的现有 Calibre 书库。在 Calibre-Web 中打开 /books。
 app-vpn = 需要 VPN 账号和 Gluetun 支持的提供商名称。在环境变量中添加提供商要求的其他设置。
 app-wireguard-key = WireGuard 私钥
+activity-general = 服务器活动
+activity-backup = 运行备份
+activity-submitted = 已请求 · { $action }
+activity-unrecorded = 没有记录更多详细信息。

@@ -6435,3 +6435,7 @@ app-needs = 必要なもの
 app-calibre = 最上位に metadata.db がある既存の Calibre ライブラリを選び、Calibre-Web で /books を開きます。
 app-vpn = VPN アカウントと Gluetun 対応のプロバイダー名が必要です。追加の設定は環境変数に入力します。
 app-wireguard-key = WireGuard 秘密鍵
+activity-general = サーバーの操作
+activity-backup = バックアップを実行
+activity-submitted = リクエスト済み · { $action }
+activity-unrecorded = これ以上の詳細は記録されていません。

@@ -5,7 +5,7 @@ use enzimos_server_protocol::{Operation, OperationRequest, OperationSubmit};
 use serde_json::{Value, json};
 
 use crate::AppState;
-use crate::auth::{SignedIn, audit, confirm_password};
+use crate::auth::{SignedIn, confirm_password};
 use crate::error::{Error, Result};
 use crate::random;
 use crate::storage::{Confirm, OPERATIONS};
@@ -98,6 +98,67 @@ async fn sharing_rejects_a_reused_login_name() {
     );
 }
 
+fn activity_detail(action: &str, data: &Value) -> Value {
+    // Plans can contain credentials. Only copy display names and known control verbs.
+    let fields: &[&str] = match action.split('-').next() {
+        Some("app") => &["name", "id"],
+        Some("vm") => &["name", "vm"],
+        Some("disk" | "disks") => &["disk", "name"],
+        Some("pool" | "share" | "dataset" | "snapshot" | "smart" | "array") => {
+            &["name", "dataset", "folder", "pool", "disk"]
+        }
+        _ => &[],
+    };
+    let target = [data, &data["params"], &data["config"]]
+        .into_iter()
+        .find_map(|obj| {
+            fields.iter().find_map(|key| {
+                obj[*key]
+                    .as_str()
+                    .filter(|v| !v.is_empty() && v.len() <= 255 && !v.contains(char::is_control))
+            })
+        });
+    let verb = data["action"].as_str().filter(|v| {
+        matches!(
+            *v,
+            "start"
+                | "stop"
+                | "restart"
+                | "shutdown"
+                | "reboot"
+                | "pause"
+                | "resume"
+                | "force-off"
+                | "reset"
+        )
+    });
+    json!({"target":target, "verb":verb})
+}
+
+async fn record_change(
+    state: &AppState,
+    actor: String,
+    action: &'static str,
+    client: String,
+    outcome: &'static str,
+    detail: Value,
+) {
+    let now = state.now();
+    let result = state
+        .store
+        .run(move |conn| {
+            conn.execute(
+                "INSERT INTO audit (at,actor,action,client,outcome,detail) VALUES (?,?,?,?,?,?)",
+                rusqlite::params![now, actor, action, client, outcome, detail.to_string()],
+            )?;
+            Ok(())
+        })
+        .await;
+    if let Err(e) = result {
+        tracing::error!(?e, "audit write failed");
+    }
+}
+
 pub(crate) async fn plan(
     state: &AppState,
     caller: Caller,
@@ -168,6 +229,7 @@ pub(crate) async fn plan(
             ));
         }
     }
+    let mut detail = activity_detail(name, &req.params);
     let record = state
         .system
         .call(Call::Plan {
@@ -178,7 +240,10 @@ pub(crate) async fn plan(
         })
         .await;
     let outcome = if record.is_ok() { "planned" } else { "refused" };
-    audit(state, Some(account), name, caller.client, outcome).await;
+    if let Err(error) = &record {
+        detail["reason"] = json!(error.code);
+    }
+    record_change(state, account, name, caller.client, outcome, detail).await;
     operation(record?)
 }
 
@@ -231,12 +296,19 @@ pub(crate) async fn submit(
     } else {
         "refused"
     };
-    audit(
+    let mut detail = activity_detail(action, &planned.plan);
+    if let Err(error) = &record {
+        detail["reason"] = json!(error.code);
+    } else {
+        detail["operation"] = json!(planned.id);
+    }
+    record_change(
         state,
-        Some(caller.signed_in.account.name),
+        caller.signed_in.account.name,
         action,
         caller.client,
         outcome,
+        detail,
     )
     .await;
     operation(record?)

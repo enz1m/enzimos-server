@@ -6435,3 +6435,7 @@ app-needs = Yang dibutuhkan
 app-calibre = Pilih pustaka Calibre dengan metadata.db di folder utama. Buka /books di Calibre-Web.
 app-vpn = Gunakan akun VPN dan nama penyedia yang dikenali Gluetun. Tambahkan pengaturan lain di Lingkungan.
 app-wireguard-key = Kunci privat WireGuard
+activity-general = Aktivitas server
+activity-backup = Jalankan pencadangan
+activity-submitted = Diminta · { $action }
+activity-unrecorded = Tidak ada rincian lain yang tercatat.

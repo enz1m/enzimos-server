@@ -6638,3 +6638,7 @@ app-needs = Что понадобится
 app-calibre = Выберите библиотеку Calibre с metadata.db в корне. В Calibre-Web откройте /books.
 app-vpn = Нужны учётная запись VPN и имя провайдера для Gluetun. Дополнительные параметры задайте в переменных окружения.
 app-wireguard-key = Закрытый ключ WireGuard
+activity-general = Действие на сервере
+activity-backup = Создать резервную копию
+activity-submitted = Запрошено · { $action }
+activity-unrecorded = Других сведений нет.

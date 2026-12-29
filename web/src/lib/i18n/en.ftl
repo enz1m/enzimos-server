@@ -6619,3 +6619,7 @@ app-needs = You need
 app-calibre = Choose an existing Calibre library with metadata.db in its top folder. In Calibre-Web, open /books.
 app-vpn = Use a VPN account and the provider name Gluetun accepts. Add any extra settings from your provider under Environment.
 app-wireguard-key = WireGuard private key
+activity-general = Server activity
+activity-backup = Run backup
+activity-submitted = Requested · { $action }
+activity-unrecorded = No further details were recorded.

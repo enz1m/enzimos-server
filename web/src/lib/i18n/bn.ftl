@@ -6503,3 +6503,7 @@ app-needs = যা লাগবে
 app-calibre = উপরের ফোল্ডারে metadata.db আছে এমন Calibre লাইব্রেরি বাছুন। Calibre-Web-এ /books খুলুন।
 app-vpn = VPN অ্যাকাউন্ট ও Gluetun স্বীকৃত প্রদানকারীর নাম দিন। অতিরিক্ত সেটিংস পরিবেশে যোগ করুন।
 app-wireguard-key = WireGuard ব্যক্তিগত কী
+activity-general = সার্ভারের কাজ
+activity-backup = ব্যাকআপ নিন
+activity-submitted = অনুরোধ করা হয়েছে · { $action }
+activity-unrecorded = আর কোনো তথ্য রাখা হয়নি।

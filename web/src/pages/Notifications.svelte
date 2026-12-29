@@ -171,7 +171,7 @@
   {/if}
 
   {#if log}
-    <ActivityList load={loadActivity} />
+    <ActivityList {onnavigate} load={loadActivity} />
   {:else}
   <div class="filter-bar" role="toolbar" aria-label={t("notifications-filter-severity")}>
     <div class="sev-pills">
