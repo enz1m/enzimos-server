@@ -155,6 +155,9 @@ pub struct InstalledApp {
     pub version: String,
     /// `running`, `starting`, `unhealthy` or `stopped`.
     pub status: String,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_first_password: Option<bool>,
     /// Why it is stopped although nobody stopped it: `app-folder-closed`, `app-folder-nobody`,
     /// `app-folder-full` or `mount-away`. It starts again by itself. `app-registry` while an
     /// install waits for the image registry.

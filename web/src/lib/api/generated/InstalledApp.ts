@@ -6,7 +6,7 @@ export type InstalledApp = { id: string, name: string, version: string,
 /**
  * `running`, `starting`, `unhealthy` or `stopped`.
  */
-status: string, 
+status: string, hasFirstPassword?: boolean, 
 /**
  * Why it is stopped although nobody stopped it: `app-folder-closed`, `app-folder-nobody`,
  * `app-folder-full` or `mount-away`. It starts again by itself. `app-registry` while an

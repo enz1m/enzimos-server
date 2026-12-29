@@ -95,6 +95,15 @@ fn higher_version(a: &str, b: &str) -> bool {
 }
 
 impl Installed {
+    fn first_password(&self) -> Option<&str> {
+        let key = if self.id == "kopia" {
+            "server_password"
+        } else {
+            "admin"
+        };
+        self.secrets.get(key).map(String::as_str)
+    }
+
     pub(crate) fn without_data(&self, template: &App) -> bool {
         template.storage.is_empty()
             && self.storage.is_empty()
@@ -1161,6 +1170,9 @@ impl Query for AppsQuery {
                     name: installed.name.clone(),
                     version: installed.version.clone(),
                     status: status_name.into(),
+                    has_first_password: (status_name != "installing"
+                        && installed.first_password().is_some())
+                    .then_some(true),
                     waiting: match status_name {
                         "stopped" => resume::waiting(&installed.id),
                         // Only the services that use the folder are off.
@@ -1497,16 +1509,11 @@ impl Query for FirstLogin {
     fn run(&self, params: &Value) -> Result<Value, Refusal> {
         let id = param_str(params, "id")?;
         let missing = || Refusal("not-found", "First password unavailable".into());
-        let key = match id {
-            "gotify" | "grafana" | "linkding" | "nextcloud" | "pihole" => "admin",
-            "kopia" => "server_password",
-            _ => return Err(missing()),
-        };
         if is_installing(id) {
             return Err(missing());
         }
         let (installed, _) = self.0.read(id).ok_or_else(missing)?;
-        let password = installed.secrets.get(key).ok_or_else(missing)?;
+        let password = installed.first_password().ok_or_else(missing)?;
         Ok(json!({ "password": password }))
     }
 }
@@ -4522,6 +4529,22 @@ mod tests {
         ));
         assert!(!carries_way_in("other", &through("cloudflared", "gluetun")));
         assert!(!carries_way_in("gluetun", &through("immich", "gluetun")));
+    }
+
+    #[test]
+    fn first_password_uses_only_the_login_secret() {
+        let mut app: Installed = serde_json::from_value(json!({
+            "id": "broker", "name": "Broker", "version": "1", "sha256": "",
+            "pool": "", "dataset": "", "dataPath": "", "storage": {}, "shares": {},
+            "gpu": false, "webPort": null, "secrets": {"server_password": "server-value"}
+        }))
+        .unwrap();
+        assert_eq!(app.first_password(), None);
+        app.secrets.insert("admin".into(), "login-value".into());
+        assert_eq!(app.first_password(), Some("login-value"));
+        assert!(!without_secrets(&app, "login-value").contains("login-value"));
+        app.id = "kopia".into();
+        assert_eq!(app.first_password(), Some("server-value"));
     }
 
     #[test]

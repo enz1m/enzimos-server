@@ -496,6 +496,7 @@ mod tests {
             name: id.to_uppercase(),
             version: "1.0.0".into(),
             status: "running".into(),
+            has_first_password: None,
             waiting: None,
             web_url: None,
             web_port: None,
