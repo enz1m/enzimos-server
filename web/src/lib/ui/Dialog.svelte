@@ -12,6 +12,7 @@
     title,
     children,
     actions,
+    submitOnEnter = false,
     dismissible = true,
     wide = false,
     size,
@@ -26,6 +27,7 @@
     title: string;
     children: Snippet;
     actions?: Snippet;
+    submitOnEnter?: boolean;
     /** False while something runs that must not be walked away from, or shows a secret once. */
     dismissible?: boolean;
     wide?: boolean;
@@ -79,6 +81,15 @@
      window, because focus can be outside the dialog after its content changed. -->
 <svelte:window onkeydown={(e) => {
   if (open && !dismissible && e.key === "Escape") e.preventDefault();
+  if (!open || !submitOnEnter || e.key !== "Enter" || e.isComposing || e.repeat || e.defaultPrevented) return;
+  const field = e.target;
+  if (!(field instanceof HTMLInputElement) || field.form || field.closest("dialog") !== element) return;
+  if (!["text", "password", "url"].includes(field.type) || field.readOnly) return;
+  const action = element?.querySelector<HTMLButtonElement>(":scope > .main > .actions > button.primary:enabled");
+  if (action) {
+    e.preventDefault();
+    action.click();
+  }
 }} />
 
 <dialog

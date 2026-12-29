@@ -1224,7 +1224,7 @@
   ondone={refresh}
 />
 
-<Dialog bind:open={birdOpen} icon="network" title={birdEnable ? t("ui-netbird-connect") : t("ui-netbird-disconnect")} dismissible={!birdBusy}>
+<Dialog submitOnEnter={birdEnable && !bird} bind:open={birdOpen} icon="network" title={birdEnable ? t("ui-netbird-connect") : t("ui-netbird-disconnect")} dismissible={!birdBusy}>
   <div class="dialog-stack">
     {#if birdEnable}
       <TextField label={t("ui-netbird-url")} placeholder="https://api.netbird.io" type="url" autocomplete="off" bind:value={birdControl} />
@@ -1244,6 +1244,7 @@
 
 <Dialog
   bind:open={tailscaleOpen}
+  submitOnEnter={tailscaleEnable && !appAccess?.enabled}
   icon="network"
   title={tailscaleEnable ? t("ui-app-access-connect-tailscale") : t("ui-app-access-disconnect-tailscale")}
   dismissible={!tailscaleBusy}

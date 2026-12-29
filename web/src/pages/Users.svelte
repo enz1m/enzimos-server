@@ -550,7 +550,7 @@
   {#if known}<span class="person"><UserAvatar name={known.name} src={accountAvatarUrl(known)} {size} /></span>{/if}
 {/snippet}
 
-<Dialog bind:open icon="user" mark={mode.kind === "add" ? undefined : person} title={dialogTitle}>
+<Dialog submitOnEnter={mode.kind === "add"} bind:open icon="user" mark={mode.kind === "add" ? undefined : person} title={dialogTitle}>
   <div class="form">
     {#if mode.kind === "remove"}
       <p>{t("user-remove-body")}</p>

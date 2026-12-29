@@ -195,7 +195,7 @@
   {/snippet}
 </ChangeDialog>
 
-<Dialog bind:open={downloadOpen} icon="download" title={t("vm-lib-download-title")}>
+<Dialog submitOnEnter bind:open={downloadOpen} icon="download" title={t("vm-lib-download-title")}>
   <div class="vm-form">
     <TextField type="url" label={t("vm-lib-url")} bind:value={url} placeholder="https://…"
       error={url.trim() && !validAddress ? t("vm-lib-url-invalid") : undefined} />

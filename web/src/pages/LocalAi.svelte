@@ -803,7 +803,7 @@
   <p class="loading" role="status">{t("loading")}</p>
 {/if}
 
-<Dialog bind:open={importOpen} icon="upload" title={t("local-ai-import-title")}>
+<Dialog submitOnEnter bind:open={importOpen} icon="upload" title={t("local-ai-import-title")}>
   <div class="dialog-stack">
     <p class="muted">{t("local-ai-import-hint")}</p>
     <label class="file-drop">

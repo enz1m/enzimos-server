@@ -228,7 +228,7 @@
   {#if removing?.features.includes("files")}<p>{t("device-remove-files", { account: removing.account })}</p>{/if}
 </Question>
 
-<Dialog bind:open={quotaOpen} icon="hard-drive" title={t("device-quota-title", { name: quotaFor?.name ?? "" })} dismissible={!busy}>
+<Dialog submitOnEnter={Number(quotaGb) > 0} bind:open={quotaOpen} icon="hard-drive" title={t("device-quota-title", { name: quotaFor?.name ?? "" })} dismissible={!busy}>
   <div class="form">
     <TextField label={t("device-quota-label")} bind:value={quotaGb} hint={t("device-quota-hint")} error={quotaValid ? undefined : t("device-quota-invalid")} />
   </div>
