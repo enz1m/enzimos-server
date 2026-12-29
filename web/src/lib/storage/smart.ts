@@ -310,6 +310,7 @@ type Inventory = {
   scrubVerified: boolean;
   degradedHomes?: string[];
   disksMissing?: string[];
+  sparesMissing?: string[];
   disksBehind?: { disks: string[]; folders: string[]; cached: string[]; workloads: string[]; comparing?: string[]; comparedPercent?: number | null } | null;
   /** Folders that lose files if one more disk fails. */
   exposed?: string[];
@@ -508,6 +509,7 @@ export type Pool = {
   name?: string | null;
   /** Verified current members whose device paths are all absent. */
   disconnectedDisks?: Disk[];
+  canCheckRemaining?: boolean;
   canAbortCacheReplacement?: boolean;
   unfinishedMirror?: { homeId: string; name: string };
   reshape?: { canCancel: boolean; stopped?: string[]; behind?: string[] };
@@ -597,7 +599,7 @@ export const besideLost = (p: Pool) =>
   !!p.inventory?.areas.every((a) => (a.readable && a.writable) || p.inventory?.degradedHomes?.includes(a.id));
 const besideLostKinds = ["folder", "area", "grow", "expand", "scrub", "schedule"];
 /** Whether this change needs nothing of the folders that are lost. */
-export const changeable = (p: Pool, kind: string) => writable(p) || (besideLost(p) && besideLostKinds.includes(kind));
+export const changeable = (p: Pool, kind: string) => writable(p) || (besideLost(p) && besideLostKinds.includes(kind) && (kind !== "scrub" || p.canCheckRemaining === true));
 /** Folders with all their disks stay usable while another folder waits for a replacement. */
 export const folderWritable = (p: Pool, kind: string, area: string) =>
   writable(p) ||

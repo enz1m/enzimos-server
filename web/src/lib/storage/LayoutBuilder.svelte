@@ -654,6 +654,15 @@
         <dl class="review">
           <div><dt>{t("folder-protection")}</dt><dd>{t(parity ? "pool-parity" : `folder-level-${preset}`)}</dd></div>
           <div><dt>{t("disks-title")}</dt>{#each combinedBars as b (b.memberGuid)}<dd>{b.label}</dd>{/each}</div>
+          {#if policy.cache?.members.length}
+            <div>
+              <dt>{t("ui-smart-pool-ssd-cache")}</dt>
+              {#each disks.filter((d) => policy.cache?.members.includes(d.memberGuid)) as d (d.memberGuid)}
+                <dd>{d.model} · {d.serial || d.memberGuid}</dd>
+              {/each}
+              <dd class="muted">{t(cacheMode === "writeBack" ? "cache-save-help" : "cache-read-help")}</dd>
+            </div>
+          {/if}
           {#if takesNow}<div><dt>{t("folder-takes-now")}</dt><dd>{takesNow}</dd></div>{/if}
         </dl>
         {#if parity && (needsNewAllocation?.(policy, preview.participatingMembers) ?? true)}{@render note("info", t("folder-parity-wait"))}{/if}

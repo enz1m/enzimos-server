@@ -9951,6 +9951,13 @@ impl Query for Status {
                         value["oldDisk"] =
                             json!(returned_disk(&s, &self.1, &id, &layout).unwrap_or_default());
                     }
+                    if value["repair"]["closed"] == true {
+                        value["canCheckRemaining"] = json!(
+                            !layout.needs_repair()
+                                && layout.homes().any(|home| !layout.home_given_up(home))
+                                && !super::pool_busy(&id)
+                        );
+                    }
                     value["givenUp"] = json!(given_up_folders(&layout));
                     value["audit"] = json!(s.recent_scan(&id, &layout, crate::storage::now()));
                     lost_layout = Some((super::returned::copied(&s.journal, &id, &layout), layout));

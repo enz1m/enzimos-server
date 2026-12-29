@@ -2,7 +2,7 @@
   import { suggested, unmatchedAccess } from "./shares";
   import ShareAgain from "./ShareAgain.svelte";
   import { tick, untrack } from "svelte";
-  import { api, ApiFailure, finished } from "../api/client";
+  import { api, ApiFailure, finished, runPlanned } from "../api/client";
   import type { Account } from "../api/generated/Account";
   import type { SmartPreset } from "../api/generated/SmartPreset";
   import type { StorageDisk } from "../api/generated/StorageDisk";
@@ -241,8 +241,11 @@
   let diskKey = $state("");
   const needsDiskKey = $derived(kind === "add" && current?.needsDiskKey);
   let password = $state("");
+  const direct = kind === "scrub" || kind === "audit";
+  const namesToRead = $derived(i?.folders.filter((folder) => !folder.retainedUntil && !lostHere(folder.area)).map((folder) => folder.name).join(", "));
+  const owners = $derived(f && current?.audit?.folders[f.id]?.owners);
   const required = $derived(
-    asksPassword || goBack
+    direct || asksPassword || goBack
       ? undefined
       : resumingErase
         ? p!.job!.name
@@ -443,7 +446,7 @@
           ...(replaceFor === people ? { replaceAccess: true } : {}),
         });
       case "owners":
-        return users.length === 1 && from && (f?.recordedGrants ?? f?.grants?.length) === 0
+        return users.length === 1 && from && owners?.[from] && (f?.recordedGrants ?? f?.grants?.length) === 0
           ? make("pool-reassign-owners", { pool, folder, confirm, users, fromUid: Number(from) })
           : undefined;
       case "move":
@@ -490,6 +493,26 @@
     }
   });
   let writersBlocked = $state(false);
+  async function lookup() {
+    if (!p || busy || invalid || !available || !writable(p)) return;
+    busy = true;
+    error = "";
+    from = "";
+    try {
+      const req = { operation: "smart-pool-audit", params: { pool: p.pool } };
+      const op = await api.plan(req.operation, req.params);
+      ensure(available && !invalid && !op.needsPassword);
+      review(op, req, p, disks, accounts);
+      const result = await runPlanned(op);
+      if (result.state !== "completed") error = describeOperationError(result.error, result.result);
+      if (!(await refresh(true))) error ||= t("error-storage-state-unavailable");
+    } catch (e) {
+      error = describe(e);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function plan() {
     if (!request || busy) return;
     const req = request;
@@ -500,7 +523,26 @@
     try {
       const op = await api.plan(req.operation, req.params);
       ensure(available && !invalid && same(req, request));
-      planned = { op, req, summary: review(op, req, p, disks, accounts) };
+      const summary = review(op, req, p, disks, accounts);
+      if (direct && !op.needsPassword && !(op.plan as { vmPoolWarning?: string }).vmPoolWarning) {
+        ensure(await refresh(true));
+        await tick();
+        ensure(available && !invalid && same(req, request));
+        remember(op.id, null);
+        submitted = true;
+        close();
+        try {
+          await api.submit(op.id, op.planSha256);
+        } catch (e) {
+          if (e instanceof ApiFailure && e.status >= 400 && e.status < 500) {
+            forget(op.id);
+            showToast("error", describe(e));
+          }
+        }
+        await refresh(true);
+        return;
+      }
+      planned = { op, req, summary };
       agree = false;
     } catch (e) {
       const msg = describe(e);
@@ -800,7 +842,10 @@
       {#if kind === "import"}
         <SmartFound only={p?.pool} bind:chosen={found} />
       {/if}
-      {#if kind === "scrub" || kind === "schedule"}<p>{t("smart-check-covers")}</p>{/if}
+      {#if direct && namesToRead}<p>{t(kind === "audit" ? "owner-read" : "check-read", { folders: namesToRead })}</p>{/if}
+      {#if kind === "audit"}<p>{t("owner-help")}</p>{/if}
+      {#if kind === "scrub"}<p>{t("check-time")}</p>{/if}
+      {#if kind === "schedule"}<p>{t("smart-check-covers")}</p>{/if}
       {#if kind === "schedule"}<TextField
           label="Check every (days)"
           bind:value={days}
@@ -850,10 +895,13 @@
           {#if f?.recordedGrants ?? f?.grants?.length}<p>Remove sharing before reassigning ownership.</p>{/if}
           <fieldset>
             <legend>Previous owner</legend>
-            {#each Object.keys(p?.audit?.folders[f!.id]?.owners ?? {}).filter((x) => Number(x) >= 1000) as uid}<label>
+            {#each Object.keys(owners ?? {}).filter((x) => Number(x) >= 1000 && Number(x) < 4294967295) as uid}<label>
                 <input type="radio" bind:group={from} value={uid} />UID {uid}
               </label>
-            {:else}<p>Run Check file ownership first. No eligible source is verified.</p>{/each}
+            {:else}
+              <p>{owners ? t("owner-none") : t("owner-read", { folders: namesToRead ?? nameOf(p!) })}</p>
+            {/each}
+            <Button disabled={busy || invalid || !available || !p || !writable(p)} onclick={lookup}>{t("owner-lookup")}</Button>
           </fieldset>
         {/if}
         <fieldset>
@@ -1178,7 +1226,7 @@
         {button}
       </Button>
     {:else}<Button variant="primary" disabled={busy || (!request && (asksPassword || !!discard || resumingErase || required !== undefined))} invalid={!request} onclick={plan}>
-        {busy ? "Checking…" : capacity ? "Preview capacity" : "Review change"}
+        {busy ? "Checking…" : kind === "scrub" ? t("smart-action-scrub") : kind === "audit" ? t("owner-lookup") : capacity ? "Preview capacity" : "Review change"}
       </Button>{/if}
   {/snippet}
 </Dialog>

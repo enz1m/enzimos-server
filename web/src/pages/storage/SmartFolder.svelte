@@ -32,7 +32,7 @@
       " "+t("ui-smart-folder-kept-until")+" " +
       new Date(folder.retainedUntil * 1000).toLocaleDateString(dateLocale())
     : [t(layout.label), ...(folder.share && folder.share !== folder.name ? [t("smart-share-as", { name: folder.share })] : []), sharing, folder.snapshots + " " + t(folder.snapshots === 1 ? "ui-smart-folder-snapshot-one" : "ui-smart-folder-snapshots")].join(" · ")}
-  detail={failureSummary ?? (checked == null ? t("ui-smart-pool-file-coverage-not-checked") : checked + " "+t("ui-smart-pool-files-outside-protection-checks"))}
+  detail={failureSummary ?? (checked == null ? t(pool.inventory?.scrubVerified && !folder.retired ? "check-verified" : "ui-smart-pool-file-coverage-not-checked") : checked + " "+t("ui-smart-pool-files-outside-protection-checks"))}
 >
   {#snippet trailing()}{#if !layout.readable}<Badge tone="warning">{t("ui-smart-pool-unavailable")}</Badge>{:else if folder.full && !folder.retainedUntil}<Badge tone="warning">{t("smart-full")}</Badge>{:else if pool.checkFindings?.areas.includes(folder.area)}<Badge tone="warning">{t("health-attention")}</Badge>{/if}{/snippet}
 </Row>

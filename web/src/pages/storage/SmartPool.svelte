@@ -202,10 +202,8 @@
   let unlockOpen = $state(false);
   let panel = $state(""),
     open = $state(false),
-    selected = $state(""),
-    lost = $state<string[]>([]);
-  let message = $state(""),
-    forecast = $state<{ profileAfterLoss: SmartArea; folders: string[]; missingPairs?: string[] }[]>([]);
+    selected = $state("");
+  let message = $state("");
   let capacity = $state<
     { capacity: PresetCapacity; writableEstimateKnown: boolean; estimates?: Record<string, number | null>; witness?: { member: string; extents: number }[] }[]
   >([]);
@@ -773,7 +771,6 @@
   }
   function invalidatePreview() {
     request++;
-    forecast = [];
     message = "";
   }
   $effect(() => {
@@ -787,8 +784,6 @@
     if (which === "newFolder") newFolderName = "";
     open = true;
     message = "";
-    forecast = [];
-    lost = [];
   }
   $effect(() => {
     const to = openFolder;
@@ -805,7 +800,7 @@
       show("rescue");
       return;
     }
-    const draft = { kind, pool, folder: kind === "adjudicate" ? undefined : folder, area: level?.id, people };
+    const draft = { kind, pool, folder: ["adjudicate", "scrub", "audit", "schedule"].includes(kind) ? undefined : folder, area: level?.id, people };
     open = false;
     await tick();
     change(draft);
@@ -831,20 +826,16 @@
       active = false;
     };
   });
-  async function inspect(kind: "space" | "failure-preview" | "recovery-kit") {
+  async function inspect(kind: "space" | "recovery-kit") {
     const seq = ++request,
-      selection = [...lost],
       rev = pool.revision;
     message = t("ui-smart-pool-checking");
     try {
       const data = (await api.smartForecast(kind, {
         pool: pool.pool,
-        ...(kind === "failure-preview" ? { lost: selection } : {}),
       })) as {
         revision: Revision;
-        lost: string[];
         presets: typeof capacity;
-        areas: typeof forecast;
         readOnly: boolean;
         schema: number;
       };
@@ -853,9 +844,6 @@
       if (kind === "space") {
         ensure(Array.isArray(data.presets));
         capacity = data.presets;
-      } else if (kind === "failure-preview") {
-        ensure(same(selection, lost) && same(data.lost, selection) && Array.isArray(data.areas));
-        forecast = data.areas;
       } else {
         ensure(data.readOnly && data.schema === 1);
         const a = document.createElement("a");
@@ -1227,6 +1215,21 @@
   const removedWithFolder = $derived(retained.filter((f) => f.area === removing.area).map((f) => `“${f.name}”`).join(", "));
   let removingLost = $state(false);
   const lostFolders = $derived(pool.lostFolders ?? []);
+  const remaining = $derived(folders.filter((f) => !f.retired && !i?.degradedHomes?.includes(f.area)));
+  const finishRepair = $derived(!!pool.repair && !!i && pool.recordState === "enrolled" &&
+    !pool.decision && !pool.job && !pool.rebuild && !i.deviceChange && !oldDisk(pool) && !joined.length &&
+    !locked(pool) && !pool.keepDisks?.length && !i.unguardedSaves?.length && !i.exposed?.length &&
+    !pool.repair.mayBeDamaged && !disconnectedDisks.length && !i.disksBehind && !pool.leaveDisk);
+  const repairSteps = $derived(finishRepair && lostOnly && remaining.length > 0 && lostFolders.length > 0 &&
+    folders.every((f) => !i?.degradedHomes?.includes(f.area) || lostFolders.some((lost) => lost.area === f.area)));
+  const pausedRepair = $derived(finishRepair && !repairSteps && !lostFolders.length && !oldDiskWaits &&
+    (action === "inspect" || action === "discard-fast"));
+  const checkAllowed = $derived(enabled && !layoutSubmitting && !pool.job && !pool.rebuild &&
+    !i?.activeIntentJob && !i?.deviceChange && changeable(pool, "scrub"));
+  const fileStatus = $derived(!i ? t("ui-smart-pool-unknown") : t(i.scrubVerified ? "check-verified" : "check-unverified"));
+  const scheduleStatus = $derived(!pool.schedule ? t("check-unknown") : pool.schedule.days
+    ? t("check-days", { days: pool.schedule.days }) : t("check-off"));
+  const availableFolders = $derived(remaining.filter((f) => folderLayout(i, f.area).readable && !f.editingHold && !f.changingAccess && f.canEdit === true && !f.full));
   function discardCache(ca: { homeId: string }) {
     lostCache = ca.homeId;
     discardingCache = true;
@@ -1257,7 +1260,6 @@
     revision;
     request++;
     capacity = [];
-    forecast = [];
     message = "";
   });
   $effect.pre(() => {
@@ -1293,6 +1295,36 @@
         : t("ui-smart-pool-unknown");
   };
 </script>
+
+{#snippet checkButton()}
+  <Button size="md" variant="primary" disabled={!checkAllowed} onclick={() => begin("scrub")}>{t("smart-action-scrub")}</Button>
+{/snippet}
+{#snippet statusRows(showDisks = true)}
+  {#if i}
+    {@const connected = !i.disksMissing?.length && !i.sparesMissing?.length && !missing.length && !lostDuringGrowth.length && !disconnectedDisks.length && !pool.decision && i.health === "ok"}
+    {#if showDisks}
+      <div class:done={connected}><Row icon={connected ? "circle-check" : "info"} title={t("smart-fact-connected")}
+        subtitle={connected ? String(i.members.length) : t("ui-smart-pool-unknown")} /></div>
+    {/if}
+    {#if remaining.length}
+      {@const ready = availableFolders.length === remaining.length}
+      <div class:done={ready}>
+        <Row icon={ready ? "circle-check" : "info"} title={t(ready ? "folders-available" : "plan-schedule-folders")}
+          subtitle={remaining.map((f) => f.name).join(", ")} />
+      </div>
+    {/if}
+    <div class:done={i.scrubVerified}>
+      <Row icon={i.scrubVerified ? "circle-check" : "clock"} title={fileStatus}
+        subtitle={!i.scrubVerified && checkAllowed ? t("check-time") : undefined}
+        trailing={!i.scrubVerified && checkAllowed ? checkButton : undefined} />
+    </div>
+  {:else}
+    <p>{t("ui-smart-pool-no-verified-history-is-available-here")}</p>
+  {/if}
+{/snippet}
+{#snippet recoveryCheck()}
+  <Button size="md" variant="primary" disabled={!enabled || layoutSubmitting} onclick={() => begin("scrub")}>{t("smart-action-scrub")}</Button>
+{/snippet}
 
 {#snippet pendingGrowth()}
   {#if i?.growthRequest && !i.activeExpandJob && !i.creating}
@@ -1421,7 +1453,7 @@
       {:else if i?.deviceChange || (action === "discard-fast" && pool.repair?.empty && !pool.repair.unreadable && !shut.length && !held.length)}
         <Badge tone="warning">{t("health-attention")}</Badge>
       {:else if blocked}
-        <Badge tone="warning">{r.movePaused ? t("smart-move-paused") : givenUp.length && !held.length && !closed.length ? t("smart-disk-missing") : partlyAffected(pool) ? t("smart-partly-read-only") : i?.areas.some((a) => a.readable) ? t("ui-smart-pool-read-only") : t("ui-smart-pool-access-paused")}</Badge>
+        <Badge tone="warning">{repairSteps ? t("health-attention") : r.movePaused ? t("smart-move-paused") : givenUp.length && !held.length && !closed.length ? t("smart-disk-missing") : partlyAffected(pool) ? t("smart-partly-read-only") : i?.areas.some((a) => a.readable) ? t("ui-smart-pool-read-only") : t("ui-smart-pool-access-paused")}</Badge>
       {:else if smartNeedsAttention(pool)}
         <Badge tone="warning">{t("health-attention")}</Badge>
       {:else if unsure}
@@ -1434,11 +1466,11 @@
         <Badge tone="success">{t("health-pool-online")}</Badge>
       {/if}
     </div>
-    {#if !blocked}
+    {#if !blocked || repairSteps}
       <div class="insp-actions">
-        <Button size="md" icon="refresh-cw" disabled={!can} onclick={() => begin("scrub")}>{t("check-scrub")}</Button>
-        <Button variant="primary" size="md" icon="plus" disabled={!can || !!reason("add")} onclick={() => begin("add")}>{t("pool-add-disk")}</Button>
-        <Button variant="ghost" size="md" icon="sliders-horizontal" disabled={!can} onclick={() => show("change")}>{t("ui-smart-pool-change-pool")}</Button>
+        {#if !repairSteps}<Button size="md" icon="refresh-cw" disabled={!checkAllowed} onclick={() => begin("scrub")}>{t("smart-action-scrub")}</Button>{/if}
+        <Button variant="primary" size="md" icon="plus" disabled={!changes || !!reason("add")} onclick={() => begin("add")}>{t("pool-add-disk")}</Button>
+        <Button variant="ghost" size="md" icon="sliders-horizontal" disabled={!changes} onclick={() => show("change")}>{t("ui-smart-pool-change-pool")}</Button>
       </div>
     {/if}
   </div>
@@ -1471,6 +1503,62 @@
     </div>
   {/if}
 
+  {#if activeTab === "overview" || activeTab === "details"}
+    {#if repairSteps}
+      {@const ready = remaining.length > 0 && remaining.length === availableFolders.length}
+      <div class="card steps">
+        <div class="card-head-row">
+          <h3>{t("repair-title")}</h3>
+          <span class="muted">{t("repair-count", { done: 1 + Number(ready) + Number(!!i?.scrubVerified), total: 2 + Number(!!remaining.length) + lostFolders.length })}</span>
+        </div>
+        <div class="rows-flush">
+          <div class="done"><Row icon="circle-check" title={t("repair-disks")} /></div>
+          {@render statusRows(false)}
+          {#each lostFolders as lost (lost.area)}
+            {@const names = lost.folders || t("smart-lost-remove-part")}
+            <Row icon="clock" title={t("smart-lost-remove-named", { folders: names })}
+              subtitle={lost.back ? t("smart-lost-remove-back", { folders: names, disks: lost.back }) : t(lost.copied ? "smart-lost-copied" : "smart-lost-not-copied", { folders: names })}>
+              {#snippet trailing()}
+                {#if !lost.back}
+                  <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => { removing = { ...lost, folders: names }; removingLost = true; }}>{t("smart-lost-remove-named", { folders: names })}…</Button>
+                {/if}
+              {/snippet}
+            </Row>
+          {/each}
+        </div>
+      </div>
+    {:else if pausedRepair && i}
+      <div class="card steps">
+        <h3>{t("repair-title")}</h3>
+        <div class="rows-flush">
+          {@render statusRows()}
+          {#if action === "discard-fast"}
+            {@const lost = lostFast(i, pool.repair?.area)}
+            <Row icon="clock" title={lost.folder || r.reason}
+              subtitle={t(pool.repair?.unreadable ? "smart-part-unreadable" : pool.repair?.empty ? "smart-fast-empty" : lost.folder ? "smart-fast-lost" : "smart-fast-unchecked", lost)}>
+              {#snippet trailing()}
+                <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => begin("discard-fast")}>{actionLabel(action, pool, t)}…</Button>
+              {/snippet}
+            </Row>
+          {:else}
+            <Row icon="info" title={r.reason} subtitle={r.prerequisite} />
+          {/if}
+        </div>
+        {#if destroyable(pool)}
+          <details>
+            <summary>{t("other-options")}</summary>
+            <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => begin("destroy")}>{t(labels.destroy)}</Button>
+          </details>
+        {/if}
+      </div>
+    {:else if activeTab === "details" && blocked && pool.repair}
+      <div class="card steps">
+        <h3>{t("repair-title")}</h3>
+        <Row icon="info" title={r.reason} subtitle={[r.prerequisite, r.effect].filter(Boolean).join(" ")} />
+        {#if action === "scrub"}{@render recoveryCheck()}{/if}
+      </div>
+    {/if}
+  {/if}
   {#if activeTab === "overview"}
     {#if i?.creating}
       <div class="callout info">
@@ -1694,7 +1782,7 @@
           <span>{t("smart-closed-repair")}</span>
         </div>
       </div>
-    {:else if shut.length}
+    {:else if shut.length && !repairSteps}
       <div class="callout danger">
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body">
@@ -1735,7 +1823,7 @@
           {#if move.repairs}<span>{t("smart-move-then-repair")}</span>{/if}
         </div>
       </div>
-    {:else if blocked}
+    {:else if blocked && !repairSteps && !pausedRepair}
       {@const usual = action !== "repairing" && action !== "changing"}
       {@const cancels = action === "resume-reshape" && pool.reshape?.canCancel}
       {@const destroys = destroyable(pool) && action !== "destroy" && !cancels}
@@ -2127,22 +2215,22 @@
         <h3>{t("smart-checks-recovery")}</h3>
         {#if changes}
           <div class="btn-group">
-            <Button size="md" onclick={() => begin("scrub")}>{t("smart-run-scrub")}</Button>
+            {#if checkAllowed && !repairSteps}<Button size="md" onclick={() => begin("scrub")}>{t("smart-action-scrub")}</Button>{/if}
             <Button size="md" onclick={() => begin("schedule")}>{t("smart-schedule-open")}</Button>
           </div>
         {/if}
       </div>
       <p class="muted">
-        {t("ui-smart-pool-checks")} {pool.schedule?.days ? `${t("ui-smart-pool-every")} ${pool.schedule.days} ${t("ui-smart-pool-days")}` : t("ui-smart-pool-off")}
+        {fileStatus}. {scheduleStatus}
         {#if pool.schedule?.lastCompleted} · {t("ui-smart-pool-last-completed")} {new Date(pool.schedule.lastCompleted * 1000).toLocaleString(dateLocale())}{/if}
         {#if pool.schedule?.next} · {t("ui-smart-pool-next-due")} {new Date(pool.schedule.next * 1000).toLocaleString(dateLocale())}{/if}
       </p>
       <div class="rows-flush">
-        {#if action !== "inspect"}
+        {#if action !== "inspect" || pausedRepair || repairSteps}
           <Row
             icon="shield"
             title={t("ui-smart-pool-check-recovery-for") + " " + name}
-            subtitle={t("ui-smart-pool-inspect-disk-loss-export-a-kit")}
+            subtitle={t("recovery-help")}
             onclick={() => show("rescue")}
           />
         {/if}
@@ -2615,7 +2703,7 @@
   title={(panel === "folder" ? folder?.name : panel === "changeLayout" && folder ? t("ui-smart-pool-change-layout-arg1", {arg1: String(folder.name)}) : titles[panel] ?? "") + (panel ? " · " : "") + name}
 >
   <div class="stack">
-    {@render poolNotices()}
+    {#if panel !== "rescue"}{@render poolNotices()}{/if}
     {#if open && panel === "changeLayout" && i && folder}
       {#key panelSession}
       {@const curArea = i.areas.find((a) => a.id === folder.area)}
@@ -2665,7 +2753,7 @@
         {/if}
       {/each}
       <p>
-        {t("ui-smart-pool-checks")} {pool.schedule?.days ? t("ui-smart-pool-every")+" " + pool.schedule.days + " "+t("ui-smart-pool-days") : t("ui-smart-pool-off")}
+        {scheduleStatus}
         {#if pool.schedule?.lastCompleted}· {t("ui-smart-pool-last-completed")} {new Date(pool.schedule.lastCompleted * 1000).toLocaleString(dateLocale())}{/if}
         {#if pool.schedule?.failedAt}
           {t("ui-smart-pool-failed")} {new Date(pool.schedule.failedAt * 1000).toLocaleString(dateLocale())}{/if}
@@ -2714,7 +2802,7 @@
       <p>
         {pool.audit?.folders?.[folder.id]
           ? pool.audit.folders[folder.id].uncheckedFiles + " "+t("ui-smart-pool-files-outside-protection-checks")
-          : t("ui-smart-pool-file-coverage-not-checked")}
+          : i?.scrubVerified && !folder.retired ? fileStatus : t("ui-smart-pool-file-coverage-not-checked")}
       </p>
 
       <p>
@@ -2807,57 +2895,19 @@
         />
       {/each}
     {:else if panel === "rescue"}
-      <p>{t("ui-smart-pool-pool-id")} {pool.pool}</p>
-      {#if !pool.decision && !i}<p>
-          {t("ui-smart-pool-no-verified-history-is-available-here")}
-        </p>{/if}
-      {#if pool.decision}
-        {#each pool.decision.expected as d}<Row
-            title={d.expected.disk.model + " · " + t(`smart-disk-state-${d.state}`)}
-            subtitle={d.expected.disk.serial + " · " + d.expected.disk.id}
-          />{/each}
-        <p>
-          {pool.decision.review
-            ? t("ui-smart-pool-take-the-pool-offline-and-deactivate")
-            : t("ui-smart-pool-no-verified-history-is-available-do")}
-        </p>
-      {/if}
-      <strong>{t("ui-smart-pool-read-only-rescue-at-the-server")}</strong>
-      <p>
-        {t("ui-smart-pool-take-the-pool-offline-use-the")}
-      </p>
-      {#if i}
-        <Button onclick={() => inspect("recovery-kit")}>{t("ui-smart-pool-download-recovery-kit")}</Button>
-        <p>{t("smart-kit-hint")}</p>
-        <fieldset>
-          <legend>{t("ui-smart-pool-simulate-losing-disks")}</legend>
-          {#each i.members as m}<label>
-              <input type="checkbox" value={m.records_guid} bind:group={lost} onchange={invalidatePreview} />{m.disk.model} · {m
-                .disk.serial} · {m.disk.id}
-            </label>{/each}
-        </fieldset>
-        <Button disabled={!lost.length} onclick={() => inspect("failure-preview")}>{t("ui-smart-pool-simulate-disk-loss")}</Button>
-        {#each forecast as item}<p>
-            {t("ui-smart-pool-simulation")} {t(folderLayout(i, item.profileAfterLoss.id).label)} · {item.profileAfterLoss.readable
-              ? item.missingPairs && !item.profileAfterLoss.writable ? t("ui-smart-pool-read-only") : t("ui-smart-pool-readable")
-              : item.profileAfterLoss.salvage === "unknown" && i.bindings?.some((b) => b.fs_uuid === item.profileAfterLoss.id && b.striped)
-                ? t("ui-smart-pool-unknown") : t("ui-smart-pool-unavailable")} · {i.folders
-              .filter((f) => item.folders.includes(f.id))
-              .map((f) => f.name)
-              .join(", ")}
-            {#each item.missingPairs ?? [] as pair}
-              <br />{t("smart-disk-missing")} · {pair}
-            {/each}
-          </p>{/each}
-      {/if}
-      <Button
-        onclick={() => {
-          open = false;
-          void refresh(true);
-        }}
-      >
-        {t("ui-smart-pool-check-again")}
-      </Button>
+      <div class="steps">
+        {@render statusRows()}
+        {#if blocked}<Row icon="info" title={r.reason} subtitle={r.prerequisite} />{/if}
+        {#if action === "scrub"}{@render recoveryCheck()}{/if}
+      </div>
+      <details>
+        <summary>{t("recovery-offline")}</summary>
+        <p>{t("ui-smart-pool-take-the-pool-offline-use-the")}</p>
+        {#if i}
+          <Button onclick={() => inspect("recovery-kit")}>{t("ui-smart-pool-download-recovery-kit")}</Button>
+          <p>{t("smart-kit-hint")}</p>
+        {/if}
+      </details>
     {/if}
     {#if message && !(i && (panel === "newFolder" || (panel === "changeLayout" && folder)))}<p role="status">{message}</p>{/if}
   </div>
@@ -2885,6 +2935,8 @@
 />
 
 <style>
+  .steps :global(.icon) { color: var(--enz-text-muted); }
+  .steps .done :global(.icon) { color: var(--enz-tone-success-fg); }
   .smart {
     display: flex;
     flex-direction: column;
