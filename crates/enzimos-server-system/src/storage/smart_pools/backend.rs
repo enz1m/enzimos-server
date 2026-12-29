@@ -593,6 +593,17 @@ impl Operation {
             }
             return Ok(json!({"params":params,"revision":h.tip(),"cacheReplacement":job}));
         }
+        if self.kind == "smart-pool-job-control" && params["action"] == "cancel-fast-mirror" {
+            let job = super::ssd_tier::FastMirrorCreateJob::pending(s, id)?
+                .ok_or_else(|| invalid(super::PLAN_CHANGED))?;
+            require(
+                !super::pool_busy(id)
+                    && params["homeId"] == job.home_id
+                    && job.cancellable(s.verified_layout(id)?.as_ref()),
+                super::PLAN_CHANGED,
+            )?;
+            return Ok(json!({"params":params,"revision":h.tip(),"creation":job}));
+        }
         if self.kind == "smart-pool-job-control" && params["action"] == "cancel-folder-copy" {
             return super::returned::cancel(id, params, false);
         }
@@ -1157,6 +1168,10 @@ impl Operation {
             );
         }
         if self.kind == "smart-pool-grow" {
+            require(
+                super::ssd_tier::FastMirrorCreateJob::pending(s, id)?.is_none(),
+                super::POOL_BUSY,
+            )?;
             let steps = super::growth::plan(id, &layout, params)?;
             return Ok(
                 json!({"params":params,"revision":revision,"layout":layout,"operation":self.kind,"steps":steps}),
@@ -2864,6 +2879,26 @@ impl Operation {
                     && ["params", "steps"].iter().all(|k| plan[k] == current[k])),
             super::PLAN_CHANGED,
         )?;
+        if self.kind == "smart-pool-job-control" && params["action"] == "cancel-fast-mirror" {
+            let _lease = super::acquire_pool_lease(id, self.kind)?;
+            let layout = s.verified_layout(id)?;
+            let mut job = super::ssd_tier::FastMirrorCreateJob::pending(&s, id)?
+                .ok_or_else(|| invalid(super::PLAN_CHANGED))?;
+            require(
+                plan["revision"] == json!(s.history(id)?.tip())
+                    && plan["creation"] == json!(job)
+                    && job.cancellable(&layout),
+                super::PLAN_CHANGED,
+            )?;
+            job.phase = super::ssd_tier::FastMirrorCreatePhase::Cancelling;
+            s.journal
+                .replace(&format!("pools/{id}/fast-mirror-create-job"), &Some(&job))?;
+            drop(priority);
+            super::activation::resume_later();
+            super::pause("fast-mirror-cancel");
+            job.finish_cancel(&mut s, &layout)?;
+            return Ok(json!({"pool":id}));
+        }
         if self.kind == "smart-pool-job-control" && params["action"] == "cancel-folder-copy" {
             return super::returned::cancel(id, params, true);
         }
@@ -4004,6 +4039,9 @@ impl Operation {
                         &mut fmjob,
                         |phase| {
                             let step = match phase {
+                                super::ssd_tier::FastMirrorCreatePhase::Cancelling => {
+                                    unreachable!()
+                                }
                                 super::ssd_tier::FastMirrorCreatePhase::Allocating => {
                                     "allocating-fast-mirror"
                                 }
@@ -4029,6 +4067,7 @@ impl Operation {
                                 &members_snapshot,
                                 on_job,
                             )?;
+                            super::pause("fast-mirror-before-commit");
                             super::failpoint("fast-mirror-before-commit")?;
                             Ok(p)
                         },
@@ -9571,6 +9610,10 @@ fn all_members_disconnected(required: &[super::Member], missing: impl Fn(&Path) 
         })
 }
 
+pub(super) fn disconnected(member: &super::Member) -> bool {
+    all_members_disconnected(std::slice::from_ref(member), device_path_missing)
+}
+
 fn disconnected_pool(s: &Store, pool: &str, head: &super::store::Decision) -> Option<Value> {
     if !all_members_disconnected(&head.required, device_path_missing) {
         return None;
@@ -9805,6 +9848,14 @@ impl Query for Status {
                 if state == "enrolled" {
                     let layout = s.verified_layout(&id)?;
                     let revision = h.tip().ok_or_else(|| invalid("missing head"))?;
+                    if !super::pool_busy(&id)
+                        && let Ok(Some(job)) =
+                            super::ssd_tier::FastMirrorCreateJob::pending(&s, &id)
+                        && job.cancellable(&layout)
+                    {
+                        value["unfinishedMirror"] =
+                            json!({"homeId":job.home_id,"name":job.folder_name});
+                    }
                     value["inventory"] = inventory(&s, &id, &layout, revision)?;
                     if let Some(found) = super::pool_check::findings(&s.journal, &id, &layout)? {
                         value["checkFindings"] = found;

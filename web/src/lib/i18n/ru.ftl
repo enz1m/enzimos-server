@@ -6186,6 +6186,7 @@ smart-continue-without =
     }
 smart-go-back = Вернуться к старому диску
 smart-go-back-agree = Я хочу вернуться к старому диску. После этого новый диск больше не входит в этот пул.
+smart-create-missing = Диск не найден. Подключите его снова или отмените создание папки «{ $folder }».
 smart-disk-missing = Диск отсутствует
 smart-unnamed-pool = Пул хранения
 smart-no-disks-connected = Подключено 0 из { $count } дисков

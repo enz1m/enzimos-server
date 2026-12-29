@@ -6021,6 +6021,7 @@ smart-continue-without =
     }
 smart-go-back = Kembali ke disk lama
 smart-go-back-agree = Saya ingin kembali ke disk lama. Setelah itu disk baru tidak lagi menjadi bagian dari pool ini.
+smart-create-missing = Satu disk tidak ditemukan. Sambungkan kembali disk tersebut atau batalkan pembuatan “{ $folder }”.
 smart-disk-missing = Disk hilang
 smart-unnamed-pool = Pool penyimpanan
 smart-no-disks-connected = 0 dari { $count } disk terhubung

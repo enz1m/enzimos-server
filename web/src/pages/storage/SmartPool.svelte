@@ -1193,11 +1193,12 @@
       ((pool.reshape?.behind?.length ?? 0) === 1 && (pool.reshape?.stopped?.length ?? 0) !== 1)
     )
   );
-  async function controlJob(action: "continue-repair" | "resume-reshape" | "cancel-reshape" | "stop-growing") {
+  async function controlJob(action: "continue-repair" | "resume-reshape" | "cancel-reshape" | "stop-growing" | "cancel-fast-mirror") {
     if (!enabled || layoutSubmitting || (reshapeWaitsForRemoval && (action === "resume-reshape" || action === "cancel-reshape"))) return;
     layoutSubmitting = true;
     try {
-      await runReviewedOp("smart-pool-job-control", { pool: pool.pool, action });
+      const homeId = action === "cancel-fast-mirror" ? pool.unfinishedMirror?.homeId : undefined;
+      await runReviewedOp("smart-pool-job-control", { pool: pool.pool, action, homeId });
     } catch (e) {
       trouble(e);
     } finally {
@@ -1706,6 +1707,15 @@
             {#if i.disksBehind.cached.length}<span>{t("smart-closed-cache", { folders: i.disksBehind.cached.join(", ") })}</span>{/if}
             {#if i.disksBehind.workloads.length}<span>{t("smart-closed-apps", { folders: i.disksBehind.workloads.join(", ") })}</span>{/if}
           {:else if !blocked}<span>{t("smart-closed-check")}</span>{/if}
+        </div>
+      </div>
+    {/if}
+    {#if enabled && !offReason && pool.unfinishedMirror}
+      <div class="callout warning" role="status">
+        <Icon name="triangle-alert" size={16} />
+        <div class="callout-body">
+          <strong>{t("smart-create-missing", { folder: pool.unfinishedMirror.name })}</strong>
+          <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => controlJob("cancel-fast-mirror")}>{t("cancel")}</Button>
         </div>
       </div>
     {/if}

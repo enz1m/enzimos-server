@@ -6076,6 +6076,7 @@ smart-continue-without =
     }
 smart-go-back = পুরোনো ডিস্কে ফিরে যান
 smart-go-back-agree = আমি পুরোনো ডিস্কে ফিরে যেতে চাই। এরপর নতুন ডিস্কটি আর এই পুলের অংশ থাকবে না।
+smart-create-missing = একটি ডিস্ক পাওয়া যাচ্ছে না। সেটি আবার সংযুক্ত করুন অথবা “{ $folder }” তৈরি করা বাতিল করুন।
 smart-disk-missing = ডিস্ক পাওয়া যাচ্ছে না
 smart-unnamed-pool = স্টোরেজ পুল
 smart-no-disks-connected = { $count }টি ডিস্কের মধ্যে ০টি সংযুক্ত

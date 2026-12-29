@@ -1796,10 +1796,7 @@ impl Store {
                     .journal
                     .single::<Option<super::ssd_tier::FastMirrorCreateJob>>(&fmjob_path)?
             {
-                let committed = active_layout
-                    .fast_mirrors
-                    .iter()
-                    .any(|f| f.home_id == fmjob.home_id);
+                let committed = fmjob.published(&active_layout);
                 if committed {
                     tracing::info!(
                         pool,
@@ -3173,106 +3170,63 @@ fn resume_fast_mirror_replacement(
 fn resume_pending_fast_mirror_jobs(mount: super::IntentMount) -> bool {
     let wait_dur = std::time::Duration::from_secs(5);
     let mut has_remaining = false;
-    let pending: Vec<(
-        String,
-        super::ssd_tier::FastMirrorCreateJob,
-        Layout,
-        Option<super::records::Revision>,
-    )> = {
-        let Ok(s) = Store::open_wait(mount.clone(), wait_dur) else {
+    use super::ssd_tier::{FastMirrorCreateJob, FastMirrorCreatePhase};
+    let Ok(pools) = Store::open_wait(mount.clone(), wait_dur).and_then(|s| s.enrolled_pools())
+    else {
+        return true;
+    };
+    for pool in pools {
+        let Ok(mut admitted_store) = Store::open_wait(mount.clone(), wait_dur) else {
             return true;
         };
-        let Ok(pools) = s.enrolled_pools() else {
-            return false;
-        };
-        let mut out = Vec::new();
-        for pool in pools {
-            let fmjob_path = format!("pools/{pool}/fast-mirror-create-job");
-            let Ok(true) = s.journal.exists(&fmjob_path) else {
-                continue;
-            };
-            let Ok(Some(fmjob)) = s
-                .journal
-                .single::<Option<super::ssd_tier::FastMirrorCreateJob>>(&fmjob_path)
-            else {
-                continue;
-            };
-            let Ok(layout) = s.verified_layout(&pool) else {
-                has_remaining = true;
-                continue;
-            };
-            if layout
-                .fast_mirrors
-                .iter()
-                .any(|f| f.home_id == fmjob.home_id)
-            {
-                let _ = s
-                    .journal
-                    .replace(&fmjob_path, &None::<super::ssd_tier::FastMirrorCreateJob>);
-                super::store::set_cached_pool_pending_job(
-                    &pool,
-                    s.has_active_job(&pool).unwrap_or(false),
-                );
-                continue;
-            }
-            if let Err(e) = s.check_pool_admitted(&pool) {
-                tracing::warn!(
-                    pool = %pool,
-                    home = %fmjob.home_id,
-                    error = %e,
-                    "skipping FastMirrorCreateJob resume on quarantined pool"
-                );
-                continue;
-            }
-            let all_present = fmjob
-                .ssd_side
-                .iter()
-                .chain(fmjob.hdd_side.iter())
-                .all(|g| layout.members.iter().any(|m| &m.records_guid == g));
-            if !all_present {
-                tracing::warn!(
-                    pool = %pool,
-                    home = %fmjob.home_id,
-                    "deferring FastMirrorCreateJob resume until all member disks are present"
-                );
-                has_remaining = true;
-                continue;
-            }
-            let tip = s.history(&pool).ok().and_then(|h| h.tip().cloned());
-            out.push((pool, fmjob, *layout, tip));
-        }
-        out
-    };
-
-    for (pool, mut fmjob, layout, base_tip) in pending {
+        let fmjob_path = format!("pools/{pool}/fast-mirror-create-job");
         let Ok(_lease) = super::acquire_pool_lease(&pool, "smart-fast-mirror-folder-create") else {
-            tracing::warn!(
-                pool = %pool,
-                home = %fmjob.home_id,
-                "skipping FastMirrorCreateJob resume while pool lease is held"
-            );
             has_remaining = true;
             continue;
         };
-        let admitted_store = match Store::open_wait(mount.clone(), wait_dur) {
-            Ok(st) => {
-                if let Err(e) = st.check_pool_admitted(&pool) {
-                    tracing::warn!(
-                        pool = %pool,
-                        home = %fmjob.home_id,
-                        error = %e,
-                        "skipping FastMirrorCreateJob resume on quarantined pool"
-                    );
-                    continue;
-                }
-                st
-            }
-            Err(_) => {
+        let mut fmjob = match FastMirrorCreateJob::pending(&admitted_store, &pool) {
+            Ok(Some(job)) => job,
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::warn!(%pool, %e, "could not read pending Fast mirror");
                 has_remaining = true;
                 continue;
             }
         };
-        let fmjob_path = format!("pools/{pool}/fast-mirror-create-job");
+        let Ok(layout) = admitted_store.verified_layout(&pool) else {
+            has_remaining = true;
+            continue;
+        };
+        if fmjob.published(&layout) {
+            if admitted_store
+                .journal
+                .replace(&fmjob_path, &None::<FastMirrorCreateJob>)
+                .is_err()
+            {
+                has_remaining = true;
+            }
+            super::store::set_cached_pool_pending_job(
+                &pool,
+                admitted_store.has_active_job(&pool).unwrap_or(true),
+            );
+            continue;
+        }
+        if fmjob.phase == FastMirrorCreatePhase::Cancelling {
+            if let Err(e) = fmjob.finish_cancel(&mut admitted_store, &layout) {
+                tracing::warn!(%pool, %e, "Fast mirror cancellation still pending");
+                has_remaining = true;
+            }
+            continue;
+        }
+        if !fmjob.ready_to_resume(&layout) || admitted_store.check_pool_admitted(&pool).is_err() {
+            has_remaining = true;
+            continue;
+        }
+        let layout = *layout;
+        let base_tip = admitted_store
+            .history(&pool)
+            .ok()
+            .and_then(|h| h.tip().cloned());
         tracing::info!(
             pool = %pool,
             home = %fmjob.home_id,

@@ -1307,6 +1307,10 @@ impl Store {
             super::topology::interrupted(&job);
         }
         let result = self.recover_writers(pool);
+        if let Err(e) = super::ssd_tier::FastMirrorCreateJob::resume_cancel(self, pool) {
+            tracing::warn!(pool, %e, "Fast mirror cancellation deferred");
+            activation::resume_later();
+        }
         if let Err(e) = super::returned::finish_partial(self, pool) {
             tracing::warn!(pool,%e,"interrupted folder copy still private");
         }

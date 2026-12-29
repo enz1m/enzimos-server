@@ -338,6 +338,7 @@ pub enum FastMirrorCreatePhase {
     Verifying,
     Assembling,
     Committing,
+    Cancelling,
 }
 
 /// Durable intent job persisted to `pools/{pool}/fast-mirror-create-job` BEFORE any LV
@@ -371,6 +372,95 @@ pub struct FastMirrorCreateJob {
     pub hdd_progress: Option<super::parity::ZeroProofProgress>,
     #[serde(default)]
     pub decided: bool,
+}
+
+impl FastMirrorCreateJob {
+    pub(super) fn pending(s: &super::Store, pool: &str) -> Result<Option<Self>> {
+        let path = format!("pools/{pool}/fast-mirror-create-job");
+        if !s.journal.exists(&path)? {
+            return Ok(None);
+        }
+        let job: Option<Self> = s.journal.single(&path)?;
+        require(
+            job.as_ref().is_none_or(|j| j.pool == pool),
+            "wrong Fast mirror pool",
+        )?;
+        Ok(job)
+    }
+
+    pub(super) fn published(&self, layout: &super::Layout) -> bool {
+        layout
+            .fast_mirrors
+            .iter()
+            .any(|f| f.home_id == self.home_id)
+            || layout.folders.iter().any(|f| f.id == self.folder_id)
+    }
+
+    pub(super) fn ready_to_resume(&self, layout: &super::Layout) -> bool {
+        self.ssd_side.iter().chain(&self.hdd_side).all(|guid| {
+            layout
+                .members
+                .iter()
+                .any(|m| m.records_guid == *guid && super::absence::attached(m))
+        })
+    }
+
+    pub(super) fn cancellable(&self, layout: &super::Layout) -> bool {
+        !self.decided
+            && self.phase != FastMirrorCreatePhase::Cancelling
+            && !self.published(layout)
+            && layout.members.iter().chain(&layout.retired).any(|m| {
+                (self.ssd_side.contains(&m.records_guid) || self.hdd_side.contains(&m.records_guid))
+                    && super::backend::disconnected(m)
+            })
+    }
+
+    pub(super) fn resume_cancel(s: &mut super::Store, pool: &str) -> Result<()> {
+        if let Some(job) = Self::pending(s, pool)?
+            && job.phase == FastMirrorCreatePhase::Cancelling
+        {
+            let _lease = super::acquire_pool_lease(pool, "cancel-fast-mirror")?;
+            let layout = s.verified_layout(pool)?;
+            job.finish_cancel(s, &layout)?;
+        }
+        Ok(())
+    }
+
+    // The pool lease spans teardown. Keep the durable cancellation until both
+    // reservations are gone so replay cannot start provisioning again.
+    pub(super) fn finish_cancel(&self, s: &mut super::Store, layout: &super::Layout) -> Result<()> {
+        let pool = &self.pool;
+        require(
+            self.phase == FastMirrorCreatePhase::Cancelling && !self.published(layout),
+            "Fast mirror cancellation is no longer safe",
+        )?;
+        let absent = s.unlocked(|_| teardown_aborted_fast_mirror(pool, self, layout))?;
+        require(
+            Self::pending(s, pool)?.as_ref() == Some(self),
+            super::PLAN_CHANGED,
+        )?;
+        // A spare can rejoin before the owner gives it up. Its closed volume
+        // still takes space, but is never a mirror in the committed layout.
+        for guid in absent {
+            let lv = fast_mirror_lv_name(&self.home_id);
+            s.journal.replace(
+                &format!("pools/{pool}/cancelled-{guid}-{lv}"),
+                &self.home_id,
+            )?;
+        }
+        let mut ledger = s.admission_ledger()?;
+        ledger
+            .fast_mirrors
+            .remove(&format!("{pool}:{}:fast-mirror", self.home_id));
+        ledger.dedicated_homes.remove(&self.home_id);
+        s.save_admission_ledger(&ledger)?;
+        s.journal.replace(
+            &format!("pools/{pool}/fast-mirror-create-job"),
+            &None::<Self>,
+        )?;
+        super::store::set_cached_pool_pending_job(pool, s.has_active_job(pool)?);
+        Ok(())
+    }
 }
 
 /// Durable identity binding for a FastMirror set.
@@ -9289,23 +9379,21 @@ pub fn teardown_aborted_fast_mirror(
     pool: &str,
     job: &FastMirrorCreateJob,
     committed_layout: &super::Layout,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     require(
         !job.decided,
         "refusing to tear down an already-decided FastMirrorCreateJob",
     )?;
     let mount_dir = fast_mirror_mount_path(pool, &job.home_id);
-    let _ = super::linux::command("umount", &[&mount_dir]);
-    let md_path = fast_mirror_md_path(pool, &job.home_id);
-    let _ = super::linux::command("mdadm", &["--stop", &md_path]);
-    for side in ["ssd", "hdd"] {
-        let name = fast_mirror_integrity_name(pool, &job.home_id, side);
-        let _ = super::linux::command("integritysetup", &["close", &name]);
-    }
-    for side_tag in ["s", "h"] {
-        let r0 = fast_mirror_side_md_path(pool, &job.home_id, side_tag);
-        let _ = super::linux::command("mdadm", &["--stop", &r0]);
-    }
+    require(
+        !job.published(committed_layout)
+            && !committed_layout.fast_mirrors.iter().any(|fm| {
+                fast_mirror_md_path(pool, &fm.home_id) == fast_mirror_md_path(pool, &job.home_id)
+            }),
+        "Fast mirror is in use",
+    )?;
+    super::guard::verified_unmount_opt(&mount_dir, job.fs_uuid.as_deref(), None)?;
+    close_fast_mirror(pool, &job.home_id)?;
     let lv_name = fast_mirror_lv_name(&job.home_id);
     let allowed: BTreeSet<String> = job
         .ssd_side
@@ -9313,13 +9401,20 @@ pub fn teardown_aborted_fast_mirror(
         .chain(job.hdd_side.iter())
         .cloned()
         .collect();
+    let mut absent = Vec::new();
     let mut discovered = Vec::new();
     for m in &committed_layout.members {
         if !allowed.contains(&m.records_guid) {
             continue;
         }
+        if job.phase == FastMirrorCreatePhase::Cancelling && super::backend::disconnected(m) {
+            absent.push(m.records_guid.clone());
+            continue;
+        }
+        super::provision::report(pool, m)?;
         let vg_name = super::provision::vg(pool, m);
-        if let Ok(out) = super::linux::command(
+        let out = super::linux::lvm_on(
+            m,
             "lvs",
             &[
                 "--noheadings",
@@ -9327,24 +9422,22 @@ pub fn teardown_aborted_fast_mirror(
                 "|",
                 "-o",
                 "vg_name,lv_name,lv_uuid,lv_tags",
-                &format!("{vg_name}/{lv_name}"),
+                &vg_name,
             ],
-        ) {
-            for line in out.lines() {
-                let parts: Vec<&str> = line.trim().split('|').collect();
-                if parts.len() >= 4 {
-                    discovered.push(super::guard::DiscoveredLv {
-                        vg_name: parts[0].trim().to_owned(),
-                        lv_name: parts[1].trim().to_owned(),
-                        lv_uuid: parts[2].trim().to_owned(),
-                        lv_tags: parts[3]
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned)
-                            .collect(),
-                    });
-                }
+        )?;
+        for line in out.lines() {
+            let fields: Vec<_> = line.split('|').map(str::trim).collect();
+            require(
+                fields.len() == 4 && fields[0] == vg_name,
+                "invalid Fast mirror volume list",
+            )?;
+            if fields[1] == lv_name {
+                discovered.push(super::guard::DiscoveredLv {
+                    vg_name: vg_name.clone(),
+                    lv_name: lv_name.clone(),
+                    lv_uuid: fields[2].to_owned(),
+                    lv_tags: fields[3].split(',').map(str::to_owned).collect(),
+                });
             }
         }
     }
@@ -9366,9 +9459,16 @@ pub fn teardown_aborted_fast_mirror(
             .find(|m| m.records_guid == item.disk_guid)
             .ok_or_else(|| invalid("missing member for guarded FastMirror LV removal"))?;
         let target = format!("{}/{}", item.vg_name, item.lv_name);
-        super::linux::mutate_pv(m, "lvremove", &["-y", &target])?;
+        let select = format!("lv_uuid={}", item.lv_uuid);
+        super::linux::mutate_pv(m, "lvremove", &["-y", "--select", &select, &target])?;
+        let left =
+            super::linux::lvm_on(m, "lvs", &["--noheadings", "-o", "lv_name", &item.vg_name])?;
+        require(
+            !left.split_whitespace().any(|name| name == lv_name),
+            "Fast mirror volume still present",
+        )?;
     }
-    Ok(())
+    Ok(absent)
 }
 
 #[cfg(test)]

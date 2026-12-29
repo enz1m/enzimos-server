@@ -508,6 +508,7 @@ export type Pool = {
   /** Verified current members whose device paths are all absent. */
   disconnectedDisks?: Disk[];
   canAbortCacheReplacement?: boolean;
+  unfinishedMirror?: { homeId: string; name: string };
   reshape?: { canCancel: boolean; stopped?: string[]; behind?: string[] };
   revision: Revision | null;
   space?: { sizeBytes: number | null; usedBytes: number | null };

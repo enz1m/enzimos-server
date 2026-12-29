@@ -6089,6 +6089,7 @@ smart-continue-without =
     }
 smart-go-back = पुरानी डिस्क पर वापस जाएँ
 smart-go-back-agree = मैं पुरानी डिस्क पर वापस जाना चाहता/चाहती हूँ। इसके बाद नई डिस्क इस पूल का हिस्सा नहीं रहेगी।
+smart-create-missing = एक डिस्क नहीं मिल रही है। उसे फिर से जोड़ें या “{ $folder }” बनाना रद्द करें।
 smart-disk-missing = डिस्क गायब है
 smart-unnamed-pool = स्टोरेज पूल
 smart-no-disks-connected = { $count } में से 0 डिस्क जुड़ी हैं

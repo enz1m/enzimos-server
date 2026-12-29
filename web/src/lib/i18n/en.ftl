@@ -3815,6 +3815,7 @@ smart-continue-without =
     }
 smart-go-back = Go back to the old disk
 smart-go-back-agree = I want to go back to the old disk. The new disk is then no longer part of this pool.
+smart-create-missing = A disk is missing. Reconnect it or cancel creating “{ $folder }”.
 smart-disk-missing = Disk missing
 smart-unnamed-pool = Storage pool
 smart-no-disks-connected = 0 of { $count } disks connected

@@ -6021,6 +6021,7 @@ smart-continue-without =
     }
 smart-go-back = 元のディスクに戻す
 smart-go-back-agree = 元のディスクに戻します。その後、新しいディスクはこのプールに含まれなくなります。
+smart-create-missing = ディスクが見つかりません。再接続するか、「{ $folder }」の作成をキャンセルしてください。
 smart-disk-missing = ディスクが見つかりません
 smart-unnamed-pool = ストレージプール
 smart-no-disks-connected = { $count } 台中 0 台のディスクが接続されています

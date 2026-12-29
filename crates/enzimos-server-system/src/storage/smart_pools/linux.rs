@@ -623,7 +623,12 @@ pub(super) fn mark_old_stripe(
     Ok(())
 }
 
-fn check_lvs(j: &Job, m: &Member, kept: Option<&super::parity::ParityExpandJob>) -> Result<()> {
+fn check_lvs(
+    store: Option<&Store>,
+    j: &Job,
+    m: &Member,
+    kept: Option<&super::parity::ParityExpandJob>,
+) -> Result<()> {
     let out = lvm_on(
         m,
         "lvs",
@@ -656,6 +661,23 @@ fn check_lvs(j: &Job, m: &Member, kept: Option<&super::parity::ParityExpandJob>)
                 || kept.is_some_and(|job| super::expand::reserved(job, &j.pool, &j.layout, m, &f)))
         {
             continue;
+        }
+        if let Some(s) = store
+            && !expected.contains(f[0])
+            && let Some(id) = f[0].strip_prefix("fm")
+            && id.len() == 12
+            && id.bytes().all(|b| b.is_ascii_hexdigit())
+            && f[2]
+                .split(',')
+                .any(|tag| tag.strip_prefix("ezfm-") == Some(id))
+        {
+            let receipt = format!("pools/{}/cancelled-{}-{}", j.pool, m.records_guid, f[0]);
+            if s.journal.exists(&receipt)? {
+                let home: String = s.journal.single(&receipt)?;
+                if unused_mirror_part(&home, f[0], f[2], f[4].is_empty(), f[1], f[6]).is_some() {
+                    continue;
+                }
+            }
         }
         // A previous release or an interrupted cleanup can leave closed
         // parts of a replaced stripe. They are still allocated.
@@ -851,7 +873,7 @@ impl Provider for Linux {
                 };
                 if !locked(m) {
                     require(group_present(j, m)?, "group unavailable")?;
-                    check_lvs(j, m, None)?;
+                    check_lvs(None, j, m, None)?;
                 }
                 removed(disk.slots_clear()?)
             }
@@ -865,7 +887,7 @@ impl Provider for Linux {
                 if locked(m) || !group_present(j, m)? {
                     Observation::After
                 } else {
-                    check_lvs(j, m, None)?;
+                    check_lvs(None, j, m, None)?;
                     Observation::Before
                 }
             }
@@ -944,7 +966,7 @@ impl Provider for Linux {
                 let vg = group(j, m);
                 lvm_on(m, "vgchange", &["-an", &vg])?;
                 require(group_present(j, m)?, "missing volume group")?;
-                check_lvs(j, m, None)?;
+                check_lvs(None, j, m, None)?;
                 mutate_pv(m, "vgremove", &["--yes", &vg])?;
             }
             Step::Erase { member: id } => {
@@ -1114,7 +1136,7 @@ impl Store {
                 "member no longer current",
             )?;
             require(group_present(j, member)?, "enrolled VG missing")?;
-            check_lvs(j, member, kept.as_ref())?;
+            check_lvs(Some(self), j, member, kept.as_ref())?;
             disks.push(disk);
         }
         Ok(disks)
