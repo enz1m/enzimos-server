@@ -903,7 +903,7 @@ snapshot-remove-title = Remove this snapshot of “{ $name }”?
 snapshot-remove-hint = The files in the folder now stay as they are. Versions kept only in this snapshot are gone for good.
 snapshot-removed = Snapshot removed.
 snapshots-smart-most = Keep at most 200 automatic snapshots of this folder.
-snapshots-waiting-busy = The next snapshot is waiting until the pool is free.
+snapshots-waiting-busy = The next snapshot will retry automatically when the pool is free.
 snapshots-waiting-room = There is too little space for more snapshots. Delete files you don’t need or add a disk.
 snapshots-waiting-clock = There is too little space for more snapshots, and old ones stay because the server’s clock isn’t set from the internet. Connect the server to the internet, delete files you don’t need or add a disk.
 snapshots-waiting-limit = This folder has 256 snapshots, which is the most it can have.
@@ -1942,7 +1942,7 @@ files-delete-title = { $count ->
    *[other] Delete { $count } items?
 }
 files-delete-body = Deleted files are gone for good.
-files-delete-body-snapshots = Only files already saved in an earlier snapshot can be brought back.
+files-delete-body-snapshots = Only files saved in an earlier snapshot can be brought back. Use Snapshots above the file list.
 files-delete-confirm = Delete
 files-delete-done = { $count ->
     [one] Deleted
@@ -6556,3 +6556,19 @@ form-wifi = Type at least 8 characters.
 form-two-ssds = Choose two SSDs.
 form-restore = Choose a file or folder to restore.
 form-copies = Keep 0–365 daily and 0–104 weekly copies, with at least one copy in total.
+backup-risks = What are you protected against?
+backup-loss = The server is stolen, burns or breaks
+backup-loss-help = No backup destination is set up here. Copies on this server can be lost with it.
+backup-mistake = A file is changed or deleted by mistake
+backup-app-loss = An app stops working
+backup-app-count = App backups found: { $count }
+backup-disk-loss = One disk breaks
+app-last-backup = Last backup
+app-last-restore = Last restore
+snapshots-waiting-check = Waiting for the file check. { snapshots-waiting-busy }
+snapshots-waiting-repair = Waiting for disk repair. { snapshots-waiting-busy }
+snapshots-waiting-copy = Waiting for files to finish copying. { snapshots-waiting-busy }
+snapshots-waiting-audit = Waiting for the owner lookup. { snapshots-waiting-busy }
+snapshots-waiting-prepare = Waiting for storage preparation. { snapshots-waiting-busy }
+backup-snap-count = Snapshot schedules on these disks
+backup-mirror = The pool is set to keep a copy on each disk.

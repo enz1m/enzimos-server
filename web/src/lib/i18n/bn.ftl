@@ -763,7 +763,7 @@ snapshot-remove-title = “{ $name }”-এর এই স্ন্যাপশ�
 snapshot-remove-hint = ফোল্ডারের এখনকার ফাইলগুলি যেমন আছে তেমনই থাকবে। শুধু এই স্ন্যাপশটে রাখা সংস্করণগুলি চিরতরে মুছে যাবে।
 snapshot-removed = স্ন্যাপশট সরানো হয়েছে।
 snapshots-smart-most = এই ফোল্ডারের সর্বাধিক 200টি স্বয়ংক্রিয় স্ন্যাপশট রাখুন।
-snapshots-waiting-busy = পুলটি খালি না হওয়া পর্যন্ত পরবর্তী স্ন্যাপশট অপেক্ষা করছে।
+snapshots-waiting-busy = পুল খালি হলে পরের স্ন্যাপশটের চেষ্টা আবার নিজে থেকেই হবে।
 snapshots-waiting-room = আরও স্ন্যাপশটের জন্য জায়গা খুব কম। অপ্রয়োজনীয় ফাইল মুছুন বা একটি ডিস্ক যোগ করুন।
 snapshots-waiting-clock = আরও স্ন্যাপশটের জন্য জায়গা খুব কম, আর সার্ভারের ঘড়ি ইন্টারনেট থেকে মেলানো নেই বলে পুরনোগুলি রেখে দেওয়া হচ্ছে। সার্ভারকে ইন্টারনেটে যুক্ত করুন, অপ্রয়োজনীয় ফাইল মুছুন বা একটি ডিস্ক যোগ করুন।
 snapshots-waiting-limit = এই ফোল্ডারে 256টি স্ন্যাপশট আছে, এর বেশি রাখা যায় না।
@@ -1772,7 +1772,7 @@ files-delete-title = { $count ->
    *[other]{ $count } আইটেম মুছবেন?
 }
 files-delete-body = মুছে ফেলা ফাইল ভাল জন্য চলে গেছে.
-files-delete-body-snapshots = এর স্ন্যাপশট রাখা অবস্থায় আপনি সেগুলিকে আগের সংস্করণ থেকে ফেরত পেতে পারেন৷
+files-delete-body-snapshots = শুধু আগের স্ন্যাপশটে থাকা ফাইল ফেরানো যায়। ফাইল তালিকার উপরে স্ন্যাপশট বেছে নিন।
 files-delete-confirm = মুছুন
 files-delete-done = { $count ->
     [one]মুছে ফেলা হয়েছে
@@ -6440,3 +6440,19 @@ form-wifi = অন্তত ৮টি অক্ষর লিখুন।
 form-two-ssds = দুটি SSD বাছুন।
 form-restore = ফিরিয়ে আনতে ফাইল বা ফোল্ডার বাছুন।
 form-copies = দৈনিক ০–৩৬৫ ও সাপ্তাহিক ০–১০৪টি কপি রাখুন। মোট অন্তত একটি রাখুন।
+backup-risks = কী থেকে সুরক্ষা আছে?
+backup-loss = সার্ভার চুরি, আগুন বা বিকল হওয়া
+backup-loss-help = এখানে ব্যাকআপের গন্তব্য সেট করা নেই। সার্ভারের সঙ্গেই এর কপিগুলি হারাতে পারে।
+backup-mistake = ভুলে ফাইল বদলানো বা মুছে ফেলা
+backup-app-loss = অ্যাপ কাজ করা বন্ধ করে
+backup-app-count = অ্যাপ ব্যাকআপ পাওয়া গেছে: { $count }
+backup-disk-loss = একটি ডিস্ক বিকল হয়
+app-last-backup = শেষ ব্যাকআপ
+app-last-restore = শেষ পুনরুদ্ধার
+snapshots-waiting-check = ফাইল পরীক্ষা শেষ হওয়ার অপেক্ষায়। { snapshots-waiting-busy }
+snapshots-waiting-repair = ডিস্ক মেরামতের অপেক্ষায়। { snapshots-waiting-busy }
+snapshots-waiting-copy = ফাইল কপি শেষ হওয়ার অপেক্ষায়। { snapshots-waiting-busy }
+snapshots-waiting-audit = মালিক খোঁজা শেষ হওয়ার অপেক্ষায়। { snapshots-waiting-busy }
+snapshots-waiting-prepare = স্টোরেজ প্রস্তুতির অপেক্ষায়। { snapshots-waiting-busy }
+backup-snap-count = এই ডিস্কে স্ন্যাপশটের সময়সূচি
+backup-mirror = পুলটি প্রতি ডিস্কে একটি করে কপি রাখার জন্য সেট করা।

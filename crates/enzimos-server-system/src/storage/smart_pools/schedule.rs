@@ -46,7 +46,7 @@ struct Leaving {
 }
 
 /// Why a due snapshot is not taken yet, by folder.
-static WAITING: LazyLock<Mutex<HashMap<String, &'static str>>> = LazyLock::new(Default::default);
+static WAITING: LazyLock<Mutex<HashMap<String, Wait>>> = LazyLock::new(Default::default);
 
 /// A home that is being freed: its free bytes before the last removal, or the
 /// time until which removing more is pointless.
@@ -71,7 +71,39 @@ fn path(pool: &str) -> String {
     format!("pools/{pool}/snapshot-schedules")
 }
 
+#[derive(Clone, Copy)]
+struct Wait {
+    reason: &'static str,
+    task: Option<&'static str>,
+}
+
+fn active_task(pool: &str) -> Option<&'static str> {
+    let owners = super::pool_owners().lock().ok()?;
+    match owners.get(pool)?.0.as_str() {
+        "smart-pool-scrub" | "smart-parity-set-scrub" => Some("check"),
+        super::REPAIR | super::REFILL | super::REPLACING => Some("repair"),
+        super::COPY | super::disk_move::OWNER => Some("copy"),
+        "smart-pool-audit" => Some("audit"),
+        super::ready::OWNER | "smart-parity-expand" => Some("prepare"),
+        _ => None,
+    }
+}
+
 fn wait(folder: &str, reason: Option<&'static str>) {
+    remember(folder, reason.map(|reason| Wait { reason, task: None }));
+}
+
+fn busy(folder: &str, pool: &str) {
+    remember(
+        folder,
+        Some(Wait {
+            reason: "busy",
+            task: active_task(pool),
+        }),
+    );
+}
+
+fn remember(folder: &str, reason: Option<Wait>) {
     let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
     match reason {
         Some(reason) => waiting.insert(folder.into(), reason),
@@ -261,13 +293,19 @@ impl Store {
             tracing::warn!(pool, %e, "snapshot schedules unreadable");
             BTreeMap::new()
         });
+        let active = active_task(pool);
         let waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
         for folder in folders {
             let id = folder["id"].as_str().unwrap_or_default().to_owned();
             folder["snapshotPolicy"] =
                 serde_json::json!(policies.get(&id).copied().unwrap_or_default());
             let waiting = waiting.get(&id).filter(|_| policies.contains_key(&id));
-            folder["snapshotWaiting"] = serde_json::json!(waiting);
+            folder["snapshotWaiting"] = serde_json::json!(waiting.map(|w| w.reason));
+            folder["snapshotWaitingFor"] = serde_json::json!(
+                waiting
+                    .and_then(|w| w.task)
+                    .filter(|task| Some(*task) == active)
+            );
             folder["snapshotsClearing"] =
                 serde_json::json!(plans.clearing.contains(&id) && !policies.contains_key(&id));
             folder["snapshotsTrimmedAt"] = serde_json::json!(plans.trimmed.get(&id));
@@ -576,7 +614,7 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
         let Some((base, layout)) = s.quiet(pool)? else {
             // The records may be unreadable now, so every schedule waits.
             for folder in policies.keys() {
-                wait(folder, Some("busy"));
+                busy(folder, pool);
             }
             return Ok(());
         };
@@ -766,7 +804,7 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
     // Saving goes on between two snapshots, because each takes Store anew.
     for (f, kinds) in take.into_iter().take(AT_ONCE) {
         if super::pool_busy(pool) {
-            wait(&f.id, Some("busy"));
+            busy(&f.id, pool);
             continue;
         }
         let params = serde_json::json!({
@@ -775,7 +813,7 @@ fn tick_pool(mount: &IntentMount, state: &StateFiles, pool: &str, now: i64) -> R
         match op.run_now(&params) {
             Ok(_) => wait(&f.id, None),
             Err(e) => {
-                wait(&f.id, Some("busy"));
+                busy(&f.id, pool);
                 tracing::warn!(pool, folder = f.id, %e, "automatic snapshot deferred");
                 result = Err(e);
             }
@@ -881,4 +919,15 @@ fn old_snapshots_go_by_schedule_and_early_only_when_safe() {
     // One dated in the future takes no other's place.
     folder.snapshots.push(snap(now + DAY, &["hourly", "daily"]));
     assert_eq!(early(&folder), None);
+}
+
+#[test]
+fn waiting_snapshot_names_the_pool_check() {
+    let pool = "snapshot-wait";
+    let lease = super::acquire_pool_lease(pool, "smart-pool-scrub").unwrap();
+    busy("waiting-folder", pool);
+    drop(lease);
+    let saved = WAITING.lock().unwrap().remove("waiting-folder").unwrap();
+    assert_eq!(saved.task, Some("check"));
+    assert_eq!(active_task(pool), None);
 }

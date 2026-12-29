@@ -752,7 +752,7 @@ snapshot-remove-title = 要删除“{ $name }”的这个快照吗？
 snapshot-remove-hint = 文件夹中现有的文件保持不变。只存在于此快照中的版本将永久丢失。
 snapshot-removed = 快照已删除。
 snapshots-smart-most = 此文件夹最多保留 200 个自动快照。
-snapshots-waiting-busy = 下一个快照正在等待存储池空闲。
+snapshots-waiting-busy = 存储池空闲后会自动重试创建下一份快照。
 snapshots-waiting-room = 空间不足，无法保留更多快照。请删除不需要的文件或添加磁盘。
 snapshots-waiting-clock = 空间不足，无法保留更多快照；由于服务器时钟未与互联网校准，旧快照也不会删除。请将服务器连接到互联网、删除不需要的文件或添加磁盘。
 snapshots-waiting-limit = 此文件夹已有 256 个快照，已达上限。
@@ -1761,7 +1761,7 @@ files-delete-title = { $count ->
    *[other]删除 { $count } 项吗？
 }
 files-delete-body = 删除的文件将永远消失。
-files-delete-body-snapshots = 您可以在保留快照的同时从早期版本中取回它们。
+files-delete-body-snapshots = 只能恢复之前快照中保存的文件。请点击文件列表上方的“快照”。
 files-delete-confirm = 删除
 files-delete-done = { $count ->
     [one]已删除
@@ -6369,3 +6369,19 @@ form-wifi = 请至少输入 8 个字符。
 form-two-ssds = 请选择两块固态硬盘。
 form-restore = 请选择要恢复的文件或文件夹。
 form-copies = 每日副本保留 0–365 份，每周副本保留 0–104 份，总共至少保留一份。
+backup-risks = 哪些风险已有防护？
+backup-loss = 服务器失窃、失火或损坏
+backup-loss-help = 此处尚未设置备份位置。服务器上的副本也可能一起丢失。
+backup-mistake = 误改或误删文件
+backup-app-loss = 应用停止运行
+backup-app-count = 找到的应用备份数：{ $count }
+backup-disk-loss = 一块磁盘损坏
+app-last-backup = 上次备份
+app-last-restore = 上次恢复
+snapshots-waiting-check = 正在等待文件检查完成。 { snapshots-waiting-busy }
+snapshots-waiting-repair = 正在等待磁盘修复完成。 { snapshots-waiting-busy }
+snapshots-waiting-copy = 正在等待文件复制完成。 { snapshots-waiting-busy }
+snapshots-waiting-audit = 正在等待所有者查询完成。 { snapshots-waiting-busy }
+snapshots-waiting-prepare = 正在等待存储空间准备就绪。 { snapshots-waiting-busy }
+backup-snap-count = 这些磁盘上的快照计划
+backup-mirror = 存储池已设置为在每块磁盘上保留副本。

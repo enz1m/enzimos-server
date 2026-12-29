@@ -176,6 +176,7 @@ export type Folder = {
   history?: {name:string; createdAt:number; automatic?:string[]}[];
   snapshotPolicy?: SnapshotPolicy;
   snapshotWaiting?: "busy" | "room" | "clock" | "limit" | null;
+  snapshotWaitingFor?: "check" | "repair" | "copy" | "audit" | "prepare" | null;
   snapshotsTrimmedAt?: number | null;
   snapshotsClearing?: boolean;
   grants: SmartGrant[];

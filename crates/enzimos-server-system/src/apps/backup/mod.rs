@@ -205,6 +205,7 @@ fn record_run(last: &mut Value, at: i64, action: &str, status: &str, scheduled: 
     history.insert(0, json!({"at":at,"action":action,"result":result}));
     history.truncate(90);
     last["history"] = Value::Array(history);
+    last["bytes"] = Value::Null;
     last["at"] = json!(at);
     last["status"] = json!(status);
     last["action"] = json!(action);
@@ -725,6 +726,7 @@ fn launch(apps: Apps, request: Request, at: i64, policy: Option<Schedule>) -> Re
         let saved = edit(&apps, |s| {
             let last = s.last.entry(job.item.clone()).or_insert(json!({}));
             record_run(last, at, &request.action, &status, policy.is_some());
+            last["bytes"] = json!(job.bytes.load(Relaxed));
         });
         job.phase(if saved.is_ok() || status != "complete" {
             &status

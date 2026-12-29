@@ -12,12 +12,11 @@
   import { retention, targetOptions } from "../../lib/backups/targets";
   import type { Stack } from "./import";
   import { pollVisible } from "../../lib/poll";
-  import { installedAppPools, type AppArchivePage } from "../../lib/backups/model";
+  import { installedAppPools, type AppArchivePage, type AppBackupLast } from "../../lib/backups/model";
 
   type Schedule = { target: string; daily: number; weekly: number; hour: number };
-  type Last = { at: number; status: string };
   type Inventory = { keySaved?: boolean; customPools: Record<string,string>; customNames?: Record<string,string>; items: string[]; targets: string[]; shared?: Record<string,string[]>; pools: string[]; settings: {
-    schedules: Record<string, Schedule>; last: Record<string, Last>;
+    schedules: Record<string, Schedule>; last: Record<string, AppBackupLast>;
   }};
   type Point = { target: string; id: string; item: string; at: number; scheduled: boolean };
   type Job = { id: string; item: string; phase: string; bytes: number; done: boolean; warning?: string };
@@ -186,7 +185,7 @@
         {#if onnavigate}<Button variant="ghost" onclick={() => onnavigate?.("vms")}>{t("backups-vms-open")}</Button>{/if}
       </div>
     </div>
-    {#if job && (active || !source || job.item === source)}
+    {#if job && (active || (job.item === item && (!last || job.phase !== last.status)))}
       <Row title={label(job.item)} subtitle={phase(job.phase) + " · " + bytes(job.bytes)}>
         {#snippet trailing()}
           {#if active}
@@ -194,8 +193,13 @@
           {:else}<Badge tone={job?.phase === "complete" ? "success" : "warning"}>{job?.phase === "complete" ? t("app-backup-complete") : t("app-backup-check")}</Badge>{/if}
         {/snippet}
       </Row>
-      {#if job.warning}<p role="status">{job.warning}</p>{/if}
+    {:else if last}
+      <Row title={t(last.action === "restore" ? "app-last-restore" : last.action === "backup" ? "app-last-backup" : "app-backup-check")}
+        subtitle={[time(last.at), last.bytes != null ? bytes(last.bytes) : "", last.status === "complete" ? "" : phase(last.status)].filter(Boolean).join(" · ")}>
+        {#snippet trailing()}<Badge tone={last.status === "complete" ? "success" : "warning"}>{t(last.status === "complete" ? "app-backup-complete" : "app-backup-check")}</Badge>{/snippet}
+      </Row>
     {/if}
+    {#if job?.warning && job.item === item}<p role="status">{job.warning}</p>{/if}
   </Section>
   {#if item}
     <Section title={t("app-backup-schedule")} description={configured ? (targetOptions(inventory, homes, [configured.target]).find(o => o.value === configured.target)?.label ?? homeLabel(homes, configured.target)) + " · " + hours[configured.hour].label : t("app-backup-off")}>
@@ -212,7 +216,6 @@
         {/if}
         <div class="actions">
           <Button invalid={scheduled && (counts.daily || counts.weekly)} disabled={busy || (scheduled ? !target || !inventory.keySaved || !inventory.items.includes(item) : !configured)} onclick={() => run(() => schedule(scheduled))}>{t(!scheduled && configured ? "app-backup-stop" : "app-backup-save")}</Button>
-          {#if last}<p>{time(last.at)} · {phase(last.status)}</p>{/if}
         </div>
       </div>
     </Section>

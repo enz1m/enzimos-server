@@ -793,7 +793,7 @@ snapshot-remove-title = Удалить этот снимок папки «{ $nam
 snapshot-remove-hint = Нынешние файлы в папке останутся как есть. Версии, которые есть только в этом снимке, пропадут навсегда.
 snapshot-removed = Снимок удалён.
 snapshots-smart-most = Храните не более 200 автоматических снимков этой папки.
-snapshots-waiting-busy = Следующий снимок ждёт, пока пул освободится.
+snapshots-waiting-busy = Когда пул освободится, сервер сам повторит попытку создать снимок.
 snapshots-waiting-room = Слишком мало места для новых снимков. Удалите ненужные файлы или добавьте диск.
 snapshots-waiting-clock = Слишком мало места для новых снимков, а старые остаются, потому что часы сервера не сверены с интернетом. Подключите сервер к интернету, удалите ненужные файлы или добавьте диск.
 snapshots-waiting-limit = У этой папки 256 снимков, больше быть не может.
@@ -1810,7 +1810,7 @@ files-delete-title = { $count ->
    *[other]Удалить элементы { $count }?
 }
 files-delete-body = Удаленные файлы исчезают навсегда.
-files-delete-body-snapshots = Вы можете вернуть их из более ранней версии, пока сохраняется ее снимок.
+files-delete-body-snapshots = Вернуть можно только файлы из прежнего снимка. Нажмите «Снимки» над списком файлов.
 files-delete-confirm = Удалить
 files-delete-done = { $count ->
     [one]Удалено
@@ -6575,3 +6575,19 @@ form-wifi = Введите не менее 8 символов.
 form-two-ssds = Выберите два SSD.
 form-restore = Выберите файл или папку для восстановления.
 form-copies = Храните от 0 до 365 ежедневных и от 0 до 104 еженедельных копий, хотя бы одну в сумме.
+backup-risks = От чего вы защищены?
+backup-loss = Кража, пожар или поломка сервера
+backup-loss-help = Место для резервных копий не выбрано. Копии на сервере можно потерять вместе с ним.
+backup-mistake = Файл случайно изменили или удалили
+backup-app-loss = Приложение перестало работать
+backup-app-count = Найдено копий приложений: { $count }
+backup-disk-loss = Сломался один диск
+app-last-backup = Последняя резервная копия
+app-last-restore = Последнее восстановление
+snapshots-waiting-check = Идёт проверка файлов. { snapshots-waiting-busy }
+snapshots-waiting-repair = Идёт восстановление диска. { snapshots-waiting-busy }
+snapshots-waiting-copy = Идёт копирование файлов. { snapshots-waiting-busy }
+snapshots-waiting-audit = Идёт поиск владельцев. { snapshots-waiting-busy }
+snapshots-waiting-prepare = Идёт подготовка хранилища. { snapshots-waiting-busy }
+backup-snap-count = Расписания снимков на этих дисках
+backup-mirror = Пул настроен на хранение копии на каждом диске.

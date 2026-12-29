@@ -772,7 +772,7 @@ snapshot-remove-title = “{ $name }” का यह स्नैपशॉट �
 snapshot-remove-hint = फ़ोल्डर की मौजूदा फ़ाइलें वैसी ही रहेंगी। जो संस्करण केवल इस स्नैपशॉट में हैं, वे हमेशा के लिए मिट जाएँगे।
 snapshot-removed = स्नैपशॉट हटाया गया।
 snapshots-smart-most = इस फ़ोल्डर के अधिकतम 200 स्वचालित स्नैपशॉट रखें।
-snapshots-waiting-busy = अगला स्नैपशॉट पूल के खाली होने की प्रतीक्षा कर रहा है।
+snapshots-waiting-busy = पूल खाली होने पर अगले स्नैपशॉट की कोशिश अपने आप होगी।
 snapshots-waiting-room = और स्नैपशॉट के लिए जगह बहुत कम है। अनावश्यक फ़ाइलें हटाएँ या डिस्क जोड़ें।
 snapshots-waiting-clock = और स्नैपशॉट के लिए जगह बहुत कम है, और पुराने नहीं हटाए जाते क्योंकि सर्वर की घड़ी इंटरनेट से मिलाई नहीं गई है। सर्वर को इंटरनेट से जोड़ें, अनावश्यक फ़ाइलें हटाएँ या डिस्क जोड़ें।
 snapshots-waiting-limit = इस फ़ोल्डर में 256 स्नैपशॉट हैं, इससे ज़्यादा नहीं हो सकते।
@@ -1781,7 +1781,7 @@ files-delete-title = { $count ->
    *[other]{ $count } आइटम हटाएं?
 }
 files-delete-body = हटाई गई फ़ाइलें हमेशा के लिए चली गईं।
-files-delete-body-snapshots = आप उन्हें पुराने संस्करण से वापस पा सकते हैं जबकि उसका स्नैपशॉट रखा हुआ है।
+files-delete-body-snapshots = सिर्फ़ पुराने स्नैपशॉट में सहेजी गई फ़ाइलें वापस मिल सकती हैं। फ़ाइल सूची के ऊपर स्नैपशॉट चुनें।
 files-delete-confirm = हटाएँ
 files-delete-done = { $count ->
     [one]हटाए गए
@@ -6457,3 +6457,19 @@ form-wifi = कम से कम 8 वर्ण लिखें।
 form-two-ssds = दो SSD चुनें।
 form-restore = बहाल करने के लिए फ़ाइल या फ़ोल्डर चुनें।
 form-copies = रोज़ की 0–365 और साप्ताहिक 0–104 प्रतियाँ रखें। कुल कम से कम एक रखें।
+backup-risks = किन खतरों से बचाव है?
+backup-loss = सर्वर चोरी हो जाए, जल जाए या खराब हो जाए
+backup-loss-help = यहाँ बैकअप की जगह तय नहीं है। सर्वर के साथ उस पर रखी कॉपियाँ भी खो सकती हैं।
+backup-mistake = गलती से फ़ाइल बदलना या मिटाना
+backup-app-loss = ऐप काम करना बंद कर दे
+backup-app-count = मिले ऐप बैकअप: { $count }
+backup-disk-loss = एक डिस्क खराब हो जाए
+app-last-backup = पिछला बैकअप
+app-last-restore = पिछली बहाली
+snapshots-waiting-check = फ़ाइल जाँच पूरी होने का इंतज़ार है। { snapshots-waiting-busy }
+snapshots-waiting-repair = डिस्क की मरम्मत का इंतज़ार है। { snapshots-waiting-busy }
+snapshots-waiting-copy = फ़ाइलों की कॉपी पूरी होने का इंतज़ार है। { snapshots-waiting-busy }
+snapshots-waiting-audit = मालिकों की खोज पूरी होने का इंतज़ार है। { snapshots-waiting-busy }
+snapshots-waiting-prepare = स्टोरेज तैयार होने का इंतज़ार है। { snapshots-waiting-busy }
+backup-snap-count = इन डिस्क पर स्नैपशॉट का समय
+backup-mirror = पूल हर डिस्क पर एक कॉपी रखने के लिए सेट है।

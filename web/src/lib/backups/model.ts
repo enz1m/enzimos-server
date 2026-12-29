@@ -98,6 +98,8 @@ export type AppBackupHistoryEntry = {
 };
 
 export type AppBackupLast = {
+  action?: string;
+  bytes?: number | null;
   at: number;
   status: string;
   history?: AppBackupHistoryEntry[];
@@ -209,6 +211,7 @@ export type ReplicationInventory = {
 };
 
 export type SmartFolderSnapshots = {
+  waitingTime?: string | null;
   pool: string;
   folder: Folder;
   share: string;

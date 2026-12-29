@@ -36,6 +36,7 @@
   import { bytes } from "../lib/format";
   import { currentLocale, t } from "../lib/i18n";
   import type { Source } from "../lib/settings/cloudRestore";
+  import { smartRebuildInfo } from "../lib/storage/pools";
   import { folderLayout, status as parseSmartPools } from "../lib/storage/smart";
   import { Badge, Button, Icon, PageHeader, Row, Section, Switch, showToast } from "../lib/ui";
   import { pollVisible } from "../lib/poll";
@@ -83,6 +84,7 @@
 
   let nowSec = $state(Math.floor(Date.now() / 1000));
   let datasetSnapshots = $state<Record<string, SnapshotWithSize[]>>({});
+  let smartLayouts = $state<string[]>([]);
   let smartFolders = $state<SmartFolderSnapshots[]>([]);
   let appInventory = $state<AppBackupInventory | null>(null);
   let appPoints = $state<AppBackupPoint[]>([]);
@@ -177,7 +179,13 @@
       api
         .smartPools()
         .then(async (raw) => {
-          const parsed = parseSmartPools(raw).pools;
+          const status = parseSmartPools(raw);
+          const parsed = status.pools.filter((p) => p.recordState !== "destroyed");
+          if (status.busy || status.activity || parsed.some((p) => !p.inventory))
+            nextErrors.snapshots = t("ui-pools-smart-pools-couldn-t-be-checked");
+          smartLayouts = parsed.flatMap((p) => p.inventory
+            ? p.inventory.folders.filter((f) => !f.retainedUntil).map((f) => folderLayout(p.inventory, f.area).label)
+            : ["ui-smart-pool-unknown"]);
           const access = parsed.length ? await files.shares().catch(() => []) : [];
           smartFolders = parsed.flatMap((p) =>
             (p.inventory?.folders ?? [])
@@ -187,6 +195,7 @@
                 const damaged = p.damagedFolders?.includes(folder.id) ?? false;
                 return {
                   pool: p.pool,
+                  waitingTime: folder.snapshotWaitingFor === "repair" ? smartRebuildInfo(p, t)?.eta : null,
                   folder,
                   share,
                   label: `${p.inventory?.name ?? t("ui-smart-pool-smart-pool")} / ${folder.name}`,
@@ -196,7 +205,9 @@
               }),
           );
         })
-        .catch(() => {
+        .catch((e) => {
+          nextErrors.snapshots = describe(e);
+          smartLayouts = [];
           smartFolders = [];
         }),
 
@@ -207,7 +218,10 @@
           const perTarget = await Promise.all(
             inv.targets.map(async (target) => {
               const arch = await api.appBackup<AppArchivePage>("archives", { target, key: "", summary: true })
-                .catch(() => ({ points: [] as AppBackupPoint[], total: 0 }));
+                .catch((e) => {
+                  nextErrors.apps = describe(e);
+                  return { points: [] as AppBackupPoint[], total: 0 };
+                });
               return { points: arch.points.map((pt) => ({ ...pt, target })), total: arch.total };
             }),
           );
@@ -288,7 +302,8 @@
     if (demoData) return;
     return pollVisible(() => {
       const appBusy = appJob && !appJob.done;
-      if (all.some((p) => p.running || p.trying || (p.dest.bring && !p.dest.bring.ended)) || appBusy) void loadAll();
+      const waiting = manageOpen === "snapshots" && smartFolders.some(({ folder }) => folder.snapshotWaiting === "busy");
+      if (waiting || all.some((p) => p.running || p.trying || (p.dest.bring && !p.dest.bring.ended)) || appBusy) void loadAll();
     }, 3000);
   });
 
@@ -332,6 +347,13 @@
     (["folders", "apps", "vms", "server"] as const).map((id) => ({ id, items: visibleItems(list.filter((i) => i.group === id)) })).filter((g) => g.items.length),
   );
   const joins = $derived(all.length > 0 && all.every((p) => p.dest.plan!.policy.all));
+  const risks = $derived(!all.length && !loadErrors.cloud);
+  const layouts = $derived([...new Set([...smartLayouts, ...(storage?.pools ?? []).map((p) => "layout-" + p.layout)])]);
+  const diskSummary = $derived(!storage || loadErrors.snapshots || !layouts.length
+    ? t("ui-smart-pool-unknown")
+    : layouts.length === 1 && layouts[0] === "layout-mirror"
+      ? t("backup-mirror")
+      : t("pool-layout") + " · " + layouts.map((key) => t(key)).join(", "));
   const versions = $derived(snapshotState(storage, datasetSnapshots, smartFolders, nowSec));
   const apps = $derived(appTrouble(appInventory, appPoints, nowSec));
   const failedCopies = $derived((replication?.jobs ?? []).filter(isReplicationJobFailing));
@@ -569,14 +591,7 @@
     <div><h2>{t("backups-unreadable")}</h2><p>{loadErrors.cloud}</p></div>
     <Button onclick={() => { loading = true; void loadAll(); }}>{t("backups-retry")}</Button>
   </div>
-{:else if !all.length}
-  <div class="none">
-    <span class="big"><Icon name="shield" size={34} /></span>
-    <h2>{t("backups-none")}</h2>
-    <p>{t("backups-none-help")}</p>
-    <Button variant="primary" size="lg" onclick={openSetup}>{t("backups-set-up")}</Button>
-  </div>
-{:else}
+{:else if all.length}
   <div class="verdict {headline.tone}" role="status">
     <span class="big"><Icon name={headline.icon} size={26} /></span>
     <div><h2>{headline.title}</h2>{#if headline.text}<p>{headline.text}</p>{/if}</div>
@@ -598,8 +613,15 @@
 {/if}
 {#if olderShared.length}<p class="fine">{t("backups-shared-older", { folder: olderShared.join(", ") })}</p>{/if}
 
-{#if !loading && (all.length || versions.state !== "none" || appInventory?.items.length)}
-  <Section title={t(all.length ? "backups-where" : "backups-on-these-disks")}>
+{#if !loading && (risks || all.length || versions.state !== "none" || appInventory?.items.length)}
+  <Section title={t(risks ? "backup-risks" : all.length ? "backups-where" : "backups-on-these-disks")}>
+    {#if risks}
+      <div class="covers">
+        <Row icon="triangle-alert" title={t("backup-loss")} subtitle={t("backup-loss-help")}>
+          {#snippet trailing()}<Button variant="primary" onclick={openSetup}>{t("backups-set-up")}</Button>{/snippet}
+        </Row>
+      </div>
+    {/if}
     {#each all as p (p.dest.id)}
       <Row icon={placeIcon(p)} title={cloudTitle(p.dest, $backupHomes)} subtitle={placeText(p)} onclick={() => openManageCloud(p.dest)}>
         {#snippet trailing()}
@@ -615,17 +637,21 @@
       {/if}
       {#if p.authError && !p.running && !p.local}<FixPlace dest={p.dest} onfixed={() => void loadAll()} />{/if}
     {/each}
-    {#if versions.state !== "none"}
-      <Row icon="history" title={t("backups-versions")} subtitle={[versions.often ? t(`backups-often-${versions.often}`) : "", t("backups-versions-help")].filter(Boolean).join(" ")} onclick={() => (manageOpen = "snapshots")}>
+    {#if risks && (!storage || loadErrors.snapshots)}
+      <Row icon="history" title={t("backup-mistake")} subtitle={t("ui-smart-pool-unknown")} onclick={versions.total ? () => (manageOpen = "snapshots") : undefined} />
+    {:else if versions.state !== "none"}
+      <Row icon="history" title={t(risks ? "backup-mistake" : "backups-versions")} subtitle={risks ? t("backup-snap-count") : [versions.often ? t(`backups-often-${versions.often}`) : "", t("backups-versions-help")].filter(Boolean).join(" ")} onclick={() => (manageOpen = "snapshots")}>
         {#snippet trailing()}
           <Badge tone={{ on: "success", off: "neutral", partial: "warning", overdue: "warning" }[versions.state as "on"] as "success"}>
-            {versions.state === "partial" ? t("backups-versions-partial", { covered: versions.covered, total: versions.total }) : versions.state === "overdue" ? t("backups-overdue") : t(versions.state === "on" ? "backups-on" : "backups-off")}
+            {versions.state === "partial" || (risks && versions.state === "on") ? t("backups-versions-partial", { covered: versions.covered, total: versions.total }) : versions.state === "overdue" ? t("backups-overdue") : t(versions.state === "on" ? "backups-on" : "backups-off")}
           </Badge>
         {/snippet}
       </Row>
     {/if}
-    {#if appInventory?.items.length || appPoints.length}
-      <Row icon="package" title={t("backups-app-copies")} subtitle={appRunning ? `${appDisplayName(appJob!.item, appNames)}${appJob!.bytes ? " · " + bytes(appJob!.bytes) : ""}` : apps.failed.length ? t("backups-apps-failed", { names: apps.failed.map((i) => appDisplayName(i, appNames)).join(", ") }) : apps.overdue.length ? t("backups-apps-overdue", { names: apps.overdue.map((i) => appDisplayName(i, appNames)).join(", ") }) : t("backups-app-copies-help")} onclick={() => (manageOpen = "apps")}>
+    {#if risks && loadErrors.apps}
+      <Row icon="package" title={t("backup-app-loss")} subtitle={t("ui-smart-pool-unknown")} onclick={appInventory ? () => (manageOpen = "apps") : undefined} />
+    {:else if appInventory?.items.length || appPoints.length}
+      <Row icon="package" title={t(risks ? "backup-app-loss" : "backups-app-copies")} subtitle={appRunning ? `${appDisplayName(appJob!.item, appNames)}${appJob!.bytes ? " · " + bytes(appJob!.bytes) : ""}` : apps.failed.length ? t("backups-apps-failed", { names: apps.failed.map((i) => appDisplayName(i, appNames)).join(", ") }) : apps.overdue.length ? t("backups-apps-overdue", { names: apps.overdue.map((i) => appDisplayName(i, appNames)).join(", ") }) : risks ? t("backup-app-count", { count: appPointCount }) : t("backups-app-copies-help")} onclick={() => (manageOpen = "apps")}>
         {#snippet trailing()}
           {#if appRunning}
             <Badge tone="accent">{t("change-running")}</Badge>
@@ -636,6 +662,11 @@
           {/if}
         {/snippet}
       </Row>
+    {/if}
+    {#if risks}
+      <Row icon="hard-drive" title={t("backup-disk-loss")}
+        subtitle={diskSummary}
+        onclick={onopenstorage ? () => onopenstorage?.("pools") : undefined} />
     {/if}
     {#if copyPeers.length || peers.length}
       <Row icon="server" title={copyPeers.length ? t("backups-copies", { name: copyPeers.join(", ") }) : t("backups-copies-none")} subtitle={failedCopies.length ? failedCopies[0].status : t("backups-copies-help")} onclick={() => (manageOpen = "replication")}>
@@ -804,10 +835,7 @@
   .ok .big { background: var(--enz-success-soft); color: var(--enz-tone-success-fg); }
   .warn .big { background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
   .bad .big { background: var(--enz-danger-soft); color: var(--enz-tone-error-fg); }
-  .none { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 64px 24px; border-radius: var(--enz-shape-card); background: var(--enz-surface); text-align: center; }
-  .none .big { width: 72px; height: 72px; }
-  .none h2 { margin-top: 6px; font-size: var(--enz-text-large-title); }
-  .none p { max-width: 42ch; margin: 0 0 8px; color: var(--enz-text-muted); }
+  .covers :global(.icon) { color: var(--enz-tone-warning-fg); }
   .note { display: flex; align-items: center; gap: 12px; margin: 0; padding: 10px 14px; border-radius: var(--enz-shape-card); background: var(--enz-warning-soft); color: var(--enz-text); }
   .note span { flex: 1; min-width: 0; }
   .note > :global(.icon) { color: var(--enz-tone-warning-fg); }

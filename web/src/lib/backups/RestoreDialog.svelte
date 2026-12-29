@@ -1292,8 +1292,8 @@
     gap: 6px;
     font-weight: var(--enz-weight-medium);
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+    white-space: normal;
   }
 
   .entry-sub {

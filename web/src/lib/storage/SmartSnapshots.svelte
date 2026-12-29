@@ -65,6 +65,7 @@
 
   li {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 10px;
     padding: 8px 12px;
@@ -77,7 +78,8 @@
 
   .info {
     display: flex;
-    flex: 1;
+    flex: 1 0 max-content;
+    max-width: 100%;
     flex-direction: column;
     min-width: 0;
   }

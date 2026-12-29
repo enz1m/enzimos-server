@@ -752,7 +752,7 @@ snapshot-remove-title = 「{ $name }」のこのスナップショットを削�
 snapshot-remove-hint = フォルダーにある現在のファイルはそのまま残ります。このスナップショットにしかない版は完全に失われます。
 snapshot-removed = スナップショットを削除しました。
 snapshots-smart-most = このフォルダーの自動スナップショットは最大 200 個までにしてください。
-snapshots-waiting-busy = 次のスナップショットは、プールが空くまで待機しています。
+snapshots-waiting-busy = プールが空き次第、次のスナップショットを自動で再試行します。
 snapshots-waiting-room = スナップショットを増やす空き容量が足りません。不要なファイルを削除するか、ディスクを追加してください。
 snapshots-waiting-clock = スナップショットを増やす空き容量が足りません。サーバーの時計がインターネットの時刻に合っていないため、古いものも残しています。サーバーをインターネットに接続するか、不要なファイルを削除するか、ディスクを追加してください。
 snapshots-waiting-limit = このフォルダーには上限の 256 個のスナップショットがあります。
@@ -1761,7 +1761,7 @@ files-delete-title = { $count ->
    *[other]{ $count } アイテムを削除しますか?
 }
 files-delete-body = 削除されたファイルは永久に失われます。
-files-delete-body-snapshots = スナップショットが保存されている間は、以前のバージョンからそれらを取り戻すことができます。
+files-delete-body-snapshots = 以前のスナップショットにあるファイルだけを復元できます。ファイル一覧の上の「スナップショット」を使います。
 files-delete-confirm = 削除
 files-delete-done = { $count ->
     [one]削除されました
@@ -6372,3 +6372,19 @@ form-wifi = 8文字以上入力してください。
 form-two-ssds = SSDを2台選んでください。
 form-restore = 復元するファイルまたはフォルダーを選んでください。
 form-copies = 日次は0～365個、週次は0～104個で、合計1個以上にしてください。
+backup-risks = どんな場合に備えていますか？
+backup-loss = サーバーの盗難、火災、故障
+backup-loss-help = バックアップ先が未設定です。このサーバー上のコピーも失われる恐れがあります。
+backup-mistake = ファイルの誤編集や誤削除
+backup-app-loss = アプリが動かなくなった場合
+backup-app-count = アプリのバックアップ数：{ $count }
+backup-disk-loss = ディスク1台の故障
+app-last-backup = 前回のバックアップ
+app-last-restore = 前回の復元
+snapshots-waiting-check = ファイルの確認待ちです。 { snapshots-waiting-busy }
+snapshots-waiting-repair = ディスクの修復待ちです。 { snapshots-waiting-busy }
+snapshots-waiting-copy = ファイルのコピー待ちです。 { snapshots-waiting-busy }
+snapshots-waiting-audit = 所有者の確認待ちです。 { snapshots-waiting-busy }
+snapshots-waiting-prepare = ストレージの準備待ちです。 { snapshots-waiting-busy }
+backup-snap-count = 同じディスク上のスナップショット予定
+backup-mirror = 各ディスクにコピーを保存する設定です。

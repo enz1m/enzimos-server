@@ -348,7 +348,7 @@
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={snapshotsOpen} title={t("backups-snap-title")} icon="camera" facts={datasets.length ? snapshotFacts : []}>
+<Dialog bind:open={snapshotsOpen} title={t("backups-snap-title")} icon="camera" facts={datasets.length || smartFolders.length ? snapshotFacts : []}>
   <div class="dlg-body">
     {#if datasets.length || smartFolders.length}
       <SelectField
@@ -436,7 +436,12 @@
             {t("vm-snap-take")}
           </Button>
         </div>
-        {#if sf.folder.snapshotWaiting}<p class="muted">{t(`snapshots-waiting-${sf.folder.snapshotWaiting}`)}</p>{/if}
+        {#if sf.folder.snapshotWaiting}
+          <p class="muted">
+            {t(`snapshots-waiting-${sf.folder.snapshotWaitingFor ?? sf.folder.snapshotWaiting}`)}
+            {#if sf.waitingTime} · {t("pool-progress-left", { time: sf.waitingTime })}{/if}
+          </p>
+        {/if}
         {#if sf.folder.snapshotsTrimmedAt}
           <p class="muted">{t("snapshots-trimmed", { date: new Date(sf.folder.snapshotsTrimmedAt * 1000).toLocaleDateString(currentLocale(), { dateStyle: "medium" }) })}</p>
         {/if}
@@ -670,8 +675,10 @@
     min-width: 0;
   }
 
+  .smart-row > span { overflow-wrap: anywhere; text-wrap: pretty; }
   .smart-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: var(--enz-space-4);

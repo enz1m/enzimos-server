@@ -752,7 +752,7 @@ snapshot-remove-title = Hapus cuplikan “{ $name }” ini?
 snapshot-remove-hint = File di folder saat ini tetap seperti semula. Versi yang hanya ada di cuplikan ini hilang selamanya.
 snapshot-removed = Cuplikan dihapus.
 snapshots-smart-most = Simpan paling banyak 200 cuplikan otomatis dari folder ini.
-snapshots-waiting-busy = Cuplikan berikutnya menunggu sampai pool bebas.
+snapshots-waiting-busy = Snapshot berikutnya akan dicoba lagi saat pool bebas.
 snapshots-waiting-room = Ruang terlalu sedikit untuk cuplikan lagi. Hapus file yang tidak diperlukan atau tambahkan disk.
 snapshots-waiting-clock = Ruang terlalu sedikit untuk cuplikan lagi, dan yang lama tetap disimpan karena jam server tidak disetel dari internet. Hubungkan server ke internet, hapus file yang tidak diperlukan, atau tambahkan disk.
 snapshots-waiting-limit = Folder ini punya 256 cuplikan, jumlah terbanyak yang bisa disimpan.
@@ -1761,7 +1761,7 @@ files-delete-title = { $count ->
    *[other]Hapus { $count } item?
 }
 files-delete-body = File yang terhapus akan hilang selamanya.
-files-delete-body-snapshots = Anda bisa mendapatkannya kembali dari versi sebelumnya sementara snapshot-nya disimpan.
+files-delete-body-snapshots = Hanya file dalam snapshot sebelumnya yang bisa dipulihkan. Pilih Snapshot di atas daftar file.
 files-delete-confirm = Hapus
 files-delete-done = { $count ->
     [one]Dihapus
@@ -6372,3 +6372,19 @@ form-wifi = Masukkan setidaknya 8 karakter.
 form-two-ssds = Pilih dua SSD.
 form-restore = Pilih file atau folder yang akan dipulihkan.
 form-copies = Simpan 0–365 salinan harian dan 0–104 salinan mingguan, dengan total minimal satu salinan.
+backup-risks = Apa saja yang terlindungi?
+backup-loss = Server dicuri, terbakar, atau rusak
+backup-loss-help = Belum ada tujuan cadangan di sini. Salinan di server ini juga bisa hilang.
+backup-mistake = File tak sengaja diubah atau dihapus
+backup-app-loss = Aplikasi berhenti berfungsi
+backup-app-count = Cadangan aplikasi ditemukan: { $count }
+backup-disk-loss = Satu disk rusak
+app-last-backup = Cadangan terakhir
+app-last-restore = Pemulihan terakhir
+snapshots-waiting-check = Menunggu pemeriksaan file. { snapshots-waiting-busy }
+snapshots-waiting-repair = Menunggu perbaikan disk. { snapshots-waiting-busy }
+snapshots-waiting-copy = Menunggu penyalinan file. { snapshots-waiting-busy }
+snapshots-waiting-audit = Menunggu pencarian pemilik. { snapshots-waiting-busy }
+snapshots-waiting-prepare = Menunggu persiapan penyimpanan. { snapshots-waiting-busy }
+backup-snap-count = Jadwal snapshot di disk ini
+backup-mirror = Pool diatur agar menyimpan salinan di tiap disk.
