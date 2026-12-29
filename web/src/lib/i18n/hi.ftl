@@ -6630,6 +6630,7 @@ assistant-look-one = { $name } देखा
 assistant-look-logs = { $name } का लॉग पढ़ा
 assistant-problem-stopped = रोका गया
 assistant-continue = जारी रखें
+assistant-problem-unchanged = कोई बदलाव नहीं किया गया।
 assistant-problem-cut = जवाब बहुत लंबा हो गया और यहीं रुक गया।
 assistant-problem-busy = लोकल AI व्यस्त है। थोड़ी देर में फिर कोशिश करें।
 assistant-problem-no-answer = कोई जवाब नहीं आया। फिर पूछें, शायद दूसरे शब्दों में।

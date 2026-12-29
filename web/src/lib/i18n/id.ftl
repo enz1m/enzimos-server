@@ -6554,6 +6554,7 @@ assistant-look-one = Melihat { $name }
 assistant-look-logs = Membaca log { $name }
 assistant-problem-stopped = Dihentikan
 assistant-continue = Lanjutkan
+assistant-problem-unchanged = Tidak ada perubahan yang dibuat.
 assistant-problem-cut = Jawabannya terlalu panjang dan berhenti di sini.
 assistant-problem-busy = AI Lokal sedang sibuk. Coba lagi sebentar lagi.
 assistant-problem-no-answer = Tidak ada jawaban. Tanyakan lagi, mungkin dengan kata lain.

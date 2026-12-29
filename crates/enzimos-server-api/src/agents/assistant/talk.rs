@@ -224,7 +224,7 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
         let text = tools::names(state).await;
         add(state, &turn.chat, "names", json!({"text": text})).await?;
     }
-    let (mut retried, mut asked) = (false, false);
+    let (mut retried, mut asked, mut held) = (false, false, false);
     let (mut step, mut repeated) = (0, 0);
     while step < STEPS {
         step += 1;
@@ -264,6 +264,10 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                 return Ok(());
             }
             add(state, &turn.chat, "answer", json!({"text": text})).await?;
+            // Whatever the model makes of it.
+            if held {
+                add(state, &turn.chat, "problem", json!({"code": "unchanged"})).await?;
+            }
             if reply.cut {
                 add(state, &turn.chat, "problem", json!({"code": "cut"})).await?;
             }
@@ -273,6 +277,7 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
             still_here(state, who).await?;
             match carry_out(state, who, turn, call).await? {
                 Came::Card => asked = true,
+                Came::Held => held = true,
                 Came::Repeated => repeated += 1,
                 Came::Result => {}
             }
@@ -298,6 +303,8 @@ fn no_answer() -> Error {
 /// What came of a call.
 enum Came {
     Card,
+    /// A change that didn't even become a card.
+    Held,
     Repeated,
     Result,
 }
@@ -379,7 +386,13 @@ async fn carry_out(state: &AppState, who: &Caller, turn: &Turn, call: Called) ->
         "result": cut(&result, RESULT),
     });
     add(state, &turn.chat, kind, data).await?;
-    Ok(if again { Came::Repeated } else { Came::Result })
+    Ok(if again {
+        Came::Repeated
+    } else if tools::changes(&call.name) && !told {
+        Came::Held
+    } else {
+        Came::Result
+    })
 }
 
 fn failed(e: &Error) -> String {

@@ -42,6 +42,10 @@
     } catch (e) {
       if (e instanceof ApiFailure && e.code === "wrong-password") wrong = sentence(e);
       else error = sentence(e);
+      if (e instanceof ApiFailure && e.code.startsWith("assistant-card")) {
+        plan = undefined;
+        onallowed();
+      }
     } finally {
       password = "";
       busy = false;

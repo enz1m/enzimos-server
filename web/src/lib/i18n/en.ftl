@@ -6750,6 +6750,7 @@ assistant-look-one = Looked at { $name }
 assistant-look-logs = Read the log of { $name }
 assistant-problem-stopped = Stopped
 assistant-continue = Continue
+assistant-problem-unchanged = No change was made.
 assistant-problem-cut = The answer got too long and stops here.
 assistant-problem-busy = Local AI is busy. Try again in a moment.
 assistant-problem-no-answer = No answer came. Ask again, maybe in other words.

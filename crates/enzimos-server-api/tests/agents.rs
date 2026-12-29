@@ -661,8 +661,8 @@ async fn settled(state: &AppState, who: &Person, chat: &str, seen: usize) -> Vec
         let reply = api(state, who, "GET", &path, Value::Null).await.body;
         let items = reply["items"].as_array().cloned().unwrap_or_default();
         let newest = items.last().map(|item| item["entry"]["kind"].clone());
-        let there = newest == Some(json!("answer")) || newest == Some(json!("card"));
-        if reply["running"] == false && items.len() > seen && there {
+        let there = ["answer", "card", "problem"].map(|kind| Some(json!(kind)));
+        if reply["running"] == false && items.len() > seen && there.contains(&newest) {
             return items;
         }
         let done = |item: &Value| item["entry"]["card"]["state"] == "done";
@@ -803,10 +803,11 @@ async fn the_assistant_changes_only_what_its_person_clicked_on() {
     let replies = vec![
         calls_tool("get_apps", json!({})),
         stopping.clone(),
-        json!({"content": "All is well."}),
+        json!({"content": "I stopped Immich."}),
     ];
     let chat = ask("how is my server", replies).await;
     let items = settled(&state, &anna, &chat, 1).await;
+    assert_eq!(items.last().unwrap()["entry"]["code"], "unchanged");
     assert!(items.iter().all(|item| item["entry"]["kind"] != "card"));
 
     // A plan with something nobody shows never becomes a card.

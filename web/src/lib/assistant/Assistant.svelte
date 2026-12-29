@@ -235,7 +235,7 @@
         {#if entry.kind === "user"}<div class="me">{entry.text}</div>
         {:else if entry.kind === "answer"}<div class="answer">{@render words(entry.text)}</div>
         {:else if entry.kind === "look"}<div class="step"><Icon name="eye" size={14} />{lookText(entry.tool, entry.about)}</div>
-        {:else if entry.kind === "problem"}<div class="step"><Icon name={entry.code === "stopped" ? "circle-stop" : "triangle-alert"} size={14} />{problemText(entry.code)}</div>
+        {:else if entry.kind === "problem"}<div class="step"><Icon name={entry.code === "stopped" || entry.code === "unchanged" ? "circle-stop" : "triangle-alert"} size={14} />{problemText(entry.code)}</div>
           {#if entry.code === "cut" && id === chat?.items.at(-1)?.id && !running}<div><Button onclick={() => send(t("assistant-continue"))}>{t("assistant-continue")}</Button></div>{/if}
         {:else}
           <Card

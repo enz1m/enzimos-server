@@ -6766,6 +6766,7 @@ assistant-look-one = Посмотрел { $name }
 assistant-look-logs = Прочитал журнал { $name }
 assistant-problem-stopped = Остановлено
 assistant-continue = Продолжить
+assistant-problem-unchanged = Ничего не изменено.
 assistant-problem-cut = Ответ получился слишком длинным и обрывается здесь.
 assistant-problem-busy = Локальный ИИ занят. Попробуйте чуть позже.
 assistant-problem-no-answer = Ответа нет. Спросите ещё раз, может быть, другими словами.
