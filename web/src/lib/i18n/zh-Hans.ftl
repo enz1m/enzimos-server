@@ -2131,7 +2131,7 @@ disk-silent = 无响应
 
 ## Settings backup
 config-backup = 设置备份
-config-backup-hint = 将账户、共享、池、应用程序和通知保存在一个加密文件中，因此可以以相同的方式设置新的系统磁盘。不包含：池上的文件、Wi-Fi 等网络设置，以及备份的存放位置。
+config-backup-hint = 将账户、共享、池、应用程序和通知保存在一个加密文件中，因此可以以相同的方式设置新的系统磁盘。不包含：池上的文件、Wi-Fi 等网络设置，以及备份的存放位置。安装服务器后，可在首个设置界面从此文件恢复。
 config-backup-download = 下载…
 config-backup-title = 下载设置备份
 config-backup-intro = 选择一个密码来加密文件。您需要它来恢复；没有人能为你恢复它。

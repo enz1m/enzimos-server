@@ -2315,7 +2315,7 @@ disk-silent = Doesn't answer
 
 ## Settings backup
 config-backup = Settings backup
-config-backup-hint = Saves accounts, shares, pools, apps and notifications in one encrypted file, so a new system disk can be set up the same way. Not included: files on the pools, network settings such as Wi-Fi, and the places your backups go to.
+config-backup-hint = Saves accounts, shares, pools, apps and notifications in one encrypted file, so a new system disk can be set up the same way. Not included: files on the pools, network settings such as Wi-Fi, and the places your backups go to. Restore this file on the first setup screen after installing the server.
 config-backup-download = Download…
 config-backup-title = Download a settings backup
 config-backup-intro = Choose a passphrase to encrypt the file. You'll need it to restore; nobody can recover it for you.

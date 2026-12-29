@@ -2134,7 +2134,7 @@ disk-silent = Tidak merespons
 
 ## Settings backup
 config-backup = Cadangan pengaturan
-config-backup-hint = Menyimpan akun, share, pool, aplikasi, dan notifikasi dalam satu file terenkripsi, sehingga disk sistem baru dapat diatur dengan cara yang sama. Tidak termasuk: file di pool, pengaturan jaringan seperti Wi-Fi, dan tempat tujuan cadangan Anda.
+config-backup-hint = Menyimpan akun, share, pool, aplikasi, dan notifikasi dalam satu file terenkripsi, sehingga disk sistem baru dapat diatur dengan cara yang sama. Tidak termasuk: file di pool, pengaturan jaringan seperti Wi-Fi, dan tempat tujuan cadangan Anda. Pulihkan dari file ini di layar penyiapan pertama setelah menginstal server.
 config-backup-download = Unduh…
 config-backup-title = Unduh cadangan pengaturan
 config-backup-intro = Pilih frasa sandi untuk mengenkripsi file. Anda memerlukannya untuk memulihkan; tidak ada yang bisa memulihkannya untuk Anda.
