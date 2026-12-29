@@ -113,7 +113,7 @@ pub fn look(state: &StateFiles) {
         }
         for device in devices.iter().filter(|d| d.missing) {
             if let Some(disk) = connected(pool, &pool.pool_guid, device) {
-                bring_back(state, pool, &pool.pool_guid, device, disk);
+                bring_back(state, pool, &pool.pool_guid, device, &devices, disk);
             }
         }
         if needs_check {
@@ -423,6 +423,21 @@ pub(super) fn label_ids(label: &str) -> Option<(&str, &str)> {
     Some((value("pool_guid: ")?, value("guid: ")?))
 }
 
+/// The devices that were absent when the pool was last opened with this one,
+/// from its label. ZFS drops the mark once both are in use together.
+pub(super) fn opened_without(label: &str) -> BTreeSet<String> {
+    let mut guid = "";
+    let mut absent = BTreeSet::new();
+    for line in label.lines().map(str::trim) {
+        if let Some(id) = line.strip_prefix("guid: ") {
+            guid = id;
+        } else if line == "not_present: 1" {
+            absent.insert(guid.to_owned());
+        }
+    }
+    absent
+}
+
 fn keep(result: Result<(), crate::operation::Refusal>) {
     if let Err(e) = result {
         tracing::error!(e = %e.1, "the disks missing from a pool can't be saved");
@@ -514,6 +529,7 @@ fn bring_back(
     pool: &ManagedPool,
     pool_guid: &str,
     device: &Device,
+    all: &[Device],
     disk: String,
 ) {
     let Some(away) = state.durable().away.remove(&device.guid) else {
@@ -536,7 +552,11 @@ fn bring_back(
         tracing::warn!(pool = pool.name, disk, "a returned disk can't be read");
         return;
     };
-    if last >= away.since {
+    // The open transaction advances while nothing is saved, so changes made
+    // elsewhere can have lower numbers than the record.
+    let absent = opened_without(&blocks);
+    let used_alone = all.iter().any(|d| d.used && absent.contains(&d.guid));
+    if last >= away.since || used_alone {
         tracing::warn!(
             pool = pool.name,
             disk,

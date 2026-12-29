@@ -42,6 +42,8 @@ struct Label {
     top: String,
     group: Vec<String>,
     log: bool,
+    /// The devices it was last opened without.
+    without: BTreeSet<String>,
     /// Where it was found, for `zpool import`.
     path: String,
     /// Its newest transaction, and when that was.
@@ -108,6 +110,7 @@ fn parse(shown: &str) -> Option<Label> {
         top: top.unwrap_or_default(),
         group,
         log,
+        without: super::zfs_return::opened_without(shown),
         last: last.0,
         time: last.1,
         all,
@@ -150,7 +153,8 @@ fn differ(away: &BTreeMap<String, Away>, a: &Label, b: &Label) -> Option<bool> {
         // Certain if the same number was given out twice.
         return Some(!of_a.is_disjoint(&of_b));
     }
-    (!is_behind(away, a) && !is_behind(away, b)).then_some(false)
+    let behind = |l: &Label, other: &Label| is_behind(away, l) && !l.without.contains(&other.guid);
+    (!behind(a, b) && !behind(b, a)).then_some(false)
 }
 
 /// The disks of a group in which one may have changes of its own. ZFS would
@@ -731,6 +735,7 @@ mod tests {
             top: top.into(),
             group: group.iter().map(|g| (*g).to_owned()).collect(),
             log: false,
+            without: BTreeSet::new(),
             last,
             time: Some(5),
             all: [listed(last, 5, "x")].into(),
@@ -743,12 +748,13 @@ mod tests {
 
     #[test]
     fn a_pool_stays_closed_only_while_all_it_has_is_older() {
-        let shown = "------\nLABEL 0\n------\n    name: 'tank'\n    pool_guid: 1\n    top_guid: 9\n    guid: 11\n    vdev_tree:\n        type: 'mirror'\n        id: 0\n        guid: 9\n        is_log: 0\n        children[0]:\n            type: 'disk'\n            guid: 11\n        children[1]:\n            type: 'disk'\n            guid: 12\n    Uberblock[20]\n\ttxg = 20\n\ttimestamp = 5 UTC = x\n\tbp = DVA[0]=<0:1:2> cksum=x\n    Uberblock[19]\n\ttxg = 19\n\ttimestamp = 4 UTC = x\n\tbp = DVA[0]=<0:3:4> cksum=y\n";
+        let shown = "------\nLABEL 0\n------\n    name: 'tank'\n    pool_guid: 1\n    top_guid: 9\n    guid: 11\n    vdev_tree:\n        type: 'mirror'\n        id: 0\n        guid: 9\n        is_log: 0\n        children[0]:\n            type: 'disk'\n            guid: 11\n        children[1]:\n            type: 'disk'\n            guid: 12\n            not_present: 1\n    Uberblock[20]\n\ttxg = 20\n\ttimestamp = 5 UTC = x\n\tbp = DVA[0]=<0:1:2> cksum=x\n    Uberblock[19]\n\ttxg = 19\n\ttimestamp = 4 UTC = x\n\tbp = DVA[0]=<0:3:4> cksum=y\n";
         let pair = ["11", "12"];
         assert_eq!(
             parse(shown),
             Some(Label {
                 all: [listed(19, 4, "y"), listed(20, 5, "x")].into(),
+                without: ["12".to_owned()].into(),
                 ..label("11", "9", &pair, 20)
             })
         );
@@ -835,6 +841,16 @@ mod tests {
         assert_eq!(lists(&returned, &shared, &later), both(false, "b"));
         assert_eq!(lists(&missed, &shared, &later), both(false, "b"));
         assert_eq!(lists(&[("12", away(200, false))], &later, &shared), None);
+        // Used without the other one, with numbers below the record.
+        let records = [("12".to_owned(), away(200, false))].into();
+        let label_of = |guid: &str, all: &[(u64, &str)]| Label {
+            all: all.iter().map(|(txg, sum)| listed(*txg, 5, sum)).collect(),
+            ..label(guid, "9", &pair, all.last().map_or(0, |(txg, _)| *txg))
+        };
+        let (now, mut back) = (label_of("11", &later), label_of("12", &shared));
+        assert_eq!(differ(&records, &now, &back), None);
+        back.without = ["11".to_owned()].into();
+        assert_eq!(differ(&records, &now, &back), Some(false));
         // Not every transaction is written to each group.
         let groups = [
             ("a".to_owned(), b(98)),
