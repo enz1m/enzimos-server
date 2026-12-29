@@ -63,8 +63,8 @@
     {#each [["hdd", "hard-drive"], ["ssd", "zap"]] as [kind, icon] (kind)}
       <Row {icon} title={t(`disk-checks-${kind}`)} subtitle={t("disk-checks-temperature-hint")}>
         {#snippet trailing()}
-          <label class="degrees">{t("disk-checks-warm")}<input type="number" inputmode="numeric" min="25" max="95" bind:value={temps[`${kind}Warning`]} />°C</label>
-          <label class="degrees">{t("disk-checks-hot")}<input type="number" inputmode="numeric" min="25" max="95" bind:value={temps[`${kind}Critical`]} />°C</label>
+          <label class="degrees">{t("disk-checks-warm")}<input aria-label={t(`disk-checks-${kind}-warning`)} type="number" inputmode="numeric" min="25" max="95" bind:value={temps[`${kind}Warning`]} />°C</label>
+          <label class="degrees">{t("disk-checks-hot")}<input aria-label={t(`disk-checks-${kind}-critical`)} type="number" inputmode="numeric" min="25" max="95" bind:value={temps[`${kind}Critical`]} />°C</label>
         {/snippet}
       </Row>
     {/each}
