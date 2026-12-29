@@ -212,7 +212,11 @@
   {/if}
   {#if changes}
     <dl><dt>{t("plan-update-released")}</dt><dd>{day(String(plan.released ?? ""))}</dd></dl>
-    {#if typeof plan.summary === "string" && plan.summary}<p class="hint">{plan.summary}</p>{/if}
+    {#if typeof plan.summary === "string" && plan.summary}
+      {@const lines = plan.summary.split(/(?:\n+|(?<=[.!?。！？])\s+|;\s+)/).filter(Boolean)}
+      {#if lines.length === 1}<p>{lines[0]}</p>
+      {:else}<ul class="release">{#each lines as line}<li>{line}</li>{/each}</ul>{/if}
+    {/if}
     <p class="note safe"><Icon name="shield" size={16} /><span>{t(plan.replacesRestorePoint === true ? "plan-update-restore-point-replaced" : "plan-update-restore-point")}</span></p>
     <p class="note warning"><Icon name="power" size={16} /><span>{stoppedApps.length ? t("plan-update-restart-apps", { apps: stoppedApps.join(", ") }) : t("plan-update-restart")} {t("plan-update-downtime")}</span></p>
     <details>
@@ -523,6 +527,7 @@
 </div>
 
 <style>
+  ul.release { padding-inline-start: 1.4em; }
   .review { display: flex; flex-direction: column; gap: var(--enz-space-5); color: var(--enz-text); }
   .note { margin: 0; display: flex; gap: var(--enz-space-3); align-items: flex-start; padding: var(--enz-space-4) var(--enz-space-5); border-radius: var(--enz-shape-row); }
   .note :global(.icon) { flex: none; margin-top: 2px; }

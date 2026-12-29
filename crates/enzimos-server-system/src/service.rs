@@ -433,9 +433,30 @@ impl Service {
         {
             return Ok(Self::public(&existing));
         }
+        let preview = operation == "system-update" && params["preview"] == true;
+        if preview {
+            params.as_object_mut().unwrap().remove("preview");
+        }
+        let reviewed = if operation == "system-update" {
+            params
+                .as_object_mut()
+                .and_then(|object| object.remove("reviewed"))
+        } else {
+            None
+        };
         let plan = tokio::task::spawn_blocking(move || provider.plan(&params))
             .await
             .map_err(|e| Error::Refused(format!("internal: {e}")))??;
+        if preview || reviewed.is_some_and(|digest| digest != crate::operation::plan_digest(&plan))
+        {
+            return Ok(Self::public(&Store::preview(
+                &request_id,
+                &operation,
+                &actor,
+                plan,
+                now,
+            )));
+        }
         let record = self
             .store
             .lock()
@@ -459,7 +480,19 @@ impl Service {
             return Err(Error::Refused("reset-pending: restarting".into()));
         }
         let before = store.get(&request_id).map(|r| r.state);
-        let record = store.submit(&request_id, &plan_sha256, (self.clock)())?;
+        let record = match store.submit(&request_id, &plan_sha256, (self.clock)()) {
+            Err(error)
+                if store.get(&request_id).is_some_and(|r| {
+                    r.operation == "system-update"
+                        && r.state == crate::State::Planned
+                        && !r.is_scheduled_update()
+                }) =>
+            {
+                store.cancel(&request_id, (self.clock)())?;
+                return Err(error.into());
+            }
+            result => result?,
+        };
         drop(store);
         if before == Some(crate::State::Planned) {
             let _ = self.queue.send(request_id.clone());

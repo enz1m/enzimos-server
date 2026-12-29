@@ -36,11 +36,8 @@
     resetError = "",
     upsTestBusy = false,
     scheduleBusy = false,
-    overnightTime = "03:30",
     onInstallUpdate,
-    onScheduleUpdateOnce,
     onCancelScheduledUpdate,
-    onShowUpdateNotes,
     onUpdatePolicy,
     onCheckUpdates,
     onTestUps,
@@ -68,11 +65,8 @@
     resetError?: string;
     upsTestBusy?: boolean;
     scheduleBusy?: boolean;
-    overnightTime?: string;
     onInstallUpdate: () => void;
-    onScheduleUpdateOnce: () => void;
     onCancelScheduledUpdate: () => void;
-    onShowUpdateNotes: () => void;
     onUpdatePolicy: () => void;
     onCheckUpdates: () => void;
     onTestUps: () => void;
@@ -110,7 +104,6 @@
   const checkFailed = $derived(!updateReady && !!updates?.lastCheck?.error);
   const offered = $derived(updates?.lastCheck?.release ?? null);
   const installed = $derived(updates?.installed ?? null);
-  const topChanges = $derived((updates?.lastCheck?.changes ?? []).slice(0, 3));
   const updateSize = $derived(updates?.lastCheck?.sizeBytes ?? null);
   const scheduledInstallLabel = $derived.by(() => {
     const at = updates?.installAt;
@@ -328,20 +321,7 @@
               · {t("settings-rail-signature-verified")}
             {/if}
           </p>
-          <ul class="bullets">
-            {#if failedToStart(updates)}
-              <li>{t("updates-start-failed")}</li>
-            {/if}
-            {#if updates.lastCheck?.summary}
-              <li>{updates.lastCheck.summary}</li>
-            {/if}
-            {#each topChanges as pkg (pkg.name)}
-              <li>{pkg.name} {pkg.to ?? pkg.from ?? ""}</li>
-            {/each}
-            {#if installed}
-              <li>{t("settings-rail-restore-point-auto", { sequence: installed.sequence })}</li>
-            {/if}
-          </ul>
+          {#if failedToStart(updates)}<p class="meta">{t("updates-start-failed")}</p>{/if}
 
           {#if updates.installAt}
             <div class="scheduled-pill" role="status">
@@ -354,18 +334,9 @@
 
           <div class="card-actions">
             <Button variant="primary" icon="download" onclick={onInstallUpdate}>
-              {t(failedToStart(updates) ? "startup-retry" : "settings-rail-install-restart")}
+              {t("update-review")}
             </Button>
-            <Button onclick={onShowUpdateNotes}>{t("settings-rail-notes")}</Button>
           </div>
-
-          {#if !updates.installAt}
-            <div class="tonight-row">
-              <Button variant="ghost" icon="clock" disabled={scheduleBusy} onclick={onScheduleUpdateOnce}>
-                {t("settings-rail-install-tonight", { time: overnightTime })}
-              </Button>
-            </div>
-          {/if}
         {:else if checkFailed && updates.lastCheck?.error}
           <p class="meta">{t("updates-check-error", { error: describeOperationError(updates.lastCheck.error) })}</p>
           <div class="card-actions">
@@ -557,15 +528,6 @@
     color: var(--enz-text-muted);
     line-height: 1.45;
   }
-  .bullets {
-    margin: 0;
-    padding-inline-start: var(--enz-space-8);
-    display: flex;
-    flex-direction: column;
-    gap: var(--enz-space-2);
-    font-size: var(--enz-text-footnote);
-    color: var(--enz-text);
-  }
   .scheduled-pill {
     display: flex;
     align-items: center;
@@ -586,11 +548,6 @@
   }
   .card-actions :global(button:first-child) {
     flex: 1 1 auto;
-  }
-  .tonight-row {
-    display: flex;
-    justify-content: flex-start;
-    margin-top: calc(var(--enz-space-2) * -1);
   }
   .metrics {
     display: grid;

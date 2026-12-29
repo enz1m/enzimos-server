@@ -261,6 +261,23 @@ impl Store {
         queued.into_iter().map(|r| r.id.clone()).collect()
     }
 
+    pub(crate) fn preview(id: &str, operation: &str, actor: &str, plan: Value, now: i64) -> Record {
+        Record {
+            schema: 1,
+            id: id.to_owned(),
+            operation: operation.to_owned(),
+            actor: actor.to_owned(),
+            state: State::Planned,
+            progress: "planned".into(),
+            plan_sha256: plan_digest(&plan),
+            plan,
+            result: Value::Null,
+            error: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
     pub fn plan(
         &mut self,
         id: &str,
@@ -291,20 +308,7 @@ impl Store {
                 self.interrupted.push(id);
             }
         }
-        let record = Record {
-            schema: 1,
-            id: id.to_owned(),
-            operation: operation.to_owned(),
-            actor: actor.to_owned(),
-            state: State::Planned,
-            progress: "planned".into(),
-            plan_sha256: plan_digest(&plan),
-            plan,
-            result: Value::Null,
-            error: None,
-            created_at: now,
-            updated_at: now,
-        };
+        let record = Self::preview(id, operation, actor, plan, now);
         self.write(&record)
             .map_err(|e| refuse("storage-failed", e.to_string()))?;
         Ok(record)

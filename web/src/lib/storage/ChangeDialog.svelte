@@ -24,6 +24,8 @@
     facts = [],
     prepare,
     confirmFor,
+    reviewOptions,
+    alternate,
     done,
     form,
     request,
@@ -44,6 +46,8 @@
     icon?: string;
     mark?: Snippet<[size: number]>;
     facts?: { label: string; value: string }[];
+    reviewOptions?: Snippet;
+    alternate?: { submit: () => void; disabled: boolean };
     confirmFor?: (op: Operation) => string | undefined;
     done: string;
     form?: Snippet;
@@ -129,7 +133,7 @@
     stage = { kind: "planning" };
     try {
       if (prepare) req = await prepare();
-      stage = { kind: "review", op: await api.plan(req.operation, req.params) };
+      stage = { kind: "review", op: await api.plan(req.operation, req.operation === "system-update" ? { ...req.params, preview: true } : req.params) };
     } catch (e) {
       nothing = e instanceof ApiFailure && e.code === "unchanged" && (!!nothingToChange || e.message === "nothing to change");
       if (!nothing) error = sentence(e);
@@ -173,6 +177,20 @@
     error = passwordError = "";
     stage = { kind: "running", step: "" };
     try {
+      if (op.operation === "system-update") {
+        const req = request();
+        if (!req) throw new ApiFailure(409, "plan-stale", "");
+        const preview = await api.plan(req.operation, { ...req.params, preview: true });
+        const saved = preview.planSha256 === op.planSha256
+          ? await api.plan(req.operation, { ...req.params, reviewed: preview.planSha256 })
+          : preview;
+        if (saved.planSha256 !== op.planSha256) {
+          stage = { kind: "review", op: saved };
+          error = t("update-review-changed");
+          return;
+        }
+        op = saved;
+      }
       const result = await follow(op).catch((e) => {
         if (op.operation === "system-rollback" && wasLost && e instanceof ApiFailure && e.code === "not-found") return { ...op, state: "completed" as const };
         throw e;
@@ -227,6 +245,7 @@
           <p class="error" role="alert">{describe(err)}</p>
         {/snippet}
       </svelte:boundary>
+      {#if reviewOptions}{@render reviewOptions()}{/if}
       {#if typeof stage.op.plan.vmPoolWarning === "string"}
         <label class="outcome"><input type="checkbox" bind:checked={riskAccepted} /> {stage.op.plan.vmPoolWarning}</label>
       {/if}
@@ -251,6 +270,8 @@
       </span>
       {#if outcome}
         <Button variant="primary" onclick={plan}>{t("change-review-again")}</Button>
+      {:else if alternate && !op.needsPassword}
+        <Button variant="primary" disabled={alternate.disabled || invalidated || recorded !== guard} onclick={alternate.submit}>{confirm}</Button>
       {:else}
         <Button variant={destructive ? "destructive" : "primary"} disabled={(!!op.plan.vmPoolWarning&&!riskAccepted)||invalidated||recorded!==guard} invalid={!!op.needsPassword && !password} onclick={() => run(op)}>{confirmFor?.(op) ?? confirm}</Button>
       {/if}

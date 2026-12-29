@@ -119,7 +119,7 @@ async fn start(bus: &Bus, allowed: Vec<u32>, state: &Path) -> zbus::Connection {
     let store = Store::open(state, 0).unwrap();
     let (service, worker) = Service::with_clock(
         store,
-        Registry::default().with(Double),
+        Registry::default().with(Double).with(Update),
         allowed,
         Arc::new(|| 1_000),
     );
@@ -187,7 +187,7 @@ async fn plans_submits_and_completes_with_signals() {
     let _service = start(&bus, vec![uid()], state.path()).await;
     let proxy = client(&bus).await;
     let caps = parse(&proxy.get_capabilities().await.unwrap());
-    assert_eq!(caps["operations"], json!(["double"]));
+    assert_eq!(caps["operations"], json!(["double", "system-update"]));
 
     let mut changes = proxy.receive_changed().await.unwrap();
     let planned = parse(
@@ -388,4 +388,72 @@ async fn smart_folder_plan_and_perform_through_worker_refuses_writable_storage_w
         .unwrap();
     let done = wait_for(&proxy, "33333333333333333333333333333333", "completed").await;
     assert_eq!(done["result"]["folder"], "photos");
+}
+
+struct Update;
+
+impl Provider for Update {
+    fn name(&self) -> &'static str {
+        "system-update"
+    }
+
+    fn plan(&self, params: &Value) -> Result<Value, enzimos_server_system::operation::Refusal> {
+        Ok(params.clone())
+    }
+
+    fn run(&self, _: Value, _: ProgressFn) -> RunFuture {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn reviewing_an_update_leaves_no_manual_plan_for_the_scheduler() {
+    let bus = private_bus();
+    let dir = tempfile::tempdir().unwrap();
+    let _connection = start(&bus, vec![uid()], dir.path()).await;
+    let proxy = client(&bus).await;
+    let preview = parse(
+        &proxy
+            .plan(
+                ID,
+                "system-update",
+                r#"{"sequence":2,"preview":true}"#,
+                "anna",
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(preview["plan"], json!({"sequence":2}));
+    assert!(proxy.status(ID).await.is_err());
+    let changed = parse(
+        &proxy
+            .plan(
+                ID,
+                "system-update",
+                &json!({"sequence":3,"reviewed":preview["planSha256"]}).to_string(),
+                "anna",
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(changed["plan"], json!({"sequence":3}));
+    assert!(proxy.status(ID).await.is_err());
+    let saved = parse(
+        &proxy
+            .plan(ID, "system-update", r#"{"sequence":2}"#, "anna")
+            .await
+            .unwrap(),
+    );
+    assert_eq!(saved["planSha256"], preview["planSha256"]);
+    assert!(proxy.status(ID).await.is_ok());
+    assert!(
+        proxy
+            .submit(ID, changed["planSha256"].as_str().unwrap())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        parse(&proxy.status(ID).await.unwrap())["state"],
+        "cancelled"
+    );
 }

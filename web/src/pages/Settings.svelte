@@ -24,8 +24,8 @@
   import type { UpdateStatus } from "../lib/api/generated/UpdateStatus";
   import type { VmHost } from "../lib/api/generated/VmHost";
   import { describe, describeOperationError } from "../lib/errors";
-  import { binaryBytes, relativeTime } from "../lib/format";
-  import { availableLocales, canonicalLocale, currentLocale, setLocale, t } from "../lib/i18n";
+  import { binaryBytes, bytes, relativeTime } from "../lib/format";
+  import { dateLocale, availableLocales, canonicalLocale, currentLocale, setLocale, t } from "../lib/i18n";
   import Access from "../lib/settings/Access.svelte";
   import Agents from "../lib/settings/Agents.svelte";
   import AutomationAccess from "../lib/settings/AutomationAccess.svelte";
@@ -46,8 +46,7 @@
     tabScrollEdges,
     canStartUpsSelfTest,
     computeTabBadges,
-    failedToStart,
-    isUpdateAvailable,
+
     localeDisplayName,
     nextScheduledInstant,
     parseSettingsTab,
@@ -68,6 +67,7 @@
     Select,
     Switch,
     TextField,
+    Segmented,
     showToast,
   } from "../lib/ui";
   import { pollVisible } from "../lib/poll";
@@ -206,7 +206,30 @@
   let updateTime = $state("03:30");
   let updating = $state(false);
   let rollingBack = $state(false);
-  let notesOpen = $state(false);
+  let timing = $state("now");
+  let chosenTime = $state("");
+  let tonight = $state(0);
+  let vmImpact = $state("");
+  function scheduledTime(at: number) {
+    return new Date(at * 1000).toLocaleString(dateLocale(), { dateStyle: "medium", timeStyle: "short" });
+  }
+  const installAt = $derived(timing === "other" ? Date.parse(chosenTime) / 1000 : tonight);
+
+  async function reviewUpdate() {
+    timing = "now";
+    chosenTime = "";
+    tonight = nextScheduledInstant(updateTime);
+    vmImpact = t("loading");
+    updating = true;
+    try {
+      const { vms } = await vmApi.overview();
+      const names = vms.filter(vm => ["running", "paused", "shuttingDown"].includes(vm.state)).map(vm => vm.name);
+      if (vms.some(vm => vm.state === "unavailable")) names.push(t("disk-badge-unknown"));
+      vmImpact = names.join(", ") || t("restore-none");
+    } catch {
+      vmImpact = t("disk-badge-unknown");
+    }
+  }
   let mirrorOpen = $state(false);
   let mirrorUrl = $state("");
 
@@ -298,7 +321,7 @@
   const cancelOnceFn = $derived(updates.cancelOnce ?? api.cancelScheduledUpdate);
   const loadAgentsFn = $derived(notifications.load ?? api.agents);
 
-  const updateReady = $derived(isUpdateAvailable(updateStatus));
+
   const offeredRelease = $derived(updateStatus?.lastCheck?.release ?? null);
 
   const badges = $derived(
@@ -403,10 +426,11 @@
   async function scheduleUpdateTonight() {
     scheduleBusy = true;
     try {
-      const target = nextScheduledInstant(updateTime);
+      const target = installAt;
       const saved = await scheduleOnceFn(target);
       if (updateStatus) updateStatus = { ...updateStatus, installAt: saved.installAt };
-      showToast("success", t("settings-rail-install-tonight-saved", { time: updateTime }));
+      updating = false;
+      showToast("success", t("settings-rail-scheduled-at", { when: scheduledTime(saved.installAt) }));
     } catch (e) {
       showToast("error", t("updates-schedule-failed"), describe(e));
     } finally {
@@ -1331,11 +1355,8 @@
           {resetError}
           {upsTestBusy}
           {scheduleBusy}
-          overnightTime={updateTime}
-          onInstallUpdate={() => (updating = true)}
-          onScheduleUpdateOnce={scheduleUpdateTonight}
+          onInstallUpdate={reviewUpdate}
           onCancelScheduledUpdate={cancelScheduledUpdate}
-          onShowUpdateNotes={() => (notesOpen = true)}
           onCheckUpdates={checkUpdatesNow}
           onUpdatePolicy={() => jumpToSetting("system", "setting-updates")}
           onTestUps={startUpsSelfTest}
@@ -1370,13 +1391,35 @@
   icon="download"
   bind:open={updating}
   title={t("updates-install-title", { sequence: offeredRelease?.sequence ?? 0 })}
-  confirm={t("updates-install-confirm")}
+  facts={[{ label: t("files-size"), value: updateStatus?.lastCheck?.sizeBytes ? bytes(updateStatus.lastCheck.sizeBytes) : t("disk-badge-unknown") }, { label: t("vms-title"), value: vmImpact }]}
+  guard={String(offeredRelease?.sequence)}
+  confirm={timing === "now" ? t("updates-install-confirm") : t("update-plan")}
+  alternate={timing === "now" ? undefined : { submit: scheduleUpdateTonight, disabled: scheduleBusy || !Number.isFinite(installAt) }}
   done={t("settings-back-online")}
   request={() => (offeredRelease ? { operation: "system-update", params: { sequence: offeredRelease.sequence } } : null)}
   prepare={() => beforeRestart({ operation: "system-update", params: { sequence: offeredRelease!.sequence } })}
   warning={restartWarning}
   ondone={() => location.reload()}
-/>
+>
+  {#snippet reviewOptions()}
+    {#if !updateStatus?.installAt}
+      <div class="when">
+        <strong>{t("backup-setup-when")}</strong>
+        <Segmented label={t("backup-setup-when")} bind:value={timing} options={[
+          { value: "now", label: t("update-now") },
+          { value: "tonight", label: t("update-tonight", { time: updateTime }) },
+          { value: "other", label: t("update-other") }
+        ]} />
+        {#if timing === "other"}
+          <label>{t("update-other")} <input type="datetime-local" bind:value={chosenTime} /></label>
+        {/if}
+        {#if timing !== "now" && Number.isFinite(installAt)}
+          <span>{scheduledTime(installAt)}</span>
+        {/if}
+      </div>
+    {/if}
+  {/snippet}
+</ChangeDialog>
 
 <ChangeDialog
   icon="rotate-ccw"
@@ -1405,45 +1448,6 @@
     <p class="dialog-hint">{t("settings-update-mirror-hint")}</p>
   {/snippet}
 </ChangeDialog>
-
-<Dialog
-  bind:open={notesOpen}
-  title={offeredRelease
-    ? t("settings-rail-update-ready", { sequence: offeredRelease.sequence })
-    : t("updates-title")}
-  wide
->
-  <div class="notes-body">
-    {#if updateStatus?.lastCheck?.summary}
-      <p>{updateStatus.lastCheck.summary}</p>
-    {/if}
-    {#if updateStatus?.lastCheck?.changes.length}
-      <ul class="pkg-list">
-        {#each updateStatus.lastCheck.changes as change (change.name)}
-          <li>
-            <strong>{change.name}</strong>
-            <span class="mono">{change.from ?? "new"} → {change.to ?? "removed"}</span>
-          </li>
-        {/each}
-      </ul>
-    {/if}
-  </div>
-  {#snippet actions()}
-    <Button onclick={() => (notesOpen = false)}>{t("close")}</Button>
-    {#if updateReady}
-      <Button
-        variant="primary"
-        icon="download"
-        onclick={() => {
-          notesOpen = false;
-          updating = true;
-        }}
-      >
-        {t(failedToStart(updateStatus) ? "startup-retry" : "settings-rail-install-restart")}
-      </Button>
-    {/if}
-  {/snippet}
-</Dialog>
 
 <ChangeDialog
   icon={powerAction === "shutdown" ? "power" : "refresh-cw"}
@@ -1881,30 +1885,8 @@
     margin: 0;
     color: var(--enz-text);
   }
-  .pkg-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    border: var(--enz-stroke-hairline) solid var(--enz-border);
-    border-radius: var(--enz-shape-row);
-    max-height: 45vh;
-    overflow: auto;
-  }
-  .pkg-list li {
-    display: flex;
-    justify-content: space-between;
-    gap: var(--enz-space-4);
-    padding: var(--enz-space-3) var(--enz-space-5);
-    border-bottom: var(--enz-stroke-hairline) solid var(--enz-border);
-    font-size: var(--enz-text-footnote);
-  }
-  .pkg-list li:last-child {
-    border-bottom: 0;
-  }
-  .mono {
-    font-family: var(--enz-font-mono);
-    color: var(--enz-text-muted);
-  }
+  .when { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--enz-space-5); padding-top: var(--enz-space-6); border-top: 1px solid var(--enz-border); }
+  .when input { color: inherit; background: var(--enz-field); font: inherit; border: 1px solid var(--enz-field-border); padding: 6px; border-radius: 6px; }
 
   .log-tools {
     display: flex;
