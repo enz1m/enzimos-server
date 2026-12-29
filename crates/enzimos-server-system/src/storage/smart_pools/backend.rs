@@ -988,7 +988,9 @@ impl Operation {
                         true
                     }
                     "smart-fast-discard" => {
-                        choice["action"] == "discard-fast" && params["area"] == choice["area"]
+                        params["discard"] == super::discard::REMOVE_FOLDER
+                            || choice["action"] == "discard-fast"
+                                && params["area"] == choice["area"]
                     }
                     "smart-pool-disk-add" => {
                         // A Fast mirror is repaired with a disk that is in the pool.
@@ -1055,6 +1057,13 @@ impl Operation {
             let steps = super::audit::owners(id, &layout, params)?;
             return Ok(
                 json!({"params":params,"revision":revision,"layout":layout,"operation":enzimos_server_protocol::SmartOperation::SmartPoolReassignOwners,"steps":steps}),
+            );
+        }
+        if self.kind == "smart-fast-discard" && params["discard"] == super::discard::REMOVE_FOLDER {
+            let area = params["area"].as_str().unwrap_or_default();
+            let volumes = super::discard::plan_removal(s, id, &layout, area)?;
+            return Ok(
+                json!({"params":params,"revision":revision,"layout":layout,"operation":enzimos_server_protocol::SmartOperation::SmartFastDiscard,"volumes":volumes}),
             );
         }
         if self.kind == "smart-fast-discard" {
@@ -3008,7 +3017,9 @@ impl Operation {
                 require(closed["steps"] == plan["steps"], super::PLAN_CHANGED)?;
                 plan = &closed;
             }
-        } else if matches!(self.kind, "smart-pool-disk-rejoin" | "smart-fast-discard") {
+        } else if matches!(self.kind, "smart-pool-disk-rejoin" | "smart-fast-discard")
+            && plan["volumes"].is_null()
+        {
             let live = super::writers::cohort::Cohort::lookup_all(id);
             if !live.is_empty() {
                 // Samba drains while its workers may still wait for Store. The
@@ -3356,6 +3367,14 @@ impl Operation {
                 }
                 pending_guard.refresh_with(&s);
                 super::parity::rebuild::spawn(&self.mount, id)?;
+                return Ok(json!({"pool":id}));
+            }
+            "smart-fast-discard" if plan["volumes"].is_array() => {
+                let _lease = super::acquire_pool_lease(id, self.kind)?;
+                s.check_pool_admitted(id)?;
+                let volumes = serde_json::from_value(plan["volumes"].clone()).map_err(invalid)?;
+                let area = params["area"].as_str().unwrap_or_default();
+                s.remove_lost_set(&base, &layout, area, &digest, volumes)?;
                 return Ok(json!({"pool":id}));
             }
             "smart-pool-reassign-owners"
@@ -9729,6 +9748,8 @@ impl Query for Status {
                             json!(returned_disk(&s, &self.1, &id, &layout).unwrap_or_default());
                     }
                     value["givenUp"] = json!(given_up_folders(&layout));
+                    value["lostFolders"] =
+                        json!(super::discard::removable(&layout).unwrap_or_default());
                     value["audit"] = json!(s.recent_scan(&id, &layout, crate::storage::now()));
                 }
                 Ok(value)

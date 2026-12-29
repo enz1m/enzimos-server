@@ -1214,6 +1214,9 @@
   }
   let lostCache = $state("");
   let discardingCache = $state(false);
+  let removing = $state({ area: "", folders: "", disks: "" });
+  let removingLost = $state(false);
+  const lostFolders = $derived(pool.lostFolders ?? []);
   function discardCache(ca: { homeId: string }) {
     lostCache = ca.homeId;
     discardingCache = true;
@@ -1697,6 +1700,7 @@
       {@const cancels = action === "resume-reshape" && pool.reshape?.canCancel}
       {@const destroys = destroyable(pool) && action !== "destroy" && !cancels}
       {@const aborts = action === "resume-cache-replace" && pool.canAbortCacheReplacement}
+      {@const removableNow = usual ? lostFolders.filter((lost) => !lost.back) : []}
       {#snippet usualAction(primary: boolean)}
         <Button size="md" variant={primary ? "primary" : undefined} disabled={!enabled || layoutSubmitting || reshapeWaitsForRemoval} onclick={() => action === "resume-cache-replace" ? replaceCache() : action === "continue-repair" || action === "resume-reshape" ? controlJob(action) : begin(action)}>
           {action === "continue-repair" ? t("smart-repair-continue") : action === "resume-reshape" ? t("smart-change-continue") : action === "resume-cache-replace" ? t("ui-smart-pool-resume-cache-replacement") : action === "adjudicate" ? t(pool.job?.goBack ? "smart-go-back" : returnedButton(pool) ?? (pool.decision?.waiting?.for === "return" ? "smart-action-replace" : live ? "smart-continue-without" : "ui-smart-pool-review-surviving-disks"), { count: goneCount || 1 }) : actionLabel(action, pool, t)}
@@ -1732,6 +1736,11 @@
         {:else if destroys && usual}
           {@render giveUp()}
         {/if}
+        {#each removableNow as lost (lost.area)}
+          <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => { removing = { ...lost, folders: lost.folders || t("smart-lost-remove-part") }; removingLost = true; }}>
+            {lostFolders.length === 1 && lost.folders ? t("smart-lost-remove") : t("smart-lost-remove-named", { folders: lost.folders || t("smart-lost-remove-part") })}
+          </Button>
+        {/each}
         {#if aborts}
           <Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => replaceCache(undefined, undefined, true)}>{t("ui-smart-pool-cancel-replacement-and-restore-original-cache")}</Button>
         {/if}
@@ -1749,7 +1758,7 @@
         textId={id + "-warning"}
         details={blockTitle.names || disconnectedDisks.length ? missingDetails : undefined}
         action={usual ? nextStep : destroys ? giveUp : undefined}
-        others={(usual && locked(pool)) || joined.length || cancels || (usual && destroys) || aborts || oldDiskWaits ? otherOptions : undefined}
+        others={(usual && locked(pool)) || joined.length || cancels || (usual && destroys) || aborts || oldDiskWaits || removableNow.length ? otherOptions : undefined}
       >
           <strong>{blockTitle.text}</strong>
           <span>
@@ -1781,6 +1790,7 @@
           {#if heldNotice.length}<span class="banner-meta">{t("smart-held-folders", { count: goneCount || 1, folders: heldNotice.join(", ") })}</span>{/if}
           {#if closed.length}<span class="banner-meta">{t("smart-folders-closed", { count: goneCount || 1, folders: closed.join(", ") })}</span>{/if}
           {#each joined.filter((fm) => fm.savesOn) as fm (fm.homeId)}<span class="banner-meta">{t(`smart-one-${onlyCopy(fm).kind}-title`, onlyCopy(fm))}. {t(`smart-one-${onlyCopy(fm).kind}-body`, onlyCopy(fm))}</span>{/each}
+          {#each lostFolders.filter((lost) => lost.back) as lost (lost.area)}<span class="banner-meta">{t("smart-lost-remove-back", { folders: lost.folders || t("smart-lost-remove-part"), disks: lost.back })}</span>{/each}
           {#if exposed.length}<span class="banner-meta">{t("smart-exposed-folders", { folders: exposed.join(", ") })}</span>{/if}
           {#if i?.unguardedSaves?.length}<span class="banner-meta">{t("smart-unguarded-saves", { folders: i.unguardedSaves.join(", ") })}</span>{/if}
           {#if pool.keepDisks && !namedFiles}<span class="banner-meta">{t("smart-keep-disks", { disks: pool.keepDisks.join(", ") })}</span>{/if}
@@ -2385,6 +2395,19 @@
   request={() => ({
     operation: "smart-fast-discard",
     params: { pool: pool.pool, homeId: lostCache, discard: "Discard cached files" },
+  })}
+  ondone={() => void refresh(true)}
+/>
+<ChangeDialog
+  bind:open={removingLost}
+  title={t("smart-lost-remove-title", { folders: removing.folders })}
+  confirm={t("smart-lost-remove")}
+  destructive
+  warning={t("smart-lost-remove-warning", { folders: removing.folders, disks: removing.disks })}
+  done={t("smart-lost-remove-done")}
+  request={() => ({
+    operation: "smart-fast-discard",
+    params: { pool: pool.pool, area: removing.area, discard: "Remove lost folder" },
   })}
   ondone={() => void refresh(true)}
 />

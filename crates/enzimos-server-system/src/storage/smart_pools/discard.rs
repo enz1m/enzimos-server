@@ -4,11 +4,13 @@
 use super::activation::{lv_path, super_identity, verify_lv};
 use super::jobs::{Job, Provider, Step};
 use super::linux::{command, lvm};
+use super::live_change::{ReclaimEntry, ReclaimLedger};
 use super::provision::{report, vg};
+use super::records::{ParitySet, Revision};
 use super::{Area, Assembly, Layout, Member, RecordDisk, Result, Store};
 use super::{invalid, require, unavailable};
-use enzimos_server_protocol::SmartPreset;
-use serde_json::Value;
+use enzimos_server_protocol::{SmartOperation, SmartPreset};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -99,17 +101,87 @@ fn unplugged(m: &Member) -> Result<bool> {
 /// The given-up disks of a lost area that are connected again. They may still
 /// have its files.
 pub(super) fn back<'a>(l: &'a Layout, a: &Area) -> Result<Vec<&'a Member>> {
+    given_up_and_back(l, |id| a.legs.iter().any(|leg| leg == id))
+}
+fn given_up_and_back(l: &Layout, had: impl Fn(&str) -> bool) -> Result<Vec<&Member>> {
     let mut back = Vec::new();
-    for m in l
-        .retired
-        .iter()
-        .filter(|m| a.legs.contains(&m.records_guid))
-    {
+    for m in l.retired.iter().filter(|m| had(&m.records_guid)) {
         if connected(m)? {
             back.push(m);
         }
     }
     Ok(back)
+}
+pub(super) const REMOVE_FOLDER: &str = "Remove lost folder";
+/// A Parity folder that lost more disks than it can do without, unless it is
+/// all there is: then only the whole pool can be deleted.
+fn lost_set<'a>(l: &'a Layout, area: &str) -> Option<&'a ParitySet> {
+    let set = l.parity_sets.iter().find(|p| p.fs_uuid == area)?;
+    (l.home_given_up(area) && !l.filling(area) && l.homes().count() > 1).then_some(set)
+}
+/// The lost Parity folders, and which of their disks are connected again.
+pub(super) fn removable(l: &Layout) -> Result<Vec<Value>> {
+    let sets = l.parity_sets.iter();
+    sets.filter_map(|p| lost_set(l, &p.fs_uuid))
+        .map(|set| {
+            let gone = l.retired.iter().map(|m| m.records_guid.as_str());
+            let gone = gone.filter(|id| set.has_member(id));
+            let back = given_up_and_back(l, |id| set.has_member(id))?;
+            let back = back.iter().map(|m| m.records_guid.as_str());
+            Ok(json!({
+                "area": set.fs_uuid,
+                "folders": l.folder_names(&set.fs_uuid),
+                "disks": l.disk_names(gone),
+                "back": l.disk_names(back),
+            }))
+        })
+        .collect()
+}
+fn require_away(l: &Layout, set: &ParitySet) -> Result<()> {
+    require(
+        given_up_and_back(l, |id| set.has_member(id))?.is_empty(),
+        "A disk with parts of this folder is connected again. Take it out first to give up the files for good.",
+    )
+}
+
+/// The volumes that go with a lost Parity folder.
+pub(super) fn plan_removal(
+    store: &Store,
+    pool: &str,
+    l: &Layout,
+    area: &str,
+) -> Result<Vec<ReclaimEntry>> {
+    let set = lost_set(l, area)
+        .ok_or_else(|| invalid("This folder isn't lost, so it can't be removed this way."))?;
+    require_away(l, set)?;
+    require(!store.has_other_job(pool)?, super::BUSY)?;
+    let mut volumes = Vec::new();
+    let mut add = |id: &str, lv_name: String, lv_uuid: &str| {
+        if let Some(m) = l.members.iter().find(|m| m.records_guid == id) {
+            volumes.push(ReclaimEntry {
+                disk_guid: id.to_owned(),
+                vg_name: vg(pool, m),
+                lv_name,
+                lv_uuid: lv_uuid.to_owned(),
+            });
+        }
+    };
+    for (tier, members) in set.groups() {
+        for m in members {
+            let name = super::parity::span::tier_lv_name(&set.home_id, tier);
+            add(&m.member_guid, name, &m.lv_uuid);
+        }
+    }
+    for cache in l.caches(area) {
+        for (id, lv_uuid) in &cache.cache_lv_uuids {
+            add(id, super::ssd_tier::cache_lv_name(&cache.home_id), lv_uuid);
+        }
+    }
+    require(
+        volumes.iter().all(|v| !v.lv_uuid.is_empty()),
+        "The parts of this folder can't be told apart from other data, so nothing was removed.",
+    )?;
+    Ok(volumes)
 }
 fn connected(m: &Member) -> Result<bool> {
     if Path::new(&format!("/dev/disk/by-partuuid/{}", m.records_guid)).exists()
@@ -281,6 +353,7 @@ pub(super) fn without(l: &Layout, area: &str) -> Layout {
     next.cache_attachments
         .retain(|c| !caches.contains(&c.home_id));
     next.areas.retain(|a| a.fs_uuid != area);
+    next.parity_sets.retain(|p| p.fs_uuid != area);
     next.folders.retain(|f| f.area != area);
     next.clear_writer_home(area);
     next
@@ -330,6 +403,61 @@ pub(super) fn fenced(j: &Job, id: &str) -> Result<()> {
     Ok(())
 }
 impl Store {
+    /// Takes a lost Parity folder off the records while the others stay open.
+    pub(super) fn remove_lost_set(
+        &mut self,
+        base: &Revision,
+        l: &Layout,
+        area: &str,
+        digest: &str,
+        volumes: Vec<ReclaimEntry>,
+    ) -> Result<()> {
+        let pool = &base.pool;
+        let set = lost_set(l, area).ok_or_else(|| invalid("no adjudicated loss"))?;
+        require_away(l, set)?;
+        super::absence::close(pool, l, area)?;
+        // Recorded first, so that a restart after the decision still frees them.
+        let path = format!("pools/{pool}/reclaim-ledger");
+        let mut reclaim: ReclaimLedger = if self.journal.exists(&path)? {
+            self.journal.single(&path)?
+        } else {
+            ReclaimLedger::default()
+        };
+        reclaim
+            .entries
+            .retain(|e| !volumes.iter().any(|v| v.lv_uuid == e.lv_uuid));
+        reclaim.entries.extend(volumes);
+        self.journal.replace(&path, &reclaim)?;
+        let mut next = Box::new(without(l, area));
+        let disks = next.members.iter().cloned().map(RecordDisk::open);
+        let disks = disks.collect::<Result<Vec<_>>>()?;
+        let operation = SmartOperation::SmartFastDiscard;
+        self.commit(pool, Some(base), operation, digest, &next, &disks)?;
+        drop(disks);
+        super::failpoint("lost-folder-removed")?;
+        // The folder is gone now, so nothing below may report a failure.
+        let mut finish = || -> Result<()> {
+            self.advance_live(base)?;
+            for f in l.folders.iter().filter(|f| f.area == area) {
+                super::readiness::forget_export(&f.id)?;
+            }
+            let mut ledger = self.admission_ledger()?;
+            for part in ["steady", "cache"] {
+                let key = format!("{pool}:{}:{part}", set.home_id);
+                ledger.mappings.remove(&key);
+            }
+            self.save_admission_ledger(&ledger)?;
+            super::parity::rebuild::forget_removed(&self.journal, pool, &set.home_id)?;
+            super::pool_check::forget(&self.journal, pool, area)?;
+            self.settle_device_change(pool, &mut next)?;
+            super::store::invalidate_free_extents(pool);
+            Ok(())
+        };
+        if let Err(e) = finish() {
+            tracing::warn!(pool, area, %e, "a removed folder is not fully cleared away");
+        }
+        Ok(())
+    }
     pub(super) fn discard_fast(&mut self, j: &Job, provider: &mut impl Provider) -> Result<()> {
         let [Step::DiscardFast { area, volumes }] = j.steps.as_slice() else {
             return Err(invalid("missing discard evidence"));

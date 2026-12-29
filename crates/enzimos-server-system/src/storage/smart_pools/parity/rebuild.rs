@@ -340,6 +340,14 @@ pub(in super::super) fn forget_damage(j: &Journal, pool: &str, set: &ParitySet) 
     clear_damage(j, pool, (&set.home_id, &set.fs_uuid), None)
 }
 
+pub(in super::super) fn forget_removed(j: &Journal, pool: &str, home: &str) -> Result<()> {
+    let mut all = all_findings(j, pool)?;
+    if all.remove(home).is_none() {
+        return Ok(());
+    }
+    save_findings(j, pool, &all)
+}
+
 fn clear_damage(
     j: &Journal,
     pool: &str,

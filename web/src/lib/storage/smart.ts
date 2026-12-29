@@ -520,6 +520,8 @@ export type Pool = {
     prerequisite: string;
     effect: string;
   };
+  /** Parity folders no repair brings back. `back` names their disks that are connected again. */
+  lostFolders?: { area: string; folders: string; disks: string; back: string }[];
   audit?: { folders: Record<string, { uncheckedFiles: number; owners: Record<string, number> }> };
   schedule?: { interrupted?: boolean; days: number; lastCompleted?: number; failedAt?: number; next?: number };
 };
