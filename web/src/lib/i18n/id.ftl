@@ -4117,6 +4117,7 @@ smart-new-disk-copy-help = Anda bisa membuka “{ $folder }”, tetapi belum bis
 smart-new-disk-body = Anda bisa membuka file, tetapi belum bisa menyimpan yang baru sampai semua file ada di disk baru.
 smart-restart-review = Sambungkan kembali disk yang hilang jika bisa. Jika tidak, hentikan aplikasi dan mesin virtual, lalu mulai ulang server dari Pengaturan. Kembali ke sini untuk meninjau disk yang tersisa sebelum pool dipakai lagi.
 smart-tolerates = Tahan terhadap { $count } kerusakan disk lagi
+smart-cache-read-errors = Sebagian data di { $folders } gagal dibaca. Biarkan kedua SSD cache terhubung sampai Anda memeriksa pool ({ $disks }).
 smart-cache-degraded = terdegradasi
 smart-mirror-degraded = terdegradasi
 smart-mirror-offline = offline

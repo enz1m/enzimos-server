@@ -312,6 +312,8 @@ pub struct CacheRuntimeStatus {
     #[serde(default)]
     pub one_left: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_error_ssds: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nr_dirty: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
@@ -8962,6 +8964,12 @@ pub(super) fn probe_cache_status(
         fenced,
         failed,
         one_left: broken.is_some(),
+        read_error_ssds: (mounted_via_cache
+            && !fenced
+            && ca.mode == CacheMode::WriteBack
+            && ca.cache_members.len() == 2
+            && super::writers::recent::failed_reads(&ca.origin_uuid).unwrap_or(false))
+        .then(|| layout.disk_names(ca.cache_members.iter().map(String::as_str))),
         nr_dirty,
         warning,
         next_action,

@@ -4114,6 +4114,7 @@ smart-new-disk-copy-help = 完成之前，您可以打开“{ $folder }”，但
 smart-new-disk-body = 在所有文件都复制到新磁盘之前，您可以打开文件，但无法保存新文件。
 smart-restart-review = 如有可能，请重新连接缺失的磁盘。否则，请停止应用和虚拟机，并在“设置”中重启服务器。恢复访问之前，请回到这里查看剩余的磁盘。
 smart-tolerates = 还可承受 { $count } 块磁盘故障
+smart-cache-read-errors = { $folders } 中的部分数据读取失败。检查存储池前，请保持两块缓存 SSD（{ $disks }）连接。
 smart-cache-degraded = 已降级
 smart-mirror-degraded = 已降级
 smart-mirror-offline = 已离线

@@ -4188,6 +4188,7 @@ smart-tolerates = { $count ->
     [many] Выдержит отказ ещё { $count } дисков
    *[other] Выдержит отказ ещё { $count } диска
 }
+smart-cache-read-errors = Не удалось прочитать некоторые данные в { $folders }. До проверки пула оставьте оба SSD кэша подключёнными ({ $disks }).
 smart-cache-degraded = работает с неполной защитой
 smart-mirror-degraded = работает с неполной защитой
 smart-mirror-offline = отключён

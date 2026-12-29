@@ -4117,6 +4117,7 @@ smart-new-disk-copy-help = 完了するまで、「{ $folder }」は開けます
 smart-new-disk-body = すべてのファイルが新しいディスクにコピーされるまで、ファイルは開けますが、新しいファイルは保存できません。
 smart-restart-review = 可能であれば、見つからないディスクを接続し直してください。できない場合は、アプリと仮想マシンを停止し、「設定」からサーバーを再起動してください。使用を再開する前に、ここに戻って残りのディスクを確認してください。
 smart-tolerates = あと { $count } 台のディスク故障に耐えられます
+smart-cache-read-errors = { $folders } で一部のデータを読み取れませんでした。プールをチェックするまで両方のキャッシュ SSD（{ $disks }）を接続したままにしてください。
 smart-cache-degraded = の保護が低下しています
 smart-mirror-degraded = の保護が低下しています
 smart-mirror-offline = がオフラインです

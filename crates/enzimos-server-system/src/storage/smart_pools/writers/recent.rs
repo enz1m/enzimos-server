@@ -434,6 +434,28 @@ fn read_errors(area: &str) -> Result<ErrorCounts> {
     Ok(counts)
 }
 
+pub(in super::super) fn failed_reads(area: &str) -> Result<bool> {
+    let now = shown_errors(area)?;
+    let settled = SETTLED.lock().map_err(unavailable)?;
+    Ok(reads_since(settled.get(&journal::uuid_bytes(area)?), &now))
+}
+
+fn reads_since(known: Option<&ErrorCounts>, now: &ErrorCounts) -> bool {
+    now.iter()
+        .any(|(id, counts)| counts[1] > known.and_then(|k| k.get(id)).map_or(0, |before| before[1]))
+}
+
+#[test]
+fn only_new_read_failures_raise_a_read_warning() {
+    let known = ErrorCounts::from([(1, [0, 3, 0, 0, 0])]);
+    let mut now = known.clone();
+    now.get_mut(&1).unwrap()[0] += 1;
+    assert!(!reads_since(Some(&known), &now));
+    now.get_mut(&1).unwrap()[1] += 1;
+    assert!(reads_since(Some(&known), &now));
+    assert!(reads_since(None, &now));
+}
+
 /// The devices that lost writes since the last clean check. The kernel counts
 /// a write once it gave up on it, not one that was only slow.
 pub(in super::super) fn lost_writes(area: &str) -> Result<BTreeSet<u64>> {

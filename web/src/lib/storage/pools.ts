@@ -299,7 +299,7 @@ export function smartNeedsAttention(pool: SmartPool): boolean {
     Boolean(inv?.quarantinedReason) ||
     Boolean(inv?.parityQuarantinedReason) ||
     Boolean(inv?.fastMirrorStatus?.some((fm) => fm.degraded || (!fm.mounted && !fm.rereading) || fm.rebuilding || fm.unchecked)) ||
-    Boolean(inv?.cacheStatus?.some((c) => c.degraded || c.bypassed || c.fenced)) ||
+    Boolean(inv?.cacheStatus?.some((c) => c.degraded || c.bypassed || c.fenced || c.readErrorSsds)) ||
     Boolean(inv?.paritySetStatus?.some((ps) => ps.state !== "ready" || !ps.writable || ps.unresolvedScrub))
   );
 }

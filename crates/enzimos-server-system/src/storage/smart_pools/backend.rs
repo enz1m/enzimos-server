@@ -7052,7 +7052,10 @@ fn inventory(
         "fenced"
     } else if cache_statuses.iter().any(|s| s.bypassed) {
         "bypassed"
-    } else if cache_statuses.iter().any(|s| s.degraded) {
+    } else if cache_statuses
+        .iter()
+        .any(|s| s.degraded || s.read_error_ssds.is_some())
+    {
         "degraded"
     } else {
         "ok"

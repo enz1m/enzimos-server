@@ -74,6 +74,7 @@
     destroyable,
     locked,
     type Draft,
+    type CacheRuntimeStatus,
     type FastMirrorStatus,
     type Pool,
     type Revision,
@@ -153,6 +154,11 @@
   const lossAccess = $derived(reviewedLossAccess(i));
   const live = $derived(pool.decision?.review?.requiresOffline === false);
   const readable = $derived(folders.filter((f) => i?.areas.find((a) => a.id === f.area)?.readable || i?.fastMirrorStatus?.some(m => m.fsUuid === f.area && m.mounted) || i?.paritySetStatus?.some((s) => s.mounted && s.folders?.includes(f.name))).map((f) => f.name));
+  function cacheWarning(ca: CacheRuntimeStatus) {
+    return ca.readErrorSsds
+      ? t("smart-cache-read-errors", { folders: cacheTarget(ca.homeId), disks: ca.readErrorSsds })
+      : ca.warning;
+  }
   function cacheTarget(homeId: string) {
     const area = i?.cacheAttachments?.find((a) => a.homeId === homeId)?.originUuid;
     return (area && folders.filter((f) => f.area === area).map((f) => f.name).join(", ")) || homeId;
@@ -1545,12 +1551,12 @@
         <Button target={onlyCopy(fm).folder || fm.homeId} size="md" disabled={!enabled || !!reason("scrub")} onclick={() => begin("scrub")}>{t("smart-unchecked-check")}</Button>
       </div>
     {/each}
-    {#each (i?.cacheStatus ?? []).filter((ca) => ca.degraded || ca.bypassed || ca.fenced) as ca (ca.homeId)}
+    {#each (i?.cacheStatus ?? []).filter((ca) => ca.degraded || ca.bypassed || ca.fenced || ca.readErrorSsds) as ca (ca.homeId)}
       <div class="callout warning">
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body">
           <strong>{t("ui-smart-pool-ssd-cache")} {ca.fenced ? t("ui-smart-pool-fenced-offline") : ca.bypassed ? t("ui-smart-pool-bypassed-write-through") : t("smart-cache-degraded")}.</strong>
-          {#if ca.warning}<span>{ca.warning}</span>{/if}
+          {#if cacheWarning(ca)}<span>{cacheWarning(ca)}</span>{/if}
           {#if ca.failed}<span>{t("smart-cache-restart")}</span>{/if}
         </div>
         {#if !ca.fenced}
@@ -1809,7 +1815,7 @@
         <div class="card-head-row">
           <span class="card-kicker">{t("smart-capacity")}</span>
           <div class="kicker-badges">
-            {#if (i.cacheStatus ?? []).some((c) => !c.degraded && !c.bypassed && !c.fenced)}
+            {#if (i.cacheStatus ?? []).some((c) => !c.degraded && !c.bypassed && !c.fenced && !c.readErrorSsds)}
               <Badge tone="accent">{t("smart-cache-active")}</Badge>
             {/if}
             {#if i.usedBytes != null && totalRawBytes > 0}
@@ -2087,7 +2093,7 @@
                 <Button target={cacheTarget(ca.homeId)} size="md" disabled={layoutSubmitting} onclick={() => detachSsdCache(ca)}>{t("ui-smart-pool-detach-ssd-cache")}</Button>
               {/if}
             </div>
-            <p class="muted">{ca.warning || `${t("ui-smart-pool-mounted-and-healthy")}${ca.nrDirty != null ? ` · ${t("smart-dirty-blocks", { count: ca.nrDirty })}` : ""}.`}</p>
+            <p class="muted">{cacheWarning(ca) || `${t("ui-smart-pool-mounted-and-healthy")}${ca.nrDirty != null ? ` · ${t("smart-dirty-blocks", { count: ca.nrDirty })}` : ""}.`}</p>
             {@render cacheControls(ca.homeId)}
           </div>
         {/each}
@@ -2514,14 +2520,14 @@
       </div>
     {/each}
     {#each i?.cacheStatus ?? [] as ca (ca.homeId)}
-      {#if ca.degraded || ca.bypassed || ca.fenced}
+      {#if ca.degraded || ca.bypassed || ca.fenced || ca.readErrorSsds}
         <div class="warning">
           <Icon name="triangle-alert" size={18} />
           <div>
             <strong>
               {t("ui-smart-pool-ssd-cache")} {ca.fenced ? t("ui-smart-pool-fenced-offline") : ca.bypassed ? t("ui-smart-pool-bypassed-write-through") : t("smart-cache-degraded")}.
             </strong>
-            {#if ca.warning}<div>{ca.warning}</div>{/if}
+            {#if cacheWarning(ca)}<div>{cacheWarning(ca)}</div>{/if}
             {#if ca.failed}<div>{t("smart-cache-restart")}</div>{/if}
           </div>
           {#if !ca.fenced}

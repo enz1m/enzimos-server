@@ -4144,6 +4144,7 @@ smart-tolerates = { $count ->
     [one] { $count } और डिस्क खराब होने पर भी चलेगा
    *[other] { $count } और डिस्क खराब होने पर भी चलेगा
 }
+smart-cache-read-errors = { $folders } का कुछ डेटा पढ़ा नहीं जा सका। पूल की जाँच होने तक दोनों कैश SSD जोड़े रखें ({ $disks })।
 smart-cache-degraded = सुरक्षा कम है
 smart-mirror-degraded = सुरक्षा कम है
 smart-mirror-offline = ऑफ़लाइन

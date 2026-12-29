@@ -4135,6 +4135,7 @@ smart-tolerates = { $count ->
     [one] আরও { $count }টি ডিস্ক নষ্ট হলেও চলবে
    *[other] আরও { $count }টি ডিস্ক নষ্ট হলেও চলবে
 }
+smart-cache-read-errors = { $folders } থেকে কিছু ডেটা পড়া যায়নি। পুল পরীক্ষা না করা পর্যন্ত দুটি ক্যাশ SSD সংযুক্ত রাখুন ({ $disks })।
 smart-cache-degraded = সুরক্ষা কমে গেছে
 smart-mirror-degraded = সুরক্ষা কমে গেছে
 smart-mirror-offline = অফলাইন

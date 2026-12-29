@@ -284,6 +284,7 @@ export type CacheRuntimeStatus = {
   bypassed: boolean;
   fenced: boolean;
   failed?: boolean;
+  readErrorSsds?: string;
   nrDirty?: number | null;
   warning?: string | null;
   nextAction?: string | null;

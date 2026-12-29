@@ -4314,6 +4314,7 @@ smart-tolerates = { $count ->
     [one] { $count } more disk failure tolerated
    *[other] { $count } more disk failures tolerated
 }
+smart-cache-read-errors = Some reads failed in { $folders }. Keep both cache SSDs connected until you check the pool ({ $disks }).
 smart-cache-degraded = degraded
 smart-mirror-degraded = degraded
 smart-mirror-offline = offline
