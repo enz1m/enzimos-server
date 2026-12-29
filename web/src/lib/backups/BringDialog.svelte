@@ -183,6 +183,7 @@
       {#if coming.some((i) => invalid(i) && goesTo(i, places, moves)?.smart)}<p>{t("bring-smart-name")}</p>{/if}
       {#if request.length}
         <p>{t("bring-start-help")}</p>
+        {#if request.some((r) => r.beside && r.id.startsWith("vm:"))}<p>{t("vm-backup-restore-identity")}</p>{/if}
         {#each coming.filter((item) => isFolder(item.id) && request.some((r) => r.id === item.id)) as i (i.id)}
           {@const destPool = goesTo(i, places, moves)}
           {#if destPool}<Protection item={i} pool={destPool} />{/if}

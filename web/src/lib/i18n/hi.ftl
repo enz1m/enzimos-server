@@ -2774,6 +2774,7 @@ vm-backup-restore-title = बैकअप पुनर्स्थापित �
 vm-backup-from = बैकअप का समय
 vm-backup-restore-hint = VM को एक नए VM के रूप में पुनर्स्थापित करता है जैसा कि यह { $when } पर था।
 vm-backup-restore-name-hint = एक नए नाम का उपयोग करें, या मूल वीएम को उसके अपने नाम के तहत पुनर्स्थापित करने के लिए पहले हटा दें।
+vm-backup-restore-identity = वर्चुअल मशीन को नए नाम से बहाल करने पर उसकी वर्चुअल सुरक्षा चिप (TPM) और फ़र्मवेयर सेटिंग रीसेट हो जाती हैं। Windows, BitLocker की रिकवरी कुंजी माँग सकता है।
 vm-backup-restore-started = बहाल किया जा रहा है { $name }
 vm-backup-delete-title = यह बैकअप हटाएं?
 vm-backup-deleted = बैकअप हटा दिया गया

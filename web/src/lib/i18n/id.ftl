@@ -2754,6 +2754,7 @@ vm-backup-restore-title = Pulihkan cadangan
 vm-backup-from = Cadangan dari
 vm-backup-restore-hint = Memulihkan VM seperti pada { $when }, sebagai VM baru.
 vm-backup-restore-name-hint = Gunakan nama baru, atau hapus VM asli terlebih dahulu untuk memulihkannya dengan namanya sendiri.
+vm-backup-restore-identity = Memulihkan mesin virtual dengan nama baru akan mengatur ulang chip keamanan virtual (TPM) dan pengaturan firmware. Windows mungkin meminta kunci pemulihan BitLocker.
 vm-backup-restore-started = Memulihkan { $name }
 vm-backup-delete-title = Hapus cadangan ini?
 vm-backup-deleted = Cadangan dihapus

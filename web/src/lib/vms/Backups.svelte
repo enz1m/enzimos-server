@@ -153,6 +153,9 @@
     <div class="vm-form">
       <p class="vm-hint">{t("vm-backup-restore-hint", { when: chosen ? when(chosen) : "" })}</p>
       <TextField label={t("vm-name")} bind:value={restoreName} hint={t("vm-backup-restore-name-hint")} error={restoreName && !NAME.test(restoreName) ? t("vm-name-invalid") : undefined} />
+      {#if chosen && restoreName && restoreName !== chosen.vm && chosen.files.some((f) => f.name === "tpm.tar" || f.name === "nvram.fd")}
+        <p>{t("vm-backup-restore-identity")}</p>
+      {/if}
       <SelectField label={t("vm-pool")} bind:value={restorePool} options={pools} />
     </div>
   {/snippet}

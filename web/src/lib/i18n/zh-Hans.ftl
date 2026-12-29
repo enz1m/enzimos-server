@@ -2751,6 +2751,7 @@ vm-backup-restore-title = 恢复备份
 vm-backup-from = 备份时间
 vm-backup-restore-hint = 将 VM 恢复为 { $when } 上的新 VM。
 vm-backup-restore-name-hint = 使用新名称，或者先删除原来的虚拟机，将其恢复到原来的名称下。
+vm-backup-restore-identity = 以新名称恢复虚拟机会重置虚拟安全芯片 (TPM) 和固件设置。Windows 可能会要求输入 BitLocker 恢复密钥。
 vm-backup-restore-started = 正在恢复 { $name }
 vm-backup-delete-title = 删除这个备份吗？
 vm-backup-deleted = 备份已删除

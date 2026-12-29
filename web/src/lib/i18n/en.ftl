@@ -2944,6 +2944,7 @@ vm-backup-restore-title = Restore a backup
 vm-backup-from = Backup from
 vm-backup-restore-hint = Restores the VM as it was on { $when }, as a new VM.
 vm-backup-restore-name-hint = Use a new name, or delete the original VM first to restore it under its own name.
+vm-backup-restore-identity = Restoring a virtual machine under a new name resets its virtual security chip (TPM) and firmware settings. Windows may ask for the BitLocker recovery key.
 vm-backup-restore-started = Restoring { $name }
 vm-backup-delete-title = Delete this backup?
 vm-backup-deleted = Backup deleted

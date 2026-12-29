@@ -2765,6 +2765,7 @@ vm-backup-restore-title = একটি ব্যাকআপ পুনরুদ�
 vm-backup-from = যে সময়ের ব্যাকআপ
 vm-backup-restore-hint = VM { $when }-এ যেমন ছিল তেমনি একটি নতুন VM হিসেবে পুনরুদ্ধার করে।
 vm-backup-restore-name-hint = একটি নতুন নাম ব্যবহার করুন, অথবা নিজের নামে পুনরুদ্ধার করতে প্রথমে আসল VM মুছুন।
+vm-backup-restore-identity = নতুন নামে ভার্চুয়াল মেশিন পুনরুদ্ধার করলে এর ভার্চুয়াল নিরাপত্তা চিপ (TPM) এবং ফার্মওয়্যার সেটিংস রিসেট হয়ে যায়। Windows হয়তো BitLocker পুনরুদ্ধার কী চাইবে।
 vm-backup-restore-started = পুনরুদ্ধার করা হচ্ছে { $name }
 vm-backup-delete-title = এই ব্যাকআপ মুছবেন?
 vm-backup-deleted = ব্যাকআপ মুছে ফেলা হয়েছে

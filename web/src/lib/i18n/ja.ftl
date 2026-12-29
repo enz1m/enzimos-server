@@ -2754,6 +2754,7 @@ vm-backup-restore-title = バックアップを復元する
 vm-backup-from = バックアップ日時
 vm-backup-restore-hint = VM を { $when } 上の状態に新しい VM として復元します。
 vm-backup-restore-name-hint = 新しい名前を使用するか、最初に元の VM を削除して独自の名前で復元します。
+vm-backup-restore-identity = 仮想マシンを別の名前で復元すると、仮想セキュリティ チップ (TPM) とファームウェアの設定がリセットされます。Windows で BitLocker 回復キーの入力を求められることがあります。
 vm-backup-restore-started = { $name } を復元しています
 vm-backup-delete-title = このバックアップを削除しますか?
 vm-backup-deleted = バックアップが削除されました
