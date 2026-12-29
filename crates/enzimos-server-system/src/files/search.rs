@@ -117,12 +117,13 @@ pub(super) fn handle(state: &StateFiles, account: &str, params: &Value) -> Resul
     let limit = limit.clamp(1, MOST_RESULTS);
     let stop = running.0.clone();
     let found = Arc::new(Mutex::new(Vec::new()));
+    let unread = Arc::new(AtomicUsize::new(0));
     let (done, ended) = mpsc::channel();
     std::thread::Builder::new()
         .name("file-search".into())
         .spawn({
             let (state, account, params) = (state.clone(), account.to_owned(), params.clone());
-            let found = found.clone();
+            let (found, unread) = (found.clone(), unread.clone());
             move || {
                 let result = allowed(&state, &account, &params).and_then(|share| {
                     // Before anything in the pool is opened, so that closing it finds this search.
@@ -133,7 +134,7 @@ pub(super) fn handle(state: &StateFiles, account: &str, params: &Value) -> Resul
                     let p = enter(&state, share, &params, false)?;
                     let bin = has_recycle_bin(&p);
                     as_caller(&account, &p, || {
-                        walk(&p, &words, bin, limit, &running.0, &found)
+                        walk(&p, &words, bin, limit, &running.0, &found, &unread)
                     })
                 });
                 drop(running);
@@ -150,9 +151,17 @@ pub(super) fn handle(state: &StateFiles, account: &str, params: &Value) -> Resul
     };
     let entries = std::mem::take(&mut *found.lock().unwrap_or_else(|e| e.into_inner()));
     Ok(json!({
-        "share": params["share"], "entries": entries,
+        "share": params["share"], "entries": entries, "unread": unread.load(Relaxed),
         "more": end == End::Full, "unfinished": end == End::Stopped,
     }))
+}
+
+/// Counts what a disk can't read, and the search goes on without it.
+fn or_count<T>(seen: Result<Option<T>, Refusal>, unread: &AtomicUsize) -> Option<T> {
+    seen.unwrap_or_else(|_| {
+        unread.fetch_add(1, Relaxed);
+        None
+    })
 }
 
 /// Nearest folders first. Links are never followed.
@@ -163,6 +172,7 @@ fn walk(
     limit: usize,
     stop: &AtomicBool,
     found: &Mutex<Vec<Value>>,
+    unread: &AtomicUsize,
 ) -> Result<End, Refusal> {
     let mut folders = VecDeque::from([p.path.clone()]);
     let mut end = End::Complete;
@@ -171,20 +181,27 @@ fn walk(
         if stop.load(Relaxed) {
             return Ok(End::Stopped);
         }
-        let opened = open_beneath(&p.root, &folder, libc::O_DIRECTORY | libc::O_RDONLY, 0);
-        let dir = match opened {
-            Ok(dir) => dir,
-            Err(e) if first => return Err(e),
-            Err(_) => continue,
-        };
+        let flags = libc::O_DIRECTORY | libc::O_RDONLY;
+        let dir = open_at(&p.root, &folder, flags, 0, nix::fcntl::ResolveFlag::empty());
+        if let (true, Err(e)) = (first, &dir) {
+            return Err(unlisted(*e));
+        }
         first = false;
-        let Ok(entries) = rustix::fs::Dir::read_from(&dir) else {
+        let Some(dir) = or_count(seen(dir), unread) else {
             continue;
         };
-        for entry in entries.flatten() {
+        let raw = |e: rustix::io::Errno| nix::errno::Errno::from_raw(e.raw_os_error());
+        let entries = rustix::fs::Dir::read_from(&dir).map_err(raw);
+        let Some(entries) = or_count(seen(entries), unread) else {
+            continue;
+        };
+        for entry in entries {
             if stop.load(Relaxed) {
                 return Ok(End::Stopped);
             }
+            let Some(entry) = or_count(seen(entry.map_err(raw)), unread) else {
+                continue;
+            };
             let Ok(name) = entry.file_name().to_str() else {
                 continue;
             };
@@ -212,10 +229,13 @@ fn walk(
             if !words.iter().all(|word| plain.contains(word)) {
                 continue;
             }
-            let Some(mut item) = stat_at(&dir, name)
-                .ok()
-                .and_then(|st| describe(p, &dir, &folder, name, &st))
-            else {
+            let look = nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW;
+            let item = match seen(nix::sys::stat::fstatat(&dir, name, look)) {
+                Ok(Some(st)) => describe(p, &dir, &folder, name, &st),
+                Ok(None) => Ok(None),
+                Err(e) => Err(e),
+            };
+            let Some(mut item) = or_count(item, unread) else {
                 continue;
             };
             item["path"] = json!(path);
@@ -277,7 +297,16 @@ mod tests {
         let search = |query: &str, stop: bool| {
             let words: Vec<String> = plain(query).split(' ').map(Into::into).collect();
             let found = Mutex::new(Vec::new());
-            let end = walk(&p, &words, true, RESULTS, &AtomicBool::new(stop), &found).unwrap();
+            let end = walk(
+                &p,
+                &words,
+                true,
+                RESULTS,
+                &AtomicBool::new(stop),
+                &found,
+                &AtomicUsize::new(0),
+            )
+            .unwrap();
             let found = found.into_inner().unwrap();
             let paths = found.iter().map(|e| e["path"].as_str().unwrap().to_owned());
             (paths.collect::<Vec<_>>(), end)

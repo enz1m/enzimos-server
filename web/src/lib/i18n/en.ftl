@@ -82,6 +82,7 @@ error-name-reserved = The server uses this name itself. Choose another one.
 error-exists = Something with that name is already there.
 error-file-changed = A file changed after you chose it. Choose it again.
 error-upload-disk = The server couldn't save the file. Check the disk connection and try again.
+error-disk-read-failed = A disk couldn't read this folder. Check the disks on the Pools page, then try again.
 error-folder-full = This folder is full. Delete files or add a disk.
 error-pool-newer = This pool was changed by a newer version of enzimOS Server. Install the update again.
 error-zfs-not-loaded = ZFS didn't start with the server, so ZFS pools can't be opened or made. Your files on them aren't changed. With Secure Boot on, this means that this server's ZFS key isn't enrolled. Turn Secure Boot off in the firmware settings, or enroll ENROLL_ZFS_KEY.cer from the boot partition, and restart the server.
@@ -1926,6 +1927,10 @@ files-actions = File actions
 files-recycle-bin = Recycle bin
 files-recycle-bin-hint = Deleted files from network shares
 files-empty = This folder is empty.
+files-unread = { $count ->
+    [one] A disk couldn't read 1 entry here. Check the disks on the Pools page.
+   *[other] A disk couldn't read { $count } entries here. Check the disks on the Pools page.
+}
 files-empty-writable = This folder is empty. Drop files here or use Upload.
 files-name = Name
 files-name-bad = A name can't contain “/” or be “.” or “..”.

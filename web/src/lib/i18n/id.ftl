@@ -82,6 +82,7 @@ error-name-reserved = Nama ini dipakai oleh server sendiri. Pilih nama lain.
 error-exists = Sudah ada sesuatu dengan nama itu.
 error-file-changed = Berkas ini berubah setelah Anda memilihnya. Pilih lagi.
 error-upload-disk = Server tidak dapat menyimpan file. Periksa sambungan disk dan coba lagi.
+error-disk-read-failed = Sebuah disk tidak dapat membaca folder ini. Periksa disk di halaman Pool, lalu coba lagi.
 error-folder-full = Folder ini penuh. Hapus file atau tambahkan disk.
 error-pool-newer = Pool ini diubah oleh versi enzimOS Server yang lebih baru. Pasang kembali pembaruannya.
 error-zfs-not-loaded = ZFS tidak ikut berjalan saat server dimulai, jadi pool ZFS tidak bisa dibuka atau dibuat. File Anda di dalamnya tidak berubah. Jika Secure Boot aktif, artinya kunci ZFS server ini belum didaftarkan. Matikan Secure Boot di pengaturan firmware, atau daftarkan ENROLL_ZFS_KEY.cer dari partisi boot, lalu mulai ulang server.
@@ -1745,6 +1746,10 @@ files-actions = Tindakan file
 files-recycle-bin = Tempat sampah
 files-recycle-bin-hint = File yang dihapus dari berbagi jaringan
 files-empty = Folder ini kosong.
+files-unread = { $count ->
+    [one] Sebuah disk tidak dapat membaca 1 item di sini. Periksa disk di halaman Pool.
+   *[other] Sebuah disk tidak dapat membaca { $count } item di sini. Periksa disk di halaman Pool.
+}
 files-empty-writable = Folder ini kosong. Letakkan file di sini atau gunakan Unggah.
 files-name = Nama
 files-name-bad = Nama tidak boleh berisi “/” atau berupa “.” atau “..”.

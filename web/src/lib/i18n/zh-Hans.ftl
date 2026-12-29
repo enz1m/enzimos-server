@@ -82,6 +82,7 @@ error-name-reserved = 服务器自身正在使用此名称。请换一个名称�
 error-exists = 已存在同名项目。
 error-file-changed = 您选择此文件后，它已被更改。请重新选择。
 error-upload-disk = 服务器无法保存文件。请检查磁盘连接，然后重试。
+error-disk-read-failed = 有磁盘无法读取此文件夹。请在存储池页面检查磁盘，然后重试。
 error-folder-full = 此文件夹已满。请删除文件或添加磁盘。
 error-pool-newer = 此存储池已被较新版本的 enzimOS Server 更改。请重新安装更新。
 error-zfs-not-loaded = ZFS 没有随服务器启动，因此无法打开或创建 ZFS 存储池。其中的文件没有改变。如果 Secure Boot 已开启，这表示此服务器的 ZFS 密钥尚未注册。请在固件设置中关闭 Secure Boot，或从启动分区注册 ENROLL_ZFS_KEY.cer，然后重新启动服务器。
@@ -1745,6 +1746,10 @@ files-actions = 文件操作
 files-recycle-bin = 回收站
 files-recycle-bin-hint = 来自网络共享的已删除文件
 files-empty = 此文件夹为空。
+files-unread = { $count ->
+    [one] 有磁盘无法读取此处的 1 个项目。请在存储池页面检查磁盘。
+   *[other] 有磁盘无法读取此处的 { $count } 个项目。请在存储池页面检查磁盘。
+}
 files-empty-writable = 该文件夹是空的。将文件拖放到此处或使用“上传”。
 files-name = 名称
 files-name-bad = 名称不能包含“/”，也不能是“.”或“..”。

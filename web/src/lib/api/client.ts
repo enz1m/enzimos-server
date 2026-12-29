@@ -469,10 +469,11 @@ export type RestoreResult =
   | { job: string; bytes?: number; files?: number; done?: boolean; error?: string; status?: string };
 export type FileEntry = { current?: { kind: string; size: number; modified: number } | null; name: string; kind: "folder" | "file" | "other"; size: number; modified: number };
 export type DeletedFile = { id: string; path: string; deletedAt: number };
-export type FileListing = { networkDeleted?: string; next?: string | null; share: string; path: string; writable: boolean; entries: FileEntry[] };
+/** `unread` counts the entries that a disk couldn't read. They are not in `entries`. */
+export type FileListing = { networkDeleted?: string; next?: string | null; unread?: number; share: string; path: string; writable: boolean; entries: FileEntry[] };
 export type FileOrder = { sort?: "name" | "size" | "modified"; down?: boolean; limit?: number };
 /** What a search found in one share. `more` stopped at the most one share returns, `unfinished` ran out of time. */
-export type FilesFound = { share: string; entries: (FileEntry & { path: string })[]; more?: boolean; unfinished?: boolean };
+export type FilesFound = { share: string; entries: (FileEntry & { path: string })[]; more?: boolean; unfinished?: boolean; unread?: number };
 export type FileSnapshot = { name: string; createdAt: number; automatic?: string[] };
 
 const at = (share: string) => `/files/${encodeURIComponent(share)}`;

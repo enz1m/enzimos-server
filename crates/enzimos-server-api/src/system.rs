@@ -295,6 +295,7 @@ const CODES: &[&str] = &[
     "replace-failed",
     "rebuild-failed",
     "pool-unavailable",
+    "disk-read-failed",
     "mount-failed",
     "parity-sync-failed",
     "no-kvm",

@@ -104,6 +104,7 @@
     };
   });
   const partsWith = (flag: "more" | "unfinished") => found.filter((part) => part[flag]);
+  const unread = $derived((finding ? found : [listing]).reduce((all, part) => all + (part?.unread ?? 0), 0));
   const named = (parts: FilesFound[]) => parts.map((part) => shareNamed(part.share)).join(", ");
   function search(text: string) {
     if (!query.trim() && text.trim()) scope = snapshot ? "here" : "all";
@@ -309,7 +310,7 @@
       while (keep?.length && result.next && !result.entries.some((e) => e.name === keep[0])) {
         const more = await api.list(share, path, snapshot?.name, result.next, { ...order, limit: 2000 });
         if (request !== generation || more.next === result.next) return;
-        result = { ...more, entries: [...result.entries, ...more.entries] };
+        result = { ...more, entries: [...result.entries, ...more.entries], unread: (result.unread ?? 0) + (more.unread ?? 0) };
       }
       if (request !== generation) return;
       loaded = { wanted: question, page: result };
@@ -354,7 +355,7 @@
       const result = await api.list(share, path, snapshot?.name, page.next, order);
       if (page !== listing) return;
       const seen = new Set(page.entries.map((e) => e.name));
-      loaded = { wanted, page: { ...page, entries: [...page.entries, ...result.entries.filter((e) => !seen.has(e.name))], next: result.next } };
+      loaded = { wanted, page: { ...page, entries: [...page.entries, ...result.entries.filter((e) => !seen.has(e.name))], next: result.next, unread: (page.unread ?? 0) + (result.unread ?? 0) } };
     } catch (e) {
       if (page === listing) error = describe(e);
     } finally {
@@ -1028,10 +1029,13 @@
           {/if}
 
           {#if tooMany}<p class="note" role="status">{t("files-selection-limit")}</p>{/if}
+          {#if unread}
+            <div class="strip warning" role="status"><Icon name="triangle-alert" size={16} /><span>{t("files-unread", { count: unread })}</span></div>
+          {/if}
           {#if finding ? searchError : error}
             <p class="error" role="alert">{finding ? searchError : error}</p>
             <Button onclick={() => refresh()}>{t("ui-pools-retry")}</Button>
-          {:else if !waiting && !items.length}
+          {:else if !waiting && !items.length && !unread}
             <p class="empty">{finding ? t("files-nothing-found", { query: query.trim() }) : writable ? t("files-empty-writable") : t("files-empty")}</p>
           {/if}
           {#if finding && !searching}

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::os::fd::OwnedFd;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use nix::sys::stat::Mode;
@@ -104,6 +104,9 @@ fn refuse(code: &'static str, detail: impl Into<String>) -> Refusal {
     Refusal(code, detail.into())
 }
 
+/// A disk couldn't read something in a folder.
+const UNREAD: &str = "disk-read-failed";
+
 fn io(e: std::io::Error) -> Refusal {
     match e.raw_os_error() {
         Some(libc::ENOENT) => refuse("not-found", "no such file or folder"),
@@ -159,6 +162,16 @@ fn open_relative(
     mode: u32,
     extra: nix::fcntl::ResolveFlag,
 ) -> Result<OwnedFd, Refusal> {
+    open_at(dir, path, flags, mode, extra).map_err(errno)
+}
+
+fn open_at(
+    dir: &OwnedFd,
+    path: &str,
+    flags: i32,
+    mode: u32,
+    extra: nix::fcntl::ResolveFlag,
+) -> nix::Result<OwnedFd> {
     use nix::fcntl::{OFlag, OpenHow, ResolveFlag};
     let path = if path.is_empty() { "." } else { path };
     let how = OpenHow::new()
@@ -170,7 +183,7 @@ fn open_relative(
                 | ResolveFlag::RESOLVE_NO_SYMLINKS
                 | ResolveFlag::RESOLVE_NO_MAGICLINKS,
         );
-    nix::fcntl::openat2(dir, path, how).map_err(errno)
+    nix::fcntl::openat2(dir, path, how)
 }
 
 fn open_root(path: &str) -> Result<OwnedFd, Refusal> {
@@ -1076,7 +1089,7 @@ impl Order {
 }
 
 /// Folders come before files. Equal sizes and dates go by name.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Key {
     file: bool,
     value: i64,
@@ -1100,8 +1113,61 @@ impl PartialOrd for Key {
     }
 }
 
+/// Why a folder itself can't be listed.
+fn unlisted(e: nix::errno::Errno) -> Refusal {
+    use nix::errno::Errno;
+    match e {
+        Errno::EIO | Errno::EUCLEAN => refuse(UNREAD, format!("A disk can't read it: {e}")),
+        e => errno(e),
+    }
+}
+
+/// Leaves out what is gone or closed to the caller, but nothing that a disk can't read. The
+/// folder would look complete without it.
+fn seen<T>(entry: nix::Result<T>) -> Result<Option<T>, Refusal> {
+    use nix::errno::Errno;
+    match entry {
+        Ok(entry) => Ok(Some(entry)),
+        Err(Errno::ENOENT | Errno::EACCES | Errno::EPERM | Errno::ELOOP | Errno::EXDEV) => Ok(None),
+        // A socket, a folder that became a file, or a path too long to open.
+        Err(Errno::ENXIO | Errno::ENOTDIR | Errno::ENAMETOOLONG) => Ok(None),
+        Err(e @ (Errno::EMFILE | Errno::ENFILE | Errno::ENOMEM)) => Err(errno(e)),
+        Err(e) => Err(refuse(UNREAD, format!("A disk can't read it: {e}"))),
+    }
+}
+
+/// `Some(None)` is an entry that a disk can't read. Only that entry is missing then, not the
+/// whole folder.
+fn or_unread<T>(seen: Result<Option<T>, Refusal>) -> Result<Option<Option<T>>, Refusal> {
+    match seen {
+        Err(e) if e.0 == UNREAD => Ok(Some(None)),
+        seen => Ok(seen?.map(Some)),
+    }
+}
+
+/// What the path is, if the caller may open it.
+fn opened(dir: &OwnedFd, path: &str) -> nix::Result<libc::stat> {
+    #[cfg(test)]
+    if path.ends_with("unreadable") {
+        return Err(nix::errno::Errno::EIO);
+    }
+    let open = |flags| open_at(dir, path, flags, 0, nix::fcntl::ResolveFlag::empty());
+    let fd = match open(libc::O_RDONLY | libc::O_NONBLOCK) {
+        // The caller may open it, but another program has a lease on it.
+        Err(nix::errno::Errno::EAGAIN) => open(libc::O_PATH),
+        fd => fd,
+    }?;
+    nix::sys::stat::fstat(&fd)
+}
+
 /// An entry as the dashboard shows it, unless the caller may not open it.
-fn describe(p: &Place, dir: &OwnedFd, folder: &str, name: &str, st: &libc::stat) -> Option<Value> {
+fn describe(
+    p: &Place,
+    dir: &OwnedFd,
+    folder: &str,
+    name: &str,
+    st: &libc::stat,
+) -> Result<Option<Value>, Refusal> {
     let kind = |st: &libc::stat| {
         if is_dir(st) {
             "folder"
@@ -1111,60 +1177,134 @@ fn describe(p: &Place, dir: &OwnedFd, folder: &str, name: &str, st: &libc::stat)
             "other"
         }
     };
-    if !p.share.imported() && (kind(st) == "other" || !matches!(readable(dir, name), Ok(Some(_)))) {
-        return None;
+    if !p.share.imported() && (kind(st) == "other" || seen(opened(dir, name))?.is_none()) {
+        return Ok(None);
     }
     let mut item =
         json!({ "name": name, "kind": kind(st), "size": st.st_size, "modified": st.st_mtime });
     if let Some(live) = &p.live {
-        let current = readable(live, &below(folder, name)).ok()?;
+        let current = match opened(live, &below(folder, name)) {
+            Err(nix::errno::Errno::ENOENT | nix::errno::Errno::ENOTDIR) => None,
+            now => match seen(now)? {
+                None => return Ok(None),
+                now => now,
+            },
+        };
         item["current"] = current.map_or(
             Value::Null,
             |v| json!({ "size": v.st_size, "modified": v.st_mtime, "kind": kind(&v) }),
         );
     }
-    Some(item)
+    Ok(Some(item))
+}
+
+/// Looks at entries of a folder with several threads that take `each` at a time. Hard disks
+/// answer many waiting reads in far less time than one by one.
+fn together<'a, T: Sync, R: Send>(
+    items: &'a [T],
+    each: usize,
+    look: impl Fn(&'a T) -> Result<Option<R>, Refusal> + Sync,
+) -> Result<Vec<R>, Refusal> {
+    let parts = Mutex::new(items.chunks(each));
+    let next = || parts.lock().unwrap_or_else(|e| e.into_inner()).next();
+    std::thread::scope(|scope| {
+        let work = || {
+            let mut seen = Vec::new();
+            while let Some(part) = next() {
+                for item in part {
+                    seen.extend(look(item)?);
+                }
+            }
+            Ok(seen)
+        };
+        let threads = (0..items.len().div_ceil(each).min(16))
+            .map(|_| std::thread::Builder::new().spawn_scoped(scope, work));
+        let threads: Vec<_> = threads.collect();
+        let mut all = Vec::new();
+        for thread in threads {
+            let seen = thread.map_err(io)?.join();
+            all.extend(seen.map_err(|_| refuse("internal", "reader stopped"))??);
+        }
+        Ok(all)
+    })
 }
 
 fn list(p: &Place, cursor: Option<&str>, order: Order) -> Result<Value, Refusal> {
-    let dir = open_beneath(&p.root, &p.path, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
-    let read = rustix::fs::Dir::read_from(&dir).map_err(|e| io(e.into()))?;
+    let flags = libc::O_DIRECTORY | libc::O_RDONLY;
+    let dir = open_at(&p.root, &p.path, flags, 0, nix::fcntl::ResolveFlag::empty());
+    let dir = dir.map_err(unlisted)?;
+    let failed = |e: rustix::io::Errno| unlisted(nix::errno::Errno::from_raw(e.raw_os_error()));
+    let read = rustix::fs::Dir::read_from(&dir).map_err(failed)?;
     let after = cursor.map(|c| order.after(c)).transpose()?;
-    let mut entries = std::collections::BTreeMap::new();
+    let look = |name: &str| {
+        let flags = nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW;
+        or_unread(seen(nix::sys::stat::fstatat(&dir, name, flags)))
+    };
+    let mut found = Vec::new();
     for entry in read {
-        let entry = entry.map_err(|e| io(e.into()))?;
+        let entry = entry.map_err(failed)?;
         let name = entry.file_name();
         let Ok(name) = name.to_str() else { continue };
         if internal(p.path.is_empty(), name) {
             continue;
         }
-        let Ok(st) = stat_at(&dir, name) else {
-            continue;
+        let folder = match entry.file_type() {
+            rustix::fs::FileType::Unknown => look(name)?.flatten().is_some_and(|st| is_dir(&st)),
+            kind => kind.is_dir(),
         };
-        let sort = order.key(!is_dir(&st), order.value(&st), name);
-        if after.as_ref().is_some_and(|a| sort <= *a)
-            || (entries.len() > order.page
-                && entries.last_key_value().is_some_and(|(k, _)| sort >= *k))
-        {
-            continue;
-        }
-        let Some(item) = describe(p, &dir, &p.path, name, &st) else {
-            continue;
-        };
-        entries.insert(sort, item);
-        if entries.len() > order.page + 1 {
-            entries.pop_last();
+        found.push((order.key(!folder, 0, name), entry.ino(), None));
+    }
+    if !matches!(order.by, By::Name) {
+        // Entries made together are next to each other on the disk.
+        found.sort_unstable_by_key(|(_, ino, _)| *ino);
+        found = together(&found, 16, |(key, ino, _)| {
+            let Some(st) = look(&key.name)? else {
+                return Ok(None);
+            };
+            let key = match &st {
+                Some(st) => order.key(!is_dir(st), order.value(st), &key.name),
+                None => key.clone(),
+            };
+            Ok(Some((key, *ino, Some(st))))
+        })?;
+    }
+    found.retain(|(key, ..)| after.as_ref().is_none_or(|a| key > a));
+    found.sort_unstable_by(|(a, ..), (b, ..)| a.cmp(b));
+    // Where the next page starts. What can't be read doesn't fill a page.
+    let past = |entries: &[(&Key, Option<Value>)]| {
+        let mut shown = (0..entries.len()).filter(|i| entries[*i].1.is_some());
+        shown.nth(order.page)
+    };
+    let mut entries = Vec::new();
+    for part in found.chunks(order.page + 1) {
+        let mut shown = together(part, 1, |(key, _, st)| {
+            // A row has the size and date it was sorted by.
+            let st = match st {
+                None => look(&key.name)?,
+                st => *st,
+            };
+            let item = match st {
+                None => None,
+                Some(None) => Some(None),
+                Some(Some(st)) => or_unread(describe(p, &dir, &p.path, &key.name, &st))?,
+            };
+            Ok(item.map(|item| (key, item)))
+        })?;
+        shown.sort_unstable_by_key(|(key, _)| *key);
+        entries.extend(shown);
+        if past(&entries).is_some() {
+            break;
         }
     }
-    let next = if entries.len() > order.page {
-        entries.pop_last();
-        entries.last_key_value().map(|(last, _)| order.cursor(last))
-    } else {
-        None
-    };
-    let entries: Vec<_> = entries.into_values().collect();
+    let next = past(&entries).map(|end| {
+        entries.truncate(end);
+        order.cursor(entries[end - 1].0)
+    });
+    let all = entries.len();
+    let entries: Vec<_> = entries.into_iter().filter_map(|(_, item)| item).collect();
+    let unread = all - entries.len();
     Ok(
-        json!({ "share": p.share.name, "path": p.path, "writable": p.live.is_none() && p.share.level == ShareLevel::Write, "entries": entries,"next":next }),
+        json!({ "share": p.share.name, "path": p.path, "writable": p.live.is_none() && p.share.level == ShareLevel::Write, "entries": entries, "unread": unread, "next": next }),
     )
 }
 
@@ -1869,6 +2009,12 @@ mod tests {
         for (name, size) in [("b", 1), ("a", 1), ("C", 3), ("d", 2)] {
             std::fs::write(root.join(name), "x".repeat(size)).unwrap();
         }
+        // Its folder is open to the reader, the file itself is not.
+        std::fs::write(root.join("closed"), "xx").unwrap();
+        let closed = std::os::unix::fs::PermissionsExt::from_mode(0o000);
+        std::fs::set_permissions(root.join("closed"), closed).unwrap();
+        // What a disk can't read is counted, and the rest stays open.
+        std::fs::write(root.join("b unreadable"), "x").unwrap();
         state.update_durable(|d| {
             d.shares.push(serde_json::from_value(json!({"name":"docs","path":root,"source":"pool/docs","readOnly":false,"access":[{"user":"reader","level":"read"}]})).unwrap());
             Ok(())
@@ -1881,18 +2027,23 @@ mod tests {
             ("size", true, "folder C d b a"),
         ] {
             let order = Order::from(&json!({"sort":sort,"down":down,"limit":2})).unwrap();
-            let (mut names, mut next) = (Vec::new(), None);
+            let (mut names, mut unread, mut next) = (Vec::new(), 0, None);
             loop {
                 let page = list(&p, next.as_deref(), order).unwrap();
                 for entry in page["entries"].as_array().unwrap() {
                     names.push(entry["name"].as_str().unwrap().to_owned());
                 }
+                unread += page["unread"].as_u64().unwrap();
                 next = page["next"].as_str().map(str::to_owned);
                 if next.is_none() {
                     break;
                 }
             }
-            assert_eq!(names.join(" "), expected, "{sort} {down}");
+            assert_eq!(
+                (names.join(" ").as_str(), unread),
+                (expected, 1),
+                "{sort} {down}"
+            );
         }
     }
 
@@ -1927,6 +2078,44 @@ mod tests {
             .unwrap();
         assert_eq!(level("anna"), None);
         assert!(place(&state, "anna", &json!({ "share": "docs" }), false).is_err());
+    }
+
+    #[test]
+    fn pages_hold_every_readable_entry_once_with_folders_ahead() {
+        let dir = temp();
+        for i in 0..300 {
+            std::fs::write(dir.path().join(format!("File {i:03}")), "x").unwrap();
+        }
+        std::fs::create_dir(dir.path().join("zoo")).unwrap();
+        std::os::unix::fs::symlink("zoo", dir.path().join("a link")).unwrap();
+        let place = Place {
+            share: Visible {
+                name: "docs".into(),
+                display_name: None,
+                path: String::new(),
+                source: "tank/docs".into(),
+                level: ShareLevel::Read,
+                read_only: false,
+                history: None,
+            },
+            root: open_root(dir.path().to_str().unwrap()).unwrap(),
+            path: String::new(),
+            live: None,
+        };
+        let (mut names, mut pages, mut next) = (Vec::new(), 0, None);
+        loop {
+            let page = list(&place, next.as_deref(), Order::from(&json!({})).unwrap()).unwrap();
+            let entries = page["entries"].as_array().unwrap();
+            names.extend({ entries.iter() }.map(|e| e["name"].as_str().unwrap().to_owned()));
+            pages += 1;
+            next = page["next"].as_str().map(str::to_owned);
+            if next.is_none() {
+                break;
+            }
+        }
+        let files = (0..300).map(|i| format!("File {i:03}"));
+        let expected: Vec<_> = std::iter::once("zoo".to_owned()).chain(files).collect();
+        assert_eq!((names, pages), (expected, 3));
     }
 
     #[test]
