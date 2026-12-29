@@ -13,16 +13,30 @@ export function describePermissions(p: AppPermissions): string[] {
   if (p.macvlan) out.push(t("permission-macvlan"));
   if (p.vpnTunnel) out.push(t("permission-vpn-tunnel"));
   if (p.lanPorts.length) out.push(t("permission-lan-ports", { ports: p.lanPorts.join(", ") }));
-  for (const c of p.capabilities) out.push(capability(c));
+  out.push(...describeCapabilities(p.capabilities));
   if (p.ai) out.push(t("permission-ai"));
   return out;
 }
 
-/** A Linux capability in plain words, with its name for those who know it. */
+export function describeCapabilities(names: string[]): string[] {
+  const remaining = new Set(names);
+  const lines: string[] = [];
+  for (const [label, group] of [
+    ["permission-file-rights", ["CHOWN", "FOWNER", "DAC_OVERRIDE"]],
+    ["permission-accounts", ["SETUID", "SETGID"]],
+  ] as const) {
+    if (group.every(name => remaining.has(name))) {
+      lines.push(t(label));
+      for (const name of group) remaining.delete(name);
+    }
+  }
+  return [...lines, ...Array.from(remaining, capability)];
+}
+
 function capability(name: string): string {
   const key = `capability-${name.toLowerCase().replace(/_/g, "-")}`;
   const plain = t(key);
-  return plain === key ? t("permission-capabilities", { capabilities: name }) : `${plain} (${name})`;
+  return plain === key ? t("permission-capabilities", { capabilities: name }) : plain;
 }
 
 export function describeExpansion(x: AppExpansion): string {

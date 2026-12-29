@@ -605,8 +605,27 @@
   const usedPorts = $derived(
     apps.installed.map((a) => a.webPort).filter((p): p is number => typeof p === "number"),
   );
+  let provider = $state("");
+  let vpnType = $state("wireguard");
+  let vpnUser = $state("");
+  let vpnSecret = $state("");
+  $effect(() => {
+    if (!installOpen) provider = vpnUser = vpnSecret = "";
+  });
+  const vpn = $derived(chosen?.id === "gluetun" && details?.permissions.vpnTunnel);
   const installValidation = $derived(
-    validateAdvancedDraft(installDraft, {
+    validateAdvancedDraft(vpn ? {
+      ...installDraft,
+      envRows: [
+        ...installDraft.envRows,
+        { key: "VPN_SERVICE_PROVIDER", value: provider.trim() },
+        { key: "VPN_TYPE", value: vpnType },
+        ...(vpnType === "wireguard" ? [{ key: "WIREGUARD_PRIVATE_KEY", value: vpnSecret.trim() }] : [
+          { key: "OPENVPN_USER", value: vpnUser.trim() },
+          { key: "OPENVPN_PASSWORD", value: vpnSecret },
+        ]),
+      ],
+    } : installDraft, {
       lanPorts: details?.permissions.lanPorts,
       usedPorts,
       hostNetworkAllowed: details?.permissions.hostNetwork,
@@ -646,6 +665,7 @@
     { label: t("apps-pool"), value: targets.find((p) => p.value === pool)?.label ?? homeLabel(homes, pool) },
   ]);
   function installRequest() {
+    if (vpn && (!provider.trim() || !vpnSecret.trim() || (vpnType === "openvpn" && !vpnUser.trim()))) return null;
     if (!chosen || !pool || shareStorage.some((s) => !shareChoice[s.key]) || !installValidation.valid) return null;
     if (hasExistingData && existingData === "fresh" && !confirmFresh) return null;
     const lan = lanAddress.trim();
@@ -1527,8 +1547,17 @@
           </div>
         {/if}
         <p>{details.description}</p>
+        {#if vpn || chosen.id === "calibre-web"}
+          <h3>{t("app-needs")}</h3>
+          <p class="permission"><Icon name="info" size={17} />{t(vpn ? "app-vpn" : "app-calibre")}</p>
+        {/if}
         <h3>{t("apps-it-may")}</h3>
-        <ul>{#each describePermissions(details.permissions) as line, i (i)}<li>{line}</li>{/each}</ul>
+        {#each describePermissions(details.permissions) as line, i (i)}
+          <p class="permission"><Icon name={i < details.permissions.storage.length ? "folder" : "shield"} size={17} />{line}</p>
+        {/each}
+        {#if details.permissions.capabilities.length}
+          <details><summary>{t("net-advanced")}</summary><code>{details.permissions.capabilities.join(" · ")}</code></details>
+        {/if}
         {#if chosen.manualMigrations}<p class="info">{t("apps-manual-migrations")}</p>{/if}
         <p class="meta">
           <a href={details.homepage} target="_blank" rel="noopener noreferrer">{t("apps-homepage")}</a> · {t("apps-licence", { licence: chosen.license })}
@@ -1597,6 +1626,16 @@
 >
   {#snippet form()}
     <div class="install-form">
+      {#if vpn}
+        <p>{t("app-vpn")}</p>
+        <TextField label={t("access-keys-provider")} bind:value={provider} need />
+        <Segmented label="VPN" options={[{ value: "wireguard", label: "WireGuard" }, { value: "openvpn", label: "OpenVPN" }]}
+          bind:value={() => vpnType, value => { vpnSecret = ""; vpnType = value; }} />
+        {#if vpnType === "openvpn"}<TextField label={t("login-name")} bind:value={vpnUser} need />{/if}
+        <TextField label={t(vpnType === "wireguard" ? "app-wireguard-key" : "login-password")} type="password" autocomplete="off" bind:value={vpnSecret} need />
+      {:else if chosen?.id === "calibre-web"}
+        <p>{t("app-calibre")}</p>
+      {/if}
       {#if targets.length}
         <SelectField label={t("apps-pool")} hint={t("apps-pool-hint")}
           bind:value={() => poolChoices.find(o => samePool(o.value, pool))?.value ?? pool, v => pool = v}
@@ -2470,6 +2509,10 @@
   .shot:only-child img { width: 100%; max-width: none; height: auto; max-height: 360px; object-fit: contain; }
   .large { display: block; width: 100%; height: auto; max-height: 70vh; object-fit: contain; border-radius: var(--enz-shape-card); }
   .details { display: flex; flex-direction: column; gap: var(--enz-space-5); color: var(--enz-text); }
+  .permission { display: flex; gap: var(--enz-space-5); align-items: flex-start; }
+  .permission :global(.icon) { flex: none; color: var(--enz-text-muted); }
+  .details summary { cursor: pointer; color: var(--enz-text-muted); }
+  .details code { overflow-wrap: anywhere; }
   .details p { margin: 0; }
   .head { display: flex; gap: var(--enz-space-5); align-items: center; }
   .head h2 { margin: 0 0 var(--enz-space-1); font-size: var(--enz-text-title3); font-weight: var(--enz-weight-semibold); }

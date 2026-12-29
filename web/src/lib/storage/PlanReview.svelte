@@ -9,7 +9,7 @@
   import type { AppExpansion } from "../api/generated/AppExpansion";
   import type { EffectiveAccess } from "../api/generated/EffectiveAccess";
   import { sameAppVersion, shownVersion } from "../apps/apps";
-  import { describeExpansion } from "../apps/permissions";
+  import { describeCapabilities, describeExpansion } from "../apps/permissions";
   import { Icon } from "../ui";
   import VmPlan from "../vms/VmPlan.svelte";
   import { describeAccess, levelName } from "./accessText";
@@ -65,7 +65,7 @@
     }
     if (plan.gpu === true) out.push(t("permission-gpu-required"));
     if (lanPorts.length) out.push(t("permission-lan-ports", { ports: lanPorts.join(", ") }));
-    if (capabilities.length) out.push(t("permission-capabilities", { capabilities: capabilities.join(", ") }));
+    out.push(...describeCapabilities(capabilities));
     if (typeof plan.hostNetwork === "string") out.push(t("permission-host-network"));
     if (typeof plan.vpnTunnel === "string") out.push(t("permission-vpn-tunnel"));
     if (plan.ai === true) out.push(t("permission-ai"));
@@ -456,6 +456,7 @@
   {#if allowed.length}
     <h3>{t("plan-app-allowed")}</h3>
     <ul class="allowed">{#each allowed as line, i (i)}<li>{line}</li>{/each}</ul>
+    {#if capabilities.length}<details><summary>{t("net-advanced")}</summary><code>{capabilities.join(" · ")}</code></details>{/if}
   {/if}
   {#if typeof plan.name === "string" && layout}
     <dl><dt>{t("plan-name")}</dt><dd>{plan.name}</dd></dl>
