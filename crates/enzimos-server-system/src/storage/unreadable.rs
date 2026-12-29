@@ -102,6 +102,7 @@ fn trouble(message: &str) -> bool {
     [
         "I/O error",
         "I/O failure",
+        "has been suspended",
         "offline",
         "BTRFS error",
         "BTRFS critical",
@@ -152,6 +153,13 @@ fn is_lost(pool: &ManagedPool, trouble: bool) -> bool {
 /// ZFS can go on calling a pool healthy that has no disk left, and doesn't use
 /// it again once it is back. So such a pool stays lost until it is opened anew.
 fn zfs_lost(pool: &str) -> bool {
+    // During a resilver, zpool can still report DEGRADED after the
+    // kernel has suspended all I/O on the pool.
+    if std::fs::read_to_string(format!("/proc/spl/kstat/zfs/{pool}/state"))
+        .is_ok_and(|state| state.trim() == "SUSPENDED")
+    {
+        return true;
+    }
     let shown = try_run("zpool", &["list", "-H", "-o", "health,load_guid", pool]);
     let Some((health, opened)) = shown.as_deref().and_then(|s| s.trim().split_once('\t')) else {
         return false;
