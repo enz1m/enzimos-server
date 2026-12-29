@@ -622,9 +622,8 @@ fn launch(apps: Apps, request: Request, at: i64, policy: Option<Schedule>) -> Re
             };
             custom::confirm_pool(
                 &request.pool,
-                pools
-                    .get(target)
-                    .ok_or("Select an installed custom stack or its kept data")?,
+                pools.get(target).map(String::as_str),
+                request.recreate,
             )?;
         }
         request.pool.clone()

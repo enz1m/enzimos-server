@@ -4,7 +4,10 @@ use super::status::refusal;
 use super::storage::{self, Held, Storage};
 use super::{Record, Result, State, Work, custom, lock};
 use crate::storage::{
-    POOL_ROOT, smart_pools::workloads::is_alias, state::ManagedPool, state::StateFiles, valid_name,
+    POOL_ROOT,
+    smart_pools::workloads::{destroyed_home, is_alias},
+    state::{ManagedPool, StateFiles},
+    valid_name,
 };
 use enzimos_server_apps::custom::Stack;
 use enzimos_server_protocol::PoolKind;
@@ -80,6 +83,15 @@ impl Kept {
             own: self.snapshots.clone(),
         }
     }
+    /// Whether the data is gone, and not only out of reach. A restore that
+    /// failed early leaves an empty place.
+    pub(super) fn lost(&self) -> bool {
+        destroyed_home(&self.pool)
+            || self.held().verify().is_ok() && self.is_empty()
+            || storage::gone(&self.held()).unwrap_or_else(|e| {
+                e == refusal::POOL_CHANGED || e == refusal::POOL_UNKNOWN && !is_alias(&self.pool)
+            })
+    }
     /// Data without a record, described by what is on the pool.
     fn found(pool: &str, id: &str) -> Result<Self> {
         let dataset = format!("{pool}/app-{id}");
@@ -101,6 +113,9 @@ impl Kept {
             folders: BTreeMap::new(),
             users: BTreeMap::new(),
         })
+    }
+    pub(super) fn is_empty(&self) -> bool {
+        std::fs::read_dir(&self.storage.root).is_ok_and(|mut rows| rows.next().is_none())
     }
     fn folder_names(&self) -> Result<Vec<String>> {
         let unreadable = |_| "App data root unreadable";
@@ -234,6 +249,9 @@ fn check_unused(db: &State, id: &str, kept: &Kept) -> Result<()> {
 /// The kept data for a new app, checked against what the app wants to do.
 pub(super) fn offer(db: &State, id: &str, stack: &Stack) -> Result<Kept> {
     let kept = replacement(db, id, stack)?;
+    if kept.folder_names()?.is_empty() && !folders(stack).is_empty() {
+        return Err(refusal::KEPT_FOLDERS.into());
+    }
     let gib = storage::size(&kept.pool, &kept.storage)?
         .1
         .div_ceil(1 << 30);
@@ -254,7 +272,7 @@ pub(super) fn replacement(db: &State, id: &str, stack: &Stack) -> Result<Kept> {
         .into_values()
         .flatten()
         .collect();
-    if !(there.is_empty() && wanted.is_empty()) && !there.iter().any(|name| wanted.contains(name)) {
+    if !there.is_empty() && !there.iter().any(|name| wanted.contains(name)) {
         return Err(format!("{}{}", refusal::KEPT_FOLDERS, there.join(", ")));
     }
     Ok(kept)

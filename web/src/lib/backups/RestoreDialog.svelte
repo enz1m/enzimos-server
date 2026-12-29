@@ -444,7 +444,7 @@
   const restorePool = $derived(boundPool ?? appTargetPool);
   const closed = $derived(appInventory?.closedPools?.includes(restorePool) || homes.some(h => h.name === restorePool && !h.available));
   const missingDefinition = $derived(custom && !selectedAppPoint.config?.name);
-  const unavailable = $derived(closed || missingDefinition || (removed && !boundPool));
+  const unavailable = $derived(closed || missingDefinition);
 
   async function loadForeignArchives(targetDataset: string, key: string, more = false) {
     const req = ++foreignReqId;
@@ -716,10 +716,12 @@
     }
   });
 
+  // A refreshed inventory must not load the list again: that clears the result of a restore.
+  const hasVault = $derived(!!appInventory?.targets.length);
   $effect(() => {
     if (!open || tab !== "apps") return;
     const target = foreignTarget, key = foreignKey;
-    if (appInventory?.targets.length) untrack(() => void loadForeignArchives(target, key));
+    if (hasVault) untrack(() => void loadForeignArchives(target, key));
   });
 
   const when = (seconds: number) =>
@@ -1110,7 +1112,7 @@
   bind:open={appReviewOpen}
   icon="archive"
   title={selectedAppPoint ? t("backups-app-ask", { name: pointName(selectedAppPoint), when: when(selectedAppPoint.at) }) : ""}
-  text={t(removed ? "backups-app-recreate" : "app-backup-replace")}
+  text={!removed ? t("app-backup-replace") : boundPool ? t("backups-app-recreate") : t("backups-app-recreate-on", { pool: homeLabel(homes, restorePool) })}
   confirm={t("app-backup-restore")}
   destructive
   onconfirm={() => {

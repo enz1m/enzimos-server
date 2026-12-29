@@ -4,10 +4,13 @@ use super::{
     Image, Request, Result, Secrets, Stack, State, change_guard, kept::Kept, lock, propose, put,
     registry, status, storage, supervise,
 };
+use crate::apps::{self, Apps};
+use crate::storage::{POOL_ROOT, state::StateFiles};
 use enzimos_server_apps::custom::{Kind, reference, sha};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// Images can be large, and an app is tried three times.
@@ -37,20 +40,28 @@ pub(super) fn recreate(
     id: &str,
     pool: &str,
     config: &Value,
-    db: &State,
+    db: &mut State,
 ) -> Result<(super::Plan, Secrets, Kept)> {
-    if db.apps.contains_key(id) || !db.kept.contains_key(id) {
+    if db.apps.contains_key(id) {
         return Err("The app or its kept data changed. Choose the backup again".into());
     }
     let mut saved = Saved::deserialize(config).map_err(|_| "Missing app definition")?;
     saved.stack.pool = pool.into();
+    if db.kept.get(id).is_none_or(Kept::lost) {
+        new_home(id, &saved.stack, db)?;
+    }
     let wanted = Request {
         stack: Some(saved.stack),
         secrets: saved.secrets,
         kept: id.into(),
         ..Request::default()
     };
-    let (plan, secrets) = propose(wanted, db, Some(&saved.images), true)?;
+    let (mut plan, secrets) = propose(wanted, db, Some(&saved.images), true)?;
+    // The backup fills folders that may not exist yet.
+    plan.confirmed_reuse = storage::owned_data_mounts(&plan.stack)
+        .into_values()
+        .flatten()
+        .collect();
     if plan.images != saved.images {
         return Err("Review the matching images before restoring data".into());
     }
@@ -59,6 +70,30 @@ pub(super) fn recreate(
         return Err(super::refusal::KEPT_GONE.into());
     }
     Ok((plan, secrets, kept))
+}
+
+/// Notes an empty place on the chosen pool as the data that the app left. Its
+/// services get new users: the old ones can still have access to folders.
+fn new_home(id: &str, stack: &Stack, db: &mut State) -> Result<()> {
+    if !super::is_id(id) {
+        return Err("Invalid app".into());
+    }
+    stack.validate()?;
+    let apps = Apps::system(StateFiles::system());
+    let dataset = format!("{}/app-{id}", stack.pool);
+    let root = format!("{POOL_ROOT}/{dataset}");
+    if Path::new(&root).exists() {
+        apps::adopt_dataset(&apps, &stack.pool, &dataset)
+    } else {
+        apps::create_dataset(&apps, &stack.pool, &dataset, &root)
+    }
+    .map_err(|e| e.1)?;
+    let kept = Kept::returned(id, stack, BTreeMap::new())?;
+    if !kept.is_empty() {
+        return Err("This pool already holds data of this app. Delete it on the Apps page or choose another pool".into());
+    }
+    db.kept.insert(id.into(), kept);
+    db.save(&lock()?)
 }
 
 /// The image a service ran with, if its registry still has it.

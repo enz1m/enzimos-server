@@ -3216,6 +3216,7 @@ custom-before-restore = 恢复前的文件，{ $date }
 custom-copy-restore = 请先停止应用。服务器管理员可以通过服务器控制台从此快照复制所需文件。
 backups-open-pool = 请先在“存储池”中打开该池，再恢复此应用。
 backups-app-recreate = 重新创建此应用并用备份替换保留的数据吗？系统会先创建还原点。在“应用”中检查访问权限前，应用将保持关闭。
+backups-app-recreate-on = 在 { $pool } 上用备份中的数据重新创建此应用吗？它使用的共享必须以原来的名称存在。在“应用”中检查访问权限前，应用将保持关闭。
 backups-app-missing = 此备份没有应用定义。请在“应用”中使用保留的数据重新安装，或选择包含设置的其他备份。
 backups-app-first = 如果已重新安装应用，请在“应用 → 备份”中选择匹配的应用栈。
 backups-app-ask = 将 { $name } 恢复到 { $when } 的状态？

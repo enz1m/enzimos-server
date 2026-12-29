@@ -1189,10 +1189,12 @@ pub(super) fn backup_pools() -> Result<std::collections::BTreeMap<String, String
         .map(|(id, r)| (id, r.plan.stack.pool))
         .collect())
 }
+/// The pools with the data of removed apps, for as long as that data exists.
 pub(super) fn kept_pools() -> Result<BTreeMap<String, String>> {
     Ok(State::read()?
         .kept
         .into_iter()
+        .filter(|(_, kept)| !kept.lost())
         .map(|(id, kept)| (id, kept.pool))
         .collect())
 }
@@ -1220,8 +1222,13 @@ pub(crate) fn running_on(pools: &std::collections::BTreeSet<String>) -> Result<V
         .map(|r| r.plan.stack.name)
         .collect())
 }
-pub(super) fn confirm_pool(selected: &str, installed: &str) -> Result<()> {
-    if selected.is_empty() || selected != installed {
+/// An app has to be restored where its data is. One that has none left can be
+/// recreated on any pool.
+pub(super) fn confirm_pool(selected: &str, home: Option<&str>, recreate: bool) -> Result<()> {
+    let Some(home) = home.or(recreate.then_some(selected)) else {
+        return Err("Select an installed custom stack or its kept data".into());
+    };
+    if selected.is_empty() || selected != home {
         return Err("Choose the installed custom stack’s storage home or review a new stack on the selected home".into());
     }
     Ok(())
@@ -1229,9 +1236,13 @@ pub(super) fn confirm_pool(selected: &str, installed: &str) -> Result<()> {
 
 #[test]
 fn restore_requires_the_installed_stack_home() {
-    assert!(confirm_pool("first", "first").is_ok());
-    assert!(confirm_pool("other", "first").is_err());
-    assert!(confirm_pool("", "first").is_err());
+    for recreate in [false, true] {
+        assert!(confirm_pool("first", Some("first"), recreate).is_ok());
+        assert!(confirm_pool("other", Some("first"), recreate).is_err());
+        assert!(confirm_pool("", Some("first"), recreate).is_err());
+        assert!(confirm_pool("", None, recreate).is_err());
+        assert_eq!(confirm_pool("other", None, recreate).is_ok(), recreate);
+    }
 }
 
 // Recreated apps stay stopped until local review, including Full Access approval.
@@ -1251,7 +1262,7 @@ pub(super) fn with_backup<T>(
     let _work = WORK.try_lock().map_err(|_| "App change in progress")?;
     let mut db = State::read()?;
     if let Some((saved, Some(name))) = restore {
-        let (plan, secrets, kept) = back::recreate(id, pool, saved, &db)?;
+        let (plan, secrets, kept) = back::recreate(id, pool, saved, &mut db)?;
         let space = RestoreSpace::new(&plan, kept.data_gib)?;
         let root = plan.storage.root.clone();
         let local = json!({"users":plan.users});
@@ -1280,7 +1291,7 @@ pub(super) fn with_backup<T>(
         .get(id)
         .ok_or("Review and install this custom stack first")?
         .clone();
-    confirm_pool(pool, &r.plan.stack.pool)?;
+    confirm_pool(pool, Some(&r.plan.stack.pool), false)?;
     let starting = restore.is_none() && r.desired && r.status == "starting";
     if !r.prepared || r.in_flight.is_some() || r.cleanup_pending || starting {
         return Err("Wait for the stack change to finish".into());

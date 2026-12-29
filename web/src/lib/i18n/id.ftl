@@ -3219,6 +3219,7 @@ custom-before-restore = File sebelum pemulihan, { $date }
 custom-copy-restore = Hentikan aplikasi. Administrator server dapat menyalin file yang diperlukan dari snapshot ini lewat konsol server.
 backups-open-pool = Buka kumpulan penyimpanan di halaman Kumpulan sebelum memulihkan aplikasi ini.
 backups-app-recreate = Buat ulang aplikasi ini dan ganti data yang disimpan dengan cadangan? Titik pemulihan akan dibuat dahulu. Aplikasi tetap nonaktif sampai Anda meninjau aksesnya di Aplikasi.
+backups-app-recreate-on = Buat ulang aplikasi ini di { $pool } dengan data dari cadangan? Folder berbagi yang dipakainya harus ada dengan nama aslinya. Aplikasi tetap nonaktif sampai Anda meninjau aksesnya di Aplikasi.
 backups-app-missing = Salinan ini tidak berisi definisi aplikasi. Di Aplikasi, instal ulang dengan data yang disimpan atau pilih cadangan lain yang berisi pengaturannya.
 backups-app-first = Untuk aplikasi yang diinstal ulang, pilih tumpukan yang cocok di Aplikasi → Cadangan.
 backups-app-ask = Pulihkan { $name } dari { $when }?

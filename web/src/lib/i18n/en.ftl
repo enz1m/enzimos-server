@@ -3307,6 +3307,7 @@ custom-before-restore = Files from before the restore, { $date }
 custom-copy-restore = Stop the app. A server administrator can copy the files you need from this snapshot using the server console.
 backups-open-pool = Open the pool in Pools before restoring this app.
 backups-app-recreate = Recreate this app and replace its kept data with the backup? A restore point is saved first. The app stays off until you review its access in Apps.
+backups-app-recreate-on = Recreate this app on { $pool } with the data from the backup? Shares it uses must exist under their original names. The app stays off until you review its access in Apps.
 backups-app-missing = This copy has no app definition. In Apps, reinstall the app using its kept data or choose another backup that includes its settings.
 backups-app-first = For a reinstalled app, choose the matching stack in Apps → Backups.
 backups-app-ask = Restore { $name } from { $when }?
