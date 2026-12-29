@@ -121,7 +121,7 @@ pub fn on(pool: &ManagedPool) -> Result<OnPool, Refusal> {
     }
 }
 
-fn uses_library(config: &VmConfig) -> bool {
+pub(super) fn uses_library(config: &VmConfig) -> bool {
     config.cdroms.iter().any(|c| !c.iso.is_empty()) || config.pci.iter().any(|p| !p.rom.is_empty())
 }
 

@@ -28,4 +28,4 @@ attention?: string, uptimeSeconds?: number,
  * USB devices currently tracked for this running VM (both persistent and
  * live hot-plugged for this run only).
  */
-liveUsb: Array<VmUsbAttachment>, backupHealth?: VmBackupHealth, };
+liveUsb: Array<VmUsbAttachment>, backupHealth?: VmBackupHealth, waitingFor?: string, };

@@ -14,14 +14,11 @@ struct Seen {
     closed: BTreeSet<String>,
     /// Opened since, with apps and VMs still to start.
     opened: BTreeSet<String>,
-    /// The VMs that were off while their pools were open.
-    off: BTreeSet<String>,
 }
 
 static SEEN: Mutex<Seen> = Mutex::new(Seen {
     closed: BTreeSet::new(),
     opened: BTreeSet::new(),
-    off: BTreeSet::new(),
 });
 
 impl Seen {
@@ -35,20 +32,8 @@ impl Seen {
         any
     }
 
-    /// Notes whether a VM is off. One whose pools aren't open, or only just
-    /// opened, is off for that reason, and what was noted before stays.
-    fn vm(&mut self, name: &str, uses: &BTreeSet<String>, off: bool, closed: &BTreeSet<String>) {
-        if !uses.is_disjoint(&self.opened)
-            || !uses.is_disjoint(&self.closed)
-            || !uses.is_disjoint(closed)
-        {
-            return;
-        }
-        if off {
-            self.off.insert(name.to_owned());
-        } else {
-            self.off.remove(name);
-        }
+    fn stable(&self, uses: &BTreeSet<String>, closed: &BTreeSet<String>) -> bool {
+        uses.is_disjoint(&self.opened) && uses.is_disjoint(&self.closed) && uses.is_disjoint(closed)
     }
 }
 
@@ -61,7 +46,7 @@ fn note_off(vms: &Vms) {
         .map(|(config, _)| config)
         .filter(|config| config.autostart.enabled)
         .collect();
-    if configs.is_empty() || !crate::vms::jobs::autostarted() {
+    if configs.is_empty() {
         return;
     }
     let Some(states) = vms.try_states() else {
@@ -69,11 +54,14 @@ fn note_off(vms: &Vms) {
     };
     // Asked after the states: a pool is closed before its VMs are stopped.
     let closed = closed(&vms.storage);
-    let mut seen = SEEN.lock().expect("seen pools");
     for config in configs {
-        if let Some(state) = states.get(&config.name) {
-            let off = *state == VmState::Stopped;
-            seen.vm(&config.name, &vms.pools_of(&config), off, &closed);
+        if states.get(&config.name) == Some(&VmState::Stopped)
+            && SEEN
+                .lock()
+                .expect("seen pools")
+                .stable(&vms.pools_of(&config), &closed)
+        {
+            crate::vms::jobs::observe_stop(vms, &config, false);
         }
     }
 }
@@ -121,10 +109,10 @@ pub fn start(apps: &Apps, vms: &Vms) {
     if crate::apps::backup::CHANGE.try_lock().is_err() {
         return;
     }
-    let (opened, away, off) = {
+    let (opened, away) = {
         let mut seen = SEEN.lock().expect("seen pools");
         let opened = std::mem::take(&mut seen.opened);
-        (opened, seen.closed.clone(), seen.off.clone())
+        (opened, seen.closed.clone())
     };
     if !opened.is_empty() {
         for (app, _) in apps.installed() {
@@ -137,17 +125,11 @@ pub fn start(apps: &Apps, vms: &Vms) {
     if opened.is_empty() {
         return;
     }
-    let configs = vms
-        .configs()
-        .into_iter()
-        .map(|(config, _)| config)
-        .filter(|config| !off.contains(&config.name))
-        .filter(|config| due(&vms.pools_of(config), &opened, &away))
-        .collect();
-    report(
-        &apps.storage,
-        crate::vms::jobs::start_in_order(vms, configs),
-    );
+    for (config, _) in vms.configs() {
+        if config.autostart.enabled && due(&vms.pools_of(&config), &opened, &away) {
+            crate::vms::jobs::observe_stop(vms, &config, true);
+        }
+    }
 }
 
 /// Saves the names for the dashboard, which tells the administrators.
@@ -186,14 +168,12 @@ mod tests {
         seen.look(set(""));
         assert!(due(&set("a b"), &seen.opened, &seen.closed));
         seen.opened.clear();
-        seen.vm("shut", &set("a"), true, &set(""));
-        seen.vm("ran", &set("a"), false, &set(""));
-        seen.vm("ran", &set("a"), true, &set("a"));
+        assert!(seen.stable(&set("a"), &set("")));
+        assert!(!seen.stable(&set("a"), &set("a")));
         seen.look(set("a"));
-        seen.vm("ran", &set("a"), true, &set(""));
+        assert!(!seen.stable(&set("a"), &set("")));
         seen.look(set(""));
-        seen.vm("ran", &set("a"), true, &set(""));
-        assert_eq!(seen.off, set("shut"));
+        assert!(!seen.stable(&set("a"), &set("")));
         seen.look(set("b"));
         assert!(!due(&set("b"), &seen.opened, &seen.closed));
     }

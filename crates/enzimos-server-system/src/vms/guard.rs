@@ -165,8 +165,9 @@ pub fn generation(paths: &VmPaths) -> Result<String, Refusal> {
 /// not defined, `Ok(false)` for any other state, and an error when libvirt
 /// cannot be asked. Destructive steps go ahead only on `Ok(true)`.
 pub fn confirmed_stopped(name: &str) -> Result<bool, Refusal> {
-    let out = std::process::Command::new("virsh")
-        .args(["-c", "qemu:///system", "-q", "domstate", name])
+    let out = std::process::Command::new("timeout")
+        .args(["--kill-after=2", "5", "virsh"])
+        .args(["-c", super::CONNECT, "-q", "domstate", name])
         .env("LC_ALL", "C")
         .output()
         .map_err(|e| Refusal("vm-state-unknown", e.to_string()))?;

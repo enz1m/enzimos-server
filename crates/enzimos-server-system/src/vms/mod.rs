@@ -863,10 +863,10 @@ impl Vms {
 
     /// Every libvirt domain's state, or nothing when libvirt cannot be asked.
     pub fn try_states(&self) -> Option<BTreeMap<String, VmState>> {
-        let out = try_run(
-            "virsh",
-            &["-c", CONNECT, "-q", "domstats", "--raw", "--state"],
-        )?;
+        let args = [
+            "-k2", "5", "virsh", "-c", CONNECT, "-q", "domstats", "--raw", "--state",
+        ];
+        let out = try_run("timeout", &args)?;
         Some(
             enzimos_server_vms::stats::parse(&out)
                 .into_iter()

@@ -2,13 +2,10 @@
 //! so they never hold up other changes. Also the background loops: autostart, scheduled backups,
 //! live figures and the housekeeping that follows VMs stopping.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::Read;
 use std::path::Path;
-use std::sync::{
-    Mutex,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use enzimos_server_protocol::{
@@ -862,6 +859,8 @@ fn waiting_to_retry(failed_at: Option<i64>, now: i64) -> bool {
 pub fn reconcile(vms: &Vms) {
     let states = vms.states();
     for (config, paths) in vms.configs() {
+        let lock = vms.guards.vm(&config.name);
+        let Ok(_held) = lock.try_lock() else { continue };
         let running = matches!(
             states.get(&config.name),
             Some(VmState::Running | VmState::Paused)
@@ -879,98 +878,207 @@ pub fn reconcile(vms: &Vms) {
     }
 }
 
-/// Starts the VMs marked to start with the server, in order, once per
-/// boot. Waits for each VM's pool to be mounted (up to two minutes).
-pub async fn autostart(vms: Vms) {
-    let marker = format!("{}/autostarted", super::RUNTIME_DIR);
-    if Path::new(&marker).exists() {
-        AUTOSTARTED.store(true, Ordering::Relaxed);
-        return;
+// A missing entry is a VM discovered for the first time this boot. The VM
+// lock serializes changes, including manual power actions, across both workers.
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum Turn {
+    Waiting,
+    Started,
+    Off,
+}
+
+fn turn_path(c: &VmConfig) -> std::path::PathBuf {
+    Path::new(super::RUNTIME_DIR)
+        .join("turns")
+        .join(format!("{:x}", Sha256::digest(&c.uuid)))
+}
+
+pub(super) fn save_turn(c: &VmConfig, turn: Turn) -> Result<(), Refusal> {
+    crate::storage::state::write(&turn_path(c), &turn)
+}
+
+fn turn(c: &VmConfig) -> Option<Turn> {
+    match std::fs::read(turn_path(c)) {
+        Ok(data) => serde_json::from_slice(&data).ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Turn::Waiting),
+        Err(_) => None,
     }
-    let _ = std::fs::create_dir_all(super::RUNTIME_DIR);
-    let _ = std::fs::write(&marker, b"");
-    let mut waited = 0;
-    while waited < 120 {
-        let admitted = tokio::task::spawn_blocking(|| {
-            crate::storage::smart_pools::workloads::waiting().is_ok_and(|w| w.is_empty())
+}
+
+pub(super) fn waiting(vms: &Vms, c: &VmConfig) -> Option<String> {
+    if !c.autostart.enabled || c.template || turn(c) != Some(Turn::Waiting) {
+        return None;
+    }
+    dependency(vms, c)
+}
+
+fn dependency(vms: &Vms, c: &VmConfig) -> Option<String> {
+    let unavailable = |pool: &str| vms.storage.require_open(pool).is_err();
+    if unavailable(&c.pool) {
+        return Some(c.pool.clone());
+    }
+    if super::on_pool::uses_library(c) {
+        let marker = Path::new(layout::LIBRARY_PATH).join(layout::LIBRARY_MARKER);
+        let Ok(dataset) = std::fs::read_to_string(marker) else {
+            return Some("ISO".into());
+        };
+        let pool = dataset.trim().split('/').next().unwrap_or_default();
+        if unavailable(pool) || !crate::storage::mounted_at(layout::LIBRARY_PATH) {
+            return Some(pool.to_owned());
+        }
+    }
+    if c.shared_folders.is_empty() {
+        return None;
+    }
+    let shares = vms.storage.durable().shares;
+    let available = crate::storage::shares::eligible_shares(&vms.storage).unwrap_or_default();
+    for folder in &c.shared_folders {
+        let Some(share) = shares.iter().find(|s| s.name == folder.share) else {
+            return Some(folder.share.clone());
+        };
+        let pool = crate::resume::pool_of(&share.path);
+        if pool.is_some_and(unavailable)
+            || !available.contains(share)
+            || !Path::new(&share.path).is_dir()
+        {
+            return Some(pool.unwrap_or(&folder.share).to_owned());
+        }
+    }
+    None
+}
+
+pub(crate) fn attempted(c: &VmConfig) -> bool {
+    turn(c) == Some(Turn::Started)
+}
+
+pub(crate) fn observe_stop(vms: &Vms, c: &VmConfig, reopened: bool) {
+    let lock = vms.guards.vm(&c.name);
+    let _held = hold(&lock);
+    if attempted(c) && (reopened || guard::confirmed_stopped(&c.name).is_ok_and(|off| off)) {
+        let _ = save_turn(c, if reopened { Turn::Waiting } else { Turn::Off });
+    }
+}
+
+static ACTIVE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+pub async fn autostart(vms: Vms) {
+    let mut known = BTreeSet::new();
+    loop {
+        let v = vms.clone();
+        let mounted = tokio::task::spawn_blocking(move || {
+            let mut mounted = BTreeSet::new();
+            let mut queues = BTreeMap::<String, Vec<VmConfig>>::new();
+            for (c, _) in v.configs() {
+                mounted.insert(c.pool.clone());
+                if c.autostart.enabled && !c.template && turn(&c) == Some(Turn::Waiting) {
+                    queues.entry(c.pool.clone()).or_default().push(c);
+                }
+            }
+            for (pool, configs) in queues {
+                if !ACTIVE.lock().expect("active pools").insert(pool.clone()) {
+                    continue;
+                }
+                let v = v.clone();
+                tokio::task::spawn_blocking(move || {
+                    let failed = start_in_order(&v, configs);
+                    ACTIVE.lock().expect("active pools").remove(&pool);
+                    crate::resume::report(&v.storage, failed);
+                });
+            }
+            mounted
         })
         .await
-        .unwrap_or(false);
-        if admitted && vms.pools().iter().all(|(p, _)| vms.pool_mounted(p)) {
-            break;
+        .unwrap_or_default();
+        if !mounted.is_subset(&known) {
+            let v = vms.clone();
+            tokio::task::spawn_blocking(move || reconcile(&v));
         }
+        known = mounted;
         tokio::time::sleep(Duration::from_secs(5)).await;
-        waited += 5;
     }
-    let v = vms.clone();
-    let _ = tokio::task::spawn_blocking(move || reconcile(&v)).await;
-    let _ = tokio::task::spawn_blocking(move || {
-        let configs = vms.configs().into_iter().map(|(c, _)| c).collect();
-        start_in_order(&vms, configs)
-    })
-    .await;
-    AUTOSTARTED.store(true, Ordering::Relaxed);
 }
 
-static AUTOSTARTED: AtomicBool = AtomicBool::new(false);
-
-pub fn autostarted() -> bool {
-    AUTOSTARTED.load(Ordering::Relaxed)
-}
-
-/// Starts those of these VMs that are marked to start with the server and
-/// aren't running. Returns the names of those that could not.
-pub fn start_in_order(vms: &Vms, configs: Vec<VmConfig>) -> Vec<String> {
-    // Devices go to a VM only once the host's own network is up, leases included: until then a
-    // USB or PCI network adapter may be the one the server is about to be reached through.
-    let network_up = !configs
-        .iter()
-        .any(|c| c.autostart.enabled && takes_devices(c))
-        || guard::bounded(150, "nm-online", &["-s", "-q", "--timeout=120"]);
+fn start_in_order(vms: &Vms, configs: Vec<VmConfig>) -> Vec<String> {
+    static NETWORK: OnceLock<()> = OnceLock::new();
+    let checked = OnceLock::new();
     let mut failed = Vec::new();
     for (name, delay) in schedule::autostart_order(&configs) {
-        let config = configs.iter().find(|c| c.name == name);
-        if let Some(why) = config.and_then(|c| held_for_network(c, network_up)) {
-            tracing::warn!(vm = name, why, "not started with the server");
-            super::hold_autostart(&name, &why);
-            failed.push(name);
+        let planned = configs.iter().find(|c| c.name == name).unwrap();
+        if dependency(vms, planned).is_some() {
             continue;
         }
-        let risky = config.is_some_and(|c| !c.pci.is_empty());
-        if risky && !try_again(Path::new(TRIES_DIR), &name) {
-            let why = "Not started with the server: the server stopped working the last two times it started this VM with its devices. Start it by hand when you want to try again.";
-            tracing::warn!(vm = name, why, "not started with the server");
-            super::hold_autostart(&name, why);
-            failed.push(name);
-            continue;
-        }
-        if risky {
-            let name = name.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(300));
-                forget_tries(&name);
+        let network_up = !takes_devices(planned)
+            || NETWORK.get().is_some()
+            || *checked.get_or_init(|| {
+                if guard::bounded(150, "nm-online", &["-s", "-q", "--timeout=120"]) {
+                    let _ = NETWORK.set(());
+                }
+                NETWORK.get().is_some()
             });
+        let lock = vms.guards.vm(&name);
+        let held = hold(&lock);
+        let Ok((c, _)) = vms.find(&name) else {
+            continue;
+        };
+        if c.uuid != planned.uuid
+            || c.autostart != planned.autostart
+            || c.template
+            || takes_devices(&c) != takes_devices(planned)
+            || turn(&c) != Some(Turn::Waiting)
+            || dependency(vms, &c).is_some()
+        {
+            continue;
         }
-        let started = guard::confirmed_stopped(&name).and_then(|stopped| {
-            if stopped {
-                super::ops::start(vms, &name)
-            } else {
-                Ok(())
+        match guard::confirmed_stopped(&name) {
+            Ok(false) => {
+                let _ = save_turn(&c, Turn::Started);
+                continue;
             }
-        });
-        match started {
+            Err(_) => continue,
+            Ok(true) => {}
+        }
+        if let Some(why) = held_for_network(&c, network_up) {
+            super::hold_autostart(&name, &why);
+            let _ = save_turn(&c, Turn::Off);
+            failed.push(name);
+            continue;
+        }
+        match super::ops::start_locked(vms, &name, true) {
             Ok(()) => tracing::info!(vm = name, delay, "started with the server"),
-            Err(_) if guard::confirmed_stopped(&name).is_ok_and(|stopped| !stopped) => {}
+            Err(Refusal("pool-not-mounted" | "pool-locked" | "vm-state-unknown", _)) => continue,
+            Err(_) if dependency(vms, &c).is_some() => continue,
             Err(e) => {
                 tracing::warn!(vm = name, %e, "could not start with the server");
+                let _ = save_turn(&c, Turn::Off);
                 failed.push(name);
             }
         }
+        drop(held);
         if delay > 0 {
             std::thread::sleep(Duration::from_secs(delay.into()));
         }
     }
     failed
+}
+
+pub(super) fn before_launch(vms: &Vms, c: &VmConfig) -> Result<(), Refusal> {
+    if let Some(pool) = dependency(vms, c) {
+        return Err(Refusal("pool-not-mounted", pool));
+    }
+    if c.pci.is_empty() {
+        return Ok(());
+    }
+    let name = c.name.clone();
+    if !try_again(Path::new(TRIES_DIR), &name) {
+        let why = "Not started with the server: the server stopped working the last two times it started this VM with its devices. Start it by hand when you want to try again.";
+        super::hold_autostart(&name, why);
+        return Err(Refusal("vm-start-failed", why.into()));
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(300));
+        forget_tries(&name);
+    });
+    Ok(())
 }
 
 /// How often the server started a VM with PCI devices by itself without

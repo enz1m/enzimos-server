@@ -439,6 +439,7 @@ impl Provider for VmCreate {
             name_free(&vms, &config.name, &config.pool, true)
                 .map_err(|e| Refusal("plan-stale", e.1))?;
             recheck_devices(&vms, &config, None, &plan)?;
+            super::jobs::save_turn(&config, super::jobs::Turn::Off)?;
             progress("creating");
             build_staged(&vms, &config, |stage| {
                 run_all(
@@ -920,6 +921,9 @@ impl Provider for VmUpdate {
                 }
                 run_all("vm-update-failed", &d.live)?;
             }
+            if stopped && !current.autostart.enabled && config.autostart.enabled {
+                super::jobs::save_turn(&config, super::jobs::Turn::Off)?;
+            }
             vms.write_config(&paths, &config)?;
             // Clean up any mediated GPU sysfs instances removed from this VM.
             let removed_mdevs: Vec<String> = current
@@ -941,6 +945,7 @@ impl Provider for VmUpdate {
 const POWER: &[&str] = &[
     "start",
     "shutdown",
+    "cancel-start",
     "force-off",
     "reboot",
     "reset",
@@ -1144,6 +1149,10 @@ fn wait_for_drives(config: &VmConfig) {
 pub fn start(vms: &Vms, name: &str) -> Result<(), Refusal> {
     let lock = vms.guards.vm(name);
     let _held = hold(&lock);
+    start_locked(vms, name, false)
+}
+
+pub(super) fn start_locked(vms: &Vms, name: &str, automatic: bool) -> Result<(), Refusal> {
     let (mut config, paths) = vms.find(name)?;
     wait_for_drives(&config);
     start_checks(vms, &config, &paths)?;
@@ -1200,11 +1209,19 @@ pub fn start(vms: &Vms, name: &str) -> Result<(), Refusal> {
     };
     let started = graphics
         .and_then(|()| vms.define(&config, &paths))
+        .and_then(|()| {
+            if automatic {
+                super::jobs::before_launch(vms, &config)
+            } else {
+                Ok(())
+            }
+        })
         .and_then(|()| virsh("vm-start-failed", &["start", name]).map(|_| ()));
     guard::start_finished(name);
     if started.is_err() {
         reconcile_after_stop(vms);
     } else {
+        super::jobs::save_turn(&config, super::jobs::Turn::Started)?;
         super::release_autostart(name);
         let plugged = vms.usb_devices(&vms.configs());
         vms.usb_sessions.on_vm_start(name, &config.usb, &plugged);
@@ -1278,6 +1295,7 @@ impl Provider for VmPower {
         let (config, paths) = vms.find(name)?;
         let state = vms.state(name);
         let ok = match action {
+            "cancel-start" => super::jobs::waiting(vms, &config).is_some(),
             "start" => guard::confirmed_stopped(name)?,
             "resume" => state == VmState::Paused,
             "pause" => state == VmState::Running,
@@ -1324,6 +1342,13 @@ impl Provider for VmPower {
             } else {
                 let lock = vms.guards.vm(&name);
                 let _held = hold(&lock);
+                if action == "cancel-start" {
+                    if super::jobs::attempted(&config) || !guard::confirmed_stopped(&name)? {
+                        return Err(Refusal("vm-state", "Already started".into()));
+                    }
+                    super::jobs::save_turn(&config, super::jobs::Turn::Off)?;
+                    return Ok(json!({"name":name, "action":action}));
+                }
                 let command = match action.as_str() {
                     "shutdown" => "shutdown",
                     "force-off" => "destroy",
@@ -1334,6 +1359,9 @@ impl Provider for VmPower {
                     _ => return Err(Refusal("plan-invalid", action)),
                 };
                 virsh("vm-power-failed", &[command, &name])?;
+                if matches!(action.as_str(), "shutdown" | "force-off") {
+                    super::jobs::save_turn(&config, super::jobs::Turn::Off)?;
+                }
                 if action == "force-off" {
                     reconcile_after_stop(&vms);
                 }

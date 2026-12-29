@@ -459,6 +459,7 @@ impl Query for VmQuery {
             Vec::new()
         };
         let details = VmDetails {
+            waiting_for: super::jobs::waiting(vms, &config),
             uptime_seconds: if running { uptime(name) } else { None },
             addresses: addresses(vms, &config, state),
             snapshots: snapshots(&paths),

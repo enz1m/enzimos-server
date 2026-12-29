@@ -286,7 +286,7 @@
         <Button variant="destructive" icon="x" disabled={!!busy} onclick={() => runPower("force-off")}>
           {t("vm-action-force-off")}
         </Button>
-      {:else if details.state === "stopped" || details.state === "crashed"}
+      {:else if !details.waitingFor && (details.state === "stopped" || details.state === "crashed")}
         <Button variant="primary" icon="play" disabled={!!busy} onclick={() => runPower("start")}>
           {busy === "start" ? t("vm-working") : t("vm-action-start")}
         </Button>
@@ -350,9 +350,11 @@
       <div class="stopped-banner">
         <div class="stopped-copy">
           <Icon name="power" size={16} />
-          <span>{t("vm-overview-stopped")}</span>
+          <span>{details.waitingFor ? t("vm-waiting-for", {pool: details.waitingFor}) : t("vm-overview-stopped")}</span>
         </div>
-        {#if details.state === "stopped" || details.state === "crashed"}
+        {#if details.waitingFor}
+          <Button icon="x" disabled={!!busy} onclick={() => runPower("cancel-start")}>{t("vm-cancel-start")}</Button>
+        {:else if details.state === "stopped" || details.state === "crashed"}
           <Button variant="primary" icon="play" disabled={!!busy} onclick={() => runPower("start")}>
             {t("vm-action-start")}
           </Button>
