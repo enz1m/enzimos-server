@@ -24,6 +24,7 @@ pub(crate) mod lent;
 pub fn routes() -> Router<AppState> {
     let mut routes = Router::new()
         .route("/files", get(shares))
+        .route("/files/search", get(search))
         .route("/files/{share}/list", get(list))
         .route("/files/{share}/snapshots", get(snapshots))
         .route("/files/{share}/download", get(download))
@@ -83,6 +84,10 @@ struct Where {
     #[serde(default)]
     snapshot: Option<String>,
     cursor: Option<String>,
+    sort: Option<String>,
+    #[serde(default)]
+    down: bool,
+    limit: Option<u32>,
     #[serde(default)]
     inline: bool,
     #[serde(default)]
@@ -95,8 +100,88 @@ async fn list(
     Path(share): Path<String>,
     Query(at): Query<Where>,
 ) -> Result<Json<Value>> {
-    let params = json!({ "uid":me.account.uid128, "share": share, "path": at.path, "snapshot": at.snapshot, "cursor":at.cursor });
+    let params = json!({ "uid":me.account.uid128, "share": share, "path": at.path, "snapshot": at.snapshot, "cursor":at.cursor, "sort": at.sort, "down": at.down, "limit": at.limit });
     Ok(Json(files(&state, &me.account.name, "list", params).await?))
+}
+
+#[derive(Deserialize)]
+struct Search {
+    query: String,
+    /// Only below `path` in this share.
+    share: Option<String>,
+    #[serde(default)]
+    path: String,
+    snapshot: Option<String>,
+}
+
+/// Stops what a search still reads once nobody waits for it.
+struct Searching {
+    state: AppState,
+    account: String,
+    id: String,
+}
+
+impl Drop for Searching {
+    fn drop(&mut self) {
+        let (state, account) = (self.state.clone(), std::mem::take(&mut self.account));
+        let params = json!({ "id": self.id });
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { files(&state, &account, "search-stop", params).await });
+        }
+    }
+}
+
+/// One JSON line for each share as soon as it answers, so a sleeping disk only delays its own.
+async fn search(
+    State(state): State<AppState>,
+    me: SignedIn,
+    Query(wanted): Query<Search>,
+) -> Result<Response> {
+    let query = wanted.query.trim().to_owned();
+    if query.is_empty() || query.len() > 255 {
+        return Err(Error::bad_request("request-invalid", "query"));
+    }
+    let account = me.account.name.clone();
+    let uid = me.account.uid128.clone();
+    let (names, path, snapshot) = match wanted.share {
+        Some(share) => (vec![share], wanted.path, wanted.snapshot),
+        None => {
+            let shares = files(&state, &account, "shares", json!({ "uid": uid })).await?;
+            let shares = shares.as_array().into_iter().flatten();
+            let names = shares.filter_map(|s| Some(s["name"].as_str()?.to_owned()));
+            (names.collect(), String::new(), None)
+        }
+    };
+    let lease = Lease::new(&state, &me);
+    let limit = if names.len() == 1 { 2000 } else { 200 };
+    let searching = Searching {
+        state: state.clone(),
+        account: account.clone(),
+        id: crate::random::token(),
+    };
+    let lines = futures_util::stream::iter(names)
+        .map(move |share| {
+            let params = json!({ "uid": uid, "share": share, "path": path, "snapshot": snapshot, "query": query, "limit": limit, "id": searching.id });
+            let (state, account) = (state.clone(), account.clone());
+            async move {
+                let line = files(&state, &account, "search", params)
+                    .await
+                    .unwrap_or_else(|_| json!({ "share": share, "entries": [], "unfinished": true }));
+                Ok::<_, std::convert::Infallible>(format!("{line}\n").into())
+            }
+        })
+        .buffer_unordered(16);
+    let mut response = Response::new(Body::from_stream(lease.stream(lines)));
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/x-ndjson"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    Ok(response)
 }
 
 async fn snapshots(

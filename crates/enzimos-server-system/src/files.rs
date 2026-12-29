@@ -32,6 +32,7 @@ pub struct Visible {
 
 pub(crate) mod deleted;
 pub(crate) use deleted::{BIN as DELETED_BIN, sweep as expire_deleted};
+pub(crate) mod search;
 pub mod uploads;
 
 impl Visible {
@@ -307,8 +308,14 @@ fn snapshot_root(state: &StateFiles, share: &Visible, snapshot: &str) -> Result<
 }
 
 fn place(state: &StateFiles, account: &str, params: &Value, write: bool) -> Result<Place, Refusal> {
+    let share = allowed(state, account, params)?;
+    enter(state, share, params, write)
+}
+
+/// The share a request names, when `account` may open it.
+fn allowed(state: &StateFiles, account: &str, params: &Value) -> Result<Visible, Refusal> {
     let name = param_str(params, "share")?;
-    let share = visible(state, account, params)
+    visible(state, account, params)
         .into_iter()
         .find(|s| s.name == name)
         .ok_or_else(|| {
@@ -316,7 +323,15 @@ fn place(state: &StateFiles, account: &str, params: &Value, write: bool) -> Resu
                 "not-found",
                 "This folder can't be opened right now. It may be paused, or your access has changed. Try again later.",
             )
-        })?;
+        })
+}
+
+fn enter(
+    state: &StateFiles,
+    share: Visible,
+    params: &Value,
+    write: bool,
+) -> Result<Place, Refusal> {
     let snapshot = params["snapshot"].as_str().filter(|s| !s.is_empty());
     if write && (share.level != ShareLevel::Write || snapshot.is_some()) {
         return Err(refuse(
@@ -453,7 +468,32 @@ fn hidden(top: bool, name: &str) -> bool {
     top && (name == ".zfs" || name == ".snapshots")
 }
 
-/// `files-shares`, `files-list`, `files-mkdir`, `files-start-folder`, `files-rename`,
+/// What the dashboard never shows, whoever asks.
+fn internal(top: bool, name: &str) -> bool {
+    matches!(name, "." | "..")
+        || hidden(top, name)
+        || name.starts_with(UPLOAD_PREFIX)
+        || name.starts_with(STAGE)
+}
+
+const RECYCLE: &str = ".recycle";
+
+fn has_recycle_bin(p: &Place) -> bool {
+    p.root
+        .try_clone()
+        .and_then(|root| crate::storage::shares::recycle_root(&root.into(), None))
+        .is_ok()
+}
+
+fn below(folder: &str, name: &str) -> String {
+    if folder.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{folder}/{name}")
+    }
+}
+
+/// `files-shares`, `files-list`, `files-search`, `files-mkdir`, `files-start-folder`, `files-rename`,
 /// `files-move`, `files-delete`, `files-restore`, `files-snapshots`,
 /// `files-commit` and `files-discard`.
 pub fn handle(
@@ -479,21 +519,15 @@ pub fn handle(
         }
         "list" => {
             let p = place(state, account, params, false)?;
-            let mut answer = as_caller(account, &p, || list(&p, params["cursor"].as_str()))?;
-            if p.live.is_none()
-                && p.share.level == ShareLevel::Write
-                && crate::storage::shares::recycle_root(
-                    &p.root.try_clone().map_err(io)?.into(),
-                    None,
-                )
-                .is_ok()
-            {
+            let order = Order::from(params)?;
+            let mut answer = as_caller(account, &p, || list(&p, params["cursor"].as_str(), order))?;
+            if p.live.is_none() && p.share.level == ShareLevel::Write && has_recycle_bin(&p) {
                 if p.path.is_empty()
                     && let Some(entries) = answer["entries"].as_array_mut()
                 {
-                    entries.retain(|e| e["name"] != ".recycle");
+                    entries.retain(|e| e["name"] != RECYCLE);
                 }
-                let network = format!(".recycle/{account}");
+                let network = format!("{RECYCLE}/{account}");
                 if as_caller(account, &p, || {
                     let dir = restores::open_beneath(
                         &p.root,
@@ -515,6 +549,11 @@ pub fn handle(
                 answer["mounts"] = json!(p.share.mounts());
             }
             Ok(answer)
+        }
+        "search" => search::handle(state, account, params),
+        "search-stop" => {
+            search::stop(account, param_str(params, "id")?);
+            Ok(Value::Null)
         }
         "snapshots" => {
             let p = place(state, account, params, false)?;
@@ -713,9 +752,16 @@ fn mutate(
             let to = components(param_str(params, "to")?)?.join("/");
             let target = open_beneath(&p.root, &to, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
             let paths = string_list(params, "paths")?;
-            for path in &paths {
-                unless_ended(ended)?;
+            let source = |path: &str| {
                 let (parent, name) = parent_and_name(path)?;
+                let dir = open_beneath(&p.root, &parent, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
+                Ok::<_, Refusal>((dir, name))
+            };
+            // Nothing moves unless everything can.
+            let mut names = std::collections::HashSet::new();
+            for (index, path) in paths.iter().enumerate() {
+                unless_ended(ended)?;
+                let (dir, name) = source(path)?;
                 // A folder cannot go inside itself.
                 if to == *path || to.starts_with(&format!("{path}/")) {
                     return Err(refuse(
@@ -723,9 +769,28 @@ fn mutate(
                         format!("{name} cannot go inside itself"),
                     ));
                 }
-                let dir = open_beneath(&p.root, &parent, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
-                readable(&dir, &name)?;
-                rename(&dir, &name, &target, &name)?;
+                let st = readable(&dir, &name)?
+                    .ok_or_else(|| refuse("not-found", "no such file or folder"))?;
+                // A folder's date changes with everything saved in it.
+                let was = &params["was"][index];
+                if is_file(&st) && !was.is_null() && *was != json!([st.st_size, st.st_mtime]) {
+                    return Err(refuse("file-changed", format!("{name} has changed")));
+                }
+                if stat_at(&target, &name).is_ok() || !names.insert(name) {
+                    return Err(refuse(
+                        "exists",
+                        "something with that name is already there",
+                    ));
+                }
+            }
+            for (index, path) in paths.iter().enumerate() {
+                let moved = unless_ended(ended)
+                    .and_then(|()| source(path))
+                    .and_then(|(dir, name)| rename(&dir, &name, &target, &name));
+                match moved {
+                    Err(e) if index > 0 => return Ok(json!({ "moved": index, "error": e.0 })),
+                    moved => moved?,
+                }
             }
             Ok(json!({ "moved": paths.len() }))
         }
@@ -929,77 +994,171 @@ fn string_list(params: &Value, key: &str) -> Result<Vec<String>, Refusal> {
     Ok(list)
 }
 
-fn list(p: &Place, cursor: Option<&str>) -> Result<Value, Refusal> {
-    let dir = open_beneath(&p.root, &p.path, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
-    let top = p.path.is_empty();
+const PAGE: usize = 128;
+const MOST: usize = 2000;
 
-    let read = rustix::fs::Dir::read_from(&dir).map_err(|e| io(e.into()))?;
-    const PAGE: usize = 128;
-    let key = |file: bool, name: &str| (file, name.to_lowercase(), name.to_owned());
-    let after = cursor
-        .map(|c| {
-            let (kind, name) = c
-                .split_at_checked(1)
-                .filter(|(k, n)| matches!(*k, "d" | "f") && !n.is_empty() && n.len() <= 255)
-                .ok_or_else(|| refuse("request-invalid", "invalid directory cursor"))?;
-            Ok::<_, Refusal>(key(kind == "f", name))
+#[derive(Debug, Clone, Copy)]
+enum By {
+    Name,
+    Size,
+    Modified,
+}
+
+/// How a listing is sorted, and how much of it one answer holds.
+#[derive(Debug, Clone, Copy)]
+struct Order {
+    by: By,
+    down: bool,
+    page: usize,
+}
+
+impl Order {
+    fn from(params: &Value) -> Result<Self, Refusal> {
+        let by = match params["sort"].as_str() {
+            None | Some("name") => By::Name,
+            Some("size") => By::Size,
+            Some("modified") => By::Modified,
+            Some(_) => return Err(refuse("request-invalid", "unknown sort order")),
+        };
+        let page = params["limit"].as_u64().map_or(PAGE, |n| n as usize);
+        Ok(Self {
+            by,
+            down: params["down"] == true,
+            page: page.clamp(1, MOST),
         })
-        .transpose()?;
+    }
+
+    fn key(self, file: bool, value: i64, name: &str) -> Key {
+        Key {
+            file,
+            value,
+            lower: name.to_lowercase(),
+            name: name.to_owned(),
+            down: self.down,
+        }
+    }
+
+    /// The size of a folder says nothing about what is in it.
+    fn value(self, st: &libc::stat) -> i64 {
+        match self.by {
+            By::Name => 0,
+            By::Size if is_dir(st) => 0,
+            By::Size => st.st_size,
+            By::Modified => st.st_mtime,
+        }
+    }
+
+    fn after(self, cursor: &str) -> Result<Key, Refusal> {
+        let (kind, value, name) = cursor
+            .split_at_checked(1)
+            .filter(|(kind, _)| matches!(*kind, "d" | "f"))
+            .and_then(|(kind, rest)| {
+                let (value, name) = match self.by {
+                    By::Name => (0, rest),
+                    _ => {
+                        let (value, name) = rest.split_once('/')?;
+                        (value.parse().ok()?, name)
+                    }
+                };
+                (!name.is_empty() && name.len() <= 255).then_some((kind, value, name))
+            })
+            .ok_or_else(|| refuse("request-invalid", "invalid directory cursor"))?;
+        Ok(self.key(kind == "f", value, name))
+    }
+
+    fn cursor(self, last: &Key) -> String {
+        let kind = if last.file { "f" } else { "d" };
+        match self.by {
+            By::Name => format!("{kind}{}", last.name),
+            _ => format!("{kind}{}/{}", last.value, last.name),
+        }
+    }
+}
+
+/// Folders come before files. Equal sizes and dates go by name.
+#[derive(Debug, PartialEq, Eq)]
+struct Key {
+    file: bool,
+    value: i64,
+    lower: String,
+    name: String,
+    down: bool,
+}
+
+impl Ord for Key {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let order =
+            (self.value, &self.lower, &self.name).cmp(&(other.value, &other.lower, &other.name));
+        let order = if self.down { order.reverse() } else { order };
+        self.file.cmp(&other.file).then(order)
+    }
+}
+
+impl PartialOrd for Key {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// An entry as the dashboard shows it, unless the caller may not open it.
+fn describe(p: &Place, dir: &OwnedFd, folder: &str, name: &str, st: &libc::stat) -> Option<Value> {
+    let kind = |st: &libc::stat| {
+        if is_dir(st) {
+            "folder"
+        } else if is_file(st) {
+            "file"
+        } else {
+            "other"
+        }
+    };
+    if !p.share.imported() && (kind(st) == "other" || !matches!(readable(dir, name), Ok(Some(_)))) {
+        return None;
+    }
+    let mut item =
+        json!({ "name": name, "kind": kind(st), "size": st.st_size, "modified": st.st_mtime });
+    if let Some(live) = &p.live {
+        let current = readable(live, &below(folder, name)).ok()?;
+        item["current"] = current.map_or(
+            Value::Null,
+            |v| json!({ "size": v.st_size, "modified": v.st_mtime, "kind": kind(&v) }),
+        );
+    }
+    Some(item)
+}
+
+fn list(p: &Place, cursor: Option<&str>, order: Order) -> Result<Value, Refusal> {
+    let dir = open_beneath(&p.root, &p.path, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
+    let read = rustix::fs::Dir::read_from(&dir).map_err(|e| io(e.into()))?;
+    let after = cursor.map(|c| order.after(c)).transpose()?;
     let mut entries = std::collections::BTreeMap::new();
     for entry in read {
         let entry = entry.map_err(|e| io(e.into()))?;
         let name = entry.file_name();
         let Ok(name) = name.to_str() else { continue };
-        if matches!(name, "." | "..") {
-            continue;
-        }
-        if hidden(top, name) || name.starts_with(UPLOAD_PREFIX) || name.starts_with(STAGE) {
+        if internal(p.path.is_empty(), name) {
             continue;
         }
         let Ok(st) = stat_at(&dir, name) else {
             continue;
         };
-        let kind = if is_dir(&st) {
-            "folder"
-        } else if is_file(&st) {
-            "file"
-        } else {
-            "other"
-        };
-        let sort = key(kind != "folder", name);
+        let sort = order.key(!is_dir(&st), order.value(&st), name);
         if after.as_ref().is_some_and(|a| sort <= *a)
-            || (entries.len() > PAGE && entries.last_key_value().is_some_and(|(k, _)| sort >= *k))
+            || (entries.len() > order.page
+                && entries.last_key_value().is_some_and(|(k, _)| sort >= *k))
         {
             continue;
         }
-        let mut item =
-            json!({ "name": name, "kind": kind, "size": st.st_size, "modified": st.st_mtime });
-        if !p.share.imported() && (kind == "other" || !matches!(readable(&dir, name), Ok(Some(_))))
-        {
+        let Some(item) = describe(p, &dir, &p.path, name, &st) else {
             continue;
-        }
-        if let Some(live) = &p.live {
-            let path = if top {
-                name.to_owned()
-            } else {
-                format!("{}/{name}", p.path)
-            };
-            let Ok(current) = readable(live, &path) else {
-                continue;
-            };
-            item["current"] = current
-                .map_or(Value::Null, |v| json!({"size":v.st_size,"modified":v.st_mtime,"kind":if is_dir(&v) {"folder"} else if is_file(&v) {"file"} else {"other"}}));
-        }
+        };
         entries.insert(sort, item);
-        if entries.len() > PAGE + 1 {
+        if entries.len() > order.page + 1 {
             entries.pop_last();
         }
     }
-    let next = if entries.len() > PAGE {
+    let next = if entries.len() > order.page {
         entries.pop_last();
-        entries
-            .last_key_value()
-            .map(|((file, _, name), _)| format!("{}{name}", if *file { "f" } else { "d" }))
+        entries.last_key_value().map(|(last, _)| order.cursor(last))
     } else {
         None
     };
@@ -1664,6 +1823,80 @@ mod tests {
     }
 
     #[test]
+    fn a_move_changes_nothing_unless_every_file_can_go() {
+        let dir = temp();
+        for folder in ["a", "b", "to"] {
+            std::fs::create_dir(dir.path().join(folder)).unwrap();
+        }
+        for file in ["a/plan", "a/note", "b/plan"] {
+            std::fs::write(dir.path().join(file), "text").unwrap();
+        }
+        let p = Place {
+            share: Visible {
+                name: "docs".into(),
+                display_name: None,
+                path: String::new(),
+                source: "pool/docs".into(),
+                level: ShareLevel::Write,
+                read_only: false,
+                history: None,
+            },
+            root: open_root(dir.path().to_str().unwrap()).unwrap(),
+            path: String::new(),
+            live: None,
+        };
+        let go = |params: Value| mutate("anna", &p, "move", &params, &AtomicBool::new(false));
+        let there = |file: &str| dir.path().join(file).exists();
+        let refused = go(json!({"to": "to", "paths": ["a/plan", "b/plan"]}));
+        assert_eq!(refused.unwrap_err().0, "exists");
+        let refused = go(json!({"to": "to", "paths": ["a/plan", "a/note"], "was": [null, [9, 1]]}));
+        assert_eq!(refused.unwrap_err().0, "file-changed");
+        assert!(there("a/plan") && there("a/note") && there("b/plan"));
+        let date = std::fs::metadata(dir.path().join("a/note")).unwrap();
+        let date = std::os::unix::fs::MetadataExt::mtime(&date);
+        let moved =
+            go(json!({"to": "to", "paths": ["a/plan", "a/note"], "was": [null, [4, date]]}));
+        assert_eq!(moved.unwrap(), json!({"moved": 2}));
+        assert!(there("to/plan") && there("to/note") && !there("a/plan"));
+    }
+
+    #[test]
+    fn every_sort_order_pages_through_all_entries_once() {
+        let dir = temp();
+        let state = StateFiles::new(dir.path().join("storage"), dir.path().join("runtime"));
+        let root = dir.path().join("docs");
+        std::fs::create_dir_all(root.join("folder")).unwrap();
+        for (name, size) in [("b", 1), ("a", 1), ("C", 3), ("d", 2)] {
+            std::fs::write(root.join(name), "x".repeat(size)).unwrap();
+        }
+        state.update_durable(|d| {
+            d.shares.push(serde_json::from_value(json!({"name":"docs","path":root,"source":"pool/docs","readOnly":false,"access":[{"user":"reader","level":"read"}]})).unwrap());
+            Ok(())
+        }).unwrap();
+        let p = place(&state, "reader", &json!({"share":"docs"}), false).unwrap();
+        for (sort, down, expected) in [
+            ("name", false, "folder a b C d"),
+            ("name", true, "folder d C b a"),
+            ("size", false, "folder a b d C"),
+            ("size", true, "folder C d b a"),
+        ] {
+            let order = Order::from(&json!({"sort":sort,"down":down,"limit":2})).unwrap();
+            let (mut names, mut next) = (Vec::new(), None);
+            loop {
+                let page = list(&p, next.as_deref(), order).unwrap();
+                for entry in page["entries"].as_array().unwrap() {
+                    names.push(entry["name"].as_str().unwrap().to_owned());
+                }
+                next = page["next"].as_str().map(str::to_owned);
+                if next.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(names.join(" "), expected, "{sort} {down}");
+        }
+    }
+
+    #[test]
     fn groups_decide_what_the_browser_shows_until_membership_ends() {
         let dir = temp();
         let state = StateFiles::new(dir.path().join("storage"), dir.path().join("runtime"));
@@ -1744,7 +1977,7 @@ mod tests {
         assert!(open(&state, "editor", "upload", &json!({"share":"docs"})).is_err());
         view.live = Some(view.root);
         view.root = open_root(root.join(".zfs/snapshot/before").to_str().unwrap()).unwrap();
-        let listing = list(&view, None).unwrap();
+        let listing = list(&view, None, Order::from(&json!({})).unwrap()).unwrap();
         assert_eq!(listing["entries"][0]["current"]["size"], 7);
         assert_eq!(listing["writable"], false);
         assert!(place(&state, "reader", &json!({"share":"docs"}), false).is_ok());

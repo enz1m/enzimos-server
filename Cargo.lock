@@ -844,6 +844,7 @@ dependencies = [
  "tough",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "url",
  "zbus",
  "zeroize",

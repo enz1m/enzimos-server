@@ -285,6 +285,7 @@ const CODES: &[&str] = &[
     "pool-unsupported",
     "passphrase-refused",
     "exists",
+    "file-changed",
     "smart-unsupported",
     "disk-busy",
     "send-failed",

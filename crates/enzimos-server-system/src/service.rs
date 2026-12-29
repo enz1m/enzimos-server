@@ -243,6 +243,7 @@ impl Service {
 static CLOSING: OnceLock<mpsc::UnboundedSender<String>> = OnceLock::new();
 
 pub(crate) fn closing(path: &str) {
+    crate::files::search::closing(path);
     if let Some(sender) = CLOSING.get() {
         let _ = sender.send(path.to_owned());
     }

@@ -570,7 +570,7 @@ async fn files_go_to_the_root_service_as_the_signed_in_account() {
     let (status, _) = send(
         &state,
         "GET",
-        "/files/photos/list?cursor=fOld%20name&snapshot=first",
+        "/files/photos/list?cursor=fOld%20name&snapshot=first&sort=size&down=true&limit=50",
         None,
         &anna,
     )
@@ -579,7 +579,7 @@ async fn files_go_to_the_root_service_as_the_signed_in_account() {
     assert!(system.calls().contains(&Call::Files {
         account: "anna".into(),
         action: "list".into(),
-        params: json!({"share":"photos","uid":uid,"path":"","snapshot":"first","cursor":"fOld name"}),
+        params: json!({"share":"photos","uid":uid,"path":"","snapshot":"first","cursor":"fOld name","sort":"size","down":true,"limit":50}),
     }));
     let (status, _) = send(
         &state,

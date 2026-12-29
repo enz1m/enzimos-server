@@ -46,6 +46,7 @@ sha2 = "0.10"
 time = { version = "0.3", features = ["parsing"] }
 tokio.workspace = true
 tracing = "0.1"
+unicode-normalization = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zbus = { version = "6.3", default-features = false, features = ["tokio", "service", "proxy"] }
 
