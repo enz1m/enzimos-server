@@ -82,8 +82,8 @@ static TRIED: LazyLock<Mutex<BTreeMap<String, BTreeSet<String>>>> = LazyLock::ne
 static COPIED: LazyLock<Mutex<BTreeMap<String, Instant>>> = LazyLock::new(Mutex::default);
 /// The pools for which that didn't end well, with the reason.
 static UNREPAIRED: Mutex<BTreeMap<String, SecondCopy>> = Mutex::new(BTreeMap::new());
-/// The disk of a pool that is read completely before another one is copied to.
-static READING: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+/// Pools whose disks are read completely before another one is copied to.
+static READING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Looks at a pool's disks again at the next check.
 pub fn recheck(pool: &str) {
@@ -822,23 +822,33 @@ fn open_without(pool: &ManagedPool, late: &str, others: &[String]) -> Result<(),
 /// Reads the other disks of a pool completely. The disk that was away may hold
 /// the only good copy of what can't be read on them.
 fn read_others(pool: &ManagedPool, late: &str) -> Result<(), Refusal> {
+    let mut others = BTreeMap::new();
     for id in pool.disks.iter().filter(|id| *id != late) {
-        let device = contents(pool, id)
+        let device = device_id(pool, id)
             .ok_or_else(|| Refusal("missing-member", format!("{id} is not connected")))?;
-        // Files without checksums can lack what couldn't be written, and the
-        // reading doesn't show that.
-        let stats = run("command-failed", "btrfs", &["device", "stats", &device])?;
-        if stats.lines().any(is_write_error) {
+        others.insert(device, id);
+    }
+    // While the disk that the mount is named after is away, btrfs finds none of
+    // them by its own path.
+    let path = format!("{POOL_ROOT}/{}", pool.name);
+    // Files without checksums can lack what couldn't be written, and the
+    // reading doesn't show that.
+    let args = ["--format", "json", "device", "stats", &path];
+    let stats = run("command-failed", "btrfs", &args)?;
+    for (device, id) in &others {
+        if write_errors(&stats, *device) != Some(0) {
             return Err(Refusal(
                 "damaged-copy",
                 format!("{id} of {} had write errors", pool.name),
             ));
         }
-        let reading = || READING.lock().expect("pools being read");
-        reading().insert(pool.name.clone(), device.clone());
-        let (ended, out) = health::capture("btrfs", &["scrub", "start", "-B", "-R", "-r", &device]);
-        reading().remove(&pool.name);
-        match read_errors(&out) {
+    }
+    let reading = || READING.lock().expect("pools being read");
+    reading().insert(pool.name.clone());
+    let (ended, out) = health::capture("btrfs", &["scrub", "start", "-B", "-d", "-R", "-r", &path]);
+    reading().remove(&pool.name);
+    for (device, id) in others {
+        match read_errors(&out, device) {
             Some(0) if ended => {}
             Some(errors) if errors > 0 => {
                 return Err(Refusal(
@@ -857,7 +867,8 @@ fn read_others(pool: &ManagedPool, late: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn read_errors(out: &str) -> Option<u64> {
+/// What a check found on one device.
+fn read_errors(out: &str, device: u64) -> Option<u64> {
     const ERRORS: [&str; 6] = [
         "read_errors",
         "csum_errors",
@@ -866,6 +877,10 @@ fn read_errors(out: &str) -> Option<u64> {
         "uncorrectable_errors",
         "unverified_errors",
     ];
+    let out = out.split("Scrub device ").skip(1).find(|part| {
+        let title = part.lines().next().unwrap_or_default();
+        title.contains(&format!(" (id {device}) "))
+    })?;
     let errors: Vec<u64> = out
         .lines()
         .filter_map(|line| line.trim().split_once(':'))
@@ -880,18 +895,21 @@ fn read_errors(out: &str) -> Option<u64> {
     (ended || found > 0).then_some(found)
 }
 
-fn is_write_error(line: &str) -> bool {
-    let mut words = line.split_whitespace();
-    words
-        .next()
-        .is_some_and(|what| what.ends_with(".write_io_errs") || what.ends_with(".flush_io_errs"))
-        && words.next() != Some("0")
+fn write_errors(stats: &str, device: u64) -> Option<u64> {
+    let stats: serde_json::Value = serde_json::from_str(stats).ok()?;
+    let number = |v: &serde_json::Value| v.as_u64().or_else(|| v.as_str()?.parse().ok());
+    let of =
+        (stats["device-stats"].as_array()?.iter()).find(|d| number(&d["devid"]) == Some(device))?;
+    Some(number(&of["write_io_errs"])? + number(&of["flush_io_errs"])?)
 }
 
 /// How far [`read_others`] is.
 pub fn reading(pool: &str) -> Option<String> {
-    let device = READING.lock().expect("pools being read").get(pool)?.clone();
-    let status = try_run("btrfs", &["scrub", "status", &device]).unwrap_or_default();
+    if !READING.lock().expect("pools being read").contains(pool) {
+        return None;
+    }
+    let path = format!("{POOL_ROOT}/{pool}");
+    let status = try_run("btrfs", &["scrub", "status", &path]).unwrap_or_default();
     let done = status
         .split_once("%)")
         .and_then(|(before, _)| before.rsplit_once('('))
@@ -2228,7 +2246,7 @@ pub fn second_copy(
     if !connected || !durable.one_copy.contains(pool) {
         return None;
     }
-    if READING.lock().expect("pools being read").contains_key(pool) {
+    if READING.lock().expect("pools being read").contains(pool) {
         return Some(SecondCopy::Checking);
     }
     let ended = UNREPAIRED
@@ -2912,17 +2930,20 @@ mod tests {
 
     #[test]
     fn only_a_complete_reading_without_errors_is_good() {
+        // A disk that is away has a section too, and btrfs ends without an error.
+        let away = "Scrub device <missing disk> (id 1) canceled\nStatus: aborted\n\n";
         let out = |bad: &str| {
             let names = "read_errors csum_errors verify_errors super_errors uncorrectable_errors unverified_errors";
             let lines = names
                 .split(' ')
                 .map(|n| format!("\t{n}: {}\n", u8::from(n == bad)));
-            lines.collect::<String>()
+            format!("{away}Scrub device /dev/sdb (id 2) done\n") + &lines.collect::<String>()
         };
-        assert_eq!(read_errors(&out("")), Some(0));
-        assert_eq!(read_errors(&out("csum_errors")), Some(1));
-        assert_eq!(read_errors(&(out("") + "Status: aborted")), None);
-        assert_eq!(read_errors("ERROR: scrubbing failed"), None);
+        assert_eq!(read_errors(&out(""), 2), Some(0));
+        assert_eq!(read_errors(&out(""), 1), None);
+        assert_eq!(read_errors(&out("csum_errors"), 2), Some(1));
+        assert_eq!(read_errors(&(out("") + "Status: aborted"), 2), None);
+        assert_eq!(read_errors("ERROR: scrubbing failed", 2), None);
     }
 
     #[test]
