@@ -50,6 +50,12 @@ export function filesOnDisks(i: Inventory | null | undefined, area: string): boo
   const gone = (guids: string[] = []) => guids.filter((g) => lost.includes(g) || retired.some((m) => m.records_guid === g)).length;
   if (mirror) return gone(mirror.ssdSide) && gone(mirror.hddSide) ? false : null;
   const level = i.bindings?.find((b) => b.fs_uuid === area);
+  if (level?.striped) {
+    if (unsure) return null;
+    if (i.missingPairs?.[area]?.length) return false;
+    const state = i.areas?.find((a) => a.id === area);
+    return state?.salvage === "known" && state.readable ? true : null;
+  }
   const away = gone(level?.legs);
   if (level && away > { fast: 0, safe: 1, superSafe: 2 }[level.preset]) return false;
   return away && lost.every(Boolean) && !unsure ? true : null;
@@ -184,7 +190,7 @@ export type Folder = {
 import type { SnapshotPolicy } from "../api/generated/SnapshotPolicy";
 import type { HostBudgetSummary, ParitySetStatus, RebuildSample } from "./layout";
 
-type Binding = { fs_uuid: string; legs: string[]; preset: SmartPreset; exclusive_folder?: string | null };
+type Binding = { striped?: { min_reader: number }; fs_uuid: string; legs: string[]; preset: SmartPreset; exclusive_folder?: string | null };
 export type DeviceChange = {
   area: string;
   folder: string | null;
@@ -291,6 +297,7 @@ export type CacheRuntimeStatus = {
 };
 type Inventory = {
   spaceByArea?: Record<string, { freeBytes: number }>;
+  missingPairs?: Record<string, string[]>;
   name: string;
   health: string;
   members: Member[];

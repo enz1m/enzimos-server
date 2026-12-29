@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { affected, closedByRepair, closedFolders, holdMessage, recoveryFolders, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable, networkFoldersOpening, reviewedLossAccess } from "../src/lib/storage/smart.ts";
+import { filesOnDisks, affected, closedByRepair, closedFolders, holdMessage, recoveryFolders, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable, networkFoldersOpening, reviewedLossAccess } from "../src/lib/storage/smart.ts";
 const t = (key) => key;
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
@@ -326,4 +326,18 @@ test("only folders that can save without a disk promise it", () => {
   degraded.writable = true;
   photos.editingHold = null;
   assert.equal(reviewedLossAccess(inventory).allWritable, true);
+});
+
+test("two missing striped members require pair evidence", () => {
+  const inventory = {
+    bindings: [{ fs_uuid: "s", preset: "safe", legs: ["a", "b", "c", "d"], striped: { min_reader: 5 } }],
+    retired: members.slice(0, 2),
+    areas: [{ id: "s", readable: false, salvage: "unknown" }],
+  };
+  assert.equal(filesOnDisks(inventory, "s"), null);
+  inventory.areas = [{ id: "s", readable: true, writable: false, salvage: "known" }];
+  assert.equal(filesOnDisks(inventory, "s"), true);
+  inventory.areas = [{ id: "s", readable: false, salvage: "unknown" }];
+  inventory.missingPairs = { s: ["Disk A, Disk B"] };
+  assert.equal(filesOnDisks(inventory, "s"), false);
 });

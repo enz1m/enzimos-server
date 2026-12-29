@@ -205,7 +205,7 @@
     selected = $state(""),
     lost = $state<string[]>([]);
   let message = $state(""),
-    forecast = $state<{ profileAfterLoss: SmartArea; folders: string[] }[]>([]);
+    forecast = $state<{ profileAfterLoss: SmartArea; folders: string[]; missingPairs?: string[] }[]>([]);
   let capacity = $state<
     { capacity: PresetCapacity; writableEstimateKnown: boolean; estimates?: Record<string, number | null>; witness?: { member: string; extents: number }[] }[]
   >([]);
@@ -2681,6 +2681,16 @@
     {:else if panel === "folder" && folder}
       {@const layout = folderLayout(i, folder.area)}
       {@const folderLayoutLabel = t(layout.label)}
+      {@const striped = i?.bindings?.find((b) => b.fs_uuid === folder.area)?.striped}
+      {@const status = i?.areas.find((a) => a.id === folder.area)}
+      {#if striped}
+        {#each i?.missingPairs?.[folder.area] ?? [] as pair}
+          <p>{t("smart-disk-missing")} · {pair}</p>
+        {/each}
+        {#if status?.readable && !status.writable && folder.publication?.length}
+          <p>{t("ui-smart-pool-read-only")} · {t("smart-hold-copy")}</p>
+        {/if}
+      {/if}
       {#if folder.changingAccess}
         <p role="status">{t("smart-changing-access")}</p>
         {#if enabled && (can || folderWritable(pool,"share",folder.area))}<Row title={t(labels.share)} onclick={() => begin("share")} />{/if}
@@ -2817,11 +2827,15 @@
         <Button disabled={!lost.length} onclick={() => inspect("failure-preview")}>{t("ui-smart-pool-simulate-disk-loss")}</Button>
         {#each forecast as item}<p>
             {t("ui-smart-pool-simulation")} {t(folderLayout(i, item.profileAfterLoss.id).label)} · {item.profileAfterLoss.readable
-              ? t("ui-smart-pool-readable")
-              : t("ui-smart-pool-unavailable")} · {i.folders
+              ? item.missingPairs && !item.profileAfterLoss.writable ? t("ui-smart-pool-read-only") : t("ui-smart-pool-readable")
+              : item.profileAfterLoss.salvage === "unknown" && i.bindings?.some((b) => b.fs_uuid === item.profileAfterLoss.id && b.striped)
+                ? t("ui-smart-pool-unknown") : t("ui-smart-pool-unavailable")} · {i.folders
               .filter((f) => item.folders.includes(f.id))
               .map((f) => f.name)
               .join(", ")}
+            {#each item.missingPairs ?? [] as pair}
+              <br />{t("smart-disk-missing")} · {pair}
+            {/each}
           </p>{/each}
       {/if}
       <Button
