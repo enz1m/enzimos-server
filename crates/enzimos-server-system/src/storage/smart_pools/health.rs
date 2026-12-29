@@ -99,6 +99,9 @@ pub(super) fn evacuation(a: &Area, source: &str, tree: &str) -> Result<()> {
     } else {
         1 << 30
     };
+    if a.striped() && n == 3 {
+        return striped::evacuate(a, old, tree, reserve);
+    }
     for d in a.devices.values().filter(|d| d.devid != old) {
         free.insert(d.devid, d.bytes.saturating_sub(reserve + (1 << 20)));
     }

@@ -114,6 +114,73 @@ pub(in super::super) fn missing_pairs(
         .collect())
 }
 
+pub(super) fn evacuate(a: &Area, old: u64, tree: &str, reserve: u64) -> Result<()> {
+    use std::collections::BinaryHeap;
+
+    let mut used: BTreeMap<_, _> = a
+        .devices
+        .values()
+        .map(|d| (d.devid, vec![(0, 1 << 20), (d.bytes, d.bytes)]))
+        .collect();
+    require(
+        used.len() == 4 && used.contains_key(&old),
+        "invalid members",
+    )?;
+    let mut incoming = vec![(reserve, 3)];
+    for c in complete_chunks(tree, true)? {
+        let data = c.kind == "DATA";
+        require(
+            c.profile == if data { "raid10" } else { "raid1c3" },
+            "unexpected profile",
+        )?;
+        let bytes = c.physical_length();
+        if c.stripes.iter().any(|&(id, _)| id == old) {
+            // With three disks each old data pair needs a separate narrow mirror.
+            let copies = if data { 2 } else { 3 };
+            incoming.extend(std::iter::repeat_n(
+                (bytes, copies),
+                c.stripes.len() / copies,
+            ));
+        }
+        for (id, start) in c.stripes {
+            let end = start
+                .checked_add(bytes)
+                .ok_or_else(|| invalid("stripe overflow"))?;
+            used.get_mut(&id)
+                .ok_or_else(|| invalid("unknown stripe"))?
+                .push((start, end));
+        }
+    }
+    let mut free = Vec::new();
+    for (id, mut spans) in used {
+        spans.sort_unstable();
+        let mut runs = BinaryHeap::new();
+        for pair in spans.windows(2) {
+            runs.push(
+                pair[1]
+                    .0
+                    .checked_sub(pair[0].1)
+                    .ok_or_else(|| invalid("overlapping stripes"))?,
+            );
+        }
+        if id != old {
+            free.push(runs);
+        }
+    }
+    incoming.sort_unstable();
+    for (bytes, copies) in incoming.into_iter().rev() {
+        free.sort_unstable_by_key(|runs| std::cmp::Reverse(runs.peek().copied()));
+        for runs in &mut free[..copies] {
+            let left = runs
+                .pop()
+                .and_then(|n| n.checked_sub(bytes))
+                .ok_or_else(|| invalid("insufficient evacuation capacity including metadata"))?;
+            runs.push(left);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,6 +484,33 @@ mod tests {
             records::encode(&records::decode::<Area>(&old).unwrap()).unwrap(),
             old
         );
+    }
+
+    #[test]
+    fn removal_fits_narrow_pairs_but_cannot_join_separate_runs() {
+        let mut a = marked();
+        for d in a.devices.values_mut() {
+            d.bytes = 100 << 30;
+        }
+        let tree = fixture([1, 2, 3, 4]);
+        let (data, rest) = tree
+            .split_once("key (FIRST_CHUNK_TREE CHUNK_ITEM 2097152)")
+            .unwrap();
+        let map = |spacing: u64| {
+            let mut map = format!("key (FIRST_CHUNK_TREE CHUNK_ITEM 2097152){rest}");
+            for i in 0..40u64 {
+                map += &data
+                    .replace("1048576)", &format!("{})", (4 + 2 * i) << 30))
+                    .replace("length 1048576", "length 2147483648")
+                    .replace(
+                        "offset 1048576",
+                        &format!("offset {}", (1 << 30) + i * spacing),
+                    );
+            }
+            map
+        };
+        assert!(evacuation(&a, "member4", &map(1 << 30)).is_ok());
+        assert!(evacuation(&a, "member4", &map(5 << 29)).is_err());
     }
 
     #[test]
