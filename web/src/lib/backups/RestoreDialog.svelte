@@ -428,6 +428,7 @@
   let showForeignKey = $state(false);
   let vmPlan = $state<{ operation: string; params: Record<string, unknown> } | null>(null);
   let vmReviewOpen = $state(false);
+  let archiveErrors = $state<Record<string, string>>({});
   let foreignReqId = 0;
 
   const visibleAppPoints = $derived(foreignPoints !== null ? foreignPoints : appPoints);
@@ -452,6 +453,7 @@
     const trimmed = key.trim();
     if (!more) {
       archiveNext = {};
+      archiveErrors = {};
       foreignPoints = null;
       foreignUnreadable = foreignNewer = 0;
       foreignEmpty = false;
@@ -475,8 +477,11 @@
       }));
       if (req !== foreignReqId) return;
       const loaded = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
-      const failed = results.find((result) => result.status === "rejected");
-      if (failed) error = describe(failed.reason);
+      results.forEach((result, index) => {
+        const target = targets[index];
+        if (result.status === "rejected") archiveErrors[target] = describe(result.reason);
+        else delete archiveErrors[target];
+      });
       const next = { ...archiveNext };
       for (const { target, res } of loaded) {
         if (res.next) next[target] = res.next;
@@ -488,7 +493,7 @@
       if (!more) {
         foreignUnreadable = loaded.reduce((sum, { res }) => sum + res.unreadable, 0);
         foreignNewer = loaded.reduce((sum, { res }) => sum + res.newer, 0);
-        foreignEmpty = !failed && !points.length && !foreignUnreadable && !foreignNewer;
+        foreignEmpty = !Object.keys(archiveErrors).length && !points.length && !foreignUnreadable && !foreignNewer;
         if (!foreignPoints.some((p) => p.id === appPointId)) appPointId = foreignPoints[0]?.id ?? "";
       }
     } catch (e) {
@@ -988,9 +993,15 @@
       {#if foreignLoading}
         <p class="empty">{t("loading")}</p>
       {:else if !visibleAppPoints.length}
-        <p class="empty">
-          {t(!foreignKey.trim() ? "backups-restore-no-apps" : foreignEmpty ? "backups-restore-empty" : "backups-restore-wrong-key")}
-        </p>
+        {#if Object.keys(archiveErrors).length}
+          {#each Object.entries(archiveErrors) as [target, reason]}
+            <p class="alert" role="alert">{homeLabel(homes, target)} · {reason}</p>
+          {/each}
+        {:else}
+          <p class="empty">
+            {t(!foreignKey.trim() ? "backups-restore-no-apps" : foreignEmpty ? "backups-restore-empty" : "backups-restore-wrong-key")}
+          </p>
+        {/if}
       {:else}
         <div class="picker-row">
           <SelectField
@@ -1034,6 +1045,9 @@
               bind:value={foreignTarget}
               options={targetOptions(appInventory, (target) => homeLabel(homes, target))}
             />
+          {/if}
+          {#if visibleAppPoints.length && archiveErrors[foreignTarget]}
+            <p class="alert" role="alert">{homeLabel(homes, foreignTarget)} · {archiveErrors[foreignTarget]}</p>
           {/if}
           <TextField
             label={t("backups-restore-foreign-key")}
