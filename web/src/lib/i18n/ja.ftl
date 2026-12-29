@@ -92,6 +92,7 @@ error-forbidden = そのコードはサーバーの画面上のコードでは�
 error-already-set-up = このサーバーにはすでに管理者がいます。代わりにサインインしてください。
 error-restore-storage-exists = このサーバーにはまだプールまたは共有があるため、何も復元されませんでした。戻って「代わりに新しく始める」を選び、新しい管理者を設定してください。プール上のファイルは残ります。
 error-unreachable = サーバーが応答していません。
+error-pool-not-answering = このフォルダーのディスクが現在応答していません。応答が戻ると自動的に再び開きます。
 error-change-unknown = サーバーが応答していません。変更はまだ実行中の可能性があります。結果を確認してからやり直してください。
 error-generic = 問題が発生しました ({ $code })。
 
@@ -1699,6 +1700,8 @@ files-scope = 検索する場所
 files-scope-all = すべての共有
 files-can-edit = 編集できます
 files-view-only = 表示のみ
+files-not-answering = ディスクが応答していません
+files-share-gone = このフォルダーは開けなくなりました。一時停止中か、アクセス権が変更された可能性があります。
 files-changed = 変更日時
 files-folders = フォルダー
 files-open = 開く

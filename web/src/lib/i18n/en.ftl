@@ -93,6 +93,7 @@ error-already-set-up = This server already has an administrator. Sign in instead
 error-restore-storage-exists = Nothing was restored, because this server still has pools or shares. Go back, choose “Start fresh instead” and set up a new administrator. The files on your pools stay.
 error-starting = Your pools are still being opened. Try again in a moment.
 error-unreachable = The server is not answering.
+error-pool-not-answering = The disks of this folder aren't answering right now. It opens again by itself once they do.
 error-change-unknown = The server is not answering. The change may still be running. Check the result before you try again.
 error-generic = Something went wrong ({ $code }).
 
@@ -1880,6 +1881,8 @@ files-scope = Where to search
 files-scope-all = All shares
 files-can-edit = You can edit
 files-view-only = View only
+files-not-answering = Its disks aren't answering
+files-share-gone = This folder can't be opened any more. It may be paused, or your access has changed.
 files-changed = Changed
 files-folders = Folders
 files-open = Open

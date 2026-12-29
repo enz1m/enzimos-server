@@ -267,13 +267,14 @@
 
   let sharesError = $state("");
   let sharesRetry: ReturnType<typeof setTimeout> | undefined;
+  const first = (all: FileShare[]) => (initialShare ? all.find((s) => s.name === initialShare) : (all.find((s) => !s.unavailable) ?? all[0]));
   async function loadShares() {
     clearTimeout(sharesRetry);
     try {
       const all = await api.shares();
       sharesError = "";
       if (gone) return;
-      const start = initialShare ? all.find((s) => s.name === initialShare) : all[0];
+      const start = first(all);
       shares = start ? all : [];
       if (!start) return;
       inside = all.length === 1 || !!initialShare;
@@ -324,6 +325,7 @@
       if (request !== generation) return;
       error = describe(e);
       loaded = null;
+      if (e instanceof ApiFailure && e.code === "pool-not-answering") void refreshShares();
     }
   }
   /** Files here changed, so the folder is listed again now or when the search is closed. */
@@ -627,8 +629,37 @@
   }
   async function refreshShares() {
     const now = await api.shares().catch(() => null);
-    if (now && shares) shares = shares.map((s) => now.find((f) => f.name === s.name) ?? s);
+    if (gone || !now || !shares) return;
+    const lost = !!current && !now.some((s) => s.name === share);
+    if (lost) showToast("error", shareNamed(share), t("files-share-gone"));
+    const next = lost ? first(now) : current;
+    shares = next ? now : [];
+    if (!lost) return;
+    generation++;
+    inside = binOpen = false;
+    snapshot = null;
+    path = error = "";
+    share = next?.name ?? "";
+    clearSelection();
+    if (scope === "here") query = "";
+    if (next && !finding) await load();
   }
+  const silent = $derived(!!shares?.some((s) => s.unavailable));
+  $effect(() => {
+    if (!silent) return;
+    const timer = setInterval(refreshShares, 3000);
+    return () => clearInterval(timer);
+  });
+  /** The open share while its disks are silent. It is listed again once they answer. */
+  let awaited = "";
+  $effect(() => {
+    if (current?.unavailable) awaited = share;
+    else if (awaited) {
+      const back = awaited === share;
+      awaited = "";
+      if (back && untrack(() => error && !finding)) untrack(() => void load());
+    }
+  });
   async function folderRestored() {
     await refreshShares();
     snapshot = null;
@@ -881,7 +912,7 @@
             {@const here = s.name === share && !(finding && scope === "all")}
             <button type="button" class="place" class:on={here && !binOpen} aria-current={here ? "true" : undefined} onclick={() => open(s.name, "")}>
               <Icon name="folder" size={17} />
-              <span><strong>{shareLabel(s)}</strong><small>{t(editable(s) ? "files-can-edit" : "files-view-only")}</small></span>
+              <span><strong>{shareLabel(s)}</strong><small>{t(s.unavailable ? "files-not-answering" : editable(s) ? "files-can-edit" : "files-view-only")}</small></span>
             </button>
             {#if s.name === share}
               {#each sharePlaces() as place (place.id)}

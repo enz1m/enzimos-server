@@ -119,11 +119,11 @@ impl Binding {
         self.validate(id)?;
         let f = &self.folder;
         let path = target(&self.pool, &f.name);
-        // The file browser needs this for every request, so it starts no programs.
+        // The file browser needs this for every request, and others wait for the runtime lock
+        // meanwhile. So this starts no programs and never waits for a disk.
         let now = btrfs_mounts::shown(&path, &f.area, f.subvolume_id).map_err(unavailable)?;
         require(
-            now == Some((self.mount_id, self.editors.is_empty()))
-                && super::keep::subvolume(&path)? == (f.subvolume_id, f.subvolume_uuid.clone()),
+            now == Some((self.mount_id, self.editors.is_empty())),
             "mount or subvolume changed",
         )
     }
@@ -167,6 +167,11 @@ impl Binding {
             target(&self.pool, &self.folder.name)
         )
     }
+}
+
+/// Whether the disks have this folder at the path. Waits for them.
+pub(crate) fn holds(path: &str, f: &Folder) -> bool {
+    super::keep::subvolume(path).is_ok_and(|now| now == (f.subvolume_id, f.subvolume_uuid.clone()))
 }
 
 fn read(id: &str) -> Result<Binding> {
@@ -385,12 +390,15 @@ pub(crate) fn browser_shares(uid: &str, account: &str) -> Result<Vec<crate::file
     if !valid_id(uid) || !Path::new(ROOT).is_dir() {
         return Ok(Vec::new());
     }
-    let _lock = runtime()?;
     let mut shares = Vec::new();
+    // Not under the runtime lock, whose holder can wait for a disk. Each marker is a new file.
+    let ready = |id: &str| std::fs::metadata(format!("{ROOT}/{id}.ready")).map(|m| m.ino());
     for id in active()? {
-        let binding = read(&id)?;
+        let Ok(marker) = ready(&id) else { continue };
+        let Ok(binding) = read(&id) else { continue };
         if binding.users.get(uid).map(String::as_str) != Some(account)
             || binding.verify(&id).is_err()
+            || !ready(&id).is_ok_and(|now| now == marker)
         {
             continue;
         }
@@ -1525,6 +1533,7 @@ impl Store {
             editors,
         };
         b.verify(id)?;
+        require(holds(&path, f), "subvolume replaced")?;
         let mount = command("systemd-escape", &["--path", "--suffix=mount", &path])?;
         let mount = mount.trim();
         require(

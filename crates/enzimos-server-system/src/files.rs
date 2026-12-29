@@ -30,6 +30,7 @@ pub struct Visible {
     pub(crate) history: Option<(String, Folder)>,
 }
 
+mod answering;
 pub(crate) mod deleted;
 pub(crate) use deleted::{BIN as DELETED_BIN, sweep as expire_deleted};
 pub(crate) mod search;
@@ -295,6 +296,7 @@ struct Place {
     root: OwnedFd,
     path: String,
     live: Option<OwnedFd>,
+    asked: std::sync::Arc<answering::Asked>,
 }
 
 fn snapshot_root(state: &StateFiles, share: &Visible, snapshot: &str) -> Result<String, Refusal> {
@@ -345,6 +347,7 @@ fn enter(
     params: &Value,
     write: bool,
 ) -> Result<Place, Refusal> {
+    answering::require(&share)?;
     let snapshot = params["snapshot"].as_str().filter(|s| !s.is_empty());
     if write && (share.level != ShareLevel::Write || snapshot.is_some()) {
         return Err(refuse(
@@ -373,6 +376,7 @@ fn enter(
         root,
         path,
         live,
+        asked: Default::default(),
     })
 }
 
@@ -506,6 +510,35 @@ fn below(folder: &str, name: &str) -> String {
     }
 }
 
+fn contents(account: &str, p: &Place, params: &Value) -> Result<Value, Refusal> {
+    let order = Order::from(params)?;
+    let mut answer = as_caller(account, p, || list(p, params["cursor"].as_str(), order))?;
+    if p.live.is_none() && p.share.level == ShareLevel::Write && has_recycle_bin(p) {
+        if p.path.is_empty()
+            && let Some(entries) = answer["entries"].as_array_mut()
+        {
+            entries.retain(|e| e["name"] != RECYCLE);
+        }
+        let network = format!("{RECYCLE}/{account}");
+        if as_caller(account, p, || {
+            let dir =
+                restores::open_beneath(&p.root, &network, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
+            Ok(rustix::fs::Dir::read_from(&dir)
+                .map_err(|e| io(e.into()))?
+                .flatten()
+                .any(|e| !matches!(e.file_name().to_bytes(), b"." | b"..")))
+        })
+        .unwrap_or(false)
+        {
+            answer["networkDeleted"] = json!(network);
+        }
+    }
+    if params["borrow"] == true {
+        answer["mounts"] = json!(p.share.mounts());
+    }
+    Ok(answer)
+}
+
 /// `files-shares`, `files-list`, `files-search`, `files-mkdir`, `files-start-folder`, `files-rename`,
 /// `files-move`, `files-delete`, `files-restore`, `files-snapshots`,
 /// `files-commit` and `files-discard`.
@@ -517,12 +550,12 @@ pub fn handle(
 ) -> Result<Value, Refusal> {
     match action {
         "shares" => {
-            let entries = visible(state, account, params)
+            let entries = answering::glance(visible(state, account, params))
                 .into_iter()
-                .map(|s| {
+                .map(|(s, silent)| {
                     let snapshots = s.history.is_some() || snapshot_root(state, &s, "x").is_ok();
                     json!({
-                        "interrupted":restores::merge::interrupted(state,&s,params),
+                        "interrupted":restores::merge::interrupted(state,&s,params), "unavailable": silent,
                         "name": s.name, "displayName": s.display_name, "pool": s.pool(), "level": s.level,
                         "readOnly": s.read_only, "snapshots": snapshots, "restore":restorable(&s,params["uid"].as_str().unwrap_or_default(),account)
                     })
@@ -531,37 +564,13 @@ pub fn handle(
             Ok(json!(entries))
         }
         "list" => {
-            let p = place(state, account, params, false)?;
-            let order = Order::from(params)?;
-            let mut answer = as_caller(account, &p, || list(&p, params["cursor"].as_str(), order))?;
-            if p.live.is_none() && p.share.level == ShareLevel::Write && has_recycle_bin(&p) {
-                if p.path.is_empty()
-                    && let Some(entries) = answer["entries"].as_array_mut()
-                {
-                    entries.retain(|e| e["name"] != RECYCLE);
-                }
-                let network = format!("{RECYCLE}/{account}");
-                if as_caller(account, &p, || {
-                    let dir = restores::open_beneath(
-                        &p.root,
-                        &network,
-                        libc::O_DIRECTORY | libc::O_RDONLY,
-                        0,
-                    )?;
-                    Ok(rustix::fs::Dir::read_from(&dir)
-                        .map_err(|e| io(e.into()))?
-                        .flatten()
-                        .any(|e| !matches!(e.file_name().to_bytes(), b"." | b"..")))
-                })
-                .unwrap_or(false)
-                {
-                    answer["networkDeleted"] = json!(network);
-                }
-            }
-            if params["borrow"] == true {
-                answer["mounts"] = json!(p.share.mounts());
-            }
-            Ok(answer)
+            let share = allowed(state, account, params)?;
+            let (state, account, params) = (state.clone(), account.to_owned(), params.clone());
+            answering::wait(&share.clone(), move |asked| {
+                let mut p = enter(&state, share, &params, false)?;
+                p.asked = asked;
+                contents(&account, &p, &params)
+            })
         }
         "search" => search::handle(state, account, params),
         "search-stop" => {
@@ -1242,6 +1251,7 @@ fn list(p: &Place, cursor: Option<&str>, order: Order) -> Result<Value, Refusal>
     };
     let mut found = Vec::new();
     for entry in read {
+        p.asked.step();
         let entry = entry.map_err(failed)?;
         let name = entry.file_name();
         let Ok(name) = name.to_str() else { continue };
@@ -1258,6 +1268,7 @@ fn list(p: &Place, cursor: Option<&str>, order: Order) -> Result<Value, Refusal>
         // Entries made together are next to each other on the disk.
         found.sort_unstable_by_key(|(_, ino, _)| *ino);
         found = together(&found, 16, |(key, ino, _)| {
+            p.asked.step();
             let Some(st) = look(&key.name)? else {
                 return Ok(None);
             };
@@ -1278,6 +1289,7 @@ fn list(p: &Place, cursor: Option<&str>, order: Order) -> Result<Value, Refusal>
     let mut entries = Vec::new();
     for part in found.chunks(order.page + 1) {
         let mut shown = together(part, 1, |(key, _, st)| {
+            p.asked.step();
             // A row has the size and date it was sorted by.
             let st = match st {
                 None => look(&key.name)?,
@@ -1984,6 +1996,7 @@ mod tests {
             root: open_root(dir.path().to_str().unwrap()).unwrap(),
             path: String::new(),
             live: None,
+            asked: Default::default(),
         };
         let go = |params: Value| mutate("anna", &p, "move", &params, &AtomicBool::new(false));
         let there = |file: &str| dir.path().join(file).exists();
@@ -2101,6 +2114,7 @@ mod tests {
             root: open_root(dir.path().to_str().unwrap()).unwrap(),
             path: String::new(),
             live: None,
+            asked: Default::default(),
         };
         let (mut names, mut pages, mut next) = (Vec::new(), 0, None);
         loop {

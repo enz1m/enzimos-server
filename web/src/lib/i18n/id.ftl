@@ -92,6 +92,7 @@ error-forbidden = Kode itu bukan yang ada di layar server.
 error-already-set-up = Server ini sudah memiliki administrator. Masuk saja.
 error-restore-storage-exists = Tidak ada yang dipulihkan karena server ini masih memiliki pool atau folder berbagi. Kembali, pilih “Mulailah dari awal”, lalu buat administrator baru. File di pool Anda tetap ada.
 error-unreachable = Server tidak menjawab.
+error-pool-not-answering = Disk untuk folder ini sedang tidak merespons. Folder akan terbuka lagi dengan sendirinya setelah disk merespons.
 error-change-unknown = Server tidak menjawab. Perubahan mungkin masih berjalan. Periksa hasilnya sebelum mencoba lagi.
 error-generic = Ada yang tidak beres ({ $code }).
 
@@ -1699,6 +1700,8 @@ files-scope = Tempat mencari
 files-scope-all = Semua folder bersama
 files-can-edit = Anda dapat mengedit
 files-view-only = Hanya lihat
+files-not-answering = Disk tidak merespons
+files-share-gone = Folder ini tidak dapat dibuka lagi. Mungkin sedang dijeda, atau akses Anda telah berubah.
 files-changed = Diubah
 files-folders = Folder
 files-open = Buka
