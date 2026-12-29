@@ -4,10 +4,10 @@ use super::{Result, Store, require};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Host-wide dm-integrity mapping ceiling at J=8 MiB.
+/// Base dm-integrity mapping allowance at J=8 MiB.
 pub const MAX_INTEGRITY_MAPPINGS_8M: usize = 20;
 
-/// Host-wide dm-integrity mapping ceiling at J=4 MiB.
+/// Base dm-integrity mapping allowance at J=4 MiB.
 pub const MAX_INTEGRITY_MAPPINGS_4M: usize = 24;
 
 /// Recovery/overlay mappings reserved inside the ceiling before selling steady parity slices.
@@ -522,11 +522,14 @@ impl AdmissionLedger {
     }
 
     pub fn max_total_mappings(&self) -> usize {
-        if self.default_journal_mib <= 4 {
-            MAX_INTEGRITY_MAPPINGS_4M
+        let (base, per) = if self.default_journal_mib <= 4 {
+            (MAX_INTEGRITY_MAPPINGS_4M, RAM_PER_4M_MAPPING_MIB)
         } else {
-            MAX_INTEGRITY_MAPPINGS_8M
-        }
+            (MAX_INTEGRITY_MAPPINGS_8M, RAM_PER_8M_MAPPING_MIB)
+        };
+        // The full admission check also charges stripe caches and other storage.
+        let extra = ram_limits(host_memory_mib()).0 - HOST_RAM_BUDGET_MIB;
+        base + (extra * 100 / (per * 115)) as usize
     }
 
     pub fn steady_mappings(&self) -> usize {
@@ -2298,6 +2301,20 @@ mod tests {
                 .admit_slices("p1:h3:steady".into(), entry("h3", 3))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_wide_parity_folder_can_add_a_tier_and_still_fit_recovery() {
+        let mut ledger = ledger8();
+        let tier = |count| slice("pool", "home", MappingRole::Open, count);
+        TEST_MEMORY_MIB.set(8192);
+        ledger.admit_slices("base".into(), tier(12)).unwrap();
+        ledger.admit_slices("extra".into(), tier(6)).unwrap();
+        let budget = ledger.budget();
+        assert_eq!(budget.reserved_for_recovery, 18);
+        assert!(budget.estimated_ram_mib <= budget.ram_budget_mib);
+        assert!(ledger.admit_slices("overflow".into(), tier(6)).is_err());
+        assert_eq!(ledger.steady_mappings(), 18);
     }
 
     #[test]
