@@ -2204,7 +2204,17 @@ pub fn probe_fast_mirror_status(
         .unwrap_or_default();
     let loses_newer = (undecided.iter())
         .any(|found| matches!(&keep_sides[..], [keep] if found.loses(keep) == Newer::Yes));
-    let (warning, next_action) = if let Some(found) = &undecided {
+    let (warning, next_action) = if !mounted_any
+        && super::checksums::failed_stripe(pool, &fm.home_id)
+    {
+        (
+            Some(format!(
+                "The SSD side cannot be read. Turn off the server, remove these SSDs ({}) and start it again to open this folder from the hard disk. The last few seconds of changes may be on the SSDs only.",
+                disks_of("ssd")
+            )),
+            Some("inspect".into()),
+        )
+    } else if let Some(found) = &undecided {
         let action = if older_copy.is_some() {
             "open-older"
         } else if keep_sides.is_empty() {
@@ -2575,11 +2585,30 @@ fn sides_to_read(
         if let Some(backing) = connected_backing(pool, fm, side, members)? {
             close_leftovers(&name, &backing)?;
             let marked = super::checksums::cut_off(&backing)?;
+            if marked && super::checksums::postponed(pool).contains(&fm.home_id) {
+                require(
+                    !super::checksums::header_error(&backing, false)?,
+                    SIDES_DISAGREE,
+                )?;
+            }
             found.push((side, backing, name, marked));
         }
     }
+    // The md examination can fail after the integrity mapping opened.
+    // Close it either way so the next header probe has exclusive access.
+    let replay = |dev: &str, name: &str| {
+        let read = examine_side_replayed(dev, name, &fm.md_uuid);
+        super::guard::verified_dm_close(name, None, Some(dev))?;
+        read.map(drop)
+    };
     let marked = found.iter().any(|(.., marked)| *marked);
     if !marked && !(found.len() == 2 && notes(pool, &fm.home_id, journal)?.compare_again()) {
+        // Assembly may have failed to read an md header even with clean bitmaps.
+        if found.len() == 2 && super::checksums::postponed(pool).contains(&fm.home_id) {
+            for (_, dev, name, _) in found {
+                replay(&dev, &name)?;
+            }
+        }
         return Ok(None);
     }
     let mut together = false;
@@ -2587,8 +2616,7 @@ fn sides_to_read(
         // A newer superblock can still be in the integrity journal.
         for (_, backing, name, marked) in &found {
             if !marked {
-                examine_side_opened(backing, name, &fm.md_uuid, None)?;
-                super::linux::command("integritysetup", &["close", name])?;
+                replay(backing, name)?;
             }
         }
         let ssd = examine_side_readonly(&ssd.1, &format!("{}-ro", ssd.2))?;
@@ -2610,6 +2638,11 @@ fn sides_to_read(
     Ok((!sides.is_empty()).then_some(ToRead { sides, together }))
 }
 
+enum Compared {
+    Ready(Option<&'static str>),
+    FailedWrite(&'static str),
+}
+
 impl ToRead {
     /// Returns the side that the mirror goes on with if the other one can't be
     /// used, as if the disk of that one were missing.
@@ -2617,7 +2650,7 @@ impl ToRead {
         &self,
         notes: &mut Notes,
         save: &mut dyn FnMut(&Notes) -> Result<()>,
-    ) -> Result<Option<&'static str>> {
+    ) -> Result<Compared> {
         if !self.together {
             let mut read = false;
             for side in &self.sides {
@@ -2628,21 +2661,20 @@ impl ToRead {
                 }
             }
             require(read, "neither side of the Fast mirror can be used")?;
-            return Ok(None);
+            return Ok(Compared::Ready(None));
         }
-        let mut failed = None;
-        // The disk may have been busy with something else.
-        for _ in 0..2 {
-            failed = Self::read_some(&self.sides, notes, save, true)?;
-            if failed.is_none() {
-                return Ok(None);
-            }
-        }
-        let Some(failed) = failed else {
-            return Ok(None);
+        let Some(first) = Self::read_some(&self.sides, notes, save, true)? else {
+            return Ok(Compared::Ready(None));
         };
+        let Some(failed) = Self::read_some(&self.sides, notes, save, true)? else {
+            return Ok(Compared::Ready(None));
+        };
+        require(
+            first == failed,
+            "different failures while comparing the mirror",
+        )?;
         let slow = notes.slow.clone();
-        let other = &self.sides[1 - failed];
+        let other = &self.sides[1 - failed.index];
         require(
             Self::read_some(std::slice::from_ref(other), notes, save, false)?.is_none(),
             "neither side of the Fast mirror can be used",
@@ -2651,7 +2683,12 @@ impl ToRead {
             notes.slow = slow;
             save(notes)?;
         }
-        Ok(Some(other.0))
+        // The peer is settled, but a disk refusing writes can still have
+        // the latest saves. Leave that decision to the owner.
+        if failed.write_error {
+            return Ok(Compared::FailedWrite(self.sides[failed.index].0));
+        }
+        Ok(Compared::Ready(Some(other.0)))
     }
 
     /// Returns which of them can't be used.
@@ -2660,7 +2697,7 @@ impl ToRead {
         notes: &mut Notes,
         save: &mut dyn FnMut(&Notes) -> Result<()>,
         limited: bool,
-    ) -> Result<Option<usize>> {
+    ) -> Result<Option<super::checksums::FailedSide>> {
         let volumes: Vec<(&str, &str)> = sides.iter().map(|(s, v, _)| (*s, &**v)).collect();
         let failed = super::checksums::read_marked(&volumes, notes, save, limited)?;
         if failed.is_some() {
@@ -2848,6 +2885,38 @@ impl Unread {
             let s = super::Store::open_wait(mount.clone(), super::pool_check::STORE_WAIT)?;
             save_notes(&self.key.0, &self.key.1, &s.journal, notes)
         })?;
+        let side = match side {
+            Compared::Ready(side) => side,
+            Compared::FailedWrite(side) => {
+                let s = super::Store::open_wait(mount.clone(), super::pool_check::STORE_WAIT)?;
+                let (pool, home) = &self.key;
+                let layout = s.verified_layout(pool)?;
+                let fm = layout
+                    .fast_mirrors
+                    .iter()
+                    .find(|f| f.home_id == *home)
+                    .ok_or_else(|| invalid(SIDES_DISAGREE))?;
+                require(
+                    self.disks == connected(fm, &layout.members)
+                        && fm.first_pass.is_none()
+                        && fm.saves_on.is_none()
+                        && newest_side(pool, fm, &s.journal)?.is_none()
+                        && !Path::new(&fast_mirror_md_path(pool, home))
+                            .try_exists()
+                            .map_err(unavailable)?
+                        && fm.side(side).len() == 1,
+                    SIDES_DISAGREE,
+                )?;
+                return leave_failed(
+                    &s,
+                    pool,
+                    &layout,
+                    fm.side(side)
+                        .first()
+                        .ok_or_else(|| invalid(SIDES_DISAGREE))?,
+                );
+            }
+        };
         let disks = self.disks;
         survivors().insert(self.key, Survivor { side, disks });
         Ok(())
@@ -2914,6 +2983,7 @@ fn read_sides_later(
     let again = move || {
         const TICK: u64 = 5;
         let (mut gap, mut waited) = (15, 0);
+        let mut errors = None;
         loop {
             std::thread::sleep(std::time::Duration::from_secs(TICK));
             waited += TICK;
@@ -2926,6 +2996,7 @@ fn read_sides_later(
                 continue;
             }
             if super::checksums::disks_changed(&pool, &home) {
+                errors = None;
                 gap = 15;
             } else if waited < gap {
                 continue;
@@ -2933,7 +3004,7 @@ fn read_sides_later(
                 gap = (gap * 2).min(600);
             }
             waited = 0;
-            match read_sides_again(&mount, &pool, &home) {
+            match read_sides_again(&mount, &pool, &home, &mut errors) {
                 Ok(()) => break,
                 Err(e) => tracing::warn!(pool, home, %e, "the Fast mirror is read again later"),
             }
@@ -2945,7 +3016,111 @@ fn read_sides_later(
         .map_err(unavailable)
 }
 
-fn read_sides_again(mount: &super::IntentMount, pool: &str, home: &str) -> Result<()> {
+/// A busy volume, an unrecognized header or a failed command proves nothing.
+pub(super) fn header_error(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    side: &str,
+    members: &[super::Member],
+) -> Result<bool> {
+    let dev = connected_backing(pool, fm, side, members)?.ok_or_else(|| invalid(SIDES_DISAGREE))?;
+    if super::checksums::header_error(&dev, false)? {
+        return Ok(true);
+    }
+    let name = fast_mirror_integrity_name(pool, &fm.home_id, side);
+    let info = examine_side_readonly(&dev, &format!("{name}-ro"))?;
+    require(
+        info.array_uuid == fm.md_uuid && info.whole(),
+        SIDES_DISAGREE,
+    )?;
+    Ok(false)
+}
+
+/// Only a member read can identify a failed disk in a stripe. Both sides
+/// must be idle and the other side must have a complete copy.
+fn unreadable_disk(pool: &str, fm: &FastMirrorRecord, members: &[super::Member]) -> Result<String> {
+    require(
+        fm.first_pass.is_none()
+            && fm.saves_on.is_none()
+            && !Path::new(&fast_mirror_md_path(pool, &fm.home_id))
+                .try_exists()
+                .map_err(unavailable)?,
+        SIDES_DISAGREE,
+    )?;
+    let mut failed = None;
+    for side in ["hdd", "ssd"] {
+        // The stripe under a healthy side can already be assembled.
+        let name = fast_mirror_integrity_name(pool, &fm.home_id, side);
+        for suffix in ["", "-ro"] {
+            require(
+                !Path::new(&format!("/dev/mapper/{name}{suffix}"))
+                    .try_exists()
+                    .map_err(unavailable)?,
+                SIDES_DISAGREE,
+            )?;
+        }
+        let disks = fm.side(side);
+        if disks.len() > 1 {
+            let mut bad = None;
+            let lv = fast_mirror_lv_name(&fm.home_id);
+            for m in members.iter().filter(|m| disks.contains(&m.records_guid)) {
+                let dev = format!("/dev/{}/{lv}", super::provision::vg(pool, m));
+                if super::checksums::header_error(&dev, true)? {
+                    require(bad.is_none(), SIDES_DISAGREE)?;
+                    bad = Some(m.records_guid.clone());
+                }
+            }
+            if bad.is_some() {
+                require(failed.is_none(), SIDES_DISAGREE)?;
+                failed = bad;
+                continue;
+            }
+        }
+        let result = header_error(pool, fm, side, members);
+        if side == "ssd" && disks.len() > 1 {
+            super::checksums::stripe_failure(
+                pool,
+                &fm.home_id,
+                failed.is_none() && matches!(result, Ok(true)),
+            );
+        }
+        if result? {
+            require(failed.is_none() && disks.len() == 1, SIDES_DISAGREE)?;
+            failed = disks.first().cloned();
+        }
+    }
+    failed.ok_or_else(|| invalid(SIDES_DISAGREE))
+}
+
+fn leave_failed(s: &super::Store, pool: &str, layout: &super::Layout, disk: &str) -> Result<()> {
+    let j = &s.journal;
+    let lost = BTreeSet::from([disk.to_owned()]);
+    if !layout.local.missing.is_empty()
+        || !s.survivable(pool, &s.history(pool)?)?
+        || !super::absence::incident(j, pool)?.is_empty()
+        || !layout.members.iter().all(super::absence::attached)
+        || layout
+            .cache_attachments
+            .iter()
+            .any(|c| c.cache_members.contains(disk))
+        || !super::absence::can_leave(j, pool, &lost)?
+    {
+        return Err(invalid(SIDES_DISAGREE));
+    }
+    super::failing::unreadable(j, pool, disk)?;
+    let (_, left) = s
+        .without_missing(pool)?
+        .ok_or_else(|| invalid(SIDES_DISAGREE))?;
+    require(left.local.missing == lost, SIDES_DISAGREE)
+}
+
+fn read_sides_again(
+    mount: &super::IntentMount,
+    pool: &str,
+    home: &str,
+    errors: &mut Option<(String, u32)>,
+) -> Result<()> {
+    let previous = errors.take();
     let unread = {
         let s = super::Store::open_wait(mount.clone(), super::pool_check::STORE_WAIT)?;
         let layout = s.verified_layout(pool)?;
@@ -2954,7 +3129,27 @@ fn read_sides_again(mount: &super::IntentMount, pool: &str, home: &str) -> Resul
             .cloned()
             .collect();
         match layout.fast_mirrors.iter().find(|f| f.home_id == home) {
-            Some(fm) => Unread::find(pool, fm, &present, &s.journal),
+            Some(fm) => Unread::find(pool, fm, &present, &s.journal).or_else(|e| {
+                let j = &s.journal;
+                if !layout.local.missing.is_empty() || newest_side(pool, fm, j)?.is_some() {
+                    return Err(e);
+                }
+                let Ok(disk) = unreadable_disk(pool, fm, &present) else {
+                    return Err(e);
+                };
+                let count = previous
+                    .filter(|(g, _)| g == &disk)
+                    .map_or(1, |(_, n)| n + 1);
+                if count < super::checksums::TRIES {
+                    *errors = Some((disk, count));
+                    return Err(e);
+                }
+                close_fast_mirror(pool, home)?;
+                leave_failed(&s, pool, &layout, &disk)?;
+                let mut kept = present;
+                kept.retain(|m| m.records_guid != disk);
+                Unread::find(pool, fm, &kept, j)
+            }),
             None => Ok(None),
         }
     };
@@ -6041,7 +6236,10 @@ fn assemble_sides(
                 }
                 let mut notes = notes(pool, &fm.home_id, journal)?;
                 let save = &mut |notes: &Notes| save_notes(pool, &fm.home_id, journal, notes);
-                sides.read(&mut notes, save)?
+                match sides.read(&mut notes, save)? {
+                    Compared::Ready(side) => side,
+                    Compared::FailedWrite(_) => return Err(unavailable(UNREAD)),
+                }
             }
             None => None,
         }
@@ -6076,6 +6274,16 @@ fn assemble_sides(
     let ssd_info = examine("ssd", &ssd_backing, &ssd_int);
     let hdd_info = examine("hdd", &hdd_backing, &hdd_int);
     let both = ssd_backing.is_some() && hdd_backing.is_some();
+    if both
+        && (ssd_info.is_none() || hdd_info.is_none())
+        && given_up.is_none()
+        && keep.is_none()
+        && authority.is_none()
+        && let Some(mount) = journal.intents()
+    {
+        read_sides_later(mount, pool, fm, members)?;
+        return Err(unavailable(UNREAD));
+    }
     let found = Some(Undecided {
         lone: !both,
         ssd: ssd_info.clone(),

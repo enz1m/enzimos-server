@@ -63,6 +63,7 @@ struct Loss {
     told: bool,
     back: BTreeSet<String>,
     compared: bool,
+    readable: Option<String>,
 }
 
 impl Loss {
@@ -1750,10 +1751,8 @@ impl Store {
             && let Some(back) = self.usable_again(pool)?
         {
             let homes = layout
-                .areas
-                .iter()
-                .filter(|a| a.legs.contains(&back))
-                .map(|a| a.fs_uuid.as_str())
+                .homes()
+                .filter(|area| layout.home_uses(area, |m| m == back))
                 .collect::<Vec<_>>();
             return self.release_all(pool, &layout, &homes);
         }
@@ -1998,13 +1997,50 @@ impl Store {
             .map(|(_, homes)| homes.clone()))
     }
 
-    /// The disk that only missed saves, if nothing else keeps the pool waiting.
+    // Check a returning disk once per connection, before offering it. Do not
+    // leave its volumes in the way of a read-only mount on the other side.
+    fn mirror_back(&self, pool: &str, layout: &Layout, m: &Member) -> Result<bool> {
+        let disk = &m.records_guid;
+        if !failing::on_record(&self.journal, pool)?
+            .get(disk)
+            .is_some_and(BTreeSet::is_empty)
+        {
+            return Ok(false);
+        }
+        let mut found = false;
+        for fm in &layout.fast_mirrors {
+            let Some(side) = ["ssd", "hdd"]
+                .into_iter()
+                .find(|s| fm.side(s).contains(disk))
+            else {
+                continue;
+            };
+            if fm.side(side).len() != 1
+                || fm.saves_on.is_some()
+                || fm.first_pass.is_some()
+                || super::ssd_tier::newest_side(pool, fm, &self.journal)?.is_some()
+            {
+                return Ok(false);
+            }
+            open_volumes(&self.journal, pool, m, Some((layout, &[&fm.fs_uuid])))?;
+            let result = super::ssd_tier::header_error(pool, fm, side, &layout.members);
+            for dev in volumes(pool, layout, m, &fm.fs_uuid, true) {
+                lvm_on(m, "lvchange", &["-an", &dev])?;
+            }
+            require(!result?, "the disk header is still unreadable")?;
+            found = true;
+        }
+        Ok(found)
+    }
+
+    /// The disk the owner can take back if nothing else keeps the pool waiting.
     pub(super) fn usable_again(&self, pool: &str) -> Result<Option<String>> {
         let missing = incident(&self.journal, pool)?;
         let [m] = &missing.iter().collect::<Vec<_>>()[..] else {
             return Ok(None);
         };
-        let known = self.older_now(pool, m)?.is_some();
+        let known = self.older_now(pool, m)?.is_some()
+            || losses().get(pool).and_then(|l| l.readable.as_ref()) == Some(*m);
         Ok((known
             && self.returned(pool)?.get(*m) == Some(&Returned::Different)
             && !self.has_other_job(pool)?)
@@ -2294,6 +2330,7 @@ impl Store {
             return Ok(());
         }
         if let Some(disk) = self.usable_again(pool)?
+            && !failing::left(&self.journal, pool)?.contains(&disk)
             && self.newest_copy(pool)?.is_none()
             && (single_and_mirrors(&layout, &layout.local.missing).is_none()
                 || self.can_reuse(pool, &disk)?)
@@ -2600,6 +2637,16 @@ impl Store {
             .cloned()
             .map(RecordDisk::open)
             .collect::<Result<Vec<_>>>()?;
+        let mut failed = failing::on_record(&self.journal, pool)?;
+        let before = failed.len();
+        for m in &layout.members {
+            if back.contains(&m.records_guid) && failed.remove(&m.records_guid).is_some() {
+                require(
+                    owner && self.usable_again(pool)?.as_ref() == Some(&m.records_guid),
+                    "disk is not ready to return",
+                )?;
+            }
+        }
         let decided = self.commit_layout(
             pool,
             Some(base),
@@ -2609,6 +2656,9 @@ impl Store {
             &disks,
         )?;
         drop(disks);
+        if failed.len() != before {
+            self.journal.replace(&failing::path(pool), &failed)?;
+        }
         for set in &layout.parity_sets {
             parity::together::forget(&self.journal, pool, &set.home_id)?;
         }
@@ -2884,9 +2934,10 @@ impl Store {
             let mut losses = losses();
             let loss = losses.entry(pool.to_owned()).or_default();
             if loss.back != back {
-                if layout.lost_together().next().is_some() {
+                if layout.lost_together().next().is_some() || !failed.is_empty() {
                     loss.compared = false;
                 }
+                loss.readable = None;
                 loss.back.clone_from(&back);
                 writers::settled(key.clone(), false);
                 writers::settled((pool.to_owned(), "caught-up".to_owned()), false);
@@ -2901,7 +2952,26 @@ impl Store {
                 self.journal.replace(&returned_path(pool), &verdicts)?;
                 known.clone_from(&verdicts);
             }
-            losses().entry(pool.to_owned()).or_default().compared = true;
+            let mut readable = None;
+            if back.len() == 1
+                && let Some(m) = layout
+                    .members
+                    .iter()
+                    .find(|m| back.contains(&m.records_guid) && failed.contains(&m.records_guid))
+            {
+                if !writers::due(&key) {
+                    return Ok(());
+                }
+                let result = self.mirror_back(pool, &layout, m);
+                writers::settled(key.clone(), result.is_err());
+                if result? {
+                    readable = Some(m.records_guid.clone());
+                }
+            }
+            let mut losses = losses();
+            let loss = losses.entry(pool.to_owned()).or_default();
+            loss.readable = readable;
+            loss.compared = true;
         }
         let mut back = back;
         back.retain(|g| !waiting.contains(g.as_str()));
@@ -3165,7 +3235,10 @@ impl Store {
         known: &BTreeMap<String, Returned>,
     ) -> Result<Vec<(&'a super::ssd_tier::FastMirrorRecord, &'static str)>> {
         let mut different: BTreeSet<String> = known.keys().cloned().collect();
-        different.retain(|g| known[g] == Returned::Different);
+        // A connected disk with unreadable headers is still missing. Trying
+        // to copy to it would close the read-only view on the other side.
+        let failed = failing::left(&self.journal, pool)?;
+        different.retain(|g| known[g] == Returned::Different && !failed.contains(g));
         // A Parity folder can't take a disk back that it went on without.
         let mut outrun = different.clone();
         outrun.retain(|g| layout.parity_sets.iter().any(|s| s.has_member(g)));

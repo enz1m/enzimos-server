@@ -100,12 +100,12 @@ fn asked_now() -> std::sync::MutexGuard<'static, Option<Asked>> {
     ASKED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn path(pool: &str) -> String {
+pub(super) fn path(pool: &str) -> String {
     format!("pools/{pool}/failed-disks")
 }
 
 /// The disks that left, and their homes whose other copies have everything.
-fn on_record(j: &Journal, pool: &str) -> Result<BTreeMap<String, BTreeSet<String>>> {
+pub(super) fn on_record(j: &Journal, pool: &str) -> Result<BTreeMap<String, BTreeSet<String>>> {
     let path = path(pool);
     if j.exists(&path)? {
         j.single(&path)
@@ -487,6 +487,13 @@ pub(super) fn note(j: &Journal, pool: &str, disk: &str) -> Result<()> {
     drop(now);
     super::pause("before-disk-switch");
     Ok(())
+}
+
+/// A failed read says nothing about which homes have complete copies.
+pub(super) fn unreadable(j: &Journal, pool: &str, disk: &str) -> Result<()> {
+    let mut all = on_record(j, pool)?;
+    all.entry(disk.to_owned()).or_default();
+    j.replace(&path(pool), &all)
 }
 
 /// The errors of a disk that has left keep no home closed: its check could not

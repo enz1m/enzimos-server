@@ -326,7 +326,7 @@ impl<'a> Side<'a> {
 
     fn write(&self, window: u64, i: usize) -> Result<()> {
         let at = (self.place(window)?.1 + i as u64) * BLOCK as u64;
-        (self.file.write_all_at(self.data.block(i), at)).map_err(unavailable)
+        (self.file.write_all_at(self.data.block(i), at)).map_err(write_error)
     }
 
     /// Takes over a block from the other side. It still has to be written.
@@ -376,7 +376,7 @@ impl<'a> Side<'a> {
         if now != self.checksums.get() {
             self.checksums.get_mut().copy_from_slice(&now);
             let at = self.place(window)?.0 * BLOCK as u64;
-            (self.file.write_all_at(self.checksums.get(), at)).map_err(unavailable)?;
+            (self.file.write_all_at(self.checksums.get(), at)).map_err(write_error)?;
         }
         Ok(())
     }
@@ -391,9 +391,25 @@ impl<'a> Side<'a> {
         for n in 0..areas {
             map.get_mut()[n as usize / 8] &= !(1 << (n % 8));
         }
-        (self.file.write_all_at(map.get(), BLOCK as u64)).map_err(unavailable)?;
-        self.file.sync_all().map_err(unavailable)
+        (self.file.write_all_at(map.get(), BLOCK as u64)).map_err(write_error)?;
+        self.file.sync_all().map_err(write_error)
     }
+}
+
+const WRITE_ERROR: &str = "smart-mirror-write-error";
+
+fn write_error(e: std::io::Error) -> Refusal {
+    if e.raw_os_error() == Some(libc::EIO) {
+        Refusal(WRITE_ERROR, e.to_string())
+    } else {
+        unavailable(e)
+    }
+}
+
+#[derive(PartialEq)]
+pub(in super::super) struct FailedSide {
+    pub index: usize,
+    pub write_error: bool,
 }
 
 const SLOW: &str = "smart-disk-slow";
@@ -421,7 +437,7 @@ pub(in super::super) fn read_marked(
     notes: &mut Notes,
     save: &mut dyn FnMut(&Notes) -> Result<()>,
     limited: bool,
-) -> Result<Option<usize>> {
+) -> Result<Option<FailedSide>> {
     notes.slow = None;
     match compare(volumes, notes, save, limited.then_some(PATIENCE)) {
         Ok(()) => Ok(None),
@@ -430,7 +446,10 @@ pub(in super::super) fn read_marked(
             if e.0 == SLOW {
                 notes.slow = Some(volumes[i].0.into());
             }
-            Ok(Some(i))
+            Ok(Some(FailedSide {
+                index: i,
+                write_error: e.0 == WRITE_ERROR,
+            }))
         }
         Err(Stopped::Other(e)) => Err(e),
     }
@@ -563,7 +582,7 @@ fn compare(
         }
     }
     for (i, side) in sides.iter().enumerate() {
-        (side.file.sync_all().map_err(unavailable)).map_err(at(i))?;
+        (side.file.sync_all().map_err(write_error)).map_err(at(i))?;
     }
     for (i, side) in sides.iter().enumerate() {
         side.clear_marks().map_err(at(i))?;

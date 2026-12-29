@@ -14,7 +14,7 @@ use super::ssd_tier::{self, FastMirrorRecord};
 use super::writers::cohort::stopping;
 use super::{IntentMount, Result, Store, invalid, require, unavailable};
 use enzimos_server_protocol::SmartOperation;
-pub(super) use marked::{DOUBTFUL, Notes, crc32c, read_direct, read_marked};
+pub(super) use marked::{DOUBTFUL, FailedSide, Notes, crc32c, read_direct, read_marked};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -167,6 +167,39 @@ fn direct(path: &str, write: bool) -> std::io::Result<File> {
         .write(write)
         .custom_flags(libc::O_CLOEXEC | libc::O_DIRECT)
         .open(path)
+}
+
+/// Only an I/O error from the read itself identifies an unreadable header.
+/// An open can fail simply because the volume is in use.
+pub(super) fn header_error(volume: &str, stripe_member: bool) -> Result<bool> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECT | if stripe_member { 0 } else { libc::O_EXCL })
+        .open(volume)
+        .map_err(unavailable)?;
+    let mut block = Block([0; 4096]);
+    let read = |buf: &mut [u8], at| match file.read_exact_at(buf, at) {
+        Ok(()) => Ok(false),
+        Err(e) if e.raw_os_error() == Some(libc::EIO) => Ok(true),
+        Err(e) => Err(unavailable(e)),
+    };
+    if stripe_member {
+        // md 1.2 superblock and the first block after the stripe's data offset.
+        return Ok(read(&mut block.0, 4096)? || read(&mut block.0, 4096 * 1024)?);
+    }
+    if read(&mut block.0, 0)? {
+        return Ok(true);
+    }
+    let h = Header::parse(&block.0).ok_or_else(|| invalid("no checksums"))?;
+    if let Some(area) = h.marked() {
+        for n in 1..=h.provided.div_ceil(area).div_ceil(4096 * 8) {
+            if read(&mut block.0, n * 4096)? {
+                return Ok(true);
+            }
+        }
+    }
+    // The md superblock is in the second block of data.
+    read(&mut block.0, (h.part(0)?.1 + 1) * 4096)
 }
 
 /// What the kernel keeps in the first sector of a volume.
@@ -676,11 +709,12 @@ fn waiting() -> MutexGuard<'static, BTreeMap<(String, String), bool>> {
 }
 
 /// After as many failures the owner is asked, instead of being told to wait.
-const TRIES: u32 = 3;
+pub(super) const TRIES: u32 = 3;
 
 struct Unread {
     disks: BTreeSet<String>,
     changed: bool,
+    stripe: bool,
     failures: u32,
     sides: Vec<&'static str>,
 }
@@ -708,12 +742,25 @@ pub(super) fn postpone(pool: &str, home: &str, disks: BTreeSet<String>) -> bool 
         let next = Unread {
             disks,
             changed: known.is_some(),
+            stripe: false,
             failures: 0,
             sides: Vec::new(),
         };
         unread.insert(key, next);
     }
     known.is_none()
+}
+
+pub(super) fn failed_stripe(pool: &str, home: &str) -> bool {
+    unread()
+        .get(&(pool.into(), home.into()))
+        .is_some_and(|u| u.stripe && u.failures >= TRIES)
+}
+
+pub(super) fn stripe_failure(pool: &str, home: &str, failed: bool) {
+    if let Some(u) = unread().get_mut(&(pool.into(), home.into())) {
+        u.stripe = failed;
+    }
 }
 
 /// Whether other disks are connected since the last time this was asked.
