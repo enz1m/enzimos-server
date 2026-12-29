@@ -160,6 +160,20 @@ static void follow(vfs_handle_struct *handle, files_struct *fsp)
     take_back(fsp);
 }
 
+/* A client that opens a file again without asking for a lease keeps the one it
+ * has. Samba then forgets that anybody has one, and tells nobody of changes. */
+static void remember_lease(files_struct *fsp)
+{
+    uint32_t access, share, leases, lease = fsp_lease_type(fsp);
+    struct share_mode_lock *lock;
+    if (lease == SMB2_LEASE_NONE ||
+        (lock = get_existing_share_mode_lock(talloc_tos(), fsp->file_id)) == NULL)
+        return;
+    share_mode_flags_get(lock, &access, &share, &leases);
+    share_mode_flags_set(lock, access, share, leases | lease, NULL);
+    TALLOC_FREE(lock);
+}
+
 NTSTATUS lease_create_file(vfs_handle_struct *handle, struct smb_request *req,
                            files_struct *dirfsp, struct smb_filename *name,
                            uint32_t access, uint32_t share, uint32_t disposition,
@@ -185,6 +199,8 @@ NTSTATUS lease_create_file(vfs_handle_struct *handle, struct smb_request *req,
                                       private_flags, sd, ea, result, info, in, out);
     if (!NT_STATUS_IS_OK(status) || result == NULL || *result == NULL)
         return status;
+    if (lease == &none)
+        remember_lease(*result);
     follow(handle, *result);
     return status;
 }
