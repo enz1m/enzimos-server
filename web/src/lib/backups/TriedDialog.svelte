@@ -3,9 +3,9 @@
   import { Button, Dialog, Icon } from "../ui";
   import type { Tried } from "./model";
 
-  let { open = $bindable(false), tried }: { open?: boolean; tried: Tried } = $props();
+  let { open = $bindable(false), tried, omitted }: { open?: boolean; tried: Tried; omitted: string[] } = $props();
 
-  const good = $derived(!tried.badCount);
+  const result = $derived(tried.badCount ? "damaged" : omitted.length ? "saved" : "works");
   const rows = $derived([
     ...(["folders", "apps", "vms"] as const).flatMap((id) => {
       const n = tried[id];
@@ -17,8 +17,8 @@
   ]);
 </script>
 
-<Dialog bind:open icon={good ? "check-check" : "triangle-alert"} title={t(good ? "backups-tried-works" : "backups-tried-damaged")}>
-  <p>{t(good ? "backups-tried-works-help" : "backups-tried-damaged-help")}</p>
+<Dialog bind:open icon={result === "works" ? "check-check" : "triangle-alert"} title={t(`backups-tried-${result}`)}>
+  <p>{t(`backups-tried-${result}-help`)}</p>
   <ul>
     {#each rows as r (r.id)}
       <li class:bad={!r.all}>
@@ -28,6 +28,11 @@
       </li>
     {/each}
   </ul>
+  {#if omitted.length}
+    <p class="names">
+      {#each omitted as name}<span>{t("backups-tried-omitted", { name })}</span>{/each}
+    </p>
+  {/if}
   {#if tried.bad?.length}
     <p class="names">
       {#each tried.bad as name}<span>{name}</span>{/each}

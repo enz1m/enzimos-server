@@ -15,6 +15,7 @@
     snapshotAccess,
     snapshotFolders,
     installedAppPools,
+    omittedAtTry,
     type AppBackupInventory,
     type AppBackupJob,
     type AppBackupPoint,
@@ -299,7 +300,7 @@
   ]);
   const away = $derived("place" in main && main.place?.gone ? main.place.local : null);
   const bringing = $derived(all.find((p) => p.dest.bring)?.dest);
-  const placeTried = $derived(all.find((p) => p.dest.id === triedPlace)?.dest.tried);
+  const placeTried = $derived(all.find((p) => p.dest.id === triedPlace)?.dest);
   const asleep = $derived(list.filter((i) => i.state === "locked").map((i) => i.name));
   const damaged = $derived(
     smartFolders.filter((s) => s.damaged && list.some((i) => i.id === "smart:" + s.folder.id && i.state !== "out")).map((s) => s.folder.name),
@@ -387,7 +388,8 @@
     const { tried } = p.dest;
     if (p.trying) return t("backups-tried-now");
     if (!tried) return t("backups-tried-never");
-    return t(tried.error ? "backups-tried-unfinished" : tried.badCount ? "backups-tried-bad" : "backups-tried-ok", { day: day(tried.at) });
+    const result = tried.error ? "unfinished" : tried.badCount ? "bad" : omittedAtTry(p.dest).length ? "saved-ok" : "ok";
+    return t(`backups-tried-${result}`, { day: day(tried.at) });
   }
   function openTried(id = "default") {
     triedPlace = id;
@@ -639,7 +641,7 @@
         icon="check-check"
         title={all.length > 1 ? cloudTitle(p.dest) : triedText(p)}
         subtitle={all.length > 1 ? triedText(p) : t("backups-tried-help")}
-        detail={(!p.trying && tried?.error) || undefined}
+        detail={p.trying ? undefined : tried?.error || omittedAtTry(p.dest).map((name) => t("backups-tried-omitted", { name })).join(" · ") || undefined}
         onclick={opens ? () => openTried(p.dest.id) : undefined}
         trailing={opens ? undefined : button}
         aside={opens ? button : undefined}
@@ -738,7 +740,7 @@
   {/await}
 {/if}
 
-{#if placeTried}<TriedDialog bind:open={triedOpen} tried={placeTried} />{/if}
+{#if placeTried?.tried}<TriedDialog bind:open={triedOpen} tried={placeTried.tried} omitted={omittedAtTry(placeTried)} />{/if}
 
 {#if manageLoaded}
   {#await import("../lib/backups/ManageDialogs.svelte")}

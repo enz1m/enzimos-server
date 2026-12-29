@@ -266,6 +266,13 @@ export function withPicked(policy: CloudPolicy, picked: string[], sources: Sourc
   return { ...policy, sources: [], except: [...hidden, ...all.filter((id) => !picked.includes(id))] };
 }
 
+export function omittedAtTry(dest: CloudStatus): string[] {
+  const at = dest.tried?.at;
+  if (!at) return [];
+  const run = dest.history?.find((h) => h.endedAt <= at && (h.result === "success" || h.result === "partial"));
+  return [...new Set([...missedNames(run), ...(run?.locked ?? []).map((m) => m.name)])];
+}
+
 export function missedNames(run?: CloudHistoryEntry): string[] {
   return run?.result === "partial" ? (run.missed ?? []).map((m) => m.name) : [];
 }
