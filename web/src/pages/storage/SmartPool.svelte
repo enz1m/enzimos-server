@@ -10,6 +10,7 @@
   import { dateLocale, t } from "../../lib/i18n";
   import SmartFolder from "./SmartFolder.svelte";
   import SmartSnapshots from "../../lib/storage/SmartSnapshots.svelte";
+  import AttachCache from "../../lib/storage/AttachCache.svelte";
   import LayoutBuilder from "../../lib/storage/LayoutBuilder.svelte";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import UnlockDialog from "../../lib/storage/UnlockDialog.svelte";
@@ -1229,9 +1230,12 @@
     lostCache = ca.homeId;
     discardingCache = true;
   }
-  async function enableCache(homeId: string, member: string) {
+  async function enableCache(homeId: string, mode: string, cacheMembers: string[]) {
     try {
-      await runReviewedOp("smart-cache-attach", { pool: pool.pool, homeId, mode: "writeThrough", cacheMembers: [member] });
+      const result = await runReviewedOp("smart-cache-attach", { pool: pool.pool, homeId, mode, cacheMembers });
+      if (result?.homeId !== homeId) {
+        throw new Error(t("ui-smart-pool-server-did-not-confirm-ssd-cache-attachment"));
+      }
     } catch (e) {
       trouble(e);
     }
@@ -1303,6 +1307,24 @@
         <Button size="md" disabled={!can || !!reason("expand")} onclick={() => begin("expand")}>{t("smart-expand")}</Button>
       {/if}
     </div>
+  {/if}
+{/snippet}
+
+{#snippet attachCache(area: string)}
+  {@const parity = i?.paritySets?.find((p) => p.fs_uuid === area)}
+  {@const binding = i?.bindings.find((b) => b.fs_uuid === area)}
+  {@const origin = parity?.members.map((m) => m.member_guid) ?? binding?.legs ?? []}
+  {@const homeId = parity?.home_id ?? area.replaceAll("-", "")}
+  {#if can && (parity ? parity.state === "ready" && !parity.extra_tiers?.length : origin.length === 1)
+      && !i?.cacheAttachments?.some((a) => a.originUuid === area || a.homeId === homeId)}
+    {#key homeId}
+      <AttachCache
+        choices={diskInfos.filter((d) => d.media === "ssd" && !cacheDisks.has(d.memberGuid) && !origin.includes(d.memberGuid))}
+        target={folders.filter((f) => f.area === area).map((f) => f.name).join(", ") || homeId}
+        busy={working || layoutSubmitting}
+        attach={(mode, members) => enableCache(homeId, mode, members)}
+      />
+    {/key}
   {/if}
 {/snippet}
 
@@ -1891,20 +1913,8 @@
                     </div>
                   {/each}
                   {#if !hasCache && !ps.extra_tiers?.length && ps.state === "ready"}
-                    {@const choices = diskInfos.filter((d) => d.media === "ssd" && !cacheDisks.has(d.memberGuid)
-                      && !ps.members.some((m) => m.member_guid === d.memberGuid))}
                     <p>{t("smart-cache-disabled")}</p>
-                    {#if can && choices.length}
-                      <div class="cache-swap">
-                        <select aria-label={t("ui-smart-pool-choose-an-ssd") + " " + ps.home_id} bind:value={spares[ps.home_id]}>
-                          <option value="">{t("ui-smart-pool-choose-an-ssd")}</option>
-                          {#each choices as d}
-                            <option value={d.memberGuid}>{d.model} · {d.serial || d.memberGuid}</option>
-                          {/each}
-                        </select>
-                        <Button target={ps.home_id} size="md" disabled={working || layoutSubmitting || !choices.some((d) => d.memberGuid === spares[ps.home_id])} onclick={() => enableCache(ps.home_id, spares[ps.home_id])}>{t("smart-cache-enable")}</Button>
-                      </div>
-                    {/if}
+                    {@render attachCache(ps.fs_uuid)}
                   {/if}
                   {#if outlook}<p class="parity-failure-note">{t(outlook)}</p>{/if}
                 </div>
@@ -2519,7 +2529,7 @@
         {/if}
       </div>
     {/each}
-    {#each i?.cacheStatus ?? [] as ca (ca.homeId)}
+    {#each i?.cacheStatus?.filter((c) => panel !== "folder" || i?.cacheAttachments?.some((a) => a.homeId === c.homeId && a.originUuid === folder?.area)) ?? [] as ca (ca.homeId)}
       {#if ca.degraded || ca.bypassed || ca.fenced || ca.readErrorSsds}
         <div class="warning">
           <Icon name="triangle-alert" size={18} />
@@ -2677,6 +2687,7 @@
       {:else if layout.growing}
         <p>{folderLayoutLabel} · {t("smart-expand-closed")}</p>
       {:else}
+      {#if layout.readable}{@render attachCache(folder.area)}{/if}
       <p>{folderLayoutLabel} · {folder.snapshots} {t("ui-smart-pool-snapshots")} {layout.readable ? t("ui-smart-pool-readable") : t("ui-smart-pool-unavailable")}</p>
       <p>
         {pool.audit?.folders?.[folder.id]

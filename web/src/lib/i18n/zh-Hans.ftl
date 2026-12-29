@@ -4058,6 +4058,7 @@ smart-repair-may-close = 如果无法安全地保持开放，以下文件夹可�
 smart-replace-cache = 服务器会先将待写入的文件保存到存储池，再关闭 SSD 缓存。修复后可在奇偶校验文件夹详情中重新开启。
 smart-replace-both = 先修复 Fast mirror，再修复其他文件夹。它们在新磁盘上共占用 { $total }，其中 { $mirror } 用于 Fast mirror。如果服务器在中途重启，请在此页面上开始第二部分。
 smart-cache-disabled = SSD 缓存已关闭。
+smart-cache-attach = 连接 SSD 缓存
 smart-cache-enable = 开启直写缓存
 smart-cache-off = SSD 缓存已关闭。磁盘修复后，请检查您的文件。
 smart-cache-restart = 请在 SSD 保持连接的情况下重新启动服务器。如果之后可以打开文件，请将它们复制到其他位置，因为此文件夹可能会一直只读。

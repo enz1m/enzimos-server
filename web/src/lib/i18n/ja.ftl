@@ -4061,6 +4061,7 @@ smart-repair-may-close = 安全に利用できない場合、次のフォルダ�
 smart-replace-cache = サーバーは未書き込みのファイルをプールに保存してから SSD キャッシュをオフにします。修復後、パリティフォルダーの詳細で再び有効にできます。
 smart-replace-both = 先に Fast mirror を修復し、その後でほかのフォルダーを修復します。新しいディスクでは合計 { $total } を使い、そのうち { $mirror } は Fast mirror 用です。途中でサーバーが再起動した場合は、このページで後半を開始してください。
 smart-cache-disabled = SSD キャッシュはオフです。
+smart-cache-attach = SSD キャッシュを接続
 smart-cache-enable = ライトスルーキャッシュを有効にする
 smart-cache-off = SSD キャッシュはオフです。ディスクの修復後にファイルを確認してください。
 smart-cache-restart = SSD を接続したまま、サーバーを再起動してください。その後ファイルを開ける場合は、別の場所にコピーしてください。このフォルダーは読み取り専用のままになることがあります。

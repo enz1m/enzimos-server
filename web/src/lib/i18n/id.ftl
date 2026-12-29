@@ -4061,6 +4061,7 @@ smart-repair-may-close = Folder ini mungkin ditutup jika tidak aman untuk membia
 smart-replace-cache = Server menyimpan file yang tertunda ke pool sebelum mematikan cache SSD. Setelah perbaikan, aktifkan kembali di detail folder Parity.
 smart-replace-both = Fast mirror diperbaiki lebih dulu, lalu folder lainnya. Semuanya memakai { $total } di disk baru, termasuk { $mirror } untuk Fast mirror. Jika server dimulai ulang di tengah proses, mulai bagian kedua di halaman ini.
 smart-cache-disabled = Cache SSD nonaktif.
+smart-cache-attach = Pasang cache SSD
 smart-cache-enable = Aktifkan cache write-through
 smart-cache-off = Cache SSD mati. Periksa berkas Anda setelah disk diperbaiki.
 smart-cache-restart = Mulai ulang server saat SSD tersambung. Jika setelah itu file bisa dibuka, salin ke tempat lain, karena folder ini mungkin tetap hanya baca.
