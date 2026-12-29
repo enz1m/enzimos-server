@@ -4046,6 +4046,7 @@ smart-keep-disk-erase = このディスクには、破損したファイルの�
 smart-stays-read-only = 続行後も、新しいディスクにファイルが再び保存されるまで読み取り専用です: { $folders }
 smart-hold-copy = ファイルを開いて別の場所にコピーできます。
 smart-move-folder = フォルダー
+smart-parity-recovering = サーバーが自動的にディスクを確認します。問題がなければ、再び保存できるようになります。
 smart-parity-checking = ディスクをチェックしています
 smart-parity-checking-body = 変更を許可する前に、サーバーがこれらのフォルダーが正常であることを確認しています。その間もファイルは開けます。チェックがエラーなしで終わると、保存が再開されます。
 smart-parity-faster = サーバーをもう一度再起動すると、ここへの保存が速くなります。

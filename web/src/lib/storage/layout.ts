@@ -138,6 +138,7 @@ export interface ParitySetStatus {
   mounted: boolean;
   writable: boolean;
   unresolvedScrub?: boolean;
+  shortRecovery?: boolean;
   paused?: "uncleanStop" | "checkInterrupted" | "fault" | "checking" | null;
   heldOpen?: boolean;
   fasterAfterRestart?: boolean;
@@ -735,6 +736,14 @@ export function buildRecoveryBanners(opts: {
         affectedFolders: folders,
         actionLabel: t("smart-maintenance"),
         actionKind: "maintenance",
+        homeId: ps.homeId,
+      });
+    } else if (ps.unresolvedScrub && ps.shortRecovery) {
+      banners.push({
+        tone: "info",
+        title: t("change-planning"),
+        body: t("smart-parity-recovering"),
+        affectedFolders: folders,
         homeId: ps.homeId,
       });
     } else if (ps.unresolvedScrub && ps.paused === "checking") {

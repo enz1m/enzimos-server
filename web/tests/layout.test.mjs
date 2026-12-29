@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildLayoutPolicy,
+  buildRecoveryBanners,
   computeLocalPreview,
   formatParityShare,
 } from "../src/lib/storage/layout.ts";
@@ -54,4 +55,14 @@ test("disk minima depend on protection and parity", () => {
     if (!useParity) assert.match(preview.failureSummary, /Choose 1 more disk to survive 2 disk failures/);
   }
   assert.equal(formatParityShare(1, 3), "1 disk's worth of distributed parity spread across 3 disks");
+});
+
+test("a short restart check needs no manual disk check", () => {
+  const set = { state: "ready", mounted: true, unresolvedScrub: true, paused: "uncleanStop" };
+  const banner = (props) => buildRecoveryBanners({ t: (key) => key, paritySets: [{ ...set, ...props }] })[0];
+  const automatic = banner({ shortRecovery: true });
+  assert.equal(automatic.tone, "info");
+  assert.equal(automatic.actionKind, undefined);
+  assert.equal(banner({ shortRecovery: false }).actionKind, "parity-check");
+  assert.equal(banner({ shortRecovery: true, heldOpen: true }).tone, "warning");
 });

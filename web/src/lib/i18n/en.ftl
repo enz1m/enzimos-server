@@ -4249,6 +4249,7 @@ smart-keep-disk-erase = This disk may hold good copies of damaged files. They ar
 smart-stays-read-only = Still read-only after this, until a new disk holds the files again: { $folders }
 smart-hold-copy = You can open the files and copy them to another place.
 smart-move-folder = A folder
+smart-parity-recovering = The server checks the disks automatically. You can save again when the check passes.
 smart-parity-checking = Disk check running
 smart-parity-checking-body = The server makes sure that these folders are intact before it allows changes. You can open your files meanwhile. Saving resumes when the check finishes without errors.
 smart-parity-faster = Restart the server once more to make saving here faster.

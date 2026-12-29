@@ -4046,6 +4046,7 @@ smart-keep-disk-erase = Disk ini mungkin berisi salinan yang baik dari file yang
 smart-stays-read-only = Setelah ini tetap hanya baca sampai disk baru menyimpan lagi filenya: { $folders }
 smart-hold-copy = Anda dapat membuka file dan menyalinnya ke tempat lain.
 smart-move-folder = Folder
+smart-parity-recovering = Server memeriksa disk secara otomatis. Anda bisa menyimpan lagi setelah disk lolos pemeriksaan.
 smart-parity-checking = Pemeriksaan disk berjalan
 smart-parity-checking-body = Server memastikan folder ini utuh sebelum mengizinkan perubahan. Sementara itu Anda bisa membuka berkas. Penyimpanan dilanjutkan jika pemeriksaan selesai tanpa kesalahan.
 smart-parity-faster = Mulai ulang server sekali lagi agar penyimpanan di sini lebih cepat.

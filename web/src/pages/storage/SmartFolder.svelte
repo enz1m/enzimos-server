@@ -13,6 +13,7 @@
             : hold
               ? t("ui-smart-folder-shared-read-only")+" " + folder.publication.join(", ") + " · " + hold
               : t("ui-smart-folder-shared-read-only")+" " + folder.publication.join(", ")
+      : layout.shortRecovery && folder.grants.length ? t("change-planning")
       : folder.publication
         ? [t("ui-smart-pool-not-shared"), !layout.readable ? hold : null].filter(Boolean).join(" · ")
         : t("ui-smart-pool-sharing-unknown"),

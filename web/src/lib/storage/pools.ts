@@ -285,7 +285,8 @@ export function classicNeedsAttention(pool: Pool, disks: StorageDisk[] = []): bo
 }
 
 export function reopeningFolders(pool: SmartPool): boolean {
-  return Boolean(pool.inventory?.folders?.some((f) => !f.retainedUntil && f.editingHold === "reopening"));
+  return Boolean(pool.inventory?.paritySetStatus?.some((ps) => ps.shortRecovery) ||
+    pool.inventory?.folders?.some((f) => !f.retainedUntil && f.editingHold === "reopening"));
 }
 
 export function smartNeedsAttention(pool: SmartPool): boolean {
@@ -300,7 +301,7 @@ export function smartNeedsAttention(pool: SmartPool): boolean {
     Boolean(inv?.parityQuarantinedReason) ||
     Boolean(inv?.fastMirrorStatus?.some((fm) => fm.degraded || (!fm.mounted && !fm.rereading) || fm.rebuilding || fm.unchecked)) ||
     Boolean(inv?.cacheStatus?.some((c) => c.degraded || c.bypassed || c.fenced || c.readErrorSsds)) ||
-    Boolean(inv?.paritySetStatus?.some((ps) => ps.state !== "ready" || !ps.writable || ps.unresolvedScrub))
+    Boolean(inv?.paritySetStatus?.some((ps) => ps.state !== "ready" || (!ps.shortRecovery && (!ps.writable || ps.unresolvedScrub))))
   );
 }
 

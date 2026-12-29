@@ -4043,6 +4043,7 @@ smart-keep-disk-erase = 此磁盘可能有已损坏文件的完好副本。擦�
 smart-stays-read-only = 继续后，在新磁盘重新存有文件之前，这些文件夹仍仅可读取：{ $folders }
 smart-hold-copy = 您可以打开文件并将其复制到其他位置。
 smart-move-folder = 文件夹
+smart-parity-recovering = 服务器会自动检查磁盘。检查通过后，您就可以再次保存文件。
 smart-parity-checking = 正在检查磁盘
 smart-parity-checking-body = 在允许更改之前，服务器会先确认这些文件夹完好无损。在此期间您可以打开文件。检查无错误完成后，保存会恢复。
 smart-parity-faster = 再重启一次服务器，可加快此处的保存速度。

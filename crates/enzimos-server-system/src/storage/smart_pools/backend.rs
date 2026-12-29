@@ -6892,6 +6892,14 @@ fn inventory(
                 && !layout.home_stored_on(&ps.fs_uuid, |m| layout.lost(m))
                 && super::readiness::held_open(id, layout, &ps.fs_uuid).unwrap_or(false)
         );
+        status["shortRecovery"] = json!(
+            unresolved_scrub
+                && is_mounted
+                && ps.state == super::records::ParitySetState::Ready
+                && !layout.home_degraded(&ps.fs_uuid)
+                && status["heldOpen"] == false
+                && super::parity::session::short_recovery(id, &ps.home_id)
+        );
         let md = telemetry::md_dir(&super::parity::md_device_path(id, &ps.home_id));
         let rebuild = telemetry::sample(md.as_deref(), &ps.md_uuid);
         if let (Some(fields), Value::Object(extra)) = (status.as_object_mut(), json!(rebuild)) {

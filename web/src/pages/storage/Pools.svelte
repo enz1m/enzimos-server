@@ -288,6 +288,18 @@
         smart = data.activity && data.pools.length === 0 && smart?.pools.length
           ? { ...data, pools: smart.pools }
           : data;
+        live = data.activity ? t("ui-pools-storage-change-in-progress") : items
+            .map(
+              (p) =>
+                nameOf(p, t("smart-unnamed-pool")) +
+                " · " +
+                (!writable(p) ? t("ui-pools-changes-blocked") + " " + p.recovery.reason
+                  : smartNeedsAttention(p) ? t("health-attention")
+                  : networkFoldersOpening(p, shareAccounts) ? t("smart-network-folders-opening")
+                  : reopeningFolders(p) ? t("smart-reopening")
+                  : t("ui-smart-pool-writable")),
+            )
+            .join(". ");
       }
       const allBurns = await api.burnIns().catch(() => null);
       const fresh = checkDisks && !data.activity ? await loadStorage() : null;
@@ -299,16 +311,7 @@
       }
       unavailable = false;
       if (!data.busy) answer = answered();
-      if (data.activity) live = t("ui-pools-storage-change-in-progress");
       if (!data.activity) {
-        live = items
-          .map(
-            (p) =>
-              nameOf(p, t("smart-unnamed-pool")) +
-              " · " +
-              (writable(p) ? t(networkFoldersOpening(p, shareAccounts) ? "smart-network-folders-opening" : "ui-smart-pool-writable") : t("ui-pools-changes-blocked") + " " + p.recovery.reason),
-          )
-          .join(". ");
         if (pending) {
           if (pending === id && gone && !data.busy) {
             terminal = t("ui-pools-interrupted-check");

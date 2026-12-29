@@ -345,7 +345,7 @@ export function folderLayout(inventory: Inventory | null | undefined, id: string
       return { label: "ui-smart-pool-distributed-parity", readable: false, growing: true };
     }
     const status = inventory?.paritySetStatus?.find(p => p.homeId === parity.home_id);
-    return { label: "ui-smart-pool-distributed-parity", readable: status?.mounted ?? (parity.state === "ready") };
+    return { label: "ui-smart-pool-distributed-parity", readable: status?.mounted ?? (parity.state === "ready"), shortRecovery: status?.shortRecovery };
   }
   const area = inventory?.areas.find(a => a.id === id);
   const single = area?.preset === "fast" && inventory?.bindings.find(b => b.fs_uuid === id)?.legs.length === 1;

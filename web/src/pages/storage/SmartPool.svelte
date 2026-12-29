@@ -1514,8 +1514,8 @@
       </div>
     {/if}
     {#each recoveryBanners as b}
-      <div class="callout" class:danger={b.tone === "danger"} class:warning={b.tone !== "danger"}>
-        <Icon name="triangle-alert" size={16} />
+      <div class="callout" class:danger={b.tone === "danger"} class:warning={b.tone === "warning"} class:info={b.tone === "info"}>
+        <Icon name={b.tone === "info" ? "info" : "triangle-alert"} size={16} />
         <div class="callout-body">
           <strong>{b.title}</strong>
           <span>{b.body}</span>

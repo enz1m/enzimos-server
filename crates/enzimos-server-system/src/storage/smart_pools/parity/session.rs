@@ -1537,6 +1537,13 @@ pub(in super::super) fn defer_share(pool: &str, id: &str) -> bool {
             .is_ok_and(|mut s| s.defer_share(Instant::now()))
 }
 
+pub(in super::super) fn short_recovery(pool: &str, id: &str) -> bool {
+    !cut_off(pool, id)
+        && home(pool, id)
+            .lock()
+            .is_ok_and(|s| s.short_recovery(Instant::now()))
+}
+
 pub(in super::super) fn changing(pool: &str, id: &str) -> bool {
     super::super::pool_held(pool) && !home(pool, id).lock().is_ok_and(|s| s.running)
 }
