@@ -1300,6 +1300,17 @@ impl Provider for ShareSet {
                 "This share was changed somewhere else. Reload and try again.".into(),
             ));
         }
+        let expected = &params["expectedAccounts"];
+        for entry in &access {
+            if !current.is_some_and(|c| c.access.contains(entry))
+                && !expected[&entry.user].is_string()
+            {
+                return Err(Refusal(
+                    "account-changed",
+                    "Reload and select the account again.".into(),
+                ));
+            }
+        }
         check_entries(guest, &access, &groups, nfs.as_ref(), current)?;
         if let Some(imported) = imported {
             crate::apps::Apps::system(self.state.clone())
@@ -1323,7 +1334,7 @@ impl Provider for ShareSet {
                 ..imported.clone()
             };
             return Ok(reviewed_share(
-                json!({ "name": name, "path": share.path, "readOnly": true, "guest": guest }),
+                json!({ "name": name, "path": share.path, "readOnly": true, "guest": guest, "expectedAccounts": expected }),
                 &share,
                 &durable,
                 &runtime,
@@ -1403,6 +1414,7 @@ impl Provider for ShareSet {
                 "recycleDays": (share.recycle_days != recycled).then_some(share.recycle_days),
                 "guest": guest,
                 "replaces": previous.map(|s| &s.source),
+                "expectedAccounts": expected,
             }),
             &share,
             &durable,

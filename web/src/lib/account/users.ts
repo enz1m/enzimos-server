@@ -99,8 +99,9 @@ export function filterAccounts(accounts: Account[], query: string, filter: UserF
  * An empty level removes the entry; any other one makes a public share
  * restricted.
  */
-export function buildUserShareUpdate(share: Share, userName: string, nextLevel: string): ChangeRequest {
+export function buildUserShareUpdate(share: Share, userName: string, nextLevel: string, uid128: string): ChangeRequest {
   const others = share.access.filter((a) => a.user !== userName);
   const access = nextLevel ? [...others, { user: userName, level: nextLevel }] : others;
-  return withAccess(share, { access, groups: share.groups, guest: nextLevel ? null : share.guest });
+  const expectedAccounts = nextLevel ? { [userName]: uid128 } : {};
+  return withAccess(share, { access, expectedAccounts, groups: share.groups, guest: nextLevel ? null : share.guest });
 }

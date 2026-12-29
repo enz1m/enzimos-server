@@ -45,6 +45,59 @@ pub(crate) fn operation(record: Value) -> Result<Operation> {
     Ok(operation)
 }
 
+async fn check_share_accounts(store: &crate::store::Store, expected: &Value) -> Result<()> {
+    if expected.is_null() {
+        return Ok(());
+    }
+    let ids: std::collections::BTreeMap<String, String> = serde_json::from_value(expected.clone())
+        .map_err(|_| Error::bad_request("request-invalid", "Expected account IDs by login name"))?;
+    store
+        .run(move |conn| {
+            for (name, uid) in ids {
+                if !crate::store::account_by_name(conn, &name)?.is_some_and(|row| row.uid128 == uid)
+                {
+                    return Err(Error::bad_request(
+                        "account-changed",
+                        "This account changed. Reload and select it again.",
+                    ));
+                }
+            }
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn sharing_rejects_a_reused_login_name() {
+    use crate::store::{Store, account_by_id, delete_account, insert_account};
+    use enzimos_server_protocol::Role;
+    let store = Store::in_memory().unwrap();
+    let (id, uid) = store
+        .run(|conn| {
+            let id = insert_account(conn, "reader", Role::Member, "", 1)?;
+            Ok((id, account_by_id(conn, id)?.unwrap().uid128))
+        })
+        .await
+        .unwrap();
+    let expected = json!({"reader": uid});
+    check_share_accounts(&store, &expected).await.unwrap();
+    store
+        .run(move |conn| {
+            delete_account(conn, id)?;
+            insert_account(conn, "reader", Role::Member, "", 2)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        check_share_accounts(&store, &expected)
+            .await
+            .unwrap_err()
+            .code,
+        "account-changed"
+    );
+}
+
 pub(crate) async fn plan(
     state: &AppState,
     caller: Caller,
@@ -56,6 +109,9 @@ pub(crate) async fn plan(
     let account = caller.signed_in.account.name.clone();
     if !req.params.is_object() {
         return Err(Error::bad_request("request-invalid", "params is an object"));
+    }
+    if req.operation == "share-set" {
+        check_share_accounts(&state.store, &req.params["expectedAccounts"]).await?;
     }
     let held_key = match req.operation.as_str() {
         "smart-pool-create" | "pool-create" => req.params["encrypted"].as_bool() == Some(true),
@@ -145,6 +201,13 @@ pub(crate) async fn submit(
         let password = req.password.unwrap_or_default();
         confirm_password(state, &caller.signed_in, &caller.client, password).await?;
     }
+    let login_guard = if planned.operation == "share-set" {
+        let guard = crate::accounts::LOGIN_REMOVAL.lock().await;
+        check_share_accounts(&state.store, &planned.plan["expectedAccounts"]).await?;
+        Some(guard)
+    } else {
+        None
+    };
     let record = state
         .system
         .call(Call::Submit {
@@ -152,6 +215,7 @@ pub(crate) async fn submit(
             plan_sha256: req.plan_sha256,
         })
         .await;
+    drop(login_guard);
     if let Ok(ref raw) = record
         && let Ok(op) = operation(raw.clone())
         && op.operation == "app-install"

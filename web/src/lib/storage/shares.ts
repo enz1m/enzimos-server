@@ -19,6 +19,7 @@ export type ShareDraft = {
   dataset: string;
   visibility: string;
   levels: Record<string, string>;
+  accountIds: Record<string, string>;
   groupLevels: Record<string, string>;
   anyone: string;
   previousVersions: boolean;
@@ -224,6 +225,7 @@ export function draftFromShare(
     name: share?.name ?? "",
     dataset: share?.source ?? defaultDataset,
     visibility: share?.guest ? "public" : "restricted",
+    accountIds: Object.fromEntries(accounts.map(a => [a.name, a.uid128])),
     levels: Object.fromEntries(
       [...accounts.map((a) => [
         a.name,
@@ -317,7 +319,12 @@ export function buildShareRequest(
   if (draft.visibility === "public" && editing && !editing.guest &&
     (editing.access.some(e => draft.levels[e.user]) || editing.groups.some(g => draft.groupLevels[g.group] !== "none"))) return null;
   const { access, groups, guest } = draftEntries(draft, editing);
-  const expected = editing ? { expectedAccess: editing.access, expectedGroups: editing.groups, expectedGuest: editing.guest ?? null } : {};
+  const expectedAccounts = Object.fromEntries(access
+    .filter(entry => !editing?.access.some(old => old.user === entry.user && old.level === entry.level))
+    .map(entry => [entry.user, draft.accountIds[entry.user]]));
+  const expected = editing
+    ? { expectedAccounts, expectedAccess: editing.access, expectedGroups: editing.groups, expectedGuest: editing.guest ?? null }
+    : { expectedAccounts };
   if (editing?.readOnly) {
     return { operation: "share-set", params: { name: draft.name, ...expected, access, groups, guest } };
   }

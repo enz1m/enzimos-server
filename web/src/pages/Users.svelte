@@ -204,11 +204,11 @@
         : t("user-remove-title", { name: mode.name }),
   );
 
-  let pendingShare = $state<{ share: Share; user: string; level: string } | null>(null);
+  let pendingShare = $state<{ share: Share; user: Account; level: string } | null>(null);
   let shareSaveOpen = $state(false);
 
-  function changeShareAccess(share: Share, user: string, nextLevel: string) {
-    if (ownLevel(share, user) === nextLevel) return;
+  function changeShareAccess(share: Share, user: Account, nextLevel: string) {
+    if (ownLevel(share, user.name) === nextLevel) return;
     pendingShare = { share, user, level: nextLevel };
     shareSaveOpen = true;
   }
@@ -516,7 +516,7 @@
                         disabled={!permissionsReady}
                         class:active={level === opt.value}
                         aria-pressed={level === opt.value}
-                        onclick={() => changeShareAccess(share, selected.name, opt.value)}
+                        onclick={() => changeShareAccess(share, selected, opt.value)}
                       >
                         {opt.label}
                       </button>
@@ -654,7 +654,7 @@
   title={pendingShare ? t("share-edit", { name: pendingShare.share.name }) : t("shares-title")}
   confirm={t("share-save")}
   done={pendingShare ? t("share-saved", { name: pendingShare.share.name }) : ""}
-  request={() => (pendingShare ? buildUserShareUpdate(pendingShare.share, pendingShare.user, pendingShare.level) : null)}
+  request={() => (pendingShare ? buildUserShareUpdate(pendingShare.share, pendingShare.user.name, pendingShare.level, pendingShare.user.uid128) : null)}
   ondone={onchanged}
 />
 

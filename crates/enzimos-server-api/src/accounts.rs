@@ -52,7 +52,7 @@ pub async fn ensure_share_login(state: &AppState, name: &str) {
 /// Held while the login of a deleted account goes, so that a new account of
 /// the same name cannot lose its own. The root service finishes a removal
 /// even when nobody waits for it, so it runs in a task of its own.
-static LOGIN_REMOVAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static LOGIN_REMOVAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Removes the share logins of deleted accounts. One that stays would keep
 /// its access, so a failed removal is repeated until it succeeds.
