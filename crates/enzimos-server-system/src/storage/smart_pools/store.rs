@@ -81,6 +81,7 @@ pub(super) struct History {
     unfinished: bool,
     previous: Option<Decision>,
     decisions: BTreeMap<String, Revision>,
+    pub(super) discards: BTreeSet<String>,
     aborts: BTreeMap<String, Revision>,
     enrolled: bool,
 }
@@ -232,6 +233,9 @@ impl History {
                         .collect();
                 }
                 self.decisions.insert(id, intent.decision.revision.clone());
+                if intent.operation == SmartOperation::SmartFastDiscard {
+                    self.discards.insert(intent.plan_digest.clone());
+                }
                 if intent.operation != SmartOperation::SmartPoolAdjudicate {
                     self.last_change = Some((
                         intent.operation,

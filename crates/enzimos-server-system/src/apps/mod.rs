@@ -286,9 +286,10 @@ impl Apps {
         Ok(())
     }
 
-    pub(crate) fn using_folders(&self, folders: &[&str]) -> Vec<String> {
+    pub(crate) fn using_folders(&self, folders: &[&str], removed: Option<&str>) -> Vec<String> {
         self.installed()
             .into_iter()
+            .filter(|(app, _)| Some(app.pool.as_str()) != removed)
             .filter(|(app, _)| {
                 app.shares
                     .values()

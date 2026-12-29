@@ -586,6 +586,15 @@ impl Provider for VmDiskFree {
     }
 }
 
+// Removing a lost Smart Pool folder must name even VMs with only virtual disks.
+fn remember_vm(v: &VmDisks) -> bool {
+    crate::storage::smart_pools::workloads::is_alias(&v.pool)
+        || !v.disks.is_empty()
+        || !v.pci.is_empty()
+        || !v.behind.is_empty()
+        || !v.usb.is_empty()
+}
+
 /// Takes the disk `id` behind `controllers` from the VMs `from`.
 fn take(all: &mut Vec<VmDisks>, from: &[VmDisks], id: &str, controllers: &BTreeSet<String>) {
     for v in all
@@ -612,9 +621,7 @@ fn take(all: &mut Vec<VmDisks>, from: &[VmDisks], id: &str, controllers: &BTreeS
         v.usb.retain(|key, _| !controllers.contains(key));
         v.pci.retain(|a| !controllers.contains(a));
     }
-    all.retain(|v| {
-        !v.disks.is_empty() || !v.pci.is_empty() || !v.behind.is_empty() || !v.usb.is_empty()
-    });
+    all.retain(remember_vm);
 }
 
 /// A device's address while the chosen device is there. Marked otherwise, so
@@ -693,9 +700,7 @@ fn merge(
         }
         out.push(now);
     }
-    out.retain(|v| {
-        !v.disks.is_empty() || !v.pci.is_empty() || !v.behind.is_empty() || !v.usb.is_empty()
-    });
+    out.retain(remember_vm);
     out.sort_by(|a, b| (&a.vm, &a.pool).cmp(&(&b.vm, &b.pool)));
     out
 }

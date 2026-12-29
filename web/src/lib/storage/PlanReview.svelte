@@ -177,6 +177,11 @@
       {#if plan.enabled}<dt>{t("vpn-lan")}</dt><dd>{plan.lanAccess ? t("plan-vpn-lan-yes") : t("plan-vpn-lan-no")}</dd>{/if}
     </dl>
   {/if}
+  {#if plan.lostStorage}
+    {@const lost = plan.lostStorage as { apps: string[]; vms: string[] }}
+    {#if lost.apps.length}<p class="note warning">{t("smart-destroy-app-storage", { names: lost.apps.join(", ") })}</p>{/if}
+    {#if lost.vms.length}<p class="note warning">{t("plan-removes-vms", { vms: lost.vms.join(", ") })}</p>{:else}<p class="hint">{t("plan-vms-unreadable")}</p>{/if}
+  {/if}
   {#if plan.vm}<VmPlan {plan} />{/if}
   {#if lostCache}
     <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("smart-cache-discard-loss", { folders: lostCache })}{#if plan.damaged}{" "}{t("smart-cache-discard-damaged")}{/if}</span></p>

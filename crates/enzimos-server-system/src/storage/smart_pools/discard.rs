@@ -1,12 +1,10 @@
-//! Only an explicitly fenced, lost Fast area is eligible, or another one that
-//! lost too many disks and stored nothing. Commit its removal before releasing
-//! any reviewed surviving logical volume.
+//! Commit the removal of a lost home before releasing any surviving volume.
 use super::activation::{lv_path, super_identity, verify_lv};
 use super::jobs::{Job, Provider, Step};
 use super::linux::{command, lvm};
 use super::live_change::{ReclaimEntry, ReclaimLedger};
 use super::provision::{report, vg};
-use super::records::{ParitySet, Revision};
+use super::records::Revision;
 use super::{Area, Assembly, Layout, Member, RecordDisk, Result, Store};
 use super::{invalid, require, unavailable};
 use enzimos_server_protocol::{SmartOperation, SmartPreset};
@@ -56,6 +54,10 @@ fn nothing_recorded(store: &Store, pool: &str, l: &Layout, a: &Area) -> Result<b
     {
         return Ok(false);
     }
+    missing_chunk(pool, l, a, true)
+}
+
+fn missing_chunk(pool: &str, l: &Layout, a: &Area, directory: bool) -> Result<bool> {
     offline(&a.fs_uuid)?;
     let mut gone = BTreeSet::new();
     let (mut paths, mut supers) = (vec![], vec![]);
@@ -91,7 +93,13 @@ fn nothing_recorded(store: &Store, pool: &str, l: &Layout, a: &Area) -> Result<b
         args.extend(paths.iter().map(String::as_str));
         command("btrfs", &args)
     };
-    directory_gone(first, dump, &gone)
+    if directory {
+        directory_gone(first, dump, &gone)
+    } else {
+        Ok(super::health::parse(&dump("chunk")?)?
+            .iter()
+            .any(|chunk| chunk.stripes.iter().all(|(id, _)| gone.contains(id))))
+    }
 }
 /// Whether no trace of the disk is left. One that is silent or gives errors can
 /// still have what the others lack.
@@ -113,48 +121,108 @@ fn given_up_and_back(l: &Layout, had: impl Fn(&str) -> bool) -> Result<Vec<&Memb
     Ok(back)
 }
 pub(super) const REMOVE_FOLDER: &str = "Remove lost folder";
-/// A Parity folder that lost more disks than it can do without, unless it is
-/// all there is: then only the whole pool can be deleted.
-fn lost_set<'a>(l: &'a Layout, area: &str) -> Option<&'a ParitySet> {
-    let set = l.parity_sets.iter().find(|p| p.fs_uuid == area)?;
-    (l.home_given_up(area) && !l.filling(area) && l.homes().count() > 1).then_some(set)
+// An offline mirror cannot gain chunks between page visits. Review and execution
+// still read the current disks before giving up any files.
+fn missing_for_page(pool: &str, l: &Layout, a: &Area) -> bool {
+    use std::sync::{Mutex, mpsc};
+    type Answer = (Vec<String>, bool);
+    static CHECKED: Mutex<std::collections::BTreeMap<String, Answer>> =
+        Mutex::new(std::collections::BTreeMap::new());
+    let key = format!("{pool}/{}", a.fs_uuid);
+    let Ok(guard) = super::linux::try_reserve_probe(&key) else {
+        return false;
+    };
+    if !back(l, a).is_ok_and(|disks| disks.is_empty())
+        || l.members.iter().any(|m| {
+            a.legs.contains(&m.records_guid) && !Path::new(&lv_path(pool, m, &a.fs_uuid)).exists()
+        })
+    {
+        return false;
+    }
+    let legs: Vec<_> = a
+        .legs
+        .iter()
+        .filter(|id| l.members.iter().any(|m| m.records_guid == **id))
+        .cloned()
+        .collect();
+    if let Some((then, lost)) = CHECKED.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
+        && *then == legs
+    {
+        return *lost;
+    }
+    let (send, answer) = mpsc::channel();
+    let (pool, layout, area) = (pool.to_owned(), l.clone(), a.clone());
+    let _ = std::thread::Builder::new().spawn(move || {
+        let _guard = guard;
+        let lost = missing_chunk(&pool, &layout, &area, false).unwrap_or(false);
+        CHECKED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, (legs, lost));
+        let _ = send.send(lost);
+    });
+    answer
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap_or(false)
 }
-/// The lost Parity folders, and which of their disks are connected again.
-pub(super) fn removable(l: &Layout) -> Result<Vec<Value>> {
-    let sets = l.parity_sets.iter();
-    sets.filter_map(|p| lost_set(l, &p.fs_uuid))
-        .map(|set| {
-            let gone = l.retired.iter().map(|m| m.records_guid.as_str());
-            let gone = gone.filter(|id| set.has_member(id));
-            let back = given_up_and_back(l, |id| set.has_member(id))?;
+
+fn removable_home(pool: &str, l: &Layout, area: &str, page: bool) -> bool {
+    l.home_given_up(area)
+        && !l.filling(area)
+        && !l.home_uses(area, |id| l.local.missing.contains(id))
+        && l.homes().count() > 1
+        && l.areas.iter().find(|a| a.fs_uuid == area).is_none_or(|a| {
+            // A surviving leg can still contain a copy of every chunk.
+            a.preset != SmartPreset::Fast
+                && (a
+                    .legs
+                    .iter()
+                    .all(|id| l.retired.iter().any(|m| m.records_guid == *id))
+                    || if page {
+                        missing_for_page(pool, l, a)
+                    } else {
+                        missing_chunk(pool, l, a, false).unwrap_or(false)
+                    })
+        })
+}
+
+pub(super) fn removable(pool: &str, l: &Layout) -> Result<Vec<Value>> {
+    l.homes()
+        .filter(|area| removable_home(pool, l, area, true))
+        .map(|area| {
+            let had = |id: &str| l.home_uses(area, |m| m == id);
+            let gone = l
+                .retired
+                .iter()
+                .map(|m| m.records_guid.as_str())
+                .filter(|id| had(id));
+            let back = given_up_and_back(l, had)?;
             let back = back.iter().map(|m| m.records_guid.as_str());
             Ok(json!({
-                "area": set.fs_uuid,
-                "folders": l.folder_names(&set.fs_uuid),
+                "area": area,
+                "folders": l.folder_names(area),
                 "disks": l.disk_names(gone),
                 "back": l.disk_names(back),
             }))
         })
         .collect()
 }
-fn require_away(l: &Layout, set: &ParitySet) -> Result<()> {
-    require(
-        given_up_and_back(l, |id| set.has_member(id))?.is_empty(),
-        "A disk with parts of this folder is connected again. Take it out first to give up the files for good.",
-    )
-}
 
-/// The volumes that go with a lost Parity folder.
 pub(super) fn plan_removal(
     store: &Store,
     pool: &str,
     l: &Layout,
     area: &str,
 ) -> Result<Vec<ReclaimEntry>> {
-    let set = lost_set(l, area)
-        .ok_or_else(|| invalid("This folder isn't lost, so it can't be removed this way."))?;
-    require_away(l, set)?;
-    require(!store.has_other_job(pool)?, super::BUSY)?;
+    require(
+        removable_home(pool, l, area, false),
+        "This folder isn't lost, so it can't be removed this way.",
+    )?;
+    require(
+        given_up_and_back(l, |id| l.home_uses(area, |m| m == id))?.is_empty(),
+        "A disk with parts of this folder is connected again. Take it out first to give up the files for good.",
+    )?;
+    require(!store.has_active_job(pool)?, super::BUSY)?;
     let mut volumes = Vec::new();
     let mut add = |id: &str, lv_name: String, lv_uuid: &str| {
         if let Some(m) = l.members.iter().find(|m| m.records_guid == id) {
@@ -166,10 +234,30 @@ pub(super) fn plan_removal(
             });
         }
     };
-    for (tier, members) in set.groups() {
-        for m in members {
-            let name = super::parity::span::tier_lv_name(&set.home_id, tier);
-            add(&m.member_guid, name, &m.lv_uuid);
+    if let Some(a) = l.areas.iter().find(|a| a.fs_uuid == area) {
+        own_caches(store, pool, l, a)?;
+        for m in l
+            .members
+            .iter()
+            .filter(|m| a.legs.contains(&m.records_guid))
+        {
+            let uuid =
+                identity(store, pool, m, a)?.ok_or_else(|| invalid("missing folder volume"))?;
+            add(&m.records_guid, format!("a{area}"), &uuid);
+        }
+    }
+    if let Some(fm) = l.fast_mirrors.iter().find(|f| f.fs_uuid == area) {
+        let parts = fm.ssd_side.union(&fm.hdd_side).cloned().collect();
+        for part in super::linux::old_stripe(pool, &without(l, area), &fm.home_id, &parts)? {
+            add(&part.disk_guid, part.lv_name, &part.lv_uuid);
+        }
+    }
+    for set in l.parity_sets.iter().filter(|p| p.fs_uuid == area) {
+        for (tier, members) in set.groups() {
+            for m in members {
+                let name = super::parity::span::tier_lv_name(&set.home_id, tier);
+                add(&m.member_guid, name, &m.lv_uuid);
+            }
         }
     }
     for cache in l.caches(area) {
@@ -353,6 +441,7 @@ pub(super) fn without(l: &Layout, area: &str) -> Layout {
     next.cache_attachments
         .retain(|c| !caches.contains(&c.home_id));
     next.areas.retain(|a| a.fs_uuid != area);
+    next.fast_mirrors.retain(|f| f.fs_uuid != area);
     next.parity_sets.retain(|p| p.fs_uuid != area);
     next.folders.retain(|f| f.area != area);
     next.clear_writer_home(area);
@@ -403,8 +492,8 @@ pub(super) fn fenced(j: &Job, id: &str) -> Result<()> {
     Ok(())
 }
 impl Store {
-    /// Takes a lost Parity folder off the records while the others stay open.
-    pub(super) fn remove_lost_set(
+    /// Takes a lost folder off the records while the others stay open.
+    pub(super) fn remove_lost_home(
         &mut self,
         base: &Revision,
         l: &Layout,
@@ -413,8 +502,10 @@ impl Store {
         volumes: Vec<ReclaimEntry>,
     ) -> Result<()> {
         let pool = &base.pool;
-        let set = lost_set(l, area).ok_or_else(|| invalid("no adjudicated loss"))?;
-        require_away(l, set)?;
+        require(
+            plan_removal(self, pool, l, area)? == volumes,
+            super::PLAN_CHANGED,
+        )?;
         super::absence::close(pool, l, area)?;
         // Recorded first, so that a restart after the decision still frees them.
         let path = format!("pools/{pool}/reclaim-ledger");
@@ -432,6 +523,7 @@ impl Store {
         let disks = next.members.iter().cloned().map(RecordDisk::open);
         let disks = disks.collect::<Result<Vec<_>>>()?;
         let operation = SmartOperation::SmartFastDiscard;
+        super::workloads::record_removal(self, pool, area, digest)?;
         self.commit(pool, Some(base), operation, digest, &next, &disks)?;
         drop(disks);
         super::failpoint("lost-folder-removed")?;
@@ -442,12 +534,30 @@ impl Store {
                 super::readiness::forget_export(&f.id)?;
             }
             let mut ledger = self.admission_ledger()?;
-            for part in ["steady", "cache"] {
-                let key = format!("{pool}:{}:{part}", set.home_id);
-                ledger.mappings.remove(&key);
+            if let Some(set) = l.parity_sets.iter().find(|p| p.fs_uuid == area) {
+                ledger
+                    .mappings
+                    .remove(&format!("{pool}:{}:steady", set.home_id));
+                super::parity::rebuild::forget_removed(&self.journal, pool, &set.home_id)?;
+            }
+            if let Some(fm) = l.fast_mirrors.iter().find(|f| f.fs_uuid == area) {
+                ledger.release_dedicated_home(&fm.home_id);
+                ledger
+                    .fast_mirrors
+                    .remove(&format!("{pool}:{}:fast-mirror", fm.home_id));
+            } else if l
+                .areas
+                .iter()
+                .any(|a| a.fs_uuid == area && a.exclusive_folder.is_some())
+            {
+                ledger.release_dedicated_home(area);
+            }
+            for cache in l.caches(area) {
+                ledger
+                    .cache_attachments
+                    .remove(&format!("{pool}:{}:cache", cache.home_id));
             }
             self.save_admission_ledger(&ledger)?;
-            super::parity::rebuild::forget_removed(&self.journal, pool, &set.home_id)?;
             super::pool_check::forget(&self.journal, pool, area)?;
             self.settle_device_change(pool, &mut next)?;
             super::store::invalidate_free_extents(pool);
@@ -536,6 +646,23 @@ impl Store {
 mod tests {
     use super::{directory_gone, nothing_in};
     use crate::storage::smart_pools::invalid;
+
+    #[test]
+    fn a_protected_home_needs_permanent_loss_and_another_home_to_keep() {
+        let (_dir, _, _, mut l, _, _) = super::super::tests::setup();
+        let area = l.areas[0].fs_uuid.clone();
+        let mut other = l.areas[0].clone();
+        other.fs_uuid = "other".into();
+        l.areas.push(other);
+        l.retired.push(l.members.pop().unwrap());
+        l.local.missing.insert(l.members[0].records_guid.clone());
+        assert!(!super::removable_home("pool", &l, &area, false));
+        l.local.missing.clear();
+        l.retired.push(l.members.pop().unwrap());
+        assert!(super::removable_home("pool", &l, &area, false));
+        l.areas.pop();
+        assert!(!super::removable_home("pool", &l, &area, false));
+    }
 
     #[test]
     fn a_directory_is_gone_only_with_every_disk_that_had_it() {

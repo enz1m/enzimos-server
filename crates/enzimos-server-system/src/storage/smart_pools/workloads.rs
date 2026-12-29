@@ -390,6 +390,65 @@ pub(crate) fn destroyed_homes<'a>(
         .unwrap_or_default()
 }
 
+pub(super) fn review_removal(
+    state: &StateFiles,
+    pool: &str,
+    area: &str,
+) -> Result<serde_json::Value> {
+    let name = alias(pool, area);
+    let mut apps = crate::apps::Apps::system(state.clone())
+        .installed()
+        .into_iter()
+        .filter(|(app, _)| app.pool == name)
+        .map(|(app, _)| app.name)
+        .collect::<BTreeSet<_>>();
+    apps.extend(crate::apps::custom::stored_on(&name).map_err(invalid)?);
+    let vms = state
+        .durable_checked()?
+        .vm_disks
+        .into_iter()
+        .filter(|vm| vm.pool == name)
+        .map(|vm| vm.vm)
+        .collect::<BTreeSet<_>>();
+    Ok(serde_json::json!({"apps":apps,"vms":vms}))
+}
+
+fn removals(j: &Journal, pool: &str) -> Result<BTreeMap<String, String>> {
+    let path = format!("pools/{pool}/removed-homes");
+    if j.exists(&path)? {
+        j.single(&path)
+    } else {
+        Ok(BTreeMap::new())
+    }
+}
+
+// The journal decision proves removal even if the service stopped before cleanup.
+pub(super) fn record_removal(store: &Store, pool: &str, area: &str, digest: &str) -> Result<()> {
+    let mut removed = removals(&store.journal, pool)?;
+    removed.insert(alias(pool, area), digest.to_owned());
+    store
+        .journal
+        .replace(&format!("pools/{pool}/removed-homes"), &removed)
+}
+
+impl Store {
+    pub fn forget_removed_homes(&self, pool: &str, state: &StateFiles) -> Result<()> {
+        let mut removed = removals(&self.journal, pool)?;
+        if removed.is_empty() {
+            return Ok(());
+        }
+        let history = self.history(pool)?;
+        removed.retain(|_, digest| history.discards.contains(digest));
+        if !removed.is_empty() {
+            on_pool::forget(state, |name| removed.contains_key(name));
+            for name in removed.keys() {
+                want(&self.journal, name, false)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 fn recorded_destroyed_homes(
     store: &Store,
     names: &BTreeSet<&str>,
@@ -404,7 +463,29 @@ fn recorded_destroyed_homes(
             .map(|area| alias(&pool, area))
             .filter(|home| names.contains(home.as_str()))
             .collect();
-        if !matching.is_empty() && store.history(&pool).is_ok_and(|h| h.destroyed) {
+        let removed = match removals(&store.journal, &pool) {
+            Ok(removed) => removed,
+            Err(e) => {
+                tracing::warn!(%pool, %e, "could not read removed storage");
+                continue;
+            }
+        };
+        if matching.is_empty() && !removed.keys().any(|name| names.contains(name.as_str())) {
+            continue;
+        }
+        let history = match store.history(&pool) {
+            Ok(history) => history,
+            Err(e) => {
+                tracing::warn!(%pool, %e, "could not verify removed storage");
+                continue;
+            }
+        };
+        for (name, digest) in removed {
+            if names.contains(name.as_str()) && history.discards.contains(&digest) {
+                destroyed.insert(name, String::new());
+            }
+        }
+        if history.destroyed {
             destroyed.extend(matching.into_iter().map(|home| (home, layout.name.clone())));
         }
     }
@@ -656,7 +737,7 @@ pub(super) fn on_disk(
             .filter(|f| f.area == area && f.retained_until.is_none())
             .map(|f| f.id.as_str())
             .collect();
-        apps.extend(installed.using_folders(&folders));
+        apps.extend(installed.using_folders(&folders, None));
         if !Cohort::lookup_home(pool, area).is_some_and(|c| c.hosts_workloads()) {
             continue;
         }

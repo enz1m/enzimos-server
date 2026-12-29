@@ -1213,6 +1213,15 @@ pub(super) fn kept_running() -> Result<Vec<String>> {
         .map(|r| r.plan.stack.name)
         .collect())
 }
+pub(crate) fn stored_on(pool: &str) -> Result<Vec<String>> {
+    Ok(State::read()?
+        .apps
+        .into_values()
+        .filter(|r| r.plan.stack.pool == pool)
+        .map(|r| r.plan.stack.name)
+        .collect())
+}
+
 /// The apps that run and need one of these pools.
 pub(crate) fn running_on(pools: &std::collections::BTreeSet<String>) -> Result<Vec<String>> {
     Ok(State::read()?

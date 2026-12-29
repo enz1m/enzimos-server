@@ -920,7 +920,7 @@ impl Operation {
             super::bring::guard(id, self.kind, &layout, params)?;
         }
         if matches!(self.kind, "smart-folder-delete" | "smart-pool-destroy") {
-            self.require_unused(&layout, params)?;
+            self.require_unused(&layout, params, None)?;
         }
         if !owner && !removing_stopped {
             let degraded = super::activation::degraded(&layout);
@@ -1062,8 +1062,16 @@ impl Operation {
         if self.kind == "smart-fast-discard" && params["discard"] == super::discard::REMOVE_FOLDER {
             let area = params["area"].as_str().unwrap_or_default();
             let volumes = super::discard::plan_removal(s, id, &layout, area)?;
+            let mut lost = layout.clone();
+            lost.folders.retain(|f| f.area == area);
+            self.require_unused(
+                &lost,
+                &Value::Null,
+                Some(&super::workloads::alias(id, area)),
+            )?;
+            let affected = super::workloads::review_removal(&self.state, id, area)?;
             return Ok(
-                json!({"params":params,"revision":revision,"layout":layout,"operation":enzimos_server_protocol::SmartOperation::SmartFastDiscard,"volumes":volumes}),
+                json!({"params":params,"revision":revision,"layout":layout,"operation":enzimos_server_protocol::SmartOperation::SmartFastDiscard,"volumes":volumes,"lostStorage":affected}),
             );
         }
         if self.kind == "smart-fast-discard" {
@@ -2320,7 +2328,7 @@ impl Operation {
     }
 
     /// The apps that use the folder of a change, or any folder of the pool.
-    fn apps(&self, layout: &super::Layout, params: &Value) -> Vec<String> {
+    fn apps(&self, layout: &super::Layout, params: &Value, removed: Option<&str>) -> Vec<String> {
         let folders: Vec<_> = layout
             .folders
             .iter()
@@ -2328,11 +2336,16 @@ impl Operation {
             .map(|f| f.id.as_str())
             .filter(|id| params["folder"].as_str().is_none_or(|one| one == *id))
             .collect();
-        crate::apps::Apps::system(self.state.clone()).using_folders(&folders)
+        crate::apps::Apps::system(self.state.clone()).using_folders(&folders, removed)
     }
 
-    fn require_unused(&self, layout: &super::Layout, params: &Value) -> Result<()> {
-        let apps = self.apps(layout, params);
+    fn require_unused(
+        &self,
+        layout: &super::Layout,
+        params: &Value,
+        removed: Option<&str>,
+    ) -> Result<()> {
+        let apps = self.apps(layout, params, removed);
         if apps.is_empty() {
             return Ok(());
         }
@@ -2764,7 +2777,7 @@ impl Operation {
             now.as_ref() == Some(&reviewed),
             "folder changed during withdrawal",
         )?;
-        self.require_unused(&layout, &plan["params"])?;
+        self.require_unused(&layout, &plan["params"], None)?;
         super::pause("folder-delete-commit");
         s.record_folder(&base, &layout, self.kind, plan)?;
         super::pause("folder-delete-recorded");
@@ -3374,7 +3387,10 @@ impl Operation {
                 s.check_pool_admitted(id)?;
                 let volumes = serde_json::from_value(plan["volumes"].clone()).map_err(invalid)?;
                 let area = params["area"].as_str().unwrap_or_default();
-                s.remove_lost_set(&base, &layout, area, &digest, volumes)?;
+                s.remove_lost_home(&base, &layout, area, &digest, volumes)?;
+                if let Err(e) = s.forget_removed_homes(id, &self.state) {
+                    tracing::warn!(pool = id, %e, "could not clear removed storage");
+                }
                 return Ok(json!({"pool":id}));
             }
             "smart-pool-reassign-owners"
@@ -6387,7 +6403,7 @@ impl Operation {
                 plan["outage"] = json!({"minutes":minutes, "vms":vms, "room":room});
                 apps.into_iter().collect()
             } else {
-                self.apps(&layout, params)
+                self.apps(&layout, params, None)
             };
             if !apps.is_empty() {
                 plan["apps"] = json!(apps);
@@ -9525,6 +9541,7 @@ impl Query for Status {
             }
             let s = review()?;
             let read_from = basis();
+            let mut lost_layout = None;
             let mut watch_return = false;
             let entry = (|| -> Result<Value> {
                 let h = s.history(&id)?;
@@ -9748,9 +9765,8 @@ impl Query for Status {
                             json!(returned_disk(&s, &self.1, &id, &layout).unwrap_or_default());
                     }
                     value["givenUp"] = json!(given_up_folders(&layout));
-                    value["lostFolders"] =
-                        json!(super::discard::removable(&layout).unwrap_or_default());
                     value["audit"] = json!(s.recent_scan(&id, &layout, crate::storage::now()));
+                    lost_layout = Some(layout);
                 }
                 Ok(value)
             })();
@@ -9791,6 +9807,11 @@ impl Query for Status {
             }
             if let Err(e) = tell_stopped(&s, &id, &mut item["recovery"]) {
                 tracing::warn!(pool = id, %e, "stopped disks not named");
+            }
+            drop(s);
+            if let Some(layout) = lost_layout {
+                item["lostFolders"] =
+                    json!(super::discard::removable(&id, &layout).unwrap_or_default());
             }
             let mut recovery = item["recovery"].take();
             tell_given_up(&item, &mut recovery);

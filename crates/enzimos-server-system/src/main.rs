@@ -320,6 +320,9 @@ async fn serve() -> ExitCode {
                     tracing::error!(%pool, %reason, "Smart pool quarantined by boot admission check");
                     continue;
                 }
+                if let Err(e) = s.forget_removed_homes(&pool, &StateFiles::system()) {
+                    tracing::warn!(%pool,%e,"could not clear removed storage");
+                }
                 if let Err(e) = s
                     .rollback_enrollment(&pool)
                     .and_then(|_| s.activate_at_start(&pool))
