@@ -227,11 +227,17 @@ pub fn replace_args<'a>(
 
 // Pull/died disks remain in btrfs device lists but are not wrong disks.
 fn live_disks(uuid: &str) -> Result<Vec<String>, Refusal> {
+    live_from(uuid, &inventory::passive())
+}
+
+pub(super) fn live_from(
+    uuid: &str,
+    disks: &[enzimos_server_protocol::Disk],
+) -> Result<Vec<String>, Refusal> {
     let devices: Vec<String> = mounted_devices(uuid)
         .into_iter()
         .filter(|name| is_connected(name))
         .collect();
-    let disks = inventory::passive();
     devices
         .iter()
         .map(|name| {

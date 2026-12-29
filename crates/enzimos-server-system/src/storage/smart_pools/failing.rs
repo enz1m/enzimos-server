@@ -49,6 +49,7 @@ impl Leaving {
         let mut all = LEAVING.lock().map_err(unavailable)?;
         require(!all.contains_key(pool), "Another disk is just leaving.")?;
         all.insert(pool.to_owned(), disk.to_owned());
+        super::super::error_time::changed();
         Ok(Self(pool.to_owned()))
     }
 }
@@ -57,6 +58,7 @@ impl Drop for Leaving {
     fn drop(&mut self) {
         let mut all = LEAVING.lock().unwrap_or_else(|e| e.into_inner());
         all.remove(&self.0);
+        super::super::error_time::changed();
     }
 }
 
@@ -80,6 +82,7 @@ pub(super) fn note_refusal(pool: &str, disk: &RecordDisk, e: Refusal) -> Refusal
     tracing::warn!(pool, disk = %m.records_guid, %e, "a disk refuses the pool records");
     let mut all = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
     all.insert(pool.to_owned(), (m.records_guid.clone(), seq));
+    super::super::error_time::changed();
     invalid(format!(
         "{} can be read, but nothing can be saved on it. Until the pool goes on without this disk, nothing in the pool can be changed. Open the pool on the Storage page.",
         disk_name(m)

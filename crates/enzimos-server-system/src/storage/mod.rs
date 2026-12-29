@@ -12,6 +12,7 @@ pub mod cache;
 pub mod closed;
 pub mod encryption;
 pub mod erase;
+pub mod error_time;
 pub mod file_rights;
 pub mod groups;
 pub mod health;

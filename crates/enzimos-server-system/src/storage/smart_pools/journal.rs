@@ -40,6 +40,7 @@ struct Change;
 impl Drop for Change {
     fn drop(&mut self) {
         CHANGES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        super::super::error_time::changed();
     }
 }
 

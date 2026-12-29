@@ -779,7 +779,7 @@ pub(super) fn known_layout(j: &Journal, pool: &str) -> Result<Option<Layout>> {
     Ok(head.and_then(|h| layout_of(j, pool, &h)))
 }
 
-fn layout_of(j: &Journal, pool: &str, head: &super::store::Decision) -> Option<Layout> {
+pub(super) fn layout_of(j: &Journal, pool: &str, head: &super::store::Decision) -> Option<Layout> {
     let current = |s: &super::store::CachedLayoutSnapshot| head.revision == s.revision;
     // A service that just started has nothing in memory yet.
     super::store::get_cached_layout_snapshot(pool)

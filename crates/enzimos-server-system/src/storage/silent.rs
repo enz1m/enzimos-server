@@ -59,12 +59,14 @@ pub fn is(disk: &str) -> bool {
 
 fn found(disk: &str) {
     if lock(&SILENT).insert(disk.to_owned()) {
+        super::error_time::changed();
         tracing::warn!(disk, "the disk doesn't answer");
     }
 }
 
 fn back(disk: &str) {
     if lock(&SILENT).remove(disk) {
+        super::error_time::changed();
         tracing::info!(disk, "the disk answers again");
         name_again(disk);
     }
@@ -79,7 +81,7 @@ fn name_again(disk: &str) {
 }
 
 /// The real disks, by their kernel names.
-fn physical() -> BTreeSet<String> {
+pub(super) fn physical() -> BTreeSet<String> {
     std::fs::read_dir("/sys/block")
         .into_iter()
         .flatten()

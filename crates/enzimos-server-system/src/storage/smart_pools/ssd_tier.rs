@@ -6954,7 +6954,11 @@ pub(super) fn give_up_replacement(
 
 /// Whether md has copied everything to the new side.
 pub(super) fn fast_mirror_rebuilt(pool: &str, home_id: &str) -> bool {
-    let Some(name) = std::fs::canonicalize(fast_mirror_md_path(pool, home_id))
+    md_rebuilt(&fast_mirror_md_path(pool, home_id))
+}
+
+pub(super) fn md_rebuilt(path: &str) -> bool {
+    let Some(name) = std::fs::canonicalize(path)
         .ok()
         .and_then(|p| Some(p.file_name()?.to_str()?.to_owned()))
     else {

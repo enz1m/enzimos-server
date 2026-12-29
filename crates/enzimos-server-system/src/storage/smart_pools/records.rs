@@ -573,6 +573,10 @@ impl Layout {
             && self.fast_mirrors.iter().any(|f| f.fs_uuid == fs_uuid)
     }
 
+    pub(super) fn home_covered(&self, fs_uuid: &str) -> bool {
+        !self.home_degraded(fs_uuid) && self.groups(fs_uuid).iter().all(|(_, spare)| *spare > 0)
+    }
+
     /// Whether these members hold a part of the home, its cache included.
     pub(super) fn home_uses(&self, fs_uuid: &str, lost: impl Fn(&str) -> bool) -> bool {
         self.home_stored_on(fs_uuid, &lost)

@@ -131,6 +131,23 @@ fn a_disk_that_is_back_is_not_trusted_over_one_that_is_still_away() {
 }
 
 #[test]
+fn recorded_damage_overrides_both_layout_caches_for_disk_retries() {
+    let (_dir, mut s, pool, layout, disks, _files) = setup();
+    create(&mut s, &pool, &layout, &disks).unwrap();
+    let both = layout.members.iter().map(|m| m.disk.id.clone()).collect();
+    let check = || covered_disks(&s, &both).unwrap().0.len();
+    assert_eq!(check(), 2);
+    let lease = acquire_pool_lease(&pool, REPAIR).unwrap();
+    assert_eq!(check(), 0);
+    drop(lease);
+    assert_eq!(check(), 2);
+    damage::report(&s.journal, &pool, &layout.areas[0].fs_uuid).unwrap();
+    assert_eq!(check(), 0);
+    store::evict_cached_layout_snapshot(&pool);
+    assert_eq!(check(), 0);
+}
+
+#[test]
 fn every_home_opened_while_a_disk_is_missing_keeps_its_own_epoch() {
     let (dir, mut s, p, mut l, d, _) = setup();
     let mut second = l.areas[0].clone();

@@ -566,6 +566,7 @@ impl StateFiles {
             )?;
         }
         write(&self.durable, &state)?;
+        super::error_time::changed();
         Ok(out)
     }
 

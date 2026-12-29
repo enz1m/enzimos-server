@@ -695,6 +695,12 @@ async fn serve() -> ExitCode {
             }
         });
     }
+    {
+        let (mount, state) = (smart_mount.clone(), storage.clone());
+        std::thread::spawn(move || {
+            enzimos_server_system::storage::error_time::watch(mount.as_ref(), &state)
+        });
+    }
     let smart_mount_shutdown = smart_mount.clone();
     let scheduled = storage.clone();
     let maintenance_task = smart_mount.map(|mount| {

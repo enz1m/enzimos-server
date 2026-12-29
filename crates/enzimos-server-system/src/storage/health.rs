@@ -23,11 +23,16 @@ static BUSY: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Marks `key` busy; false when it already is.
 pub fn claim(key: &str) -> bool {
-    BUSY.lock().expect("busy lock").insert(key.to_owned())
+    let claimed = BUSY.lock().expect("busy lock").insert(key.to_owned());
+    if claimed {
+        super::error_time::changed();
+    }
+    claimed
 }
 
 pub fn release(key: &str) {
     BUSY.lock().expect("busy lock").remove(key);
+    super::error_time::changed();
 }
 
 fn running(key: &str) -> bool {

@@ -120,6 +120,7 @@ impl Drop for PoolLease {
             }
             scrub_pace::finished(&self.pool);
             map.remove(&self.pool);
+            super::error_time::changed();
         }
     }
 }
@@ -196,6 +197,7 @@ pub(super) fn acquire_pool_lease(pool: &str, owner: &str) -> Result<PoolLease> {
         pool.to_owned(),
         (owner.to_owned(), std::thread::current().id()),
     );
+    super::error_time::changed();
     Ok(PoolLease {
         pool: pool.to_owned(),
         owner: owner.to_owned(),
@@ -262,6 +264,82 @@ pub(super) fn pool_reading(pool: &str) -> bool {
 /// one. Other changes go on.
 pub(crate) fn preparing_disks(pool: &str) -> bool {
     expand::running(pool) || refilling(pool) || failing::leaving(pool).is_some()
+}
+
+pub(super) fn copies(
+    mount: &IntentMount,
+    answering: &std::collections::BTreeSet<String>,
+) -> Result<(Vec<String>, Vec<String>)> {
+    let mut journal = journal::Journal::pin(mount.clone(), false)?;
+    journal.review = true;
+    covered_disks(&Store::load(journal)?, answering)
+}
+
+fn covered_disks(
+    s: &Store,
+    answering: &std::collections::BTreeSet<String>,
+) -> Result<(Vec<String>, Vec<String>)> {
+    let (mut covered, mut only_copy) = (Vec::new(), Vec::new());
+    for pool in s.enrolled_pools()? {
+        let history = s.history(&pool)?;
+        let Some(head) = &history.head else { continue };
+        // A disk cache omits Local, and a memory snapshot may predate a disk error.
+        let intact = |l: &records::Local| {
+            l.missing.is_empty()
+                && l.damaged.is_empty()
+                && l.outdated.is_empty()
+                && l.closed.is_empty()
+                && l.cache_waiting.is_empty()
+                && l.opened.is_empty()
+                && l.rebuilding.is_empty()
+                && l.filling.is_empty()
+        };
+        let open = history.settled()
+            && !history.destroyed
+            && !pool_busy(&pool)
+            && !preparing_disks(&pool)
+            && failing::refusal(&pool).is_none()
+            && !s.has_active_job(&pool)?
+            && parity::rebuild::pending(&s.journal, &pool)?.is_none()
+            && intact(&s.local(&pool, absence::incident(&s.journal, &pool)?)?)
+            && head.required.iter().all(|m| {
+                answering.contains(&m.disk.id)
+                    && m.luks
+                        .as_ref()
+                        .is_none_or(|c| std::path::Path::new(&c.path()).exists())
+            });
+        let layout = open
+            .then(|| absence::layout_of(&s.journal, &pool, head))
+            .flatten()
+            .filter(|l| {
+                intact(&l.local)
+                    && !l.lacks_disk()
+                    && l.parity_sets.iter().all(|set| {
+                        set.absent().is_empty()
+                            && set.groups().all(|(tier, _)| {
+                                ssd_tier::md_rebuilt(&parity::span::tier_md_path(
+                                    &pool,
+                                    &set.home_id,
+                                    tier,
+                                ))
+                            })
+                    })
+                    && l.fast_mirrors.iter().all(|fm| {
+                        fm.saves_on.is_none() && ssd_tier::fast_mirror_rebuilt(&pool, &fm.home_id)
+                    })
+            });
+        for m in &head.required {
+            let whole = layout.as_ref().is_some_and(|l| {
+                let mut homes = l
+                    .homes()
+                    .filter(|h| l.home_uses(h, |g| g == m.records_guid))
+                    .peekable();
+                homes.peek().is_some() && homes.all(|h| l.home_covered(h))
+            });
+            (if whole { &mut covered } else { &mut only_copy }).push(m.disk.id.clone());
+        }
+    }
+    Ok((covered, only_copy))
 }
 
 pub(crate) fn refilling(pool: &str) -> bool {
