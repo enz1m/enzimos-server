@@ -470,6 +470,9 @@ export type RestoreResult =
 export type FileEntry = { current?: { kind: string; size: number; modified: number } | null; name: string; kind: "folder" | "file" | "other"; size: number; modified: number };
 export type DeletedFile = { id: string; path: string; deletedAt: number };
 export type FileListing = { networkDeleted?: string; next?: string | null; share: string; path: string; writable: boolean; entries: FileEntry[] };
+export type FileOrder = { sort?: "name" | "size" | "modified"; down?: boolean; limit?: number };
+/** What a search found in one share. `more` stopped at the most one share returns, `unfinished` ran out of time. */
+export type FilesFound = { share: string; entries: (FileEntry & { path: string })[]; more?: boolean; unfinished?: boolean };
 export type FileSnapshot = { name: string; createdAt: number; automatic?: string[] };
 
 const at = (share: string) => `/files/${encodeURIComponent(share)}`;
@@ -478,14 +481,33 @@ const query = (params: Record<string, string | undefined>) =>
 
 export const files = {
   shares: () => request<FileShare[]>("GET", "/files"),
-  list: (share: string, path: string, snapshot?: string, cursor?: string) => request<FileListing>("GET", `${at(share)}/list?${query({ path, snapshot, cursor })}`),
+  list: (share: string, path: string, snapshot?: string, cursor?: string, order: FileOrder = {}) =>
+    request<FileListing>("GET", `${at(share)}/list?${query({ path, snapshot, cursor, sort: order.sort, down: order.down ? "true" : undefined, limit: order.limit?.toString() })}`),
+  /** Searches every share, or only `within` a folder. Each share answers on its own. */
+  search: async (name: string, within: { share: string; path: string; snapshot?: string } | undefined, found: (part: FilesFound) => void, signal: AbortSignal) => {
+    const response = await fetch(`/api/v1/files/search?${query({ query: name, ...within })}`, { credentials: "same-origin", signal });
+    if (!response.ok) {
+      const { code = "http-error", message = "" } = await response.json().catch(() => ({}));
+      throw new ApiFailure(response.status, code, message);
+    }
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    let rest = "";
+    for (;;) {
+      const { done, value = "" } = await reader.read();
+      const lines = (rest + value).split("\n");
+      rest = lines.pop()!;
+      for (const line of lines) found(JSON.parse(line));
+      if (done) return;
+    }
+  },
   snapshots: (share: string) => request<FileSnapshot[]>("GET", `${at(share)}/snapshots`),
   startFolder: (share: string, path: string, name: string, signal?: AbortSignal) => request<{stage: string}>("POST", `${at(share)}/start-folder`, { path, name }, signal),
   mkdir: (share: string, path: string, name: string, signal?: AbortSignal) => request<unknown>("POST", `${at(share)}/mkdir`, { path, name }, signal),
   rename: (share: string, path: string, name: string, signal?: AbortSignal) => request<unknown>("POST", `${at(share)}/rename`, { path, name }, signal),
   copy: (from: string, paths: string[], destination: string, to: string) =>
     request<RestoreResult>("POST", `${at(destination)}/copy`, { from, paths, to }),
-  move: (share: string, paths: string[], to: string) => request<unknown>("POST", `${at(share)}/move`, { paths, to }),
+  /** `was` is each file's size and date as shown. A file that differs now is not moved. `error` says why only the first `moved` were. */
+  move: (share: string, paths: string[], to: string, was: [number, number][]) => request<{ moved: number; error?: string }>("POST", `${at(share)}/move`, { paths, to, was }),
   trash: (share: string, paths: string[]) => request<{ ids: string[]; remaining?: [string, string][]; error?: string }>("POST", `${at(share)}/trash`, { paths }),
   deleted: (share: string) => request<DeletedFile[]>("POST", `${at(share)}/deleted`, {}),
   undelete: (share: string, ids: string[]) => request<unknown>("POST", `${at(share)}/undelete`, { ids }),

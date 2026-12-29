@@ -80,6 +80,7 @@ error-password-too-short = Пароль слишком короткий
 error-invalid-name = Используйте строчные буквы, цифры, - и _, начиная с буквы.
 error-name-reserved = Это имя использует сам сервер. Выберите другое.
 error-exists = Объект с таким именем уже есть.
+error-file-changed = Этот файл изменился после того, как вы его выбрали. Выберите его снова.
 error-upload-disk = Сервер не смог сохранить файл. Проверьте подключение диска и повторите попытку.
 error-folder-full = Эта папка заполнена. Удалите файлы или добавьте диск.
 error-pool-newer = Этот пул изменён более новой версией enzimOS Server. Установите обновление снова.
@@ -1733,8 +1734,48 @@ plan-removed-disks = Покидает пул
 ## Files
 
 files-title = Файлы
-files-description = Файлы в общих папках вы можете открывать, так как ваши компьютеры видят их по сети.
-files-share = Общая папка
+files-search = Искать во всех папках
+files-searching = Поиск…
+files-found = { $count ->
+    [one] Найден { $count }
+   *[other] Найдено: { $count }
+}
+files-nothing-found = По запросу «{ $query }» ничего не найдено.
+files-search-more = Показаны только первые совпадения в { $shares }: { $count }. Введите имя точнее, чтобы сузить поиск.
+files-search-unfinished = Не всё в { $shares } удалось просмотреть вовремя.
+files-scope = Где искать
+files-scope-all = Все общие папки
+files-can-edit = Можно изменять
+files-view-only = Только просмотр
+files-changed = Изменено
+files-folders = Папки
+files-open = Открыть
+files-preview = Просмотр
+files-preview-none = Этот файл нельзя просмотреть здесь. Скачайте его, чтобы открыть.
+files-show-in-folder = Показать в папке
+files-details = Сведения
+files-actions-for = Действия для { $name }
+files-clear-selection = Снять выделение
+files-copying = { $count ->
+    [one] Копирование «{ $name }».
+   *[other] Копирование объектов: { $count }.
+}
+files-moving = { $count ->
+    [one] Перемещение «{ $name }».
+   *[other] Перемещение объектов: { $count }.
+}
+files-paste-hint = Откройте папку назначения.
+files-move-within = Файлы можно перемещать только внутри { $share }. Вместо этого их можно скопировать сюда.
+files-paste-same-name = Два выбранных объекта называются «{ $name }», поэтому их нельзя поместить в одну папку.
+files-move-partly = Перемещено только { $done } из { $count }
+files-upload-files = Загрузить файлы
+files-sort-name = Сортировать по имени
+files-sort-size = Сортировать по размеру
+files-sort-modified = Сортировать по дате
+files-key-enter = Enter
+files-key-space = Пробел
+files-mixed = Другие действия доступны, когда всё выбранное находится в одной папке.
+files-bin-empty = Недавно ничего не удаляли.
 files-location = Расположение
 files-upload-folder = Загрузить папку
 files-upload-failed = Не удалось загрузить
@@ -1749,18 +1790,14 @@ files-no-shares = Пока нет доступных общих папок
 files-no-shares-hint = Администратор предоставляет вам доступ к странице «Общие ресурсы».
 files-preview-cut = Показаны только первые 256 КБ. Чтобы увидеть всё, скачайте файл.
 files-shares-unknown = Сейчас не удаётся показать ваши общие папки
-files-read-only = Вы можете просмотреть и скачать с { $share }, но не изменить его.
-files-read-only-tag = Только чтение
 files-actions = Действия с файлами
 files-recycle-bin = Корзина
 files-recycle-bin-hint = Удаленные файлы из сетевых папок
 files-empty = Эта папка пуста.
 files-empty-writable = Эта папка пуста. Перетащите сюда файлы или воспользуйтесь функцией «Загрузить».
-files-drop-hint = Перетащите сюда файлы или папки для загрузки.
 files-name = Имя
 files-name-bad = Имя не может содержать «/» или быть «.» или «..».
 files-size = Размер
-files-modified = Модифицированный
 files-selection-failed = Не удалось выбрать всё. Попробуйте ещё раз.
 files-selection-bytes = Имена файлов и пути слишком длинные, чтобы отправить их вместе. Выберите меньше файлов и попробуйте ещё раз.
 files-selection-limit = Для перемещения, удаления или восстановления выберите не более 10 000 объектов, для скачивания в ZIP — не более 100 000.
@@ -1773,15 +1810,14 @@ files-selected = { $count ->
 files-download-zip = Скачать ZIP
 files-download = Скачать
 files-rename = Переименовать
-files-copy-title = Куда скопировать
 files-copy-confirm = Копировать сюда
 files-copy-done = Скопировано объектов: { $count }
 files-copy-progress = Копирование… Файлов: { $count } · { $size }
-files-move = Двигаться
+files-move = Переместить
 files-delete = Удалить
 files-restore = Восстановить
 files-snapshots = Более ранние версии
-files-other-snapshot = В другой раз
+files-other-snapshot = Другое время
 files-snapshots-title = Более ранние версии { $share }
 files-snapshots-hint = Снимки сохраняют общий ресурс в прежнем виде. Откройте один, чтобы осмотреться и восстановить из него файлы.
 files-snapshots-none = Снимков пока нет. Включите их для папки этого общего ресурса на странице «Резервные копии».
@@ -1789,21 +1825,15 @@ files-in-snapshot = Вы смотрите на этот общий ресурс 
 files-back-to-now = Назад в настоящее время
 files-snapshot-manual = Снято вручную: { $name }
 files-uploads = Загрузка
-files-move-to = Перейти к
-files-move-no-folders = Здесь нет папок.
 files-mkdir-title = Новая папка
 files-mkdir-confirm = Создать
 files-mkdir-done = Папка создана
 files-rename-title = Переименуйте «{ $name }»
 files-rename-confirm = Переименовать
 files-rename-done = Переименован
-files-move-title = { $count ->
-    [one]Переместить «{ $name }»
-   *[other]Переместить { $count } элементов
-}
-files-move-confirm = Переместитесь сюда
+files-move-confirm = Переместить сюда
 files-move-done = { $count ->
-    [one]Взолнованный
+    [one]Перемещено
    *[other]{ $count } элементов перемещено
 }
 files-delete-title = { $count ->

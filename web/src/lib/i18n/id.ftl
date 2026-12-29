@@ -80,6 +80,7 @@ error-password-too-short = Gunakan setidaknya 12 karakter.
 error-invalid-name = Gunakan huruf kecil, angka, - dan _, dimulai dengan huruf.
 error-name-reserved = Nama ini dipakai oleh server sendiri. Pilih nama lain.
 error-exists = Sudah ada sesuatu dengan nama itu.
+error-file-changed = Berkas ini berubah setelah Anda memilihnya. Pilih lagi.
 error-upload-disk = Server tidak dapat menyimpan file. Periksa sambungan disk dan coba lagi.
 error-folder-full = Folder ini penuh. Hapus file atau tambahkan disk.
 error-pool-newer = Pool ini diubah oleh versi enzimOS Server yang lebih baru. Pasang kembali pembaruannya.
@@ -1684,8 +1685,48 @@ plan-removed-disks = Meninggalkan pool
 ## Files
 
 files-title = Berkas
-files-description = File-file yang dibagikan dapat Anda buka, saat komputer Anda melihatnya melalui jaringan.
-files-share = Berbagi
+files-search = Cari di semua folder bersama
+files-searching = Mencari…
+files-found = { $count ->
+    [one] 1 ditemukan
+   *[other] { $count } ditemukan
+}
+files-nothing-found = Tidak ada hasil untuk “{ $query }”.
+files-search-more = Hanya { $count } hasil pertama di { $shares } yang ditampilkan. Ketik nama lebih lengkap untuk mempersempitnya.
+files-search-unfinished = Tidak semua isi { $shares } sempat dicari.
+files-scope = Tempat mencari
+files-scope-all = Semua folder bersama
+files-can-edit = Anda dapat mengedit
+files-view-only = Hanya lihat
+files-changed = Diubah
+files-folders = Folder
+files-open = Buka
+files-preview = Pratinjau
+files-preview-none = Berkas ini tidak bisa dipratinjau di sini. Unduh untuk membukanya.
+files-show-in-folder = Tampilkan di foldernya
+files-details = Detail
+files-actions-for = Tindakan untuk { $name }
+files-clear-selection = Hapus pilihan
+files-copying = { $count ->
+    [one] Menyalin “{ $name }”.
+   *[other] Menyalin { $count } item.
+}
+files-moving = { $count ->
+    [one] Memindahkan “{ $name }”.
+   *[other] Memindahkan { $count } item.
+}
+files-paste-hint = Buka folder tujuannya.
+files-move-within = Berkas hanya bisa dipindahkan di dalam { $share }. Anda bisa menyalinnya ke sini.
+files-paste-same-name = Dua item yang dipilih bernama “{ $name }”, jadi tidak bisa dimasukkan ke folder yang sama.
+files-move-partly = Hanya { $done } dari { $count } item yang dipindahkan
+files-upload-files = Unggah berkas
+files-sort-name = Urutkan menurut nama
+files-sort-size = Urutkan menurut ukuran
+files-sort-modified = Urutkan menurut tanggal
+files-key-enter = Enter
+files-key-space = Spasi
+files-mixed = Tindakan lain tersedia jika semua yang dipilih ada dalam satu folder.
+files-bin-empty = Belum ada yang dihapus baru-baru ini.
 files-location = Lokasi
 files-upload-folder = Unggah folder
 files-upload-failed = Gagal mengunggah
@@ -1700,18 +1741,14 @@ files-no-shares = Belum ada bagian yang dibuka
 files-no-shares-hint = Administrator memberi Anda akses pada halaman Berbagi.
 files-preview-cut = Hanya 256 KB pertama yang ditampilkan. Unduh berkas untuk melihat semuanya.
 files-shares-unknown = Folder bersama Anda tidak dapat ditampilkan saat ini
-files-read-only = Anda dapat melihat dan mengunduh dari { $share }, tetapi tidak dapat mengubahnya.
-files-read-only-tag = Hanya baca
 files-actions = Tindakan file
 files-recycle-bin = Tempat sampah
 files-recycle-bin-hint = File yang dihapus dari berbagi jaringan
 files-empty = Folder ini kosong.
 files-empty-writable = Folder ini kosong. Letakkan file di sini atau gunakan Unggah.
-files-drop-hint = Letakkan file atau folder di sini untuk mengunggahnya.
 files-name = Nama
 files-name-bad = Nama tidak boleh berisi “/” atau berupa “.” atau “..”.
 files-size = Ukuran
-files-modified = Dimodifikasi
 files-selection-failed = Tidak dapat memilih semuanya. Coba lagi.
 files-selection-bytes = Nama dan jalur file terlalu panjang untuk dikirim sekaligus. Pilih lebih sedikit file dan coba lagi.
 files-selection-limit = Pilih hingga 10.000 item untuk dipindahkan, dihapus, atau dipulihkan, atau hingga 100.000 untuk unduhan ZIP.
@@ -1724,7 +1761,6 @@ files-selected = { $count ->
 files-download-zip = Unduh ZIP
 files-download = Unduh
 files-rename = Ganti Nama
-files-copy-title = Salin ke
 files-copy-confirm = Salin di sini
 files-copy-done = { $count } item disalin
 files-copy-progress = Menyalin… { $count } file · { $size }
@@ -1732,7 +1768,7 @@ files-move = Pindahkan
 files-delete = Hapus
 files-restore = Pulihkan
 files-snapshots = Versi sebelumnya
-files-other-snapshot = Lain waktu
+files-other-snapshot = Waktu lain
 files-snapshots-title = Versi sebelumnya dari { $share }
 files-snapshots-hint = Snapshot menjaga pembagian tetap seperti semula. Buka satu untuk melihat-lihat dan memulihkan file darinya.
 files-snapshots-none = Belum ada snapshot. Aktifkan untuk folder bersama ini di halaman Cadangan.
@@ -1740,21 +1776,15 @@ files-in-snapshot = Anda melihat bagian ini seperti pada { $when }. Ini hanya bi
 files-back-to-now = Kembali ke sekarang
 files-snapshot-manual = Diambil dengan tangan: { $name }
 files-uploads = Mengunggah
-files-move-to = Pindah ke
-files-move-no-folders = Tidak ada folder di sini.
 files-mkdir-title = Folder Baru
 files-mkdir-confirm = Buat
 files-mkdir-done = Folder Dibuat
 files-rename-title = Ganti nama “{ $name }”
 files-rename-confirm = Ganti Nama
 files-rename-done = Berganti nama
-files-move-title = { $count ->
-    [one]Pindahkan “{ $name }”
-   *[other]Pindahkan { $count } item
-}
-files-move-confirm = Pindah ke sini
+files-move-confirm = Pindahkan ke sini
 files-move-done = { $count ->
-    [one]Terharu
+    [one]Dipindahkan
    *[other]{ $count } item dipindahkan
 }
 files-delete-title = { $count ->

@@ -80,6 +80,7 @@ error-password-too-short = कम से कम 12 अक्षरों का 
 error-invalid-name = एक अक्षर से शुरू करते हुए छोटे अक्षरों, अंकों, - और _ का प्रयोग करें।
 error-name-reserved = इस नाम का इस्तेमाल सर्वर खुद करता है। कोई दूसरा नाम चुनें।
 error-exists = इस नाम से पहले से कुछ मौजूद है।
+error-file-changed = आपके चुनने के बाद यह फ़ाइल बदल गई। इसे फिर से चुनें।
 error-upload-disk = सर्वर फ़ाइल सेव नहीं कर सका। डिस्क का कनेक्शन जाँचें और फिर से कोशिश करें।
 error-folder-full = यह फ़ोल्डर भर गया है। फ़ाइलें मिटाएँ या डिस्क जोड़ें।
 error-pool-newer = इस पूल को enzimOS Server के नए संस्करण ने बदला है। अपडेट फिर से इंस्टॉल करें।
@@ -1704,8 +1705,48 @@ plan-removed-disks = पूल छोड़ देता है
 ## Files
 
 files-title = फ़ाइलें
-files-description = शेयरों में फ़ाइलें आप खोल सकते हैं, क्योंकि आपके कंप्यूटर उन्हें नेटवर्क पर देखते हैं।
-files-share = साझा
+files-search = सभी शेयर में खोजें
+files-searching = खोज जारी है…
+files-found = { $count ->
+    [one] 1 मिला
+   *[other] { $count } मिले
+}
+files-nothing-found = “{ $query }” के लिए कुछ नहीं मिला।
+files-search-more = { $shares } के पहले { $count } नतीजे दिखाए गए हैं। नतीजे कम करने के लिए नाम का और हिस्सा लिखें।
+files-search-unfinished = { $shares } में सब कुछ समय पर नहीं खोजा जा सका।
+files-scope = कहाँ खोजें
+files-scope-all = सभी शेयर
+files-can-edit = आप बदलाव कर सकते हैं
+files-view-only = सिर्फ़ देख सकते हैं
+files-changed = बदलाव का समय
+files-folders = फ़ोल्डर
+files-open = खोलें
+files-preview = पूर्वावलोकन
+files-preview-none = इस फ़ाइल का पूर्वावलोकन यहाँ नहीं दिख सकता। खोलने के लिए इसे डाउनलोड करें।
+files-show-in-folder = इसके फ़ोल्डर में दिखाएँ
+files-details = विवरण
+files-actions-for = { $name } के लिए विकल्प
+files-clear-selection = चयन हटाएँ
+files-copying = { $count ->
+    [one] “{ $name }” कॉपी किया जा रहा है।
+   *[other] { $count } आइटम कॉपी किए जा रहे हैं।
+}
+files-moving = { $count ->
+    [one] “{ $name }” ले जाया जा रहा है।
+   *[other] { $count } आइटम ले जाए जा रहे हैं।
+}
+files-paste-hint = वह फ़ोल्डर खोलें जहाँ इसे रखना है।
+files-move-within = फ़ाइलें सिर्फ़ { $share } के अंदर ले जाई जा सकती हैं। इसके बजाय आप उन्हें यहाँ कॉपी कर सकते हैं।
+files-paste-same-name = चुने गए दो आइटम का नाम “{ $name }” है, इसलिए वे एक ही फ़ोल्डर में नहीं जा सकते।
+files-move-partly = { $count } में से सिर्फ़ { $done } आइटम ले जाए गए
+files-upload-files = फ़ाइलें अपलोड करें
+files-sort-name = नाम के अनुसार क्रम
+files-sort-size = आकार के अनुसार क्रम
+files-sort-modified = तारीख के अनुसार क्रम
+files-key-enter = Enter
+files-key-space = Space
+files-mixed = चुनी गई सभी चीज़ें एक ही फ़ोल्डर में हों तो और विकल्प मिलते हैं।
+files-bin-empty = हाल में कुछ नहीं हटाया गया।
 files-location = स्थान
 files-upload-folder = फ़ोल्डर अपलोड करें
 files-upload-failed = अपलोड नहीं हो सका
@@ -1720,18 +1761,14 @@ files-no-shares = अभी खुलने के लिए कोई शेय
 files-no-shares-hint = एक व्यवस्थापक आपको शेयर पृष्ठ पर पहुंच प्रदान करता है।
 files-preview-cut = सिर्फ़ पहले 256 KB दिखाए गए हैं। पूरी फ़ाइल देखने के लिए उसे डाउनलोड करें।
 files-shares-unknown = आपके शेयर अभी नहीं दिखाए जा सकते
-files-read-only = आप { $share } से देख और डाउनलोड कर सकते हैं, लेकिन इसे बदल नहीं सकते।
-files-read-only-tag = केवल पढ़ने के लिए
 files-actions = फ़ाइल क्रियाएँ
 files-recycle-bin = रीसायकल बिन
 files-recycle-bin-hint = नेटवर्क शेयर से हटाई गई फ़ाइलें
 files-empty = यह फ़ोल्डर खाली है।
 files-empty-writable = यह फ़ोल्डर खाली है। फ़ाइलें यहां छोड़ें या अपलोड का उपयोग करें।
-files-drop-hint = अपलोड करने के लिए फ़ाइलें या फ़ोल्डर यहाँ छोड़ें।
 files-name = नाम
 files-name-bad = नाम में “/” नहीं हो सकता, और नाम “.” या “..” नहीं हो सकता।
 files-size = आकार
-files-modified = संशोधित
 files-selection-failed = सब कुछ चुना नहीं जा सका। फिर से कोशिश करें।
 files-selection-bytes = फ़ाइलों के नाम और पथ एक साथ भेजने के लिए बहुत लंबे हैं। कम फ़ाइलें चुनकर फिर से कोशिश करें।
 files-selection-limit = ले जाने, हटाने या वापस लाने के लिए ज़्यादा से ज़्यादा 10,000 आइटम चुनें, या ZIP डाउनलोड के लिए 1,00,000 तक।
@@ -1744,7 +1781,6 @@ files-selected = { $count ->
 files-download-zip = ZIP डाउनलोड करें
 files-download = डाउनलोड करें
 files-rename = नाम बदलें
-files-copy-title = यहाँ कॉपी करें
 files-copy-confirm = यहाँ कॉपी करें
 files-copy-done = { $count } आइटम कॉपी किए गए
 files-copy-progress = कॉपी हो रही है… { $count } फ़ाइलें · { $size }
@@ -1752,7 +1788,7 @@ files-move = ले जाएँ
 files-delete = हटाएँ
 files-restore = पुनर्स्थापित करें
 files-snapshots = पहले के संस्करण
-files-other-snapshot = किसी और वक़्त
+files-other-snapshot = दूसरा समय
 files-snapshots-title = { $share } के पुराने संस्करण
 files-snapshots-hint = स्नैपशॉट शेयर को वैसे ही रखते हैं जैसे वह था। चारों ओर देखने और उसमें से फ़ाइलें पुनर्स्थापित करने के लिए एक खोलें।
 files-snapshots-none = अभी तक कोई स्नैपशॉट नहीं. स्नैपशॉट पृष्ठ पर इस शेयर के फ़ोल्डर के लिए उन्हें चालू करें।
@@ -1760,19 +1796,13 @@ files-in-snapshot = आप इस शेयर को वैसे ही दे
 files-back-to-now = अभी वापस जाएँ
 files-snapshot-manual = हाथ से लिया गया: { $name }
 files-uploads = अपलोड हो रहा है
-files-move-to = करने के लिए कदम
-files-move-no-folders = यहां कोई फ़ोल्डर नहीं है.
 files-mkdir-title = नया फ़ोल्डर
 files-mkdir-confirm = बनाएँ
 files-mkdir-done = फ़ोल्डर बनाया गया
 files-rename-title = “{ $name }” का नाम बदलें
 files-rename-confirm = नाम बदलें
 files-rename-done = नाम बदलकर
-files-move-title = { $count ->
-    [one]“{ $name }” ले जाएँ
-   *[other]{ $count } आइटम ले जाएँ
-}
-files-move-confirm = यहाँ चले जाओ
+files-move-confirm = यहाँ ले जाएँ
 files-move-done = { $count ->
     [one]ले जाया गया
    *[other]{ $count } आइटम ले जाया गया

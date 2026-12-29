@@ -80,6 +80,7 @@ error-password-too-short = Use at least 12 characters.
 error-invalid-name = Use lowercase letters, digits, - and _, starting with a letter.
 error-name-reserved = The server uses this name itself. Choose another one.
 error-exists = Something with that name is already there.
+error-file-changed = A file changed after you chose it. Choose it again.
 error-upload-disk = The server couldn't save the file. Check the disk connection and try again.
 error-folder-full = This folder is full. Delete files or add a disk.
 error-pool-newer = This pool was changed by a newer version of enzimOS Server. Install the update again.
@@ -1865,8 +1866,48 @@ plan-removed-disks = Leaves the pool
 ## Files
 
 files-title = Files
-files-description = The files in the shares you can open, as your computers see them over the network.
-files-share = Share
+files-search = Search all shares
+files-searching = Searching…
+files-found = { $count ->
+    [one] 1 found
+   *[other] { $count } found
+}
+files-nothing-found = Nothing found for “{ $query }”.
+files-search-more = Only the first { $count } matches in { $shares } are shown. Type more of the name to narrow them down.
+files-search-unfinished = Not everything in { $shares } could be searched in time.
+files-scope = Where to search
+files-scope-all = All shares
+files-can-edit = You can edit
+files-view-only = View only
+files-changed = Changed
+files-folders = Folders
+files-open = Open
+files-preview = Preview
+files-preview-none = This file can’t be previewed here. Download it to open it.
+files-show-in-folder = Show in its folder
+files-details = Details
+files-actions-for = Actions for { $name }
+files-clear-selection = Clear selection
+files-copying = { $count ->
+    [one] Copying “{ $name }”.
+   *[other] Copying { $count } items.
+}
+files-moving = { $count ->
+    [one] Moving “{ $name }”.
+   *[other] Moving { $count } items.
+}
+files-paste-hint = Open the folder where it should go.
+files-move-within = Files can only be moved within { $share }. You can copy them here instead.
+files-paste-same-name = Two of the chosen items are called “{ $name }”, so they can’t go into the same folder.
+files-move-partly = Only { $done } of { $count } items were moved
+files-upload-files = Upload files
+files-sort-name = Sort by name
+files-sort-size = Sort by size
+files-sort-modified = Sort by date
+files-key-enter = Enter
+files-key-space = Space
+files-mixed = More actions are available when everything selected is in one folder.
+files-bin-empty = Nothing deleted recently.
 files-location = Location
 files-upload-folder = Upload folder
 files-upload-failed = Could not upload
@@ -1881,18 +1922,14 @@ files-no-shares = No shares to open yet
 files-no-shares-hint = An administrator gives you access on the Shares page.
 files-preview-cut = Only the first 256 KB are shown. Download the file to see all of it.
 files-shares-unknown = Your shares can't be shown right now
-files-read-only = You can view and download from { $share }, but not change it.
-files-read-only-tag = Read-only
 files-actions = File actions
 files-recycle-bin = Recycle bin
 files-recycle-bin-hint = Deleted files from network shares
 files-empty = This folder is empty.
 files-empty-writable = This folder is empty. Drop files here or use Upload.
-files-drop-hint = Drop files or folders here to upload them.
 files-name = Name
 files-name-bad = A name can't contain “/” or be “.” or “..”.
 files-size = Size
-files-modified = Modified
 files-selection-failed = Couldn’t select everything. Try again.
 files-selection-bytes = The file names and paths are too long to send together. Select fewer files and try again.
 files-selection-limit = Select up to 10,000 items to move, delete or restore, or up to 100,000 for a ZIP download.
@@ -1905,14 +1942,13 @@ files-selected = { $count ->
 files-download-zip = Download ZIP
 files-download = Download
 files-rename = Rename
-files-copy-title = Copy to
 files-copy-confirm = Copy here
 files-copy-done = Items copied: { $count }
 files-copy-progress = Copying… { $count } files · { $size }
 files-move = Move
 files-delete = Delete
 files-restore = Restore
-files-snapshots = Snapshots
+files-snapshots = Earlier versions
 files-other-snapshot = Another time
 files-snapshots-title = Earlier versions of { $share }
 files-snapshots-hint = Open a snapshot to compare it with the current share. Anyone with write access can restore a copy.
@@ -1921,18 +1957,12 @@ files-in-snapshot = Read-only snapshot from { $when }
 files-back-to-now = Back to now
 files-snapshot-manual = Taken by hand: { $name }
 files-uploads = Uploading
-files-move-to = Move to
-files-move-no-folders = No folders here.
 files-mkdir-title = New folder
 files-mkdir-confirm = Create
 files-mkdir-done = Folder created
 files-rename-title = Rename “{ $name }”
 files-rename-confirm = Rename
 files-rename-done = Renamed
-files-move-title = { $count ->
-    [one] Move “{ $name }”
-   *[other] Move { $count } items
-}
 files-move-confirm = Move here
 files-move-done = { $count ->
     [one] Moved

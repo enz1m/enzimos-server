@@ -413,7 +413,7 @@
     <LoadError />
   {/await}
 {:else}
-  <AppShell route={page} flush={page === "shares" || (page === "users" && !member) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications" || page === "activity" || page === "developer" || page.startsWith("sandbox:")}>
+  <AppShell route={page} flush={page === "shares" || page === "files" || (page === "users" && !member) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications" || page === "activity" || page === "developer" || page.startsWith("sandbox:")}>
     {#snippet sidebar()}
       <Sidebar {preload} groups={navigation(!member)} bind:selected={() => (page.startsWith("sandbox:") ? "developer" : page), (next) => (page = next)} />
     {/snippet}

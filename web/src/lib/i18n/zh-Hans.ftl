@@ -80,6 +80,7 @@ error-password-too-short = 至少使用 12 个字符。
 error-invalid-name = 使用小写字母、数字、- 和 _，以字母开头。
 error-name-reserved = 服务器自身正在使用此名称。请换一个名称。
 error-exists = 已存在同名项目。
+error-file-changed = 您选择此文件后，它已被更改。请重新选择。
 error-upload-disk = 服务器无法保存文件。请检查磁盘连接，然后重试。
 error-folder-full = 此文件夹已满。请删除文件或添加磁盘。
 error-pool-newer = 此存储池已被较新版本的 enzimOS Server 更改。请重新安装更新。
@@ -1684,8 +1685,48 @@ plan-removed-disks = 离开存储池
 ## Files
 
 files-title = 文件
-files-description = 您可以打开共享中的文件，就像您的电脑通过网络看到它们一样。
-files-share = 共享
+files-search = 搜索所有共享
+files-searching = 正在搜索…
+files-found = { $count ->
+    [one] 找到 1 项
+   *[other] 找到 { $count } 项
+}
+files-nothing-found = 没有找到“{ $query }”。
+files-search-more = 仅显示 { $shares } 中的前 { $count } 个结果。请输入更完整的名称来缩小范围。
+files-search-unfinished = { $shares } 中的部分内容未能及时搜索完。
+files-scope = 搜索位置
+files-scope-all = 所有共享
+files-can-edit = 可以编辑
+files-view-only = 仅可查看
+files-changed = 更改时间
+files-folders = 文件夹
+files-open = 打开
+files-preview = 预览
+files-preview-none = 此文件无法在这里预览。请下载后打开。
+files-show-in-folder = 在所在文件夹中显示
+files-details = 详细信息
+files-actions-for = { $name } 的操作
+files-clear-selection = 清除选择
+files-copying = { $count ->
+    [one] 正在复制“{ $name }”。
+   *[other] 正在复制 { $count } 项。
+}
+files-moving = { $count ->
+    [one] 正在移动“{ $name }”。
+   *[other] 正在移动 { $count } 项。
+}
+files-paste-hint = 请打开目标文件夹。
+files-move-within = 文件只能在 { $share } 内移动。您可以改为复制到这里。
+files-paste-same-name = 所选项目中有两个都叫“{ $name }”，因此无法放入同一个文件夹。
+files-move-partly = 仅移动了 { $count } 项中的 { $done } 项
+files-upload-files = 上传文件
+files-sort-name = 按名称排序
+files-sort-size = 按大小排序
+files-sort-modified = 按日期排序
+files-key-enter = Enter
+files-key-space = 空格
+files-mixed = 所选内容都在同一文件夹中时，可以使用更多操作。
+files-bin-empty = 最近没有删除任何内容。
 files-location = 位置
 files-upload-folder = 上传文件夹
 files-upload-failed = 上传失败
@@ -1700,18 +1741,14 @@ files-no-shares = 还没有可打开的共享
 files-no-shares-hint = 管理员授予您访问“共享”页面的权限。
 files-preview-cut = 仅显示前 256 KB。要查看全部内容，请下载文件。
 files-shares-unknown = 暂时无法显示您的共享
-files-read-only = 您可以从 { $share } 查看和下载，但不能更改它。
-files-read-only-tag = 只读
 files-actions = 文件操作
 files-recycle-bin = 回收站
 files-recycle-bin-hint = 来自网络共享的已删除文件
 files-empty = 此文件夹为空。
 files-empty-writable = 该文件夹是空的。将文件拖放到此处或使用“上传”。
-files-drop-hint = 将文件或文件夹拖放到此处即可上传。
 files-name = 名称
 files-name-bad = 名称不能包含“/”，也不能是“.”或“..”。
 files-size = 大小
-files-modified = 修改的
 files-selection-failed = 无法选择所有内容。请重试。
 files-selection-bytes = 文件名和路径太长，无法一次发送。请减少所选文件后重试。
 files-selection-limit = 移动、删除或恢复时最多可选择 10,000 项，下载 ZIP 时最多可选择 100,000 项。
@@ -1724,7 +1761,6 @@ files-selected = { $count ->
 files-download-zip = 下载 ZIP
 files-download = 下载
 files-rename = 重命名
-files-copy-title = 复制到
 files-copy-confirm = 复制到此处
 files-copy-done = 已复制 { $count } 项
 files-copy-progress = 正在复制… { $count } 个文件 · { $size }
@@ -1732,7 +1768,7 @@ files-move = 移动
 files-delete = 删除
 files-restore = 恢复
 files-snapshots = 早期版本
-files-other-snapshot = 另一次
+files-other-snapshot = 其他时间
 files-snapshots-title = { $share } 的早期版本
 files-snapshots-hint = 快照使共享保持原样。打开一个即可查看并从中恢复文件。
 files-snapshots-none = 还没有快照。在“快照”页面上为此共享的文件夹启用它们。
@@ -1740,21 +1776,15 @@ files-in-snapshot = 您正在查看此共享，因为它位于 { $when } 上。�
 files-back-to-now = 回到现在
 files-snapshot-manual = 手工拍摄：{ $name }
 files-uploads = 上传中
-files-move-to = 移至
-files-move-no-folders = 这里没有文件夹。
 files-mkdir-title = 新建文件夹
 files-mkdir-confirm = 创建
 files-mkdir-done = 文件夹已创建
 files-rename-title = 重命名“{ $name }”
 files-rename-confirm = 重命名
 files-rename-done = 更名
-files-move-title = { $count ->
-    [one]移动“{ $name }”
-   *[other]移动 { $count } 项目
-}
-files-move-confirm = 搬到这里
+files-move-confirm = 移动到此处
 files-move-done = { $count ->
-    [one]搬家了
+    [one]已移动
    *[other]{ $count } 项目已移动
 }
 files-delete-title = { $count ->

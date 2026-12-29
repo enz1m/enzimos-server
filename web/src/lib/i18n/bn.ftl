@@ -80,6 +80,7 @@ error-password-too-short = কমপক্ষে 12টি অক্ষর ব্
 error-invalid-name = একটি অক্ষর দিয়ে শুরু করে ছোট হাতের অক্ষর, অঙ্ক, - এবং _ ব্যবহার করুন।
 error-name-reserved = এই নামটি সার্ভার নিজেই ব্যবহার করে। অন্য একটি নাম বেছে নিন।
 error-exists = এই নামে আগে থেকেই কিছু আছে।
+error-file-changed = আপনি বেছে নেওয়ার পর এই ফাইলটি বদলে গেছে। আবার বেছে নিন।
 error-upload-disk = সার্ভার ফাইলটি সংরক্ষণ করতে পারেনি। ডিস্কের সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।
 error-folder-full = এই ফোল্ডারটি পূর্ণ। ফাইল মুছুন বা একটি ডিস্ক যোগ করুন।
 error-pool-newer = এই পুলটি enzimOS Server-এর একটি নতুন সংস্করণ পরিবর্তন করেছে। আপডেটটি আবার ইনস্টল করুন।
@@ -1695,8 +1696,48 @@ plan-removed-disks = পুল ছেড়ে দেয়
 ## Files
 
 files-title = ফাইল
-files-description = শেয়ারের ফাইলগুলি আপনি খুলতে পারেন, যেমন আপনার কম্পিউটারগুলি নেটওয়ার্কে সেগুলি দেখতে পায়৷
-files-share = শেয়ার
+files-search = সব শেয়ারে খুঁজুন
+files-searching = খোঁজা হচ্ছে…
+files-found = { $count ->
+    [one] ১টি পাওয়া গেছে
+   *[other] { $count }টি পাওয়া গেছে
+}
+files-nothing-found = “{ $query }”-এর জন্য কিছু পাওয়া যায়নি।
+files-search-more = { $shares }-এর প্রথম { $count }টি ফল দেখানো হচ্ছে। ফল কমাতে নামের আরও অংশ লিখুন।
+files-search-unfinished = { $shares }-এর সবকিছু সময়মতো খোঁজা যায়নি।
+files-scope = কোথায় খুঁজবেন
+files-scope-all = সব শেয়ার
+files-can-edit = আপনি সম্পাদনা করতে পারেন
+files-view-only = শুধু দেখা যাবে
+files-changed = পরিবর্তনের সময়
+files-folders = ফোল্ডার
+files-open = খুলুন
+files-preview = প্রিভিউ
+files-preview-none = এই ফাইলের প্রিভিউ এখানে দেখানো যায় না। খুলতে ডাউনলোড করুন।
+files-show-in-folder = এর ফোল্ডারে দেখান
+files-details = বিবরণ
+files-actions-for = { $name }-এর জন্য বিকল্প
+files-clear-selection = নির্বাচন মুছুন
+files-copying = { $count ->
+    [one] “{ $name }” কপি করা হচ্ছে।
+   *[other] { $count }টি আইটেম কপি করা হচ্ছে।
+}
+files-moving = { $count ->
+    [one] “{ $name }” সরানো হচ্ছে।
+   *[other] { $count }টি আইটেম সরানো হচ্ছে।
+}
+files-paste-hint = যে ফোল্ডারে রাখতে চান সেটি খুলুন।
+files-move-within = ফাইল শুধু { $share }-এর ভেতরে সরানো যায়। আপনি এর বদলে এখানে কপি করতে পারেন।
+files-paste-same-name = নির্বাচিত দুটি আইটেমের নাম “{ $name }”, তাই এগুলো একই ফোল্ডারে রাখা যাবে না।
+files-move-partly = { $count }টির মধ্যে মাত্র { $done }টি আইটেম সরানো হয়েছে
+files-upload-files = ফাইল আপলোড করুন
+files-sort-name = নাম অনুযায়ী সাজান
+files-sort-size = আকার অনুযায়ী সাজান
+files-sort-modified = তারিখ অনুযায়ী সাজান
+files-key-enter = Enter
+files-key-space = Space
+files-mixed = নির্বাচিত সবকিছু একই ফোল্ডারে থাকলে আরও বিকল্প পাওয়া যায়।
+files-bin-empty = সম্প্রতি কিছু মুছে ফেলা হয়নি।
 files-location = অবস্থান
 files-upload-folder = ফোল্ডার আপলোড করুন
 files-upload-failed = আপলোড করা যায়নি
@@ -1711,18 +1752,14 @@ files-no-shares = এখনও খোলার জন্য কোন শেয�
 files-no-shares-hint = একজন প্রশাসক আপনাকে শেয়ার পৃষ্ঠায় অ্যাক্সেস দেয়।
 files-preview-cut = শুধু প্রথম ২৫৬ KB দেখানো হচ্ছে। পুরোটা দেখতে ফাইলটি ডাউনলোড করুন।
 files-shares-unknown = এখন আপনার শেয়ারগুলো দেখানো যাচ্ছে না
-files-read-only = আপনি { $share } থেকে দেখতে এবং ডাউনলোড করতে পারেন, কিন্তু পরিবর্তন করতে পারবেন না৷
-files-read-only-tag = শুধু পড়ার জন্য
 files-actions = ফাইল কার্যক্রম
 files-recycle-bin = রিসাইকেল বিন
 files-recycle-bin-hint = নেটওয়ার্ক শেয়ার থেকে মুছে ফেলা ফাইল
 files-empty = এই ফোল্ডার খালি।
 files-empty-writable = এই ফোল্ডারটি খালি। এখানে ফাইল ড্রপ বা আপলোড ব্যবহার করুন.
-files-drop-hint = আপলোড করতে এখানে ফাইল বা ফোল্ডার ছেড়ে দিন।
 files-name = নাম
 files-name-bad = নামে “/” থাকতে পারে না, এবং নাম “.” বা “..” হতে পারে না।
 files-size = আকার
-files-modified = পরিবর্তিত
 files-selection-failed = সবকিছু নির্বাচন করা যায়নি। আবার চেষ্টা করুন।
 files-selection-bytes = ফাইলের নাম ও পাথগুলো একসঙ্গে পাঠানোর জন্য খুব দীর্ঘ। কম ফাইল নির্বাচন করে আবার চেষ্টা করুন।
 files-selection-limit = সরানো, মুছে ফেলা বা ফিরিয়ে আনার জন্য সর্বোচ্চ ১০,০০০টি, অথবা ZIP ডাউনলোডের জন্য সর্বোচ্চ ১,০০,০০০টি আইটেম নির্বাচন করুন।
@@ -1735,7 +1772,6 @@ files-selected = { $count ->
 files-download-zip = ZIP ডাউনলোড করুন
 files-download = ডাউনলোড করুন
 files-rename = নাম পরিবর্তন করুন
-files-copy-title = যেখানে কপি করবেন
 files-copy-confirm = এখানে কপি করুন
 files-copy-done = { $count }টি আইটেম কপি হয়েছে
 files-copy-progress = কপি হচ্ছে… { $count }টি ফাইল · { $size }
@@ -1743,7 +1779,7 @@ files-move = সরান
 files-delete = মুছুন
 files-restore = পুনরুদ্ধার করুন
 files-snapshots = আগের সংস্করণ
-files-other-snapshot = আরেকবার
+files-other-snapshot = অন্য সময়
 files-snapshots-title = { $share } এর আগের সংস্করণ
 files-snapshots-hint = স্ন্যাপশট শেয়ারটি যেমন ছিল তেমনই রাখে। চারপাশে দেখতে একটি খুলুন এবং এটি থেকে ফাইল পুনরুদ্ধার করুন।
 files-snapshots-none = এখনও কোন স্ন্যাপশট. স্ন্যাপশট পৃষ্ঠায় এই ভাগের ফোল্ডারের জন্য সেগুলি চালু করুন৷
@@ -1751,18 +1787,12 @@ files-in-snapshot = আপনি এই শেয়ারটিকে { $when }
 files-back-to-now = এখন ফিরে যান
 files-snapshot-manual = হাতে নেওয়া: { $name }
 files-uploads = আপলোড হচ্ছে
-files-move-to = সরান
-files-move-no-folders = এখানে কোনো ফোল্ডার নেই।
 files-mkdir-title = নতুন ফোল্ডার
 files-mkdir-confirm = তৈরি করুন
 files-mkdir-done = ফোল্ডার তৈরি হয়েছে
 files-rename-title = "{ $name }" পুনঃনামকরণ করুন
 files-rename-confirm = নাম পরিবর্তন করুন
 files-rename-done = নাম পরিবর্তন করা হয়েছে
-files-move-title = { $count ->
-    [one]"{ $name }" সরান
-   *[other]{ $count } আইটেম সরান
-}
 files-move-confirm = এখানে সরান
 files-move-done = { $count ->
     [one]সরানো হয়েছে

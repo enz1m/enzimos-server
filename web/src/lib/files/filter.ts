@@ -1,17 +1,12 @@
-export function matchingEntries<T extends { name: string }>(entries: T[], query: string): T[] {
-  const needle = query.trim().normalize().toLocaleLowerCase();
-  return needle ? entries.filter((entry) => entry.name.normalize().toLocaleLowerCase().includes(needle)) : entries;
-}
+type Page<T> = { entries: T[]; next?: string | null };
 
-type Page = { entries: { name: string }[]; next?: string | null };
-
-// Keep only matching names. Selecting a large folder need not render every row.
-export async function selection(page: Page, query: string, fetch: (cursor: string) => Promise<Page>, current: () => boolean) {
-  const names = new Set<string>();
+/** Every entry of a folder, without having to show each page. */
+export async function everything<T extends { name: string }>(page: Page<T>, fetch: (cursor: string) => Promise<Page<T>>, current: () => boolean) {
+  const entries = new Map<string, T>();
   const cursors = new Set<string>();
   while (current()) {
-    for (const entry of matchingEntries(page.entries, query)) names.add(entry.name);
-    if (!page.next) return [...names];
+    for (const entry of page.entries) entries.set(entry.name, entry);
+    if (!page.next) return [...entries.values()];
     if (cursors.has(page.next)) throw new Error("Directory listing did not advance");
     cursors.add(page.next);
     page = await fetch(page.next);

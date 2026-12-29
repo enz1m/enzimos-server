@@ -1,52 +1,164 @@
 <script lang="ts">
-  import { validate } from "../lib/ui/validation";
-  // The file browser: the shares this person may open, their folders and
-  // files, uploads, and getting files back from snapshots. The server checks
-  // every step against the person's access to the share.
-  import { onDestroy, onMount, untrack } from "svelte";
-  import { ApiFailure, api as serverApi, files as liveFiles, keepAsking, type DeletedFile, type FileEntry, type FileListing, type FileShare, type FileSnapshot } from "../lib/api/client";
+  // The file browser: shares, the files of one of them or what a search found, and the chosen
+  // file. The server checks every step against the person's access to the share.
+  import { onDestroy, onMount, tick, untrack } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
+  import { ApiFailure, api as serverApi, files as liveFiles, keepAsking, type DeletedFile, type FileEntry, type FileListing, type FileOrder, type FileShare, type FileSnapshot, type FilesFound } from "../lib/api/client";
+  import FileDetails from "../lib/files/FileDetails.svelte";
+  import FileMenu from "../lib/files/FileMenu.svelte";
+  import FilePreview from "../lib/files/FilePreview.svelte";
   import RestoreFolder from "../lib/files/RestoreFolder.svelte";
-  import { matchingEntries, selection, tooLarge } from "../lib/files/filter";
+  import { everything, tooLarge } from "../lib/files/filter";
+  import { compare, deleteKey, fits, folderOf, halves, ICONS, isDelete, join, keyOf, kindOf, repeated, shortcut, tops, type Action, type Item } from "../lib/files/items";
   import { shareTitle } from "../lib/files/names";
   import { dropped, picked, transfer, type UploadItem } from "../lib/files/transfers";
   import { describe } from "../lib/errors";
   import { askBeforeLeaving, holdTab } from "../lib/leaving.svelte";
   import { bytes, relativeTime } from "../lib/format";
   import { dateLocale, t } from "../lib/i18n";
-  import { Button, Dialog, Icon, PageHeader, Row, Section, SearchField, Select, TextField, showToast } from "../lib/ui";
+  import { clearTransientToasts } from "../lib/ui/toast.svelte";
+  import { Button, Dialog, Icon, IconButton, Row, SearchField, Segmented, SplitView, TextField, showToast } from "../lib/ui";
+  import { validate } from "../lib/ui/validation";
 
   type FilesApi = typeof liveFiles;
   let { api = liveFiles, preview: initialPreview, initialShare, initialSnapshot }: { api?: FilesApi; preview?: string; initialShare?: string; initialSnapshot?: FileSnapshot } = $props();
 
-  let shares = $state<FileShare[] | null>(null);
+  const wide = new MediaQuery("(min-width: 1101px)", true);
+  let root = $state<HTMLElement>();
+  let grid = $state<HTMLElement>();
+  /** On a phone: the files are shown, not the shares. */
+  let inside = $state(false);
+
+  let shares = $state.raw<FileShare[] | null>(null);
   let share = $state("");
   let path = $state("");
-  let snapshot = $state<FileSnapshot | null>(null);
-  let listing = $state<FileListing | null>(null);
+  let snapshot = $state.raw<FileSnapshot | null>(null);
+  let order = $state.raw<FileOrder>({ sort: "name" });
+  /** What the folder's list answers. An answer to anything else is not shown. */
+  const wanted = $derived(JSON.stringify([share, path, snapshot?.name, order.sort, order.down]));
+  let loaded = $state.raw<{ wanted: string; page: FileListing } | null>(null);
+  const listing = $derived(loaded?.wanted === wanted ? loaded.page : null);
+  let error = $state("");
+  const current = $derived(shares?.find((s) => s.name === share));
+  const shareLabel = (s: FileShare | undefined, fallback = "") => (s && shareTitle(s, shares ?? [])) || fallback;
+  const shareNamed = (name: string) => shareLabel(shares?.find((s) => s.name === name), name);
+  const editable = (s: FileShare | undefined) => s?.level === "write" && !s.readOnly;
+  const crumbs = $derived(path ? path.split("/") : []);
+
   let query = $state("");
-  const visible = $derived(matchingEntries(listing?.entries ?? [], query));
-  let selected = $state<string[]>([]);
+  let scope = $state("all");
+  /** The same for a search. */
+  const sought = $derived(JSON.stringify([query.trim(), scope === "here" && [share, path, snapshot?.name]]));
+  let results = $state.raw<{ sought: string; parts: FilesFound[] }>({ sought: "", parts: [] });
+  const found = $derived(results.sought === sought ? results.parts : []);
+  let searching = $state(false);
+  let searchError = $state("");
+  let searches = $state(0);
+  const finding = $derived(query.trim().length > 0);
+  /** The earlier version the shown entries come from. */
+  const version = $derived(finding && scope === "all" ? null : snapshot);
+
+  const items = $derived.by((): Item[] => {
+    if (finding) return found.flatMap((part) => part.entries.map((entry) => ({ ...entry, share: part.share }))).sort(compare(order));
+    return (listing?.entries ?? []).map((entry) => ({ ...entry, share, path: join(path, entry.name) }));
+  });
+  const places = $derived(new Map(items.map((item, i) => [keyOf(item), i])));
+  const waiting = $derived(finding ? searching : !listing && !error);
+  const writable = $derived(!finding && !!listing?.writable && !snapshot);
+
+  $effect(() => {
+    const [name, question] = [query.trim(), sought];
+    const within = scope === "here" ? { share, path, snapshot: snapshot?.name } : undefined;
+    void searches;
+    untrack(clearSelection);
+    if (!name) {
+      searching = false;
+      untrack(() => {
+        if (shares?.length && !listing && asked !== wanted) void load();
+      });
+      return;
+    }
+    untrack(() => (binOpen = false));
+    searching = true;
+    searchError = "";
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      const parts: FilesFound[] = [];
+      try {
+        await api.search(name, within, (part) => {
+          if (controller.signal.aborted) return;
+          parts.push(part);
+          results = { sought: question, parts: [...parts] };
+        }, controller.signal);
+        results = { sought: question, parts };
+      } catch (e) {
+        if (controller.signal.aborted) return;
+        results = { sought: question, parts };
+        searchError = describe(e instanceof TypeError ? new ApiFailure(0, "unreachable", "") : e);
+      }
+      if (!controller.signal.aborted) searching = false;
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  });
+  const partsWith = (flag: "more" | "unfinished") => found.filter((part) => part[flag]);
+  const named = (parts: FilesFound[]) => parts.map((part) => shareNamed(part.share)).join(", ");
+  function search(text: string) {
+    if (!query.trim() && text.trim()) scope = snapshot ? "here" : "all";
+    query = text;
+  }
+
+  let selected = $state.raw<Item[]>([]);
   let selecting = $state(false);
   let selectionId = 0;
   let complete = $state(false);
-  const chosen = $derived(new Set(selected));
+  /** Where the arrow keys are, and where a range began. */
+  let at = $state("");
+  let anchor = "";
+  const chosen = $derived(new Set(selected.map(keyOf)));
+  const one = $derived(selected.length === 1 ? selected[0] : undefined);
   const tooMany = $derived(selected.length > 10_000);
+  const allSelected = $derived(complete || (!listing?.next && items.length > 0 && selected.length === items.length));
   function clearSelection() {
     selectionId++;
     selecting = complete = false;
     selected = [];
   }
-  async function selectAll() {
-    const page = listing;
-    if (!page || selecting) return;
-    if (allSelected) return clearSelection();
+  function pick(item: Item) {
     clearSelection();
-    const id = selectionId;
+    selected = [item];
+    at = anchor = keyOf(item);
+  }
+  function toggle(item: Item) {
+    const key = keyOf(item);
+    const rest = selected.filter((other) => keyOf(other) !== key);
+    complete = false;
+    selected = rest.length < selected.length ? rest : [...selected, item];
+    at = anchor = key;
+  }
+  function pickTo(item: Item) {
+    const [from, to] = [places.get(anchor) ?? 0, places.get(keyOf(item)) ?? 0];
+    complete = false;
+    selected = items.slice(Math.min(from, to), Math.max(from, to) + 1);
+    at = keyOf(item);
+  }
+  async function selectAll() {
+    if (selecting) return;
+    clearSelection();
+    if (finding) {
+      selected = items;
+      return;
+    }
+    const page = listing;
+    if (!page) return;
+    const [id, request] = [selectionId, generation];
     selecting = true;
     try {
-      const names = await selection(page, query, (cursor) => api.list(share, path, snapshot?.name, cursor), () => id === selectionId);
-      if (id !== selectionId || !names) return;
-      selected = names;
+      const all = await everything<FileEntry>(page, (cursor) => api.list(share, path, snapshot?.name, cursor, { ...order, limit: 2000 }), () => id === selectionId && request === generation);
+      if (id !== selectionId || !all) return;
+      selected = all.map((entry) => ({ ...entry, share, path: join(path, entry.name) }));
       complete = true;
     } catch (e) {
       if (id === selectionId) showToast("error", t("files-selection-failed"), describe(e));
@@ -54,11 +166,24 @@
       if (id === selectionId) selecting = false;
     }
   }
-  let error = $state("");
-  const current = $derived(shares?.find((s) => s.name === share));
-  const shareLabel = (s: FileShare | undefined, fallback = "") => (s && shareTitle(s, shares ?? [])) || fallback;
-  const writable = $derived(!!listing?.writable && !snapshot);
-  const crumbs = $derived(path ? path.split("/") : []);
+
+  async function focusRow(key: string) {
+    await tick();
+    const row = grid?.querySelector<HTMLElement>(`[data-row="${places.get(key)}"]`);
+    row?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: "nearest" });
+  }
+  function step(e: KeyboardEvent) {
+    const last = items.length - 1;
+    const now = places.get(at) ?? -1;
+    const next = { ArrowDown: Math.min(now + 1, last), ArrowUp: Math.max(now - 1, 0), Home: 0, End: last }[e.key];
+    if (next === undefined || last < 0) return false;
+    if (e.shiftKey && places.has(anchor)) pickTo(items[next]);
+    else pick(items[next]);
+    void focusRow(at);
+    return true;
+  }
+
   let binOpen = $state(false);
   let removed = $state<DeletedFile[]>();
   let binError = $state("");
@@ -69,30 +194,35 @@
   let unavailable = $state(false);
   async function showDeleted() {
     clearSelection();
+    query = "";
+    inside = true;
+    if (snapshot) {
+      snapshot = null;
+      void load();
+    }
     const target = share;
     binOpen = true;
     removed = undefined;
     binError = "";
     try {
       const result = await api.deleted(target);
-      if (target === share) removed = result.sort((a,b) => b.deletedAt - a.deletedAt);
+      if (target === share) removed = result.sort((a, b) => b.deletedAt - a.deletedAt);
     } catch (e) {
       if (target === share) binError = describe(e);
     }
   }
 
-  async function recover(ids: string[], erase = false) {
+  async function recover(ids: string[], erase = false, target = share) {
     if (busy) return;
     busy = true;
-    const target = share;
     try {
       if (erase) await api.purge(target, ids);
       else await api.undelete(target, ids);
-      if (target !== share) return;
-      if (undo?.ids.some(id => ids.includes(id))) undo = undefined;
+      if (undo?.ids.some((id) => ids.includes(id))) undo = undefined;
       purgeOpen = false;
-      removed = removed?.filter(item => !ids.includes(item.id));
-      if (!binOpen) await load();
+      if (target !== share && !finding) return;
+      removed = removed?.filter((item) => !ids.includes(item.id));
+      if (!binOpen) await refresh();
     } catch (e) {
       purgeOpen = false;
       showToast("error", t("files-recent"), describe(e));
@@ -101,10 +231,10 @@
   }
 
   async function discardSelection() {
-    const target = share;
-    const names = [...selected];
-    const paths = names.map(n => join(path, n));
-    if (tooLarge({paths})) {
+    const target = selected[0].share;
+    const before = tops(selected);
+    const paths = before.map((item) => item.path);
+    if (tooLarge({ paths })) {
       showToast("error", t("files-delete"), t("files-selection-bytes"));
       return;
     }
@@ -112,13 +242,15 @@
     const request = generation;
     try {
       const { ids, remaining, error: refusal } = await api.trash(target, paths);
-      if (target === share && ids.length) undo = { share: target, ids };
+      clearTransientToasts();
+      if (ids.length) undo = { share: target, ids };
       if (request !== generation) return;
-      await load();
-      if (generation !== request + 1 || !listing || !refusal) return;
+      await refresh();
+      if (generation !== request + 1 || (!finding && !listing) || !refusal) return;
       if (remaining?.length && (refusal === "folder-full" || refusal === "trash-unavailable")) {
-        selected = remaining.map(([item]) => item.slice(item.lastIndexOf("/") + 1));
-        versions = remaining.map(([, version]) => version);
+        const left = new Set(remaining.map(([item]) => item));
+        acting = before.filter((item) => left.has(item.path));
+        versions = acting.map((item) => remaining.find(([name]) => name === item.path)![1]);
         unavailable = refusal === "trash-unavailable";
         change = "delete";
         changeError = "";
@@ -128,44 +260,25 @@
       }
     } catch (e) {
       showToast("error", t("files-delete"), describe(e));
-      if (request === generation) await load();
+      if (request === generation) await refresh();
     } finally { busy = false; }
   }
-  function onKeyDown(e: KeyboardEvent) {
-    if (binOpen || busy || !writable || !selected.length || changeOpen || previewOpen || snapshotsOpen) return;
-    if ((e.target as HTMLElement | null)?.closest('input:not([type="checkbox"]), textarea, select')) return;
-    if (e.key === "Delete") {
-      e.preventDefault();
-      start("delete");
-    } else if (e.key === "F2" && selected.length === 1) {
-      e.preventDefault();
-      start("rename");
-    }
-  }
-  function actOnPreview(next: Change) {
-    if (!previewing) return;
-    clearSelection();
-    selected = [previewing.name];
-    previewOpen = false;
-    start(next);
-  }
-  const join = (...parts: string[]) => parts.filter(Boolean).join("/");
 
   let sharesError = $state("");
   let sharesRetry: ReturnType<typeof setTimeout> | undefined;
   async function loadShares() {
     clearTimeout(sharesRetry);
     try {
-      const found = await api.shares();
+      const all = await api.shares();
       sharesError = "";
       if (gone) return;
-      shares = initialShare ? found.filter((s) => s.name === initialShare) : found;
-      if (!shares.length) return;
-      if (initialShare) {
-        share = initialShare;
-        snapshot = initialSnapshot ?? null;
-        await load();
-      } else open(shares[0].name, "");
+      const start = initialShare ? all.find((s) => s.name === initialShare) : all[0];
+      shares = start ? all : [];
+      if (!start) return;
+      inside = all.length === 1 || !!initialShare;
+      share = start.name;
+      snapshot = initialSnapshot ?? null;
+      await load();
     } catch (e) {
       sharesError = describe(e);
       if (!gone) sharesRetry = setTimeout(loadShares, 5000);
@@ -183,26 +296,51 @@
   });
 
   let generation = 0;
-  async function load() {
+  /** The last list asked for, until something changes what it holds. */
+  let asked = "";
+  /** Lists the open folder and then chooses the entries named in `keep`. */
+  async function load(keep?: string[]) {
     const request = ++generation;
+    const question = (asked = wanted);
     clearSelection();
-    listing = null;
     error = "";
     try {
-      const result = await api.list(share, path, snapshot?.name);
+      let result = await api.list(share, path, snapshot?.name, undefined, order);
+      while (keep?.length && result.next && !result.entries.some((e) => e.name === keep[0])) {
+        const more = await api.list(share, path, snapshot?.name, result.next, { ...order, limit: 2000 });
+        if (request !== generation || more.next === result.next) return;
+        result = { ...more, entries: [...result.entries, ...more.entries] };
+      }
       if (request !== generation) return;
-      listing = result;
-      error = "";
+      loaded = { wanted: question, page: result };
+      if (!keep || finding) return;
+      selected = items.filter((item) => keep.includes(item.name));
+      if (selected.length) {
+        at = anchor = keyOf(selected[0]);
+        await focusRow(at);
+      }
     } catch (e) {
       if (request !== generation) return;
       error = describe(e);
-      listing = null;
+      loaded = null;
     }
+  }
+  /** Files here changed, so the folder is listed again now or when the search is closed. */
+  async function refresh(keep?: string[]) {
+    if (!finding) return load(keep);
+    generation++;
+    asked = "";
+    loaded = null;
+    searches++;
+  }
+  function sortBy(sort: NonNullable<FileOrder["sort"]>) {
+    order = { sort, down: order.sort === sort ? !order.down : sort !== "name" };
+    if (!finding) void load();
   }
   function onVisible(node: HTMLElement, more: () => void) {
     const observer = new IntersectionObserver(([entry]) => {
       if (entry.isIntersecting) more();
-    }, { rootMargin: "200px" });
+    }, { rootMargin: "400px" });
     observer.observe(node);
     return { destroy: () => observer.disconnect() };
   }
@@ -213,11 +351,10 @@
     if (!page?.next || pendingPage === page) return;
     pendingPage = page;
     try {
-      const result = await api.list(share, path, snapshot?.name, page.next);
+      const result = await api.list(share, path, snapshot?.name, page.next, order);
       if (page !== listing) return;
-      const seen = new Set(page.entries.map(e => e.name));
-      page.entries.push(...result.entries.filter(e => !seen.has(e.name)));
-      page.next = result.next;
+      const seen = new Set(page.entries.map((e) => e.name));
+      loaded = { wanted, page: { ...page, entries: [...page.entries, ...result.entries.filter((e) => !seen.has(e.name))], next: result.next } };
     } catch (e) {
       if (page === listing) error = describe(e);
     } finally {
@@ -225,121 +362,103 @@
     }
   }
 
-  function open(nextShare: string, nextPath: string) {
+  function open(nextShare: string, nextPath: string, keep?: string[]) {
     binOpen = false;
-    if (nextShare !== share) { snapshot = null; undo = undefined; }
+    inside = true;
+    if (nextShare !== share || (finding && scope === "all")) snapshot = null;
     query = "";
     share = nextShare;
     path = nextPath;
-    load();
+    void load(keep);
+  }
+  function back() {
+    if (binOpen) open(share, path);
+    else if (path) open(share, crumbs.slice(0, -1).join("/"), [crumbs.at(-1)!]);
+    else inside = false;
   }
 
-  const kindOf = (e: FileEntry) => {
-    if (e.kind === "folder") return "folder";
-    const ext = e.name.split(".").pop()?.toLowerCase() ?? "";
-    if (["jpg", "jpeg", "png", "gif", "webp", "avif", "svg"].includes(ext)) return "image";
-    if (["mp4", "m4v", "webm", "mov"].includes(ext)) return "video";
-    if (["mp3", "m4a", "ogg", "opus", "flac", "wav"].includes(ext)) return "audio";
-    if (["txt", "md", "log", "csv", "json", "toml", "yaml", "yml", "ini", "conf", "srt"].includes(ext)) return "text";
-    return "file";
-  };
-  const iconOf = { folder: "folder", image: "image", video: "film", audio: "film", text: "file-text", file: "file" } as const;
-
-  function activate(e: FileEntry) {
-    if (e.kind === "folder") return open(share, join(path, e.name));
-    const kind = kindOf(e);
-    if (kind === "file") return download(e.name);
-    show(e);
+  function activate(item: Item) {
+    if (item.kind === "folder") open(item.share, item.path);
+    else if (kindOf(item) === "file") save(item);
+    else show(item);
   }
-  function download(name: string, folder = false) {
+  function save(item: Item, from = version) {
+    const folder = item.kind === "folder";
     const a = document.createElement("a");
-    a.href = folder ? api.archive(share, join(path, name), snapshot?.name) : api.url(share, join(path, name), { snapshot: snapshot?.name });
-    a.download = folder ? name + ".zip" : name;
+    a.href = folder ? api.archive(item.share, item.path, from?.name) : api.url(item.share, item.path, { snapshot: from?.name });
+    a.download = folder ? item.name + ".zip" : item.name;
     a.click();
   }
   async function downloadSelection() {
+    if (one) return save(one);
+    const [from, names] = [folderOf(selected[0]), selected.map((item) => item.name)];
+    const target = selected[0].share;
     try {
-      if (tooLarge({ path, names: selected, snapshot: snapshot?.name })) {
+      if (tooLarge({ path: from, names, snapshot: version?.name })) {
         showToast("error", t("files-selection-bytes"));
         return;
       }
-      const { ticket } = await api.prepareSelection(share, path, selected, snapshot?.name);
+      const { ticket } = await api.prepareSelection(target, from, names, version?.name);
       const a = document.createElement("a");
-      a.href = api.selection(share, ticket);
+      a.href = api.selection(target, ticket);
       a.download = "selection.zip";
       a.click();
-    } catch (err) {
-      error = describe(err);
+    } catch (e) {
+      showToast("error", t("files-download"), describe(e));
     }
   }
-  function toggle(name: string) {
-    complete = false;
-    selected = chosen.has(name) ? selected.filter((n) => n !== name) : [...selected, name];
-  }
-  const allSelected = $derived(complete || (!listing?.next && visible.length > 0 && selected.length === visible.length));
 
-  let previewing = $state<FileEntry | null>(null);
+  let previewing = $state.raw<{ item: Item; version: FileSnapshot | null } | null>(null);
   let previewOpen = $state(false);
-  const PREVIEW_BYTES = 262_144;
-  let previewText = $state<string | null>(null);
-  let previewError = $state("");
-  async function show(e: FileEntry) {
-    previewing = e;
-    previewText = null;
-    previewError = "";
+  function show(item: Item) {
+    previewing = { item, version };
     previewOpen = true;
-    if (kindOf(e) === "text") {
-      try {
-        const response = await fetch(api.url(share, join(path, e.name), { snapshot: snapshot?.name, inline: true }), e.size ? { headers: { Range: `bytes=0-${PREVIEW_BYTES - 1}` } } : undefined);
-        if (!response.ok) {
-          const { code = "http-error", message = "" } = await response.json().catch(() => ({}));
-          throw new ApiFailure(response.status, code, message);
-        }
-        const text = await response.text();
-        if (previewing === e) previewText = text;
-      } catch (err) {
-        if (previewing === e) previewError = describe(err instanceof TypeError ? new ApiFailure(0, "unreachable", "") : err);
-      }
-    }
   }
 
-  type Change = "mkdir" | "rename" | "delete" | "move" | "copy" | "restore";
+  type Change = "mkdir" | "rename" | "delete" | "restore";
   let change = $state<Change | null>(null);
-  const changeIcon: Record<Change, string> = { mkdir: "folder-plus", rename: "pencil", delete: "trash-2", move: "folder-input", copy: "copy", restore: "history" };
+  const changeIcon: Record<Change, string> = { mkdir: "folder-plus", rename: "pencil", delete: "trash-2", restore: "history" };
   let changeOpen = $state(false);
+  let acting = $state.raw<Item[]>([]);
+  let actingIn = $state.raw<FileSnapshot | null>(null);
   let newName = $state("");
   let busy = $state(false);
   let progress = $state("");
   let changeError = $state("");
   function start(next: Change) {
-    if (selecting || (tooMany && next !== "mkdir")) return;
-    if (busy) return;
+    if (selecting || busy || (tooMany && next !== "mkdir")) return;
     versions = undefined;
-    const permanent = !!listing?.networkDeleted && (path === listing.networkDeleted || path.startsWith(listing.networkDeleted + "/"));
+    const permanent = !finding && !!listing?.networkDeleted && (path === listing.networkDeleted || path.startsWith(listing.networkDeleted + "/"));
     if (next === "delete" && !permanent) {
       void discardSelection();
       return;
     }
+    acting = tops(selected);
+    actingIn = version;
     change = next;
     changeError = "";
-    newName = next === "rename" ? selected[0] : "";
-    if (next === "move" || next === "copy") {
-      moveShare = writable ? share : destinations[0]?.name ?? "";
-      void browse("");
-    }
+    newName = next === "rename" ? selected[0].name : "";
     changeOpen = true;
   }
-  let activeRestore = $state<{ share: string; job: string } | null>(null);
-  async function cancel() {
-    if (!activeRestore) {
-      if (!busy) changeOpen = false;
-      return;
-    }
+  let activeJob = $state<{ share: string; job: string } | null>(null);
+  async function cancelJob() {
+    if (!activeJob) return;
     try {
-      await api.cancelRestore(activeRestore.share, activeRestore.job);
+      await api.cancelRestore(activeJob.share, activeJob.job);
     } catch (e) {
       changeError = describe(e);
     }
+  }
+  async function follow(job: "copy" | "restore", target: string, begun: ReturnType<FilesApi["restore"]>) {
+    let result = await begun;
+    while ("job" in result) {
+      activeJob = { share: target, job: result.job };
+      progress = t(`files-${job}-progress`, { count: result.files ?? 0, size: bytes(result.bytes ?? 0) });
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const id = result.job;
+      result = await keepAsking(() => api.restoreStatus(target, id));
+    }
+    return result.restored;
   }
 
   async function confirm() {
@@ -347,52 +466,39 @@
     if (!c) return;
     busy = true;
     changeError = "";
+    const target = acting[0]?.share ?? share;
+    const paths = acting.map((item) => item.path);
+    let keep: string[] | undefined;
     try {
-      const paths = selected.map((n) => join(path, n));
-      if ((c === "move" && tooLarge({ paths, to: movePath })) ||
-          (c === "copy" && tooLarge({ from: share, paths, to: movePath })) ||
-          (c === "delete" && tooLarge({ paths })) ||
-          (c === "restore" && tooLarge({ snapshot: snapshot?.name, paths, background: true }))) {
+      if (tooLarge({ paths, snapshot: actingIn?.name, background: true })) {
         changeError = t("files-selection-bytes");
         return;
       }
       if (c === "mkdir") await api.mkdir(share, path, newName.trim());
-      if (c === "rename") await api.rename(share, paths[0], newName.trim());
-      if (c === "delete") await api.remove(share, paths, versions);
-      if (c === "move") await api.move(share, paths, movePath);
-      if (c === "copy" || (c === "restore" && snapshot)) {
-        const destination = c === "copy" ? moveShare : share;
-        let result = c === "copy"
-          ? await api.copy(share, paths, destination, movePath)
-          : await api.restore(destination, snapshot!.name, paths);
-        while ("job" in result) {
-          activeRestore = { share: destination, job: result.job };
-          progress = t(c === "copy" ? "files-copy-progress" : "files-restore-progress", { count: result.files ?? 0, size: bytes(result.bytes ?? 0) });
-          await new Promise((resolve) => setTimeout(resolve, 500));
-          const { job } = result;
-          result = await keepAsking(() => api.restoreStatus(destination, job));
-        }
-        const { restored } = result;
-        showToast("success", t(c === "copy" ? "files-copy-done" : "files-restored", { count: restored.length }), restored.join(", "));
-        if (c === "restore") {
-          if (share !== destination) return;
-          snapshot = null;
-        }
+      if (c === "rename") await api.rename(target, paths[0], newName.trim());
+      if (c === "mkdir" || c === "rename") keep = [newName.trim()];
+      if (c === "delete") await api.remove(target, paths, versions);
+      if (c === "restore" && actingIn) {
+        const restored = await follow("restore", target, api.restore(target, actingIn.name, paths));
+        showToast("success", t("files-restored", { count: restored.length }), restored.join(", "));
+        changeOpen = false;
+        if (share !== target) return;
+        snapshot = null;
       } else {
         showToast("success", t(`files-${c}-done`, { count: paths.length }));
       }
       changeOpen = false;
-      await load();
+      await refresh(keep);
     } catch (e) {
-      if (c === "move" || c === "delete") {
+      if (c === "delete") {
         changeOpen = false;
-        showToast("error", t(c === "move" ? "files-move" : "files-delete"), describe(e));
-        await load();
+        showToast("error", t("files-delete"), describe(e));
+        await refresh();
       } else {
         changeError = describe(e);
       }
     } finally {
-      activeRestore = null;
+      activeJob = null;
       progress = "";
       busy = false;
     }
@@ -405,53 +511,92 @@
     changeError = "";
   });
 
-  const destinations = $derived((shares ?? []).filter((s) => s.level === "write" && !s.readOnly && s.restore !== false));
-  let moveShare = $state("");
-  let browsed = $state(false);
-  let movePath = $state("");
-  let moveFolders = $state<string[]>([]);
-  let moveCursor = $state<string | null>(null);
-  let moveRequest = 0;
-  async function browse(to: string, cursor?: string) {
-    const request = ++moveRequest;
-    moveCursor = null;
-    changeError = "";
-    if (!cursor) {
-      browsed = false;
-      moveFolders = [];
+  const destinations = $derived((shares ?? []).filter((s) => editable(s) && s.restore !== false));
+  let clipboard = $state.raw<{ items: Item[]; cut: boolean } | null>(null);
+  let pasting = $state(false);
+  function keep(cut: boolean) {
+    if (busy) return;
+    clipboard = { items: tops(selected), cut };
+    clearSelection();
+  }
+  const from = $derived(clipboard?.items[0].share ?? "");
+  const elsewhere = $derived(!!clipboard?.cut && !finding && from !== share);
+  const fitting = $derived(!!clipboard && writable && !binOpen && fits(clipboard.items, share, path));
+  const canPaste = $derived(fitting && !elsewhere && (clipboard!.cut || destinations.some((s) => s.name === share)));
+  const canCopyInstead = $derived(fitting && elsewhere && destinations.some((s) => s.name === share));
+  async function paste(cut = clipboard?.cut) {
+    if (!clipboard || busy || !(cut === clipboard.cut ? canPaste : canCopyInstead)) return;
+    const [target, to, source] = [share, path, from];
+    const pasted = clipboard.items;
+    const names = pasted.map((item) => item.name);
+    const paths = pasted.map((item) => item.path);
+    const twice = repeated(names);
+    if (twice !== undefined) {
+      showToast("error", t("files-paste-same-name", { name: twice }));
+      return;
     }
-    movePath = to;
+    const was = pasted.map((item): [number, number] => [item.size, item.modified]);
+    if (tooLarge({ from: source, paths, to, was })) {
+      showToast("error", t("files-selection-bytes"));
+      return;
+    }
+    const arrived = () => share === target && path === to;
+    const here = () => arrived() || (cut && share === source && pasted.some((item) => folderOf(item) === path));
+    busy = pasting = true;
     try {
-      const l = await api.list(moveShare, to, undefined, cursor);
-      if (request !== moveRequest) return;
-      browsed = l.writable;
-      moveFolders.push(...l.entries.filter((e) => e.kind === "folder" &&
-        !(moveShare === share && to === path && chosen.has(e.name))).map((e) => e.name));
-      if (l.entries.every(e => e.kind === "folder")) moveCursor = l.next ?? null;
+      const { moved, error: refusal } = cut ? await api.move(source, paths, to, was) : { moved: 0 };
+      if (!cut) await follow("copy", target, api.copy(source, paths, target, to));
+      if (refusal) {
+        clipboard = { items: pasted.slice(moved), cut: true };
+        showToast("error", t("files-move-partly", { done: moved, count: paths.length }), describe(new ApiFailure(409, refusal, "")));
+        if (here()) await refresh();
+        return;
+      }
+      clipboard = null;
+      showToast("success", t(cut ? "files-move-done" : "files-copy-done", { count: paths.length }));
+      if (here()) await refresh(arrived() ? names : undefined);
     } catch (e) {
-      if (request === moveRequest) changeError = describe(e);
+      showToast("error", t(cut ? "files-move" : "copy"), describe(e));
+      if (here()) await refresh();
+    } finally {
+      activeJob = null;
+      progress = "";
+      busy = pasting = false;
     }
   }
-  const moveBlocked = $derived(!browsed || (moveShare === share && (selected.some((n) => movePath === join(path, n) || movePath.startsWith(join(path, n) + "/")) || movePath === path)));
 
   let snapshots = $state<FileSnapshot[] | null>(null);
   let snapshotError = $state("");
   let snapshotsOpen = $state(false);
-  async function chooseSnapshot() {
+  let versionsOf = $state.raw<{ share: string; path: string; name?: string }>({ share: "", path: "" });
+  async function chooseSnapshot(item?: Item) {
+    versionsOf = item ? { share: item.share, path: folderOf(item), name: item.name } : { share, path };
     snapshots = null;
     snapshotError = "";
     snapshotsOpen = true;
+    const wanted = versionsOf;
     try {
-      snapshots = (await api.snapshots(share)).sort((a, b) => b.createdAt - a.createdAt);
+      const all = (await api.snapshots(wanted.share)).sort((a, b) => b.createdAt - a.createdAt);
+      if (wanted === versionsOf) snapshots = all;
     } catch (e) {
-      snapshotError = describe(e);
+      if (wanted === versionsOf) snapshotError = describe(e);
     }
   }
-  function useSnapshot(s: FileSnapshot | null) {
-    snapshot = s;
-    path = "";
+  async function useSnapshot(s: FileSnapshot | null) {
     snapshotsOpen = false;
-    load();
+    const { share: target, path: folder, name } = s ? versionsOf : { share, path, name: undefined };
+    query = "";
+    binOpen = false;
+    inside = true;
+    share = target;
+    path = folder;
+    snapshot = s;
+    await load(name ? [name] : undefined);
+    // The folder may not have existed yet, or no longer does.
+    if (error && path && path === folder && snapshot === s && !finding) {
+      path = "";
+      await load();
+    }
   }
   let folderRestore = $state<{ share: string; name: string; path: string; snapshot: string; when: string } | null>(null);
   function restoreFolder(from: FileSnapshot, at: string) {
@@ -480,13 +625,13 @@
     }
   }
   async function refreshShares() {
-    const found = await api.shares().catch(() => null);
-    if (found && shares) shares = shares.map((s) => found.find((f) => f.name === s.name) ?? s);
+    const now = await api.shares().catch(() => null);
+    if (now && shares) shares = shares.map((s) => now.find((f) => f.name === s.name) ?? s);
   }
   async function folderRestored() {
     await refreshShares();
     snapshot = null;
-    await load();
+    await refresh();
   }
   let timeZone = $state("");
   const when = (at: number) => new Date(at * 1000).toLocaleString(dateLocale(), { dateStyle: "medium", timeStyle: "short", ...(timeZone ? { timeZone } : {}) });
@@ -497,6 +642,136 @@
     if (live.kind !== entry.kind) return t("files-live-different");
     if (live.modified === entry.modified && (entry.kind === "folder" || live.size === entry.size)) return t(entry.kind === "folder" ? "files-live-folder" : "files-live-same");
     return t("files-live-now", { details: [entry.kind === "file" ? bytes(live.size) : "", when(live.modified)].filter(Boolean).join(" · ") });
+  }
+
+  const where = (item: Item) => [shareNamed(item.share), ...folderOf(item).split("/")].filter(Boolean).join(" › ");
+  const changed = (item: Item) => (version ? when(item.modified) : relativeTime(item.modified));
+
+  const sameShare = $derived(selected.every((item) => item.share === selected[0].share));
+  const sameFolder = $derived(sameShare && selected.every((item) => folderOf(item) === folderOf(selected[0])));
+  const actions = $derived.by((): Action[] => {
+    if (!selected.length || selecting) return [];
+    const home = shares?.find((s) => s.name === selected[0].share);
+    const kind = one && kindOf(one);
+    const edit = sameShare && !version && !tooMany && (finding ? editable(home) : writable);
+    const list: (Action | false | undefined)[] = [
+      one && kind === "folder" && { id: "open", label: t("files-open"), icon: "folder-open", key: t("files-key-enter"), run: () => activate(one) },
+      one && kind !== "folder" && kind !== "file" && { id: "preview", label: t("files-preview"), icon: "eye", key: t("files-key-space"), run: () => show(one) },
+      one && finding && { id: "show", label: t("files-show-in-folder"), icon: "folder", run: () => open(one.share, folderOf(one), [one.name]) },
+      sameFolder && selected.length <= 100_000 && { id: "download", label: t(one && kind !== "folder" ? "files-download" : "files-download-zip"), icon: "download", run: downloadSelection },
+      sameShare && !!version && !tooMany && (home?.level === "write" || home?.restore) && { id: "restore", label: t("files-restore"), icon: "rotate-ccw", run: () => start("restore") },
+      one && edit && { id: "rename", label: t("files-rename"), icon: "pencil", key: "F2", run: () => start("rename") },
+      sameShare && !version && !tooMany && destinations.length > 0 && { id: "copy", label: t("copy"), icon: "copy", key: shortcut("C"), run: () => keep(false) },
+      edit && { id: "move", label: t("files-move"), icon: "folder-input", key: shortcut("X"), run: () => keep(true) },
+      one && !version && home?.snapshots && { id: "versions", label: t("files-snapshots"), icon: "history", run: () => void chooseSnapshot(one) },
+      edit && { id: "delete", label: t("files-delete"), icon: "trash-2", key: deleteKey, danger: true, run: () => start("delete") },
+    ];
+    return list.filter((action) => !!action);
+  });
+  function act(id: string) {
+    const action = actions.find((a) => a.id === id);
+    action?.run();
+    return !!action;
+  }
+  const sorts = $derived(
+    (["name", "size", "modified"] as const).map((sort): Action => ({ id: sort, label: t(`files-sort-${sort}`), icon: order.sort === sort ? "check" : undefined, run: () => sortBy(sort) })),
+  );
+  const uploads = $derived<Action[]>([
+    { id: "files", label: t("files-upload-files"), icon: "file", run: () => picker?.click() },
+    { id: "folder", label: t("files-upload-folder"), icon: "folder", run: () => folderPicker?.click() },
+  ]);
+  const extras = $derived([
+    { id: "all", label: t("files-select-all"), icon: "check-check", run: selectAll },
+    ...sorts,
+    ...(finding ? [] : sharePlaces()),
+  ]);
+  function sharePlaces(): Action[] {
+    return [
+      ...(current?.snapshots ? [{ id: "versions", label: t("files-snapshots"), icon: "history", run: () => void chooseSnapshot() }] : []),
+      ...(editable(current) ? [{ id: "bin", label: t("files-recent"), icon: "trash-2", run: showDeleted }] : []),
+    ];
+  }
+
+  let menu = $state.raw<{ x: number; y: number; label: string; kind: "item" | "upload" | "extras" } | null>(null);
+  let sheet = $state<HTMLDialogElement>();
+  let sheetOpen = $state(false);
+  let lasting = false;
+  function openSheet(stay = false) {
+    lasting = stay;
+    sheetOpen = true;
+    sheet?.showModal();
+  }
+  function closeSheet() {
+    sheetOpen = false;
+    if (!lasting) clearSelection();
+  }
+  const touched = (e: MouseEvent) => (e as PointerEvent).pointerType === "touch";
+  // The details opened by the first click can move the rows, so the second one may land anywhere.
+  let onRow = false;
+  function openChosen(e: MouseEvent) {
+    if (onRow && one && !touched(e) && !(e.target as Element).closest("button, label") && !e.ctrlKey && !e.metaKey) activate(one);
+  }
+  function click(e: MouseEvent, item: Item) {
+    if ((e.target as Element).closest("button, label")) return;
+    if (touched(e)) {
+      if (!wide.current && selected.length) toggle(item);
+      else if (item.kind === "folder") open(item.share, item.path);
+      else {
+        pick(item);
+        if (!wide.current) openSheet();
+      }
+    } else if (e.ctrlKey || e.metaKey) toggle(item);
+    else if (e.detail > 1) return;
+    else if (e.shiftKey) pickTo(item);
+    else pick(item);
+  }
+  function showMenu(e: MouseEvent, item: Item, button?: HTMLElement) {
+    e.preventDefault();
+    const several = chosen.has(keyOf(item));
+    if (!several) pick(item);
+    if (!wide.current && (touched(e) || button)) return openSheet(several);
+    const box = (button ?? (e.currentTarget as HTMLElement)).getBoundingClientRect();
+    const [x, y] = button || !(e.clientX || e.clientY) ? [button ? box.right - 220 : box.left + 40, box.bottom] : [e.clientX, e.clientY];
+    menu = { x, y, label: t("files-actions"), kind: "item" };
+  }
+  function below(e: MouseEvent, kind: "upload" | "extras") {
+    const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    menu = { x: box.right - 220, y: box.bottom + 4, label: t(kind === "upload" ? "files-upload" : "vm-more-actions"), kind };
+  }
+
+  function onKeyDown(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.isComposing || menu || document.querySelector("dialog[open]")) return;
+    const target = e.target as HTMLElement;
+    if (target !== document.body && !root?.contains(target)) return;
+    if (target.closest('input:not([type="checkbox"]), textarea, select, [contenteditable]')) {
+      if (finding && e.key === "ArrowDown" && step(e)) e.preventDefault();
+      return;
+    }
+    if (binOpen) return;
+    if (isDelete(e)) {
+      if (act("delete")) e.preventDefault();
+    } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+      const letter = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : e.code.replace("Key", "").toLowerCase();
+      if (letter === "a") void selectAll();
+      else if (letter === "c" && !getSelection()?.toString()) act("copy");
+      else if (letter === "x") act("move");
+      else if (letter === "v") void paste();
+      else return;
+      e.preventDefault();
+    } else if (e.ctrlKey || e.metaKey || e.altKey) {
+      return;
+    } else if (e.key === "F2") {
+      if (act("rename")) e.preventDefault();
+    } else if (e.key === "Escape") {
+      if (selected.length) clearSelection();
+      else if (!busy) clipboard = null;
+    } else if (target === document.body || grid?.contains(target)) {
+      const onControl = target.closest("button, a, input");
+      if (e.key === "Enter" && one && !onControl) activate(one);
+      else if (e.key === " " && one && one.kind !== "folder" && !onControl) show(one);
+      else if (!step(e)) return;
+      e.preventDefault();
+    }
   }
 
   let picker = $state<HTMLInputElement>();
@@ -547,7 +822,7 @@
       retry = pending.length ? { into, items: pending } : null;
       release();
       uploading = false;
-      if (into.share === share && into.path === path && !snapshot) await load();
+      if (into.share === share && into.path === path && !snapshot) await refresh();
     }
   }
 
@@ -572,11 +847,11 @@
   $effect(() => {
     if (!initialPreview || !listing) return;
     untrack(() => {
-      const first = listing?.entries.find((e) => kindOf(e) === "image");
+      const first = items.find((item) => kindOf(item) === "image");
       if (initialPreview === "preview" && first) show(first);
-      if (initialPreview === "snapshots") chooseSnapshot();
-      if (initialPreview === "delete" && listing?.entries[0] && !undo) {
-        selected = [listing.entries[0].name];
+      if (initialPreview === "snapshots") void chooseSnapshot();
+      if (initialPreview === "delete" && items[0] && !undo) {
+        pick(items[0]);
         start("delete");
       }
     });
@@ -585,198 +860,270 @@
 
 <svelte:window onkeydown={onKeyDown} />
 
-<PageHeader title={t("files-title")} description={t("files-description")}>
-  {#snippet actions()}
-    {#if shares && shares.length > 1}
-      <div class="share-picker">
-        <Icon name="share-2" size={14} />
-        <span class="share-label">{t("files-share")}</span>
-        <Select label={t("files-share")} value={share} options={shares.map((s) => ({ value: s.name, label: shareLabel(s) }))} onchange={(v) => open(v, "")} />
-      </div>
-    {/if}
-    {#if writable && !binOpen}
-      <Button size="lg" icon="folder-plus" disabled={selecting} onclick={() => start("mkdir")}>{t("files-new-folder")}</Button>
-      <Button size="lg" icon="upload" disabled={selecting || uploading} onclick={() => folderPicker?.click()}>{t("files-upload-folder")}</Button>
-      <input class="hidden" type="file" webkitdirectory multiple bind:this={folderPicker} onchange={(e) => choose(e.currentTarget)} />
-      <Button variant="primary" size="lg" icon="upload" disabled={selecting || uploading} onclick={() => picker?.click()}>{t("files-upload")}</Button>
-      <input class="hidden" type="file" multiple bind:this={picker} onchange={(e) => choose(e.currentTarget)} />
-    {/if}
-  {/snippet}
-</PageHeader>
+{#snippet heading()}
+  <h1>{t("files-title")}</h1>
+  <SearchField placeholder={t("files-search")} bind:value={() => query, search} />
+{/snippet}
 
-{#if !shares && sharesError}
-  <Section>
-    <Row icon="triangle-alert" title={t("files-shares-unknown")} subtitle={sharesError}>
-      {#snippet trailing()}<Button onclick={loadShares}>{t("ui-pools-retry")}</Button>{/snippet}
-    </Row>
-  </Section>
-{:else if shares && shares.length === 0}
-  <Section><Row icon="folder-lock" title={t("files-no-shares")} subtitle={t("files-no-shares-hint")} /></Section>
-{:else if shares}
-  {#if binOpen}
-    <div class="bar">
-      <Button variant="ghost" icon="chevron-left" onclick={() => open(share, path)}>{t("change-back")}</Button>
-      <strong>{t("files-recent")}</strong>
-      <span class="muted">{t("files-kept")}</span>
-    </div>
-    <Section title={shareLabel(current, share)}>
-      {#if listing?.networkDeleted}
-        <Row icon="network" title={t("files-recycle-bin-hint")} onclick={() => open(share, listing!.networkDeleted!)} />
-      {/if}
-      {#if binError}
-        <p class="error" role="alert">{binError}</p>
-      {:else if !removed}
-        <p class="muted">{t("loading")}</p>
-      {:else if !removed.length && !listing?.networkDeleted}
-        <Row icon="trash-2" title={t("files-empty")} />
-      {:else}
-        {#each removed as item (item.id)}
-          <Row icon="file" title={item.path} subtitle={when(item.deletedAt)}>
-            {#snippet trailing()}
-              <Button disabled={busy} onclick={() => recover([item.id])}>{t("files-restore")}</Button>
-              <Button disabled={busy} variant="destructive" onclick={() => { purge = item; purgeOpen = true; }}>{t("files-erase")}</Button>
-            {/snippet}
-          </Row>
-        {/each}
-      {/if}
-    </Section>
-  {:else}
-  {#if undo && undo.share === share && !snapshot}
-    {@const last = undo}
-    <div class="undo" role="status">
-      <Icon name="trash-2" size={16} />
-      <span>{t("files-moved-recent")}</span>
-      <Button disabled={busy} onclick={() => recover(last.ids)}>{t("net-undo")}</Button>
-      <Button variant="ghost" onclick={() => undo = undefined}>{t("close")}</Button>
-    </div>
-  {/if}
-  <div class="bar">
-    <nav class="crumbs" aria-label={t("files-location")}>
-      <button type="button" onclick={() => open(share, "")}><Icon name="share-2" size={14} />{shareLabel(current, share)}</button>
-      {#each crumbs as crumb, i (i)}
-        <Icon name="chevron-right" size={14} />
-        <button type="button" onclick={() => open(share, crumbs.slice(0, i + 1).join("/"))}>{crumb}</button>
-      {/each}
-    </nav>
-    <div class="tools" role="toolbar" aria-label={t("files-actions")}>
-      {#if selecting}
-        <span role="status">{t("loading")}</span>
-      {:else if selected.length}
-        <span class="count">{t("files-selected", { count: selected.length })}</span>
-        {@const kind = listing?.entries.find((e) => e.name === selected[0])?.kind}
-        {#if selected.length > 1}
-          <Button icon="download" disabled={selected.length > 100_000} onclick={downloadSelection}>{t("files-download-zip")}</Button>
-        {:else if kind === "folder"}
-          <Button icon="download" onclick={() => download(selected[0], true)}>{t("files-download-zip")}</Button>
-        {:else if selected.length === 1 && kind === "file"}
-          <Button icon="download" onclick={() => download(selected[0])}>{t("files-download")}</Button>
-        {/if}
-        {#if snapshot && (current?.level === "write" || current?.restore)}
-          <Button variant="primary" icon="rotate-ccw" disabled={tooMany} onclick={() => start("restore")}>{t("files-restore")}</Button>
-        {:else if writable}
-          {#if selected.length === 1}<Button icon="pencil" onclick={() => start("rename")}>{t("files-rename")}</Button>{/if}
-          <Button icon="folder-input" disabled={tooMany} onclick={() => start("move")}>{t("files-move")}</Button>
-          <Button icon="copy" disabled={tooMany || !destinations.length} onclick={() => start("copy")}>{t("copy")}</Button>
-          <Button variant="destructive" icon="trash-2" disabled={tooMany || busy} onclick={() => start("delete")}>{t("files-delete")}</Button>
-        {:else if !snapshot}
-          {#if destinations.length}<Button icon="copy" disabled={tooMany} onclick={() => start("copy")}>{t("copy")}</Button>{/if}
-          <span class="readonly-tag">{t("files-read-only-tag")}</span>
-        {/if}
-      {:else if current?.snapshots || writable}
-        {#if writable}<Button variant="ghost" icon="trash-2" disabled={busy} onclick={showDeleted}>{t("files-recent")}</Button>{/if}
-        {#if current?.snapshots}
-        {#if snapshot && (current.level === "write" || current.restore)}
-          {@const from = snapshot}
-          <Button icon="rotate-ccw" onclick={() => restoreFolder(from, path)}>{path ? t("files-restore-folder") : t("files-restore-share")}</Button>
-        {/if}
-        <Button icon="history" onclick={chooseSnapshot}>{snapshot ? t("files-other-snapshot") : t("files-snapshots")}</Button>
-        {/if}
-      {/if}
-    </div>
-  </div>
+{#snippet details()}
+  <FileDetails {api} items={selected} {actions} snapshot={version?.name} mixed={!sameFolder} {where} {changed} note={version ? comparison : undefined} />
+{/snippet}
 
-  {#if current?.interrupted && !folderRestore}
-    <div class="banner">
-      <Icon name="triangle-alert" size={16} />
-      <span>{t("files-restore-interrupted")}</span>
-      <Button variant="ghost" onclick={dismissRestore}>{t("files-restore-dismiss")}</Button>
-      <Button onclick={continueRestore}>{t("files-restore-continue")}</Button>
-    </div>
-  {/if}
-  {#if snapshot}
-    <div class="banner">
-      <Icon name="history" size={16} />
-      <span>{t("files-in-snapshot", { when: when(snapshot.createdAt) })}</span>
-      <Button variant="ghost" onclick={() => useSnapshot(null)}>{t("files-back-to-now")}</Button>
-    </div>
-  {:else if current && current.level === "read"}
-    <p class="note">{t("files-read-only", { share: shareLabel(current, share) })}</p>
-  {/if}
-
-  {#if uploading || failures.length}
-    <Section title={uploading ? t("files-uploads") : t("files-upload-stopped")}>
-      {#if uploading}
-        <Row icon="upload" title={active || t("loading")} subtitle={`${Math.floor(fraction * 100)}%`}>
-          {#snippet trailing()}<Button onclick={() => uploadController?.abort()}>{t("cancel")}</Button>{/snippet}
-        </Row>
-      {/if}
-      {#each failures as failure, index}
-        <Row icon="triangle-alert" title={failure.name} subtitle={failure.reason}>
-          {#snippet trailing()}
-            {#if index === 0 && retry && !uploading}
-              <Button onclick={retryUpload}>{t("files-upload-retry")}</Button>
+<div class="files" bind:this={root}>
+  <SplitView label={t("files-title")} open={inside || finding} width="236px">
+    {#snippet switcher()}<div class="phone-head">{@render heading()}</div>{/snippet}
+    {#snippet list()}
+      <div class="side">
+        <div class="side-head">{@render heading()}</div>
+        <nav class="places" aria-label={t("shares-title")}>
+          {#each shares ?? [] as s (s.name)}
+            {@const here = s.name === share && !(finding && scope === "all")}
+            <button type="button" class="place" class:on={here && !binOpen} aria-current={here ? "true" : undefined} onclick={() => open(s.name, "")}>
+              <Icon name="folder" size={17} />
+              <span><strong>{shareLabel(s)}</strong><small>{t(editable(s) ? "files-can-edit" : "files-view-only")}</small></span>
+            </button>
+            {#if s.name === share}
+              {#each sharePlaces() as place (place.id)}
+                <button type="button" class="place sub" class:on={here && binOpen && place.id === "bin"} disabled={busy} onclick={place.run}><Icon name={place.icon!} size={15} />{place.label}</button>
+              {/each}
             {/if}
-          {/snippet}
-        </Row>
-      {/each}
-    </Section>
-  {/if}
-
-  <SearchField placeholder="Filter this folder…" bind:value={() => query, (value) => { query = value; clearSelection(); }} />
-
-  {#if tooMany}<p role="status">{t("files-selection-limit")}</p>{/if}
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="list" class:dragging ondragover={(e) => { e.preventDefault(); dragging = writable && !selecting && !uploading; }} ondragleave={() => (dragging = false)} ondrop={drop}>
-    {#if error}
-      <p class="error" role="alert">{error}</p>
-    {:else if !listing}
-      <p class="muted">{t("loading")}</p>
-    {:else if query.trim() && !visible.length}
-      <p class="muted" role="status">{listing.next ? t("loading") : "No matching files or folders."}</p>
-    {:else if listing.entries.length === 0}
-      <p class="muted">{writable ? t("files-empty-writable") : t("files-empty")}</p>
-    {:else}
-      <div class="head" role="row">
-        <input type="checkbox" aria-label={t("files-select-all")} disabled={selecting} checked={allSelected} onchange={(e) => { e.currentTarget.checked = allSelected; void selectAll(); }} />
-        <span>{t("files-name")}</span><span class="right">{t("files-size")}</span><span class="right">{t("files-modified")}</span>
+          {/each}
+        </nav>
       </div>
-      {#each visible as entry (entry.name)}
-        <div class="entry" class:on={chosen.has(entry.name)} role="row">
-          <input type="checkbox" aria-label={t("files-select", { name: entry.name })} disabled={selecting} checked={chosen.has(entry.name)} onchange={() => toggle(entry.name)} />
-          <button type="button" class="name" disabled={selecting && entry.kind !== "folder"} ondblclick={() => activate(entry)} onclick={() => (entry.kind === "folder" || kindOf(entry) !== "file" ? activate(entry) : toggle(entry.name))}>
-            <span class="icon {kindOf(entry)}"><Icon name={iconOf[kindOf(entry)]} size={18} /></span>
-            <span class="label">{entry.name}
-              {#if snapshot}
-                <small class="muted">{comparison(entry)}</small>
+    {/snippet}
+
+    <div class="finder" class:detail={wide.current && selected.length > 0}>
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="middle" class:dragging
+        ondragover={(e) => { if (!e.dataTransfer?.types.includes("Files")) return; e.preventDefault(); dragging = writable && !binOpen && !selecting && !uploading; }}
+        ondragleave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) dragging = false; }}
+        ondrop={drop}>
+        {#if !shares}
+          {#if sharesError}
+            <Row icon="triangle-alert" title={t("files-shares-unknown")} subtitle={sharesError}>
+              {#snippet trailing()}<Button onclick={loadShares}>{t("ui-pools-retry")}</Button>{/snippet}
+            </Row>
+          {:else}<p class="wait" role="status">{t("loading")}</p>{/if}
+        {:else if !shares.length}
+          <Row icon="folder-lock" title={t("files-no-shares")} subtitle={t("files-no-shares-hint")} />
+        {:else if binOpen}
+          <div class="tools">
+            <IconButton icon="chevron-left" label={t("change-back")} onclick={back} />
+            <h2>{t("files-recent")}</h2>
+          </div>
+          <p class="note">{t("files-kept")}</p>
+          <div class="scroll">
+            {#if listing?.networkDeleted}
+              <Row icon="network" title={t("files-recycle-bin-hint")} onclick={() => open(share, listing!.networkDeleted!)} />
+            {/if}
+            {#if binError}
+              <p class="error" role="alert">{binError}</p>
+            {:else if !removed}
+              <p class="wait" role="status">{t("loading")}</p>
+            {:else if !removed.length && !listing?.networkDeleted}
+              <p class="empty">{t("files-bin-empty")}</p>
+            {:else}
+              {#each removed as item (item.id)}
+                <Row icon="file" title={item.path} subtitle={when(item.deletedAt)}>
+                  {#snippet trailing()}
+                    <Button disabled={busy} onclick={() => recover([item.id])}>{t("files-restore")}</Button>
+                    <Button disabled={busy} variant="destructive" onclick={() => { purge = item; purgeOpen = true; }}>{t("files-erase")}</Button>
+                  {/snippet}
+                </Row>
+              {/each}
+            {/if}
+          </div>
+        {:else}
+          <div class="tools">
+            {#if finding}
+              <h2 role="status">{searching && !items.length ? t("files-searching") : t("files-found", { count: items.length })}</h2>
+              {#if searching && items.length}<span class="muted">{t("files-searching")}</span>{/if}
+              <span class="grow"></span>
+              <Segmented label={t("files-scope")} bind:value={scope} options={[{ value: "all", label: t("files-scope-all") }, { value: "here", label: crumbs.at(-1) ?? shareLabel(current, share) }]} />
+            {:else}
+              <span class="phone"><IconButton icon="chevron-left" label={t("change-back")} onclick={back} /></span>
+              <h2 class="phone">{crumbs.at(-1) ?? shareLabel(current, share)}</h2>
+              <nav class="crumbs" aria-label={t("files-location")}>
+                <button type="button" class:here={!crumbs.length} onclick={() => open(share, "")}>{shareLabel(current, share)}</button>
+                {#each crumbs as crumb, i (i)}
+                  {#if i >= crumbs.length - 2 || i === crumbs.length - 3}
+                    <Icon name="chevron-right" size={13} />
+                    <button type="button" class:here={i === crumbs.length - 1} title={crumb} onclick={() => open(share, crumbs.slice(0, i + 1).join("/"))}>{i === crumbs.length - 3 && i > 0 ? "…" : crumb}</button>
+                  {/if}
+                {/each}
+              </nav>
+              <span class="grow"></span>
+              {#if writable}
+                <span class="desk"><Button icon="folder-plus" disabled={selecting} onclick={() => start("mkdir")}>{t("files-new-folder")}</Button></span>
+                <span class="phone"><IconButton icon="folder-plus" label={t("files-new-folder")} disabled={selecting} onclick={() => start("mkdir")} /></span>
+                <Button variant="primary" icon="upload" disabled={selecting || uploading} onclick={(e) => below(e, "upload")}>{t("files-upload")}</Button>
+                <input class="hidden" type="file" webkitdirectory multiple bind:this={folderPicker} onchange={(e) => choose(e.currentTarget)} />
+                <input class="hidden" type="file" multiple bind:this={picker} onchange={(e) => choose(e.currentTarget)} />
+              {:else if listing && !snapshot}
+                <span class="muted">{t("files-view-only")}</span>
               {/if}
-            </span>
-          </button>
-          <span class="right muted">{entry.kind === "folder" ? "" : bytes(entry.size)}</span>
-          <span class="right muted" title={when(entry.modified)}>{snapshot ? when(entry.modified) : relativeTime(entry.modified)}</span>
-        </div>
-      {/each}
-    {/if}
-    {#if listing?.next && !error}
-      {#key listing.next}
-        <div use:onVisible={moreEntries}><Button onclick={moreEntries}>{t("files-load-more")}</Button></div>
-      {/key}
-    {/if}
-    {#if writable}<p class="drop-hint">{t("files-drop-hint")}</p>{/if}
+            {/if}
+            <span class="phone"><IconButton icon="ellipsis" label={t("vm-more-actions")} onclick={(e) => below(e, "extras")} /></span>
+          </div>
+
+          {#if clipboard}
+            {@const count = clipboard.items.length}
+            <div class="strip" role="status">
+              <Icon name={clipboard.cut ? "folder-input" : "copy"} size={15} />
+              {#if pasting}
+                <span>{progress || t("loading")}</span>
+                {#if activeJob}<Button onclick={cancelJob}>{t("cancel")}</Button>{/if}
+              {:else}
+                <span>
+                  {t(clipboard.cut ? "files-moving" : "files-copying", { count, name: clipboard.items[0].name })}
+                  {elsewhere ? t("files-move-within", { share: shareNamed(from) }) : t("files-paste-hint")}
+                </span>
+                <Button variant="ghost" onclick={() => (clipboard = null)}>{t("cancel")}</Button>
+                {#if elsewhere}
+                  <Button variant="primary" disabled={busy || !canCopyInstead} onclick={() => paste(false)}>{t("files-copy-confirm")}</Button>
+                {:else}
+                  <Button variant="primary" disabled={busy || !canPaste} onclick={() => paste()}>{t(clipboard.cut ? "files-move-confirm" : "files-copy-confirm")}</Button>
+                {/if}
+              {/if}
+            </div>
+          {/if}
+          {#if !finding && current?.interrupted && !folderRestore}
+            <div class="strip warning">
+              <Icon name="triangle-alert" size={16} />
+              <span>{t("files-restore-interrupted")}</span>
+              <Button variant="ghost" onclick={dismissRestore}>{t("files-restore-dismiss")}</Button>
+              <Button onclick={continueRestore}>{t("files-restore-continue")}</Button>
+            </div>
+          {/if}
+          {#if version}
+            {@const from = version}
+            <div class="strip warning">
+              <Icon name="history" size={16} />
+              <span>{t("files-in-snapshot", { when: when(version.createdAt) })}</span>
+              <Button variant="ghost" onclick={() => useSnapshot(null)}>{t("files-back-to-now")}</Button>
+              <Button variant="ghost" onclick={() => chooseSnapshot()}>{t("files-other-snapshot")}</Button>
+              {#if !finding && (current?.level === "write" || current?.restore)}
+                <Button onclick={() => restoreFolder(from, path)}>{path ? t("files-restore-folder") : t("files-restore-share")}</Button>
+              {/if}
+            </div>
+          {/if}
+          {#if uploading || failures.length}
+            <section class="uploads" aria-label={uploading ? t("files-uploads") : t("files-upload-stopped")}>
+              {#if uploading}
+                <Row icon="upload" title={active || t("loading")} subtitle={`${Math.floor(fraction * 100)}%`}>
+                  {#snippet trailing()}<Button onclick={() => uploadController?.abort()}>{t("cancel")}</Button>{/snippet}
+                </Row>
+              {/if}
+              {#each failures as failure, index}
+                <Row icon="triangle-alert" title={failure.name} subtitle={failure.reason}>
+                  {#snippet trailing()}
+                    {#if index === 0 && !uploading}
+                      <Button variant="ghost" onclick={() => { failures = []; retry = null; }}>{t("close")}</Button>
+                      {#if retry}<Button onclick={retryUpload}>{t("files-upload-retry")}</Button>{/if}
+                    {/if}
+                  {/snippet}
+                </Row>
+              {/each}
+            </section>
+          {/if}
+
+          {#if tooMany}<p class="note" role="status">{t("files-selection-limit")}</p>{/if}
+          {#if finding ? searchError : error}
+            <p class="error" role="alert">{finding ? searchError : error}</p>
+            <Button onclick={() => refresh()}>{t("ui-pools-retry")}</Button>
+          {:else if !waiting && !items.length}
+            <p class="empty">{finding ? t("files-nothing-found", { query: query.trim() }) : writable ? t("files-empty-writable") : t("files-empty")}</p>
+          {/if}
+          {#if finding && !searching}
+            {@const [more, unfinished] = [partsWith("more"), partsWith("unfinished")]}
+            {#if more.length}<p class="note" role="status">{t("files-search-more", { shares: named(more), count: more[0].entries.length })}</p>{/if}
+            {#if unfinished.length}<p class="note" role="status">{t("files-search-unfinished", { shares: named(unfinished) })} <Button onclick={() => searches++}>{t("ui-pools-retry")}</Button></p>{/if}
+          {/if}
+          <div class="scroll" class:compact={wide.current && selected.length > 0} class:touch-bar={!wide.current && selected.length > 0} class:two-line={finding || !!version} class:dated={!!version}>
+            {#if items.length || waiting}
+              <div role="grid" tabindex="-1" aria-multiselectable="true" aria-label={t("files-title")} aria-rowcount={finding || !listing?.next ? items.length + 1 : -1} bind:this={grid} onclick={(e) => { if (e.detail === 1) onRow = !!(e.target as Element).closest(".entry"); }} ondblclick={openChosen} onkeydown={() => {}}>
+                <div class="head" role="row">
+                  <span role="columnheader"><label class="check"><input type="checkbox" aria-label={t("files-select-all")} disabled={selecting || !items.length} indeterminate={!allSelected && selected.length > 0} checked={allSelected} onchange={(e) => { const all = allSelected; e.currentTarget.checked = all; if (all) clearSelection(); else void selectAll(); }} /></label></span>
+                  {#each [["name", "files-name"], ["size", "files-size"], ["modified", "files-changed"]] as const as [sort, label] (sort)}
+                    <span class={sort} role="columnheader" aria-sort={order.sort === sort ? (order.down ? "descending" : "ascending") : "none"}>
+                      <button type="button" class:up={!order.down} onclick={() => sortBy(sort)}>{t(label)}{#if order.sort === sort}<Icon name="chevron-down" size={12} />{/if}</button>
+                    </span>
+                  {/each}
+                  <span role="columnheader" class="more-head" aria-label={t("files-actions")}></span>
+                </div>
+                {#each items as item, i (keyOf(item))}
+                  {@const key = keyOf(item)}
+                  {@const [start, end] = halves(item.name)}
+                  {@const kind = kindOf(item)}
+                  <div class="entry" class:on={chosen.has(key)} class:cut={clipboard?.cut && clipboard.items.some((other) => keyOf(other) === key)} role="row" aria-selected={chosen.has(key)} data-row={i} tabindex={at === key || (!places.has(at) && i === 0) ? 0 : -1}
+                    onclick={(e) => click(e, item)} oncontextmenu={(e) => showMenu(e, item)} onkeydown={() => {}}>
+                    <span role="gridcell"><label class="check"><input type="checkbox" tabindex="-1" aria-label={t("files-select", { name: item.name })} disabled={selecting} checked={chosen.has(key)} onchange={() => toggle(item)} /></label></span>
+                    <span class="name" role="gridcell">
+                      <span class="icon" class:folder={kind === "folder"}><Icon name={ICONS[kind]} size={18} /></span>
+                      <span class="label">
+                        <span class="file" title={item.name}><span>{start}</span>{#if end}<span>{end}</span>{/if}</span>
+                        {#if finding}<small>{where(item)}</small>{:else if version}<small>{comparison(item)}</small>{/if}
+                        <small class="phone-line">{[kind === "folder" ? "" : bytes(item.size), changed(item)].filter(Boolean).join(" · ")}</small>
+                      </span>
+                    </span>
+                    <span class="size" role="gridcell">{kind === "folder" ? "" : bytes(item.size)}</span>
+                    <span class="modified" role="gridcell" title={when(item.modified)}>{changed(item)}</span>
+                    <span class="more" role="gridcell"><button type="button" tabindex="-1" aria-label={t("files-actions-for", { name: item.name })} onclick={(e) => showMenu(e, item, e.currentTarget)}><Icon name="ellipsis" size={16} /></button></span>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+            {#if !finding && waiting}<p class="wait" role="status">{t("loading")}</p>{/if}
+            {#if !finding && listing?.next && !error}
+              {#key listing.next}
+                <div class="next" use:onVisible={moreEntries}><Button onclick={moreEntries}>{t("files-load-more")}</Button></div>
+              {/key}
+            {/if}
+          </div>
+        {/if}
+
+        {#if !wide.current && selected.length && !sheetOpen && !binOpen}
+          <div class="bar" role="toolbar" aria-label={t("files-actions")}>
+            <IconButton icon="x" label={t("files-clear-selection")} onclick={clearSelection} />
+            <span class="count">{t("files-selected", { count: selected.length })}</span>
+            {#each actions.filter((a) => ["download", "restore", "copy", "move", "delete"].includes(a.id)) as action (action.id)}
+              <span class:danger={action.danger}><IconButton icon={action.icon!} label={action.label} onclick={action.run} /></span>
+            {/each}
+            <IconButton icon="ellipsis" label={t("files-details")} onclick={() => openSheet(true)} />
+          </div>
+        {/if}
+      </div>
+      {#if wide.current && selected.length}
+        <aside class="info" aria-label={t("files-details")}>{@render details()}</aside>
+      {/if}
+    </div>
+  </SplitView>
+</div>
+
+{#if undo}
+  {@const last = undo}
+  <div class="undo" role="status">
+    <Icon name="trash-2" size={16} />
+    <span>{t("files-moved-recent")}</span>
+    <Button disabled={busy} onclick={() => recover(last.ids, false, last.share)}>{t("net-undo")}</Button>
+    <IconButton icon="x" label={t("close")} onclick={() => (undo = undefined)} />
   </div>
-  {/if}
-{:else}
-  <p class="muted">{t("loading")}</p>
 {/if}
+
+{#if menu}
+  <FileMenu {...menu} actions={menu.kind === "item" ? actions : menu.kind === "upload" ? uploads : extras} onclose={() => (menu = null)} />
+{/if}
+
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+<dialog class="sheet" aria-label={t("files-details")} bind:this={sheet} onclose={closeSheet}
+  onclick={(e) => { if (e.target === sheet || (e.target as Element).closest(".actions button")) sheet?.close(); }}>
+  {#if sheetOpen && selected.length}
+    <div class="info">
+      <span class="close"><IconButton icon="x" filled label={t("close")} onclick={() => sheet?.close()} /></span>
+      {@render details()}
+    </div>
+  {/if}
+</dialog>
 
 <Dialog bind:open={purgeOpen} dismissible={!busy} icon="trash-2" title={t("files-delete-title", { count: 1, name: purge?.path ?? "" })}>
   <p>{t("files-delete-body")}</p>
@@ -786,87 +1133,40 @@
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={previewOpen} title={previewing?.name ?? ""} wide>
+<Dialog bind:open={previewOpen} title={previewing?.item.name ?? ""} wide>
   {#if previewing}
-    {@const url = api.url(share, join(path, previewing.name), { snapshot: snapshot?.name, inline: true })}
-    {@const kind = kindOf(previewing)}
-    <p class="note">{bytes(previewing.size)} · {when(previewing.modified)}{snapshot ? " · " + comparison(previewing) : ""}</p>
-    {#if kind === "image"}
-      <img class="preview" src={url} alt={previewing.name} />
-    {:else if kind === "video"}
-      <!-- svelte-ignore a11y_media_has_caption -->
-      <video class="preview" src={url} controls></video>
-    {:else if kind === "audio"}
-      <audio src={url} controls></audio>
-    {:else if kind === "text"}
-      {#if previewError}<p class="error" role="alert">{previewError}</p>
-      {:else}<pre class="preview-text">{previewText ?? t("loading")}</pre>{/if}
-      {#if previewText !== null && previewing.size > PREVIEW_BYTES}<p class="note">{t("files-preview-cut")}</p>{/if}
-    {/if}
+    {@const { item, version } = previewing}
+    <p class="note">{bytes(item.size)} · {when(item.modified)}{version ? " · " + comparison(item) : ""}</p>
+    <FilePreview {api} {item} snapshot={version?.name} />
   {/if}
   {#snippet actions()}
-    {#if previewing}{@const name = previewing.name}
-      <Button icon="download" onclick={() => download(name)}>{t("files-download")}</Button>
-      {#if writable}
-        <Button icon="pencil" onclick={() => actOnPreview("rename")}>{t("files-rename")}</Button>
-        <Button icon="folder-input" onclick={() => actOnPreview("move")}>{t("files-move")}</Button>
-        <Button icon="copy" disabled={!destinations.length} onclick={() => actOnPreview("copy")}>{t("copy")}</Button>
-        <Button variant="destructive" icon="trash-2" onclick={() => actOnPreview("delete")}>{t("files-delete")}</Button>
-      {/if}
-    {/if}
+    <Button icon="download" onclick={() => previewing && save(previewing.item, previewing.version)}>{t("files-download")}</Button>
     <Button autofocus onclick={() => (previewOpen = false)}>{t("close")}</Button>
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={changeOpen} icon={changeIcon[change || "rename"]} dismissible={!busy} title={change ? t(`files-${change}-title`, { count: selected.length, name: selected[0] ?? "" }) : ""}>
+<Dialog bind:open={changeOpen} icon={changeIcon[change || "rename"]} dismissible={!busy} title={change ? t(`files-${change}-title`, { count: acting.length, name: acting[0]?.name ?? "" }) : ""}>
   <div class="form">
     {#if change === "mkdir" || change === "rename"}
       <form use:validate={() => !nameOk} onsubmit={(e) => { e.preventDefault(); if (!busy && nameOk) void confirm(); }}>
         <TextField autofocus label={t("files-name")} bind:value={newName} autocomplete="off" error={badName ? t("files-name-bad") : undefined} />
       </form>
-    {:else if change === "delete"}
-      {#if versions}<p>{t(unavailable ? "files-no-bin" : "error-folder-full")}</p>{/if}
-      <p>{t("files-delete-body")}</p>
-      {#if selected.length > 1}<ul>{#each selected.slice(0, 8) as n (n)}<li>{n}</li>{/each}{#if selected.length > 8}<li>…</li>{/if}</ul>{/if}
-    {:else if change === "restore" && snapshot}
-      <p>{t("files-restore-body", { when: when(snapshot.createdAt) })}</p>
-      {#if selected.length > 1}<ul>{#each selected.slice(0, 8) as n (n)}<li>{n}</li>{/each}{#if selected.length > 8}<li>…</li>{/if}</ul>{/if}
-    {:else if (change === "move" || change === "copy") && !busy}
-      {#if change === "copy" && destinations.length > 1}
-        <Select label={t("files-share")} value={moveShare} options={destinations.map((s) => ({ value: s.name, label: shareLabel(s) }))}
-          onchange={(v) => { moveShare = v; void browse(""); }} />
-      {/if}
-      {#if change === "move" || destinations.length < 2 || movePath}
-      <nav class="crumbs small" aria-label={t(change === "copy" ? "files-copy-title" : "files-move-to")}>
-        <button type="button" onclick={() => browse("")}><Icon name="share-2" size={14} />{shareLabel(shares?.find((s) => s.name === moveShare), moveShare)}</button>
-        {#each movePath ? movePath.split("/") : [] as crumb, i (i)}
-          <Icon name="chevron-right" size={14} />
-          <button type="button" onclick={() => browse(movePath.split("/").slice(0, i + 1).join("/"))}>{crumb}</button>
-        {/each}
-      </nav>
-      {/if}
-      <div class="folders">
-        {#each moveFolders as f (f)}
-          <Row icon="folder" title={f} onclick={() => browse(join(movePath, f))} />
-        {:else}
-          {#if !changeError}<p class="muted">{t(browsed ? "files-move-no-folders" : "loading")}</p>{/if}
-        {/each}
-        {#if moveCursor}
-          <Button onclick={() => browse(movePath, moveCursor!)}>{t("files-load-more")}</Button>
-        {/if}
-      </div>
+    {:else if change}
+      {#if change === "delete" && versions}<p>{t(unavailable ? "files-no-bin" : "error-folder-full")}</p>{/if}
+      <p>{change === "delete" ? t("files-delete-body") : actingIn ? t("files-restore-body", { when: when(actingIn.createdAt) }) : ""}</p>
+      {#if acting.length > 1}<ul>{#each acting.slice(0, 8) as item (item.path)}<li>{item.name}</li>{/each}{#if acting.length > 8}<li>…</li>{/if}</ul>{/if}
     {/if}
     {#if progress}<p role="status">{progress}</p>{/if}
     {#if changeError}<p class="error" role="alert">{changeError}</p>{/if}
   </div>
   {#snippet actions()}
-    <Button disabled={busy && !activeRestore} autofocus onclick={cancel}>{t("cancel")}</Button>
+    <Button disabled={busy && !activeJob} autofocus onclick={() => { if (activeJob) void cancelJob(); else changeOpen = false; }}>{t("cancel")}</Button>
     <Button
       variant={change === "delete" ? "destructive" : "primary"}
-      disabled={busy} invalid={((change === "mkdir" || change === "rename") && !nameOk) || ((change === "move" || change === "copy") && moveBlocked)}
+      disabled={busy} invalid={(change === "mkdir" || change === "rename") && !nameOk}
       onclick={confirm}
     >
-      {change === "delete" ? t("files-erase") : change ? t(`files-${change}-confirm`, { count: selected.length }) : ""}
+      {change === "delete" ? t("files-erase") : change ? t(`files-${change}-confirm`, { count: acting.length }) : ""}
     </Button>
   {/snippet}
 </Dialog>
@@ -875,7 +1175,7 @@
   <RestoreFolder {api} {...folderRestore} ondone={folderRestored} onclose={() => (folderRestore = null)} />
 {/if}
 
-<Dialog bind:open={snapshotsOpen} title={t("files-snapshots-title", { share: shareLabel(current, share) })}>
+<Dialog bind:open={snapshotsOpen} title={t("files-snapshots-title", { share: shareNamed(versionsOf.share) })}>
   <p class="muted">{t("files-snapshots-hint")}</p>
   <div class="folders">
     {#if snapshotError}
@@ -896,64 +1196,143 @@
 </Dialog>
 
 <style>
-  .hidden { display: none; }
-  .bar { display: flex; align-items: center; justify-content: space-between; gap: var(--enz-space-6); flex-wrap: wrap; min-height: 36px; }
-  .crumbs { display: flex; align-items: center; gap: var(--enz-space-2); flex-wrap: wrap; color: var(--enz-text-muted); }
-  .crumbs button { display: inline-flex; align-items: center; gap: var(--enz-space-2); padding: var(--enz-space-2) var(--enz-space-3); border: 0; border-radius: var(--enz-shape-row); background: transparent; color: var(--enz-text); font: inherit; font-weight: var(--enz-weight-medium); cursor: pointer; }
+  .files { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+  .hidden, .phone, .phone-line { display: none; }
+  .grow { flex: 1; }
+  .muted { color: var(--enz-text-muted); }
+
+  .side { display: flex; flex-direction: column; gap: var(--enz-space-6); min-height: 0; padding: var(--enz-space-8) var(--enz-space-6); overflow-y: auto; }
+  .side-head { display: flex; flex-direction: column; gap: var(--enz-space-6); }
+  .side h1 { padding-inline-start: var(--enz-space-3); }
+  .places { display: flex; flex-direction: column; gap: 2px; }
+  .place { display: flex; align-items: center; gap: var(--enz-space-5); min-height: 32px; padding: var(--enz-space-4) var(--enz-space-5); border: 0; border-radius: var(--enz-shape-card); background: none; color: var(--enz-text); font: inherit; text-align: start; cursor: pointer; }
+  .place span { display: flex; flex: 1; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+  .place strong { font-weight: var(--enz-weight-medium); }
+  .place small { color: var(--enz-text-muted); font-size: var(--enz-text-label); }
+  .place.sub { padding-block: var(--enz-space-2); padding-inline-start: 38px; color: var(--enz-text-muted); }
+  .place:hover { background: var(--enz-overlay-hover); }
+  .place.on { background: var(--enz-sidebar-selected-bg); color: var(--enz-sidebar-selected-ink); }
+
+  .finder { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .finder.detail { grid-template-columns: minmax(0, 1fr) 272px; }
+  .middle { container-type: inline-size; position: relative; display: flex; flex-direction: column; align-items: stretch; gap: var(--enz-space-5); min-width: 0; min-height: 0; padding: var(--enz-space-7) var(--enz-space-8) 0; }
+  .middle.dragging { outline: 2px dashed var(--enz-accent); outline-offset: -6px; }
+  .middle > :global(.button) { align-self: flex-start; }
+  .tools { display: flex; flex: none; align-items: center; gap: var(--enz-space-4); min-height: 32px; }
+  .tools :global(.button) { flex: none; }
+  h2 { margin: 0; font-size: var(--enz-text-body); font-weight: var(--enz-weight-semibold); }
+  .tools > h2:first-child { padding-inline-start: var(--enz-space-3); }
+  .crumbs { display: flex; align-items: center; min-width: 0; color: var(--enz-text-muted); }
+  .crumbs :global(.icon) { flex: none; }
+  .crumbs button { min-width: 0; padding: var(--enz-space-2) var(--enz-space-3); overflow: hidden; border: 0; border-radius: var(--enz-shape-row); background: none; color: var(--enz-text-muted); font: inherit; font-weight: var(--enz-weight-medium); text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+  .crumbs button.here { color: var(--enz-text); font-weight: var(--enz-weight-semibold); }
   .crumbs button:hover { background: var(--enz-overlay-hover); }
-  .crumbs.small { font-size: var(--enz-text-label); }
-  .tools { display: flex; align-items: center; gap: var(--enz-space-3); flex-wrap: wrap; }
-  .share-picker {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--enz-space-2);
-    padding: 0 var(--enz-space-1) 0 var(--enz-space-4);
-    border: var(--enz-stroke-hairline) solid var(--enz-border-strong, var(--enz-border));
-    border-radius: var(--enz-radius-full);
-    background: var(--enz-surface);
-    color: var(--enz-text-muted);
-  }
-  .share-label { font-size: var(--enz-text-label); font-weight: var(--enz-weight-medium); }
-  .readonly-tag {
-    padding: var(--enz-space-1) var(--enz-space-3);
-    border-radius: var(--enz-radius-full);
-    background: var(--enz-surface-alt);
-    color: var(--enz-text-muted);
-    font-size: var(--enz-text-label);
-  }
-  .count { color: var(--enz-text-muted); font-size: var(--enz-text-label); margin-inline-end: var(--enz-space-2); }
-  .undo { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 5; width: min(32rem, calc(100vw - 32px)); box-sizing: border-box; box-shadow: 0 4px 20px #0002; display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 16px; border: 1px solid var(--enz-border); border-radius: var(--enz-shape-card); background: var(--enz-surface); }
-  .undo span { flex: 1 1 14rem; }
-  .banner { display: flex; align-items: center; gap: var(--enz-space-4); padding: var(--enz-space-3) var(--enz-space-6); border-radius: var(--enz-shape-card); background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
-  .banner span { flex: 1; }
-  .note { margin: 0; color: var(--enz-text-muted); font-size: var(--enz-text-label); }
-  .list { display: flex; flex-direction: column; padding: var(--enz-space-3) var(--enz-space-5); border-radius: var(--enz-shape-card); background: var(--enz-surface); border: 2px solid transparent; }
-  .list.dragging { border-color: var(--enz-accent); border-style: dashed; }
-  .head, .entry { display: grid; grid-template-columns: 24px minmax(0, 1fr) 110px 140px; align-items: center; gap: var(--enz-space-5); padding: 0 var(--enz-space-3); }
-  .head { min-height: 36px; font-size: var(--enz-text-label); font-weight: var(--enz-weight-semibold); color: var(--enz-text-muted); border-bottom: var(--enz-stroke-hairline) solid var(--enz-border); }
-  .entry { min-height: 44px; border-radius: var(--enz-shape-row); }
+
+  .strip { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--enz-space-3) var(--enz-space-4); padding: var(--enz-space-4) var(--enz-space-4) var(--enz-space-4) var(--enz-space-7); border-radius: var(--enz-shape-card); background: var(--enz-surface); box-shadow: inset 0 0 0 1px var(--enz-border); }
+  .strip span { flex: 1 1 200px; overflow-wrap: anywhere; }
+  .strip.warning { background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); box-shadow: none; }
+  .uploads { flex: none; max-height: 30vh; overflow-y: auto; border-radius: var(--enz-shape-card); background: var(--enz-surface); }
+  .note { margin: 0; color: var(--enz-text-muted); font-size: var(--enz-text-footnote); }
+  .middle > .note { padding-inline-start: var(--enz-space-3); }
+  .empty { margin: 0; padding: var(--enz-space-12) var(--enz-space-8); color: var(--enz-text-muted); text-align: center; overflow-wrap: anywhere; }
+  .error { margin: 0; color: var(--enz-error); overflow-wrap: anywhere; }
+  .wait { margin: 0; color: var(--enz-text-muted); animation: appear 0s 300ms backwards; }
+  @keyframes appear { from { visibility: hidden; } }
+
+  .scroll { flex: 1; min-height: 0; margin-inline: calc(-1 * var(--enz-space-3)); padding: 0 var(--enz-space-3) var(--enz-space-8); overflow-y: auto; }
+  .head, .entry { display: grid; grid-template-columns: 18px minmax(0, 1fr) 84px 124px 28px; align-items: center; gap: var(--enz-space-6); padding: 0 var(--enz-space-3); }
+  .head { position: sticky; z-index: 1; top: 0; height: 34px; border-bottom: var(--enz-stroke-hairline) solid var(--enz-border); background: var(--enz-background); color: var(--enz-text-muted); font-size: var(--enz-text-label); }
+  .head button { display: inline-flex; align-items: center; gap: var(--enz-space-1); padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: var(--enz-weight-semibold); cursor: pointer; }
+  .head button:hover { color: var(--enz-text); }
+  .head .up :global(.icon) { rotate: 180deg; }
+  .entry { min-height: 42px; border-radius: var(--enz-shape-row); scroll-margin: 40px 0 8px; content-visibility: auto; contain-intrinsic-height: auto 42px; cursor: default; user-select: none; }
   .entry:hover { background: var(--enz-overlay-hover); }
   .entry.on { background: var(--enz-sidebar-selected-bg); }
-  .name { display: flex; align-items: center; gap: var(--enz-space-4); min-width: 0; padding: 0; border: 0; background: transparent; color: var(--enz-text); font: inherit; text-align: start; cursor: pointer; }
-  .label small { display: block; font-size: var(--enz-text-footnote); margin-top: 2px; text-overflow: ellipsis; overflow: hidden; }
-  .entry:has(small) { min-height: 60px; }
-  .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; background: var(--enz-overlay-hover); color: var(--enz-text-muted); flex: none; }
+  .entry.cut .name { opacity: 0.55; }
+  .entry:focus-visible { outline-offset: -2px; }
+  .check { display: grid; place-items: center; }
+  .check input { margin: 0; }
+  .size, .modified { color: var(--enz-text-muted); font-size: var(--enz-text-footnote); text-align: end; white-space: nowrap; }
+  .head .size, .head .modified { font-size: inherit; }
+  .entry .name { display: flex; align-items: center; gap: var(--enz-space-6); min-width: 0; }
+  .icon { display: grid; flex: none; color: var(--enz-text-muted); }
   .icon.folder { color: var(--enz-accent); }
-  .entry:has(small) .right { white-space: normal; }
-  .right { text-align: end; font-size: var(--enz-text-label); white-space: nowrap; }
-  .muted { color: var(--enz-text-muted); }
-  .list > .muted, .list > .error { margin: var(--enz-space-6) var(--enz-space-3); }
-  .error { color: var(--enz-error); }
-  .drop-hint { margin: var(--enz-space-4) var(--enz-space-3) var(--enz-space-2); font-size: var(--enz-text-footnote); color: var(--enz-text-muted); text-align: center; }
-  .preview { display: block; width: 100%; max-height: 70vh; object-fit: contain; border-radius: var(--enz-shape-card); background: #000; }
-  .preview-text { margin: 0; max-height: 60vh; overflow: auto; padding: var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-surface-alt); font-family: var(--enz-font-mono); font-size: var(--enz-text-label); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .label { display: flex; flex-direction: column; min-width: 0; padding: 6px 0; }
+  .file { display: flex; white-space: pre; }
+  .file :first-child { overflow: hidden; text-overflow: ellipsis; }
+  .file :nth-child(2) { flex: none; }
+  small { overflow: hidden; color: var(--enz-text-muted); font-size: var(--enz-text-label); text-overflow: ellipsis; white-space: nowrap; }
+  .more button { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--enz-text-muted); cursor: pointer; }
+  .more button:hover { background: var(--enz-overlay-hover); color: var(--enz-text); }
+  .compact .head, .compact .entry { grid-template-columns: 18px minmax(0, 1fr) 100px; }
+  .compact .size, .compact .more, .compact .more-head { display: none; }
+  .two-line .entry { contain-intrinsic-height: auto 48px; min-height: 48px; }
+  .dated .head, .dated .entry { grid-template-columns: 18px minmax(0, 1fr) 84px 160px 28px; }
+  .compact.dated .head, .compact.dated .entry { grid-template-columns: 18px minmax(0, 1fr) 160px; }
+  .next { padding: var(--enz-space-6); text-align: center; }
+  @container (max-width: 470px) {
+    .scroll .head.head { grid-template-columns: 18px minmax(0, 1fr) auto auto 28px; }
+    .scroll .entry.entry { grid-template-columns: 18px minmax(0, 1fr) 28px; min-height: 52px; contain-intrinsic-height: auto 52px; }
+    .compact .head .size, .compact .more { display: block; }
+    .entry .size, .entry .modified { display: none; }
+    .phone-line { display: block; }
+    .strip { justify-content: flex-end; }
+    .strip span { flex-basis: calc(100% - 60px); }
+  }
+
+  .info { display: flex; flex-direction: column; gap: var(--enz-space-6); min-height: 0; padding: var(--enz-space-8); overflow-y: auto; border-inline-start: var(--enz-stroke-hairline) solid var(--enz-border); background: var(--enz-surface); }
+  .info > :global(*) { flex: none; }
+  .bar { position: absolute; z-index: 2; bottom: 16px; left: 50%; display: flex; align-items: center; gap: var(--enz-space-2); max-width: calc(100% - 24px); padding: 6px 8px; translate: -50%; border: var(--enz-stroke-hairline) solid var(--enz-border); border-radius: var(--enz-radius-full); background: var(--enz-surface-elevated); box-shadow: var(--enz-elevation-4); white-space: nowrap; }
+  .bar .count { min-width: 0; padding-inline-end: var(--enz-space-6); overflow: hidden; font-weight: var(--enz-weight-semibold); text-overflow: ellipsis; }
+  .bar :global(.icon-button) { flex: none; color: var(--enz-text); }
+  .bar .danger :global(.icon-button) { color: var(--enz-destructive); }
+  .touch-bar { padding-bottom: 80px; }
+  .undo { position: fixed; bottom: 24px; left: 50%; z-index: 5; display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: min(32rem, calc(100vw - 32px)); padding: 10px 16px; transform: translateX(-50%); border: 1px solid var(--enz-border); border-radius: var(--enz-shape-card); background: var(--enz-surface-elevated); box-shadow: var(--enz-elevation-4); }
+  .undo span { flex: 1; min-width: 0; }
+  .undo :global(button) { flex: none; }
+  /* Messages, the Undo strip and the selection bar stack instead of covering each other. */
+  :global(body):has(.bar) .undo, :global(body):has(.bar) :global(.toasts), :global(body):has(.undo) :global(.toasts) { bottom: 92px; }
+  :global(body):has(.bar):has(.undo) :global(.toasts) { bottom: 160px; }
+
+  .sheet { width: min(420px, 100vw); max-width: none; height: fit-content; max-height: 85dvh; margin: auto auto 0; padding: 0; overflow: hidden auto; border: 0; border-radius: var(--enz-shape-dialog) var(--enz-shape-dialog) 0 0; background: var(--enz-surface-elevated); color: var(--enz-text); box-shadow: var(--enz-elevation-4); }
+  .sheet::backdrop { background: var(--enz-overlay); }
+  .sheet .info { position: relative; padding: var(--enz-space-10) var(--enz-space-10) max(var(--enz-space-8), env(safe-area-inset-bottom)); overflow: visible; border: 0; background: none; }
+  .close { position: absolute; top: 32px; right: 32px; z-index: 1; }
+  @media (prefers-reduced-motion: no-preference) {
+    .sheet[open] { animation: rise var(--enz-motion-normal) ease; }
+    @keyframes rise { from { translate: 0 40px; opacity: 0; } }
+  }
+
   .form { display: flex; flex-direction: column; gap: var(--enz-space-5); color: var(--enz-text); }
   .form p { margin: 0; color: var(--enz-text-muted); }
-  .form ul { margin: 0; padding-inline-start: var(--enz-space-8); }
+  .form p.error { color: var(--enz-error); }
+  .form ul { margin: 0; padding-inline-start: var(--enz-space-8); overflow-wrap: anywhere; }
   .folders { display: flex; flex-direction: column; max-height: 40vh; overflow: auto; margin: 0 calc(var(--enz-space-5) * -1); }
-  @media (max-width: 720px) {
-    .head, .entry { grid-template-columns: 24px minmax(0, 1fr) 80px; }
-    .head > :last-child, .entry > :last-child { display: none; }
+
+  @media (max-width: 820px) {
+    .phone-head { display: flex; align-items: center; gap: var(--enz-space-8); padding: var(--enz-space-5) var(--enz-space-6); border-bottom: var(--enz-stroke-hairline) solid var(--enz-border); background: var(--enz-surface); }
+    .phone-head h1 { margin: 0; font-size: var(--enz-text-title); font-weight: var(--enz-weight-extrabold); }
+    .side-head, .crumbs, .desk { display: none; }
+    .phone { display: inline-flex; }
+    h2.phone { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    h2 { font-size: var(--enz-text-section); }
+    .side { padding: var(--enz-space-5) var(--enz-space-6); }
+    .place { min-height: 52px; }
+    .place.sub { min-height: 44px; }
+    .middle { padding: var(--enz-space-5) var(--enz-space-6) 0; }
+    .tools { min-height: 40px; }
+    .tools :global(.icon-button) { width: 40px; height: 40px; }
+    .head { display: none; }
+    .scroll .entry.entry { grid-template-columns: 34px minmax(0, 1fr) 40px; gap: var(--enz-space-3); min-height: 58px; padding: 0; contain-intrinsic-height: auto 58px; }
+    .check { width: 34px; min-height: 44px; }
+    .check input { width: 17px; height: 17px; }
+    .entry .size, .entry .modified { display: none; }
+    .phone-line { display: block; }
+    .file { display: inline; overflow-wrap: anywhere; white-space: pre-wrap; }
+    .more button { width: 40px; height: 44px; }
+    .sheet { width: 100vw; }
+    .bar { right: 12px; left: 12px; justify-content: space-between; translate: none; }
+    .bar .count { margin-inline-end: auto; }
+    .bar :global(.icon-button) { width: 40px; height: 40px; }
   }
 </style>

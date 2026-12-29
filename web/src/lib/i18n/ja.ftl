@@ -80,6 +80,7 @@ error-password-too-short = 少なくとも 12 文字を使用してください�
 error-invalid-name = 文字で始まる小文字、数字、-、_ を使用してください。
 error-name-reserved = この名前はサーバー自体が使用しています。別の名前を選んでください。
 error-exists = その名前のものがすでにあります。
+error-file-changed = このファイルは選択後に変更されました。もう一度選択してください。
 error-upload-disk = サーバーにファイルを保存できませんでした。ディスクの接続を確認して、もう一度お試しください。
 error-folder-full = このフォルダーは満杯です。ファイルを削除するか、ディスクを追加してください。
 error-pool-newer = このプールは enzimOS Server の新しいバージョンで変更されています。アップデートをもう一度インストールしてください。
@@ -1684,8 +1685,48 @@ plan-removed-disks = プールから出ます
 ## Files
 
 files-title = ファイル
-files-description = 共有内のファイルは、ネットワーク経由でコンピュータに表示されるため、開くことができます。
-files-share = 共有
+files-search = すべての共有を検索
+files-searching = 検索中…
+files-found = { $count ->
+    [one] 1 件見つかりました
+   *[other] { $count } 件見つかりました
+}
+files-nothing-found = 「{ $query }」に一致するものはありません。
+files-search-more = { $shares } の最初の { $count } 件だけを表示しています。名前をさらに入力して絞り込んでください。
+files-search-unfinished = { $shares } の一部は時間内に検索できませんでした。
+files-scope = 検索する場所
+files-scope-all = すべての共有
+files-can-edit = 編集できます
+files-view-only = 表示のみ
+files-changed = 変更日時
+files-folders = フォルダー
+files-open = 開く
+files-preview = プレビュー
+files-preview-none = このファイルはここでプレビューできません。ダウンロードして開いてください。
+files-show-in-folder = フォルダーで表示
+files-details = 詳細
+files-actions-for = { $name } の操作
+files-clear-selection = 選択を解除
+files-copying = { $count ->
+    [one] 「{ $name }」をコピーします。
+   *[other] { $count } 件をコピーします。
+}
+files-moving = { $count ->
+    [one] 「{ $name }」を移動します。
+   *[other] { $count } 件を移動します。
+}
+files-paste-hint = 入れたいフォルダーを開いてください。
+files-move-within = ファイルは { $share } の中でのみ移動できます。代わりにここへコピーできます。
+files-paste-same-name = 選択した項目のうち 2 つが同じ名前「{ $name }」のため、同じフォルダーには入れられません。
+files-move-partly = { $count } 項目のうち { $done } 項目だけを移動しました
+files-upload-files = ファイルをアップロード
+files-sort-name = 名前で並べ替え
+files-sort-size = サイズで並べ替え
+files-sort-modified = 日付で並べ替え
+files-key-enter = Enter
+files-key-space = スペース
+files-mixed = 選択したものがすべて同じフォルダーにあると、ほかの操作も使えます。
+files-bin-empty = 最近削除した項目はありません。
 files-location = 場所
 files-upload-folder = フォルダーをアップロード
 files-upload-failed = アップロードできませんでした
@@ -1700,18 +1741,14 @@ files-no-shares = まだオープンする株がありません
 files-no-shares-hint = 管理者は、[共有] ページへのアクセスを許可します。
 files-preview-cut = 先頭の 256 KB だけを表示しています。すべてを見るにはファイルをダウンロードしてください。
 files-shares-unknown = 現在、共有を表示できません
-files-read-only = { $share } から表示およびダウンロードできますが、変更することはできません。
-files-read-only-tag = 読み取り専用
 files-actions = ファイル操作
 files-recycle-bin = ごみ箱
 files-recycle-bin-hint = ネットワーク共有から削除されたファイル
 files-empty = このフォルダーは空です。
 files-empty-writable = このフォルダーは空です。ここにファイルをドロップするか、アップロードを使用します。
-files-drop-hint = ファイルやフォルダーをここにドロップしてアップロードします。
 files-name = 名前
 files-name-bad = 名前に「/」は使えません。「.」や「..」も使えません。
 files-size = サイズ
-files-modified = 修正済み
 files-selection-failed = すべてを選択できませんでした。もう一度お試しください。
 files-selection-bytes = ファイル名とパスが長すぎて、まとめて送信できません。選択するファイルを減らして、もう一度お試しください。
 files-selection-limit = 移動、削除、復元では 10,000 項目まで、ZIP のダウンロードでは 100,000 項目まで選択できます。
@@ -1724,7 +1761,6 @@ files-selected = { $count ->
 files-download-zip = ZIP をダウンロード
 files-download = ダウンロード
 files-rename = 名前を変更
-files-copy-title = コピー先
 files-copy-confirm = ここにコピー
 files-copy-done = { $count } 件をコピーしました
 files-copy-progress = コピー中… { $count } ファイル · { $size }
@@ -1732,7 +1768,7 @@ files-move = 移動
 files-delete = 削除
 files-restore = 復元
 files-snapshots = 以前のバージョン
-files-other-snapshot = また今度
+files-other-snapshot = 別の日時
 files-snapshots-title = { $share } の以前のバージョン
 files-snapshots-hint = スナップショットでは共有がそのまま維持されます。そのうちの 1 つを開いて全体を調べ、そこからファイルを復元します。
 files-snapshots-none = まだスナップショットはありません。 [スナップショット] ページで、この共有のフォルダーに対してそれらをオンにします。
@@ -1740,21 +1776,15 @@ files-in-snapshot = この共有は { $when } にあったものとして表示�
 files-back-to-now = 今に戻る
 files-snapshot-manual = 手で撮影: { $name }
 files-uploads = アップロード中
-files-move-to = に移動します
-files-move-no-folders = ここにはフォルダーはありません。
 files-mkdir-title = 新しいフォルダー
 files-mkdir-confirm = 作成
 files-mkdir-done = フォルダーを作成しました
 files-rename-title = 「{ $name }」の名前を変更します
 files-rename-confirm = 名前を変更
 files-rename-done = 名前変更
-files-move-title = { $count ->
-    [one]「{ $name }」を移動
-   *[other]{ $count } アイテムを移動
-}
 files-move-confirm = ここに移動
 files-move-done = { $count ->
-    [one]移転しました
+    [one]移動しました
    *[other]{ $count } アイテムが移動されました
 }
 files-delete-title = { $count ->
