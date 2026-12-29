@@ -276,7 +276,7 @@ const TOOLS: &[Entry] = &[
     Entry {
         name: "server_status",
         title: "Server status",
-        description: "How the server is doing: load, memory, the state of the pools, the busiest apps, current problems and whether an update is waiting. Start here when something is slow. The space in the pools is in `get_storage`.",
+        description: "How the server is doing: load, memory, how full the pools are, the busiest apps, current problems and whether an update is waiting. Start here when something is slow. A pool's `usedPercent` is that of its fullest protection, and null means unknown.",
         needs: server(AgentLevel::Look),
         looks: true,
         plans: None,
@@ -1064,9 +1064,7 @@ async fn status(state: &AppState) -> Result<Value> {
         "load": stats.as_ref().map(|s| s.load),
         "memoryTotalBytes": stats.as_ref().map(|s| s.memory_total_bytes),
         "memoryAvailableBytes": stats.as_ref().map(|s| s.memory_available_bytes),
-        "pools": pools.iter()
-            .map(|pool| json!({"name": plain(&pool.name), "state": pool.state}))
-            .collect::<Vec<_>>(),
+        "pools": pools,
         // Null when Docker gives no answer.
         "busiestApps": usage.ok().map(|rows| busiest(&rows)),
         "problems": problems?.iter().map(|p| plain(p)).collect::<Vec<_>>(),

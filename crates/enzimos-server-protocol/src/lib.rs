@@ -10,6 +10,8 @@ pub const API_PREFIX: &str = "/api/v1";
 pub const CSRF_HEADER: &str = "x-csrf-token";
 
 pub const POOL_ALMOST_FULL: u8 = 95;
+/// The percentage used at which a pool runs low on space.
+pub const POOL_LOW_SPACE: u8 = 85;
 
 macro_rules! api_type {
     ($item:item) => {

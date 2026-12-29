@@ -59,7 +59,10 @@ fn online(pool: &str, a: &Area) -> Result<String> {
 }
 
 pub(super) fn estimate(pool: &str, layout: &Layout, a: &Area) -> Result<u64> {
-    budget(pool, layout, a, false)
+    let free = budget(pool, layout, a, false)?;
+    // Some of it is kept for records, and files can't have that.
+    let path = activation::path(pool, &a.fs_uuid);
+    Ok(super::keep::usable(&path, free))
 }
 pub(super) fn transfer_budget(pool: &str, layout: &Layout, a: &Area) -> Result<u64> {
     budget(pool, layout, a, true)
@@ -110,17 +113,24 @@ fn reservations_above_the_allocated_chunks_leave_no_headroom() {
 /// pending grow can only reduce the advertised bound. Do not rescan disks
 /// for every inventory refresh.
 pub(super) fn striped_free(a: &Area, tree: &str, live: usize, available: u64) -> Result<u64> {
-    let space = health::LiveSpace {
+    let space = recorded(a, tree, available)?;
+    health::striped_free(a, tree, live, &space).ok_or_else(|| invalid("unknown striped capacity"))
+}
+/// What [`estimate`] gives, from the same tree and recorded sizes.
+pub(super) fn live_estimate(a: &Area, tree: &str, available: u64) -> Option<u64> {
+    health::estimate(a, tree, &recorded(a, tree, available).ok()?)
+}
+fn recorded(a: &Area, tree: &str, available: u64) -> Result<health::LiveSpace> {
+    Ok(health::LiveSpace {
         device_bytes: a.devices.values().map(|d| (d.devid, d.bytes)).collect(),
-        uncommitted: health::uncommitted(true, tree, |kind| {
+        uncommitted: health::uncommitted(a.striped(), tree, |kind| {
             allocation(&a.fs_uuid, &format!("{kind}/total_bytes"))
         })?,
         free_data: chunk_headroom(&a.fs_uuid, "data")?,
         free_metadata: chunk_headroom(&a.fs_uuid, "metadata")?,
         global_reserve: allocation(&a.fs_uuid, "global_rsv_size")?,
         statfs_available: available,
-    };
-    health::striped_free(a, tree, live, &space).ok_or_else(|| invalid("unknown striped capacity"))
+    })
 }
 
 fn mounted_sizes(dir: &std::fs::File, a: &Area) -> Result<(u64, BTreeMap<u64, u64>)> {

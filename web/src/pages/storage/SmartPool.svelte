@@ -1992,7 +1992,7 @@
             <span class="kicker-meta">{[t("overview-bays-count", { count: i.members.length }), bytes(totalRawBytes || i.members.reduce((sum, m) => sum + m.disk.sizeBytes, 0)), i.usedBytes == null ? "" : t("protection-used", { size: bytes(i.usedBytes) })].filter(Boolean).join(" · ")}</span>
           </div>
         </div>
-        {#if i.usedBytes != null && totalRawBytes > 0 && i.usedBytes >= totalRawBytes * 0.85}
+        {#if pool.space?.fullest && pool.space.fullest.usedBytes >= pool.space.fullest.sizeBytes * 0.85}
           <p class="muted">{t("smart-space-held")}</p>
           <div class="held-actions">
             <Button size="md" onclick={() => showFolders()}>{t("smart-space-snapshots")}</Button>

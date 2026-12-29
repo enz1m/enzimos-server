@@ -6779,7 +6779,7 @@ fn inventory(
     let mut areas = Vec::new();
     let mut missing_pairs = std::collections::BTreeMap::new();
     for a in &layout.areas {
-        let mut striped_tree = None;
+        let mut live_tree = None;
         let mut inspect = || -> Result<SmartArea> {
             if let Some(change) = device_change.as_ref().filter(|c| c["area"] == a.fs_uuid) {
                 require(change["open"] == true, "area offline")?;
@@ -6796,8 +6796,8 @@ fn inventory(
             require(linux::mounted(&root, &a.fs_uuid, 5)?, "area offline")?;
             let v = activation::probe(id, layout, a)?;
             let mut state = health::assess(a, &v.tree, &v.devices, &present, scrubbed);
-            if a.striped() && state.readable {
-                striped_tree = Some(v.tree);
+            if state.readable {
+                live_tree = Some(v.tree);
             }
             let opts = linux::command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", &root])?;
             state.writable &= opts.trim().split(',').any(|o| o == "rw");
@@ -6826,9 +6826,13 @@ fn inventory(
         let area_path = activation::path(id, &a.fs_uuid);
         used_bytes = telemetry::add_usage(used_bytes, area.readable, &area_path);
         if let Some((total, free)) = telemetry::fs_space(area.readable, &area_path) {
+            let estimate = live_tree
+                .as_deref()
+                .filter(|_| area.writable)
+                .and_then(|tree| super::growth::live_estimate(a, tree, free));
             let free = if a.striped() {
                 let live = a.legs.iter().filter(|id| !layout.lost(id)).count();
-                striped_tree
+                live_tree
                     .as_deref()
                     .and_then(|tree| super::growth::striped_free(a, tree, live, free).ok())
                     .unwrap_or(0)
@@ -6837,7 +6841,7 @@ fn inventory(
             };
             space_by_area.insert(
                 a.fs_uuid.clone(),
-                json!({"totalBytes": total, "freeBytes": free}),
+                json!({"totalBytes": total, "freeBytes": free, "estimateBytes": estimate, "usedBytes": telemetry::add_usage(Some(0), true, &area_path)}),
             );
         }
         areas.push(area);
@@ -6936,7 +6940,7 @@ fn inventory(
         if let Some((total, free)) = telemetry::fs_space(is_mounted, &dir) {
             space_by_area.insert(
                 ps.fs_uuid.clone(),
-                json!({"totalBytes": total, "freeBytes": free}),
+                json!({"totalBytes": total, "freeBytes": free, "usedBytes": telemetry::add_usage(Some(0), true, &dir)}),
             );
         }
         let mut status = json!({
@@ -7168,7 +7172,7 @@ fn inventory(
         if let Some((total, free)) = telemetry::fs_space(fm.mounted, &fm_path) {
             space_by_area.insert(
                 fm.fs_uuid.clone(),
-                json!({"totalBytes": total, "freeBytes": free}),
+                json!({"totalBytes": total, "freeBytes": free, "usedBytes": telemetry::add_usage(Some(0), true, &fm_path)}),
             );
         }
     }
@@ -9861,6 +9865,12 @@ impl Query for Status {
                             json!({"homeId":job.home_id,"name":job.folder_name});
                     }
                     value["inventory"] = inventory(&s, &id, &layout, revision)?;
+                    let protections = super::fullness::protections(
+                        &value["inventory"],
+                        &super::fullness::unallocated(&id, &layout, revision),
+                    );
+                    value["fullest"] = json!(super::fullness::fullest(&protections));
+                    value["protections"] = json!(protections);
                     if let Some(found) = super::pool_check::findings(&s.journal, &id, &layout)? {
                         value["checkFindings"] = found;
                     }
@@ -10016,7 +10026,11 @@ impl Query for Status {
             let mut recovery = item["recovery"].take();
             tell_given_up(&item, &mut recovery);
             item["recovery"] = recovery;
-            item["space"] = pool_space(&item);
+            let mut space = pool_space(&item);
+            for key in ["protections", "fullest"] {
+                space[key] = json!(item.as_object_mut().and_then(|item| item.remove(key)));
+            }
+            item["space"] = space;
             item["strayFiles"] = json!(super::activation::stray(&id));
             if !watch_return && item["recordState"] == "enrolled" {
                 ANSWERS

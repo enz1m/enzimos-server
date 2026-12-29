@@ -541,3 +541,43 @@ async fn forget_and_expect_reject_invalid_disk_ids() {
         assert_eq!(expect.status(), StatusCode::BAD_REQUEST, "expect {bad}");
     }
 }
+
+#[tokio::test]
+async fn a_smart_pool_is_almost_full_when_one_protection_is() {
+    let system = FixedSystem::default().with("disks", json!([]));
+    system.set("storage", json!(null));
+    let state = AppState::for_tests(None)
+        .0
+        .with_system(system.clone() as Arc<_>);
+    let session = signed_in(&state).await;
+    let titles = async |record: &str, safe: Value, parity: Value| {
+        let protection = |name: &str, free: Value| json!({"protection": name, "usedBytes": 96, "freeBytes": free});
+        system.set(
+            "smart-pool-status",
+            json!({"pools": [{"pool": "p", "recordState": record,
+                "inventory": {"name": "home", "health": "ok", "members": []},
+                "space": {"sizeBytes": 9000, "usedBytes": 192,
+                    "protections": [protection("safe", safe), protection("parity", parity)]}}]}),
+        );
+        check_disks(&state).await.unwrap();
+        let path = "/api/v1/notifications?state=active";
+        let (_, active) = get(&state, path, Some(&session.0)).await;
+        let items = active["items"].as_array().unwrap().clone();
+        let titles = items.iter().filter(|i| i["active"] == true);
+        titles
+            .map(|i| i["title"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let full = ["Parity space in pool home is almost full (96%)"];
+    let used = "enrolled";
+    assert!(titles(used, json!(904), Value::Null).await.is_empty());
+    assert_eq!(titles(used, json!(904), json!(4)).await, full);
+    assert_eq!(titles(used, Value::Null, Value::Null).await, full);
+    assert!(titles(used, json!(904), json!(904)).await.is_empty());
+    assert_eq!(titles(used, json!(904), json!(4)).await, full);
+    assert!(
+        titles("destroyed", Value::Null, Value::Null)
+            .await
+            .is_empty()
+    );
+}

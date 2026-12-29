@@ -408,22 +408,14 @@ async fn looking_shows_no_secrets_or_serials_and_helps_with_wrong_names() {
     system.set(
         "smart-pool-status",
         json!({"pools": [{"pool": "p", "recordState": "active",
-            "space": {"sizeBytes": 4000, "usedBytes": 300},
+            "space": {"sizeBytes": 4000, "usedBytes": 300, "protections": [
+                {"protection": "safe", "areas": ["a"], "usedBytes": 120, "freeBytes": 1080, "usedPercent": 10}]},
             "inventory": {
                 "name": "family", "members": [],
-                "areas": [{"id": "a", "preset": "safe", "readable": true}],
-                "bindings": [{"fs_uuid": "a", "legs": ["1", "2"], "striped": false}],
-                "paritySets": [{"fs_uuid": "b", "policy": {"recipe": {"p": 1}}}],
-                "spaceByArea": {"a": {"freeBytes": 90}, "b": {"freeBytes": 70}},
                 "folders": [
                     {"name": "Photos", "share": "photos", "area": "a", "publication": ["anna", "ben"],
                         "grants": [{"nameAtGrant": "anna", "edit": true}, {"nameAtGrant": "ben", "edit": false}]},
                     {"name": "Films", "area": "b"}]}}]}),
-    );
-    system.set(
-        "smart-pool-space",
-        json!({"presets": [{"capacity": {"preset": "safe", "allocatableBytes": 1000},
-            "estimates": {"a": 80}}]}),
     );
     let state = state.with_system(system);
     let client = register(&state).await;
@@ -450,8 +442,7 @@ async fn looking_shows_no_secrets_or_serials_and_helps_with_wrong_names() {
     assert!(disks["pools"].is_null());
     let storage = use_tool("get_storage", json!({})).await;
     let storage = &storage["result"]["structuredContent"];
-    let room = json!({"safe": 1080, "parity": 70});
-    assert_eq!(storage["pools"][0]["freeBytesByProtection"], room);
+    assert_eq!(storage["pools"][0]["protections"][0]["usedPercent"], 10);
     assert_eq!(storage["folders"][0]["freeBytes"], 1080);
     let share = &storage["shares"][0];
     assert_eq!(

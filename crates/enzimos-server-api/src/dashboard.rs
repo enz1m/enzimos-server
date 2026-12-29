@@ -516,11 +516,19 @@ fn glance_percent(used_bytes: u64, size_bytes: u64) -> Option<u8> {
     (size_bytes > 0).then(|| pool_space_percent(used_bytes, size_bytes) as u8)
 }
 
+/// The used and usable bytes of a Smart Pool's fullest protection, if known.
+pub(crate) fn smart_fullness(pool: &serde_json::Value) -> Option<(u64, u64)> {
+    let fullest = &pool["space"]["fullest"];
+    Some((
+        fullest["usedBytes"].as_u64()?,
+        fullest["sizeBytes"].as_u64()?,
+    ))
+}
+
 fn smart_glance(pool: &serde_json::Value, assessment: &SmartPoolAssessment) -> PoolGlance {
-    let bytes = |key: &str| pool["space"][key].as_u64().unwrap_or(0);
     PoolGlance {
         name: assessment.name.clone(),
-        used_percent: glance_percent(bytes("usedBytes"), bytes("sizeBytes")),
+        used_percent: smart_fullness(pool).and_then(|(used, size)| glance_percent(used, size)),
         state: match &assessment.problem {
             _ if pool["recordState"] == "locked" => PoolState::Locked,
             Some((NotificationLevel::Error, ..)) => PoolState::Problem,
@@ -563,16 +571,19 @@ fn pool_space_transition(previous: u8, used_bytes: u64, size_bytes: u64) -> (u8,
     let at_least = |level: u8| {
         size_bytes > 0 && u128::from(used_bytes) * 100 >= u128::from(size_bytes) * u128::from(level)
     };
-    let next = [enzimos_server_protocol::POOL_ALMOST_FULL, 85]
-        .into_iter()
-        .find(|level| {
-            at_least(if previous >= *level {
-                level - 5
-            } else {
-                *level
-            })
+    let next = [
+        enzimos_server_protocol::POOL_ALMOST_FULL,
+        enzimos_server_protocol::POOL_LOW_SPACE,
+    ]
+    .into_iter()
+    .find(|level| {
+        at_least(if previous >= *level {
+            level - 5
+        } else {
+            *level
         })
-        .unwrap_or(0);
+    })
+    .unwrap_or(0);
     (next, (next > previous).then_some(next))
 }
 
@@ -761,9 +772,62 @@ async fn report_stuck_snapshots(state: &AppState, pool: &serde_json::Value) -> R
     Ok(())
 }
 
+/// The protections of a Smart Pool, with their names in the dashboard.
+const PROTECTIONS: [(&str, &str); 7] = [
+    ("safe", "Safe"),
+    ("superSafe", "Super safe"),
+    ("parity", "Parity"),
+    ("parityDouble", "Double parity"),
+    ("mirror", "Fast mirror"),
+    ("fast", "Fast"),
+    ("unsafe", "Unsafe"),
+];
+
+/// Each protection has its own space, so each gets its own notice. While one
+/// is unknown, its last notice stands.
+async fn check_smart_space(state: &AppState, name: &str, pool: &serde_json::Value) -> Result<()> {
+    let Some(protections) = pool["space"]["protections"].as_array() else {
+        return Ok(());
+    };
+    // Earlier notices were about the whole pool.
+    forget_pool_space(state, name).await?;
+    let pool_id = pool["pool"].as_str().unwrap_or(name);
+    for (key, title) in PROTECTIONS {
+        let id = format!("{pool_id}/{key}");
+        let Some(p) = protections.iter().find(|p| p["protection"] == key) else {
+            forget_pool_space(state, &id).await?;
+            continue;
+        };
+        if let (Some(used), Some(free)) = (p["usedBytes"].as_u64(), p["freeBytes"].as_u64()) {
+            let what = if protections.len() == 1 {
+                format!("Pool {name}")
+            } else {
+                format!("{title} space in pool {name}")
+            };
+            check_pool_space(state, &id, &what, used, used.saturating_add(free), None).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn forget_pool_space(state: &AppState, id: &str) -> Result<()> {
+    let setting = format!("pool_space_level:{id}");
+    let lookup = setting.clone();
+    let level = state.store.run(move |conn| store::setting(conn, &lookup));
+    if level.await?.is_some() {
+        crate::inbox::forget(state, format!("pool-space:{id}")).await?;
+        state
+            .store
+            .run(move |conn| store::set_setting(conn, &setting, None))
+            .await?;
+    }
+    Ok(())
+}
+
 async fn check_pool_space(
     state: &AppState,
-    name: &str,
+    id: &str,
+    what: &str,
     used_bytes: u64,
     size_bytes: u64,
     largest_folder: Option<&str>,
@@ -771,7 +835,7 @@ async fn check_pool_space(
     if size_bytes == 0 {
         return Ok(());
     }
-    let setting_key = format!("pool_space_level:{name}");
+    let setting_key = format!("pool_space_level:{id}");
     let lookup = setting_key.clone();
     let prev: u8 = state
         .store
@@ -789,24 +853,24 @@ async fn check_pool_space(
             .await?;
     }
     let pct = pool_space_percent(used_bytes, size_bytes);
-    let cond_key = format!("pool-space:{name}");
+    let cond_key = format!("pool-space:{id}");
     if let Some(level) = notify {
         let (notif_level, title) = if level >= enzimos_server_protocol::POOL_ALMOST_FULL {
             (
                 NotificationLevel::Error,
-                format!("Pool {name} is almost full ({pct}%)"),
+                format!("{what} is almost full ({pct}%)"),
             )
         } else {
             (
                 NotificationLevel::Warning,
-                format!("Pool {name} is running low on space ({pct}%)"),
+                format!("{what} is running low on space ({pct}%)"),
             )
         };
         let folder_hint = largest_folder
             .map(|f| format!(" Largest folder: {f}."))
             .unwrap_or_default();
         let body = format!(
-            "Pool {name} is {pct}% full.{folder_hint} Delete unused files and old snapshots, or add space, to avoid failed writes."
+            "{what} is {pct}% full.{folder_hint} Delete unused files and old snapshots, or add space, to avoid failed writes."
         );
         condition(state, "pools", &cond_key, notif_level, title, body).await?;
     } else if next == 0 && prev > 0 {
@@ -814,8 +878,8 @@ async fn check_pool_space(
             state,
             "pools",
             &cond_key,
-            format!("Pool {name} has free space again"),
-            format!("Pool {name} is now {pct}% full."),
+            format!("{what} has free space again"),
+            format!("{what} is now {pct}% full."),
         )
         .await?;
     }
@@ -2019,6 +2083,11 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
         for pool in pools {
             if pool["recordState"].as_str() == Some("destroyed") {
                 if let Some(id) = pool["pool"].as_str() {
+                    for (key, _) in PROTECTIONS {
+                        forget_pool_space(state, &format!("{id}/{key}")).await?;
+                    }
+                }
+                if let Some(id) = pool["pool"].as_str() {
                     for of in ["smart", "rebuild:smart", "snapshots"] {
                         let _ = crate::inbox::forget(state, format!("{of}:{id}")).await;
                     }
@@ -2157,7 +2226,7 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
                     .max_by_key(|(u, _)| *u)
                     .map(|(_, n)| n)
             });
-            check_pool_space(state, name, used, size, largest).await?;
+            check_pool_space(state, name, &format!("Pool {name}"), used, size, largest).await?;
         }
     }
     if let Some(smart_pools) = inventory.as_ref().and_then(|v| v["pools"].as_array()) {
@@ -2168,9 +2237,7 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
             let Some(name) = name else {
                 continue;
             };
-            let size = pool["space"]["sizeBytes"].as_u64().unwrap_or(0);
-            let used = pool["space"]["usedBytes"].as_u64().unwrap_or(0);
-            check_pool_space(state, name, used, size, None).await?;
+            check_smart_space(state, name, pool).await?;
             for folder in pool["inventory"]["folders"]
                 .as_array()
                 .into_iter()

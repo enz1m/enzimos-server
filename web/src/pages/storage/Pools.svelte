@@ -1220,7 +1220,9 @@
             : (item.decision?.expected ?? []).filter((r) => item.decision?.verified.includes(r.expected.records_guid)).map((r) => r.expected)}
           {@const rawBytes = item.space?.sizeBytes ?? 0}
           {@const usedBytes = item.space?.usedBytes ?? null}
-          {@const pct = usedBytes != null && rawBytes > 0 ? Math.min(100, Math.round((usedBytes / rawBytes) * 100)) : null}
+          {@const fullest = item.space?.fullest}
+          {@const mixed = (item.space?.protections?.length ?? 0) > 1}
+          {@const pct = fullest ? Math.min(100, Math.round((fullest.usedBytes / fullest.sizeBytes) * 100)) : null}
           {@const folderCount = item.inventory?.folders.filter((f) => !f.retainedUntil).length ?? recoveryFolders(item)?.length}
           <button
             type="button"
@@ -1264,7 +1266,7 @@
               </div>
             {/if}
             <div class="pool-card-foot">
-              {#if !item.recovery.movePaused && !item.disconnectedDisks?.length}<span>{usedBytes != null ? `${bytes(usedBytes)} / ${bytes(rawBytes)}` : t("pool-raw", { size: bytes(rawBytes) })}</span>{/if}
+              {#if !item.recovery.movePaused && !item.disconnectedDisks?.length}<span>{fullest ? `${mixed ? `${t(`protection-type-${fullest.protection}`)} ` : ""}${bytes(fullest.usedBytes)} / ${bytes(fullest.sizeBytes)}` : usedBytes != null ? t("protection-used", { size: bytes(usedBytes) }) : t("pool-raw", { size: bytes(rawBytes) })}</span>{/if}
               {#if folderCount != null}<span>{t("pool-folder-count", { count: folderCount })}</span>{/if}
             </div>
           </button>

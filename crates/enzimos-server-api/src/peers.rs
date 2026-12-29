@@ -472,11 +472,16 @@ fn smart_peer_pools(status: &serde_json::Value) -> (Vec<PeerPool>, Vec<String>) 
         if !healthy {
             attention.push(format!("Pool {name} needs attention"));
         }
+        let fullness = crate::dashboard::smart_fullness(entry);
         pools.push(PeerPool {
             name,
             health,
-            size_bytes: entry["space"]["sizeBytes"].as_u64(),
-            used_bytes: entry["space"]["usedBytes"].as_u64(),
+            // Without a used size, this is the raw size of the disks.
+            size_bytes: match fullness {
+                Some((_, size)) => Some(size),
+                None => entry["space"]["sizeBytes"].as_u64(),
+            },
+            used_bytes: fullness.map(|(used, _)| used),
         });
     }
     (pools, attention)

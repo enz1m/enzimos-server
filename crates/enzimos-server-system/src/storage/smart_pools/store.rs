@@ -373,6 +373,21 @@ pub(super) fn cache_free_extents(
     }
 }
 
+/// Whether the disks of a pool may be asked now. For the same layout, a failed
+/// answer isn't asked for again at every look.
+pub(super) fn may_measure(pool: &str, digest: &str, now: i64, retry: i64) -> bool {
+    static LAST: std::sync::Mutex<std::collections::BTreeMap<String, (String, i64)>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let due = last
+        .get(pool)
+        .is_none_or(|(asked, at)| asked != digest || !(0..retry).contains(&(now - at)));
+    if due {
+        last.insert(pool.to_owned(), (digest.to_owned(), now));
+    }
+    due
+}
+
 pub(super) fn invalidate_free_extents(pool: &str) {
     if let Some(m) = PREVIEW_FREE_EXTENTS_CACHE.get()
         && let Ok(mut guard) = m.write()

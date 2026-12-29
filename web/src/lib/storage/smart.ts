@@ -516,7 +516,14 @@ export type Pool = {
   unfinishedMirror?: { homeId: string; name: string };
   reshape?: { canCancel: boolean; stopped?: string[]; behind?: string[] };
   revision: Revision | null;
-  space?: { sizeBytes: number | null; usedBytes: number | null };
+  space?: {
+    /** All disks together, before copies and parity take their part. */
+    sizeBytes: number | null;
+    usedBytes: number | null;
+    /** The protection with the least room left, with what its files can use. Null when unknown. */
+    fullest?: { protection: string; usedBytes: number; sizeBytes: number } | null;
+    protections?: { protection: string; usedBytes: number | null; freeBytes: number | null; usedPercent: number | null }[] | null;
+  };
   inventory?: Inventory;
   decision?: Decision;
   keepDisks?: string[];
