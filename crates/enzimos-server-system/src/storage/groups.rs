@@ -114,7 +114,21 @@ fn requested(params: &Value, groups: &[ShareGroup]) -> Result<ShareGroup, Refusa
     Ok(group)
 }
 
-/// `share-group-set`: `{id?, name, members}` creates a group, or renames one
+fn reviewed_group(params: &Value, groups: &[ShareGroup]) -> Result<ShareGroup, Refusal> {
+    if let Some(id) = params["id"].as_str()
+        && !groups
+            .iter()
+            .any(|g| g.id == id && params["expectedGroup"] == json!(g))
+    {
+        return Err(Refusal(
+            "group-changed",
+            "This group changed somewhere else. Reload and try again.".into(),
+        ));
+    }
+    requested(params, groups)
+}
+
+/// `share-group-set`: `{id?, expectedGroup?, name, members}` creates a group, or renames one
 /// and replaces its members.
 pub struct GroupSet {
     pub state: StateFiles,
@@ -128,7 +142,7 @@ impl Provider for GroupSet {
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let durable = self.state.durable_checked()?;
         let runtime = self.state.runtime();
-        let group = requested(params, &durable.groups)?;
+        let group = reviewed_group(params, &durable.groups)?;
         require_accounts(&group.members)?;
         let current = durable.groups.iter().find(|g| g.id == group.id);
         let without = |list: &[String], other: &[String]| {
@@ -261,11 +275,17 @@ mod tests {
             }],
         }))
         .unwrap();
-        let renamed = requested(
-            &json!({ "id": "g1", "name": " Home ", "members": ["ben", "anna"] }),
-            &durable.groups,
-        )
-        .unwrap();
+        let edit = json!({
+            "id": "g1", "name": " Home ", "members": ["ben", "anna"],
+            "expectedGroup": durable.groups[0],
+        });
+        let renamed = reviewed_group(&edit, &durable.groups).unwrap();
+        assert_eq!(
+            reviewed_group(&edit, &[group("g1", "Family", &["anna", "cam"])])
+                .unwrap_err()
+                .0,
+            "group-changed"
+        );
         assert_eq!(renamed, group("g1", "Home", &["anna", "ben"]));
         put(&mut durable, renamed);
         assert_eq!(durable.groups.len(), 1);

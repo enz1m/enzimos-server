@@ -47,7 +47,7 @@ export function buildMembershipUpdate(group: ShareGroup, user: string, member: b
   const others = group.members.filter((m) => m !== user);
   return {
     operation: "share-group-set",
-    params: { id: group.id, name: group.name, members: member ? [...others, user] : others },
+    params: { id: group.id, expectedGroup: group, name: group.name, members: member ? [...others, user] : others },
   };
 }
 

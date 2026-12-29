@@ -92,7 +92,7 @@ test("changing one entry keeps the groups, and changing a group keeps the people
 
 test("membership updates keep the group's name and its other members", () => {
   const family = { id: "a1", name: "Family", members: ["anna"] };
-  assert.deepEqual(buildMembershipUpdate(family, "ben", true).params, { id: "a1", name: "Family", members: ["anna", "ben"] });
+  assert.deepEqual(buildMembershipUpdate(family, "ben", true).params, { id: "a1", expectedGroup: family, name: "Family", members: ["anna", "ben"] });
   assert.deepEqual(buildMembershipUpdate(family, "anna", false).params.members, []);
   assert.equal(groupNameValid("Család"), true);
   assert.equal(groupNameValid("  "), false);

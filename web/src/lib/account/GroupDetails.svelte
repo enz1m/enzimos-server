@@ -116,7 +116,7 @@
   title={t("groups-edit", { name: group.name })}
   confirm={t("groups-save")}
   done={t("groups-saved", { name: name.trim() })}
-  request={() => ({ operation: "share-group-set", params: { id: group.id, name: name.trim(), members } })}
+  request={() => ({ operation: "share-group-set", params: { id: group.id, expectedGroup: group, name: name.trim(), members } })}
   ondone={onchanged}
 />
 <ChangeDialog
