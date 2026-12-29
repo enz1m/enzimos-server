@@ -5934,6 +5934,7 @@ backups-restore-no-copies = Tidak ada server lain yang menyalin ke sini.
 backups-restore-day = Hari yang dipilih
 backups-restore-clone = Buat salinan terpisah
 backups-restore-cloned = Salinan terpisah dibuat: { $name }
+backups-folder-contents = Isi folder juga akan dipulihkan.
 backups-restore-selected = Pulihkan yang dipilih ({ $count })
 backups-restore-folder = Pulihkan folder
 backups-restore-file = Pulihkan file

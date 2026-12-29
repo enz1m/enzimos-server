@@ -5931,6 +5931,7 @@ backups-restore-no-copies = 没有其他服务器向这台服务器复制。
 backups-restore-day = 所选日期
 backups-restore-clone = 创建独立副本
 backups-restore-cloned = 已创建独立副本：{ $name }
+backups-folder-contents = 文件夹中的内容也会恢复。
 backups-restore-selected = 恢复所选（{ $count }）
 backups-restore-folder = 恢复文件夹
 backups-restore-file = 恢复文件

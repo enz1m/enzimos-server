@@ -117,6 +117,8 @@
   let localEntries = $state<FileEntry[]>([]);
   let localNextCursor = $state<string | null>(null);
   let localSelected = $state<string[]>([]);
+  const selectedNames = $derived(new Set(localSelected));
+  const allShown = $derived(localEntries.length > 0 && localEntries.every((e) => selectedNames.has(e.name)));
   let localLoading = $state(false);
   let localLoadingMore = $state(false);
   let localReqId = 0;
@@ -178,7 +180,8 @@
   }
 
   function restoredNotice(paths: string[], restored: string[]): string {
-    const renamed = restored.filter((name, i) => name !== paths[i]);
+    const requested = new Set(paths);
+    const renamed = restored.filter((name) => !requested.has(name));
     const done = t("backups-restored", { count: restored.length });
     return renamed.length ? `${done} ${t("backups-restored-renamed", { count: renamed.length, names: renamed.join(", ") })}` : done;
   }
@@ -830,12 +833,23 @@
           {:else if !localEntries.length}
             <p class="browser-empty">{t("files-empty")}</p>
           {:else}
+            <div class="entry-row selection-row">
+              <label class="entry-check">
+                <input type="checkbox" checked={allShown} indeterminate={!allShown && localSelected.length > 0}
+                  disabled={busy || localLoadingMore}
+                  onchange={() => localSelected = allShown ? [] : localEntries.map((e) => e.name)} />
+                <span>{t("files-select-all")}</span>
+              </label>
+              {#if localEntries.some((e) => e.kind === "folder")}
+                <span class="entry-meta">{t("backups-folder-contents")}</span>
+              {/if}
+            </div>
             <div class="entry-list">
               {#each localEntries as entry (entry.name)}
-                {@const checked = localSelected.includes(entry.name)}
+                {@const checked = selectedNames.has(entry.name)}
                 <div class="entry-row" class:selected={checked}>
                   <label class="entry-check">
-                    <input type="checkbox" {checked} onchange={() => toggleLocalSelect(entry.name)} />
+                    <input type="checkbox" {checked} disabled={busy} onchange={() => toggleLocalSelect(entry.name)} />
                     <Icon name={entry.kind === "folder" ? "folder" : "file"} size={16} />
                     <span class="entry-name">{entry.name}</span>
                   </label>
@@ -1250,6 +1264,12 @@
     border-bottom: 1px solid var(--enz-border);
     background: var(--enz-surface);
     min-height: 44px;
+  }
+
+  .selection-row .entry-meta {
+    max-width: 55%;
+    white-space: normal;
+    text-align: end;
   }
 
   .entry-row:last-child {

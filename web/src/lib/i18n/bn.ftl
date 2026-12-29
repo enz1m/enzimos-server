@@ -5973,6 +5973,7 @@ backups-restore-no-copies = অন্য কোনো সার্ভার এ�
 backups-restore-day = বাছাই করা দিন
 backups-restore-clone = আলাদা কপি তৈরি করুন
 backups-restore-cloned = আলাদা কপি তৈরি হয়েছে: { $name }
+backups-folder-contents = ফোল্ডারের ভেতরের সবকিছুও ফিরিয়ে আনা হবে।
 backups-restore-selected = বাছাই করাগুলো ফিরিয়ে আনুন ({ $count })
 backups-restore-folder = ফোল্ডার ফিরিয়ে আনুন
 backups-restore-file = ফাইল ফিরিয়ে আনুন

@@ -6083,6 +6083,7 @@ backups-restore-no-copies = Ни один другой сервер не коп�
 backups-restore-day = Выбранный день
 backups-restore-clone = Создать отдельную копию
 backups-restore-cloned = Создана отдельная копия: { $name }
+backups-folder-contents = Папки восстанавливаются со всем содержимым.
 backups-restore-selected = Восстановить выбранное ({ $count })
 backups-restore-folder = Восстановить папку
 backups-restore-file = Восстановить файл

@@ -5934,6 +5934,7 @@ backups-restore-no-copies = このサーバーへコピーしているサーバ�
 backups-restore-day = 選択した日
 backups-restore-clone = 別のコピーを作成
 backups-restore-cloned = 別のコピーを作成しました: { $name }
+backups-folder-contents = フォルダーの中身も復元されます。
 backups-restore-selected = 選択した項目を復元（{ $count }）
 backups-restore-folder = フォルダーを復元
 backups-restore-file = ファイルを復元

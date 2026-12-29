@@ -6167,6 +6167,7 @@ backups-restore-no-copies = No other server copies to this one.
 backups-restore-day = Selected day
 backups-restore-clone = Create a separate copy
 backups-restore-cloned = Separate copy created: { $name }
+backups-folder-contents = Folders include their contents.
 backups-restore-selected = Restore selected ({ $count })
 backups-restore-folder = Restore folder
 backups-restore-file = Restore file

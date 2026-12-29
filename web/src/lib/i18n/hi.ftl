@@ -5986,6 +5986,7 @@ backups-restore-no-copies = कोई दूसरा सर्वर यहा�
 backups-restore-day = चुना गया दिन
 backups-restore-clone = अलग कॉपी बनाएँ
 backups-restore-cloned = अलग कॉपी बनाई गई: { $name }
+backups-folder-contents = फ़ोल्डर की सारी सामग्री भी बहाल होगी।
 backups-restore-selected = चुने हुए वापस लाएँ ({ $count })
 backups-restore-folder = फ़ोल्डर वापस लाएँ
 backups-restore-file = फ़ाइल वापस लाएँ
