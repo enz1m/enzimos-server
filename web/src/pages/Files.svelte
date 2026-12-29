@@ -9,7 +9,7 @@
   import FilePreview from "../lib/files/FilePreview.svelte";
   import RestoreFolder from "../lib/files/RestoreFolder.svelte";
   import { everything, tooLarge } from "../lib/files/filter";
-  import { compare, deleteKey, fits, folderOf, halves, ICONS, isDelete, join, keyOf, kindOf, repeated, shortcut, tops, type Action, type Item } from "../lib/files/items";
+  import { compare, deleteKey, fits, folderOf, halves, ICONS, isDelete, join, keyOf, kindOf, repeated, shortcut, tops, within, type Action, type Item } from "../lib/files/items";
   import { shareTitle } from "../lib/files/names";
   import { dropped, picked, transfer, type UploadItem } from "../lib/files/transfers";
   import { describe } from "../lib/errors";
@@ -524,7 +524,8 @@
   }
   const from = $derived(clipboard?.items[0].share ?? "");
   const elsewhere = $derived(!!clipboard?.cut && !finding && from !== share);
-  const fitting = $derived(!!clipboard && writable && !binOpen && fits(clipboard.items, share, path));
+  const fitting = $derived(!!clipboard && writable && !binOpen && fits(clipboard.items, share, path, clipboard.cut));
+  const inItself = $derived(!!clipboard && !finding && within(clipboard.items, share, path));
   const canPaste = $derived(fitting && !elsewhere && (clipboard!.cut || destinations.some((s) => s.name === share)));
   const canCopyInstead = $derived(fitting && elsewhere && destinations.some((s) => s.name === share));
   async function paste(cut = clipboard?.cut) {
@@ -548,7 +549,7 @@
     busy = pasting = true;
     try {
       const { moved, error: refusal } = cut ? await api.move(source, paths, to, was) : { moved: 0 };
-      if (!cut) await follow("copy", target, api.copy(source, paths, target, to));
+      const made = cut ? names : (await follow("copy", target, api.copy(source, paths, target, to))).map((name) => name.split("/").pop()!);
       if (refusal) {
         clipboard = { items: pasted.slice(moved), cut: true };
         showToast("error", t("files-move-partly", { done: moved, count: paths.length }), describe(new ApiFailure(409, refusal, "")));
@@ -557,7 +558,7 @@
       }
       clipboard = null;
       showToast("success", t(cut ? "files-move-done" : "files-copy-done", { count: paths.length }));
-      if (here()) await refresh(arrived() ? names : undefined);
+      if (here()) await refresh(arrived() ? made : undefined);
     } catch (e) {
       showToast("error", t(cut ? "files-move" : "copy"), describe(e));
       if (here()) await refresh();
@@ -1008,7 +1009,7 @@
               {:else}
                 <span>
                   {t(clipboard.cut ? "files-moving" : "files-copying", { count, name: clipboard.items[0].name })}
-                  {elsewhere ? t("files-move-within", { share: shareNamed(from) }) : t("files-paste-hint")}
+                  {inItself ? t("files-paste-inside") : elsewhere ? t("files-move-within", { share: shareNamed(from) }) : t("files-paste-hint")}
                 </span>
                 <Button variant="ghost" onclick={() => (clipboard = null)}>{t("cancel")}</Button>
                 {#if elsewhere}

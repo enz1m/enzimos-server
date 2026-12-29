@@ -1732,6 +1732,7 @@ files-moving = { $count ->
    *[other] { $count }টি আইটেম সরানো হচ্ছে।
 }
 files-paste-hint = যে ফোল্ডারে রাখতে চান সেটি খুলুন।
+files-paste-inside = কোনো ফোল্ডার নিজের ভেতরে রাখা যায় না।
 files-move-within = ফাইল শুধু { $share }-এর ভেতরে সরানো যায়। আপনি এর বদলে এখানে কপি করতে পারেন।
 files-paste-same-name = নির্বাচিত দুটি আইটেমের নাম “{ $name }”, তাই এগুলো একই ফোল্ডারে রাখা যাবে না।
 files-move-partly = { $count }টির মধ্যে মাত্র { $done }টি আইটেম সরানো হয়েছে

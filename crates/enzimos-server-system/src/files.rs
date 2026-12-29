@@ -1459,10 +1459,11 @@ fn restore(
                 libc::O_DIRECTORY | libc::O_RDONLY,
                 0,
             )?;
-            publish(&dest, &name, job, |stage| {
+            let free = job.copy_name(&dest, &live.path, &paths[0])?;
+            publish(&dest, &free, job, |stage| {
                 copy(&source, &name, stage, "item", job, None, 0)
             })?;
-            Ok(vec![name])
+            Ok(vec![free])
         } else {
             restore_next(&live, &from, paths, job)
         }

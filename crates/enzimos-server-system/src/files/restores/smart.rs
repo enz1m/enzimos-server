@@ -287,7 +287,7 @@ impl Item {
             } else {
                 readable(parent, &self.names[0])?;
                 let free = if job.copying() {
-                    self.names[0].clone()
+                    job.copy_name(parent, &self.tree.ancestor, &self.path)?
                 } else {
                     free_name(parent, &self.names[0])?
                 };

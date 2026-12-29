@@ -1721,6 +1721,7 @@ files-moving = { $count ->
    *[other] { $count } 件を移動します。
 }
 files-paste-hint = 入れたいフォルダーを開いてください。
+files-paste-inside = フォルダーをそのフォルダー自身の中に入れることはできません。
 files-move-within = ファイルは { $share } の中でのみ移動できます。代わりにここへコピーできます。
 files-paste-same-name = 選択した項目のうち 2 つが同じ名前「{ $name }」のため、同じフォルダーには入れられません。
 files-move-partly = { $count } 項目のうち { $done } 項目だけを移動しました

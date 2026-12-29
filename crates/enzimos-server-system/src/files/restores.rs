@@ -104,6 +104,25 @@ impl Job {
         self.copy_from.is_some()
     }
 
+    /// What a copied entry is called. Beside its original it gets a free name.
+    pub(super) fn copy_name(
+        &self,
+        dir: &OwnedFd,
+        folder: &str,
+        path: &str,
+    ) -> Result<String, Refusal> {
+        let (parent, name) = parent_and_name(path)?;
+        let same = self
+            .copy_from
+            .as_ref()
+            .is_some_and(|(_, source)| *source == self.source);
+        if same && parent == folder {
+            free_name(dir, &name)
+        } else {
+            Ok(name)
+        }
+    }
+
     pub(super) fn access(
         &self,
         source: &impl std::os::fd::AsFd,
@@ -452,6 +471,13 @@ mod tests {
         );
         std::fs::write(&file, "later").unwrap();
         assert_eq!(run().unwrap_err().0, "exists");
+        assert_eq!(job.copy_name(&to, "", "album").unwrap(), "album");
+        let job = Job {
+            source: "albums".into(),
+            ..job
+        };
+        assert_eq!(job.copy_name(&to, "", "album").unwrap(), "album (2)");
+        assert_eq!(job.copy_name(&to, "", "old/album").unwrap(), "album");
         assert_eq!(std::fs::read(target).unwrap(), b"original");
         assert_eq!(std::fs::read(file).unwrap(), b"later");
     }

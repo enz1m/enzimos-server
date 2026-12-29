@@ -16,14 +16,16 @@ test("select all requires every page of the same view", async () => {
   assert.equal(await collect(async () => { current = false; return last; }), undefined);
 });
 
-test("a folder is not pasted where it is or into itself", () => {
+test("a folder is not moved where it is, nor pasted into itself", () => {
   const items = [{ name: "trip", kind: "folder", share: "family", path: "photos/trip" }];
-  assert.equal(fits(items, "family", "photos"), false);
-  assert.equal(fits(items, "family", "photos/trip"), false);
-  assert.equal(fits(items, "family", "photos/trip/day 1"), false);
-  assert.equal(fits(items, "family", "photos/trip 2"), true);
-  assert.equal(fits(items, "family", ""), true);
-  assert.equal(fits(items, "work", "photos"), true);
+  assert.equal(fits(items, "family", "photos", true), false);
+  assert.equal(fits(items, "family", "photos", false), true);
+  assert.equal(fits(items, "family", "photos/trip", true), false);
+  assert.equal(fits(items, "family", "photos/trip", false), false);
+  assert.equal(fits(items, "family", "photos/trip/day 1", true), false);
+  assert.equal(fits(items, "family", "photos/trip 2", true), true);
+  assert.equal(fits(items, "family", "", true), true);
+  assert.equal(fits(items, "work", "photos", true), true);
 });
 
 test("what is inside a chosen folder goes along with it", () => {

@@ -49,9 +49,13 @@ export function tops(items: Item[]): Item[] {
 /** The first name that is there more than once. */
 export const repeated = (names: string[]) => (new Set(names).size < names.length ? names.find((name, i) => names.indexOf(name) !== i) : undefined);
 
-/** Whether `items` can go into this folder: not where they are, and not into themselves. */
-export const fits = (items: Item[], share: string, path: string) =>
-  items.every((item) => item.share !== share || (folderOf(item) !== path && path !== item.path && !path.startsWith(item.path + "/")));
+/** Whether this folder is one of `items` or inside one. */
+export const within = (items: Item[], share: string, path: string) =>
+  items.some((item) => item.share === share && (path === item.path || path.startsWith(item.path + "/")));
+
+/** Whether `items` can go into this folder: not into themselves, and only as copies where they are. */
+export const fits = (items: Item[], share: string, path: string, cut: boolean) =>
+  !within(items, share, path) && !(cut && items.some((item) => item.share === share && folderOf(item) === path));
 
 const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 export const shortcut = (letter: string) => (mac ? "⌘" + letter : "Ctrl " + letter);

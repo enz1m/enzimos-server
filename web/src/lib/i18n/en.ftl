@@ -1902,6 +1902,7 @@ files-moving = { $count ->
    *[other] Moving { $count } items.
 }
 files-paste-hint = Open the folder where it should go.
+files-paste-inside = A folder can’t go into itself.
 files-move-within = Files can only be moved within { $share }. You can copy them here instead.
 files-paste-same-name = Two of the chosen items are called “{ $name }”, so they can’t go into the same folder.
 files-move-partly = Only { $done } of { $count } items were moved

@@ -1741,6 +1741,7 @@ files-moving = { $count ->
    *[other] { $count } आइटम ले जाए जा रहे हैं।
 }
 files-paste-hint = वह फ़ोल्डर खोलें जहाँ इसे रखना है।
+files-paste-inside = फ़ोल्डर को उसी के अंदर नहीं रखा जा सकता।
 files-move-within = फ़ाइलें सिर्फ़ { $share } के अंदर ले जाई जा सकती हैं। इसके बजाय आप उन्हें यहाँ कॉपी कर सकते हैं।
 files-paste-same-name = चुने गए दो आइटम का नाम “{ $name }” है, इसलिए वे एक ही फ़ोल्डर में नहीं जा सकते।
 files-move-partly = { $count } में से सिर्फ़ { $done } आइटम ले जाए गए

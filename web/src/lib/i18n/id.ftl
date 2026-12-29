@@ -1721,6 +1721,7 @@ files-moving = { $count ->
    *[other] Memindahkan { $count } item.
 }
 files-paste-hint = Buka folder tujuannya.
+files-paste-inside = Folder tidak bisa dimasukkan ke dalam dirinya sendiri.
 files-move-within = Berkas hanya bisa dipindahkan di dalam { $share }. Anda bisa menyalinnya ke sini.
 files-paste-same-name = Dua item yang dipilih bernama “{ $name }”, jadi tidak bisa dimasukkan ke folder yang sama.
 files-move-partly = Hanya { $done } dari { $count } item yang dipindahkan

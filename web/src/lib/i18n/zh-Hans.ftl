@@ -1721,6 +1721,7 @@ files-moving = { $count ->
    *[other] 正在移动 { $count } 项。
 }
 files-paste-hint = 请打开目标文件夹。
+files-paste-inside = 文件夹不能放入其自身。
 files-move-within = 文件只能在 { $share } 内移动。您可以改为复制到这里。
 files-paste-same-name = 所选项目中有两个都叫“{ $name }”，因此无法放入同一个文件夹。
 files-move-partly = 仅移动了 { $count } 项中的 { $done } 项
