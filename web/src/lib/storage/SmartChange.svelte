@@ -143,7 +143,7 @@
       const onArea = i.folders.filter((f) => f.area === area.id);
       if (onArea.length === 1 && !onArea[0].retainedUntil) {
         const binding = i.bindings.find((b) => b.fs_uuid === area.id);
-        if (binding) return { folder: onArea[0], area, legs: binding.legs };
+        if (binding && !binding.striped) return { folder: onArea[0], area, legs: binding.legs };
       }
     }
     return null;

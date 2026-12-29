@@ -146,6 +146,12 @@ pub struct StripedSafe {
     min_reader: u32,
 }
 
+impl StripedSafe {
+    pub(super) fn new() -> Self {
+        Self { min_reader: 5 }
+    }
+}
+
 impl Area {
     pub(super) fn striped(&self) -> bool {
         self.striped.is_some()
@@ -954,7 +960,19 @@ impl Layout {
                     }),
                 "invalid area legs",
             )?;
-            a.validate_striped()?;
+            // Initial provisioning persists its geometry before mkfs has
+            // assigned the device IDs. Published records require all bindings.
+            if a.striped() && a.devices.is_empty() {
+                require(
+                    a.striped == Some(StripedSafe::new())
+                        && a.preset == SmartPreset::Safe
+                        && (4..=5).contains(&a.legs.len())
+                        && a.exclusive_folder.is_none(),
+                    "invalid initial striped area",
+                )?;
+            } else {
+                a.validate_striped()?;
+            }
             if let Some(pol) = &a.policy {
                 require(
                     super::policy::validate_policy(

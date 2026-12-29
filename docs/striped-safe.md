@@ -2,7 +2,7 @@
 
 Three to 32 equal logical members, Btrfs RAID10 data, RAID1C3 metadata and system chunks.
 Keep the existing Safe preset. Do not silently reinterpret its old RAID1
-areas. The management reader requires an explicit marker. Creation stays disabled.
+areas. The management reader requires an explicit marker.
 
 ## Release sequence
 
@@ -13,13 +13,15 @@ areas. The management reader requires an explicit marker. Creation stays disable
    a newer reader. Include the marker in the plan, journal and replay before
    formatting. A missing marker, mixed profile or unsupported geometry must
    prevent writes. This release creates only existing profiles.
-2. Ship creation later. Allow an explicit new four-disk striped area only
-   when the running system supports creation and the bootable restore point
-   can manage the format. Establish that from trusted installed artifacts
-   while holding update exclusion. Missing evidence disables creation.
-   Recheck at execution time. Never use a release number alone. An upgrade
-   skipping step 1 still installs and boots. Ordinary Safe stays available.
-   A subsequent update can make the restore point capable.
+2. Starting with update 18, new Safe areas use all four or five selected
+   disks when equal growth steps preserve the full ordinary Safe pair
+   budget. Otherwise use ordinary Safe. Refuse an explicit selection that
+   cannot fit on every disk. Existing areas keep their original profile. Growing a striped area extends
+   the same members. Move to a new area to use a different set of disks.
+   Require a confirmed boot on the official channel, no pending update,
+   and either no rollback target or a recorded restore image from update
+   17 or newer. Recheck before formatting. Skipping update 17 leaves
+   ordinary Safe available until the next compatible restore point.
 3. Keep reader support in later releases and recovery images. Validate the
    update path separately from pool activation. No automatic balance,
    conversion of existing data, or rejection of an OS update merely because

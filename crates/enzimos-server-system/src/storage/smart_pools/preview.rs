@@ -142,6 +142,8 @@ pub struct FolderSnapshot {
     pub policy: LayoutPolicy,
     pub participating_members: Vec<String>,
     pub shared_with_siblings: bool,
+    #[serde(default)]
+    pub striped: bool,
     pub used_bytes: Option<u64>,
     pub snapshot_history_bytes: Option<u64>,
     pub smb_editing_active: bool,
@@ -246,6 +248,8 @@ pub struct LayoutPreview {
     pub usable_bytes: u64,
     pub automatic_member_bytes: Option<u64>,
     pub initial_area_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_area: Option<String>,
     pub capacity_approximate: bool,
     #[serde(default)]
     pub free_extent_witness: Vec<FreeExtentWitness>,
@@ -842,6 +846,7 @@ pub fn preview(
         usable_bytes,
         automatic_member_bytes,
         initial_area_bytes: None,
+        existing_area: None,
         capacity_approximate,
         free_extent_witness,
         failures_tolerated,
@@ -1035,7 +1040,7 @@ fn preview_change(
 
     let mode = if cross_stack {
         ChangeMode::Offline
-    } else if !folder.shared_with_siblings {
+    } else if !folder.shared_with_siblings && !folder.striped {
         ChangeMode::Online
     } else {
         ChangeMode::ShortPause
@@ -1356,6 +1361,7 @@ mod tests {
                 policy: LayoutPolicy::from_template(PresetTemplate::Safe),
                 participating_members: vec![g(1), g(2)],
                 shared_with_siblings: false,
+                striped: false,
                 used_bytes: Some(500_000_000_000),
                 snapshot_history_bytes: Some(0),
                 smb_editing_active: true,
@@ -1476,6 +1482,19 @@ mod tests {
         assert!(!cp.smb_editing_becomes_readonly);
         // Adding a disk does not remove any leg LV, so vg_extents_released_immediately is false.
         assert!(!cp.vg_extents_released_immediately);
+
+        let mut striped = s.clone();
+        striped.folders[0].striped = true;
+        let change = preview(
+            &striped,
+            &host,
+            &PreviewOp::ChangeFolder {
+                folder_id: "f1".into(),
+            },
+            &safe3,
+            0,
+        );
+        assert_eq!(change.change.unwrap().mode, ChangeMode::ShortPause);
 
         // Unknown folder_id is refused with valid = false
         let bad = preview(

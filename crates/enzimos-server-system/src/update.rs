@@ -2733,6 +2733,49 @@ fn confirmed_boot(directory: &Path) -> bool {
     confirmed
 }
 
+/// A skipped release must never strand a new area on the previous reader.
+/// Keep using ordinary Safe until the running system and its rollback target
+/// are both known. An installation without a restore image has no such target.
+pub(crate) fn striped_safe_ready() -> bool {
+    if !automation_ready() || pinned_source().2.is_some() {
+        return false;
+    }
+    let Ok(has_image) = Path::new(ESP_LINUX).join(RESTORE_IMAGE).try_exists() else {
+        return false;
+    };
+    let Ok(has_record) = state("restore-point.json").try_exists() else {
+        return false;
+    };
+    let before = restore_point().and_then(|point| point.before);
+    striped_safe_versions(installed(), has_image || has_record, before)
+}
+
+fn striped_safe_versions(
+    current: Option<Installed>,
+    rollback: bool,
+    before: Option<Installed>,
+) -> bool {
+    current.is_some_and(|v| v.channel == "alpha" && v.sequence >= 18)
+        && (!rollback || before.is_some_and(|v| v.channel == "alpha" && v.sequence >= 17))
+}
+
+#[test]
+fn striped_safe_waits_for_a_compatible_restore_point() {
+    let v = |sequence| {
+        Some(Installed {
+            channel: "alpha".into(),
+            sequence,
+            released: String::new(),
+        })
+    };
+    assert!(striped_safe_versions(v(18), true, v(17)));
+    assert!(striped_safe_versions(v(18), false, None));
+    assert!(!striped_safe_versions(v(17), true, v(17)));
+    assert!(!striped_safe_versions(v(18), true, v(16)));
+    assert!(!striped_safe_versions(v(18), true, None));
+    assert!(!striped_safe_versions(None, false, None));
+}
+
 /// A rename to @ alone is insufficient proof that promotion finished.
 /// The durable marker is in the promoted tree and survives another reboot.
 pub fn automation_ready() -> bool {

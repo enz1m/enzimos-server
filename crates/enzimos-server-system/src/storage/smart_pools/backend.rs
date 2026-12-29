@@ -2269,7 +2269,7 @@ impl Operation {
             }
             require(
                 !area.striped(),
-                "move the folders or replace a disk to keep four striped members",
+                "Move the folder to another area to use different disks.",
             )?;
             let dev_plan = super::live_change::plan_native_device_change(
                 area_id,
@@ -5871,7 +5871,7 @@ impl Operation {
                 };
                 require(
                     !area.striped(),
-                    "move the folders or replace a disk to keep four striped members",
+                    "Move the folder to another area to use different disks.",
                 )?;
                 let dev_plan = super::live_change::plan_native_device_change(
                     &area_id,
@@ -6350,6 +6350,10 @@ fn folder_growth(l: &super::Layout, params: &Value, disk: Option<&str>) -> Resul
         .iter()
         .find(|a| a.fs_uuid == folder.area)
         .ok_or_else(|| invalid("this folder can't use one more disk by itself"))?;
+    require(
+        !area.striped(),
+        "Move the folder to another area to use different disks.",
+    )?;
     let mut members: BTreeSet<&str> = area.legs.iter().map(String::as_str).collect();
     if let Some(disk) = disk {
         let added = l
@@ -10190,6 +10194,7 @@ impl Query for LayoutPreviewQuery {
                     policy,
                     participating_members,
                     shared_with_siblings,
+                    striped: area.is_some_and(|a| a.striped()),
                     used_bytes: None,
                     snapshot_history_bytes: None,
                     smb_editing_active: f.grants.iter().any(|g| g.edit == Some(true)),
@@ -10234,7 +10239,8 @@ impl Query for LayoutPreviewQuery {
         let mut out = super::preview::preview(&snapshot, &host, &op, &policy, requested_bytes);
         if out.valid
             && matches!(op, super::preview::PreviewOp::CreateFolder)
-            && matches!(policy.scope, super::policy::DiskScope::Auto)
+            && (matches!(policy.scope, super::policy::DiskScope::Auto)
+                || matches!(policy.recipe, super::policy::Recipe::Copies { n: 2 }))
             && let super::policy::Recipe::Copies { n: n @ (2 | 3) } = policy.recipe
         {
             let preset = if n == 3 {
@@ -10243,19 +10249,28 @@ impl Query for LayoutPreviewQuery {
                 enzimos_server_protocol::SmartPreset::Safe
             };
             let members = &out.participating_members;
-            let existing = layout.areas.iter().any(|a| {
+            let selected: Vec<_> = spaces
+                .into_iter()
+                .filter(|d| members.contains(&d.member))
+                .collect();
+            let matches = |a: &&super::Area| {
                 a.preset == preset
                     && a.exclusive_folder.is_none()
                     && a.legs.len() == members.len()
                     && a.legs.iter().all(|member| members.contains(member))
-            });
-            if !existing {
-                let initial_bytes = 1 << 30;
-                let selected: Vec<_> = spaces
-                    .into_iter()
-                    .filter(|d| members.contains(&d.member))
-                    .collect();
-                out.usable_bytes = super::placement::initial_capacity(preset, &selected)?;
+            };
+            let existing = layout.areas.iter().filter(matches).find(|a| a.striped());
+            let ordinary = layout.areas.iter().filter(matches).find(|a| !a.striped());
+            let initial_bytes = 1 << 30;
+            let stripe = super::provision::striped_candidate(preset, &selected)?
+                && super::placement::initial_capacity(preset, &selected)? >= initial_bytes;
+            let chosen = existing.or(ordinary.filter(|_| !stripe));
+            if let Some(area) = chosen {
+                out.existing_area = Some(area.fs_uuid.clone());
+            } else {
+                if ordinary.is_none() {
+                    out.usable_bytes = super::placement::initial_capacity(preset, &selected)?;
+                }
                 out.initial_area_bytes = Some(initial_bytes);
                 if let Err(error) = super::provision::place_area(
                     layout,

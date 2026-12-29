@@ -63,6 +63,36 @@ fn maximum(free: &[u64], width: usize) -> u64 {
     lo
 }
 
+/// A striped area grows all logical legs equally. Retain ordinary Safe if
+/// using the common depth would leave any otherwise usable pairs behind.
+pub(super) fn striped_fits(disks: &[Space]) -> Result<bool> {
+    let units = ledger(disks)?
+        .into_iter()
+        .map(|l| l.extents / STEP)
+        .collect::<Vec<_>>();
+    Ok(common_depth_covers_pairs(&units))
+}
+
+fn common_depth_covers_pairs(units: &[u64]) -> bool {
+    let depth = units.iter().copied().min().unwrap_or_default();
+    (4..=5).contains(&units.len())
+        && depth > 0
+        && depth * units.len() as u64 / 2 == maximum(units, 2)
+}
+
+#[test]
+fn striped_placement_keeps_the_ordinary_pair_budget() {
+    assert!(!common_depth_covers_pairs(&[5, 5, 5]));
+    assert!(common_depth_covers_pairs(&[5, 5, 5, 5]));
+    assert!(common_depth_covers_pairs(&[5, 5, 5, 6]));
+    assert!(!common_depth_covers_pairs(&[5, 5, 6, 6]));
+    assert!(!common_depth_covers_pairs(&[5, 5, 5, 5, 6]));
+    assert!(common_depth_covers_pairs(&[5; 5]));
+    for count in 6..=32 {
+        assert!(!common_depth_covers_pairs(&vec![5; count]));
+    }
+}
+
 fn ledger(disks: &[Space]) -> Result<Vec<Leg>> {
     let mut ids = BTreeSet::new();
     require(!disks.is_empty() && disks.len() <= 32, "invalid disk count")?;

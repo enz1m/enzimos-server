@@ -464,7 +464,8 @@
     }
     return null;
   }
-  function createPrereqError(policy: LayoutPolicySpec, participatingMembers: string[]): string | null {
+  function createPrereqError(policy: LayoutPolicySpec, participatingMembers: string[], preview: LayoutPreviewResult): string | null {
+    if (policy.recipe.kind === "copies" && (preview.initialAreaBytes || preview.existingArea)) return null;
     if (policy.recipe.kind === "single" || policy.recipe.kind === "fastMirror") {
       return null;
     }
@@ -516,7 +517,7 @@
     message = "";
     try {
       if (panel === "newFolder") {
-        const prereq = createPrereqError(policy, previewRes.participatingMembers);
+        const prereq = createPrereqError(policy, previewRes.participatingMembers, previewRes);
         if (prereq) {
           message = prereq;
           return;
@@ -658,12 +659,16 @@
           open = false;
           return;
         }
-        const areaId = matchingAreaId(policy, previewRes.participatingMembers);
+        // The server can reserve a new striped area alongside an older
+        // mirror on the same members. Respect the reviewed area identity.
+        const areaId = previewRes.initialAreaBytes
+          ? null
+          : previewRes.existingArea ?? matchingAreaId(policy, previewRes.participatingMembers);
         if (
           !areaId &&
           (policy.recipe.kind === "copies" ||
             (policy.recipe.kind === "stripe" && previewRes.participatingMembers.length >= 2)) &&
-          policy.scope.mode === "auto"
+          (policy.scope.mode === "auto" || Boolean(previewRes.initialAreaBytes))
         ) {
           // Reuse the reviewed area intent. A retry after interruption finds
           // this same area and never spends the remaining extents twice.

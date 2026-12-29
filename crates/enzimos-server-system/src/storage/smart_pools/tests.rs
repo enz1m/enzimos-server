@@ -1694,7 +1694,8 @@ fn mixed_size_tiers_use_only_the_reviewed_disks_and_keep_the_reserve() {
     let tier = |members: &[String]| {
         provision::place_area(&layout, safe, &spaces, Some(members), 3_800_000_000_000)
     };
-    let tail = tier(&ids[2..]).unwrap();
+    let (tail, striped) = tier(&ids[2..]).unwrap();
+    assert!(!striped);
     assert_eq!(tail.len(), 2);
     assert_eq!(tail[0].extents, tail[1].extents);
     assert!(tier(&ids).is_err());

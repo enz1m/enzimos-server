@@ -38,6 +38,26 @@ pub struct Create {
     pub prep_session: Option<String>,
 }
 
+pub(super) fn striped_candidate(preset: SmartPreset, spaces: &[Space]) -> Result<bool> {
+    Ok(preset == SmartPreset::Safe
+        && placement::striped_fits(spaces)?
+        && crate::update::striped_safe_ready())
+}
+
+fn check_creation(area: &Area, legs: &[placement::Leg]) -> Result<()> {
+    if area.striped() {
+        require(
+            area.preset == SmartPreset::Safe
+                && (4..=5).contains(&legs.len())
+                && legs.iter().all(|l| l.extents == legs[0].extents)
+                && area.striped == Some(super::records::StripedSafe::new())
+                && crate::update::striped_safe_ready(),
+            "Striped Safe needs update 17 or later in the restore point. Review the folder again.",
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn guid() -> Result<String> {
     let s = nonce()?;
     Ok(format!(
@@ -154,6 +174,14 @@ impl Create {
                 minimum.div_ceil(1_000_000_000)
             ))
         })?;
+        require(
+            self.preset != SmartPreset::Safe || legs.len() == members.len(),
+            "not enough space on all selected disks",
+        )?;
+        let striped = striped_candidate(
+            self.preset,
+            &members.iter().map(blank_space).collect::<Vec<_>>(),
+        )?;
         let area = Area {
             devices: Default::default(),
             fs_uuid: guid()?,
@@ -162,7 +190,7 @@ impl Create {
             policy: Some(super::policy::LayoutPolicy::from_stage_a_preset(
                 self.preset,
             )),
-            striped: None,
+            striped: striped.then(super::records::StripedSafe::new),
             exclusive_folder: None,
         };
         // LVM assigns the actual VG UUID. Keep its temporary value out of
@@ -399,6 +427,11 @@ impl Store {
             &members.iter().map(blank_space).collect::<Vec<_>>(),
             req.bytes,
         )?;
+        require(
+            req.preset != SmartPreset::Safe || legs.len() == members.len(),
+            "not enough space on all selected disks",
+        )?;
+        check_creation(&area, &legs)?;
         require(
             plan["legs"] == json!(legs) && area.legs.iter().eq(legs.iter().map(|l| &l.member)),
             "leg plan changed",
@@ -661,8 +694,8 @@ fn ensure_area(
         area.legs.iter().eq(legs.iter().map(|l| &l.member)),
         "area reservation differs",
     )?;
-    require(!area.striped(), "striped Safe creation is not enabled")?;
-    let (data, meta) = super::health::profiles(area.preset, legs.len())?;
+    check_creation(area, legs)?;
+    let (data, meta) = super::health::area_profiles(area, legs.len())?;
     let lv = format!("a{}", area.fs_uuid);
     let mut paths = Vec::new();
     let mut create = Vec::new();
@@ -796,7 +829,13 @@ fn ensure_area(
         )?;
     }
 
-    let v = super::activation::probe(pool, layout, area)?;
+    let mut v = super::activation::probe(pool, layout, area)?;
+    if area.striped() {
+        let mut bound = area.clone();
+        bound.devices = v.bindings;
+        bound.validate_striped()?;
+        v = super::activation::probe(pool, layout, &bound)?;
+    }
     require(v.status.writable, "unexpected new filesystem profiles")?;
     if let Some(s) = initial {
         // A pool that can't be opened must not be recorded.
@@ -1030,8 +1069,11 @@ pub(super) fn reserve(
         .as_u64()
         .filter(|v| *v > 0)
         .ok_or_else(|| invalid("invalid area size"))?;
-    let legs = place_area(l, preset, &spaces, selected.as_deref(), bytes)?;
-    let reservation = json!({"preset":preset,"legs":legs});
+    let (legs, striped) = place_area(l, preset, &spaces, selected.as_deref(), bytes)?;
+    let mut reservation = json!({"preset":preset,"legs":legs});
+    if striped {
+        reservation["striped"] = json!(super::records::StripedSafe::new());
+    }
     // Reserve room for the eventual bindings before saving any intent.
     let (_, Step::NewArea { mut area, .. }) = allocation(kind, &reservation)? else {
         return Err(invalid("invalid area reservation"));
@@ -1058,7 +1100,7 @@ pub(super) fn place_area(
     spaces: &[Space],
     selected: Option<&[String]>,
     bytes: u64,
-) -> Result<Vec<placement::Leg>> {
+) -> Result<(Vec<placement::Leg>, bool)> {
     let repeated = l
         .areas
         .iter()
@@ -1102,16 +1144,23 @@ pub(super) fn place_area(
             "not enough space on all selected disks",
         )));
     }
+    let chosen = candidates
+        .iter()
+        .filter(|d| legs.iter().any(|l| l.member == d.member))
+        .cloned()
+        .collect::<Vec<_>>();
+    let striped = striped_candidate(preset, &chosen)?;
     require(
         !l.areas.iter().any(|a| {
             a.preset == preset
+                && (!striped || a.striped())
                 && a.exclusive_folder.is_none()
                 && a.legs.len() == legs.len()
                 && legs.iter().all(|leg| a.legs.contains(&leg.member))
         }),
         "this area already exists, grow it instead",
     )?;
-    Ok(legs)
+    Ok((legs, striped))
 }
 pub(super) fn allocation(kind: &str, res: &Value) -> Result<(SmartOperation, Step)> {
     if kind == "smart-pool-disk-add" {
@@ -1141,9 +1190,10 @@ pub(super) fn allocation(kind: &str, res: &Value) -> Result<(SmartOperation, Ste
             preset,
             legs: legs.iter().map(|l| l.member.clone()).collect(),
             policy: Some(super::policy::LayoutPolicy::from_stage_a_preset(preset)),
-            striped: None,
+            striped: serde_json::from_value(res["striped"].clone()).map_err(invalid)?,
             exclusive_folder: None,
         };
+        check_creation(&area, &legs)?;
         Ok((
             SmartOperation::SmartPoolAreaCreate,
             Step::NewArea { area, legs },
