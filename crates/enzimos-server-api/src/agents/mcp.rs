@@ -512,6 +512,12 @@ const TOOLS: &[Entry] = &[
                 required: false,
             },
             Asks {
+                name: "startingMemoryMb",
+                description: "Starting memory for a ballooned VM when changing memoryMb, at most memoryMb",
+                kind: Kind::Number(128, 1 << 24, false),
+                required: false,
+            },
+            Asks {
                 name: "processors",
                 description: "How many it sees",
                 kind: Kind::Number(1, 1024, false),

@@ -311,6 +311,50 @@ pub(super) async fn set_app_updates(state: &AppState, app: &str, updates: &str) 
     })
 }
 
+fn resize_memory(
+    memory: &mut enzimos_server_protocol::VmMemory,
+    mb: u64,
+    starting: Option<u64>,
+) -> Result<String> {
+    let mut undo = format!("memoryMb {}", memory.max_bytes / MIB);
+    let next = match starting {
+        Some(start) if !memory.balloon || start > mb => {
+            return Err(refused(
+                "Starting memory needs a balloon and cannot exceed the maximum.",
+            ));
+        }
+        Some(start) => start * MIB,
+        None if memory.current_bytes == memory.max_bytes => mb * MIB,
+        None => memory.current_bytes.min(mb * MIB),
+    };
+    if memory.balloon && (next < mb * MIB || memory.current_bytes != memory.max_bytes) {
+        undo.push_str(&format!(
+            " and startingMemoryMb {}",
+            memory.current_bytes / MIB
+        ));
+    }
+    memory.current_bytes = next;
+    memory.max_bytes = mb * MIB;
+    Ok(undo)
+}
+
+#[test]
+fn undo_restores_starting_memory_after_lowering_the_limit() {
+    let mut memory = enzimos_server_protocol::VmMemory {
+        max_bytes: 4096 * MIB,
+        current_bytes: 2048 * MIB,
+        balloon: true,
+        hugepages: false,
+    };
+    assert_eq!(
+        resize_memory(&mut memory, 1024, None).unwrap(),
+        "memoryMb 4096 and startingMemoryMb 2048"
+    );
+    resize_memory(&mut memory, 4096, Some(2048)).unwrap();
+    assert_eq!(memory.current_bytes, 2048 * MIB);
+    assert_eq!(memory.max_bytes, 4096 * MIB);
+}
+
 pub(super) async fn change_vm(
     state: &AppState,
     vm: &str,
@@ -318,17 +362,15 @@ pub(super) async fn change_vm(
 ) -> Result<Change> {
     let mut config = look::vm(state, vm).await?.config;
     let (mut asked, mut undo) = (json!({"vm": vm}), Vec::new());
+    let starting = said.get("startingMemoryMb").and_then(Value::as_u64);
     if let Some(mb) = said.get("memoryMb").and_then(Value::as_u64) {
-        let memory = &mut config.memory;
-        undo.push(format!("memoryMb {}", memory.max_bytes / MIB));
-        // With a balloon it can start with less than it may use.
-        memory.current_bytes = if memory.current_bytes == memory.max_bytes {
-            mb * MIB
-        } else {
-            memory.current_bytes.min(mb * MIB)
-        };
-        memory.max_bytes = mb * MIB;
+        undo.push(resize_memory(&mut config.memory, mb, starting)?);
         asked["memoryMb"] = json!(mb);
+        if let Some(start) = starting {
+            asked["startingMemoryMb"] = json!(start);
+        }
+    } else if starting.is_some() {
+        return Err(refused("Set memoryMb with startingMemoryMb."));
     }
     if let Some(count) = said.get("processors").and_then(Value::as_u64) {
         let (cpu, count) = (&mut config.cpu, count as u32);
