@@ -1131,9 +1131,10 @@ impl Store {
     }
 
     pub(super) fn has_job_beside_cache_detach(&self, pool: &str) -> Result<bool> {
-        if self.pending_job(pool)?.is_some() {
-            return Ok(true);
-        }
+        Ok(self.pending_job(pool)?.is_some() || self.has_auxiliary_job(pool)?)
+    }
+
+    pub(super) fn has_auxiliary_job(&self, pool: &str) -> Result<bool> {
         if !matches!(
             super::parity::reshape::pending_job(&self.journal, pool),
             Ok(None)

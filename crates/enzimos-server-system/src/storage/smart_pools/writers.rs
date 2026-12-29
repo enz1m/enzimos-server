@@ -296,10 +296,19 @@ pub fn eligible(layout: &Layout, area: &Area) -> bool {
         return false;
     }
     let distinct_legs: BTreeSet<&str> = area.legs.iter().map(String::as_str).collect();
+    // Only the survivor could finish growing after the other disk was retired.
+    let bytes = area
+        .devices
+        .iter()
+        .filter(|(id, _)| {
+            n != 2
+                || area.preset != enzimos_server_protocol::SmartPreset::Safe
+                || !layout.retired.iter().any(|m| m.records_guid == **id)
+        })
+        .map(|(_, d)| d.bytes);
     distinct_legs.len() == n
         && area.devices.len() == n
-        && area.devices.values().map(|d| d.bytes).min()
-            == area.devices.values().map(|d| d.bytes).max()
+        && bytes.clone().min() == bytes.max()
         && area.legs.iter().all(|id| {
             area.devices.contains_key(id)
                 && (layout.lost(id) || layout.members.iter().any(|m| m.records_guid == *id))
@@ -1082,7 +1091,13 @@ impl Store {
                         )?;
                     }
                 }
-                require(seen.len() == a.legs.len(), "incomplete growth ledger")?;
+                require(
+                    seen.len() == a.legs.len()
+                        || growth::mirror(job) == Some(a)
+                            && seen.len() == 1
+                            && a.legs.iter().all(|id| seen.contains(id) != layout.lost(id)),
+                    "incomplete growth ledger",
+                )?;
             }
             let mut generations = BTreeSet::new();
             for member in layout
@@ -1247,6 +1262,14 @@ impl Store {
             .find(|a| a.fs_uuid == area)
             .ok_or_else(|| invalid("lost resize area"))?;
         let verified = activation::probe_growth(&pool, &job.layout, home, Some(&job))?;
+        if job.interrupted_area() == Some(home) && growth::mirror(&job) == Some(home) {
+            require(
+                cohort::offline_generation(&pool)? == observed && verified.status.writable,
+                "loss before private resize",
+            )?;
+            self.check_loss(&pool)?;
+            return self.drive_mounted(job);
+        }
         let root = activation::path(&pool, &area);
         activation::isolated(&pool, &[&area], || {
             require(
@@ -1343,6 +1366,19 @@ impl Store {
         if stopped.is_ok() && self.pending_job(pool)?.is_none() && self.check_loss(pool).is_ok() {
             // A missing disk is reported by the activation itself.
             let _ = self.unmount_readonly(pool);
+        }
+        if stopped.is_ok()
+            && observed.is_ok()
+            && let Ok(Some(loss)) = self.growth_loss(pool)
+        {
+            self.review_growth(pool, loss);
+        }
+        if h.head.is_some()
+            && let Some(job) = self.pending_job(pool)?
+            && job.base.as_ref() != h.tip()
+            && growth::mirror(&job).is_some()
+        {
+            self.follow_decision(pool)?;
         }
         self.activate(pool, false)?;
         stopped?;

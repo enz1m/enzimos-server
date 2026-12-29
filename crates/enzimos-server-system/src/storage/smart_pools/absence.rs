@@ -1068,7 +1068,7 @@ pub(super) fn close(pool: &str, layout: &Layout, area: &str) -> Result<()> {
 }
 
 /// Checksummed header fields that change with every commit.
-fn commit_of(dev: &str, a: &super::records::Area, leg: &str) -> Result<[u64; 5]> {
+pub(super) fn commit_of(dev: &str, a: &super::records::Area, leg: &str) -> Result<[u64; 5]> {
     let sb = command("btrfs", &["inspect-internal", "dump-super", dev])?;
     let (devid, uuid) = activation::super_identity(&sb, &a.fs_uuid)?;
     require(
@@ -3578,7 +3578,7 @@ impl Store {
     }
 }
 
-fn open_volumes(
+pub(super) fn open_volumes(
     j: &Journal,
     pool: &str,
     m: &Member,

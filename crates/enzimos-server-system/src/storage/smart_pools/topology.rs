@@ -549,12 +549,7 @@ pub(super) fn replacement_legs(pool: &str, l: &Layout, source: &str) -> Result<V
                 && (missing == 1 || (missing == 2 && a.preset == SmartPreset::SuperSafe)),
             "unsupported survivor map",
         )?;
-        legs.push(
-            a.devices
-                .get(source)
-                .ok_or_else(|| invalid("missing source binding"))?
-                .bytes,
-        );
+        legs.push(replacement_bytes(a, source)?);
     }
     legs.extend(parity_legs(l, source));
     require(!legs.is_empty(), "no verified replacement legs")?;
@@ -614,7 +609,7 @@ pub(super) fn capacity(
                         .ok_or_else(|| invalid("missing spare"))?,
                 );
                 // Replace the entire device, including metadata and system allocation.
-                legs.push(a.devices[source].bytes);
+                legs.push(replacement_bytes(a, source)?);
             } else {
                 require(v.status.writable, "cannot evacuate degraded area")?;
                 health::evacuation(a, source, &v.tree)?;
@@ -658,14 +653,29 @@ fn area<'a>(j: &'a Job, id: &str) -> Result<&'a Area> {
         .find(|a| a.fs_uuid == id)
         .ok_or_else(|| invalid("area not recorded"))
 }
+// A Safe mirror may have finished growing on its surviving disk. The
+// replacement must have room for that size, even if the old disk did not.
+fn replacement_bytes(a: &Area, source: &str) -> Result<u64> {
+    let d = a
+        .devices
+        .get(source)
+        .ok_or_else(|| invalid("missing source binding"))?;
+    Ok(if a.preset == SmartPreset::Safe && a.legs.len() == 2 {
+        a.devices.values().map(|d| d.bytes).max().unwrap_or(d.bytes)
+    } else {
+        d.bytes
+    })
+}
+
 fn projected(a: &Area, source: &str, target: Option<&str>) -> Result<Area> {
     let mut next = a.clone();
-    let d = next
+    let mut d = next
         .devices
         .remove(source)
         .ok_or_else(|| invalid("missing source binding"))?;
     next.legs.retain(|id| id != source);
     if let Some(t) = target {
+        d.bytes = replacement_bytes(a, source)?;
         next.legs.push(t.into());
         require(
             next.devices.insert(t.into(), d).is_none(),
@@ -1180,6 +1190,7 @@ pub(super) fn apply(store: &mut Store, j: &Job, step: &Step) -> Result<()> {
         let verified = activation::probe(&j.pool, &j.layout, a)?;
         require(verified.status.readable, "source not readable")?;
         let src = &a.devices[source];
+        let bytes = replacement_bytes(a, source)?;
         let devid = src.devid.to_string();
         if !missing {
             require(matching(j, a, &root)?, "source membership differs")?;
@@ -1199,7 +1210,7 @@ pub(super) fn apply(store: &mut Store, j: &Job, step: &Step) -> Result<()> {
                         free_extents: free,
                         reserved_extents: 0,
                     },
-                    std::iter::once(src.bytes),
+                    std::iter::once(bytes),
                 )?;
                 super::linux::mutate_pv(
                     m,
@@ -1215,13 +1226,13 @@ pub(super) fn apply(store: &mut Store, j: &Job, step: &Step) -> Result<()> {
                         "-n",
                         &format!("a{id}"),
                         "-l",
-                        &(src.bytes / placement::EXTENT).to_string(),
+                        &(bytes / placement::EXTENT).to_string(),
                         &provision::vg(&j.pool, m),
                     ],
                 )?;
             }
             require(
-                command("blockdev", &["--getsize64", &lv])?.trim() == src.bytes.to_string()
+                command("blockdev", &["--getsize64", &lv])?.trim() == bytes.to_string()
                     && present(&lv, id, src.devid)?.is_none(),
                 "ambiguous replacement target",
             )?;
@@ -1556,8 +1567,30 @@ impl Store {
                     .iter_mut()
                     .find(|a| a.fs_uuid == *id)
                     .ok_or_else(|| invalid("unknown area"))?;
+                let extended = target.as_ref().filter(|_| {
+                    a.preset == SmartPreset::Safe
+                        && a.legs.len() == 2
+                        && a.devices
+                            .values()
+                            .any(|d| d.bytes > a.devices[source].bytes)
+                });
                 *a = outcome(j, a, source, target.as_deref())?
                     .ok_or_else(|| invalid("relocation not verified"))?;
+                if let Some(t) = extended {
+                    let d = &a.devices[t];
+                    let root = area_path(j, id)?;
+                    let sizes = || super::growth::sizes(&j.pool, member(j, t)?, id, d.devid);
+                    let (lv, fs) = sizes()?;
+                    require(lv == d.bytes && fs <= lv, "unexpected size of replacement")?;
+                    if fs < lv {
+                        command(
+                            "btrfs",
+                            &["filesystem", "resize", &format!("{}:{lv}", d.devid), &root],
+                        )?;
+                        command("btrfs", &["filesystem", "sync", &root])?;
+                        require(sizes()? == (lv, lv), "replacement did not grow")?;
+                    }
+                }
                 if live(j) {
                     let root = area_path(j, id)?;
                     command("btrfs", &["filesystem", "sync", &root])?;

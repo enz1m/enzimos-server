@@ -3197,7 +3197,13 @@ impl Operation {
                 s.check_pool_admitted(id)?;
                 let job = s.pending_job(id)?;
                 let before = s.verified_layout(id).ok();
-                s.resume_linux(id)?;
+                if job.as_ref().is_some_and(|j| {
+                    j.interrupted_area().is_some() && super::growth::mirror(j).is_some()
+                }) {
+                    s.activate_at_start(id)?;
+                } else {
+                    s.resume_linux(id)?;
+                }
                 if let Some(job) = job
                     && job.operation == enzimos_server_protocol::SmartOperation::SmartPoolDestroy
                 {
@@ -3272,9 +3278,25 @@ impl Operation {
                     job.adjudicate(&s, &base, &layout)?;
                 }
                 let epoch = plan["lossEpoch"].as_str();
-                return Ok(json!(
-                    s.decide_without(id, &base, &layout, &digest, epoch, true)?
-                ));
+                let growth = s.growth_loss(id)?;
+                if let Some(loss) = &growth
+                    && let Some(head) = &h.head
+                    && layout.members != head.required
+                {
+                    s.verify_survivor(id, loss)?;
+                    require(
+                        head.required
+                            .iter()
+                            .filter(|m| m.records_guid != loss.disk)
+                            .eq(&layout.members),
+                        "review the disks again",
+                    )?;
+                }
+                let decided = s.decide_without(id, &base, &layout, &digest, epoch, true)?;
+                if growth.is_some() {
+                    s.activate_at_start(id)?;
+                }
+                return Ok(json!(decided));
             }
             "smart-pool-area-create" | "smart-pool-disk-add" => {
                 let _lease = (self.kind == "smart-pool-disk-add")
@@ -7262,10 +7284,13 @@ pub(super) fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     // All disks stay in while the newest files are copied between them.
     let copy = if live { s.newest_copy(id)? } else { None };
     let only_copy = if live { s.only_copy_behind(id)? } else { None };
+    let growth = if live { None } else { s.growth_loss(id)? };
     let set_aside = if let Some((disks, _)) = &only_copy {
         disks.clone()
     } else if live && copy.is_none() && head.required.iter().any(super::absence::attached) {
         s.set_aside(id)?
+    } else if let Some(loss) = growth.as_ref().filter(|l| l.reviewed(id) == Some(true)) {
+        BTreeSet::from([loss.disk.clone()])
     } else {
         BTreeSet::new()
     };
@@ -7412,6 +7437,11 @@ pub(super) fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     // The folder would stay closed, and the missing SSD would be of no use later.
     let choice = resolved
         .as_ref()
+        .filter(|_| growth.as_ref().is_none_or(|loss| match loss.reviewed(id) {
+            Some(true) => head.required.iter().filter(|m| m.records_guid != loss.disk).eq(&kept),
+            Some(false) => kept == head.required,
+            None => false,
+        }))
         .filter(|_| {
             let blocked = |w: &Value| {
                 w["for"] == "oneSsd"

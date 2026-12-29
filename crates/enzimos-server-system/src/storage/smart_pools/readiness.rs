@@ -2316,6 +2316,12 @@ impl Store {
             self.activate_at_start(pool)?;
         }
         if !super::pool_busy(pool)
+            && let Ok(Some(loss)) = self.growth_loss(pool)
+            && loss.due(pool)
+        {
+            self.review_growth(pool, loss);
+        }
+        if !super::pool_busy(pool)
             && let Some(e) = super::news(pool, "return", &self.take_back(pool))
         {
             tracing::warn!(%pool, %e, "returned disk not checked");

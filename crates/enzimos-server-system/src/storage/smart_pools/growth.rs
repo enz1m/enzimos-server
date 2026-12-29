@@ -5,6 +5,7 @@ use super::linux::{command, mounted};
 use super::placement::{self, EXTENT, Space};
 use super::{Area, Layout, Member, Result, activation, health, invalid, require, unavailable};
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 pub(super) const QUANTUM: u64 = if super::placement::STEP * EXTENT == 1 << 30 {
     512 << 20
@@ -30,7 +31,7 @@ pub(super) fn field(out: &str, key: &str) -> Result<u64> {
     require(rows.next().is_none(), "ambiguous device field")?;
     n.parse().map_err(invalid)
 }
-fn sizes(pool: &str, m: &Member, area: &str, devid: u64) -> Result<(u64, u64)> {
+pub(super) fn sizes(pool: &str, m: &Member, area: &str, devid: u64) -> Result<(u64, u64)> {
     let lv = activation::lv_path(pool, m, area);
     let fs = command("btrfs", &["inspect-internal", "dump-super", &lv])?;
     require(
@@ -438,4 +439,231 @@ fn targets_are_absolute_and_replay_distinguishes_both_layers() {
     assert_eq!(classify(2, 2, 1, 2, true), After);
     assert_eq!(classify(3, 2, 1, 2, true), Ambiguous);
     assert_eq!(classify(1, 2, 1, 2, true), Ambiguous);
+}
+
+pub(super) fn mirror(job: &Job) -> Option<&Area> {
+    let id = super::writers::growth_target_area(job)?;
+    let l = &job.layout;
+    l.areas.iter().find(|a| {
+        job.operation == enzimos_server_protocol::SmartOperation::SmartPoolGrow
+            && a.fs_uuid == id
+            && a.preset == enzimos_server_protocol::SmartPreset::Safe
+            && a.legs.len() == 2
+            && !a.striped()
+            && super::writers::eligible(l, a)
+            && super::writers::cache_attachment_for_home(l, &id).is_none()
+            && l.recorded_epoch(&id).is_some()
+    })
+}
+
+#[derive(PartialEq)]
+pub(super) struct Loss {
+    epoch: String,
+    pub(super) disk: String,
+    back: bool,
+}
+
+// Inventory cannot activate volumes. Remember only what to offer, and
+// require a fresh comparison before committing a smaller membership.
+static REVIEW: std::sync::Mutex<BTreeMap<String, (Loss, Option<Instant>)>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+impl Loss {
+    pub(super) fn reviewed(&self, pool: &str) -> Option<bool> {
+        self.retry_at(pool).map(|retry| retry.is_none())
+    }
+
+    pub(super) fn due(&self, pool: &str) -> bool {
+        self.retry_at(pool)
+            .is_none_or(|retry| retry.is_some_and(|at| Instant::now() >= at))
+    }
+
+    fn retry_at(&self, pool: &str) -> Option<Option<Instant>> {
+        REVIEW
+            .lock()
+            .ok()?
+            .get(pool)
+            .filter(|(loss, _)| loss == self)
+            .map(|(_, retry)| *retry)
+    }
+}
+
+impl super::Store {
+    pub(super) fn growth_loss(&self, pool: &str) -> Result<Option<Loss>> {
+        let Some(epoch) = self.loss_epoch(pool)? else {
+            return Ok(None);
+        };
+        let Some(job) = self.pending_job(pool)? else {
+            return Ok(None);
+        };
+        let Some(a) = mirror(&job) else {
+            return Ok(None);
+        };
+        let l = &job.layout;
+        if self.history(pool)?.decided_job(&job) {
+            return Ok(None);
+        }
+        let lost = super::absence::incident(&self.journal, pool)?;
+        let Some(m) = l
+            .members
+            .iter()
+            .find(|m| lost.contains(&m.records_guid) && a.legs.contains(&m.records_guid))
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Loss {
+            epoch,
+            disk: m.records_guid.clone(),
+            back: super::absence::attached(m),
+        }))
+    }
+
+    pub(super) fn review_growth(&self, pool: &str, loss: Loss) {
+        let retry = self
+            .verify_survivor(pool, &loss)
+            .err()
+            .map(|_| Instant::now() + Duration::from_secs(30));
+        if let Ok(mut reviews) = REVIEW.lock() {
+            reviews.insert(pool.to_owned(), (loss, retry));
+        }
+    }
+
+    pub(super) fn verify_survivor(&self, pool: &str, loss: &Loss) -> Result<()> {
+        use super::{MemberState, RecordDisk, absence, assembly};
+        let job = self
+            .pending_job(pool)?
+            .ok_or_else(|| invalid("missing growth"))?;
+        let a = mirror(&job).ok_or_else(|| invalid("not mirror growth"))?;
+        let disk = &loss.disk;
+        let l = &job.layout;
+        let h = self.history(pool)?;
+        let base = job
+            .base
+            .as_ref()
+            .ok_or_else(|| invalid("missing growth base"))?;
+        let missing = leg(l, disk)?;
+        let affected = l
+            .homes()
+            .filter(|home| l.home_uses(home, |m| m == disk))
+            .collect::<Vec<_>>();
+        let damaged = super::damage::recorded(&self.journal, pool)?;
+        require(
+            absence::incident(&self.journal, pool)?.len() == 1
+                && job.steps.len() == 4
+                && !a.legs.iter().any(|id| l.lost(id))
+                && !self.has_auxiliary_job(pool)?
+                && self.cache_detach_job(pool)?.is_none()
+                && !h.preparing()
+                && !h.destroyed
+                && h.settled()
+                && h.tip() == Some(base)
+                && !self.journal.rescue
+                && super::writers::cohort::Cohort::lookup_all(pool).is_empty()
+                && absence::stopped(&self.journal, pool)?.is_empty()
+                && super::failing::left(&self.journal, pool)?.is_empty()
+                && !self
+                    .journal
+                    .exists(&format!("pools/{pool}/loss-{}", base.txid))?,
+            "unsettled mirror growth",
+        )?;
+        self.check_pool_admitted(pool)?;
+        super::jobs::verify_layout(base, l)?;
+        activation::check_inventory(&l.members)?;
+        activation::check_inventory(&l.retired)?;
+        let back = loss.back;
+        let mut offline = l.clone();
+        if !back {
+            require(
+                crate::storage::silent::gone(&missing.disk.by_id),
+                "disk still present",
+            )?;
+            offline.local.missing.insert(disk.clone());
+        }
+        for home in &affected {
+            require(
+                l.areas.iter().any(|area| {
+                    area.fs_uuid == *home
+                        && area.preset == enzimos_server_protocol::SmartPreset::Safe
+                        && area.legs.len() == 2
+                        && area.legs.contains(disk)
+                        && !area.striped()
+                }) && l.caches(home).next().is_none()
+                    && !damaged.contains(*home),
+                "unverified mirror",
+            )?;
+        }
+        for home in &affected {
+            absence::release(pool, &offline, home)?;
+            require(!super::linux::in_use(home)?, "mirror still mounted")?;
+        }
+        let mut disks = Vec::new();
+        for m in &l.members {
+            if &m.records_guid == disk && !back {
+                continue;
+            }
+            let d = RecordDisk::preview(m.clone())?;
+            let state = assembly::inspect(&h, &d)?.state;
+            require(state == MemberState::Current, "member no longer current")?;
+            disks.push(d);
+        }
+        let (_, head) = self.resolution(pool, &disks)?;
+        drop(disks);
+        for m in &head.members {
+            if affected
+                .iter()
+                .any(|home| l.home_uses(home, |id| id == m.records_guid))
+            {
+                absence::open_volumes(&self.journal, pool, m, Some((l, &affected)))?;
+            }
+        }
+
+        for home in &affected {
+            let area = head
+                .areas
+                .iter()
+                .find(|x| x.fs_uuid == *home)
+                .ok_or_else(|| invalid("not a mirror"))?;
+            let generation = |id: &str| -> Result<u64> {
+                let m = leg(&head, id)?;
+                let lv = activation::lv_path(pool, m, home);
+                activation::verify_lv(m, &lv)?;
+                let commit = absence::commit_of(&lv, area, id)?;
+                require(commit[3] == 0, "pending file system log")?;
+                let d = &area.devices[id];
+                let (bytes, fs) = sizes(pool, m, home, d.devid)?;
+                if *home == a.fs_uuid {
+                    verify_interrupted_size(&job, pool, a, id, d.devid, bytes, fs)?;
+                } else {
+                    require(bytes == d.bytes && fs == bytes, "unexpected mirror size")?;
+                }
+                Ok(commit[0])
+            };
+            let other = area
+                .legs
+                .iter()
+                .find(|id| *id != disk)
+                .ok_or_else(|| invalid("missing survivor"))?;
+            let newest = generation(other)?;
+            require(!back || generation(disk)? < newest, "no unique newest copy")?;
+        }
+        if back {
+            absence::close_volumes(pool, missing)?;
+        }
+        let mut view = head;
+        view.local.missing.insert(disk.clone());
+        for area in view
+            .areas
+            .iter()
+            .filter(|x| affected.contains(&x.fs_uuid.as_str()))
+        {
+            require(
+                activation::probe(pool, &view, area)?.status.writable,
+                "unverified survivor",
+            )?;
+        }
+        require(
+            self.growth_loss(pool)?.as_ref() == Some(loss),
+            "mirror copies changed",
+        )
+    }
 }
