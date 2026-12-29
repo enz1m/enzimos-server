@@ -2,7 +2,7 @@
 //! The original becomes a separate grant-free retained folder.
 use super::jobs::{Job, Observation, Step};
 use super::linux::{command, mounted};
-use super::manifest::manifest;
+use super::manifest::{CopyKind, copy_matches, manifest};
 use super::{Folder, Layout, Result, activation, folders, invalid, nonce, require, unavailable};
 use serde_json::{Value, json};
 use std::process::{Command, Stdio};
@@ -186,7 +186,8 @@ pub(super) fn apply(j: &Job, s: &Step) -> Result<()> {
             command("btrfs", &["filesystem", "sync", &p.root])?;
         }
         require(
-            field(&p.recv, "Received UUID")? == uuid && manifest(&p.recv)?.0 == p.hash,
+            field(&p.recv, "Received UUID")? == uuid
+                && copy_matches(&p.snap, &p.recv, p.hash, CopyKind::Received)?,
             "received copy differs",
         )?;
         if folders::identity(&p.dst)?.is_none() {
@@ -195,9 +196,10 @@ pub(super) fn apply(j: &Job, s: &Step) -> Result<()> {
         command("btrfs", &["filesystem", "sync", &p.root])?;
         require(
             field(&p.dst, "Parent UUID")? == field(&p.recv, "UUID")?
-                && manifest(&p.dst)?.0 == p.hash,
+                && copy_matches(&p.snap, &p.dst, p.hash, CopyKind::Writable)?,
             "live target differs",
         )?;
+        command("btrfs", &["filesystem", "sync", &p.root])?;
         rename(&p.src, &p.old)?;
         command("btrfs", &["filesystem", "sync", &p.old])?;
     }

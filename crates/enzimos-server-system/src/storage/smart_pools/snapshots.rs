@@ -3,7 +3,7 @@
 use super::conversion::{field, remove, transfer};
 use super::jobs::{Job, Observation, Step};
 use super::linux::{command, mounted};
-use super::manifest::manifest;
+use super::manifest::{CopyKind, copy_matches, manifest};
 use super::records::{Snapshot, digest};
 use super::{Folder, Layout, Result, activation, folders, invalid, require};
 
@@ -222,6 +222,7 @@ pub(super) fn history(j: &Job, f: &Folder, target: &str, mode: Mode) -> Result<V
             _ => None,
         };
         let same = |path: &str| match &content {
+            Some(content) if path == dest => copy_matches(&src, path, content, CopyKind::Received),
             Some(content) => manifest(path).map(|(found, _)| found == *content),
             None => Ok(true),
         };

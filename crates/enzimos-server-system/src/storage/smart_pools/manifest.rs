@@ -3,16 +3,70 @@
 //! links or cross a nested subvolume while examining an untrusted tree.
 use super::writers::{recent::disks_of, stripes::Stripes};
 use super::{Result, invalid, require, unavailable};
-use rustix::fs::{SeekFrom, seek};
+use rustix::fs::{Mode, OFlags, ResolveFlags, SeekFrom, openat2, seek};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
+// A send stream can set a directory's time before its last child is
+// renamed into place. Received subvolumes are immutable. Only the private
+// writable clone may have its directory times repaired.
+pub(super) enum CopyKind {
+    Received,
+    Writable,
+}
+
+struct DirectoryTimes {
+    source: File,
+    copy: File,
+    kind: CopyKind,
+}
+
+fn directory(root: &File, rel: &Path) -> Result<File> {
+    let name = if rel.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        rel
+    };
+    openat2(
+        root,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
+    )
+    .map(File::from)
+    .map_err(unavailable)
+}
+
+impl DirectoryTimes {
+    fn compared(&self, rel: &Path, m: &fs::Metadata) -> Result<fs::Metadata> {
+        let original = directory(&self.source, rel)?
+            .metadata()
+            .map_err(unavailable)?;
+        if matches!(self.kind, CopyKind::Received) {
+            return Ok(original);
+        }
+        let dir = directory(&self.copy, rel)?;
+        let current = dir.metadata().map_err(unavailable)?;
+        require(
+            current.dev() == m.dev() && current.ino() == m.ino(),
+            "directory changed",
+        )?;
+        let modified = original.modified().map_err(unavailable)?;
+        if current.modified().map_err(unavailable)? != modified {
+            dir.set_modified(modified).map_err(unavailable)?;
+        }
+        dir.metadata().map_err(unavailable)
+    }
+}
+
 #[derive(Default)]
 struct Walk {
     hash: Sha256,
+    directories: Option<DirectoryTimes>,
     links: BTreeMap<u64, Vec<u8>>,
     charge: u64,
     count: u64,
@@ -34,12 +88,21 @@ impl Walk {
         self.count += 1;
         let key = rel.as_os_str().as_encoded_bytes();
         self.record(key);
+        let compared;
+        let time = if m.is_dir()
+            && let Some(dirs) = &self.directories
+        {
+            compared = dirs.compared(rel, &m)?;
+            &compared
+        } else {
+            &m
+        };
         for n in [
             m.mode() as u64,
             m.uid() as u64,
             m.gid() as u64,
-            m.mtime() as u64,
-            m.mtime_nsec() as u64,
+            time.mtime() as u64,
+            time.mtime_nsec() as u64,
         ] {
             self.record(&n.to_le_bytes());
         }
@@ -151,7 +214,35 @@ fn damaged(file: &Path) -> super::Refusal {
     ))
 }
 pub(super) fn manifest(path: &str) -> Result<(String, u64)> {
+    measure(path, None)
+}
+
+/// Compare with the original manifest format, including its directory
+/// timestamps. File and symlink dates always come from the copy itself.
+pub(super) fn copy_matches(
+    source: &str,
+    path: &str,
+    expected: &str,
+    kind: CopyKind,
+) -> Result<bool> {
+    let open = |p: &str| {
+        File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(p)
+            .map_err(unavailable)
+    };
+    let dirs = DirectoryTimes {
+        source: open(source)?,
+        copy: open(path)?,
+        kind,
+    };
+    Ok(measure(path, Some(dirs))?.0 == expected)
+}
+
+fn measure(path: &str, directories: Option<DirectoryTimes>) -> Result<(String, u64)> {
     let mut walk = Walk {
+        directories,
         striped: disks_of(path).map_or(true, |disks| disks > 1),
         ..Walk::default()
     };
@@ -174,4 +265,52 @@ fn manifest_is_stable_and_does_not_follow_links() {
     assert_eq!(manifest(p).unwrap(), m);
     fs::write(dir.join("b"), b"after!").unwrap();
     assert_ne!(manifest(p).unwrap().0, m.0);
+}
+
+#[test]
+fn only_directory_times_may_differ_on_a_received_tree() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let source = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let old = UNIX_EPOCH + Duration::new(1_600_000_000, 123_456_789);
+    let new = old + Duration::from_secs(60);
+    for root in [source.path(), dest.path()] {
+        fs::create_dir(root.join("nested")).unwrap();
+        let file = root.join("nested/file");
+        fs::write(&file, b"before").unwrap();
+        fs::hard_link(&file, root.join("link")).unwrap();
+        File::open(file).unwrap().set_modified(old).unwrap();
+        let time = if root == source.path() { old } else { new };
+        for dir in [root.to_owned(), root.join("nested")] {
+            File::open(dir).unwrap().set_modified(time).unwrap();
+        }
+    }
+    let from = source.path().to_str().unwrap();
+    let to = dest.path().to_str().unwrap();
+    let expected = manifest(from).unwrap();
+    let received = manifest(to).unwrap();
+    let matches = |kind| copy_matches(from, to, &expected.0, kind).unwrap();
+    assert_ne!(expected, received);
+    assert!(matches(CopyKind::Received));
+    assert_eq!(manifest(to).unwrap(), received);
+    assert!(matches(CopyKind::Writable));
+    assert_eq!(manifest(to).unwrap(), expected);
+
+    let dir = dest.path().join("nested");
+    let file = dir.join("file");
+    let original = fs::metadata(&dir).unwrap().permissions();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(original.mode() ^ 0o010)).unwrap();
+    File::open(&dir).unwrap().set_modified(new).unwrap();
+    assert!(!matches(CopyKind::Received));
+    assert!(!matches(CopyKind::Writable));
+    fs::set_permissions(&dir, original).unwrap();
+    File::open(&file).unwrap().set_modified(new).unwrap();
+    assert!(!matches(CopyKind::Received));
+    assert!(!matches(CopyKind::Writable));
+    fs::write(&file, b"after!").unwrap();
+    File::open(&file).unwrap().set_modified(old).unwrap();
+    assert!(!matches(CopyKind::Received));
+    assert!(!matches(CopyKind::Writable));
 }
