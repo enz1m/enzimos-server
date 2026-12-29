@@ -14,6 +14,7 @@ enum Entry {
 pub(super) struct Inventory {
     tables: [HashMap<[u8; 16], Entry>; 32],
     count: usize,
+    pub(super) excluded: Vec<std::path::PathBuf>,
 }
 
 fn key(path: &Path) -> [u8; 16] {
@@ -28,6 +29,10 @@ fn parent(path: &Path) -> Option<&Path> {
 }
 
 impl Inventory {
+    pub(super) fn skips(&self, path: &Path) -> bool {
+        self.excluded.iter().any(|bin| path.starts_with(bin))
+    }
+
     fn table(&mut self, k: [u8; 16]) -> &mut HashMap<[u8; 16], Entry> {
         &mut self.tables[usize::from(k[0]) % 32]
     }

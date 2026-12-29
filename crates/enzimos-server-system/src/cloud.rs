@@ -1206,7 +1206,64 @@ fn directory(path: &str) -> bool {
                 .split('/')
                 .all(|c| !matches!(c, "" | "." | "..") && !c.contains('\0')))
 }
-fn listing(job: &Job, p: &Plan, dir: &Path, snapshot: &str, path: &str) -> Result<Vec<Value>> {
+fn file_source(id: &str) -> bool {
+    id.starts_with("share:") || id.starts_with("folder:") || id.starts_with("smart:")
+}
+
+// Snapshot paths identify the source roots even when the share no longer exists.
+fn recorded_bins(
+    job: &Job,
+    p: &Plan,
+    dir: &Path,
+    snapshot: &str,
+    roots: &[PathBuf],
+) -> Result<Vec<PathBuf>> {
+    use crate::files::deleted::{BIN, MARK, managed};
+    let mut candidates = std::collections::BTreeMap::new();
+    for root in roots {
+        candidates.insert(root.join(BIN), (None, None));
+    }
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut cmd = repository(p, dir)?;
+    cmd.args(["--json", "ls", snapshot]).args(candidates.keys());
+    let mut visit = |node: &Value| {
+        let Some(path) = node["path"].as_str().map(Path::new) else {
+            return;
+        };
+        let rights = node["uid"].as_u64().zip(node["mode"].as_u64());
+        if node["type"] == "dir"
+            && let Some(entry) = candidates.get_mut(path)
+        {
+            entry.0 = rights;
+        } else if node["type"] == "file"
+            && path.file_name().is_some_and(|n| n == MARK)
+            && let Some(entry) = path.parent().and_then(|parent| candidates.get_mut(parent))
+        {
+            entry.1 = rights;
+        }
+    };
+    execute(job, cmd, "browse", Some(Output::Nodes(&mut visit)))?;
+    Ok(candidates
+        .into_iter()
+        .filter_map(|(path, (folder, marker))| managed(folder?, marker?).then_some(path))
+        .collect())
+}
+
+struct Listing {
+    rows: Vec<Value>,
+    bins: Vec<PathBuf>,
+}
+
+fn listing(
+    job: &Job,
+    p: &Plan,
+    dir: &Path,
+    snapshot: &str,
+    path: &str,
+    selection: Option<&Path>,
+) -> Result<Listing> {
     if snapshot.len() != 64 || !snapshot.bytes().all(|b| b.is_ascii_hexdigit()) || !directory(path)
     {
         return Err(INVALID);
@@ -1215,8 +1272,24 @@ fn listing(job: &Job, p: &Plan, dir: &Path, snapshot: &str, path: &str) -> Resul
     cmd.args(["--json", "ls", snapshot, path]);
     let bytes = execute(job, cmd, "browse", None)?;
     let mut rows = Vec::new();
+    let mut roots = Vec::new();
     for line in bytes.lines() {
         let v: Value = serde_json::from_str(&line.map_err(|_| FAILED)?).map_err(|_| FAILED)?;
+        if let Some(paths) = v["paths"].as_array() {
+            for source in paths
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|s| directory(s))
+            {
+                let root = Path::new(source);
+                if root == Path::new(path)
+                    || Path::new(path).starts_with(root.join(crate::files::DELETED_BIN))
+                    || selection.is_some_and(|sel| root.starts_with(sel))
+                {
+                    roots.push(root.to_owned());
+                }
+            }
+        }
         if let Some(child) = v["path"].as_str()
             && Path::new(child).parent() == Some(Path::new(path))
             && directory(child)
@@ -1225,7 +1298,13 @@ fn listing(job: &Job, p: &Plan, dir: &Path, snapshot: &str, path: &str) -> Resul
             rows.push(json!({"path":child,"type":v["type"],"size":v["size"],"mtime":v["mtime"]}));
         }
     }
-    Ok(rows)
+    let bins = recorded_bins(job, p, dir, snapshot, &roots)?;
+    rows.retain(|row| {
+        !bins
+            .iter()
+            .any(|bin| Path::new(row["path"].as_str().unwrap()).starts_with(bin))
+    });
+    Ok(Listing { rows, bins })
 }
 
 const FOLDER_DEST: &str = "Choose a new folder name in a writable share.";
@@ -1263,6 +1342,9 @@ fn read_inventory(
             continue;
         }
         let relative = path.strip_prefix(root).map_err(|_| INCOMPLETE)?;
+        if expected.skips(relative) {
+            continue;
+        }
         let item = match node["type"].as_str() {
             Some("dir") => Item::Directory,
             Some("file") => {
@@ -1352,6 +1434,17 @@ fn visit_folder(
             }
             let path = extended(&records, "path").map_or(path, <[u8]>::to_vec);
             let path = PathBuf::from(std::ffi::OsString::from_vec(path));
+            if expected.skips(&path) {
+                std::io::copy(&mut entry, &mut std::io::sink()).map_err(|_| FAILED)?;
+                if entry.limit() != 0 {
+                    return Err(INCOMPLETE);
+                }
+                input
+                    .read_exact(&mut header[..padding as usize])
+                    .map_err(|_| FAILED)?;
+                records.clear();
+                continue;
+            }
             let item = match header[156] {
                 b'5' => Item::Directory,
                 b'0' | 0 => Item::File(size),
@@ -1657,7 +1750,9 @@ fn finish_smart_restore(
 fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Value> {
     let path = Path::new(&r.path);
     let parent = path.parent().and_then(Path::to_str).ok_or(INVALID)?;
-    let item = listing(job, &r.plan, dir, &r.snapshot, parent)?
+    let listing = listing(job, &r.plan, dir, &r.snapshot, parent, Some(path))?;
+    let item = listing
+        .rows
         .into_iter()
         .find(|row| row["path"] == r.path && row["type"] == if r.folder { "dir" } else { "file" })
         .ok_or(INVALID)?;
@@ -1674,6 +1769,11 @@ fn restore(job: &Job, r: &Request, dir: &Path, sources: &[Source]) -> Result<Val
             return Err(FOLDER_DEST);
         }
         let mut inventory = Inventory::default();
+        inventory.excluded = listing
+            .bins
+            .iter()
+            .filter_map(|bin| bin.strip_prefix(path).ok().map(Path::to_owned))
+            .collect();
         let mut list = repository(&r.plan, dir)?;
         list.args(["--json", "ls", "--recursive", &r.snapshot, &r.path]);
         execute(
@@ -2168,8 +2268,32 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                     &tags,
                     "--host",
                     &p.series,
-                    "--",
                 ]);
+                // Match only the bin at a source root, not similarly named user folders.
+                for (id, root) in &paths {
+                    if !file_source(id)
+                        || !crate::files::deleted::has_bin(
+                            &safe_fs::open_dir(root).map_err(|_| FAILED)?,
+                        )
+                        .map_err(|_| FAILED)?
+                    {
+                        continue;
+                    }
+                    let mut pattern = String::new();
+                    for c in root
+                        .join(crate::files::DELETED_BIN)
+                        .to_str()
+                        .ok_or(INVALID)?
+                        .chars()
+                    {
+                        if matches!(c, '*' | '?' | '[' | '\\') {
+                            pattern.push('\\');
+                        }
+                        pattern.push(c);
+                    }
+                    cmd.arg("--exclude").arg(pattern);
+                }
+                cmd.arg("--");
                 cmd.args(paths.into_iter().map(|(_, path)| path));
                 Ok(cmd)
             })?;
@@ -2303,7 +2427,11 @@ fn run_in_dir(job: &Job, r: &Request, sources: &[Source], vms: &Vms, dir: &Path)
                     .collect(),
             ));
         }
-        "browse" => return Ok(Value::Array(listing(job, p, dir, &r.snapshot, &r.path)?)),
+        "browse" => {
+            return Ok(Value::Array(
+                listing(job, p, dir, &r.snapshot, &r.path, None)?.rows,
+            ));
+        }
         "restore" => return restore(job, r, dir, sources),
         "try" => return tryout::run(job, r, dir, sources),
         "contents" => return bring::contents(job, r, dir),

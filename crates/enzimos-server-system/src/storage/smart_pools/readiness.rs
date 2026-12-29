@@ -365,6 +365,27 @@ pub(super) fn release_snapshot(id: &str) -> Result<bool> {
     Ok(true)
 }
 
+pub(crate) fn writable_folders() -> Result<Vec<(String, String)>> {
+    if !Path::new(ROOT).is_dir() {
+        return Ok(Vec::new());
+    }
+    let _lock = runtime()?;
+    let mut folders = Vec::new();
+    for id in active()? {
+        let binding = read(&id)?;
+        if !binding.editors.is_empty()
+            && binding.history_home.is_some()
+            && binding.verify(&id).is_ok()
+        {
+            folders.push((
+                target(&binding.pool, &binding.folder.name),
+                format!("smart:{id}"),
+            ));
+        }
+    }
+    Ok(folders)
+}
+
 pub(crate) fn browser_shares(uid: &str, account: &str) -> Result<Vec<crate::files::Visible>> {
     if !valid_id(uid) || !Path::new(ROOT).is_dir() {
         return Ok(Vec::new());

@@ -1093,6 +1093,9 @@ pub(super) fn fill_sized(
             bad.insert(rel.to_owned(), true);
         }
     })?;
+    if file_source(&r.item) {
+        crate::files::deleted::remove_restored_bin(&folder).map_err(|_| FAILED)?;
+    }
     if App::of(&r.item).is_some() {
         bad.retain(|_, damaged| *damaged);
     }

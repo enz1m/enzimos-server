@@ -39,7 +39,9 @@ pub fn routes() -> Router<AppState> {
             post(upload).layer(DefaultBodyLimit::disable()),
         )
         .route("/files/{share}/{action}", post(change));
-    for action in ["move", "copy", "delete", "restore"] {
+    for action in [
+        "move", "copy", "delete", "trash", "erase", "purge", "undelete", "restore",
+    ] {
         routes = routes.route(
             &format!("/files/{{share}}/{action}"),
             post(move |state, me, Path(share): Path<String>, body| {
@@ -122,6 +124,11 @@ async fn change(
         "move",
         "copy",
         "delete",
+        "trash",
+        "deleted",
+        "undelete",
+        "purge",
+        "erase",
         "restore",
         "restore-status",
         "restore-cancel",

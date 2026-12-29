@@ -4,7 +4,7 @@
   // files, uploads, and getting files back from snapshots. The server checks
   // every step against the person's access to the share.
   import { onDestroy, onMount, untrack } from "svelte";
-  import { ApiFailure, api as serverApi, files as liveFiles, keepAsking, type FileEntry, type FileListing, type FileShare, type FileSnapshot } from "../lib/api/client";
+  import { ApiFailure, api as serverApi, files as liveFiles, keepAsking, type DeletedFile, type FileEntry, type FileListing, type FileShare, type FileSnapshot } from "../lib/api/client";
   import RestoreFolder from "../lib/files/RestoreFolder.svelte";
   import { matchingEntries, selection, tooLarge } from "../lib/files/filter";
   import { shareTitle } from "../lib/files/names";
@@ -59,9 +59,80 @@
   const shareLabel = (s: FileShare | undefined, fallback = "") => (s && shareTitle(s, shares ?? [])) || fallback;
   const writable = $derived(!!listing?.writable && !snapshot);
   const crumbs = $derived(path ? path.split("/") : []);
-  const isRecycleRoot = (entry: FileEntry) => path === "" && entry.kind === "folder" && entry.name === ".recycle";
+  let binOpen = $state(false);
+  let removed = $state<DeletedFile[]>();
+  let binError = $state("");
+  let undo = $state<{ share: string; ids: string[] }>();
+  let purge = $state<DeletedFile>();
+  let purgeOpen = $state(false);
+  let versions = $state<string[]>();
+  let unavailable = $state(false);
+  async function showDeleted() {
+    clearSelection();
+    const target = share;
+    binOpen = true;
+    removed = undefined;
+    binError = "";
+    try {
+      const result = await api.deleted(target);
+      if (target === share) removed = result.sort((a,b) => b.deletedAt - a.deletedAt);
+    } catch (e) {
+      if (target === share) binError = describe(e);
+    }
+  }
+
+  async function recover(ids: string[], erase = false) {
+    if (busy) return;
+    busy = true;
+    const target = share;
+    try {
+      if (erase) await api.purge(target, ids);
+      else await api.undelete(target, ids);
+      if (target !== share) return;
+      if (undo?.ids.some(id => ids.includes(id))) undo = undefined;
+      purgeOpen = false;
+      removed = removed?.filter(item => !ids.includes(item.id));
+      if (!binOpen) await load();
+    } catch (e) {
+      purgeOpen = false;
+      showToast("error", t("files-recent"), describe(e));
+      if (binOpen && target === share) await showDeleted();
+    } finally { busy = false; }
+  }
+
+  async function discardSelection() {
+    const target = share;
+    const names = [...selected];
+    const paths = names.map(n => join(path, n));
+    if (tooLarge({paths})) {
+      showToast("error", t("files-delete"), t("files-selection-bytes"));
+      return;
+    }
+    busy = true;
+    const request = generation;
+    try {
+      const { ids, remaining, error: refusal } = await api.trash(target, paths);
+      if (target === share && ids.length) undo = { share: target, ids };
+      if (request !== generation) return;
+      await load();
+      if (generation !== request + 1 || !listing || !refusal) return;
+      if (remaining?.length && (refusal === "folder-full" || refusal === "trash-unavailable")) {
+        selected = remaining.map(([item]) => item.slice(item.lastIndexOf("/") + 1));
+        versions = remaining.map(([, version]) => version);
+        unavailable = refusal === "trash-unavailable";
+        change = "delete";
+        changeError = "";
+        changeOpen = true;
+      } else {
+        showToast("error", t("files-delete"), describe(new ApiFailure(409, refusal, "")));
+      }
+    } catch (e) {
+      showToast("error", t("files-delete"), describe(e));
+      if (request === generation) await load();
+    } finally { busy = false; }
+  }
   function onKeyDown(e: KeyboardEvent) {
-    if (!writable || !selected.length || changeOpen || previewOpen || snapshotsOpen) return;
+    if (binOpen || busy || !writable || !selected.length || changeOpen || previewOpen || snapshotsOpen) return;
     if ((e.target as HTMLElement | null)?.closest('input:not([type="checkbox"]), textarea, select')) return;
     if (e.key === "Delete") {
       e.preventDefault();
@@ -155,7 +226,8 @@
   }
 
   function open(nextShare: string, nextPath: string) {
-    if (nextShare !== share) snapshot = null;
+    binOpen = false;
+    if (nextShare !== share) { snapshot = null; undo = undefined; }
     query = "";
     share = nextShare;
     path = nextPath;
@@ -235,19 +307,18 @@
   let change = $state<Change | null>(null);
   const changeIcon: Record<Change, string> = { mkdir: "folder-plus", rename: "pencil", delete: "trash-2", move: "folder-input", copy: "copy", restore: "history" };
   let changeOpen = $state(false);
-  let deleteHasSnapshots = $state(false);
   let newName = $state("");
   let busy = $state(false);
   let progress = $state("");
   let changeError = $state("");
   function start(next: Change) {
     if (selecting || (tooMany && next !== "mkdir")) return;
-    deleteHasSnapshots = false;
-    if (next === "delete" && current?.snapshots) {
-      const targetShare = share;
-      void api.snapshots(targetShare).then((list) => {
-        if (share === targetShare) deleteHasSnapshots = list.length > 0;
-      }).catch(() => {});
+    if (busy) return;
+    versions = undefined;
+    const permanent = !!listing?.networkDeleted && (path === listing.networkDeleted || path.startsWith(listing.networkDeleted + "/"));
+    if (next === "delete" && !permanent) {
+      void discardSelection();
+      return;
     }
     change = next;
     changeError = "";
@@ -287,7 +358,7 @@
       }
       if (c === "mkdir") await api.mkdir(share, path, newName.trim());
       if (c === "rename") await api.rename(share, paths[0], newName.trim());
-      if (c === "delete") await api.remove(share, paths);
+      if (c === "delete") await api.remove(share, paths, versions);
       if (c === "move") await api.move(share, paths, movePath);
       if (c === "copy" || (c === "restore" && snapshot)) {
         const destination = c === "copy" ? moveShare : share;
@@ -313,9 +384,9 @@
       changeOpen = false;
       await load();
     } catch (e) {
-      if (c === "move") {
+      if (c === "move" || c === "delete") {
         changeOpen = false;
-        showToast("error", t("files-move"), describe(e));
+        showToast("error", t(c === "move" ? "files-move" : "files-delete"), describe(e));
         await load();
       } else {
         changeError = describe(e);
@@ -504,7 +575,7 @@
       const first = listing?.entries.find((e) => kindOf(e) === "image");
       if (initialPreview === "preview" && first) show(first);
       if (initialPreview === "snapshots") chooseSnapshot();
-      if (initialPreview === "delete" && listing?.entries[0]) {
+      if (initialPreview === "delete" && listing?.entries[0] && !undo) {
         selected = [listing.entries[0].name];
         start("delete");
       }
@@ -523,7 +594,7 @@
         <Select label={t("files-share")} value={share} options={shares.map((s) => ({ value: s.name, label: shareLabel(s) }))} onchange={(v) => open(v, "")} />
       </div>
     {/if}
-    {#if writable}
+    {#if writable && !binOpen}
       <Button size="lg" icon="folder-plus" disabled={selecting} onclick={() => start("mkdir")}>{t("files-new-folder")}</Button>
       <Button size="lg" icon="upload" disabled={selecting || uploading} onclick={() => folderPicker?.click()}>{t("files-upload-folder")}</Button>
       <input class="hidden" type="file" webkitdirectory multiple bind:this={folderPicker} onchange={(e) => choose(e.currentTarget)} />
@@ -542,6 +613,43 @@
 {:else if shares && shares.length === 0}
   <Section><Row icon="folder-lock" title={t("files-no-shares")} subtitle={t("files-no-shares-hint")} /></Section>
 {:else if shares}
+  {#if binOpen}
+    <div class="bar">
+      <Button variant="ghost" icon="chevron-left" onclick={() => open(share, path)}>{t("change-back")}</Button>
+      <strong>{t("files-recent")}</strong>
+      <span class="muted">{t("files-kept")}</span>
+    </div>
+    <Section title={shareLabel(current, share)}>
+      {#if listing?.networkDeleted}
+        <Row icon="network" title={t("files-recycle-bin-hint")} onclick={() => open(share, listing!.networkDeleted!)} />
+      {/if}
+      {#if binError}
+        <p class="error" role="alert">{binError}</p>
+      {:else if !removed}
+        <p class="muted">{t("loading")}</p>
+      {:else if !removed.length && !listing?.networkDeleted}
+        <Row icon="trash-2" title={t("files-empty")} />
+      {:else}
+        {#each removed as item (item.id)}
+          <Row icon="file" title={item.path} subtitle={when(item.deletedAt)}>
+            {#snippet trailing()}
+              <Button disabled={busy} onclick={() => recover([item.id])}>{t("files-restore")}</Button>
+              <Button disabled={busy} variant="destructive" onclick={() => { purge = item; purgeOpen = true; }}>{t("files-erase")}</Button>
+            {/snippet}
+          </Row>
+        {/each}
+      {/if}
+    </Section>
+  {:else}
+  {#if undo && undo.share === share && !snapshot}
+    {@const last = undo}
+    <div class="undo" role="status">
+      <Icon name="trash-2" size={16} />
+      <span>{t("files-moved-recent")}</span>
+      <Button disabled={busy} onclick={() => recover(last.ids)}>{t("net-undo")}</Button>
+      <Button variant="ghost" onclick={() => undo = undefined}>{t("close")}</Button>
+    </div>
+  {/if}
   <div class="bar">
     <nav class="crumbs" aria-label={t("files-location")}>
       <button type="button" onclick={() => open(share, "")}><Icon name="share-2" size={14} />{shareLabel(current, share)}</button>
@@ -569,17 +677,20 @@
           {#if selected.length === 1}<Button icon="pencil" onclick={() => start("rename")}>{t("files-rename")}</Button>{/if}
           <Button icon="folder-input" disabled={tooMany} onclick={() => start("move")}>{t("files-move")}</Button>
           <Button icon="copy" disabled={tooMany || !destinations.length} onclick={() => start("copy")}>{t("copy")}</Button>
-          <Button variant="destructive" icon="trash-2" disabled={tooMany} onclick={() => start("delete")}>{t("files-delete")}</Button>
+          <Button variant="destructive" icon="trash-2" disabled={tooMany || busy} onclick={() => start("delete")}>{t("files-delete")}</Button>
         {:else if !snapshot}
           {#if destinations.length}<Button icon="copy" disabled={tooMany} onclick={() => start("copy")}>{t("copy")}</Button>{/if}
           <span class="readonly-tag">{t("files-read-only-tag")}</span>
         {/if}
-      {:else if current?.snapshots}
+      {:else if current?.snapshots || writable}
+        {#if writable}<Button variant="ghost" icon="trash-2" disabled={busy} onclick={showDeleted}>{t("files-recent")}</Button>{/if}
+        {#if current?.snapshots}
         {#if snapshot && (current.level === "write" || current.restore)}
           {@const from = snapshot}
           <Button icon="rotate-ccw" onclick={() => restoreFolder(from, path)}>{path ? t("files-restore-folder") : t("files-restore-share")}</Button>
         {/if}
         <Button icon="history" onclick={chooseSnapshot}>{snapshot ? t("files-other-snapshot") : t("files-snapshots")}</Button>
+        {/if}
       {/if}
     </div>
   </div>
@@ -643,12 +754,10 @@
         <div class="entry" class:on={chosen.has(entry.name)} role="row">
           <input type="checkbox" aria-label={t("files-select", { name: entry.name })} disabled={selecting} checked={chosen.has(entry.name)} onchange={() => toggle(entry.name)} />
           <button type="button" class="name" disabled={selecting && entry.kind !== "folder"} ondblclick={() => activate(entry)} onclick={() => (entry.kind === "folder" || kindOf(entry) !== "file" ? activate(entry) : toggle(entry.name))}>
-            <span class="icon {kindOf(entry)}"><Icon name={isRecycleRoot(entry) ? "trash-2" : iconOf[kindOf(entry)]} size={18} /></span>
-            <span class="label">{isRecycleRoot(entry) ? t("files-recycle-bin") : entry.name}
+            <span class="icon {kindOf(entry)}"><Icon name={iconOf[kindOf(entry)]} size={18} /></span>
+            <span class="label">{entry.name}
               {#if snapshot}
                 <small class="muted">{comparison(entry)}</small>
-              {:else if isRecycleRoot(entry)}
-                <small class="muted">{t("files-recycle-bin-hint")}</small>
               {/if}
             </span>
           </button>
@@ -664,9 +773,18 @@
     {/if}
     {#if writable}<p class="drop-hint">{t("files-drop-hint")}</p>{/if}
   </div>
+  {/if}
 {:else}
   <p class="muted">{t("loading")}</p>
 {/if}
+
+<Dialog bind:open={purgeOpen} dismissible={!busy} icon="trash-2" title={t("files-delete-title", { count: 1, name: purge?.path ?? "" })}>
+  <p>{t("files-delete-body")}</p>
+  {#snippet actions()}
+    <Button autofocus disabled={busy} onclick={() => purgeOpen = false}>{t("cancel")}</Button>
+    <Button variant="destructive" disabled={busy} onclick={() => purge && recover([purge.id], true)}>{t("files-erase")}</Button>
+  {/snippet}
+</Dialog>
 
 <Dialog bind:open={previewOpen} title={previewing?.name ?? ""} wide>
   {#if previewing}
@@ -707,7 +825,8 @@
         <TextField autofocus label={t("files-name")} bind:value={newName} autocomplete="off" error={badName ? t("files-name-bad") : undefined} />
       </form>
     {:else if change === "delete"}
-      <p>{deleteHasSnapshots ? t("files-delete-body-snapshots") : t("files-delete-body")}</p>
+      {#if versions}<p>{t(unavailable ? "files-no-bin" : "error-folder-full")}</p>{/if}
+      <p>{t("files-delete-body")}</p>
       {#if selected.length > 1}<ul>{#each selected.slice(0, 8) as n (n)}<li>{n}</li>{/each}{#if selected.length > 8}<li>…</li>{/if}</ul>{/if}
     {:else if change === "restore" && snapshot}
       <p>{t("files-restore-body", { when: when(snapshot.createdAt) })}</p>
@@ -747,7 +866,7 @@
       disabled={busy} invalid={((change === "mkdir" || change === "rename") && !nameOk) || ((change === "move" || change === "copy") && moveBlocked)}
       onclick={confirm}
     >
-      {change ? t(`files-${change}-confirm`, { count: selected.length }) : ""}
+      {change === "delete" ? t("files-erase") : change ? t(`files-${change}-confirm`, { count: selected.length }) : ""}
     </Button>
   {/snippet}
 </Dialog>
@@ -803,6 +922,8 @@
     font-size: var(--enz-text-label);
   }
   .count { color: var(--enz-text-muted); font-size: var(--enz-text-label); margin-inline-end: var(--enz-space-2); }
+  .undo { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 5; width: min(32rem, calc(100vw - 32px)); box-sizing: border-box; box-shadow: 0 4px 20px #0002; display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 16px; border: 1px solid var(--enz-border); border-radius: var(--enz-shape-card); background: var(--enz-surface); }
+  .undo span { flex: 1 1 14rem; }
   .banner { display: flex; align-items: center; gap: var(--enz-space-4); padding: var(--enz-space-3) var(--enz-space-6); border-radius: var(--enz-shape-card); background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
   .banner span { flex: 1; }
   .note { margin: 0; color: var(--enz-text-muted); font-size: var(--enz-text-label); }

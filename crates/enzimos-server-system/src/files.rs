@@ -30,6 +30,8 @@ pub struct Visible {
     pub(crate) history: Option<(String, Folder)>,
 }
 
+pub(crate) mod deleted;
+pub(crate) use deleted::{BIN as DELETED_BIN, sweep as expire_deleted};
 pub mod uploads;
 
 impl Visible {
@@ -478,6 +480,37 @@ pub fn handle(
         "list" => {
             let p = place(state, account, params, false)?;
             let mut answer = as_caller(account, &p, || list(&p, params["cursor"].as_str()))?;
+            if p.live.is_none()
+                && p.share.level == ShareLevel::Write
+                && crate::storage::shares::recycle_root(
+                    &p.root.try_clone().map_err(io)?.into(),
+                    None,
+                )
+                .is_ok()
+            {
+                if p.path.is_empty()
+                    && let Some(entries) = answer["entries"].as_array_mut()
+                {
+                    entries.retain(|e| e["name"] != ".recycle");
+                }
+                let network = format!(".recycle/{account}");
+                if as_caller(account, &p, || {
+                    let dir = restores::open_beneath(
+                        &p.root,
+                        &network,
+                        libc::O_DIRECTORY | libc::O_RDONLY,
+                        0,
+                    )?;
+                    Ok(rustix::fs::Dir::read_from(&dir)
+                        .map_err(|e| io(e.into()))?
+                        .flatten()
+                        .any(|e| !matches!(e.file_name().to_bytes(), b"." | b"..")))
+                })
+                .unwrap_or(false)
+                {
+                    answer["networkDeleted"] = json!(network);
+                }
+            }
             if params["borrow"] == true {
                 answer["mounts"] = json!(p.share.mounts());
             }
@@ -588,12 +621,16 @@ pub fn handle(
             uploads::discard(state, params["cleanup"].clone())?;
             Ok(Value::Null)
         }
-        "mkdir" | "start-folder" | "rename" | "move" | "delete" | "commit" | "discard" => {
+        "trash" => deleted::handle(state, account, "delete", params),
+        "deleted" | "delete" | "undelete" | "purge" => {
+            deleted::handle(state, account, action, params)
+        }
+        "mkdir" | "start-folder" | "rename" | "move" | "erase" | "commit" | "discard" => {
             let _editing = Editing::begin(params)?;
             let p = place(state, account, params, true)?;
             let ended = AtomicBool::new(false);
             let run = || as_caller(account, &p, || mutate(account, &p, action, params, &ended));
-            if !matches!(action, "move" | "delete") {
+            if !matches!(action, "move" | "erase") {
                 return run();
             }
             // Many files can take long. Only this thread may read the grants.
@@ -692,11 +729,24 @@ fn mutate(
             }
             Ok(json!({ "moved": paths.len() }))
         }
-        "delete" => {
+        "erase" => {
+            if params["permanent"] != true {
+                return Err(swapped());
+            }
             let paths = string_list(params, "paths")?;
-            for path in &paths {
+            for (index, path) in paths.iter().enumerate() {
                 let (parent, name) = parent_and_name(path)?;
-                let dir = open_beneath(&p.root, &parent, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
+                let dir = restores::open_beneath(
+                    &p.root,
+                    &parent,
+                    libc::O_DIRECTORY | libc::O_RDONLY,
+                    0,
+                )?;
+                if let Some(versions) = params.get("versions")
+                    && versions[index] != deleted::version(&dir, &name)?
+                {
+                    return Err(swapped());
+                }
                 remove_tree(&dir, &name, None, ended)?;
             }
             Ok(json!({ "deleted": paths.len() }))
@@ -984,7 +1034,7 @@ fn remove_tree(
     unless_ended(ended)?;
     let st = stat_at(dir, name)?;
     if is_dir(&st) {
-        let child = open_beneath(
+        let child = restores::open_beneath(
             dir,
             name,
             libc::O_DIRECTORY | libc::O_RDONLY | libc::O_NOFOLLOW,

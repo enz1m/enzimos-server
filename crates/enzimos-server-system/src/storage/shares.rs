@@ -92,7 +92,7 @@ impl Provider for SmbOptions {
 
 // Do not adopt a pre-existing directory of the same name. The sticky
 // group directory lets Samba create private user repositories under it.
-fn recycle_root(
+pub(crate) fn recycle_root(
     base: &std::fs::File,
     create: Option<u32>,
 ) -> std::io::Result<std::os::fd::OwnedFd> {
@@ -142,6 +142,7 @@ pub fn expire_recycle(state: &StateFiles, now: i64) {
         return;
     }
     LAST.store(now, Ordering::Relaxed);
+    crate::files::expire_deleted(state, now);
     let Ok(shares) = eligible_shares(state) else {
         return;
     };

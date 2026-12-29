@@ -468,7 +468,8 @@ export type RestoreResult =
   | { restored: string[]; merge?: FolderRestore }
   | { job: string; bytes?: number; files?: number; done?: boolean; error?: string; status?: string };
 export type FileEntry = { current?: { kind: string; size: number; modified: number } | null; name: string; kind: "folder" | "file" | "other"; size: number; modified: number };
-export type FileListing = { next?: string | null; share: string; path: string; writable: boolean; entries: FileEntry[] };
+export type DeletedFile = { id: string; path: string; deletedAt: number };
+export type FileListing = { networkDeleted?: string; next?: string | null; share: string; path: string; writable: boolean; entries: FileEntry[] };
 export type FileSnapshot = { name: string; createdAt: number; automatic?: string[] };
 
 const at = (share: string) => `/files/${encodeURIComponent(share)}`;
@@ -485,7 +486,11 @@ export const files = {
   copy: (from: string, paths: string[], destination: string, to: string) =>
     request<RestoreResult>("POST", `${at(destination)}/copy`, { from, paths, to }),
   move: (share: string, paths: string[], to: string) => request<unknown>("POST", `${at(share)}/move`, { paths, to }),
-  remove: (share: string, paths: string[]) => request<unknown>("POST", `${at(share)}/delete`, { paths }),
+  trash: (share: string, paths: string[]) => request<{ ids: string[]; remaining?: [string, string][]; error?: string }>("POST", `${at(share)}/trash`, { paths }),
+  deleted: (share: string) => request<DeletedFile[]>("POST", `${at(share)}/deleted`, {}),
+  undelete: (share: string, ids: string[]) => request<unknown>("POST", `${at(share)}/undelete`, { ids }),
+  purge: (share: string, ids: string[]) => request<unknown>("POST", `${at(share)}/purge`, { ids, permanent: true }),
+  remove: (share: string, paths: string[], versions?: string[]) => request<unknown>("POST", `${at(share)}/erase`, { paths, versions, permanent: true }),
   restore: (share: string, snapshot: string, paths: string[]) => request<RestoreResult>("POST", `${at(share)}/restore`, { snapshot, paths, background: true }),
   /** Compares a folder with an earlier version ("review"), restores what was reviewed, or forgets an interrupted restore ("dismiss"). */
   restoreFolder: (share: string, snapshot: string, path: string, merge: string) => request<RestoreResult>("POST", `${at(share)}/restore`, { snapshot, path, merge }),
