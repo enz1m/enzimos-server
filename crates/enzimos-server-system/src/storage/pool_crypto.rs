@@ -1718,36 +1718,7 @@ pub fn unlock_btrfs_pool_secret(
     super::mirror::open_encrypted(state, pool, &|m| open_member(m, &effective), false)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BtrfsTpmResealAction {
-    /// New token enrolled: verify that token ID, then wipe old slots.
-    VerifyNewAndWipeOld { new_token_id: String },
-    /// Same PCR set already enrolled (no-op): verify existing token and do not wipe old slots.
-    VerifyExistingNoWipe { existing_token_id: String },
-}
-
-pub fn select_btrfs_tpm_reseal_action(
-    old_tokens: &BTreeSet<String>,
-    new_tokens: &BTreeSet<String>,
-    member_id: &str,
-) -> Result<BtrfsTpmResealAction, Refusal> {
-    if let Some(new_id) = new_tokens.difference(old_tokens).next() {
-        return Ok(BtrfsTpmResealAction::VerifyNewAndWipeOld {
-            new_token_id: new_id.clone(),
-        });
-    }
-    if let Some(existing_id) = new_tokens.iter().next() {
-        return Ok(BtrfsTpmResealAction::VerifyExistingNoWipe {
-            existing_token_id: existing_id.clone(),
-        });
-    }
-    Err(Refusal(
-        "tpm-failed",
-        format!("TPM2 enrollment did not produce a token on member {member_id}"),
-    ))
-}
-
-/// Non-destructively reseals TPM2 across all LUKS2 members: verifies the newly enrolled token before wiping old slots.
+/// Reseals TPM2 across all LUKS2 members. A slot that still unlocks is wiped only once its successor does.
 pub fn reseal_btrfs_tpm(
     state: &StateFiles,
     pool: &ManagedPool,
@@ -1763,13 +1734,14 @@ pub fn reseal_btrfs_tpm(
     for m in &pool.luks_members {
         luks_verify_existing_member(&m.by_id, &formatted)?;
     }
-    for m in &pool.luks_members {
-        let meta_before = run(
+    let enrolled = |m: &LuksMember| {
+        parse_tpm2_tokens_and_slots(&run(
             "command-failed",
             "cryptsetup",
             &["luksDump", "--dump-json-metadata", &m.by_id],
-        )?;
-        let (old_tokens, old_slots) = parse_tpm2_tokens_and_slots(&meta_before)?;
+        )?)
+    };
+    let enroll = |m: &LuksMember| {
         run_with_memfd_key(
             "systemd-cryptenroll",
             &[],
@@ -1783,51 +1755,51 @@ pub fn reseal_btrfs_tpm(
             ],
             formatted.as_bytes(),
             None,
-        )?;
-        let meta_after = run(
-            "command-failed",
+        )
+    };
+    let unseals = |m: &LuksMember, token: &String| {
+        run(
+            "tpm-failed",
             "cryptsetup",
-            &["luksDump", "--dump-json-metadata", &m.by_id],
-        )?;
-        let (new_tokens, _) = parse_tpm2_tokens_and_slots(&meta_after)?;
-        match select_btrfs_tpm_reseal_action(&old_tokens, &new_tokens, &m.id)? {
-            BtrfsTpmResealAction::VerifyNewAndWipeOld { new_token_id } => {
-                // Verify the new token unseals before wiping old slots.
-                run(
+            &[
+                "open",
+                "--test-passphrase",
+                "--token-only",
+                "--token-id",
+                token,
+                &m.by_id,
+            ],
+        )
+    };
+    let wipe = |m: &LuksMember, slots: &[String]| {
+        slots.iter().try_for_each(|slot| {
+            run(
+                "tpm-failed",
+                "systemd-cryptenroll",
+                &[&format!("--wipe-slot={slot}"), &m.by_id],
+            )
+            .map(|_| ())
+        })
+    };
+    for m in &pool.luks_members {
+        let (old, old_slots) = enrolled(m)?;
+        enroll(m)?;
+        let (now, _) = enrolled(m)?;
+        if let Some(token) = now.difference(&old).next() {
+            unseals(m, token)?;
+            wipe(m, &old_slots)?;
+        } else if !now.iter().any(|token| unseals(m, token).is_ok()) {
+            // systemd keeps a token of another chip when the PCR policy is the same.
+            wipe(m, &old_slots)?;
+            enroll(m)?;
+            let (now, _) = enrolled(m)?;
+            let token = now.first().ok_or_else(|| {
+                Refusal(
                     "tpm-failed",
-                    "cryptsetup",
-                    &[
-                        "open",
-                        "--test-passphrase",
-                        "--token-only",
-                        "--token-id",
-                        &new_token_id,
-                        &m.by_id,
-                    ],
-                )?;
-                for old_slot in &old_slots {
-                    run(
-                        "tpm-failed",
-                        "systemd-cryptenroll",
-                        &[&format!("--wipe-slot={old_slot}"), &m.by_id],
-                    )?;
-                }
-            }
-            BtrfsTpmResealAction::VerifyExistingNoWipe { existing_token_id } => {
-                // Same PCR set already enrolled: verify without wiping.
-                run(
-                    "tpm-failed",
-                    "cryptsetup",
-                    &[
-                        "open",
-                        "--test-passphrase",
-                        "--token-only",
-                        "--token-id",
-                        &existing_token_id,
-                        &m.by_id,
-                    ],
-                )?;
-            }
+                    format!("TPM2 enrollment did not produce a token on member {}", m.id),
+                )
+            })?;
+            unseals(m, token)?;
         }
     }
     state.update_durable(|d| {
