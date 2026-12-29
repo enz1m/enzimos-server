@@ -1826,7 +1826,7 @@ impl Provider for VmSnapshotRollback {
         let id = param_str(params, "snapshot")?;
         let (config, paths) = vms.find(name)?;
         guard::require_stopped(name)?;
-        same_identity(&config, &snapshot_raw_config(&paths, id)?)?;
+        check_rollback(&config, &snapshot_raw_config(&paths, id)?)?;
         let all = super::queries::snapshots(&paths);
         let snap = all
             .iter()
@@ -1898,7 +1898,7 @@ impl Provider for VmSnapshotRollback {
             let _held = hold(&lock);
             let (current, paths) = same_vm(&vms, &plan)?;
             guard::require_stopped(&name)?;
-            same_identity(&current, &snapshot_raw_config(&paths, &id)?)?;
+            check_rollback(&current, &snapshot_raw_config(&paths, &id)?)?;
             if paths.kind == PoolKind::Zfs {
                 let planned: Inventory = from_plan(&plan, "inventory")?;
                 if zfs_inventory(&paths, &id)? != planned {
@@ -1942,6 +1942,7 @@ fn restore_storage(
             .map_err(|e| Refusal("vm-rollback-failed", e))?;
         let restored =
             trust::read_config_unbound(target).map_err(|e| Refusal("vm-rollback-failed", e))?;
+        check_rollback(host_side, &restored)?;
         vms.write_config(target, &keep_host_side(&restored, host_side))?;
         seal(target)
     };
@@ -1990,7 +1991,7 @@ fn snapshot_raw_config(paths: &VmPaths, id: &str) -> Result<VmConfig, Refusal> {
 
 /// A snapshot is rolled back to only when it is of this very VM, whatever
 /// its pool was called then.
-fn same_identity(current: &VmConfig, snapshot: &VmConfig) -> Result<(), Refusal> {
+fn check_rollback(current: &VmConfig, snapshot: &VmConfig) -> Result<(), Refusal> {
     if snapshot.uuid != current.uuid {
         return Err(Refusal(
             "snapshot-foreign",
@@ -1999,6 +2000,22 @@ fn same_identity(current: &VmConfig, snapshot: &VmConfig) -> Result<(), Refusal>
                 snapshot.name, current.name
             ),
         ));
+    }
+    for disk in &current.disks {
+        if matches!(disk.source, VmDiskSource::Physical { .. })
+            && snapshot
+                .disks
+                .iter()
+                .any(|v| v.id == disk.id && matches!(v.source, VmDiskSource::Volume { .. }))
+        {
+            return Err(Refusal(
+                "vm-disk-conflict",
+                format!(
+                    "A physical disk occupies {}. Move it to another slot before restoring this snapshot.",
+                    disk.id
+                ),
+            ));
+        }
     }
     Ok(())
 }
@@ -2072,7 +2089,6 @@ pub fn keep_host_side(restored: &VmConfig, current: &VmConfig) -> VmConfig {
         .disks
         .iter()
         .filter(|d| !matches!(d.source, VmDiskSource::Volume { .. }))
-        .filter(|d| !c.disks.iter().any(|v| v.id == d.id))
         .cloned()
         .collect();
     c.disks.extend(physical);
@@ -3369,7 +3385,7 @@ mod tests {
         let mut renamed = current.clone();
         renamed.pool = "oldpool".into();
         assert!(
-            same_identity(&current, &renamed).is_ok(),
+            check_rollback(&current, &renamed).is_ok(),
             "a pool renamed since is fine"
         );
         let merged = keep_host_side(&renamed, &current);
@@ -3377,7 +3393,7 @@ mod tests {
         let mut other = current.clone();
         other.uuid = "0f1b1e0a-8f3c-4d2e-9a7b-0c1d2e3f4a5c".into();
         assert_eq!(
-            same_identity(&current, &other).unwrap_err().0,
+            check_rollback(&current, &other).unwrap_err().0,
             "snapshot-foreign"
         );
         {
@@ -3386,6 +3402,21 @@ mod tests {
             new.pool = "other".into();
             assert_eq!(diff(&old, &new, &paths).unwrap_err().0, "request-invalid");
         }
+        let mut attached = current.clone();
+        attached.disks[0].source = VmDiskSource::Physical {
+            disk_id: "x".into(),
+            by_id: "/dev/disk/by-id/x".into(),
+            model: "m".into(),
+            serial: "s".into(),
+            size_bytes: 1,
+        };
+        assert_eq!(
+            check_rollback(&attached, &current).unwrap_err().0,
+            "vm-disk-conflict"
+        );
+        attached.disks[0].id = "disk1".into();
+        check_rollback(&attached, &current).unwrap();
+        assert_eq!(keep_host_side(&current, &attached).disks.len(), 2);
         a_roll_back_never_brings_back_host_access_from_the_snapshot();
     }
 
