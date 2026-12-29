@@ -5063,6 +5063,7 @@ local-ai-enable = ローカル AI を有効にする
 local-ai-enable-hint = ペアリング済みデバイスとサーバーアプリにローカルモデルの使用を許可します。
 local-ai-enabled-toast = ローカル AI を有効にしました
 local-ai-disabled-toast = ローカル AI をオフにしました
+local-ai-cap-range = { $min }–{ $max } の整数を入力してください。
 local-ai-ram-cap = RAM 上限 (MiB、安全上限 { $max })
 local-ai-vram-cap = VRAM 上限 (MiB、安全上限 { $max })
 local-ai-max-concurrent = 最大同時リクエスト数

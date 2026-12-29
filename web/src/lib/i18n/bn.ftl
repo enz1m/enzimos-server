@@ -5099,6 +5099,7 @@ local-ai-enable = স্থানীয় AI সক্রিয় করুন
 local-ai-enable-hint = পেয়ার করা ডিভাইস এবং সার্ভার অ্যাপগুলোকে স্থানীয় মডেল ব্যবহারের অনুমতি দিন।
 local-ai-enabled-toast = স্থানীয় AI সক্রিয় করা হয়েছে
 local-ai-disabled-toast = স্থানীয় AI বন্ধ করা হয়েছে
+local-ai-cap-range = { $min }–{ $max } এর মধ্যে একটি পূর্ণসংখ্যা লিখুন।
 local-ai-ram-cap = RAM সীমা MiB-এ (নিরাপদ সর্বোচ্চ { $max })
 local-ai-vram-cap = VRAM সীমা MiB-এ (নিরাপদ সর্বোচ্চ { $max })
 local-ai-max-concurrent = সর্বোচ্চ সমান্তরাল অনুরোধ

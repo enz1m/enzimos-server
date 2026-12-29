@@ -5184,6 +5184,7 @@ local-ai-enable = Включить локальный ИИ
 local-ai-enable-hint = Разрешить подключённым устройствам и приложениям сервера использовать локальные модели.
 local-ai-enabled-toast = Локальный ИИ включён
 local-ai-disabled-toast = Локальный ИИ выключен
+local-ai-cap-range = Введите целое число в диапазоне { $min }–{ $max }.
 local-ai-ram-cap = Лимит ОЗУ в МиБ (безопасный макс. { $max })
 local-ai-vram-cap = Лимит VRAM в МиБ (безопасный макс. { $max })
 local-ai-max-concurrent = Макс. одновременных запросов

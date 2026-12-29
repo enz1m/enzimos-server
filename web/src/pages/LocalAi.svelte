@@ -218,18 +218,26 @@
     }
   }
 
+  function capError(value: string, min: number, max: number) {
+    return /^\d+$/.test(value) && Number(value) >= min && Number(value) <= max
+      ? undefined
+      : t("local-ai-cap-range", { min: String(min), max: String(max) });
+  }
+
+  const ramError = $derived(data ? capError(ramCapMib, 1024, data.limits.ramSafeMaxMib) : undefined);
+  const vramError = $derived(data && data.limits.vramSafeMaxMib > 0
+    ? capError(vramCapMib, 0, data.limits.vramSafeMaxMib)
+    : undefined);
+
   async function saveLimits() {
+    if (!data || ramError || vramError) return;
     saving = true;
     try {
-      const ram = Number(ramCapMib);
-      const vram = Number(vramCapMib);
-      const conc = Number(maxConcurrent);
-      const idle = Number(idleUnload);
       data = await aiApi.updateSettings({
-        ramCapMib: Number.isFinite(ram) && ram >= 1024 ? Math.round(ram) : undefined,
-        vramCapMib: Number.isFinite(vram) && vram >= 0 ? Math.round(vram) : undefined,
-        maxConcurrent: Number.isFinite(conc) ? Math.round(conc) : undefined,
-        idleUnloadSeconds: Number.isFinite(idle) ? Math.round(idle) : undefined,
+        ramCapMib: Number(ramCapMib),
+        vramCapMib: data.limits.vramSafeMaxMib > 0 ? Number(vramCapMib) : undefined,
+        maxConcurrent: Number(maxConcurrent),
+        idleUnloadSeconds: Number(idleUnload),
       });
       syncForms(data, true);
       showToast("success", t("local-ai-saved"));
@@ -686,14 +694,18 @@
 
     <div class="limits-grid">
       <TextField
-        label={t("local-ai-ram-cap", { max: fmtMib(data.limits.ramSafeMaxMib) })}
+        label={t("local-ai-ram-cap", { max: String(data.limits.ramSafeMaxMib) + " MiB" })}
         bind:value={ramCapMib}
+        error={ramError}
+        inputmode="numeric"
         type="text"
       />
       {#if data.limits.vramSafeMaxMib > 0}
         <TextField
-          label={t("local-ai-vram-cap", { max: fmtMib(data.limits.vramSafeMaxMib) })}
+          label={t("local-ai-vram-cap", { max: String(data.limits.vramSafeMaxMib) + " MiB" })}
           bind:value={vramCapMib}
+          error={vramError}
+          inputmode="numeric"
           type="text"
         />
       {/if}
@@ -721,7 +733,7 @@
       {#if !settingsReady}
         <span class="muted">{t("local-ai-service-required")}</span>
       {/if}
-      <Button variant="primary" disabled={saving || !settingsReady} onclick={saveLimits}>{t("local-ai-save-limits")}</Button>
+      <Button variant="primary" disabled={saving || !settingsReady || !!ramError || !!vramError} onclick={saveLimits}>{t("local-ai-save-limits")}</Button>
     </div>
   </Section>
 
