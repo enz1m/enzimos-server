@@ -697,7 +697,7 @@ impl Store {
         super::crypto::activate(&self.journal, pool, &present)?;
         if rescue {
             for m in &layout.members {
-                for dev in [&m.disk.by_id, &super::linux::pv(m)] {
+                for dev in [&m.connected_disk()?.by_id, &super::linux::pv(m)] {
                     require(
                         command("blockdev", &["--getro", dev])?.trim() == "1",
                         "rescue requires write-blocked originals",

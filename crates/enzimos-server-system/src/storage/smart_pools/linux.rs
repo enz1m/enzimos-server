@@ -419,11 +419,6 @@ pub(super) fn pv(m: &Member) -> String {
         .as_ref()
         .map_or_else(|| super::crypto::raw(m), super::crypto::Container::path)
 }
-/// A disk that no longer answers can't hold up an erase that has begun.
-fn gone(m: &Member) -> bool {
-    crate::storage::silent::gone(&m.disk.by_id)
-}
-
 /// Whether an encrypted disk was not opened again. Erasing it needs no key.
 fn locked(m: &Member) -> bool {
     m.luks
@@ -433,7 +428,7 @@ fn locked(m: &Member) -> bool {
 
 fn group_present(j: &Job, m: &Member) -> Result<bool> {
     let dev = pv(m);
-    erase::verify_partition(&super::crypto::raw(m), &m.disk.by_id, 2)?;
+    erase::verify_partition(&super::crypto::raw(m), &m.connected_disk()?.by_id, 2)?;
     super::crypto::verify_mapper(m)?;
     let out = lvm_on(
         m,
@@ -711,8 +706,27 @@ fn removed(done: bool) -> Observation {
 
 struct Linux {
     erased: BTreeSet<String>,
+    moved: std::collections::BTreeMap<String, (Member, String)>,
     fingerprints: std::collections::BTreeMap<String, Vec<String>>,
     scrubbed: BTreeSet<String>,
+}
+
+impl Linux {
+    // Clearing the slots removes the proof of a move. Keep it only for this
+    // connection and leave the disk out if the job restarts without that proof.
+    fn retiring<'a>(&'a self, m: &'a Member) -> Result<Option<&'a Member>> {
+        if let Some((pinned, seq)) = self.moved.get(&m.records_guid) {
+            if !pinned.original_parent()
+                || crate::storage::silent::gone(&pinned.disk.by_id)
+                || super::failing::seq(pinned).as_ref() != Some(seq)
+            {
+                return Ok(None);
+            }
+            super::activation::check_inventory(std::slice::from_ref(m))?;
+            return Ok(Some(pinned));
+        }
+        Ok((m.original_parent() && !crate::storage::silent::gone(&m.disk.by_id)).then_some(m))
+    }
 }
 
 impl Provider for Linux {
@@ -742,7 +756,7 @@ impl Provider for Linux {
         };
         match step {
             Step::RetireRecords { member: id } | Step::RemoveGroup { member: id }
-                if gone(member(j, id)?) || locked(member(j, id)?) => {}
+                if self.retiring(member(j, id)?)?.is_none_or(locked) => {}
             Step::Extend { member: id, .. } | Step::RemoveGroup { member: id } => {
                 open_pv(member(j, id)?)?.sync_all().map_err(unavailable)?
             }
@@ -758,7 +772,9 @@ impl Provider for Linux {
                 sync(folder_area(folder)?)?;
             }
             Step::RetireRecords { member: id } => {
-                RecordDisk::open(member(j, id)?.clone())?.sync()?
+                if let Some(m) = self.retiring(member(j, id)?)? {
+                    RecordDisk::open(m.clone())?.sync()?;
+                }
             }
             Step::Reconfigure { area, .. } => {
                 sync(area)?;
@@ -812,10 +828,27 @@ impl Provider for Linux {
             }
             Step::RetireRecords { member: id } => {
                 let m = member(j, id)?;
-                if gone(m) {
-                    return Ok(Observation::After);
-                }
-                let disk = RecordDisk::open(m.clone())?;
+                let disk = if let Some(current) = self.retiring(m)? {
+                    RecordDisk::open(current.clone())?
+                } else {
+                    if self.moved.contains_key(id) || !super::absence::attached(m) {
+                        return Ok(Observation::After);
+                    }
+                    let Ok(disk) = RecordDisk::open(m.clone()) else {
+                        return Ok(Observation::After);
+                    };
+                    let Some((_, seq)) = disk.connection() else {
+                        return Ok(Observation::After);
+                    };
+                    let mut pinned = m.clone();
+                    pinned.disk = m.connected_disk()?.into_owned();
+                    if super::failing::seq(&pinned).as_deref() != Some(seq.trim()) {
+                        return Ok(Observation::After);
+                    }
+                    self.moved
+                        .insert(id.clone(), (pinned, seq.trim().to_owned()));
+                    disk
+                };
                 if !locked(m) {
                     require(group_present(j, m)?, "group unavailable")?;
                     check_lvs(j, m, None)?;
@@ -823,8 +856,10 @@ impl Provider for Linux {
                 removed(disk.slots_clear()?)
             }
             Step::RemoveGroup { member: id } => {
-                let m = member(j, id)?;
-                if gone(m) || !RecordDisk::open(m.clone())?.slots_clear()? {
+                let Some(m) = self.retiring(member(j, id)?)? else {
+                    return Ok(Observation::After);
+                };
+                if !RecordDisk::open(m.clone())?.slots_clear()? {
                     return Ok(Observation::After);
                 }
                 if locked(m) || !group_present(j, m)? {
@@ -892,7 +927,10 @@ impl Provider for Linux {
                 close_home(j, area)?;
             }
             Step::RetireRecords { member: id } => {
-                let disk = RecordDisk::open(member(j, id)?.clone())?;
+                let Some(m) = self.retiring(member(j, id)?)? else {
+                    return Ok(());
+                };
+                let disk = RecordDisk::open(m.clone())?;
                 let expected = self
                     .fingerprints
                     .get(id)
@@ -900,7 +938,9 @@ impl Provider for Linux {
                 disk.clear_slots(expected)?
             }
             Step::RemoveGroup { member: id } => {
-                let m = member(j, id)?;
+                let Some(m) = self.retiring(member(j, id)?)? else {
+                    return Ok(());
+                };
                 let vg = group(j, m);
                 lvm_on(m, "vgchange", &["-an", &vg])?;
                 require(group_present(j, m)?, "missing volume group")?;
@@ -910,23 +950,34 @@ impl Provider for Linux {
             Step::Erase { member: id } => {
                 let m = member(j, id)?;
                 let path = format!("pools/{}/wipe-{}-{}", j.pool, j.id, id);
-                // A disk that was away for part of the job still has its records.
-                if gone(m)
-                    || !store.journal.exists(&path)?
-                        && !RecordDisk::open(m.clone())?.slots_clear()?
+                // The first pass erases the partition table, so only the
+                // receipt can name the disk after an interrupted wipe.
+                let saved: Option<erase::Wipe> = if store.journal.exists(&path)? {
+                    Some(store.journal.single(&path)?)
+                } else {
+                    None
+                };
+                let disk = if let Some(receipt) = &saved {
+                    (!crate::storage::silent::gone(&receipt.disk.by_id))
+                        .then(|| receipt.disk.clone())
+                } else if let Some(current) = self.retiring(m)?
+                    && RecordDisk::open(current.clone())?.slots_clear()?
                 {
+                    require(
+                        locked(current) || !group_present(j, current)?,
+                        "release changed",
+                    )?;
+                    super::crypto::close(current)?;
+                    Some(current.disk.clone())
+                } else {
+                    None
+                };
+                let Some(disk) = disk else {
                     store.leave_out(j, m)?;
                     self.erased.insert(id.clone());
                     return Ok(());
-                }
-                let saved = if store.journal.exists(&path)? {
-                    Some(store.journal.single(&path)?)
-                } else {
-                    require(locked(m) || !group_present(j, m)?, "release changed")?;
-                    None
                 };
-                super::crypto::close(m)?;
-                erase::resume_wipe(&m.disk, [&m.records_guid, &m.data_guid], saved, |receipt| {
+                erase::resume_wipe(&disk, [&m.records_guid, &m.data_guid], saved, |receipt| {
                     store.journal.replace(&path, receipt)
                 })?;
                 super::failpoint("erase-complete")?;
@@ -1110,6 +1161,7 @@ impl Store {
                 &mut Linux {
                     fingerprints: Default::default(),
                     erased: Default::default(),
+                    moved: Default::default(),
                     scrubbed: Default::default(),
                 },
             );
@@ -1133,6 +1185,7 @@ impl Store {
                 &mut Linux {
                     fingerprints: Default::default(),
                     erased: Default::default(),
+                    moved: Default::default(),
                     scrubbed: Default::default(),
                 },
             );
@@ -1232,6 +1285,7 @@ impl Store {
         let mut provider = Linux {
             fingerprints,
             erased: Default::default(),
+            moved: Default::default(),
             scrubbed: std::mem::take(&mut self.scrubbed),
         };
         match j.operation {

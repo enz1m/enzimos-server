@@ -1276,7 +1276,7 @@ impl Provider for DiskErase {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Wipe {
-    disk: PlannedDisk,
+    pub(super) disk: PlannedDisk,
     geometry: Vec<(u64, u64)>,
     ranges: Vec<(u64, u64)>,
     sectors: std::collections::BTreeMap<u64, String>,
@@ -1382,6 +1382,23 @@ static PROBED: std::sync::Mutex<
     std::collections::BTreeMap<(String, u64, String, bool), std::time::Instant>,
 > = std::sync::Mutex::new(std::collections::BTreeMap::new());
 const PROBE_VALID: std::time::Duration = std::time::Duration::from_secs(600);
+
+// A partition link locates a candidate. Only the pool records can establish membership.
+pub(super) fn records_parent(guid: &str) -> Result<PlannedDisk, Refusal> {
+    let path = format!("/dev/disk/by-partuuid/{guid}");
+    let sys = sysfs_dir(std::fs::metadata(&path).map_err(io(&path))?.rdev())?;
+    let parent = sys
+        .parent()
+        .ok_or_else(|| unknown("no parent disk".into()))?;
+    let name = parent
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let link = super::inventory::by_id_links(Path::new(BY_ID.trim_end_matches('/')))
+        .remove(name)
+        .ok_or_else(|| unknown("no stable link to pool disk".into()))?;
+    device_identity(sysfs_dev(&parent.join("dev"))?, &link)
+}
 
 // Claims only the records partition so the data partition stays usable; non-exclusive reads may see half-written records.
 pub(super) fn records_partition(

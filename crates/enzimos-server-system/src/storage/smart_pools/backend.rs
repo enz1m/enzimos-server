@@ -6752,7 +6752,7 @@ fn inventory(
     let unplugged: Vec<&str> = layout
         .members
         .iter()
-        .filter(|m| crate::storage::silent::gone(&m.disk.by_id))
+        .filter(|m| crate::storage::silent::gone(&m.disk.by_id) && !super::absence::attached(m))
         .map(|m| m.records_guid.as_str())
         .collect();
     let mut parity_statuses = Vec::new();
@@ -7250,7 +7250,7 @@ pub(super) fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
     for m in &head.required {
         let state = if !unique {
             "ambiguous".into()
-        } else if crate::storage::silent::gone(&m.disk.by_id) {
+        } else if crate::storage::silent::gone(&m.disk.by_id) && !super::absence::attached(m) {
             "missing".into()
         } else if set_aside.contains(&m.records_guid) {
             "returned".into()

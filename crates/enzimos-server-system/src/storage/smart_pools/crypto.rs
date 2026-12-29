@@ -60,7 +60,7 @@ fn header(m: &Member) -> Result<Value> {
     let c = container(m)?;
     c.validate()?;
     let dev = raw(m);
-    erase::verify_partition(&dev, &m.disk.by_id, 2)?;
+    erase::verify_partition(&dev, &m.connected_disk()?.by_id, 2)?;
     require(
         command("cryptsetup", &["luksUUID", &dev])?.trim() == c.uuid,
         "LUKS UUID changed",
@@ -87,7 +87,7 @@ fn header(m: &Member) -> Result<Value> {
 
 pub(super) fn verify_mapper(m: &Member) -> Result<()> {
     let Some(c) = &m.luks else { return Ok(()) };
-    let partition = erase::verify_partition(&raw(m), &m.disk.by_id, 2)?;
+    let partition = erase::verify_partition(&raw(m), &m.connected_disk()?.by_id, 2)?;
     erase::verify_mapper(&c.path(), &partition)?;
     verify_name(c)
 }
@@ -124,7 +124,7 @@ fn close_mapper(m: &Member, same_disk: bool) -> Result<()> {
     if let Some(c) = &m.luks
         && Path::new(&c.path()).try_exists().map_err(unavailable)?
     {
-        if same_disk && !gone(&m.disk.by_id) {
+        if same_disk && (!gone(&m.disk.by_id) || super::absence::attached(m)) {
             verify_mapper(m)?;
         } else {
             // Nothing can be read from a disk that was pulled.
@@ -921,7 +921,7 @@ impl crate::query::Query for Control {
                 super::activation::check_inventory(&head.required)?;
                 let mut present = Vec::new();
                 for m in &head.required {
-                    if !gone(&m.disk.by_id) {
+                    if !gone(&m.disk.by_id) || super::absence::attached(m) {
                         present.push(super::RecordDisk::preview(m.clone())?);
                     }
                 }

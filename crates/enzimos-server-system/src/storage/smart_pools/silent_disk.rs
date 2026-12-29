@@ -119,7 +119,10 @@ fn block(path: &str) -> Option<PathBuf> {
 /// Whether this is the disk of that member and holds nothing but its two
 /// partitions.
 fn only_use(disk: &str, m: &Member) -> bool {
-    let Some(dir) = block(&m.disk.by_id).filter(|d| d.ends_with(disk)) else {
+    let Ok(parent) = m.connected_disk() else {
+        return false;
+    };
+    let Some(dir) = block(&parent.by_id).filter(|d| d.ends_with(disk)) else {
         return false;
     };
     let records = format!("/dev/disk/by-partuuid/{}", m.records_guid);

@@ -29,7 +29,7 @@ impl Decision {
     pub(super) fn absent(&self) -> impl Iterator<Item = &Member> {
         self.required
             .iter()
-            .filter(|m| crate::storage::silent::gone(&m.disk.by_id))
+            .filter(|m| crate::storage::silent::gone(&m.disk.by_id) && !super::absence::attached(m))
     }
 
     /// Retired members this pool still depends on. The disks of the others may

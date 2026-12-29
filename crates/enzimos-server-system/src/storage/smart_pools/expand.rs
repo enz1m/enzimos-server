@@ -685,7 +685,11 @@ fn refresh_reserved(job: &ParityExpandJob, layout: &Layout) -> Result<()> {
         if !job.progress.contains_key(&m.records_guid) {
             continue;
         }
-        crate::storage::erase::verify_partition(&super::crypto::raw(m), &m.disk.by_id, 2)?;
+        crate::storage::erase::verify_partition(
+            &super::crypto::raw(m),
+            &m.connected_disk()?.by_id,
+            2,
+        )?;
         super::provision::report(&job.pool, m)?;
         let Some(uuid) = check_volume(job, layout, m, false)? else {
             // Preparation recreates a missing reservation.

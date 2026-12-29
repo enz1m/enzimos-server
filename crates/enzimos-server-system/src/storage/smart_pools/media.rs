@@ -253,6 +253,27 @@ pub struct RecordDisk {
     exclusive: bool,
 }
 
+impl Member {
+    pub(super) fn original_parent(&self) -> bool {
+        let records = format!("/dev/disk/by-partuuid/{}", self.records_guid);
+        erase::verify_partition(&records, &self.disk.by_id, 1).is_ok()
+    }
+
+    pub(super) fn connected_disk(
+        &self,
+    ) -> Result<std::borrow::Cow<'_, crate::storage::pools::PlannedDisk>> {
+        if self.original_parent() {
+            return Ok(std::borrow::Cow::Borrowed(&self.disk));
+        }
+        let disk = erase::records_parent(&self.records_guid)?;
+        require(
+            disk.size_bytes == self.disk.size_bytes,
+            "pool disk size changed",
+        )?;
+        Ok(std::borrow::Cow::Owned(disk))
+    }
+}
+
 impl RecordDisk {
     pub fn open(member: Member) -> Result<Self> {
         Self::access(member, true, true)
@@ -272,7 +293,7 @@ impl RecordDisk {
         let Some(patience) = patience else {
             return Self::access(member, writable, exclusive);
         };
-        let dev = std::fs::canonicalize(&member.disk.by_id).unwrap_or_default();
+        let dev = std::fs::canonicalize(&member.connected_disk()?.by_id).unwrap_or_default();
         let name = dev.file_name().unwrap_or_default().to_string_lossy();
         if crate::storage::silent::is(&name) {
             return Err(super::parity::slow());
@@ -305,20 +326,33 @@ impl RecordDisk {
 
     fn access(member: Member, writable: bool, exclusive: bool) -> Result<Self> {
         member.validate()?;
+        let connected = member.connected_disk()?;
+        let moved = matches!(connected, std::borrow::Cow::Owned(_));
+        if moved {
+            super::activation::check_inventory(std::slice::from_ref(&member))?;
+        }
         let file = erase::records_partition(
-            &member.disk,
+            &connected,
             &member.records_guid,
             &member.data_guid,
             member.luks.is_some(),
             writable,
             exclusive,
         )?;
-        Ok(Self {
+        let disk = Self {
             member,
             file,
             patience: None,
             exclusive,
-        })
+        };
+        // A newly provisioned disk can be blank only at its confirmed location.
+        if moved {
+            require(
+                matches!(disk.slot(0)?, Slot::Valid(_)) || matches!(disk.slot(1)?, Slot::Valid(_)),
+                "no matching pool record on the moved disk",
+            )?;
+        }
+        Ok(disk)
     }
 
     #[cfg(test)]
@@ -345,7 +379,7 @@ impl RecordDisk {
 
     /// Changes whenever the disk is connected again or partitioned anew. None
     /// if that can't be told.
-    fn connection(&self) -> Option<(String, String)> {
+    pub(super) fn connection(&self) -> Option<(String, String)> {
         let meta = self.file.metadata().ok()?;
         if !meta.file_type().is_block_device() {
             return None;

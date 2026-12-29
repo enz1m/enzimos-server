@@ -122,7 +122,7 @@ pub(super) fn left(j: &Journal, pool: &str) -> Result<BTreeSet<String>> {
 
 /// Changes each time a disk is connected.
 pub(super) fn seq(m: &Member) -> Option<String> {
-    let dev = std::fs::canonicalize(&m.disk.by_id).ok()?;
+    let dev = std::fs::canonicalize(&m.connected_disk().ok()?.by_id).ok()?;
     let seq = Path::new("/sys/class/block").join(dev.file_name()?);
     let seq = std::fs::read_to_string(seq.join("diskseq")).ok()?;
     Some(seq.trim().to_owned())
@@ -322,7 +322,7 @@ pub(super) fn leave(mount: &IntentMount, pool: &str, disk: &str, connected: &str
     let (layout, _) = once_shown(end, || super::pool_reading(pool), || find(&j, pool))?;
     let lease = end_check(pool, &homes(&layout, disk), end)?;
     let (layout, m) = reviewed(&open()?, pool, disk, connected)?;
-    let dev = std::fs::canonicalize(&m.disk.by_id).map_err(unavailable)?;
+    let dev = std::fs::canonicalize(&m.connected_disk()?.by_id).map_err(unavailable)?;
     let name = dev.file_name().unwrap_or_default().to_string_lossy();
     require(
         !silent::unanswered(Duration::from_secs(5)).contains_key(&*name),

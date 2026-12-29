@@ -132,9 +132,7 @@ fn returns_path(pool: &str) -> String {
 }
 
 pub(super) fn attached(m: &Member) -> bool {
-    !gone(&m.disk.by_id)
-        && !gone(crypto::raw(m))
-        && !gone(format!("/dev/disk/by-partuuid/{}", m.records_guid))
+    !gone(crypto::raw(m)) && !gone(format!("/dev/disk/by-partuuid/{}", m.records_guid))
 }
 
 pub(super) fn incident(j: &Journal, pool: &str) -> Result<BTreeSet<String>> {
