@@ -310,7 +310,13 @@ async fn carry_out(state: &AppState, who: &Caller, turn: &Turn, call: Called) ->
         .iter()
         .rposition(|item| matches!(item.kind.as_str(), "user" | "event"));
     let now = &before[since.map_or(0, |at| at + 1)..];
-    let again = now.iter().any(|item| item.data["call"] == kept);
+    // Told how a change went, a small model likes to ask for the same one once more.
+    let told = since.is_some_and(|at| before[at].kind == "event");
+    let again = now.iter().any(|item| item.data["call"] == kept)
+        || told
+            && before
+                .iter()
+                .any(|item| item.kind == "card" && item.data["call"] == kept);
     let said: Vec<_> = before
         .iter()
         .filter(|item| item.kind == "user")
@@ -321,10 +327,10 @@ async fn carry_out(state: &AppState, who: &Caller, turn: &Turn, call: Called) ->
     let logged = |items: &[Item]| items.iter().any(|item| item.data["tool"] == tools::LOGS);
     let stopped = if again {
         Some(AGAIN)
-    } else if tools::RISKY.contains(&call.name.as_str())
-        && (logged(now)
-            || logged(&before)
-                && tools::unnamed(&call.name, &kept["arguments"], &said.join("\n"), names))
+    } else if tools::changes(&call.name) && logged(now)
+        || tools::RISKY.contains(&call.name.as_str())
+            && logged(&before)
+            && tools::unnamed(&call.name, &kept["arguments"], &said.join("\n"), names)
     {
         Some(STRANGERS)
     } else if said.len() == 1 && tools::unnamed(&call.name, &kept["arguments"], said[0], names) {

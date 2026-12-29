@@ -756,11 +756,9 @@ async fn the_assistant_changes_only_what_its_person_clicked_on() {
 
     system.set("submit", record("queued", "app-control", stop.clone()));
     system.set("status", record("completed", "app-control", stop.clone()));
-    script
-        .lock()
-        .unwrap()
-        .0
-        .push(json!({"content": "Stopped."}));
+    // Asked again what comes next, a small model likes to repeat itself.
+    let repeats = [stopping.clone(), json!({"content": "Stopped."})];
+    script.lock().unwrap().0.extend(repeats);
     // Time enough for a page to ask between the end of the change and the answer about it.
     let slow = "CREATE TRIGGER slow AFTER INSERT ON assistant_items WHEN new.kind = 'event'
         BEGIN SELECT length(hex(randomblob(20000000))); END;";
@@ -773,6 +771,11 @@ async fn the_assistant_changes_only_what_its_person_clicked_on() {
     let twice = api(&state, &anna, "POST", &path, json!({})).await;
     assert_eq!(twice.status, StatusCode::CONFLICT);
     assert_eq!(submits(), 1);
+    let cards = |items: &[Value]| {
+        let kinds = items.iter().map(|item| &item["entry"]["kind"]);
+        kinds.filter(|kind| **kind == "card").count()
+    };
+    assert_eq!(cards(&items), 1);
     let told = script.lock().unwrap().1.last().unwrap()["messages"].to_string();
     assert!(told.contains("allowed it and it is done"), "{told}");
 

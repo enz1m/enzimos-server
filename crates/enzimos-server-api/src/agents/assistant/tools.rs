@@ -20,7 +20,7 @@ use super::super::{mcp, work};
 
 pub(super) const LOGS: &str = "get_app_logs";
 /// What nobody but the person may have thought of.
-pub(super) const RISKY: &[&str] = &["delete", "share_folder", "install_app"];
+pub(super) const RISKY: &[&str] = &["delete", "share_folder", "stop_sharing", "install_app"];
 
 pub(super) enum Did {
     Saw(Value),
@@ -210,6 +210,12 @@ const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "stop_sharing",
+        description: "Ends sharing a folder with everyone. Its files stay.",
+        looks: false,
+        asks: || vec![("folder", true, text("Folder name"))],
+    },
+    Tool {
         name: "take_snapshot",
         description: "Takes a snapshot of a folder or a virtual machine, to go back to later.",
         looks: false,
@@ -223,7 +229,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "delete",
-        description: "Deletes an app, virtual machine, folder or pool, stops sharing a folder, or wipes a disk.",
+        description: "Deletes an app, virtual machine, folder or pool, or wipes a disk.",
         looks: false,
         asks: || {
             vec![
@@ -231,16 +237,8 @@ const TOOLS: &[Tool] = &[
                     "kind",
                     true,
                     choice(
-                        "app keeps its data, share keeps the files",
-                        &[
-                            "app",
-                            "app_with_data",
-                            "vm",
-                            "folder",
-                            "share",
-                            "pool",
-                            "disk",
-                        ],
+                        "app keeps its data",
+                        &["app", "app_with_data", "vm", "folder", "pool", "disk"],
                     ),
                 ),
                 ("name", true, text("Its name. A disk as sda")),
@@ -248,6 +246,10 @@ const TOOLS: &[Tool] = &[
         },
     },
 ];
+
+pub(super) fn changes(name: &str) -> bool {
+    TOOLS.iter().any(|tool| tool.name == name && !tool.looks)
+}
 
 fn listed(look_only: bool) -> Value {
     TOOLS
@@ -448,7 +450,7 @@ pub(super) fn unnamed(tool: &str, arguments: &Value, said: &str, names: &str) ->
         "control_app" | "limit_app" => "app",
         "control_vm" => "vm",
         "delete" | "take_snapshot" => "name",
-        "share_folder" => "folder",
+        "share_folder" | "stop_sharing" => "folder",
         _ => return false,
     };
     let Some(asked) = arguments[key].as_str() else {
@@ -540,6 +542,7 @@ pub(super) async fn run(
         "limit_app" => return limit_app(state, &said).await,
         "make_folder" => return make_folder(state, &said).await,
         "share_folder" => return share_folder(state, who, &said).await,
+        "stop_sharing" => return stop_sharing(state, said.given("folder")).await,
         "take_snapshot" => return take_snapshot(state, said.given("name")).await,
         "run_backup" => return run_backup(state, said.text("vm")).await,
         "delete" => return delete(state, &said).await,
@@ -1476,13 +1479,10 @@ async fn delete(state: &AppState, said: &Said) -> Result<Did> {
                 Vec::new(),
             ))
         }
-        kind => {
+        _ => {
             let (storage, smart) = tokio::join!(storage(state), smart_pools(state));
             let storage = storage?;
             let folders = folders(&storage, &smart);
-            if kind == "share" {
-                return stop_sharing(&storage, &folders, asked);
-            }
             let folder = find_folder(&folders, asked)?;
             let path = folder.path();
             let (operation, params) = match &folder.smart {
@@ -1500,11 +1500,15 @@ async fn delete(state: &AppState, said: &Said) -> Result<Did> {
     }
 }
 
-fn stop_sharing(storage: &StorageOverview, folders: &[Folder], asked: &str) -> Result<Did> {
+async fn stop_sharing(state: &AppState, asked: &str) -> Result<Did> {
     struct Open<'a> {
         name: &'a str,
         smart: Option<&'a Folder>,
     }
+    let (storage, smart) = tokio::join!(storage(state), smart_pools(state));
+    let storage = storage?;
+    let folders = folders(&storage, &smart);
+    let asked = asked.rsplit('/').next().unwrap_or(asked);
     let classic = storage.shares.iter().map(|share| Open {
         name: &share.name,
         smart: None,
