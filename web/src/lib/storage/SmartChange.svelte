@@ -148,6 +148,14 @@
     }
     return null;
   });
+  /** Folders that can't take the new disk because they have their disks in common. */
+  const sharing = $derived.by(() => {
+    if (!i || lostOnly || attachableFolder) return "";
+    const together = i.areas
+      .map((area) => i.folders.filter((f) => f.area === area.id && !f.retainedUntil))
+      .find((folders) => folders.length > 1);
+    return together ? new Intl.ListFormat(currentLocale()).format(together.map((f) => `“${f.name}”`)) : "";
+  });
   let newDiskGrowth = $state<Record<"hdd" | "ssd", "grows" | "waits" | "full" | null>>();
   let parityDisks = $state<{ max: number; used: number }>();
   $effect(() => {
@@ -715,6 +723,7 @@
             </fieldset>
           {/if}
           {#if !poolDegradedOrRecovering && growth === "waits"}<p>{t("smart-add-waits")}</p>{/if}
+          {#if !poolDegradedOrRecovering && sharing}<p>{t("smart-add-shared", { folders: sharing })}</p>{/if}
           {#if !poolDegradedOrRecovering && growth === "full" && parityDisks}<p>{t("smart-add-full")} {t("smart-parity-disks", { ...parityDisks, needed: 2 })}</p>{/if}
         {/if}
       {/if}

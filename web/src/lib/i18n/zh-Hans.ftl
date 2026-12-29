@@ -3925,6 +3925,7 @@ smart-outlook-lost = 出现故障的磁盘太多。此文件夹中的文件已�
 smart-older-open = 打开较旧的副本
 smart-add-spare = 该磁盘作为备用盘，现有文件夹保持不变。以后可用于新文件夹，或替换损坏的磁盘。
 smart-add-later = 以后要将它的空间用于“{ $folder }”，请打开该文件夹并选择“{ ui-smart-pool-change-layout }”。
+smart-add-shared = { $folders } 共用相同的磁盘，因此都无法扩展到这块磁盘。如果有足够多的磁盘有可用空间，请在这块磁盘上新建文件夹，再把文件移过去。
 smart-add-grow = 磁盘加入存储池后，“{ $folder }”会移动文件，以便同时使用这个磁盘。这可能需要几个小时，完成之前无法在该文件夹中保存文件。
 smart-add-protected = 服务器会先准备空间。这可能需要几个小时，期间大家可以继续保存文件。添加新空间时，使用奇偶校验的文件夹会关闭几秒钟。
 smart-add-waits = 当另一个磁盘也有空闲空间时，受保护的文件夹就能使用这个磁盘的空间。

@@ -3928,6 +3928,7 @@ smart-outlook-lost = Terlalu banyak disk rusak. Berkas di folder ini hilang atau
 smart-older-open = Buka salinan lama
 smart-add-spare = Disk ini menjadi cadangan, dan folder Anda tidak berubah. Nanti disk ini bisa dipakai untuk folder baru atau mengganti disk yang rusak.
 smart-add-later = Untuk memberikan ruangnya ke “{ $folder }” nanti, buka folder itu dan pilih { ui-smart-pool-change-layout }.
+smart-add-shared = { $folders } memakai disk yang sama, jadi tidak ada yang bisa diperluas ke disk ini. Jika cukup banyak disk memiliki ruang kosong, buat folder baru di disk ini dan pindahkan file ke sana.
 smart-add-grow = Setelah disk masuk ke pool, “{ $folder }” memindahkan filenya agar juga memakai disk ini. Ini bisa memakan waktu berjam-jam, dan selama itu tidak ada yang bisa menyimpan file di folder ini.
 smart-add-protected = Server menyiapkan ruangnya dulu. Ini bisa memakan waktu berjam-jam, dan selama itu semua orang tetap bisa menyimpan. Folder dengan paritas ditutup selama beberapa detik saat ruang baru ditambahkan.
 smart-add-waits = Folder Terlindungi bisa memakai ruang disk ini setelah ada disk kedua yang punya ruang kosong.

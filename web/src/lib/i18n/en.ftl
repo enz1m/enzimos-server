@@ -4118,6 +4118,7 @@ smart-outlook-lost = Too many disks have failed. Files in this folder are lost o
 smart-older-open = Open older copy
 smart-add-spare = The disk waits as a spare, and your folders stay as they are. Use it later for a new folder or to replace a broken disk.
 smart-add-later = To give its space to “{ $folder }” later, open the folder and choose { ui-smart-pool-change-layout }.
+smart-add-shared = { $folders } share the same disks, so none of them can grow onto this one. If enough disks have free space, create a new folder that uses this disk and move files there.
 smart-add-grow = Once the disk is in the pool, “{ $folder }” moves its files so they use this disk too. This can take hours, and nobody can save files in the folder until it is done.
 smart-add-protected = You can keep saving while the server prepares the space. The new space becomes usable once preparation is complete and the Parity folders have briefly closed and reopened.
 smart-add-waits = Protected folders can use this disk’s space once a second disk has free space.
