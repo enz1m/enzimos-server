@@ -19,7 +19,7 @@
     schedules: Record<string, Schedule>; last: Record<string, Last>;
   }};
   type Point = { id: string; item: string; at: number; scheduled: boolean };
-  type Job = { id: string; item: string; phase: string; bytes: number; done: boolean };
+  type Job = { id: string; item: string; phase: string; bytes: number; done: boolean; warning?: string };
   type Definition = { stack: Stack; secrets: Record<string,Record<string,string>> };
   type Plan = { operation: string; params: Record<string, unknown> };
   let { homes = [], source, catalogue, onnavigate, onchanged, onreview }: {
@@ -179,6 +179,7 @@
           {:else}<Badge tone={job?.phase === "complete" ? "success" : "warning"}>{job?.phase === "complete" ? t("app-backup-complete") : t("app-backup-check")}</Badge>{/if}
         {/snippet}
       </Row>
+      {#if job.warning}<p role="status">{job.warning}</p>{/if}
     {/if}
   </Section>
   {#if item}

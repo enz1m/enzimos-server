@@ -67,6 +67,7 @@ struct Job {
     archive_pool: String,
     fenced: AtomicBool,
     halted: AtomicBool,
+    omitted_acl: AtomicBool,
     bytes: AtomicU64,
     phase: Mutex<String>,
     done: AtomicBool,
@@ -159,7 +160,14 @@ impl Job {
         *self.phase.lock().unwrap() = phase.into();
     }
     fn status(&self) -> Value {
-        json!({"id":self.id,"item":self.item,"phase":*self.phase.lock().unwrap(),"bytes":self.bytes.load(Relaxed),"done":self.done.load(Relaxed)})
+        let done = self.done.load(std::sync::atomic::Ordering::Acquire);
+        let mut status = json!({"id":self.id,"item":self.item,"phase":*self.phase.lock().unwrap(),"bytes":self.bytes.load(Relaxed),"done":done});
+        if done && status["phase"] == "complete" && self.omitted_acl.load(Relaxed) {
+            status["warning"] = json!(
+                "Some file permissions were left out because their users or groups could not be matched on this server."
+            );
+        }
+        status
     }
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq)]

@@ -9,6 +9,7 @@ use crate::storage::smart_pools::workloads;
 use crate::storage::state::ManagedPool;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -41,6 +42,7 @@ pub(super) fn pack(
         .args([
             "--create",
             "--numeric-owner",
+            "--acls",
             "--one-file-system",
             "--sparse",
             "--exclude=./.zfs",
@@ -69,6 +71,7 @@ fn unpack(path: &Path, reader: archive::Reader<File>, job: &Job) -> Result<()> {
         .args([
             "--extract",
             "--numeric-owner",
+            "--acls",
             "--no-overwrite-dir",
             "--same-permissions",
             "--file=-",
@@ -505,18 +508,66 @@ struct OwnerMap {
     gid: (u32, u32),
 }
 
+const ACCESS: &str = "system.posix_acl_access";
+const DEFAULT: &str = "system.posix_acl_default";
+
+fn remap_acl(path: &Path, key: &str, users: &[OwnerMap], job: &Job, buf: &mut [u8]) -> Result<()> {
+    use rustix::fs::{XattrFlags, lgetxattr, lsetxattr};
+    use rustix::io::Errno;
+    let n = match lgetxattr(path, key, &mut *buf) {
+        Err(Errno::NODATA | Errno::NOTSUP) => return Ok(()),
+        result => result?,
+    };
+    // Linux POSIX ACL xattrs have a version header and little-endian tag, mode and ID entries.
+    if n < 4 || buf[..4] != 2u32.to_le_bytes() || !(n - 4).is_multiple_of(8) {
+        return Err("Invalid file permissions".into());
+    }
+    let mut acl = buf[..4].to_vec();
+    for entry in buf[4..n].as_chunks_mut::<8>().0 {
+        let tag = u16::from_le_bytes([entry[0], entry[1]]);
+        if matches!(tag, 2 | 8) {
+            let id = u32::from_le_bytes(entry[4..].try_into().unwrap());
+            let mut ids = users
+                .iter()
+                .map(|o| if tag == 2 { o.uid } else { o.gid })
+                .filter_map(|(old, new)| (old == id).then_some(new));
+            let Some(new) = ids.next().filter(|new| ids.all(|other| other == *new)) else {
+                job.omitted_acl.store(true, Relaxed);
+                continue;
+            };
+            entry[4..].copy_from_slice(&new.to_le_bytes());
+        }
+        acl.extend_from_slice(entry);
+    }
+    lsetxattr(path, key, &acl, XattrFlags::empty())?;
+    Ok(())
+}
+
 // The new server allocates its own service UIDs. Do not follow links
 // or import special files or privileged executable bits from a backup.
-fn remap(root: &Path, users: &[OwnerMap], job: &Job) -> Result<()> {
+fn remap(
+    root: &Path,
+    users: &[OwnerMap],
+    job: &Job,
+    links: &mut BTreeSet<(u64, u64)>,
+    buf: &mut [u8],
+) -> Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, lchown};
     for entry in fs::read_dir(root)? {
         job.check()?;
         let path = entry?.path();
         let m = path.symlink_metadata()?;
         if m.is_dir() {
-            remap(&path, users, job)?;
+            remap(&path, users, job, links, buf)?;
+            remap_acl(&path, DEFAULT, users, job, buf)?;
         } else if !m.is_file() && !m.is_symlink() {
             return Err("Unexpected special file in archive".into());
+        }
+        if !m.is_dir() && m.nlink() > 1 && !links.insert((m.dev(), m.ino())) {
+            continue;
+        }
+        if !m.is_symlink() {
+            remap_acl(&path, ACCESS, users, job, buf)?;
         }
         if !m.is_symlink() && m.mode() & 0o6000 != 0 {
             fs::set_permissions(&path, fs::Permissions::from_mode(m.mode() & 0o1777))?;
@@ -569,7 +620,7 @@ fn replace(
             space.expand()?;
         }
         unpack(&data, reader, job)?;
-        remap(&data, users, job)?;
+        remap(&data, users, job, &mut BTreeSet::new(), &mut vec![0; 65536])?;
         let list = |dir: &Path| -> Result<Vec<_>> {
             let names = fs::read_dir(dir)?.map(|e| e.map(|e| e.file_name()));
             Ok(names.collect::<std::io::Result<Vec<_>>>()?)
@@ -652,15 +703,13 @@ pub(super) fn restore(
                         .and_then(|u| u32::try_from(u).ok())
                         .ok_or("Invalid identity")?;
                     let new = uid.as_u64().ok_or("Missing identity")? as u32;
-                    if old != new {
-                        if old < 700000 || new < 700000 {
-                            return Err("Incompatible service identity".into());
-                        }
-                        users.push(OwnerMap {
-                            uid: (old, new),
-                            gid: (old, new),
-                        });
+                    if old != new && (old < 700000 || new < 700000) {
+                        return Err("Incompatible service identity".into());
                     }
+                    users.push(OwnerMap {
+                        uid: (old, new),
+                        gid: (old, new),
+                    });
                 }
                 mark.space = space;
                 let result = replace(path, reader, job, &users, &mut mark, |safe, space| {
@@ -826,6 +875,51 @@ fn refused(e: Refusal) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restored_permissions_follow_service_accounts_and_omit_unknown_ids() {
+        use rustix::fs::{XattrFlags, getxattr, setxattr};
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        fs::create_dir(&data).unwrap();
+        let acl = |uid: u32, unknown: bool| {
+            let mut bytes = 2u32.to_le_bytes().to_vec();
+            for (tag, id) in [
+                (1u16, u32::MAX),
+                (2, uid),
+                (2, 900003),
+                (4, u32::MAX),
+                (8, 900002),
+                (16, u32::MAX),
+                (32, u32::MAX),
+            ] {
+                if id == 900003 && !unknown {
+                    continue;
+                }
+                bytes.extend(tag.to_le_bytes());
+                bytes.extend(7u16.to_le_bytes());
+                bytes.extend(id.to_le_bytes());
+            }
+            bytes
+        };
+        for key in [ACCESS, DEFAULT] {
+            setxattr(&data, key, &acl(900001, true), XattrFlags::empty()).unwrap();
+        }
+        let job = Job::default();
+        let owners = [OwnerMap {
+            uid: (900001, 900004),
+            gid: (900002, 900002),
+        }];
+        let mut buf = vec![0; 65536];
+        remap(root.path(), &owners, &job, &mut BTreeSet::new(), &mut buf).unwrap();
+        for key in [ACCESS, DEFAULT] {
+            let n = getxattr(&data, key, &mut buf[..]).unwrap();
+            assert_eq!(buf[..n], acl(900004, false));
+        }
+        job.phase("complete");
+        job.done.store(true, Relaxed);
+        assert!(job.status()["warning"].is_string());
+    }
+
     #[test]
     fn successful_replace_and_failed_activation_roll_back_whole_directories() {
         let source = tempfile::tempdir().unwrap();
