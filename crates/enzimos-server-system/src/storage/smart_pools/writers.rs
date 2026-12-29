@@ -1278,6 +1278,7 @@ impl Store {
             )?;
             self.check_loss(&pool)?;
             verified.mount("rw,nodev,nosuid,noexec,subvolid=5", &root)?;
+            growth::finish_split_resize(self, &job, &root)?;
             self.drive_writer_growth(job)?;
             super::linux::command("umount", &[&root])?;
             Ok(())

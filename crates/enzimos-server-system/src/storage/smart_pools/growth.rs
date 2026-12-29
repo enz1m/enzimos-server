@@ -361,6 +361,70 @@ pub(super) fn verify_interrupted_size(
     )
 }
 
+fn split_resize(store: &super::Store, job: &Job, root: &str) -> Result<Option<std::fs::File>> {
+    let Some(a) = mirror(job) else {
+        return Ok(None);
+    };
+    if store.loss_epoch(&job.pool)?.is_some() {
+        return Ok(None);
+    }
+    let Some(step) = store.interrupted_step(job)? else {
+        return Ok(None);
+    };
+    let Step::Resize {
+        member, devid, to, ..
+    } = step
+    else {
+        return Ok(None);
+    };
+    if job.layout.home_degraded(&a.fs_uuid) || run(job, step, false)? != Observation::Before {
+        return Ok(None);
+    }
+    let generation = |id: &str| -> Result<u64> {
+        let lv = activation::lv_path(&job.pool, leg(&job.layout, id)?, &a.fs_uuid);
+        Ok(super::absence::commit_of(&lv, a, id)?[0])
+    };
+    let other = a
+        .legs
+        .iter()
+        .find(|id| *id != member)
+        .ok_or_else(|| invalid("missing peer"))?;
+    let latest = generation(other)?;
+    if generation(member)?.checked_add(1) != Some(latest) {
+        return Ok(None);
+    }
+    let dir = std::fs::File::open(root).map_err(unavailable)?;
+    let info = super::writers::recent::fs_info(&dir)?;
+    if info.generation == latest
+        && info.num_devices == 2
+        && super::keep::devices(&dir, info.max_id)?
+            .iter()
+            .any(|d| d.devid == *devid && d.total_bytes == *to)
+    {
+        return Ok(Some(dir));
+    }
+    Ok(None)
+}
+
+pub(super) fn finish_split_resize(store: &super::Store, job: &Job, root: &str) -> Result<()> {
+    use rustix::fs::{Mode, OFlags};
+    if let Ok(Some(dir)) = split_resize(store, job, root) {
+        // Resizing to the mounted size starts no transaction. An unnamed inode
+        // gives Btrfs a commit to refresh both superblocks without publishing a file.
+        drop(
+            rustix::fs::openat(
+                &dir,
+                c".",
+                OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )
+            .map_err(unavailable)?,
+        );
+        command("btrfs", &["filesystem", "sync", root])?;
+    }
+    Ok(())
+}
+
 pub(super) fn run(j: &Job, step: &Step, apply: bool) -> Result<Observation> {
     let (member, area, from, to, resize) = match step {
         Step::Extend {

@@ -552,6 +552,12 @@ impl Store {
             .get(&(area.into(), member.into()))
             .copied())
     }
+    pub(super) fn interrupted_step<'a>(&self, job: &'a Job) -> Result<Option<&'a Step>> {
+        let log = self.job_log(&job.pool)?;
+        require(log.active.as_ref() == Some(job), "job changed")?;
+        Ok(job.steps.get(log.cursor).filter(|_| log.entered))
+    }
+
     fn job_log(&self, pool: &str) -> Result<Log> {
         require(valid_id(pool), "bad pool id")?;
         self.journal.verify_pool(pool)?;

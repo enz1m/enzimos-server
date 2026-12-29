@@ -168,7 +168,7 @@ impl Space {
     }
 }
 
-fn devices(dir: &File, max_id: u64) -> Result<Vec<sys::btrfs_ioctl_dev_info_args>> {
+pub(super) fn devices(dir: &File, max_id: u64) -> Result<Vec<sys::btrfs_ioctl_dev_info_args>> {
     let mut out = Vec::new();
     for devid in 0..=max_id {
         let mut dev = zeroed::<sys::btrfs_ioctl_dev_info_args>();
