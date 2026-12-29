@@ -1,3 +1,7 @@
+<script lang="ts" module>
+  const dialogs: HTMLDialogElement[] = [];
+</script>
+
 <script lang="ts">
   // One rule picks the layout, so every dialog of a kind looks the same: - `icon` alone: a
   // question or a short form. A large icon, one sentence, wide buttons. - `icon` with `facts` or
@@ -48,40 +52,75 @@
   // several choices when another one is chosen.
   function placeFocus() {
     if (!element?.open) return;
+    const stops = tabStops(element);
     const actions = element.querySelector(":scope > .main > .actions");
     const wayOut = actions?.querySelector(".destructive") && !actions.querySelector(".primary")
-      ? actions.querySelector<HTMLElement>("button:not(.destructive, :disabled)")
+      ? stops.find((node) => actions.contains(node) && node.matches("button:not(.destructive)"))
       : null;
     const body = element.querySelector<HTMLElement>(":scope > .main > .body");
     const focused = document.activeElement as HTMLElement | null;
-    const first = body?.contains(focused) && focused!.tabIndex < 0
-      ? body.querySelector<HTMLElement>("a[href], button:not(:disabled, [tabindex='-1']), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex='0']")
+    const first = focused === document.body || (body?.contains(focused) && focused!.tabIndex < 0)
+      ? stops[0]
       : null;
-    (element.querySelector<HTMLElement>("[data-autofocus]") ?? wayOut ?? first)?.focus();
+    (stops.find((node) => node.hasAttribute("data-autofocus")) ?? wayOut ?? first)?.focus();
+  }
+
+  function tabStops(dialog: HTMLDialogElement) {
+    const candidates = dialog.querySelectorAll<HTMLElement>("button, input, select, textarea, a[href], summary, [tabindex], [contenteditable]");
+    return [...candidates].filter((node) =>
+      node.tabIndex >= 0 && node.closest("dialog") === dialog && !node.closest("[inert]") &&
+      !node.matches(":disabled, input[type=radio]:not(:checked, :indeterminate)") &&
+      node.checkVisibility({ visibilityProperty: true })
+    );
+  }
+
+  function wrapTab(event: KeyboardEvent, dialog: HTMLDialogElement) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const stops = tabStops(dialog);
+    const first = stops[0];
+    const last = stops.at(-1);
+    const active = document.activeElement;
+    const edge = event.shiftKey ? first : last;
+    // Leave navigation inside the dialog to the browser, including compound inputs.
+    if (edge && active !== edge && active !== dialog && dialog.contains(active)) return;
+    event.preventDefault();
+    ((event.shiftKey ? last : first) ?? dialog).focus();
   }
 
   $effect(() => {
-    if (!element) return;
-    if (open && !element.open) {
-      element.showModal();
-      const landed = document.activeElement;
-      // Forms fill in their values as they open, so look once those are shown.
-      void tick().then(() => {
-        if (document.activeElement === landed || !landed?.isConnected) placeFocus();
-      });
-    }
-    if (!open && element.open) element.close();
+    const dialog = element;
+    if (!dialog || !open) return;
+    dialog.showModal();
+    dialogs.push(dialog);
+    const landed = document.activeElement;
+    // Forms fill in their values as they open, so look once those are shown.
+    void tick().then(() => {
+      if (dialogs.at(-1) === dialog && (document.activeElement === landed || !landed?.isConnected)) placeFocus();
+    });
+    // A new step can replace the focused field without firing blur.
+    const changes = new MutationObserver(() => {
+      if (dialogs.at(-1) === dialog && document.hasFocus() && document.activeElement === document.body) placeFocus();
+    });
+    changes.observe(dialog, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled"] });
     return () => {
-      if (element?.open) element.close();
+      changes.disconnect();
+      dialogs.splice(dialogs.indexOf(dialog), 1);
+      dialog.close();
     };
   });
 </script>
 
-<!-- Browsers close on a second Escape even when `cancel` is prevented. On the
-     window, because focus can be outside the dialog after its content changed. -->
+<!-- A step change can remove the focused field and send the next key to the window. -->
 <svelte:window onkeydown={(e) => {
-  if (open && !dismissible && e.key === "Escape") e.preventDefault();
-  if (!open || !submitOnEnter || e.key !== "Enter" || e.isComposing || e.repeat || e.defaultPrevented) return;
+  if (!element?.open || dialogs.at(-1) !== element || e.defaultPrevented || e.isComposing) return;
+  if (e.key === "Tab") return wrapTab(e, element);
+  if (!dismissible && e.key === "Escape") e.preventDefault();
+  if (e.key !== "Enter") return;
+  if (e.target instanceof Element && e.target.closest("button.destructive")) {
+    e.preventDefault();
+    return;
+  }
+  if (!submitOnEnter || e.repeat) return;
   const field = e.target;
   if (!(field instanceof HTMLInputElement) || field.form || field.closest("dialog") !== element) return;
   if (!["text", "password", "url"].includes(field.type) || field.readOnly) return;
@@ -98,7 +137,12 @@
   class:large={size === "lg"}
   class:question={!!(icon || mark) && !halves}
   class:halves
-  onclose={() => (open = false)}
+  onkeydowncapture={(event) => {
+    // Menu handles Escape locally, but stopping propagation alone still cancels a native dialog.
+    if (event.key === "Escape" && event.target instanceof Element &&
+        event.target.closest('[role="menu"], [aria-haspopup="menu"][aria-expanded="true"]')) event.preventDefault();
+  }}
+  onclose={() => { if (!element?.open) open = false; }}
   oncancel={(e) => {
     if (!dismissible) e.preventDefault();
   }}
