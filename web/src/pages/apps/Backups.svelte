@@ -171,7 +171,7 @@
         {#if onnavigate}<Button variant="ghost" onclick={() => onnavigate?.("vms")}>{t("backups-vms-open")}</Button>{/if}
       </div>
     </div>
-    {#if job}
+    {#if job && (active || !source || job.item === source)}
       <Row title={label(job.item)} subtitle={phase(job.phase) + " · " + bytes(job.bytes)}>
         {#snippet trailing()}
           {#if active}
