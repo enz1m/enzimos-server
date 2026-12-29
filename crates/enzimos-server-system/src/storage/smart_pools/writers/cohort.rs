@@ -138,10 +138,21 @@ pub(in super::super) fn check_no_blocking_intent_jobs(
     if store.journal.exists(&cajob_path)? {
         let cajob: Option<super::super::ssd_tier::CacheAttachJob> =
             store.journal.single(&cajob_path)?;
-        require(
-            cajob.is_none(),
-            "cannot admit writers while a cache attach job is unsettled",
-        )?;
+        if let Some(job) = cajob {
+            let preparing = super::super::pool_owners().lock().is_ok_and(|owners| {
+                owners
+                    .get(pool)
+                    .is_some_and(|(owner, _)| owner == "smart-cache-attach")
+            });
+            require(
+                preparing && !job.decided && job.pool == pool,
+                "cache attachment pending",
+            )?;
+            let layout = store.layout_for_home(pool, Some(area))?;
+            let (_, origin, _) =
+                super::super::ssd_tier::resolve_cache_origin(pool, &job.home_id, &layout)?;
+            require(origin != area, "this folder is getting an SSD cache")?;
+        }
     }
     let cdjob_path = format!("pools/{pool}/cache-detach-job");
     if store.journal.exists(&cdjob_path)? {

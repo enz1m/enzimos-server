@@ -7341,14 +7341,15 @@ fn create_cache_linear_slices(
 }
 
 /// Provisions cache LVs, optional 2-SSD mirror, and `dm-cache` offline; caller must commit `Finish` durably before mounting.
-pub fn provision_and_attach_cache(
-    pool: &str,
+pub(super) fn provision_and_attach_cache(
+    store: &mut super::Store,
     job: &CacheAttachJob,
     origin_dev: &str,
     origin_uuid: &str,
     mount_dir: &str,
     members: &[super::Member],
 ) -> Result<CacheAttachmentRecord> {
+    let pool = job.pool.as_str();
     require(
         !job.cache_members.is_empty() && job.cache_members.len() <= 2,
         "Stage D SSD cache requires 1 or 2 cache SSDs",
@@ -7437,36 +7438,64 @@ pub fn provision_and_attach_cache(
     let (backing, cache_array_uuid) = if lvs.len() == 1 {
         (lvs[0].clone(), None)
     } else {
-        let j_bytes = (u64::from(job.journal_mib) << 20).to_string();
-        let mut int_maps = Vec::with_capacity(2);
-        for (idx, lv) in lvs.iter().enumerate() {
-            let iname = cache_integrity_name(pool, &job.home_id, idx);
-            if Path::new(&format!("/dev/mapper/{iname}"))
-                .try_exists()
-                .unwrap_or(false)
-            {
-                super::linux::command("integritysetup", &["close", &iname])?;
+        // Only the new cache volumes are written here. Keep the pool lease
+        // while other folders finish saves against the unchanged layout.
+        let int_maps = store.unlocked(|_| {
+            let j_bytes = (u64::from(job.journal_mib) << 20).to_string();
+            let mut int_maps = Vec::with_capacity(2);
+            for (idx, lv) in lvs.iter().enumerate() {
+                let iname = cache_integrity_name(pool, &job.home_id, idx);
+                if Path::new(&format!("/dev/mapper/{iname}"))
+                    .try_exists()
+                    .unwrap_or(false)
+                {
+                    super::linux::command("integritysetup", &["close", &iname])?;
+                }
+                super::linux::command(
+                    "integritysetup",
+                    &[
+                        "format",
+                        "--batch-mode",
+                        "--integrity",
+                        "crc32c",
+                        "--sector-size",
+                        "4096",
+                        "--journal-size",
+                        &j_bytes,
+                        lv,
+                    ],
+                )?;
+                super::linux::command("blockdev", &["--flushbufs", lv])?;
+                super::checksums::open(lv, &iname)?;
+                let map = format!("/dev/mapper/{iname}");
+                let _ = verify_zero_readback_o_direct(&map)?;
+                int_maps.push(map);
             }
-            super::linux::command(
-                "integritysetup",
-                &[
-                    "format",
-                    "--batch-mode",
-                    "--integrity",
-                    "crc32c",
-                    "--sector-size",
-                    "4096",
-                    "--journal-size",
-                    &j_bytes,
-                    lv,
-                ],
-            )?;
-            super::linux::command("blockdev", &["--flushbufs", lv])?;
-            super::checksums::open(lv, &iname)?;
-            let map = format!("/dev/mapper/{iname}");
-            let _ = verify_zero_readback_o_direct(&map)?;
-            int_maps.push(map);
-        }
+            Ok(int_maps)
+        })?;
+        let history = store.history(pool)?;
+        let pending: Option<CacheAttachJob> = store
+            .journal
+            .single(&format!("pools/{pool}/cache-attach-job"))?;
+        require(
+            history.settled()
+                && !history.destroyed
+                && history.tip().is_some_and(|r| {
+                    r.txid == job.base_txid && r.generation == job.base_generation
+                })
+                && pending.as_ref() == Some(job),
+            "cache preparation changed",
+        )?;
+        store.check_loss(pool)?;
+        let layout = store.verified_layout(pool)?;
+        let (device, uuid, dir) = resolve_cache_origin(pool, &job.home_id, &layout)?;
+        require(
+            device == origin_dev
+                && uuid == origin_uuid
+                && dir == mount_dir
+                && !super::linux::mounted(mount_dir, origin_uuid, 5)?,
+            "cache origin changed",
+        )?;
         let md_path = cache_md_path(pool, &job.home_id);
         if Path::new(&md_path).try_exists().unwrap_or(false) {
             super::linux::command("mdadm", &["--stop", &md_path])?;

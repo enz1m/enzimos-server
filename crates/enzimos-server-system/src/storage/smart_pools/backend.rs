@@ -4450,7 +4450,7 @@ impl Operation {
                 pending_guard.arm(id);
                 let attach_res: Result<super::ssd_tier::CacheAttachmentRecord> = (|| {
                     let rec = super::ssd_tier::provision_and_attach_cache(
-                        id,
+                        &mut s,
                         &cajob,
                         &origin_dev,
                         &origin_uuid,
