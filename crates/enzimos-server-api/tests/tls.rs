@@ -184,6 +184,18 @@ async fn serves_https_pinned_to_the_ca() {
         .with_root_certificates(roots)
         .with_no_client_auth();
     let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
+    // By name, the certificate has no address: some libraries refuse the
+    // authority's address limits otherwise.
+    for (host, addresses) in [("localhost", false), ("127.0.0.1", true)] {
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let name = ServerName::try_from(host).unwrap();
+        let tls = connector.connect(name, tcp).await.unwrap();
+        let leaf = &tls.get_ref().1.peer_certificates().unwrap()[0];
+        let (_, leaf) = x509_parser::parse_x509_certificate(leaf).unwrap();
+        let names = &leaf.subject_alternative_name().unwrap().unwrap().value;
+        let has_address = |n: &_| matches!(n, x509_parser::prelude::GeneralName::IPAddress(_));
+        assert_eq!(names.general_names.iter().any(has_address), addresses);
+    }
     let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
     let tls = connector
         .connect(ServerName::try_from("localhost").unwrap(), tcp)

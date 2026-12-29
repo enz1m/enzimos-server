@@ -258,22 +258,18 @@ async fn main() -> ExitCode {
                 if r == Renewal::Issued {
                     aliases.renew_aliases(&pki, &identity)?;
                 }
-                Ok::<_, enzimos_server_api::error::Error>((r, pki.leaf_pem()?))
+                let keys = (r == Renewal::Issued)
+                    .then(|| enzimos_server_api::serve::ServerKeys::load(&pki))
+                    .transpose()?;
+                Ok::<_, enzimos_server_api::error::Error>(keys)
             })
             .await;
             match renewed {
-                Ok(Ok((Renewal::Issued, (chain, key)))) => {
-                    match enzimos_server_api::serve::certified_key(&chain, &key) {
-                        Ok(key) => {
-                            renewing.set_server(key);
-                            tracing::info!("renewed the HTTPS certificate");
-                        }
-                        Err(e) => {
-                            tracing::error!(message = %e.message, "cannot load the renewed HTTPS certificate")
-                        }
-                    }
+                Ok(Ok(Some(keys))) => {
+                    renewing.set_server(keys);
+                    tracing::info!("renewed the HTTPS certificate");
                 }
-                Ok(Ok((Renewal::Unchanged, _))) => {}
+                Ok(Ok(None)) => {}
                 Ok(Err(e)) => tracing::error!(message = %e.message, "certificate renewal failed"),
                 Err(e) => tracing::error!(%e, "certificate renewal task failed"),
             }

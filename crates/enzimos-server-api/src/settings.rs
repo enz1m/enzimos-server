@@ -104,17 +104,16 @@ async fn rename(
         pki.stage_name(&identity, time::OffsetDateTime::now_utc())?;
         resume_name(&state, &pki).await?;
         let ca_pem = pki.ca_pem()?;
-        let (chain, key) = pki.leaf_pem()?;
+        let keys = crate::serve::ServerKeys::load(&pki)?;
         let host = format!("{name}.local");
         let _ = state.updates.send(crate::dashboard::Update::Renamed(
             serde_json::json!({ "name": name, "host": host, "caPem": ca_pem }),
         ));
         // Devices get a moment to take the new CA before the old certificate goes.
         if let Some(certificates) = state.certificates.clone() {
-            let key = crate::serve::certified_key(&chain, &key)?;
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
             certificates.renew_aliases(&pki, &identity)?;
-            certificates.set_server(key);
+            certificates.set_server(keys);
         }
         audit(
             &state,

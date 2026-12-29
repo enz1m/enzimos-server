@@ -60,29 +60,68 @@ pub fn certified_key(chain: &[u8], key: &[u8]) -> Result<CertifiedKey> {
     Ok(CertifiedKey::new(certs, signing))
 }
 
+/// The server's certificate as clients see it: one with its names and
+/// addresses, and one with its names only.
+#[derive(Clone)]
+pub struct ServerKeys {
+    full: Arc<CertifiedKey>,
+    // Some TLS libraries refuse the authority's address limits as soon as a
+    // certificate has an address in it.
+    named: Arc<CertifiedKey>,
+}
+
+impl ServerKeys {
+    pub fn load(pki: &crate::tls::Pki) -> Result<Self> {
+        let (chain, key) = pki.leaf_pem()?;
+        let full = certified_key(&chain, &key)?;
+        let (names, _) = key_names(&full);
+        let now = time::OffsetDateTime::now_utc();
+        let (chain, key) = pki.issue(&pki.ca_pem()?, &names, vec![], now)?;
+        Ok(Self {
+            full: Arc::new(full),
+            named: Arc::new(certified_key(&chain, &key)?),
+        })
+    }
+}
+
+impl From<CertifiedKey> for ServerKeys {
+    fn from(key: CertifiedKey) -> Self {
+        let full = Arc::new(key);
+        Self {
+            named: full.clone(),
+            full,
+        }
+    }
+}
+
+fn key_names(key: &CertifiedKey) -> (Vec<String>, Vec<std::net::IpAddr>) {
+    key.cert
+        .first()
+        .and_then(|der| x509_parser::parse_x509_certificate(der.as_ref()).ok())
+        .map(|(_, cert)| crate::tls::leaf_names(&cert))
+        .unwrap_or_default()
+}
+
 // Update the private dashboard identities with the key, independently of
 // app discovery. Only exact leaf names count, never CA suffixes.
 #[derive(Debug)]
 struct Dashboard {
-    key: Arc<CertifiedKey>,
+    full: Arc<CertifiedKey>,
+    named: Arc<CertifiedKey>,
     hosts: std::collections::HashSet<String>,
 }
 
 impl Dashboard {
-    fn new(key: CertifiedKey) -> Self {
-        let (names, ips) = key
-            .cert
-            .first()
-            .and_then(|der| x509_parser::parse_x509_certificate(der.as_ref()).ok())
-            .map(|(_, cert)| crate::tls::leaf_names(&cert))
-            .unwrap_or_default();
+    fn new(keys: ServerKeys) -> Self {
+        let (names, ips) = key_names(&keys.full);
         let hosts = names
             .into_iter()
             .map(|name| name.to_ascii_lowercase())
             .chain(ips.into_iter().map(|ip| ip.to_string()))
             .collect();
         Self {
-            key: Arc::new(key),
+            full: keys.full,
+            named: keys.named,
             hosts,
         }
     }
@@ -100,18 +139,18 @@ pub struct Certificates {
 }
 
 impl Certificates {
-    pub fn new(server: CertifiedKey) -> Self {
+    pub fn new(server: impl Into<ServerKeys>) -> Self {
         Self {
             previous: Default::default(),
-            server: RwLock::new(Dashboard::new(server)),
+            server: RwLock::new(Dashboard::new(server.into())),
             apps: RwLock::default(),
             names: RwLock::default(),
             public: RwLock::default(),
         }
     }
 
-    pub fn set_server(&self, key: CertifiedKey) {
-        *self.server.write().expect("certificate lock") = Dashboard::new(key);
+    pub fn set_server(&self, keys: ServerKeys) {
+        *self.server.write().expect("certificate lock") = Dashboard::new(keys);
     }
 
     pub fn renew_aliases(
@@ -196,7 +235,12 @@ impl ResolvesServerCert for Certificates {
         {
             return Some(key.clone());
         }
-        Some(self.server.read().expect("certificate lock").key.clone())
+        let server = self.server.read().expect("certificate lock");
+        // Clients that connect to an address send no name.
+        Some(match hello.server_name() {
+            Some(_) => server.named.clone(),
+            None => server.full.clone(),
+        })
     }
 }
 
@@ -335,8 +379,7 @@ pub async fn serve(
 /// certificate, and the device authority, created if missing.
 pub fn https_config(pki: &crate::tls::Pki, identity: &crate::tls::Identity) -> Result<Https> {
     pki.ensure_device_ca(identity, time::OffsetDateTime::now_utc())?;
-    let (chain, key) = pki.leaf_pem()?;
-    let certificates = Arc::new(Certificates::new(certified_key(&chain, &key)?));
+    let certificates = Arc::new(Certificates::new(ServerKeys::load(pki)?));
     certificates.renew_aliases(pki, identity)?;
     Ok(Https {
         browser: Arc::new(browser_config(certificates.clone())?),
