@@ -488,6 +488,14 @@ pub(super) async fn allow(
     // On its own, so that a closed page can't leave it half done.
     let work = tokio::spawn(async move {
         let started = match data["operation"].as_str() {
+            Some(operation) if data["review"] == true && !as_shown(&state, &who, &data).await => {
+                cancel(&state, operation).await;
+                Err(Error::new(
+                    StatusCode::CONFLICT,
+                    "assistant-card-changed",
+                    "This is not as the card said any more. Ask the Assistant again.",
+                ))
+            }
             Some(operation) => {
                 let submit = OperationSubmit {
                     plan_sha256: data["digest"].as_str().unwrap_or_default().into(),
@@ -543,6 +551,31 @@ pub(super) async fn allow(
         }
     });
     work.await.map_err(Error::internal)?
+}
+
+/// Whether the same change would still do what the person was shown.
+async fn as_shown(state: &AppState, who: &Caller, data: &Value) -> bool {
+    let id = data["operation"].as_str().unwrap_or_default().to_owned();
+    let Ok(shown) = operations::status(state, id).await else {
+        return false;
+    };
+    let request = OperationRequest {
+        operation: shown.operation.clone(),
+        params: data["params"].clone(),
+    };
+    let Ok(now) = operations::plan(state, who.clone(), request).await else {
+        return false;
+    };
+    cancel(state, &now.id).await;
+    let steady = |mut plan: Value| {
+        // These differ each time, or grow while people use the server.
+        if let Some(plan) = plan.as_object_mut() {
+            plan.remove("envToken");
+            plan.remove("affectedBytes");
+        }
+        plan
+    };
+    steady(now.plan) == steady(shown.plan)
 }
 
 async fn off_site(state: &AppState, who: &Caller) -> Result<()> {

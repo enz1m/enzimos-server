@@ -109,8 +109,7 @@
     if (lively) return pollVisible(() => { if (!asking) void follow(); }, 600);
   });
 
-  async function send() {
-    const said = text.trim();
+  async function send(said = text.trim()) {
     if (!said || running || !chosen) return;
     sending = true;
     error = "";
@@ -237,6 +236,7 @@
         {:else if entry.kind === "answer"}<div class="answer">{@render words(entry.text)}</div>
         {:else if entry.kind === "look"}<div class="step"><Icon name="eye" size={14} />{lookText(entry.tool, entry.about)}</div>
         {:else if entry.kind === "problem"}<div class="step"><Icon name={entry.code === "stopped" ? "circle-stop" : "triangle-alert"} size={14} />{problemText(entry.code)}</div>
+          {#if entry.code === "cut" && id === chat?.items.at(-1)?.id && !running}<div><Button onclick={() => send(t("assistant-continue"))}>{t("assistant-continue")}</Button></div>{/if}
         {:else}
           <Card
             card={entry.card}
@@ -304,7 +304,7 @@
         {#if running}
           <button type="button" class="send" aria-label={t("assistant-stop")} title={t("assistant-stop")} disabled={!chat?.running} onclick={stop}><span class="halt"></span></button>
         {:else}
-          <button type="button" class="send" aria-label={t("assistant-send")} title={t("assistant-send")} disabled={!text.trim() || !chosen} onclick={send}><Icon name="arrow-up" /></button>
+          <button type="button" class="send" aria-label={t("assistant-send")} title={t("assistant-send")} disabled={!text.trim() || !chosen} onclick={() => send()}><Icon name="arrow-up" /></button>
         {/if}
       </div>
     </div>

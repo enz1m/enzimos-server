@@ -38,6 +38,7 @@ const KNOWN = new Set([
   "ai-out-of-memory",
   "ai-disabled",
   "assistant-card-over",
+  "assistant-card-changed",
   "assistant-no-model",
   "exists",
   "file-changed",

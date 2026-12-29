@@ -70,6 +70,7 @@ export function lookText(tool: string, about: string | null): string {
 const MEMORY = ["ai-memory-cap", "ai-out-of-memory"];
 export function problemText(code: string): string {
   if (code === "stopped") return t("assistant-problem-stopped");
+  if (code === "cut") return t("assistant-problem-cut");
   if (code === "busy") return t("assistant-problem-busy");
   if (code === "assistant-no-answer") return t("assistant-problem-no-answer");
   if (MEMORY.includes(code)) return t("assistant-problem-memory");

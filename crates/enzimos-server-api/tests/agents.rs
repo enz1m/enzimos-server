@@ -799,6 +799,16 @@ async fn the_assistant_changes_only_what_its_person_clicked_on() {
     let items = settled(&state, &anna, &chat, 1).await;
     assert!(items.iter().all(|item| item["entry"]["kind"] != "card"));
 
+    // Neither can the name of an app, which others chose.
+    let replies = vec![
+        calls_tool("get_apps", json!({})),
+        stopping.clone(),
+        json!({"content": "All is well."}),
+    ];
+    let chat = ask("how is my server", replies).await;
+    let items = settled(&state, &anna, &chat, 1).await;
+    assert!(items.iter().all(|item| item["entry"]["kind"] != "card"));
+
     // A plan with something nobody shows never becomes a card.
     let mut more = stop.clone();
     more["alsoDeletes"] = json!("tank");
@@ -811,6 +821,8 @@ async fn the_assistant_changes_only_what_its_person_clicked_on() {
     let gone = json!({"id": "immich", "name": trick, "keepData": false,
         "removeLocalOnly": false, "dataset": "tank/app-immich", "installation": "x",
         "stepIds": []});
+    let mut other = gone.clone();
+    other["installation"] = json!("y");
     system.set("plan", record("planned", "app-remove", gone.clone()));
     system.set("status", record("planned", "app-remove", gone));
     let delete = json!({"kind": "app_with_data", "name": "immich"});
@@ -833,5 +845,11 @@ async fn the_assistant_changes_only_what_its_person_clicked_on() {
     let body = json!({"password": PASSWORD}).to_string();
     let by_key = call(&state, NEAR, request.body(Body::from(body)).unwrap()).await;
     assert_eq!(by_key.status, StatusCode::FORBIDDEN);
+
+    // Another app of that name came meanwhile.
+    system.set("plan", record("planned", "app-remove", other));
+    let right = json!({"password": PASSWORD});
+    let reply = api(&state, &anna, "POST", &path, right).await;
+    assert_eq!(reply.body["code"], "assistant-card-changed");
     assert_eq!(submits(), 1);
 }

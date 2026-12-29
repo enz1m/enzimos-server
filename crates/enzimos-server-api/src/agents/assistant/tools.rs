@@ -19,8 +19,8 @@ use super::super::look::{self, plain};
 use super::super::{mcp, work};
 
 pub(super) const LOGS: &str = "get_app_logs";
-/// What nobody but the person may have thought of.
-pub(super) const RISKY: &[&str] = &["delete", "share_folder", "stop_sharing", "install_app"];
+/// What only counts as asked for when the person wrote the name themselves.
+pub(super) const RISKY: &[&str] = &["delete", "share_folder", "stop_sharing"];
 
 pub(super) enum Did {
     Saw(Value),
@@ -447,9 +447,9 @@ fn pick<'a, T>(
 /// [`names`] told, which also says that a machine runs Windows.
 pub(super) fn unnamed(tool: &str, arguments: &Value, said: &str, names: &str) -> bool {
     let key = match tool {
-        "control_app" | "limit_app" => "app",
-        "control_vm" => "vm",
-        "delete" | "take_snapshot" => "name",
+        "control_app" | "limit_app" | "install_app" => "app",
+        "control_vm" | "run_backup" => "vm",
+        "delete" | "take_snapshot" | "make_folder" => "name",
         "share_folder" | "stop_sharing" => "folder",
         _ => return false,
     };
@@ -463,10 +463,12 @@ pub(super) fn unnamed(tool: &str, arguments: &Value, said: &str, names: &str) ->
             .unwrap_or(asked),
     );
     let words = said.split(|c: char| !c.is_alphanumeric()).map(squeezed);
-    !words.filter(|word| word.chars().count() > 2).any(|word| {
-        name.contains(&word)
-            || word.contains(&name)
-            || distance(&word, &name) <= name.chars().count() / 4
+    !words.into_iter().any(|word| {
+        word == name
+            || word.chars().count() > 2
+                && (name.contains(&word)
+                    || word.contains(&name)
+                    || distance(&word, &name) <= name.chars().count() / 4)
     })
 }
 
