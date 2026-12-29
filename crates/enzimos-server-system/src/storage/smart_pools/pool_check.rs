@@ -1572,6 +1572,8 @@ pub(super) fn check_parity_set(
                 return Err(e);
             }
         }
+        // The files can be read while the check runs.
+        super::readiness::schedule_refresh(mount, true);
     }
     let repaired = after_stop
         && match super::parity::session::repair_marked(&journal, id, &set, &layout.members) {
