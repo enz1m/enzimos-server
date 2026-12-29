@@ -56,6 +56,7 @@
     type SettingsTab,
   } from "../lib/settings/settings";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
+  import ZonePicker from "../lib/settings/ZonePicker.svelte";
   import { zoneLabel } from "../lib/timezones";
   import {
     Badge,
@@ -878,12 +879,8 @@
                   subtitle={t("settings-time-zone-hint")}
                 >
                   {#snippet trailing()}
-                    <div class="std-select">
-                      <Select
-                        label={t("settings-time-zone")}
-                        bind:value={zone}
-                        options={(settings?.timeZones ?? []).map((z) => ({ value: z, label: zoneLabel(z) }))}
-                      />
+                    <div class="zone-select">
+                      <ZonePicker bind:value={zone} available={settings?.timeZones ?? []} />
                     </div>
                   {/snippet}
                 </Row>
@@ -1105,7 +1102,7 @@
               {#if ups}
                 <Row
                   icon="battery-charging"
-                  title={ups.status?.model || t("power-ups")}
+                  title={ups.settings.mode === "off" ? t("power-ups-mode-off") : ups.status?.model || t("disk-badge-unknown")}
                   subtitle={ups.settings.mode === "off"
                     ? t("power-ups-off-hint")
                     : t("settings-rail-ups-threshold", {
@@ -1131,7 +1128,7 @@
                   {/snippet}
                 </Row>
               {:else}
-                <Row icon="battery-charging" title={t("power-ups")} subtitle={t("power-ups-off-hint")} />
+                <Row icon="battery-charging" title={t("disk-badge-unknown")} subtitle={t("power-ups-off-hint")} />
               {/if}
             </Section>
           </div>
@@ -1395,7 +1392,7 @@
 />
 
 <ChangeDialog
-  icon="globe"
+  size="lg"
   bind:open={mirrorOpen}
   title={t("settings-update-mirror")}
   confirm={t("settings-save")}
@@ -1738,6 +1735,7 @@
     align-items: center;
     gap: var(--enz-space-3);
   }
+  .zone-select { width: min(232px, 100%); }
   .std-input {
     width: 232px;
     height: var(--enz-field-height);

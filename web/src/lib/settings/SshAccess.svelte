@@ -28,7 +28,7 @@
       key = "";
     } catch (e) {
       error = describe(e);
-      if (action !== "list") status = await api.ssh<Status>("list").catch(() => undefined);
+      if (action !== "list") status = await api.ssh<Status>("list").catch(() => status);
     } finally { busy = false; }
   }
   onMount(() => { void change("list"); });
@@ -92,10 +92,11 @@
     <p>{t("ssh-revoke", {user})}</p><code>{removal.fingerprint}</code>
   {:else}
     <SelectField label={t("ssh-user")} bind:value={user} options={(status?.users ?? []).map(value => ({value, label:value}))}/>
-    <label>{t("ssh-public")}<textarea data-need={!valid ? t("ssh-formats") : undefined} rows="4" bind:value={key} maxlength="8192" autocomplete="off" spellcheck="false" placeholder="ssh-ed25519 …"></textarea></label>
+    <label>{t("ssh-public")}<textarea data-need={!valid ? t("ssh-formats") : undefined} rows="4" bind:value={key} oninput={() => error = ""} maxlength="8192" autocomplete="off" spellcheck="false" placeholder="ssh-ed25519 …"></textarea></label>
     <input hidden type="file" accept=".pub,text/plain" bind:this={file} onchange={upload} />
     <Button icon="upload" onclick={() => file?.click()}>{t("ssh-upload")}</Button>
-    <p>{t(key && !valid ? "ssh-invalid" : "ssh-formats")}</p>
+    {#if key && !valid}<p role="alert">{t("ssh-invalid")}</p>{/if}
+    <p>{t("ssh-formats")}</p>
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#snippet actions()}

@@ -6407,3 +6407,7 @@ recovery-help = Periksa file atau ambil kit pemulihan
 recovery-offline = Jika server tidak bisa menyala
 backup-snap-count = Jadwal snapshot di disk ini
 backup-mirror = Pool diatur agar menyimpan salinan di tiap disk.
+vm-copy-hint = Cadangan menyalin disk dan pengaturan VM ke pool pilihan Anda.
+apps-clear-filter = Hapus filter
+zone-search = Kota atau wilayah
+zone-empty = Tidak ada hasil. Coba kota terdekat.

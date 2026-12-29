@@ -6404,3 +6404,7 @@ recovery-help = 检查文件或获取恢复工具包
 recovery-offline = 如果服务器无法启动
 backup-snap-count = 这些磁盘上的快照计划
 backup-mirror = 存储池已设置为在每块磁盘上保留副本。
+vm-copy-hint = 将虚拟机的磁盘和设置复制到所选存储池。
+apps-clear-filter = 清除筛选
+zone-search = 城市或地区
+zone-empty = 未找到匹配项。请试试附近的城市。

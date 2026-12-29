@@ -6407,3 +6407,7 @@ recovery-help = ファイルの確認と復旧キットの入手
 recovery-offline = サーバーが起動しない場合
 backup-snap-count = 同じディスク上のスナップショット予定
 backup-mirror = 各ディスクにコピーを保存する設定です。
+vm-copy-hint = 仮想マシンのディスクと設定を選んだプールにコピーします。
+apps-clear-filter = フィルターを解除
+zone-search = 都市または地域
+zone-empty = 見つかりません。近くの都市をお試しください。

@@ -158,6 +158,28 @@
   }
 </script>
 
+{#snippet emptyCard()}
+  {#if host}
+        <div class="empty-card">
+          <Icon name="monitor" size={32} />
+          <h2>{t("vms-none")}</h2>
+          <p>{host.pools.length ? t("vms-none-hint") : homes.some((h) => h.available && !h.active && !h.withdrawal) ? t("workload-paused") : homes.length ? t("vms-no-storage") : t("vms-need-pool")}</p>
+          <div class="empty-actions">
+            {#if needsPool}
+              <Button variant="primary" size="lg" onclick={() => onnavigate?.("pools")}>
+                {t("apps-create-pool")}
+              </Button>
+            {:else}
+              <Button variant="primary" size="lg" icon="plus" disabled={!canCreate} onclick={() => (createOpen = true)}>
+                {t("vms-new")}
+              </Button>
+            {/if}
+            <Button size="lg" icon="archive" onclick={openLibrary}>{t("vms-library")}</Button>
+          </div>
+        </div>
+  {/if}
+{/snippet}
+
 {#if error && !overview}
   <div class="state-wrap">
     <Section><Row icon="triangle-alert" title={t("vms-unavailable")} subtitle={error} /></Section>
@@ -171,6 +193,12 @@
     <div class="homes-bar">
       <WorkloadHomes compact={consoleConnected} onchange={(next) => { homes = next; refresh(); }} />
     </div>
+    {#if allVms.length === 0 && rightView !== "library"}
+      <div class="none">
+        <h1>{t("vms-title")}</h1>
+        {@render emptyCard()}
+      </div>
+    {:else}
     <SplitView label={t("vms-title")} open={mobileDetail} width="348px">
     {#snippet list()}
       <div class="list-head">
@@ -419,26 +447,11 @@
           />
         {/key}
       {:else}
-        <div class="empty-card">
-          <div class="empty-icon"><Icon name="monitor" size={24} /></div>
-          <h2>{t("vms-none")}</h2>
-          <p>{host.pools.length ? t("vms-none-hint") : homes.some((h) => h.available && !h.active && !h.withdrawal) ? t("workload-paused") : homes.length ? t("vms-no-storage") : t("vms-need-pool")}</p>
-          <div class="empty-actions">
-            {#if needsPool}
-              <Button variant="primary" size="lg" onclick={() => onnavigate?.("pools")}>
-                {t("apps-create-pool")}
-              </Button>
-            {:else}
-              <Button variant="primary" size="lg" icon="plus" disabled={!canCreate} onclick={() => (createOpen = true)}>
-                {t("vms-new")}
-              </Button>
-            {/if}
-            <Button size="lg" icon="archive" onclick={openLibrary}>{t("vms-library")}</Button>
-          </div>
-        </div>
+        {@render emptyCard()}
       {/if}
     </main>
     </SplitView>
+    {/if}
   </div>
 
   <CreateVmModal
@@ -821,6 +834,8 @@
     letter-spacing: -0.02em;
   }
 
+  .none { flex: 1; display: flex; flex-direction: column; padding: var(--enz-space-9) var(--enz-space-10) var(--enz-space-12); }
+  .none h1 { margin: 0; font-size: 24px; font-weight: var(--enz-weight-extrabold); letter-spacing: -0.02em; }
   .empty-card {
     margin: auto;
     max-width: 440px;
@@ -833,15 +848,6 @@
     flex-direction: column;
     align-items: center;
     gap: var(--enz-space-4);
-  }
-  .empty-icon {
-    width: 48px;
-    height: 48px;
-    border-radius: 14px;
-    background: var(--enz-accent-soft);
-    color: var(--enz-accent-ink-on-soft);
-    display: grid;
-    place-items: center;
   }
   .empty-card h2 {
     margin: 0;

@@ -73,11 +73,17 @@
       {#snippet trailing()}<span class="meter"><Meter label={t(`vm-job-${job.kind}`, { vm: job.vm })} value={job.permille} max={1000} /></span>{/snippet}
     </Row>
   {/each}
+  {#if sorted.length === 0}
+    <Row icon="archive" title={t("vm-backup-none")} subtitle={t("vm-copy-hint")}>
+      {#snippet trailing()}<Button variant="primary" disabled={host.pools.length === 0} onclick={() => { pool = otherPool(); nowOpen = true; }}>{t("vm-backup-now")}…</Button>{/snippet}
+    </Row>
+  {:else}
   <div class="vm-footer"><Button variant="ghost" icon="archive" disabled={host.pools.length === 0} onclick={() => { pool = otherPool(); nowOpen = true; }}>{t("vm-backup-now")}</Button></div>
+  {/if}
 </Section>
 
+{#if sorted.length}
 <Section title={t("vm-backup-list", { count: sorted.length })}>
-  {#if sorted.length === 0}<Row icon="archive" title={t("vm-backup-none")} />{/if}
   {#each sorted as b (b.id)}
     <div class="backup">
       <Row icon="archive" title={when(b)} subtitle={t("vm-backup-where", { pool: homeLabel(homes, b.pool), size: binaryBytes(b.sizeBytes) }) + " · " + t(b.scheduled ? "vm-backup-scheduled" : "vm-backup-kept")}>
@@ -101,6 +107,7 @@
     </div>
   {/each}
 </Section>
+{/if}
 
 <ChangeDialog datasetName={name => homeLabel(homes, name)}
   bind:open={nowOpen}

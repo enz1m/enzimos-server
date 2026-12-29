@@ -6591,3 +6591,7 @@ recovery-help = Check files or get the recovery kit
 recovery-offline = If this server no longer starts
 backup-snap-count = Snapshot schedules on these disks
 backup-mirror = The pool is set to keep a copy on each disk.
+vm-copy-hint = A backup copies the VM’s disks and settings to a pool you choose.
+apps-clear-filter = Clear filter
+zone-search = City or region
+zone-empty = No match. Try a nearby city.

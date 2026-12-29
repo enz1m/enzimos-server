@@ -987,7 +987,7 @@
               <span class="badges">
                 {#if app.permissions.ai}<Badge>{t("apps-badge-ai")}</Badge>{/if}
                 {#if app.permissions.gpu === "required"}<Badge>{t("apps-badge-gpu-required")}</Badge>{/if}
-                {#each app.categories as c (c)}<span class="category">{categoryLabel(c)}</span>{/each}
+                {#each categories.filter((c) => c !== category && app.categories.includes(c)) as c (c)}<span class="category">{categoryLabel(c)}</span>{/each}
               </span>
             </div>
           </div>
@@ -1117,6 +1117,7 @@
           {:else if filteredInstalled.length === 0}
             <div class="empty-rail">
               <p class="meta">{t("apps-filter-none")}</p>
+              <Button onclick={() => { installedQuery = ""; installedFilter = "all"; }}>{t("apps-clear-filter")}</Button>
             </div>
           {:else}
             <div
@@ -1161,6 +1162,7 @@
         </div>
       {/snippet}
 
+      {#if task || !entries.length || filteredInstalled.length}
       <section class="detail-pane" aria-label={t("apps-details-label")}>
         {#if task && inventory}
           {#key task}<CustomApps {homes} {inventory} {task} onclose={endTask} />{/key}
@@ -1485,6 +1487,7 @@
           </div>
         {/if}
       </section>
+      {/if}
     </SplitView>
   {/if}
 {/if}
