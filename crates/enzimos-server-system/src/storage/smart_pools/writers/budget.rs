@@ -143,7 +143,7 @@ pub fn parse_fixed_usage(usage_out: &str) -> Result<(u64, u64, u64)> {
             data_dup = Some(data_dup.unwrap_or(0).max(2));
         } else if t.starts_with("Data,single:") {
             data_dup = Some(data_dup.unwrap_or(0).max(1));
-        } else if t.starts_with("Data,RAID1:") {
+        } else if t.starts_with("Data,RAID1:") || t.starts_with("Data,RAID10:") {
             data_dup = Some(data_dup.unwrap_or(0).max(2));
         } else if t.starts_with("Data,RAID1C3:") {
             data_dup = Some(data_dup.unwrap_or(0).max(3));
@@ -321,8 +321,9 @@ pub fn assess_spanned_home(
 }
 
 /// Live fixed-size capacity check from the verified mount root (never reads raw bare LVs).
-pub fn assess_fixed_home(
+fn assess_fixed_home(
     pool: &str,
+    degraded: Option<(&Layout, &super::Area)>,
     fs_uuid: &str,
     mount_dir: &str,
     charge: Charge,
@@ -350,6 +351,41 @@ pub fn assess_fixed_home(
         meta_dup_factor,
         data_dup_factor,
     };
+    if let Some((layout, home)) = degraded {
+        let (_, deficit) = metadata_budget(
+            telemetry.free_metadata,
+            telemetry.global_reserve,
+            8 * MIB,
+            charge,
+        )?;
+        if deficit > 0 {
+            if home.legs.iter().filter(|id| !layout.lost(id)).count() < 3 {
+                return Ok(Capacity::Full);
+            }
+            // Aggregate unallocated bytes need not include three contiguous
+            // runs. Bound each surviving leg and reserve the data request too.
+            let live = activation::probe(pool, layout, home)?;
+            require(
+                live.status.writable && live.bindings == home.devices,
+                "unverified degraded legs",
+            )?;
+            let sizes = home.devices.values().map(|d| (d.devid, d.bytes)).collect();
+            let tail = health::common_tail(home, &live.tree, &sizes)?;
+            let unseen = health::uncommitted(true, &live.tree, |kind| {
+                growth::allocation(fs_uuid, &format!("{kind}/total_bytes"))
+            })?;
+            let needed = backing(deficit, telemetry.meta_chunk_size)?;
+            let data = charge.data.saturating_sub(telemetry.free_data);
+            let extra = if data > 0 {
+                backing(data, growth::allocation(fs_uuid, "data/chunk_size")?)?
+            } else {
+                0
+            };
+            if tail.saturating_sub(unseen).saturating_sub(extra) < needed {
+                return Ok(Capacity::Full);
+            }
+        }
+    }
     let result = assess_fixed_space(telemetry, charge)?;
     if super::super::readiness::qualification_guest() {
         tracing::info!(
@@ -380,6 +416,14 @@ pub(super) fn checked_assess(
     let layout = &*super::super::disk_move::others(store, pool, layout)?;
     let probe = || {
         let result = assess(pool, layout, area, charge, preferred, held)?;
+        // A file limit cannot create the third metadata copy.
+        if layout
+            .areas
+            .iter()
+            .any(|a| a.fs_uuid == area && a.striped() && layout.home_degraded(area))
+        {
+            return Ok(result);
+        }
         Ok(within_limit(result, keep::enforced(area), charge))
     };
     if let Some(ps) = layout.parity_sets.iter().find(|p| p.fs_uuid == area) {
@@ -428,7 +472,7 @@ pub fn assess(
             if ps.is_spanned() {
                 return assess_spanned_home(pool, ps, &mount_dir, charge);
             }
-            return assess_fixed_home(pool, area, &mount_dir, charge);
+            return assess_fixed_home(pool, None, area, &mount_dir, charge);
         }
         Some(super::WriterHome::FastMirror { home_id, .. }) => {
             let mount_dir = super::super::ssd_tier::fast_mirror_mount_path(pool, &home_id);
@@ -437,7 +481,7 @@ pub fn assess(
                     && activation::option(&mount_dir, "rw")?,
                 "FastMirror writer home not writable",
             )?;
-            return assess_fixed_home(pool, area, &mount_dir, charge);
+            return assess_fixed_home(pool, None, area, &mount_dir, charge);
         }
         Some(super::WriterHome::Area { .. }) => {}
         None => return Err(invalid("unknown writer home")),
@@ -456,6 +500,7 @@ pub fn assess(
     {
         return assess_fixed_home(
             pool,
+            (home.striped() && layout.home_degraded(area)).then_some((layout, home)),
             &home.fs_uuid,
             &activation::path(pool, &home.fs_uuid),
             charge,
@@ -486,7 +531,7 @@ pub fn assess(
     }
     let left = keep::left(area);
     space.statfs_available = space.statfs_available.min(left);
-    let (available, floor) = health::data_and_metadata(home.preset, &live.tree, &space)
+    let (available, floor) = health::data_and_metadata(home, &live.tree, &space)
         .ok_or_else(|| invalid("unverified writer space"))?;
     let available = available.min(left);
     // A data LV extension does not itself allocate Btrfs metadata.
@@ -494,7 +539,7 @@ pub fn assess(
     // (plus protected slack), in addition to the global reserve.
     let (metadata, deficit) =
         metadata_budget(space.free_metadata, space.global_reserve, floor, charge)?;
-    let tail = health::common_tail(home.preset, &live.tree, &space.device_bytes)?
+    let tail = health::common_tail(home, &live.tree, &space.device_bytes)?
         .saturating_sub(space.uncommitted);
     let metadata_chunk = growth::allocation(area, "metadata/chunk_size")?;
     let reserve = if deficit == 0 {
@@ -548,7 +593,7 @@ pub fn assess(
         } else {
             preferred_result
         };
-    let gaps = health::gaps(home.preset, &live.tree, &space);
+    let gaps = health::gaps(home, &live.tree, &space);
     let fits = |data| {
         fits_between(
             gaps.as_ref(),

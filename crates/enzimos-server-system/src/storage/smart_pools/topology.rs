@@ -51,6 +51,7 @@ pub(super) fn may_stay_open(layout: &Layout, source: &str) -> bool {
             })
             .all(|a| {
                 a.preset == SmartPreset::Safe
+                    && !a.striped()
                     && a.legs.iter().filter(|m| layout.lost(m)).count() == 1
                     && layout.caches(&a.fs_uuid).next().is_none()
                     && layout.writer_epoch_for(&a.fs_uuid).is_some()
@@ -446,7 +447,7 @@ pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation,
         .filter(|a| a.devices.contains_key(source) && !stays_closed(l, source, &a.fs_uuid))
     {
         let n = a.legs.len() - usize::from(target.is_none());
-        health::profiles(a.preset, n)?;
+        health::area_profiles(a, n)?;
         require(
             target.as_ref().is_none_or(|t| !a.devices.contains_key(t)),
             "target already holds a copy",
@@ -537,7 +538,7 @@ pub(super) fn replacement_legs(pool: &str, l: &Layout, source: &str) -> Result<V
             v.bindings == a.devices && v.status.readable,
             "relocation binding changed",
         )?;
-        health::profiles(a.preset, a.legs.len())?;
+        health::area_profiles(a, a.legs.len())?;
         let missing = a
             .legs
             .iter()
@@ -679,7 +680,7 @@ fn projected(a: &Area, source: &str, target: Option<&str>) -> Result<Area> {
     {
         members.insert(t.into());
     }
-    health::profiles(a.preset, next.legs.len())?;
+    health::area_profiles(a, next.legs.len())?;
     Ok(next)
 }
 pub(super) fn signature(path: &str, fs: &str) -> Result<Option<activation::Super>> {
@@ -1088,7 +1089,7 @@ pub(super) fn observe(j: &Job, step: &Step) -> Result<Observation> {
 }
 fn convert(dir: &str, a: &Area) -> Result<()> {
     super::compact::forget_interrupted(dir, &a.fs_uuid)?;
-    let (data, meta) = health::profiles(a.preset, a.legs.len())?;
+    let (data, meta) = health::area_profiles(a, a.legs.len())?;
     let balance = || {
         command(
             "btrfs",

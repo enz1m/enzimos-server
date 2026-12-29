@@ -203,6 +203,12 @@ pub(super) struct VerifiedArea {
 
 impl VerifiedArea {
     pub(super) fn require_complete(&self, a: &Area) -> Result<()> {
+        if a.striped() {
+            return require(
+                self.status.readable && self.devices.len() == a.legs.len(),
+                "unverified striped area",
+            );
+        }
         super::health::parse(&self.tree).map_err(|e| match e.0 {
             "smart-record-invalid" => {
                 invalid(format!("the server misread the chunk list: {}", e.1))
@@ -244,6 +250,23 @@ fn mounted_area(pool: &str, a: &Area) -> Option<std::fs::File> {
     (super::journal::uuid_bytes(&a.fs_uuid).ok()? == info.fsid).then_some(root)
 }
 
+/// Query only a mounted filesystem with the recorded identity. An offline
+/// tree is verified separately by probe before mounting for recovery.
+pub(super) fn striped_readable(pool: &str, a: &Area, present: &BTreeSet<String>) -> bool {
+    let Some(root) = mounted_area(pool, a) else {
+        return false;
+    };
+    let Ok(tree) = super::writers::extents::chunks(&root) else {
+        return false;
+    };
+    let devices = a
+        .devices
+        .iter()
+        .map(|(m, d)| (d.devid, m.clone()))
+        .collect();
+    super::health::assess(a, &tree, &devices, present, false).readable
+}
+
 pub(super) fn verify_lv(m: &Member, lv: &str) -> Result<()> {
     let text = lvm_on(
         m,
@@ -271,6 +294,19 @@ pub(super) fn verify_lv(m: &Member, lv: &str) -> Result<()> {
 }
 
 pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedArea> {
+    probe_growth(pool, layout, a, None)
+}
+
+pub(super) fn probe_growth(
+    pool: &str,
+    layout: &Layout,
+    a: &Area,
+    job: Option<&super::jobs::Job>,
+) -> Result<VerifiedArea> {
+    let growing = job.filter(|j| {
+        a.striped() && super::writers::growth_target_area(j).as_deref() == Some(&a.fs_uuid)
+    });
+    let mut sizes = BTreeMap::new();
     let mut bindings = BTreeMap::new();
     let mut devices = BTreeMap::new();
     let mut seen = BTreeSet::new();
@@ -307,10 +343,8 @@ pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedAre
         report(pool, m)?;
         let lv = lv_path(pool, m, &a.fs_uuid);
         verify_lv(m, &lv)?;
-        let (devid, uuid) = super_identity(
-            &command("btrfs", &["inspect-internal", "dump-super", &lv])?,
-            &a.fs_uuid,
-        )?;
+        let sb = command("btrfs", &["inspect-internal", "dump-super", &lv])?;
+        let (devid, uuid) = super_identity(&sb, &a.fs_uuid)?;
         let bytes = command("blockdev", &["--getsize64", &lv])?
             .trim()
             .parse()
@@ -325,6 +359,11 @@ pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedAre
                 expected.devid == devid && expected.uuid == uuid && bytes >= expected.bytes,
                 "unexpected filesystem leg",
             )?;
+        }
+        if let Some(j) = growing {
+            let fs = super::growth::field(&sb, "dev_item.total_bytes")?;
+            super::growth::verify_interrupted_size(j, pool, a, id, devid, bytes, fs)?;
+            sizes.insert(devid, fs);
         }
         bindings.insert(id.clone(), d);
         require(
@@ -344,7 +383,12 @@ pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedAre
         .filter(|m| !layout.lost(&m.records_guid))
         .map(|m| m.records_guid.clone())
         .collect();
-    let status = super::health::assess(a, &tree, &devices, &present, false);
+    require(
+        growing.is_none() || sizes.len() == a.legs.len(),
+        "missing resize leg",
+    )?;
+    let status =
+        super::health::assess_sizes(a, &tree, &devices, &present, false, growing.map(|_| &sizes));
     Ok(VerifiedArea {
         bindings,
         paths,
@@ -600,6 +644,7 @@ impl Store {
             require(!super::pool_busy_for_others(pool), super::POOL_BUSY)?;
             self.check_pool_admitted(pool)?;
         }
+        let mut growth = None;
         let mut layout = if rescue {
             self.verified_layout(pool)?
         } else {
@@ -672,6 +717,9 @@ impl Store {
                             // a moving area. Only the relocation worker may
                             // choose its device map.
                             return self.activate_unmoved(pool, &layout, &moving);
+                        }
+                        if job.operation == SmartPoolGrow {
+                            growth = Some(job);
                         }
                     }
                     Box::new(layout)
@@ -1303,6 +1351,13 @@ impl Store {
             let degraded = moving.is_none() && a.legs.iter().any(|id| layout.lost(id));
             let unusable = if !degraded {
                 None
+            } else if a.striped()
+                && !layout.local.outdated.contains(&a.fs_uuid)
+                && layout.caches(&a.fs_uuid).next().is_none()
+            {
+                probe(pool, &layout, a)
+                    .and_then(|v| v.require_complete(a))
+                    .err()
             } else if !layout.home_readable(&a.fs_uuid, |id| layout.lost(id)) {
                 Some(invalid("too many disks missing"))
             } else {
@@ -1350,7 +1405,7 @@ impl Store {
             {
                 continue;
             }
-            let verified = probe(pool, &layout, a)?;
+            let verified = probe_growth(pool, &layout, a, growth.as_ref())?;
             // An open epoch without a running writer was not closed cleanly.
             let live = super::writers::cohort::Cohort::lookup_home(pool, &a.fs_uuid)
                 .is_some_and(|c| c.admitting());
@@ -1476,7 +1531,7 @@ impl Store {
                     .any(|v| v == if readonly { "ro" } else { "rw" }),
                 "unexpected area write policy",
             )?;
-            if degraded && !readonly && a.legs.len() > 2 {
+            if degraded && !readonly && a.legs.len() > 2 && !a.striped() {
                 keep_two_copies(&dir).unwrap_or_else(
                     |e| tracing::warn!(pool, area = %a.fs_uuid, %e, "no space for two copies"),
                 );
@@ -3654,6 +3709,7 @@ mod tests {
                 legs: vec![m1.records_guid.clone(), m2.records_guid.clone()],
                 devices: std::collections::BTreeMap::new(),
                 policy: Some(policy.clone()),
+                striped: None,
                 exclusive_folder: Some(folder_id.clone()),
             }],
             folders: vec![],

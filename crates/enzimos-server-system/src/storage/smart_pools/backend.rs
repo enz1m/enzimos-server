@@ -1349,6 +1349,7 @@ impl Operation {
                 legs: vec![member_guid.to_owned()],
                 devices: Default::default(),
                 policy: Some(policy),
+                striped: None,
                 exclusive_folder: Some("00000000000000000000000000000000".into()),
             });
             projected.folders.push(super::records::Folder {
@@ -2248,6 +2249,10 @@ impl Operation {
                         .join("; "),
                 ));
             }
+            require(
+                !area.striped(),
+                "move the folders or replace a disk to keep four striped members",
+            )?;
             let dev_plan = super::live_change::plan_native_device_change(
                 area_id,
                 &current_policy,
@@ -3712,6 +3717,7 @@ impl Operation {
                         legs: vec![member_guid.clone()],
                         devices: Default::default(),
                         policy: Some(policy.clone()),
+                        striped: None,
                         exclusive_folder: Some(folder_id.clone()),
                     };
                     let verified = super::activation::probe(id, &layout_snapshot, &area)?;
@@ -5799,6 +5805,10 @@ impl Operation {
                     },
                     ..current_policy.clone()
                 };
+                require(
+                    !area.striped(),
+                    "move the folders or replace a disk to keep four striped members",
+                )?;
                 let dev_plan = super::live_change::plan_native_device_change(
                     &area_id,
                     &current_policy,
@@ -6635,8 +6645,12 @@ impl Query for Forecast {
         let mut areas = Vec::new();
         let lost = |m: &str| !present.contains(m);
         for home in layout.homes() {
+            let mut missing_pairs = None;
             let mut forecast = if let Some(area) = layout.areas.iter().find(|a| a.fs_uuid == home) {
                 let v = activation::probe(id, &layout, area)?;
+                if area.striped() {
+                    missing_pairs = health::missing_pairs(&layout, area, &v.tree, &present).ok();
+                }
                 health::assess(area, &v.tree, &v.devices, &present, scrubbed)
             } else {
                 let whole = !layout.home_uses(home, lost);
@@ -6660,7 +6674,11 @@ impl Query for Forecast {
                 .filter(|f| f.area == home && f.retained_until.is_none())
                 .map(|f| &f.id)
                 .collect::<Vec<_>>();
-            areas.push(json!({"profileAfterLoss":forecast,"folders":folders}));
+            let mut item = json!({"profileAfterLoss":forecast,"folders":folders});
+            if let Some(pairs) = missing_pairs {
+                item["missingPairs"] = json!(pairs);
+            }
+            areas.push(item);
         }
         Ok(
             json!({"revision":revision,"areas":areas,"lost":params["lost"],"scrubVerified":scrubbed}),
@@ -6691,8 +6709,10 @@ fn inventory(
         .as_ref()
         .map(|job| super::disk_move::status(id, layout, job));
     let mut areas = Vec::new();
+    let mut missing_pairs = std::collections::BTreeMap::new();
     for a in &layout.areas {
-        let inspect = || -> Result<SmartArea> {
+        let mut striped_tree = None;
+        let mut inspect = || -> Result<SmartArea> {
             if let Some(change) = device_change.as_ref().filter(|c| c["area"] == a.fs_uuid) {
                 require(change["open"] == true, "area offline")?;
                 return Ok(SmartArea {
@@ -6708,6 +6728,9 @@ fn inventory(
             require(linux::mounted(&root, &a.fs_uuid, 5)?, "area offline")?;
             let v = activation::probe(id, layout, a)?;
             let mut state = health::assess(a, &v.tree, &v.devices, &present, scrubbed);
+            if a.striped() && state.readable {
+                striped_tree = Some(v.tree);
+            }
             let opts = linux::command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", &root])?;
             state.writable &= opts.trim().split(',').any(|o| o == "rw");
             Ok(state)
@@ -6720,9 +6743,30 @@ fn inventory(
             redundancy: 0,
             salvage: Salvage::Unknown,
         });
+        // A missing pair prevents a normal mount. Only name it if the
+        // remaining verified devices yield a complete, current chunk tree.
+        if a.striped()
+            && !area.readable
+            && a.legs.iter().filter(|m| layout.lost(m)).count() >= 2
+            && !layout.local.outdated.contains(&a.fs_uuid)
+            && let Ok(v) = activation::probe(id, layout, a)
+            && let Ok(pairs) = health::missing_pairs(layout, a, &v.tree, &present)
+            && !pairs.is_empty()
+        {
+            missing_pairs.insert(a.fs_uuid.clone(), pairs);
+        }
         let area_path = activation::path(id, &a.fs_uuid);
         used_bytes = telemetry::add_usage(used_bytes, area.readable, &area_path);
         if let Some((total, free)) = telemetry::fs_space(area.readable, &area_path) {
+            let free = if a.striped() {
+                let live = a.legs.iter().filter(|id| !layout.lost(id)).count();
+                striped_tree
+                    .as_deref()
+                    .and_then(|tree| super::growth::striped_free(a, tree, live, free).ok())
+                    .unwrap_or(0)
+            } else {
+                free
+            };
             space_by_area.insert(
                 a.fs_uuid.clone(),
                 json!({"totalBytes": total, "freeBytes": free}),
@@ -6889,7 +6933,16 @@ fn inventory(
     // Keep area health independent of unrelated parity-set faults (per-home isolation).
     let health = if !areas.is_empty() && !areas.iter().any(|a| a.readable) {
         SmartHealth::Offline
-    } else if area_missing && areas.iter().any(|a| !a.readable) {
+    } else if area_missing
+        && areas.iter().any(|a| {
+            !a.readable
+                && (!layout
+                    .areas
+                    .iter()
+                    .any(|b| b.fs_uuid == a.id && b.striped())
+                    || missing_pairs.contains_key(&a.id))
+        })
+    {
         SmartHealth::PartlyLost
     } else if area_missing {
         SmartHealth::Degraded
@@ -7171,7 +7224,7 @@ fn inventory(
     let ledger = s.admission_ledger()?;
     let parity_closed = ledger.parity_quarantined_pools.get(id);
     Ok(
-        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"members":layout.members,"retired":retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"growthRequest":super::expand::status(s, id, layout),"creating":creating,"preparing":preparing,"deviceChange":device_change,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"parityQuarantinedReason":parity_closed,"health":health,"opening":super::writers::opening(id, None),"exposed":exposed,"unguardedSaves":unguarded,"disksBehind":super::absence::held_names(&s.journal, id, layout),"disksMissing":disks_missing,"sparesMissing":spares_missing,"degradedHomes":layout.homes().filter(|h| layout.home_degraded(h)).collect::<Vec<_>>(),"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
+        json!({"name":layout.name,"usedBytes":used_bytes,"spaceByArea":space_by_area,"missingPairs":missing_pairs,"members":layout.members,"retired":retired,"bindings":layout.areas,"paritySets":layout.parity_sets,"activeExpandJob":active_expand_job,"growthRequest":super::expand::status(s, id, layout),"creating":creating,"preparing":preparing,"deviceChange":device_change,"writersActive":layout.has_active_writers(),"fastMirrors":layout.fast_mirrors,"fastMirrorStatus":fm_statuses,"fastMirrorHealth":fm_health,"cacheAttachments":layout.cache_attachments,"cacheStatus":cache_statuses,"cacheHealth":cache_health,"paritySetStatus":parity_statuses,"parityHealth":parity_health,"parityQuarantinedReason":parity_closed,"health":health,"opening":super::writers::opening(id, None),"exposed":exposed,"unguardedSaves":unguarded,"disksBehind":super::absence::held_names(&s.journal, id, layout),"disksMissing":disks_missing,"sparesMissing":spares_missing,"degradedHomes":layout.homes().filter(|h| layout.home_degraded(h)).collect::<Vec<_>>(),"areas":areas,"folders":folders,"scrubVerified":scrubbed}),
     )
 }
 

@@ -54,6 +54,7 @@ pub(super) fn setup() -> (TempDir, Store, String, Layout, Vec<RecordDisk>, Vec<F
         preset: SmartPreset::Safe,
         legs: members.iter().map(|m| m.records_guid.clone()).collect(),
         policy: None,
+        striped: None,
         exclusive_folder: None,
     };
     let layout = Layout {

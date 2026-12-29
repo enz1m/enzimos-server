@@ -132,9 +132,49 @@ pub struct Area {
     pub legs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<super::policy::LayoutPolicy>,
+    /// Present only on new-format Safe areas. Legacy readers see a newer record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub striped: Option<StripedSafe>,
     /// Set when this btrfs area is a dedicated per-folder home (hybrid isolation).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclusive_folder: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct StripedSafe {
+    min_reader: u32,
+}
+
+impl Area {
+    pub(super) fn striped(&self) -> bool {
+        self.striped.is_some()
+    }
+
+    pub(super) fn validate_striped(&self) -> Result<()> {
+        let Some(marker) = &self.striped else {
+            return Ok(());
+        };
+        let ids: BTreeSet<_> = self.devices.values().map(|d| d.devid).collect();
+        let uuids: BTreeSet<_> = self.devices.values().map(|d| &d.uuid).collect();
+        require(
+            marker.min_reader == 5
+                && self.preset == SmartPreset::Safe
+                && (3..=4).contains(&self.legs.len())
+                && self.devices.len() == self.legs.len()
+                && ids.len() == self.legs.len()
+                && !ids.contains(&0)
+                && uuids.len() == self.legs.len()
+                && self.legs.iter().all(|l| self.devices.contains_key(l))
+                && self.devices.values().all(|d| guid(&d.uuid) && d.bytes > 0)
+                && self.devices.values().map(|d| d.bytes).min()
+                    == self.devices.values().map(|d| d.bytes).max()
+                && self.policy.as_ref().is_none_or(|p| {
+                    matches!(p.recipe, super::policy::Recipe::Copies { n: 2 }) && p.cache.is_none()
+                }),
+            "invalid striped Safe area",
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -339,6 +379,8 @@ pub struct Layout {
 /// writer epochs opened meanwhile are kept by the server alone.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Local {
+    /// Runtime mount namespace for checking the current striped chunk tree.
+    pub(super) pool: Option<String>,
     /// Required members that are missing or not yet proven after coming back.
     pub(super) missing: BTreeSet<String>,
     /// Homes whose file system has to pass a check before anyone writes to it.
@@ -422,6 +464,11 @@ impl Layout {
     /// disk is degraded but not closed.
     pub(super) fn home_closed(&self, fs_uuid: &str) -> bool {
         self.home_held(fs_uuid)
+            || self.areas.iter().any(|a| {
+                a.fs_uuid == fs_uuid
+                    && a.striped()
+                    && a.legs.iter().filter(|m| self.lost(m)).count() > 1
+            })
             || !self.home_readable(fs_uuid, |member| self.lost(member))
             || self.home_waits(fs_uuid)
             || self
@@ -571,6 +618,21 @@ impl Layout {
 
     /// Whether the other disks have a part of everything in this home.
     pub(super) fn home_complete(&self, fs_uuid: &str, lost: impl Fn(&str) -> bool) -> bool {
+        if let Some(a) = self
+            .areas
+            .iter()
+            .find(|a| a.fs_uuid == fs_uuid && a.striped())
+        {
+            // One failure cannot remove both sides of any validated pair.
+            // A second one needs current evidence, even for narrow chunks.
+            if a.legs.iter().filter(|id| lost(id)).count() > 1 {
+                let Some(pool) = self.local.pool.as_deref() else {
+                    return false;
+                };
+                let present = a.legs.iter().filter(|m| !lost(m)).cloned().collect();
+                return super::activation::striped_readable(pool, a, &present);
+            }
+        }
         self.groups(fs_uuid)
             .iter()
             .all(|(members, spare)| members.iter().filter(|m| lost(m)).count() <= *spare)
@@ -584,6 +646,15 @@ impl Layout {
     /// Whether the owner gave up more disks than this home can do without. No
     /// repair brings it back, so it must not hold up the others.
     pub(super) fn home_given_up(&self, fs_uuid: &str) -> bool {
+        // An offline or incomplete tree is never proof of permanent loss.
+        // Keep striped homes in repair, including when a pair is missing.
+        if self
+            .areas
+            .iter()
+            .any(|a| a.fs_uuid == fs_uuid && a.striped())
+        {
+            return false;
+        }
         !self.home_complete(fs_uuid, |m| {
             self.retired.iter().any(|r| r.records_guid == m)
         })
@@ -879,6 +950,7 @@ impl Layout {
                     }),
                 "invalid area legs",
             )?;
+            a.validate_striped()?;
             if let Some(pol) = &a.policy {
                 require(
                     super::policy::validate_policy(

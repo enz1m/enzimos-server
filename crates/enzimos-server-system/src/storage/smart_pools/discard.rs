@@ -13,6 +13,10 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 pub(super) fn is_lost(layout: &Layout, a: &Area) -> bool {
+    // A failed probe is not permission to discard a striped home.
+    if a.striped() {
+        return false;
+    }
     let gone = |leg: &str| layout.retired.iter().any(|m| m.records_guid == leg);
     if a.preset == SmartPreset::Fast {
         return a.legs.iter().any(|leg| gone(leg));

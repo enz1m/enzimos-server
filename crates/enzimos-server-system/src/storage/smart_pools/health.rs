@@ -4,6 +4,46 @@ use super::{Area, Result, invalid, require, unavailable};
 use enzimos_server_protocol::{Salvage, SmartArea, SmartPreset};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone, Copy)]
+pub(super) struct Geometry {
+    preset: SmartPreset,
+    striped: bool,
+}
+impl From<&Area> for Geometry {
+    fn from(a: &Area) -> Self {
+        Self {
+            preset: a.preset,
+            striped: a.striped(),
+        }
+    }
+}
+#[cfg(test)]
+impl From<SmartPreset> for Geometry {
+    fn from(preset: SmartPreset) -> Self {
+        Self {
+            preset,
+            striped: false,
+        }
+    }
+}
+impl Geometry {
+    fn profiles(self, n: usize) -> Result<(&'static str, &'static str)> {
+        if self.striped {
+            require(
+                (3..=4).contains(&n) && self.preset == SmartPreset::Safe,
+                "striped Safe requires three or four disks",
+            )?;
+            Ok(("raid10", "raid1c3"))
+        } else {
+            profiles(self.preset, n)
+        }
+    }
+}
+
+pub(super) fn area_profiles(a: &Area, n: usize) -> Result<(&'static str, &'static str)> {
+    Geometry::from(a).profiles(n)
+}
+
 pub fn profiles(p: SmartPreset, n: usize) -> Result<(&'static str, &'static str)> {
     require(
         (super::placement::copies(p)..=32).contains(&n),
@@ -37,7 +77,9 @@ pub(super) struct Chunk {
 
 impl Chunk {
     fn physical_length(&self) -> u64 {
-        if self.profile == "raid0" {
+        if self.profile == "raid10" {
+            self.length / (self.stripes.len() as u64 / 2)
+        } else if self.profile == "raid0" {
             self.length / self.stripes.len() as u64
         } else {
             self.length
@@ -50,7 +92,7 @@ impl Chunk {
 pub(super) fn evacuation(a: &Area, source: &str, tree: &str) -> Result<()> {
     let old = a.devices[source].devid;
     let n = a.legs.len() - 1;
-    let (data, meta) = profiles(a.preset, n)?;
+    let (data, meta) = area_profiles(a, n)?;
     let mut free = BTreeMap::new();
     let reserve = if super::placement::STEP * super::placement::EXTENT == 1 << 30 {
         64 << 20
@@ -61,13 +103,9 @@ pub(super) fn evacuation(a: &Area, source: &str, tree: &str) -> Result<()> {
         free.insert(d.devid, d.bytes.saturating_sub(reserve + (1 << 20)));
     }
     let mut incoming = 0u64;
-    for c in parse(tree)? {
+    for c in complete_chunks(tree, a.striped())? {
         let profile = if c.kind == "DATA" { data } else { meta };
-        let stripe = if c.profile == "raid0" {
-            c.length.div_ceil(c.stripes.len() as u64)
-        } else {
-            c.length
-        };
+        let stripe = c.physical_length();
         for &(id, _) in &c.stripes {
             if id != old {
                 let left = free.get_mut(&id).ok_or_else(|| invalid("unknown stripe"))?;
@@ -128,7 +166,11 @@ fn items(tree: &str) -> Result<String> {
 }
 
 pub(super) fn parse(tree: &str) -> Result<Vec<Chunk>> {
-    let chunks = listed(tree)?;
+    complete_chunks(tree, false)
+}
+
+fn complete_chunks(tree: &str, striped: bool) -> Result<Vec<Chunk>> {
+    let chunks = read_chunks(tree, striped)?;
     let kinds: BTreeSet<&str> = chunks.iter().map(|c| c.kind.as_str()).collect();
     require(kinds.len() == 3, "incomplete chunk tree")?;
     Ok(chunks)
@@ -136,6 +178,13 @@ pub(super) fn parse(tree: &str) -> Result<Vec<Chunk>> {
 
 /// The chunks of a list that need not name all of them.
 pub(super) fn listed(tree: &str) -> Result<Vec<Chunk>> {
+    read_chunks(tree, false)
+}
+
+mod striped;
+pub(super) use striped::missing_pairs;
+
+fn read_chunks(tree: &str, striped_safe: bool) -> Result<Vec<Chunk>> {
     let mut chunks = Vec::new();
     let mut logical = BTreeSet::new();
     let items = items(tree)?;
@@ -148,21 +197,27 @@ pub(super) fn listed(tree: &str) -> Result<Vec<Chunk>> {
         let mut length = None;
         let mut profile = None;
         let mut count = None;
+        let mut pairs = false;
+        let mut unit = false;
         let mut stripes = Vec::new();
         for line in body.lines() {
             let fields = line.split_whitespace().collect::<Vec<_>>();
             match fields.as_slice() {
-                ["length", n, "owner", _, "stripe_len", _, "type", t, ..] => {
+                ["length", n, "owner", _, "stripe_len", size, "type", t, ..] => {
+                    unit = *size == "65536";
                     require(
                         length.replace(number(n)?).is_none(),
                         "duplicate chunk length",
                     )?;
                     profile = Some(*t);
                 }
-                ["num_stripes", n, ..] => require(
-                    count.replace(number(n)?).is_none(),
-                    "duplicate stripe count",
-                )?,
+                ["num_stripes", n, rest @ ..] => {
+                    pairs = rest == ["sub_stripes", "2"];
+                    require(
+                        count.replace(number(n)?).is_none(),
+                        "duplicate stripe count",
+                    )?;
+                }
                 ["stripe", idx, "devid", d, "offset", offset, ..] => {
                     require(
                         number(idx)? == stripes.len() as u64 && number(d)? > 0,
@@ -198,6 +253,16 @@ pub(super) fn listed(tree: &str) -> Result<Vec<Chunk>> {
                 // On one disk if only that one had room.
                 "RAID0" => distinct == n && n >= 1 && length.is_multiple_of(n as u64),
                 "RAID1" => distinct == 2 && n == 2,
+                "RAID10" => {
+                    striped_safe
+                        && kind == "DATA"
+                        && n >= 2
+                        && n.is_multiple_of(2)
+                        && distinct == n
+                        && pairs
+                        && unit
+                        && length.is_multiple_of(n as u64 / 2 * 65536)
+                }
                 "RAID1C3" => distinct == 3 && n == 3,
                 _ => false,
             },
@@ -227,6 +292,17 @@ pub fn assess(
     present: &BTreeSet<String>,
     scrubbed: bool,
 ) -> SmartArea {
+    assess_sizes(area, tree, devices, present, scrubbed, None)
+}
+
+pub(super) fn assess_sizes(
+    area: &Area,
+    tree: &str,
+    devices: &BTreeMap<u64, String>,
+    present: &BTreeSet<String>,
+    scrubbed: bool,
+    growing: Option<&BTreeMap<u64, u64>>,
+) -> SmartArea {
     let mut result = SmartArea {
         id: area.fs_uuid.clone(),
         preset: area.preset,
@@ -235,6 +311,33 @@ pub fn assess(
         redundancy: 0,
         salvage: Salvage::Unknown,
     };
+    if area.striped() {
+        if area.validate_striped().is_err()
+            || devices.len() != area.legs.len()
+            || area
+                .devices
+                .iter()
+                .any(|(member, d)| devices.get(&d.devid) != Some(member))
+        {
+            return result;
+        }
+        let sizes = area.devices.values().map(|d| (d.devid, d.bytes)).collect();
+        let live: BTreeSet<_> = devices
+            .iter()
+            .filter_map(|(&d, m)| present.contains(m).then_some(d))
+            .collect();
+        if let Ok(c) = striped::coverage(tree, growing.unwrap_or(&sizes), &live) {
+            result.salvage = Salvage::Known;
+            result.readable = c.copies > 0;
+            // Only a single absent member may admit edits. Coverage alone
+            // cannot prove the kernel can allocate new metadata.
+            result.writable = result.readable && live.len() + 1 >= devices.len();
+            if scrubbed {
+                result.redundancy = c.copies.saturating_sub(1) as u8;
+            }
+        }
+        return result;
+    }
     let (Ok(chunks), Ok((data, meta))) = (parse(tree), profiles(area.preset, area.legs.len()))
     else {
         return result;
@@ -298,9 +401,13 @@ pub struct LiveSpace {
 }
 
 /// Most bytes per device that new chunks took since `tree` was committed.
-pub(super) fn uncommitted(tree: &str, total: impl Fn(&str) -> Result<u64>) -> Result<u64> {
+pub(super) fn uncommitted(
+    striped: bool,
+    tree: &str,
+    total: impl Fn(&str) -> Result<u64>,
+) -> Result<u64> {
     let mut listed = BTreeMap::new();
-    for c in parse(tree)? {
+    for c in complete_chunks(tree, striped)? {
         *listed.entry(c.kind.to_lowercase()).or_insert(0u64) += c.length;
     }
     let mut sum = 0;
@@ -315,12 +422,13 @@ pub(super) fn uncommitted(tree: &str, total: impl Fn(&str) -> Result<u64>) -> Re
 /// device. Even when a chunk uses only a subset, budget for any placement.
 /// Call after data_and_metadata validates the ranges for overlap.
 pub(super) fn common_tail(
-    preset: SmartPreset,
+    preset: impl Into<Geometry>,
     tree: &str,
     sizes: &BTreeMap<u64, u64>,
 ) -> Result<u64> {
     require(sizes.len() >= 2, "expected multiple devices")?;
-    let (data, meta) = profiles(preset, sizes.len())?;
+    let geometry = preset.into();
+    let (data, meta) = geometry.profiles(sizes.len())?;
     let mut end = BTreeMap::new();
     for (&id, &size) in sizes {
         let start = [1 << 20, 65 << 20, (256u64 << 30) + (1 << 20)]
@@ -330,7 +438,7 @@ pub(super) fn common_tail(
             .ok_or_else(|| invalid("invalid device size"))?;
         end.insert(id, start);
     }
-    for c in parse(tree)? {
+    for c in complete_chunks(tree, geometry.striped)? {
         let expected = if c.kind == "DATA" { data } else { meta };
         // parse() already requires distinct device IDs and the exact stripe
         // count for each replicated profile.
@@ -395,10 +503,11 @@ impl Gaps {
 }
 
 /// None if the chunks aren't all of the current layout, or overlap.
-pub(super) fn gaps(p: SmartPreset, tree: &str, space: &LiveSpace) -> Option<Gaps> {
+pub(super) fn gaps(p: impl Into<Geometry>, tree: &str, space: &LiveSpace) -> Option<Gaps> {
     const M: u64 = 1 << 20;
     let n = space.device_bytes.len();
-    let (data, meta) = profiles(p, n).ok()?;
+    let geometry: Geometry = p.into();
+    let (data, meta) = geometry.profiles(n).ok()?;
     if n < 2 {
         return None;
     }
@@ -418,7 +527,7 @@ pub(super) fn gaps(p: SmartPreset, tree: &str, space: &LiveSpace) -> Option<Gaps
         .iter()
         .map(|(&id, &size)| (id, vec![(0, M), (size, size)]))
         .collect();
-    for c in parse(tree).ok()? {
+    for c in complete_chunks(tree, geometry.striped).ok()? {
         if c.profile != if c.kind == "DATA" { data } else { meta } {
             return None;
         }
@@ -427,7 +536,7 @@ pub(super) fn gaps(p: SmartPreset, tree: &str, space: &LiveSpace) -> Option<Gaps
             used.get_mut(&id)?.push((start, start.checked_add(size)?));
         }
     }
-    let striped = data == "raid0";
+    let striped = matches!(data, "raid0" | "raid10");
     // Each chunk the tree doesn't list yet can break one more piece than it
     // fills, and a striped one can be as small as a piece split over all disks.
     let parts = if striped { n.max(2) } else { 2 } as u64;
@@ -455,9 +564,47 @@ pub(super) fn gaps(p: SmartPreset, tree: &str, space: &LiveSpace) -> Option<Gaps
     })
 }
 
+/// Bound dashboard space by complete runs, including room for three-copy
+/// metadata. Count only one logical piece per possible narrow allocation.
+/// With fewer than three live legs, no new metadata chunk is assured.
+pub(super) fn striped_free(a: &Area, tree: &str, live: usize, s: &LiveSpace) -> Option<u64> {
+    const M: u64 = 1 << 20;
+    let runs = gaps(a, tree, s)?;
+    let inside = s.free_data.min(s.statfs_available);
+    let room = s.free_metadata.saturating_sub(s.global_reserve);
+    if live < 3 {
+        return Some(
+            inside
+                .min(room.saturating_sub(8 * M).saturating_mul(100))
+                .saturating_sub(8 * M),
+        );
+    }
+    // Reserve against the upper bound before deducting the metadata pieces.
+    let upper = s
+        .free_data
+        .checked_add(runs.data_chunks(0)?.checked_mul(runs.chunk)?)?;
+    let needed = (upper.div_ceil(100) + 8 * M)
+        .checked_add(s.global_reserve)?
+        .saturating_sub(s.free_metadata);
+    let count = runs.data_chunks(needed.div_ceil(runs.chunk));
+    match count {
+        Some(n) => Some(
+            s.free_data
+                .checked_add(n.checked_mul(runs.chunk)?)?
+                .saturating_sub(8 * M)
+                .min(s.statfs_available),
+        ),
+        None => Some(
+            inside
+                .min(room.saturating_sub(8 * M).saturating_mul(100))
+                .saturating_sub(8 * M),
+        ),
+    }
+}
+
 /// Estimate only the geometries qualified by the fill tests. Physical gaps
 /// never span an allocated range, even if aggregate space is ample.
-pub fn estimate(p: SmartPreset, tree: &str, space: &LiveSpace) -> Option<u64> {
+pub(super) fn estimate(p: impl Into<Geometry>, tree: &str, space: &LiveSpace) -> Option<u64> {
     let (data, floor) = data_and_metadata(p, tree, space)?;
     (space.free_metadata.checked_sub(space.global_reserve)? >= floor).then_some(data)
 }
@@ -466,14 +613,20 @@ pub fn estimate(p: SmartPreset, tree: &str, space: &LiveSpace) -> Option<u64> {
 /// can instead reserve the shortfall in verified, paired physical tails.
 /// Neither path may skip the stripe, overlap and statfs checks below.
 pub(super) fn data_and_metadata(
-    p: SmartPreset,
+    p: impl Into<Geometry>,
     tree: &str,
     space: &LiveSpace,
 ) -> Option<(u64, u64)> {
     const M: u64 = 1 << 20;
     let n = space.device_bytes.len();
-    let width = if p == SmartPreset::SuperSafe { 3 } else { 2 };
-    let (data, meta) = profiles(p, n).ok()?;
+    let p = p.into();
+    let width = if p.preset == SmartPreset::SuperSafe {
+        3
+    } else {
+        2
+    };
+    let geometry = p;
+    let (data, meta) = geometry.profiles(n).ok()?;
     if n < 2 || space.device_bytes.values().min() != space.device_bytes.values().max() {
         return None;
     }
@@ -490,7 +643,7 @@ pub(super) fn data_and_metadata(
         total = total.checked_add(size)?;
         spans.insert(d, vec![(0, M), (size, size)]);
     }
-    for c in parse(tree).ok()? {
+    for c in complete_chunks(tree, geometry.striped).ok()? {
         if c.profile != if c.kind == "DATA" { data } else { meta } {
             return None;
         }
@@ -501,7 +654,7 @@ pub(super) fn data_and_metadata(
     }
     // Wider homes can mix distinct data and metadata stripe sets.
     // Never use aggregate free space to promise a contiguous allocation.
-    if n > width || p == SmartPreset::Fast {
+    if n > width || p.preset == SmartPreset::Fast {
         for runs in spans.values_mut() {
             runs.sort();
             if runs.windows(2).any(|pair| pair[0].1 > pair[1].0) {
@@ -514,6 +667,8 @@ pub(super) fn data_and_metadata(
         let between = gaps(p, tree, space)
             .and_then(|g| g.data_chunks(0)?.checked_mul(g.chunk))
             .unwrap_or(0);
+        // A striped area may allocate just one pair even on four disks.
+        // Count only what is safe with that narrower allocation.
         let logical = space.free_data.checked_add(tail.max(between))?;
         return Some((
             logical.saturating_sub(8 * M).min(space.statfs_available),
@@ -545,13 +700,13 @@ pub(super) fn data_and_metadata(
             let left = heap.pop()? - units;
             heap.push(left);
         }
-        logical = logical.checked_add(units.checked_mul(if p == SmartPreset::Fast {
+        logical = logical.checked_add(units.checked_mul(if p.preset == SmartPreset::Fast {
             128 << 10
         } else {
             64 << 10
         })?)?;
     }
-    let taken = if p == SmartPreset::Fast { 2 } else { 1 } * space.uncommitted;
+    let taken = if p.preset == SmartPreset::Fast { 2 } else { 1 } * space.uncommitted;
     let logical = logical.saturating_sub(taken);
     let data = ((logical / (4 * M)).saturating_sub(2) * 4 * M).min(space.statfs_available);
     Some((data, logical / 100 + 8 * M))
@@ -643,6 +798,7 @@ mod tests {
             legs: vec!["a".into(), "b".into()],
             preset: SmartPreset::Safe,
             policy: None,
+            striped: None,
             exclusive_folder: None,
         };
         let ids = BTreeMap::from([(1, "a".into()), (2, "b".into())]);
@@ -688,7 +844,7 @@ mod tests {
     #[test]
     fn chunks_the_tree_does_not_list_yet_are_not_offered_again() {
         let map = tree("RAID1");
-        let new = uncommitted(&map, |kind| {
+        let new = uncommitted(false, &map, |kind| {
             Ok(if kind == "data" { 41 << 20 } else { 1 << 20 })
         })
         .unwrap();

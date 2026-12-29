@@ -132,7 +132,7 @@ pub(super) fn spread(s: &Store, pool: &str, layout: &Layout) -> Result<Layout> {
 fn area_of<'a>(layout: &'a Layout, job: &DeviceChangeJob) -> Result<&'a Area> {
     let mut areas = layout.areas.iter();
     areas
-        .find(|a| a.fs_uuid == job.area_uuid)
+        .find(|a| a.fs_uuid == job.area_uuid && !a.striped())
         .ok_or_else(|| invalid("unknown area"))
 }
 
@@ -1398,6 +1398,7 @@ fn a_move_is_only_done_once_nothing_is_left_below_the_boundary() {
             legs: ids[..2].to_vec(),
             devices: BTreeMap::new(),
             policy: Some(fast.clone()),
+            striped: None,
             exclusive_folder: None,
         }],
         folders: vec![],

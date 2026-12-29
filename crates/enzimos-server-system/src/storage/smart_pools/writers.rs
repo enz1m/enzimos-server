@@ -736,6 +736,7 @@ impl Store {
         missing: BTreeSet<String>,
     ) -> Result<super::records::Local> {
         Ok(super::records::Local {
+            pool: Some(pool.to_owned()),
             missing,
             damaged: super::damage::recorded(&self.journal, pool)?,
             outdated: BTreeSet::new(),
@@ -1053,7 +1054,7 @@ impl Store {
         require(eligible(layout, a), "ineligible writer home")?;
         super::pause("writer-verify");
         {
-            let live = activation::probe(pool, layout, a)?;
+            let live = activation::probe_growth(pool, layout, a, growing_for_this_area)?;
             require(
                 live.status.writable
                     && (live.bindings == a.devices || growing_for_this_area.is_some()),
@@ -1245,7 +1246,7 @@ impl Store {
             .iter()
             .find(|a| a.fs_uuid == area)
             .ok_or_else(|| invalid("lost resize area"))?;
-        let verified = activation::probe(&pool, &job.layout, home)?;
+        let verified = activation::probe_growth(&pool, &job.layout, home, Some(&job))?;
         let root = activation::path(&pool, &area);
         activation::isolated(&pool, &[&area], || {
             require(

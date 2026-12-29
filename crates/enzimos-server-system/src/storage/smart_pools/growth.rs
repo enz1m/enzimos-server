@@ -105,6 +105,23 @@ fn reservations_above_the_allocated_chunks_leave_no_headroom() {
     assert_eq!(sample(100), 324);
     assert_eq!(sample(900), 0);
 }
+/// Use the already verified live tree and the recorded device sizes. A
+/// pending grow can only reduce the advertised bound. Do not rescan disks
+/// for every inventory refresh.
+pub(super) fn striped_free(a: &Area, tree: &str, live: usize, available: u64) -> Result<u64> {
+    let space = health::LiveSpace {
+        device_bytes: a.devices.values().map(|d| (d.devid, d.bytes)).collect(),
+        uncommitted: health::uncommitted(true, tree, |kind| {
+            allocation(&a.fs_uuid, &format!("{kind}/total_bytes"))
+        })?,
+        free_data: chunk_headroom(&a.fs_uuid, "data")?,
+        free_metadata: chunk_headroom(&a.fs_uuid, "metadata")?,
+        global_reserve: allocation(&a.fs_uuid, "global_rsv_size")?,
+        statfs_available: available,
+    };
+    health::striped_free(a, tree, live, &space).ok_or_else(|| invalid("unknown striped capacity"))
+}
+
 pub(super) fn measure(
     pool: &str,
     layout: &Layout,
@@ -115,7 +132,7 @@ pub(super) fn measure(
     require(v.status.writable, "area not writable")?;
     // The chunk tree on disk is one commit behind. Read the live totals after
     // it, and count what they have more as taken from the unallocated space.
-    let uncommitted = health::uncommitted(&v.tree, |kind| {
+    let uncommitted = health::uncommitted(a.striped(), &v.tree, |kind| {
         allocation(&a.fs_uuid, &format!("{kind}/total_bytes"))
     })?;
     let mut device_bytes = BTreeMap::new();
@@ -148,9 +165,13 @@ fn budget(pool: &str, layout: &Layout, a: &Area, already_allocated: bool) -> Res
     let (space, v) = measure(pool, layout, a)?;
     // A fenced transfer can also fit entirely inside existing chunks.
     // This says nothing about further allocation on wider geometries.
-    health::estimate(a.preset, &v.tree, &space)
+    health::estimate(a, &v.tree, &space)
         .or_else(|| {
-            if already_allocated {
+            if already_allocated && a.striped() {
+                health::data_and_metadata(a, &v.tree, &space)
+                    .and_then(|(data, _)| transfer_limit(&space, data))
+                    .or_else(|| existing_budget(&space))
+            } else if already_allocated {
                 existing_budget(&space)
             } else {
                 None
@@ -158,6 +179,17 @@ fn budget(pool: &str, layout: &Layout, a: &Area, already_allocated: bool) -> Res
         })
         .ok_or_else(|| invalid("no qualified estimate"))
 }
+/// A grow may make the data budget larger than the metadata already
+/// allocated can cover. A smaller fenced transfer still fits. Keep the
+/// same 1% and 8 MiB floor and never spend the global reserve.
+fn transfer_limit(space: &health::LiveSpace, data: u64) -> Option<u64> {
+    let room = space
+        .free_metadata
+        .checked_sub(space.global_reserve)?
+        .checked_sub(8 << 20)?;
+    Some(data.min(room.saturating_mul(100)))
+}
+
 fn existing_budget(space: &health::LiveSpace) -> Option<u64> {
     let data = space
         .free_data
@@ -177,6 +209,11 @@ fn transfer_fallback_does_not_spend_unallocated_chunks_or_reserves() {
         global_reserve: 4 << 20,
     };
     assert_eq!(existing_budget(&s), Some(16 << 20));
+    assert_eq!(transfer_limit(&s, 80 << 30), Some(2000 << 20));
+    assert_eq!(transfer_limit(&s, 1 << 30), Some(1 << 30));
+    s.global_reserve = 25 << 20;
+    assert_eq!(transfer_limit(&s, 1 << 30), None);
+    s.global_reserve = 4 << 20;
     s.free_data = 7 << 20;
     assert_eq!(existing_budget(&s), None);
     s.free_data = 32 << 20;
@@ -276,6 +313,53 @@ fn classify(lv: u64, fs: u64, from: u64, to: u64, resize: bool) -> Observation {
         _ => Ambiguous,
     }
 }
+/// Between resize and publication only the fenced plan authorizes sizes
+/// above the record. A larger LV alone never authorizes a chunk.
+pub(super) fn verify_interrupted_size(
+    j: &Job,
+    pool: &str,
+    a: &Area,
+    member: &str,
+    devid: u64,
+    lv: u64,
+    fs: u64,
+) -> Result<()> {
+    let d = a
+        .devices
+        .get(member)
+        .ok_or_else(|| invalid("missing growth binding"))?;
+    let mut targets = j.steps.iter().filter_map(|s| match s {
+        Step::Resize {
+            member: m,
+            area,
+            devid: id,
+            from,
+            to,
+        } if m == member && area == &a.fs_uuid && *id == devid && *from == d.bytes => Some(*to),
+        _ => None,
+    });
+    let to = targets
+        .next()
+        .ok_or_else(|| invalid("missing resize target"))?;
+    let extension = Step::Extend {
+        member: member.to_owned(),
+        area: a.fs_uuid.clone(),
+        from: d.bytes,
+        to,
+    };
+    require(
+        j.pool == pool
+            && j.operation == enzimos_server_protocol::SmartOperation::SmartPoolGrow
+            && j.layout.areas.contains(a)
+            && targets.next().is_none()
+            && to > d.bytes
+            && to.is_multiple_of(EXTENT)
+            && j.steps.contains(&extension)
+            && classify(lv, fs, d.bytes, to, false) != Observation::Ambiguous,
+        "unrecognized interrupted resize",
+    )
+}
+
 pub(super) fn run(j: &Job, step: &Step, apply: bool) -> Result<Observation> {
     let (member, area, from, to, resize) = match step {
         Step::Extend {

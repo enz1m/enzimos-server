@@ -292,14 +292,16 @@ fn chunk_page(mut buf: &[u8], n: u32, start: u64, out: &mut String) -> Result<u6
             1 => "RAID0",
             2 => "RAID1",
             4 => "DUP",
+            8 => "RAID10",
             64 => "RAID1C3",
             _ => return Err(invalid("unknown chunk profile")),
         };
         let _ = write!(
             out,
-            "key (FIRST_CHUNK_TREE CHUNK_ITEM {offset})\nlength {} owner 2 stripe_len {} type {kind}|{profile}\nnum_stripes {stripes}\n",
+            "key (FIRST_CHUNK_TREE CHUNK_ITEM {offset})\nlength {} owner 2 stripe_len {} type {kind}|{profile}\nnum_stripes {stripes} sub_stripes {}\n",
             word(offset_of!(Chunk, length))?,
             word(offset_of!(Chunk, stripe_len))?,
+            u16::from_le_bytes(take(item, offset_of!(Chunk, sub_stripes))?),
         );
         for i in 0..usize::from(stripes) {
             let at = first + i * size_of::<Stripe>();
@@ -357,4 +359,30 @@ fn sparse_offsets_do_not_hide_physical_extent_cost_or_allow_repeated_items() {
     assert!(count_page(&header.repeat(2), 2, 258, 0).is_err());
     header.pop();
     assert!(count_page(&header, 1, 258, 0).is_err());
+}
+
+#[test]
+fn preserve_mirror_order_and_sub_stripes_in_mounted_chunk_trees() {
+    let words = |v: &[u64]| v.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<_>>();
+    let mut item = words(&[2 << 30, 2, 65536, 1 | 64]);
+    item.extend([0; 12]);
+    item.extend([4, 0, 2, 0]);
+    for id in [4, 1, 3, 2] {
+        item.extend(words(&[id, 1 << 20, 0, 0]));
+    }
+    let mut page = words(&[9, 256, 1 << 20]);
+    page.extend(CHUNK.to_ne_bytes());
+    page.extend((item.len() as u32).to_ne_bytes());
+    page.extend(item);
+    let mut text = String::new();
+    chunk_page(&page, 1, 0, &mut text).unwrap();
+    assert!(text.contains("type DATA|RAID10\nnum_stripes 4 sub_stripes 2\n"));
+    assert_eq!(
+        text.lines()
+            .skip(3)
+            .map(|s| s.split_whitespace().nth(3).unwrap())
+            .collect::<Vec<_>>(),
+        ["4", "1", "3", "2"]
+    );
+    assert!(super::super::health::listed(&text).is_err());
 }

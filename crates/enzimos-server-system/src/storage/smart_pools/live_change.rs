@@ -812,6 +812,7 @@ mod tests {
                 legs: vec![m1.records_guid.clone(), m2.records_guid.clone()],
                 devices: Default::default(),
                 policy: None,
+                striped: None,
                 exclusive_folder: None,
             }],
             parity_sets: vec![],

@@ -162,6 +162,7 @@ impl Create {
             policy: Some(super::policy::LayoutPolicy::from_stage_a_preset(
                 self.preset,
             )),
+            striped: None,
             exclusive_folder: None,
         };
         // LVM assigns the actual VG UUID. Keep its temporary value out of
@@ -660,6 +661,7 @@ fn ensure_area(
         area.legs.iter().eq(legs.iter().map(|l| &l.member)),
         "area reservation differs",
     )?;
+    require(!area.striped(), "striped Safe creation is not enabled")?;
     let (data, meta) = super::health::profiles(area.preset, legs.len())?;
     let lv = format!("a{}", area.fs_uuid);
     let mut paths = Vec::new();
@@ -1139,6 +1141,7 @@ pub(super) fn allocation(kind: &str, res: &Value) -> Result<(SmartOperation, Ste
             preset,
             legs: legs.iter().map(|l| l.member.clone()).collect(),
             policy: Some(super::policy::LayoutPolicy::from_stage_a_preset(preset)),
+            striped: None,
             exclusive_folder: None,
         };
         Ok((
