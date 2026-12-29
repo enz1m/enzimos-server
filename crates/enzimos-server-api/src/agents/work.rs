@@ -26,7 +26,10 @@ const AT_ONCE: usize = 3;
 const PATIENCE: Duration = Duration::from_secs(5);
 /// How long a finished job can be looked up.
 const KEPT: i64 = 60 * 60;
+const EACH: Duration = Duration::from_secs(1);
+/// Questions without an answer before they are asked less often.
 const SILENCE: u32 = 300;
+const SELDOM: Duration = Duration::from_secs(15);
 
 /// Snapshots by agents that a folder or virtual machine may have. Agents can't delete any.
 const SNAPSHOTS: usize = 10;
@@ -733,7 +736,7 @@ pub(crate) async fn resume(state: AppState) {
 }
 
 /// Waits for the end of a submitted change and puts it in the activity list
-/// if it didn't work. Without an answer it stays kept for the next start.
+/// if it didn't work.
 async fn finish(
     state: &AppState,
     connection: &str,
@@ -742,18 +745,16 @@ async fn finish(
     id: String,
     entry: AgentChange,
 ) -> (Step, Option<String>) {
-    let (step, note, known) = follow(state, connection, needs, job, id.clone()).await;
+    let (step, note) = follow(state, connection, needs, job, id.clone()).await;
     if step != Step::Done {
         let outcome = step.name();
         record(state, AgentChange { outcome, ..entry }).await;
     }
-    if known {
-        forget(state, id).await;
-    }
+    forget(state, id).await;
     (step, note)
 }
 
-/// Waits for the end of a submitted change, and says whether the server gave an answer about it.
+/// Waits for the end of a submitted change, however long the server gives no answer.
 /// One that hasn't begun when the agent's access ends never does.
 async fn follow(
     state: &AppState,
@@ -761,15 +762,15 @@ async fn follow(
     needs: AgentLevel,
     job: &str,
     id: String,
-) -> (Step, Option<String>, bool) {
-    let (mut silent, mut known) = (0, true);
+) -> (Step, Option<String>) {
+    let mut silent = 0;
     let (step, note) = loop {
         match operations::status(state, id.clone()).await {
             Ok(operation) => {
                 silent = 0;
                 let step = match operation.state {
-                    OperationState::Completed => return (Step::Done, None, true),
-                    OperationState::Cancelled => return (Step::Cancelled, None, true),
+                    OperationState::Completed => return (Step::Done, None),
+                    OperationState::Cancelled => return (Step::Cancelled, None),
                     OperationState::Failed => {
                         break (Step::Failed, "It didn't work. The dashboard says more.");
                     }
@@ -783,7 +784,7 @@ async fn follow(
                     OperationState::Planned | OperationState::Queued => {
                         let gone = holder(state, connection, server(needs)).await;
                         if gone.is_err_and(|e| e.code == "not-found") && cancel(state, &id).await {
-                            return (Step::Cancelled, None, true);
+                            return (Step::Cancelled, None);
                         }
                         Step::Waiting
                     }
@@ -792,18 +793,22 @@ async fn follow(
             }
             Err(e) => {
                 silent += 1;
-                if silent == SILENCE {
-                    known = !matches!(e.code, "internal" | "unavailable");
-                    break (
-                        Step::Unknown,
-                        "The server gave no answer. Look before trying again.",
-                    );
+                if silent >= SILENCE {
+                    let note = "The server gave no answer. Look before trying again.";
+                    if !matches!(e.code, "internal" | "unavailable") {
+                        break (Step::Unknown, note);
+                    }
+                    // It can still be waiting, and must not begin once access has ended.
+                    let now = state.now();
+                    state
+                        .agent_jobs
+                        .set(job, Step::Unknown, Some(note.into()), now);
                 }
             }
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(if silent < SILENCE { EACH } else { SELDOM }).await;
     };
-    (step, Some(note.into()), known)
+    (step, Some(note.into()))
 }
 
 /// Why a change was refused. Only sentences known to hold nothing private:

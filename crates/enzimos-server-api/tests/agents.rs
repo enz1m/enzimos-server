@@ -623,8 +623,7 @@ async fn agents_only_carry_out_known_plans_while_connected() {
     assert_eq!(left().await, 1);
     answers("queued", json!({}));
     let before = system.calls().len();
-    enzimos_server_api::resume_agent_changes(state.clone()).await;
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    tokio::time::sleep(std::time::Duration::from_secs(20)).await;
     let after = system.calls().split_off(before);
     assert!(after.iter().any(|c| matches!(c, Call::Cancel { .. })));
     assert_eq!(left().await, 0);
