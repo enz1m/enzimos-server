@@ -53,7 +53,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "get_apps",
-        description: "Lists the installed apps, if they run and if an update waits. With app: its address, limits and folders.",
+        description: "All installed apps, including custom apps, their current states and updates. With app: its address, limits and folders.",
         looks: true,
         asks: || vec![("app", false, text("App name"))],
     },
@@ -613,11 +613,11 @@ pub(super) async fn run(
         ));
     }
     let said = Said::new(tool, arguments)?;
-    match tool.name {
+    let mut result = match tool.name {
         "server_status" => mcp::status(state).await,
         "get_apps" => match said.text("app") {
             Some(app) => look::apps(state, Some(&installed(state, app).await?.0)).await,
-            None => look::apps(state, None).await,
+            None => app_list(state).await,
         },
         "get_backups" => {
             let results = cloud::backup_results(state).await?;
@@ -659,39 +659,90 @@ pub(super) async fn run(
         "run_backup" => return run_backup(state, said.text("vm")).await,
         "delete" => return delete(state, &said).await,
         name => return Err(Error::internal(format_args!("no such tool: {name}"))),
+    }?;
+    if matches!(tool.name, "get_backups" | "server_status" | "get_activity") {
+        result["backupWarnings"] = json!(backup_warnings(state).await?);
     }
-    .map(|seen| {
-        let mut seen = readable(seen);
-        if tool.name == "get_storage"
-            && (said.text("only") == Some("shares") || said.text("account").is_some())
-        {
-            group_access(&mut seen);
-            if let Some(account) = said.text("account") {
-                seen["account"] = plain(account).into();
-                if let Some(fields) = seen.as_object_mut() {
-                    fields.remove("shares");
-                }
+    let mut seen = readable(result);
+    if tool.name == "get_storage"
+        && (said.text("only") == Some("shares") || said.text("account").is_some())
+    {
+        group_access(&mut seen);
+        if let Some(account) = said.text("account") {
+            seen["account"] = plain(account).into();
+            if let Some(fields) = seen.as_object_mut() {
+                fields.remove("shares");
             }
         }
-        if tool.name == "get_activity" {
-            separate_installs(&mut seen);
-        }
-        if tool.name != "find_app" {
-            seen["now"] = moment(state.now()).into();
-        }
-        Did::Saw(seen)
-    })
+    }
+    if tool.name == "get_activity" {
+        separate_installs(&mut seen);
+    }
+    if tool.name != "find_app" {
+        seen["now"] = moment(state.now()).into();
+    }
+    Ok(Did::Saw(seen))
+}
+
+#[derive(serde::Deserialize)]
+struct CustomApp {
+    name: String,
+    status: String,
+}
+
+async fn custom_apps(state: &AppState) -> Result<Vec<CustomApp>> {
+    look::query(state, "custom-app-summary", json!({})).await
+}
+
+async fn app_list(state: &AppState) -> Result<Value> {
+    let (apps, custom) = tokio::join!(look::installed(state), custom_apps(state));
+    let mut list: Vec<_> = apps?
+        .installed
+        .iter()
+        .map(|app| {
+            json!({
+                "name": plain(&app.name), "status": app.status, "update": app.update
+            })
+        })
+        .collect();
+    let mut answer = json!({});
+    match custom {
+        Ok(custom) => list.extend(custom.into_iter().map(|app| {
+            json!({
+                "name": plain(&app.name), "status": plain(&app.status), "custom": true
+            })
+        })),
+        Err(_) => answer["incomplete"] = "Custom apps unavailable".into(),
+    }
+    answer["apps"] = list.into();
+    Ok(look::fit(answer))
+}
+
+async fn backup_warnings(state: &AppState) -> Result<Vec<String>> {
+    state
+        .store
+        .run(|db| {
+            let mut stmt = db.prepare(
+                "SELECT body FROM notifications WHERE level IN ('warning','error')
+                 AND (condition = 'cloud:backup' OR condition GLOB 'cloud:backup:*')
+                 ORDER BY id DESC",
+            )?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
 }
 
 /// What there is on the server, so that the model knows what a word can mean.
 pub(super) async fn names(state: &AppState) -> String {
-    let (apps, vms, storage, smart) = tokio::join!(
+    let (apps, custom, vms, storage, smart) = tokio::join!(
         look::installed(state),
+        custom_apps(state),
         look::query::<VmsOverview>(state, "vms", json!({"watch": true})),
         storage(state),
         smart_pools(state)
     );
-    let apps = apps
+    let mut apps: Vec<String> = apps
         .map(|apps| {
             apps.installed
                 .iter()
@@ -705,6 +756,14 @@ pub(super) async fn names(state: &AppState) -> String {
                 .collect()
         })
         .unwrap_or_default();
+    match custom {
+        Ok(custom) => apps.extend(
+            custom
+                .into_iter()
+                .map(|app| format!("{} ({}, custom)", plain(&app.name), plain(&app.status))),
+        ),
+        Err(_) => apps.push("custom app list unavailable".into()),
+    }
     let vms = vms.map(|all| all.vms).unwrap_or_default();
     let vms = vms
         .iter()
@@ -1842,6 +1901,23 @@ fn moment(at: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_app_list_includes_custom_states_without_their_configuration() {
+        let system = crate::system::FixedSystem::default().with(
+            "apps",
+            json!({"catalogue": [], "installed": [], "plainWebPorts": false}),
+        );
+        system.set(
+            "custom-app-summary",
+            json!([{"name":"Notes","status":"paused","ports":[8080]}]),
+        );
+        let state = AppState::for_tests(None).0.with_system(system);
+        assert_eq!(
+            app_list(&state).await.unwrap(),
+            json!({"apps":[{"name":"Notes","status":"paused","custom":true}]})
+        );
+    }
 
     #[test]
     fn unfinished_installs_are_separate_from_the_history() {

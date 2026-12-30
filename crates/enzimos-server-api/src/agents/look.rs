@@ -18,7 +18,7 @@ pub(super) fn plain(text: &str) -> String {
 
 /// Shortens the longest list until the answer fits, and says how many entries
 /// are missing from which.
-fn fit(mut answer: Value) -> Value {
+pub(super) fn fit(mut answer: Value) -> Value {
     let mut left_out = serde_json::Map::new();
     while answer.to_string().len() > LIMIT {
         let Some((key, list)) = answer

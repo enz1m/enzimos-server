@@ -162,8 +162,13 @@ impl crate::query::Query for Summary {
         let db = State::read().map_err(|e| Refusal("state-unreadable", e))?;
         let closed = crate::resume::closed(&StateFiles::system());
         let rows = db.apps.values().map(|r| {
-            let running = status::state(&r.status, r.cleanup_pending)["code"] == "running"
-                && !pool_away(&r.plan, &closed);
+            let away = pool_away(&r.plan, &closed);
+            let state = if (r.desired || r.waits) && away {
+                json!({"code":"paused"})
+            } else {
+                status::state(&r.status, r.cleanup_pending)
+            };
+            let running = state["code"] == "running" && !away;
             let ports: Vec<_> = r
                 .plan
                 .stack
@@ -176,7 +181,7 @@ impl crate::query::Query for Summary {
                 json!({"hostIp": p.host_ip, "published": p.published, "target": p.target})
             });
             let published: Vec<_> = ports.iter().map(|p| p.published).collect();
-            json!({"id": r.plan.id, "name": r.plan.stack.name, "running": running, "ports": published, "web": web})
+            json!({"id": r.plan.id, "name": r.plan.stack.name, "running": running, "status": state["code"], "ports": published, "web": web})
         });
         Ok(Value::Array(rows.collect()))
     }
