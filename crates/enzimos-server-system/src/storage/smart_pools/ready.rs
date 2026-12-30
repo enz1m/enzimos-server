@@ -116,7 +116,7 @@ pub(super) fn require_done(layout: &Layout) -> Result<()> {
 /// The part after what is ready, as far as it is done. The disks don't carry
 /// this, so another server starts it again.
 #[derive(Debug, Default, Serialize, Deserialize)]
-struct Step {
+pub(super) struct Step {
     from: u64,
     to: u64,
     disks: BTreeMap<String, Done>,
@@ -129,7 +129,25 @@ struct Done {
     read: u64,
 }
 
-fn path(pool: &str, home: &str) -> String {
+impl Step {
+    pub(super) fn advances(&self, before: &Self) -> bool {
+        self.from == before.from
+            && self.to == before.to
+            && self.disks.len() == before.disks.len()
+            && self.disks.iter().all(|(id, disk)| {
+                before.disks.get(id).is_some_and(|old| {
+                    disk.dm_uuid == old.dm_uuid
+                        && self.from <= old.read
+                        && old.read <= disk.read
+                        && old.erased <= disk.erased
+                        && disk.read <= disk.erased
+                        && disk.erased <= self.to
+                })
+            })
+    }
+}
+
+pub(super) fn path(pool: &str, home: &str) -> String {
     format!("pools/{pool}/parity-ready-{home}")
 }
 
@@ -324,7 +342,7 @@ fn erase(j: &Journal, pool: &str, layout: &Layout, set: &ParitySet, step: Step) 
         let save = |done: &Done| {
             let mut step = step.lock().map_err(unavailable)?;
             step.disks.insert(guid.to_owned(), done.clone());
-            j.replace(&path(pool, &set.home_id), &*step)
+            j.save_preparation(pool, &set.home_id, &step)
         };
         let range = |at: u64| (at + parity::ZERO_PROOF_RANGE_BYTES).min(to);
         while done.erased < to {
@@ -504,4 +522,34 @@ fn an_array_grows_to_its_full_size_and_never_past_what_is_erased() {
     assert!(!super::records::is_newer(
         &super::records::encode(&set).unwrap()
     ));
+}
+
+#[test]
+fn preparation_progress_keeps_the_same_range_and_mappings() {
+    let mut before = Step {
+        from: 1,
+        to: 4,
+        ..Step::default()
+    };
+    before.disks.insert(
+        "a".into(),
+        Done {
+            dm_uuid: "disk".into(),
+            erased: 2,
+            read: 1,
+        },
+    );
+    let mut next = Step {
+        from: 1,
+        to: 4,
+        disks: before.disks.clone(),
+    };
+    next.disks.get_mut("a").unwrap().read = 2;
+    assert!(next.advances(&before));
+    assert!(!before.advances(&next));
+    next.to = 8;
+    assert!(!next.advances(&before));
+    next.to = 4;
+    next.disks.get_mut("a").unwrap().dm_uuid = "other".into();
+    assert!(!next.advances(&before));
 }

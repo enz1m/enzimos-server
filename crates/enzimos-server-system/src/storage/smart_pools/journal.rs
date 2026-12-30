@@ -22,8 +22,7 @@ pub struct IntentMount {
     pub subvolume_id: u64,
 }
 
-/// Counts the changes this service made to the records, including attempts
-/// that failed halfway. Only the holder of the lock and the loss watcher write.
+/// Counts changes to storage state, including attempts that failed halfway.
 static CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub(super) fn changes() -> u64 {
@@ -685,7 +684,35 @@ impl Journal {
 
     pub fn replace<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
         self.still()?;
-        let _change = Change;
+        self.write_record(name, value, Some(Change))
+    }
+
+    pub(super) fn save_preparation(
+        &self,
+        pool: &str,
+        home: &str,
+        step: &super::ready::Step,
+    ) -> Result<()> {
+        self.still()?;
+        // Progress beyond the array cannot affect live homes. Publishing the
+        // larger layout still invalidates them, as does a failed journal write.
+        let name = super::ready::path(pool, home);
+        if self
+            .single(&name)
+            .is_ok_and(|before| step.advances(&before))
+        {
+            self.write_record(&name, step, None)
+        } else {
+            self.replace(&name, step)
+        }
+    }
+
+    fn write_record<T: Serialize>(
+        &self,
+        name: &str,
+        value: &T,
+        mut change: Option<Change>,
+    ) -> Result<()> {
         self.check()?;
         let bytes = frame(value)?;
         let path = self.path(name);
@@ -730,6 +757,7 @@ impl Journal {
             File::open(path.parent().unwrap())?.sync_all()
         };
         if let Err(e) = write() {
+            change.get_or_insert_with(|| Change);
             let _ = std::fs::remove_file(&tmp);
             self.emergency(e)?;
             write().map_err(unavailable)?;
