@@ -760,6 +760,10 @@ impl State {
             }
     }
 
+    fn may_end(&self) -> bool {
+        self.monitoring && !self.running && !self.is_apart()
+    }
+
     fn incident(&mut self, j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
         self.stop_saving(j, pool, set, false)
     }
@@ -1995,12 +1999,23 @@ pub(in super::super) fn inspect<T>(
     // A repair checks a home that it still has to mount. Nothing is saved
     // there, and the check finds out by itself what is missing.
     if let Err(e) = &result
-        && s.monitoring
-        && !s.running
-        && !s.is_apart()
+        && s.may_end()
     {
-        tracing::warn!(pool, home = %set.home_id, %e, "parity saving stopped");
-        s.incident(j, pool, set)?;
+        // Whoever has the lock can be waiting for this state.
+        if j.looks() {
+            drop(s);
+            j.decide(|| {
+                let mut s = in_time(j, pool, &set.home_id, &h)?;
+                if s.may_end() {
+                    tracing::warn!(pool, home = %set.home_id, %e, "parity saving stopped");
+                    s.incident(j, pool, set)?;
+                }
+                Ok(())
+            })?;
+        } else {
+            tracing::warn!(pool, home = %set.home_id, %e, "parity saving stopped");
+            s.incident(j, pool, set)?;
+        }
     }
     result
 }

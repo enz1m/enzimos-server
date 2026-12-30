@@ -597,6 +597,8 @@ impl Store {
         exclusive: bool,
     ) -> Result<Vec<RecordDisk>> {
         let patience = self.patience();
+        // Whoever has the lock may claim them for a change.
+        let exclusive = exclusive && !self.journal.looks();
         let read = |m: &super::Member| {
             let disk = RecordDisk::in_time(m.clone(), patience, false, exclusive)?;
             require(
@@ -638,7 +640,8 @@ impl Store {
         let members = self.current(&h, head.required.iter(), true)?;
         for m in head.kept() {
             if !gone(format!("/dev/disk/by-partuuid/{}", m.records_guid)) {
-                let disk = RecordDisk::in_time(m.clone(), self.patience(), false, true)?;
+                let alone = !self.journal.looks();
+                let disk = RecordDisk::in_time(m.clone(), self.patience(), false, alone)?;
                 require(
                     super::assembly::inspect(&h, &disk)?.state == super::MemberState::Stale,
                     "retired member conflict",

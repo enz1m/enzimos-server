@@ -539,6 +539,14 @@ pub(super) struct SmartDisks {
 /// What the records said last, for [`gather_for_page`].
 static LAST: std::sync::Mutex<Option<SmartDisks>> = std::sync::Mutex::new(None);
 
+/// The disks of all Smart Pools as read last. While that is unknown,
+/// [`gather_for_page`] offers no disk as free either.
+pub(super) fn last_protected() -> BTreeSet<String> {
+    let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    last.as_ref()
+        .map_or_else(BTreeSet::new, |disks| disks.protected.clone())
+}
+
 pub(crate) fn smart_store() -> Result<Option<super::smart_pools::Store>, Refusal> {
     SMART
         .get()
@@ -580,7 +588,7 @@ pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
     })
 }
 
-/// `gather` for UI display: falls back to cached Smart Pool records when a silent disk holds the records lock.
+/// `gather` for UI display: falls back to the last Smart Pool records while they can't be read.
 pub fn gather_for_page(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
     let last = || {
         LAST.lock()
@@ -592,18 +600,17 @@ pub fn gather_for_page(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
         };
         let silent = !super::silent::disks().is_empty();
         let wait = std::time::Duration::from_secs(if silent { 2 } else { 20 });
-        match super::smart_pools::Store::review_within(mount, wait) {
-            Ok(store) => {
-                let read = store.disk_inventory()?;
+        let read = super::smart_pools::in_turn(&mount, wait, |s| s.disk_inventory())
+            .and_then(std::convert::identity);
+        match read {
+            Ok(read) => {
                 *last() = Some(read.clone());
                 Ok(read)
             }
-            Err(e) if silent && e.1 == super::smart_pools::BUSY => {
-                Ok(last().clone().unwrap_or(SmartDisks {
-                    unknown: true,
-                    ..SmartDisks::default()
-                }))
-            }
+            Err(e) if e.1 == super::smart_pools::BUSY => Ok(last().clone().unwrap_or(SmartDisks {
+                unknown: true,
+                ..SmartDisks::default()
+            })),
             Err(e) => Err(e),
         }
     })

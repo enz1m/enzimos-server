@@ -4698,15 +4698,17 @@ pub(super) fn older_copy_without(
         (None, Some(dev)) => {
             let alone = if side == "ssd" { "A." } else { ".A" };
             let map = format!("/dev/mapper/{name}");
-            let info = if Path::new(&map).exists() {
-                examine_mapping(&map)
-            } else {
-                examine_side_readonly(&dev, &format!("{name}-ro"))
-            };
-            let newest = info.map(|info| info.array_state == alone);
-            if let Ok(newest) = newest {
+            // Nobody else may open this side meanwhile.
+            let newest = journal.decide(|| {
+                let info = if Path::new(&map).exists() {
+                    examine_mapping(&map)
+                } else {
+                    examine_side_readonly(&dev, &format!("{name}-ro"))
+                };
+                let newest = info?.array_state == alone;
                 PEEKED.lock().map_err(unavailable)?.insert(name, newest);
-            }
+                Ok(newest)
+            });
             newest.unwrap_or(false)
         }
         (None, None) => false,
@@ -5049,12 +5051,13 @@ pub(super) fn remember_pulled_side(
         return Ok(());
     }
     std::thread::sleep(std::time::Duration::from_secs(3));
-    if !pulled()? {
-        return Ok(());
-    }
-    tracing::warn!(pool, home = %fm.home_id, gone, "a side of a Fast mirror was pulled out, the other one has every save");
-    PEEKED.lock().map_err(unavailable)?.insert(name, true);
-    Ok(())
+    journal.decide(|| {
+        if pulled()? {
+            tracing::warn!(pool, home = %fm.home_id, gone, "a side of a Fast mirror was pulled out, the other one has every save");
+            PEEKED.lock().map_err(unavailable)?.insert(name, true);
+        }
+        Ok(())
+    })
 }
 
 /// Records the side that is left as the newest, if it is known to have every
@@ -5095,25 +5098,27 @@ fn leave_out_pulled(
         return Ok(());
     }
     std::thread::sleep(std::time::Duration::from_secs(3));
-    if !only_one_pulled(pool, ca, members, gone)? {
-        return Ok(());
-    }
-    record_cache_survivor(pool, ca, 1 - gone, journal)?;
-    let leg = format!(
-        "/dev/mapper/{}",
-        cache_integrity_name(pool, &ca.home_id, gone)
-    );
-    tracing::warn!(pool, home = %ca.home_id, "cache SSD pulled out, its mirror goes on with the other one");
-    super::linux::command(
-        "mdadm",
-        &[
-            "--manage",
-            &cache_md_path(pool, &ca.home_id),
-            "--fail",
-            &leg,
-        ],
-    )
-    .map(drop)
+    journal.decide(|| {
+        if !only_one_pulled(pool, ca, members, gone)? {
+            return Ok(());
+        }
+        record_cache_survivor(pool, ca, 1 - gone, journal)?;
+        let leg = format!(
+            "/dev/mapper/{}",
+            cache_integrity_name(pool, &ca.home_id, gone)
+        );
+        tracing::warn!(pool, home = %ca.home_id, "cache SSD pulled out, its mirror goes on with the other one");
+        super::linux::command(
+            "mdadm",
+            &[
+                "--manage",
+                &cache_md_path(pool, &ca.home_id),
+                "--fail",
+                &leg,
+            ],
+        )
+        .map(drop)
+    })
 }
 
 /// Both SSDs of a cache mirror held the same when the server last stopped. The
@@ -5320,7 +5325,7 @@ pub(super) fn one_left(
             return Ok(Some(OneLeft::Unproven));
         }
         let note: ClosedMirror = journal.single(&path)?;
-        let (left, side) = examine_other_side(pool, ca, layout, gone[0])?;
+        let (left, side) = examine_other_side(pool, ca, layout, gone[0], journal)?;
         let closed = in_use(&side) && note.proves(ca, revision, &left, &side);
         if !closed {
             tracing::warn!(pool, home = %ca.home_id, ?note, ?side, revision, "SSD left of a cache changed since the last stop");
@@ -5342,6 +5347,7 @@ fn examine_other_side(
     ca: &CacheAttachmentRecord,
     layout: &super::Layout,
     gone: &str,
+    journal: &super::journal::Journal,
 ) -> Result<(String, MdExamineInfo)> {
     let mut sides = ca.cache_members.iter().enumerate();
     let (idx, m) = sides
@@ -5356,7 +5362,7 @@ fn examine_other_side(
             super::provision::vg(pool, m),
             cache_lv_name(&ca.home_id)
         );
-        super::checksums::open(&lv, &name)?;
+        journal.decide(|| super::checksums::open(&lv, &name))?;
     }
     let side = parse_md_examine(&super::linux::command("mdadm", &["--examine", &map])?)?;
     Ok((m.records_guid.clone(), side))
@@ -5392,9 +5398,20 @@ pub(super) fn record_live_cache_mirror_authority(
     if ca.cache_members.len() != 2 {
         return Ok(None);
     }
-    lone_cache_leg(pool, ca)?
-        .map(|survivor| record_cache_survivor(pool, ca, survivor, journal))
-        .transpose()
+    let lone = || lone_cache_leg(pool, ca);
+    let Some(left) = lone()? else {
+        return Ok(None);
+    };
+    if let Some(known) = recorded_authority(pool, ca, journal)?
+        && ca.cache_members.iter().nth(left) == Some(&known.authoritative_member)
+    {
+        return Ok(Some(known));
+    }
+    journal.decide(|| {
+        lone()?
+            .map(|survivor| record_cache_survivor(pool, ca, survivor, journal))
+            .transpose()
+    })
 }
 
 fn record_cache_survivor(

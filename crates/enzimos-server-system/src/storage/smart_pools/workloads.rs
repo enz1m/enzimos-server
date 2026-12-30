@@ -259,11 +259,14 @@ fn waiting_in(store: &Store) -> Result<Vec<String>> {
 /// The folders on Smart Pools, as ID and name, and the names of the pools that
 /// hold something that can't be read now.
 pub(crate) fn kept() -> Result<(BTreeMap<String, String>, Vec<String>)> {
-    let (mut folders, mut away) = (BTreeMap::new(), Vec::new());
     let Some(mount) = inventory::SMART.get() else {
-        return Ok((folders, away));
+        return Ok(Default::default());
     };
-    let store = Store::review(mount.clone())?;
+    Store::review(mount.clone())?.without_lock(Duration::from_secs(20), kept_in)?
+}
+
+fn kept_in(store: &Store) -> Result<(BTreeMap<String, String>, Vec<String>)> {
+    let (mut folders, mut away) = (BTreeMap::new(), Vec::new());
     let ready = admitted();
     let wanted = wanted(&store.journal)?;
     for pool in store.enrolled_pools()? {

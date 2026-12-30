@@ -1571,13 +1571,18 @@ impl Store {
             .filter(|m| !attached(m) || failed.contains(&m.records_guid))
             .map(|m| m.records_guid.clone())
             .collect();
-        if !absent.is_empty() {
-            record(&self.journal, pool, &absent)?;
-            missing.extend(absent);
-        }
-        if missing.is_empty() {
+        if missing.is_empty() && absent.is_empty() {
             return Ok(None);
         }
+        if !absent.is_subset(&missing) {
+            self.journal.decide(|| {
+                let gone = |m: &&Member| !attached(m) || failed.contains(&m.records_guid);
+                let now = head.required.iter().filter(gone);
+                let now = now.map(|m| m.records_guid.clone()).collect();
+                record(&self.journal, pool, &now)
+            })?;
+        }
+        missing.extend(absent);
         activation::check_inventory(&head.required)?;
         activation::check_inventory(&head.retired)?;
         // If no disk stayed, those that are back still say what they hold.

@@ -1535,7 +1535,11 @@ pub fn assess_smart_pool_with_name(
 
 fn assess(pool: &serde_json::Value, known_name: Option<&str>) -> Option<SmartPoolAssessment> {
     let record_state = pool["recordState"].as_str();
-    if matches!(record_state, Some("destroyed" | "uncommitted" | "adopting")) {
+    // Disks that don't answer say nothing about the pool, good or bad.
+    if matches!(
+        record_state,
+        Some("destroyed" | "uncommitted" | "adopting" | "notAnswering")
+    ) {
         return None;
     }
     let inv = &pool["inventory"];

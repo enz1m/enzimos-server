@@ -1750,7 +1750,13 @@ pub(super) const PENDING: &str = "smart-parity-active";
 
 /// Such a disk proves nothing, neither that all is well nor that it failed.
 pub(super) fn slow() -> crate::operation::Refusal {
-    crate::operation::Refusal(PENDING, "a disk answers too slowly".into())
+    crate::operation::Refusal(PENDING, SLOW.into())
+}
+
+const SLOW: &str = "a disk answers too slowly";
+
+pub(super) fn is_slow(e: &crate::operation::Refusal) -> bool {
+    pending(e) && e.1 == SLOW
 }
 
 fn pending_clean() -> crate::operation::Refusal {

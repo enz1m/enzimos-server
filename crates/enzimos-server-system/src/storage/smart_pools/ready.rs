@@ -182,24 +182,29 @@ pub(super) fn percent(j: &Journal, pool: &str, set: &ParitySet) -> Option<u64> {
 
 static RUNNING: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
 
+fn unprepared(s: &Store) -> Result<Vec<(String, String)>> {
+    let mut found = Vec::new();
+    for pool in s.enrolled_pools()? {
+        if let Ok(Some(layout)) = super::absence::known_layout(&s.journal, &pool)
+            && layout.parity_sets.iter().all(|p| p.ready.is_none())
+        {
+            continue;
+        }
+        let Ok(layout) = s.verified_layout(&pool) else {
+            continue;
+        };
+        let sets = layout.parity_sets.iter().filter(|p| p.ready.is_some());
+        found.extend(sets.map(|p| (pool.clone(), p.home_id.clone())));
+    }
+    Ok(found)
+}
+
 /// Goes on with every set that isn't completely prepared.
 pub(super) fn resume(mount: &IntentMount) -> Result<()> {
-    let mut found = Vec::new();
-    {
-        let s = Store::open(mount.clone())?;
-        for pool in s.enrolled_pools()? {
-            if let Ok(Some(layout)) = super::absence::known_layout(&s.journal, &pool)
-                && layout.parity_sets.iter().all(|p| p.ready.is_none())
-            {
-                continue;
-            }
-            let Ok(layout) = s.verified_layout(&pool) else {
-                continue;
-            };
-            let sets = layout.parity_sets.iter().filter(|p| p.ready.is_some());
-            found.extend(sets.map(|p| (pool.clone(), p.home_id.clone())));
-        }
-    }
+    let mut s = Store::review(mount.clone())?;
+    // Only a choice. `advance` looks again with the lock.
+    let found = s.without_lock(super::pool_check::STORE_WAIT, unprepared)??;
+    drop(s);
     for key in found {
         let running = || RUNNING.lock().unwrap_or_else(|e| e.into_inner());
         if !running().insert(key.clone()) {

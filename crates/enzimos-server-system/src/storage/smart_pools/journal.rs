@@ -15,6 +15,8 @@ const GROUP_TMP: &str = ".smart-write-";
 const RESERVE: u64 = 64 << 20;
 // A job carries the verified layout plus its bounded action list.
 const LIMIT: usize = 12 << 20;
+/// How long a read waits for the lock to note something.
+const DECIDES: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Trusted installation metadata supplied by provisioning, never from p1.
 #[derive(Clone, Debug)]
@@ -36,10 +38,25 @@ pub(super) fn uuid_bytes(uuid: &str) -> Result<[u8; 16]> {
         .map_err(unavailable)
 }
 
+static WRITING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether a record is being replaced. A read can find it old or new.
+pub(super) fn writing() -> bool {
+    WRITING.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
 struct Change;
+impl Change {
+    fn begin() -> Self {
+        WRITING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        super::look::changed();
+        Self
+    }
+}
 impl Drop for Change {
     fn drop(&mut self) {
         CHANGES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        WRITING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         super::super::error_time::changed();
     }
 }
@@ -112,10 +129,13 @@ pub(super) struct Journal {
     late: bool,
     /// The saves of all pools wait, so no disk may keep this waiting for long.
     pub(super) prompt: bool,
+    /// Reads go on without the lock until `settle`.
+    look: Option<super::look::Look>,
 }
 
 impl Drop for Journal {
     fn drop(&mut self) {
+        self.note_change();
         if let Some(stage) = self.staging.take() {
             let _ = self.remove_stage(&stage);
         } else {
@@ -145,6 +165,7 @@ impl Journal {
 
     /// Edits wait until this journal is closed. They do not take its lock.
     pub(super) fn hush(&mut self, limit: std::time::Duration) -> Result<()> {
+        super::look::let_reads_end();
         self.quiet = super::writers::permits::quiet(limit)?.into();
         Ok(())
     }
@@ -167,7 +188,9 @@ impl Journal {
     /// Has to run before a change of anything that edits depend on. Writing a
     /// record does it too.
     pub(super) fn still(&self) -> Result<()> {
+        self.held()?;
         if self.late && self.quiet.get().is_none() {
+            super::look::let_reads_end();
             let quiet = super::writers::permits::quiet(std::time::Duration::from_secs(10))?;
             let _ = self.quiet.set(quiet);
         }
@@ -300,6 +323,7 @@ impl Journal {
             quiet: Default::default(),
             late: false,
             prompt: false,
+            look: None,
         };
         journal.check()?;
         Ok(journal)
@@ -320,16 +344,72 @@ impl Journal {
             quiet: Default::default(),
             late: false,
             prompt: false,
+            look: None,
         }
     }
 
     /// Gives up the lock. Nothing can be read or written until `enter`.
     pub(super) fn leave(&mut self) -> Result<()> {
+        self.note_change();
         self.quiet.take();
         self.away = true;
         self.root.unlock().map_err(unavailable)?;
         self.turn = None;
         Ok(())
+    }
+
+    fn note_change(&self) {
+        if self.quiet.get().is_some() {
+            super::look::changed();
+        }
+    }
+
+    /// Gives up the lock, but goes on reading. Only `decide` can write anything
+    /// until `settle`.
+    pub(super) fn look(&mut self) -> Result<()> {
+        let look = super::look::Look::begin();
+        self.leave()?;
+        self.away = false;
+        self.look = Some(look);
+        Ok(())
+    }
+
+    /// Runs `act` with the lock, which a read without it takes back for that
+    /// moment only. Everything that is more than a read has to go through here,
+    /// such as noting that a disk is missing. The disks are read before that.
+    #[track_caller]
+    pub(super) fn decide<T>(&self, act: impl FnOnce() -> Result<T>) -> Result<T> {
+        let Some(look) = self.look.as_ref().filter(|look| !look.decides()) else {
+            return act();
+        };
+        let start = std::time::Instant::now();
+        let turn = super::writers::priority::turn(DECIDES, false).map_err(|_| look.refuse())?;
+        lock_journal(&self.root, DECIDES.saturating_sub(start.elapsed()))
+            .map_err(|_| look.refuse())?;
+        let done = self.check().and_then(|()| look.decide(act));
+        let unlocked = self.root.unlock().map_err(unavailable);
+        drop(turn);
+        unlocked.and(done)
+    }
+
+    /// Fails while the lock isn't held.
+    fn held(&self) -> Result<()> {
+        match &self.look {
+            Some(look) if !look.decides() => Err(look.refuse()),
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn looks(&self) -> bool {
+        self.look.is_some()
+    }
+
+    /// Takes the lock back after `look`. True if what was read counts.
+    #[track_caller]
+    pub(super) fn settle(&mut self, budget: std::time::Duration) -> Result<bool> {
+        let look = self.look.take();
+        self.enter(budget, false)?;
+        Ok(look.is_some_and(|look| look.counts()))
     }
 
     /// Takes the lock back. With `quiet`, edits wait as they do for `open`.
@@ -384,7 +464,7 @@ impl Journal {
 
     pub(super) fn consume(&self, name: &str) -> Result<bool> {
         self.still()?;
-        let _change = Change;
+        let _change = Change::begin();
         self.check()?;
         let path = self.path(name);
         match std::fs::remove_file(&path) {
@@ -444,6 +524,7 @@ impl Journal {
             quiet: Default::default(),
             late: false,
             prompt: false,
+            look: None,
         };
         staged.mkdir("pools")?;
         staged.mkdir(&format!("pools/{pool}"))?;
@@ -451,7 +532,7 @@ impl Journal {
     }
     pub(super) fn quarantine(&self, pool: &str) -> Result<()> {
         self.still()?;
-        let _change = Change;
+        let _change = Change::begin();
         self.check()?;
         let from = self.path(&format!("pools/{pool}"));
         let to = self.path(&format!("abandoned-{pool}"));
@@ -513,7 +594,7 @@ impl Journal {
 
     pub(super) fn publish(&self, staged: &Self, pool: &str) -> Result<()> {
         self.still()?;
-        let _change = Change;
+        let _change = Change::begin();
         self.check()?;
         let name = format!("pools/{pool}");
         let from = staged.path(&name);
@@ -782,6 +863,7 @@ impl Journal {
     }
 
     pub fn mkdir(&self, name: &str) -> Result<()> {
+        self.held()?;
         self.check()?;
         let path = self.path(name);
         std::fs::DirBuilder::new()
@@ -792,6 +874,7 @@ impl Journal {
     }
 
     pub fn create(&self, name: &str) -> Result<()> {
+        self.held()?;
         self.check()?;
         let path = self.path(name);
         let f = OpenOptions::new()
@@ -806,6 +889,7 @@ impl Journal {
     }
 
     pub fn replenish(&self) -> Result<()> {
+        self.held()?;
         self.check()?;
         let tmp = self.path("reserve.pending");
         let f = OpenOptions::new()
@@ -861,7 +945,7 @@ impl Journal {
 
     pub fn replace<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
         self.still()?;
-        self.write_record(name, value, Some(Change))
+        self.write_record(name, value, Some(Change::begin()))
     }
 
     pub(super) fn save_preparation(
@@ -890,6 +974,7 @@ impl Journal {
         value: &T,
         mut change: Option<Change>,
     ) -> Result<()> {
+        self.held()?;
         self.check()?;
         let bytes = frame(value)?;
         let path = self.path(name);
@@ -934,7 +1019,7 @@ impl Journal {
             File::open(path.parent().unwrap())?.sync_all()
         };
         if let Err(e) = write() {
-            change.get_or_insert_with(|| Change);
+            change.get_or_insert_with(Change::begin);
             let _ = std::fs::remove_file(&tmp);
             self.emergency(e)?;
             write().map_err(unavailable)?;
@@ -957,7 +1042,7 @@ impl Journal {
         recorded: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         self.still()?;
-        let _change = Change;
+        let _change = Change::begin();
         self.check()?;
         let bytes = frame(value)?;
         let f = OpenOptions::new()
@@ -1075,7 +1160,7 @@ impl Journal {
             require(seen == checkpoint, "incomplete journal entry")?;
             self.still()?;
             self.check()?;
-            let _change = Change;
+            let _change = Change::begin();
             file.set_len(checkpoint.length)
                 .and_then(|_| file.sync_all())
                 .map_err(unavailable)?;

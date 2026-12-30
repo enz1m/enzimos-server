@@ -206,6 +206,14 @@ fn asked() -> std::sync::MutexGuard<'static, BTreeMap<String, Instant>> {
     ASKED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+struct Asking(String);
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        asked().remove(&self.0);
+    }
+}
+
 /// Whether something asked with `in_time` has no answer yet.
 pub(super) fn unanswered(key: &str) -> bool {
     asked().contains_key(key)
@@ -219,26 +227,26 @@ pub(super) fn in_time<T: Send + 'static>(
     patience: Duration,
     ask: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
-    loop {
+    let asking = loop {
         let mut all = asked();
         match all.get(disk) {
             None => {
                 all.insert(disk.to_owned(), Instant::now());
-                break;
+                break Asking(disk.to_owned());
             }
             Some(since) if since.elapsed() >= patience => return None,
             Some(_) => {}
         }
         drop(all);
         std::thread::sleep(Duration::from_millis(20));
-    }
-    let key = disk.to_owned();
+    };
     let (tell, answer) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let task = move || {
         let found = ask();
-        asked().remove(&key);
+        drop(asking);
         let _ = tell.send(found);
-    });
+    };
+    std::thread::Builder::new().spawn(task).ok()?;
     answer.recv_timeout(patience).ok()
 }
 

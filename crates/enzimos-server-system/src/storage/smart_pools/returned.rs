@@ -284,7 +284,8 @@ fn check_source(
         mismatch,
     )?;
     super::activation::check_inventory(std::slice::from_ref(m))?;
-    let disk = RecordDisk::in_time(m.clone(), Some(s.journal.patience()), false, true)?;
+    let alone = !s.journal.looks();
+    let disk = RecordDisk::in_time(m.clone(), Some(s.journal.patience()), false, alone)?;
     require(
         super::assembly::inspect(&h, &disk)?.state == super::MemberState::Stale,
         mismatch,

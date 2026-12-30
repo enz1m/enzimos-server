@@ -7628,6 +7628,23 @@ fn decided_creation(job: &super::parity::ParityCreateJob, layout: &super::Layout
         })
 }
 
+/// A disk of the pool with what it records. None if that can't be told. A disk
+/// that others wait for has only so long to answer.
+fn record_of(
+    s: &Store,
+    h: &super::store::History,
+    m: &super::Member,
+) -> Result<Option<(RecordDisk, super::assembly::Inspect)>> {
+    let looks = s.journal.looks();
+    let patience = looks.then(|| s.journal.patience());
+    let found = RecordDisk::in_time(m.clone(), patience, false, !looks)
+        .and_then(|d| super::assembly::inspect(h, &d).map(|info| (d, info)));
+    match found {
+        Err(e) if super::parity::pending(&e) => Err(e),
+        found => Ok(found.ok()),
+    }
+}
+
 // Inventory never activates groups or authorizes a decision. Plan and
 // Submit both re-read the disks under the mutation lock.
 pub(super) fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
@@ -7717,9 +7734,7 @@ pub(super) fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
             "missing".into()
         } else if set_aside.contains(&m.records_guid) {
             "returned".into()
-        } else if let Ok(d) = RecordDisk::preview(m.clone())
-            && let Ok(info) = super::assembly::inspect(&h, &d)
-        {
+        } else if let Some((d, info)) = record_of(s, &h, m)? {
             if matches!(info.state, MemberState::Current | MemberState::Prepared)
                 && info.current.is_some()
             {
@@ -9004,6 +9019,12 @@ fn tell_stopped(s: &Store, id: &str, recovery: &mut Value) -> Result<()> {
 
 fn guidance(v: &Value) -> Value {
     let state = v["recordState"].as_str().unwrap_or("unknown");
+    if state == NOT_ANSWERING {
+        return json!({"pool":v["pool"],"revision":v["revision"],"job":null,"lifecycle":state,"action":"inspect",
+            "reason":"The disks of this pool don't answer right now.",
+            "prerequisite":"This can take a moment while they start. If it lasts, check their cables and power.",
+            "effect":"The pool can be changed again once they answer. Other pools work as usual."});
+    }
     if let Some(reason) = v["unplug"].as_str() {
         return json!({"pool":v["pool"],"revision":null,"job":null,"lifecycle":state,"action":"inspect","reason":reason,
             "prerequisite":"Start the server again with that disk disconnected.",
@@ -10050,7 +10071,8 @@ fn answered(pool: &str) -> Option<Value> {
     answers
         .get(pool)
         .filter(|(then, at, value, _)| {
-            value["leaving"].is_object() == leaving
+            !super::journal::writing()
+                && value["leaving"].is_object() == leaving
                 && value["inventory"]["members"]
                     .as_array()
                     .is_none_or(|members| {
@@ -10066,411 +10088,586 @@ fn answered(pool: &str) -> Option<Value> {
         .map(|(_, _, value, _)| value.clone())
 }
 
+/// How long one question waits for the disks of a pool. A later one waits only
+/// for what is left of it, until the disks have answered.
+const DISKS_ANSWER: std::time::Duration = std::time::Duration::from_secs(10);
+
+const NOT_ANSWERING: &str = "notAnswering";
+
+/// What the page shows of a pool whose disks don't answer: what it is made of,
+/// as read last. Nothing can be changed with it, and how it is doing is unknown.
+fn not_answering(pool: &str, name: Option<String>) -> Value {
+    let last = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
+    let last = last.get(pool).map(|(_, _, value, _)| value);
+    let mut row = json!({"pool":pool,"recordState":NOT_ANSWERING,"name":name,"revision":null});
+    if let Some(last) = last {
+        for key in ["revision", "space"] {
+            row[key] = last[key].clone();
+        }
+        let made_of = [
+            "name",
+            "members",
+            "retired",
+            "areas",
+            "bindings",
+            "folders",
+            "paritySets",
+            "fastMirrors",
+            "cacheAttachments",
+            "usedBytes",
+        ];
+        for key in made_of {
+            row["inventory"][key] = last["inventory"][key].clone();
+        }
+    }
+    row["recovery"] = guidance(&row);
+    row
+}
+
 struct Status(IntentMount, StateFiles);
 impl Query for Status {
     fn name(&self) -> &'static str {
         "smart-pool-status"
     }
     fn run(&self, params: &Value) -> Result<Value> {
-        let mut wait =
+        let wait =
             std::time::Duration::from_secs(params["waitSeconds"].as_u64().unwrap_or(20).min(20));
+        let left = std::cell::Cell::new(wait);
         // Let waiting writes go first between pools. All waits share one limit.
-        let mut review = || {
+        let review = || {
             let start = std::time::Instant::now();
-            let mut store = Store::review_within(self.0.clone(), wait);
-            if let Ok(s) = &mut store {
-                s.journal.prompt = true;
-            }
-            wait = wait.saturating_sub(start.elapsed());
+            let store = review_promptly(&self.0, left.get());
+            left.set(left.get().saturating_sub(start.elapsed()));
             store
         };
-        let enrolled = review()?.enrolled_pools()?;
+        let s = review()?;
+        let enrolled = s.enrolled_pools()?.into_iter();
+        let enrolled: Vec<_> = enrolled.map(|id| (s.known_name(&id), id)).collect();
+        drop(s);
         let mut pools = Vec::new();
-        for id in enrolled {
+        for (name, id) in enrolled {
             if let Some(value) = answered(&id) {
                 pools.push(value);
                 continue;
             }
-            let s = review()?;
-            let read_from = basis();
-            let mut observation = None;
-            let mut probe = None;
-            let mut lost_layout = None;
-            let mut watch_return = false;
-            let entry = (|| -> Result<Value> {
-                let h = s.history(&id)?;
-                // Reconnecting a foreign disk changes no local records.
-                watch_return = h.has_excluded();
-                if let Err(e) = h.check_excluded() {
-                    return Ok(json!({"pool":id,"recordState":"needsDecision","unplug":e.1}));
-                }
-                if !h.destroyed
-                    && let Some(head) = &h.head
-                    && let Some(disconnected) = disconnected_pool(&s, &id, head)
-                {
-                    return Ok(disconnected);
-                }
-                let job = s.pending_job(&id)?;
-                let state = if h.destroyed {
-                    "destroyed"
-                } else if job.is_some() {
-                    "fenced"
-                } else if !h.settled() {
-                    "needsReplay"
-                } else if h.head.is_none() {
-                    "uncommitted"
-                } else {
-                    "enrolled"
-                };
-                let mut value = json!({"pool":id,"recordState":state,"schedule":s.schedule(&id)?,"revision":h.tip(),"job":job.as_ref().map(|j|json!({"id":j.id,"kind":j.operation,"name":j.layout.name,"planSha256":j.plan_digest}))});
-                if h.origin.is_some()
-                    && h.head.is_some()
-                    && super::adoption::pending(&s.journal, &id)?.is_none()
-                {
-                    value["adopted"] = json!(true);
-                }
-                if let Some(replacement) = super::cache_replace::pending(&s, &id)? {
-                    if h.settled() {
-                        let l = s.verified_layout(&id)?;
-                        value["canAbortCacheReplacement"] =
-                            json!(h.tip().is_some_and(|r| replacement.original(r, &l)));
-                    }
-                    value["cacheReplacement"] = json!(replacement);
-                    value["nextAction"] = json!("resume-cache-replace");
-                    value["recordState"] = json!("fenced");
-                }
-                if let Some(head) = &h.head
-                    && head.required.iter().any(|m| m.luks.is_some())
-                {
-                    value["encryption"] = super::crypto::status(&s.journal, &id, &head.required)?;
-                    // Ticket expiry is live state and must never change a reviewed plan.
-                    value["needsDiskKey"] =
-                        json!(super::crypto::needs_disk_key(&id, &value["encryption"]));
-                    if value["encryption"]["locked"] == true && state == "enrolled" {
-                        // Missing/conflicting media or a loss incident needs
-                        // owner review even when no mapper survived the reboot.
-                        value["name"] = json!(s.verified_layout(&id)?.name);
-                        value["recordState"] = json!("locked");
-                        return Ok(value);
-                    }
-                }
-                if value["cacheReplacement"].is_object() {
-                    return Ok(value);
-                }
-                if let Some(j) = &job {
-                    if j.operation == enzimos_server_protocol::SmartOperation::SmartPoolDestroy {
-                        value["job"]["members"] = json!(j.layout.members);
-                        value["job"]["folders"] = json!(
-                            j.layout
-                                .folders
-                                .iter()
-                                .map(|f| (&f.id, &f.name))
-                                .collect::<Vec<_>>()
-                        );
-                    }
-                    let mut action = s.stopped_action(j)?;
-                    if action == "resume"
-                        && super::parity::rebuild::unsaved_in(&s.journal, &id, &j.moving())?
-                    {
-                        // The areas can't be mounted for writing any more.
-                        action = "inspect";
-                        value["job"]["damaged"] = json!(true);
-                    }
-                    value["nextAction"] = json!(action);
-                    value["job"]["returning"] = json!(j.goes_back().is_some());
-                    if action == "adjudicate" {
-                        value["decision"] = decision_inventory(&s, &id)?;
-                    }
-                    if matches!(action, "inspect" | "adjudicate")
-                        && !j.moving().is_empty()
-                        && let Some(head) = &h.head
-                    {
-                        value["job"]["absent"] = json!(
-                            head.absent()
-                                .map(|m| m.disk.serial.clone())
-                                .collect::<Vec<_>>()
-                        );
-                        if action == "inspect"
-                            && j.native_replacement()
-                            && head.absent().any(|m| j.cache_blocks_loss(&m.records_guid))
-                        {
-                            value["job"]["cacheBlocked"] = json!(true);
-                        }
-                        let lost = head.absent().map(|m| m.records_guid.as_str());
-                        if j.lost_target(lost) && !j.degraded_repair() {
-                            value["job"]["goBack"] = json!(j.replaced_by().map(|(old, new)| {
-                                let disk = |id: &str| {
-                                    let m = j.layout.members.iter().find(|m| m.records_guid == id);
-                                    m.map(|m| [&m.disk.model, &m.disk.serial])
-                                };
-                                json!({"old":disk(old),"new":disk(new)})
-                            }));
-                        }
-                    }
-                }
-                if state == "needsReplay"
-                    && !h.preparing()
-                    && let Ok(decision) = decision_inventory(&s, &id)
-                {
-                    value["decision"] = decision;
-                }
-                if state == "uncommitted" && h.origin.is_none() {
-                    let plan: Value = s.journal.single(&format!("pools/{id}/provision"))?;
-                    value["planSha256"] = json!(plan_digest(&plan));
-                    value["provision"] = json!({"confirm":plan["request"]["name"],"action": if s.partial_format(&id)? {"discard-provision"} else if s.journal.exists(&format!("pools/{id}/geometry"))? {"finish-provision"} else {"abandon-provision"}});
-                }
-                if state == "uncommitted"
-                    && let Some(origin) = &h.origin
-                {
-                    let plan: Value = s.journal.single(&format!("pools/{id}/provision"))?;
-                    value["recordState"] = json!("adopting");
-                    value["provision"] = json!({"action":"import","confirm":plan["request"]["name"],"revision":origin.revision});
-                }
-                if state == "enrolled" {
-                    // Keep the sample that predates the evidence, even on reuse.
-                    let old = observed(&id, read_from);
-                    let reuse = old.is_some();
-                    let (layout, mut trees, disks) = match old {
-                        Some(old) => (old.layout, old.trees, Some(old.disks)),
-                        None => {
-                            let disks = h
-                                .head
-                                .as_ref()
-                                .and_then(|head| super::quiet::disks(&head.required));
-                            (s.verified_layout(&id)?, Trees::new(), disks)
-                        }
-                    };
-                    let revision = h.tip().ok_or_else(|| invalid("missing head"))?;
-                    if !super::pool_busy(&id)
-                        && let Ok(Some(job)) =
-                            super::ssd_tier::FastMirrorCreateJob::pending(&s, &id)
-                        && job.cancellable(&layout)
-                    {
-                        value["unfinishedMirror"] =
-                            json!({"homeId":job.home_id,"name":job.folder_name});
-                    }
-                    value["inventory"] = inventory_with(&s, &id, &layout, revision, &mut trees)?;
-                    let disks = if reuse {
-                        disks
-                    } else {
-                        probe = disks.and_then(|before| {
-                            super::quiet::Probe::checked(
-                                before,
-                                super::quiet::disks(&layout.members)?,
-                            )
-                        });
-                        probe.as_ref().map(|p| p.after.clone())
-                    };
-                    let v = &value["inventory"];
-                    if v["health"] == "ok"
-                        && v["opening"] == false
-                        && v["preparing"].as_array().is_some_and(Vec::is_empty)
-                        && v["deviceChange"].is_null()
-                        && v["activeExpandJob"].is_null()
-                        && layout.retired.is_empty()
-                        && value["encryption"].is_null()
-                        && !super::pool_busy(&id)
-                        && let Some(disks) = disks
-                    {
-                        observation = Some(Observation {
-                            disks,
-                            layout: layout.clone(),
-                            trees,
-                        });
-                    }
-                    let protections = super::fullness::protections(
-                        &value["inventory"],
-                        &super::fullness::unallocated(&id, &layout, revision),
-                    );
-                    value["fullest"] = json!(super::fullness::fullest(&protections));
-                    value["protections"] = json!(protections);
-                    if let Some(found) = super::pool_check::findings(&s.journal, &id, &layout)? {
-                        value["checkFindings"] = found;
-                    }
-                    let leaving = super::failing::leaving(&id);
-                    let mut known = layout.members.iter().chain(&layout.retired);
-                    if let Some(m) = known.find(|m| Some(&m.records_guid) == leaving.as_ref()) {
-                        value["leaving"] = json!({"member":m.records_guid,"name":disk_name(m)});
-                    }
-                    match super::failing::offer(&s, &self.1, &id) {
-                        Ok(Some(offer)) => value["leaveDisk"] = offer,
-                        Ok(None) => {}
-                        Err(e) => {
-                            tracing::warn!(pool = %id, %e, "a failing disk was not looked at")
-                        }
-                    }
-                    value["damagedFolders"] = json!(super::pool_check::damaged_folders(
-                        &s.journal, &id, &layout
-                    )?);
-                    if let Some(found) = super::parity::rebuild::page(&s.journal, &id)? {
-                        value["findings"] = found;
-                    }
-                    let keep: Vec<_> =
-                        super::parity::rebuild::worth_keeping(&s.journal, &id, &layout)?
-                            .into_iter()
-                            .map(|m| format!("{} ({})", m.disk.model.trim(), m.disk.serial))
-                            .collect();
-                    if !keep.is_empty() {
-                        value["keepDisks"] = json!(keep);
-                    }
-                    if layout.areas.is_empty() && layout.folders.is_empty() {
-                        value["nextAction"] = json!("destroy");
-                    } else if let Some(job) = super::parity::reshape::pending_job(&s.journal, &id)?
-                    {
-                        value["reshape"] = super::parity::reshape::status(&id, &layout, &job);
-                        let mut unused = super::parity::reshape::unused(&id, &job);
-                        let stopped = super::absence::stopped_meanwhile(&s.journal, &id)?;
-                        for disk in stopped.into_iter().filter(|disk| job.uses(disk)) {
-                            unused.insert(disk, true);
-                        }
-                        let named = |failed: bool| {
-                            let disks = layout.members.iter();
-                            let disks = disks
-                                .filter(|m| unused.get(&m.records_guid) == Some(&failed))
-                                .map(disk_name);
-                            json!(disks.collect::<Vec<_>>())
-                        };
-                        value["reshape"]["stopped"] = named(true);
-                        value["reshape"]["behind"] = named(false);
-                    } else if !layout.local.missing.is_empty()
-                        || s.only_copy_behind(&id)?.is_some()
-                        || !s.stopped_apart(&id)?.is_empty()
-                    {
-                        value["decision"] = decision_inventory(&s, &id)?;
-                        let mut stopped = super::absence::stopped(&s.journal, &id)?;
-                        let lost = super::absence::incident(&s.journal, &id)?;
-                        stopped.retain(|g| lost.contains(g));
-                        value["returned"] = json!(s.returned(&id)?);
-                        value["stopped"] = json!(stopped);
-                        for m in &layout.members {
-                            if layout.local.missing.contains(&m.records_guid)
-                                && super::absence::attached(m)
-                                && super::crypto::needs_key(&s.journal, &id, m)?
-                            {
-                                value["returned"][&m.records_guid] = json!("locked");
-                            }
-                        }
-                    } else if super::adoption::unfinished(&s, &id, &layout)? {
-                        value["recordState"] = json!("adopting");
-                        value["provision"] =
-                            json!({"action":"finish-import","confirm":layout.name});
-                    } else if let Some(job) =
-                        super::parity::rebuild::current(&s.journal, &id, &layout)?
-                    {
-                        value["rebuild"] = super::parity::rebuild::status(&id, &layout, &job);
-                        value["rebuild"]["findings"] = value["findings"].clone();
-                    } else if super::pool_repairing(&id) {
-                        // The repair is done and opens the other folders for writing again.
-                        value["rebuild"] =
-                            json!({"stage": "check", "changed": true, "unattended": true});
-                    } else if super::damage::waits_for_owner(&s.journal, &id, &layout)? {
-                        value["repair"] = after_failed_save(&value["inventory"]);
-                        if value["repair"]["action"] == "scrub"
-                            && let Some(only) = only_readable(&s, &id, &layout)?
-                        {
-                            value["repair"]["onlyReadable"] = only;
-                        }
-                    } else if super::activation::degraded(&layout) {
-                        value["repair"] = repair_choice(&s, &self.1, &id, &layout)
-                            .unwrap_or_else(|_| json!({"action":"inspect"}));
-                        value["repair"]["newDisk"] =
-                            json!(s.lost_new_disk(&id)?.as_ref().map(disk_name));
-                        value["oldDisk"] =
-                            json!(returned_disk(&s, &self.1, &id, &layout).unwrap_or_default());
-                    }
-                    if value["repair"]["closed"] == true {
-                        value["canCheckRemaining"] = json!(
-                            !layout.needs_repair()
-                                && layout.homes().any(|home| !layout.home_given_up(home))
-                                && !super::pool_busy(&id)
-                        );
-                    }
-                    value["givenUp"] = json!(given_up_folders(&layout));
-                    value["audit"] = json!(s.recent_scan(&id, &layout, crate::storage::now()));
-                    lost_layout = Some((super::returned::copied(&s.journal, &id, &layout), layout));
-                }
-                Ok(value)
-            })();
-            // A disk that hasn't answered yet doesn't make this pool damaged.
-            if entry.as_ref().is_err_and(super::parity::pending) {
-                return Err(super::unavailable(super::BUSY));
-            }
-            let mut item = entry.unwrap_or_else(|e| {
-                let mut status = json!({"pool":id,"recordState":"needsDecision"});
-                if e.0 == "pool-newer" {
-                    status["newer"] = json!(true);
-                } else if matches!(s.pending_job(&id), Ok(None))
-                    && let Ok(decision) = decision_inventory(&s, &id)
-                {
-                    status["revision"] = decision["revision"].clone();
-                    status["decision"] = decision;
-                }
-                status
+            let (mount, state, pool) = (self.0.clone(), self.1.clone(), id.clone());
+            let wait = left.get();
+            let read = move || match answered(&pool) {
+                Some(value) => Ok(value),
+                None => read_pool(&mount, &state, &pool, wait),
+            };
+            let value = super::media::in_time(&format!("status {id}"), DISKS_ANSWER, read);
+            // The others are shown as usual.
+            pools.push(match value.unwrap_or_else(|| Err(super::parity::slow())) {
+                Err(e) if super::parity::is_slow(&e) => not_answering(&id, name),
+                value => value?,
             });
-            item["recovery"] = guidance(&item);
-            if item["recovery"]["action"] == "resume"
-                && matches!(
-                    item["job"]["kind"].as_str(),
-                    Some(
-                        "smart-pool-disk-remove"
-                            | "smart-pool-disk-replace"
-                            | "smart-pool-disk-rejoin"
-                    )
-                )
-            {
-                let shares = super::readiness::published_shares(&id).unwrap_or_default();
-                let names: Vec<_> = shares
-                    .iter()
-                    .filter(|s| !s.editing && !s.users.is_empty())
-                    .map(|s| s.folder.name.as_str())
-                    .collect();
-                paused_move(&mut item["recovery"], &names);
-            }
-            if let Err(e) = tell_stopped(&s, &id, &mut item["recovery"]) {
-                tracing::warn!(pool = id, %e, "stopped disks not named");
-            }
-            if !watch_return
-                && item["recordState"] == "enrolled"
-                && let (Some(probe), Some(checked)) = (probe, &observation)
-                && basis() == read_from
-            {
-                super::readiness::account_probe(&id, &checked.layout.members, &probe);
-            }
-            drop(s);
-            if let Some((copied, layout)) = lost_layout {
-                item["lostFolders"] = json!(
-                    super::discard::removable(&id, &layout, &copied, &mut item["inventory"])
-                        .unwrap_or_default()
-                );
-            }
-            let mut recovery = item["recovery"].take();
-            tell_given_up(&item, &mut recovery);
-            item["recovery"] = recovery;
-            let mut space = pool_space(&item);
-            for key in ["protections", "fullest"] {
-                space[key] = json!(item.as_object_mut().and_then(|item| item.remove(key)));
-            }
-            item["space"] = space;
-            item["strayFiles"] = json!(super::activation::stray(&id));
-            if !watch_return && item["recordState"] == "enrolled" {
-                ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).insert(
-                    id,
-                    (
-                        read_from,
-                        std::time::Instant::now(),
-                        item.clone(),
-                        observation,
-                    ),
-                );
-            }
-            pools.push(item);
         }
-        let s = review()?;
-        let host_budget = s.host_budget().ok();
+        let host_budget = review()?.host_budget().ok();
+        let protected = in_turn(&self.0, left.get(), Store::protected_disks)
+            .and_then(std::convert::identity)
+            .unwrap_or_else(|_| crate::storage::inventory::last_protected());
         Ok(
-            json!({"version":2,"supported":true,"pools":pools,"protected":s.protected_disks().ok(),"hostBudget":host_budget}),
+            json!({"version":2,"supported":true,"pools":pools,"protected":protected,"hostBudget":host_budget}),
         )
     }
+}
+
+fn review_promptly(mount: &IntentMount, wait: std::time::Duration) -> Result<Store> {
+    let mut store = Store::review_within(mount.clone(), wait)?;
+    store.journal.prompt = true;
+    Ok(store)
+}
+
+/// Reads what all pools record about their disks. Only one of these reads runs
+/// at a time, and a disk that doesn't answer makes the others busy.
+pub(crate) fn in_turn<T: Send + 'static>(
+    mount: &IntentMount,
+    wait: std::time::Duration,
+    read: impl Fn(&Store) -> T + Send + 'static,
+) -> Result<T> {
+    let mount = mount.clone();
+    let read = move || review_promptly(&mount, wait)?.without_lock(wait, read);
+    super::media::in_time("disks of all pools", wait.min(DISKS_ANSWER), read)
+        .unwrap_or_else(|| Err(super::unavailable(super::BUSY)))
+}
+
+impl Store {
+    /// Reads while others use the storage lock, which is held again afterwards.
+    /// Nothing read counts if storage changed meanwhile. It is read again then,
+    /// but never with the lock, because a disk can stop answering at any time.
+    #[track_caller]
+    pub(crate) fn without_lock<T>(
+        &mut self,
+        wait: std::time::Duration,
+        read: impl Fn(&Store) -> T,
+    ) -> Result<T> {
+        for _ in 0..LOOKS {
+            self.journal.look()?;
+            let found = read(self);
+            if self.journal.settle(wait)? {
+                return Ok(found);
+            }
+        }
+        Err(super::unavailable(super::BUSY))
+    }
+}
+
+/// How often something is read while storage keeps changing.
+const LOOKS: usize = 5;
+
+fn read_pool(
+    mount: &IntentMount,
+    files: &StateFiles,
+    id: &str,
+    wait: std::time::Duration,
+) -> Result<Value> {
+    let mut s = review_promptly(mount, wait)?;
+    let before = super::look::state();
+    let read = s.without_lock(wait, |s| look_at(s, files, id));
+    if super::look::state() != before {
+        // It may have been measured in the middle of the change.
+        super::store::invalidate_free_extents(id);
+    }
+    let Seen {
+        mut item,
+        read_from,
+        observation,
+        probe,
+        lost_layout,
+        watch_return,
+    } = read??;
+    if !watch_return
+        && item["recordState"] == "enrolled"
+        && let (Some(probe), Some(checked)) = (probe, &observation)
+        && basis() == read_from
+    {
+        super::readiness::account_probe(id, &checked.layout.members, &probe);
+    }
+    drop(s);
+    if let Some((copied, layout)) = lost_layout {
+        item["lostFolders"] = json!(
+            super::discard::removable(id, &layout, &copied, &mut item["inventory"])
+                .unwrap_or_default()
+        );
+    }
+    let mut recovery = item["recovery"].take();
+    tell_given_up(&item, &mut recovery);
+    item["recovery"] = recovery;
+    let mut space = pool_space(&item);
+    for key in ["protections", "fullest"] {
+        space[key] = json!(item.as_object_mut().and_then(|item| item.remove(key)));
+    }
+    item["space"] = space;
+    item["strayFiles"] = json!(super::activation::stray(id));
+    if !watch_return && item["recordState"] == "enrolled" {
+        ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            id.to_owned(),
+            (
+                read_from,
+                std::time::Instant::now(),
+                item.clone(),
+                observation,
+            ),
+        );
+    }
+    Ok(item)
+}
+
+/// What was read about a pool, and what has to be done with it once it counts.
+struct Seen {
+    item: Value,
+    read_from: Basis,
+    observation: Option<Observation>,
+    probe: Option<super::quiet::Probe>,
+    lost_layout: Option<(BTreeSet<String>, Box<super::Layout>)>,
+    watch_return: bool,
+}
+
+fn look_at(s: &Store, files: &StateFiles, id: &str) -> Result<Seen> {
+    let read_from = basis();
+    let mut observation = None;
+    let mut probe = None;
+    let mut lost_layout = None;
+    let mut watch_return = false;
+    let entry = (|| -> Result<Value> {
+        let h = s.history(id)?;
+        // Reconnecting a foreign disk changes no local records.
+        watch_return = h.has_excluded();
+        if let Err(e) = h.check_excluded() {
+            return Ok(json!({"pool":id,"recordState":"needsDecision","unplug":e.1}));
+        }
+        if !h.destroyed
+            && let Some(head) = &h.head
+            && let Some(disconnected) = disconnected_pool(s, id, head)
+        {
+            return Ok(disconnected);
+        }
+        let job = s.pending_job(id)?;
+        let state = if h.destroyed {
+            "destroyed"
+        } else if job.is_some() {
+            "fenced"
+        } else if !h.settled() {
+            "needsReplay"
+        } else if h.head.is_none() {
+            "uncommitted"
+        } else {
+            "enrolled"
+        };
+        let mut value = json!({"pool":id,"recordState":state,"schedule":s.schedule(id)?,"revision":h.tip(),"job":job.as_ref().map(|j|json!({"id":j.id,"kind":j.operation,"name":j.layout.name,"planSha256":j.plan_digest}))});
+        if h.origin.is_some()
+            && h.head.is_some()
+            && super::adoption::pending(&s.journal, id)?.is_none()
+        {
+            value["adopted"] = json!(true);
+        }
+        if let Some(replacement) = super::cache_replace::pending(s, id)? {
+            if h.settled() {
+                let l = s.verified_layout(id)?;
+                value["canAbortCacheReplacement"] =
+                    json!(h.tip().is_some_and(|r| replacement.original(r, &l)));
+            }
+            value["cacheReplacement"] = json!(replacement);
+            value["nextAction"] = json!("resume-cache-replace");
+            value["recordState"] = json!("fenced");
+        }
+        if let Some(head) = &h.head
+            && head.required.iter().any(|m| m.luks.is_some())
+        {
+            value["encryption"] = super::crypto::status(&s.journal, id, &head.required)?;
+            // Ticket expiry is live state and must never change a reviewed plan.
+            value["needsDiskKey"] = json!(super::crypto::needs_disk_key(id, &value["encryption"]));
+            if value["encryption"]["locked"] == true && state == "enrolled" {
+                // Missing/conflicting media or a loss incident needs
+                // owner review even when no mapper survived the reboot.
+                value["name"] = json!(s.verified_layout(id)?.name);
+                value["recordState"] = json!("locked");
+                return Ok(value);
+            }
+        }
+        if value["cacheReplacement"].is_object() {
+            return Ok(value);
+        }
+        if let Some(j) = &job {
+            if j.operation == enzimos_server_protocol::SmartOperation::SmartPoolDestroy {
+                value["job"]["members"] = json!(j.layout.members);
+                value["job"]["folders"] = json!(
+                    j.layout
+                        .folders
+                        .iter()
+                        .map(|f| (&f.id, &f.name))
+                        .collect::<Vec<_>>()
+                );
+            }
+            let mut action = s.stopped_action(j)?;
+            if action == "resume"
+                && super::parity::rebuild::unsaved_in(&s.journal, id, &j.moving())?
+            {
+                // The areas can't be mounted for writing any more.
+                action = "inspect";
+                value["job"]["damaged"] = json!(true);
+            }
+            value["nextAction"] = json!(action);
+            value["job"]["returning"] = json!(j.goes_back().is_some());
+            if action == "adjudicate" {
+                value["decision"] = decision_inventory(s, id)?;
+            }
+            if matches!(action, "inspect" | "adjudicate")
+                && !j.moving().is_empty()
+                && let Some(head) = &h.head
+            {
+                value["job"]["absent"] = json!(
+                    head.absent()
+                        .map(|m| m.disk.serial.clone())
+                        .collect::<Vec<_>>()
+                );
+                if action == "inspect"
+                    && j.native_replacement()
+                    && head.absent().any(|m| j.cache_blocks_loss(&m.records_guid))
+                {
+                    value["job"]["cacheBlocked"] = json!(true);
+                }
+                let lost = head.absent().map(|m| m.records_guid.as_str());
+                if j.lost_target(lost) && !j.degraded_repair() {
+                    value["job"]["goBack"] = json!(j.replaced_by().map(|(old, new)| {
+                        let disk = |id: &str| {
+                            let m = j.layout.members.iter().find(|m| m.records_guid == id);
+                            m.map(|m| [&m.disk.model, &m.disk.serial])
+                        };
+                        json!({"old":disk(old),"new":disk(new)})
+                    }));
+                }
+            }
+        }
+        if state == "needsReplay"
+            && !h.preparing()
+            && let Ok(decision) = decision_inventory(s, id)
+        {
+            value["decision"] = decision;
+        }
+        if state == "uncommitted" && h.origin.is_none() {
+            let plan: Value = s.journal.single(&format!("pools/{id}/provision"))?;
+            value["planSha256"] = json!(plan_digest(&plan));
+            value["provision"] = json!({"confirm":plan["request"]["name"],"action": if s.partial_format(id)? {"discard-provision"} else if s.journal.exists(&format!("pools/{id}/geometry"))? {"finish-provision"} else {"abandon-provision"}});
+        }
+        if state == "uncommitted"
+            && let Some(origin) = &h.origin
+        {
+            let plan: Value = s.journal.single(&format!("pools/{id}/provision"))?;
+            value["recordState"] = json!("adopting");
+            value["provision"] = json!({"action":"import","confirm":plan["request"]["name"],"revision":origin.revision});
+        }
+        if state == "enrolled" {
+            // Keep the sample that predates the evidence, even on reuse.
+            let old = observed(id, read_from);
+            let reuse = old.is_some();
+            let (layout, mut trees, disks) = match old {
+                Some(old) => (old.layout, old.trees, Some(old.disks)),
+                None => {
+                    let disks = h
+                        .head
+                        .as_ref()
+                        .and_then(|head| super::quiet::disks(&head.required));
+                    (s.verified_layout(id)?, Trees::new(), disks)
+                }
+            };
+            let revision = h.tip().ok_or_else(|| invalid("missing head"))?;
+            if !super::pool_busy(id)
+                && let Ok(Some(job)) = super::ssd_tier::FastMirrorCreateJob::pending(s, id)
+                && job.cancellable(&layout)
+            {
+                value["unfinishedMirror"] = json!({"homeId":job.home_id,"name":job.folder_name});
+            }
+            value["inventory"] = inventory_with(s, id, &layout, revision, &mut trees)?;
+            let disks = if reuse {
+                disks
+            } else {
+                probe = disks.and_then(|before| {
+                    super::quiet::Probe::checked(before, super::quiet::disks(&layout.members)?)
+                });
+                probe.as_ref().map(|p| p.after.clone())
+            };
+            let v = &value["inventory"];
+            if v["health"] == "ok"
+                && v["opening"] == false
+                && v["preparing"].as_array().is_some_and(Vec::is_empty)
+                && v["deviceChange"].is_null()
+                && v["activeExpandJob"].is_null()
+                && layout.retired.is_empty()
+                && value["encryption"].is_null()
+                && !super::pool_busy(id)
+                && let Some(disks) = disks
+            {
+                observation = Some(Observation {
+                    disks,
+                    layout: layout.clone(),
+                    trees,
+                });
+            }
+            let protections = super::fullness::protections(
+                &value["inventory"],
+                &super::fullness::unallocated(id, &layout, revision),
+            );
+            value["fullest"] = json!(super::fullness::fullest(&protections));
+            value["protections"] = json!(protections);
+            if let Some(found) = super::pool_check::findings(&s.journal, id, &layout)? {
+                value["checkFindings"] = found;
+            }
+            let leaving = super::failing::leaving(id);
+            let mut known = layout.members.iter().chain(&layout.retired);
+            if let Some(m) = known.find(|m| Some(&m.records_guid) == leaving.as_ref()) {
+                value["leaving"] = json!({"member":m.records_guid,"name":disk_name(m)});
+            }
+            match super::failing::offer(s, files, id) {
+                Ok(Some(offer)) => value["leaveDisk"] = offer,
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(pool = %id, %e, "a failing disk was not looked at")
+                }
+            }
+            value["damagedFolders"] =
+                json!(super::pool_check::damaged_folders(&s.journal, id, &layout)?);
+            if let Some(found) = super::parity::rebuild::page(&s.journal, id)? {
+                value["findings"] = found;
+            }
+            let keep: Vec<_> = super::parity::rebuild::worth_keeping(&s.journal, id, &layout)?
+                .into_iter()
+                .map(|m| format!("{} ({})", m.disk.model.trim(), m.disk.serial))
+                .collect();
+            if !keep.is_empty() {
+                value["keepDisks"] = json!(keep);
+            }
+            if layout.areas.is_empty() && layout.folders.is_empty() {
+                value["nextAction"] = json!("destroy");
+            } else if let Some(job) = super::parity::reshape::pending_job(&s.journal, id)? {
+                value["reshape"] = super::parity::reshape::status(id, &layout, &job);
+                let mut unused = super::parity::reshape::unused(id, &job);
+                let stopped = super::absence::stopped_meanwhile(&s.journal, id)?;
+                for disk in stopped.into_iter().filter(|disk| job.uses(disk)) {
+                    unused.insert(disk, true);
+                }
+                let named = |failed: bool| {
+                    let disks = layout.members.iter();
+                    let disks = disks
+                        .filter(|m| unused.get(&m.records_guid) == Some(&failed))
+                        .map(disk_name);
+                    json!(disks.collect::<Vec<_>>())
+                };
+                value["reshape"]["stopped"] = named(true);
+                value["reshape"]["behind"] = named(false);
+            } else if !layout.local.missing.is_empty()
+                || s.only_copy_behind(id)?.is_some()
+                || !s.stopped_apart(id)?.is_empty()
+            {
+                value["decision"] = decision_inventory(s, id)?;
+                let mut stopped = super::absence::stopped(&s.journal, id)?;
+                let lost = super::absence::incident(&s.journal, id)?;
+                stopped.retain(|g| lost.contains(g));
+                value["returned"] = json!(s.returned(id)?);
+                value["stopped"] = json!(stopped);
+                for m in &layout.members {
+                    if layout.local.missing.contains(&m.records_guid)
+                        && super::absence::attached(m)
+                        && super::crypto::needs_key(&s.journal, id, m)?
+                    {
+                        value["returned"][&m.records_guid] = json!("locked");
+                    }
+                }
+            } else if super::adoption::unfinished(s, id, &layout)? {
+                value["recordState"] = json!("adopting");
+                value["provision"] = json!({"action":"finish-import","confirm":layout.name});
+            } else if let Some(job) = super::parity::rebuild::current(&s.journal, id, &layout)? {
+                value["rebuild"] = super::parity::rebuild::status(id, &layout, &job);
+                value["rebuild"]["findings"] = value["findings"].clone();
+            } else if super::pool_repairing(id) {
+                // The repair is done and opens the other folders for writing again.
+                value["rebuild"] = json!({"stage": "check", "changed": true, "unattended": true});
+            } else if super::damage::waits_for_owner(&s.journal, id, &layout)? {
+                value["repair"] = after_failed_save(&value["inventory"]);
+                if value["repair"]["action"] == "scrub"
+                    && let Some(only) = only_readable(s, id, &layout)?
+                {
+                    value["repair"]["onlyReadable"] = only;
+                }
+            } else if super::activation::degraded(&layout) {
+                value["repair"] = repair_choice(s, files, id, &layout)
+                    .unwrap_or_else(|_| json!({"action":"inspect"}));
+                value["repair"]["newDisk"] = json!(s.lost_new_disk(id)?.as_ref().map(disk_name));
+                value["oldDisk"] = json!(returned_disk(s, files, id, &layout).unwrap_or_default());
+            }
+            if value["repair"]["closed"] == true {
+                value["canCheckRemaining"] = json!(
+                    !layout.needs_repair()
+                        && layout.homes().any(|home| !layout.home_given_up(home))
+                        && !super::pool_busy(id)
+                );
+            }
+            value["givenUp"] = json!(given_up_folders(&layout));
+            value["audit"] = json!(s.recent_scan(id, &layout, crate::storage::now()));
+            lost_layout = Some((super::returned::copied(&s.journal, id, &layout), layout));
+        }
+        Ok(value)
+    })();
+    // A disk that hasn't answered yet doesn't make this pool damaged.
+    if let Err(e) = &entry
+        && super::parity::pending(e)
+    {
+        return Err(if super::parity::is_slow(e) {
+            super::parity::slow()
+        } else {
+            super::unavailable(super::BUSY)
+        });
+    }
+    let mut item = entry.unwrap_or_else(|e| {
+        let mut status = json!({"pool":id,"recordState":"needsDecision"});
+        if e.0 == "pool-newer" {
+            status["newer"] = json!(true);
+        } else if matches!(s.pending_job(id), Ok(None))
+            && let Ok(decision) = decision_inventory(s, id)
+        {
+            status["revision"] = decision["revision"].clone();
+            status["decision"] = decision;
+        }
+        status
+    });
+    item["recovery"] = guidance(&item);
+    if item["recovery"]["action"] == "resume"
+        && matches!(
+            item["job"]["kind"].as_str(),
+            Some("smart-pool-disk-remove" | "smart-pool-disk-replace" | "smart-pool-disk-rejoin")
+        )
+    {
+        let shares = super::readiness::published_shares(id).unwrap_or_default();
+        let names: Vec<_> = shares
+            .iter()
+            .filter(|s| !s.editing && !s.users.is_empty())
+            .map(|s| s.folder.name.as_str())
+            .collect();
+        paused_move(&mut item["recovery"], &names);
+    }
+    if let Err(e) = tell_stopped(s, id, &mut item["recovery"]) {
+        tracing::warn!(pool = id, %e, "stopped disks not named");
+    }
+    Ok(Seen {
+        item,
+        read_from,
+        observation,
+        probe,
+        lost_layout,
+        watch_return,
+    })
+}
+
+#[test]
+fn a_read_without_the_lock_never_mixes_two_states() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::fixture(dir.path(), true).unwrap();
+    store.journal.replace("shown", &0u32).unwrap();
+    let other = std::fs::File::open(dir.path()).unwrap();
+    let shown = |s: &Store| s.journal.single::<u32>("shown").unwrap();
+    // Other tests change records as well.
+    let read = |store: &mut Store, look: &dyn Fn(&Store) -> [u32; 2]| {
+        let look = |s: &Store| {
+            other.try_lock().expect("a read holds the lock");
+            other.unlock().unwrap();
+            look(s)
+        };
+        let wait = std::time::Duration::from_secs(5);
+        (0..100).find_map(|_| store.without_lock(wait, look).ok())
+    };
+
+    let found = read(&mut store, &|s| {
+        let first = shown(s);
+        if first == 0 {
+            let other = super::journal::Journal::fixture(dir.path());
+            other.replace("shown", &1u32).unwrap();
+        }
+        [first, shown(s)]
+    });
+    assert_eq!(found, Some([1, 1]));
+    assert!(other.try_lock().is_err());
+
+    let found = read(&mut store, &|s| {
+        let first = shown(s);
+        if first == 1 {
+            assert!(s.journal.replace("shown", &3u32).is_err());
+        }
+        [first; 2]
+    });
+    assert_eq!(found, None);
+
+    let found = read(&mut store, &|s| {
+        let first = shown(s);
+        if first == 1 {
+            let _ = s.journal.decide(|| {
+                assert!(other.try_lock().is_err());
+                s.journal.replace("shown", &2u32)
+            });
+        }
+        [first, shown(s)]
+    });
+    assert_eq!(found, Some([2, 2]));
 }
 
 pub(super) fn layout_preview(params: &Value) -> Result<Value> {
