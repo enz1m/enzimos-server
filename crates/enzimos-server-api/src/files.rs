@@ -107,6 +107,8 @@ async fn list(
 
 #[derive(Deserialize)]
 struct Search {
+    #[serde(default)]
+    retry: bool,
     query: String,
     /// Only below `path` in this share.
     share: Option<String>,
@@ -144,6 +146,7 @@ async fn search(
     }
     let account = me.account.name.clone();
     let uid = me.account.uid128.clone();
+    let retry = wanted.retry && wanted.share.is_some();
     let (names, path, snapshot) = match wanted.share {
         Some(share) => (vec![share], wanted.path, wanted.snapshot),
         None => {
@@ -162,7 +165,7 @@ async fn search(
     };
     let lines = futures_util::stream::iter(names)
         .map(move |share| {
-            let params = json!({ "uid": uid, "share": share, "path": path, "snapshot": snapshot, "query": query, "limit": limit, "id": searching.id });
+            let params = json!({ "uid": uid, "share": share, "path": path, "snapshot": snapshot, "query": query, "limit": limit, "retry": retry, "id": searching.id });
             let (state, account) = (state.clone(), account.clone());
             async move {
                 let line = files(&state, &account, "search", params)

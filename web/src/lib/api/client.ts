@@ -485,7 +485,7 @@ export const files = {
   list: (share: string, path: string, snapshot?: string, cursor?: string, order: FileOrder = {}) =>
     request<FileListing>("GET", `${at(share)}/list?${query({ path, snapshot, cursor, sort: order.sort, down: order.down ? "true" : undefined, limit: order.limit?.toString() })}`),
   /** Searches every share, or only `within` a folder. Each share answers on its own. */
-  search: async (name: string, within: { share: string; path: string; snapshot?: string } | undefined, found: (part: FilesFound) => void, signal: AbortSignal) => {
+  search: async (name: string, within: { share: string; path: string; snapshot?: string; retry?: "true" } | undefined, found: (part: FilesFound) => void, signal: AbortSignal) => {
     const response = await fetch(`/api/v1/files/search?${query({ query: name, ...within })}`, { credentials: "same-origin", signal });
     if (!response.ok) {
       const { code = "http-error", message = "" } = await response.json().catch(() => ({}));

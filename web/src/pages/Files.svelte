@@ -83,20 +83,31 @@
     searchError = "";
     const controller = new AbortController();
     const timer = setTimeout(async () => {
-      const parts: FilesFound[] = [];
+      let parts: FilesFound[] = [];
       try {
         await api.search(name, within, (part) => {
           if (controller.signal.aborted) return;
           parts.push(part);
           results = { sought: question, parts: [...parts] };
         }, controller.signal);
+        if (controller.signal.aborted) return;
         results = { sought: question, parts };
+        searching = false;
+        for (const late of parts.filter((part) => part.unfinished)) {
+          if (controller.signal.aborted) return;
+          const folder = within ?? { share: late.share, path: "" };
+          await api.search(name, { ...folder, retry: "true" }, (answer) => {
+            if (controller.signal.aborted || answer.unfinished || answer.share !== late.share) return;
+            parts = parts.map((part) => part === late ? answer : part);
+            results = { sought: question, parts };
+          }, controller.signal).catch(() => {});
+        }
       } catch (e) {
         if (controller.signal.aborted) return;
         results = { sought: question, parts };
+        searching = false;
         searchError = describe(e instanceof TypeError ? new ApiFailure(0, "unreachable", "") : e);
       }
-      if (!controller.signal.aborted) searching = false;
     }, 250);
     return () => {
       clearTimeout(timer);

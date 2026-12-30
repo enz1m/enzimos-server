@@ -142,7 +142,12 @@ pub(super) fn handle(state: &StateFiles, account: &str, params: &Value) -> Resul
             }
         })
         .map_err(io)?;
-    let end = match ended.recv_timeout(TIME) {
+    let wait = if params["retry"] == true {
+        Duration::from_secs(90)
+    } else {
+        TIME
+    };
+    let end = match ended.recv_timeout(wait) {
         Ok(result) => result?,
         Err(_) => {
             stop.store(true, Relaxed);

@@ -74,5 +74,30 @@ export { toasts } from ${from("lib/ui/toast.svelte.ts")};`,
   assert.deepEqual(names(), ["music", "work"]);
   assert.ok(target.textContent.includes("a file in music"));
   assert.match(toasts[0].body, /can't be opened any more/);
+  const calls = [];
+  let finish;
+  api.search = async (name, within, found) => {
+    calls.push(within);
+    const entry = { name, path: name, kind: "file", size: 1, modified: 1 };
+    if (!within) {
+      found({ share: "music", entries: [entry] });
+      found({ share: "work", entries: [entry], unfinished: true });
+    } else {
+      await new Promise((done) => (finish = done));
+      found({ share: "work", entries: [entry] });
+    }
+  };
+  const input = target.querySelector('input[type="search"]');
+  input.value = "song";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await new Promise((done) => setTimeout(done, 300));
+  await settle();
+  assert.match(target.textContent, /Not everything in work/);
+  assert.equal(target.querySelectorAll(".entry").length, 2);
+  finish();
+  await settle();
+  assert.doesNotMatch(target.textContent, /Not everything/);
+  assert.equal(target.querySelectorAll(".entry").length, 2);
+  assert.deepEqual(calls, [undefined, { share: "work", path: "", retry: "true" }]);
   unmount(app);
 });
