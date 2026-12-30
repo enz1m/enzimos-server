@@ -665,10 +665,17 @@ impl TextInstaller {
         // them off a small screen, never the ones next to the question.
         lines.push(named("review-disk", &self.disk_name(disk)));
         lines.push(line(Look::Faint, format!("  {}", self.disk_serial(disk))));
+        if disk.kind.key == "disk-kind-usb" {
+            lines.push(line(Look::Plain, self.t("review-usb")));
+        }
         lines.push(match &erase {
             Some(_) => {
                 let holds = self.say(&disk.holds);
-                let text = self.say(&Text::new("review-erased").with("holds", &holds));
+                let text = if disk.holds.key == "holds-installer" {
+                    self.t("erase-installer")
+                } else {
+                    self.say(&Text::new("review-erased").with("holds", &holds))
+                };
                 line(Look::Problem, format!("  {text}"))
             }
             None => line(Look::Plain, format!("  {}", self.t("review-empty"))),

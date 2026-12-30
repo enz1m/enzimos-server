@@ -38,12 +38,15 @@
     {#if disk.erase}
       <div class="erase">
         <h2><Icon name="triangle-alert" size={18} />{t("erase-title")}</h2>
-        <p>{t("erase-on-disk", { holds: text(disk.holds) })}</p>
+        <p>{disk.holds.key === "holds-installer" ? t("erase-installer") : t("erase-on-disk", { holds: text(disk.holds) })}</p>
         <p>{t("erase-body")}</p>
         <TextField label={text(disk.erase)} bind:value={typed} autocomplete="off" error={typed.length >= word.length && !ready ? t("erase-wrong", { word }) : undefined} />
       </div>
     {:else}
       <p class="empty"><Icon name="circle-check" size={16} />{t("review-empty")}</p>
+    {/if}
+    {#if disk.kind.key === "disk-kind-usb"}
+      <p>{t("review-usb")}</p>
     {/if}
     {#if others.some((d) => d.holds.key === "holds-smart-pool")}
       <p class="problem">{t("review-smart-pool")}</p>

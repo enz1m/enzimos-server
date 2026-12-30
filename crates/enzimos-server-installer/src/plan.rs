@@ -40,6 +40,11 @@ pub fn holds(role: &DiskRole) -> Text {
         DiskRole::UnraidParity => Text::new("holds-unraid-parity"),
         DiskRole::UnraidFlash { server_name, .. } => named("holds-unraid-flash", server_name),
         DiskRole::ProxmoxLvmThin { volume_group } => named("holds-proxmox", volume_group),
+        DiskRole::PlainData { filesystem, label }
+            if filesystem == "iso9660" && label == "ENZIMOS_SRV" =>
+        {
+            Text::new("holds-installer")
+        }
         DiskRole::PlainData { filesystem, label } if label.is_empty() => {
             named("holds-files", filesystem)
         }
@@ -64,6 +69,9 @@ pub fn eligibility(disk: &StorageDisk, mounted: bool) -> Eligibility {
     let refused = |key| Eligibility::Refused(Text::new(key));
     if disk.silent && disk.role != DiskRole::System {
         return refused("disk-silent");
+    }
+    if matches!(&disk.role, DiskRole::InUse { reason } if reason == "installer-media") {
+        return refused("disk-installer-busy");
     }
     if mounted || disk.role == DiskRole::System {
         return refused("disk-in-use");
@@ -602,6 +610,24 @@ mod tests {
         assert_eq!(plan(&unnamed, &a).unwrap_err().arg("word"), "4 TB");
         a.erase = Some("4tb".into());
         assert!(plan(&unnamed, &a).is_ok());
+    }
+
+    #[test]
+    fn reusing_the_installer_requires_confirmation_and_an_unmounted_disk() {
+        let mut disks = disks();
+        disks[0].0.role = DiskRole::PlainData {
+            filesystem: "iso9660".into(),
+            label: "ENZIMOS_SRV".into(),
+        };
+        let mut a = answers("BOOT1");
+        assert_eq!(plan(&disks, &a).unwrap_err().arg("word"), "OOT1");
+        a.erase = Some("OOT1".into());
+        assert_eq!(
+            plan(&disks, &a).unwrap().erases,
+            Some(Text::new("holds-installer").english())
+        );
+        disks[0].1 = true;
+        assert_eq!(plan(&disks, &a).unwrap_err().key, "disk-in-use");
     }
 
     #[test]

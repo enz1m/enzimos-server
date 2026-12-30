@@ -244,6 +244,11 @@ ZLOGIN
         'ID=enzimos-server-installer' 'ID_LIKE=arch' >"$work/uki-os-release"
     local ukify=/usr/lib/systemd/ukify
     local line="archisobasedir=arch archisolabel=ENZIMOS_SRV console=tty0 console=ttyS0,115200 lockdown=integrity module.async_probe=1 quiet"
+    # Bind the RAM copy check to the signed boot image.
+    local digest
+    read -r digest _ <"$tree/arch/x86_64/airootfs.sha512"
+    [[ $digest =~ ^[[:xdigit:]]{128}$ ]] || exit 1
+    line+=" enzimos.sfs=$digest"
     "$ukify" build --profile=$'ID=web\nTITLE=Install from another computer' \
         --cmdline "$line enzimos.install=web" --output "$work/web.efi" >/dev/null
     "$ukify" build --profile=$'ID=text\nTITLE=Text installer' \

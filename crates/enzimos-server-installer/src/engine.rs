@@ -172,10 +172,70 @@ fn run_lines(
     }
 }
 
-fn disk_status() -> Result<std::collections::BTreeMap<String, (bool, bool)>, String> {
+#[derive(Clone, Copy)]
+struct DiskStatus {
+    busy: bool,
+    read_only: bool,
+    installer: bool,
+}
+
+// Archiso can detach the source automatically, even on smaller machines.
+// Require the live loop itself to use the verified tmpfs file.
+fn ram_installer() -> bool {
+    const IMAGE: &str = "/run/archiso/copytoram/airootfs.sfs";
+    let memory = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let kb = memory.lines().find_map(|line| {
+        line.strip_prefix("MemTotal:")?
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()
+    });
+    // Firmware and the kernel reserve part of a nominal 8 GiB.
+    if kb.unwrap_or_default() < 7 * 1024 * 1024 + 512 * 1024 {
+        return false;
+    }
+    let Ok(source) = run(
+        "findmnt",
+        &["-nro", "SOURCE", "-M", "/run/archiso/airootfs"],
+    ) else {
+        return false;
+    };
+    let Some(device) = source.trim().strip_prefix("/dev/loop") else {
+        return false;
+    };
+    let backing = format!("/sys/block/loop{device}/loop/backing_file");
+    if std::fs::read_to_string(backing).unwrap_or_default().trim() != IMAGE
+        || !run("findmnt", &["-nro", "FSTYPE", "-T", IMAGE]).is_ok_and(|s| s.trim() == "tmpfs")
+    {
+        return false;
+    }
+    let line = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    let Some(digest) = line
+        .split_whitespace()
+        .find_map(|s| s.strip_prefix("enzimos.sfs="))
+    else {
+        return false;
+    };
+    digest.len() == 128
+        && digest.bytes().all(|b| b.is_ascii_hexdigit())
+        && run_input(
+            "sha512sum",
+            &["-c", "-"],
+            Some(&format!("{digest}  {IMAGE}\n")),
+        )
+        .is_ok()
+}
+
+fn disk_status() -> Result<std::collections::BTreeMap<String, DiskStatus>, String> {
     let listing = run(
         "lsblk",
-        &["--json", "--tree", "--output", "NAME,MOUNTPOINTS,RO"],
+        &[
+            "--json",
+            "--tree",
+            "--output",
+            "NAME,MOUNTPOINTS,RO,LABEL,FSTYPE",
+        ],
     )?;
     let listing: Value = serde_json::from_str(&listing).map_err(|e| e.to_string())?;
     fn any_mount(entry: &Value) -> bool {
@@ -186,13 +246,26 @@ fn disk_status() -> Result<std::collections::BTreeMap<String, (bool, bool)>, Str
                 .as_array()
                 .is_some_and(|c| c.iter().any(any_mount))
     }
+    fn installer(entry: &Value) -> bool {
+        (entry["label"] == "ENZIMOS_SRV" && entry["fstype"] == "iso9660")
+            || entry["children"]
+                .as_array()
+                .is_some_and(|c| c.iter().any(installer))
+    }
     Ok(listing["blockdevices"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|d| {
             let name = d["name"].as_str()?.to_owned();
-            Some((name, (any_mount(d), d["ro"].as_bool().unwrap_or(true))))
+            Some((
+                name,
+                DiskStatus {
+                    busy: any_mount(d),
+                    read_only: d["ro"].as_bool().unwrap_or(true),
+                    installer: installer(d),
+                },
+            ))
         })
         .collect())
 }
@@ -215,7 +288,30 @@ pub fn inventory() -> Result<Vec<(StorageDisk, bool)>, String> {
     Ok(disks
         .into_iter()
         .map(|mut d| {
-            let (busy, read_only) = status.get(&d.disk.name).copied().unwrap_or((true, true));
+            let Some(&DiskStatus {
+                busy,
+                read_only,
+                installer,
+            }) = status.get(&d.disk.name)
+            else {
+                return (d, true);
+            };
+            if installer && !read_only {
+                static VERIFIED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                if busy || d.disk.transport != "usb" || !*VERIFIED.get_or_init(ram_installer) {
+                    d.role = DiskRole::InUse {
+                        reason: "installer-media".into(),
+                    };
+                } else if matches!(
+                    d.role,
+                    DiskRole::Empty | DiskRole::Unknown { .. } | DiskRole::PlainData { .. }
+                ) {
+                    d.role = DiskRole::PlainData {
+                        filesystem: "iso9660".into(),
+                        label: "ENZIMOS_SRV".into(),
+                    };
+                }
+            }
             if read_only && !matches!(d.role, DiskRole::System | DiskRole::InUse { .. }) {
                 d.role = DiskRole::InUse {
                     reason: "read-only".into(),
@@ -229,7 +325,6 @@ pub fn inventory() -> Result<Vec<(StorageDisk, bool)>, String> {
 /// The disk at `plan.by_id` is still the reviewed one, holds what it held then
 /// and nothing on it is mounted.
 fn recheck(plan: &Plan) -> Result<(), String> {
-    let resolved = std::fs::canonicalize(&plan.by_id).map_err(|e| e.to_string())?;
     let disks = inventory()?;
     let (disk, mounted) = disks
         .iter()
@@ -237,9 +332,15 @@ fn recheck(plan: &Plan) -> Result<(), String> {
         .ok_or("the boot disk is gone")?;
     let holds = match plan::eligibility(disk, *mounted) {
         plan::Eligibility::Empty => None,
-        plan::Eligibility::HasData(holds) => Some(holds.english()),
+        plan::Eligibility::HasData(holds) => {
+            if holds.key == "holds-installer" && !ram_installer() {
+                return Err("The installer in memory could not be verified.".into());
+            }
+            Some(holds.english())
+        }
         plan::Eligibility::Refused(why) => return Err(why.english()),
     };
+    let resolved = std::fs::canonicalize(&plan.by_id).map_err(|e| e.to_string())?;
     if resolved != Path::new(&plan.device)
         || disk.disk.serial != plan.serial
         || disk.disk.size_bytes != plan.size_bytes

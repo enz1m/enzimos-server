@@ -164,7 +164,7 @@ done-key-written = I have written down the recovery key
 done-key-confirmed = Someone wrote down the recovery key at the server.
 done-key-skip = I will make a new key later in the dashboard
 done-next-title = What happens next
-done-next-medium = Restart, and remove the USB stick or disc when the screen goes dark.
+done-next-medium = Restart. When the screen goes dark, remove any separate installer drive or disc. Leave the system drive connected.
 done-next-secure = A blue screen appears once and says “Verification failed”. That is expected. Press Enter, then any key within 10 seconds. Choose “Enroll key from disk”, “ESP” and ENROLL_THIS_KEY.cer, then “Continue”, “Yes” and “Reboot”. “View key 0” shows the fingerprint, which must be:
 done-next-open = Open this address on a computer in your network:
 done-next-code = Enter the setup code from the server’s screen and create your administrator account.
@@ -173,7 +173,7 @@ done-off = Switch off
 done-restarting = The server is restarting
 done-restarting-about = It is ready in a few minutes. Then open this address:
 done-switched-off = The server is switched off
-done-switched-off-about = Remove the USB stick or disc before you switch it on again.
+done-switched-off-about = Remove any separate installer drive or disc before starting again. Leave the system drive connected.
 
 ## Stopped
 
@@ -242,3 +242,7 @@ problem-request = The server refused the request. Check your choices and try aga
 disk-passphrase = Passphrase
 disk-confirm = Repeat the passphrase
 problem-passphrase = Enter the same passphrase twice.
+
+review-usb = We recommend a USB SSD of 32 GB or more. Frequent writes slow down ordinary USB sticks and wear them out.
+erase-installer = This erases your installer and makes this USB drive the system drive.
+disk-installer-busy = This is the installer drive. Using it as the system drive needs 8 GB of RAM. Choose another drive.
