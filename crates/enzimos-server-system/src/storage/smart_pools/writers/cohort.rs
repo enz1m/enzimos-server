@@ -1044,6 +1044,10 @@ impl Cohort {
                 return Ok((binding, Capacity::Ready));
             }
             let layout = self.validate(store)?;
+            // Exact edits bypass Samba's shared allowance.
+            if self.permits.checking() {
+                return Err(unavailable(super::super::BUSY));
+            }
             let mut charge = budget::reserve(&request, Some(request.displacement()))?;
             let (metadata, data) = self.permits.outstanding();
             charge.metadata = charge.metadata.saturating_add(metadata);
@@ -1128,7 +1132,10 @@ impl Cohort {
                     Err(_) if later => Refusal::Busy,
                     Err(ref error) => {
                         tracing::warn!(%error, "Smart SMB preflight refused");
-                        if super::super::parity::pending(error) || self.permits.repeating() {
+                        if error.1 == super::super::BUSY
+                            || super::super::parity::pending(error)
+                            || self.permits.repeating()
+                        {
                             Refusal::Busy
                         } else {
                             Refusal::Denied

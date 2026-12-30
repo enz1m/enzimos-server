@@ -163,7 +163,7 @@ struct control {
     /* Not 0 if a file may go to the disks alone. Then the service answers K. */
     _Atomic uint64_t lone;
 };
-enum { OPEN, PAUSED, WITHDRAWN };
+enum { OPEN, PAUSED, WITHDRAWN, CHECKING };
 /* Read by the service to find a quiet moment. */
 struct usage {
     _Atomic uint64_t running;
@@ -843,6 +843,9 @@ static bool begin_as(vfs_handle_struct *h, struct edit *e, const char *kind,
             return true;
         }
         atomic_fetch_sub(&p->usage->running, 1);
+        /* A pending check can take minutes. Leave smbd free to serve
+         * other requests. Opens defer and async writes have their own queue. */
+        if (now == CHECKING && !bytes) { errno = EBUSY; return false; }
         if (monotonic() > end) { gave_up(end, until); errno = EBUSY; return false; }
         if (!open) {
             await(p, 2, end);
@@ -971,9 +974,14 @@ static bool folder_closing(vfs_handle_struct *h)
 
 /* An edit that was not made. Samba would tell the client that it has no access
  * if the errno stayed EBUSY. */
+static int unstarted(vfs_handle_struct *h, int error)
+{
+    return error == EBUSY && !folder_closing(h) ? EAGAIN : error;
+}
+
 static int not_now(vfs_handle_struct *h)
 {
-    if (errno == EBUSY && !folder_closing(h)) errno = EAGAIN;
+    errno = unstarted(h, errno);
     return -1;
 }
 
@@ -1287,7 +1295,7 @@ static ssize_t smart_pwrite(vfs_handle_struct *h, files_struct *f, const void *b
         return -1;
     }
     if (!wait_to_change(f, c, -1, NULL)) return -1;
-    if (!begin(h, &e, n)) return -1;
+    if (!begin(h, &e, n)) return not_now(h);
     ssize_t count = SMB_VFS_NEXT_PWRITE(h, f, buf, n, off);
     if (e.turn >= 0 || !c) return finish(&e, c) ? count : -1;
     changed(e.permit, c);
@@ -1367,7 +1375,7 @@ static void alone_over(struct writing *w, int error)
         DLIST_ADD(p->queue, w);
         return poke(p, 500);
     }
-    if (error) tevent_req_error(w->req, error);
+    if (error) tevent_req_error(w->req, w->ended ? error : unstarted(w->handle, error));
     else tevent_req_done(w->req);
     if (p) poke(p, 0);
 }
@@ -1424,7 +1432,7 @@ static void push(struct permit *p)
             if (errno == EBUSY && monotonic() - w->since < PATIENCE) return poke(p, 500);
             DLIST_REMOVE(p->queue, w);
             w->permit = NULL;
-            tevent_req_error(w->req, errno);
+            tevent_req_error(w->req, unstarted(w->handle, errno));
             continue;
         }
         enum turn turn = may_write(w->f, VFS_FETCH_FSP_EXTENSION(w->handle, w->f), w->since);
@@ -1432,7 +1440,7 @@ static void push(struct permit *p)
         if (turn != NOW) {
             DLIST_REMOVE(p->queue, w);
             w->permit = NULL;
-            tevent_req_error(w->req, turn == LATER ? EBUSY : EIO);
+            tevent_req_error(w->req, turn == LATER ? unstarted(w->handle, EBUSY) : EIO);
             continue;
         }
         DLIST_REMOVE(p->queue, w);
@@ -1440,7 +1448,7 @@ static void push(struct permit *p)
         if (state(p) != OPEN || !valid(p)) {
             if (monotonic() - w->since > PATIENCE) {
                 w->permit = NULL;
-                tevent_req_error(w->req, EBUSY);
+                tevent_req_error(w->req, unstarted(w->handle, EBUSY));
                 continue;
             }
             DLIST_ADD(p->queue, w);
@@ -1563,12 +1571,12 @@ static int smart_rename(vfs_handle_struct *h, files_struct *src, const struct sm
      * A file could be the replacement for the deleted one. */
     if (fresh_rename(age_of(fsp_get_pathref_fd(src), a->base_name), waiting)) {
         const struct vfs_rename_how free = { .flags = how->flags | VFS_RENAME_HOW_NO_REPLACE };
-        if (!begin_as(h, &e, "SP1", 0, until)) return -1;
+        if (!begin_as(h, &e, "SP1", 0, until)) return not_now(h);
         int done = over(&e, NULL, checked_rename(h, src, a, dst, b, &free));
         if (done == 0 || errno != EEXIST || how->flags == free.flags) return done;
     }
     if (!waiting && h->data && exposed(h->data) && !barrier(h, until)) return -1;
-    if (!begin_as(h, &e, "SP1", 0, until)) return -1;
+    if (!begin_as(h, &e, "SP1", 0, until)) return not_now(h);
     older_moved(h);
     return over(&e, NULL, checked_rename(h, src, a, dst, b, how));
 }
@@ -1584,7 +1592,7 @@ static int smart_unlink(vfs_handle_struct *h, files_struct *dir, const struct sm
                 : !saved(p, p->next.data ? p->next.id : p->sent.id, until)) return -1;
     }
     if (!brand_new(fsp_get_pathref_fd(dir), name->base_name)) older_moved(h);
-    if (!begin_as(h, &e, "SPD", 0, until)) return -1;
+    if (!begin_as(h, &e, "SPD", 0, until)) return not_now(h);
     return over(&e, NULL, SMB_VFS_NEXT_UNLINKAT(h, dir, name, flags));
 }
 static int smart_truncate(vfs_handle_struct *h, files_struct *f, off_t size)

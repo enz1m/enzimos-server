@@ -196,8 +196,8 @@ impl Journal {
     /// For the checks of open permits. Edits may be waiting for them, so they
     /// go ahead of everyone else in line.
     #[track_caller]
-    pub(super) fn for_permits(mount: IntentMount) -> Result<Self> {
-        let mut journal = Self::take_turn(mount, false, std::time::Duration::from_secs(20), true)?;
+    pub(super) fn for_permits(mount: IntentMount, first: bool) -> Result<Self> {
+        let mut journal = Self::take_turn(mount, false, std::time::Duration::from_secs(20), first)?;
         journal.prompt = true;
         Ok(journal)
     }

@@ -19,6 +19,13 @@ use std::time::{Duration, Instant};
 const OPEN: u64 = 0;
 const PAUSED: u64 = 1;
 const WITHDRAWN: u64 = 2;
+// Samba may admit more edits during PAUSED while writes are in flight.
+// A missing authorization must block those edits too.
+const CHECKING: u64 = 3;
+
+fn transient(e: &crate::operation::Refusal) -> bool {
+    super::super::parity::pending(e) || e.1 == super::super::BUSY
+}
 /// A permit ends by itself if the service stops looking after it.
 const VALID: Duration = Duration::from_secs(5);
 const RENEW: Duration = Duration::from_secs(1);
@@ -302,6 +309,8 @@ struct Inner {
     /// The records changed while they waited.
     stale: bool,
     suspected: bool,
+    /// Retry on the existing keeper thread, without holding Store between tries.
+    retry_at: Option<Instant>,
     /// When the full check began to fail, and when to repeat it.
     failing: Option<(Instant, Instant)>,
     /// The last slow barrier.
@@ -321,17 +330,21 @@ struct Inner {
 }
 
 impl Inner {
-    fn paused(&self) -> bool {
-        self.holders > 0 || self.stale
+    fn edit_state(&self) -> u64 {
+        if self.retry_at.is_some() {
+            CHECKING
+        } else if self.holders > 0 || self.stale {
+            PAUSED
+        } else {
+            OPEN
+        }
     }
     fn show_pause(&self) {
-        let (from, to) = if self.paused() {
-            (OPEN, PAUSED)
-        } else {
-            (PAUSED, OPEN)
-        };
+        let state = self.edit_state();
         for p in &self.list {
-            let _ = p.state().compare_exchange(from, to, SeqCst, SeqCst);
+            let _ = p
+                .state()
+                .try_update(SeqCst, SeqCst, |old| (old != WITHDRAWN).then_some(state));
         }
     }
     fn alone(&self) -> bool {
@@ -647,6 +660,18 @@ impl Permits {
     pub(super) fn repeating(&self) -> bool {
         let inner = self.inner();
         inner.failing.is_some() && !inner.withdrawn
+    }
+
+    pub(super) fn checking(&self) -> bool {
+        self.inner().retry_at.is_some()
+    }
+
+    fn retry_busy(&self, e: &crate::operation::Refusal) {
+        if transient(e) {
+            let mut inner = self.inner();
+            inner.retry_at = Some(Instant::now() + RENEW);
+            inner.show_pause();
+        }
     }
 
     pub(super) fn clear_failing(&self) {
@@ -1210,6 +1235,7 @@ impl Cohort {
                 if inner.list.is_empty() && inner.opening.is_empty() {
                     inner.served = false;
                     inner.home = None;
+                    inner.retry_at = None;
                     inner.stale = false;
                     inner.failing = None;
                     wake(&permits.serve);
@@ -1248,7 +1274,7 @@ impl Cohort {
             tracing::warn!(pool = %self.revision.pool, area = %self.area, %e, "Smart edits stopped");
             return self.check_again();
         }
-        if self.permits.repeating()
+        if (self.permits.repeating() || self.permits.checking())
             && let Err(e) = self.sound(&home)
         {
             tracing::warn!(pool = %self.revision.pool, area = %self.area, %e, "Smart edits stopped");
@@ -1282,7 +1308,7 @@ impl Cohort {
 
     fn admit(self: &Arc<Self>, client: Channel) {
         let opened = (|| {
-            let mut store = Store::for_permits(super::cohort::mount()?)?;
+            let mut store = Store::for_permits(super::cohort::mount()?, true)?;
             let request = client.request().clone();
             let binding = self.authorize(&store, &request)?;
             let edit = self
@@ -1315,9 +1341,7 @@ impl Cohort {
                 share: Mutex::default(),
             };
             permit.renew();
-            if inner.paused() {
-                permit.state().store(PAUSED, SeqCst);
-            }
+            permit.state().store(inner.edit_state(), SeqCst);
             client.hand_over(&[a.as_fd(), b.as_fd()])?;
             inner.list.push(Arc::new(permit));
             wake(&self.permits.serve);
@@ -1419,7 +1443,7 @@ impl Cohort {
     fn look(self: &Arc<Self>) -> Result<()> {
         let permits = &self.permits;
         let changes = super::super::journal::changes();
-        let (list, asking, check, room) = {
+        let (list, asking, check, room, first) = {
             let mut inner = permits.inner();
             let asking = std::mem::take(&mut inner.asking);
             if inner.withdrawn {
@@ -1431,10 +1455,12 @@ impl Cohort {
                 .iter()
                 .any(|p| p.seen().used.elapsed() < FULL_CHECK);
             let changed = std::mem::take(&mut inner.suspected)
+                || inner.retry_at.is_some()
                 || inner.stale
                 || inner.home.as_ref().is_none_or(|h| h.changes != changes);
             let due = inner.due.is_some_and(|t| t <= Instant::now());
-            let wait = inner.failing.is_some_and(|(_, next)| next > Instant::now());
+            let wait = inner.retry_at.is_some_and(|next| next > Instant::now())
+                || inner.failing.is_some_and(|(_, next)| next > Instant::now());
             let low = inner
                 .room
                 .as_ref()
@@ -1450,35 +1476,48 @@ impl Cohort {
                 asking,
                 !inner.list.is_empty() && !wait && (changed || (busy && due)),
                 low,
+                inner.retry_at.is_none() && inner.failing.is_none(),
             )
         };
         if !check && asking.is_empty() && !room {
             return Ok(());
         }
         let result = (|| {
-            let mut store = Store::for_permits(super::cohort::mount()?)?;
+            let mut store =
+                Store::for_permits(super::cohort::mount()?, first).inspect_err(|e| {
+                    if check {
+                        permits.retry_busy(e);
+                    }
+                })?;
             if check {
                 self.verified(&store, super::super::journal::changes())
                     .inspect_err(|e| {
                         // Whoever closed the home during the check looks at
                         // the disks again.
-                        if !super::super::parity::pending(e)
-                            && !permits.inner().withdrawn
-                            && !self.repeat(e)
-                        {
+                        if transient(e) {
+                            permits.retry_busy(e);
+                        } else if !permits.inner().withdrawn && !self.repeat(e) {
                             self.trouble(false);
                         }
                     })?;
-                let mut ended = Vec::new();
                 for p in &list {
-                    let kept = self.authorize(&store, &p.request);
-                    if !p.withdrawn() && !kept.is_ok_and(|b| b == p.binding) {
-                        tracing::warn!(pool = %self.revision.pool, folder = %p.request.folder, "Smart SMB permit ended");
-                        ended.push(p.clone());
+                    if p.withdrawn() {
+                        continue;
+                    }
+                    match self.authorize(&store, &p.request) {
+                        Ok(binding) if binding == p.binding => continue,
+                        Err(e) if transient(&e) => {
+                            permits.retry_busy(&e);
+                            return Err(e);
+                        }
+                        _ => {
+                            tracing::warn!(pool = %self.revision.pool, folder = %p.request.folder, "Smart SMB permit ended");
+                            permits.withdraw_where(|other| std::ptr::eq(other, &**p));
+                        }
                     }
                 }
-                permits.withdraw_where(|p| ended.iter().any(|e| std::ptr::eq(&**e, p)));
                 let mut inner = permits.inner();
+                inner.retry_at = None;
                 inner.stale = false;
                 inner.failing = None;
                 inner.show_pause();
@@ -1601,4 +1640,22 @@ fn clearing_failing_ends_repeating_right_away() {
     permits.clear_failing();
     assert!(!permits.repeating());
     assert!(permits.inner().failing.is_none());
+}
+
+#[test]
+fn busy_recheck_blocks_even_in_flight_refills_without_lifting_another_pause() {
+    let permits = Permits::new();
+    permits.inner().holders = 1;
+    assert!(!transient(&invalid("share withdrawn")));
+    assert!(!transient(&unavailable("disk missing")));
+    for error in [
+        unavailable(super::super::BUSY),
+        super::super::parity::slow(),
+    ] {
+        permits.retry_busy(&error);
+        let mut inner = permits.inner();
+        assert_eq!(inner.edit_state(), CHECKING);
+        inner.retry_at = None;
+        assert_eq!(inner.edit_state(), PAUSED);
+    }
 }

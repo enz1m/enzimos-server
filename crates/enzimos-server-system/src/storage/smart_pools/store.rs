@@ -582,8 +582,8 @@ impl Store {
     }
 
     #[track_caller]
-    pub(super) fn for_permits(mount: IntentMount) -> Result<Self> {
-        Self::load(Journal::for_permits(mount)?)
+    pub(super) fn for_permits(mount: IntentMount, first: bool) -> Result<Self> {
+        Self::load(Journal::for_permits(mount, first)?)
     }
 
     pub(super) fn for_writers(mount: IntentMount) -> Result<Self> {
