@@ -3,8 +3,54 @@
 #include "enzim_list.c"
 #include "copy_names.h"
 
+static bool additions(void)
+{
+    char path[] = "/tmp/names-XXXXXX", other[] = "/tmp/names-XXXXXX";
+    if (!mkdtemp(path) || !mkdtemp(other))
+        return false;
+    int fd = open(path, O_RDONLY | O_DIRECTORY);
+    int to = open(other, O_RDONLY | O_DIRECTORY);
+    struct known *a = &known[0], *b = &known[1];
+    a->watch = watch_path(path);
+    b->watch = watch_path(other);
+    struct stat full = { .st_size = 6 }, empty = {0};
+    uint32_t hash;
+    bool ok = fd >= 0 && to >= 0 && a->watch && b->watch && !watch_path(path) &&
+              mkfifoat(fd, "One", 0600) == 0;
+    collect_changes();
+    ok = ok && !b->event && apply_change(a, &full, "One", IN_CREATE) &&
+         hash_name("ONE", &hash) && *slot(a, hash) &&
+         renameat(fd, "One", to, "Two") == 0;
+    collect_changes();
+    ok = ok && apply_change(a, &empty, "One", IN_MOVED_FROM) && a->removed &&
+         *slot(a, hash) && apply_change(b, &full, "Two", IN_MOVED_TO) &&
+         mkfifoat(fd, "New", 0600) == 0;
+    forget(a);
+    a->watch = watch_path(path);
+    collect_changes();
+    ok = ok && a->watch && !a->event && !b->event &&
+         unlinkat(to, "Two", 0) == 0 && mkfifoat(to, "Old", 0600) == 0 &&
+         mkfifoat(to, "New", 0600) == 0;
+    collect_changes();
+    full.st_size = 12;
+    ok = ok && !a->event && !apply_change(b, &full, "New", IN_CREATE);
+    forget(a);
+    forget(b);
+    unlinkat(fd, "One", 0);
+    unlinkat(fd, "New", 0);
+    unlinkat(to, "Two", 0);
+    unlinkat(to, "Old", 0);
+    unlinkat(to, "New", 0);
+    close(fd);
+    close(to);
+    rmdir(path);
+    rmdir(other);
+    return ok && changes == -1;
+}
+
 int main(void)
 {
+    if (!additions()) return 11;
     const char *blocked[] = {
         "a/../b", "./b", "a/.Zfs/snapshot/x", ".snapshots/a", "a/@GMT-2026/x",
         ".recycle/me/a", "a/$RECYCLE.BIN/b", ".Trash/1", ".Trash-123/a", ".Trashes/a",

@@ -8,6 +8,8 @@
 #include <stdatomic.h>
 #include <linux/magic.h>
 #include <sys/vfs.h>
+#include <sys/inotify.h>
+#include <poll.h>
 #if SMB_VFS_INTERFACE_VERSION != 53
 #error "enzim_list needs the Samba 4.25 VFS interface"
 #endif
@@ -193,14 +195,22 @@ struct known {
     dev_t dev;
     ino_t ino;
     struct timespec changed;
-    size_t count;
+    size_t count, slots;
     uint32_t *hashes;
+    int watch;
+    uint32_t event;
+    bool removed;
+    char name[NAME_MAX + 1];
+    off_t size;
 };
 static struct known known[KNOWN];
 static unsigned oldest;
+static int changes = -1;
+static unsigned watches;
 
 /* The folder that Samba is about to read for a name. */
 static struct known wanted;
+static struct known *rebuild;
 
 /* The same for all names that Samba takes for equal, so also for some others:
  * one letter outside of ASCII counts like any other. */
@@ -220,18 +230,53 @@ static bool hash_name(const char *name, uint32_t *hash)
         h = (h ^ c) * 16777619U;
         name += size;
     }
-    *hash = h;
+    *hash = h ? h : 1;
     return true;
 }
 
-static int by_hash(const void *a, const void *b)
+/* Collisions can only send Samba back to its normal search. */
+static uint32_t *slot(struct known *k, uint32_t hash)
 {
-    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-    return (x > y) - (x < y);
+    size_t i = hash & (k->slots - 1);
+    while (k->hashes[i] && k->hashes[i] != hash)
+        i = (i + 1) & (k->slots - 1);
+    return &k->hashes[i];
+}
+
+static bool add_name(struct known *k, const char *name)
+{
+    uint32_t hash;
+    if (k->count >= MOST_NAMES || !hash_name(name, &hash))
+        return false;
+    if (k->count * 2 >= k->slots) {
+        size_t n = k->slots ? k->slots * 2 : 32;
+        uint32_t *old = k->hashes, *table = calloc(n, sizeof(*table));
+        if (table == NULL)
+            return false;
+        size_t used = k->slots;
+        k->slots = n;
+        k->hashes = table;
+        for (size_t i = 0; i < used; i++)
+            if (old[i])
+                *slot(k, old[i]) = old[i];
+        free(old);
+    }
+    *slot(k, hash) = hash;
+    k->count++;
+    return true;
 }
 
 static void forget(struct known *k)
 {
+    if (rebuild == k)
+        rebuild = NULL;
+    if (k->watch) {
+        inotify_rm_watch(changes, k->watch);
+        if (!--watches) {
+            close(changes);
+            changes = -1;
+        }
+    }
     free(k->hashes);
     *k = (struct known){0};
 }
@@ -267,33 +312,156 @@ static bool time_tells(int fd, const struct stat *st)
     return false;
 }
 
+static int watch_path(const char *path)
+{
+    if (changes < 0)
+        changes = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (changes < 0)
+        return 0;
+    /* A second tree must not take over another tree's watch on the same inode. */
+    int wd = inotify_add_watch(changes, path, IN_ONLYDIR | IN_MASK_CREATE | IN_CREATE |
+                               IN_DELETE | IN_MOVE | IN_DELETE_SELF | IN_MOVE_SELF);
+    if (wd < 0) {
+        if (!watches) {
+            close(changes);
+            changes = -1;
+        }
+        return 0;
+    }
+    watches++;
+    return wd;
+}
+
+static int watch_folder(int fd)
+{
+    struct statfs fs;
+    char path[64];
+    if (fstatfs(fd, &fs) || (uint32_t)fs.f_type != BTRFS_SUPER_MAGIC)
+        return 0;
+    snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+    return watch_path(path);
+}
+
+/* Both sides of a rename arrive on the same queue. Keep at most one
+ * event per folder and make any loss of events invalidate every watch. */
+static void collect_changes(void)
+{
+    char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+    if (changes < 0)
+        return;
+    ssize_t n = read(changes, buf, sizeof(buf));
+    if (n < 0 && errno == EAGAIN)
+        return;
+    for (ssize_t at = 0; at < n;) {
+        const struct inotify_event *e = (const struct inotify_event *)(buf + at);
+        if (e->mask & IN_Q_OVERFLOW)
+            goto lost;
+        for (unsigned i = 0; i <= KNOWN; i++) {
+            struct known *k = i == KNOWN ? &wanted : &known[i];
+            if (k->watch != e->wd)
+                continue;
+            if (k->event || !e->len || e->len > sizeof(k->name)) {
+                k->event = IN_Q_OVERFLOW;
+            } else {
+                k->event = e->mask;
+                memcpy(k->name, e->name, e->len);
+            }
+        }
+        at += sizeof(*e) + e->len;
+    }
+    struct pollfd p = { .fd = changes, .events = POLLIN };
+    if (n > 0 && poll(&p, 1, 0) == 0)
+        return;
+lost:
+    for (unsigned i = 0; i < KNOWN; i++)
+        if (known[i].watch)
+            known[i].event = IN_Q_OVERFLOW;
+    if (wanted.watch)
+        wanted.event = IN_Q_OVERFLOW;
+}
+
+/* A time stamp alone cannot separate two writers in the same clock tick.
+ * Require exactly our operation, including the Btrfs directory size delta. */
+static bool apply_change(struct known *k, const struct stat *st, const char *name, uint32_t event)
+{
+    bool leaving = event == IN_MOVED_FROM || event == IN_DELETE;
+    off_t delta = 2 * (off_t)strlen(name);
+    if (st->st_size != k->size + (leaving ? -delta : delta))
+        return false;
+    if (k->event != event || strcmp(k->name, name))
+        return false;
+    k->event = 0;
+    /* A removed name may share its hash with a surviving alias. */
+    if (leaving)
+        k->removed = true;
+    else if (!add_name(k, name))
+        return false;
+    k->changed = st->st_ctim;
+    k->size = st->st_size;
+    return true;
+}
+
+static void record_change(const files_struct *dir, const char *name, uint32_t event)
+{
+    struct stat st;
+    int error = errno;
+    collect_changes();
+    if (watches && fstat(fsp_get_pathref_fd(dir), &st) == 0) {
+        for (unsigned i = 0; i < KNOWN; i++) {
+            struct known *k = &known[i];
+            if (k->watch && same_folder(k, dir->conn, &st) && !apply_change(k, &st, name, event))
+                forget(k);
+        }
+    }
+    errno = error;
+}
+
 static void remember(const struct names *names)
 {
-    struct known k = wanted;
+    collect_changes();
+    struct known *old = rebuild;
+    rebuild = NULL;
+    struct known k = old ? *old : wanted;
+    k.hashes = NULL;
+    k.count = k.slots = 0;
+    k.removed = false;
     struct stat st;
     wanted = (struct known){0};
     if (k.conn == NULL || names->fsp->conn != k.conn ||
         fstat(fsp_get_pathref_fd(names->fsp), &st) != 0 || !same_folder(&k, k.conn, &st) ||
-        !unchanged(&k, &st))
-        return;
-    k.count = 0;
-    for (size_t at = 0; at < names->size; k.count++)
-        at += ((const struct dirent *)(names->entries + at))->d_reclen;
-    if (k.count > MOST_NAMES || (k.hashes = malloc((k.count + 1) * sizeof(uint32_t))) == NULL)
-        return;
-    k.count = 0;
+        !unchanged(&k, &st) || k.event)
+        goto fail;
+    off_t size = 0;
     for (size_t at = 0; at < names->size;) {
         const struct dirent *next = (const struct dirent *)(names->entries + at);
-        if (!hash_name(next->d_name, &k.hashes[k.count++])) {
-            free(k.hashes);
-            return;
-        }
+        if (strcmp(next->d_name, ".") && strcmp(next->d_name, ".."))
+            size += 2 * (off_t)strlen(next->d_name);
+        if (!add_name(&k, next->d_name))
+            goto fail;
         at += next->d_reclen;
     }
-    qsort(k.hashes, k.count, sizeof(uint32_t), by_hash);
+    if (!k.count || (k.watch && (size != k.size || size != st.st_size)))
+        goto fail;
+    if (old) {
+        free(old->hashes);
+        *old = k;
+        return;
+    }
+    for (unsigned i = 0; i < KNOWN; i++) {
+        if (!known[i].conn) {
+            oldest = i;
+            break;
+        }
+    }
     forget(&known[oldest]);
     known[oldest] = k;
     oldest = (oldest + 1) % KNOWN;
+    return;
+fail:
+    if (old)
+        free(k.hashes);
+    else
+        forget(&k);
 }
 
 static NTSTATUS list_get_real_filename_at(vfs_handle_struct *handle,
@@ -304,7 +472,9 @@ static NTSTATUS list_get_real_filename_at(vfs_handle_struct *handle,
     int fd = fsp_get_pathref_fd(dirfsp);
     struct stat st;
     uint32_t hash;
-    wanted = (struct known){0};
+    rebuild = NULL;
+    forget(&wanted);
+    collect_changes();
     if (!NT_STATUS_EQUAL(status, NT_STATUS_NOT_SUPPORTED) || dirfsp->fsp_name->twrp != 0 ||
         !hash_name(name, &hash) || fstat(fd, &st) != 0)
         return status;
@@ -312,18 +482,22 @@ static NTSTATUS list_get_real_filename_at(vfs_handle_struct *handle,
         struct known *k = &known[i];
         if (!same_folder(k, handle->conn, &st))
             continue;
-        if (unchanged(k, &st) &&
-            faccessat(fd, "", R_OK, AT_EACCESS | AT_EMPTY_PATH) == 0)
-            return bsearch(&hash, k->hashes, k->count, sizeof(hash), by_hash) == NULL
-                       ? NT_STATUS_OBJECT_NAME_NOT_FOUND
-                       : status;
-        if (unchanged(k, &st))
+        if (unchanged(k, &st) && k->size == st.st_size && !k->event) {
+            if (faccessat(fd, "", R_OK, AT_EACCESS | AT_EMPTY_PATH) == 0) {
+                if (!*slot(k, hash))
+                    return NT_STATUS_OBJECT_NAME_NOT_FOUND;
+                if (k->removed)
+                    rebuild = k;
+            }
             return status;
+        }
         forget(k);
     }
-    if (time_tells(fd, &st))
+    int watch = watch_folder(fd);
+    if (watch || time_tells(fd, &st))
         wanted = (struct known){
-            .conn = handle->conn, .dev = st.st_dev, .ino = st.st_ino, .changed = st.st_ctim};
+            .conn = handle->conn, .dev = st.st_dev, .ino = st.st_ino, .changed = st.st_ctim,
+            .watch = watch, .size = st.st_size};
     return status;
 }
 
@@ -332,6 +506,8 @@ static void list_disconnect(vfs_handle_struct *handle)
     for (unsigned i = 0; i < KNOWN; i++)
         if (known[i].conn == handle->conn)
             forget(&known[i]);
+    if (wanted.conn == handle->conn)
+        forget(&wanted);
     SMB_VFS_NEXT_DISCONNECT(handle);
 }
 
@@ -347,6 +523,9 @@ static DIR *list_fdopendir(vfs_handle_struct *handle, files_struct *fsp,
     if (names != NULL) {
         names->dir = dir;
         names->fsp = fsp;
+        /* Btrfs may have fixed the end of this directory before the watch began. */
+        if (wanted.watch || rebuild)
+            SMB_VFS_NEXT_REWINDDIR(handle, dir);
         if (read_names(handle, names)) {
             remember(names);
             DLIST_ADD(open_folders, names);
@@ -419,6 +598,8 @@ static int list_openat(vfs_handle_struct *handle, const files_struct *dirfsp,
                   dirfsp == folder && strcmp(named->d_name, name->base_name) == 0;
     uint64_t begun = listed && !looking_ahead() ? monotonic() : 0;
     int fd = SMB_VFS_NEXT_OPENAT(handle, dirfsp, name, fsp, how);
+    if (fd >= 0 && (how->flags & O_CREAT))
+        record_change(dirfsp, name->base_name, IN_CREATE);
     if (begun != 0 && monotonic() - begun > FROM_DISK) {
         const struct names *names;
         int error = errno;
@@ -511,7 +692,29 @@ static NTSTATUS list_freaddir_attr(vfs_handle_struct *handle, files_struct *fsp,
     return NT_STATUS_OK;
 }
 
+static int list_rename(vfs_handle_struct *handle, files_struct *src, const struct smb_filename *a,
+                       files_struct *dst, const struct smb_filename *b, const struct vfs_rename_how *how)
+{
+    int rc = SMB_VFS_NEXT_RENAMEAT(handle, src, a, dst, b, how);
+    if (rc == 0) {
+        record_change(src, a->base_name, IN_MOVED_FROM);
+        record_change(dst, b->base_name, IN_MOVED_TO);
+    }
+    return rc;
+}
+
+static int list_unlink(vfs_handle_struct *handle, files_struct *dir,
+                       const struct smb_filename *name, int flags)
+{
+    int rc = SMB_VFS_NEXT_UNLINKAT(handle, dir, name, flags);
+    if (rc == 0)
+        record_change(dir, name->base_name, IN_DELETE);
+    return rc;
+}
+
 static struct vfs_fn_pointers list = {
+    .unlinkat_fn = list_unlink,
+    .renameat_fn = list_rename,
     .disconnect_fn = list_disconnect,
     .create_file_fn = lease_create_file,
     .durable_disconnect_fn = lease_durable_disconnect,

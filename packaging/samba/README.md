@@ -24,9 +24,17 @@ It also makes long lists faster. Samba looks at one entry after the other,
 which takes seconds if they are spread over a hard disk, so threads look ahead
 and leave the entries in the kernel's cache. For each name that a folder does
 not have, Samba reads the whole folder to look for other capitals. The module
-remembers hashes of the names it saw then, and answers from them while the
-folder's change time stays the same. `names` checks in the build that names
-Samba takes for equal have the same hash.
+remembers hashes from that search. A hit always leaves the decision to Samba.
+On Btrfs the folders share one inotify instance per Samba process. A watch
+starts before the listing. The module adds a name when
+the only event is its own create or incoming rename and the directory grew
+by twice the name length. For a matching removal it keeps the hash, so a
+surviving alias always gets a full search. The next complete search on a
+hash hit replaces that table. Unexpected events invalidate the folder,
+and queue overflow invalidates every watched table. Without a watch the existing
+change-time rule applies. A process caches up to eight folders with at most
+262,144 names each. The hash tables use at most 2 MiB per folder.
+The package test checks folding and a concurrent change of the same size.
 
 For a copy to a new file, the module passes COPYCHUNK requests of up to
 1 MiB to Samba under the destination's normal write permit. Only the most
