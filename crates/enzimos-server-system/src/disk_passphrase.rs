@@ -2,8 +2,9 @@
 
 use xkbcommon::xkb;
 
+/// For a new passphrase only: unlocking accepts whatever the disk accepts.
 pub fn valid(value: &str, unavailable: &str) -> bool {
-    (1..=128).contains(&value.len())
+    (8..=128).contains(&value.len())
         && value.trim() == value
         && value
             .bytes()
@@ -103,8 +104,17 @@ fn matching_keys(console: &str, layout: &str, variant: &str) -> Option<[bool; 12
 #[test]
 fn passphrase_must_be_typeable_at_startup() {
     assert!(valid(&"a".repeat(128), ""));
-    assert!(valid("! #$%&", ""));
-    for invalid in ["", " a", "a ", "a\tb", "é", "~", &"a".repeat(129)] {
+    assert!(valid("! #$%&()", ""));
+    for invalid in [
+        "",
+        "seven c",
+        " eight c",
+        "eight c ",
+        "eight\tch",
+        "eight éch",
+        "eight ~ch",
+        &"a".repeat(129),
+    ] {
         assert!(!valid(invalid, "~"));
     }
 }
