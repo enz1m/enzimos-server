@@ -49,7 +49,7 @@ async fn app() -> u16 {
                         .unwrap_or_default()
                         .trim()
                         .to_owned();
-                    let body = if request.starts_with("get /headers ") {
+                    let body = if request.starts_with("post /headers ") {
                         request.to_string()
                     } else {
                         format!("app page for {host} over {proto}")
@@ -177,7 +177,7 @@ async fn serves_an_app_under_its_own_name() {
     };
 
     let mut tls = connect().await;
-    tls.write_all(b"GET /headers HTTP/1.1\r\nHost: demo1-demo.local\r\nCookie: app=a=b; __Host-enzimos-session=secret1\r\nCookie: __Host-enzimos-session=secret2; __Host-enzimos-session-app=keep\r\nX-CSRF-Token: secret3\r\nAuthorization: Bearer app-token\r\nX-App: custom\r\nConnection: close\r\n\r\n").await.unwrap();
+    tls.write_all(b"POST /headers HTTP/1.1\r\nHost: demo1-demo.local:8443\r\nX-Forwarded-Port: 80\r\nContent-Length: 0\r\nCookie: app=a=b; __Host-enzimos-session=secret1\r\nCookie: __Host-enzimos-session=secret2; __Host-enzimos-session-app=keep\r\nX-CSRF-Token: secret3\r\nAuthorization: Bearer app-token\r\nX-App: custom\r\nConnection: close\r\n\r\n").await.unwrap();
     let mut response = String::new();
     tls.read_to_string(&mut response).await.unwrap();
     assert!(
@@ -185,6 +185,9 @@ async fn serves_an_app_under_its_own_name() {
         "{response}"
     );
     for expected in [
+        "\r\nhost: demo1-demo.local:8443\r\n",
+        "x-forwarded-host: demo1-demo.local:8443",
+        "x-forwarded-port: 8443",
         "app=a=b",
         "__host-enzimos-session-app=keep",
         "authorization: bearer app-token",

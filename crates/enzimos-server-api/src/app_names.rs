@@ -313,7 +313,7 @@ pub(crate) fn authority(value: &axum::http::uri::Authority) -> Option<(String, u
 }
 
 // HTTP/2 :authority and absolute request targets must agree with any Host.
-fn requested_host(request: &Request) -> Option<String> {
+fn requested_authority(request: &Request) -> Option<(String, u16)> {
     let mut hosts = request.headers().get_all(header::HOST).iter();
     let header = match hosts.next() {
         Some(h) => Some(authority(&h.to_str().ok()?.parse().ok()?)?),
@@ -327,9 +327,9 @@ fn requested_host(request: &Request) -> Option<String> {
         if header.is_some_and(|h| h != target) {
             return None;
         }
-        return Some(target.0);
+        return Some(target);
     }
-    header.map(|h| h.0)
+    header
 }
 
 /// Whether the request came by the name it asks for, from a private address.
@@ -348,7 +348,7 @@ pub async fn route(State(state): State<AppState>, request: Request, next: Next) 
         )
             .into_response()
     };
-    let Some(host) = requested_host(&request) else {
+    let Some((host, https_port)) = requested_authority(&request) else {
         // In-process callers may use a relative path without a transport.
         if request.uri().authority().is_none()
             && !request.headers().contains_key(header::HOST)
@@ -396,7 +396,7 @@ pub async fn route(State(state): State<AppState>, request: Request, next: Next) 
                 return refused();
             }
             return match target.flatten() {
-                Some(port) => proxy(port, &host, request).await,
+                Some(port) => proxy(port, &host, https_port, request).await,
                 None => refused(),
             };
         }
@@ -417,7 +417,7 @@ pub async fn route(State(state): State<AppState>, request: Request, next: Next) 
             if !at_home(&host, sni, &request) {
                 return refused();
             }
-            proxy(port, &host, request).await
+            proxy(port, &host, https_port, request).await
         }
         None => {
             let dashboard = |name: &str| {
@@ -495,7 +495,7 @@ pub(crate) fn without_cookie(headers: &mut HeaderMap, cookie: &str) {
     }
 }
 
-async fn proxy(port: u16, host: &str, mut request: Request) -> Response {
+async fn proxy(port: u16, host: &str, https_port: u16, mut request: Request) -> Response {
     let client = request
         .extensions()
         .get::<ConnectInfo<std::net::SocketAddr>>()
@@ -505,9 +505,21 @@ async fn proxy(port: u16, host: &str, mut request: Request) -> Response {
     let (mut parts, body) = request.into_parts();
     strip_dashboard_credentials(&mut parts.headers);
     strip_hop_by_hop(&mut parts.headers, upgrading);
+    let authority = if https_port == 443 {
+        host.to_owned()
+    } else {
+        format!("{host}:{https_port}")
+    };
+    let Ok(value) = HeaderValue::from_str(&authority) else {
+        return bad_gateway();
+    };
+    parts.headers.insert(header::HOST, value.clone());
+    parts
+        .headers
+        .insert(HeaderName::from_static("x-forwarded-host"), value);
     parts.headers.insert(
-        header::HOST,
-        HeaderValue::from_str(host).unwrap_or(HeaderValue::from_static("localhost")),
+        HeaderName::from_static("x-forwarded-port"),
+        https_port.into(),
     );
     if let Some(client) = client.and_then(|c| HeaderValue::from_str(&c).ok()) {
         parts
@@ -518,11 +530,6 @@ async fn proxy(port: u16, host: &str, mut request: Request) -> Response {
         HeaderName::from_static("x-forwarded-proto"),
         HeaderValue::from_static("https"),
     );
-    if let Ok(value) = HeaderValue::from_str(host) {
-        parts
-            .headers
-            .insert(HeaderName::from_static("x-forwarded-host"), value);
-    }
     let path = parts
         .uri
         .path_and_query()
@@ -629,12 +636,12 @@ mod tests {
             for h in hosts {
                 builder = builder.header(header::HOST, *h);
             }
-            requested_host(&builder.body(Body::empty()).unwrap())
+            requested_authority(&builder.body(Body::empty()).unwrap())
         };
-        assert_eq!(request(&[]).as_deref(), Some("demo1.local"));
+        assert_eq!(request(&[]), Some(("demo1.local".into(), 443)));
         assert_eq!(
-            request(&["Demo1.local:443"]).as_deref(),
-            Some("demo1.local")
+            request(&["Demo1.local:443"]),
+            Some(("demo1.local".into(), 443))
         );
         for bad in [
             "elsewhere.local",
