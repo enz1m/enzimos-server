@@ -87,7 +87,11 @@ class Installer {
   }
 
   async start(): Promise<void> {
-    if (this.token) history.replaceState(null, "", "/");
+    if (this.token) {
+      history.replaceState(null, "", "/");
+      // Signed in first, or the server's screen would ask for its own code for a moment.
+      await this.enter(this.token).catch(() => {});
+    }
     for (;;) {
       await this.look();
       await new Promise((resolve) => setTimeout(resolve, 1000));
