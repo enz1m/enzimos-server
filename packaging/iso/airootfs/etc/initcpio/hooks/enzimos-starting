@@ -1,0 +1,7 @@
+#!/usr/bin/ash
+# Copying the live system to memory reports on the last console, which is the
+# serial port. This line is for whoever looks at the screen meanwhile.
+
+run_hook() {
+    printf '\033c\n  enzimOS Server is starting. From a slow USB drive this can take a few minutes.\n' >/dev/tty1
+}
