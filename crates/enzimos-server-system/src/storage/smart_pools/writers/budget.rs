@@ -516,22 +516,20 @@ pub fn assess(
     if !layout.local.missing.is_empty() {
         extendable.push(0);
     }
-    for id in &home.legs {
+    extendable.extend(activation::read_legs(home, |id| {
         let member = layout
             .members
             .iter()
             .find(|m| &m.records_guid == id)
             .ok_or_else(|| invalid("missing writer PV"))?;
         let (_, free_extents) = provision::report(pool, member)?;
-        extendable.push(
-            placement::available(&placement::Space {
-                member: id.clone(),
-                disk_bytes: member.disk.size_bytes,
-                free_extents,
-                reserved_extents: held.get(id).copied().unwrap_or_default(),
-            })? * placement::EXTENT,
-        );
-    }
+        Ok(placement::available(&placement::Space {
+            member: id.clone(),
+            disk_bytes: member.disk.size_bytes,
+            free_extents,
+            reserved_extents: held.get(id).copied().unwrap_or_default(),
+        })? * placement::EXTENT)
+    })?);
     let left = keep::left(area);
     space.statfs_available = space.statfs_available.min(left);
     let (available, floor) = health::data_and_metadata(home, &live.tree, &space)

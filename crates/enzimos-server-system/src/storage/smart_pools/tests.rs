@@ -2085,3 +2085,15 @@ fn an_incomplete_job_log_quarantines_only_its_pool() {
     );
     assert_eq!(std::fs::read(log).unwrap(), b"partial");
 }
+
+#[test]
+fn disk_reads_keep_leg_order_and_require_every_answer() {
+    let (_, _, _, mut layout, _, _) = setup();
+    let area = &mut layout.areas[0];
+    area.legs = (1..=6).rev().map(|n| member(n).records_guid).collect();
+    let read = activation::read_legs(area, |id| Ok(id.clone())).unwrap();
+    assert_eq!(read, area.legs);
+    for missing in &area.legs {
+        assert!(activation::read_legs(area, |id| require(id != missing, "missing")).is_err());
+    }
+}

@@ -293,6 +293,38 @@ pub(super) fn verify_lv(m: &Member, lv: &str) -> Result<()> {
     )
 }
 
+/// Each leg has its own one-disk volume group. Read them together so a
+/// seek on one disk doesn't delay the next. Keep the recorded order for
+/// choosing the mount source and bound the number of concurrent commands.
+pub(super) fn read_legs<T: Send>(
+    area: &Area,
+    read: impl Fn(&String) -> Result<T> + Sync,
+) -> Result<Vec<T>> {
+    let mut values = Vec::with_capacity(area.legs.len());
+    for batch in area.legs.chunks(4) {
+        std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for id in &batch[1..] {
+                workers.push(
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, || read(id))
+                        .map_err(unavailable)?,
+                );
+            }
+            values.push(read(&batch[0])?);
+            for worker in workers {
+                values.push(
+                    worker
+                        .join()
+                        .map_err(|_| unavailable("area leg not read"))??,
+                );
+            }
+            Ok(())
+        })?;
+    }
+    Ok(values)
+}
+
 pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedArea> {
     probe_growth(pool, layout, a, None)
 }
@@ -311,13 +343,34 @@ pub(super) fn probe_growth(
     let mut devices = BTreeMap::new();
     let mut seen = BTreeSet::new();
     let mut paths = Vec::new();
-    for id in &a.legs {
-        if let Some(lost) = layout
+    let legs = read_legs(a, |id| {
+        if layout.lost(id) {
+            return Ok(None);
+        }
+        let m = layout
             .members
             .iter()
-            .chain(&layout.retired)
-            .find(|m| &m.records_guid == id && layout.lost(id))
-        {
+            .find(|m| &m.records_guid == id)
+            .ok_or_else(|| invalid("degraded area needs a verified missing-device map"))?;
+        report(pool, m)?;
+        let lv = lv_path(pool, m, &a.fs_uuid);
+        verify_lv(m, &lv)?;
+        let sb = command("btrfs", &["inspect-internal", "dump-super", &lv])?;
+        let (devid, uuid) = super_identity(&sb, &a.fs_uuid)?;
+        let bytes = command("blockdev", &["--getsize64", &lv])?
+            .trim()
+            .parse()
+            .map_err(invalid)?;
+        Ok(Some((lv, sb, devid, uuid, bytes)))
+    })?;
+    for (id, leg) in a.legs.iter().zip(legs) {
+        let Some((lv, sb, devid, uuid, bytes)) = leg else {
+            let lost = layout
+                .members
+                .iter()
+                .chain(&layout.retired)
+                .find(|m| &m.records_guid == id)
+                .ok_or_else(|| invalid("missing retired leg"))?;
             require(
                 !Path::new(&lv_path(pool, lost, &a.fs_uuid))
                     .try_exists()
@@ -338,21 +391,7 @@ pub(super) fn probe_growth(
             }
             bindings.insert(id.clone(), d.clone());
             continue;
-        }
-        let m = layout
-            .members
-            .iter()
-            .find(|m| &m.records_guid == id)
-            .ok_or_else(|| invalid("degraded area needs a verified missing-device map"))?;
-        report(pool, m)?;
-        let lv = lv_path(pool, m, &a.fs_uuid);
-        verify_lv(m, &lv)?;
-        let sb = command("btrfs", &["inspect-internal", "dump-super", &lv])?;
-        let (devid, uuid) = super_identity(&sb, &a.fs_uuid)?;
-        let bytes = command("blockdev", &["--getsize64", &lv])?
-            .trim()
-            .parse()
-            .map_err(invalid)?;
+        };
         let d = super::records::Device {
             devid,
             uuid: uuid.clone(),
