@@ -895,6 +895,37 @@ fn configure(state: &StateFiles, limit: Option<Duration>) -> Result<Applied, Ref
     })
 }
 
+/// Let Samba initialize its persistent databases on a fresh installation.
+/// Both local readers use the same initialization as smbd. The private
+/// configuration is never installed or served. Existing state, including
+/// share security descriptors, stays entirely under Samba's control.
+pub fn prepare_samba_databases() {
+    if [
+        "/var/lib/samba/registry.tdb",
+        "/var/lib/samba/share_info.tdb",
+    ]
+    .iter()
+    .any(|p| Path::new(p).try_exists().unwrap_or(true))
+    {
+        return;
+    }
+    let Ok(mut config) = tempfile::NamedTempFile::new_in("/run") else {
+        return;
+    };
+    // --view-all opens the descriptor database only for a named service.
+    if config
+        .write_all(b"[global]\nload printers = no\n[initialization]\navailable = no\npath = /run\n")
+        .is_err()
+    {
+        return;
+    }
+    let Some(path) = config.path().to_str() else {
+        return;
+    };
+    let _ = try_run("net", &["-s", path, "registry", "enumerate", "HKLM"]);
+    let _ = try_run("sharesec", &["--configfile", path, "--view-all"]);
+}
+
 // systemctl waits for systemd's JobRemoved signal. This service stops
 // before Samba, so shutdown must also wake an outstanding wait.
 static STOP: std::sync::OnceLock<Option<std::os::fd::OwnedFd>> = std::sync::OnceLock::new();

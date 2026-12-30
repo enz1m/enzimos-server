@@ -793,6 +793,7 @@ async fn serve() -> ExitCode {
         });
     }
     if state_dir == std::path::Path::new("/var/lib/enzimos-server-system") {
+        tokio::task::spawn_blocking(shares::prepare_samba_databases);
         tokio::spawn(async {
             loop {
                 let sharing = shares::sharing(&StateFiles::system());
