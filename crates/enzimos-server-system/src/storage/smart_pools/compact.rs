@@ -178,6 +178,11 @@ pub(super) fn due(s: &Store, pool: &str) -> Result<bool> {
     if super::pool_busy(pool) || h.destroyed || !h.settled() || h.tip().is_none() {
         return Ok(false);
     }
+    if let Some(layout) = super::absence::known_layout(&s.journal, pool)?
+        && wanting(pool, &layout).is_empty()
+    {
+        return Ok(false);
+    }
     let layout = s.verified_layout(pool)?;
     Ok(!wanting(pool, &layout).is_empty())
 }

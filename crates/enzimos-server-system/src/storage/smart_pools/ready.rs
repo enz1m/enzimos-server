@@ -188,6 +188,11 @@ pub(super) fn resume(mount: &IntentMount) -> Result<()> {
     {
         let s = Store::open(mount.clone())?;
         for pool in s.enrolled_pools()? {
+            if let Ok(Some(layout)) = super::absence::known_layout(&s.journal, &pool)
+                && layout.parity_sets.iter().all(|p| p.ready.is_none())
+            {
+                continue;
+            }
             let Ok(layout) = s.verified_layout(&pool) else {
                 continue;
             };

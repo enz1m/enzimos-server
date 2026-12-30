@@ -438,6 +438,16 @@ impl Cohort {
             .find(|((p, _), _)| p == pool)
             .map(|(_, c)| c.clone())
     }
+    pub(in super::super) fn no_edits(pool: &str, area: &str) -> bool {
+        let Ok(pools) = POOLS.try_lock() else {
+            return false;
+        };
+        let Some(home) = pools.active.get(&(pool.to_owned(), area.to_owned())) else {
+            return true;
+        };
+        home.gate.try_lock().is_ok_and(|gate| gate.no_edits()) && home.permits.no_edits()
+    }
+
     pub fn lookup_home(pool: &str, area: &str) -> Option<Arc<Self>> {
         POOLS
             .lock()

@@ -88,6 +88,7 @@ struct State {
     events: Vec<u64>,
     tier_events: BTreeMap<String, Vec<u64>>,
     monitoring: bool,
+    quiet: Option<Vec<super::super::quiet::Disk>>,
     /// Since when it is taken apart on purpose, until it is opened again.
     apart: Option<Instant>,
     retry_incident: bool,
@@ -2980,6 +2981,7 @@ pub(in super::super) fn watch(j: Option<&Journal>) -> Result<()> {
     for ((p, _), h) in snapshot() {
         let pool = p.as_str();
         let mut s = h.lock().map_err(unavailable)?;
+        let previous = s.quiet.take();
         let Some(set) = s.set.clone() else { continue };
         if s.is_apart() {
             continue;
@@ -3008,11 +3010,26 @@ pub(in super::super) fn watch(j: Option<&Journal>) -> Result<()> {
         let observed = s.healthy(pool, &set).and_then(|()| {
             if s.admitted.is_some() {
                 require(s.admitted(j, pool, &set), "parity proof unavailable")?;
-                // The next round looks again when a disk answers too slowly.
+                // Only periodic header reads can wait. Admission and the live
+                // kernel checks still run, including on the first new edit.
                 if !s.in_use() {
-                    match s.undisturbed(pool, &set, LIVE_TIMEOUT) {
-                        Err(e) if pending(&e) => (),
-                        same => require(same?, "parity events changed")?,
+                    use super::super::{quiet, writers::cohort::Cohort};
+                    let idle = !s.running && !s.checking && Cohort::no_edits(pool, &set.fs_uuid);
+                    if idle && previous.is_some() && previous == quiet::arrays(pool, &set, false) {
+                        s.quiet = previous;
+                    } else {
+                        let after = if idle {
+                            quiet::arrays(pool, &set, true)
+                        } else {
+                            None
+                        };
+                        match s.undisturbed(pool, &set, LIVE_TIMEOUT) {
+                            Err(e) if pending(&e) => (),
+                            same => {
+                                require(same?, "parity events changed")?;
+                                s.quiet = after;
+                            }
+                        }
                     }
                 }
                 let dir = mount_path(pool, &set.home_id);

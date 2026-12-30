@@ -6766,6 +6766,18 @@ fn inventory(
     layout: &super::Layout,
     revision: &super::Revision,
 ) -> Result<Value> {
+    inventory_with(s, id, layout, revision, &mut BTreeMap::new())
+}
+
+type Trees = BTreeMap<String, (String, BTreeMap<u64, String>)>;
+
+fn inventory_with(
+    s: &Store,
+    id: &str,
+    layout: &super::Layout,
+    revision: &super::Revision,
+    trees: &mut Trees,
+) -> Result<Value> {
     use super::{activation, health, linux, telemetry};
     use enzimos_server_protocol::{Salvage, SmartArea, SmartHealth};
     let mut used_bytes = Some(0u64);
@@ -6800,10 +6812,16 @@ fn inventory(
             }
             let root = activation::path(id, &a.fs_uuid);
             require(linux::mounted(&root, &a.fs_uuid, 5)?, "area offline")?;
-            let v = activation::probe(id, layout, a)?;
-            let mut state = health::assess(a, &v.tree, &v.devices, &present, scrubbed);
+            let (tree, devices) = match trees.entry(a.fs_uuid.clone()) {
+                std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    let v = activation::probe(id, layout, a)?;
+                    e.insert((v.tree, v.devices))
+                }
+            };
+            let mut state = health::assess(a, tree, devices, &present, scrubbed);
             if state.readable {
-                live_tree = Some(v.tree);
+                live_tree = Some(tree.clone());
             }
             let opts = linux::command("findmnt", &["-rn", "-o", "OPTIONS", "--mountpoint", &root])?;
             state.writable &= opts.trim().split(',').any(|o| o == "rw");
@@ -9705,7 +9723,31 @@ fn disconnected_status_requires_every_committed_disk_to_be_absent() {
 }
 
 /// What a pool's answer was based on, when it was read, and the answer.
-type Answer = (Basis, std::time::Instant, Value);
+type Answer = (Basis, std::time::Instant, Value, Option<Observation>);
+
+// Only the status page may reuse the layout and chunk trees. Check the
+// mounts, kernel health, space and pending jobs anew even on quiet disks.
+#[derive(Clone)]
+struct Observation {
+    disks: Vec<super::quiet::Disk>,
+    layout: Box<super::Layout>,
+    trees: Trees,
+}
+
+fn observed(pool: &str, from: Basis) -> Option<Observation> {
+    let answers = ANSWERS.lock().ok()?;
+    let (then, _, _, Some(old)) = answers.get(pool)? else {
+        return None;
+    };
+    if *then != from {
+        return None;
+    }
+    let old = old.clone();
+    drop(answers);
+    (!super::pool_busy(pool) && super::quiet::disks(&old.layout.members)? == old.disks)
+        .then_some(old)
+}
+
 type Basis = (u64, Option<std::time::SystemTime>);
 
 fn basis() -> Basis {
@@ -9720,7 +9762,7 @@ fn answered(pool: &str) -> Option<Value> {
     let leaving = super::failing::leaving(pool).is_some();
     answers
         .get(pool)
-        .filter(|(then, at, value)| {
+        .filter(|(then, at, value, _)| {
             value["leaving"].is_object() == leaving
                 && value["inventory"]["members"]
                     .as_array()
@@ -9734,7 +9776,7 @@ fn answered(pool: &str) -> Option<Value> {
                 && *then == basis()
                 && at.elapsed() < std::time::Duration::from_secs(15)
         })
-        .map(|(_, _, value)| value.clone())
+        .map(|(_, _, value, _)| value.clone())
 }
 
 struct Status(IntentMount, StateFiles);
@@ -9764,6 +9806,8 @@ impl Query for Status {
             }
             let s = review()?;
             let read_from = basis();
+            let mut observation = None;
+            let mut probe = None;
             let mut lost_layout = None;
             let mut watch_return = false;
             let entry = (|| -> Result<Value> {
@@ -9890,7 +9934,19 @@ impl Query for Status {
                     value["provision"] = json!({"action":"import","confirm":plan["request"]["name"],"revision":origin.revision});
                 }
                 if state == "enrolled" {
-                    let layout = s.verified_layout(&id)?;
+                    // Keep the sample that predates the evidence, even on reuse.
+                    let old = observed(&id, read_from);
+                    let reuse = old.is_some();
+                    let (layout, mut trees, disks) = match old {
+                        Some(old) => (old.layout, old.trees, Some(old.disks)),
+                        None => {
+                            let disks = h
+                                .head
+                                .as_ref()
+                                .and_then(|head| super::quiet::disks(&head.required));
+                            (s.verified_layout(&id)?, Trees::new(), disks)
+                        }
+                    };
                     let revision = h.tip().ok_or_else(|| invalid("missing head"))?;
                     if !super::pool_busy(&id)
                         && let Ok(Some(job)) =
@@ -9900,7 +9956,35 @@ impl Query for Status {
                         value["unfinishedMirror"] =
                             json!({"homeId":job.home_id,"name":job.folder_name});
                     }
-                    value["inventory"] = inventory(&s, &id, &layout, revision)?;
+                    value["inventory"] = inventory_with(&s, &id, &layout, revision, &mut trees)?;
+                    let disks = if reuse {
+                        disks
+                    } else {
+                        probe = disks.and_then(|before| {
+                            super::quiet::Probe::checked(
+                                before,
+                                super::quiet::disks(&layout.members)?,
+                            )
+                        });
+                        probe.as_ref().map(|p| p.after.clone())
+                    };
+                    let v = &value["inventory"];
+                    if v["health"] == "ok"
+                        && v["opening"] == false
+                        && v["preparing"].as_array().is_some_and(Vec::is_empty)
+                        && v["deviceChange"].is_null()
+                        && v["activeExpandJob"].is_null()
+                        && layout.retired.is_empty()
+                        && value["encryption"].is_null()
+                        && !super::pool_busy(&id)
+                        && let Some(disks) = disks
+                    {
+                        observation = Some(Observation {
+                            disks,
+                            layout: layout.clone(),
+                            trees,
+                        });
+                    }
                     let protections = super::fullness::protections(
                         &value["inventory"],
                         &super::fullness::unallocated(&id, &layout, revision),
@@ -10052,6 +10136,13 @@ impl Query for Status {
             if let Err(e) = tell_stopped(&s, &id, &mut item["recovery"]) {
                 tracing::warn!(pool = id, %e, "stopped disks not named");
             }
+            if !watch_return
+                && item["recordState"] == "enrolled"
+                && let (Some(probe), Some(checked)) = (probe, &observation)
+                && basis() == read_from
+            {
+                super::readiness::account_probe(&id, &checked.layout.members, &probe);
+            }
             drop(s);
             if let Some((copied, layout)) = lost_layout {
                 item["lostFolders"] = json!(
@@ -10069,10 +10160,15 @@ impl Query for Status {
             item["space"] = space;
             item["strayFiles"] = json!(super::activation::stray(&id));
             if !watch_return && item["recordState"] == "enrolled" {
-                ANSWERS
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(id, (read_from, std::time::Instant::now(), item.clone()));
+                ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                    id,
+                    (
+                        read_from,
+                        std::time::Instant::now(),
+                        item.clone(),
+                        observation,
+                    ),
+                );
             }
             pools.push(item);
         }

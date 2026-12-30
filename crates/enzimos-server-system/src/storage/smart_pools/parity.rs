@@ -1954,7 +1954,7 @@ fn mappings(pool: &str, set: &ParitySet) -> Vec<(String, String)> {
 
 /// What the kernel says about an array. Unlike `mdadm --detail` this touches
 /// no disk, so it doesn't wait for one that hangs.
-fn md_dir(dev: &str) -> Result<PathBuf> {
+pub(super) fn md_dir(dev: &str) -> Result<PathBuf> {
     let real = std::fs::canonicalize(dev).map_err(unavailable)?;
     let name = real
         .file_name()
@@ -1962,7 +1962,7 @@ fn md_dir(dev: &str) -> Result<PathBuf> {
     Ok(Path::new("/sys/block").join(name).join("md"))
 }
 
-fn md_field(md: &Path, key: &str) -> Result<String> {
+pub(super) fn md_field(md: &Path, key: &str) -> Result<String> {
     std::fs::read_to_string(md.join(key))
         .map(|s| s.trim().to_owned())
         .map_err(|e| unavailable(format!("md {key}: {e}")))

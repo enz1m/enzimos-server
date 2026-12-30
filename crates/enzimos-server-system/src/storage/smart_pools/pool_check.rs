@@ -178,6 +178,15 @@ fn interrupted(s: &Store, pool: &str) -> Result<bool> {
     if h.destroyed || !h.settled() || h.tip().is_none() || s.pending_job(pool)?.is_some() {
         return Ok(false);
     }
+    if let Some(layout) = super::absence::known_layout(&s.journal, pool)?
+        && layout.parity_sets.iter().all(|set| {
+            !super::parity::session::interrupted(pool, &set.home_id)
+                && super::parity::session::paused(pool, &set.home_id)
+                    != Some(super::parity::session::Pause::Fault)
+        })
+    {
+        return Ok(false);
+    }
     let layout = s.verified_layout(pool)?;
     if s.cache_has_to_go(pool, &layout) {
         return Ok(false);

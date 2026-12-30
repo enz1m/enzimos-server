@@ -1953,6 +1953,8 @@ fn area_devices(
 }
 
 struct Refreshed {
+    members: Vec<super::Member>,
+    disks: Option<Vec<super::quiet::Disk>>,
     changes: u64,
     at: std::time::Instant,
     enabled: BTreeMap<String, String>,
@@ -1960,6 +1962,21 @@ struct Refreshed {
 }
 static REFRESHED: std::sync::Mutex<BTreeMap<String, Refreshed>> =
     std::sync::Mutex::new(BTreeMap::new());
+
+// Do not renew the grace period or clear an earlier change.
+pub(super) fn account_probe(pool: &str, members: &[super::Member], probe: &super::quiet::Probe) {
+    if let Ok(shares) = pool_shares(pool)
+        && let Ok(enabled) = CURRENT.read()
+        && let Ok(mut last) = REFRESHED.lock()
+        && let Some(r) = last.get_mut(pool)
+        && r.members == members
+        && r.changes == super::journal::changes()
+        && r.enabled == *enabled
+        && r.shares == shares
+    {
+        probe.account(&mut r.disks);
+    }
+}
 
 impl Refreshed {
     fn current(pool: &str, enabled: &BTreeMap<String, String>) -> Result<bool> {
@@ -1969,8 +1986,10 @@ impl Refreshed {
             .map_err(unavailable)?
             .get(pool)
             .is_some_and(|r| {
+                let now = super::quiet::disks(&r.members);
+                let quiet = now.is_some() && now == r.disks;
                 r.changes == super::journal::changes()
-                    && r.at.elapsed() < std::time::Duration::from_secs(600)
+                    && (quiet || r.at.elapsed() < std::time::Duration::from_secs(600))
                     && r.enabled == *enabled
                     && r.shares == shares
             })
@@ -2124,9 +2143,12 @@ fn refresh(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Res
                     && store.settled_shares(pool)
                     && !store.member_gone(pool)? =>
             {
+                let members = store.expected_members(pool).unwrap_or_default();
                 last.insert(
                     pool.clone(),
                     Refreshed {
+                        disks: super::quiet::disks(&members),
+                        members,
                         changes,
                         at: std::time::Instant::now(),
                         enabled: enabled.clone(),

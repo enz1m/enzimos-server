@@ -345,7 +345,7 @@ pub(crate) fn given_up(block: &Path) -> bool {
 }
 
 /// Finished and waiting requests from `/sys/block/DISK/stat`.
-fn counters(stat: &str) -> Option<(u64, u64)> {
+pub(super) fn counters(stat: &str) -> Option<(u64, u64)> {
     let n: Vec<u64> = stat
         .split_whitespace()
         .map(str::parse)
@@ -659,12 +659,21 @@ pub fn parts(disk: &str) -> BTreeSet<String> {
 
 /// `pvs`, `lvs` or `vgs`, without the silent disks.
 pub fn lvm(program: &str, args: &[&str]) -> Option<String> {
+    lvm_except(program, args, &BTreeSet::new())
+}
+
+pub(super) fn lvm_except(
+    program: &str,
+    args: &[&str],
+    excluded: &BTreeSet<String>,
+) -> Option<String> {
     scan(program, |silent| {
         let mut all: Vec<String> = args.iter().map(|&a| a.to_owned()).collect();
         // Neither Parity nor SSD cache mappings are physical volumes.
         // A probe can wait forever for a spare or hold a drained cache
         // open while it is suspended for removal.
         let mut skip = silent.clone();
+        skip.extend(excluded.iter().cloned());
         for entry in std::fs::read_dir("/dev/mapper")
             .into_iter()
             .flatten()

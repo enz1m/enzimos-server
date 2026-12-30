@@ -322,6 +322,7 @@ struct Inner {
     returned: Vec<Share>,
     /// A connection ended, and its last edits may not be on the disks.
     left: bool,
+    syncing: bool,
     /// Everything edited is on the disks, and nobody edits until `resume`.
     clean: bool,
     full: Option<Instant>,
@@ -646,6 +647,24 @@ impl Permits {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    pub(super) fn no_edits(&self) -> bool {
+        self.inner.try_lock().is_ok_and(|i| {
+            !i.syncing
+                && !i.left
+                && i.returned.is_empty()
+                && i.opening.is_empty()
+                && i.asking.is_empty()
+                && i.wanted.is_empty()
+                && i.list.iter().all(|p| {
+                    !p.running()
+                        && p.share.try_lock().is_ok_and(|s| s.is_none())
+                        && p.seen
+                            .try_lock()
+                            .is_ok_and(|s| !s.asked && s.used.elapsed() > FULL_CHECK)
+                })
+        })
     }
 
     pub(super) fn outstanding(&self) -> (u64, u64) {
@@ -1000,6 +1019,7 @@ impl Cohort {
                     continue;
                 }
                 inner.left = false;
+                inner.syncing = true;
                 let group = std::mem::take(&mut inner.wanted);
                 (group, home, inner.returned.len())
             };
@@ -1018,6 +1038,7 @@ impl Cohort {
                     calm = true;
                     h.mirrors.unchanged()
                 });
+            permits.inner().syncing = false;
             for (p, _) in &group {
                 let mut seen = p.seen();
                 seen.used = Instant::now();

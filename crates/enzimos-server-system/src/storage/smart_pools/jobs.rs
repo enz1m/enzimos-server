@@ -1281,6 +1281,14 @@ impl Store {
         if h.destroyed || !h.settled() || h.tip().is_none() {
             return Ok(false);
         }
+        if log.due().is_none_or(|t| t > now)
+            && !super::folders::waiting(&self.journal, id)?
+            && let Some(layout) = super::absence::known_layout(&self.journal, id)?
+            && layout.has_active_writers()
+            && layout.folders.iter().all(|f| f.retained_until.is_none())
+        {
+            return Ok(false);
+        }
         let layout = self.verified_layout(id)?;
         if super::parity::rebuild::current(&self.journal, id, &layout)?.is_some()
             || super::parity::reshape::pending_job(&self.journal, id)?.is_some()

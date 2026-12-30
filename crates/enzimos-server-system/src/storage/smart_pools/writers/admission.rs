@@ -79,6 +79,13 @@ impl Gate {
         }
     }
 
+    pub(super) fn no_edits(&self) -> bool {
+        self.active.is_none()
+            && self.order.is_empty()
+            && self.workload.is_none()
+            && self.filling.is_none()
+    }
+
     pub(super) fn idle(&self) -> bool {
         !self.has_editors() && self.workload.is_none() && self.filling.is_none()
     }

@@ -570,7 +570,7 @@ pub(super) fn refuse_smart<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result
 }
 
 pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
-    gather_by(managed, lsblk_full, || {
+    gather_by(managed, false, lsblk_full, || {
         smart_store()?
             .map(|s| s.disk_inventory())
             .transpose()
@@ -584,7 +584,7 @@ pub fn gather_for_page(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
         LAST.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
-    gather_by(managed, super::silent::lsblk, || {
+    gather_by(managed, true, super::silent::lsblk, || {
         let Some(mount) = SMART.get().cloned() else {
             return Ok(SmartDisks::default());
         };
@@ -611,7 +611,7 @@ pub(crate) fn gather_with(
     managed: &Durable,
     store: Option<&super::smart_pools::Store>,
 ) -> Result<Vec<StorageDisk>, Refusal> {
-    gather_by(managed, lsblk_full, || {
+    gather_by(managed, false, lsblk_full, || {
         store
             .map(super::smart_pools::Store::disk_inventory)
             .transpose()
@@ -629,6 +629,7 @@ fn lsblk_full(args: &[&str]) -> Option<Vec<Value>> {
 // Read `records` last so slow disk commands do not hold the records lock and recent Smart Pool claims are visible.
 fn gather_by(
     managed: &Durable,
+    display: bool,
     lsblk: impl FnOnce(&[&str]) -> Option<Vec<Value>>,
     records: impl FnOnce() -> Result<SmartDisks, Refusal>,
 ) -> Result<Vec<StorageDisk>, Refusal> {
@@ -701,7 +702,15 @@ fn gather_by(
             }
         }
     }
-    context.lvm = lvm_volumes();
+    // Looking for foreign volume groups would wake every Smart disk.
+    // The page already recognises the records partition below. Decisions
+    // about disks still get the complete LVM report.
+    let skip = disks
+        .iter()
+        .filter(|disk| display && disk.partitions().any(records_partition))
+        .map(|disk| disk.name.clone())
+        .collect();
+    context.lvm = lvm_volumes(&skip);
     let roles = classify_all(&disks, &context);
     let links = by_id_links(Path::new("/dev/disk/by-id"));
     // An adopted array's disks, its kept parity disk included, belong to it.
@@ -751,11 +760,10 @@ fn gather_by(
                 };
                 let role = if protected.contains(&disk.id)
                     || block.all().iter().any(|d| {
-                        d.raw["parttype"].as_str().is_some_and(|t| {
-                            t.eq_ignore_ascii_case("9c3f4b8e-5a1d-4e7b-9b2a-7d3c1e5f6a10")
-                        }) && !d.raw["partuuid"]
-                            .as_str()
-                            .is_some_and(|id| released.contains(id))
+                        records_partition(d)
+                            && !d.raw["partuuid"]
+                                .as_str()
+                                .is_some_and(|id| released.contains(id))
                     }) {
                     let pool = block
                         .all()
@@ -888,16 +896,29 @@ pub fn mark_shared(mut disks: Vec<StorageDisk>) -> Vec<StorageDisk> {
     disks
 }
 
+fn records_partition(d: &Block) -> bool {
+    d.raw["parttype"]
+        .as_str()
+        .is_some_and(|t| t.eq_ignore_ascii_case("9c3f4b8e-5a1d-4e7b-9b2a-7d3c1e5f6a10"))
+}
+
 /// LVM physical volumes and whether their volume group has a thin pool.
 /// Reading the metadata activates nothing.
-fn lvm_volumes() -> BTreeMap<String, (String, bool)> {
+fn lvm_volumes(skip: &BTreeSet<String>) -> BTreeMap<String, (String, bool)> {
     let mut out = BTreeMap::new();
-    let Some(pvs) = super::silent::lvm("pvs", &["--reportformat", "json", "-o", "pv_name,vg_name"])
-    else {
+    let Some(pvs) = super::silent::lvm_except(
+        "pvs",
+        &["--reportformat", "json", "-o", "pv_name,vg_name"],
+        skip,
+    ) else {
         return out;
     };
-    let lvs = super::silent::lvm("lvs", &["--reportformat", "json", "-o", "vg_name,segtype"])
-        .unwrap_or_default();
+    let lvs = super::silent::lvm_except(
+        "lvs",
+        &["--reportformat", "json", "-o", "vg_name,segtype"],
+        skip,
+    )
+    .unwrap_or_default();
     let lvs: Value = serde_json::from_str(&lvs).unwrap_or(Value::Null);
     let thin_groups: Vec<String> = lvs["report"][0]["lv"]
         .as_array()
