@@ -531,7 +531,7 @@ impl TextInstaller {
                     }
                     Err(why) => {
                         problem = self.say(&why);
-                        at = 0;
+                        at = usize::from(why.key == "problem-gateway");
                     }
                 }
             }
