@@ -5,6 +5,7 @@ import {
   buildRecoveryBanners,
   computeLocalPreview,
   formatParityShare,
+  suggestedSizeGib,
 } from "../src/lib/storage/layout.ts";
 
 const BUDGET = {
@@ -65,4 +66,11 @@ test("a short restart check needs no manual disk check", () => {
   assert.equal(automatic.actionKind, undefined);
   assert.equal(banner({ shortRecovery: false }).actionKind, "parity-check");
   assert.equal(banner({ shortRecovery: true, heldOpen: true }).tone, "warning");
+});
+
+test("a new folder on one disk leaves room for a second one", () => {
+  assert.equal(suggestedSizeGib(3632 * 2 ** 30), 1800);
+  assert.equal(suggestedSizeGib(37 * 2 ** 30), 18);
+  assert.equal(suggestedSizeGib(2 ** 30), 1);
+  assert.equal(suggestedSizeGib(60 * 2 ** 40), 16384);
 });

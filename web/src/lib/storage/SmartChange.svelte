@@ -280,6 +280,11 @@
   const fast = $derived(
     preset === "fast" || ((kind === "move" || kind === "folder") && i?.areas.find((a) => a.id === area)?.preset === "fast"),
   );
+  /** The names that a new folder uses too: without a second disk, Fast is just one copy. */
+  const level = (key: SmartPreset) =>
+    key === "fast" && selected.length < 2
+      ? { name: t("folder-level-unsafe"), disks: 1, help: t("folder-warn-lost") }
+      : { name: t(`folder-level-${key}`), disks: key === "fast" ? 2 : minimum[key], help: t(`smart-${key}-help`) };
   const capacity = ["grow", "area", "create"].includes(kind);
   const topology = ["replace", "remove", "rejoin"].includes(kind);
   const needsName = ["create", "folder", "restore", "retained"].includes(kind);
@@ -874,9 +879,7 @@
                 onchange={() => (risk = false)}
               />
               <span>
-                <strong>{t("smart-" + key)} · {minimum[key]} {minimum[key] === 1 ? "disk" : "disks"} minimum</strong>{t(
-                  "smart-" + key + "-help",
-                )}
+                <strong>{level(key).name} · {level(key).disks} {level(key).disks === 1 ? "disk" : "disks"} minimum</strong>{level(key).help}
               </span>
             </label>
           {/each}
@@ -1024,7 +1027,9 @@
       {#if (fast || single) && !damaged}<label class="warning">
           <input type="checkbox" data-need={risk ? undefined : t("form-tick")} bind:checked={risk} />{single
             ? "Only one copy remains. I understand that losing it during rebuilding could lose these files."
-            : "I understand that a single disk failure can lose every Fast folder."}
+            : preset === "fast" && selected.length < 2
+              ? t("folder-ack")
+              : "I understand that a single disk failure can lose every Fast folder."}
         </label>{/if}
       {#if damaged}<label class="warning"><input type="checkbox" data-need={risk ? undefined : t("form-tick")} bind:checked={risk} />{t("smart-repair-accept-damage")}</label>{/if}
       {#if required !== undefined}<TextField
@@ -1054,7 +1059,7 @@
           Interrupted change · {p.job.kind.replace(/^smart-(pool-|folder-)?/, "").replaceAll("-", " ")} · {p.job.id}
         </p>{/if}
       {#if name}<strong>{name}</strong>{/if}
-      {#if preset}<p>{t("smart-" + preset)} · {t("smart-" + preset + "-help")}</p>{/if}
+      {#if preset}<p>{level(preset).name} · {level(preset).help}</p>{/if}
       {#if area && i}<p>Level · {t("smart-" + i.areas.find((a) => a.id === area)?.preset)}</p>{/if}
       {#if capacity}
         <div class="totals">

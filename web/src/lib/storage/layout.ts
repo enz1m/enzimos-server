@@ -13,6 +13,13 @@ export type DiskRole = "data" | "cache" | "fastMirror" | "excluded";
  */
 export const LAYOUT_PRESETS: readonly PresetKey[] = ["unsafe", "safe", "superSafe", "fast", "superFast", "custom"];
 
+/** Half of the free space in GiB, to two digits. The rest is left for another folder. */
+export function suggestedSizeGib(freeBytes: number): number {
+  const half = Math.floor(freeBytes / 2 ** 31);
+  const step = 10 ** Math.max(0, String(half).length - 2);
+  return Math.min(16384, Math.max(1, Math.floor(half / step) * step));
+}
+
 export type DiskScopeSpec =
   | { mode: "auto" }
   | { mode: "exact"; members: string[] };
@@ -369,7 +376,7 @@ export function computeLocalPreview(input: {
   if (recipe.kind === "single" && k < 1) {
     refusals.push({ code: "insufficient-disks", message: "Choose at least 1 disk." });
   } else if (recipe.kind === "single" && k > 1) {
-    refusals.push({ code: "single-disk-only", message: "Unsafe uses a single disk. Select 1 disk or choose Fast to stripe across multiple disks." });
+    refusals.push({ code: "single-disk-only", message: "One copy uses a single disk. Select 1 disk or choose Fast to stripe across multiple disks." });
   } else if (recipe.kind === "stripe" && k < 2) {
     refusals.push({ code: "insufficient-disks", message: "Fast (striped) needs at least 2 disks." });
   } else if (recipe.kind === "copies" && k < recipe.n) {

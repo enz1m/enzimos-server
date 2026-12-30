@@ -24,6 +24,7 @@
     type PresetKey,
     isDiskLowSpace,
     parityDisks,
+    suggestedSizeGib,
     warningKey,
   } from "./layout";
 
@@ -92,7 +93,24 @@
   } = $props();
 
   const savedInit = untrack(() => (currentFolder ? presetFromPolicy(currentFolder.policy) : null));
-  let preset = $state<PresetKey>(untrack(() => savedInit?.preset ?? initialPreset));
+  const NEEDS: Record<PresetKey, number> = { unsafe: 1, safe: 2, superSafe: 3, fast: 2, superFast: 2, custom: 1 };
+  /** How many disks each preset lets fail. Custom depends on what is picked. */
+  const SHIELDS: Record<PresetKey, number | null> = { unsafe: 0, safe: 1, superSafe: 2, fast: 0, superFast: 1, custom: null };
+  const missingFor = (key: PresetKey) =>
+    key === "superFast" && !(disks.some((d) => d.media === "ssd") && disks.some((d) => d.media === "hdd"))
+      ? t("folder-needs-mixed")
+      : disks.length < NEEDS[key]
+        ? t("folder-needs-disks", { count: NEEDS[key] })
+        : null;
+  // A new folder offers what the disks can do. One disk leaves nothing to pick.
+  const offered = $derived(
+    mode === "create" ? LAYOUT_PRESETS.filter((key) => !missingFor(key) && !(key === "custom" && disks.length === 1)) : LAYOUT_PRESETS,
+  );
+  const beyond = $derived(mode === "create" ? LAYOUT_PRESETS.filter((key) => missingFor(key)) : []);
+
+  let preset = $state<PresetKey>(
+    untrack(() => savedInit?.preset ?? (offered.includes(initialPreset) ? initialPreset : (offered[0] ?? initialPreset))),
+  );
   let useParity = $state(untrack(() => savedInit?.useParity ?? initialUseParity));
   let scopeMode = $state<"auto" | "exact">(
     untrack(() => (currentFolder ? (currentFolder.policy.scope.mode === "exact" ? "exact" : "auto") : "auto")),
@@ -264,7 +282,13 @@
     return free.length ? Math.min(...free) : null;
   });
   $effect(() => {
-    if (mode !== "create" || sizeEdited || automatic || !showInitialSize) return;
+    if (sizeEdited || automatic || !showInitialSize) return;
+    // A folder on one disk grows only when someone asks for it, so it starts large and leaves room for another.
+    if (policy.recipe.kind === "single") {
+      if (smallestRoom != null) initialSizeGib = String(suggestedSizeGib(smallestRoom));
+      return;
+    }
+    if (mode !== "create") return;
     const members = disks.filter((d) => preview.participatingMembers.includes(d.memberGuid));
     const room = Math.min(smallestRoom ?? Infinity, ...members.map((d) => d.sizeBytes));
     if (Number.isFinite(room)) {
@@ -273,6 +297,13 @@
         initialSizeGib = limit > 0 ? String(Math.min(16, limit)) : "";
       }
     }
+  });
+  const sizeHint = $derived.by(() => {
+    if (smallestRoom == null) return undefined;
+    const most = t(parity ? "folder-size-free-each" : "folder-size-free", { size: binaryBytes(smallestRoom) });
+    return policy.recipe.kind === "single" && initialSizeBytes
+      ? `${most} ${t("folder-size-left", { left: binaryBytes(Math.max(0, smallestRoom - initialSizeBytes)) })}`
+      : most;
   });
   const sizeError = $derived.by(() => {
     if (!showInitialSize) return "";
@@ -384,16 +415,6 @@
     return t("folder-may-fail", { count: preview.failuresTolerated });
   });
 
-  const NEEDS: Record<PresetKey, number> = { unsafe: 1, safe: 2, superSafe: 3, fast: 2, superFast: 2, custom: 1 };
-  /** How many disks each preset lets fail. Custom depends on what is picked. */
-  const SHIELDS: Record<PresetKey, number | null> = { unsafe: 0, safe: 1, superSafe: 2, fast: 0, superFast: 1, custom: null };
-  const missingFor = (key: PresetKey) =>
-    key === "superFast" && !(disks.some((d) => d.media === "ssd") && disks.some((d) => d.media === "hdd"))
-      ? t("folder-needs-mixed")
-      : disks.length < NEEDS[key]
-        ? t("folder-needs-disks", { count: NEEDS[key] })
-        : null;
-
   const placesNeeded = $derived(
     (policy.recipe.kind === "parity" ? preview.participatingMembers.length : policy.recipe.kind === "fastMirror" ? 2 : 0) +
       ((policy.cache?.members.length ?? 0) >= 2 ? 2 : 0),
@@ -420,6 +441,7 @@
   const warningTexts = $derived(
     [...new Set(preview.warnings)]
       .map((w) => ({ key: warningKey(w), w }))
+      .filter(({ key }) => !(key === "folder-warn-lost" && step === "edit" && offered.length === 1))
       .filter(({ key }, i, all) => all.findIndex((x) => x.key && x.key === key) === (key ? i : -1) && !(step === "confirm" && key === "folder-warn-lost"))
       .map(({ key, w }) => ({ key, text: key ? t(key) : w })),
   );
@@ -493,8 +515,14 @@
 </script>
 
 {#snippet presets()}
+  {#if offered.length === 1}
+    <div class="preset active only">
+      <strong>{t(`folder-level-${offered[0]}`)}</strong>
+      <span class="preset-note">{t("folder-only-one")}</span>
+    </div>
+  {:else}
   <div class="presets" role="radiogroup" aria-label={t("folder-protection")}>
-    {#each LAYOUT_PRESETS as key (key)}
+    {#each offered as key (key)}
       {@const lacks = missingFor(key)}
       {@const shields = SHIELDS[key]}
       <label class="preset" class:active={preset === key}>
@@ -514,6 +542,18 @@
       </label>
     {/each}
   </div>
+  {/if}
+  {#if beyond.length}
+    <details>
+      <summary>{t("folder-more-disks")}</summary>
+      <ul class="beyond">
+        {#each beyond as key (key)}
+          <li><strong>{t(`folder-level-${key}`)}</strong> · {t(`folder-preset-${key}`)} · {missingFor(key)}</li>
+        {/each}
+      </ul>
+      <p class="muted">{t("folder-more-later")}</p>
+    </details>
+  {/if}
 {/snippet}
 
 {#snippet option(title: string, note: string, control?: Snippet)}
@@ -596,7 +636,7 @@
     label={t(parity ? "folder-size-each" : "folder-size")}
     inputmode="numeric"
     bind:value={() => initialSizeGib, (value) => { sizeEdited = true; initialSizeGib = value; }}
-    hint={smallestRoom == null ? undefined : t(parity ? "folder-size-free-each" : "folder-size-free", { size: binaryBytes(smallestRoom) })}
+    hint={sizeHint}
     error={sizeError || undefined}
   />
 {/snippet}
@@ -655,7 +695,7 @@
           <summary>{t("folder-options")}</summary>
           <div class="form">
             {@render parityChoice()}
-            {@render diskChoice()}
+            {#if disks.length > 1}{@render diskChoice()}{/if}
             {@render space()}
             {@render speed()}
           </div>
@@ -1023,6 +1063,8 @@
     color: var(--enz-text);
     cursor: pointer;
   }
+  .preset.only { cursor: default; }
+  .beyond { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; padding: 0; list-style: none; font-size: 12px; }
   .preset:hover { border-color: var(--enz-border-strong); }
   .preset.active { border-color: var(--enz-accent); background: var(--enz-accent-soft); }
   .preset:has(input:focus-visible) { outline: 2px solid var(--enz-accent); outline-offset: 2px; }
