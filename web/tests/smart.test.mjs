@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { filesOnDisks, affected, closedByRepair, closedFolders, holdMessage, recoveryFolders, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable, networkFoldersOpening, reviewedLossAccess } from "../src/lib/storage/smart.ts";
+import { startingGiB, filesOnDisks, affected, closedByRepair, closedFolders, holdMessage, recoveryFolders, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable, networkFoldersOpening, reviewedLossAccess } from "../src/lib/storage/smart.ts";
 const t = (key) => key;
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
@@ -340,4 +340,11 @@ test("two missing striped members require pair evidence", () => {
   inventory.areas = [{ id: "s", readable: false, salvage: "unknown" }];
   inventory.missingPairs = { s: ["Disk A, Disk B"] };
   assert.equal(filesOnDisks(inventory, "s"), false);
+});
+
+test("the starting size fits the smallest disk after copies and reserves", () => {
+  const gib = 2 ** 30;
+  assert.equal(startingGiB("safe", [32 * gib, 128 * gib], true), 15);
+  assert.equal(startingGiB("fast", [16 * gib], true), 0);
+  assert.equal(startingGiB("superSafe", Array(3).fill(32 * gib), false), 31);
 });

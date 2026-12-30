@@ -124,6 +124,7 @@
   let ackRisk = $state(false);
   let calibrating = $state(false);
   let initialSizeGib = $state("16");
+  let sizeEdited = $state(false);
   let useAvailable = $state(true);
   let cacheMode = $state<"writeThrough" | "writeBack">("writeThrough");
 
@@ -261,6 +262,17 @@
       .map(roomOn)
       .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
     return free.length ? Math.min(...free) : null;
+  });
+  $effect(() => {
+    if (mode !== "create" || sizeEdited || automatic || !showInitialSize) return;
+    const members = disks.filter((d) => preview.participatingMembers.includes(d.memberGuid));
+    const room = Math.min(smallestRoom ?? Infinity, ...members.map((d) => d.sizeBytes));
+    if (Number.isFinite(room)) {
+      const limit = Math.floor(room / 2 ** 30);
+      if (limit < Number(initialSizeGib) || (!initialSizeGib && previewState === "verified")) {
+        initialSizeGib = limit > 0 ? String(Math.min(16, limit)) : "";
+      }
+    }
   });
   const sizeError = $derived.by(() => {
     if (!showInitialSize) return "";
@@ -583,7 +595,7 @@
   <TextField
     label={t(parity ? "folder-size-each" : "folder-size")}
     inputmode="numeric"
-    bind:value={initialSizeGib}
+    bind:value={() => initialSizeGib, (value) => { sizeEdited = true; initialSizeGib = value; }}
     hint={smallestRoom == null ? undefined : t(parity ? "folder-size-free-each" : "folder-size-free", { size: binaryBytes(smallestRoom) })}
     error={sizeError || undefined}
   />

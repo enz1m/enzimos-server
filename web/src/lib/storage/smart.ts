@@ -563,6 +563,17 @@ export type Draft = { kind: string; folderName?: string; pool?: Pool; folder?: F
 export type Request = { operation: string; params: Params };
 export const presets: SmartPreset[] = ["safe", "superSafe", "fast"];
 export const minimum = { safe: 2, superSafe: 3, fast: 1 };
+
+export function startingGiB(preset: SmartPreset | null, sizes: number[], blank: boolean): number {
+  if (!preset || sizes.length < minimum[preset]) return 0;
+  const smallest = Math.min(...sizes) / 2 ** 30;
+  // A blank disk still needs the reserve, partition headers and space for encryption.
+  const room = blank ? smallest - Math.max(8, smallest / 100) - 96 / 1024 : smallest;
+  // Each leg takes whole 16 GiB steps, including 1 GiB for metadata.
+  const leg = Math.floor(room / 16) * 16 - 1;
+  return Math.max(0, Math.min(100, Math.floor(leg * sizes.length / minimum[preset])));
+}
+
 export const nameOf = (p: Pool, unnamed = "Storage pool") =>
   p.inventory?.name ?? p.decision?.review?.confirm ?? p.provision?.confirm ?? p.job?.name ?? p.decision?.poolName ??
   p.name ?? (p.disconnectedDisks?.length ? unnamed : p.pool);

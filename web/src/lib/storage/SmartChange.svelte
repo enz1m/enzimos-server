@@ -27,6 +27,7 @@
     ensure,
     labels,
     minimum,
+    startingGiB,
     nameOf,
     oldDisk,
     presets,
@@ -104,7 +105,6 @@
     busy = $state(false),
     submitted = $state(false);
   let name = $state(kind === "folder" ? (untrack(() => draft.folderName) ?? "") : ""),
-    size = $state("100"),
     typed = $state(""),
     phrase = $state(""),
     days = $state("30");
@@ -310,8 +310,17 @@
   const available = $derived(enabled && unchanged);
   let estimates = $state<Record<string, string>>({});
   let free = $state<Record<string, number>>({});
+  const startingLimit = $derived.by(() => {
+    if (kind !== "create" && kind !== "area") return null;
+    const sizes = selected.map((id) => kind === "area"
+      ? free[id] ?? 0
+      : empty.find((entry) => entry.disk.id === id)?.disk.sizeBytes ?? 0);
+    return startingGiB(preset, sizes, kind === "create");
+  });
+  let size = $derived(startingLimit === null ? "100" : startingLimit ? String(startingLimit) : "");
   const sizeError = $derived.by(() => {
     if (!capacity) return "";
+    if (!size && startingLimit === 0) return preset ? t("folder-size-none") : "";
     if (!/^[1-9]\d*$/.test(size)) return t("folder-size-whole");
     if (kind === "grow") {
       const legs = i?.bindings.find((b) => b.fs_uuid === area)?.legs;
@@ -369,6 +378,7 @@
     const pool = p?.pool,
       folder = f?.id,
       confirm = asksPassword ? (f?.name ?? nameOf(p!)) : goBack ? d?.review?.confirm : typed;
+    if (capacity && !size) return undefined;
     const amount = Number(size) * 2 ** 30;
     if (sizeError) return;
     const make = (key: string, params: Record<string, unknown>) => ({ operation: "smart-" + key, params });
