@@ -15,6 +15,7 @@
   import { describeAccess, levelName } from "./accessText";
   import { classifyPlanChanges } from "./planChanges";
   import { olderState } from "./older";
+  import type { Replacement } from "./smart";
 
   type PlanDisk = { id?: string; model: string; serial: string; sizeBytes: number; filesystem?: string };
   // The serial, and the WWN or namespace id when the disk has one: two
@@ -27,6 +28,11 @@
   let { plan, datasetName = (d) => d }: { plan: Record<string, unknown>; datasetName?: (dataset: string) => string } = $props();
   const disks = $derived((plan.disks as PlanDisk[] | undefined) ?? []);
   const untouched = $derived((plan.untouchedDisks as PlanDisk[] | undefined) ?? []);
+  const folderShare = $derived.by(() => {
+    const params = plan.params as { folder?: string; users?: string[]; editors?: string[]; principals?: object } | undefined;
+    return params?.folder && params.users && params.principals ? { users: params.users, editors: params.editors } : null;
+  });
+  const replacement = $derived(plan.replacement as Replacement | undefined);
   const cacheGone = $derived.by(() => {
     const params = plan.params as { homeId?: string } | undefined;
     const smart = plan.layout as { cache_attachments?: { home_id: string; cache_members: string[] }[]; members?: { records_guid: string }[] } | undefined;
@@ -342,6 +348,23 @@
       </ul>
     {:else}
       <p class="hint">{t("plan-share-access-none")}</p>
+    {/if}
+  {/if}
+  {#if folderShare}
+    <h3>{t("plan-share-access")}</h3>
+    <ul class="allowed">
+      {#each folderShare.users as user (user)}
+        <li><strong>{user}</strong> · {levelName(folderShare.editors?.includes(user) ? "write" : "read")}</li>
+      {/each}
+    </ul>
+    {#if replacement}
+      <p class="note warning"><Icon name="triangle-alert" size={16} /><span>
+        {t("smart-people-files", { count: replacement.files })}<br />
+        {t("smart-people-gains", { names: replacement.gains.join(", ") || t("smart-people-nobody") })}<br />
+        {t("smart-people-loses", { names: replacement.loses.join(", ") || t("smart-people-nobody") })}
+        {#if replacement.deletedAccounts}<br />{t("smart-people-deleted", { count: replacement.deletedAccounts })}{/if}
+      </span></p>
+      <p class="hint">{t("smart-people-closed")}</p>
     {/if}
   {/if}
   {#if typeof plan.recycleDays==="number"}<p>{t("ops-recycle")} · {plan.recycleDays || t("ops-off")}</p>{/if}

@@ -4,9 +4,10 @@ import type { Pool } from "../api/generated/Pool";
 import type { Share } from "../api/generated/Share";
 import type { ShareAccess } from "../api/generated/ShareAccess";
 import type { ShareGroup } from "../api/generated/ShareGroup";
+import type { SmartGrant } from "../api/generated/SmartGrant";
 import type { StorageOverview } from "../api/generated/StorageOverview";
 import { isPoolClosed, isPoolLocked } from "./pools.ts";
-import type { Pool as SmartPool } from "./smart";
+import { folderWritable, type Pool as SmartPool } from "./smart.ts";
 import type { Had } from "../backups/bring";
 
 export const SHARE_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -76,6 +77,42 @@ export function smartShares(pools: Pick<SmartPool, "inventory">[]): SmartShare[]
       ),
     )
     .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** A Smart Pool folder that nobody can open yet. */
+export type FreeFolder = {
+  id: string;
+  name: string;
+  pool: string;
+  poolName: string;
+  canEdit: boolean;
+  grants: SmartGrant[];
+};
+
+export function freeFolders(pools: SmartPool[]): FreeFolder[] {
+  return pools.flatMap((p) =>
+    (p.inventory?.folders ?? [])
+      .filter((f) => !f.retainedUntil && !f.retired && !f.grants?.length && !f.changingAccess && folderWritable(p, "share", f.area))
+      .map((f) => ({ id: f.id, name: f.name, pool: p.pool, poolName: p.inventory?.name ?? "", canEdit: f.canEdit === true, grants: f.grants ?? [] })),
+  );
+}
+
+export function buildFolderShareRequest(draft: ShareDraft, folder: FreeFolder, accounts: Account[], replaceAccess = false) {
+  const people = accounts.filter((a) => ["read", "write"].includes(draft.levels[a.name]));
+  if (!people.length || people.some((a) => !a.sharePassword)) return null;
+  const editors = folder.canEdit ? people.filter((a) => draft.levels[a.name] === "write").map((a) => a.name) : [];
+  return {
+    operation: "smart-folder-share",
+    params: {
+      pool: folder.pool,
+      folder: folder.id,
+      users: people.map((a) => a.name),
+      expectedGrants: folder.grants,
+      previousVersions: draft.previousVersions,
+      ...(editors.length ? { editors } : {}),
+      ...(replaceAccess ? { replaceAccess: true } : {}),
+    },
+  };
 }
 
 export function shareableDataset(name: string): boolean {

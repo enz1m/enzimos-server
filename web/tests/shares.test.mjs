@@ -5,6 +5,7 @@ import {
   draftFromShare,
   unmatchedAccess,
   isShareDirty,
+  buildFolderShareRequest,
   buildShareRequest,
   hasWriter,
   nfsConflict,
@@ -229,6 +230,17 @@ test("shared Smart Pool folders are listed by their network name with their peop
   assert.deepEqual(smartShares([{ inventory: { name: "media", folders } }, {}]), [
     { id: "a", name: "docs-media", folder: "docs", pool: "media", people: [{ user: "anna", level: "write" }, { user: "ben", level: "read" }] },
   ]);
+});
+
+test("a pool folder is shared only with people who have a share password", () => {
+  const folder = { id: "f", name: "docs", pool: "p", poolName: "media", canEdit: true, grants: [] };
+  const draft = { ...draftFromShare(null, ACCOUNTS, "smart:f"), levels: {} };
+  assert.equal(buildFolderShareRequest(draft, folder, ACCOUNTS), null);
+  draft.levels = { ben: "write", elena: "read" };
+  const { params } = buildFolderShareRequest(draft, folder, ACCOUNTS);
+  assert.deepEqual([params.users, params.editors], [["ben", "elena"], ["ben"]]);
+  draft.levels.david = "read";
+  assert.equal(buildFolderShareRequest(draft, folder, ACCOUNTS), null);
 });
 
 test("unlisted access survives unrelated changes until explicitly removed", () => {

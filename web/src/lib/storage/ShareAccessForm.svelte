@@ -5,6 +5,7 @@
   import { t } from "../i18n";
   import { Icon, Segmented, Select, UserAvatar } from "../ui";
   import { describeAccess, grantOptions, groupOptions, levelName, ownOptions } from "./accessText";
+  import MissingSharePassword from "./MissingSharePassword.svelte";
   import { accountAvatarUrl, keptAccess, type ShareDraft } from "./shares";
 
   let {
@@ -14,6 +15,8 @@
     groups,
     saved = false,
     compact = false,
+    smart,
+    onpassword,
   }: {
     draft: ShareDraft;
     share: Share | null;
@@ -21,9 +24,15 @@
     groups: ShareGroup[];
     saved?: boolean;
     compact?: boolean;
+    /** A Smart Pool folder: people with a share password only, no groups and never public. */
+    smart?: { canEdit: boolean };
+    /** Lets a missing share password be set here. */
+    onpassword?: () => void;
   } = $props();
 
-  const readOnly = $derived(share?.readOnly ?? false);
+  const readOnly = $derived(smart ? !smart.canEdit : (share?.readOnly ?? false));
+  const hasGroups = $derived(!smart && groups.length > 0);
+  const nobody = $derived(!!smart && !accounts.some((a) => draft.levels[a.name]));
   const kept = $derived(keptAccess(share).filter(e => draft.levels[e.user]));
   const hasChoices = $derived(
     !share?.guest && (share?.access.some(e => draft.levels[e.user]) || share?.groups.some(g => draft.groupLevels[g.group] !== "none")),
@@ -35,8 +44,8 @@
   }
 </script>
 
-<div class="access" class:compact>
-  <div class="row">
+<div class="access field" class:compact data-need={nobody ? t("share-nobody-chosen") : undefined}>
+  {#if !smart}<div class="row">
     <div class="text">
       <strong>{t("share-type")}</strong>
       <small>{t(`share-${draft.visibility}-hint`)}</small>
@@ -49,9 +58,9 @@
         { value: "public", label: t("share-public"), icon: "globe" },
       ]}
     />
-  </div>
+  </div>{/if}
 
-  {#if draft.visibility === "public"}
+  {#if !smart && draft.visibility === "public"}
     <div class="row">
       <div class="text"><strong>{t("share-public-level")}</strong></div>
       <Segmented label={t("share-public-level")} bind:value={draft.anyone} options={grantOptions(readOnly)} />
@@ -68,7 +77,7 @@
       </p>
     {/if}
   {:else}
-    {#if groups.length}
+    {#if hasGroups}
       <h4>{t("share-groups")}</h4>
       {#each groups as group (group.id)}
         <div class="row">
@@ -89,7 +98,7 @@
       <h4>{t("share-people")}</h4>
     {/if}
     {#each accounts as account (account.name)}
-      {@const options = ownOptions(readOnly, groups.length > 0, draft.levels[account.name])}
+      {@const options = ownOptions(readOnly, hasGroups, draft.levels[account.name])}
       <div class="row">
         <div class="person">
           <UserAvatar name={account.name} src={accountAvatarUrl(account)} size={compact ? 22 : 28} />
@@ -104,8 +113,15 @@
           <Segmented target={account.name} label={t("share-access-for", { user: account.name })} bind:value={draft.levels[account.name]} {options} />
         {/if}
       </div>
+      {#if onpassword && !account.sharePassword && !["", "none"].includes(draft.levels[account.name] ?? "")}
+        <MissingSharePassword name={account.name} needed={!!smart} onchanged={onpassword} />
+      {/if}
     {/each}
-    <p class="note">{groups.length ? `${t("share-own-wins")} ` : ""}{t("share-no-access-note")}</p>
+    {#if smart}
+      {#if groups.length}<p class="note">{t("groups-smart-note")}</p>{/if}
+    {:else}
+      <p class="note">{groups.length ? `${t("share-own-wins")} ` : ""}{t("share-no-access-note")}</p>
+    {/if}
   {/if}
   {#each share?.access ?? [] as entry}
     {#if !accounts.some(a => a.name === entry.user)}

@@ -30,6 +30,7 @@
     form,
     request,
     ondone,
+    onrefused,
     datasetName,
     backgroundOnSteps,
     backgroundNotice,
@@ -55,6 +56,8 @@
     /** Finishes the change when that needs the server; `request` then only says that the form is complete. */
     prepare?: () => Promise<Request>;
     ondone?: (op: Operation) => void;
+    /** The server turned the plan down; the form may offer what helps. */
+    onrefused?: (error: unknown) => void;
     /** How to name a dataset whose pool has only an internal name. */
     datasetName?: (dataset: string) => string;
     backgroundOnSteps?: string[];
@@ -137,6 +140,7 @@
     } catch (e) {
       nothing = e instanceof ApiFailure && e.code === "unchanged" && (!!nothingToChange || e.message === "nothing to change");
       if (!nothing) error = sentence(e);
+      onrefused?.(e);
       stage = { kind: "form" };
     }
   }

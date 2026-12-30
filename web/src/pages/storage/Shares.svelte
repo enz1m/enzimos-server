@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onAssistantChange } from "../../lib/assistant/changes";
   import { onMount, untrack } from "svelte";
-  import { api } from "../../lib/api/client";
+  import { api, ApiFailure } from "../../lib/api/client";
   import type { Account } from "../../lib/api/generated/Account";
   import type { Share } from "../../lib/api/generated/Share";
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
@@ -16,10 +16,12 @@
   import ShareAccessForm from "../../lib/storage/ShareAccessForm.svelte";
   import {
     SHARE_NAME,
+    buildFolderShareRequest,
     buildShareRequest,
     draftFromShare,
     shareableDataset,
     filterShares,
+    freeFolders,
     hasWriter,
     isShareDirty,
     nfsClientsValid,
@@ -33,6 +35,7 @@
     stackedAccessUsers,
     suggested,
     timeMachineLimitValid,
+    type FreeFolder,
     type ShareDraft,
     type ShareFilter,
     type SmartShare,
@@ -82,7 +85,7 @@
   let smart = $state(false);
   let smartLoading = $state(true);
   let folders = $state<SmartShare[]>([]);
-  let smartFolders = $state(false);
+  let free = $state<FreeFolder[]>([]);
   let smartError = $state("");
   let smartRetry: ReturnType<typeof setTimeout> | undefined;
   let gone = false;
@@ -94,7 +97,7 @@
       smart = now.supported;
       pending ||= !!(now.busy || now.activity);
       folders = smartShares(now.pools);
-      smartFolders = now.pools.some((p) => p.inventory?.folders.some((f) => !f.retainedUntil));
+      free = freeFolders(now.pools);
       smartError = (now.busy || now.activity) && !now.pools.length ? t("ui-pools-busy") : "";
     } catch (e) {
       smartError = describe(e);
@@ -114,6 +117,13 @@
 
   const datasets = $derived(storage.pools.flatMap((p) => p.datasets.map((d) => d.name).filter(shareableDataset)));
   const unshared = $derived(datasets.filter((d) => !storage.shares.some((s) => s.source === d)));
+
+  const smartKey = (f: FreeFolder) => `smart:${f.id}`;
+  const shareable = $derived([
+    ...free.map((f) => ({ value: smartKey(f), label: t("share-folder-on", { folder: f.name, pool: f.poolName }) })),
+    ...unshared.map((d) => ({ value: d, label: t("share-folder-on", { folder: d.slice(d.indexOf("/") + 1), pool: d.split("/")[0] }) })),
+  ]);
+  const firstFree = $derived(shareable[0]?.value ?? "");
 
   let query = $state("");
   let filter = $state<ShareFilter>("all");
@@ -231,6 +241,23 @@
   const createClients = $derived(parseNfsClients(createDraft.nfsClients));
   const createClientsOk = $derived(nfsClientsValid(createClients));
 
+  const createFolder = $derived(free.find((f) => smartKey(f) === createDraft.dataset));
+  /** The files of the folder belong to other people; whom that was found for, and whether they may be changed. */
+  let refusedFor = $state("");
+  let changeFiles = $state(false);
+  const createPeople = $derived(JSON.stringify([createDraft.dataset, createDraft.levels]));
+  const createRequest = $derived(
+    createFolder
+      ? buildFolderShareRequest(createDraft, createFolder, accounts, changeFiles && refusedFor === createPeople)
+      : buildShareRequest(createDraft, null, storage.groups),
+  );
+  // A folder that nobody can edit over the network is shared for reading.
+  $effect(() => {
+    if (!createFolder || createFolder.canEdit) return;
+    for (const [name, level] of Object.entries(createDraft.levels)) if (level === "write") createDraft.levels[name] = "read";
+  });
+  const createdName = $derived(createFolder?.name ?? createDraft.name);
+
   let creating = $state(false);
   function openCreate() {
     switchTo(() => {
@@ -239,11 +266,13 @@
     });
   }
   $effect(() => {
-    if (!creating || !permissionsReady) return;
+    if (!creating || !permissionsReady || smartLoading) return;
     creating = false;
     const owner = currentUser || accounts.find((a) => a.role === "admin")?.name;
     sharedBefore = undefined;
-    createDraft = draftFromShare(null, accounts, unshared[0] ?? "", storage.groups, owner);
+    createDraft = draftFromShare(null, accounts, firstFree, storage.groups, owner);
+    refusedFor = "";
+    changeFiles = false;
     createOpen = true;
   });
 
@@ -357,7 +386,7 @@
     {#if !smartError}<div class="empty-card">
       <div class="empty-icon"><Icon name="share-2" size={24} /></div>
       <h2>{t("shares-none")}</h2>
-      <p>{datasets.length ? t("shares-none-hint") : t("shares-none-no-datasets")}</p>
+      <p>{datasets.length || free.length ? t("shares-none-hint") : t("shares-none-no-datasets")}</p>
       <div class="empty-actions">
         <Button variant="primary" size="lg" icon="plus" disabled={!permissionsReady} onclick={openCreate}>
           {t("shares-new")}
@@ -366,11 +395,11 @@
           <Button size="lg" onclick={openPools}>{t("ui-shares-open-pools")}</Button>
         {/if}
       </div>
-      {#if unshared.length > 0}
+      {#if shareable.length > 0}
         <div class="ready-list">
           <span>{t("ui-shares-ready-to-share")}</span>
-          {#each unshared.slice(0, 4) as ds (ds)}
-            <span class="ready-pill"><Icon name="database" size={12} /> {ds}</span>
+          {#each shareable.slice(0, 4) as ds (ds.value)}
+            <span class="ready-pill"><Icon name="folder" size={12} /> {ds.label}</span>
           {/each}
         </div>
       {/if}
@@ -715,28 +744,32 @@
 
 <ChangeDialog
   icon="share-2"
-  facts={unshared.length
+  facts={shareable.length
     ? [
-        { label: t("share-dataset"), value: createDraft.dataset },
-        { label: t("share-type"), value: t(`share-${createDraft.visibility}`) },
+        { label: t("share-dataset"), value: shareable.find((f) => f.value === createDraft.dataset)?.label ?? createDraft.dataset },
+        { label: t("share-type"), value: t(`share-${createFolder ? "restricted" : createDraft.visibility}`) },
       ]
     : []}
   bind:open={createOpen}
   title={t("shares-new")}
   confirm={t("share-save")}
-  done={t("share-saved", { name: createDraft.name })}
-  request={() => buildShareRequest(createDraft, null, storage.groups)}
+  done={t("share-saved", { name: createdName })}
+  request={() => createRequest}
+  onrefused={(e) => {
+    if (e instanceof ApiFailure && e.code === "smart-folder-people") refusedFor = createPeople;
+  }}
   ondone={() => {
-    selectedFolder = null;
-    selectedName = createDraft.name;
+    selectedFolder = createFolder?.id ?? null;
+    if (createFolder) void loadSmart(true);
+    else selectedName = createDraft.name;
     onchanged();
   }}
 >
   {#snippet form()}
-    {#if unshared.length === 0}
+    {#if shareable.length === 0}
       <div class="create-form">
         <p class="muted">
-          {t(smartFolders ? "shares-smart-folders" : datasets.length > 0 ? "shares-all-shared" : "shares-no-folders")}
+          {t(datasets.length > 0 || folders.length > 0 ? "shares-all-shared" : "shares-no-folders")}
         </p>
         {#if openPools}
           <div>
@@ -748,25 +781,34 @@
       </div>
     {:else}
     <div class="create-form">
-      <TextField
-        label={t("share-name")}
-        bind:value={createDraft.name}
-        hint={t("share-name-hint")}
-        error={createDraft.name && !SHARE_NAME.test(createDraft.name) ? t("name-invalid") : undefined}
-      />
       <div class="line">
         <span>{t("share-dataset")}</span>
-        <Select
-          label={t("share-dataset")}
-          bind:value={createDraft.dataset}
-          options={unshared.map((d) => ({ value: d, label: d }))}
-        />
+        <Select label={t("share-dataset")} bind:value={createDraft.dataset} options={shareable} />
       </div>
+      {#if !createFolder}
+        <TextField
+          label={t("share-name")}
+          bind:value={createDraft.name}
+          hint={t("share-name-hint")}
+          error={createDraft.name && !SHARE_NAME.test(createDraft.name) ? t("name-invalid") : undefined}
+        />
+      {/if}
 
       <div class="create-section">
         <span class="legend">{t("share-access")}</span>
         {#if sharedBefore?.folder === createDraft.dataset}<ShareAgain absent={sharedBefore.absent} />{/if}
-        <ShareAccessForm bind:draft={createDraft} share={null} {accounts} groups={storage.groups} compact />
+        <ShareAccessForm
+          bind:draft={createDraft}
+          share={null}
+          {accounts}
+          groups={storage.groups}
+          smart={createFolder ? { canEdit: createFolder.canEdit } : undefined}
+          onpassword={onchanged}
+          compact
+        />
+        {#if createFolder && refusedFor === createPeople}
+          <label><input type="checkbox" bind:checked={changeFiles} /> {t("smart-people-change")}</label>
+        {/if}
       </div>
 
       <div class="create-section">
@@ -775,7 +817,7 @@
           <Switch label={t("share-previous-versions")} bind:checked={createDraft.previousVersions} />
         </div>
       </div>
-      <details>
+      {#if !createFolder}<details>
         <summary>{t("net-advanced")}</summary>
         <div class="create-section">
           <TextField label={t("ops-recycle")} bind:value={createDraft.recycleDays} hint={t("ops-recycle-help")} />
@@ -797,7 +839,7 @@
             </div>
           {/if}
         </div>
-      </details>
+      </details>{/if}
     </div>
     {/if}
   {/snippet}
