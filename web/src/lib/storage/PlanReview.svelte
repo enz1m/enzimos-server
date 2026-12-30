@@ -539,7 +539,7 @@
   .packages { margin: var(--enz-space-3) 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--enz-space-2); max-height: 30vh; overflow: auto; }
   .packages li { display: flex; justify-content: space-between; gap: var(--enz-space-6); }
   .packages .detail { font-size: var(--enz-text-label); color: var(--enz-text-muted); font-variant-numeric: tabular-nums; }
-  dl { margin: 0; display: flex; justify-content: space-between; gap: var(--enz-space-6); }
+  dl { margin: 0; display: grid; grid-template-columns: fit-content(60%) 1fr; gap: var(--enz-space-3) var(--enz-space-6); }
   dt { color: var(--enz-text-muted); }
   dd { margin: 0; text-align: end; overflow-wrap: anywhere; }
   h3 { margin: 0; font-size: var(--enz-text-footnote); font-weight: var(--enz-weight-semibold); color: var(--enz-text-muted); }
