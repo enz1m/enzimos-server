@@ -47,7 +47,7 @@ fn choice(description: &str, choices: &[&str]) -> Value {
 const TOOLS: &[Tool] = &[
     Tool {
         name: "server_status",
-        description: "How the server is doing: load, memory, full pools, busiest apps, current problems.",
+        description: "Server performance: CPU load, RAM, busiest apps and problems. For how full the server is use get_storage with only=pools.",
         looks: true,
         asks: Vec::new,
     },
@@ -65,7 +65,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "get_storage",
-        description: "Shows free space, pools, disks and their health, folders, and shares with who may use them.",
+        description: "How full is the server? Use only=pools and quote usedPercent for each pool. Also lists disks and health, folders, and shares with who may use them.",
         looks: true,
         asks: || {
             vec![(

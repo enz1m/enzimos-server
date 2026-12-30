@@ -235,6 +235,16 @@ pub(super) fn live_folders(inventory: &Value) -> impl Iterator<Item = &Value> {
     folders.filter(|folder| folder["retainedUntil"].is_null())
 }
 
+fn used_percent(used: u64, size: u64) -> Option<f64> {
+    (size != 0).then(|| (used as f64 * 1000.0 / size as f64).round() / 10.0)
+}
+
+#[test]
+fn fullness_preserves_small_percentages_and_unknown_capacity() {
+    assert_eq!(used_percent(2, 1000), Some(0.2));
+    assert_eq!(used_percent(0, 0), None);
+}
+
 pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Value> {
     let (storage, smart) = tokio::join!(
         query::<StorageOverview>(state, "storage", json!({})),
@@ -254,6 +264,7 @@ pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Valu
             "health": plain(&pool.health),
             "sizeBytes": pool.size_bytes,
             "usedBytes": pool.used_bytes,
+            "usedPercent": used_percent(pool.used_bytes, pool.size_bytes),
             "freeBytes": pool.size_bytes.saturating_sub(pool.used_bytes),
             "locked": pool.locked,
             "disksToReplace": pool.replaceable.len(),
@@ -329,6 +340,8 @@ pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Valu
             "state": pool["recordState"],
             "health": inventory["health"],
             // All disks together, before copies and parity take their part.
+            "usedPercent": crate::dashboard::smart_fullness(pool).and_then(|(used, size)| used_percent(used, size)),
+            "fullestProtection": pool["space"]["fullest"]["protection"],
             "rawDiskBytes": pool["space"]["sizeBytes"],
             "usedBytes": pool["space"]["usedBytes"],
             "protections": protections().map(|p| json!({
