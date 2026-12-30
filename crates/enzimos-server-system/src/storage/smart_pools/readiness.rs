@@ -2169,6 +2169,11 @@ fn refresh(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Res
         if Refreshed::current(pool, enabled)? {
             continue;
         }
+        // Whoever lost their access must not keep it until the disks answer.
+        if !shrinks(pool, enabled)? && !answers(pool) {
+            failure = Some(super::parity::slow());
+            continue;
+        }
         let changes = super::journal::changes();
         let mut round = Round::new(std::time::Duration::from_secs(1));
         let (store, refreshed) = loop {
@@ -2236,6 +2241,65 @@ fn refresh(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Res
         }
     }
     failure.map_or(Ok(()), Err)
+}
+
+/// Whether every volume on the pool's disks can be read. Asked without the
+/// lock, because the shares are checked with it and one hanging disk would hold
+/// up the folders of all other pools. A volume that fails still answers.
+fn answers(pool: &str) -> bool {
+    let volumes = format!("ez{pool}d");
+    let all = std::fs::read_dir("/dev/mapper").into_iter().flatten();
+    let all = all.flatten().map(|volume| volume.path()).filter(|volume| {
+        let name = volume.file_name().unwrap_or_default();
+        name.to_string_lossy().starts_with(&volumes)
+    });
+    all_answer(all.collect(), |volume| {
+        let _ = super::checksums::read_block(volume);
+    })
+}
+
+/// Asks all at once, because each disk may need the whole time to start.
+fn all_answer(volumes: Vec<std::path::PathBuf>, ask: fn(&Path)) -> bool {
+    let ask = |volume: std::path::PathBuf| {
+        let key = format!("volume {}", volume.display());
+        super::media::in_time(&key, super::media::AWAKE, move || ask(&volume)).is_some()
+    };
+    std::thread::scope(|s| {
+        let asked: Vec<_> = volumes
+            .into_iter()
+            .map(|v| s.spawn(move || ask(v)))
+            .collect();
+        asked.into_iter().all(|a| a.join().unwrap_or(false))
+    })
+}
+
+#[test]
+fn disks_that_start_slowly_are_asked_together() {
+    let volumes = ["a", "b", "c"].map(|v| Path::new(v).to_owned()).to_vec();
+    let slow = |_: &Path| std::thread::sleep(super::media::AWAKE / 2);
+    assert!(all_answer(volumes.clone(), slow));
+    assert!(!all_answer(volumes, |v| if v == Path::new("b") {
+        std::thread::sleep(super::media::AWAKE * 3)
+    }));
+}
+
+/// Whether someone who has a folder of the pool is no longer enabled, or a
+/// folder shared at the last refresh isn't any more.
+fn shrinks(pool: &str, enabled: &BTreeMap<String, String>) -> Result<bool> {
+    let shares = pool_shares(pool)?;
+    let gone = REFRESHED
+        .lock()
+        .map_err(unavailable)?
+        .get(pool)
+        .is_some_and(|r| !r.shares.is_subset(&shares));
+    let _lock = runtime()?;
+    Ok(gone
+        || tracked()?.iter().filter_map(|id| read(id).ok()).any(|b| {
+            b.pool_id == pool
+                && b.users
+                    .iter()
+                    .any(|(uid, name)| enabled.get(uid) != Some(name))
+        }))
 }
 
 const CLOSE_FIRST: &str = "still shared the way it was";

@@ -169,6 +169,12 @@ fn direct(path: &str, write: bool) -> std::io::Result<File> {
         .open(path)
 }
 
+/// Reads the first block from the disk itself, never from memory.
+pub(super) fn read_block(volume: &Path) -> std::io::Result<()> {
+    let mut block = Block([0; 4096]);
+    direct(&volume.to_string_lossy(), false)?.read_exact_at(&mut block.0, 0)
+}
+
 /// Only an I/O error from the read itself identifies an unreadable header.
 /// An open can fail simply because the volume is in use.
 pub(super) fn header_error(volume: &str, stripe_member: bool) -> Result<bool> {
