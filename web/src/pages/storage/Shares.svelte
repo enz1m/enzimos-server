@@ -195,6 +195,9 @@
   const draftClientsOk = $derived(nfsClientsValid(draftClients));
   const draftTmLimitOk = $derived(timeMachineLimitValid(draft.tmLimit));
   const draftHasWriter = $derived(hasWriter(draft, selected, storage.groups));
+  const draftWriterMissing = $derived(draft.tmOn && !draftHasWriter && draftTmLimitOk
+    ? t(draft.visibility === "public" ? "share-tm-public" : "share-tm-no-writer")
+    : undefined);
   const draftRequest = $derived(selected ? buildShareRequest(draft, selected, storage.groups) : null);
 
   let saveOpen = $state(false);
@@ -671,7 +674,7 @@
           </span>
           <div class="sticky-actions">
             <Button disabled={!dirty} onclick={() => syncDraft(selected)}>{t("ui-shares-reset")}</Button>
-            <Button variant="primary" disabled={!permissionsReady || !dirty} invalid={!draftRequest} onclick={() => (saveOpen = true)}>
+            <Button variant="primary" disabled={!permissionsReady || !dirty} invalid={!draftRequest && (draftWriterMissing ?? true)} onclick={() => (saveOpen = true)}>
               {t("share-save")}
             </Button>
           </div>

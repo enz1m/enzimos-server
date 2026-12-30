@@ -1517,7 +1517,7 @@ pub(crate) fn parse_guest(params: &Value) -> Result<Option<ShareLevel>, Refusal>
 }
 
 /// `timeMachine`: absent or null, or `{maxBytes}` (null for no limit, else at
-/// least 10 GiB).
+/// least 10 GB).
 pub(crate) fn parse_time_machine(
     params: &Value,
 ) -> Result<Option<enzimos_server_protocol::TimeMachine>, Refusal> {
@@ -1527,7 +1527,7 @@ pub(crate) fn parse_time_machine(
     let tm: enzimos_server_protocol::TimeMachine =
         serde_json::from_value(params["timeMachine"].clone())
             .map_err(|_| Refusal("request-invalid", "timeMachine is {maxBytes}".into()))?;
-    if tm.max_bytes.is_some_and(|m| m < 10 << 30) {
+    if tm.max_bytes.is_some_and(|m| m < 10_000_000_000) {
         return Err(Refusal(
             "request-invalid",
             "a Time Machine limit is at least 10 GB".into(),
@@ -1792,6 +1792,9 @@ mod tests {
             .next()
             .unwrap();
         assert!(!media.contains("time machine"));
+        let limit = |bytes: u64| parse_time_machine(&json!({"timeMachine": {"maxBytes": bytes}}));
+        assert!(limit(10_000_000_000).is_ok());
+        assert!(limit(9_999_999_999).is_err());
         let avahi = avahi(&shares, false).unwrap();
         assert!(avahi.contains("<txt-record>dk0=adVN=macs,adVF=0x82</txt-record>"));
         assert!(avahi.contains("<txt-record>sys=waMa=0,adVF=0x100</txt-record>"));
