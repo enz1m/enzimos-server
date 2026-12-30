@@ -22,6 +22,8 @@ Environment=HOME=/run/enzimos-server-setup-screen XDG_CACHE_HOME=/run/enzimos-se
 # Its address and the keyboard.
 EnvironmentFile=/run/enzimos-server-setup/environment
 ExecStart=/usr/lib/enzimos-server-installer/screen
+# cage waits for its program, which gets no signal of its own.
+ExecStop=-/usr/bin/pkill --parent $MAINPID
 TimeoutStopSec=5
 NoNewPrivileges=yes
 ProtectSystem=strict

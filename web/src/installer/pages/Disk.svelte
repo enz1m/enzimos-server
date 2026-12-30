@@ -15,7 +15,7 @@
 
 <Frame title={usable.length ? t("disk-title") : t("disk-none-title")} intro={usable.length ? t("disk-intro") : state.disks.length ? t("disk-none") : t("disk-none-found")} step={2}>
   {#if usable.length}
-    <Choices options={usable} bind:value={draft.disk} label={t("disk-title")}>
+    <Choices options={usable} bind:value={draft.disk} label={t("disk-title")} onchoose={() => installer.go("disk")}>
       {#snippet item({ disk })}<DiskLine {disk} />{/snippet}
     </Choices>
   {/if}

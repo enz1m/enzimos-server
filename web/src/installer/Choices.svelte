@@ -4,14 +4,18 @@
 
   // A list to choose one from: Tab reaches the chosen one, the arrow keys
   // choose. Native lists don't open on the server's own screen.
-  let { options, value = $bindable(), label, tall = false, item }: { options: T[]; value: string; label: string; tall?: boolean; item: Snippet<[T]> } = $props();
+  let { options, value = $bindable(), label, tall = false, onchoose, item }: { options: T[]; value: string; label: string; tall?: boolean; onchoose?: () => void; item: Snippet<[T]> } = $props();
   let list: HTMLElement;
 
+  function choose(option: T) {
+    value = option.value;
+    onchoose?.();
+  }
   function move(event: KeyboardEvent, i: number) {
     const next = nextTabIndex(event.key, i, options.length);
     if (next === null) return;
     event.preventDefault();
-    value = options[next].value;
+    choose(options[next]);
     (list.children[next] as HTMLElement).focus();
   }
   $effect(() => {
@@ -27,7 +31,7 @@
       role="radio"
       aria-checked={chosen}
       tabindex={chosen || (i === 0 && !options.some((o) => o.value === value)) ? 0 : -1}
-      onclick={() => (value = option.value)}
+      onclick={() => choose(option)}
       onkeydown={(event) => move(event, i)}
     >
       <span class="dot"></span>
