@@ -43,8 +43,9 @@
   });
   let appsReset = $state(0);
   // Links between pages; "disks" is the pools page's disks, "backups" opens the unified backups page.
-  // "disk:ID" is that disk.
+  // "disk:ID" is that disk, "pool:NAME" that pool.
   let shownDisk = $state("");
+  let shownPool = $state.raw<{ name: string }>();
   let question = $state<Leaving | null>(null);
   let leave = () => {};
   function asked(then: () => void): boolean {
@@ -55,7 +56,9 @@
   function go(next: string, push = true, sure = false) {
     if (!sure && next !== page && asked(() => go(next, push, true))) return;
     shownDisk = next.startsWith("disk:") ? next.slice(5) : "";
+    shownPool = next.startsWith("pool:") ? { name: next.slice(5) } : undefined;
     if (shownDisk) next = "disks";
+    if (shownPool) next = "pools";
     const nextPoolTab = next === "disks" ? "disks" : "pools";
     const nextPage = next === "disks" ? "pools" : next === "backups" ? "snapshots" : next;
     poolTab = nextPoolTab;
@@ -379,7 +382,7 @@
         <LoadError />
       {/await}
     {:else if admin}
-      <Workspace appsReset={appsReset} browse={(share,snapshot)=>{fileTarget={share,snapshot};go("files")}} {page} account={session.account} {server} {stats} onnavigate={go} onaccount={refreshSession} bind:poolTab diskPreview={shownDisk} />
+      <Workspace appsReset={appsReset} browse={(share,snapshot)=>{fileTarget={share,snapshot};go("files")}} {page} account={session.account} {server} {stats} onnavigate={go} onaccount={refreshSession} bind:poolTab diskPreview={shownDisk} openPool={shownPool} />
     {:else}
       <section class="not-found">
         <h1>{t("not-found-title")}</h1>

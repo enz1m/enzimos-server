@@ -39,7 +39,7 @@ export function driveName(disk: Named, t: Text): string {
 }
 
 /**
- * Tells a drive from others of the same name: its bay, or the end of its serial number.
+ * Tells a drive from others of the same name: its bay, or its whole serial number, as a part of it can't be recognised.
  * Drives that report the same serial number keep their device name.
  */
 export function driveTag(disk: Tagged, all: Tagged[], t: Text): string {
@@ -47,10 +47,7 @@ export function driveTag(disk: Tagged, all: Tagged[], t: Text): string {
   if (!twins.length) return "";
   if (disk.slot != null) return t("disk-bay", { slot: disk.slot });
   const serial = (disk.serial || disk.id).trim();
-  if (disk.name && twins.some((d) => (d.serial || d.id).trim() === serial)) return disk.name;
-  let length = 4;
-  while (length < serial.length && twins.some((d) => (d.serial || d.id).trim().endsWith(serial.slice(-length)))) length += 2;
-  return length + 3 < serial.length ? `…${serial.slice(-length)}` : serial;
+  return disk.name && twins.some((d) => (d.serial || d.id).trim() === serial) ? disk.name : serial;
 }
 
 /** The name of a drive in a sentence. */

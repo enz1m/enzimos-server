@@ -40,7 +40,7 @@
         percent={pool.usedPercent ?? undefined}
         tone={pool.state === "problem" ? "error" : pool.state === "attention" || (pool.usedPercent ?? 0) >= HIGH ? "warning" : "accent"}
         label={describe(pool)}
-        onclick={() => onnavigate("pools")}
+        onclick={() => onnavigate(`pool:${pool.name}`)}
       />
     </span>
   {/each}

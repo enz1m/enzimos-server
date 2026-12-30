@@ -729,7 +729,7 @@
         {:else if disks === null}
           <p class="empty-inline">{t("loading")}</p>
         {:else if diskEntries.length > 0}
-          <DiskSummary disks={diskEntries} onshow={(d) => onnavigate?.(d.standing === "missing" ? "pools" : `disk:${d.key}`)} />
+          <DiskSummary disks={diskEntries} onshow={(d) => onnavigate?.(d.standing === "missing" ? `pool:${d.pool}` : `disk:${d.key}`)} />
         {:else}
           <p class="empty-inline">{t("disks-empty")}</p>
         {/if}
@@ -852,7 +852,7 @@
                         {:else}<Badge tone={poolTone(displayedPoolHealth(pool))}>{t(`health-pool-${displayedPoolHealth(pool)}`)}</Badge>{/if}
                       {:else}
                         <Badge tone="neutral">{t("health-pool-locked")}</Badge>
-                        <Button target={pool.name} onclick={() => onnavigate?.("pools")}>
+                        <Button target={pool.name} onclick={() => onnavigate?.(`pool:${pool.name}`)}>
                           {t("overview-pool-unlock")}
                         </Button>
                       {/if}

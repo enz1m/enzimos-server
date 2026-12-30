@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { eligibleReplacementDisks } from "../src/lib/storage/pools.ts";
+import { driveLabel } from "../src/lib/storage/drives.ts";
 import { disksAway, standingOf } from "../src/lib/storage/standing.ts";
 
 test("eligibleReplacementDisks filters by server-supplied minimum size across array and mixed pools", () => {
@@ -48,4 +49,12 @@ test("only a connected, answering disk with a good reading is fine", () => {
   const member = (id) => ({ records_guid: id, disk: { id, byId: `/dev/${id}`, model: "", serial: id, sizeBytes: 1 } });
   const inventory = { name: "media", members: [member("wwn-1"), member("wwn-3")], retired: [{ ...member("old"), disk: member("wwn-3").disk }], bindings: [{ legs: ["old"] }] };
   assert.deepEqual(disksAway([disk], [], [], [{ pool: "a", inventory }]).map((d) => [d.id, d.pool]), [["wwn-3", "media"]]);
+});
+
+test("disks of one model are told apart by a serial number people can recognise", () => {
+  const disk = (serial, name) => ({ id: `serial-${serial}`, name, model: "QEMU HARDDISK", serial, sizeBytes: 3.2e9 });
+  const label = (d, all) => driveLabel(d, all, (key) => key);
+  const all = [disk("UPLOADDISK", "sda"), disk("S64DNX0R714512", "sdb"), disk("SAME", "sdc"), { ...disk("SAME", "sdd"), id: "other" }];
+  assert.deepEqual(all.map((d) => label(d, all)), ["UPLOADDISK", "S64DNX0R714512", "sdc", "sdd"].map((tag) => `QEMU HARDDISK ${tag}`));
+  assert.equal(label(all[0], [all[0]]), "QEMU HARDDISK");
 });

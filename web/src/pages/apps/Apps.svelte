@@ -298,6 +298,17 @@
     }
   });
 
+  // Only a changed filter picks another app: one that leaves the list by itself, such as after its update, stays open.
+  $effect(() => {
+    installedQuery;
+    installedFilter;
+    untrack(() => {
+      if (!filteredInstalled.length || filteredInstalled.some((a) => a.id === selectedId)) return;
+      selectedId = filteredInstalled[0].id;
+      activeTab = "overview";
+    });
+  });
+
   const selected = $derived(apps.installed.find((a) => a.id === selectedId) ?? null);
   const selectedInstalledId = $derived(selected?.id);
   const customApp = $derived(inventory?.apps.find((a) => a.id === selectedId) ?? null);

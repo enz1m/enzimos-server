@@ -44,6 +44,7 @@
     appsReset = 0,
     poolPreview,
     diskPreview,
+    openPool,
     backupsDemo,
   }: {
     page: string;
@@ -73,6 +74,7 @@
     appsReset?: number;
     poolPreview?: string;
     diskPreview?: string;
+    openPool?: { name: string };
     backupsDemo?: BackupsDemoData;
   } = $props();
   const me = $derived(account.name);
@@ -255,7 +257,7 @@
   {#await pages.pools()}
     <p class="loading" role="status">{t("loading")}</p>
   {:then { default: Pools }}
-    <Pools recipient={account.name} {loadAccounts} openBackups={onnavigate ? () => onnavigate?.("snapshots") : undefined} openShares={onnavigate ? () => onnavigate?.("shares") : undefined} openApps={onnavigate ? () => onnavigate?.("app-store") : undefined} openVms={onnavigate ? () => onnavigate?.("vms") : undefined} {storage} {accounts} {loadStorage} onchanged={refresh} bind:tab={poolTab} preview={poolPreview} openDisk={diskPreview} bind:openFolder />
+    <Pools recipient={account.name} {loadAccounts} openBackups={onnavigate ? () => onnavigate?.("snapshots") : undefined} openShares={onnavigate ? () => onnavigate?.("shares") : undefined} openApps={onnavigate ? () => onnavigate?.("app-store") : undefined} openVms={onnavigate ? () => onnavigate?.("vms") : undefined} {storage} {accounts} {loadStorage} onchanged={refresh} bind:tab={poolTab} preview={poolPreview} openDisk={diskPreview} {openPool} bind:openFolder />
   {:catch}
     <LoadError />
   {/await}

@@ -94,6 +94,7 @@
     tab = $bindable("pools"),
     preview,
     openDisk,
+    openPool,
     openFolder = $bindable(),
   }: {
     storage: StorageOverview;
@@ -109,6 +110,8 @@
     tab?: string;
     preview?: string;
     openDisk?: string;
+    /** The pool to show; a new object shows it again. */
+    openPool?: { name: string };
     openFolder?: { pool: string; folder: string; people?: Had[] };
   } = $props();
 
@@ -516,6 +519,16 @@
   $effect(() => {
     const key = `smart:${openFolder?.pool}`;
     if (openFolder && allPoolKeys.includes(key)) untrack(() => selectPool(key));
+  });
+  let openedPool: typeof openPool;
+  $effect(() => {
+    if (!openPool || openPool === openedPool) return;
+    const { name } = openPool;
+    const smartPool = items.find((p) => nameOf(p) === name || p.pool === name);
+    const key = smartPool ? `smart:${smartPool.pool}` : `classic:${name}`;
+    if (!allPoolKeys.includes(key)) return;
+    openedPool = openPool;
+    untrack(() => selectPool(key));
   });
   function selectPool(key: string) {
     userSelected = true;

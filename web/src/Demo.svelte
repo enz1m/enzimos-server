@@ -195,6 +195,16 @@
   if (diskScreens.includes(initial)) page = "pools";
   let diskPreview = $state(initial === "disk-details" ? "wwn-5QG4ABCD" : initial === "disk-burn-in" ? "wwn-ZGY9T1U2" : initial === "disk-erase" ? "wwn-ZGY9X5Y6" : undefined);
   if (initial.startsWith("files")) page = "files";
+  let openPool = $state.raw<{ name: string }>();
+  function go(next: string) {
+    openPool = next.startsWith("pool:") ? { name: next.slice(5) } : undefined;
+    if (next.startsWith("disk:")) {
+      diskPreview = next.slice(5);
+      next = "disks";
+    }
+    poolTab = next === "disks" ? "disks" : "pools";
+    page = next === "disks" || openPool ? "pools" : next;
+  }
   // "pool-chooser", "pool-cache", "pool-special", "pool-delete", "pools-rebuild-popup": the pools page with that dialog open.
   const poolPreview =
     initial === "pools-rebuild-popup"
@@ -428,7 +438,7 @@
       <Sidebar {preload} groups={navigation(!member)} bind:selected={() => (page.startsWith("sandbox:") ? "developer" : page), (next) => (page = next)} />
     {/snippet}
     {#snippet status()}
-      <StatusIndicators stats={barTrouble ? { ...stats, cpuPercent: 38, memoryAvailableBytes: 2_405_181_685 } : stats} pools={member ? [] : barTrouble ? poolGlances.map((p) => (p.name === "tank" ? { ...p, state: "problem" } : p)) : poolGlances} onnavigate={(next) => { page = next; }} />
+      <StatusIndicators stats={barTrouble ? { ...stats, cpuPercent: 38, memoryAvailableBytes: 2_405_181_685 } : stats} pools={member ? [] : barTrouble ? poolGlances.map((p) => (p.name === "tank" ? { ...p, state: "problem" } : p)) : poolGlances} onnavigate={go} />
     {/snippet}
     {#snippet trailing()}
       {#if !member}<IconButton icon="sparkles" label={t("assistant")} onclick={() => (assistantOpen = !assistantOpen)} />{/if}
@@ -607,7 +617,7 @@
           loadHistory={async (w) => makeDemoHistory(w)}
           appUpdates={demoAppUpdates}
           activityOverride={demoActivity}
-          onnavigate={(next) => { if (next.startsWith("disk:")) { diskPreview = next.slice(5); next = "disks"; } poolTab = next === "disks" ? "disks" : "pools"; page = next === "disks" ? "pools" : next; }}
+          onnavigate={go}
         />
       {:catch}
         <LoadError />
@@ -629,7 +639,7 @@
         <LoadError />
       {/await}
     {:else}
-      <Workspace {page} account={demoAccounts[0]} {poolTab} {poolPreview} {diskPreview} {backupsDemo} server="demo1" loadStorage={async () => demoStorage} loadAccounts={async () => demoAccounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} showApp={initial === "app-details" ? (new URLSearchParams(location.search).get("app") ?? "immich") : undefined} installApp={initial === "app-install" ? (new URLSearchParams(location.search).get("app") ?? "immich") : undefined} manageApp={initial === "app-manage" ? "jellyfin" : undefined} openUser={initial === "user-dialog" ? "ben" : undefined} openShare={initial === "nfs-share" ? "media" : initial === "tm-share" ? "photos" : undefined} loadApps={async () => (initial === "app-review" ? { ...demoApps, installed: [] } : demoApps)} loadAppDetails={async (id) => { const found = demoApps.catalogue.find((a) => a.id === id); return found && id !== "immich" ? { id: found.id, name: found.name, version: found.version, description: found.summary, homepage: `https://${found.id}.org`, permissions: found.permissions, webPort: 8080, gpuAvailable: true, coralAvailable: false, screenshots: 0 } : immichDetails; }} loadAppLogs={async (id) => ({ logs: `[2026-12-20 06:41:02] INFO ${id}: listening on port 8096\n[2026-12-20 06:44:18] INFO ${id}: library scan completed in 1.4s\n[2026-12-20 06:58:10] INFO ${id}: healthcheck ok (200)` })} loadAppHistory={demoAppHistory} showRestoreFailure={initial === "apps-restore-failed" ? "navidrome" : undefined} loadRestore={async () => (initial === "apps-restored" || initial === "apps-restore-failed" ? { phase: "finished", apps: { audiobookshelf: "queued", navidrome: "failed: command-failed: docker compose pull: lookup ghcr.io: no such host", jellyfin: "running" } } : null)} onnavigate={(next) => { page = next; }} />
+      <Workspace {page} account={demoAccounts[0]} {poolTab} {poolPreview} {diskPreview} {openPool} {backupsDemo} server="demo1" loadStorage={async () => demoStorage} loadAccounts={async () => demoAccounts} loadSnapshots={async () => snapshots} loadSettings={async () => ({ timeZone: "Europe/Dublin", timeZones: ["America/New_York", "Europe/Dublin", "UTC"], bootSecurity: initial === "settings-boot-off" ? bootOff : bootOn })} showApp={initial === "app-details" ? (new URLSearchParams(location.search).get("app") ?? "immich") : undefined} installApp={initial === "app-install" ? (new URLSearchParams(location.search).get("app") ?? "immich") : undefined} manageApp={initial === "app-manage" ? "jellyfin" : undefined} openUser={initial === "user-dialog" ? "ben" : undefined} openShare={initial === "nfs-share" ? "media" : initial === "tm-share" ? "photos" : undefined} loadApps={async () => (initial === "app-review" ? { ...demoApps, installed: [] } : demoApps)} loadAppDetails={async (id) => { const found = demoApps.catalogue.find((a) => a.id === id); return found && id !== "immich" ? { id: found.id, name: found.name, version: found.version, description: found.summary, homepage: `https://${found.id}.org`, permissions: found.permissions, webPort: 8080, gpuAvailable: true, coralAvailable: false, screenshots: 0 } : immichDetails; }} loadAppLogs={async (id) => ({ logs: `[2026-12-20 06:41:02] INFO ${id}: listening on port 8096\n[2026-12-20 06:44:18] INFO ${id}: library scan completed in 1.4s\n[2026-12-20 06:58:10] INFO ${id}: healthcheck ok (200)` })} loadAppHistory={demoAppHistory} showRestoreFailure={initial === "apps-restore-failed" ? "navidrome" : undefined} loadRestore={async () => (initial === "apps-restored" || initial === "apps-restore-failed" ? { phase: "finished", apps: { audiobookshelf: "queued", navidrome: "failed: command-failed: docker compose pull: lookup ghcr.io: no such host", jellyfin: "running" } } : null)} onnavigate={(next) => { page = next; }} />
     {/if}
   </AppShell>
   {#if initial === "pairing-code"}
