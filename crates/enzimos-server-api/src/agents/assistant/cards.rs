@@ -30,6 +30,7 @@ const SELDOM: Duration = Duration::from_secs(15);
 
 /// Saves everything off-site. It isn't an operation of the root service.
 pub(super) const OFF_SITE: &str = "backup-off-site";
+pub(super) const MKDIR: &str = "files-mkdir";
 
 /// A change a tool worked out, before the server planned it.
 pub(super) struct Wish {
@@ -375,7 +376,9 @@ pub(super) async fn put_up(
             .collect::<Vec<_>>(),
     });
     let mut operation = None;
-    if wish.operation != OFF_SITE {
+    if wish.operation == MKDIR {
+        data["files"] = json!(true);
+    } else if wish.operation != OFF_SITE {
         let request = OperationRequest {
             operation: wish.operation.into(),
             params: wish.params.clone(),
@@ -512,7 +515,21 @@ pub(super) async fn allow(
                     .await
                     .map(|_| Some(operation.to_owned()))
             }
-            None => off_site(&state, &who).await.map(|()| None),
+            None if data["files"] == true => {
+                let params = &data["params"];
+                let share = params["share"].as_str().ok_or_else(over)?;
+                crate::files::change_in_share(
+                    &state,
+                    &who.signed_in,
+                    share,
+                    "mkdir",
+                    params.clone(),
+                )
+                .await
+                .map(|_| None)
+            }
+            None if data["action"] == OFF_SITE => off_site(&state, &who).await.map(|()| None),
+            None => Err(over()),
         };
         match started {
             Ok(operation) => {
@@ -520,6 +537,7 @@ pub(super) async fn allow(
                 tokio::spawn(async move {
                     let end = match operation {
                         Some(operation) => follow(&state, &operation).await,
+                        None if data["files"] == true => (State::Done, None),
                         None => (State::Started, None),
                     };
                     // Before the end shows, so that a page never sees the chat at rest between.

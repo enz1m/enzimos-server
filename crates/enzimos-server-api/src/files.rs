@@ -67,15 +67,17 @@ async fn files(state: &AppState, account: &str, action: &str, params: Value) -> 
 }
 
 async fn shares(State(state): State<AppState>, me: SignedIn) -> Result<Json<Value>> {
-    Ok(Json(
-        files(
-            &state,
-            &me.account.name,
-            "shares",
-            json!({"uid":me.account.uid128}),
-        )
-        .await?,
-    ))
+    visible_shares(&state, &me).await.map(Json)
+}
+
+pub(crate) async fn visible_shares(state: &AppState, me: &SignedIn) -> Result<Value> {
+    files(
+        state,
+        &me.account.name,
+        "shares",
+        json!({"uid":me.account.uid128}),
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -204,8 +206,20 @@ async fn change(
     State(state): State<AppState>,
     me: SignedIn,
     Path((share, action)): Path<(String, String)>,
-    Json(mut params): Json<Value>,
+    Json(params): Json<Value>,
 ) -> Result<Json<Value>> {
+    change_in_share(&state, &me, &share, &action, params)
+        .await
+        .map(Json)
+}
+
+pub(crate) async fn change_in_share(
+    state: &AppState,
+    me: &SignedIn,
+    share: &str,
+    action: &str,
+    mut params: Value,
+) -> Result<Value> {
     if ![
         "mkdir",
         "start-folder",
@@ -222,7 +236,7 @@ async fn change(
         "restore-status",
         "restore-cancel",
     ]
-    .contains(&action.as_str())
+    .contains(&action)
     {
         return Err(Error::bad_request("request-invalid", "unknown file action"));
     }
@@ -231,9 +245,7 @@ async fn change(
     }
     params["share"] = json!(share);
     params["uid"] = json!(me.account.uid128);
-    Ok(Json(
-        files(&state, &me.account.name, &action, params).await?,
-    ))
+    files(state, &me.account.name, action, params).await
 }
 
 fn preview_type(name: &str) -> Option<&'static str> {

@@ -762,7 +762,7 @@ fn messages(items: &[Item], last: bool) -> Vec<Value> {
         say(
             &mut messages,
             &format!(
-                "Original request: {request}. Current results: {}. Only done means completed. Do not retry declined, failed or pending cards. Continue with the next requested change now. folder-make creates a private folder and grants nobody access. If the person asked for a shared folder or access for someone and only folder-make succeeded, call share_folder now with its full path and the requested people. Use write for saving files. If no access was requested, do not share.",
+                "Original request: {request}. Current results: {}. Only done means completed. Do not retry declined, failed or pending cards. Continue with the next requested change now. A folder made inside a share inherits access. Only a new pool folder is private. If the person asked for a shared folder or access for someone and only a private pool folder was made, call share_folder now with its full path and the requested people. Use write for saving files. If no access was requested, do not share.",
                 json!(facts)
             ),
         );

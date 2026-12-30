@@ -932,3 +932,64 @@ async fn a_local_models_limits_are_kept_and_explained() {
     let refused = api(&state, &anna, "POST", "/assistant/messages", ask).await;
     assert_eq!(refused.body["code"], "ai-memory-cap");
 }
+
+#[tokio::test]
+async fn a_subfolder_uses_files_only_after_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("inference.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let script = Script::default();
+    let service = model(script.clone());
+    tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+    let (state, _, owner) = server().await;
+    let system = Arc::new(FixedSystem::default());
+    system.set(
+        "files-shares",
+        json!([{"name":"inbox","pool":"home","level":"write","readOnly":false}]),
+    );
+    system.set("files-mkdir", json!({}));
+    let state = state.with_system(system.clone()).with_ai(socket);
+    script.lock().unwrap().0.extend([
+        calls_tool(
+            "make_folder",
+            json!({"inside":"home/inbox/photos","name":"prints"}),
+        ),
+        json!({"content":"Done."}),
+    ]);
+    let body = json!({"text":"make prints inside home/inbox/photos","lookOnly":false});
+    let reply = api(&state, &owner, "POST", "/assistant/messages", body).await;
+    let chat = reply.body["chat"].as_str().unwrap();
+    let items = settled(&state, &owner, chat, 1).await;
+    let card = items.last().unwrap();
+    assert_eq!(card["entry"]["card"]["name"], "home/inbox/photos/prints");
+    let changes = || {
+        system
+            .calls()
+            .into_iter()
+            .filter(|c| {
+                matches!(c,Call::Files{action,..} if action=="mkdir")
+                    || matches!(c, Call::Submit { .. })
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(changes().is_empty());
+    let path = format!("/assistant/cards/{}/allow", card["id"]);
+    let reply = api(&state, &owner, "POST", &path, json!({})).await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+    let done = settled(&state, &owner, chat, items.len()).await;
+    assert!(done.iter().any(|i| i["entry"]["card"]["state"] == "done"));
+    let calls = changes();
+    let [
+        Call::Files {
+            params, account, ..
+        },
+    ] = calls.as_slice()
+    else {
+        panic!()
+    };
+    assert!(!account.is_empty());
+    assert!(params["uid"].is_string());
+    assert_eq!(params["share"], "inbox");
+    assert_eq!(params["path"], "photos");
+    assert_eq!(params["name"], "prints");
+}

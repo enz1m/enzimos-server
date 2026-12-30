@@ -9,7 +9,7 @@ use enzimos_server_protocol::{
 };
 use serde_json::{Map, Value, json};
 
-use super::cards::{OFF_SITE, Wish};
+use super::cards::{MKDIR, OFF_SITE, Wish};
 use crate::error::{Error, Result};
 use crate::operations::Caller;
 use crate::system::Call;
@@ -188,11 +188,16 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "make_folder",
-        description: "Creates a new private folder in a pool. For a new shared folder, call this first, then share_folder after creation.",
+        description: "Create a folder. For a subfolder set inside to the existing shared folder, e.g. inbox. Without inside this creates a private folder at the pool root.",
         looks: false,
         asks: || {
             vec![
-                ("name", true, text("Name of the new folder")),
+                ("name", true, text("New folder name only")),
+                (
+                    "inside",
+                    false,
+                    text("Parent in Files, e.g. inbox or inbox/photos. Required for a subfolder."),
+                ),
                 ("pool", false, text("Only if the person named one")),
                 (
                     "protection",
@@ -207,7 +212,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "share_folder",
-        description: "Shares a folder that exists with people, or gives more people access to it.",
+        description: "Change permissions only when explicitly asked to grant access. To create a subfolder use make_folder with inside.",
         looks: false,
         asks: || {
             vec![
@@ -312,6 +317,11 @@ impl Said {
                     text.is_empty() || ["null", "none"].contains(&text.to_lowercase().as_str())
                 })
                 || value.as_array().is_some_and(Vec::is_empty);
+            if empty && tool.name == "make_folder" && name == "inside" {
+                return Err(wrong(
+                    "Specify the parent in Files. Omit inside only for a new pool folder.",
+                ));
+            }
             if empty {
                 continue;
             }
@@ -652,7 +662,7 @@ pub(super) async fn run(
         "control_vm" => return control_vm(state, &said).await,
         "install_app" => return install_app(state, &said).await,
         "limit_app" => return limit_app(state, &said).await,
-        "make_folder" => return make_folder(state, &said).await,
+        "make_folder" => return make_folder(state, who, &said).await,
         "share_folder" => return share_folder(state, who, &said).await,
         "stop_sharing" => return stop_sharing(state, said.given("folder")).await,
         "take_snapshot" => return take_snapshot(state, said.given("name")).await,
@@ -1249,7 +1259,69 @@ fn find_folder(folders: &[Folder], asked: &str) -> Result<Folder> {
     })
 }
 
-async fn make_folder(state: &AppState, said: &Said) -> Result<Did> {
+fn subfolder(shares: &Value, inside: &str, name: &str, pool: Option<&str>) -> Result<Did> {
+    let unavailable = || {
+        wrong(
+            "Use Files to choose one writable shared folder. Do not change sharing or create a pool folder.",
+        )
+    };
+    let mut matching = shares
+        .as_array()
+        .ok_or_else(unavailable)?
+        .iter()
+        .filter_map(|share| {
+            let home = share["pool"].as_str();
+            if pool.is_some() && pool != home {
+                return None;
+            }
+            let label = share["displayName"]
+                .as_str()
+                .or_else(|| share["name"].as_str())?;
+            let relative = home
+                .and_then(|p| inside.strip_prefix(p)?.strip_prefix('/'))
+                .unwrap_or(inside);
+            let (parent, path) = relative.split_once('/').unwrap_or((relative, ""));
+            (label == parent).then_some((share, relative, path))
+        });
+    let (share, relative, path) = matching.next().ok_or_else(unavailable)?;
+    let name = name
+        .strip_prefix(inside)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(name);
+    if matching.next().is_some()
+        || share["level"] != "write"
+        || share["readOnly"] != false
+        || share["unavailable"] == true
+        || name.is_empty()
+        || name.contains('/')
+    {
+        return Err(unavailable());
+    }
+    let target = match share["pool"].as_str() {
+        Some(pool) => format!("{pool}/{relative}/{name}"),
+        None => format!("{inside}/{name}"),
+    };
+    if plain(&target) != target {
+        return Err(unavailable());
+    }
+    let params = json!({"share":share["name"],"path":path,"name":name});
+    Ok(wish("folder-make", target, MKDIR, params, Vec::new()))
+}
+
+async fn make_folder(state: &AppState, who: &Caller, said: &Said) -> Result<Did> {
+    if let Some(inside) = said.0.get("inside") {
+        let inside = inside
+            .as_str()
+            .ok_or_else(|| wrong("Give the parent folder in Files."))?
+            .trim();
+        if said.text("protection").is_some() {
+            return Err(wrong(
+                "Subfolders inherit protection. Use Files to create one.",
+            ));
+        }
+        let shares = crate::files::visible_shares(state, &who.signed_in).await?;
+        return subfolder(&shares, inside, said.given("name"), said.text("pool"));
+    }
     let (storage, smart) = tokio::join!(storage(state), smart_pools(state));
     let storage = storage?;
     let classic = storage
@@ -1266,6 +1338,11 @@ async fn make_folder(state: &AppState, said: &Said) -> Result<Did> {
         }
         _ => (None, asked),
     };
+    if name.contains('/') {
+        return Err(wrong(
+            "For a subfolder give inside as the parent in Files and name as the new folder name only.",
+        ));
+    }
     let pool = match (written.or(said.text("pool")), pools.as_slice()) {
         (Some(asked), _) => pick("pool", asked, &pools, |name| vec![name.clone()])?,
         (None, [only]) => only,
@@ -1285,6 +1362,10 @@ async fn make_folder(state: &AppState, said: &Said) -> Result<Did> {
             )));
         }
     };
+    let shown = format!("{pool}/{name}");
+    if plain(&shown) != shown {
+        return Err(wrong("Use a shorter folder name or create it in Pools."));
+    }
     let taken = folders(&storage, &smart);
     if taken
         .iter()
@@ -1292,7 +1373,6 @@ async fn make_folder(state: &AppState, said: &Said) -> Result<Did> {
     {
         return Err(wrong(format!("{} exists in {pool} already.", plain(name))));
     }
-    let shown = format!("{pool}/{name}");
     let Some(found) = smart.iter().find(|one| smart_name(one) == *pool) else {
         let name = name.replace(' ', "-");
         let params = json!({"pool": pool, "name": name});
