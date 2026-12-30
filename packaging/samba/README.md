@@ -30,13 +30,18 @@ Samba takes for equal have the same hash.
 
 For a copy to a new file, the module passes COPYCHUNK requests of up to
 1 MiB to Samba under the destination's normal write permit. Only the most
-recent resume key issued on this share qualifies, so the permit covers
-the source too. Samba still checks the key, handles and byte locks. A
-different key, a destination already flushed or a write that must go
-alone leaves the copy to the client.
+recent resume key issued on the source tree qualifies. Across shares,
+both open files must belong to the same user and session on live mounts
+in one storage area. The service supplies the mount IDs and the pool and
+area identifiers with each permit. Both permits cover the direct copy.
+The destination must be newly created and have room for the source size.
+Samba still checks the key, handles and byte locks. If a check fails or
+the write must go alone, the client can copy with reads and writes.
 
-When updating Samba, check that the default module still makes the direct
-copy inside offload_write_send. The permit accounts for the entire chunk
+When updating Samba, check the two open IDs in the resume key and that the default module still makes the direct
+copy and starts its first buffered read inside offload_write_send. Across
+shares the module refuses that read so no source I/O outlives its permit.
+The permit accounts for the entire chunk
 even on a partial failure. Any later asynchronous writes must go through
 the ordinary VFS write hooks and obtain their own admission.
 

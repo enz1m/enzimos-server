@@ -21,5 +21,10 @@ int main(void)
     int fd = open(folder, O_RDONLY | O_DIRECTORY);
     if (mkdirat(fd, "inside", 0700) || age_of(AT_FDCWD, folder) != OLDER) return 5;
     if (unlinkat(fd, "inside", AT_REMOVEDIR) || rmdir(folder)) return 6;
+    struct control a = { .mount = 1, .home = {1} };
+    struct control b = { .mount = 2, .home = {1}, .edit = 1 };
+    if (!same_area(&a, &b) || same_area(&b, &a)) return 7;
+    b.home[8] = 2;
+    if (same_area(&a, &b)) return 8;
     return 0;
 }

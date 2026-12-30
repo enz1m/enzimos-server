@@ -164,6 +164,8 @@ struct control {
     _Atomic uint64_t state, expiry, allowance;
     /* Not 0 if a file may go to the disks alone. Then the service answers K. */
     _Atomic uint64_t lone;
+    /* Live export mount, edit grant and the pool and area IDs. */
+    _Atomic uint64_t mount, edit, home[9];
 };
 enum { OPEN, PAUSED, WITHDRAWN, CHECKING };
 /* Read by the service to find a quiet moment. */
@@ -186,7 +188,7 @@ struct changes {
     uint64_t born;
     /* The age of the file when it was first written through this handle. */
     enum age age;
-    bool flushed;
+    bool flushed, created;
 };
 
 struct waiter {
@@ -229,7 +231,7 @@ struct permit {
     vfs_handle_struct *handle;
     struct permit *other;
     uint8_t copy_key[24];
-    bool have_copy_key;
+    bool have_copy_key, direct_only;
     int fd;
     /* The request for a permit that has no answer yet, or -1. It keeps its
      * place in the line, however often somebody looks for the answer. */
@@ -457,6 +459,8 @@ static void drop(struct permit *p, bool safe)
     p->fd = -1;
     munmap(discard_const(p->control), sizeof(*p->control));
     munmap(p->usage, sizeof(*p->usage));
+    p->usage = NULL;
+    p->control = NULL;
     p->answer = 0;
     p->asking = p->ending = false;
     if (safe) p->loose = 0;
@@ -1292,6 +1296,10 @@ static NTSTATUS smart_create(vfs_handle_struct *h, struct smb_request *req, file
     NTSTATUS status = SMB_VFS_NEXT_CREATE_FILE(h, req, dir, name, access, share, disposition,
                                                options, attributes, oplock, lease, size, flags,
                                                sd, eas, result, info, in, out);
+    if (NT_STATUS_IS_OK(status) && info && *info == FILE_WAS_CREATED && result && *result) {
+        struct changes *c = changes(h, *result);
+        if (c) c->created = true;
+    }
     if (no_folder && req && req->smb2req && NT_STATUS_EQUAL(status, NT_STATUS_NETWORK_BUSY) &&
         defer(req)) return NT_STATUS_SHARING_VIOLATION;
     return status;
@@ -1699,13 +1707,116 @@ static ssize_t no_recvfile(vfs_handle_struct *h, int from, files_struct *f, off_
     errno = EOPNOTSUPP;
     return -1;
 }
-/* Only this tree shares the destination's permit. Interleaved copies can
- * fall back to ordinary reads and writes when a newer key replaces theirs. */
+/* A resume key must have been issued by this tree. Resolve it only among
+ * its live opens, using Samba 4.25.4's two open IDs. Samba checks it again
+ * against its own token table and checks the byte locks before copying. */
+static files_struct *issued(files_struct *f, void *data)
+{
+    struct permit *p = data;
+    if (f->conn != p->handle->conn || !f->op || !f->op->global) return NULL;
+    return f->op->global->open_persistent_id == BVAL(p->copy_key, 0) &&
+           f->op->global->open_volatile_id == BVAL(p->copy_key, 8) ? f : NULL;
+}
+
+static bool ordinary_name(const char *name)
+{
+    while (name && *name) {
+        size_t n = strcspn(name, "/");
+        if (!n || name[0] == '.' || !strncasecmp_m(name, "@GMT-", 5) ||
+            (n == 12 && !strncasecmp_m(name, "$RECYCLE.BIN", n))) return false;
+        if (!name[n]) return true;
+        name += n + 1;
+    }
+    return false;
+}
+
+static bool live_file(files_struct *f, struct permit *p, uint32_t access, const char **folder)
+{
+    connection_struct *conn = f->conn;
+    struct statx st;
+    const struct auth_session_info *user = who(p->handle, folder);
+    if (!user || p->fd < 0 || !valid(p) || state(p) != OPEN ||
+        p->uid != user->unix_token->uid || !dom_sid_equal(&p->sid, &user->security_token->sids[0]) ||
+        !conn->tcon || !conn->tcon_done || !NT_STATUS_IS_OK(conn->tcon->status) ||
+        !f->op || f->op->tcon != conn->tcon || !NT_STATUS_IS_OK(f->op->status) ||
+        f->vuid != conn->vuid || f->fsp_flags.closing || !(f->access_mask & access) ||
+        !(conn->share_access & access) || !f->fsp_name || f->fsp_name->twrp ||
+        f->fsp_name->stream_name || !ordinary_name(f->fsp_name->base_name) ||
+        conn->hide_list || !conn->veto_list || !conn->veto_list[0].name ||
+        strcmp(conn->veto_list[0].name, ".enzimos-restore-*") || conn->veto_list[1].name ||
+        lp_hide_unreadable(SNUM(conn)) || lp_hide_unwriteable_files(SNUM(conn)) ||
+        lp_hide_special_files(SNUM(conn)) || lp_hide_new_files_timeout(SNUM(conn))) return false;
+    if (statx(fsp_get_io_fd(f), "", AT_EMPTY_PATH, STATX_TYPE | STATX_MNT_ID, &st) ||
+        !(st.stx_mask & STATX_MNT_ID) || !S_ISREG(st.stx_mode) ||
+        !st.stx_mnt_id || st.stx_mnt_id != p->control->mount) return false;
+    return true;
+}
+
+/* The service records app use before attaching the mount. A stale record
+ * can only leave the copy to the client. Never open a client file here. */
+static bool ordinary_shares(const char *a, const char *b)
+{
+    char path[128];
+    const char *ids[] = { a, b };
+    for (unsigned i = 0; i < 2; i++) {
+        snprintf(path, sizeof(path), "/run/enzimos-server-system/smart/%s.ready", ids[i]);
+        if (access(path, F_OK)) return false;
+        snprintf(path, sizeof(path), "/run/enzimos-server-system/smart/%s.people", ids[i]);
+        if (!access(path, F_OK) || errno != ENOENT) return false;
+    }
+    DIR *d = opendir("/var/lib/enzimos-server-system/app-folders");
+    if (!d) return errno == ENOENT;
+    struct dirent *entry;
+    errno = 0;
+    while ((entry = readdir(d)))
+        if (strstr(entry->d_name, a) || strstr(entry->d_name, b)) break;
+    bool ok = !entry && !errno;
+    closedir(d);
+    return ok;
+}
+
+static bool headroom(const uint8_t *id, uint64_t *left);
+
+static bool room_for_copy(files_struct *src)
+{
+    struct btrfs_ioctl_fs_info_args info = {0};
+    struct stat st;
+    uint64_t left;
+    int fd = fsp_get_io_fd(src);
+    return !fstat(fd, &st) && !ioctl(fd, BTRFS_IOC_FS_INFO, &info) &&
+           headroom(info.fsid, &left) && (uint64_t)st.st_size <= left;
+}
+
+static bool same_area(const struct control *a, const struct control *b)
+{
+    if (!a->mount || !b->mount || !b->edit || !a->home[0]) return false;
+    for (unsigned i = 0; i < ARRAY_SIZE(a->home); i++)
+        if (a->home[i] != b->home[i]) return false;
+    return true;
+}
+
+static bool across(struct permit *from, struct permit *to, files_struct *dst)
+{
+    const char *a, *b;
+    files_struct *src = files_forall(dst->conn->sconn, issued, from);
+    if (!src || !src->op->session || !dst->op || src->op->session != dst->op->session ||
+        src->vuid != dst->vuid || dst->conn->read_only ||
+        !same_area(from->control, to->control) ||
+        !live_file(src, from, SEC_FILE_READ_DATA, &a) ||
+        !live_file(dst, to, SEC_FILE_WRITE_DATA, &b) || !strcmp(a, b) ||
+        !dom_sid_equal(&from->sid, &to->sid)) return false;
+    become_root();
+    bool ok = ordinary_shares(a, b);
+    unbecome_root();
+    return ok && room_for_copy(src);
+}
+
+/* Remember only the most recent key on each live tree. */
 static NTSTATUS copy_key_recv(struct tevent_req *req, vfs_handle_struct *h,
         TALLOC_CTX *mem, uint32_t *flags, uint64_t *length, DATA_BLOB *key)
 {
     NTSTATUS status = SMB_VFS_NEXT_OFFLOAD_READ_RECV(req, h, mem, flags, length, key);
-    struct permit *p = h->data;
+    struct permit *p = own(h);
     if (p && NT_STATUS_IS_OK(status) && key->length == sizeof(p->copy_key)) {
         memcpy(p->copy_key, key->data, sizeof(p->copy_key));
         p->have_copy_key = true;
@@ -1743,9 +1854,15 @@ static struct tevent_req *copy_send(vfs_handle_struct *h, TALLOC_CTX *mem,
     if (!req) return NULL;
     *copy = (struct copying){ .handle = h, .status = NT_STATUS_NOT_SUPPORTED, .requested = n };
     if ((code != FSCTL_SRV_COPYCHUNK && code != FSCTL_SRV_COPYCHUNK_WRITE) ||
-        n <= 0 || n > (1 << 20) || !p || !p->have_copy_key ||
-        token->length != sizeof(p->copy_key) ||
-        memcmp(token->data, p->copy_key, sizeof(p->copy_key))) goto done;
+        n <= 0 || n > (1 << 20) || !p || token->length != sizeof(p->copy_key)) goto done;
+    struct permit *from = p;
+    if (!p->have_copy_key || memcmp(token->data, p->copy_key, sizeof(p->copy_key))) {
+        for (from = permits; from; from = from->other)
+            if (from->handle->conn->sconn == h->conn->sconn &&
+                from->handle->conn->vuid == h->conn->vuid && from->have_copy_key &&
+                !memcmp(token->data, from->copy_key, sizeof(from->copy_key))) break;
+        if (!from || !current_soon(from->handle)) goto done;
+    }
     c = changes(h, dst);
     if (!c || lost(h->data, c) || may_write(dst, c, monotonic()) != NOW ||
         c->age != BRAND_NEW || c->flushed) goto done;
@@ -1756,9 +1873,27 @@ static struct tevent_req *copy_send(vfs_handle_struct *h, TALLOC_CTX *mem,
         goto done;
     }
 
-    /* Samba 4.25.4 runs copy_file_range inside send. Its asynchronous
-     * fallback uses the guarded pwrite hooks for each later write. */
+    if (from != p) {
+        /* Hold both mounts through Samba's direct copy, as in begin_as. */
+        if (from->fd < 0 || !from->usage || !from->control) {
+            postpone(&e, false, false);
+            goto done;
+        }
+        atomic_fetch_add(&from->usage->running, 1);
+        if (!c->created || !across(from, p, dst)) {
+            atomic_fetch_sub(&from->usage->running, 1);
+            postpone(&e, false, false);
+            goto done;
+        }
+        /* Samba 4.25.4 issues its first buffered read inside send too.
+         * Refuse it before any work can outlive the source permit. */
+        from->direct_only = true;
+    }
     subreq = SMB_VFS_NEXT_OFFLOAD_WRITE_SEND(h, req, ev, code, token, src, dst, off, n);
+    if (from != p) {
+        from->direct_only = false;
+        atomic_fetch_sub(&from->usage->running, 1);
+    }
     changed(e.permit, c);
     postpone(&e, true, true);
     if (subreq) {
@@ -2023,6 +2158,11 @@ static struct tevent_req *read_send(vfs_handle_struct *h, TALLOC_CTX *mem,
     struct reading *r;
     struct tevent_req *req = tevent_req_create(mem, &r, struct reading);
     if (!req) return NULL;
+    struct permit *p = h->data;
+    if (p && p->direct_only) {
+        tevent_req_error(req, EOPNOTSUPP);
+        return tevent_req_post(req, ev);
+    }
     *r = (struct reading){ .handle = h, .file = f, .buf = buf, .bytes = n,
                            .offset = off, .until = monotonic() + 48000000000U };
     start_read(ev, NULL, (struct timeval){0}, req);
@@ -2073,21 +2213,25 @@ static const uint8_t *filesystem(vfs_handle_struct *h, files_struct *f)
     p->dev = st.st_dev;
     return p->fsid;
 }
-static uint64_t smart_disk_free(vfs_handle_struct *h, files_struct *f, uint64_t *bsize,
-                                uint64_t *dfree, uint64_t *dsize)
+static bool headroom(const uint8_t *id, uint64_t *left)
 {
-    uint64_t result = SMB_VFS_NEXT_DISK_FREE(h, f, bsize, dfree, dsize);
-    uint64_t limit, used, reserved, left, flags;
-    const uint8_t *id;
-    if (result == (uint64_t)-1 || *bsize == 0) return result;
-    id = filesystem(h, f);
+    uint64_t limit, used, reserved, flags;
     if (!id || !quota_value(id, "limit_flags", &flags) ||
         !(flags & BTRFS_QGROUP_LIMIT_MAX_RFER) ||
         !quota_value(id, "max_referenced", &limit) ||
         !quota_value(id, "referenced", &used) ||
-        !quota_value(id, "rsv_data", &reserved)) return result;
-    used += reserved;
-    left = limit > used ? limit - used : 0;
+        !quota_value(id, "rsv_data", &reserved)) return false;
+    *left = used < limit && reserved < limit - used ? limit - used - reserved : 0;
+    return true;
+}
+
+static uint64_t smart_disk_free(vfs_handle_struct *h, files_struct *f, uint64_t *bsize,
+                                uint64_t *dfree, uint64_t *dsize)
+{
+    uint64_t result = SMB_VFS_NEXT_DISK_FREE(h, f, bsize, dfree, dsize);
+    uint64_t left;
+    if (result == (uint64_t)-1 || *bsize == 0 || !headroom(filesystem(h, f), &left))
+        return result;
     *dfree = MIN(*dfree, left / *bsize);
     return MIN(result, left / 1024);
 }

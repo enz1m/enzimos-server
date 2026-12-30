@@ -1361,6 +1361,21 @@ impl Cohort {
                 }),
                 share: Mutex::default(),
             };
+            // Bind an offloaded copy to the two authorized mounts and one
+            // writer home. Both identifiers have fixed lengths on disk.
+            if self.revision.pool.len() == 32 && self.area.len() == 36 {
+                let home = format!("{}{}", self.revision.pool, self.area);
+                permit.control.word(4).store(permit.binding.1, SeqCst);
+                permit.control.word(5).store(u64::from(edit), SeqCst);
+                for (i, chunk) in home.as_bytes().chunks(8).enumerate() {
+                    let mut word = [0; 8];
+                    word[..chunk.len()].copy_from_slice(chunk);
+                    permit
+                        .control
+                        .word(6 + i)
+                        .store(u64::from_ne_bytes(word), SeqCst);
+                }
+            }
             permit.renew();
             permit.state().store(inner.edit_state(), SeqCst);
             client.hand_over(&[a.as_fd(), b.as_fd()])?;
