@@ -856,6 +856,12 @@ impl Home {
         }
     }
 }
+pub(crate) fn app_pool_label(name: &str) -> Option<String> {
+    let homes = HOMES.lock().ok()?;
+    let home = homes.get(name)?;
+    (home.active && home.available).then(|| home.pool_name.clone())
+}
+
 fn active() -> Vec<Home> {
     HOMES
         .lock()

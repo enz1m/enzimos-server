@@ -762,6 +762,11 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
     let req: Request = serde_json::from_str(raw)?;
     let now = crate::vms::now();
     match req.action.as_str() {
+        "set-app-pool" if req.confirm => {
+            let _guard = CHANGE.blocking_lock();
+            apps.set_app_pool(&req.pool).map_err(reason)?;
+            Ok(json!({}))
+        }
         "smart-homes" => Ok(storage::smart_pools::workloads::request(None).map_err(reason)?),
         "smart-pause" if req.confirm => {
             storage::smart_pools::workloads::pause(&req.pool).map_err(reason)?;

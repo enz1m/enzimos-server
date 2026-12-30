@@ -1,3 +1,4 @@
+import type { StorageOverview } from "../api/generated/StorageOverview";
 import { readable } from "svelte/store";
 import { api } from "../api/client";
 import { t } from "../i18n";
@@ -38,6 +39,17 @@ export function equivalent(homes: Home[], value: string, other: string) {
   const a = homes.find(h => h.name === value.split("/")[0]);
   const b = homes.find(h => h.name === other.split("/")[0]);
   return !!a && !!b && a.pool === b.pool && level(a) === level(b) && value.slice(a.name.length) === other.slice(b.name.length);
+}
+
+export function appPoolOrder(homes: Home[], storage: StorageOverview | null, preferred?: string) {
+  function rank(name: string) {
+    if (name === preferred) return 2;
+    const home = homes.find(h => h.name === name);
+    if (home) return Number(level(home).startsWith("fast") || home.label.includes(" · SSD cache · "));
+    const members = storage?.disks.filter(d => d.role.kind === "pool" && d.role.pool === name);
+    return Number(!!members?.length && members.every(d => !d.disk.rotational));
+  }
+  return (a: string, b: string) => rank(b) - rank(a);
 }
 
 export function homeOptions(homes: Home[], values: string[], keep: string[] = []) {

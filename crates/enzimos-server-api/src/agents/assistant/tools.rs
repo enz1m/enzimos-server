@@ -978,6 +978,7 @@ struct Place {
     name: String,
     protection: Option<String>,
     preferred: bool,
+    cached: bool,
 }
 
 impl Place {
@@ -1013,6 +1014,7 @@ async fn homes(state: &AppState, storage: &StorageOverview) -> Vec<Place> {
                 name: home["poolName"].as_str().unwrap_or(first).to_owned(),
                 protection: home["protection"].as_str().map(str::to_owned),
                 preferred: home["preferred"] == true,
+                cached: label.contains(" · SSD cache · "),
             })
         })
         .collect();
@@ -1025,6 +1027,7 @@ async fn homes(state: &AppState, storage: &StorageOverview) -> Vec<Place> {
         name: pool.name.clone(),
         protection: None,
         preferred: false,
+        cached: false,
     }));
     places.sort_by_key(|place| !place.preferred);
     places
@@ -1052,7 +1055,22 @@ async fn install_app(state: &AppState, said: &Said) -> Result<Did> {
     let storage = storage(state).await?;
     let mut places = homes(state, &storage).await;
     let kept = details.existing_data_pools.clone().unwrap_or_default();
-    places.sort_by_key(|place| !kept.contains(&place.id));
+    places.sort_by_key(|place| {
+        let mut members = storage.disks.iter().filter(|d| {
+            matches!(&d.role, enzimos_server_protocol::DiskRole::Pool {pool} if pool == &place.id)
+        }).peekable();
+        let fast = place.cached
+            || place
+                .protection
+                .as_deref()
+                .is_some_and(|p| p.starts_with("fast"))
+            || (members.peek().is_some() && members.all(|d| !d.disk.rotational));
+        (
+            !kept.contains(&place.id),
+            apps.default_pool.as_ref() != Some(&place.id),
+            !fast,
+        )
+    });
     let place = match said.text("pool") {
         Some(asked) => {
             let names: Vec<_> = places.iter().map(|place| place.name.clone()).collect();

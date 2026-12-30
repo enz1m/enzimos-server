@@ -273,6 +273,12 @@ pub struct AppsOverview {
     pub plain_web_ports: bool,
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_pool: Option<String>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_pool_away: Option<String>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable_pool: Option<String>,
 }
 

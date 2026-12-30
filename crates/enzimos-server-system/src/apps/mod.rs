@@ -575,6 +575,61 @@ pub fn plain_url_for(host: &str, port: u16, path: &str) -> String {
     format!("http://{host}.local:{port}{path}")
 }
 
+const APP_POOL_FILE: &str = "new-app-pool.json";
+
+/// Only a matching filesystem can inherit the preference. A pool name may be reused.
+fn app_pool_id(pool: &crate::storage::state::ManagedPool) -> Option<String> {
+    // A Smart home carries its backing area UUID in the same field.
+    match pool.kind {
+        PoolKind::Btrfs if !pool.uuid.is_empty() => Some(format!("btrfs:{}", pool.uuid)),
+        PoolKind::Zfs if !pool.pool_guid.is_empty() => Some(format!("zfs:{}", pool.pool_guid)),
+        _ => None,
+    }
+}
+
+impl Apps {
+    fn app_pool_preference(&self) -> (Option<String>, Option<String>) {
+        let saved = std::fs::read(self.state.join(APP_POOL_FILE)).ok();
+        let Some((id, label)) =
+            saved.and_then(|s| serde_json::from_slice::<(String, String)>(&s).ok())
+        else {
+            return (None, None);
+        };
+        let pool = self.storage.workloads().pools.into_iter().find(|p| {
+            app_pool_id(p).as_ref() == Some(&id) && self.storage.require_open(&p.name).is_ok()
+        });
+        match pool {
+            Some(p) => (Some(p.name), None),
+            None => (None, Some(label)),
+        }
+    }
+
+    fn set_app_pool(&self, name: &str) -> Result<(), Refusal> {
+        use crate::storage::smart_pools::workloads;
+        let saved = if name.is_empty() {
+            Value::Null
+        } else {
+            let id = self
+                .storage
+                .workloads_checked()?
+                .pools
+                .iter()
+                .find(|p| p.name == name)
+                .and_then(app_pool_id)
+                .ok_or_else(|| Refusal("pool-not-found", name.into()))?;
+            self.storage.require_open(name)?;
+            let label = workloads::app_pool_label(name).unwrap_or_else(|| name.into());
+            json!([id, label])
+        };
+        std::fs::create_dir_all(&self.state)
+            .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
+        write_private(
+            &self.state.join(APP_POOL_FILE),
+            saved.to_string().as_bytes(),
+        )
+    }
+}
+
 const WEB_PORTS_FILE: &str = "web-ports-closed";
 
 impl Apps {
@@ -1284,7 +1339,10 @@ impl Query for AppsQuery {
                 }
             })
             .collect();
+        let (default_pool, default_pool_away) = apps.app_pool_preference();
         let overview = AppsOverview {
+            default_pool,
+            default_pool_away,
             catalogue: entries
                 .iter()
                 .map(|e| CatalogueApp {
@@ -5246,6 +5304,15 @@ mod tests {
                 pool_guid: String::new(),
                 luks_members: Vec::new(),
             };
+        let mut disk = pool("photos", PoolKind::Btrfs, PoolLayout::Single, vec![]);
+        disk.uuid = "first".into();
+        let choice = app_pool_id(&disk).unwrap();
+        disk.name = "renamed".into();
+        assert_eq!(app_pool_id(&disk).unwrap(), choice);
+        disk.name = "photos".into();
+        disk.uuid = "replacement".into();
+        assert_ne!(app_pool_id(&disk).unwrap(), choice);
+
         storage
             .update_durable(|d| {
                 d.pools.push(pool(

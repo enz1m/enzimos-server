@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { appPoolOrder, homeOptions, type Home } from "../lib/storage/homes";
   import RenameWarning from "../lib/settings/RenameWarning.svelte";
   import { status as parseSmartPools } from "../lib/storage/smart";
   import { onMount, untrack } from "svelte";
@@ -108,7 +109,7 @@
     save?: (zone: string) => Promise<void>;
     saveLocale?: (locale: string) => Promise<{ locale: string }>;
     renameServer?: typeof api.rename;
-    loadApps?: () => Promise<{ plainWebPorts: boolean }>;
+    loadApps?: () => Promise<{ plainWebPorts: boolean; defaultPool?: string; defaultPoolAway?: string }>;
     loadAi?: () => Promise<AiStatus>;
     loadHost?: () => Promise<VmHost>;
     loadStorage?: () => Promise<StorageOverview>;
@@ -474,9 +475,36 @@
     }
   }
 
+  let appPool = $state("");
+  let awayPool = $state("");
+  let appHomes = $state<Home[]>([]);
+  let savingPool = $state(false);
+  const appPools = $derived(homeOptions(appHomes, [
+    ...appHomes.filter(h => h.active && h.available).map(h => h.name),
+    ...(storage?.pools ?? []).filter(p => !p.locked && p.kind !== "array").map(p => p.name),
+  ].sort(appPoolOrder(appHomes, storage)), [appPool]));
+
+  async function changeAppPool(pool: string) {
+    if (pool === "@away" || savingPool) return;
+    savingPool = true;
+    try {
+      await api.appBackup("set-app-pool", { pool, confirm: true });
+      appPool = pool;
+      awayPool = "";
+    } catch (e) {
+      showToast("error", describe(e));
+    } finally {
+      savingPool = false;
+    }
+  }
+
   async function refreshApps() {
     try {
-      plainPorts = (await loadApps()).plainWebPorts;
+      const apps = await loadApps();
+      plainPorts = apps.plainWebPorts;
+      appPool = apps.defaultPool ?? "";
+      awayPool = apps.defaultPoolAway ?? "";
+      appHomes = await api.appBackup<Home[]>("smart-homes").catch(() => []);
     } catch {
       plainPorts = null;
     }
@@ -1070,6 +1098,25 @@
                 <div class="disclosure-body">
                   {#if plainPorts !== null}
                     <Section title={t("settings-apps-title")}>
+                      <Row icon="database" title={t("apps-default-pool")}>
+                        {#snippet trailing()}
+                          <div class="std-select">
+                            <Select
+                              label={t("apps-default-pool")}
+                              value={awayPool ? "@away" : appPool}
+                              disabled={savingPool}
+                              options={[
+                                { value: "", label: !appPool && !awayPool && appPools.length
+                                  ? t("apps-pool-automatic", { pool: appPools[0].label })
+                                  : t("apps-pool-auto") },
+                                ...(awayPool ? [{ value: "@away", label: t("apps-default-away", { pool: awayPool }) }] : []),
+                                ...appPools,
+                              ]}
+                              onchange={changeAppPool}
+                            />
+                          </div>
+                        {/snippet}
+                      </Row>
                       <Row
                         icon="globe"
                         title={t("settings-plain-ports")}

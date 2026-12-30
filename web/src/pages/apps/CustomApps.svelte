@@ -8,7 +8,9 @@
   import { keptDetails, keptName, send, type Inventory, type Kept, type Review, type Task } from "./custom";
   import CustomReview from "./CustomReview.svelte";
 
-  let { homes = [], inventory, task, onclose }: {
+  let { homes = [], inventory, task, onclose, defaultHint, preferred }: {
+    defaultHint?: (pool: string) => string;
+    preferred?: string;
     homes?: Home[];
     inventory: Inventory;
     task: Task;
@@ -38,6 +40,13 @@
 
   let keptRows = $state.raw<Kept[]>([]);
   let keptId = $state("");
+  let chosePool = $state(false);
+  $effect(() => {
+    if (task.kind !== "add" || task.recovered || chosePool || keptId) return;
+    const name = draft.name.trim().toLowerCase();
+    const previous = keptRows.find(k => k.name && k.name.toLowerCase() === name && inventory.pools.includes(k.pool));
+    draft.pool = previous?.pool ?? homeOptions(homes, inventory.pools, [preferred ?? ""])[0]?.value ?? "";
+  });
   const keptHere = $derived.by(() => {
     const same = (k: Kept) => !!k.name && k.name.toLowerCase() === draft.name.trim().toLowerCase();
     return keptRows.filter((k) => k.pool === draft.pool).sort((a, b) => Number(same(b)) - Number(same(a)) || (b.removed ?? 0) - (a.removed ?? 0));
@@ -88,7 +97,7 @@
     }
     const saved = existing?.plan.stack;
     draft.name = saved?.name ?? "";
-    draft.pool = saved?.pool ?? homeOptions(homes, inventory.pools)[0]?.value ?? "";
+    if (saved) draft.pool = saved.pool;
     draft.dataGib = saved?.dataGib ?? 10;
     if (task.kind === "replace" && task.root && saved && !Object.values(saved.services).some((s) => Object.keys(s.environment).length)) {
       const copy: Stack = JSON.parse(JSON.stringify(saved, (_, value) => value ?? undefined));
@@ -448,7 +457,7 @@
           {#each services as [key, s] (key)}
             <TextField label={t("custom-field-image") + (several ? " · " + key : "")} placeholder="busybox:1.37" bind:value={() => s.image, (value) => { s.image = value; askRegistry = false; }} error={problems["image:" + key]} hint={t("custom-form-image-hint")} />
           {/each}
-          <SelectField label={t("custom-form-pool")} disabled={!!existing} bind:value={draft.pool} options={homeOptions(homes, inventory.pools, existing ? [draft.pool] : [])} />
+          <SelectField label={t("custom-form-pool")} disabled={!!existing} hint={existing ? "" : defaultHint?.(draft.pool)} bind:value={() => draft.pool, value => { chosePool = true; draft.pool = value; keptId = ""; }} options={homeOptions(homes, inventory.pools, [draft.pool])} />
           {@render numberField(t("custom-form-data-limit"), () => draft.dataGib, (v) => (draft.dataGib = v), "limit")}
         </div>
         {#if keptHere.length}

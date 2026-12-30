@@ -4,7 +4,7 @@
   import FirstLogin from "./FirstLogin.svelte";
   import { usage, totals } from "./usage";
   import Choice from "../../lib/backups/Choice.svelte";
-  import { equivalent, homeOptions, protection, level } from "../../lib/storage/homes";
+  import { appPoolOrder, equivalent, homeOptions, protection, level } from "../../lib/storage/homes";
   import WorkloadHomes, { deletedPool, homeLabel, type Home } from "../../lib/storage/WorkloadHomes.svelte";
   import Backups from "./Backups.svelte";
   import AdvancedDockerSettings from "./AdvancedDockerSettings.svelte";
@@ -176,16 +176,16 @@
 
   let details = $state<AppDetails | null>(null);
   let pool = $state("");
-  function fastPool(name: string) {
-    const home = homes.find(h => h.name === name);
-    if (home) return level(home).startsWith("fast") || home.label.includes(" · SSD cache · ");
-    const members = storage.disks.filter(d => d.role.kind === "pool" && d.role.pool === name);
-    return members.length > 0 && members.every(d => !d.disk.rotational);
+  const byPreference = $derived(appPoolOrder(homes, storage, apps.defaultPool));
+  function defaultHint(pools: string[], selected: string) {
+    const first = homeOptions(homes, pools, [apps.defaultPool ?? ""])[0];
+    if (!first) return "";
+    if (apps.defaultPoolAway) return t("apps-default-fallback", { pool: apps.defaultPoolAway, chosen: first.label });
+    return selected === first.value ? "" : t("apps-default-hint", { pool: first.label });
   }
-  const bySpeed = (a: string, b: string) => Number(fastPool(b)) - Number(fastPool(a));
   const customPools = $derived((inventory?.pools ?? [])
     .filter(name => !storage.pools.some(p => p.name === name && p.locked))
-    .sort(bySpeed));
+    .sort(byPreference));
   const missing = $derived(apps.unavailablePool);
   const poolNotice = $derived(missing
     ? t(storage.pools.some(p => p.name === missing && p.locked && p.lockReason !== "missing-member")
@@ -194,7 +194,7 @@
   const availablePools = $derived([
     ...homes.filter(h => h.active && h.available).map(h => h.name),
     ...storage.pools.filter(p => p.kind !== "array" && !p.locked).map(p => p.name),
-  ].sort(bySpeed));
+  ].sort(byPreference));
   const targets = $derived(homeOptions(homes, availablePools, [...(details?.existingDataPools ?? []), pool]));
   const selectedHome = $derived(homes.find(h => h.name === pool));
   const poolChoices = $derived(targets.filter((o, i) => targets.findIndex(p => samePool(p.value, o.value)) === i));
@@ -667,7 +667,7 @@
       return;
     }
     const kept = details?.existingDataPools ?? [];
-    const options = homeOptions(homes, availablePools, kept);
+    const options = homeOptions(homes, availablePools, kept.length ? kept : [apps.defaultPool ?? ""]);
     pool = (options.find((o) => kept.includes(o.value)) ?? options[0])?.value ?? "";
     const toCreate = new Set<string>();
     const choices: Record<string, string> = {};
@@ -1232,7 +1232,7 @@
             <Button icon="chevron-left" onclick={() => endTask()}>{t("apps-back")}</Button>
             {#if !missing}{@render storageNotice()}{/if}
           {:else}
-            {#key task}<CustomApps {homes} inventory={{ ...inventory, pools: customPools }} {task} onclose={endTask} />{/key}
+            {#key task}<CustomApps {homes} defaultHint={value => defaultHint(customPools, value)} preferred={apps.defaultPool} inventory={{ ...inventory, pools: customPools }} {task} onclose={endTask} />{/key}
           {/if}
         {:else if customApp}
           {@const app = customApp}
@@ -1687,8 +1687,8 @@
       {:else if chosen?.id === "calibre-web"}
         <p>{t("app-calibre")}</p>
       {/if}
-      {#if targets.length > 1}
-        <SelectField label={t("apps-pool")} hint={t("apps-pool-hint")}
+      {#if targets.length > 1 || apps.defaultPoolAway}
+        <SelectField label={t("apps-pool")} hint={defaultHint(availablePools, pool)}
           bind:value={() => poolChoices.find(o => samePool(o.value, pool))?.value ?? pool, v => pool = v}
           options={poolChoices.map(o => ({ value: o.value, label: homeLabel(homes, o.value) }))} />
         {#if levels.length > 1}
