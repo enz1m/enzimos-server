@@ -13,7 +13,8 @@
   <Frame title={t("done-switched-off")} intro={t("done-switched-off-about")} />
 {:else}
   <Frame title={t("done-restarting")} intro={t("done-restarting-about")}>
-    {#each state.addresses as address (address)}
+    {#each state.addresses as address, i (address)}
+      {#if i === 1}<p>{t("done-next-other")}</p>{/if}
       {#if state.here}<strong>{address}</strong>{:else}<a href={address}>{address}</a>{/if}
     {/each}
   </Frame>

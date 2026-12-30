@@ -887,11 +887,22 @@ impl TextInstaller {
         }
         let number = next.iter().filter(|l| !l.starts_with(' ')).count() + 1;
         next.push(format!("{number}. {}", self.t("done-next-open")));
-        for address in plan::addresses(&draft.hostname, &draft.network) {
+        let now = crate::web::addresses().0;
+        for (i, address) in plan::addresses(&draft.hostname, &draft.network, &now)
+            .iter()
+            .enumerate()
+        {
+            if i == 1 {
+                next.push(format!("     {}", self.t("done-next-other")));
+            }
             next.push(format!("     {address}"));
         }
-        next.push(format!("{}. {}", number + 1, self.t("done-next-code")));
-        next.push(format!("{}. {}", number + 2, self.t("done-next-update")));
+        for (i, key) in ["done-next-warning", "done-next-code", "done-next-update"]
+            .into_iter()
+            .enumerate()
+        {
+            next.push(format!("{}. {}", number + 1 + i, self.t(key)));
+        }
         let items = [item(self.t("done-restart")), item(self.t("done-off"))];
         let title = self.t("done-next-title");
         let mut chosen = 0;

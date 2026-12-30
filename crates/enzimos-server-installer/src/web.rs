@@ -212,7 +212,7 @@ fn is_private(ip: IpAddr) -> bool {
 }
 
 /// This computer's private addresses, and whether it only has others.
-fn addresses() -> (Vec<Ipv4Addr>, bool) {
+pub fn addresses() -> (Vec<Ipv4Addr>, bool) {
     let all: Vec<IpAddr> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .iter()
@@ -723,7 +723,7 @@ impl Web {
             "tpm": self.session.machine.has_tpm(),
             "networkLength": plan::network_length(),
             "steps": state.phase.steps(),
-            "addresses": plan::addresses(&state.draft.hostname, &state.draft.network),
+            "addresses": plan::addresses(&state.draft.hostname, &state.draft.network, &addresses().0),
             "languages": LANGUAGES.map(|(tag, name, _)| json!({ "tag": tag, "name": name })),
             "keyboards": KEYBOARD_CHOICES.as_slice(),
             "sign": sign.map(|sign| json!({

@@ -485,13 +485,27 @@ pub fn channel_files(channel: &serde_json::Value) -> Result<(String, String, Val
     ))
 }
 
-pub fn addresses(hostname: &str, network: &Network) -> Vec<String> {
-    let mut addresses = vec![format!("https://{hostname}.local")];
-    if let Network::Fixed { address, .. } = network {
-        let host = address.split('/').next().unwrap_or(address).trim();
-        addresses.push(format!("https://{host}"));
-    }
-    addresses
+/// Where the dashboard opens after the restart: the name first, then the fixed
+/// address or the one the router gave this computer `now`. A router normally
+/// gives the same one again.
+pub fn addresses(hostname: &str, network: &Network, now: &[Ipv4Addr]) -> Vec<String> {
+    let numbers = match network {
+        Network::Fixed { address, .. } => {
+            vec![
+                address
+                    .split('/')
+                    .next()
+                    .unwrap_or(address)
+                    .trim()
+                    .to_owned(),
+            ]
+        }
+        Network::Automatic => now.iter().take(2).map(Ipv4Addr::to_string).collect(),
+    };
+    std::iter::once(format!("{hostname}.local"))
+        .chain(numbers)
+        .map(|host| format!("https://{host}"))
+        .collect()
 }
 
 /// The NetworkManager profile for a fixed address; `None` for automatic.
@@ -699,5 +713,23 @@ mod tests {
         };
         assert_eq!(refused(&changed, "BOOT1"), "disk-read-only");
         assert_eq!(refused(&changed, "DATA1"), "disk-same-identity");
+    }
+
+    #[test]
+    fn a_fixed_address_replaces_the_one_from_the_router() {
+        let now = ["192.168.2.57".parse().unwrap()];
+        assert_eq!(
+            addresses("tower", &Network::Automatic, &now),
+            ["https://tower.local", "https://192.168.2.57"]
+        );
+        let fixed = Network::Fixed {
+            address: "192.168.2.9/24".into(),
+            gateway: "192.168.2.1".into(),
+            dns: vec![],
+        };
+        assert_eq!(
+            addresses("tower", &fixed, &now),
+            ["https://tower.local", "https://192.168.2.9"]
+        );
     }
 }

@@ -8,6 +8,7 @@
 
   let { state: now, phase }: { state: State; phase: Extract<Phase, { name: "done" }> } = $props();
   const { t, text } = installer;
+  const [name, ...numbers] = $derived(now.addresses);
   let confirmed = $state(false);
   let problem = $state<Text | null>(null);
   const ready = $derived(!phase.encrypted || confirmed || (!now.here && phase.keyWritten));
@@ -44,7 +45,9 @@
     <ol>
       <li>{t("done-next-medium")}</li>
       {#if phase.fingerprint}<li>{t("done-next-secure")} <span class="mono">{phase.fingerprint}</span></li>{/if}
-      <li>{t("done-next-open")}{#each now.addresses as address (address)}<strong class="address">{address}</strong>{/each}</li>
+      <li>{t("done-next-open")}<strong class="address">{name}</strong>
+        {#if numbers.length}{t("done-next-other")}{#each numbers as address (address)}<strong class="address">{address}</strong>{/each}{/if}</li>
+      <li>{t("done-next-warning")}</li>
       <li>{t("done-next-code")}</li>
       <li>{t("done-next-update")}</li>
     </ol>
