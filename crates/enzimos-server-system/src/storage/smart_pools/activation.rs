@@ -1624,8 +1624,19 @@ impl Store {
             for set in &layout.parity_sets {
                 if set.state == super::records::ParitySetState::Initialising
                     || rebuild.as_ref().is_some_and(|j| j.holds(&set.home_id))
-                    || reshape.as_ref().is_some_and(|j| j.holds(set))
                 {
+                    continue;
+                }
+                if let Some(job) = reshape.as_ref().filter(|j| j.holds(set)) {
+                    match job.read_peers(self, pool, &layout) {
+                        Ok(true) => {
+                            parity_ro_homes.insert(set.home_id.clone(), true);
+                        }
+                        Ok(false) => (),
+                        Err(e) => {
+                            tracing::warn!(pool,%e,"could not open surviving replacement peers")
+                        }
+                    }
                     continue;
                 }
                 // Blocker D: consult central parity admission fence before opening ANY parity set!

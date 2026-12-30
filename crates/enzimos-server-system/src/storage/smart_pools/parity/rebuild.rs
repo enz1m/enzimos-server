@@ -712,7 +712,7 @@ pub(in super::super) fn reading(pool: &str, area: &str) -> Option<Reading> {
     all.get(&(pool.to_owned(), area.to_owned())).cloned()
 }
 
-fn note_reading(pool: &str, area: &str, now: Option<Reading>) {
+pub(super) fn note_reading(pool: &str, area: &str, now: Option<Reading>) {
     let mut all = READING.lock().unwrap_or_else(|e| e.into_inner());
     let key = (pool.to_owned(), area.to_owned());
     match now {

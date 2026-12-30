@@ -2582,6 +2582,11 @@ impl Store {
                     }
                 }
                 if left_out && !parity::session::goes_on(&self.journal, pool, set) {
+                    if let Some(mut job) = parity::reshape::pending_job(&self.journal, pool)?
+                        && job.admit_swap_loss(self, pool, layout, set)?
+                    {
+                        continue;
+                    }
                     parity::rebuild::admit_loss(pool, layout, set)?;
                 }
             }

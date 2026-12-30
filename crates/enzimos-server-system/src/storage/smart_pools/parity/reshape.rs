@@ -7,6 +7,7 @@ use super::super::{
 };
 use super::*;
 use serde_json::Value;
+mod swap;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 enum Change {
@@ -38,6 +39,8 @@ pub(in super::super) struct Job {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     abandoned: bool,
     digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    swap: Option<swap::Swap>,
 }
 
 fn path(pool: &str) -> String {
@@ -47,7 +50,11 @@ fn path(pool: &str) -> String {
 pub(in super::super) fn pending_job(j: &Journal, pool: &str) -> Result<Option<Job>> {
     let key = path(pool);
     if j.exists(&key)? {
-        j.single(&key)
+        let job: Option<Job> = j.single(&key)?;
+        if let Some(job) = &job {
+            job.validate_swap(pool)?;
+        }
+        Ok(job)
     } else {
         Ok(None)
     }
@@ -430,6 +437,7 @@ fn project(layout: &Layout, v: &Value, digest: String) -> Result<Job> {
         stopped: false,
         abandoned: false,
         digest,
+        swap: None,
     };
     job.check_budget(layout)?;
     Ok(job)
@@ -767,12 +775,16 @@ impl Array<'_> {
         let mut args = vec!["--assemble", &self.md, &uuid];
         if self.any_lost() {
             args.push("--run");
-            if self.unclean(devices)? {
+            if self.job.swap.is_none() && self.unclean(devices)? {
                 // Without the lost disk md can't tell which of the last writes
                 // are complete. The check at the end names damaged files.
                 super::rebuild::note_forced(self.journal, self.pool, &self.target.home_id)?;
                 args.push("--force");
             }
+        } else if self.job.promoted() || (self.job.swap.is_some() && self.job.abandoned) {
+            // md counts both copies of a replacing slot. The original
+            // members still cover every slot even without the partial copy.
+            args.push("--run");
         }
         if update.is_some() {
             args.extend(update);
@@ -840,13 +852,7 @@ impl Array<'_> {
             // It can still run with the lost disk, or not run without it.
             guard::verified_md_stop(&self.md, Some(&before.md_uuid), &self.allowed)?;
         }
-        let new = self.job.added.iter().filter(|_| !self.job.abandoned);
-        for pm in before
-            .members
-            .iter()
-            .chain(new)
-            .filter(|pm| present(self.layout, pm))
-        {
+        for pm in self.job.components(self.layout) {
             open_member(self.pool, self.layout, before, pm, !self.job.prepared)?;
             let dev = mapper(self.pool, before, pm);
             // Only a freshly zero-proven incoming member can lack a superblock.
@@ -861,7 +867,13 @@ impl Array<'_> {
             )?;
             devices.push(dev);
         }
-        if !Path::new(&self.md).try_exists().map_err(unavailable)? {
+        if !Path::new(&self.md).try_exists().map_err(unavailable)?
+            && let Err(e) = self.assemble(&devices, None)
+        {
+            if !self.job.promoted() || self.any_lost() {
+                return Err(e);
+            }
+            self.finish_orphan(true)?;
             self.assemble(&devices, None)?;
         }
         self.detail()?;
@@ -878,7 +890,7 @@ impl Array<'_> {
                 false,
             )?;
         }
-        if self.any_lost() {
+        if self.any_lost() || self.job.promoted() {
             // What is missing now depends on how far the change got.
             return Ok(());
         }
@@ -917,7 +929,7 @@ impl Array<'_> {
         let lost = self.lost(&self.target);
         if current != width || replacing {
             require(
-                self.any_lost() || sys(md, "degraded")? == "0",
+                self.any_lost() || self.job.promoted() || sys(md, "degraded")? == "0",
                 "cannot change degraded parity home",
             )?;
             if !replacing {
@@ -926,7 +938,9 @@ impl Array<'_> {
                     self.reopen()
                 })?;
             }
-            if let Some(new) = &self.job.added {
+            if let Some(new) = &self.job.added
+                && self.job.swap.is_none()
+            {
                 let dev = mapper(self.pool, before, new);
                 if self.contains(&new.member_guid)?.is_none() {
                     command("mdadm", &["--manage", md, "--add", &dev])?;
@@ -966,7 +980,13 @@ impl Array<'_> {
                 }
                 command("mdadm", &args)?;
             }
-            wait(md, lost)?;
+            if let Err(e) = wait(md, lost) {
+                if self.job.swap.is_none() || lost != 0 || !(self.any_lost() || self.job.promoted())
+                {
+                    return Err(e);
+                }
+                self.finish_orphan(false)?;
+            }
         }
         if lost > 0 {
             wait(md, lost)?;
@@ -990,6 +1010,9 @@ impl Array<'_> {
                     &["--manage", md, "--remove", &mapper(self.pool, before, old)],
                 )?;
             }
+        }
+        if self.job.promoted() && lost == 0 {
+            self.refresh_swap_roles()?;
         }
         if self.job.change == Change::Shrink && sys(md, "consistency_policy")? == "resync" {
             command("mdadm", &["--grow", md, "--array-size=max"])?;
@@ -1245,6 +1268,7 @@ fn begin(s: &mut Store, pool: &str, layout: &Layout, job: &Job) -> Result<Work> 
         .iter()
         .position(|p| p.home_id == before.home_id)
         .ok_or_else(|| invalid("missing parity home"))?;
+    job.check_base(s, pool, layout)?;
     let replay = pending_job(&s.journal, pool)?.is_some();
     let committed = layout.parity_sets[index] != before;
     if committed {
@@ -1279,6 +1303,18 @@ fn offline(
     let mut next = layout.clone();
     let md = md_device_path(pool, &before.home_id);
     let dir = mount_path(pool, &before.home_id);
+    if job.swap.is_some() && super::rebuild::reading(pool, &before.fs_uuid).is_some() {
+        super::super::readiness::stop_area_folders(pool, &before.fs_uuid)?;
+        super::super::readiness::detach_area_folders(layout, &before.fs_uuid)?;
+        guard::verified_unmount_opt(&dir, Some(&before.fs_uuid), Some(&md))?;
+        let names = before
+            .members
+            .iter()
+            .map(|m| dm_name(pool, &m.member_guid, &before.home_id))
+            .collect();
+        guard::verified_md_stop(&md, Some(&before.md_uuid), &names)?;
+        super::rebuild::note_reading(pool, &before.fs_uuid, None);
+    }
     guard::verified_unmount_opt(&dir, Some(&before.fs_uuid), Some(&md))?;
     if !committed {
         if let Some(guid) = job.incoming.clone()
@@ -1304,7 +1340,10 @@ fn offline(
             job.added = Some(pm);
             job.save(journal, pool)?;
         }
-        if job.prepared
+        if job.swap.is_some() {
+            job.recover_swap(pool, layout)?;
+            job.save(journal, pool)?;
+        } else if job.prepared
             && !job.abandoned
             && before
                 .members
@@ -1344,6 +1383,10 @@ fn offline(
         array.reopen()?;
         if job.abandoned {
             array.withdraw()?;
+            if job.swap.is_some() && !array.any_lost() {
+                array.refresh_swap_roles()?;
+                array.complete()?;
+            }
             return Ok(next);
         }
         if !job.prepared {
@@ -1838,6 +1881,18 @@ pub(super) mod tests {
                 admission();
             }
         });
+    }
+
+    #[test]
+    fn old_jobs_keep_their_encoding_and_swap_extensions_survive_replay() {
+        let layout = fixture(495);
+        let job = project(&layout, &request(&layout, "grow"), String::new()).unwrap();
+        let mut raw = serde_json::to_string(&job).unwrap();
+        assert!(!raw.contains(r#""swap""#));
+        raw.pop();
+        raw.push_str(r#","swap":{"version":1,"base":{"pool":"p","installation":"i","generation":1,"writer_epoch":1,"grant_epoch":1,"txid":"t","parent":null,"digest":"d","min_reader":4,"min_writer":4},"devices":[2,0,1],"future":{"flag":true}}}"#);
+        let replay: Job = sp::records::decode(raw.as_bytes()).unwrap();
+        assert_eq!(serde_json::to_string(&replay).unwrap(), raw);
     }
 
     #[test]

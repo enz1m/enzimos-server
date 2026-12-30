@@ -36,10 +36,36 @@ struct Array<'a> {
     tier: u32,
 }
 
+pub(super) struct Roles {
+    pub events: u64,
+    pub dev: usize,
+    pub active: Vec<(usize, usize)>,
+    pub features: u32,
+}
+
+pub(super) fn roles(name: String, set: &ParitySet) -> Result<Roles> {
+    let block = read(name)?
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|_| slow())??;
+    let array = Array {
+        uuid: &set.md_uuid,
+        level: if dual(set) { 6 } else { 5 },
+        offset: set.data_offset_sectors,
+        members: &set.members,
+        tier: 0,
+    };
+    let (_, roles) = array.decode(block)?;
+    require(
+        roles.features & (4 | 8) == 0,
+        "unexpected reshape or bad blocks during replacement",
+    )?;
+    Ok(roles)
+}
+
 impl Array<'_> {
     // Linux md_p.h, mdp_superblock_1. The checksum covers the fixed header
     // and exactly max_dev little-endian roles, including an odd final role.
-    fn events(&self, Header(mut b): Header, slot: usize) -> Result<Seen> {
+    fn decode(&self, Header(mut b): Header) -> Result<(Seen, Roles)> {
         let word = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
         let n = word(220) as usize;
         let checksum = word(216);
@@ -74,15 +100,12 @@ impl Array<'_> {
                 }),
             "unexpected running md header",
         )?;
-        let mut active = BTreeSet::new();
-        let role = |i: usize| u16::from_le_bytes([b[256 + 2 * i], b[257 + 2 * i]]) as usize;
-        for r in (0..n).map(role).filter(|r| *r < width) {
-            require(active.insert(r), "duplicate running md role")?;
-        }
-        require(
-            role(dev) == slot && (!full || active.len() == width),
-            "unexpected running md role",
-        )?;
+        let active = (0..n)
+            .filter_map(|i| {
+                let role = u16::from_le_bytes([b[256 + 2 * i], b[257 + 2 * i]]) as usize;
+                (role < width).then_some((i, role))
+            })
+            .collect();
         let seen = Seen {
             count: long(200),
             dirty: long(208) != u64::MAX,
@@ -100,6 +123,29 @@ impl Array<'_> {
         require(
             (sum as u32).wrapping_add((sum >> 32) as u32) == checksum,
             "invalid running md header checksum",
+        )?;
+        let events = seen.count;
+        Ok((
+            seen,
+            Roles {
+                events,
+                dev,
+                active,
+                features,
+            },
+        ))
+    }
+
+    fn events(&self, header: Header, slot: usize) -> Result<Seen> {
+        let (seen, roles) = self.decode(header)?;
+        let mut active = BTreeSet::new();
+        for &(_, r) in &roles.active {
+            require(active.insert(r), "duplicate running md role")?;
+        }
+        require(
+            roles.active.contains(&(roles.dev, slot))
+                && (!complete(self.members) || active.len() == self.members.len()),
+            "unexpected running md role",
         )?;
         Ok(seen)
     }
