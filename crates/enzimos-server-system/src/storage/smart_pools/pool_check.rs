@@ -192,10 +192,26 @@ fn interrupted(s: &Store, pool: &str) -> Result<bool> {
     Ok(
         super::parity::reshape::pending_job(&s.journal, pool)?.is_none()
             && super::parity::rebuild::current(&s.journal, pool, &layout)?.is_none()
-            && layout
-                .parity_sets
-                .iter()
-                .any(|set| waits(pool, &layout, set) && !held(pool, &layout, set)),
+            && layout.parity_sets.iter().any(|set| {
+                if set.state == ParitySetState::Ready
+                    && !layout.home_degraded(&set.fs_uuid)
+                    && super::parity::session::paused(pool, &set.home_id)
+                        == Some(super::parity::session::Pause::Fault)
+                    && !held(pool, &layout, set)
+                    && let Err(e) = super::parity::session::check_return(
+                        &s.journal,
+                        pool,
+                        set,
+                        layout
+                            .cache_attachments
+                            .iter()
+                            .find(|c| c.home_id == set.home_id),
+                    )
+                {
+                    tracing::debug!(pool, %e, "returned set not ready for a check");
+                }
+                waits(pool, &layout, set) && !held(pool, &layout, set)
+            }),
     )
 }
 
@@ -228,11 +244,15 @@ pub(super) fn check_interrupted(mount: &IntentMount, pool: &str, now: i64) -> Re
         .filter(|set| waits(pool, &layout, set) && !held(pool, &layout, set))
     {
         let checked = check_parity_set(mount, pool, &set.home_id, &review, true).map(drop);
-        if checked.is_err()
-            && (waits(pool, &layout, set) || super::writers::cohort::ended_by_stop())
-        {
-            // It did not start or was cut off, so it is tried again.
-            return checked;
+        if checked.is_err() {
+            if super::writers::cohort::ended_by_stop() {
+                return checked;
+            }
+            let journal = Journal::pin(mount.clone(), false)?;
+            super::parity::session::failed_return(&journal, pool, set)?;
+            if waits(pool, &layout, set) {
+                return checked;
+            }
         }
         note(&mut problems, &layout, &set.fs_uuid, checked);
     }

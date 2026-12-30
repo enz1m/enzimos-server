@@ -1552,6 +1552,106 @@ pub(in super::super) fn changing(pool: &str, id: &str) -> bool {
     super::super::pool_held(pool) && !home(pool, id).lock().is_ok_and(|s| s.running)
 }
 
+fn attempt(pool: &str, id: &str) -> String {
+    format!("pools/{pool}/parity-fault-check-{id}")
+}
+
+impl State {
+    fn retry_fault(
+        &mut self,
+        j: &Journal,
+        pool: &str,
+        set: &ParitySet,
+        check: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        if self.paused != Some(Pause::Fault)
+            || self.intact
+            || self.admitted.is_some()
+            || self.running
+            || self.checking
+            || self.dropped.is_some()
+            || !self.behind.is_empty()
+            || self.set.as_ref() != Some(set)
+            || !set.groups().all(|(_, group)| complete(group))
+            || j.exists(&attempt(pool, &set.home_id))?
+        {
+            return Ok(());
+        }
+        let record = read(j, pool, &set.home_id)?;
+        if record.paused != Some(Pause::Fault)
+            || record.generation != self.generation
+            || record.fs_uuid != set.fs_uuid
+            || record.md_uuid != set.md_uuid
+            || record.intact
+        {
+            return Ok(());
+        }
+        check()?;
+        // A cut must leave either the original fault or a full check to resume.
+        // Only a new proof gives the next fault another automatic attempt.
+        self.check_again();
+        if let Err(e) = self
+            .write(j, pool, set, false, true)
+            .and_then(|()| j.replace(&attempt(pool, &set.home_id), &true))
+        {
+            self.fail();
+            return Err(e);
+        }
+        tracing::info!(pool, home = %set.home_id, "checking the whole parity set after a fault");
+        Ok(())
+    }
+}
+
+pub(in super::super) fn check_return(
+    j: &Journal,
+    pool: &str,
+    set: &ParitySet,
+    cache: Option<&Cache>,
+) -> Result<()> {
+    let h = home(pool, &set.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    s.retry_fault(j, pool, set, || {
+        require(
+            !unproven(j, pool, &set.home_id)
+                && !cut_off(pool, &set.home_id)
+                && absence::incident(j, pool)?.is_empty(),
+            "disk return still pending",
+        )?;
+        check_source(pool, set, cache)?;
+        // Old checksum errors are for the check to judge, not a reason to skip it.
+        healthy(pool, set, false, true)?;
+        for md in span::all_tier_md_paths(pool, set) {
+            require(
+                reshape::sys(&md, "sync_action")? == "idle"
+                    && reshape::sys(&md, "resync_start")? == "none",
+                "parity resync pending",
+            )?;
+        }
+        read_settled_events(pool, set)?;
+        require(
+            set.groups()
+                .flat_map(|(_, group)| group)
+                .all(|m| still_on_it(pool, set, &m.member_guid)),
+            "a disk changed",
+        )
+    })
+}
+
+pub(in super::super) fn failed_return(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+    let h = home(pool, &set.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    if s.paused == Some(Pause::CheckInterrupted)
+        && s.admitted.is_none()
+        && !s.running
+        && s.set.as_ref() == Some(set)
+        && j.exists(&attempt(pool, &set.home_id))?
+    {
+        s.fail();
+        s.write(j, pool, set, false, true)?;
+    }
+    Ok(())
+}
+
 /// Whether a stop of the server or a disk that left and came back unchanged
 /// keeps the home from saving. A check that already failed since then needs the
 /// owner.
@@ -2642,6 +2742,9 @@ pub(in super::super) fn finish<T>(
         check_source(pool, set, cache)?;
         healthy(pool, set, false, false)?;
         require(s.kept_count(pool, set)?, "md events changed during restore")?;
+        if !brief && let Err(e) = j.consume(&attempt(pool, &set.home_id)) {
+            tracing::warn!(pool, %e, "previous fault check still recorded");
+        }
         if !brief && let Err(e) = super::super::pool_check::passed(j, pool, &set.fs_uuid) {
             tracing::warn!(pool, %e, "an old check result stays");
         }
@@ -3273,6 +3376,38 @@ mod tests {
             check_after_loss(&j, "p", &set).unwrap();
             assert_eq!(unproven(&j, "p", &set.home_id), !by_stop);
         }
+    }
+
+    #[test]
+    fn fault_needs_agreement_then_one_full_check_even_across_a_restart() {
+        let (_dir, j, set) = fixture();
+        let mut s = State {
+            set: Some(set.clone()),
+            generation: 1,
+            ..State::default()
+        };
+        s.fail();
+        s.write(&j, "p", &set, false, true).unwrap();
+        assert!(
+            s.retry_fault(&j, "p", &set, || Err(invalid("headers differ")))
+                .is_err()
+        );
+        assert!(!s.interrupted());
+        s.retry_fault(&j, "p", &set, || Ok(())).unwrap();
+        assert!(s.interrupted() && !s.brief && !s.admitted(&j, "p", &set));
+        let mut next = State::default();
+        assert!(!next.open(&j, "p", &set).unwrap());
+        assert!(next.interrupted() && !next.brief);
+        next.fail();
+        next.write(&j, "p", &set, false, true).unwrap();
+        let mut restarted = State::default();
+        assert!(!restarted.open(&j, "p", &set).unwrap());
+        restarted
+            .retry_fault(&j, "p", &set, || unreachable!())
+            .unwrap();
+        assert!(!restarted.interrupted());
+        restarted.check_again();
+        assert!(restarted.interrupted() && !restarted.brief);
     }
 
     #[test]

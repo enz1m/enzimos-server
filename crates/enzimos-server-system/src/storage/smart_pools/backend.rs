@@ -8774,6 +8774,36 @@ fn guidance(v: &Value) -> Value {
             "prerequisite":"Nothing can be saved there, and some or all of its files can't be opened. Files saved earlier are still on the disks. A later update will be able to open it. Keep all disks connected and don't erase any of them.",
             "effect":"The disks stay as they are until then."});
     }
+    if action == "none"
+        && state == "enrolled"
+        && v["job"].is_null()
+        && let Some(set) = v["inventory"]["paritySetStatus"]
+            .as_array()
+            .and_then(|sets| {
+                sets.iter().find(|s| {
+                    s["nextAction"] == "complete-parity-scrub"
+                        && s["mounted"] == true
+                        && s["shortRecovery"] != true
+                })
+            })
+    {
+        let running = set["paused"] == "checking" || !checking.is_empty();
+        let (action, reason, next) = if running {
+            (
+                "changing",
+                "The server is checking the parity folders.",
+                "You can open files while the check runs.",
+            )
+        } else {
+            (
+                "scrub",
+                "A parity folder needs a disk check before you can save.",
+                "Check the folder again.",
+            )
+        };
+        return json!({"pool":v["pool"],"revision":v["revision"],"job":null,"lifecycle":state,"action":action,
+            "reason":reason,"prerequisite":next,"effect":"Saving resumes after the check passes."});
+    }
     if action == "inspect"
         && state == "enrolled"
         && !checking.is_empty()

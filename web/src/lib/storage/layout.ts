@@ -761,7 +761,7 @@ export function buildRecoveryBanners(opts: {
         title: t("smart-parity-paused"),
         body: `${t(`smart-parity-paused-${ps.paused ?? "unknown"}`)} ${t("smart-parity-paused-next")}`,
         affectedFolders: folders,
-        actionLabel: t("smart-parity-check-start"),
+        actionLabel: t(ps.paused === "fault" ? "ui-smart-pool-check-again" : "smart-parity-check-start"),
         actionKind: "parity-check",
         homeId: ps.homeId,
       });
