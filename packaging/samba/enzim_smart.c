@@ -1238,7 +1238,10 @@ static NTSTATUS smart_create(vfs_handle_struct *h, struct smb_request *req, file
             /* One that Samba put off itself. */
             remove_deferred_open_message_smb(req->xconn, req->mid);
             /* With the request put off, Samba sends no error. */
-            return defer(req) ? NT_STATUS_SHARING_VIOLATION : NT_STATUS_NETWORK_BUSY;
+            if (defer(req)) return NT_STATUS_SHARING_VIOLATION;
+            /* Linux treats a busy unlink as an open file and tries to
+             * rename it away. If that also fails, it reports EIO. */
+            return (options & FILE_DELETE_ON_CLOSE) ? NT_STATUS_RETRY : NT_STATUS_NETWORK_BUSY;
         }
     }
     no_folder = false;
@@ -1566,7 +1569,7 @@ static int smart_rename(vfs_handle_struct *h, files_struct *src, const struct sm
     struct edit e;
     uint64_t until = monotonic() + WAIT;
     bool waiting = !may_lose_new(h);
-    if (waiting && h->data && exposed(h->data) && !barrier(h, until)) return -1;
+    if (waiting && h->data && exposed(h->data) && !barrier(h, until)) return not_now(h);
     /* Publishing an empty folder must not extend an earlier delete's wait.
      * A file could be the replacement for the deleted one. */
     if (fresh_rename(age_of(fsp_get_pathref_fd(src), a->base_name), waiting)) {
@@ -1575,11 +1578,19 @@ static int smart_rename(vfs_handle_struct *h, files_struct *src, const struct sm
         int done = over(&e, NULL, checked_rename(h, src, a, dst, b, &free));
         if (done == 0 || errno != EEXIST || how->flags == free.flags) return done;
     }
-    if (!waiting && h->data && exposed(h->data) && !barrier(h, until)) return -1;
+    if (!waiting && h->data && exposed(h->data) && !barrier(h, until)) return not_now(h);
     if (!begin_as(h, &e, "SP1", 0, until)) return not_now(h);
     older_moved(h);
     return over(&e, NULL, checked_rename(h, src, a, dst, b, how));
 }
+/* Samba maps EINTR to STATUS_RETRY. Use it only before a file
+ * deletion starts, including a timeout waiting for the copy. */
+static int delete_later(vfs_handle_struct *h, int flags)
+{
+    if (errno == EBUSY && !folder_closing(h)) errno = (flags & AT_REMOVEDIR) ? EAGAIN : EINTR;
+    return -1;
+}
+
 static int smart_unlink(vfs_handle_struct *h, files_struct *dir, const struct smb_filename *name, int flags)
 {
     struct edit e;
@@ -1589,16 +1600,16 @@ static int smart_unlink(vfs_handle_struct *h, files_struct *dir, const struct sm
         if (p->handle == h ? !exposed(p) : !moved_to(p)) continue;
         if (p->loose || p->handle == h
                 ? !barrier(p->handle, until)
-                : !saved(p, p->next.data ? p->next.id : p->sent.id, until)) return -1;
+                : !saved(p, p->next.data ? p->next.id : p->sent.id, until)) return delete_later(h, flags);
     }
     if (!brand_new(fsp_get_pathref_fd(dir), name->base_name)) older_moved(h);
-    if (!begin_as(h, &e, "SPD", 0, until)) return not_now(h);
+    if (!begin_as(h, &e, "SPD", 0, until)) return delete_later(h, flags);
     return over(&e, NULL, SMB_VFS_NEXT_UNLINKAT(h, dir, name, flags));
 }
 static int smart_truncate(vfs_handle_struct *h, files_struct *f, off_t size)
 {
     struct changes *c = changes(h, f);
-    if (!wait_to_change(f, c, -1, NULL)) return -1;
+    if (!wait_to_change(f, c, -1, NULL)) return not_now(h);
     /* Charge a full compression cluster even for a one-byte tail. */
     GUARDED(f, 128U << 10, SMB_VFS_NEXT_FTRUNCATE(h, f, size));
 }

@@ -293,7 +293,7 @@ const CALM: Duration = Duration::from_secs(30);
 #[derive(Default)]
 struct Inner {
     list: Vec<Arc<Permit>>,
-    opening: Vec<Channel>,
+    opening: Vec<(Channel, bool)>,
     asking: Vec<Arc<Permit>>,
     /// Those that wait for a barrier, and whether their batch was large.
     wanted: Vec<(Arc<Permit>, bool)>,
@@ -839,7 +839,7 @@ impl Cohort {
         let permits = &self.permits;
         let start = {
             let mut inner = permits.inner();
-            inner.opening.push(client);
+            inner.opening.push((client, true));
             let start = !std::mem::replace(&mut inner.served, true);
             inner.run += u64::from(start);
             start.then_some(inner.run)
@@ -1243,8 +1243,8 @@ impl Cohort {
                     return;
                 }
             }
-            for client in opening {
-                self.admit(client);
+            for (client, first) in opening {
+                self.admit(client, first);
             }
             if let Err(e) = self.look() {
                 tracing::warn!(pool = %self.revision.pool, area = %self.area, %e, "Smart home not checked");
@@ -1306,9 +1306,9 @@ impl Cohort {
         }
     }
 
-    fn admit(self: &Arc<Self>, client: Channel) {
+    fn admit(self: &Arc<Self>, client: Channel, first: bool) {
         let opened = (|| {
-            let mut store = Store::for_permits(super::cohort::mount()?, true)?;
+            let mut store = Store::for_permits(super::cohort::mount()?, first)?;
             let request = client.request().clone();
             let binding = self.authorize(&store, &request)?;
             let edit = self
@@ -1350,7 +1350,7 @@ impl Cohort {
         if let Err(e) = opened {
             let mut inner = self.permits.inner();
             if !inner.withdrawn && client.wait_for_disk(&e) {
-                return inner.opening.push(client);
+                return inner.opening.push((client, false));
             }
             drop(inner);
             tracing::warn!(pool = %self.revision.pool, folder = %client.request().folder, %e, "Smart SMB permit refused");
