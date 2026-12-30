@@ -228,6 +228,8 @@ struct writing {
 struct permit {
     vfs_handle_struct *handle;
     struct permit *other;
+    uint8_t copy_key[24];
+    bool have_copy_key;
     int fd;
     /* The request for a permit that has no answer yet, or -1. It keeps its
      * place in the line, however often somebody looks for the answer. */
@@ -1697,22 +1699,85 @@ static ssize_t no_recvfile(vfs_handle_struct *h, int from, files_struct *f, off_
     errno = EOPNOTSUPP;
     return -1;
 }
-struct rejected { int unused; };
-static struct tevent_req *no_copy(vfs_handle_struct *h, TALLOC_CTX *mem,
+/* Only this tree shares the destination's permit. Interleaved copies can
+ * fall back to ordinary reads and writes when a newer key replaces theirs. */
+static NTSTATUS copy_key_recv(struct tevent_req *req, vfs_handle_struct *h,
+        TALLOC_CTX *mem, uint32_t *flags, uint64_t *length, DATA_BLOB *key)
+{
+    NTSTATUS status = SMB_VFS_NEXT_OFFLOAD_READ_RECV(req, h, mem, flags, length, key);
+    struct permit *p = h->data;
+    if (p && NT_STATUS_IS_OK(status) && key->length == sizeof(p->copy_key)) {
+        memcpy(p->copy_key, key->data, sizeof(p->copy_key));
+        p->have_copy_key = true;
+    }
+    return status;
+}
+
+struct copying {
+    vfs_handle_struct *handle;
+    NTSTATUS status;
+    off_t requested, copied;
+};
+
+static void copied_chunk(struct tevent_req *subreq)
+{
+    struct tevent_req *req = tevent_req_callback_data(subreq, struct tevent_req);
+    struct copying *copy = tevent_req_data(req, struct copying);
+    copy->status = SMB_VFS_NEXT_OFFLOAD_WRITE_RECV(copy->handle, subreq, &copy->copied);
+    if (NT_STATUS_IS_OK(copy->status) && copy->copied < copy->requested)
+        copy->status = NT_STATUS_IO_DEVICE_ERROR;
+    TALLOC_FREE(subreq);
+    tevent_req_done(req);
+}
+
+static struct tevent_req *copy_send(vfs_handle_struct *h, TALLOC_CTX *mem,
         struct tevent_context *ev, uint32_t code, DATA_BLOB *token,
         off_t src, files_struct *dst, off_t off, off_t n)
 {
-    struct rejected *state;
-    struct tevent_req *req = tevent_req_create(mem, &state, struct rejected);
+    struct permit *p = h->data;
+    struct copying *copy;
+    struct tevent_req *req = tevent_req_create(mem, &copy, struct copying);
+    struct tevent_req *subreq;
+    struct changes *c;
+    struct edit e;
     if (!req) return NULL;
+    *copy = (struct copying){ .handle = h, .status = NT_STATUS_NOT_SUPPORTED, .requested = n };
+    if ((code != FSCTL_SRV_COPYCHUNK && code != FSCTL_SRV_COPYCHUNK_WRITE) ||
+        n <= 0 || n > (1 << 20) || !p || !p->have_copy_key ||
+        token->length != sizeof(p->copy_key) ||
+        memcmp(token->data, p->copy_key, sizeof(p->copy_key))) goto done;
+    c = changes(h, dst);
+    if (!c || lost(h->data, c) || may_write(dst, c, monotonic()) != NOW ||
+        c->age != BRAND_NEW || c->flushed) goto done;
+    saving_hint(h, req);
+    if (!begin(h, &e, n)) goto done;
+    if (e.turn >= 0) {
+        if (!finish(&e, NULL)) copy->status = NT_STATUS_IO_DEVICE_ERROR;
+        goto done;
+    }
+
+    /* Samba 4.25.4 runs copy_file_range inside send. Its asynchronous
+     * fallback uses the guarded pwrite hooks for each later write. */
+    subreq = SMB_VFS_NEXT_OFFLOAD_WRITE_SEND(h, req, ev, code, token, src, dst, off, n);
+    changed(e.permit, c);
+    postpone(&e, true, true);
+    if (subreq) {
+        tevent_req_set_callback(subreq, copied_chunk, req);
+        return req;
+    }
+    copy->status = NT_STATUS_NO_MEMORY;
+done:
     tevent_req_done(req);
     return tevent_req_post(req, ev);
 }
-static NTSTATUS no_copy_recv(vfs_handle_struct *h, struct tevent_req *req, off_t *copied)
+
+static NTSTATUS copy_recv(vfs_handle_struct *h, struct tevent_req *req, off_t *copied)
 {
-    *copied = 0;
+    struct copying *copy = tevent_req_data(req, struct copying);
+    NTSTATUS status = copy->status;
+    *copied = copy->copied;
     tevent_req_received(req);
-    return NT_STATUS_NOT_SUPPORTED;
+    return status;
 }
 
 static int waiter_gone(struct waiter *w)
@@ -2063,7 +2128,8 @@ static struct vfs_fn_pointers smart = {
     .ftruncate_fn = smart_truncate, .fntimes_fn = smart_times, .fchmod_fn = smart_chmod,
     .disk_free_fn = smart_disk_free,
     .fallocate_fn = no_allocate, .recvfile_fn = no_recvfile,
-    .offload_write_send_fn = no_copy, .offload_write_recv_fn = no_copy_recv,
+    .offload_read_recv_fn = copy_key_recv,
+    .offload_write_send_fn = copy_send, .offload_write_recv_fn = copy_recv,
 };
 NTSTATUS samba_init_module(TALLOC_CTX *ctx)
 {

@@ -27,6 +27,19 @@ not have, Samba reads the whole folder to look for other capitals. The module
 remembers hashes of the names it saw then, and answers from them while the
 folder's change time stays the same. `names` checks in the build that names
 Samba takes for equal have the same hash.
+
+For a copy to a new file, the module passes COPYCHUNK requests of up to
+1 MiB to Samba under the destination's normal write permit. Only the most
+recent resume key issued on this share qualifies, so the permit covers
+the source too. Samba still checks the key, handles and byte locks. A
+different key, a destination already flushed or a write that must go
+alone leaves the copy to the client.
+
+When updating Samba, check that the default module still makes the direct
+copy inside offload_write_send. The permit accounts for the entire chunk
+even on a partial failure. Any later asynchronous writes must go through
+the ordinary VFS write hooks and obtain their own admission.
+
 `ahead.c` makes large files faster to read on folders that Btrfs keeps on
 several disks. Btrfs takes a file from one of its two copies only, and the
 disks wait each time it fetches more checksums. For a client that quickly reads
