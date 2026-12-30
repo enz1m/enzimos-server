@@ -25,6 +25,7 @@ const ENABLED_NOTICE: &str = "update-schedule-enabled-notice";
 const NOTIFIED: &str = "update-notified";
 /// The day automatic updates last ran, `YYYY-MM-DD`.
 const RAN_ON: &str = "update-auto-ran-on";
+const PENDING: &str = "update-auto-pending";
 const ACTOR: &str = "automatic updates";
 const BUSY_RETRY_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const BUSY_RETRY_WINDOW: Duration = Duration::from_secs(4 * 60 * 60);
@@ -416,6 +417,76 @@ async fn warn_once(state: &AppState, reason: &str) {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Pending {
+    id: String,
+    installed: Option<enzimos_server_protocol::Release>,
+}
+
+async fn save_pending(state: &AppState, pending: Option<Pending>) -> Result<()> {
+    state
+        .store
+        .run(move |conn| {
+            let value = pending
+                .map(|p| serde_json::to_string(&p))
+                .transpose()
+                .map_err(Error::internal)?;
+            store::set_setting(conn, PENDING, value.as_deref())
+        })
+        .await
+}
+
+// Only the scheduler writes this setting. Once the submission task has ended,
+// a lost reply or an API restart must not turn into a second submission.
+async fn reconcile(state: &AppState) -> Result<bool> {
+    let Some(value) = state
+        .store
+        .run(|conn| store::setting(conn, PENDING))
+        .await?
+    else {
+        return Ok(true);
+    };
+    let Ok(pending) = serde_json::from_str::<Pending>(&value) else {
+        // An unreadable note must never stop later updates.
+        save_pending(state, None).await?;
+        return Ok(true);
+    };
+    match state
+        .system
+        .call(Call::Status {
+            id: pending.id.clone(),
+        })
+        .await
+    {
+        Ok(record) => match record["state"].as_str() {
+            Some("queued" | "running") | None => return Ok(false),
+            Some("completed") => {
+                save_pending(state, None).await?;
+                return Ok(true);
+            }
+            // A crash between saving the id and submitting leaves a plan.
+            Some("planned") => {
+                let _ = state.system.call(Call::Cancel { id: pending.id }).await;
+                save_pending(state, None).await?;
+                return Ok(false);
+            }
+            Some("cancelled" | "failed" | "uncertain") => {}
+            _ => return Ok(false),
+        },
+        Err(e) if e.code == "not-found" => {}
+        Err(e) => return Err(e),
+    }
+    let status = read_status(state).await?;
+    if status.installed.is_none() && pending.installed.is_some() {
+        return Ok(false);
+    }
+    if status.installed == pending.installed {
+        warn_once(state, "The update did not finish.").await;
+    }
+    save_pending(state, None).await?;
+    Ok(true)
+}
+
 /// Claim the daily minute on the regular tick, even while Install tonight is working.
 async fn automatic(state: &AppState, night: &mut Night) {
     if !state.is_configured() || setup_held(state).await {
@@ -500,6 +571,10 @@ async fn automatic(state: &AppState, night: &mut Night) {
                 }
             }
         }
+    }
+
+    if !matches!(reconcile(state).await, Ok(true)) {
+        return;
     }
 
     if night
@@ -650,6 +725,15 @@ async fn attempt(
         let _ = state.system.call(Call::Cancel { id }).await;
         return Ok(());
     }
+    save_pending(
+        state,
+        Some(Pending {
+            id: id.clone(),
+            installed: status.installed.clone(),
+        }),
+    )
+    .await
+    .map_err(|_| "The update could not be tracked.")?;
     let mut record = match state
         .system
         .call(Call::Submit {
@@ -660,29 +744,36 @@ async fn attempt(
     {
         Ok(record) => record,
         Err(e) if e.code == "server-busy" => {
+            if save_pending(state, None).await.is_err() {
+                return Ok(());
+            }
             let _ = state.system.call(Call::Cancel { id }).await;
             return Err(AttemptError::Retry("The server was busy."));
         }
-        Err(_) => return Err("The update could not be submitted.".into()),
+        Err(_) => return Ok(()),
     };
     while record["state"] == "queued" || record["state"] == "running" {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        record = state
-            .system
-            .call(Call::Status { id: id.clone() })
-            .await
-            .map_err(|_| "The update status could not be read.")?;
+        let Ok(next) = state.system.call(Call::Status { id: id.clone() }).await else {
+            return Ok(());
+        };
+        record = next;
     }
-    match (record["state"].as_str(), record["error"].as_str()) {
-        (Some("completed"), _) => {}
+    let result = match (record["state"].as_str(), record["error"].as_str()) {
+        (Some("completed"), _) => Ok(()),
         (Some("cancelled"), Some("server-busy")) => {
-            return Err(AttemptError::Retry("The server was busy."));
+            Err(AttemptError::Retry("The server was busy."))
         }
         (_, Some("channel-unreachable" | "plan-stale")) => {
-            return Err(AttemptError::Retry("The update check failed."));
+            Err(AttemptError::Retry("The update check failed."))
         }
-        _ => return Err("The update did not finish.".into()),
+        // Reconcile against the installed release before reporting failure.
+        _ => return Ok(()),
+    };
+    if save_pending(state, None).await.is_err() {
+        return Ok(());
     }
+    result?;
     let _ = crate::dashboard::notify_about(
         state,
         "updates",
@@ -740,6 +831,43 @@ pub fn spawn(state: AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_lost_status_reply_is_not_an_outcome() {
+        for (terminal, warnings) in [("failed", 1), ("completed", 0)] {
+            let system = crate::system::FixedSystem::default().with(
+                "update-status",
+                json!({
+                    "supported": true, "checking": false, "source": {"url":"test","custom":false}
+                }),
+            );
+            let state = AppState::for_tests(None).0.with_system(system.clone());
+            save_pending(
+                &state,
+                Some(Pending {
+                    id: "scheduled".into(),
+                    installed: None,
+                }),
+            )
+            .await
+            .unwrap();
+            let notices = || state.store.run(|conn| store::notifications(conn, 10));
+            assert!(reconcile(&state).await.is_err());
+            assert!(notices().await.unwrap().is_empty());
+            system.set("status", json!({"state": terminal}));
+            assert!(reconcile(&state).await.unwrap());
+            assert!(reconcile(&state).await.unwrap());
+            assert_eq!(notices().await.unwrap().len(), warnings);
+            assert_eq!(
+                system
+                    .calls()
+                    .iter()
+                    .filter(|c| matches!(c, Call::Status { id } if id == "scheduled"))
+                    .count(),
+                2
+            );
+        }
+    }
 
     #[test]
     fn only_the_failed_trial_is_skipped() {
