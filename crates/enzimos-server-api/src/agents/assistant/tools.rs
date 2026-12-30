@@ -638,6 +638,9 @@ pub(super) async fn run(
     }
     .map(|seen| {
         let mut seen = readable(seen);
+        if tool.name == "get_storage" && said.text("only") == Some("shares") {
+            group_access(&mut seen);
+        }
         if tool.name != "find_app" {
             seen["now"] = moment(state.now()).into();
         }
@@ -1683,10 +1686,58 @@ fn size(bytes: u64) -> String {
     }
 }
 
+// Keep each person's folders together so a neighbouring account's rights
+// cannot be mistaken for theirs when reading a long list of shares.
+fn group_access(seen: &mut Value) {
+    let Some(shares) = seen["shares"].as_array_mut() else {
+        return;
+    };
+    let mut accounts = std::collections::BTreeMap::new();
+    for share in shares {
+        let Some(access) = share["access"].as_object_mut().map(std::mem::take) else {
+            continue;
+        };
+        for (person, level) in access {
+            let folders = accounts
+                .entry(person)
+                .or_insert_with(std::collections::BTreeMap::new);
+            folders
+                .entry(level.as_str().unwrap_or_default().to_owned())
+                .or_insert_with(Vec::new)
+                .push(share["folder"].clone());
+        }
+        share.as_object_mut().unwrap().remove("access");
+    }
+    seen["accessByAccount"] = json!(accounts);
+}
+
 /// The same with numbers a small model can repeat: sizes and times as people write them, and
 /// nothing that says nothing.
 fn readable(value: Value) -> Value {
     match value {
+        Value::Object(mut share) if share.contains_key("mayWrite") => {
+            let mut access = Map::new();
+            for key in ["mayRead", "mayWrite"] {
+                let level = if share.get("open").is_some_and(|open| open == false) {
+                    "currently unavailable"
+                } else if key == "mayWrite"
+                    && !share
+                        .get("readOnly")
+                        .is_some_and(|read_only| read_only == true)
+                {
+                    "can read and change files"
+                } else {
+                    "can only read files"
+                };
+                if let Some(Value::Array(people)) = share.remove(key) {
+                    for person in people.iter().filter_map(Value::as_str) {
+                        access.insert(person.to_owned(), level.into());
+                    }
+                }
+            }
+            share.insert("access".into(), Value::Object(access));
+            Value::Object(share)
+        }
         Value::Object(fields) => fields
             .into_iter()
             .filter_map(|(key, value)| {
@@ -1729,6 +1780,19 @@ fn moment(at: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn share_access_distinguishes_readers_from_editors() {
+        let share = readable(json!({"folder":"media/films","mayRead":["one"],"mayWrite":["two"]}));
+        assert_eq!(share["access"]["one"], "can only read files");
+        assert_eq!(share["access"]["two"], "can read and change files");
+        let mut seen = json!({"shares":[share]});
+        group_access(&mut seen);
+        assert_eq!(
+            seen["accessByAccount"]["two"]["can read and change files"],
+            json!(["media/films"])
+        );
+    }
 
     #[test]
     fn only_a_unique_purpose_identifies_an_app() {
