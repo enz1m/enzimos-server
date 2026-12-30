@@ -126,6 +126,12 @@ fn canonicalize(value: &Value) -> Value {
 }
 
 impl Record {
+    pub(crate) fn waiting_for_replacement(&self) -> bool {
+        self.operation == "smart-pool-disk-replace"
+            && self.state == State::Running
+            && self.progress == "waiting-for-replacement"
+    }
+
     pub(crate) fn is_scheduled_update(&self) -> bool {
         self.operation == "system-update" && self.actor == "automatic updates"
     }
@@ -245,6 +251,7 @@ impl Store {
     pub(crate) fn smart_activity(&self) -> Option<Value> {
         self.records.values().filter(|r| {
             !r.is_check()
+                && !r.waiting_for_replacement()
                 && !r.is_preparing_disks()
                 && (r.operation.starts_with("smart-pool-")
                     || r.operation.starts_with("smart-folder-")
@@ -359,15 +366,15 @@ impl Store {
         }
         if record.state == State::Planned
             && record.is_scheduled_update()
-            && (self.busy()
-                || self.records.values().any(|other| {
-                    other.id != record.id
-                        && other.operation == "system-update"
-                        && other.actor != record.actor
-                        && other.state == State::Planned
-                        && now.saturating_sub(other.created_at) <= PLAN_LIFETIME_SECONDS
-                })
-                || crate::update::scheduled_admission().is_err())
+            && (self.records.values().any(|r| {
+                matches!(r.state, State::Running | State::Queued) && !r.waiting_for_replacement()
+            }) || self.records.values().any(|other| {
+                other.id != record.id
+                    && other.operation == "system-update"
+                    && other.actor != record.actor
+                    && other.state == State::Planned
+                    && now.saturating_sub(other.created_at) <= PLAN_LIFETIME_SECONDS
+            }) || crate::update::scheduled_admission().is_err())
         {
             return Err(refuse("server-busy", "wait for running operations"));
         }

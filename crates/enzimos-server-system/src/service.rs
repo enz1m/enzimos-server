@@ -295,7 +295,8 @@ impl Worker {
                 // Cancelled or already handled.
                 Err(_) => continue,
             };
-            let beside = record.is_check();
+            // Replacement takes CHANGE itself once the journal is available.
+            let beside = record.is_check() || record.operation == "smart-pool-disk-replace";
             let long = record.clone();
             let _ = Service::changed(&emitter, &id, "running").await;
             let work = perform(self.service.clone(), emitter.to_owned(), record);

@@ -143,6 +143,9 @@
   let choosing = $state(false);
   const pendingKey = location.pathname.endsWith("/demo.html") ? "smart-pending-demo" : "smart-pending";
   let pending = $state(localStorage.getItem(pendingKey) ?? "");
+  let waitingReplacement = $state("");
+  let waitingPool = $state("");
+  const parkedKey = pendingKey + "-waiting";
   const formKey = pendingKey + "-form";
   let expired = $state(false);
   let burnIns = $state<BurnIn[] | null>(null);
@@ -222,7 +225,8 @@
           ? t("storage-late-known")
           : t("ui-pools-check-the-storage-service-and-disk"),
   );
-  const enabled = $derived(smart?.supported === true && !smart.activity && !pending && !unavailable);
+  const waitingHere = $derived(!!pending && pending === waitingReplacement);
+  const enabled = $derived(smart?.supported === true && !smart.activity && (!pending || (waitingHere && selectedKey !== "smart:" + waitingPool)) && !unavailable);
 
   let origin: HTMLElement | null = null;
   function openSmart(next: Draft) {
@@ -248,7 +252,11 @@
     if (pool && enabled) openSmart({ kind: "area", pool, folderName: name });
   }
   function remember(id: string, preset: string | null) {
-    if (localStorage.getItem(pendingKey)) throw Error(t("ui-pools-pending-change"));
+    const active = localStorage.getItem(pendingKey);
+    if (active) {
+      if (active !== waitingReplacement || localStorage.getItem(parkedKey)) throw Error(t("ui-pools-pending-change"));
+      localStorage.setItem(parkedKey, active);
+    }
     localStorage.setItem(pendingKey, id);
     expired = false;
     if (draft) {
@@ -264,7 +272,13 @@
     terminal = "";
   }
   function forget(id: string) {
-    if (localStorage.getItem(pendingKey) === id) localStorage.removeItem(pendingKey);
+    if (localStorage.getItem(pendingKey) === id) {
+      const parked = localStorage.getItem(parkedKey);
+      if (parked) {
+        localStorage.setItem(pendingKey, parked);
+        localStorage.removeItem(parkedKey);
+      } else localStorage.removeItem(pendingKey);
+    }
     pending = localStorage.getItem(pendingKey) ?? "";
     onchanged();
   }
@@ -286,6 +300,11 @@
             return null;
           })
         : null;
+      if (seq === revision && op) {
+        waitingReplacement = op.operation === "smart-pool-disk-replace" && op.state === "running" &&
+          op.progress === "waiting-for-replacement" ? id : "";
+        waitingPool = (op.plan.params as { pool?: string } | undefined)?.pool ?? "";
+      }
       const data = status(await api.smartPools());
       // Under load the disk list takes seconds or fails. The pools need not wait for it.
       if (seq === revision) {
@@ -1115,7 +1134,7 @@
       variant="primary"
       size="md"
       icon="plus"
-      disabled={!smart || !!smart.activity || !!pending || (!smart.supported && !empty.length)}
+      disabled={!smart || !!smart.activity || (!!pending && !waitingHere) || (!smart.supported && !empty.length)}
       onclick={() => triggerNewPool()}
     />
   </div>
@@ -1130,7 +1149,7 @@
           variant="primary"
           size="md"
           icon="plus"
-          disabled={!smart || !!smart.activity || !!pending || (!smart.supported && !empty.length)}
+          disabled={!smart || !!smart.activity || (!!pending && !waitingHere) || (!smart.supported && !empty.length)}
           onclick={() => triggerNewPool()}
         >
           {t("pools-new")}
@@ -1446,7 +1465,7 @@
         <Icon name="clock" size={16} />
         <div class="callout-body">
           <strong>{smart?.activity ? t("ui-pools-change-in-progress") : t("ui-pools-checking-whether-the-change-started")}</strong>
-          <span>{activityText(smart?.activity?.progress) || t("ui-pools-waiting-for-a-verified-result-do")}</span>
+          <span>{activityText(smart?.activity?.progress) || t(waitingHere ? "step-waiting-for-replacement" : "ui-pools-waiting-for-a-verified-result-do")}</span>
         </div>
       </div>
     {:else if terminal}
@@ -2078,7 +2097,7 @@
   {#await people ?? accounts}
     <p role="status">{t("loading")}</p>
   {:then loaded}
-  <SmartChange {draft} accounts={loaded} {stamp} disks={storage.disks} current={items.find((p) => p.pool === draft?.pool?.pool)} {enabled} {refresh} {remember} {forget} {setup} {openApps} {openVms} close={closeSmart} />
+  <SmartChange {draft} accounts={loaded} {stamp} disks={storage.disks} current={items.find((p) => p.pool === draft?.pool?.pool)} {enabled} storageBusy={unavailable && (busy || late)} {refresh} {remember} {forget} {setup} {openApps} {openVms} close={closeSmart} />
   {:catch error}
     <Dialog open dismissible={false} title={t("users-unavailable")}>
       <p>{describe(error)}</p>

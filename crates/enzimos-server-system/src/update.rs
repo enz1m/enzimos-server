@@ -2503,7 +2503,7 @@ fn restart_update(gate: Option<ScheduledAdmission>) {
 
 // Defer reboot so the operation can record its outcome.
 fn restart_soon() -> bool {
-    Command::new("systemd-run")
+    let accepted = Command::new("systemd-run")
         .args([
             "--on-active=8",
             "--unit=enzimos-server-update-restart",
@@ -2511,7 +2511,8 @@ fn restart_soon() -> bool {
             "reboot",
         ])
         .output()
-        .is_ok_and(|output| output.status.success())
+        .is_ok_and(|output| output.status.success());
+    crate::power::POWER_TIMER.submitted(accepted)
 }
 
 /// `system-rollback`: returns to the restore point.

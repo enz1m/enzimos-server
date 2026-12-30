@@ -413,6 +413,79 @@ pub(super) struct Operation {
     state: StateFiles,
 }
 
+fn replacement_stopping() -> bool {
+    crate::power::POWER_TIMER.pending() || super::writers::cohort::stopping()
+}
+
+fn replacement_ready(pool: &str) -> Result<()> {
+    let checking = super::pool_owners().lock().is_ok_and(|owners| {
+        owners.get(pool).is_some_and(|(owner, _)| {
+            matches!(
+                owner.as_str(),
+                "smart-pool-scrub" | "smart-parity-set-scrub"
+            )
+        })
+    });
+    if checking || replacement_stopping() {
+        return Err(super::unavailable(super::BUSY));
+    }
+    Ok(())
+}
+
+// A slow read can hold up the journal, but replaying any part of
+// the disk change itself could overwrite data.
+fn wait_for_replacement<T>(
+    budget: std::time::Duration,
+    progress: Option<&ProgressFn>,
+    mut open: impl FnMut(std::time::Instant) -> Result<T>,
+) -> Result<T> {
+    use std::time::{Duration, Instant};
+    let end = Instant::now() + budget;
+    let mut announced = false;
+    while !replacement_stopping() && Instant::now() < end {
+        match open(end) {
+            Err(e) if e.0 == "storage-state-unavailable" && e.1 == super::BUSY => {
+                if replacement_stopping() {
+                    break;
+                }
+                if let Some(progress) = progress
+                    && !announced
+                {
+                    progress("waiting-for-replacement");
+                    announced = true;
+                }
+                // Let saves and the check advance between lock attempts.
+                std::thread::sleep(
+                    Duration::from_secs(2).min(end.saturating_duration_since(Instant::now())),
+                );
+            }
+            result if Instant::now() < end && !replacement_stopping() => return result,
+            _ => break,
+        }
+    }
+    Err(super::unavailable(super::BUSY))
+}
+
+#[test]
+fn replacement_waits_only_for_contention() {
+    use std::time::Duration;
+    let mut attempts = 0;
+    let result: Result<()> = wait_for_replacement(Duration::from_secs(5), None, |_| {
+        attempts += 1;
+        match attempts {
+            1 => Err(super::unavailable(super::BUSY)),
+            2 => Err(super::unavailable("disk missing")),
+            _ => panic!("retried a disk failure"),
+        }
+    });
+    assert_eq!(result.unwrap_err().1, "disk missing");
+    let late = wait_for_replacement(Duration::from_millis(5), None, |end| {
+        std::thread::sleep(end.saturating_duration_since(std::time::Instant::now()));
+        Ok(())
+    });
+    assert_eq!(late.unwrap_err().1, super::BUSY);
+}
+
 impl Operation {
     pub(super) fn new(kind: &'static str, mount: &IntentMount, state: &StateFiles) -> Self {
         Self {
@@ -2834,6 +2907,16 @@ impl Operation {
     }
 
     fn perform(&self, plan: &Value, progress: &ProgressFn) -> Result<Value> {
+        self.perform_with_turn(plan, progress, None)
+    }
+
+    fn perform_with_turn(
+        &self,
+        plan: &Value,
+        progress: &ProgressFn,
+        mut turn: Option<tokio::sync::MutexGuard<'static, ()>>,
+    ) -> Result<Value> {
+        use std::time::{Duration, Instant};
         let _turn;
         // Declare the guard first so the store lock drops before the guard reopens it.
         let mut pending_guard = PendingJobCacheGuard::new(&self.mount);
@@ -2841,6 +2924,26 @@ impl Operation {
         let mut priority = super::writers::priority::policy(self.kind)?;
         let mut s = if priority.is_some() {
             Store::for_dispatch(self.mount.clone())?
+        } else if self.kind == "smart-pool-disk-replace" {
+            let (store, guard) =
+                wait_for_replacement(Duration::from_secs(3600), Some(progress), |end| {
+                    let left = || end.saturating_duration_since(Instant::now());
+                    let mut journal = super::journal::Journal::take(
+                        self.mount.clone(),
+                        false,
+                        left().min(Duration::from_secs(3)),
+                    )?;
+                    // Never wait for the queue while holding the journal. An app
+                    // already taking its turn may need the journal to finish.
+                    let guard = crate::apps::backup::CHANGE
+                        .try_lock()
+                        .map_err(|_| super::unavailable(super::BUSY))?;
+                    replacement_ready(pool(&plan["params"])?)?;
+                    journal.hush(left().min(Duration::from_secs(2)))?;
+                    Ok((Store::load(journal)?, guard))
+                })?;
+            turn = Some(guard);
+            store
         } else {
             Store::open(self.mount.clone())?
         };
@@ -2885,6 +2988,9 @@ impl Operation {
                     && ["params", "steps"].iter().all(|k| plan[k] == current[k])),
             super::PLAN_CHANGED,
         )?;
+        if (self.kind == "smart-pool-disk-replace" || turn.is_some()) && replacement_stopping() {
+            return Err(super::unavailable(super::BUSY));
+        }
         if self.kind == "smart-pool-job-control" && params["action"] == "cancel-fast-mirror" {
             let _lease = super::acquire_pool_lease(id, self.kind)?;
             let layout = s.verified_layout(id)?;
@@ -2942,8 +3048,11 @@ impl Operation {
             drop(s);
             drop(priority);
             let more = super::MoreParts::after_refill(id);
-            half.perform(&reviewed, progress)?;
+            half.perform_with_turn(&reviewed, progress, turn.take())?;
             _turn = more.take_turn()?;
+            if replacement_stopping() {
+                return Err(super::unavailable(super::BUSY));
+            }
             (s, priority) = self.take_again()?;
             let next = self.review(&s, params)?;
             require(
@@ -4335,6 +4444,7 @@ impl Operation {
                 pending_guard.arm(id);
                 drop(priority);
                 lease.refill();
+                drop(turn);
                 let mut started = false;
                 let replace_res = super::ssd_tier::check_fast_mirror_replace(
                     id,
@@ -6405,6 +6515,17 @@ impl Operation {
         let priority = super::writers::priority::policy(self.kind)?;
         let s = if priority.is_some() {
             Store::review_policy(self.mount.clone())?
+        } else if self.kind == "smart-pool-disk-replace" {
+            use std::time::{Duration, Instant};
+            wait_for_replacement(Duration::from_secs(300), None, |end| {
+                let store = Store::review_within(
+                    self.mount.clone(),
+                    end.saturating_duration_since(Instant::now())
+                        .min(Duration::from_secs(3)),
+                )?;
+                replacement_ready(pool(params)?)?;
+                Ok(store)
+            })?
         } else {
             Store::review(self.mount.clone())?
         };

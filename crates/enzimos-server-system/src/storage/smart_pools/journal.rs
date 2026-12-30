@@ -252,7 +252,11 @@ impl Journal {
     }
 
     #[track_caller]
-    fn take(mount: IntentMount, rescue: bool, budget: std::time::Duration) -> Result<Self> {
+    pub(super) fn take(
+        mount: IntentMount,
+        rescue: bool,
+        budget: std::time::Duration,
+    ) -> Result<Self> {
         Self::take_turn(mount, rescue, budget, false)
     }
 

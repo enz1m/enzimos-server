@@ -1,6 +1,7 @@
 //! Restarting and shutting the server down, and reading its logs.
 
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 
@@ -9,6 +10,35 @@ use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 use crate::query::Query;
 use crate::storage::param_str;
+
+// CHANGE is released before the delayed reboot sends SIGTERM.
+pub(crate) static POWER_TIMER: PowerTimer = PowerTimer(AtomicBool::new(false));
+
+pub(crate) struct PowerTimer(AtomicBool);
+
+impl PowerTimer {
+    pub(crate) fn submitted(&self, accepted: bool) -> bool {
+        if accepted {
+            self.0.store(true, Ordering::Release);
+        }
+        accepted
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+#[test]
+fn only_an_accepted_power_timer_stops_waiting_replacements() {
+    let timer = PowerTimer(AtomicBool::new(false));
+    assert!(!timer.submitted(false));
+    assert!(!timer.pending());
+    assert!(timer.submitted(true));
+    assert!(timer.pending());
+    assert!(!timer.submitted(false));
+    assert!(timer.pending());
+}
 
 /// `system-power`: `{action: restart | shutdown}`. Apps and shares stop
 /// cleanly; apps start again by themselves after a restart.
@@ -57,7 +87,7 @@ impl Provider for SystemPower {
                 ])
                 .output()
                 .map_err(|e| Refusal("command-failed", e.to_string()))?;
-            if !started.status.success() {
+            if !POWER_TIMER.submitted(started.status.success()) {
                 return Err(Refusal(
                     "command-failed",
                     String::from_utf8_lossy(&started.stderr).trim().to_owned(),

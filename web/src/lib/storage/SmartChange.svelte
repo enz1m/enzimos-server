@@ -1,7 +1,7 @@
 <script lang="ts">
   import { suggested, unmatchedAccess } from "./shares";
   import ShareAgain from "./ShareAgain.svelte";
-  import { tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import { api, ApiFailure, finished, runPlanned } from "../api/client";
   import type { Account } from "../api/generated/Account";
   import type { SmartPreset } from "../api/generated/SmartPreset";
@@ -58,6 +58,7 @@
     stamp,
     current,
     enabled,
+    storageBusy,
     refresh,
     remember,
     forget,
@@ -72,6 +73,7 @@
     stamp: string;
     current?: Pool;
     enabled: boolean;
+    storageBusy: boolean;
     refresh: (check: boolean) => Promise<boolean>;
     remember: (id: string, preset: SmartPreset | null) => void;
     forget: (id: string) => void;
@@ -514,6 +516,44 @@
     }
   }
 
+  let waitingForDisk = $state(false);
+  $effect(() => {
+    if (kind !== "replace" || !busy || submitted) return;
+    const timer = setTimeout(() => (waitingForDisk = true), 2000);
+    return () => {
+      clearTimeout(timer);
+      waitingForDisk = false;
+    };
+  });
+
+  let disposed = false;
+  onDestroy(() => { disposed = true; });
+  const reviewLimit = 5 * 60_000;
+
+  async function withinReview<T>(work: Promise<T>, end: number): Promise<T> {
+    if (kind !== "replace") return work;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new ApiFailure(409, "storage-state-unavailable", "")), Math.max(0, end - performance.now()));
+    });
+    try {
+      return await Promise.race([work, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function checkDisks(end: number) {
+    while (open && !disposed && (kind !== "replace" || performance.now() < end)) {
+      const checked = await withinReview(refresh(true), end);
+      await tick();
+      if (disposed) return false;
+      if (checked || kind !== "replace" || !storageBusy || !unchanged || invalid) return checked;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(2000, end - performance.now())));
+    }
+    return false;
+  }
+
   async function plan() {
     if (!request || busy) return;
     const req = request;
@@ -522,7 +562,12 @@
     writersBlocked = false;
     mismatch = "";
     try {
-      const op = await api.plan(req.operation, req.params);
+      const end = performance.now() + reviewLimit;
+      const op = await withinReview(api.plan(req.operation, req.params), end);
+      if (kind === "replace" && storageBusy && unchanged && !invalid && !(await checkDisks(end))) {
+        error = t("error-storage-state-unavailable");
+        return;
+      }
       ensure(available && !invalid && same(req, request));
       const summary = review(op, req, p, disks, accounts);
       if (direct && !op.needsPassword && !(op.plan as { vmPoolWarning?: string }).vmPoolWarning) {
@@ -577,8 +622,7 @@
     error = "";
     const { op, req } = planned;
     try {
-      const checked = await refresh(true);
-      await tick();
+      const checked = await checkDisks(performance.now() + reviewLimit);
       if (!checked && unchanged) {
         error = t("error-storage-state-unavailable");
         return;
@@ -624,7 +668,11 @@
           showToast("error", t("smart-grow-folder-failed", { folder: extended }), describeOperationError(added.folderNotGrown) + " " + t("smart-grow-folder-retry"), 0);
         await refresh(true);
       }
-    } catch {
+    } catch (e) {
+      if (e instanceof ApiFailure && e.code === "storage-state-unavailable") {
+        error = t("error-storage-state-unavailable");
+        return;
+      }
       invalid = true;
       agree = false;
     } finally {
@@ -641,7 +689,7 @@
   <div class="stack" bind:this={stack} class:creating={kind === "create"}>
     {#if invalid}<p class="danger" role="alert" id={alertId}>
         The pool, accounts or disks changed. Close this window and review the current choices.
-      </p>{:else if !enabled && !submitted}<p class="warning" role="status">{t("error-storage-state-unavailable")}</p>{/if}
+      </p>{:else if !enabled && !submitted && !waitingForDisk}<p class="warning" role="status">{t("error-storage-state-unavailable")}</p>{/if}
     {#if kind === "destroy" && p && !recover && (!writable(p) || i?.paritySetStatus?.some((x) => x.state === "frozen" || x.state === "dirtyDegraded"))}<p class="warning">{t("smart-destroy-damaged")}</p>{/if}
     {#if recover && p && (!reconnected || keepsReturned(p))}<p class="warning">{p.recovery.reason} {p.recovery.prerequisite} {p.recovery.effect}</p>{/if}
     {#if kind === "adjudicate" && d?.review && !goBack && !copies}
@@ -1201,6 +1249,7 @@
   {:else if kind === "create"}
     <p class="hint">Review protection and initial size below the disk list.</p>
   {/if}
+  {#if waitingForDisk}<p role="status">{t("step-waiting-for-replacement")}</p>{/if}
   {#snippet actions()}
     <span class="back" bind:this={back}>
       <Button
