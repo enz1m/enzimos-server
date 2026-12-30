@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { validate } from "../lib/ui/validation";
+  import { validate, wholeNumberError } from "../lib/ui/validation";
   import RenameWarning from "../lib/settings/RenameWarning.svelte";
   // Network page: reachability feed with a sticky safe-edit rail on desktop.
   // Desktop shows a 2-column feed + sticky right rail (Live Traffic, Safe IP/DNS,
@@ -384,6 +384,7 @@
   let vlanOpen = $state(false);
   let vlanParent = $state("");
   let vlanId = $state("");
+  const vlanError = $derived(wholeNumberError(Number(vlanId), 1, 4094));
   let vlanIp = $state<IpForm>(fromProfile(null));
   const vlanParents = $derived(shown.filter((i) => ["ethernet", "bond", "bridge"].includes(i.kind) && !i.portOf));
   function startVlan() {
@@ -1179,7 +1180,7 @@
   done={t("net-applied")}
   request={() => {
     const id = Number(vlanId);
-    if (!vlanParent || !(id >= 1 && id <= 4094)) return null;
+    if (!vlanParent || vlanError) return null;
     return { operation: "network-change", params: { change: "vlan", parent: vlanParent, id, ...toRequest(vlanIp) } };
   }}
   ondone={refresh}
@@ -1187,7 +1188,7 @@
   {#snippet form()}
     <div class="pair">
       <SelectField label={t("net-vlan-parent")} bind:value={vlanParent} options={vlanParents.map((i) => ({ value: i.name, label: i.name }))} />
-      <TextField label={t("net-vlan-id")} type="number" bind:value={vlanId} placeholder="20" hint={t("net-vlan-id-hint")} />
+      <TextField label={t("net-vlan-id")} type="number" need={vlanError} bind:value={vlanId} placeholder="20" hint={t("net-vlan-id-hint")} />
     </div>
     <IpFields bind:value={vlanIp} />
   {/snippet}

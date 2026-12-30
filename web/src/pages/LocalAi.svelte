@@ -221,7 +221,7 @@
   function capError(value: string, min: number, max: number) {
     return /^\d+$/.test(value) && Number(value) >= min && Number(value) <= max
       ? undefined
-      : t("local-ai-cap-range", { min: String(min), max: String(max) });
+      : t("form-whole-range", { min: String(min), max: String(max) });
   }
 
   const ramError = $derived(data ? capError(ramCapMib, 1024, data.limits.ramSafeMaxMib) : undefined);

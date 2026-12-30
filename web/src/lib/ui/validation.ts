@@ -1,5 +1,11 @@
 import { t } from "../i18n";
 
+export function wholeNumberError(value: number, min: number, max: number) {
+  return Number.isInteger(value) && value >= min && value <= max
+    ? undefined
+    : t("form-whole-range", { min: String(min), max: String(max) });
+}
+
 let sequence = 0;
 const control = "input:not(:disabled, [type=hidden]), textarea:not(:disabled), select:not(:disabled)";
 const clear = new WeakMap<HTMLElement, () => void>();
