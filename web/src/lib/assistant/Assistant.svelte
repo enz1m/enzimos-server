@@ -37,6 +37,8 @@
   let error = $state("");
   let sending = $state(false);
   let acting = $state(0);
+  let refreshing = $state(0);
+  let refreshError = $state("");
   let lookOnly = $state(remembered("enzimos-assistant-look") === "1");
   let model = $state(remembered("enzimos-assistant-model"));
   // svelte-ignore state_referenced_locally
@@ -77,8 +79,11 @@
       const atEnd = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60;
       notifyChanges(chat, next);
       chat = joined(chat, next);
+      refreshing = 0;
+      refreshError = "";
       if (atEnd) void toEnd();
     } catch (e) {
+      if (asking === mine && refreshing) refreshError = sentence(e);
       if (asking === mine && !chat) {
         chatId = "";
         error = sentence(e);
@@ -106,7 +111,7 @@
       if (overview?.problem) return loadOverview();
     }, 5000);
   });
-  const lively = $derived(moving(chat));
+  const lively = $derived(!!refreshing || moving(chat));
   $effect(() => {
     if (lively) return pollVisible(() => { if (!asking) void follow(); }, 600);
   });
@@ -140,6 +145,8 @@
     if (id === chatId && chat) return;
     chatId = id;
     chat = null;
+    refreshing = 0;
+    refreshError = "";
     error = "";
     void follow().then(toEnd);
     toField();
@@ -157,16 +164,23 @@
   }
 
   async function act(id: number, run: () => Promise<void>) {
+    const current = chatId;
     acting = id;
     error = "";
     try {
       await run();
     } catch (e) {
-      error = sentence(e);
+      if (current === chatId) error = sentence(e);
     } finally {
       acting = 0;
-      await follow();
+      if (current === chatId) await refreshCard(id);
     }
+  }
+
+  // A lost response can follow a successful submission. Retry only the read.
+  async function refreshCard(id: number) {
+    refreshing = id;
+    await follow();
   }
 
   function onkeydown(e: KeyboardEvent) {
@@ -243,7 +257,7 @@
           <Card
             card={entry.card}
             {now}
-            busy={acting === id}
+            busy={acting === id || refreshing === id}
             onallow={() => act(id, () => client.allow(id))}
             onreview={() => { reviewing = { id, card: entry.card }; reviewOpen = true; }}
             ondecline={() => act(id, () => client.decline(id))}
@@ -255,7 +269,7 @@
     {#if running}<p class="working" role="status"><span class="spinner" aria-hidden="true"></span>{t("assistant-working")}</p>{/if}
   {/if}
 
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if error || refreshError}<p class="error" role="alert">{error || refreshError}</p>{/if}
 
   {#if !problem || chat}
     <div class="box">
@@ -316,7 +330,7 @@
 
 <Question bind:open={forgetting} icon="trash-2" title={t("assistant-forget-title")} text={t("assistant-forget-text")} confirm={t("assistant-forget")} destructive onconfirm={forget} />
 {#if reviewing}{#key reviewing.id}
-  <Review bind:open={reviewOpen} id={reviewing.id} card={reviewing.card} {client} onallowed={follow} />
+  <Review bind:open={reviewOpen} id={reviewing.id} card={reviewing.card} {client} onallowed={() => refreshCard(reviewing!.id)} />
 {/key}{/if}
 
 <style>

@@ -6557,6 +6557,7 @@ assistant-look-server = Melihat server
 assistant-look-apps = Melihat aplikasi
 assistant-look-vms = Melihat mesin virtual
 assistant-look-storage = Melihat penyimpanan
+assistant-look-backups = Memeriksa cadangan
 assistant-look-activity = Melihat aktivitas terbaru
 assistant-look-catalogue = Mencari di katalog aplikasi
 assistant-look-one = Melihat { $name }

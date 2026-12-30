@@ -6613,6 +6613,7 @@ assistant-look-server = সার্ভার দেখেছে
 assistant-look-apps = অ্যাপগুলো দেখেছে
 assistant-look-vms = ভার্চুয়াল মেশিনগুলো দেখেছে
 assistant-look-storage = স্টোরেজ দেখেছে
+assistant-look-backups = ব্যাকআপ পরীক্ষা করেছে
 assistant-look-activity = সাম্প্রতিক কার্যকলাপ দেখেছে
 assistant-look-catalogue = অ্যাপ ক্যাটালগে খুঁজেছে
 assistant-look-one = { $name } দেখেছে

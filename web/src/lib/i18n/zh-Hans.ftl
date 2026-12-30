@@ -6554,6 +6554,7 @@ assistant-look-server = 查看了服务器
 assistant-look-apps = 查看了应用
 assistant-look-vms = 查看了虚拟机
 assistant-look-storage = 查看了存储
+assistant-look-backups = 查看了备份
 assistant-look-activity = 查看了最近的活动
 assistant-look-catalogue = 搜索了应用目录
 assistant-look-one = 查看了 { $name }

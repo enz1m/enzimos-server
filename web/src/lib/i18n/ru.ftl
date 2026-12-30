@@ -6769,6 +6769,7 @@ assistant-look-server = Посмотрел состояние сервера
 assistant-look-apps = Посмотрел приложения
 assistant-look-vms = Посмотрел виртуальные машины
 assistant-look-storage = Посмотрел хранилище
+assistant-look-backups = Проверил резервные копии
 assistant-look-activity = Посмотрел последние события
 assistant-look-catalogue = Поискал в каталоге приложений
 assistant-look-one = Посмотрел { $name }

@@ -14,7 +14,7 @@
     onreview: () => void;
     ondecline: () => void;
   } = $props();
-  const state = $derived(card.state === "waiting" && now >= card.expires ? "expired" : card.state);
+  const state = $derived(card.state !== "waiting" ? card.state : busy ? "running" : now >= card.expires ? "expired" : "waiting");
   const good = $derived(state === "done" || state === "started");
   const bad = $derived(state === "failed" || state === "refused" || state === "unknown");
 </script>
@@ -43,9 +43,9 @@
   </div>
   {#if state === "waiting"}
     <div class="buttons">
-      <Button disabled={busy} onclick={ondecline}>{t("assistant-decline")}</Button>
-      {#if card.review}<Button variant="primary" disabled={busy} onclick={onreview}>{t("assistant-review")}</Button>
-      {:else}<Button variant="primary" disabled={busy} onclick={onallow}>{t("assistant-allow")}</Button>{/if}
+      <Button onclick={ondecline}>{t("assistant-decline")}</Button>
+      {#if card.review}<Button variant="primary" onclick={onreview}>{t("assistant-review")}</Button>
+      {:else}<Button variant="primary" onclick={onallow}>{t("assistant-allow")}</Button>{/if}
     </div>
   {/if}
 </section>

@@ -1035,6 +1035,55 @@ pub(crate) async fn destinations(state: &AppState) -> Result<Vec<String>> {
         .collect())
 }
 
+/// The latest backup attempt and the last run that actually saved items.
+/// A cancelled or failed attempt does not clear an earlier partial result.
+pub(crate) async fn backup_results(state: &AppState) -> Result<Vec<Value>> {
+    let Some(svc) = &state.cloud else {
+        return Ok(Vec::new());
+    };
+    let _lock = svc.lock.lock().await;
+    let record = svc.load(&state.sealer)?;
+    Ok(std::iter::once(&record)
+        .chain(&record.extra)
+        .filter_map(backup_result)
+        .collect())
+}
+
+fn backup_result(record: &Record) -> Option<Value> {
+    let policy = &record.plan.as_ref()?.policy;
+    if !policy.saves() {
+        return None;
+    }
+    let latest = record.history.first();
+    let saved = record
+        .history
+        .iter()
+        .find(|r| matches!(r["result"].as_str(), Some("success" | "partial")));
+    let names = |key: &str| {
+        saved
+            .and_then(|r| r[key].as_array())
+            .into_iter()
+            .flatten()
+            .filter(|item| item["id"].as_str().is_some_and(|id| policy.covers(id)))
+            .filter_map(|item| {
+                let kind = match item["id"].as_str()?.split(':').next()? {
+                    "app" | "custom" => "app",
+                    "vm" => "virtual machine",
+                    "config" => "server settings",
+                    _ => "folder",
+                };
+                Some(json!({"name": item["name"].as_str()?, "kind": kind}))
+            })
+            .collect::<Vec<_>>()
+    };
+    Some(json!({
+        "latestAttempt": latest.map_or("no backup yet", |r| r["result"].as_str().unwrap_or("unknown")),
+        "lastSavedAt": saved.map(|r| &r["endedAt"]),
+        "couldNotBeSaved": names("missed"),
+        "locked": names("locked"),
+    }))
+}
+
 /// Saves everything to every off-site destination now.
 pub(crate) async fn back_up_now(state: &AppState) -> Result<()> {
     let svc = state.cloud.as_ref().ok_or_else(invalid)?;
@@ -1768,6 +1817,13 @@ mod tests {
         assert_eq!(record.last, Some(5));
         assert_eq!(record.history[0]["result"], "partial");
         assert_eq!(record.history[0]["missed"][0]["name"], "Photos");
+        record.history.insert(0, json!({"result":"cancelled"}));
+        let result = backup_result(&record).unwrap();
+        assert_eq!(result["latestAttempt"], "cancelled");
+        assert_eq!(
+            result["couldNotBeSaved"],
+            json!([{"name":"Photos","kind":"folder"}])
+        );
         let index = svc.backup_index(&state.sealer).await;
         assert_eq!(index.status("share:New"), (true, None));
         assert_eq!(index.status("smart:0f"), (true, Some(5)));

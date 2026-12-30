@@ -6753,6 +6753,7 @@ assistant-look-server = Looked at the server
 assistant-look-apps = Looked at the apps
 assistant-look-vms = Looked at the virtual machines
 assistant-look-storage = Looked at the storage
+assistant-look-backups = Checked the backups
 assistant-look-activity = Looked at the recent activity
 assistant-look-catalogue = Searched the app catalogue
 assistant-look-one = Looked at { $name }

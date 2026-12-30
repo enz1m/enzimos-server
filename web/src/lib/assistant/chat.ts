@@ -17,8 +17,8 @@ export const assistantApi = {
   send: (message: AssistantMessage) => request<{ chat: string }>("POST", "/assistant/messages", message),
   stop: (id: string) => request<void>("POST", `${at(id)}/stop`, {}),
   forget: (id: string) => request<void>("DELETE", at(id)),
-  allow: (card: number, password?: string) => request<void>("POST", `/assistant/cards/${card}/allow`, { password }),
-  decline: (card: number) => request<void>("POST", `/assistant/cards/${card}/decline`, {}),
+  allow: (card: number, password?: string) => request<void>("POST", `/assistant/cards/${card}/allow`, { password }, AbortSignal.timeout(30_000)),
+  decline: (card: number) => request<void>("POST", `/assistant/cards/${card}/decline`, {}, AbortSignal.timeout(30_000)),
   plan: (operation: string) => request<Operation>("GET", `/operations/${operation}`),
 };
 export type AssistantClient = typeof assistantApi;
@@ -64,7 +64,7 @@ export function lookText(tool: string, about: string | null): string {
   if (tool === "find_app") return t("assistant-look-catalogue");
   if (about) return t("assistant-look-one", { name: about });
   const what = tool.replace(/^get_/, "");
-  return t(["apps", "vms", "storage", "activity"].includes(what) ? `assistant-look-${what}` : "assistant-look-server");
+  return t(["apps", "vms", "storage", "activity", "backups"].includes(what) ? `assistant-look-${what}` : "assistant-look-server");
 }
 
 export function problemText(code: string): string {

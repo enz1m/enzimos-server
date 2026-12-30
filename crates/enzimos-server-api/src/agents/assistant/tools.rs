@@ -58,6 +58,12 @@ const TOOLS: &[Tool] = &[
         asks: || vec![("app", false, text("App name"))],
     },
     Tool {
+        name: "get_backups",
+        description: "Read the Backups page. Latest backup results and names of items that couldn't be saved. No changes.",
+        looks: true,
+        asks: Vec::new,
+    },
+    Tool {
         name: "get_vms",
         description: "Lists the virtual machines and if they run. With vm: its memory, addresses, snapshots and backups.",
         looks: true,
@@ -65,14 +71,21 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "get_storage",
-        description: "How full is the server? Use only=pools and quote usedPercent for each pool. Also lists disks and health, folders, and shares with who may use them.",
+        description: "How full is the server? Use only=pools and quote usedPercent for each pool. For folder permissions use only=shares and account. Also lists disks, health and folders.",
         looks: true,
         asks: || {
-            vec![(
-                "only",
-                false,
-                choice("One list", &["pools", "disks", "folders", "shares"]),
-            )]
+            vec![
+                (
+                    "account",
+                    false,
+                    text("Account name to show only this person’s folder permissions"),
+                ),
+                (
+                    "only",
+                    false,
+                    choice("One list", &["pools", "disks", "folders", "shares"]),
+                ),
+            ]
         },
     },
     Tool {
@@ -175,7 +188,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "make_folder",
-        description: "Makes a new folder in a pool. It is not shared yet.",
+        description: "Creates a new private folder in a pool. For a new shared folder, call this first, then share_folder after creation.",
         looks: false,
         asks: || {
             vec![
@@ -606,11 +619,22 @@ pub(super) async fn run(
             Some(app) => look::apps(state, Some(&installed(state, app).await?.0)).await,
             None => look::apps(state, None).await,
         },
+        "get_backups" => {
+            let results = cloud::backup_results(state).await?;
+            Ok(json!({
+                "offSiteDestinations": results,
+                "reason": "Backup history does not record individual reasons for missed items.",
+            }))
+        }
         "get_vms" => match said.text("vm") {
             Some(vm) => look::vms(state, Some(&vm_named(state, vm).await?)).await,
             None => look::vms(state, None).await,
         },
-        "get_storage" => look::storage(state, said.text("only")).await,
+        "get_storage" => {
+            let account = said.text("account");
+            let only = account.map(|_| "shares").or(said.text("only"));
+            look::storage_for(state, only, account).await
+        }
         "get_activity" => look::activity(state).await,
         LOGS => {
             let (app, _) = installed(state, said.given("app")).await?;
@@ -638,8 +662,16 @@ pub(super) async fn run(
     }
     .map(|seen| {
         let mut seen = readable(seen);
-        if tool.name == "get_storage" && said.text("only") == Some("shares") {
+        if tool.name == "get_storage"
+            && (said.text("only") == Some("shares") || said.text("account").is_some())
+        {
             group_access(&mut seen);
+            if let Some(account) = said.text("account") {
+                seen["account"] = plain(account).into();
+                if let Some(fields) = seen.as_object_mut() {
+                    fields.remove("shares");
+                }
+            }
         }
         if tool.name == "get_activity" {
             separate_installs(&mut seen);
@@ -1782,7 +1814,15 @@ fn readable(value: Value) -> Value {
                 let empty = value.is_null() || value.as_array().is_some_and(Vec::is_empty);
                 // An empty list is an answer when it was asked for.
                 let lists = [
-                    "apps", "vms", "lines", "pools", "disks", "folders", "shares",
+                    "apps",
+                    "vms",
+                    "lines",
+                    "pools",
+                    "disks",
+                    "folders",
+                    "shares",
+                    "offSiteDestinations",
+                    "couldNotBeSaved",
                 ];
                 (!empty || lists.contains(&key.as_str())).then_some((key, value))
             })
@@ -1826,6 +1866,37 @@ mod tests {
         assert_eq!(
             seen["accessByAccount"]["two"]["can read and change files"],
             json!(["media/films"])
+        );
+    }
+
+    #[tokio::test]
+    async fn account_access_is_filtered_before_the_share_list_is_shortened() {
+        let system = crate::system::FixedSystem::default().with(
+            "storage",
+            json!({"pools":[], "shares":[], "imports":[], "disks":[]}),
+        );
+        let folders: Vec<_> = (0..50)
+            .map(|i| {
+                json!({
+                    "name":format!("folder{i}"), "share":format!("share{i}"), "publication":[],
+                    "grants":[{"nameAtGrant":if i == 49 {"editor"} else {"other"}, "edit":true}]
+                })
+            })
+            .collect();
+        system.set(
+            "smart-pool-status",
+            json!({"pools":[{"inventory":{"name":"pool","folders":folders}}]}),
+        );
+        let state = AppState::for_tests(None).0.with_system(system);
+        let mut seen = readable(
+            look::storage_for(&state, Some("shares"), Some("editor"))
+                .await
+                .unwrap(),
+        );
+        group_access(&mut seen);
+        assert_eq!(
+            seen["accessByAccount"],
+            json!({"editor":{"can read and change files":["pool/folder49"]}})
         );
     }
 

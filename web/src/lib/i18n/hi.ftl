@@ -6633,6 +6633,7 @@ assistant-look-server = सर्वर देखा
 assistant-look-apps = ऐप देखे
 assistant-look-vms = वर्चुअल मशीनें देखीं
 assistant-look-storage = स्टोरेज देखा
+assistant-look-backups = बैकअप की जाँच की
 assistant-look-activity = हाल की गतिविधि देखी
 assistant-look-catalogue = ऐप कैटलॉग में खोजा
 assistant-look-one = { $name } देखा

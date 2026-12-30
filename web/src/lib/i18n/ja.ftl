@@ -6557,6 +6557,7 @@ assistant-look-server = サーバーを確認しました
 assistant-look-apps = アプリを確認しました
 assistant-look-vms = 仮想マシンを確認しました
 assistant-look-storage = ストレージを確認しました
+assistant-look-backups = バックアップを確認しました
 assistant-look-activity = 最近のアクティビティを確認しました
 assistant-look-catalogue = アプリカタログを検索しました
 assistant-look-one = { $name } を確認しました

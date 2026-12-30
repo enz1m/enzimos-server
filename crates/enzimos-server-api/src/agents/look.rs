@@ -246,6 +246,14 @@ fn fullness_preserves_small_percentages_and_unknown_capacity() {
 }
 
 pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Value> {
+    storage_for(state, only, None).await
+}
+
+pub(super) async fn storage_for(
+    state: &AppState,
+    only: Option<&str>,
+    account: Option<&str>,
+) -> Result<Value> {
     let (storage, smart) = tokio::join!(
         query::<StorageOverview>(state, "storage", json!({})),
         state.system.query("smart-pool-status"),
@@ -280,6 +288,7 @@ pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Valu
             |dataset| json!({"folder": plain(&dataset.name), "usedBytes": dataset.used_bytes}),
         ));
     }
+    let wanted = |name: &String| account.is_none_or(|user| name.eq_ignore_ascii_case(user));
     let mut smart_shares = Vec::new();
     let smart_pools = smart.as_ref().ok().and_then(|s| s["pools"].as_array());
     for pool in smart_pools.into_iter().flatten() {
@@ -322,6 +331,7 @@ pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Valu
                 grants
                     .filter(|grant| (grant["edit"] == true) == edit)
                     .filter_map(|grant| grant["nameAtGrant"].as_str().map(plain))
+                    .filter(wanted)
                     .collect::<Vec<_>>()
             };
             smart_shares.push(json!({
@@ -380,6 +390,7 @@ pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Valu
                     .iter()
                     .filter(|person| person.level == level)
                     .map(|person| plain(&person.user))
+                    .filter(wanted)
                     .collect::<Vec<_>>()
             };
             json!({
@@ -395,6 +406,16 @@ pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Valu
         })
         .collect();
     shares.append(&mut smart_shares);
+    // Filter before fitting the result so unrelated shares cannot displace this account's grants.
+    if account.is_some() {
+        shares.retain(|share| {
+            ["mayRead", "mayWrite"].iter().any(|key| {
+                share[*key]
+                    .as_array()
+                    .is_some_and(|people| !people.is_empty())
+            })
+        });
+    }
     let mut answer = json!({
         "pools": pools, "disks": disks, "folders": folders, "shares": shares,
     });
