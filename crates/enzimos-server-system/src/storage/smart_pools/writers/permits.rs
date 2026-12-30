@@ -1310,11 +1310,11 @@ impl Cohort {
         let opened = (|| {
             let mut store = Store::for_permits(super::cohort::mount()?, first)?;
             let request = client.request().clone();
+            self.look_at(&store)?;
             let binding = self.authorize(&store, &request)?;
             let edit = self
                 .authorize(&store, &request.editing())
                 .is_ok_and(|b| b == binding);
-            self.look_at(&store)?;
             if edit && self.permits.inner().room.is_none() {
                 self.make_room(&mut store)?;
             }
