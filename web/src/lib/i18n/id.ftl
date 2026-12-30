@@ -6624,3 +6624,13 @@ assistant-card-backup-off-site = Mulai cadangan luar sekarang
 error-assistant-card-over = Ini tidak bisa diizinkan lagi. Minta Asisten sekali lagi.
 error-assistant-card-changed = Ada yang berubah sejak kartu ini dibuat. Tidak ada yang dilakukan. Minta lagi.
 error-assistant-no-model = Server ini belum memiliki model AI.
+
+drive-failed = Drive sistem tidak tersedia atau hanya bisa dibaca
+drive-failed-help = File pool ada di drive terpisah. Hentikan perubahan dan mulai ulang server.
+smart-restore-later = Smart Pool · Impor setelah penyiapan
+smart-restore-share = Bagikan folder ini seperti sebelumnya
+smart-restore-edit = Bisa mengedit
+smart-restore-closed = Tidak dibagikan · { $names }
+smart-restore-omitted = Akun yang dikecualikan · { $names }
+smart-restore-done = Pool diimpor. Periksa akses folder dan atur ulang jadwal.
+smart-backup-skipped = Pengaturan disimpan tanpa Smart Pool berikut · { $names }

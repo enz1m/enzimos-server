@@ -13,6 +13,13 @@
     left?: Disk[];
     states?: { newest: number | null; disks: Disk[] }[];
     folders?: string[];
+    restore?: {
+      digest: string;
+      name: string;
+      folders: { identity: { name: string }; share: string; previousVersions: boolean; people: { name: string; edit: boolean }[] }[];
+      skipped: string[];
+      omitted: string[];
+    };
     needed?: string[];
     beyondRepair?: string[];
     recovery?: { missing: string[]; open: string[]; closed: string[]; older: string[]; changing: boolean } | null;

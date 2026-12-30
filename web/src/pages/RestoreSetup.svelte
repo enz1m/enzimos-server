@@ -113,7 +113,13 @@
     <dt>{t("restore-accounts")}</dt><dd>{list(sum.accounts.map((a) => (a.role === "admin" ? t("restore-admin", { name: a.name }) : a.name)))}</dd>
     <dt>{t("restore-pools")}</dt>
     <dd>
-      {#if sum.pools.length === 0}{t("restore-none")}{/if}
+      {#if sum.skippedSmartPools?.length}
+        <strong role="alert">{t("smart-backup-skipped", { names: sum.skippedSmartPools.join(", ") })}</strong>
+      {/if}
+      {#each sum.smartPools ?? [] as name}
+        <span class="pool">{name}<span class="state">{t("smart-restore-later")}</span></span>
+      {/each}
+      {#if sum.pools.length === 0 && !sum.smartPools?.length && !sum.skippedSmartPools?.length}{t("restore-none")}{/if}
       {#each sum.pools as pool (pool)}
         {@const state = done ? (done.system.pools.includes(pool) ? "restored" : "skipped") : (sum.poolStates?.[pool] ?? "")}
         <span class="pool">{pool}{#if state}<span class="state {state}">{t(`restore-pool-${state}`)}</span>{/if}</span>

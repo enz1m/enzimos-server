@@ -106,18 +106,43 @@ fn choose(
 pub(super) fn claim(pool: &str, pool_name: &str, folder: &str) -> Result<String> {
     let files = StateFiles::system();
     let held = hold()?;
-    let used = files
+    let used = used_names(&files)?;
+    change(&files, &held, |names| {
+        choose(names, &used, pool, pool_name, folder)
+    })
+}
+
+pub(super) fn restore(pool: &str, folder: &str, share: &str) -> Result<()> {
+    let files = StateFiles::system();
+    let held = hold()?;
+    super::require(
+        valid(share) && !used_names(&files)?.contains(share),
+        "share name unavailable",
+    )?;
+    change(&files, &held, |names| {
+        let owner = Owner {
+            pool: pool.into(),
+            folder: folder.into(),
+        };
+        super::require(
+            !names.contains_key(share) && !names.values().any(|v| v == &owner),
+            "share name in use",
+        )?;
+        names.insert(share.into(), owner);
+        Ok(())
+    })?
+}
+
+fn used_names(files: &StateFiles) -> Result<BTreeSet<String>> {
+    Ok(files
         .durable_checked()?
         .shares
         .into_iter()
         .chain(files.runtime().imports.into_iter().flat_map(|i| i.shares))
         .map(|s| s.name)
-        .chain(mounts::names(&files).map_err(unavailable)?)
+        .chain(mounts::names(files).map_err(unavailable)?)
         .map(|name| name.to_ascii_lowercase())
-        .collect();
-    change(&files, &held, |names| {
-        choose(names, &used, pool, pool_name, folder)
-    })
+        .collect())
 }
 
 /// Lets go of the names of the pool's deleted folders. Their shares must be

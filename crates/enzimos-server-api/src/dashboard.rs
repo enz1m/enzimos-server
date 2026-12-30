@@ -2081,6 +2081,12 @@ async fn check_disks_health(state: &AppState, record_temp_history: bool) -> Resu
     let inventory = inventory.filter(|_| !busy);
     if let Some(pools) = inventory.as_ref().and_then(|v| v["pools"].as_array()) {
         for pool in pools {
+            // The import can finish while the API is down or the browser is closed.
+            if pool["adopted"] == true
+                && let Some(id) = pool["pool"].as_str()
+            {
+                crate::smart_restore::consume(&state.store, id.to_owned()).await?;
+            }
             if pool["recordState"].as_str() == Some("destroyed") {
                 if let Some(id) = pool["pool"].as_str() {
                     for (key, _) in PROTECTIONS {

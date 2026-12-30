@@ -202,6 +202,7 @@
   let mismatch = $state("");
   let replaceFor = $state("");
   let found = $state<FoundPool>();
+  let restoreShares = $state(true);
   let planned = $state<{ op: Operation; req: Request; summary: Review }>();
   let back = $state<HTMLElement>(),
     stack = $state<HTMLElement>(),
@@ -431,7 +432,7 @@
       case "finish-import":
         return make("pool-job-control", { pool, confirm, action: kind, ...(discard ? { discard } : {}) });
       case "import":
-        return found ? make("pool-import", { revision: found.revision, confirm, ...(found.recovery ? { recovery: found.recovery } : {}) }) : undefined;
+        return found ? make("pool-import", { revision: found.revision, confirm, ...(restoreShares && found.restore?.folders.length ? { restoreShares: found.restore.digest, restoredAccess: found.restore } : {}), ...(found.recovery ? { recovery: found.recovery } : {}) }) : undefined;
       case "schedule":
         return /^\d+$/.test(days) && Number(days) <= 365 ? make("pool-schedule-set", { pool, days: Number(days) }) : undefined;
       case "scrub":
@@ -685,6 +686,16 @@
   }
 </script>
 
+{#snippet restored(access: NonNullable<FoundPool["restore"]>)}
+  {#each restoreShares ? access.folders : [] as folder}
+    <p><strong>{folder.identity.name}</strong>{folder.share !== folder.identity.name ? " (" + folder.share + ")" : ""} ·
+      {folder.people.map((person) => person.name + " (" + t(person.edit ? "smart-restore-edit" : "share-read-only") + ")").join(", ")}<br />
+      {t("share-previous-versions")} · {t(folder.previousVersions ? "devices-sys-on" : "devices-sys-off")}</p>
+  {/each}
+  {#if access.skipped.length}<p class="warning">{access.name} · {t("smart-restore-closed", { names: access.skipped.join(", ") })}</p>{/if}
+  {#if access.omitted.length}<p class="warning">{t("smart-restore-omitted", { names: access.omitted.join(", ") })}</p>{/if}
+{/snippet}
+
 <Dialog bind:open wide dismissible={!busy} title={planned && kind !== "adjudicate" ? "Review · " + title : title}>
   <div class="stack" bind:this={stack} class:creating={kind === "create"}>
     {#if invalid}<p class="danger" role="alert" id={alertId}>
@@ -890,6 +901,12 @@
       {/if}
       {#if kind === "import"}
         <SmartFound only={p?.pool} bind:chosen={found} />
+        {#if found?.restore}
+          {#if found.restore.folders.length}
+            <label><input type="checkbox" bind:checked={restoreShares} /> {t("smart-restore-share")}</label>
+          {/if}
+          {@render restored(found.restore)}
+        {/if}
       {/if}
       {#if direct && namesToRead}<p>{t(kind === "audit" ? "owner-read" : "check-read", { folders: namesToRead })}</p>{/if}
       {#if kind === "audit"}<p>{t("owner-help")}</p>{/if}
@@ -1115,9 +1132,13 @@
           {#each found.disks as m}<p>{m.model} · {bytes(m.sizeBytes)} · {m.serial}</p>{/each}
         {/if}
         {#if found.left?.length}<p>{t("smart-found-left")} {found.left.map((d) => d.serial).join(", ")}</p>{/if}
+        {#if found.restore}
+          {#if restoreShares && found.restore.folders.length}<strong>{t("smart-restore-share")}</strong>{/if}
+          {@render restored(found.restore)}
+        {/if}
         <strong>{t("smart-found-after")}</strong>
         <ul>
-          <li>{t("smart-found-after-access")}</li>
+          {#if !restoreShares || !found.restore?.folders.length}<li>{t("smart-found-after-access")}</li>{/if}
           <li>{t("smart-found-after-viewing")}</li>
           <li>{t("smart-found-after-times")}</li>
           {#if found.encrypted}<li>{t("smart-found-after-key")}</li>{/if}

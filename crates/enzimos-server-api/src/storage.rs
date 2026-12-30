@@ -54,15 +54,18 @@ async fn forecast(
         "repair-findings" => "smart-pool-repair-findings",
         _ => return Err(Error::bad_request("request-invalid", "unknown forecast")),
     };
-    Ok(Json(
-        state
-            .system
-            .call(Call::Query {
-                name: name.into(),
-                params,
-            })
-            .await?,
-    ))
+    let data = state
+        .system
+        .call(Call::Query {
+            name: name.into(),
+            params,
+        })
+        .await?;
+    Ok(Json(if kind == "found" {
+        crate::smart_restore::found(&state.store, data).await?
+    } else {
+        data
+    }))
 }
 
 #[derive(Clone, Copy)]

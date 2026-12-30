@@ -6820,3 +6820,13 @@ assistant-card-backup-off-site = Start the off-site backup now
 error-assistant-card-over = This can’t be allowed any more. Ask the Assistant again.
 error-assistant-card-changed = Something changed since this card was made. Nothing was done. Ask again.
 error-assistant-no-model = This server has no AI model yet.
+
+drive-failed = The system drive is unavailable or read-only
+drive-failed-help = Your pool files are on separate drives. Stop making changes and restart the server.
+smart-restore-later = Smart Pool · Import after setup
+smart-restore-share = Share these folders as before
+smart-restore-edit = Can edit
+smart-restore-closed = Left unshared · { $names }
+smart-restore-omitted = Accounts left out · { $names }
+smart-restore-done = Pool imported. Review folder access and set up schedules again.
+smart-backup-skipped = Settings saved without these Smart Pools · { $names }

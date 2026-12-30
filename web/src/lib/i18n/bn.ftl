@@ -6680,3 +6680,13 @@ assistant-card-backup-off-site = বাইরের ব্যাকআপ এখ
 error-assistant-card-over = এটির অনুমতি আর দেওয়া যাবে না। অ্যাসিস্ট্যান্টকে আবার বলুন।
 error-assistant-card-changed = এই কার্ড তৈরির পর কিছু বদলেছে। কিছুই করা হয়নি। আবার বলুন।
 error-assistant-no-model = এই সার্ভারে এখনও কোনো AI মডেল নেই।
+
+drive-failed = সিস্টেম ড্রাইভ পাওয়া যাচ্ছে না বা শুধু পড়া যাচ্ছে
+drive-failed-help = পুলের ফাইলগুলো আলাদা ড্রাইভে আছে। পরিবর্তন করা বন্ধ করুন এবং সার্ভার আবার চালু করুন।
+smart-restore-later = স্মার্ট পুল · সেটআপের পর আমদানি করুন
+smart-restore-share = এই ফোল্ডারগুলো আগের মতো শেয়ার করুন
+smart-restore-edit = সম্পাদনা করতে পারেন
+smart-restore-closed = শেয়ার করা হয়নি · { $names }
+smart-restore-omitted = বাদ দেওয়া অ্যাকাউন্ট · { $names }
+smart-restore-done = পুল আমদানি হয়েছে। ফোল্ডারের অনুমতি পরীক্ষা করুন এবং সময়সূচি আবার ঠিক করুন।
+smart-backup-skipped = এই স্মার্ট পুলগুলো ছাড়া সেটিংস সংরক্ষিত হয়েছে · { $names }

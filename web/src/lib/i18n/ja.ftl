@@ -6624,3 +6624,13 @@ assistant-card-backup-off-site = 外部へのバックアップを今すぐ開�
 error-assistant-card-over = これはもう許可できません。アシスタントにもう一度頼んでください。
 error-assistant-card-changed = このカードの作成後に変更がありました。何も実行していません。もう一度頼んでください。
 error-assistant-no-model = このサーバーにはまだ AI モデルがありません。
+
+drive-failed = システムドライブが使用できないか、読み取り専用です
+drive-failed-help = プールのファイルは別のドライブにあります。変更を中止し、サーバーを再起動してください。
+smart-restore-later = スマートプール · 設定後にインポート
+smart-restore-share = 以前と同じ設定でこれらのフォルダーを共有
+smart-restore-edit = 編集可
+smart-restore-closed = 共有しないフォルダー · { $names }
+smart-restore-omitted = 除外したアカウント · { $names }
+smart-restore-done = プールをインポートしました。フォルダーのアクセス権を確認し、スケジュールを再設定してください。
+smart-backup-skipped = 次のスマートプールを除いて設定を保存しました · { $names }

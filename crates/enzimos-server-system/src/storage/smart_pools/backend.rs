@@ -2471,6 +2471,14 @@ impl Operation {
             .iter()
             .find(|f| f.id == folder)
             .ok_or_else(|| invalid("missing folder"))?;
+        if let Some(expected) = params.get("expectedIdentity") {
+            require(
+                params["expectedPoolName"] == layout.name
+                    && *expected == super::backup::identity(folder),
+                "folder identity changed",
+            )?;
+            super::readiness::check_enabled(&users)?;
+        }
         let editors: Option<BTreeSet<String>> = params
             .get("editors")
             .map(|v| serde_json::from_value(v.clone()).map_err(invalid))
@@ -2906,6 +2914,53 @@ impl Operation {
         Ok(json!({"pool":id}))
     }
 
+    // Use normal access checks, including the on-disk ACL audit, after
+    // adoption. Never copy foreign grant epochs into the local decision.
+    fn restore_share(&self, pool: &Value, access: &Value, folder: &Value) -> Result<()> {
+        let mut users = BTreeMap::new();
+        let mut editors = Vec::new();
+        for p in folder["people"]
+            .as_array()
+            .ok_or_else(|| invalid("missing accounts"))?
+        {
+            let uid = p["uid"]
+                .as_str()
+                .ok_or_else(|| invalid("missing account"))?;
+            let name = p["name"]
+                .as_str()
+                .ok_or_else(|| invalid("missing account"))?;
+            users.insert(uid.to_owned(), name.to_owned());
+            if p["edit"] == true {
+                editors.push(name);
+            }
+        }
+        require(!users.is_empty(), "no restored accounts")?;
+        super::readiness::check_enabled(&users)?;
+        let id = pool.as_str().ok_or_else(|| invalid("missing pool"))?;
+        let name = folder["identity"]["name"]
+            .as_str()
+            .ok_or_else(|| invalid("missing folder"))?;
+        super::names::restore(
+            id,
+            name,
+            folder["share"]
+                .as_str()
+                .ok_or_else(|| invalid("missing share"))?,
+        )?;
+        let mut params = json!({
+            "pool":pool, "folder":folder["identity"]["id"],
+            "expectedIdentity":folder["identity"], "expectedPoolName":access["name"],
+            "users":users.values().collect::<Vec<_>>(), "principals":users,
+            "expectedGrants":[], "previousVersions":folder["previousVersions"]
+        });
+        if !editors.is_empty() {
+            params["editors"] = json!(editors);
+        }
+        Self::new("smart-folder-share", &self.mount, &self.state)
+            .run_now(&params)
+            .map(drop)
+    }
+
     fn perform(&self, plan: &Value, progress: &ProgressFn) -> Result<Value> {
         self.perform_with_turn(plan, progress, None)
     }
@@ -2953,7 +3008,24 @@ impl Operation {
                 self.review(&s, &plan["params"])? == *plan,
                 super::PLAN_CHANGED,
             )?;
-            return super::adoption::perform(&mut s, plan);
+            let mut result = super::adoption::perform(&mut s, plan)?;
+            drop(s);
+            drop(priority);
+            if result["unshared"].is_null()
+                && let Some(access) = plan["params"].get("restoredAccess")
+            {
+                let mut skipped = Vec::new();
+                for folder in access["folders"].as_array().into_iter().flatten() {
+                    if let Err(e) =
+                        self.restore_share(&plan["params"]["revision"]["pool"], access, folder)
+                    {
+                        tracing::warn!(%e,"imported folder left unshared");
+                        skipped.push(&folder["identity"]["name"]);
+                    }
+                }
+                result["unshared"] = json!(skipped);
+            }
+            return Ok(result);
         }
         if self.kind == "smart-pool-create" {
             require(
@@ -9957,6 +10029,12 @@ impl Query for Status {
                     "enrolled"
                 };
                 let mut value = json!({"pool":id,"recordState":state,"schedule":s.schedule(&id)?,"revision":h.tip(),"job":job.as_ref().map(|j|json!({"id":j.id,"kind":j.operation,"name":j.layout.name,"planSha256":j.plan_digest}))});
+                if h.origin.is_some()
+                    && h.head.is_some()
+                    && super::adoption::pending(&s.journal, &id)?.is_none()
+                {
+                    value["adopted"] = json!(true);
+                }
                 if let Some(replacement) = super::cache_replace::pending(&s, &id)? {
                     if h.settled() {
                         let l = s.verified_layout(&id)?;

@@ -90,6 +90,25 @@ pub(super) fn review(s: &Store, state: &StateFiles, p: &Value) -> Result<Value> 
     } else {
         None
     };
+    if let Some(access) = p.get("restoredAccess") {
+        require(
+            h.as_ref().is_none_or(|history| history.tip().is_none())
+                && access["name"] == layout.name
+                && access["digest"] == p["restoreShares"],
+            "review access again",
+        )?;
+        for folder in access["folders"]
+            .as_array()
+            .ok_or_else(|| invalid("missing folders"))?
+        {
+            require(
+                layout.folders.iter().any(|f| {
+                    f.retained_until.is_none() && super::backup::identity(f) == folder["identity"]
+                }),
+                "folder identity changed",
+            )?;
+        }
+    }
     activation::check_inventory(&origin.required)?;
     let disks = layout
         .members
@@ -286,5 +305,23 @@ pub(super) fn perform(s: &mut Store, plan: &Value) -> Result<Value> {
     drop(disks);
     super::failpoint("adopt-decision")?;
     finish(s, &pool, &layout)?;
+    // An interrupted writer leaves read-only mounts until the normal
+    // startup verification finishes. Do that before the first share.
+    if plan["params"].get("restoredAccess").is_some()
+        && !layout.unverified_homes().is_empty()
+        && let Err(e) = s.activate_at_start(&pool)
+    {
+        tracing::warn!(%pool, %e, "imported folders still await verification");
+        let mut result = json!(r);
+        result["unshared"] = json!(
+            plan["params"]["restoredAccess"]["folders"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|f| &f["identity"]["name"])
+                .collect::<Vec<_>>()
+        );
+        return Ok(result);
+    }
     Ok(json!(r))
 }

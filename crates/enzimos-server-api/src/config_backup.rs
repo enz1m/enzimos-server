@@ -132,6 +132,7 @@ fn export_api(
             .collect::<rusqlite::Result<_>>()?;
         accounts.push(json!({
             "name": row.get::<_, String>(1)?,
+            "uid":row.get::<_,String>(9)?,
             "locale": store::setting(conn,&format!("locale:{}",row.get::<_,String>(9)?))?,
             "role": row.get::<_, String>(2)?,
             "passwordHash": row.get::<_, String>(3)?,
@@ -219,13 +220,28 @@ fn check_logins(api: &Value, system: &Value) -> Result<()> {
 }
 
 pub(crate) async fn export_file(state: &AppState, passphrase: String) -> Result<Vec<u8>> {
-    let system: Value = state.system.call(Call::ExportConfig).await?;
+    export_with_warnings(state, passphrase)
+        .await
+        .map(|(file, _)| file)
+}
+
+async fn export_with_warnings(
+    state: &AppState,
+    passphrase: String,
+) -> Result<(Vec<u8>, Vec<String>)> {
+    let mut system: Value = state.system.call(Call::ExportConfig).await?;
     let sealer = state.sealer.clone();
-    let api = state
+    let mut api = state
         .store
         .run(move |conn| export_api(conn, |s| sealer.open_sealed(s)))
         .await?;
     check_logins(&api, &system)?;
+    let mut skipped = Vec::<String>::new();
+    if let Some(mut smart) = system.as_object_mut().and_then(|o| o.remove("smartPools")) {
+        skipped = serde_json::from_value(smart["skipped"].take()).map_err(Error::internal)?;
+        api["smartPools"] = smart["pools"].take();
+        api["skippedSmartPools"] = json!(skipped);
+    }
     let server = hostname();
     let now = state.now();
     let bundle = json!({
@@ -247,7 +263,7 @@ pub(crate) async fn export_file(state: &AppState, passphrase: String) -> Result<
             "the settings are larger than a backup can restore",
         ));
     }
-    Ok(file)
+    Ok((file, skipped))
 }
 
 /// `POST /api/v1/settings/config-backup`: the encrypted backup file. Asks for the administrator's
@@ -265,7 +281,7 @@ async fn download(
         ));
     }
     crate::auth::confirm_password(&state, &admin, &client, req.current_password).await?;
-    let file = export_file(&state, req.passphrase).await?;
+    let (file, skipped) = export_with_warnings(&state, req.passphrase).await?;
     let now = state.now();
     state
         .store
@@ -287,6 +303,13 @@ async fn download(
         .unwrap_or_default();
     let mut response = file.into_response();
     let h = response.headers_mut();
+    if !skipped.is_empty() {
+        let names = BASE64.encode(json!(skipped).to_string().as_bytes());
+        h.insert(
+            "x-skipped-smart-pools",
+            HeaderValue::from_str(&names).map_err(Error::internal)?,
+        );
+    }
     h.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/octet-stream"),
@@ -398,6 +421,8 @@ pub fn summary(bundle: &Value) -> Value {
         "createdAt": bundle["createdAt"],
         "accounts": bundle["api"]["accounts"].as_array().into_iter().flatten()
             .map(|a| json!({ "name": a["name"], "role": a["role"] })).collect::<Vec<_>>(),
+        "skippedSmartPools": bundle["api"]["skippedSmartPools"].as_array().cloned().unwrap_or_default(),
+        "smartPools": names(&bundle["api"]["smartPools"], "name"),
         "pools": names(&bundle["system"]["storage"]["pools"], "name"),
         "shares": names(&bundle["system"]["storage"]["shares"], "name"),
         "apps": names(&bundle["system"]["apps"], "name"),
@@ -496,6 +521,7 @@ fn import_api(
             "the backup has no administrator",
         ));
     }
+    crate::smart_restore::stage(&tx, api)?;
     for s in api["settings"].as_array().into_iter().flatten() {
         if let (Some(k), Some(v)) = (s["key"].as_str(), s["value"].as_str()) {
             if k.starts_with("locale:")
@@ -760,7 +786,7 @@ async fn apply_restore(
     ))
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(bytes)
         .iter()

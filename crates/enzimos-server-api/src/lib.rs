@@ -33,10 +33,12 @@ pub mod seal;
 mod sensors;
 pub mod serve;
 pub mod settings;
+mod smart_restore;
 pub mod stats;
 pub mod storage;
 pub mod store;
 pub mod system;
+mod system_drive;
 pub mod tls;
 pub mod trusted;
 pub mod updates;
@@ -126,6 +128,7 @@ pub struct AppState {
     /// Held by first setup or a settings restore while either runs: one at a time.
     pub(crate) restoring: Arc<std::sync::atomic::AtomicBool>,
     configured: Arc<std::sync::atomic::AtomicBool>,
+    drive_failed: Arc<std::sync::atomic::AtomicBool>,
     setup_token_paths: Vec<PathBuf>,
     pub clock: Clock,
     ui_dir: Option<PathBuf>,
@@ -191,6 +194,7 @@ impl AppState {
             setup_token: Arc::new(Mutex::new(None)),
             restoring: Arc::default(),
             configured: Arc::new(configured.into()),
+            drive_failed: system_drive::watch(&config.state_dir),
             setup_token_paths: paths,
             clock: Clock::System,
             ui_dir: config.ui_dir.clone(),
@@ -239,6 +243,7 @@ impl AppState {
             setup_token: Arc::new(Mutex::new(Some("test-setup-code".into()))),
             restoring: Arc::default(),
             configured: Arc::default(),
+            drive_failed: Arc::default(),
             setup_token_paths: Vec::new(),
             clock: Clock::Manual(time.clone()),
             ui_dir,
@@ -613,15 +618,25 @@ pub fn hostname() -> String {
         .unwrap_or_default()
 }
 
-async fn health(State(state): State<AppState>) -> Json<Health> {
+async fn health(State(state): State<AppState>) -> Result<Json<Health>, Error> {
+    if state
+        .drive_failed
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err(Error::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "system-drive-failed",
+            "The system drive is unavailable or read-only.",
+        ));
+    }
     let setup_required = state.current_setup_token().is_some();
-    Json(Health {
+    Ok(Json(Health {
         status: "ok".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         setup_required,
         starting: !setup_required && !state.is_configured(),
         hostname: hostname(),
-    })
+    }))
 }
 
 async fn tls_info(State(state): State<AppState>) -> Result<Json<TlsInfo>, Error> {

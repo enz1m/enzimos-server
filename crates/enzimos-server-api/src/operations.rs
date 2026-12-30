@@ -184,6 +184,9 @@ pub(crate) async fn plan(
     if !req.params.is_object() {
         return Err(Error::bad_request("request-invalid", "params is an object"));
     }
+    if req.operation == "smart-pool-import" {
+        crate::smart_restore::prepare(state, &mut req.params).await?;
+    }
     if req.operation == "share-set" {
         check_share_accounts(&state.store, &req.params["expectedAccounts"]).await?;
     }
@@ -288,7 +291,17 @@ pub(crate) async fn submit(
         let password = req.password.unwrap_or_default();
         confirm_password(state, &caller.signed_in, &caller.client, password).await?;
     }
-    let login_guard = if planned.operation == "share-set" {
+    let importing = planned.operation == "smart-pool-import"
+        && planned.state == enzimos_server_protocol::OperationState::Planned;
+    let login_guard = if importing {
+        let guard = crate::accounts::LOGIN_REMOVAL.lock().await;
+        let mut params = planned.plan["params"].clone();
+        crate::smart_restore::prepare(state, &mut params).await?;
+        if params != planned.plan["params"] {
+            return Err(Error::bad_request("share-changed", "Review access again."));
+        }
+        Some(guard)
+    } else if planned.operation == "share-set" {
         let guard = crate::accounts::LOGIN_REMOVAL.lock().await;
         check_share_accounts(&state.store, &planned.plan["expectedAccounts"]).await?;
         Some(guard)
@@ -339,7 +352,14 @@ pub(crate) async fn submit(
 
 pub(crate) async fn status(state: &AppState, id: String) -> Result<Operation> {
     valid_id(&id)?;
-    operation(state.system.call(Call::Status { id }).await?)
+    let op = operation(state.system.call(Call::Status { id }).await?)?;
+    if op.operation == "smart-pool-import"
+        && op.state == enzimos_server_protocol::OperationState::Completed
+        && let Some(pool) = op.plan["params"]["revision"]["pool"].as_str()
+    {
+        crate::smart_restore::consume(&state.store, pool.to_owned()).await?;
+    }
+    Ok(op)
 }
 
 /// Plans and submits in one step, for changes that need no separate review.

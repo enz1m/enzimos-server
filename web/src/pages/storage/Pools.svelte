@@ -363,7 +363,10 @@
             } catch {
               /* The original ID still resolves independently. */
             }
-            const report = (op.result as { checkSummary?: string } | null)?.checkSummary;
+            const unshared = (op.result as { unshared?: string[] } | null)?.unshared;
+            const report = unshared
+              ? t("smart-restore-done") + (unshared.length ? " " + t("smart-restore-closed", { names: unshared.join(", ") }) : "")
+              : (op.result as { checkSummary?: string } | null)?.checkSummary;
             terminal = expired
               ? t("ui-pools-this-plan-expired-nothing-was-changed")
               : op.state === "completed"

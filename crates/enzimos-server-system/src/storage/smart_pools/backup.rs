@@ -66,7 +66,10 @@ pub(crate) struct PoolNote {
     homes: Vec<Home>,
 }
 
-fn each(mut visit: impl FnMut(&Store, &str, &Layout) -> Result<()>) -> Result<()> {
+fn each(
+    mut skipped: Option<&mut Vec<String>>,
+    mut visit: impl FnMut(&Store, &str, &Layout) -> Result<()>,
+) -> Result<()> {
     let Some(mount) = inventory::SMART.get() else {
         return Ok(());
     };
@@ -77,9 +80,17 @@ fn each(mut visit: impl FnMut(&Store, &str, &Layout) -> Result<()>) -> Result<()
             Ok(_) => store.verified_layout(&pool),
             Err(e) => Err(e),
         };
-        match layout {
-            Ok(layout) => visit(&store, &pool, &layout)?,
-            Err(e) => tracing::warn!(%pool, %e, "Smart Pool not read for the backup"),
+        let error = match layout {
+            Ok(layout) => match visit(&store, &pool, &layout) {
+                Ok(()) => continue,
+                Err(e) if skipped.is_none() => return Err(e),
+                Err(e) => e,
+            },
+            Err(e) => e,
+        };
+        tracing::warn!(%pool, %error, "Smart Pool not read for the backup");
+        if let Some(names) = skipped.as_deref_mut() {
+            names.push(store.pool_name(&pool).unwrap_or(pool));
         }
     }
     Ok(())
@@ -92,7 +103,7 @@ fn live(layout: &Layout) -> impl Iterator<Item = &Folder> {
 /// Every folder that isn't in `shown` and can be read.
 pub(crate) fn unshared(shown: &BTreeSet<String>) -> Result<Vec<Unshared>> {
     let mut found = Vec::new();
-    each(|_, pool, layout| {
+    each(None, |_, pool, layout| {
         for folder in live(layout).filter(|f| !shown.contains(&f.id)) {
             match audit::root_in_layout(pool, Some(layout), folder) {
                 Ok(_) => {
@@ -169,7 +180,7 @@ fn homes(pool: &str, layout: &Layout) -> Vec<Home> {
 pub(crate) fn notes() -> Result<(Vec<PoolNote>, BTreeMap<String, FolderNote>)> {
     let (mut pools, mut folders) = (Vec::new(), BTreeMap::new());
     let state = StateFiles::system();
-    each(|store, pool, layout| {
+    each(None, |store, pool, layout| {
         let issued = store.issued_filter()?;
         let schedules = schedule::policies(&state, pool)?;
         for folder in live(layout) {
@@ -207,4 +218,33 @@ pub(crate) fn hold(home: &str) -> Result<Reading> {
     let reading = Reading::of(home.to_owned())?;
     require(crate::storage::mounted_at(home), "area unavailable")?;
     Ok(reading)
+}
+
+/// Export only issued, local permissions. Never derive authority from a
+/// foreign disk's account names, even when the folder itself matches.
+pub(crate) fn settings() -> Result<serde_json::Value> {
+    use serde_json::json;
+    let mut pools = Vec::new();
+    let mut skipped = Vec::new();
+    each(Some(&mut skipped), |store, pool, layout| {
+        let issued = store.issued_filter()?;
+        let shares = super::names::of_pool(pool);
+        let folders = live(layout)
+            .map(|f| {
+                let people = f.grants.iter()
+                    .filter(|g| issued(&f.id,g))
+                    .map(|g| json!({"uid":g.account_uid,"name":g.name_at_grant,"edit":g.edit==Some(true)}))
+                    .collect::<Vec<_>>();
+                json!({"identity":identity(f),"share":shares.get(&f.name),"people":people,
+                "previousVersions":f.previous_versions.unwrap_or(true)})
+            })
+            .collect::<Vec<_>>();
+        pools.push(json!({"pool":pool,"name":layout.name,"folders":folders}));
+        Ok(())
+    })?;
+    Ok(json!({"pools":pools,"skipped":skipped}))
+}
+
+pub(super) fn identity(f: &Folder) -> serde_json::Value {
+    serde_json::json!({"id":f.id,"name":f.name,"area":f.area,"uuid":f.subvolume_uuid,"number":f.subvolume_id})
 }

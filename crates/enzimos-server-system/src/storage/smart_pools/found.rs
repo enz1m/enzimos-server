@@ -772,6 +772,8 @@ fn describe(s: &Store, pool: &str, disks: &[Seen]) -> Result<Option<Value>> {
         "left": c.left.iter().map(|i| disks[*i].shown()).collect::<Vec<_>>(),
         "states": if matches!(problem, Some(Problem::Conflict | Problem::Behind)) && states.len() > 1 { states } else { vec![] },
         "folders": folders,
+        "identities": c.layout.folders.iter().filter(|f| f.retained_until.is_none()).map(super::backup::identity).collect::<Vec<_>>(),
+        "fresh": unknown(s,pool)?,
     })))
 }
 

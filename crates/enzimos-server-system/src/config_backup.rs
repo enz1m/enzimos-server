@@ -124,6 +124,7 @@ pub fn export(state: &StateFiles, apps: &Apps, ups: &ups::Store) -> Result<Value
     Ok(json!({
         "version": VERSION,
         "storage": durable,
+        "smartPools": crate::storage::smart_pools::backup::settings()?,
         "guids": guids,
         "ups": ups,
         "timeZone": crate::timezone::name(),

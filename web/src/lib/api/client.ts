@@ -236,7 +236,7 @@ export const api = {
   ups: () => request<UpsOverview>("GET", "/settings/ups"),
   setUps: (settings: UpsRequest) => request<UpsSettings>("PUT", "/settings/ups", settings),
   powerSettings: () => request<PowerOverview>("GET", "/settings/power"),
-  configBackup: async (passphrase: string, currentPassword: string): Promise<{ blob: Blob; name: string }> => {
+  configBackup: async (passphrase: string, currentPassword: string): Promise<{ blob: Blob; name: string; skipped?: string[] }> => {
     const response = await fetch("/api/v1/settings/config-backup", {
       method: "POST",
       credentials: "same-origin",
@@ -250,7 +250,9 @@ export const api = {
       throw new ApiFailure(response.status, error.code, error.message, error.retryAfter);
     }
     const name = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") ?? "")?.[1] ?? "settings.enzimos-backup";
-    return { blob: await response.blob(), name };
+    const warning = response.headers.get("X-Skipped-Smart-Pools");
+    const skipped = warning ? JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(warning), (c) => c.charCodeAt(0)))) : [];
+    return { blob: await response.blob(), name, skipped };
   },
   readBackup: (setupToken: string, passphrase: string, data: string) =>
     request<RestoreSummary>("POST", "/setup/restore", { setupToken, passphrase, data, apply: false }),
@@ -620,6 +622,8 @@ export type PowerOverview = { settings: PowerSettings; minutes: number[]; button
 export type RestoreSummary = {
   server: string; createdAt: number; accounts: { name: string; role: string }[]; pools: string[]; shares: string[];
   apps: string[]; notifications: string[]; ups: string;
+  smartPools?: string[];
+  skippedSmartPools?: string[];
   poolStates?: Record<string, string>;
   appsWaiting?: string[];
 };

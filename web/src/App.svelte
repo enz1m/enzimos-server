@@ -100,7 +100,28 @@
   const setupFromConsole = new URLSearchParams(location.hash.slice(1)).get("setup") ?? "";
   if (setupFromConsole) history.replaceState(null, "", location.pathname);
 
+  let driveFailed = $state(false);
+  function checkDrive(error: unknown) {
+    if (error instanceof ApiFailure && error.code === "system-drive-failed") {
+      driveFailed = true;
+      events?.close();
+    }
+  }
+
   onMount(() => {
+    let checking = false;
+    const driveCheck = window.setInterval(async () => {
+      if (checking || (!driveFailed && view.kind !== "app")) return;
+      checking = true;
+      try {
+        const health = await api.health();
+        if (driveFailed && health.status === "ok" && !health.starting) {
+          driveFailed = false;
+          await start();
+        }
+      } catch (error) { checkDrive(error); }
+      finally { checking = false; }
+    }, 15000);
     start();
     const syncFromUrl = () => {
       const next = parseLocation(location.pathname, location.hash);
@@ -115,6 +136,7 @@
     window.addEventListener("popstate", syncFromUrl);
     window.addEventListener("hashchange", syncFromUrl);
     return () => {
+      window.clearInterval(driveCheck);
       events?.close();
       window.removeEventListener("popstate", syncFromUrl);
       window.removeEventListener("hashchange", syncFromUrl);
@@ -136,7 +158,8 @@
         setTimeout(start, 2000);
         return;
       }
-    } catch {
+    } catch (error) {
+      checkDrive(error);
       view = { kind: "unreachable" };
       return;
     }
@@ -259,7 +282,11 @@
   }} />
 {/snippet}
 
-{#if view.kind === "setup"}
+{#if driveFailed}
+  <AuthCard title={t("drive-failed")}>
+    <p role="alert">{t("drive-failed-help")}</p>
+  </AuthCard>
+{:else if view.kind === "setup"}
   {#await pages.setup()}
     <p class="center" role="status">{t("loading")}</p>
   {:then { default: Setup }}

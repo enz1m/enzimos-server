@@ -265,6 +265,7 @@ impl Store {
                 conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {to}; COMMIT;"))?;
             }
         }
+        conn.execute_batch(crate::smart_restore::SCHEMA)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })

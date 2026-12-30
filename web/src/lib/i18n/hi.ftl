@@ -6700,3 +6700,13 @@ assistant-card-backup-off-site = बाहरी बैकअप अभी श�
 error-assistant-card-over = अब इसकी अनुमति नहीं दी जा सकती। असिस्टेंट से फिर कहें।
 error-assistant-card-changed = यह कार्ड बनने के बाद कुछ बदल गया। कुछ भी नहीं किया गया। फिर से कहें।
 error-assistant-no-model = इस सर्वर पर अभी कोई AI मॉडल नहीं है।
+
+drive-failed = सिस्टम ड्राइव उपलब्ध नहीं है या सिर्फ़ पढ़ी जा सकती है
+drive-failed-help = पूल की फ़ाइलें अलग ड्राइव पर हैं। बदलाव करना बंद करें और सर्वर फिर से शुरू करें।
+smart-restore-later = स्मार्ट पूल · सेटअप के बाद इंपोर्ट करें
+smart-restore-share = इन फ़ोल्डरों को पहले की तरह शेयर करें
+smart-restore-edit = बदलाव कर सकते हैं
+smart-restore-closed = शेयर नहीं किए गए फ़ोल्डर · { $names }
+smart-restore-omitted = छोड़े गए खाते · { $names }
+smart-restore-done = पूल इंपोर्ट हो गया। फ़ोल्डर की अनुमतियाँ जाँचें और शेड्यूल दोबारा सेट करें।
+smart-backup-skipped = इन स्मार्ट पूल के बिना सेटिंग्स सेव हुईं · { $names }

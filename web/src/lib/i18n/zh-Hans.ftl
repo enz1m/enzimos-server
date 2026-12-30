@@ -6621,3 +6621,13 @@ assistant-card-backup-off-site = 立即开始异地备份
 error-assistant-card-over = 此操作已无法允许。请重新向助手提出。
 error-assistant-card-changed = 自此卡片生成后情况已有变化。未执行任何操作。请重新提出。
 error-assistant-no-model = 此服务器还没有 AI 模型。
+
+drive-failed = 系统盘不可用或为只读状态
+drive-failed-help = 存储池文件位于其他磁盘上。请停止更改并重启服务器。
+smart-restore-later = 智能存储池 · 设置后导入
+smart-restore-share = 按原设置共享这些文件夹
+smart-restore-edit = 可编辑
+smart-restore-closed = 未共享的文件夹 · { $names }
+smart-restore-omitted = 已排除的账户 · { $names }
+smart-restore-done = 存储池已导入。请检查文件夹权限并重新设置计划。
+smart-backup-skipped = 设置已保存，未包含以下智能存储池 · { $names }

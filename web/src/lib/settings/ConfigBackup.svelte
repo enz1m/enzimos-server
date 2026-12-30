@@ -23,6 +23,7 @@
   let busy = $state(false);
   let errors = $state<{ passphrase?: string; confirm?: string; password?: string; form?: string }>({});
 
+  let skipped = $state<string[]>([]);
   let done = $state("");
   function start() {
     done = "";
@@ -44,7 +45,8 @@
     }
     busy = true;
     try {
-      const { blob, name } = await download(passphrase, password);
+      const { blob, name, skipped: omitted } = await download(passphrase, password);
+      skipped = omitted ?? [];
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = name;
@@ -70,7 +72,11 @@
 <Dialog bind:open icon="file-lock" title={t("config-backup-title")}>
   {#if done}
     <div class="done" role="status">
-      <strong>{t("config-backup-done")}</strong>
+      {#if skipped.length}
+        <strong role="alert">{t("smart-backup-skipped", { names: skipped.join(", ") })}</strong>
+      {:else}
+        <strong>{t("config-backup-done")}</strong>
+      {/if}
       <p>{t("config-backup-done-file", { file: done })}</p>
       <p>{t("config-backup-done-hint")}</p>
     </div>
