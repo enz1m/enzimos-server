@@ -1967,6 +1967,7 @@ files-download-zip = Download ZIP
 files-download = Download
 files-rename = Rename
 files-copy-confirm = Copy here
+files-duplicate-confirm = Duplicate here
 files-copy-done = Items copied: { $count }
 files-copy-progress = Copying… { $count } files · { $size }
 files-move = Move
@@ -3846,6 +3847,11 @@ smart-reconnect-held =
     }
 smart-reconnect-held-more = Other folders that use the missing disks wait for that too.
 smart-partly-read-only = Partly read-only
+smart-folder-disk-first =
+    { $count ->
+        [one] Reconnect or replace the missing disk first.
+       *[other] Reconnect or replace the missing disks first.
+    }
 smart-other-folders-work = The other folders work as usual.
 smart-reuse-after-check = Review which disks to keep, then continue without the disk that fell behind. Recent saves may be missing. Check the files you can open. If you need files in a closed folder, keep this disk and use another. If Add disk offers the same disk after checking it, you can reuse it to rebuild the copies. This erases that disk.
 smart-disk-behind-title = A disk stopped before the others, so some folders are closed.

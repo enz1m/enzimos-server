@@ -53,9 +53,13 @@ export const repeated = (names: string[]) => (new Set(names).size < names.length
 export const within = (items: Item[], share: string, path: string) =>
   items.some((item) => item.share === share && (path === item.path || path.startsWith(item.path + "/")));
 
+/** Whether any of `items` is already in this folder, so that a copy here is a second one. */
+export const among = (items: Item[], share: string, path: string) =>
+  items.some((item) => item.share === share && folderOf(item) === path);
+
 /** Whether `items` can go into this folder: not into themselves, and only as copies where they are. */
 export const fits = (items: Item[], share: string, path: string, cut: boolean) =>
-  !within(items, share, path) && !(cut && items.some((item) => item.share === share && folderOf(item) === path));
+  !within(items, share, path) && !(cut && among(items, share, path));
 
 const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 export const shortcut = (letter: string) => (mac ? "⌘" + letter : "Ctrl " + letter);

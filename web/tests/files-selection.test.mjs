@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { everything, tooLarge } from "../src/lib/files/filter.ts";
-import { fits, tops } from "../src/lib/files/items.ts";
+import { among, fits, tops } from "../src/lib/files/items.ts";
 
 test("select all requires every page of the same view", async () => {
   const entries = Array.from({ length: 128 }, (_, i) => ({ name: `photo-${i}` }));
@@ -32,4 +32,12 @@ test("what is inside a chosen folder goes along with it", () => {
   const item = (share, path, kind = "file") => ({ share, path, kind, name: path.split("/").pop() });
   const items = [item("family", "trips/2026/plan.txt"), item("family", "trips", "folder"), item("family", "trips 2/plan.txt"), item("work", "trips/plan.txt")];
   assert.deepEqual(tops(items), items.slice(1));
+});
+
+test("a copy is called a duplicate only in the folder it comes from", () => {
+  const items = [{ name: "plan.txt", kind: "file", share: "family", path: "trips/plan.txt" }];
+  assert.equal(among(items, "family", "trips"), true);
+  assert.equal(among(items, "family", "trips/2026"), false);
+  assert.equal(among(items, "family", ""), false);
+  assert.equal(among(items, "work", "trips"), false);
 });

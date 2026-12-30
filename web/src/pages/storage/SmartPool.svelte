@@ -996,7 +996,7 @@
   const MISSING = "A disk of this pool is missing.";
   const plainlyMissing = $derived(gone.disks.length > 0 && r.reason === MISSING);
   /** The title of the box about a blocked pool. `names` says that it names every missing disk or counts them. */
-  const blockTitle = $derived.by((): { text: string; names?: boolean; reason?: boolean } => {
+  const blockTitle = $derived.by((): { text: string; names?: boolean; reason?: boolean; general?: boolean } => {
     const disks = { count: goneCount, disks: firstOf([...gone.disks.map(label), ...gone.rest.map(plain)]) };
     const names = goneCount > 0;
     if (disconnectedDisks.length) return { text: t("smart-no-disks-connected", { count: disconnectedDisks.length }), reason: true };
@@ -1014,8 +1014,15 @@
     if (partlyAffected(pool)) return { text: t("smart-disk-missing-title", disks), names };
     if (gone.disks.length && r.reason.startsWith(MISSING)) return { text: t("smart-missing-title", disks), names };
     if (diskAway && r.reason) return { text: plain(r.reason), reason: true };
-    return { text: `${t("ui-smart-pool-changes-are-blocked-for")} ${name}.` };
+    return { text: `${t("ui-smart-pool-changes-are-blocked-for")} ${name}.`, general: true };
   });
+  const folderBlock = $derived(
+    changes ? "" :
+    !enabled ? offReason || t("ui-pools-busy") :
+    goneCount && !pool.job && !["repairing", "changing"].includes(action) ? t("smart-folder-disk-first", { count: goneCount }) :
+    (blockTitle.general || action === "scrub") && r.reason ? plain(r.reason) :
+    blockTitle.text,
+  );
   const blockReason = $derived(
     blockTitle.reason || (blockTitle.names && plainlyMissing)
       ? ""
@@ -2028,11 +2035,10 @@
             {#if folders.length > 4}
               <Button variant="ghost" size="md" onclick={() => (activeTab = "folders")}>{t("pool-view-all")}</Button>
             {/if}
-            {#if !blocked || lostOnly}
-              <Button variant="ghost" size="md" icon="plus" disabled={!changes} onclick={() => show("newFolder")}>{t("ui-smart-pool-new-folder")}</Button>
-            {/if}
+            <Button variant="ghost" size="md" icon="plus" disabled={!changes} onclick={() => show("newFolder")}>{t("ui-smart-pool-new-folder")}</Button>
           </div>
         </div>
+        {#if folderBlock}<p class="muted">{folderBlock}</p>{/if}
         {#if folders.length === 0}
           <p class="muted">{t("smart-no-folders")}</p>
         {:else}
@@ -2108,10 +2114,9 @@
     <div class="card">
       <div class="card-head-row">
         <h3>{t("pool-datasets")}</h3>
-        {#if !blocked || lostOnly}
-          <Button variant="primary" size="md" icon="plus" disabled={!changes} onclick={() => show("newFolder")}>{t("ui-smart-pool-new-folder")}</Button>
-        {/if}
+        <Button variant="primary" size="md" icon="plus" disabled={!changes} onclick={() => show("newFolder")}>{t("ui-smart-pool-new-folder")}</Button>
       </div>
+      {#if folderBlock}<p class="muted">{folderBlock}</p>{/if}
       {#if folders.length === 0}
         <p class="muted">{t("smart-no-folders")}</p>
       {:else}

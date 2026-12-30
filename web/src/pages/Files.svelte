@@ -10,7 +10,7 @@
   import FilePreview from "../lib/files/FilePreview.svelte";
   import RestoreFolder from "../lib/files/RestoreFolder.svelte";
   import { everything, tooLarge } from "../lib/files/filter";
-  import { compare, deleteKey, fits, folderOf, halves, ICONS, isDelete, join, keyOf, kindOf, repeated, shortcut, tops, within, type Action, type Item } from "../lib/files/items";
+  import { among, compare, deleteKey, fits, folderOf, halves, ICONS, isDelete, join, keyOf, kindOf, repeated, shortcut, tops, within, type Action, type Item } from "../lib/files/items";
   import { shareTitle } from "../lib/files/names";
   import { dropped, picked, transfer, type UploadItem } from "../lib/files/transfers";
   import { describe } from "../lib/errors";
@@ -751,10 +751,16 @@
     if (!lasting) clearSelection();
   }
   const touched = (e: MouseEvent) => (e as PointerEvent).pointerType === "touch";
-  // The details opened by the first click can move the rows, so the second one may land anywhere.
+  // The details opened by the first click can take the place of the row, so the second click counts wherever it lands.
   let onRow = false;
-  function openChosen(e: MouseEvent) {
-    if (onRow && one && !touched(e) && !(e.target as Element).closest("button, label") && !e.ctrlKey && !e.metaKey) activate(one);
+  function secondClick(e: MouseEvent) {
+    const on = e.target as Element;
+    if (e.detail <= 1) onRow = !touched(e) && !e.ctrlKey && !e.metaKey && !!on.closest(".entry") && !on.closest("button, label");
+    else if (onRow) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.detail === 2 && one) activate(one);
+    }
   }
   function click(e: MouseEvent, item: Item) {
     if ((e.target as Element).closest("button, label")) return;
@@ -766,7 +772,6 @@
         if (!wide.current) openSheet();
       }
     } else if (e.ctrlKey || e.metaKey) toggle(item);
-    else if (e.detail > 1) return;
     else if (e.shiftKey) pickTo(item);
     else pick(item);
   }
@@ -951,7 +956,7 @@
       </div>
     {/snippet}
 
-    <div class="finder" class:detail={wide.current && selected.length > 0}>
+    <div class="finder" class:detail={wide.current && selected.length > 0} role="presentation" onclickcapture={secondClick}>
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="middle" class:dragging
         ondragover={(e) => { if (!e.dataTransfer?.types.includes("Files")) return; e.preventDefault(); dragging = writable && !binOpen && !selecting && !uploading; }}
@@ -1041,7 +1046,7 @@
                 {#if elsewhere}
                   <Button variant="primary" disabled={busy || !canCopyInstead} onclick={() => paste(false)}>{t("files-copy-confirm")}</Button>
                 {:else}
-                  <Button variant="primary" disabled={busy || !canPaste} onclick={() => paste()}>{t(clipboard.cut ? "files-move-confirm" : "files-copy-confirm")}</Button>
+                  <Button variant="primary" disabled={busy || !canPaste} onclick={() => paste()}>{t(clipboard.cut ? "files-move-confirm" : among(clipboard.items, share, path) ? "files-duplicate-confirm" : "files-copy-confirm")}</Button>
                 {/if}
               {/if}
             </div>
@@ -1103,7 +1108,7 @@
           {/if}
           <div class="scroll" class:compact={wide.current && selected.length > 0} class:touch-bar={!wide.current && selected.length > 0} class:two-line={finding || !!version} class:dated={!!version}>
             {#if items.length || waiting}
-              <div role="grid" tabindex="-1" aria-multiselectable="true" aria-label={t("files-title")} aria-rowcount={finding || !listing?.next ? items.length + 1 : -1} bind:this={grid} onclick={(e) => { if (e.detail === 1) onRow = !!(e.target as Element).closest(".entry"); }} ondblclick={openChosen} onkeydown={() => {}}>
+              <div role="grid" tabindex="-1" aria-multiselectable="true" aria-label={t("files-title")} aria-rowcount={finding || !listing?.next ? items.length + 1 : -1} bind:this={grid}>
                 <div class="head" role="row">
                   <span role="columnheader"><label class="check"><input type="checkbox" aria-label={t("files-select-all")} disabled={selecting || !items.length} indeterminate={!allSelected && selected.length > 0} checked={allSelected} onchange={(e) => { const all = allSelected; e.currentTarget.checked = all; if (all) clearSelection(); else void selectAll(); }} /></label></span>
                   {#each [["name", "files-name"], ["size", "files-size"], ["modified", "files-changed"]] as const as [sort, label] (sort)}
