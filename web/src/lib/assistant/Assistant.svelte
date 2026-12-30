@@ -218,11 +218,11 @@
   </header>
 
   {#if problem && !chat}
-    {@const key = problem === "noModel" ? "none" : problem === "off" ? "off" : "away"}
+    {@const key = { noModel: "none", off: "off", memoryCap: "cap", unavailable: "away" }[problem]}
     <div class="empty">
       <Icon name="sparkles" size={28} />
       <h2>{t(`assistant-${key}-title`)}</h2>
-      <p>{t(`assistant-${key}-text`)}</p>
+      <p>{key === "cap" ? t("error-ai-memory-cap") : t(`assistant-${key}-text`)}</p>
       <Button variant="primary" onclick={() => onnavigate("local-ai")}>{t("assistant-open-ai")}</Button>
     </div>
   {:else if !chat && !chatId}

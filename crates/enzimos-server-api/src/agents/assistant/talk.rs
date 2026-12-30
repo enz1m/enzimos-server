@@ -25,7 +25,8 @@ const STEPS: usize = 12;
 /// the tools and the answer.
 const ROOM: usize = 4600;
 const RESULT: usize = 3000;
-const ANSWER: usize = 768;
+/// The local AI service refuses more than this.
+const ANSWER: usize = 512;
 /// What is left of an older result when there is no room.
 const SHORT: usize = 200;
 /// Bytes of one reply.
@@ -573,7 +574,16 @@ async fn read(place: &Place, response: Response, show: bool) -> Result<Reply> {
             place.change(|running| running.partial.clone_from(&reply.text));
         }
     }
-    if ended { Ok(reply) } else { Err(lost()) }
+    if !ended {
+        return Err(lost());
+    }
+    // What came of the last call can read as complete and still lack arguments.
+    if reply.cut
+        && let Some(call) = reply.calls.last_mut()
+    {
+        call.arguments.push('…');
+    }
+    Ok(reply)
 }
 
 fn take(reply: &mut Reply, delta: &Value) {

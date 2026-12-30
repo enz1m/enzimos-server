@@ -67,14 +67,14 @@ export function lookText(tool: string, about: string | null): string {
   return t(["apps", "vms", "storage", "activity"].includes(what) ? `assistant-look-${what}` : "assistant-look-server");
 }
 
-const MEMORY = ["ai-memory-cap", "ai-out-of-memory"];
 export function problemText(code: string): string {
   if (code === "stopped") return t("assistant-problem-stopped");
   if (code === "unchanged") return t("assistant-problem-unchanged");
   if (code === "cut") return t("assistant-problem-cut");
   if (code === "busy") return t("assistant-problem-busy");
   if (code === "assistant-no-answer") return t("assistant-problem-no-answer");
-  if (MEMORY.includes(code)) return t("assistant-problem-memory");
+  if (code === "ai-memory-cap") return t("error-ai-memory-cap");
+  if (code === "ai-out-of-memory") return t("assistant-problem-memory");
   if (code.startsWith("ai-")) return t("error-ai-unavailable");
   return t("assistant-problem-other");
 }

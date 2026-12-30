@@ -637,10 +637,15 @@ fn model(script: Script) -> axum::Router {
     use axum::routing::{get, post};
     let reply = move |axum::Json(request): axum::Json<Value>| async move {
         let mut script = script.lock().unwrap();
+        // More than the local AI service allows.
+        if request["max_tokens"].as_u64().unwrap() > 512 {
+            return Err(StatusCode::BAD_REQUEST);
+        }
         script.1.push(request);
         let delta = script.0.remove(0);
-        let chunk = json!({"choices": [{"delta": delta, "finish_reason": "stop"}]});
-        format!("data: {chunk}\n\ndata: [DONE]\n\n")
+        let end = delta["cut"].as_str().unwrap_or("stop");
+        let chunk = json!({"choices": [{"delta": delta, "finish_reason": end}]});
+        Ok(format!("data: {chunk}\n\ndata: [DONE]\n\n"))
     };
     let models = json!({"data": [{"id": "qwen3.5-4b", "kind": "chat"}]});
     axum::Router::new()
@@ -853,4 +858,43 @@ async fn the_assistant_changes_only_what_its_person_clicked_on() {
     let reply = api(&state, &anna, "POST", &path, right).await;
     assert_eq!(reply.body["code"], "assistant-card-changed");
     assert_eq!(submits(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_models_limits_are_kept_and_explained() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("inference.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let script = Script::default();
+    let service = model(script.clone());
+    tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+    let (state, _, anna) = server().await;
+    let system = Arc::new(FixedSystem::default());
+    let state = state.with_system(system.clone()).with_ai(socket);
+
+    // Cut at the limit, a call doesn't run and an answer keeps its text.
+    let mut half = calls_tool("control_app", json!({"app": "immich", "action": "stop"}));
+    half["cut"] = json!("length");
+    let long = json!({"content": "One, two", "cut": "length"});
+    script.lock().unwrap().0.extend([half, long]);
+    let ask = json!({"text": "stop immich", "lookOnly": false});
+    let sent = api(&state, &anna, "POST", "/assistant/messages", ask.clone()).await;
+    let chat = sent.body["chat"].as_str().unwrap();
+    let items = settled(&state, &anna, chat, 1).await;
+    let entries: Vec<_> = items.iter().map(|item| &item["entry"]).collect();
+    assert!(entries.iter().all(|entry| entry["kind"] != "card"));
+    assert!(entries.contains(&&json!({"kind": "answer", "text": "One, two"})));
+    assert_eq!(entries.last().unwrap()["code"], "cut");
+    let told = script.lock().unwrap().1[1]["messages"].to_string();
+    assert!(told.contains("no valid JSON"), "{told}");
+
+    let low =
+        "INSERT INTO settings (key, value) VALUES ('local-ai-config', '{\"ram_cap_mib\": 1024}')
+        ON CONFLICT (key) DO UPDATE SET value = excluded.value";
+    let set = state.store.run(move |conn| Ok(conn.execute(low, [])?));
+    set.await.unwrap();
+    let overview = api(&state, &anna, "GET", "/assistant", Value::Null).await;
+    assert_eq!(overview.body["problem"], "memoryCap", "{}", overview.body);
+    let refused = api(&state, &anna, "POST", "/assistant/messages", ask).await;
+    assert_eq!(refused.body["code"], "ai-memory-cap");
 }

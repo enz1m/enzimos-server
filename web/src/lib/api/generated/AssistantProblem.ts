@@ -3,4 +3,4 @@
 /**
  * Why nobody can answer now.
  */
-export type AssistantProblem = "noModel" | "off" | "unavailable";
+export type AssistantProblem = "noModel" | "off" | "memoryCap" | "unavailable";

@@ -35,6 +35,7 @@ const KNOWN = new Set([
   "disk-pools-unknown",
   "storage-state-unavailable",
   "ai-unavailable",
+  "ai-memory-cap",
   "ai-out-of-memory",
   "ai-disabled",
   "assistant-card-over",

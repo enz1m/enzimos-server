@@ -17,6 +17,8 @@ api_type! {
 pub enum AssistantProblem {
     NoModel,
     Off,
+    /// Local AI may use too little memory for every model.
+    MemoryCap,
     Unavailable,
 }
 }

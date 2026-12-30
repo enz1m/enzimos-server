@@ -196,6 +196,9 @@ async fn overview(
         Ok((models, _)) if models.is_empty() => (Vec::new(), None, Some(AssistantProblem::NoModel)),
         Ok((models, default)) => (models, default, None),
         Err(e) if e.code == "ai-disabled" => (Vec::new(), None, Some(AssistantProblem::Off)),
+        Err(e) if e.code == "ai-memory-cap" => {
+            (Vec::new(), None, Some(AssistantProblem::MemoryCap))
+        }
         Err(_) => (Vec::new(), None, Some(AssistantProblem::Unavailable)),
     };
     let owner = who.signed_in.account.id;

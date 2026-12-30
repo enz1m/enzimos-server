@@ -535,6 +535,35 @@ fn ram_cap(cfg: &StoredConfig, hw: &AiHardware) -> Option<u64> {
     Some(cfg.ram_cap_mib.unwrap_or(default).clamp(1024, max))
 }
 
+/// Whether a model may use as much memory as it needs. `ai-memory-cap` means that a higher
+/// limit would be enough.
+fn fits(cfg: &StoredConfig, hw: &AiHardware, model: &str) -> Result<()> {
+    let needs = CATALOGUE
+        .iter()
+        .find(|spec| spec.id == model)
+        .map(|spec| spec.estimated_memory_mib)
+        .or_else(|| cfg.custom_models.get(model).map(|c| c.estimated_memory_mib));
+    let Some(needs) = needs else {
+        return Ok(());
+    };
+    let backend = Some(cfg.backend_for(Some(model)));
+    let within = |ram, vram| ai_hardware::recommend_backend(hw, needs, backend, ram, vram);
+    let decision = within(ram_cap(cfg, hw), cfg.vram_cap_mib);
+    if decision.fits {
+        return Ok(());
+    }
+    let code = if within(None, None).fits {
+        "ai-memory-cap"
+    } else {
+        "ai-out-of-memory"
+    };
+    Err(Error::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        code,
+        decision.reason,
+    ))
+}
+
 /// Builds the narrow typed `POST /v1/config/apply` RPC payload. Never sends
 /// `runtimes` or `speech` — the inference service derives installed runtimes
 /// itself and confines new model paths to its model store.
@@ -2487,7 +2516,7 @@ async fn transcribe(
 }
 
 /// The text models that can answer now, by id and title, and the default one. An error says
-/// that Local AI is off or gives no answer.
+/// that Local AI is off, gives no answer or may use too little memory for any of them.
 pub(crate) async fn chat_models(
     state: &AppState,
 ) -> Result<(Vec<(String, String)>, Option<String>)> {
@@ -2512,6 +2541,21 @@ pub(crate) async fn chat_models(
         .filter_map(|model| Some((title(&model.id)?, model.id)))
         .map(|(title, id)| (id, title))
         .collect();
+    let hw = state.ai.detect_hardware_cached(false).await?;
+    let (mut fitting, mut capped) = (Vec::new(), None);
+    for model in &models {
+        match fits(&cfg, &hw, &model.0) {
+            Ok(()) => fitting.push(model.clone()),
+            Err(e) if e.code == "ai-memory-cap" => capped = Some(e),
+            Err(_) => {}
+        }
+    }
+    let models = match capped {
+        Some(e) if fitting.is_empty() => return Err(e),
+        // Asked all the same, a model that is too large for this server says so.
+        _ if fitting.is_empty() => models,
+        _ => fitting,
+    };
     let default = cfg
         .default_model
         .filter(|id| models.iter().any(|(known, _)| known == id))
@@ -2569,32 +2613,8 @@ async fn turn(
         let effective = cfg.backend_for(requested_model.as_deref());
         wanted = Some(effective);
         if let Some(model_id) = requested_model {
-            let est_mib = CATALOGUE
-                .iter()
-                .find(|s| s.id == model_id)
-                .map(|s| s.estimated_memory_mib)
-                .or_else(|| {
-                    cfg.custom_models
-                        .get(&model_id)
-                        .map(|c| c.estimated_memory_mib)
-                });
-            if let Some(est_mib) = est_mib {
-                let hw = state.ai.detect_hardware_cached(false).await?;
-                let decision = ai_hardware::recommend_backend(
-                    &hw,
-                    est_mib,
-                    Some(effective),
-                    ram_cap(&cfg, &hw),
-                    cfg.vram_cap_mib,
-                );
-                if !decision.fits {
-                    return Err(Error::new(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "ai-memory-cap",
-                        decision.reason,
-                    ));
-                }
-            }
+            let hw = state.ai.detect_hardware_cached(false).await?;
+            fits(&cfg, &hw, &model_id)?;
         }
     }
     let socket = state.ai.socket.clone().ok_or_else(unavailable)?;
