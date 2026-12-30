@@ -191,6 +191,7 @@ fn known(wish: &Wish, plan: &Value) -> Option<bool> {
                         "name",
                         "version",
                         "sha256",
+                        "installDigest",
                         "pool",
                         "dataset",
                         "path",

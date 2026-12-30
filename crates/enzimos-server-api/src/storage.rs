@@ -946,7 +946,6 @@ async fn mounts(
 }
 
 fn format_install_failure_body(op: &Operation) -> String {
-    let code = op.error.as_deref().unwrap_or("install-failed");
     let detail = op
         .result
         .get("detail")
@@ -954,10 +953,9 @@ fn format_install_failure_body(op: &Operation) -> String {
         .or_else(|| op.result.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    match detail {
-        Some(d) => format!("{code}: {d}"),
-        None => code.to_owned(),
-    }
+    detail
+        .unwrap_or("Open Apps to check the installation and try again.")
+        .to_owned()
 }
 
 pub(crate) fn spawn_app_install_watcher(state: AppState, id: String) {

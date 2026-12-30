@@ -1769,6 +1769,35 @@ fn taken_ports(apps: &Apps, except: &str) -> Vec<u16> {
 /// `app-install`: `{id, pool, storage: {key: share}, gpu}`.
 pub struct AppInstall(pub Apps);
 
+// Catalogue descriptions can change without changing the app or its review.
+fn install_digest(app: &App) -> String {
+    let mut definition = json!(app);
+    for field in [
+        "summary",
+        "description",
+        "categories",
+        "license",
+        "homepage",
+    ] {
+        definition.as_object_mut().unwrap().remove(field);
+    }
+    crate::operation::plan_digest(&definition)
+}
+
+fn check_install_definition(plan: &Value, app: &App, sha256: &str) -> Result<(), Refusal> {
+    let same = match plan.get("installDigest") {
+        Some(reviewed) => *reviewed == install_digest(app),
+        None => plan["sha256"] == sha256,
+    };
+    if !same {
+        return Err(Refusal(
+            "plan-stale",
+            "The app changed. Review the installation again.".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl Provider for AppInstall {
     fn name(&self) -> &'static str {
         "app-install"
@@ -1917,6 +1946,7 @@ impl Provider for AppInstall {
             "name": app.name,
             "version": app.version,
             "sha256": entry.template.sha256,
+            "installDigest": install_digest(&app),
             "pool": pool,
             "dataset": placement.dataset,
             "path": placement.data_path,
@@ -2287,14 +2317,11 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
     }
     progress("checking");
     let entry = apps.entry(&id)?;
-    if Some(entry.template.sha256.as_str()) != plan["sha256"].as_str() {
-        discard_staged_env(apps, plan);
-        return Err(Refusal(
-            "plan-stale",
-            "the catalogue changed since the review".into(),
-        ));
-    }
     let (app, template) = block(apps.client().app(&entry))?;
+    if let Err(error) = check_install_definition(plan, &app, &entry.template.sha256) {
+        discard_staged_env(apps, plan);
+        return Err(error);
+    }
     let pool = param_str(plan, "pool")?;
     let choices: BTreeMap<String, String> =
         serde_json::from_value(plan["choices"].clone()).unwrap_or_default();
@@ -4621,6 +4648,60 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn install_review_ignores_catalogue_copy_but_binds_service_settings() {
+        use crate::operation::{State, Store};
+        use enzimos_server_apps::catalogue as index;
+
+        let original = include_str!("../../../enzimos-server-apps/tests/apps/immich.toml");
+        let first = include_str!("../../../enzimos-server-apps/tests/apps/gotify.toml");
+        let catalogue = |sequence, second: &str| {
+            let entries =
+                [first, second].map(|text| index::entry(text.as_bytes(), None, vec![]).unwrap().1);
+            index::Catalogue::read(&index::publish(sequence, entries.into()).unwrap()).unwrap()
+        };
+        let before = catalogue(1, original);
+        for (replacement, allowed) in [
+            (original.replace("Backs up photos", "Keeps photos"), true),
+            (
+                original.replacen("sha256:fc880c1b", "sha256:1c880c1b", 1),
+                false,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut queue = Store::open(dir.path(), 0).unwrap();
+            let [one, two] = [first, original].map(|text| {
+                let app = enzimos_server_apps::parse(text).unwrap();
+                let sha = &before.get(&app.id).unwrap().template.sha256;
+                let id = &sha[..32];
+                let plan = json!({"id":app.id,"sha256":sha,"installDigest":install_digest(&app)});
+                let review = queue.plan(id, "app-install", "anna", plan, 1).unwrap();
+                queue.submit(id, &review.plan_sha256, 2).unwrap()
+            });
+            queue.start(&one.id, 3).unwrap();
+            queue.finish(&one.id, Ok(json!({})), 4).unwrap();
+
+            let after = catalogue(2, &replacement);
+            let entry = after.get("immich").unwrap();
+            let app = index::verify(entry, replacement.as_bytes()).unwrap();
+            let plan = queue.start(&two.id, 5).unwrap().plan;
+            let sha = &entry.template.sha256;
+            let legacy = json!({"sha256":plan["sha256"]});
+            assert!(check_install_definition(&legacy, &app, sha).is_err());
+            let result = check_install_definition(&plan, &app, sha).map(|_| json!({}));
+            let record = queue.finish(&two.id, result, 6).unwrap();
+            if allowed {
+                assert_eq!(record.state, State::Completed);
+            } else {
+                assert_eq!(record.error.as_deref(), Some("plan-stale"));
+                assert_eq!(
+                    record.result["detail"],
+                    "The app changed. Review the installation again."
+                );
+            }
+        }
+    }
 
     #[test]
     fn lifecycle_guards_track_installation_and_external_changes() {
