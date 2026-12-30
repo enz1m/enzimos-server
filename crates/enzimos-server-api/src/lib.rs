@@ -635,7 +635,11 @@ async fn health(State(state): State<AppState>) -> Result<Json<Health>, Error> {
         version: env!("CARGO_PKG_VERSION").into(),
         setup_required,
         starting: !setup_required && !state.is_configured(),
-        hostname: hostname(),
+        hostname: state
+            .app_names
+            .published_hostname()
+            .await
+            .unwrap_or_else(hostname),
     }))
 }
 

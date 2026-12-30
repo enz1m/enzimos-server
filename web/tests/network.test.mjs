@@ -93,3 +93,11 @@ test("NetBird exposure uses its own address and replaces other grants", () => {
   assert.equal(appAccessUrl(app, null, "100.64.1.1", "100.70.1.1"), "http://100.70.1.1:9000");
   assert.equal(reachabilityVerdict(null, { netbird: { status: "Running", ip: "100.70.1.1", controlUrl: "https://api.netbird.io" } }, null, null, (k) => k).remoteKind, "netbird");
 });
+
+test("an unanswered router overrides a connected link on both screens", () => {
+  const net = { interfaces: [{ primary: true, state: "connected", addresses: ["192.168.3.8/24"] }], routerReachable: false };
+  const verdict = reachabilityVerdict(net, null, null, null, (key) => key);
+  assert.equal(verdict.title, "net-no-router");
+  assert.equal(verdict.compactTitle, verdict.title);
+  assert.equal(verdict.tone, "error");
+});

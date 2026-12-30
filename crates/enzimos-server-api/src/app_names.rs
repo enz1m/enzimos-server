@@ -34,6 +34,30 @@ pub struct AppNames {
 }
 
 impl AppNames {
+    pub(crate) async fn published_hostname(&self) -> Option<String> {
+        tokio::time::timeout(std::time::Duration::from_millis(300), async {
+            let bus = self
+                .bus
+                .get_or_try_init(zbus::Connection::system)
+                .await
+                .ok()?;
+            let reply = bus
+                .call_method(
+                    Some(AVAHI),
+                    "/",
+                    Some("org.freedesktop.Avahi.Server"),
+                    "GetHostName",
+                    &(),
+                )
+                .await
+                .ok()?;
+            reply.body().deserialize::<String>().ok()
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     pub fn port(&self, host: &str) -> Option<u16> {
         self.hosts
             .read()

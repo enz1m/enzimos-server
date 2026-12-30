@@ -5,7 +5,7 @@
   import { onMount, untrack } from "svelte";
   import {
     answered,
-    api,
+    api, ApiFailure,
     runPlanned,
     request,
     vmApi,
@@ -630,7 +630,7 @@
       renamed = res;
       renamedOpen = true;
     } catch (e) {
-      showToast("error", t("settings-server-name-failed"), describe(e));
+      showToast("error", t("settings-server-name-failed"), e instanceof ApiFailure && e.code === "hostname-used" ? t("net-name-used", { name: trimmed }) : describe(e));
     } finally {
       renaming = false;
     }

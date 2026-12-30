@@ -7,7 +7,7 @@
   // compact verdict strip and opens Safe IP/DNS in a focused sheet dialog.
   import { onMount } from "svelte";
   import {
-    api,
+    api, ApiFailure,
     request,
     type AppAccess as AppAccessData,
     type DashboardCertificate,
@@ -270,6 +270,7 @@
     void pollAccess();
     const stopCert = pollVisible(() => {
       if (!certOpen) void refreshCert();
+      if (!net?.pending && !unreachable) void refresh();
     }, 15_000);
     return () => {
       stopped = true;
@@ -596,7 +597,7 @@
       if (!(await warning.check(reviewed))) return;
       renamed = await rename(name);
     } catch (e) {
-      renameError = describe(e);
+      renameError = e instanceof ApiFailure && e.code === "hostname-used" ? t("net-name-used", { name }) : describe(e);
     } finally {
       renaming = false;
     }
@@ -618,6 +619,13 @@
     if (preview === "bond" && !bondOpen && !bondMembers.length) startBond();
     if (preview === "share" && !shareOpen && !shareShown) ((shareShown = true), (shareOpen = true));
   });
+
+  function editRouter() {
+    const iface = primaryInterface(editables);
+    if (!iface) return;
+    onInterfaceClick(iface);
+    if (!mobileEditOpen) document.querySelector(".side-rail")?.scrollIntoView();
+  }
 
   function onInterfaceClick(iface: NetInterface) {
     if (iface.portOf || !iface.profile) return;
@@ -676,6 +684,9 @@
                 <span class="status-dot {verdict.tone}" aria-hidden="true"></span>
                 <h2 class="desktop-title">{verdict.title}</h2>
                 <h2 class="mobile-title">{verdict.compactTitle}</h2>
+                {#if net.routerReachable === false && primaryInterface(editables)}
+                  <Button onclick={editRouter}>{t("net-settings")}</Button>
+                {/if}
               </div>
               <button
                 type="button"

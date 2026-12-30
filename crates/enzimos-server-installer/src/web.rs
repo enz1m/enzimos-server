@@ -523,6 +523,12 @@ impl Web {
             return match self.session_of(request.headers(), door) {
                 None => self.closed(door),
                 Some(_) if action == "state" => reply(StatusCode::OK, &self.view(door)),
+                Some(_) if action == "suggest" => {
+                    let name = tokio::task::block_in_place(
+                        enzimos_server_system::network::names::suggested,
+                    );
+                    reply(StatusCode::OK, &json!({ "name": name }))
+                }
                 Some(_) if action == "log" => text_file(self.session.log()),
                 Some(_) => empty(StatusCode::NOT_FOUND),
             };
@@ -637,7 +643,7 @@ impl Web {
         let session = &self.session;
         match action {
             "draft" => return Ok(session.choose(read::<Draft>(body)?)),
-            "check" => return Ok(session.check()),
+            "check" => return Ok(tokio::task::block_in_place(|| session.check())),
             "rescan" => session.look(),
             "install" => {
                 let who_asks = if here { Who::Here } else { Who::Elsewhere };

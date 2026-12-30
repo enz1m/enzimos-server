@@ -229,6 +229,34 @@ fn ipv4(value: &str) -> Result<Ipv4Addr, Text> {
         .ok_or_else(|| Text::new("problem-address").with("value", value.trim()))
 }
 
+pub fn checked_name(value: &str) -> Result<String, Text> {
+    let name = hostname(value)?;
+    if enzimos_server_system::network::names::taken(&name) {
+        return Err(Text::new("problem-name-used").with("name", &name));
+    }
+    Ok(name)
+}
+
+pub fn outside_network(network: &Network) -> Option<Text> {
+    let Network::Fixed { address, .. } = network else {
+        return None;
+    };
+    let (host, _) = address.split_once('/')?;
+    let all = if_addrs::get_if_addrs().ok()?;
+    let addresses = all
+        .into_iter()
+        .filter_map(|interface| match interface.addr {
+            if_addrs::IfAddr::V4(v4) => Some(format!("{}/{}", v4.ip, v4.prefixlen)),
+            _ => None,
+        });
+    let current = enzimos_server_system::network::outside_network(address, addresses);
+    current.map(|net| {
+        Text::new("problem-network-outside")
+            .with("network", &net)
+            .with("address", host)
+    })
+}
+
 pub fn network_length() -> u8 {
     let all = if_addrs::get_if_addrs().unwrap_or_default();
     all.iter()

@@ -231,9 +231,13 @@ impl Session {
 
     /// Checks the name and the network, before the last page asks for them.
     pub fn check(&self) -> Result<(), Text> {
-        let state = self.state();
-        plan::hostname(&state.draft.hostname)?;
-        plan::check_network(&state.draft.network)
+        let draft = self.state().draft.clone();
+        plan::checked_name(&draft.hostname)?;
+        plan::check_network(&draft.network)?;
+        if let Some(warning) = plan::outside_network(&draft.network) {
+            return Err(warning);
+        }
+        Ok(())
     }
 
     /// Starts the installation of the draft. `disk` is the one the person saw: another window may

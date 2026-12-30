@@ -111,10 +111,12 @@
   onMount(() => {
     let checking = false;
     const driveCheck = window.setInterval(async () => {
-      if (checking || (!driveFailed && view.kind !== "app")) return;
+      const consolePage = (view.kind === "login" || view.kind === "setup") && ["127.0.0.1", "localhost"].includes(location.hostname);
+      if (checking || (!driveFailed && view.kind !== "app" && !consolePage)) return;
       checking = true;
       try {
         const health = await api.health();
+        if (consolePage) server = health.hostname;
         if (driveFailed && health.status === "ok" && !health.starting) {
           driveFailed = false;
           await start();

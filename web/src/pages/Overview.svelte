@@ -286,6 +286,7 @@
     }
   }
 
+  let routerReachable = $state<boolean | null>(null);
   onMount(() => {
     loadAll();
     if (admin) {
@@ -312,7 +313,16 @@
       if (!data && answer !== "failed") return;
       if (!smartBusy || data?.pools.length) smartPools = data?.pools.filter((p) => p.recordState !== "destroyed" || p.job) ?? null;
     });
+    async function checkRouter() {
+      try {
+        routerReachable = (await api.network()).routerReachable ?? null;
+      } catch {
+        routerReachable = null;
+      }
+    }
+    void checkRouter();
     const stopUsage = pollVisible(() => {
+      void checkRouter();
       // Later can open the dashboard before the first check has an answer.
       if (updateStatus?.checking) loadUpdates().then((u) => (updateStatus = u)).catch(() => {});
       return refreshUsage();
@@ -554,9 +564,11 @@
   <header class="dash-head">
     <div class="head-id">
       <h1>{stats?.hostname ?? t("overview-title")}</h1>
-      {#if stats}
+      {#if routerReachable === false}
+        <button type="button" class="link-btn" onclick={() => onnavigate?.("network")}>{t("net-no-router")}</button>
+      {:else if stats}
         <span class="online-pill">
-          {t("overview-online-pill", { uptime: duration(stats.uptimeSeconds) })}
+          {t(routerReachable ? "overview-online-pill" : "settings-rail-uptime", { uptime: duration(stats.uptimeSeconds) })}
         </span>
       {/if}
     </div>

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 pub mod discovery;
 mod fixed_uplink;
+pub mod names;
 pub use fixed_uplink::bind_install_profile;
 mod journal;
 mod topology;
@@ -760,6 +761,12 @@ pub fn plan_change(params: &Value) -> Result<Value, Refusal> {
                     "The MTU can only be set on wired connections and bonds.",
                 ));
             }
+            if params["ipv4"]["method"] == "manual"
+                && let Some(address) = params["ipv4"]["address"].as_str()
+                && let Some(network) = outside_network(address, &i.addresses)
+            {
+                plan["outsideNetwork"] = json!(network);
+            }
             plan["interface"] = json!(name);
             plan["ipv4"] = params["ipv4"].clone();
             plan["ipv6"] = params["ipv6"].clone();
@@ -1269,6 +1276,59 @@ pub fn describe(plan: &Value) -> String {
     }
 }
 
+pub fn outside_network(
+    address: &str,
+    addresses: impl IntoIterator<Item = impl AsRef<str>>,
+) -> Option<String> {
+    use std::net::Ipv4Addr;
+    let host = address.split_once('/')?.0.parse::<Ipv4Addr>().ok()?;
+    let mut current = None;
+    for cidr in addresses {
+        let Some((ip, prefix)) = cidr.as_ref().split_once('/') else {
+            continue;
+        };
+        let (Ok(ip), Ok(prefix)) = (ip.parse::<Ipv4Addr>(), prefix.parse::<u32>()) else {
+            continue;
+        };
+        if ip.is_loopback() || ip.is_link_local() || !(1..=32).contains(&prefix) {
+            continue;
+        }
+        let mask = Ipv4Addr::from(u32::MAX << (32 - prefix));
+        if ip & mask == host & mask {
+            return None;
+        }
+        current.get_or_insert_with(|| format!("{}/{}", ip & mask, prefix));
+    }
+    current
+}
+
+fn router_reachable(all: &[Interface]) -> Option<bool> {
+    let link = all
+        .iter()
+        .find(|i| i.primary && i.state.starts_with("connected"))?;
+    let gateway = link.gateway4.parse::<std::net::Ipv4Addr>().ok()?;
+    // Routers may decline ICMP echo even while forwarding traffic.
+    let result = std::process::Command::new("arping")
+        .args([
+            "-q",
+            "-f",
+            "-c",
+            "3",
+            "-w",
+            "2",
+            "-I",
+            &link.name,
+            &gateway.to_string(),
+        ])
+        .output()
+        .ok()?;
+    match result.status.code()? {
+        0 => Some(true),
+        1 => Some(false),
+        _ => None,
+    }
+}
+
 /// `network`: interfaces, the host name, and a change waiting to be kept.
 pub struct NetworkQuery;
 
@@ -1281,6 +1341,7 @@ impl Query for NetworkQuery {
         let all = interfaces();
         Ok(json!({
             "hostname": std::fs::read_to_string("/proc/sys/kernel/hostname").map(|h| h.trim().to_owned()).unwrap_or_default(),
+            "routerReachable": router_reachable(&all),
             "interfaces": all,
             "bridges": bridges(&all),
             "pending": pending()?.filter(|p| p.expires>now()).map(|p| json!({ "id":p.id,"what": p.what, "revertAt": p.expires, "remaining":(p.expires-now()).max(0) })),
@@ -1384,6 +1445,17 @@ fn validate_cidr(address: &str, v6: bool) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_address_warning_uses_the_current_prefix() {
+        let current = ["192.168.3.8/23", "fe80::1/64"];
+        assert_eq!(outside_network("192.168.2.9/24", current), None);
+        assert_eq!(
+            outside_network("192.168.4.9/24", current).as_deref(),
+            Some("192.168.2.0/23")
+        );
+        assert_eq!(outside_network("192.168.4.9/24", ["127.0.0.1/8"]), None);
+    }
 
     #[test]
     fn ip_settings_are_checked() {

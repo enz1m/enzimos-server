@@ -156,6 +156,11 @@ class Installer {
     }
   }
 
+  async suggestedName() {
+    const reply = await ask("suggest").catch(() => null);
+    return typeof reply?.body?.name === "string" ? reply.body.name : null;
+  }
+
   async go(page: Page): Promise<Text | null> {
     if (!this.draft) return null;
     this.draft.page = page;

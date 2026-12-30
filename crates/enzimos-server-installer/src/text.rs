@@ -429,6 +429,9 @@ impl TextInstaller {
     fn name(&mut self) -> bool {
         self.step = 3;
         let mut value = self.draft().hostname;
+        if value == "tower" {
+            value = enzimos_server_system::network::names::suggested();
+        }
         let mut problem = String::new();
         loop {
             let title = self.t("server-name");
@@ -438,7 +441,7 @@ impl TextInstaller {
             let head = self.head(&title, "");
             match self.field(head, "", &value, &hint, &problem, "text-keys-type") {
                 Back => return false,
-                Next(typed) => match plan::hostname(&typed) {
+                Next(typed) => match plan::checked_name(&typed) {
                     Ok(name) => {
                         self.change(|draft| draft.hostname = name);
                         return true;
@@ -526,6 +529,22 @@ impl TextInstaller {
                 };
                 match plan::check_network(&network) {
                     Ok(()) => {
+                        if let Some(warning) = plan::outside_network(&network) {
+                            let options = [item(self.t("back")), item(self.t("network-continue"))];
+                            if !matches!(
+                                self.choose(
+                                    &title,
+                                    &self.say(&warning),
+                                    &options,
+                                    0,
+                                    "text-keys-choose"
+                                ),
+                                Next(1)
+                            ) {
+                                at = 0;
+                                continue;
+                            }
+                        }
                         self.change(|draft| draft.network = network);
                         return true;
                     }

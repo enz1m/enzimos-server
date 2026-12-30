@@ -146,6 +146,9 @@
   {:else if typeof plan.revertSeconds === "number"}
     {@const v4 = plan.ipv4 as { method?: string; address?: string; gateway?: string; dns?: string[] } | undefined}
     {@const v6 = plan.ipv6 as { method?: string; address?: string; gateway?: string; dns?: string[] } | undefined}
+    {#if typeof plan.outsideNetwork === "string" && v4?.address}
+      <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("net-outside", { address: v4.address.split("/")[0], network: plan.outsideNetwork })}</span></p>
+    {/if}
     <dl>
       {#if plan.change === "address"}
         <dt>{t("plan-net-interface")}</dt><dd>{String(plan.interface)}</dd>

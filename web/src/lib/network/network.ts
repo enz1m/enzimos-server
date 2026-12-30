@@ -338,7 +338,8 @@ export function reachabilityVerdict(
 
   // Only confirmed remote tunnels prove outside reachability; a DNS-issued HTTPS certificate
   // alone cannot verify inbound router port forwarding.
-  const tone = !connectedLocal ? "error" : remoteActive ? "success" : "warning";
+  const noRouter = net?.routerReachable === false;
+  const tone = noRouter || !connectedLocal ? "error" : remoteActive ? "success" : "warning";
   const title = !connectedLocal
     ? say("net-offline-title")
     : remoteActive
@@ -356,8 +357,8 @@ export function reachabilityVerdict(
 
   return {
     tone,
-    title,
-    compactTitle,
+    title: noRouter ? say("net-no-router") : title,
+    compactTitle: noRouter ? say("net-no-router") : compactTitle,
     homeHost: host,
     homeDetail,
     remoteKind,

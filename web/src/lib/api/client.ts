@@ -649,6 +649,7 @@ export type NetInterface = {
 };
 export type NetBridge = { name: string; ports: string[]; addresses: string[]; purpose: "lan" | "vlan" | "other"; managed: boolean };
 export type NetworkOverview = {
+  routerReachable?: boolean | null;
   hostname: string; interfaces: NetInterface[]; bridges: NetBridge[]; pending: { id: string; what: string; revertAt: number; remaining: number } | null;
 };
 export type VpnPeer = {

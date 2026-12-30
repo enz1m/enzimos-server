@@ -22,8 +22,25 @@ pub struct Screen {
 
 impl Screen {
     pub fn read(console_dir: &Path) -> Self {
-        let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname")
-            .map(|h| h.trim().to_owned())
+        let hostname = std::process::Command::new("busctl")
+            .args([
+                "--timeout=300ms",
+                "call",
+                "org.freedesktop.Avahi",
+                "/",
+                "org.freedesktop.Avahi.Server",
+                "GetHostName",
+            ])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| Some(s.trim().strip_prefix("s \"")?.strip_suffix('"')?.to_owned()))
+            .or_else(|| {
+                std::fs::read_to_string("/proc/sys/kernel/hostname")
+                    .ok()
+                    .map(|h| h.trim().to_owned())
+            })
             .unwrap_or_default();
         let mut addresses: Vec<IpAddr> = if_addrs::get_if_addrs()
             .unwrap_or_default()

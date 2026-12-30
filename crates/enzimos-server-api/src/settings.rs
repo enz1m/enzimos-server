@@ -98,6 +98,19 @@ async fn rename(
         let Some(pki) = state.pki.clone() else {
             return Err(Error::internal("no certificates here"));
         };
+        let candidate = name.clone();
+        if tokio::task::spawn_blocking(move || {
+            enzimos_server_system::network::names::taken(&candidate)
+        })
+        .await
+        .map_err(|e| Error::internal(e.to_string()))?
+        {
+            return Err(Error::new(
+                StatusCode::CONFLICT,
+                "hostname-used",
+                "Name already in use",
+            ));
+        }
         let identity = crate::tls::Identity {
             hostname: name.clone(),
             ..crate::tls::Identity::current()
