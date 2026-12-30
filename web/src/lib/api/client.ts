@@ -548,7 +548,13 @@ export const files = {
       let idle: ReturnType<typeof setTimeout>;
       let sent = 0;
       let stopped: ApiFailure | undefined;
-      const abort = () => xhr.abort();
+      let complete = false;
+      // The server may be naming a file it has in full. Sent again, it would be there twice.
+      const abort = () => {
+        clearTimeout(idle);
+        if (complete) idle = setTimeout(() => xhr.abort(), 10_000);
+        else xhr.abort();
+      };
       function waitForProgress() {
         clearTimeout(idle);
         idle = setTimeout(() => {
@@ -573,6 +579,7 @@ export const files = {
       };
       // Once the bytes are sent the server may still be syncing the file.
       xhr.upload.onloadend = () => clearTimeout(idle);
+      xhr.upload.onload = () => (complete = true);
       xhr.onload = () => {
         let body: { code?: string; message?: string; name?: string } = {};
         try {

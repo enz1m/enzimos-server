@@ -41,6 +41,12 @@ export async function dropped(data: DataTransfer): Promise<UploadItem[]> {
   return items;
 }
 
+// The server saves each file to the disks before it answers. Sending several
+// small files together keeps the connection busy and lets the disks save them
+// together. A large file still goes alone.
+const AT_ONCE = 4;
+const BYTES_AT_ONCE = 64 * 1024 * 1024;
+
 export async function transfer(api: TransferApi, share: string, destination: string, items: UploadItem[],
     progress: (path: string, done: number) => void, failed: (path: string, error: unknown, items: UploadItem[]) => void,
     signal?: AbortSignal) {
@@ -53,57 +59,150 @@ export async function transfer(api: TransferApi, share: string, destination: str
   }
 
   let completed = 0;
-  const ordered = [...groups];
-  for (const [index, [root, group]] of ordered.entries()) {
-    let stage = "";
-    let current = root;
-    const report = (done: number) => progress(current, (completed + done) / items.length);
-    const end = completed + group.length;
+  let current = "";
+  let stopped: unknown;
+  const sending = new Map<UploadItem, number>();
+  const jobs = new Set<Promise<void>>();
+  const report = (item: UploadItem, done: number) => {
+    current = item.path;
+    sending.set(item, done);
+    let sum = completed;
+    for (const part of sending.values()) sum += part;
+    progress(item.path, sum / items.length);
+  };
+  const finish = (item: UploadItem) => {
+    sending.delete(item);
+    completed++;
+  };
+  const drain = async () => { while (jobs.size) await Promise.all(jobs); };
+  // `job` must not reject.
+  async function enter(size: number, job: () => Promise<void>) {
+    const busy = () => {
+      let bytes = size;
+      for (const item of sending.keys()) bytes += item.file?.size ?? 0;
+      return jobs.size >= AT_ONCE || bytes > BYTES_AT_ONCE;
+    };
+    while (jobs.size && busy()) await Promise.race(jobs);
+    const running: Promise<void> = job().finally(() => jobs.delete(running));
+    jobs.add(running);
+  }
+
+  async function loose(item: UploadItem, group: UploadItem[]) {
+    const settled = () => {
+      group.splice(group.indexOf(item), 1);
+      if (!group.length) groups.delete(item.path);
+    };
     try {
       signal?.throwIfAborted();
-      report(0);
-      current = group[0].path;
-      parts(current);
-      current = root;
-      if (group.some(item => !item.file || item.path !== root)) {
-        const {stage: name} = await api.startFolder(share, destination, root, signal);
-        if (!/^\.enzimos-upload-folder-[a-f0-9-]+$/.test(name)) throw new Error("Invalid upload folder");
-        stage = destination ? destination + "/" + name : name;
+      report(item, 0);
+      if (parts(item.path).pop() !== item.file!.name) throw new Error(item.path);
+      await api.upload(share, destination, item.file!, done => report(item, done), signal);
+      settled();
+    } catch (error) {
+      if (signal?.aborted) {
+        sending.delete(item);
+        stopped ??= error;
+        return;
       }
+      settled();
+      failed(item.path, error, [item]);
+    }
+    finish(item);
+  }
+
+  async function folder(root: string, group: UploadItem[]) {
+    const end = completed + group.length;
+    const stop = new AbortController();
+    const relay = () => stop.abort(signal?.reason);
+    signal?.addEventListener("abort", relay, { once: true });
+    let stage = "";
+    let failure: { path: string; error: unknown } | undefined;
+    let at = root;
+    try {
+      signal?.throwIfAborted();
+      at = group[0].path;
+      parts(at);
+      at = root;
+      progress(root, completed / items.length);
+      const {stage: name} = await api.startFolder(share, destination, root, signal);
+      if (!/^\.enzimos-upload-folder-[a-f0-9-]+$/.test(name)) throw new Error("Invalid upload folder");
+      stage = destination ? destination + "/" + name : name;
       const created = new Set<string>();
       for (const item of group) {
+        if (failure) break;
         signal?.throwIfAborted();
-        current = item.path;
-        report(0);
-        const dirs = parts(current);
-        if (item.file && dirs.pop() !== item.file.name) throw new Error(current);
-        if (stage && dirs.shift() !== root) throw new Error(current);
-        let path = stage || destination;
+        at = item.path;
+        const dirs = parts(at);
+        if (item.file && dirs.pop() !== item.file.name) throw new Error(at);
+        if (dirs.shift() !== root) throw new Error(at);
+        let path = stage;
         for (const name of dirs) {
-          if (name.startsWith(".enzimos-upload-")) throw new Error(current);
+          if (name.startsWith(".enzimos-upload-")) throw new Error(at);
           const next = path + "/" + name;
           if (!created.has(next)) {
-            await api.mkdir(share, path, name, signal);
+            await api.mkdir(share, path, name, stop.signal);
             created.add(next);
           }
           path = next;
         }
-        if (item.file) await api.upload(share, path, item.file, report, signal);
-        completed++;
+        if (!item.file) {
+          report(item, 0);
+          finish(item);
+          continue;
+        }
+        const file = item.file;
+        await enter(file.size, async () => {
+          try {
+            stop.signal.throwIfAborted();
+            report(item, 0);
+            await api.upload(share, path, file, done => report(item, done), stop.signal);
+            finish(item);
+          } catch (error) {
+            failure ??= { path: item.path, error };
+            stop.abort();
+          }
+        });
       }
-      current = root;
-      if (stage) {
+      await drain();
+      if (!failure) {
+        at = root;
         signal?.throwIfAborted();
         await api.rename(share, stage, root, signal);
       }
     } catch (error) {
+      failure ??= { path: at, error };
+      stop.abort();
+    }
+    // Nothing may still be written into the folder that is removed.
+    await drain();
+    signal?.removeEventListener("abort", relay);
+    for (const item of group) sending.delete(item);
+    completed = end;
+    if (failure) {
       if (stage) void api.remove(share, [stage]).catch(() => {});
       if (signal?.aborted) {
-        failed(current, error, ordered.slice(index).flatMap(([, pending]) => pending));
+        current = failure.path;
+        stopped ??= failure.error;
         return;
       }
-      failed(current, error, group);
+      failed(failure.path, failure.error, group);
     }
-    completed = end;
+    groups.delete(root);
   }
+
+  for (const [root, group] of [...groups]) {
+    if (signal?.aborted) break;
+    if (group.every(item => item.file && item.path === root)) {
+      // The server numbers a name that is taken, but only once the first is there.
+      for (const item of [...group]) {
+        if (group.length > 1) await drain();
+        await enter(item.file!.size, () => loose(item, group));
+      }
+    } else {
+      await drain();
+      await folder(root, group);
+    }
+  }
+  await drain();
+  if (signal?.aborted && groups.size) failed(current || items[0].path, stopped ?? signal.reason, [...groups.values()].flat());
 }
