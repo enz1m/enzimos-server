@@ -676,6 +676,10 @@ impl State {
             fits: self.fits,
         };
         j.replace(&path(pool, &set.home_id), &record)?;
+        if open && (verified || self.brief) {
+            // Without it the next start only checks more.
+            let _ = std::fs::write(this_boot(pool, &set.home_id), []);
+        }
         if verified && gone(j, pool, &set.home_id)? {
             j.replace(&gone_path(pool, &set.home_id), &false)?;
         }
@@ -1624,6 +1628,61 @@ pub(in super::super) fn take_apart(
         h.lock().map_err(unavailable)?.apart = None;
     }
     closed
+}
+
+/// Exists once the set was open in this boot with nothing in doubt but what its
+/// arrays mark. Arrays that a start after a power cut assembled don't have it,
+/// and by then can have lost some of the marks.
+fn this_boot(pool: &str, id: &str) -> String {
+    format!("/run/enzimos-server/parity-open-{pool}-{id}")
+}
+
+/// Whether only the service ended while the set was open, and its arrays went
+/// on without it.
+pub(in super::super) fn left_running(
+    j: &Journal,
+    pool: &str,
+    set: &ParitySet,
+    members: &[Member],
+) -> bool {
+    let there = |m: &ParityMember| members.iter().any(|d| d.records_guid == m.member_guid);
+    home(pool, &set.home_id)
+        .lock()
+        .is_ok_and(|s| s.set.is_none())
+        && set.state == ParitySetState::Ready
+        && set
+            .groups()
+            .all(|(_, group)| complete(group) && group.iter().all(there))
+        && !unproven(j, pool, &set.home_id)
+        && read(j, pool, &set.home_id).is_ok_and(|r| r.brief || (r.open && r.proves(set)))
+        && Path::new(&this_boot(pool, &set.home_id)).exists()
+        && span::all_tier_md_paths(pool, set)
+            .iter()
+            .all(|md| Path::new(md).exists())
+}
+
+/// Stops such arrays the way the repair of the marked areas needs them. Any
+/// doubt is an error, and leads to the full check.
+pub(in super::super) fn stop_left_running(
+    j: &Journal,
+    pool: &str,
+    layout: &super::super::Layout,
+    set: &ParitySet,
+) -> Result<()> {
+    let sound = || {
+        require(clean(pool, set, ""), "the disks reported errors")?;
+        require(
+            (set.groups().flat_map(|(_, group)| group))
+                .all(|m| still_on_it(pool, set, &m.member_guid)),
+            "a disk was disconnected",
+        )
+    };
+    let resyncing = super::missed::let_go(pool, layout, set, sound)?;
+    // Stopped arrays don't show what is still to be looked at here.
+    let key = rejoined(pool, &set.home_id);
+    j.replace(&key, &true)?;
+    super::missed::stop(pool, set, resyncing, sound)?;
+    j.replace(&key, &false)
 }
 
 pub(in super::super) fn activate(

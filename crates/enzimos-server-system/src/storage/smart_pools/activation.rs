@@ -1616,6 +1616,20 @@ impl Store {
                 if layout.home_given_up(&set.fs_uuid) {
                     continue;
                 }
+                if !layout.home_held(&set.fs_uuid)
+                    && super::parity::session::left_running(&self.journal, pool, set, &present)
+                    && let Err(e) = super::readiness::detach_area_folders(&layout, &set.fs_uuid)
+                        .and_then(|()| {
+                            super::parity::session::stop_left_running(
+                                &self.journal,
+                                pool,
+                                &layout,
+                                set,
+                            )
+                        })
+                {
+                    tracing::warn!(pool, home = %set.home_id, %e, "the arrays of the last run not stopped");
+                }
                 if let Some(ro) = super::parity::session::activate(
                     &self.journal,
                     pool,

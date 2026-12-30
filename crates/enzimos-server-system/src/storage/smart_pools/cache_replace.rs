@@ -186,6 +186,19 @@ fn backing(pool: &str, l: &Layout, ca: &tier::CacheAttachmentRecord) -> Result<(
     Ok(())
 }
 
+/// Every layer of a running cache is one that its record names.
+pub(super) fn recorded(pool: &str, l: &Layout, ca: &tier::CacheAttachmentRecord) -> Result<()> {
+    let name = tier::cache_lv_name(&ca.home_id);
+    for g in &ca.cache_members {
+        let row = find(pool, member(l, g)?, &name)?.ok_or_else(|| invalid("missing cache LV"))?;
+        let uuid = ca.cache_lv_uuids.get(g).map_or("", String::as_str);
+        verify(&row, uuid, &ca.lv_tag)?;
+    }
+    backing(pool, l, ca)?;
+    let (origin, ..) = tier::resolve_cache_origin(pool, &ca.home_id, l)?;
+    tier::verify_live_cache_table(pool, ca, &origin)
+}
+
 pub(super) fn review(pool: &str, l: &Layout, p: &Value) -> Result<Spec> {
     let old = l
         .cache_attachments

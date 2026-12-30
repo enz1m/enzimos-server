@@ -5,7 +5,8 @@
 //! and only all of their marks together are enough.
 use super::super::checksums::read_direct;
 use super::super::journal::Journal;
-use super::super::{Result, require, unavailable};
+use super::super::linux::command;
+use super::super::{Layout, Result, require, unavailable};
 use super::{ParitySet, rebuild, reshape, span};
 use std::collections::BTreeSet;
 
@@ -186,6 +187,100 @@ pub(super) fn before_assembly(
             }
         }
     }
+}
+
+/// Unmounts a set that nobody uses any more and leaves only its running arrays.
+/// Returns whether one of them was still being resynced.
+pub(super) fn let_go(
+    pool: &str,
+    layout: &Layout,
+    set: &ParitySet,
+    sound: impl Fn() -> Result<()>,
+) -> Result<bool> {
+    let cache = (layout.cache_attachments.iter()).find(|c| c.home_id == set.home_id);
+    let healthy = || {
+        super::healthy(pool, set, false, true)?;
+        super::no_mismatches(pool, set)?;
+        sound()
+    };
+    // The names are short, so nothing is changed before all of it is known to be ours.
+    healthy()?;
+    if let Some(cache) = cache {
+        super::super::cache_replace::recorded(pool, layout, cache)?;
+    }
+    let mut resyncing = false;
+    for md in &span::all_tier_md_paths(pool, set) {
+        require(
+            reshape::sys(md, "consistency_policy")? == "bitmap"
+                && !reshape::sys(md, "array_state")?.starts_with("read"),
+            "the arrays don't mark what is saved",
+        )?;
+        match reshape::sys(md, "sync_action")?.as_str() {
+            "idle" => (),
+            // It goes on with what is still marked.
+            "resync" => resyncing = true,
+            "check" => drop(command("mdadm", &["--action=idle", md])?),
+            _ => return Err(super::invalid("the arrays are being changed")),
+        }
+    }
+    super::freeze_mount_readonly(pool, set)?;
+    let dir = super::mount_path(pool, &set.home_id);
+    super::super::guard::verified_unmount_opt(&dir, Some(&set.fs_uuid), None)?;
+    require(
+        !super::super::linux::in_use(&set.fs_uuid)?,
+        "the files are still in use",
+    )?;
+    if cache.is_some() {
+        super::super::ssd_tier::stop_cache_kernel_stack_strict(pool, &set.home_id)?;
+    }
+    for (volume, _) in super::mappings(pool, set) {
+        std::fs::File::open(format!("/dev/mapper/{volume}"))
+            .and_then(|f| f.sync_all())
+            .map_err(unavailable)?;
+    }
+    healthy()?;
+    Ok(resyncing)
+}
+
+/// Stops the arrays. The volumes stay open, because they remember the errors of
+/// their disks.
+pub(super) fn stop(
+    pool: &str,
+    set: &ParitySet,
+    resyncing: bool,
+    sound: impl Fn() -> Result<()>,
+) -> Result<()> {
+    let uuids = std::iter::once(&set.md_uuid).chain(set.extra_tiers.iter().map(|t| &t.md_uuid));
+    for ((tier, members), uuid) in set.groups().zip(uuids) {
+        let name =
+            |m: &super::ParityMember| span::tier_dm_name(pool, &m.member_guid, &set.home_id, tier);
+        super::super::guard::verified_md_stop(
+            &span::tier_md_path(pool, &set.home_id, tier),
+            Some(uuid),
+            &members.iter().map(name).collect(),
+        )?;
+    }
+    sound()?;
+    let mut headers = vec![super::header::base(pool, set, super::OPEN_TIMEOUT)?];
+    for tier in &set.extra_tiers {
+        headers.push(super::header::tier(
+            pool,
+            &set.home_id,
+            tier,
+            super::OPEN_TIMEOUT,
+        )?);
+    }
+    require(
+        headers.iter().all(|h| stopped_together(h, resyncing)),
+        "the disks did not stop together",
+    )
+}
+
+/// A disk that md gave up at the very end has a lower count than the others.
+fn stopped_together(headers: &[super::Seen], resyncing: bool) -> bool {
+    headers
+        .iter()
+        .all(|h| h.count == headers[0].count && !h.bad && (!h.dirty || resyncing))
 }
 
 pub(super) struct Joined {
@@ -388,4 +483,16 @@ fn the_oldest_member_must_still_be_covered() {
     );
     assert!(join(vec![map(9, 8, 7), map(10, 10, 0)]).is_err());
     assert!(join(vec![map(9, 8, 7), map(11, 9, 0)]).is_err());
+}
+
+#[test]
+fn arrays_count_as_stopped_only_with_all_disks_alike() {
+    let seen = |count, dirty, bad| super::Seen { count, dirty, bad };
+    let good = seen(8, false, false);
+    assert!(stopped_together(&[good, good, good], false));
+    assert!(!stopped_together(&[good, seen(7, false, false)], false));
+    assert!(!stopped_together(&[good, seen(8, false, true)], false));
+    let cut = seen(8, true, false);
+    assert!(!stopped_together(&[cut, cut], false));
+    assert!(stopped_together(&[cut, cut], true));
 }
