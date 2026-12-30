@@ -482,6 +482,73 @@ fn pick<'a, T>(
     Err(look::unknown(kind, asked, known))
 }
 
+/// Finds the one thing called `asked`. For what can't be a near miss: who gets access, and what
+/// is deleted or no longer shared.
+fn exact<'a, T>(
+    kind: &str,
+    asked: &str,
+    all: &'a [T],
+    names: impl Fn(&T) -> Vec<String>,
+) -> Result<&'a T> {
+    let wanted = asked.trim().to_lowercase();
+    let called = |one: &&T| names(one).iter().any(|name| name.to_lowercase() == wanted);
+    let found: Vec<_> = all.iter().filter(called).collect();
+    match found.as_slice() {
+        [one] => Ok(one),
+        [] => {
+            let known = all.iter().filter_map(|one| names(one).into_iter().next());
+            Err(look::unknown(kind, asked, known))
+        }
+        several => {
+            let several = several.iter().take(8);
+            let several: Vec<_> = several
+                .filter_map(|one| names(one).first().map(|name| plain(name)))
+                .collect();
+            Err(wrong(format!(
+                "Several are called \"{}\": {}. Ask the person which one.",
+                plain(asked),
+                several.join(", ")
+            )))
+        }
+    }
+}
+
+/// The account names in `people`, which models write as a list or as one text.
+fn account_names(people: &Value) -> Option<Vec<String>> {
+    let names: Vec<&str> = match people {
+        Value::Array(names) => names.iter().map(Value::as_str).collect::<Option<_>>()?,
+        Value::String(names) => names.split([',', ';']).collect(),
+        _ => return None,
+    };
+    let names = names.into_iter().map(|name| name.trim().to_owned());
+    Some(names.filter(|name| !name.is_empty()).collect())
+}
+
+/// Whether the person wrote the name of the app `id` with a typo that fits no other app.
+async fn misspelt(state: &AppState, id: &str, said: &str) -> bool {
+    let Ok(apps) = look::installed(state).await else {
+        return false;
+    };
+    let words: Vec<_> = said.split_whitespace().map(squeezed).collect();
+    let near = |name: &str| {
+        let length = name.split_whitespace().count().max(1);
+        let name = squeezed(name);
+        let most = match name.chars().count() {
+            0..=3 => 0,
+            4..=6 => 1,
+            _ => 2,
+        };
+        words
+            .windows(length)
+            .any(|part| distance(&part.concat(), &name) <= most)
+    };
+    let mut close = apps
+        .installed
+        .iter()
+        .filter(|app| near(&app.name) || near(&app.id));
+    close.next().is_some_and(|app| app.id == id) && close.next().is_none()
+}
+
 /// Check complete names against the person's own chat messages, before resolving targets.
 pub(super) async fn unnamed(state: &AppState, tool: &str, arguments: &Value, said: &str) -> bool {
     let said = said.to_lowercase();
@@ -509,11 +576,23 @@ pub(super) async fn unnamed(state: &AppState, tool: &str, arguments: &Value, sai
         // A misspelt app argument may still resolve to the exact app the person named.
         if matches!(tool, "control_app" | "limit_app")
             && let Ok((id, title)) = installed(state, name).await
-            && (mentioned(&id) || mentioned(&title))
+            && (mentioned(&id)
+                || mentioned(&title)
+                || tool == "control_app" && misspelt(state, &id, &said).await)
         {
             return false;
         }
-        return true;
+        // Models write the pool too. The name alone has to fit that one folder.
+        let leaf = name.rsplit_once('/').map(|(_, leaf)| leaf);
+        let Some(leaf) = leaf.filter(|leaf| tool != "make_folder" && mentioned(leaf)) else {
+            return true;
+        };
+        let (storage, smart) = tokio::join!(storage(state), smart_pools(state));
+        let Ok(storage) = storage else { return true };
+        let folders = folders(&storage, &smart);
+        if !find_folder(&folders, &storage, leaf).is_ok_and(|folder| folder.path() == name.trim()) {
+            return true;
+        }
     }
     if tool == "make_folder" {
         let leaf = name
@@ -551,11 +630,10 @@ pub(super) async fn unnamed(state: &AppState, tool: &str, arguments: &Value, sai
     {
         return true;
     }
-    arguments["people"].as_array().is_some_and(|people| {
+    account_names(&arguments["people"]).is_some_and(|people| {
         people
             .iter()
-            .filter_map(Value::as_str)
-            .any(|person| person != "me" && !mentioned(person))
+            .any(|person| !person.eq_ignore_ascii_case("me") && !mentioned(person))
     })
 }
 
@@ -612,27 +690,6 @@ pub(super) async fn described(
             }
             arguments["app"] = id.into();
             true
-        }
-        "share_folder" | "stop_sharing" => {
-            let (storage, smart) = tokio::join!(storage(state), smart_pools(state));
-            let Ok(storage) = storage else { return false };
-            let mut candidates: Vec<_> = storage
-                .shares
-                .iter()
-                .map(|share| (share.name.clone(), share.source.clone()))
-                .collect();
-            for folder in folders(&storage, &smart) {
-                if let Some((_, now)) = &folder.smart
-                    && let Some(name) = now["share"].as_str()
-                {
-                    candidates.push((name.to_owned(), folder.path()));
-                }
-            }
-            unique_description(said, &candidates).is_some_and(|name| {
-                arguments["folder"]
-                    .as_str()
-                    .is_some_and(|asked| name.eq_ignore_ascii_case(asked))
-            })
         }
         _ => false,
     }
@@ -1360,108 +1417,122 @@ fn folders(storage: &StorageOverview, smart: &[Value]) -> Vec<Folder> {
     classic.chain(smart).collect()
 }
 
-fn find_folder(folders: &[Folder], asked: &str) -> Result<Folder> {
-    let found = pick("folder", asked, folders, |folder| {
-        vec![folder.path(), folder.name.clone()]
-    })?;
-    Ok(Folder {
-        pool: found.pool.clone(),
-        name: found.name.clone(),
-        smart: found.smart.clone(),
+/// The folder with this path, name or name of its share.
+fn find_folder<'a>(
+    folders: &'a [Folder],
+    storage: &StorageOverview,
+    asked: &str,
+) -> Result<&'a Folder> {
+    exact("folder", asked, folders, |folder| {
+        let mut names = vec![folder.path(), folder.name.clone()];
+        match &folder.smart {
+            Some((_, now)) => names.extend(now["share"].as_str().map(str::to_owned)),
+            None => {
+                let shares = storage.shares.iter();
+                let own = shares.filter(|share| share.source == names[0]);
+                names.extend(own.map(|share| share.name.clone()).collect::<Vec<_>>());
+            }
+        }
+        names
     })
 }
 
-fn subfolder(shares: &Value, inside: &str, name: &str, pool: Option<&str>) -> Result<Did> {
+/// A new folder inside a shared one. `None` when no share has that name.
+fn subfolder(shares: &Value, inside: &str, name: &str, pool: Option<&str>) -> Result<Option<Did>> {
     let unavailable = || {
         wrong(
             "Use Files to choose one writable shared folder. Do not change sharing or create a pool folder.",
         )
     };
-    let mut matching = shares
-        .as_array()
-        .ok_or_else(unavailable)?
-        .iter()
-        .filter_map(|share| {
-            let home = share["pool"].as_str();
-            if pool.is_some() && pool != home {
-                return None;
-            }
-            let label = share["displayName"]
-                .as_str()
-                .or_else(|| share["name"].as_str())?;
-            let relative = home
-                .and_then(|p| inside.strip_prefix(p)?.strip_prefix('/'))
-                .unwrap_or(inside);
+    let mut matching = Vec::new();
+    for share in shares.as_array().ok_or_else(unavailable)? {
+        let home = share["pool"].as_str();
+        let label = share["displayName"].as_str().or(share["name"].as_str());
+        if pool.is_some() && pool != home {
+            continue;
+        }
+        // Its first name can be a share, or the pool that the share is on.
+        let within = home.and_then(|pool| inside.strip_prefix(pool)?.strip_prefix('/'));
+        for relative in [Some(inside), within].into_iter().flatten() {
             let (parent, path) = relative.split_once('/').unwrap_or((relative, ""));
-            (label == parent).then_some((share, relative, path))
-        });
-    let (share, relative, path) = matching.next().ok_or_else(unavailable)?;
+            if label == Some(parent) {
+                matching.push((share, relative, path));
+            }
+        }
+    }
+    let place = |share: &Value, relative: &str| match share["pool"].as_str() {
+        Some(pool) => format!("{pool}/{relative}"),
+        None => relative.to_owned(),
+    };
+    let (share, relative, path) = match matching.as_slice() {
+        [] => return Ok(None),
+        [one] => *one,
+        several => {
+            let several = several
+                .iter()
+                .map(|(share, relative, _)| place(share, relative));
+            return Err(wrong(format!(
+                "\"{}\" can be: {}. Ask the person which one.",
+                plain(inside),
+                several
+                    .map(|one| plain(&one))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+    };
+    if share["level"] != "write" || share["readOnly"] != false || share["unavailable"] == true {
+        return Err(wrong(format!(
+            "The person can't change files in {} now. Tell them, and don't make the folder elsewhere.",
+            plain(&place(share, relative))
+        )));
+    }
     let name = name
         .strip_prefix(inside)
         .and_then(|rest| rest.strip_prefix('/'))
         .unwrap_or(name);
-    if matching.next().is_some()
-        || share["level"] != "write"
-        || share["readOnly"] != false
-        || share["unavailable"] == true
-        || name.is_empty()
-        || name.contains('/')
-    {
-        return Err(unavailable());
-    }
-    let target = match share["pool"].as_str() {
-        Some(pool) => format!("{pool}/{relative}/{name}"),
-        None => format!("{inside}/{name}"),
-    };
-    if plain(&target) != target {
+    let target = format!("{}/{name}", place(share, relative));
+    if name.is_empty() || name.contains('/') || plain(&target) != target {
         return Err(unavailable());
     }
     let params = json!({"share":share["name"],"path":path,"name":name});
-    Ok(wish("folder-make", target, MKDIR, params, Vec::new()))
+    Ok(Some(wish("folder-make", target, MKDIR, params, Vec::new())))
 }
 
 async fn make_folder(state: &AppState, who: &Caller, said: &Said) -> Result<Did> {
-    let mut refused = None;
-    if let Some(inside) = said.0.get("inside") {
-        let inside = inside
+    let mut inside = None;
+    if let Some(given) = said.0.get("inside") {
+        let given = given
             .as_str()
             .ok_or_else(|| wrong("Give the parent folder in Files."))?
             .trim();
-        let made = if said.text("protection").is_some() {
-            Err(wrong(
+        if said.text("protection").is_some() {
+            return Err(wrong(
                 "Subfolders inherit protection. Use Files to create one.",
-            ))
-        } else {
-            let shares = crate::files::visible_shares(state, &who.signed_in).await?;
-            subfolder(&shares, inside, said.given("name"), said.text("pool"))
-        };
-        match made {
-            Ok(did) => return Ok(did),
-            Err(e) => refused = Some((inside, e)),
+            ));
         }
+        let shares = crate::files::visible_shares(state, &who.signed_in).await?;
+        if let Some(did) = subfolder(&shares, given, said.given("name"), said.text("pool"))? {
+            return Ok(did);
+        }
+        inside = Some(given);
     }
     let (storage, smart) = tokio::join!(storage(state), smart_pools(state));
-    let (storage, refused) = match (storage, refused) {
-        (Err(_), Some((_, e))) => return Err(e),
-        (storage, refused) => (storage?, refused),
-    };
+    let storage = storage?;
     let classic = storage
         .pools
         .iter()
         .filter(|pool| pool.locked != Some(true))
         .map(|pool| pool.name.clone());
     let pools: Vec<_> = classic.chain(smart.iter().map(smart_name)).collect();
-    // The person can also have named a pool as the place.
-    let inside = match refused {
-        Some((inside, e)) => Some(
-            pools
-                .iter()
-                .find(|pool| pool.eq_ignore_ascii_case(inside))
-                .ok_or(e)?
-                .as_str(),
-        ),
-        None => None,
-    };
+    // No share has that name. The person can also have named a pool as the place.
+    if let Some(inside) = inside
+        && !pools.iter().any(|pool| pool.eq_ignore_ascii_case(inside))
+    {
+        return Err(wrong(
+            "Use Files to choose one writable shared folder. Do not change sharing or create a pool folder.",
+        ));
+    }
     // Models also write the pool into the name.
     let asked = said.given("name").trim_matches('/');
     let (written, name) = match asked.split_once('/') {
@@ -1548,17 +1619,8 @@ async fn make_folder(state: &AppState, who: &Caller, said: &Said) -> Result<Did>
 
 /// The accounts that were meant, all of which can sign in to shares.
 async fn people(state: &AppState, who: &Caller, said: &Said) -> Result<Vec<store::AccountRow>> {
-    let asked: Vec<String> = match &said.0["people"] {
-        Value::Array(names) => names
-            .iter()
-            .filter_map(|name| name.as_str().map(str::to_owned))
-            .collect(),
-        Value::String(names) => names
-            .split([',', ';'])
-            .map(|name| name.trim().to_owned())
-            .collect(),
-        _ => return Err(wrong("\"people\" is a list of account names.")),
-    };
+    let asked = account_names(&said.0["people"])
+        .ok_or_else(|| wrong("\"people\" is a list of account names."))?;
     let accounts = state
         .store
         .run(|conn| store::accounts(conn))
@@ -1567,14 +1629,14 @@ async fn people(state: &AppState, who: &Caller, said: &Said) -> Result<Vec<store
         .filter(|account| !account.disabled)
         .collect::<Vec<_>>();
     let mut found: Vec<store::AccountRow> = Vec::new();
-    for name in asked.iter().filter(|name| !name.is_empty()) {
+    for name in &asked {
         let me = ["me", "myself", "i"].contains(&name.to_lowercase().as_str());
         let name = if me {
             &who.signed_in.account.name
         } else {
             name
         };
-        let account = pick("account", name, &accounts, |account| {
+        let account = exact("account", name, &accounts, |account| {
             vec![account.name.clone()]
         })?;
         if account.share_password_at.is_none() {
@@ -1616,20 +1678,7 @@ async fn share_folder(state: &AppState, who: &Caller, said: &Said) -> Result<Did
     let (storage, smart) = tokio::join!(storage(state), smart_pools(state));
     let storage = storage?;
     let folders = folders(&storage, &smart);
-    // A share is often called by its own name.
-    let by_share = storage
-        .shares
-        .iter()
-        .find(|share| share.name.eq_ignore_ascii_case(said.given("folder")))
-        .and_then(|share| {
-            folders
-                .iter()
-                .find(|folder| folder.smart.is_none() && folder.path() == share.source)
-        });
-    let folder = match by_share {
-        Some(folder) => find_folder(&folders, &folder.path())?,
-        None => find_folder(&folders, said.given("folder"))?,
-    };
+    let folder = find_folder(&folders, &storage, said.given("folder"))?;
     let names: Vec<_> = people.iter().map(|person| person.name.clone()).collect();
     let mut facts = vec![("people", names.join(", ")), ("access", level.to_owned())];
     if let Some((pool, now)) = &folder.smart {
@@ -1870,14 +1919,19 @@ async fn delete(state: &AppState, said: &Said) -> Result<Did> {
     let asked = said.given("name");
     match said.given("kind") {
         kind @ ("app" | "app_with_data") => {
-            let (app, name) = installed(state, asked).await?;
+            let apps = look::installed(state).await?.installed;
+            let app = exact("installed app", asked, &apps, |app| {
+                vec![app.name.clone(), app.id.clone()]
+            })?;
+            let (app, name) = (app.id.clone(), app.name.clone());
             let all = kind == "app_with_data";
             let params = json!({"id": app, "keepData": !all});
             let word = if all { "app-delete" } else { "app-remove" };
             Ok(wish(word, name, "app-remove", params, Vec::new()))
         }
         "vm" => {
-            let name = vm_named(state, asked).await?;
+            let names = vm_names(state).await?;
+            let name = exact("virtual machine", asked, &names, |name| vec![name.clone()])?.clone();
             let params = json!({"name": name});
             Ok(wish("vm-delete", name, "vm-delete", params, Vec::new()))
         }
@@ -1910,7 +1964,7 @@ async fn delete(state: &AppState, said: &Said) -> Result<Did> {
                     .iter()
                     .map(|pool| (smart_name(pool), Some(&pool["pool"]))),
             );
-            let (name, smart) = pick("pool", asked, &pools, |pool| vec![pool.0.clone()])?;
+            let (name, smart) = exact("pool", asked, &pools, |pool| vec![pool.0.clone()])?;
             let (operation, params) = match smart {
                 Some(id) => ("smart-pool-destroy", json!({"pool": id, "confirm": name})),
                 None => ("pool-destroy", json!({"name": name, "confirm": name})),
@@ -1927,7 +1981,7 @@ async fn delete(state: &AppState, said: &Said) -> Result<Did> {
             let (storage, smart) = tokio::join!(storage(state), smart_pools(state));
             let storage = storage?;
             let folders = folders(&storage, &smart);
-            let folder = find_folder(&folders, asked)?;
+            let folder = find_folder(&folders, &storage, asked)?;
             let path = folder.path();
             let (operation, params) = match &folder.smart {
                 Some((pool, now)) => (
@@ -1956,25 +2010,32 @@ async fn delete(state: &AppState, said: &Said) -> Result<Did> {
 async fn stop_sharing(state: &AppState, asked: &str) -> Result<Did> {
     struct Open<'a> {
         name: &'a str,
+        source: String,
         smart: Option<&'a Folder>,
     }
     let (storage, smart) = tokio::join!(storage(state), smart_pools(state));
     let storage = storage?;
     let folders = folders(&storage, &smart);
-    let asked = asked.rsplit('/').next().unwrap_or(asked);
     let classic = storage.shares.iter().map(|share| Open {
         name: &share.name,
+        source: share.source.clone(),
         smart: None,
     });
     let smart = folders.iter().filter_map(|folder| {
         let (_, now) = folder.smart.as_ref()?;
         Some(Open {
             name: now["share"].as_str()?,
+            source: folder.path(),
             smart: Some(folder),
         })
     });
     let all: Vec<_> = classic.chain(smart).collect();
-    let found = pick("share", asked, &all, |share| vec![share.name.to_owned()])?;
+    let found = exact("share", asked, &all, |share| {
+        let source = share.source.clone();
+        let folder = source.split_once('/').map(|(_, name)| name.to_owned());
+        let names = [Some(share.name.to_owned()), Some(source), folder];
+        names.into_iter().flatten().collect()
+    })?;
     let (operation, params) = match found.smart.and_then(|folder| folder.smart.as_ref()) {
         Some((pool, now)) => (
             "smart-folder-share",
@@ -2235,5 +2296,52 @@ mod tests {
         assert!(find("photos").unwrap_err().message.contains("which one"));
         assert!(find("sdc").is_err());
         assert!(find("nextcloud").is_err());
+
+        // Who gets access and what is deleted takes the whole name.
+        let all = ["Q124-archive", "alice2", "bob", "Bob"];
+        let find = |asked: &str| exact("name", asked, &all, |name| vec![(*name).to_owned()]);
+        assert_eq!(*find("ALICE2").unwrap(), "alice2");
+        assert!(find("Q1 24").is_err());
+        assert!(find("alice").is_err());
+        assert!(find("bob").unwrap_err().message.contains("which one"));
+        assert_eq!(account_names(&json!("ann, bob")).unwrap(), ["ann", "bob"]);
+        assert!(account_names(&json!(["ann", 1])).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_place_fits_in_full_or_the_person_is_asked() {
+        let share = json!({"name": "photos", "source": "other/photos", "path": "/other/photos",
+            "readOnly": false, "access": [], "effective": []});
+        let system = crate::system::FixedSystem::default().with(
+            "storage",
+            json!({"pools": [], "shares": [share], "imports": [], "disks": []}),
+        );
+        let app = json!({"id": "jellyfin", "name": "Jellyfin", "version": "1", "dataset": "tank/a",
+            "status": "running", "gpu": false, "storage": [], "updateExpansions": [],
+            "manualMigrations": false, "hasIcon": false});
+        let apps = json!({"catalogue": [], "installed": [app], "plainWebPorts": false});
+        system.set("apps", apps);
+        system.set("smart-pool-status", json!({"pools": []}));
+        let state = AppState::for_tests(None).0.with_system(system);
+        assert!(stop_sharing(&state, "tank/photos").await.is_err());
+        assert!(stop_sharing(&state, "other/photos").await.is_ok());
+        assert!(misspelt(&state, "jellyfin", "restart jellyfinn").await);
+        assert!(!misspelt(&state, "jellyfin", "restart jelly").await);
+
+        let share = |name: &str, level: &str| json!({"name": name, "pool": "media", "level": level, "readOnly": false});
+        let shares = json!([
+            share("media", "write"),
+            share("photos", "write"),
+            share("old", "read")
+        ]);
+        let made = |inside: &str| subfolder(&shares, inside, "new", None);
+        let several = made("media/photos").err().unwrap().message;
+        assert!(
+            several.contains("media/media/photos, media/photos"),
+            "{several}"
+        );
+        assert!(made("photos").unwrap().is_some());
+        assert!(made("old").is_err());
+        assert!(made("tank").unwrap().is_none());
     }
 }

@@ -429,6 +429,14 @@ fn refused(text: &str) -> Error {
     Error::new(StatusCode::CONFLICT, "agent-refused", text)
 }
 
+fn changed() -> Error {
+    Error::new(
+        StatusCode::CONFLICT,
+        "assistant-card-changed",
+        "This is not as the card said any more. Ask the Assistant again.",
+    )
+}
+
 fn over() -> Error {
     Error::new(
         StatusCode::CONFLICT,
@@ -499,11 +507,7 @@ pub(super) async fn allow(
         let started = match data["operation"].as_str() {
             Some(operation) if data["review"] == true && !as_shown(&state, &who, &data).await => {
                 cancel(&state, operation).await;
-                Err(Error::new(
-                    StatusCode::CONFLICT,
-                    "assistant-card-changed",
-                    "This is not as the card said any more. Ask the Assistant again.",
-                ))
+                Err(changed())
             }
             Some(operation) => {
                 let submit = OperationSubmit {
@@ -514,6 +518,9 @@ pub(super) async fn allow(
                 operations::submit(&state, who.clone(), operation.into(), submit)
                     .await
                     .map(|_| Some(operation.to_owned()))
+            }
+            None if data["files"] == true && !same_place(&state, &who, &data).await => {
+                Err(changed())
             }
             None if data["files"] == true => {
                 let params = &data["params"];
@@ -575,6 +582,18 @@ pub(super) async fn allow(
         }
     });
     work.await.map_err(Error::internal)?
+}
+
+/// Whether the shared folder is still on the pool that the card shows.
+async fn same_place(state: &AppState, who: &Caller, data: &Value) -> bool {
+    let shares = crate::files::visible_shares(state, &who.signed_in).await;
+    let shares = shares.unwrap_or_default();
+    let mut shares = shares.as_array().into_iter().flatten();
+    let share = shares.find(|share| share["name"] == data["params"]["share"]);
+    let shown = data["name"].as_str().and_then(|name| name.split_once('/'));
+    share.is_some_and(|share| {
+        share["pool"].is_null() || share["pool"].as_str() == shown.map(|s| s.0)
+    })
 }
 
 /// Whether the same change would still do what the person was shown.

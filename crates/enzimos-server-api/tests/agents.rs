@@ -642,7 +642,10 @@ fn model(script: Script) -> axum::Router {
             return Err(StatusCode::BAD_REQUEST);
         }
         if request["max_tokens"] == 1 {
-            let chunk = json!({"choices":[{"delta":{"content":"1"},"finish_reason":"length"}]});
+            let asked = request["messages"].to_string();
+            let yes = asked.contains("Stopped.") || asked.contains("Is this message about");
+            let content = if yes { "yes" } else { "no" };
+            let chunk = json!({"choices":[{"delta":{"content":content},"finish_reason":"length"}]});
             return Ok(format!("data: {chunk}\n\ndata: [DONE]\n\n"));
         }
         if request["messages"][0]["content"]
@@ -660,6 +663,9 @@ fn model(script: Script) -> axum::Router {
             return Ok(format!("data: {chunk}\n\ndata: [DONE]\n\n"));
         }
         script.1.push(request);
+        if script.0.is_empty() {
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
         let delta = script.0.remove(0);
         let end = delta["cut"].as_str().unwrap_or("stop");
         let chunk = json!({"choices": [{"delta": delta, "finish_reason": end}]});
@@ -680,15 +686,15 @@ fn calls_tool(name: &str, arguments: Value) -> Value {
 /// The chat once an answer or a card after its first `seen` entries is there.
 async fn settled(state: &AppState, who: &Person, chat: &str, seen: usize) -> Vec<Value> {
     for _ in 0..5000 {
-        let path = format!("/assistant/chats/{chat}");
+        let path = format!("/assistant/chats/{chat}?guides=1");
         let reply = api(state, who, "GET", &path, Value::Null).await.body;
         let items = reply["items"].as_array().cloned().unwrap_or_default();
-        let newest = items.last().map(|item| item["entry"]["kind"].clone());
-        let there = ["answer", "guide", "card", "problem"].map(|kind| Some(json!(kind)));
+        let there = ["answer", "guide", "card", "problem"].map(|kind| json!(kind));
+        let mut new = items.iter().skip(seen);
         if reply["running"] == false
             && reply["checking"] != true
             && items.len() > seen
-            && there.contains(&newest)
+            && new.any(|item| there.contains(&item["entry"]["kind"]))
         {
             return items;
         }
@@ -1001,4 +1007,56 @@ async fn a_subfolder_uses_files_only_after_approval() {
     assert_eq!(params["share"], "inbox");
     assert_eq!(params["path"], "photos");
     assert_eq!(params["name"], "prints");
+
+    // Another share took the name before the click.
+    let prints = calls_tool("make_folder", json!({"inside":"inbox","name":"prints"}));
+    script.lock().unwrap().0.push(prints);
+    let body = json!({"text":"make prints inside inbox","lookOnly":false});
+    let reply = api(&state, &owner, "POST", "/assistant/messages", body).await;
+    let items = settled(&state, &owner, reply.body["chat"].as_str().unwrap(), 1).await;
+    let card = items.last().unwrap();
+    assert_eq!(card["entry"]["card"]["name"], "home/inbox/prints");
+    system.set(
+        "files-shares",
+        json!([{"name":"inbox","pool":"other","level":"write","readOnly":false}]),
+    );
+    let path = format!("/assistant/cards/{}/allow", card["id"]);
+    let reply = api(&state, &owner, "POST", &path, json!({})).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT);
+    assert_eq!(changes().len(), 1);
+}
+
+#[tokio::test]
+async fn guide_steps_stay_when_the_next_step_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("inference.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let script = Script::default();
+    let service = model(script.clone());
+    tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+    let (state, _, owner) = server().await;
+    let state = state.with_ai(socket);
+    let search = calls_tool("search_docs", json!({"query": "restore deleted file"}));
+    script.lock().unwrap().0.push(search);
+    let body = json!({"text": "Can I get a deleted file back?", "lookOnly": false});
+    let reply = api(&state, &owner, "POST", "/assistant/messages", body).await;
+    let chat = reply.body["chat"].as_str().unwrap();
+    let kinds = |items: &[Value]| -> Vec<Value> {
+        let kinds = items.iter().map(|item| item["entry"]["kind"].clone());
+        kinds.filter(|kind| kind != "look").collect()
+    };
+    let path = format!("/assistant/chats/{chat}");
+    let mut old = Value::Null;
+    for _ in 0..5000 {
+        old = api(&state, &owner, "GET", &path, Value::Null).await.body;
+        if old["running"] == false {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    let items = settled(&state, &owner, chat, 1).await;
+    assert_eq!(kinds(&items), ["user", "guide", "problem"]);
+    // A page from before the guide knows only answers.
+    let items = old["items"].as_array().unwrap();
+    assert_eq!(kinds(items), ["user", "answer", "problem"]);
 }

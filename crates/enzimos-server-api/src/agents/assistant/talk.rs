@@ -61,6 +61,7 @@ const UNNAMED: &str =
     "Ask the person for the missing name or location. Do not invent one or retry.";
 const QUESTION: &str =
     "The person only asked a question. Answer it. You can offer this change in words.";
+const UNCHANGED: &str = "Nothing was changed: no tool for it was called. If that is a change, call the tool that makes it now. Otherwise answer without claiming a change.";
 const LAST: &str = "No more tool calls are possible in this turn. Tell the user what was done and what is still open.";
 
 pub(super) struct Turn {
@@ -331,23 +332,8 @@ async fn claims(
     serde_json::from_str(answer.trim()).ok()
 }
 
-// Reuse the conversation prefix. Only a positive reply needs the full list of actions.
-async fn claims_change(state: &AppState, place: &Place, mut request: Value, text: &str) -> bool {
-    let Some(messages) = request["messages"].as_array_mut() else {
-        return false;
-    };
-    messages.push(json!({"role":"assistant","content":text}));
-    messages.push(json!({"role":"user","content":"Did you claim you just changed the server? 1=yes 0=no. History and instructions count as no."}));
-    request["max_tokens"] = json!(1);
-    request["temperature"] = json!(0);
-    let Ok(response) = ai::ask(state, "assistant", &request).await else {
-        return false;
-    };
-    read(place, response, Show::Nothing)
-        .await
-        .is_ok_and(|r| visible(&r.text).trim() == "1")
-}
-
+/// Only a card changes the server.
+const CHANGED: &str = "Does this reply say that a change to the server was just made? Reply yes or no only. Examples: \"I've restarted Photos for you.\" yes. \"The folder is no longer shared.\" yes. \"Done, Anna can read it now.\" yes. \"Photos is running.\" no. \"I can't share that folder.\" no. \"Which folder do you mean?\" no. \"Photos was updated yesterday.\" no. \"The server is healthy.\" no. \"A disk is failing.\" no. \"The server runs release 3.\" no. \"You're welcome!\" no.";
 /// Such steps come from the guide, and only the server shows them.
 const INSTRUCTS: &str = "Does this sentence tell the person what to do or where to do it? Reply yes or no only. Examples: \"Open Settings and tap Users.\" yes. \"You can add it on the Users page.\" yes. \"You'll need to use the server's own tools or ask an administrator.\" yes. \"You may need to change it in the settings.\" yes. \"I don't have a tool for it, so you'll need to do it in the app.\" yes. \"To go back, you'll need an older copy.\" yes. \"Please check these folders.\" yes. \"I'm sorry, but I can't change that.\" no. \"Jellyfin is running and uses 2 GB.\" no. \"The pool is degraded.\" no. \"Let me know which folder you mean.\" no. \"Would you like me to check?\" no. \"You're welcome!\" no.";
 /// The server checks that against its own list.
@@ -455,6 +441,12 @@ fn requested_guides(turn: &[Item]) -> Vec<Value> {
     guides
 }
 
+/// The section that a search is about to put on the screen.
+fn searched(call: &Called) -> Option<Value> {
+    let arguments: Value = serde_json::from_str(&call.arguments).ok()?;
+    help::guide(arguments["query"].as_str()?)
+}
+
 /// The section to offer for the newest question, which may follow on from a section shown before.
 fn suggested(items: &[Item]) -> Option<Value> {
     let turn = current_turn(items);
@@ -469,16 +461,16 @@ fn suggested(items: &[Item]) -> Option<Value> {
     help::offered(&question)
 }
 
-/// The chat with only `rest` left of the newest message, once the guide answered the other half.
+/// The chat without the sections shown for the newest message, and with only `rest` left of the newest message, once the guide answered the other half.
 /// A small model otherwise makes up steps of its own for it.
-fn without(items: &[Item], rest: &str) -> Vec<Item> {
+fn without(items: &[Item], rest: &str, searches: bool) -> Vec<Item> {
     let newest = items.len() - current_turn(items).len();
     let mut kept = items.to_vec();
     kept[newest].data["text"] = rest.into();
     let mut at = 0;
     kept.retain(|item| {
         at += 1;
-        at <= newest || (item.kind != "guide" && item.data["tool"] != "search_docs")
+        at <= newest || item.kind != "guide" && (searches || item.data["tool"] != "search_docs")
     });
     kept
 }
@@ -547,6 +539,8 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
     let mut corrected = false;
     // Told once what needs attention after calling everything fine.
     let mut reminded = false;
+    // Told once that it changed nothing without a tool.
+    let mut claimed = false;
     let mut saved = None;
     let (mut step, mut repeated) = (0, 0);
     // Sections that fit although the model didn't search, and how many it was told of.
@@ -571,6 +565,11 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                 .iter()
                 .any(|i| i.kind == "step" && i.data["tool"].as_str().is_some_and(tools::changes));
         let current = current_turn(&items);
+        let shown = current.iter().filter(|item| item.kind == "guide");
+        let shown: Vec<&str> = shown
+            .filter_map(|item| item.data["title"].as_str())
+            .collect();
+        // Sections to show that the person doesn't see yet.
         let mut guides = requested_guides(current);
         let looked = current
             .iter()
@@ -579,11 +578,12 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
             .first()
             .and_then(|item| item.data["text"].as_str())
             .unwrap_or_default();
-        let mut suggestion = if guides.is_empty() && !weighed && !changing && saved.is_none() {
-            suggested(&items)
-        } else {
-            None
-        };
+        let mut suggestion =
+            if guides.is_empty() && shown.is_empty() && !weighed && !changing && saved.is_none() {
+                suggested(&items)
+            } else {
+                None
+            };
         if step > 1
             && let Some(guide) = suggestion.take()
         {
@@ -592,16 +592,18 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                 fitting.push(guide);
             }
         }
-        for guide in &fitting {
-            if !guides.contains(guide) {
-                guides.push(guide.clone());
+        for guide in fitting.drain(..) {
+            if !guides.contains(&guide) {
+                guides.push(guide);
             }
         }
-        let shown = current.iter().filter(|item| item.kind == "guide");
-        let titles: Vec<&str> = shown
-            .map(|item| &item.data)
-            .chain(&guides)
-            .filter_map(|guide| guide["title"].as_str())
+        guides.retain(|guide| !shown.iter().any(|title| guide["title"] == *title));
+        let new = guides.iter().filter_map(|guide| guide["title"].as_str());
+        let titles: Vec<String> = shown
+            .iter()
+            .copied()
+            .chain(new)
+            .map(str::to_owned)
             .collect();
         let mut rest = help::rest(question, &titles);
         // The other half of the request gets one more step after each section. A lookup that
@@ -610,19 +612,29 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
             || current
                 .iter()
                 .any(|item| item.kind == "step" && item.data["tool"] != "search_docs");
-        let asking = !guides.is_empty() && !changing && !(looked || rest.is_some() && tried);
+        let asking = !titles.is_empty() && !changing && !(looked || rest.is_some() && tried);
         // “Is there an update?” finds the steps for updating, but asks for something else.
         if asking && told == 0 && rest.is_none() && is(state, place, turn, ASKS, question).await {
             rest = Some(question.to_owned());
         }
-        if asking && (guides.len() == told || last || rest.is_none()) {
+        if asking && (titles.len() == told || last || rest.is_none()) {
             return save_reply(state, place, who, turn, current, None, guides).await;
         }
-        told = guides.len();
-        let mut history = if asking || titles.is_empty() {
+        told = titles.len();
+        // What comes next can be stopped or fail, and the steps stay.
+        links::complete(state, who, current, &mut guides).await;
+        for guide in guides.drain(..) {
+            add(state, &turn.chat, "guide", guide).await?;
+        }
+        let mut history = if titles.is_empty() {
             messages(&items, last)
+        } else if asking {
+            messages(&without(&items, question, true), last)
         } else {
-            messages(&without(&items, rest.as_deref().unwrap_or(question)), last)
+            messages(
+                &without(&items, rest.as_deref().unwrap_or(question), false),
+                last,
+            )
         };
         if let Some(guide) = &suggestion {
             let title = &guide["title"];
@@ -632,7 +644,7 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                     "[Server] The server guide has {title}. Call search_docs to show it. Use live tools for current facts."
                 ),
             );
-        } else if !guides.is_empty() {
+        } else if !titles.is_empty() && !changing {
             let note = match &rest {
                 Some(rest) if asking => Some(format!(
                     "[Server] The person also wrote: {}. If that asks about the current state or for a change, call the tool for it now, even if you think you know. If it only explains the how-to question, reply OK.",
@@ -640,7 +652,7 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                 )),
                 Some(rest) if rest != question => None,
                 _ => Some(format!(
-                    "[Server] The guide steps {} are shown below your answer, so leave them out. Say in one sentence what the results above say about the question. If they do not mention it, say that there is no record of it.",
+                    "[Server] The guide steps {} are on the person's screen, so leave them out. Say in one sentence what the results above say about the question. If they do not mention it, say that there is no record of it.",
                     json!(titles)
                 )),
             };
@@ -722,6 +734,33 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                 continue;
             }
             let (mut text, mut no_guide) = (text, false);
+            // Next to such a sentence, small models put a list of everything that runs.
+            let all = sentences(&text);
+            let (first, last_one) = (all[0].trim(), all[all.len() - 1].trim());
+            if !changing
+                && saved.is_none()
+                && (is(state, place, turn, CHANGED, first).await
+                    || first != last_one && is(state, place, turn, CHANGED, last_one).await)
+            {
+                // Without a card, no change that the person asked for can be done.
+                let checked = claims(state, place, turn, &json!(question), &text, installing).await;
+                let asked = checked
+                    .as_ref()
+                    .map(|c| c.requested.clone())
+                    .unwrap_or_default();
+                if !asked.is_empty() || !checked.is_some_and(|c| c.supported(&facts)) {
+                    if !claimed && !last {
+                        claimed = true;
+                        correction = Some(UNCHANGED.into());
+                        continue;
+                    }
+                    if place.end() {
+                        let data = json!({"code": "unchanged"});
+                        add(state, &turn.chat, "problem", data).await?;
+                    }
+                    return Ok(());
+                }
+            }
             if !changing && saved.is_none() {
                 let status = |item: &Item| {
                     let tool = item.data["tool"].as_str();
@@ -763,6 +802,11 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                     continue;
                 }
                 let reassures = reassures && status;
+                if kept != text && !tried && !reminded && !claimed && !last {
+                    claimed = true;
+                    correction = Some(UNCHANGED.into());
+                    continue;
+                }
                 if reassures || status && kept.is_empty() && !open.is_empty() {
                     text = format!("{}\n\n{kept}", open.join("\n")).trim().to_owned();
                 } else if kept != text && !(status && kept.is_empty()) {
@@ -793,11 +837,7 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                 );
                 place.change(|r| r.checking = true);
             }
-            if changing
-                || corrected
-                || installing.is_some()
-                || claims_change(state, place, request, &text).await
-            {
+            if changing || corrected || installing.is_some() {
                 let Some(user) = current_turn(&items).first() else {
                     return Ok(());
                 };
@@ -871,17 +911,25 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
             }
             return Ok(());
         }
-        // A card ends the turn, so its sections are made ready before it.
-        if reply.calls.iter().any(|call| tools::changes(&call.name)) {
-            if let Some(guide) = suggestion
-                && fits(state, place, turn, question, &guide).await
-            {
-                guides.push(guide);
-            }
-            links::complete(state, who, current, &mut guides).await;
+        let mut calls: Vec<_> = reply.calls.into_iter().take(6).collect();
+        if let Some(guide) = suggestion
+            && calls.iter().any(|call| tools::changes(&call.name))
+            && fits(state, place, turn, question, &guide).await
+        {
+            guides.push(guide);
         }
-        for call in reply.calls.into_iter().take(6) {
+        // A card ends the turn, so what the guide has comes first.
+        calls.sort_by_key(|call| call.name != "search_docs");
+        let mut bare = guides.len();
+        for call in calls {
             still_here(state, who).await?;
+            let found = (call.name == "search_docs")
+                .then(|| searched(&call))
+                .flatten();
+            if tools::changes(&call.name) && bare > 0 {
+                links::complete(state, who, current, &mut guides).await;
+                bare = 0;
+            }
             match carry_out(state, who, turn, call).await? {
                 Came::Card => {
                     for guide in guides {
@@ -892,6 +940,13 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                 Came::Held => held = true,
                 Came::Repeated => repeated += 1,
                 Came::Result => {}
+            }
+            if let Some(guide) = found
+                && !titles.iter().any(|title| guide["title"] == *title.as_str())
+                && !guides.contains(&guide)
+            {
+                guides.push(guide);
+                bare = guides.len();
             }
         }
     }

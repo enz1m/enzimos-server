@@ -243,13 +243,13 @@ pub(super) fn part<'a>(message: &'a str, title: &str) -> &'a str {
 
 /// What a message asks besides the sections `titles`. In a language that the guide doesn't
 /// know, that is the whole message.
-pub(super) fn rest(message: &str, titles: &[&str]) -> Option<String> {
+pub(super) fn rest(message: &str, titles: &[impl AsRef<str>]) -> Option<String> {
     let mut open = parts(message);
     for title in titles {
         if open.len() < 2 {
             return None;
         }
-        let Some(at) = answered(&open, title) else {
+        let Some(at) = answered(&open, title.as_ref()) else {
             return Some(message.to_owned());
         };
         open.remove(at);

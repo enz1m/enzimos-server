@@ -4,7 +4,7 @@
   import { Button } from "../ui";
   import { linkIcon, linkShown, linkTarget, linkText } from "./links";
 
-  let { links, onlink, main = false }: { links: AssistantLink[]; onlink: (page: string) => void; /** The first one is what to do next. */ main?: boolean } = $props();
+  let { links = [], onlink, main = false }: { /** Missing from an older server. */ links?: AssistantLink[]; onlink: (page: string) => void; /** The first one is what to do next. */ main?: boolean } = $props();
   const shown = $derived(links.filter(linkShown));
 </script>
 

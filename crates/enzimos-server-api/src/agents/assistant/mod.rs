@@ -232,13 +232,18 @@ async fn overview(
     }))
 }
 
-fn shown(item: Item, now: i64) -> Option<AssistantItem> {
+/// A page from before the last update can't show `guides`, and gets their words.
+fn shown(item: Item, now: i64, guides: bool) -> Option<AssistantItem> {
     let text = |key: &str| item.data[key].as_str().unwrap_or_default().to_owned();
     let entry = match item.kind.as_str() {
         "user" => AssistantEntry::User { text: text("text") },
         "answer" => AssistantEntry::Answer {
             text: text("text"),
             links: serde_json::from_value(item.data["links"].clone()).unwrap_or_default(),
+        },
+        "guide" if !guides => AssistantEntry::Answer {
+            text: format!("{}\n\n{}", text("title"), text("text")),
+            links: Vec::new(),
         },
         "guide" => AssistantEntry::Guide {
             section: text("section"),
@@ -267,6 +272,8 @@ fn shown(item: Item, now: i64) -> Option<AssistantItem> {
 struct Known {
     #[serde(default)]
     after: i64,
+    #[serde(default)]
+    guides: u8,
 }
 
 async fn chat(
@@ -278,7 +285,7 @@ async fn chat(
     let owner = who.signed_in.account.id;
     // Asked first: an answer that ends meanwhile is then shown twice for a moment, never not at all.
     let (begun, partial, checking) = state.assistant.partial(owner, &id);
-    let now = state.now();
+    let (now, after) = (state.now(), known.after);
     let (id, title, items) = state
         .store
         .run(move |conn| {
@@ -290,7 +297,7 @@ async fn chat(
                 )
                 .optional()?
                 .ok_or_else(missing)?;
-            let items = news(conn, &id, known.after)?;
+            let items = news(conn, &id, after)?;
             Ok((id, title, items))
         })
         .await?;
@@ -299,7 +306,7 @@ async fn chat(
         title,
         items: items
             .into_iter()
-            .filter_map(|item| shown(item, now))
+            .filter_map(|item| shown(item, now, known.guides > 0))
             .collect(),
         // An answer that began since may belong to a change these entries show as ended.
         running: partial.is_some() || state.assistant.begun() != begun,
