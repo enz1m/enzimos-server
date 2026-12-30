@@ -182,7 +182,7 @@ impl Machine for Demo {
 
     fn log(&self, _: Option<&str>) -> String {
         "$ sfdisk --wipe always /dev/nvme0n1\n$ cryptsetup luksFormat --type luks2 /dev/nvme0n1p2\n\
-         $ pacstrap -C /opt/enzimos-server/pacman.conf /mnt base linux\n\
+         $ pacstrap -c -C /opt/enzimos-server/pacman.conf /mnt base linux\n\
          error: could not write to the disk (Input/output error)\n"
             .into()
     }

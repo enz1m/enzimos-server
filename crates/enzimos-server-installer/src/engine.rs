@@ -497,7 +497,8 @@ fn write_system(
     // place when it is replaced: reserve the first one for the certificate.
     write("/boot/ENROLL_THIS_KEY.cer", "", 0o600)?;
     begin(Step::Copy);
-    let mut args = vec!["-C", PACMAN_CONF, TARGET];
+    // -c: packages are read from the medium, not copied to the disk first.
+    let mut args = vec!["-c", "-C", PACMAN_CONF, TARGET];
     args.extend(&packages);
     let (mut all, mut done) = (0, 0);
     run_lines("pacstrap", &args, None, &mut |line| {

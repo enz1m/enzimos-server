@@ -172,6 +172,7 @@ PY
 Architecture = auto
 SigLevel = Required DatabaseRequired
 LocalFileSigLevel = Optional
+CacheDir = /opt/enzimos-server/repo
 
 [enzimos-server-media]
 Server = file:///opt/enzimos-server/repo
