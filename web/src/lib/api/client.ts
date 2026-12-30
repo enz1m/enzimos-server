@@ -313,7 +313,16 @@ export const api = {
   plan: (operation: string, params: Record<string, unknown>) => request<Operation>("POST", "/operations", { operation, params }),
   submit: (id: string, planSha256: string, password?: string, vmPoolWarning?: string) =>
     request<Operation>("POST", `/operations/${id}/submit`, { planSha256, password, vmPoolWarning }),
-  operation: (id: string) => request<Operation>("GET", `/operations/${id}`),
+  operation: async (id: string, wait = false) => {
+    const started = performance.now();
+    const op = await request<Operation>("GET", `/operations/${id}${wait ? "?wait=true" : ""}`);
+    // Older servers ignore wait. Pace retries without delaying completion.
+    if (wait && (op.state === "queued" || op.state === "running" || op.state === "planned")) {
+      const remaining = 500 - (performance.now() - started);
+      if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));
+    }
+    return op;
+  },
   accounts: () => request<Account[]>("GET", "/accounts"),
   createAccount: (name: string, password: string, role: Role) => request<Account>("POST", "/accounts", { name, password, role }),
   changeRole: (account: Account, role: Role) =>

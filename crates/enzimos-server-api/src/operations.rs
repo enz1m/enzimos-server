@@ -351,8 +351,16 @@ pub(crate) async fn submit(
 }
 
 pub(crate) async fn status(state: &AppState, id: String) -> Result<Operation> {
+    read_status(state, id, false).await
+}
+
+pub(crate) async fn read_status(state: &AppState, id: String, wait: bool) -> Result<Operation> {
     valid_id(&id)?;
-    let op = operation(state.system.call(Call::Status { id }).await?)?;
+    let op = operation(if wait {
+        state.system.wait_status(id).await?
+    } else {
+        state.system.call(Call::Status { id }).await?
+    })?;
     if op.operation == "smart-pool-import"
         && op.state == enzimos_server_protocol::OperationState::Completed
         && let Some(pool) = op.plan["params"]["revision"]["pool"].as_str()

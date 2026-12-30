@@ -843,28 +843,37 @@ fn configure(state: &StateFiles, limit: Option<Duration>) -> Result<Applied, Ref
     }
     std::fs::rename(&temporary, SMB_CONF)
         .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
-    // The server zone opens SMB (and WS-Discovery, which lets Windows list
-    // the server under Network) only while something is shared. With
-    // firewalld stopped, only its saved configuration changes.
-    {
+    // The validated config is installed. Start Samba and set the zone
+    // concurrently, keeping both inside the same configuration turn.
+    let sharing = !shares.is_empty() || smart;
+    let firewall = || {
         let mut rule = SMB_RETRY.lock().unwrap_or_else(|e| e.into_inner());
-        *rule = smb_rule(!shares.is_empty() || smart);
-    }
-    let discovery = crate::network::discovery::refresh(!shares.is_empty() || smart);
-    if shares.is_empty() && !smart {
-        let _ = try_run("systemctl", &["disable", "smb.service"]);
-        let _ = drive_samba(false);
-    } else {
-        if try_run("systemctl", &["is-enabled", "--quiet", "smb.service"]).is_none() {
-            run(
-                "share-config-failed",
-                "systemctl",
-                &["enable", "smb.service"],
-            )?;
+        *rule = smb_rule(sharing);
+    };
+    let discovery = std::thread::scope(|scope| {
+        if std::thread::Builder::new()
+            .spawn_scoped(scope, firewall)
+            .is_err()
+        {
+            firewall();
         }
-        drive_samba(true)?;
-        let _ = try_run("smbcontrol", &["smbd", "reload-config"]);
-    }
+        let discovery = crate::network::discovery::refresh(sharing);
+        if !sharing {
+            let _ = try_run("systemctl", &["disable", "--no-reload", "smb.service"]);
+            let _ = drive_samba(false);
+        } else {
+            if try_run("systemctl", &["is-enabled", "--quiet", "smb.service"]).is_none() {
+                run(
+                    "share-config-failed",
+                    "systemctl",
+                    &["enable", "--no-reload", "smb.service"],
+                )?;
+            }
+            drive_samba(true)?;
+            let _ = try_run("smbcontrol", &["smbd", "reload-config"]);
+        }
+        Ok::<_, Refusal>(discovery)
+    })?;
     // Replace whole only on change: a partial write makes avahi re-announce and rename the host.
     match avahi(&shares, smart) {
         Some(text) if std::fs::read_to_string(AVAHI_SMB).ok().as_deref() != Some(text.as_str()) => {

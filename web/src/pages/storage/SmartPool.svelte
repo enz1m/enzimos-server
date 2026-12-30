@@ -334,8 +334,9 @@
           ? t("ui-smart-pool-queued")
           : stepLabel,
       );
-      await new Promise((res) => setTimeout(res, 450));
-      op = await keepAsking(() => api.operation(opId));
+      const wait = ["smart-folder-share", "smart-folder-create", "smart-folder-delete", "smart-pool-create"].includes(operation);
+      if (!wait) await new Promise((res) => setTimeout(res, 450));
+      op = await keepAsking(() => api.operation(opId, wait));
       if (operation === "smart-parity-folder-create" && op.state === "running") {
         await refresh(true);
         if (pool.inventory?.creating) return null;

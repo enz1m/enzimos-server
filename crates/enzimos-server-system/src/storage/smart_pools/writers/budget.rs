@@ -1,8 +1,6 @@
 //! Per-leg CoW reservation and growth decision at an exclusive dispatch
 //! boundary. The filesystem baseline must be renewed after every operation.
-use super::super::{
-    Layout, Result, activation, growth, health, invalid, keep, placement, provision, require,
-};
+use super::super::{Layout, Result, activation, growth, health, invalid, keep, placement, require};
 use super::{Capacity, eligible, request::Request};
 #[cfg(test)]
 use enzimos_server_protocol::SmartPreset;
@@ -407,7 +405,7 @@ fn assess_fixed_home(
     Ok(result)
 }
 
-pub(super) fn checked_assess(
+pub(in super::super) fn checked_assess(
     store: &super::Store,
     pool: &str,
     layout: &Layout,
@@ -516,20 +514,25 @@ pub fn assess(
     if !layout.local.missing.is_empty() {
         extendable.push(0);
     }
-    extendable.extend(activation::read_legs(home, |id| {
+    for id in &home.legs {
         let member = layout
             .members
             .iter()
             .find(|m| &m.records_guid == id)
             .ok_or_else(|| invalid("missing writer PV"))?;
-        let (_, free_extents) = provision::report(pool, member)?;
-        Ok(placement::available(&placement::Space {
-            member: id.clone(),
-            disk_bytes: member.disk.size_bytes,
-            free_extents,
-            reserved_extents: held.get(id).copied().unwrap_or_default(),
-        })? * placement::EXTENT)
-    })?);
+        let free_extents = *live
+            .free_extents
+            .get(id)
+            .ok_or_else(|| invalid("missing writer PV report"))?;
+        extendable.push(
+            placement::available(&placement::Space {
+                member: id.clone(),
+                disk_bytes: member.disk.size_bytes,
+                free_extents,
+                reserved_extents: held.get(id).copied().unwrap_or_default(),
+            })? * placement::EXTENT,
+        );
+    }
     let left = keep::left(area);
     space.statfs_available = space.statfs_available.min(left);
     let (available, floor) = health::data_and_metadata(home, &live.tree, &space)

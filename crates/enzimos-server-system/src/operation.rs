@@ -181,6 +181,13 @@ pub struct Store {
     interrupted: Vec<String>,
 }
 
+fn immediate(operation: &str) -> bool {
+    matches!(
+        operation,
+        "smart-pool-create" | "smart-folder-create" | "smart-folder-share" | "smart-folder-delete"
+    )
+}
+
 impl Store {
     /// Opens the directory, creating it with mode 0700. Records that were
     /// running when the service stopped become `uncertain`.
@@ -322,8 +329,15 @@ impl Store {
             }
         }
         let record = Self::preview(id, operation, actor, plan, now);
-        self.write(&record)
-            .map_err(|e| refuse("storage-failed", e.to_string()))?;
+        // A preview has no side effects. A restart before submit requires
+        // a fresh review. Queued and Running still persist the full plan
+        // and its digest before the worker can touch storage.
+        if immediate(operation) {
+            self.records.insert(id.to_owned(), record.clone());
+        } else {
+            self.write(&record)
+                .map_err(|e| refuse("storage-failed", e.to_string()))?;
+        }
         Ok(record)
     }
 
@@ -350,15 +364,7 @@ impl Store {
     /// requests that actually wait in the queue must resume after reboot.
     pub(crate) fn dispatch(&mut self, id: &str, digest: &str, now: i64) -> Result<Record, Refusal> {
         if self.get(id).is_some_and(|r| {
-            r.state == State::Planned
-                && r.plan_sha256 == digest
-                && matches!(
-                    r.operation.as_str(),
-                    "smart-pool-create"
-                        | "smart-folder-create"
-                        | "smart-folder-share"
-                        | "smart-folder-delete"
-                )
+            r.state == State::Planned && r.plan_sha256 == digest && immediate(&r.operation)
         }) && !self.busy()
         {
             let mut record = self.status(id, now)?;
@@ -550,9 +556,24 @@ impl Store {
             ));
         }
         record.updated_at = now;
-        self.write(&record)
-            .map_err(|e| refuse("storage-failed", e.to_string()))?;
+        if let Err(e) = self.write(&record) {
+            // The provider already finished. Keep the outcome visible until
+            // the receipt can be saved. Restart still uses the on-disk state.
+            if before == State::Running && matches!(record.state, State::Completed | State::Failed)
+            {
+                self.records.insert(record.id.clone(), record);
+            }
+            return Err(refuse("storage-failed", e.to_string()));
+        }
         Ok(record)
+    }
+
+    pub(crate) fn retry_receipt(&mut self, record: &Record) -> std::io::Result<()> {
+        // A retired receipt must not reappear or replace a reused ID.
+        if self.get(&record.id) == Some(record) {
+            self.write(record)?;
+        }
+        Ok(())
     }
 
     fn path(&self, id: &str) -> PathBuf {
@@ -599,9 +620,12 @@ impl Store {
         finished.sort();
         let excess = self.records.len() + 1 - CAPACITY;
         for (_, _, id) in finished.into_iter().take(excess) {
-            if std::fs::remove_file(self.path(&id)).is_ok() {
-                self.records.remove(&id);
+            if std::fs::remove_file(self.path(&id))
+                .is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
+            {
+                continue;
             }
+            self.records.remove(&id);
         }
     }
 }
@@ -678,6 +702,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn failed_receipt_stays_finished_and_can_be_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path(), 0).unwrap();
+        let plan = store
+            .plan(ID, "smart-folder-share", "anna", json!({}), 1)
+            .unwrap();
+        store.dispatch(ID, &plan.plan_sha256, 2).unwrap();
+        let blocked = dir.path().join(format!(".{ID}.tmp"));
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(store.finish(ID, Ok(json!({"shared": true})), 3).is_err());
+        let done = store.status(ID, 4).unwrap();
+        assert_eq!(done.state, State::Completed);
+        assert!(store.smart_activity().is_none());
+        std::fs::remove_dir(blocked).unwrap();
+        store.retry_receipt(&done).unwrap();
+        assert_eq!(Store::open(dir.path(), 5).unwrap().get(ID), Some(&done));
+    }
+
     fn review_rules_match_system1() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(dir.path(), 0).unwrap();
@@ -715,6 +758,7 @@ mod tests {
             let plan = store
                 .plan(id, "smart-folder-share", "anna", json!({}), 1)
                 .unwrap();
+            assert!(!store.path(id).exists());
             let sent = store.dispatch(id, &plan.plan_sha256, 2).unwrap();
             assert_eq!(sent.state, expected);
             assert_eq!(store.dispatch(id, &plan.plan_sha256, 3).unwrap(), sent);

@@ -391,11 +391,30 @@ async fn perform(
     if let Err(e) = &outcome {
         tracing::warn!(id, operation = record.operation, %e, "operation failed");
     }
-    let finished = service
-        .store
-        .lock()
-        .await
-        .finish(&id, outcome, (service.clock)());
+    let finished = {
+        let mut store = service.store.lock().await;
+        store.finish(&id, outcome, (service.clock)()).or_else(|e| {
+            let Some(done) = store
+                .get(&id)
+                .filter(|r| matches!(r.state, crate::State::Completed | crate::State::Failed))
+                .cloned()
+            else {
+                return Err(e);
+            };
+            tracing::warn!(id, %e, "retrying operation receipt in background");
+            let receipts = service.store.clone();
+            let receipt = done.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    if receipts.lock().await.retry_receipt(&receipt).is_ok() {
+                        break;
+                    }
+                }
+            });
+            Ok(done)
+        })
+    };
     match finished {
         Ok(record) => {
             tracing::info!(id, operation = record.operation, actor = record.actor, state = ?record.state, "operation finished");

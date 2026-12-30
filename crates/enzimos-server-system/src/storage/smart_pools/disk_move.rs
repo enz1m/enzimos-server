@@ -792,6 +792,7 @@ fn prepare(dir: &str) -> Result<()> {
 impl Found {
     fn view(&self, area: &Area) -> VerifiedArea {
         VerifiedArea {
+            free_extents: BTreeMap::new(),
             paths: self.paths.clone(),
             tree: self.tree.clone(),
             source: self.source.clone(),

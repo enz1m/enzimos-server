@@ -1566,18 +1566,59 @@ impl Store {
         let service = format!(
             "[Unit]\nBindsTo={mount}\nAfter={mount}\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart={bin} --smart-folder-check {id}\nExecStop={bin} --smart-folder-stop {id}\n"
         );
-        {
+        let fragment = format!("/run/systemd/system/{}", unit(id));
+        let changed = {
             let _lock = runtime()?;
             replace(&format!("{ROOT}/{id}.json"), &super::records::encode(&b)?)?;
-            replace(
-                &format!("/run/systemd/system/{}", unit(id)),
-                service.as_bytes(),
+            match std::fs::read(&fragment) {
+                Ok(bytes) if bytes == service.as_bytes() => false,
+                prior => {
+                    let new = prior.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+                    replace(&fragment, service.as_bytes())?;
+                    !new
+                }
+            }
+        };
+        // PID 1 can discover a new unit on start. A changed definition
+        // or a cached miss needs a reload. Check the live dependencies
+        // before publishing, including on a retry after an interruption.
+        let start = || {
+            command("systemctl", &["start", &unit(id)])?;
+            // Hold the runtime lock from the active check through marking
+            // ready, so ExecStop cannot complete between the two.
+            let lock = runtime()?;
+            let properties = command(
+                "systemctl",
+                &[
+                    "show",
+                    "--property=ActiveState,FragmentPath,BindsTo,After,NeedDaemonReload",
+                    &unit(id),
+                ],
             )?;
-        }
-        command("systemctl", &["daemon-reload"])?;
-        command("systemctl", &["start", &unit(id)])?;
-        let _lock = runtime()?;
-        command("systemctl", &["is-active", "--quiet", &unit(id)])?;
+            let field = |key: &str| {
+                properties
+                    .lines()
+                    .find_map(|line| line.strip_prefix(key))
+                    .unwrap_or_default()
+            };
+            require(
+                field("ActiveState=") == "active"
+                    && field("FragmentPath=") == fragment
+                    && field("NeedDaemonReload=") == "no"
+                    && ["BindsTo=", "After="]
+                        .iter()
+                        .all(|key| field(key).split_whitespace().any(|u| u == mount)),
+                "folder mount unit changed",
+            )?;
+            Ok::<_, crate::operation::Refusal>(lock)
+        };
+        let _lock = match (!changed).then(start) {
+            Some(Ok(lock)) => lock,
+            _ => {
+                command("systemctl", &["daemon-reload"])?;
+                start()?
+            }
+        };
         b.verify(id)?;
         let ready = format!("{ROOT}/{id}.ready");
         require(
@@ -1813,7 +1854,7 @@ impl Store {
         users: &BTreeMap<String, String>,
         params: &serde_json::Value,
         review: &str,
-        disks: &[super::RecordDisk],
+        open: Option<&str>,
     ) -> Result<(Layout, Revision)> {
         super::jobs::verify_layout(base, &layout)?;
         require(
@@ -1821,6 +1862,12 @@ impl Store {
                 && self.pending_job(&base.pool)?.is_none(),
             "pool changed",
         )?;
+        let disks = layout
+            .members
+            .iter()
+            .cloned()
+            .map(super::RecordDisk::open)
+            .collect::<Result<Vec<_>>>()?;
         let f_snap = layout
             .folders
             .iter()
@@ -1849,14 +1896,21 @@ impl Store {
             f.previous_versions = (!enabled).then_some(false);
         }
         f.grants = self.replace_grants(folder, users, &editors)?;
+        if let Some(area) = open {
+            layout.set_writer_home(area.to_owned(), super::nonce()?);
+            layout.settle_writers();
+        }
         let r = self.commit(
             &base.pool,
             Some(base),
             enzimos_server_protocol::SmartOperation::SmartPoolPrincipalMap,
             review,
             &layout,
-            disks,
+            &disks,
         )?;
+        if open.is_some() {
+            self.verify_writer_commit(&r, &layout, disks)?;
+        }
         Ok((layout, r))
     }
 }

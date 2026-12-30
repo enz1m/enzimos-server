@@ -556,7 +556,9 @@
 
   async function checkDisks(end: number) {
     while (open && !disposed && (kind !== "replace" || performance.now() < end)) {
-      const checked = await withinReview(refresh(true), end);
+      // Folder changes review the current pool and grants. They do not
+      // select a disk, so leave the full disk inventory to its usual refresh.
+      const checked = await withinReview(refresh(!["folder", "share", "delete"].includes(kind)), end);
       await tick();
       if (disposed) return false;
       if (checked || kind !== "replace" || !storageBusy || !unchanged || invalid) return checked;

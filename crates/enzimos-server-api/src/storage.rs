@@ -919,12 +919,21 @@ async fn submit(
     Ok(Json(operations::submit(&state, caller, id, req).await?))
 }
 
+#[derive(Deserialize)]
+struct StatusOptions {
+    #[serde(default)]
+    wait: bool,
+}
+
 async fn status(
     State(state): State<AppState>,
     _admin: Admin,
     Path(id): Path<String>,
+    Query(options): Query<StatusOptions>,
 ) -> Result<Json<Operation>> {
-    Ok(Json(operations::status(&state, id).await?))
+    Ok(Json(
+        operations::read_status(&state, id, options.wait).await?,
+    ))
 }
 
 /// `GET /api/v1/settings/power`: the power button, disk spin-down, and

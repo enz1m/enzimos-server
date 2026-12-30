@@ -2700,12 +2700,6 @@ impl Operation {
             "folder changed during withdrawal",
         )?;
         super::readiness::validate(&layout, params)?;
-        let disks = layout
-            .members
-            .iter()
-            .cloned()
-            .map(RecordDisk::open)
-            .collect::<Result<Vec<_>>>()?;
         if let Some(epoch) = plan["rewriteEpoch"].as_u64() {
             super::readiness::check_enabled(accounts)?;
             let revoked = s.revoked_since(epoch)?;
@@ -2714,33 +2708,77 @@ impl Operation {
                 "account revoked",
             )?;
         }
-        let (next, r) =
-            s.set_folder_access(&base, *layout, folder, accounts, params, &digest, &disks)?;
-        super::pause("access-change");
-        super::failpoint("access-change")?;
-        drop(disks);
-        if !Cohort::lookup_all(id).is_empty() {
-            super::readiness::advance_writers(&base, &r, &next)?;
-            Cohort::advance_pool_heads(id, &r);
-        }
-        let changed = home(&next)?;
-        let (next, r) = match Cohort::lookup_home(id, &area) {
-            Some(c) => {
-                c.unprepare_folder(folder);
-                if edit {
-                    c.prepare_folder(&s, &changed)?;
-                } else if plan["withdraw"] != true {
-                    s.close_idle(id, &c)?;
+        // A first grant and its writer epoch can share a single witnessed
+        // layout. Growth, degraded homes and existing writers still use
+        // the general transition below.
+        let first = edit
+            && reviewed.grants.is_empty()
+            && plan.get("rewriteEpoch").is_none()
+            && layout.local.missing.is_empty()
+            && layout.local.opened.is_empty()
+            && !layout.home_closed(&area)
+            && !super::home_checking(id, &layout, &area)
+            && layout.areas.iter().any(|a| a.fs_uuid == area)
+            && super::writers::cache_attachment_for_home(&layout, &area).is_none()
+            && layout.writer_epoch_for(&area).is_none()
+            && Cohort::lookup_all(id).is_empty()
+            && super::writers::budget::checked_assess(
+                &s,
+                id,
+                &layout,
+                &area,
+                opening_charge(),
+                0,
+                &Default::default(),
+            )? == super::writers::Capacity::Ready;
+        let (next, r) = if first {
+            let c = s.begin_writers_with(&base, &area, |s| {
+                s.check_writer_home(&base, &area, &layout)?;
+                s.check_loss(id)?;
+                let (_, revision) = s.set_folder_access(
+                    &base,
+                    *layout,
+                    folder,
+                    accounts,
+                    params,
+                    &digest,
+                    Some(&area),
+                )?;
+                Ok(revision)
+            })?;
+            super::pause("access-change");
+            super::failpoint("access-change")?;
+            let next = c.validate(&s)?;
+            c.prepare_folder(&s, &home(&next)?)?;
+            (*next, c.revision.clone())
+        } else {
+            let (next, r) =
+                s.set_folder_access(&base, *layout, folder, accounts, params, &digest, None)?;
+            super::pause("access-change");
+            super::failpoint("access-change")?;
+            if !Cohort::lookup_all(id).is_empty() {
+                super::readiness::advance_writers(&base, &r, &next)?;
+                Cohort::advance_pool_heads(id, &r);
+            }
+            let changed = home(&next)?;
+            match Cohort::lookup_home(id, &area) {
+                Some(c) => {
+                    c.unprepare_folder(folder);
+                    if edit {
+                        c.prepare_folder(&s, &changed)?;
+                    } else if plan["withdraw"] != true {
+                        s.close_idle(id, &c)?;
+                    }
+                    let (r, layout) = s.ready(id)?;
+                    (*layout, r)
                 }
-                let (r, layout) = s.ready(id)?;
-                (*layout, r)
+                None if edit && !super::home_checking(id, &next, &area) => {
+                    let c = open_home(&mut s, &r, &area)?;
+                    c.prepare_folder(&s, &changed)?;
+                    (*c.validate(&s)?, c.revision.clone())
+                }
+                None => (next, r),
             }
-            None if edit && !super::home_checking(id, &next, &area) => {
-                let c = open_home(&mut s, &r, &area)?;
-                c.prepare_folder(&s, &changed)?;
-                (*c.validate(&s)?, c.revision.clone())
-            }
-            None => (next, r),
         };
         if plan["withdraw"] == true {
             rewrite::withdrew(&s, id, folder)?;
@@ -6433,26 +6471,29 @@ fn the_other_folders_follow_only_when_nothing_but_the_fast_half_changed() {
     assert!(!same_beside_half(&before, &plan("new", "Other"), &request));
 }
 
+fn opening_charge() -> super::writers::budget::Charge {
+    // Opening a share needs metadata, but has no incoming data yet.
+    // The permit broker checks the full watermark before admitting writes.
+    super::writers::budget::Charge {
+        data: 0,
+        metadata: 4 << 20,
+        allocate: false,
+        deletes: true,
+    }
+}
+
 /// Editing needs the home open. The first editor of a home opens it.
 pub(super) fn open_home(
     s: &mut Store,
     revision: &super::Revision,
     area: &str,
 ) -> Result<std::sync::Arc<super::writers::cohort::Cohort>> {
-    use super::writers::budget::{Charge, Preparation};
+    use super::writers::budget::Preparation;
     if let Some(c) = super::writers::cohort::Cohort::lookup_home(&revision.pool, area) {
         return Ok(c);
     }
-    // Opening a share needs metadata, but has no incoming data yet.
-    // The permit broker checks the full watermark before admitting writes.
-    let charge = Charge {
-        data: 0,
-        metadata: 4 << 20,
-        allocate: false,
-        deletes: true,
-    };
     let Preparation::Ready(head) =
-        s.prepare_writers(revision, area, charge, 0, &Default::default())?
+        s.prepare_writers(revision, area, opening_charge(), 0, &Default::default())?
     else {
         return Err(invalid("insufficient initial writer headroom"));
     };

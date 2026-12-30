@@ -734,21 +734,31 @@ impl Store {
             &next,
             &disks,
         )?;
+        self.verify_writer_commit(&revision, &next, disks)?;
+        if !layout.local.opened.is_empty() {
+            self.journal
+                .replace(&opened_path(&base.pool), &BTreeMap::<String, String>::new())?;
+        }
+        Ok(revision)
+    }
+
+    pub(super) fn verify_writer_commit(
+        &self,
+        revision: &Revision,
+        next: &Layout,
+        disks: Vec<super::RecordDisk>,
+    ) -> Result<()> {
         for disk in &disks {
             disk.sync()?;
         }
         drop(disks);
         // Re-open by identity and require every member's decided body,
         // not just a successful local journal append.
-        let observed = self.verified_layout(&base.pool)?;
-        super::jobs::verify_layout(&revision, &observed)?;
-        require(*observed == next, "writer epoch readback differs")?;
-        self.check_loss(&base.pool)?;
-        if !layout.local.opened.is_empty() {
-            self.journal
-                .replace(&opened_path(&base.pool), &BTreeMap::<String, String>::new())?;
-        }
-        Ok(revision)
+        let observed = self.verified_layout(&revision.pool)?;
+        super::jobs::verify_layout(revision, &observed)?;
+        require(*observed == *next, "writer epoch readback differs")?;
+        self.check_loss(&revision.pool)?;
+        Ok(())
     }
 
     /// Not every member can take a new record now. The epochs are only this
@@ -816,19 +826,33 @@ impl Store {
     /// disposition until this returns a fresh, fully witnessed revision.
     pub fn open_writer_epoch(&mut self, base: &Revision, area: &str) -> Result<Revision> {
         let layout = self.verified_layout(&base.pool)?;
-        super::jobs::verify_layout(base, &layout)?;
+        self.check_writer_home(base, area, &layout)?;
+        let epoch = super::nonce()?;
+        let area_owned = area.to_owned();
+        self.persist_epoch_update(base, &layout, move |next| {
+            next.set_writer_home(area_owned, epoch);
+        })
+    }
+
+    pub(super) fn check_writer_home(
+        &self,
+        base: &Revision,
+        area: &str,
+        layout: &Layout,
+    ) -> Result<()> {
+        super::jobs::verify_layout(base, layout)?;
         require(
             layout.writer_epoch_for(area).is_none(),
             "writer reconciliation required",
         )?;
-        match WriterHome::resolve(&layout, area) {
+        match WriterHome::resolve(layout, area) {
             Some(WriterHome::ParitySet { home_id, .. }) => {
                 let ps = layout
                     .parity_sets
                     .iter()
                     .find(|p| p.home_id == home_id)
                     .ok_or_else(|| invalid("missing parity writer home"))?;
-                super::parity::validate_parity_for_smb(self, &base.pool, &layout, ps)?;
+                super::parity::validate_parity_for_smb(self, &base.pool, layout, ps)?;
             }
             Some(WriterHome::FastMirror { home_id, .. }) => {
                 let fm = layout
@@ -839,14 +863,14 @@ impl Store {
                 super::ssd_tier::validate_fast_mirror_for_smb(&base.pool, fm, &self.journal)?;
             }
             Some(WriterHome::Area { .. }) => {
-                activation::home_writable(&base.pool, &layout, area)?;
+                activation::home_writable(&base.pool, layout, area)?;
                 let home = layout
                     .areas
                     .iter()
                     .find(|a| a.fs_uuid == area)
                     .ok_or_else(|| invalid("missing writer home"))?;
-                require(eligible(&layout, home), "unqualified writer layout")?;
-                if let Some(ca) = cache_attachment_for_home(&layout, area)
+                require(eligible(layout, home), "unqualified writer layout")?;
+                if let Some(ca) = cache_attachment_for_home(layout, area)
                     && matches!(
                         ca.ownership,
                         super::ssd_tier::CacheOwnership::Attached { .. }
@@ -867,7 +891,7 @@ impl Store {
                         Some(&self.journal),
                     )?;
                 } else {
-                    let live = activation::probe(&base.pool, &layout, home)?;
+                    let live = activation::probe(&base.pool, layout, home)?;
                     require(
                         live.status.writable && live.bindings == home.devices,
                         "unverified writer legs",
@@ -876,11 +900,7 @@ impl Store {
             }
             None => return Err(invalid("missing writer home")),
         }
-        let epoch = super::nonce()?;
-        let area_owned = area.to_owned();
-        self.persist_epoch_update(base, &layout, move |next| {
-            next.set_writer_home(area_owned, epoch);
-        })
+        Ok(())
     }
 
     /// Home-scoped writer epoch closure: verifies `area`'s replicas offline (sync, remount ro,

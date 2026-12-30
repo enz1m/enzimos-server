@@ -145,6 +145,10 @@ pub type OpenedFuture<'a> = std::pin::Pin<
 pub trait SystemClient: Send + Sync {
     fn call(&self, call: Call) -> QueryFuture<'_>;
 
+    fn wait_status(&self, id: String) -> QueryFuture<'_> {
+        self.call(Call::Status { id })
+    }
+
     /// Changes whenever the root service starts again.
     fn started(&self) -> Pin<Box<dyn Future<Output = Option<String>> + Send + '_>> {
         Box::pin(async { Some(String::new()) })
@@ -468,6 +472,31 @@ fn bus_error(e: zbus::Error) -> Error {
 }
 
 impl SystemClient for BusSystem {
+    fn wait_status(&self, id: String) -> QueryFuture<'_> {
+        Box::pin(async move {
+            let proxy = self.service().await?;
+            // Subscribe before reading so a terminal transition cannot fall
+            // between the status check and the wait. Signals are only hints.
+            let mut changes = proxy.receive_changed().await.map_err(bus_error)?;
+            let current = self.call(Call::Status { id: id.clone() }).await?;
+            if !matches!(
+                current["state"].as_str(),
+                Some("queued" | "running" | "planned")
+            ) {
+                return Ok(current);
+            }
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                while let Some(signal) = changes.next().await {
+                    if signal.args().is_ok_and(|args| args.request_id == id) {
+                        break;
+                    }
+                }
+            })
+            .await;
+            self.call(Call::Status { id }).await
+        })
+    }
+
     fn started(&self) -> Pin<Box<dyn Future<Output = Option<String>> + Send + '_>> {
         Box::pin(async move {
             let connection = self.connection().await.ok()?;

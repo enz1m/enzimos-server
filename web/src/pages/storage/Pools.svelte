@@ -251,6 +251,7 @@
     await tick();
     if (pool && enabled) openSmart({ kind: "area", pool, folderName: name });
   }
+  let followed = "";
   function remember(id: string, preset: string | null) {
     const active = localStorage.getItem(pendingKey);
     if (active) {
@@ -258,6 +259,7 @@
       localStorage.setItem(parkedKey, active);
     }
     localStorage.setItem(pendingKey, id);
+    followed = draft && ["create", "folder", "share", "delete"].includes(draft.kind) ? id : "";
     expired = false;
     if (draft) {
       previous = { kind: draft.kind, pool: draft.pool?.pool, folder: draft.folder?.id, area: draft.area };
@@ -284,6 +286,7 @@
   }
   async function refresh(checkDisks = false) {
     const seq = ++revision;
+    let followAgain = false;
     clearTimeout(timer);
     clearInterval(waiting);
     // Like Overview, count unanswered requests even when fetch never settles.
@@ -295,12 +298,13 @@
       const id = pending;
       let gone = false;
       const op = id
-        ? await api.operation(id).catch((e) => {
+        ? await api.operation(id, id === followed).catch((e) => {
             gone = e instanceof ApiFailure && e.code === "not-found";
             return null;
           })
         : null;
       if (seq === revision && op) {
+        followAgain = id === followed && (op.state === "running" || op.state === "queued");
         waitingReplacement = op.operation === "smart-pool-disk-replace" && op.state === "running" &&
           op.progress === "waiting-for-replacement" ? id : "";
         waitingPool = (op.plan.params as { pool?: string } | undefined)?.pool ?? "";
@@ -325,8 +329,9 @@
             )
             .join(". ");
       }
-      const allBurns = await api.burnIns().catch(() => null);
-      const fresh = checkDisks && !data.activity ? await loadStorage() : null;
+      const allBurns = id && id === followed ? burnIns : await api.burnIns().catch(() => null);
+      const folderChange = op && ["smart-folder-share", "smart-folder-create", "smart-folder-delete"].includes(op.operation);
+      const fresh = checkDisks && !folderChange && !data.activity ? await loadStorage() : null;
       if (seq !== revision) return false;
       burnIns = allBurns;
       if (fresh) {
@@ -406,7 +411,7 @@
     } finally {
       if (seq === revision) {
         clearInterval(waiting);
-        timer = setTimeout(() => void refresh(true), pending || starting || smart?.activity || classicRebuild ? 2000 : 8000);
+        timer = setTimeout(() => void refresh(true), followAgain && !unavailable ? 0 : pending || starting || smart?.activity || classicRebuild ? 2000 : 8000);
       }
     }
   }

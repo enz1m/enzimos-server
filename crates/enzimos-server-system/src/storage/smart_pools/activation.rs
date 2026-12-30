@@ -196,6 +196,8 @@ pub(super) fn read_super(out: &str, area: &str) -> Result<Super> {
 }
 
 pub(super) struct VerifiedArea {
+    // Only for the space assessment in this same locked probe.
+    pub free_extents: BTreeMap<String, u64>,
     pub(super) paths: Vec<String>,
     pub tree: String,
     pub source: String,
@@ -341,6 +343,7 @@ pub(super) fn probe_growth(
     let growing = job.filter(|j| {
         a.striped() && super::writers::growth_target_area(j).as_deref() == Some(&a.fs_uuid)
     });
+    let mut free_extents = BTreeMap::new();
     let mut sizes = BTreeMap::new();
     let mut bindings = BTreeMap::new();
     let mut devices = BTreeMap::new();
@@ -355,7 +358,7 @@ pub(super) fn probe_growth(
             .iter()
             .find(|m| &m.records_guid == id)
             .ok_or_else(|| invalid("degraded area needs a verified missing-device map"))?;
-        report(pool, m)?;
+        let (_, free) = report(pool, m)?;
         let lv = lv_path(pool, m, &a.fs_uuid);
         verify_lv(m, &lv)?;
         let sb = command("btrfs", &["inspect-internal", "dump-super", &lv])?;
@@ -364,10 +367,10 @@ pub(super) fn probe_growth(
             .trim()
             .parse()
             .map_err(invalid)?;
-        Ok(Some((lv, sb, devid, uuid, bytes)))
+        Ok(Some((lv, sb, devid, uuid, bytes, free)))
     })?;
     for (id, leg) in a.legs.iter().zip(legs) {
-        let Some((lv, sb, devid, uuid, bytes)) = leg else {
+        let Some((lv, sb, devid, uuid, bytes, free)) = leg else {
             let lost = layout
                 .members
                 .iter()
@@ -395,6 +398,7 @@ pub(super) fn probe_growth(
             bindings.insert(id.clone(), d.clone());
             continue;
         };
+        free_extents.insert(id.clone(), free);
         let d = super::records::Device {
             devid,
             uuid: uuid.clone(),
@@ -436,6 +440,7 @@ pub(super) fn probe_growth(
     let status =
         super::health::assess_sizes(a, &tree, &devices, &present, false, growing.map(|_| &sizes));
     Ok(VerifiedArea {
+        free_extents,
         bindings,
         paths,
         tree,

@@ -247,6 +247,15 @@ pub(super) fn offline_generation(pool: &str) -> Result<u64> {
 impl Store {
     /// Store is already exclusive and no worker may run while opening.
     pub fn begin_writers(&mut self, base: &Revision, area: &str) -> Result<Arc<Cohort>> {
+        self.begin_writers_with(base, area, |s| s.open_writer_epoch(base, area))
+    }
+
+    pub(in super::super) fn begin_writers_with(
+        &mut self,
+        base: &Revision,
+        area: &str,
+        open: impl FnOnce(&mut Store) -> Result<Revision>,
+    ) -> Result<Arc<Cohort>> {
         require(
             !super::super::pool_held(&base.pool),
             super::super::POOL_BUSY,
@@ -268,7 +277,7 @@ impl Store {
             pools.home_version(&base.pool, area)
         };
         let kept = self.kept_epochs(&base.pool)?;
-        let revision = self.open_writer_epoch(base, area)?;
+        let revision = open(self)?;
         let cohort = self.admit_writers(base, &revision, area, before);
         // Nobody could save yet, so without a loss the home needs no check.
         if cohort.is_err()
