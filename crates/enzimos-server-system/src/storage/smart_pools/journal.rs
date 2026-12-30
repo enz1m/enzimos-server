@@ -650,7 +650,7 @@ impl Journal {
 
     pub fn replenish(&self) -> Result<()> {
         self.check()?;
-        let tmp = self.path(&nonce()?);
+        let tmp = self.path("reserve.pending");
         let f = OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -671,7 +671,23 @@ impl Journal {
 
     pub fn admit(&self) -> Result<()> {
         self.check()?;
-        let meta = std::fs::symlink_metadata(self.path("reserve")).map_err(unavailable)?;
+        let path = self.path("reserve");
+        if std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            match std::fs::remove_file(self.path("reserve.pending")) {
+                Ok(()) => self.root.sync_all().map_err(unavailable)?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(unavailable(e)),
+            }
+            // Leave room for recovery even if the released space is still free.
+            let fs = rustix::fs::fstatvfs(&self.root).map_err(unavailable)?;
+            require(
+                fs.f_bavail.saturating_mul(fs.f_frsize) >= 2 * RESERVE,
+                "replenish storage reserve first",
+            )?;
+            self.replenish()?;
+        }
+        let meta = std::fs::symlink_metadata(path).map_err(unavailable)?;
         require(
             meta.is_file() && meta.len() == RESERVE && meta.blocks() * 512 >= RESERVE,
             "replenish storage reserve first",

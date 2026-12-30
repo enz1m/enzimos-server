@@ -687,9 +687,8 @@ impl Store {
             &next.writers_active,
             &next.active_writer_homes,
         ))?);
-        let revision = self.commit(
-            &base.pool,
-            Some(base),
+        let revision = self.maintain_layout(
+            base,
             SmartOperation::SmartPoolJobControl,
             &digest,
             &next,

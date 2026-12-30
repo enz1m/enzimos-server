@@ -406,12 +406,15 @@ fn cannot_resurrect_retired_or_destroyed_members() {
     );
 }
 #[test]
-fn journal_damage_or_missing_reserve_stops_new_work() {
+fn a_missing_reserve_is_refilled_but_journal_damage_stops_replay() {
     let (dir, mut s, p, l, d, _) = setup();
-    std::fs::remove_file(dir.path().join("reserve")).unwrap();
-    assert!(create(&mut s, &p, &l, &d).is_err());
-    s.replenish().unwrap();
+    std::fs::rename(
+        dir.path().join("reserve"),
+        dir.path().join("reserve.pending"),
+    )
+    .unwrap();
     create(&mut s, &p, &l, &d).unwrap();
+    assert!(dir.path().join("reserve").is_file());
     let log = dir.path().join(format!("pools/{p}/decisions.log"));
     let file = OpenOptions::new().write(true).open(log).unwrap();
     file.set_len(file.metadata().unwrap().len() - 1).unwrap();
@@ -1785,7 +1788,14 @@ fn an_interrupted_access_change_is_reverted_after_a_restart() {
     let change = s.access_change(&pool).unwrap().expect("pending change");
     assert_eq!(change.shares[&id][&anna], "anna");
     let earlier = change.earlier.unwrap().folder;
+    assert!(s.revert_grants(&base, &l, &earlier, &[]).is_err());
+    let epoch = s.grant_epoch().unwrap();
     let (_, next) = s.revert_grants(&base, &l, &earlier, &disks).unwrap();
+    assert_eq!(s.grant_epoch().unwrap(), epoch);
+    assert_eq!(
+        s.restored_grants(&earlier).unwrap().unwrap(),
+        next.folders[0].grants
+    );
     let grant = &next.folders[0].grants[0];
     assert!(s.permits(&id, grant, Some((&anna, "anna"))).unwrap());
 }

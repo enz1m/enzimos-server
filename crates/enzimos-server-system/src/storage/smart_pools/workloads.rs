@@ -1135,6 +1135,7 @@ pub(crate) fn request(name: Option<&str>) -> Result<serde_json::Value> {
                         .any(|p| p.name == h.name),
                     "pool name collision",
                 )?;
+                store.journal.admit()?;
                 store.check_pool_admitted(&pool)?;
                 store.check_home_loss(&pool, &layout, &h.area)?;
                 let head = store

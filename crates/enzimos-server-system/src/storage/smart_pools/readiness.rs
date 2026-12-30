@@ -2100,7 +2100,13 @@ fn refresh(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Res
             .all(|(uid, name)| valid_id(uid) && valid_name(name)),
         "invalid enabled account",
     )?;
-    let pools = Store::review(mount.clone())?.enrolled_pools()?;
+    let review = Store::review(mount.clone())?;
+    let pools = review.enrolled_pools()?;
+    let refill = matches!(review.journal.exists("reserve"), Ok(false));
+    drop(review);
+    if refill && let Ok(store) = Store::until_change(mount.clone()) {
+        let _ = store.journal.admit();
+    }
     let mut failure = None;
     for pool in &pools {
         if Refreshed::current(pool, enabled)? {

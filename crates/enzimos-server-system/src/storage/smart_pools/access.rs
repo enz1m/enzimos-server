@@ -260,10 +260,8 @@ impl Store {
     }
 
     fn access_intact(&self, current: &Folder, earlier: &Folder) -> Result<bool> {
-        let issued = self.issued_filter()?;
-        Ok(current.grants == earlier.grants
-            && current.previous_versions == earlier.previous_versions
-            && current.grants.iter().all(|g| issued(&current.id, g)))
+        Ok(current.previous_versions == earlier.previous_versions
+            && self.restored_grants(earlier)?.as_ref() == Some(&current.grants))
     }
 
     /// The changed grants already superseded the earlier ones, so those are
@@ -295,12 +293,14 @@ impl Store {
             .iter_mut()
             .find(|f| f.id == earlier.id && f.retained_until.is_none())
             .ok_or_else(|| invalid("missing folder"))?;
-        folder.grants = self.replace_grants(&earlier.id, &users, &editors)?;
+        folder.grants = match self.restored_grants(earlier)? {
+            Some(issued) => issued,
+            None => self.write_grants(&earlier.id, &users, &editors)?,
+        };
         folder.previous_versions = earlier.previous_versions;
         let review = super::records::digest(&super::records::encode(&(base, &*folder))?);
-        let revision = self.commit(
-            &base.pool,
-            Some(base),
+        let revision = self.maintain_layout(
+            base,
             enzimos_server_protocol::SmartOperation::SmartPoolPrincipalMap,
             &review,
             &next,

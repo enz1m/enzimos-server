@@ -863,6 +863,41 @@ impl Store {
         devices: &[RecordDisk],
     ) -> Result<Revision> {
         self.journal.admit()?;
+        self.write_layout(pool, expected, operation, plan_digest, layout, devices)
+    }
+
+    // Restoring access and recording writer epochs must work on released space.
+    pub(super) fn maintain_layout(
+        &mut self,
+        base: &Revision,
+        operation: SmartOperation,
+        plan_digest: &str,
+        layout: &Layout,
+        devices: &[RecordDisk],
+    ) -> Result<Revision> {
+        require(
+            self.pending_job(&base.pool)?.is_none(),
+            "pool has an active job",
+        )?;
+        self.write_layout(
+            &base.pool,
+            Some(base),
+            operation,
+            plan_digest,
+            layout,
+            devices,
+        )
+    }
+
+    fn write_layout(
+        &mut self,
+        pool: &str,
+        expected: Option<&Revision>,
+        operation: SmartOperation,
+        plan_digest: &str,
+        layout: &Layout,
+        devices: &[RecordDisk],
+    ) -> Result<Revision> {
         let h = self.history(pool)?;
         let owner = operation == SmartOperation::SmartPoolAdjudicate;
         require(
@@ -1469,6 +1504,48 @@ impl Store {
         editors: &BTreeSet<String>,
     ) -> Result<Vec<SmartGrant>> {
         self.journal.admit()?;
+        self.write_grants(folder, users, editors)
+    }
+
+    pub(super) fn restored_grants(
+        &self,
+        earlier: &super::Folder,
+    ) -> Result<Option<Vec<SmartGrant>>> {
+        let grants = self.grants()?;
+        let mut restored = Vec::new();
+        for grant in &earlier.grants {
+            if grants.deleted.contains(&grant.account_uid) {
+                continue;
+            }
+            let key = (grant.account_uid.clone(), earlier.id.clone());
+            let Some((epoch, name, edit)) = grants.issued.get(&key) else {
+                return Ok(None);
+            };
+            if grant.installation_id != self.installation
+                || grant.name_at_grant != *name
+                || grant.edit != edit.then_some(true)
+            {
+                return Ok(None);
+            }
+            restored.push(SmartGrant {
+                epoch: *epoch,
+                ..grant.clone()
+            });
+        }
+        let count = grants
+            .issued
+            .keys()
+            .filter(|(_, folder)| folder == &earlier.id)
+            .count();
+        Ok((count == restored.len()).then_some(restored))
+    }
+
+    pub(super) fn write_grants(
+        &mut self,
+        folder: &str,
+        users: &BTreeMap<String, String>,
+        editors: &BTreeSet<String>,
+    ) -> Result<Vec<SmartGrant>> {
         let current = self.grants()?;
         require(
             valid_id(folder)
