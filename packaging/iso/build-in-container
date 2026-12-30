@@ -225,6 +225,9 @@ ZLOGIN
         -e "s/^iso_publisher=.*/iso_publisher=\"enzimOS <https:\/\/enzim.dev>\"/" \
         -e "s/^iso_application=.*/iso_application=\"enzimOS Server installer\"/" \
         -e "s/^iso_version=.*/iso_version=\"$VERSION\"/" "$profile/profiledef.sh"
+    # Keep the profile's compression settings, but size the workers to the
+    # container CPU quota and bound the queues independently of host RAM.
+    printf '\nairootfs_image_tool_options+=(-processors %s -mem 512M)\n' "$(nproc)" >>"$profile/profiledef.sh"
     mkarchiso -v -w "$work/build" -o "$work/unsigned" "$profile" 2>&1 | tail -3
     # The medium boots one unified kernel image (signed later by sign-boot):
     # the live kernel, microcode and initramfs, and a command line that
