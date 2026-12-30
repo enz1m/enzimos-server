@@ -472,6 +472,46 @@ fn allow_resize(s: &Store, pool: &str) -> Result<()> {
 }
 
 impl Store {
+    /// Restore the usual initial headroom before a long job pins the
+    /// geometry. Use the same serialized extension as a live editor.
+    pub(super) fn prime_writers(&mut self, pool: &str) -> Result<bool> {
+        let mut grew = false;
+        for home in cohort::Cohort::lookup_all(pool) {
+            let layout = self.verified_layout(pool)?;
+            let area = &home.area;
+            if !home.admitting()
+                || layout.home_degraded(area)
+                || cache_attachment_for_home(&layout, area).is_some()
+                || !layout
+                    .areas
+                    .iter()
+                    .any(|a| a.fs_uuid == *area && eligible(&layout, a))
+            {
+                continue;
+            }
+            let charge = budget::Charge {
+                data: 0,
+                metadata: 4 << 20,
+                allocate: false,
+                deletes: true,
+            };
+            let held = BTreeMap::new();
+            if let Capacity::Grow(delta) = budget::checked_assess(
+                self,
+                pool,
+                &layout,
+                area,
+                charge,
+                budget::Load::default().target()?,
+                &held,
+            )? {
+                home.extend(self, &layout, delta, &held)?;
+                grew = true;
+            }
+        }
+        Ok(grew)
+    }
+
     /// Called only after draining mutations. The caller must measure a fresh
     /// budget after this returns and reauthorize against the new generation.
     pub fn grow_for_writers(
@@ -1861,7 +1901,7 @@ impl Store {
                         // Files in a full home can only be deleted once it is open.
                         deletes: true,
                     },
-                    budget::Load::default().target()?,
+                    0, // As on first publication, grow for actual edits.
                     &Default::default(),
                 )?
                 else {

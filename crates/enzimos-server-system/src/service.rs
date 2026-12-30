@@ -57,7 +57,7 @@ pub struct Service {
     apps: Option<crate::apps::Apps>,
     vms: Option<crate::vms::Vms>,
     allowed_uids: Arc<Vec<u32>>,
-    queue: mpsc::UnboundedSender<String>,
+    queue: mpsc::UnboundedSender<Work>,
     clock: Clock,
 }
 
@@ -77,7 +77,7 @@ impl Service {
     ) -> (Self, Worker) {
         let (queue, receiver) = mpsc::unbounded_channel();
         for id in store.queued() {
-            let _ = queue.send(id);
+            let _ = queue.send(Work::Queued(id));
         }
         let service = Self {
             store: Arc::new(Mutex::new(store)),
@@ -249,11 +249,16 @@ pub(crate) fn closing(path: &str) {
     }
 }
 
+enum Work {
+    Queued(String),
+    Started(Box<Record>),
+}
+
 /// Runs queued operations one at a time, except for pool checks. Those hold
 /// their own claim on the pool. So does preparing new room or a new disk.
 pub struct Worker {
     service: Service,
-    receiver: mpsc::UnboundedReceiver<String>,
+    receiver: mpsc::UnboundedReceiver<Work>,
 }
 
 impl Worker {
@@ -269,32 +274,39 @@ impl Worker {
                 }
             }
         });
-        while let Some(id) = self.receiver.recv().await {
-            let service = &self.service;
-            let now = (service.clock)();
-            let mut store = service.store.lock().await;
-            let scheduled = store
-                .get(&id)
-                .is_some_and(|r| r.state == crate::State::Queued && r.is_scheduled_update());
-            if scheduled && crate::update::scheduled_admission().is_err() {
-                let deferred = store.defer_scheduled_update(&id, now);
-                drop(store);
-                if deferred.is_ok() {
-                    let _ = Service::changed(&emitter, &id, "cancelled").await;
+        while let Some(work) = self.receiver.recv().await {
+            let record = match work {
+                Work::Started(record) => *record,
+                Work::Queued(id) => {
+                    let service = &self.service;
+                    let now = (service.clock)();
+                    let mut store = service.store.lock().await;
+                    let scheduled = store.get(&id).is_some_and(|r| {
+                        r.state == crate::State::Queued && r.is_scheduled_update()
+                    });
+                    if scheduled && crate::update::scheduled_admission().is_err() {
+                        let deferred = store.defer_scheduled_update(&id, now);
+                        drop(store);
+                        if deferred.is_ok() {
+                            let _ = Service::changed(&emitter, &id, "cancelled").await;
+                        }
+                        continue;
+                    }
+                    let started = store.start(&id, now);
+                    drop(store);
+                    match started {
+                        Ok(record) => record,
+                        Err(Refusal("plan-expired", _)) => {
+                            let _ = Service::changed(&emitter, &id, "failed").await;
+                            continue;
+                        }
+                        // Cancelled or already handled.
+                        Err(_) => continue,
+                    }
                 }
-                continue;
-            }
-            let started = store.start(&id, now);
-            drop(store);
-            let record = match started {
-                Ok(record) => record,
-                Err(Refusal("plan-expired", _)) => {
-                    let _ = Service::changed(&emitter, &id, "failed").await;
-                    continue;
-                }
-                // Cancelled or already handled.
-                Err(_) => continue,
             };
+            let id = record.id.clone();
+            let scheduled = record.is_scheduled_update();
             // Replacement takes CHANGE itself once the journal is available.
             let beside = record.is_check() || record.operation == "smart-pool-disk-replace";
             let long = record.clone();
@@ -309,6 +321,7 @@ impl Worker {
                     Some(free)
                 } else {
                     let store = &self.service.store;
+                    let now = (self.service.clock)();
                     let _ = store.lock().await.progress(&id, "planned", now);
                     let turn = crate::apps::backup::CHANGE.lock().await;
                     let now = (self.service.clock)();
@@ -489,7 +502,7 @@ impl Service {
             return Err(Error::Refused("reset-pending: restarting".into()));
         }
         let before = store.get(&request_id).map(|r| r.state);
-        let record = match store.submit(&request_id, &plan_sha256, (self.clock)()) {
+        let record = match store.dispatch(&request_id, &plan_sha256, (self.clock)()) {
             Err(error)
                 if store.get(&request_id).is_some_and(|r| {
                     r.operation == "system-update"
@@ -502,9 +515,17 @@ impl Service {
             }
             result => result?,
         };
-        drop(store);
+        let queued = record.state == crate::State::Queued;
         if before == Some(crate::State::Planned) {
-            let _ = self.queue.send(request_id.clone());
+            let work = if queued {
+                Work::Queued(request_id.clone())
+            } else {
+                Work::Started(Box::new(record.clone()))
+            };
+            let _ = self.queue.send(work);
+        }
+        drop(store);
+        if queued && before == Some(crate::State::Planned) {
             let _ = Self::changed(&emitter, &request_id, "queued").await;
         }
         Ok(Self::public(&record))

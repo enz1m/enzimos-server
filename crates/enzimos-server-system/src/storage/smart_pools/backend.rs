@@ -2606,36 +2606,34 @@ impl Operation {
 
     fn share(
         &self,
-        s: Store,
+        mut s: Store,
         priority: Option<super::writers::priority::Lease<'static>>,
         plan: &Value,
         folder: &str,
         accounts: &BTreeMap<String, String>,
     ) -> Result<Value> {
-        self.restoring_shares(s, plan, folder, |s, layout, change| {
-            self.change_people(s, priority, plan, folder, accounts, layout, change)
+        let (_, layout) = s.ready(pool(&plan["params"])?)?;
+        self.restoring_shares(s, plan, folder, &layout, |s, change| {
+            self.change_people(s, priority, plan, accounts, &layout, change)
         })
     }
 
     /// A failed or interrupted change gives back every share as it was.
     fn restoring_shares(
         &self,
-        mut s: Store,
+        s: Store,
         plan: &Value,
         folder: &str,
-        change_folder: impl FnOnce(
-            Store,
-            &super::Layout,
-            &mut super::access::AccessChange,
-        ) -> Result<Value>,
+        layout: &super::Layout,
+        change_folder: impl FnOnce(Store, &mut super::access::AccessChange) -> Result<Value>,
     ) -> Result<Value> {
         let id = pool(&plan["params"])?;
-        let (_, layout) = s.ready(id)?;
-        let mut change = super::access::AccessChange::capture(&s, id, &layout, folder)?;
+        // The caller has verified this layout under the same Store lock.
+        let mut change = super::access::AccessChange::capture(&s, id, layout, folder)?;
         let _changing = super::access::Changing::begin(id)?;
         let result = s
             .record_access_change(&change)
-            .and_then(|()| change_folder(s, &layout, &mut change));
+            .and_then(|()| change_folder(s, &mut change));
         if result.is_ok()
             && change.earlier.is_none()
             && change.shares.is_empty()
@@ -2660,7 +2658,6 @@ impl Operation {
         mut s: Store,
         priority: Option<super::writers::priority::Lease<'static>>,
         plan: &Value,
-        folder: &str,
         accounts: &BTreeMap<String, String>,
         layout: &super::Layout,
         change: &mut super::access::AccessChange,
@@ -2668,6 +2665,9 @@ impl Operation {
         use super::writers::cohort::Cohort;
         let params = &plan["params"];
         let id = pool(params)?;
+        let folder = params["folder"]
+            .as_str()
+            .ok_or_else(|| invalid("missing folder"))?;
         let digest = plan_digest(plan);
         let edit = params.get("editors").is_some();
         let home = |layout: &super::Layout| {
@@ -3118,6 +3118,29 @@ impl Operation {
                 std::thread::sleep(std::time::Duration::from_millis(500));
             }
             return Ok(json!({"pool":id}));
+        }
+        // Growing changes the head under this same lock. Replan before
+        // taking a replacement lease or recording private volumes. Never
+        // silently accept different steps, devices or allocation sizes.
+        if matches!(
+            self.kind,
+            "smart-pool-disk-replace" | "smart-fast-mirror-folder-create" | "smart-parity-expand"
+        ) {
+            let grew = match s.prime_writers(id) {
+                Ok(grew) => grew,
+                Err(e) => {
+                    tracing::warn!(pool = id, error = %e, "skipping speculative writer growth");
+                    // A previous home may have grown, or the extension may
+                    // have committed before its readback failed.
+                    current["revision"] != json!(s.history(id)?.tip())
+                }
+            };
+            if grew {
+                let next = self.review(&s, params)?;
+                current["revision"] = next["revision"].clone();
+                current["layout"] = next["layout"].clone();
+                require(current == next, super::PLAN_CHANGED)?;
+            }
         }
         // The Fast mirror half goes first. What it copies can take hours, and the
         // rest of the pool goes on meanwhile.
@@ -3784,7 +3807,9 @@ impl Operation {
                     super::readiness::validate(&layout, q)?;
                     return rewrite::start(self, s, priority, id, &people.folder, accounts, q);
                 }
-                return self.share(s, priority, plan, &folder, &accounts);
+                return self.restoring_shares(s, plan, &folder, &layout, |s, change| {
+                    self.change_people(s, priority, plan, &accounts, &layout, change)
+                });
             }
             "smart-folder-delete" => {
                 if let Some(prior) = s.access_change(id)? {
@@ -3792,8 +3817,9 @@ impl Operation {
                     return Err(invalid("pool changed, review the change again"));
                 }
                 let folder = params["folder"].as_str().unwrap_or_default();
-                return self.restoring_shares(s, plan, folder, |s, layout, change| {
-                    self.delete_folder(s, priority, plan, folder, layout, change)
+                let (_, layout) = s.ready(id)?;
+                return self.restoring_shares(s, plan, folder, &layout, |s, change| {
+                    self.delete_folder(s, priority, plan, folder, &layout, change)
                 });
             }
             "smart-folder-restore-deleted"
@@ -6413,11 +6439,12 @@ pub(super) fn open_home(
     revision: &super::Revision,
     area: &str,
 ) -> Result<std::sync::Arc<super::writers::cohort::Cohort>> {
-    use super::writers::budget::{Charge, Load, Preparation};
+    use super::writers::budget::{Charge, Preparation};
     if let Some(c) = super::writers::cohort::Cohort::lookup_home(&revision.pool, area) {
         return Ok(c);
     }
-    let target = Load::default().target()?;
+    // Opening a share needs metadata, but has no incoming data yet.
+    // The permit broker checks the full watermark before admitting writes.
     let charge = Charge {
         data: 0,
         metadata: 4 << 20,
@@ -6425,7 +6452,7 @@ pub(super) fn open_home(
         deletes: true,
     };
     let Preparation::Ready(head) =
-        s.prepare_writers(revision, area, charge, target, &Default::default())?
+        s.prepare_writers(revision, area, charge, 0, &Default::default())?
     else {
         return Err(invalid("insufficient initial writer headroom"));
     };

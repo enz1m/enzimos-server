@@ -346,6 +346,32 @@ impl Store {
         Ok(record)
     }
 
+    /// Claim an idle worker in the same store turn as submission. Only
+    /// requests that actually wait in the queue must resume after reboot.
+    pub(crate) fn dispatch(&mut self, id: &str, digest: &str, now: i64) -> Result<Record, Refusal> {
+        if self.get(id).is_some_and(|r| {
+            r.state == State::Planned
+                && r.plan_sha256 == digest
+                && matches!(
+                    r.operation.as_str(),
+                    "smart-pool-create"
+                        | "smart-folder-create"
+                        | "smart-folder-share"
+                        | "smart-folder-delete"
+                )
+        }) && !self.busy()
+        {
+            let mut record = self.status(id, now)?;
+            if record.state == State::Planned {
+                // Both transitions are under the same lock. No observer can
+                // see Queued, and Running reaches disk before dispatch.
+                record.state = State::Queued;
+                return self.mark_running(record, now);
+            }
+        }
+        self.submit(id, digest, now)
+    }
+
     /// Queues a planned operation if `digest` matches its plan. Submitting
     /// again returns the current record; an uncertain one is refused.
     pub fn submit(&mut self, id: &str, digest: &str, now: i64) -> Result<Record, Refusal> {
@@ -455,6 +481,10 @@ impl Store {
             )?;
             return Err(refuse("plan-expired", "review it again"));
         }
+        self.mark_running(record, now)
+    }
+
+    fn mark_running(&mut self, record: Record, now: i64) -> Result<Record, Refusal> {
         self.update(record, now, |r| {
             r.state = State::Running;
             r.progress = "starting".into();
@@ -674,6 +704,25 @@ mod tests {
             "operation-uncertain"
         );
         assert_eq!(store.start(ID, 5).unwrap_err().0, "transition-refused");
+    }
+
+    #[test]
+    fn only_waiting_folder_changes_resume_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path(), 0).unwrap();
+        let next = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        for (id, expected) in [(ID, State::Running), (next, State::Queued)] {
+            let plan = store
+                .plan(id, "smart-folder-share", "anna", json!({}), 1)
+                .unwrap();
+            let sent = store.dispatch(id, &plan.plan_sha256, 2).unwrap();
+            assert_eq!(sent.state, expected);
+            assert_eq!(store.dispatch(id, &plan.plan_sha256, 3).unwrap(), sent);
+        }
+        drop(store);
+        let reopened = Store::open(dir.path(), 4).unwrap();
+        assert_eq!(reopened.get(ID).unwrap().state, State::Uncertain);
+        assert_eq!(reopened.queued(), [next]);
     }
 
     #[test]

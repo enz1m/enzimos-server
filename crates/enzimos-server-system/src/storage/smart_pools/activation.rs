@@ -41,6 +41,9 @@ fn inventory(text: &str, members: &[Member]) -> Result<()> {
 const LEAVING: Duration = Duration::from_secs(2);
 
 pub(super) fn check_inventory(members: &[Member]) -> Result<()> {
+    if members.is_empty() {
+        return Ok(());
+    }
     inventory(
         &command("lsblk", &["-rpn", "-o", "PATH,PARTUUID,UUID"])?,
         members,

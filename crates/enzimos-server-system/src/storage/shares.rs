@@ -614,6 +614,12 @@ fn configure_or_stop(state: &StateFiles) -> Result<Applied, Refusal> {
 
 /// Tries again when a share's folder or pool is back or SMB had to be stopped.
 pub fn retry(state: &StateFiles) {
+    {
+        let mut rule = SMB_RETRY.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(allow) = *rule {
+            *rule = smb_rule(allow);
+        }
+    }
     let (left_out, stopped) = pending().clone();
     let back = |path: &PathBuf| crate::apps::boundary::check_share(state, path).is_ok();
     let served = std::fs::read_to_string(RUNTIME_SHARES_CONF).unwrap_or_default();
@@ -668,21 +674,78 @@ fn leave_out(
 /// Lets a service through the server zone, or no longer. Storage is held while
 /// shares are opened, so nothing slow runs for what is saved already.
 pub(super) fn allow_service(name: &str, allow: bool) {
-    let verb = if allow { "add" } else { "remove" };
-    let service = format!("--{verb}-service={name}");
-    if try_run("systemctl", &["is-active", "--quiet", "firewalld.service"]).is_some() {
-        let _ = try_run("firewall-cmd", &["--zone=enzimos-server", &service]);
-        let _ = try_run(
-            "firewall-cmd",
-            &["--permanent", "--zone=enzimos-server", &service],
-        );
-        return;
+    let _ = allow_services(&[name], allow);
+}
+
+// Serialize retries with configuration changes so an old retry cannot
+// reopen the zone after the last share was removed.
+static SMB_RETRY: Mutex<Option<bool>> = Mutex::new(None);
+
+fn smb_rule(allow: bool) -> Option<bool> {
+    let (online, saved) = allow_services(&["samba", "ws-discovery", "ws-discovery-udp"], allow);
+    let retry = pending_rule(
+        allow,
+        saved,
+        online.then(|| {
+            try_run(
+                "firewall-cmd",
+                &["--zone=enzimos-server", "--list-services"],
+            )
+        }),
+    );
+    if retry.is_some() {
+        tracing::warn!(allow, "SMB firewall rule pending");
     }
-    let entry = format!("<service name=\"{name}\"");
-    if !std::fs::read_to_string("/etc/firewalld/zones/enzimos-server.xml")
-        .is_ok_and(|zone| zone.contains(&entry) == allow)
-    {
-        let _ = try_run("firewall-offline-cmd", &["--zone=enzimos-server", &service]);
+    retry
+}
+
+// Offline there is only the saved zone. Online a failed list query
+// proves neither membership nor removal, even if the batch succeeded.
+fn pending_rule(allow: bool, saved: bool, runtime: Option<Option<String>>) -> Option<bool> {
+    let matches = runtime.is_none_or(|list| {
+        list.is_some_and(|s| s.split_whitespace().any(|name| name == "samba") == allow)
+    });
+    (!saved || !matches).then_some(allow)
+}
+
+#[test]
+fn a_saved_rule_does_not_hide_a_failed_runtime_change() {
+    assert_eq!(
+        pending_rule(true, true, Some(Some("ws-discovery".into()))),
+        Some(true)
+    );
+    assert_eq!(pending_rule(true, true, Some(Some("samba".into()))), None);
+    assert_eq!(pending_rule(false, true, Some(None)), Some(false));
+}
+
+fn allow_services(names: &[&str], allow: bool) -> (bool, bool) {
+    let online = try_run("systemctl", &["is-active", "--quiet", "firewalld.service"]).is_some();
+    let saved = (!online)
+        .then(|| std::fs::read_to_string("/etc/firewalld/zones/enzimos-server.xml").ok())
+        .flatten();
+    let verb = if allow { "add" } else { "remove" };
+    let changes: Vec<_> = names
+        .iter()
+        .filter(|name| {
+            saved
+                .as_ref()
+                .is_none_or(|zone| zone.contains(&format!("<service name=\"{name}\"")) != allow)
+        })
+        .map(|name| format!("--{verb}-service={name}"))
+        .collect();
+    if changes.is_empty() {
+        return (online, true);
+    }
+    // One zone update for SMB and both discovery services. Runtime and
+    // permanent rules still need separate calls when firewalld is running.
+    let mut args = vec!["--zone=enzimos-server"];
+    args.extend(changes.iter().map(String::as_str));
+    if online {
+        let _ = try_run("firewall-cmd", &args);
+        args.push("--permanent");
+        (true, try_run("firewall-cmd", &args).is_some())
+    } else {
+        (false, try_run("firewall-offline-cmd", &args).is_some())
     }
 }
 
@@ -783,8 +846,9 @@ fn configure(state: &StateFiles, limit: Option<Duration>) -> Result<Applied, Ref
     // The server zone opens SMB (and WS-Discovery, which lets Windows list
     // the server under Network) only while something is shared. With
     // firewalld stopped, only its saved configuration changes.
-    for name in ["samba", "ws-discovery", "ws-discovery-udp"] {
-        allow_service(name, !shares.is_empty() || smart);
+    {
+        let mut rule = SMB_RETRY.lock().unwrap_or_else(|e| e.into_inner());
+        *rule = smb_rule(!shares.is_empty() || smart);
     }
     let discovery = crate::network::discovery::refresh(!shares.is_empty() || smart);
     if shares.is_empty() && !smart {

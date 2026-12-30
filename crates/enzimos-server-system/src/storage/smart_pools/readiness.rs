@@ -65,8 +65,9 @@ fn replace(path: &str, bytes: &[u8]) -> Result<()> {
         .mode(0o600)
         .open(&temp)
         .map_err(unavailable)?;
+    // Only /run bindings, markers and units. Reboot rebuilds them from
+    // the durable grants. Readers still need atomic publication.
     f.write_all(bytes)
-        .and_then(|_| f.sync_all())
         .and_then(|_| std::fs::rename(&temp, path))
         .map_err(unavailable)
 }

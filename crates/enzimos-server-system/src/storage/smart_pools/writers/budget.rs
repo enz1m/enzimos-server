@@ -897,6 +897,12 @@ impl Load {
             self.samples.push_back((now, bytes));
         }
         self.peak = self.peak.max(self.recent);
+        // Connecting an editor to list a directory also requests a permit.
+        // Never grow for speculative throughput before any data arrives.
+        // checked_assess still charges the entire requested batch.
+        if self.peak == 0 {
+            return Ok(0);
+        }
         self.target()
     }
     pub(super) fn elapsed(&mut self, duration: std::time::Duration) {
@@ -921,6 +927,16 @@ impl Load {
             self.longest_ms,
         )
     }
+}
+
+#[test]
+fn an_idle_connection_has_no_speculative_data_budget() {
+    let mut load = Load::default();
+    let now = std::time::Instant::now();
+    assert_eq!(load.observe(now, 0).unwrap(), 0);
+    let active = load.observe(now, MIB).unwrap();
+    assert!(active >= growth::QUANTUM);
+    assert_eq!(load.observe(now, 0).unwrap(), active);
 }
 
 #[test]
