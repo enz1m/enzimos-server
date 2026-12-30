@@ -302,10 +302,17 @@ impl Worker {
             if beside {
                 tokio::spawn(work);
             } else {
-                let _guard = if scheduled {
+                let _guard = if scheduled || long.is_snapshot() {
                     None
+                } else if let Ok(free) = crate::apps::backup::CHANGE.try_lock() {
+                    Some(free)
                 } else {
-                    Some(crate::apps::backup::CHANGE.lock().await)
+                    let store = &self.service.store;
+                    let _ = store.lock().await.progress(&id, "planned", now);
+                    let turn = crate::apps::backup::CHANGE.lock().await;
+                    let now = (self.service.clock)();
+                    let _ = store.lock().await.progress(&id, "starting", now);
+                    Some(turn)
                 };
                 let mut work = tokio::spawn(work);
                 loop {

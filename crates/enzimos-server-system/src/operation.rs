@@ -139,6 +139,12 @@ impl Record {
         )
     }
 
+    /// A snapshot is taken in an instant and leaves the data as it is, so an
+    /// app backup that runs for hours doesn't hold it up.
+    pub(crate) fn is_snapshot(&self) -> bool {
+        self.operation == "snapshot-create"
+    }
+
     /// New room or a new disk is being prepared for this pool, or a failing
     /// disk leaves it. That can take long too and keeps only this pool busy.
     pub(crate) fn is_preparing_disks(&self) -> bool {

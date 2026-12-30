@@ -101,6 +101,22 @@ impl Provider for Double {
     }
 }
 
+struct Snapshot;
+
+impl Provider for Snapshot {
+    fn name(&self) -> &'static str {
+        "snapshot-create"
+    }
+
+    fn plan(&self, _: &Value) -> Result<Value, enzimos_server_system::operation::Refusal> {
+        Ok(json!({}))
+    }
+
+    fn run(&self, _: Value, _: ProgressFn) -> RunFuture {
+        Box::pin(async { Ok(Value::Null) })
+    }
+}
+
 struct Echo;
 
 impl Query for Echo {
@@ -119,7 +135,7 @@ async fn start(bus: &Bus, allowed: Vec<u32>, state: &Path) -> zbus::Connection {
     let store = Store::open(state, 0).unwrap();
     let (service, worker) = Service::with_clock(
         store,
-        Registry::default().with(Double).with(Update),
+        Registry::default().with(Double).with(Snapshot).with(Update),
         allowed,
         Arc::new(|| 1_000),
     );
@@ -187,7 +203,10 @@ async fn plans_submits_and_completes_with_signals() {
     let _service = start(&bus, vec![uid()], state.path()).await;
     let proxy = client(&bus).await;
     let caps = parse(&proxy.get_capabilities().await.unwrap());
-    assert_eq!(caps["operations"], json!(["double", "system-update"]));
+    assert_eq!(
+        caps["operations"],
+        json!(["double", "snapshot-create", "system-update"])
+    );
 
     let mut changes = proxy.receive_changed().await.unwrap();
     let planned = parse(
@@ -227,6 +246,36 @@ async fn plans_submits_and_completes_with_signals() {
         parse(&proxy.submit(ID, digest).await.unwrap())["state"],
         "completed"
     );
+}
+
+#[tokio::test]
+async fn a_snapshot_does_not_wait_for_an_app_backup_and_other_changes_say_they_do() {
+    let bus = private_bus();
+    let state = tempfile::tempdir().unwrap();
+    let _service = start(&bus, vec![uid()], state.path()).await;
+    let proxy = client(&bus).await;
+    let submit = async |id: &str, operation: &str| {
+        let planned = proxy.plan(id, operation, r#"{"n":1}"#, "anna").await;
+        let digest = parse(&planned.unwrap())["planSha256"].clone();
+        proxy.submit(id, digest.as_str().unwrap()).await.unwrap();
+    };
+    let backup = enzimos_server_system::apps::backup::CHANGE.lock().await;
+    submit(ID, "snapshot-create").await;
+    wait_for(&proxy, ID, "completed").await;
+
+    let other = ID.replace('0', "1");
+    submit(&other, "double").await;
+    let mut record = wait_for(&proxy, &other, "running").await;
+    for _ in 0..200 {
+        if record["progress"] == "planned" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        record = parse(&proxy.status(&other).await.unwrap());
+    }
+    assert_eq!(record["progress"], "planned");
+    drop(backup);
+    wait_for(&proxy, &other, "completed").await;
 }
 
 #[tokio::test]
