@@ -48,7 +48,20 @@ fn matching_keys(console: &str, layout: &str, variant: &str) -> Option<[bool; 12
     // bkeymap has a presence byte per modifier mask, then 128 native u16s per present mask.
     let bytes = output.stdout.strip_prefix(b"bkeymap")?;
     let (present, tables) = bytes.split_at_checked(256)?;
-    let mut tables = tables.as_chunks::<256>().0.iter();
+    let tables = tables.as_chunks::<256>().0;
+    let table = |mask: usize| {
+        let before = present.get(..mask)?.iter().filter(|&&p| p != 0).count();
+        (present[mask] != 0).then(|| tables.get(before)).flatten()
+    };
+    let symbol =
+        |table: &[u8; 256], code: usize| u16::from_ne_bytes([table[2 * code], table[2 * code + 1]]);
+    let plain = table(0)?;
+    // Which modifier a key is depends on the map: the Czech one has ShiftL on both Shift keys.
+    let weight = |code| match symbol(plain, code) {
+        s if matches!(s >> 8, 7 | 0xf7) && s & 255 < 8 => Some(1usize << (s & 255)),
+        _ => None,
+    };
+    let (shift, altgr) = (42, 100);
     let context = xkb::Context::new(xkb::CONTEXT_NO_ENVIRONMENT_NAMES);
     let map = xkb::Keymap::new_from_names(
         &context,
@@ -60,20 +73,21 @@ fn matching_keys(console: &str, layout: &str, variant: &str) -> Option<[bool; 12
         xkb::KEYMAP_COMPILE_NO_FLAGS,
     )?;
     let mut keys = [false; 128];
-    for (mask, &exists) in present[..4].iter().enumerate() {
-        if exists == 0 {
+    for held in [&[][..], &[shift], &[altgr], &[shift, altgr]] {
+        let Some(table) = held
+            .iter()
+            .try_fold(0, |mask, &code| Some(mask | weight(code)?))
+            .and_then(table)
+        else {
             continue;
-        }
-        let table = tables.next()?;
+        };
         let mut state = xkb::State::new(&map);
-        // XKB numbers evdev keys from 8. Compare Shift and right Alt on the typing keys only.
-        for (bit, code) in [(1, 42), (2, 100)] {
-            if mask & bit != 0 {
-                state.update_key(xkb::Keycode::new(code + 8), xkb::KeyDirection::Down);
-            }
+        // XKB numbers evdev keys from 8.
+        for &code in held {
+            state.update_key(xkb::Keycode::new(code as u32 + 8), xkb::KeyDirection::Down);
         }
         for code in (2..=53).chain([57, 86, 89, 124]) {
-            let symbol = u16::from_ne_bytes([table[2 * code], table[2 * code + 1]]);
+            let symbol = symbol(table, code);
             let ascii = usize::from(symbol & 255);
             if matches!(symbol >> 8, 0 | 11 | 0xf0)
                 && (32..127).contains(&ascii)
