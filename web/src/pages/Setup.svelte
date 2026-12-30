@@ -3,13 +3,14 @@
   import LoadError from "../lib/LoadError.svelte";
   import { USER_NAME } from "../lib/account/users";
   import { setupCode, watchConsoleSetup } from "../lib/account/setup";
+  import ZonePicker from "../lib/settings/ZonePicker.svelte";
   import FirstUpdate from "./FirstUpdate.svelte";
   import { ApiFailure, api, setCsrfToken, type RestoreReport, type RestoreSummary } from "../lib/api/client";
   import type { Session } from "../lib/api/generated/Session";
   import { describe } from "../lib/errors";
   import { t } from "../lib/i18n";
-  import { browserTimeZone, browserTimeZones, zoneLabel } from "../lib/timezones";
-  import { AuthCard, Button, SelectField, TextField } from "../lib/ui";
+  import { browserTimeZones, suggestedTimeZone } from "../lib/timezones";
+  import { AuthCard, Button, TextField } from "../lib/ui";
 
   let {
     code: initialCode = "",
@@ -34,8 +35,8 @@
   let name = $state("admin");
   let password = $state("");
   let confirm = $state("");
-  let timeZone = $state(browserTimeZone());
-  const zones = browserTimeZones().map((z) => ({ value: z, label: zoneLabel(z) }));
+  let timeZone = $state(suggestedTimeZone());
+  const zones = browserTimeZones();
   let errors = $state<{ code?: string; name?: string; password?: string; confirm?: string; form?: string }>({});
   let busy = $state(false);
   let created = $state<Session | null>(null);
@@ -73,7 +74,7 @@
     if (!token || Object.keys(errors).length) return;
     busy = true;
     try {
-      const result = await api.setup(token, name.trim(), password, timeZone);
+      const result = await api.setup(token, name.trim(), password, timeZone || undefined);
       if (result.status === "signedIn") {
         password = confirm = code = "";
         setCsrfToken(result.session.csrfToken);
@@ -114,7 +115,11 @@
     <TextField label={t("setup-name")} need={!USER_NAME.test(name.trim()) && t("setup-name-hint")} bind:value={name} autocomplete="username" hint={t("setup-name-hint")} error={errors.name} />
     <TextField label={t("setup-password")} type="password" need={Array.from(password).length < 12 && t("error-password-too-short")} bind:value={password} autocomplete="new-password" hint={t("setup-password-hint")} error={errors.password} />
     <TextField label={t("setup-password-confirm")} type="password" need={(!confirm || password !== confirm) && t("setup-passwords-differ")} bind:value={confirm} autocomplete="new-password" error={errors.confirm} />
-    <SelectField label={t("setup-time-zone")} bind:value={timeZone} options={zones} hint={t("setup-time-zone-hint")} />
+    <div class="zone">
+      <span>{t("setup-time-zone")}</span>
+      <ZonePicker bind:value={timeZone} available={zones} />
+      <small>{t(timeZone ? "setup-time-zone-hint" : "setup-time-zone-none")}</small>
+    </div>
     {#if errors.form}<p class="error" role="alert">{errors.form}</p>{/if}
     <div class="actions">
       {#if interrupted}
@@ -132,6 +137,9 @@
 <style>
   form { display: flex; flex-direction: column; gap: var(--enz-space-7); }
   .urls { display: flex; flex-wrap: wrap; gap: var(--enz-space-2) var(--enz-space-7); margin: calc(-1 * var(--enz-space-4)) 0 0; padding: 0; list-style: none; font-weight: var(--enz-weight-semibold); overflow-wrap: anywhere; }
+  .zone { display: flex; flex-direction: column; gap: var(--enz-space-2); color: var(--enz-text-muted); font-size: var(--enz-text-footnote); }
+  .zone > span { font-weight: var(--enz-weight-medium); }
+  .zone > small { font-size: inherit; }
   .error { margin: 0; color: var(--enz-error); }
   .restore { margin: var(--enz-space-4) 0 0; padding-top: var(--enz-space-6); border-top: var(--enz-stroke-hairline) solid var(--enz-border); color: var(--enz-text-muted); text-align: center; }
   .link { padding: 0; border: 0; background: none; color: var(--enz-accent); font: inherit; cursor: pointer; }

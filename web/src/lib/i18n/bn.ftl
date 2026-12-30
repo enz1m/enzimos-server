@@ -1006,7 +1006,8 @@ settings-time-zone-hint = দৈনিক, সাপ্তাহিক এবং
 settings-time-zone-saved = সময় অঞ্চল { $zone } এ সেট করা হয়েছে
 settings-time-zone-failed = সময় অঞ্চল পরিবর্তন করা হয়নি
 setup-time-zone = সময় অঞ্চল
-setup-time-zone-hint = স্ন্যাপশট সময়সূচী এই জোনের দিনগুলি অনুসরণ করে৷ আপনি সেটিংসে পরে এটি পরিবর্তন করতে পারেন।
+setup-time-zone-hint = ব্যাকআপ ও স্ন্যাপশট এই ঘড়ি অনুযায়ী চলে। পরে সেটিংসে এটি বদলাতে পারবেন।
+setup-time-zone-none = আপনার শহর খুঁজুন। না বাছলে ব্যাকআপ ও স্ন্যাপশট UTC অনুযায়ী চলবে।
 
 ## Apps
 
@@ -6509,6 +6510,7 @@ backup-mirror = পুলটি প্রতি ডিস্কে একটি 
 vm-copy-hint = ব্যাকআপে ভার্চুয়াল মেশিনের ডিস্ক ও সেটিংস আপনার বেছে নেওয়া পুলে কপি হয়।
 apps-clear-filter = ফিল্টার সরান
 zone-search = শহর বা অঞ্চল
+zone-choose = আপনার শহর বাছুন
 zone-empty = মেলেনি। কাছের শহর খুঁজুন।
 connect-device = খুলুন
 connect-windows = ফাইল এক্সপ্লোরারে ঠিকানাটি পেস্ট করে Enter চাপুন।

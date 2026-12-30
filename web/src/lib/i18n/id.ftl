@@ -995,7 +995,8 @@ settings-time-zone-hint = Cuplikan harian, mingguan, dan bulanan mengikuti hari-
 settings-time-zone-saved = Zona waktu disetel ke { $zone }
 settings-time-zone-failed = Zona waktu tidak diubah
 setup-time-zone = Zona Waktu
-setup-time-zone-hint = Jadwal cuplikan mengikuti hari-hari zona ini. Anda dapat mengubahnya nanti di Pengaturan.
+setup-time-zone-hint = Cadangan dan snapshot berjalan menurut jam ini. Anda dapat mengubahnya nanti di Pengaturan.
+setup-time-zone-none = Cari kota Anda. Tanpa pilihan, cadangan dan snapshot berjalan menurut UTC.
 
 ## Apps
 
@@ -6453,6 +6454,7 @@ backup-mirror = Pool diatur agar menyimpan salinan di tiap disk.
 vm-copy-hint = Cadangan menyalin disk dan pengaturan VM ke pool pilihan Anda.
 apps-clear-filter = Hapus filter
 zone-search = Kota atau wilayah
+zone-choose = Pilih kota Anda
 zone-empty = Tidak ada hasil. Coba kota terdekat.
 connect-device = Buka di
 connect-windows = Tempel alamat ini di File Explorer dan tekan Enter.

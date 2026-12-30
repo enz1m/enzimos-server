@@ -7,6 +7,11 @@ export function browserTimeZone(): string {
   }
 }
 
+/** The browser's zone as a first choice, or nothing when it only has UTC, as on a server nobody told where it stands. */
+export function suggestedTimeZone(own = browserTimeZone()): string {
+  return ["UTC", "Etc/UTC", "GMT", "Etc/GMT"].includes(own) ? "" : own;
+}
+
 /** Zones the browser knows, for choosing before the server can be asked. */
 export function browserTimeZones(): string[] {
   const own = browserTimeZone();

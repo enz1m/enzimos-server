@@ -995,7 +995,8 @@ settings-time-zone-hint = 每日、每周和每月快照遵循该区域的日期
 settings-time-zone-saved = 时区设置为 { $zone }
 settings-time-zone-failed = 时区未更改
 setup-time-zone = 时区
-setup-time-zone-hint = 快照时间表遵循该区域的日期。您可以稍后在“设置”中更改它。
+setup-time-zone-hint = 备份和快照按此时钟运行。您可以稍后在“设置”中更改。
+setup-time-zone-none = 请搜索您的城市。如果不选择，备份和快照将按 UTC 运行。
 
 ## Apps
 
@@ -6450,6 +6451,7 @@ backup-mirror = 存储池已设置为在每块磁盘上保留副本。
 vm-copy-hint = 将虚拟机的磁盘和设置复制到所选存储池。
 apps-clear-filter = 清除筛选
 zone-search = 城市或地区
+zone-choose = 选择您的城市
 zone-empty = 未找到匹配项。请试试附近的城市。
 connect-device = 打开方式
 connect-windows = 将地址粘贴到文件资源管理器，按 Enter。

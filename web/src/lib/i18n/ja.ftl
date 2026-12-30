@@ -995,7 +995,8 @@ settings-time-zone-hint = 毎日、毎週、毎月のスナップショットは
 settings-time-zone-saved = タイムゾーンは{ $zone }に設定されました
 settings-time-zone-failed = タイムゾーンは変更されませんでした
 setup-time-zone = タイムゾーン
-setup-time-zone-hint = スナップショットのスケジュールは、このゾーンの日にちに従います。後から「設定」で変更できます。
+setup-time-zone-hint = バックアップとスナップショットはこの時計に従って実行されます。後から「設定」で変更できます。
+setup-time-zone-none = お住まいの都市を検索してください。選ばない場合、バックアップとスナップショットは UTC で実行されます。
 
 ## Apps
 
@@ -6453,6 +6454,7 @@ backup-mirror = 各ディスクにコピーを保存する設定です。
 vm-copy-hint = 仮想マシンのディスクと設定を選んだプールにコピーします。
 apps-clear-filter = フィルターを解除
 zone-search = 都市または地域
+zone-choose = 都市を選択
 zone-empty = 見つかりません。近くの都市をお試しください。
 connect-device = 開く端末
 connect-windows = エクスプローラーにアドレスを貼り付けて Enter を押します。

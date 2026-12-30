@@ -1152,7 +1152,8 @@ settings-time-zone-hint = Daily, weekly and monthly snapshots follow this zone's
 settings-time-zone-saved = Time zone set to { $zone }
 settings-time-zone-failed = The time zone was not changed
 setup-time-zone = Time zone
-setup-time-zone-hint = Snapshot schedules follow this zone's days. You can change it later in Settings.
+setup-time-zone-hint = Backups and snapshots run by this clock. You can change it later in Settings.
+setup-time-zone-none = Search for your city. Without a choice, backups and snapshots run by UTC.
 
 ## Apps
 
@@ -6625,6 +6626,7 @@ backup-mirror = The pool is set to keep a copy on each disk.
 vm-copy-hint = A backup copies the VM’s disks and settings to a pool you choose.
 apps-clear-filter = Clear filter
 zone-search = City or region
+zone-choose = Choose your city
 zone-empty = No match. Try a nearby city.
 connect-device = Open it on
 connect-windows = Paste this address in File Explorer and press Enter.

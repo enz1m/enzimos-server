@@ -1015,7 +1015,8 @@ settings-time-zone-hint = दैनिक, साप्ताहिक और �
 settings-time-zone-saved = समय क्षेत्र { $zone } पर सेट किया गया
 settings-time-zone-failed = समय क्षेत्र नहीं बदला गया
 setup-time-zone = समय क्षेत्र
-setup-time-zone-hint = स्नैपशॉट शेड्यूल इस क्षेत्र के दिनों का अनुसरण करते हैं। आप इसे बाद में सेटिंग में बदल सकते हैं.
+setup-time-zone-hint = बैकअप और स्नैपशॉट इसी घड़ी के अनुसार चलते हैं। आप इसे बाद में सेटिंग में बदल सकते हैं।
+setup-time-zone-none = अपना शहर खोजें। न चुनने पर बैकअप और स्नैपशॉट UTC के अनुसार चलेंगे।
 
 ## Apps
 
@@ -6526,6 +6527,7 @@ backup-mirror = पूल हर डिस्क पर एक कॉपी र�
 vm-copy-hint = बैकअप में वर्चुअल मशीन की डिस्क और सेटिंग्स आपके चुने पूल में कॉपी होती हैं।
 apps-clear-filter = फ़िल्टर हटाएँ
 zone-search = शहर या क्षेत्र
+zone-choose = अपना शहर चुनें
 zone-empty = कोई मेल नहीं। पास का शहर खोजें।
 connect-device = इस पर खोलें
 connect-windows = फ़ाइल एक्सप्लोरर में पता पेस्ट करके Enter दबाएँ।
