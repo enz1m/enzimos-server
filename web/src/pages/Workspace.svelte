@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onAssistantChange } from "../lib/assistant/changes";
   import LoadError from "../lib/LoadError.svelte";
   import { pages, preload } from "./routes";
   import { untrack } from "svelte";
@@ -156,6 +157,7 @@
     void untrack(() => refreshApps(true));
     return () => clearTimeout(appsCheck);
   });
+  onAssistantChange(() => { void refresh(); if (onApps) void refreshApps(); });
 </script>
 
 {#if page === "settings"}

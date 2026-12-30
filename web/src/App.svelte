@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onAssistantChange } from "./lib/assistant/changes";
   import { clearTransientToasts } from "./lib/ui/toast.svelte";
   import LoadError from "./lib/LoadError.svelte";
   import { pages, parseLocation, preload, routePath } from "./pages/routes";
@@ -248,6 +249,7 @@
   const admin = $derived(session?.account.role === "admin");
   const groups = $derived<SidebarGroup[]>(navigation(admin));
   const refreshSession = () => api.session().then((s) => (session = s)).catch(() => {});
+  onAssistantChange(() => notifRefresh++);
 </script>
 
 {#snippet assistant()}

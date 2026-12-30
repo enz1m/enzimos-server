@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onAssistantChange } from "../lib/assistant/changes";
   import { archivePool, backupHomes, homeLabel } from "../lib/storage/homes";
   import LoadError from "../lib/LoadError.svelte";
   import { onMount } from "svelte";
@@ -552,6 +553,7 @@
     if (opens && onopenfolder) onopenfolder(opens.pool, opens.folder, item.people);
     else onopenstorage?.("shares", again(item));
   }
+  onAssistantChange(() => void loadAll());
 </script>
 
 {#snippet thing(i: Item)}

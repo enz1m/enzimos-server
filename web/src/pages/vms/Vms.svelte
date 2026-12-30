@@ -2,6 +2,7 @@
   // Virtual machines: full-height master-detail workspace with a calm VM list,
   // anchored host headroom, tabbed per-VM inspector, library & templates view,
   // and a single-dialog New VM modal.
+  import { onAssistantChange } from "../../lib/assistant/changes";
   import { onMount, untrack } from "svelte";
   import type { IsoLibrary } from "../../lib/api/generated/IsoLibrary";
   import type { VmHost } from "../../lib/api/generated/VmHost";
@@ -156,6 +157,7 @@
     const list = (event.currentTarget as HTMLElement).parentElement;
     (list?.children[next] as HTMLElement | undefined)?.focus();
   }
+  onAssistantChange(() => void refresh());
 </script>
 
 {#snippet emptyCard()}

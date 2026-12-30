@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onAssistantChange } from "../../lib/assistant/changes";
   import { displayedPoolHealth, eligibleReplacementDisks } from "../../lib/storage/pools";
   import { lastUsed, olderCopy, olderState } from "../../lib/storage/older";
   import { shareableDataset } from "../../lib/storage/shares";
@@ -1042,6 +1043,7 @@
     if (addTarget?.smart) openSmart({ kind: "add", pool: addTarget.smart });
     else if (addTarget?.classic) startAddDisk(addTarget.classic);
   }
+  onAssistantChange(() => void refresh(true));
 </script>
 
 {#snippet poolBadge(pool: Pool)}

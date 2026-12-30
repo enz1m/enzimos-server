@@ -1,6 +1,7 @@
 <script lang="ts">
   // The file browser: shares, the files of one of them or what a search found, and the chosen
   // file. The server checks every step against the person's access to the share.
+  import { onAssistantChange } from "../lib/assistant/changes";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import { ApiFailure, api as serverApi, files as liveFiles, keepAsking, type DeletedFile, type FileEntry, type FileListing, type FileOrder, type FileShare, type FileSnapshot, type FilesFound } from "../lib/api/client";
@@ -900,6 +901,7 @@
       }
     });
   });
+  onAssistantChange(() => void refreshShares());
 </script>
 
 <svelte:window onkeydown={onKeyDown} />

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onAssistantChange } from "../../lib/assistant/changes";
   import { onMount, untrack } from "svelte";
   import { api } from "../../lib/api/client";
   import type { Account } from "../../lib/api/generated/Account";
@@ -84,18 +85,21 @@
   let smartError = $state("");
   let smartRetry: ReturnType<typeof setTimeout> | undefined;
   let gone = false;
-  async function loadSmart() {
+  async function loadSmart(afterChange = false) {
+    let pending = afterChange;
     clearTimeout(smartRetry);
     try {
       const now = status(await api.smartPools());
       smart = now.supported;
+      pending ||= !!(now.busy || now.activity);
       folders = smartShares(now.pools);
       smartError = (now.busy || now.activity) && !now.pools.length ? t("ui-pools-busy") : "";
     } catch (e) {
       smartError = describe(e);
     }
     smartLoading = false;
-    if (smartError && !gone) smartRetry = setTimeout(loadSmart, 5000);
+    // A busy service can return the inventory from before the operation.
+    if (!gone && (pending || smartError)) smartRetry = setTimeout(loadSmart, 5000);
   }
   onMount(() => {
     if (openPools) void loadSmart();
@@ -303,6 +307,9 @@
     ].filter(Boolean);
     return tags.join(" · ");
   }
+  onAssistantChange(() => {
+    if (openPools) void loadSmart(true);
+  });
 </script>
 
 {#snippet smartUnknown()}
@@ -313,7 +320,7 @@
         <strong>{t("shares-smart-unknown")}</strong>
         <span>{smartError}</span>
       </div>
-      <Button onclick={loadSmart}>{t("ui-pools-retry")}</Button>
+      <Button onclick={() => loadSmart()}>{t("ui-pools-retry")}</Button>
     </div>
   {/if}
 {/snippet}

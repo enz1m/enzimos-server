@@ -10,6 +10,7 @@
   import { t } from "../i18n";
   import { pollVisible } from "../poll";
   import { Button, Icon, IconButton, Question } from "../ui";
+  import { notifyChanges } from "./changes";
   import Card from "./Card.svelte";
   import Review from "./Review.svelte";
   import { assistantApi, blocks, joined, lookText, moving, problemText, type AssistantClient } from "./chat";
@@ -74,6 +75,7 @@
       const next = await client.chat(id, chat?.items.at(-1)?.id ?? 0, mine.signal);
       if (asking !== mine) return;
       const atEnd = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+      notifyChanges(chat, next);
       chat = joined(chat, next);
       if (atEnd) void toEnd();
     } catch (e) {
