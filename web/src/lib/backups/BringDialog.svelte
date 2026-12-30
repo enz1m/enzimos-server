@@ -9,7 +9,7 @@
   import { currentLocale, t } from "../i18n";
   import type { Source } from "../settings/cloudRestore";
   import { Button, Dialog, Icon, SelectField } from "../ui";
-  import { able, goesTo, isApp, isFolder, isFull, isHere, isWide, smartName, nameOf, poolOf, takes, useText, wanted, type Contents, type Found, type Person } from "./bring";
+  import { able, goesTo, isApp, isFolder, isFull, isHere, isWide, onlyData, smartName, nameOf, poolOf, takes, useText, wanted, type Contents, type Found, type Person } from "./bring";
   import Protection from "./Protection.svelte";
   import Choice from "./Choice.svelte";
   import type { CloudStatus } from "./model";
@@ -93,6 +93,8 @@
   const pools = $derived(options.map(o => destinations.find(p => p.name === o.value)!));
   const label = (name: string) => options.find(o => o.value === name)?.label ?? homeLabel($backupHomes, name);
   const here = $derived(chosen.filter((i) => isHere(i, sources)));
+  const left = $derived(here.filter((i) => onlyData(i, sources)));
+  const running = $derived(here.filter((i) => isApp(i.id) && !left.includes(i)));
   const hereToo = $derived(here.filter((i) => !isApp(i.id)));
   const coming = $derived(chosen.filter((i) => !here.includes(i) || (there === "beside" && !isApp(i.id))));
   const gone = $derived([...new Set(coming.map((i) => poolOf(i.place!)))].filter((name) => !destinations.some((p) => p.name === name && !(p.smart && coming.some((i) => poolOf(i.place!) === name && invalid(i))))));
@@ -183,7 +185,8 @@
       <Choice bind:picked={there} name="bring-there" value="beside" icon="copy" title={t("bring-beside")} text={t("bring-beside-help", { names: new Intl.ListFormat(currentLocale()).format(hereToo.map(dated)) })} />
       <p class="fine">{t("bring-nothing-replaced")}</p>
     {:else}
-      {#if here.some((i) => isApp(i.id))}<p class="fine">{t("bring-apps-stay", { names: names(here.filter((i) => isApp(i.id))) })}</p>{/if}
+      {#if running.length}<p class="fine">{t("bring-apps-stay", { names: names(running) })}</p>{/if}
+      {#if left.length}<p class="fine">{t("bring-apps-left", { names: names(left) })}</p>{/if}
       {#if coming.some((i) => invalid(i) && goesTo(i, places, moves)?.smart)}<p>{t("bring-smart-name")}</p>{/if}
       {#if request.length}
         <p>{t("bring-start-help")}</p>
@@ -216,7 +219,7 @@
           </div>
         {/if}
       {:else}
-        <p>{t(stay.length ? "bring-nothing-fits" : "bring-nothing")}</p>
+        <p>{t(stay.length ? "bring-nothing-fits" : left.length ? "bring-nothing-back" : "bring-nothing")}</p>
       {/if}
       {#if stay.length}<p>{t("bring-apps-wait", { names: names(stay) })}</p>{/if}
     {/if}
@@ -224,7 +227,7 @@
   {#snippet actions()}
     {#if step}<Button disabled={busy} onclick={() => { error = ""; step -= 1; }}>{t("ui-cloud-back")}</Button>{:else}<Button onclick={() => (open = false)}>{t("ui-cloud-cancel")}</Button>{/if}
     {#if now === "start"}
-      <Button variant="primary" disabled={busy} invalid={!request.length} onclick={start}>{t(apps.length ? "bring-allow" : "bring-back")}</Button>
+      <Button variant="primary" disabled={busy || !request.length} onclick={start}>{t(apps.length ? "bring-allow" : "bring-back")}</Button>
     {:else}
       <Button variant="primary" invalid={now === "what" ? !chosen.length : !!pool && moves[pool] === undefined} onclick={() => { error = ""; step += 1; }}>{t("backup-setup-next")}</Button>
     {/if}

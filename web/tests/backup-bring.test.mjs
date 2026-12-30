@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { needsShare, wanted } from "../src/lib/backups/bring.ts";
+import { needsShare, onlyData, wanted } from "../src/lib/backups/bring.ts";
 
 const it = (id, place) => ({ id, name: null, path: `/srv/pools/${place}`, place, bytes: 100, snapshot: "a" });
 
@@ -11,6 +11,14 @@ test("what is here is kept or put beside, and a missing pool's things go where t
   const films = { id: "folder:old/films", place: "tank/films", agreed: "b" };
   assert.deepEqual(wanted(all, here, { old: "tank", gone: "" }, false), [films]);
   assert.deepEqual(wanted(all, here, { old: "tank", gone: "" }, true), [{ id: "share:docs", beside: true }, films]);
+});
+
+test("an app counts as here only while it is installed", () => {
+  const app = it("app:notes", "tank/app-notes");
+  const kept = { id: app.id, path: app.path, writable: true, removed: true };
+  assert.equal(onlyData(app, [kept]), true);
+  assert.deepEqual(wanted([app], [kept], {}, false), []);
+  assert.equal(onlyData(app, [{ ...kept, removed: false }]), false);
 });
 
 test("a reused share name does not hide the restored folder", () => {

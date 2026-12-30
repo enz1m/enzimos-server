@@ -636,7 +636,9 @@
   );
 
   function startInstall(expandAdvanced = false) {
-    pool = homeOptions(homes, availablePools, details?.existingDataPools ?? [])[0]?.value ?? "";
+    const kept = details?.existingDataPools ?? [];
+    const options = homeOptions(homes, availablePools, kept);
+    pool = (options.find((o) => kept.includes(o.value)) ?? options[0])?.value ?? "";
     const toCreate = new Set<string>();
     const choices: Record<string, string> = {};
     for (const s of shareStorage) {

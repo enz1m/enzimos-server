@@ -84,7 +84,10 @@ const FULL = ["everything", "root", "network", "programs", "device", "server"];
 export const isFull = (i: Found) => i.id.startsWith("custom:") && !!i.uses?.some((u) => FULL.includes(u.kind));
 export const isWide = (i: Found) => !!i.uses?.some((u) => u.write || !["folder", "image", "port", "command", "variables"].includes(u.kind));
 export const able = (i: Found) => !!(i.snapshot && i.path && i.place && !i.unreadable) && /^(share|folder|smart|app|custom|vm):/.test(i.id);
-export const isHere = (i: Found, sources: Source[]) => sources.some((s) => s.path === i.path || (s.id === i.id && !(i.path && i.id.startsWith("share:"))));
+const same = (i: Found, s: Source) => s.path === i.path || (s.id === i.id && !(i.path && i.id.startsWith("share:")));
+export const isHere = (i: Found, sources: Source[]) => sources.some((s) => same(i, s));
+/** Whether the app was removed and only its data is still here. */
+export const onlyData = (i: Found, sources: Source[]) => isApp(i.id) && isHere(i, sources) && sources.every((s) => s.removed || !same(i, s));
 
 /** Where it goes, if that is a pool that is here. */
 export const goesTo = (i: Found, places: LocalPlace[], moves: Record<string, string>) => {
