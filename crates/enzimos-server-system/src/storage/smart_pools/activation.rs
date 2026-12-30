@@ -1649,7 +1649,22 @@ impl Store {
                 {
                     continue;
                 }
-                if let Some(job) = reshape.as_ref().filter(|j| j.holds(set)) {
+                let mut closed = reshape.as_ref().filter(|j| j.holds(set));
+                if let Some(job) = &reshape {
+                    use super::parity::reshape::live::{Adopted, adopt};
+                    match adopt(self, pool, set, job) {
+                        Ok(Adopted::Beside) => {
+                            closed = None;
+                            resume_later();
+                        }
+                        Ok(Adopted::Waits | Adopted::Moved) => continue,
+                        Ok(Adopted::Closed) => {}
+                        Err(e) => {
+                            tracing::warn!(pool, home = %set.home_id, %e, "the copy to a new disk goes on while its folders are closed");
+                        }
+                    }
+                }
+                if let Some(job) = closed {
                     match job.read_peers(self, pool, &layout) {
                         Ok(true) => {
                             parity_ro_homes.insert(set.home_id.clone(), true);

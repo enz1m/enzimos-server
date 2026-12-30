@@ -188,6 +188,19 @@ export function newDiskTitle(fm: FastMirrorStatus, t: Text): string {
 }
 
 export function smartRebuildInfo(pool: SmartPool, t: Text): RebuildInfo | null {
+  if (pool.reshape?.beside && !pool.reshape.problem) {
+    return {
+      active: true,
+      percent: pool.reshape.percent ?? null,
+      kind: "activity",
+      title: t("smart-swap-title"),
+      reassurance: t("smart-swap-stays"),
+      detail: t(`smart-swap-${pool.reshape.stage}`),
+      eta: null,
+      speed: null,
+      tone: "accent",
+    };
+  }
   const inv = pool.inventory;
   const ps = inv?.paritySetStatus?.find((s) => s.rebuilding);
   if (ps) {

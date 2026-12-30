@@ -1567,9 +1567,11 @@ fn assess(pool: &serde_json::Value, known_name: Option<&str>) -> Option<SmartPoo
             record_state,
             Some("locked" | "fenced" | "needsReplay" | "needsDecision")
         ) {
+        // A copy beside the old disk loses no protection.
         Some(
-            mirrors.clone().any(|m| m["rebuilding"] == true)
-                || parity_sets.clone().any(|p| p["rebuilding"] == true),
+            pool["reshape"]["beside"] != true
+                && (mirrors.clone().any(|m| m["rebuilding"] == true)
+                    || parity_sets.clone().any(|p| p["rebuilding"] == true)),
         )
     } else {
         None

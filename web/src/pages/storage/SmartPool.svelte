@@ -62,6 +62,7 @@
     oldDisk,
     folderWritable,
     besideLost,
+    swapping,
     changeable,
     partlyAffected,
     disksGivenUp,
@@ -1506,7 +1507,7 @@
         >
           <span class="pill-dot"></span>
           <span>
-            {blocked ? `${t("health-pool-degraded")} · ` : ""}{t(rebuildInfo.kind === "rebuild" ? "pool-state-rebuilding" : "pool-state-working")}{rebuildInfo.percent != null ? ` ${rebuildInfo.percent}%` : "…"}
+            {blocked && !swapping(pool) ? `${t("health-pool-degraded")} · ` : ""}{t(rebuildInfo.kind === "rebuild" ? "pool-state-rebuilding" : "pool-state-working")}{rebuildInfo.percent != null ? ` ${rebuildInfo.percent}%` : "…"}
           </span>
           <Icon name="chevron-right" size={12} />
         </button>
@@ -1891,6 +1892,25 @@
         <div class="callout-body" id={id + "-warning"}>
           <strong>{plain(r.reason)}</strong>
           <span>{plain(r.prerequisite)} {t("storage-updates-itself")}</span>
+        </div>
+      </div>
+    {:else if pool.reshape?.beside && !repairSteps}
+      {@const swap = pool.reshape}
+      {@const paused = swap.problem === "paused"}
+      {@const known = ["newDisk", "stalled"].includes(swap.problem ?? "")}
+      <div class="callout" class:warning={swap.problem && !paused} class:info={!swap.problem || paused} role="status">
+        <Icon name={swap.problem && !paused ? "triangle-alert" : "hard-drive"} size={16} />
+        <div class="callout-body" id={id + "-warning"}>
+          {#if swap.problem}
+            <strong>{t(paused ? "smart-swap-paused" : "smart-swap-stopped")}</strong>
+            {#if !known && !paused}<span>{plain(swap.problem)}</span>{:else if known && !swap.split}<span>{t(`smart-swap-stopped-${swap.problem}`)}</span>{/if}
+          {:else}
+            <strong>{t("smart-swap-title")}</strong>
+            <span>{t(`smart-swap-${swap.stage}`)}{swap.percent != null ? ` ${swap.percent}%` : ""}</span>
+          {/if}
+          {#if swap.split}<span>{t("smart-swap-both")}</span>{:else if swap.stage !== "cancel"}<span>{t("smart-swap-stays")}</span>{/if}
+          {#if swap.problem}<Button size="md" variant="primary" disabled={!enabled || layoutSubmitting} onclick={() => controlJob("resume-reshape")}>{t("smart-change-continue")}</Button>{/if}
+          {#if swap.canCancel}<Button size="md" disabled={!enabled || layoutSubmitting} onclick={() => controlJob("cancel-reshape")}>{t(swap.split ? "vm-action-pause" : "smart-change-cancel")}</Button>{/if}
         </div>
       </div>
     {:else if blocked && !repairSteps && !pausedRepair}
@@ -2650,7 +2670,7 @@
         </div>
       {/if}
     {/each}
-    {#if blocked && !lostOnly && !(panel === "folder" && folder?.recovery)}<p class="notice">{t("ui-smart-pool-changes-are-blocked-for")} {name}. {r.reason}</p>{/if}
+    {#if blocked && !lostOnly && !(swapping(pool) && panel === "folder") && !(panel === "folder" && folder?.recovery)}<p class="notice">{t("ui-smart-pool-changes-are-blocked-for")} {name}. {r.reason}</p>{/if}
 {/snippet}
 {#if open && panel === "newFolder" && i}
   {#key panelSession}

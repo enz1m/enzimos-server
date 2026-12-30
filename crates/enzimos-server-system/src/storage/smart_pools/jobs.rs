@@ -183,6 +183,11 @@ impl Job {
                 | SmartOperation::SmartFolderSnapshot
         )
     }
+    /// The last step of a replacement that moved everything beside open folders.
+    pub(super) fn only_retires(&self) -> bool {
+        self.operation == SmartOperation::SmartPoolDiskReplace
+            && matches!(self.steps[..], [Step::RetireMember { .. }])
+    }
     pub(super) fn native_replacement(&self) -> bool {
         self.operation == SmartOperation::SmartPoolDiskReplace
             && self.goes_back().is_none()

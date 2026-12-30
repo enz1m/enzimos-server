@@ -2752,6 +2752,17 @@ fn confirmed_boot(directory: &Path) -> bool {
 /// Keep using ordinary Safe until the running system and its rollback target
 /// are both known. An installation without a restore image has no such target.
 pub(crate) fn striped_safe_ready() -> bool {
+    versions_ready(striped_safe_versions)
+}
+
+/// Whether this system and the one it would go back to can both finish a disk
+/// replacement that was interrupted. Before 26 a copy that a power cut ended just
+/// goes on, which can damage the new disk.
+pub(crate) fn parity_swap_ready() -> bool {
+    versions_ready(parity_swap_versions)
+}
+
+fn versions_ready(ready: fn(Option<Installed>, bool, Option<Installed>) -> bool) -> bool {
     if !automation_ready() || pinned_source().2.is_some() {
         return false;
     }
@@ -2762,7 +2773,16 @@ pub(crate) fn striped_safe_ready() -> bool {
         return false;
     };
     let before = restore_point().and_then(|point| point.before);
-    striped_safe_versions(installed(), has_image || has_record, before)
+    ready(installed(), has_image || has_record, before)
+}
+
+fn parity_swap_versions(
+    current: Option<Installed>,
+    rollback: bool,
+    before: Option<Installed>,
+) -> bool {
+    let reads = |v: Installed| v.channel == "alpha" && v.sequence >= 26;
+    current.is_some_and(reads) && (!rollback || before.is_some_and(reads))
 }
 
 fn striped_safe_versions(
@@ -2789,6 +2809,22 @@ fn striped_safe_waits_for_a_compatible_restore_point() {
     assert!(!striped_safe_versions(v(18), true, v(16)));
     assert!(!striped_safe_versions(v(18), true, None));
     assert!(!striped_safe_versions(None, false, None));
+}
+
+#[test]
+fn a_disk_swap_waits_until_the_restore_point_can_finish_it() {
+    let v = |sequence| {
+        Some(Installed {
+            channel: "alpha".into(),
+            sequence,
+            released: String::new(),
+        })
+    };
+    assert!(parity_swap_versions(v(27), true, v(26)));
+    assert!(parity_swap_versions(v(26), false, None));
+    assert!(!parity_swap_versions(v(26), true, v(25)));
+    assert!(!parity_swap_versions(v(26), true, None));
+    assert!(!parity_swap_versions(None, false, None));
 }
 
 /// A rename to @ alone is insufficient proof that promotion finished.

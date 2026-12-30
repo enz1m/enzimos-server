@@ -326,6 +326,8 @@ type Inventory = {
   creating?: { name: string | null; percent: number; canStop: boolean } | null;
   preparing?: { homeId: string; name: string | null; percent: number }[];
   deviceChange?: DeviceChange | null;
+  /** For each disk of a Parity folder, why it can't be copied while it stays in use. Empty if it can. */
+  protectedReplace?: Record<string, string>;
   parityHealth?: string;
   paritySetStatus?: ParitySetStatus[];
   fastMirrorHealth?: string;
@@ -517,7 +519,18 @@ export type Pool = {
   canCheckRemaining?: boolean;
   canAbortCacheReplacement?: boolean;
   unfinishedMirror?: { homeId: string; name: string };
-  reshape?: { canCancel: boolean; stopped?: string[]; behind?: string[] };
+  reshape?: {
+    canCancel: boolean;
+    stopped?: string[];
+    behind?: string[];
+    /** The old disk stays in use while it is copied, and all folders stay open. */
+    beside?: boolean;
+    /** Some parts have moved, so the replacement can only pause. */
+    split?: boolean;
+    stage?: string;
+    percent?: number | null;
+    problem?: string | null;
+  };
   revision: Revision | null;
   space?: {
     /** All disks together, before copies and parity take their part. */
@@ -590,6 +603,11 @@ export const writable = (p: Pool) =>
   !p.job &&
   p.inventory?.health === "ok" &&
   p.inventory.areas.every((a) => a.readable === true && a.writable === true);
+/** A disk is copied to its replacement while all folders stay open. */
+export const swapping = (p: Pool) =>
+  p.reshape?.beside === true && p.recordState === "enrolled" && !p.job && p.inventory?.health === "ok";
+/** Whether this disk can stay in use until its replacement is ready. */
+export const staysInUse = (i: Inventory | undefined, guid: string) => i?.protectedReplace?.[guid] === "";
 export function networkFoldersOpening(p: Pool, accounts?: Account[]) {
   return writable(p) && p.inventory!.folders.some((f) =>
     !f.retainedUntil && !f.changingAccess &&
@@ -628,10 +646,11 @@ export const besideLost = (p: Pool) =>
   !!p.inventory?.areas.every((a) => (a.readable && a.writable) || p.inventory?.degradedHomes?.includes(a.id));
 const besideLostKinds = ["folder", "area", "grow", "expand", "scrub", "schedule"];
 /** Whether this change needs nothing of the folders that are lost. */
-export const changeable = (p: Pool, kind: string) => writable(p) || (besideLost(p) && besideLostKinds.includes(kind) && (kind !== "scrub" || p.canCheckRemaining === true));
+export const changeable = (p: Pool, kind: string) => writable(p) || (swapping(p) && ["folder", "schedule"].includes(kind)) || (besideLost(p) && besideLostKinds.includes(kind) && (kind !== "scrub" || p.canCheckRemaining === true));
 /** Folders with all their disks stay usable while another folder waits for a replacement. */
 export const folderWritable = (p: Pool, kind: string, area: string) =>
   writable(p) ||
+  (swapping(p) && ["share", "snapshot"].includes(kind)) ||
   (kind === "share" && mirrorWaits(p) && p.recovery.action === "inspect" && p.inventory?.areas.some((a) => a.id === area && a.readable) === true) ||
   (besideLost(p) && ["delete", "restore", "purge"].includes(kind) && !p.inventory?.degradedHomes?.includes(area)) ||
   (p.recordState === "enrolled" &&
@@ -696,10 +715,13 @@ export function sourceRefusal(kind: string, pool: Pool, guid: string, t: Text) {
   const lost = kind === "replace" && i.retired?.some((m) => m.records_guid === guid);
   const levels = i.bindings.filter((a) => a.legs.includes(guid));
   if (parity.length && !lost) {
+    const why = kind === "replace" ? i.protectedReplace?.[guid] : undefined;
+    if (why === "") return "";
+    if (why === "busy" || why === "degraded" || why === "closed") return t(`smart-swap-no-${why}`);
     const folders = { folders: parity.join(", ") };
     const spares = sparesOn(i, guid);
     if (kind !== "replace" || spares < 1) return t("smart-refusal-parity", folders);
-    return [t("smart-refusal-parity-replace", folders), ...(spares < 2 ? [t("smart-refusal-parity-one-spare")] : [])].join(" ");
+    return [...(why ? [t(`smart-swap-no-${why}`)] : []), t("smart-refusal-parity-replace", folders), ...(spares < 2 ? [t("smart-refusal-parity-one-spare")] : [])].join(" ");
   }
   if (!levels.length && !parity.length && holdsFiles(i, guid)) return t("smart-refusal-ssd");
   if (kind === "replace" && !levels.length && !parity.length) return t("smart-refusal-spare");

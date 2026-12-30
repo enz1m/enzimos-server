@@ -5,8 +5,10 @@ use super::super::{
     journal::Journal,
     policy::{DiskScope, Recipe},
 };
+use super::rebuild::blank_header;
 use super::*;
 use serde_json::Value;
+pub(in super::super) mod live;
 mod swap;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -154,7 +156,30 @@ impl Job {
 
     /// The other folders of the pool stay in use.
     pub(in super::super) fn closes(&self, area: &str) -> bool {
-        self.before.fs_uuid == area
+        self.before.fs_uuid == area && !live::active(self)
+    }
+
+    /// The disk that leaves and the one that comes.
+    fn pair(&self) -> Result<(ParityMember, ParityMember)> {
+        let (_, old) = self.leaving()?;
+        let new = self.added.clone();
+        Ok((old.clone(), new.ok_or_else(|| invalid("missing new disk"))?))
+    }
+
+    /// The disk that leaves, and its slot.
+    fn leaving(&self) -> Result<(usize, &ParityMember)> {
+        let mut members = self.before.members.iter().enumerate();
+        members
+            .find(|(_, m)| Some(&m.member_guid) == self.outgoing.as_ref())
+            .ok_or_else(|| invalid("missing outgoing disk"))
+    }
+
+    fn partner(&self) -> Result<partner::Partner> {
+        let (old, new) = self.pair()?;
+        Ok(partner::Partner {
+            old: old.member_guid,
+            new,
+        })
     }
 
     /// Whether the change goes on without the owner. After a crash before md
@@ -192,7 +217,7 @@ impl Job {
     fn takes_part(&self, layout: &Layout, pool: &str, new: &ParityMember) -> Result<bool> {
         open_member(pool, layout, &self.before, new, false)?;
         let dev = mapper(pool, &self.before, new);
-        if blank(&dev)? {
+        if blank_header(&dev)? {
             return Ok(false);
         }
         let header = command("mdadm", &["--examine", &dev])?;
@@ -485,14 +510,6 @@ fn present(layout: &Layout, m: &ParityMember) -> bool {
         .any(|d| d.records_guid == m.member_guid)
 }
 
-fn blank(dev: &str) -> Result<bool> {
-    let mut header = [0u8; 4096];
-    std::fs::File::open(dev)
-        .and_then(|f| f.read_exact_at(&mut header, 4096))
-        .map_err(unavailable)?;
-    Ok(header.iter().all(|b| *b == 0))
-}
-
 /// Opens one slice. Once md has begun, errors on it must not end the change.
 /// md repairs them, and the check at the end judges the disks.
 fn open_member(
@@ -775,7 +792,7 @@ impl Array<'_> {
         let mut args = vec!["--assemble", &self.md, &uuid];
         if self.any_lost() {
             args.push("--run");
-            if self.job.swap.is_none() && self.unclean(devices)? {
+            if (self.job.swap.is_none() || self.job.abandoned) && self.unclean(devices)? {
                 // Without the lost disk md can't tell which of the last writes
                 // are complete. The check at the end names damaged files.
                 super::rebuild::note_forced(self.journal, self.pool, &self.target.home_id)?;
@@ -857,7 +874,7 @@ impl Array<'_> {
             let dev = mapper(self.pool, before, pm);
             // Only a freshly zero-proven incoming member can lack a superblock.
             // A failed examine on a nonempty header must never become --add.
-            if Some(pm) == self.job.added.as_ref() && blank(&dev)? {
+            if Some(pm) == self.job.added.as_ref() && blank_header(&dev)? {
                 continue;
             }
             let header = command("mdadm", &["--examine", &dev])?;
@@ -870,13 +887,16 @@ impl Array<'_> {
         if !Path::new(&self.md).try_exists().map_err(unavailable)?
             && let Err(e) = self.assemble(&devices, None)
         {
-            if !self.job.promoted() || self.any_lost() {
+            if self.job.swap.is_none() || self.any_lost() {
                 return Err(e);
             }
             self.finish_orphan(true)?;
             self.assemble(&devices, None)?;
         }
         self.detail()?;
+        if self.job.swap.is_some() {
+            live::thaw(&self.md)?;
+        }
         // The file system of a grown home needs all of its groups.
         for tier in &before.extra_tiers {
             super::span::assemble_extra_tier(
@@ -945,10 +965,10 @@ impl Array<'_> {
                 if self.contains(&new.member_guid)?.is_none() {
                     command("mdadm", &["--manage", md, "--add", &dev])?;
                 }
-                let old = self.job.outgoing.is_some().then(|| self.outgoing());
+                let old = self.job.outgoing.is_some().then(|| self.job.leaving());
                 if replacing
                     && self.contains(&new.member_guid)? == Some(None)
-                    && let Some(old) = old.transpose()?
+                    && let Some((_, old)) = old.transpose()?
                     && present(self.layout, old)
                 {
                     command(
@@ -1002,7 +1022,7 @@ impl Array<'_> {
             )?;
         }
         if self.job.outgoing.is_some() {
-            let old = self.outgoing()?;
+            let (_, old) = self.job.leaving()?;
             if let Some(slot) = self.contains(&old.member_guid)? {
                 require(slot.is_none(), "outgoing disk is still active")?;
                 command(
@@ -1061,14 +1081,6 @@ impl Array<'_> {
             resize_fs(self.pool, &self.target, None)?;
         }
         Ok(())
-    }
-    fn outgoing(&self) -> Result<&ParityMember> {
-        self.job
-            .before
-            .members
-            .iter()
-            .find(|m| Some(&m.member_guid) == self.job.outgoing.as_ref())
-            .ok_or_else(|| invalid("missing outgoing disk"))
     }
 }
 
@@ -1196,7 +1208,7 @@ pub(super) fn prepare_slice(
             |p| save(Some(p)),
         )
     };
-    if let Some(progress) = progress.filter(|p| p.next_offset > 0) {
+    if let Some(progress) = progress.filter(|p| p.wiped > 0 || p.next_offset > 0) {
         match prove(Some(progress), save) {
             Err(e) if super::super::writers::cohort::ended_by_stop() => return Err(e),
             Err(e) => tracing::warn!(pool, %e, "formatting the new disk again"),
@@ -1317,6 +1329,12 @@ fn offline(
     }
     guard::verified_unmount_opt(&dir, Some(&before.fs_uuid), Some(&md))?;
     if !committed {
+        let allowed = before
+            .members
+            .iter()
+            .chain(job.added.iter())
+            .map(|m| dm_name(pool, &m.member_guid, &before.home_id))
+            .collect();
         if let Some(guid) = job.incoming.clone()
             && job.added.is_none()
         {
@@ -1341,6 +1359,12 @@ fn offline(
             job.save(journal, pool)?;
         }
         if job.swap.is_some() {
+            swap::close_orphan(&before, &allowed)?;
+            if job.abandoned {
+                // An array that still runs would go on with the copy.
+                guard::verified_md_stop(&md, Some(&before.md_uuid), &allowed)?;
+                job.recheck_abandoned(pool, layout);
+            }
             job.recover_swap(pool, layout)?;
             job.save(journal, pool)?;
         } else if job.prepared
@@ -1363,12 +1387,6 @@ fn offline(
         next.parity_sets[index] = target.clone();
         next.validate(installation)?;
         super::super::policy::check_record_budget(&next, true)?;
-        let allowed = before
-            .members
-            .iter()
-            .chain(job.added.iter())
-            .map(|m| dm_name(pool, &m.member_guid, &before.home_id))
-            .collect();
         let backup = journal.reshape_backup(pool, &before.home_id, &before.fs_uuid)?;
         let array = Array {
             journal,
@@ -1405,7 +1423,7 @@ fn offline(
     Ok(next)
 }
 
-fn commit(s: &mut Store, pool: &str, target: &ParitySet, job: &Job) -> Result<Layout> {
+fn record(s: &mut Store, pool: &str, target: &ParitySet, job: &Job) -> Result<Layout> {
     s.check_loss(pool)?;
     // Other folders can have changed since the change began.
     let mut next = (*s.verified_layout(pool)?).clone();
@@ -1443,6 +1461,11 @@ fn commit(s: &mut Store, pool: &str, target: &ParitySet, job: &Job) -> Result<La
             Cohort::advance_pool_heads(pool, &head);
         }
     }
+    Ok(next)
+}
+
+fn commit(s: &mut Store, pool: &str, target: &ParitySet, job: &Job) -> Result<Layout> {
+    let next = record(s, pool, target, job)?;
     if job.abandoned {
         remove_incoming(pool, &next, job)?;
     } else {
@@ -1629,13 +1652,25 @@ pub(in super::super) fn spawn(
 pub(in super::super) fn resume_all(mount: &super::super::journal::IntentMount) -> Result<()> {
     let s = Store::open_wait(mount.clone(), Duration::from_secs(30))?;
     let mut waiting = s.enrolled_pools()?;
+    waiting.retain(|pool| !super::super::pool_busy(pool));
+    let mut copies = waiting.clone();
+    copies.retain(|pool| {
+        pending_job(&s.journal, pool)
+            .and_then(|job| live::waits(&s, pool, job.as_ref()))
+            .unwrap_or(false)
+    });
     waiting.retain(|pool| {
-        !super::super::pool_busy(pool)
-            && pending_job(&s.journal, pool)
-                .is_ok_and(|job| job.is_some_and(|job| job.unattended()))
-            && s.verified_layout(pool).is_ok()
+        pending_job(&s.journal, pool).is_ok_and(|job| {
+            job.is_some_and(|job| {
+                job.unattended()
+                    && !live::owns(&s.journal, pool, &job).unwrap_or_else(|_| live::active(&job))
+            })
+        }) && s.verified_layout(pool).is_ok()
     });
     drop(s);
+    copies
+        .iter()
+        .try_for_each(|pool| live::spawn(mount, pool))?;
     waiting.iter().try_for_each(|pool| spawn(mount, pool))
 }
 

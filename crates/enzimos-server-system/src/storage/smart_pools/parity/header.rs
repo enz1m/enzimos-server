@@ -36,33 +36,70 @@ struct Array<'a> {
     tier: u32,
 }
 
+/// Linux md_p.h: the disk is filled only up to an offset, or fills in for
+/// another one in the same slot.
+pub(super) const OFFSET: u32 = 2;
+pub(super) const REPLACEMENT: u32 = 16;
+
 pub(super) struct Roles {
     pub events: u64,
     pub dev: usize,
     pub active: Vec<(usize, usize)>,
     pub features: u32,
+    /// A write was under way when the array last saved its state.
+    pub dirty: bool,
 }
 
 pub(super) fn roles(name: String, set: &ParitySet) -> Result<Roles> {
-    let block = read(name)?
-        .recv_timeout(Duration::from_secs(10))
-        .map_err(|_| slow())??;
-    let array = Array {
-        uuid: &set.md_uuid,
-        level: if dual(set) { 6 } else { 5 },
-        offset: set.data_offset_sectors,
-        members: &set.members,
-        tier: 0,
-    };
-    let (_, roles) = array.decode(block)?;
-    require(
-        roles.features & (4 | 8) == 0,
-        "unexpected reshape or bad blocks during replacement",
-    )?;
-    Ok(roles)
+    all_roles(vec![Ok(name)], set).remove(0)
 }
 
-impl Array<'_> {
+/// Reads eight disks at a time, so that slow ones don't add up.
+pub(super) fn all_roles(names: Vec<Result<String>>, set: &ParitySet) -> Vec<Result<Roles>> {
+    let array = Array::base(set);
+    let mut names = names.into_iter().peekable();
+    let mut all = Vec::new();
+    while names.peek().is_some() {
+        let end = Instant::now() + Duration::from_secs(10);
+        let reads: Vec<_> = names.by_ref().take(8).map(|n| read(n?)).collect();
+        all.extend(reads.into_iter().map(|rx| {
+            let left = end.saturating_duration_since(Instant::now());
+            let (_, roles) = array.decode(rx?.recv_timeout(left).map_err(|_| slow())??)?;
+            require(
+                roles.features & (4 | 8) == 0,
+                "unexpected reshape or bad blocks during replacement",
+            )?;
+            Ok(roles)
+        }));
+    }
+    all
+}
+
+/// Whether every header has these members, and no copy that is under way or
+/// still marked as the second one of its slot.
+pub(super) fn whole(pool: &str, set: &ParitySet) -> Result<bool> {
+    let name = |m: &ParityMember| Ok(dm_name(pool, &m.member_guid, &set.home_id));
+    let all = all_roles(set.members.iter().map(name).collect(), set);
+    let all = all.into_iter().collect::<Result<Vec<_>>>()?;
+    Ok(all.iter().enumerate().all(|(slot, r)| {
+        r.active == all[0].active
+            && r.active.len() == all.len()
+            && r.active.contains(&(r.dev, slot))
+            && r.features & (OFFSET | REPLACEMENT) == 0
+    }))
+}
+
+impl<'a> Array<'a> {
+    fn base(set: &'a ParitySet) -> Self {
+        Self {
+            uuid: &set.md_uuid,
+            level: if dual(set) { 6 } else { 5 },
+            offset: set.data_offset_sectors,
+            members: &set.members,
+            tier: 0,
+        }
+    }
+
     // Linux md_p.h, mdp_superblock_1. The checksum covers the fixed header
     // and exactly max_dev little-endian roles, including an odd final role.
     fn decode(&self, Header(mut b): Header) -> Result<(Seen, Roles)> {
@@ -124,7 +161,7 @@ impl Array<'_> {
             (sum as u32).wrapping_add((sum >> 32) as u32) == checksum,
             "invalid running md header checksum",
         )?;
-        let events = seen.count;
+        let (events, dirty) = (seen.count, seen.dirty);
         Ok((
             seen,
             Roles {
@@ -132,15 +169,24 @@ impl Array<'_> {
                 dev,
                 active,
                 features,
+                dirty,
             },
         ))
     }
 
-    fn events(&self, header: Header, slot: usize) -> Result<Seen> {
+    /// md stops updating the header of the old disk once the new one has its slot.
+    fn handed_over(&self, new: &Header, slot: usize) -> bool {
+        self.decode(Header(new.0)).is_ok_and(|(_, roles)| {
+            let mut own = roles.active.iter().filter(|(_, role)| *role == slot);
+            own.next() == Some(&(roles.dev, slot)) && own.next().is_none()
+        })
+    }
+
+    fn events(&self, header: Header, slot: usize, copies: bool) -> Result<Seen> {
         let (seen, roles) = self.decode(header)?;
         let mut active = BTreeSet::new();
         for &(_, r) in &roles.active {
-            require(active.insert(r), "duplicate running md role")?;
+            require(active.insert(r) || copies, "duplicate running md role")?;
         }
         require(
             roles.active.contains(&(roles.dev, slot))
@@ -151,6 +197,8 @@ impl Array<'_> {
     }
 
     fn sample(&self, pool: &str, home: &str, timeout: Duration) -> Result<Running> {
+        let partner = partner::of(home).filter(|_| self.tier == 0);
+        let copies = partner.is_some();
         let mut counts = Vec::new();
         for (i, members) in self.members.chunks(8).enumerate() {
             let end = Instant::now() + timeout;
@@ -160,10 +208,20 @@ impl Array<'_> {
                 reads.push((i * 8 + j, read(name)?));
             }
             for (slot, rx) in reads {
-                let header = rx
-                    .recv_timeout(end.saturating_duration_since(Instant::now()))
-                    .map_err(|_| slow())??;
-                counts.push(self.events(header, slot)?);
+                let left = || end.saturating_duration_since(Instant::now());
+                let mut header = rx.recv_timeout(left()).map_err(|_| slow())??;
+                if let Some(p) = &partner
+                    && p.old == self.members[slot].member_guid
+                {
+                    // The old disk doesn't depend on whether the new one works.
+                    let new = read(p.dm(pool, home)).ok();
+                    if let Some(Ok(new)) = new.and_then(|rx| rx.recv_timeout(left()).ok())
+                        && self.handed_over(&new, slot)
+                    {
+                        header = new;
+                    }
+                }
+                counts.push(self.events(header, slot, copies)?);
             }
         }
         Ok(counts)
@@ -171,14 +229,7 @@ impl Array<'_> {
 }
 
 pub(super) fn base(pool: &str, set: &ParitySet, timeout: Duration) -> Result<Running> {
-    Array {
-        uuid: &set.md_uuid,
-        level: if dual(set) { 6 } else { 5 },
-        offset: set.data_offset_sectors,
-        members: &set.members,
-        tier: 0,
-    }
-    .sample(pool, &set.home_id, timeout)
+    Array::base(set).sample(pool, &set.home_id, timeout)
 }
 
 pub(super) fn tier(
@@ -225,12 +276,14 @@ fn live_headers_require_the_right_slot_and_an_intact_event_count() {
         (include_bytes!("fixtures/ppl.bin"), 0),
         (include_bytes!("fixtures/bitmap.bin"), 4),
     ] {
-        let seen = array.events(Header(*bytes), 0).unwrap();
+        let seen = array.events(Header(*bytes), 0, false).unwrap();
         assert_eq!(seen.count, count);
         assert!(!seen.dirty && !seen.bad);
-        assert!(array.events(Header(*bytes), 1).is_err());
+        assert!(array.events(Header(*bytes), 1, false).is_err());
         let mut damaged = *bytes;
         damaged[200] ^= 1;
-        assert!(array.events(Header(damaged), 0).is_err());
+        assert!(array.events(Header(damaged), 0, false).is_err());
+        assert!(array.handed_over(&Header(*bytes), 0));
+        assert!(!array.handed_over(&Header(*bytes), 1));
     }
 }

@@ -224,6 +224,14 @@ test("a spare cannot replace itself, and the last member and minimum copies cann
   assert.match(sourceRefusal("remove", { ...pool, inventory: { ...pool.inventory, members: [members[0]] } }, "a", t), /last-disk/);
 });
 
+test("a working disk of a Parity folder is replaced while it stays in use, unless the server gives a reason", () => {
+  const paritySets = [{ fs_uuid: "f", members: [{ member_guid: "c" }] }];
+  const replace = (why) => sourceRefusal("replace", { ...pool, inventory: { ...pool.inventory, paritySets, protectedReplace: { c: why } } }, "c", t);
+  assert.equal(replace(""), "");
+  assert.equal(replace("busy"), "smart-swap-no-busy");
+  assert.match(replace("failing"), /^smart-swap-no-failing smart-refusal-parity-replace /);
+});
+
 test("FastMirror history belongs to its recorded filesystem", () => {
   const inventory = { ...pool.inventory, fastMirrors: [{ fsUuid: "fm" }],
     folders: [{ id: "folder", area: "fm", name: "work", history: [{name:"saved",createdAt:100}] }] };

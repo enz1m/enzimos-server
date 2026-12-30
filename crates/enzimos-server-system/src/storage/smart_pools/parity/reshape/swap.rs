@@ -1,8 +1,8 @@
 //! Read a prepared online replacement. md device numbers survive handover,
 //! unlike slot numbers, which both copies share while the copy is running.
 use super::super::super::records::Revision;
-use super::super::header::{Roles, roles};
-use super::super::rebuild;
+use super::super::header::{OFFSET, REPLACEMENT, Roles, all_roles, roles};
+use super::super::rebuild::{self, blank_header};
 use super::*;
 use std::collections::BTreeMap;
 use std::fs;
@@ -17,6 +17,18 @@ pub(super) struct Swap {
     // Optional extensions follow the known fields in canonical key order.
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
+}
+
+impl Swap {
+    pub(super) fn new(base: Revision, devices: Vec<usize>) -> Self {
+        Self {
+            version: 1,
+            base,
+            devices,
+            promoted: false,
+            extra: BTreeMap::new(),
+        }
+    }
 }
 
 fn assignment(
@@ -91,7 +103,7 @@ impl Job {
             let name = dm_name(pool, &m.member_guid, &set.home_id);
             let h = roles(name.clone(), set)?;
             require(
-                h.dev == swap.devices[i] && h.features & (2 | 16) == 0,
+                h.dev == swap.devices[i] && h.features & (OFFSET | REPLACEMENT) == 0,
                 "unexpected surviving member",
             )?;
             names.insert(name);
@@ -255,24 +267,40 @@ impl Job {
         self.promoted() && self.outgoing.as_ref() == Some(&m.member_guid)
     }
 
+    /// md can hand the slot over after the copy was given up. The headers of the
+    /// stopped array tell, and only they may bring the new disk back.
+    pub(super) fn recheck_abandoned(&mut self, pool: &str, layout: &Layout) {
+        let mut seen = self.clone();
+        seen.abandoned = false;
+        if seen.recover_swap(pool, layout).is_ok() && seen.promoted() {
+            *self = seen;
+        }
+    }
+
     pub(super) fn recover_swap(&mut self, pool: &str, layout: &Layout) -> Result<()> {
-        let swap = self.swap.as_mut().unwrap();
-        if swap.promoted || self.abandoned {
+        if self.promoted() || self.abandoned {
             return Ok(());
         }
+        let (disputed, _) = self.leaving()?;
+        let swap = self.swap.as_mut().unwrap();
         let set = &self.before;
         let new = self.added.as_ref().unwrap();
-        let read = |m: &ParityMember| {
+        let disks: Vec<_> = (set.members.iter().chain([new]))
+            .filter(|m| present(layout, m))
+            .collect();
+        let names = disks.iter().map(|m| {
             open_member(pool, layout, set, m, false)?;
-            roles(dm_name(pool, &m.member_guid, &set.home_id), set)
+            Ok(dm_name(pool, &m.member_guid, &set.home_id))
+        });
+        let heads = all_roles(names.collect(), set);
+        let mut heads: BTreeMap<_, _> = disks.iter().map(|m| &m.member_guid).zip(heads).collect();
+        let mut read = |m: &ParityMember| {
+            (heads.remove(&m.member_guid)).unwrap_or_else(|| Err(invalid("missing header")))
         };
         // A spare may have taken a different failed slot before the swap began.
         let mut successor = None;
-        if present(layout, new) {
-            open_member(pool, layout, set, new, false)?;
-            if !blank(&mapper(pool, set, new))? {
-                successor = Some(roles(dm_name(pool, &new.member_guid, &set.home_id), set)?);
-            }
+        if present(layout, new) && !blank_header(&mapper(pool, set, new))? {
+            successor = Some(read(new)?);
         }
         let claimed = successor
             .as_ref()
@@ -295,11 +323,6 @@ impl Job {
         }
         let latest = newest(&peers)?;
         let roles = &latest.active;
-        let disputed = set
-            .members
-            .iter()
-            .position(|m| Some(&m.member_guid) == self.outgoing.as_ref())
-            .unwrap();
         require(
             peers.iter().all(|p| {
                 latest.events - p.events <= 1 && roles.iter().any(|(dev, _)| *dev == p.dev)
@@ -321,6 +344,15 @@ impl Job {
             } else {
                 return Err(invalid("replacement slot is unassigned"));
             }
+            return Ok(());
+        }
+        let old = &set.members[disputed];
+        if successor.as_ref().is_some_and(|h| h.events > latest.events)
+            && present(layout, old)
+            && roles.contains(&(swap.devices[disputed], disputed))
+        {
+            // md writes nothing else until every header has the handover.
+            self.abandoned = true;
             return Ok(());
         }
         require(
@@ -347,22 +379,66 @@ impl Job {
             promoted || Some(&old.member_guid) == self.outgoing.as_ref(),
             "unexpected replacement slot",
         )?;
-        if present(layout, new) {
-            let h = successor.ok_or_else(|| invalid("missing replacement header"))?;
+        if let Some(h) = &successor {
             require(
                 h.dev == dev
                     && h.active.contains(&(dev, slot))
                     && h.events.abs_diff(latest.events) <= 1,
                 "replacement identity changed",
             )?;
+        } else if present(layout, new) && promoted {
+            return Err(invalid("missing replacement header"));
         } else if !promoted {
-            require(present(layout, old), "both copies lost")?;
+            // A copy that a power cut ended has no header any more.
+            require(
+                present(layout, old) || present(layout, new),
+                "both copies lost",
+            )?;
             self.abandoned = true;
         }
+        let md = md_device_path(pool, &set.home_id);
+        if !Path::new(&md).try_exists().map_err(unavailable)? {
+            // Without the last header it is not known to have the whole copy.
+            let whole = successor.as_ref().is_none_or(|h| h.features & OFFSET == 0);
+            let last = (!promoted && present(layout, old)).then(|| read(old));
+            let last = last.transpose()?;
+            let mut all = peers.iter().chain(&successor).chain(&last);
+            // The resync would leave holes in the new disk.
+            let holes = all.any(|h| h.dirty) && (!promoted || !whole);
+            self.abandoned |= holes && (!promoted || present(layout, old));
+        }
         self.outgoing = Some(old.member_guid.clone());
-        swap.promoted = promoted;
+        swap.promoted = promoted && !self.abandoned;
         Ok(())
     }
+}
+
+fn orphan(set: &ParitySet) -> String {
+    format!("md_swap-{}", &set.home_id[..8])
+}
+
+/// Ends the private assembly, also one that an ended service left behind.
+pub(super) fn close_orphan(set: &ParitySet, own: &BTreeSet<String>) -> Result<()> {
+    let root = format!("/sys/block/{}", orphan(set));
+    for part in fs::read_dir(format!("{root}/slaves")).into_iter().flatten() {
+        let name = part.map_err(unavailable)?.path().join("dm/name");
+        if !own.contains(fs::read_to_string(name).unwrap_or_default().trim()) {
+            return Ok(());
+        }
+    }
+    let state = format!("{root}/md/array_state");
+    let started = std::time::Instant::now();
+    // Programs that watch for new disks open an array for a moment.
+    while let Err(e) = fs::write(&state, "clear") {
+        if !Path::new(&state).try_exists().map_err(unavailable)? {
+            break;
+        }
+        if started.elapsed().as_secs() >= 10 {
+            return Err(unavailable(e));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    Ok(())
 }
 
 impl Array<'_> {
@@ -373,31 +449,51 @@ impl Array<'_> {
         use std::os::unix::fs::MetadataExt;
         let set = &self.target;
         let new = self.job.added.as_ref().unwrap();
+        let back = self.job.abandoned;
         let header =
             |m: &ParityMember| roles(dm_name(self.pool, &m.member_guid, &set.home_id), set);
         let h = header(new)?;
-        require(
-            h.features & (16 | 2) == 16 && h.active.len() == set.members.len(),
-            "replacement copy is incomplete",
-        )?;
+        let special = if back {
+            // The copy was done, but the new disk never got the header that
+            // says so. Nothing was saved since, so the old disk has it all.
+            require(
+                inactive && h.features & OFFSET != 0,
+                "the old disk can be out of date",
+            )?;
+            self.job.leaving()?.1
+        } else {
+            require(
+                h.features & (REPLACEMENT | OFFSET) == REPLACEMENT
+                    && h.active.len() == set.members.len(),
+                "replacement copy is incomplete",
+            )?;
+            new
+        };
         let mut devices = vec![];
         for (i, m) in set.members.iter().enumerate() {
             if inactive {
                 let peer = header(m)?;
-                require(
-                    peer.events == h.events
-                        && peer.active == h.active
+                let known = peer.active.contains(&(peer.dev, i));
+                let proven = if back {
+                    let ahead = peer.events.wrapping_sub(h.events);
+                    known && peer.features == 1 && ahead <= u64::from(m != special)
+                } else {
+                    // md saves nothing more until a header write is on every disk.
+                    let same = peer.events.abs_diff(h.events) <= 1 && peer.active == h.active;
+                    let behind = m != new && peer.events + 1 == h.events;
+                    known
+                        && (same || behind)
                         && h.active.contains(&(peer.dev, i))
-                        && peer.features == if m == new { 17 } else { 1 },
-                    "unproven replacement slot",
-                )?;
+                        && peer.features == if m == new { 17 } else { 1 }
+                };
+                require(proven, "unproven replacement slot")?;
             }
             let dev = fs::metadata(mapper(self.pool, set, m))
                 .map_err(unavailable)?
                 .rdev();
-            devices.push((libc::major(dev), libc::minor(dev), m == new));
+            devices.push((libc::major(dev), libc::minor(dev), m == special));
         }
-        let name = format!("md_swap-{}", &set.home_id[..8]);
+        let name = orphan(set);
         let private = format!("/dev/{name}");
         let md = if inactive { &private } else { &self.md };
         let root = if inactive {
@@ -427,33 +523,39 @@ impl Array<'_> {
                 )?;
             }
             let mut flag = None;
-            for (i, (_, minor, incoming)) in devices.iter().enumerate() {
+            for (i, (_, minor, special)) in devices.iter().enumerate() {
                 let key = format!("dev-dm-{minor}");
                 let state = format!("{key}/state");
+                if back && *special {
+                    write(&format!("{key}/slot"), &i.to_string())?;
+                    continue;
+                }
                 let flags = sys(md, &state)?;
                 let has = |flag| flags.split(',').any(|s| s == flag);
                 require(
                     sys(md, &format!("{key}/slot"))? == i.to_string()
                         && has("in_sync")
-                        && has("replacement") == *incoming,
+                        && has("replacement") == *special,
                     "incomplete orphan",
                 )?;
-                if *incoming {
+                if *special {
                     flag = Some(state);
                 }
             }
             if !inactive {
                 write("array_state", "inactive")?;
             }
-            write(
-                &flag.ok_or_else(|| invalid("missing replacement"))?,
-                "-replacement",
-            )?;
+            if !back {
+                write(
+                    &flag.ok_or_else(|| invalid("missing replacement"))?,
+                    "-replacement",
+                )?;
+            }
             write("array_state", "active")?;
             wait(md, 0)
         };
         if inactive {
-            recover().and(write("array_state", "clear"))
+            recover().and(close_orphan(set, &self.allowed))
         } else {
             recover()?;
             self.detail()?;
@@ -496,6 +598,7 @@ mod tests {
             events,
             dev: 1,
             features: 1,
+            dirty: false,
             active: vec![(dev, 0)],
         };
         for pair in [[peer(4, 0), peer(5, 3)], [peer(5, 3), peer(4, 0)]] {

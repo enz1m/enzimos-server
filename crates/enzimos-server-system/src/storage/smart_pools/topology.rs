@@ -363,6 +363,18 @@ pub(super) fn estimate(pool: &str, l: &Layout, source: &str, target: &str) -> Op
     Some(seconds.div_ceil(60).max(1))
 }
 
+/// An empty disk of the pool that can take the place of another one.
+pub(super) fn spare<'a>(l: &'a Layout, source: &str, target: &Value) -> Result<&'a super::Member> {
+    let m = (l.members.iter())
+        .find(|m| *target == m.records_guid)
+        .ok_or_else(|| invalid("enroll a spare first"))?;
+    require(
+        m.records_guid != source && !member_in_use(l, &m.records_guid),
+        "target is not a spare",
+    )?;
+    Ok(m)
+}
+
 pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation, Vec<Step>)> {
     let source = p["member"]
         .as_str()
@@ -390,15 +402,14 @@ pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation,
     let target = if op == SmartPoolDiskRemove {
         None
     } else {
-        let m = l
-            .members
-            .iter()
-            .find(|m| p["target"] == m.records_guid)
+        let m = if retired {
+            l.members.iter().find(|m| p["target"] == m.records_guid)
+        } else {
+            Some(spare(l, source, &p["target"])?)
+        };
+        let m = m
+            .filter(|m| m.records_guid != source)
             .ok_or_else(|| invalid("enroll a spare first"))?;
-        require(
-            m.records_guid != source && (retired || !member_in_use(l, &m.records_guid)),
-            "target is not a spare",
-        )?;
         Some(m.records_guid.clone())
     };
     require(
@@ -1391,6 +1402,15 @@ impl Store {
     }
 
     fn move_areas(&mut self, j: &Job, provider: &mut (impl Provider + Send)) -> Result<()> {
+        if j.only_retires() {
+            self.relocate(j, provider)?;
+            // The folders are open, and closing the disk takes seconds.
+            if let Some(base) = &j.base {
+                self.advance_live(base)?;
+            }
+            close_source(j);
+            return Ok(());
+        }
         let encrypted = j.layout.members.iter().any(|m| m.luks.is_some());
         if !j.degraded_repair() && !encrypted && !j.native_replacement() {
             self.relocate(j, provider).map_err(|e| explained(j, e))?;

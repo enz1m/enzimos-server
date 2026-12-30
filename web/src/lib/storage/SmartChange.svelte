@@ -17,6 +17,7 @@
     holdsFiles,
     paritySetsOn,
     sourceRefusal,
+    staysInUse,
     actionLabel,
     allMembersCurrent,
     copiesNewest,
@@ -232,6 +233,7 @@
   const sources = $derived(recover ? (sourceMember ? [sourceMember] : []) : (i?.members ?? []));
   const resumingErase = kind === "resume" && p?.job?.kind === "smart-pool-destroy";
   const sourceReason = (guid: string) => (recover || !p ? "" : sourceRefusal(kind, p, guid, t));
+  const stays = $derived(kind === "replace" && !recover && staysInUse(i, source));
   const spare = $derived(
     i?.members.filter(
       (m) =>
@@ -961,6 +963,7 @@
               </label>
             {:else}<p>Add an unused disk first. A spare does not grow the level.</p>{/each}
           </fieldset>
+          {#if stays}<p>{t("smart-swap-stays")}</p>{/if}
         {/if}
       {/if}
       {#if kind === "share" || kind === "owners"}
@@ -1105,7 +1108,7 @@
         {#each spare.filter((m) => m.records_guid === target) as m}<p>
             Replacement · {[driveName(m.disk, t), m.disk.serial, distinctId(m.disk)].filter(Boolean).join(" · ")}
           </p>{/each}
-        {#if !i?.retired.some((m) => m.records_guid === source)}<p class="warning">
+        {#if stays}<p>{t("smart-swap-stays")}</p>{:else if !i?.retired.some((m) => m.records_guid === source)}<p class="warning">
           Folders and shares below will go offline during relocation and checks. Moves may become irreversible once started. Keep
           the disk attached until removal is verified. Data may remain on the old disk.
         </p>{/if}

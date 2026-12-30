@@ -198,30 +198,29 @@ fn interrupted(s: &Store, pool: &str) -> Result<bool> {
     {
         return Ok(false);
     }
-    Ok(
-        super::parity::reshape::pending_job(&s.journal, pool)?.is_none()
-            && super::parity::rebuild::current(&s.journal, pool, &layout)?.is_none()
-            && layout.parity_sets.iter().any(|set| {
-                if set.state == ParitySetState::Ready
-                    && !layout.home_degraded(&set.fs_uuid)
-                    && super::parity::session::paused(pool, &set.home_id)
-                        == Some(super::parity::session::Pause::Fault)
-                    && !held(pool, &layout, set)
-                    && let Err(e) = super::parity::session::check_return(
-                        &s.journal,
-                        pool,
-                        set,
-                        layout
-                            .cache_attachments
-                            .iter()
-                            .find(|c| c.home_id == set.home_id),
-                    )
-                {
-                    tracing::debug!(pool, %e, "returned set not ready for a check");
-                }
-                waits(pool, &layout, set) && !held(pool, &layout, set)
-            }),
-    )
+    Ok(super::parity::reshape::pending_job(&s.journal, pool)?
+        .is_none_or(|job| super::parity::reshape::live::active(&job))
+        && super::parity::rebuild::current(&s.journal, pool, &layout)?.is_none()
+        && layout.parity_sets.iter().any(|set| {
+            if set.state == ParitySetState::Ready
+                && !layout.home_degraded(&set.fs_uuid)
+                && super::parity::session::paused(pool, &set.home_id)
+                    == Some(super::parity::session::Pause::Fault)
+                && !held(pool, &layout, set)
+                && let Err(e) = super::parity::session::check_return(
+                    &s.journal,
+                    pool,
+                    set,
+                    layout
+                        .cache_attachments
+                        .iter()
+                        .find(|c| c.home_id == set.home_id),
+                )
+            {
+                tracing::debug!(pool, %e, "returned set not ready for a check");
+            }
+            waits(pool, &layout, set) && !held(pool, &layout, set)
+        }))
 }
 
 fn waits(pool: &str, layout: &Layout, set: &super::records::ParitySet) -> bool {
@@ -1617,6 +1616,7 @@ pub(super) fn check_parity_set(
     let md_res = if repaired {
         Ok(None)
     } else {
+        super::parity::reshape::live::drop_copy(mount, id, &layout, &set)?;
         super::parity::session::check(&journal, id, &set, cache).map(Some)
     };
     let wrong =

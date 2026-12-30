@@ -770,7 +770,7 @@ impl State {
 
     /// Whether the set is still closed, so that its record says how it was left.
     fn waits(&self, pool: &str, set: &ParitySet) -> bool {
-        self.set.is_none() && checksums::waits(pool, Some(&set.home_id))
+        self.set.is_none() && !self.running && checksums::waits(pool, Some(&set.home_id))
     }
 
     /// `fault` if something is known to be wrong.
@@ -1177,7 +1177,7 @@ pub(in super::super) fn unused_members(pool: &str, set: &ParitySet) -> BTreeMap<
 
 /// Whether no block of the members, besides `except`, failed its checksum since
 /// the last successful check.
-fn clean(pool: &str, set: &ParitySet, except: &str) -> bool {
+pub(super) fn clean(pool: &str, set: &ParitySet, except: &str) -> bool {
     set.groups().all(|(tier, members)| {
         let mut others = members
             .iter()
@@ -2129,9 +2129,10 @@ pub(in super::super) fn begin(j: &Journal, pool: &str, set: &ParitySet) -> Resul
     s.intact = false;
     s.fits = false;
     s.paused = Some(Pause::CheckInterrupted);
+    // Its result needs a record, even if the pool has not opened the set yet.
+    s.running = true;
     s.incident(j, pool, set)?;
     s.monitoring = true;
-    s.running = true;
     s.began = true;
     Ok(s.generation)
 }
@@ -2185,40 +2186,30 @@ pub(super) fn copying(pool: &str, set: &ParitySet, digest: &str, target: &str) -
 }
 
 /// No answer leaves the slot undecided until the next membership check.
-pub(super) fn manage_spare(
-    pool: &str,
-    md: &str,
-    action: &'static str,
-    dev: &str,
-) -> Option<Result<()>> {
+pub(super) fn manage_spare(pool: &str, md: &str, change: Vec<String>) -> Option<Result<()>> {
     let md = md.to_owned();
-    let dev = dev.to_owned();
     // A task stuck in kernel I/O can outlive SIGKILL. Give it its own
     // scope so stopping the server never waits for the device to return.
     let unit = format!("--unit=enzimos-spare-{pool}.scope");
     media::in_time(&format!("spare {pool}"), media::AWAKE, move || {
-        command(
-            "systemd-run",
-            &[
-                "--scope",
-                "--quiet",
-                "--collect",
-                &unit,
-                "-p",
-                "PartOf=enzimos-server-system.service",
-                "-p",
-                "RuntimeMaxSec=25s",
-                "-p",
-                "KillSignal=SIGKILL",
-                "--",
-                "mdadm",
-                "--manage",
-                &md,
-                action,
-                &dev,
-            ],
-        )
-        .map(drop)
+        let mut args = vec![
+            "--scope",
+            "--quiet",
+            "--collect",
+            &unit,
+            "-p",
+            "PartOf=enzimos-server-system.service",
+            "-p",
+            "RuntimeMaxSec=25s",
+            "-p",
+            "KillSignal=SIGKILL",
+            "--",
+            "mdadm",
+            "--manage",
+            &md,
+        ];
+        args.extend(change.iter().map(String::as_str));
+        command("systemd-run", &args).map(drop)
     })
 }
 
@@ -2242,7 +2233,7 @@ pub(super) fn change_spare(
     drop(s);
 
     let md = md_device_path(pool, &set.home_id);
-    let result = manage_spare(pool, &md, action, dev);
+    let result = manage_spare(pool, &md, vec![action.into(), dev.into()]);
     let mut s = h.lock().map_err(unavailable)?;
     let Some(result) = result else {
         super::super::writers::cohort::fence_home(pool, &set.fs_uuid);
@@ -2319,6 +2310,47 @@ pub(in super::super) fn begin_in_use(j: &Journal, pool: &str, set: &ParitySet) -
     Ok(ready)
 }
 
+pub(super) fn in_use(pool: &str, id: &str) -> bool {
+    home(pool, id).lock().is_ok_and(|s| s.in_use())
+}
+
+/// Lets md go on with a copy unless the set is being closed. A close takes the
+/// same lock, so that nothing starts after its last count.
+pub(super) fn go_on(j: &Journal, pool: &str, set: &ParitySet) -> Result<()> {
+    let h = home(pool, &set.home_id);
+    let s = h.lock().map_err(unavailable)?;
+    require(
+        s.in_use() && s.admitted(j, pool, set) && !super::super::writers::cohort::stopping(),
+        INTERRUPTED,
+    )?;
+    reshape::live::thaw(&md_device_path(pool, &set.home_id))
+}
+
+/// The records name the new disk now, which already has all data. `settle` has
+/// to follow, as the counters still are those of the old members.
+pub(super) fn publish_swap(
+    j: &Journal,
+    pool: &str,
+    before: &ParitySet,
+    after: &ParitySet,
+) -> Result<()> {
+    let h = home(pool, &before.home_id);
+    let mut s = h.lock().map_err(unavailable)?;
+    require(s.in_use() && s.admitted(j, pool, before), INTERRUPTED)?;
+    s.write(j, pool, after, true, true)?;
+    s.set = Some(after.clone());
+    Ok(())
+}
+
+/// Ends a copy whose set stopped saving.
+pub(super) fn leave_copy(pool: &str, id: &str) {
+    let h = home(pool, id);
+    let mut s = h.lock().unwrap_or_else(|e| e.into_inner());
+    if s.admitted.is_none() {
+        s.checking = false;
+    }
+}
+
 /// Changes the arrays of a set while people save to it. `settle` has to follow.
 pub(in super::super) fn change_in_use(
     j: &Journal,
@@ -2380,6 +2412,9 @@ pub(in super::super) fn opened_readonly(pool: &str, set: &ParitySet) -> Result<b
 }
 
 fn stop_check(pool: &str, set: &ParitySet) -> Result<()> {
+    if partner::beside(set).is_some() {
+        return reshape::live::freeze(&md_device_path(pool, &set.home_id));
+    }
     for md in span::all_tier_md_paths(pool, set) {
         if reshape::sys(&md, "sync_action")? != "idle" {
             command("mdadm", &["--action=idle", &md])?;
@@ -2528,9 +2563,10 @@ pub(in super::super) fn repair_marked(
                 return Ok(false);
             }
         }
+        let copies = partner::beside(set).is_some();
         allow_writes(pool, set)?;
         for md in &arrays {
-            if !resynced(md)? {
+            if !resynced(md, copies)? {
                 return Ok(false);
             }
         }
@@ -2566,11 +2602,17 @@ pub(in super::super) fn before_repair(j: &Journal, pool: &str, area: &str) -> Re
     Ok(())
 }
 
-/// Waits until md has made an array consistent. False if a disk is missing.
-pub(super) fn resynced(md: &str) -> Result<bool> {
+/// Waits until md has made an array consistent, but not for a copy to a new
+/// disk, which stays paused. False if a disk is missing.
+pub(super) fn resynced(md: &str, copies: bool) -> Result<bool> {
+    if copies {
+        reshape::live::thaw(md)?;
+    }
+    let mut whole = true;
+    let runs = |action: String| action != "idle" && (!copies || action == "resync");
     // An array that nobody may write to also calls itself idle.
     while reshape::sys(md, "resync_start")? != "none"
-        || reshape::sys(md, "sync_action")? != "idle"
+        || runs(reshape::sys(md, "sync_action")?)
         || reshape::sys(md, "array_state")?.starts_with("read")
     {
         require(
@@ -2578,11 +2620,15 @@ pub(super) fn resynced(md: &str) -> Result<bool> {
             "the server is stopping",
         )?;
         if reshape::sys(md, "degraded")? != "0" {
-            return Ok(false);
+            whole = false;
+            break;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Ok(true)
+    if copies {
+        reshape::live::freeze(md)?;
+    }
+    Ok(whole)
 }
 
 /// After the check of a set in use, `settle` has to follow.

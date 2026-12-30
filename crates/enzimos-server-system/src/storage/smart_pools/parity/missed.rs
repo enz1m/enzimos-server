@@ -220,6 +220,9 @@ pub(super) fn let_go(
             // It goes on with what is still marked.
             "resync" => resyncing = true,
             "check" => drop(command("mdadm", &["--action=idle", md])?),
+            "recover" | "frozen" if super::partner::beside(set).is_some() => {
+                reshape::live::freeze(md)?;
+            }
             _ => return Err(super::invalid("the arrays are being changed")),
         }
     }
@@ -254,10 +257,12 @@ pub(super) fn stop(
     for ((tier, members), uuid) in set.groups().zip(uuids) {
         let name =
             |m: &super::ParityMember| span::tier_dm_name(pool, &m.member_guid, &set.home_id, tier);
+        let copy = super::partner::beside(set).filter(|_| tier == 0);
+        let volumes = members.iter().chain(copy.iter().map(|p| &p.new));
         super::super::guard::verified_md_stop(
             &span::tier_md_path(pool, &set.home_id, tier),
             Some(uuid),
-            &members.iter().map(name).collect(),
+            &volumes.map(name).collect(),
         )?;
     }
     sound()?;

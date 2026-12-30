@@ -486,6 +486,16 @@ fn replacement_waits_only_for_contention() {
     assert_eq!(late.unwrap_err().1, super::BUSY);
 }
 
+/// Does a change that follows from one the owner reviewed.
+pub(super) fn run_change(
+    kind: &'static str,
+    mount: &IntentMount,
+    state: &StateFiles,
+    params: &Value,
+) -> Result<()> {
+    Operation::new(kind, mount, state).run_now(params).map(drop)
+}
+
 impl Operation {
     pub(super) fn new(kind: &'static str, mount: &IntentMount, state: &StateFiles) -> Self {
         Self {
@@ -505,6 +515,37 @@ impl Operation {
 
     fn folder_id(&self) -> Result<String> {
         self.stage_id.clone().map_or_else(super::nonce, Ok)
+    }
+
+    /// The whole replacement can take a day, and folders stay in use meanwhile.
+    fn beside(&self, s: &Store, id: &str, layout: &super::Layout, params: &Value) -> Result<Value> {
+        use super::jobs::Step;
+        use super::parity::reshape::live;
+        let source = params["member"].as_str().unwrap_or_default();
+        if let Some(why) = live::offer(s, id, layout, source)? {
+            return Err(invalid(why.text()));
+        }
+        let mut rest = layout.clone();
+        rest.parity_sets.retain(|set| !set.has_member(source));
+        let old = layout.members.iter().find(|m| m.records_guid == source);
+        let old = old.ok_or_else(|| invalid("unknown disk"))?;
+        let op = enzimos_server_protocol::SmartOperation::SmartPoolDiskReplace;
+        let steps = if rest.areas.iter().any(|a| a.devices.contains_key(source)) {
+            super::topology::plan(&rest, params, self.kind)?.1
+        } else {
+            require(
+                params["confirm"] == old.disk.serial && !old.disk.serial.is_empty(),
+                "type the source serial",
+            )?;
+            vec![Step::RetireMember {
+                source: source.into(),
+            }]
+        };
+        super::topology::spare(layout, source, &params["target"])?;
+        super::topology::capacity(id, layout, params, &steps, None)?;
+        Ok(
+            json!({"params":params,"revision":s.history(id)?.tip(),"layout":layout,"operation":op,"steps":steps,"beside":true}),
+        )
     }
 
     /// Reviews and does the change without a person in between.
@@ -699,8 +740,11 @@ impl Operation {
                 Some("resume-reshape" | "cancel-reshape")
             )
         {
-            let job = super::parity::reshape::pending_job(&s.journal, id)?
-                .ok_or_else(|| invalid("no pending parity change"))?;
+            let job = super::parity::reshape::pending_job(&s.journal, id)?;
+            if super::parity::reshape::live::controls(&s.journal, id, job.as_ref())? {
+                return Ok(json!({"params":params}));
+            }
+            let job = job.ok_or_else(|| invalid("no pending parity change"))?;
             require(!super::pool_busy(id), "parity operation still running")?;
             if params["action"] == "cancel-reshape" {
                 job.check_cancel(s.verified_layout(id)?.as_ref())?;
@@ -962,6 +1006,14 @@ impl Operation {
             self.everyday() || !super::expand::running(id),
             "The Protected folders of this pool are getting more space. Wait until that has finished, or choose Stop growing on the page of this pool first.",
         )?;
+        if let Some(plan) = super::parity::reshape::live::planned(&s.journal, id)?
+            && !plan.waiting(&layout)
+        {
+            require(
+                self.everyday() || self.kind == "smart-pool-adjudicate" || plan.asked_for(params),
+                super::parity::reshape::live::BUSY,
+            )?;
+        }
         require(
             self.everyday() || !super::pool_checking(id),
             "A check is running on this pool. Try again when it has finished.",
@@ -979,8 +1031,10 @@ impl Operation {
         }
         require(
             self.kind == "smart-pool-adjudicate"
-                || super::parity::reshape::pending_job(&s.journal, id)?
-                    .is_none_or(|job| self.kind == "smart-pool-destroy" && !job.unattended()),
+                || super::parity::reshape::pending_job(&s.journal, id)?.is_none_or(|job| {
+                    self.everyday() && super::parity::reshape::live::active(&job)
+                        || self.kind == "smart-pool-destroy" && !job.unattended()
+                }),
             "resume the offline parity change before further mutations",
         )?;
         if !self.everyday()
@@ -1174,6 +1228,16 @@ impl Operation {
         }
         if self.kind.starts_with("smart-pool-disk-") && self.kind != "smart-pool-disk-add" {
             let mut half = None;
+            let continues = super::parity::reshape::live::planned(&s.journal, id)?
+                .is_some_and(|plan| plan.asked_for(params));
+            let live = |m: &super::Member| params["member"] == m.records_guid;
+            if self.kind == "smart-pool-disk-replace"
+                && layout.members.iter().any(live)
+                && (layout.parity_sets.iter())
+                    .any(|set| params["member"].as_str().is_some_and(|m| set.has_member(m)))
+            {
+                return self.beside(s, id, &layout, params);
+            }
             if self.kind == "smart-pool-disk-replace"
                 && let Some(request) = half_request(id, &layout, params)
             {
@@ -1181,8 +1245,24 @@ impl Operation {
                     .review(s, &request)?;
                 half = Some(lost_half(s, id, &layout, &params["member"])?);
             }
-            let rest = without_half(&layout, &params["member"]);
-            let (op, steps) = super::topology::plan(&rest, params, self.kind)?;
+            let mut rest = without_half(&layout, &params["member"]);
+            if let Some(target) = params["target"].as_str().filter(|_| continues) {
+                // These parts moved to the new disk already.
+                rest.parity_sets.retain(|set| !set.has_member(target));
+            }
+            let source = params["member"].as_str().unwrap_or_default();
+            let empty = continues
+                && layout.members.iter().any(live)
+                && !rest.areas.iter().any(|a| a.devices.contains_key(source));
+            let (op, steps) = if empty {
+                let source = source.into();
+                (
+                    enzimos_server_protocol::SmartOperation::SmartPoolDiskReplace,
+                    vec![super::jobs::Step::RetireMember { source }],
+                )
+            } else {
+                super::topology::plan(&rest, params, self.kind)?
+            };
             let total = super::topology::capacity(id, &layout, params, &steps, half)?;
             if op == enzimos_server_protocol::SmartOperation::SmartPoolDiskReplace {
                 super::parity::rebuild::admit(
@@ -3161,6 +3241,36 @@ impl Operation {
                 std::thread::sleep(std::time::Duration::from_millis(500));
             }
             return Ok(json!({"pool":id}));
+        }
+        if current["beside"] == true {
+            use super::parity::reshape::live;
+            live::Plan::new(params, &plan_digest(plan))?.start(&s.journal, id)?;
+            drop(s);
+            drop(priority);
+            live::spawn(&self.mount, id)?;
+            return Ok(json!({"pool":id}));
+        }
+        if self.kind == "smart-pool-job-control"
+            && matches!(
+                params["action"].as_str(),
+                Some("resume-reshape" | "cancel-reshape")
+            )
+        {
+            use super::parity::reshape::{self, live};
+            let job = reshape::pending_job(&s.journal, id)?;
+            if live::controls(&s.journal, id, job.as_ref())? {
+                if params["action"] == "cancel-reshape" {
+                    live::request_cancel(&s.journal, id)?;
+                } else {
+                    live::retry(&s.journal, id)?;
+                }
+                drop(s);
+                drop(priority);
+                if !super::pool_busy(id) {
+                    live::spawn(&self.mount, id)?;
+                }
+                return Ok(json!({"pool":id}));
+            }
         }
         // Growing changes the head under this same lock. Replan before
         // taking a replacement lease or recording private volumes. Never
@@ -6752,6 +6862,7 @@ impl Operation {
             let apps = if self.kind == "smart-pool-disk-replace"
                 && let Some(source) = params["member"].as_str()
                 && let Some(target) = params["target"].as_str()
+                && plan["beside"].is_null()
                 && super::parity::rebuild::affected(&layout, source).is_empty()
             {
                 let id = pool(params)?;
@@ -6772,6 +6883,8 @@ impl Operation {
                     .collect::<Vec<_>>();
                 plan["outage"] = json!({"minutes":minutes, "vms":vms, "room":room});
                 apps.into_iter().collect()
+            } else if plan["beside"] == true {
+                Vec::new()
             } else {
                 self.apps(&layout, params, None)
             };
@@ -8837,8 +8950,46 @@ fn rebuild_guidance(r: &Value) -> (&'static str, &'static str, String, &'static 
     )
 }
 
+/// A disk is copied to a new one while the pool stays in use.
+fn beside_guidance(r: &Value) -> (&'static str, String, String, &'static str) {
+    let effect = "All folders stay open.";
+    if let Some(why) = r["problem"].as_str() {
+        let why = match why {
+            "newDisk" => "The new disk stopped working.",
+            "stalled" => "The copy to the new disk doesn't go on.",
+            why => why,
+        };
+        return (
+            "resume-reshape",
+            "Replacing the disk has stopped.".into(),
+            format!("{why} Continue, or cancel the replacement."),
+            effect,
+        );
+    }
+    let percent = r["percent"]
+        .as_u64()
+        .map(|n| format!(": {n}% done"))
+        .unwrap_or_default();
+    let stage = match r["stage"].as_str() {
+        Some("cancel") => "The new disk is taken out again".to_owned(),
+        Some("prepare") => format!("Preparing the new disk{percent}"),
+        Some("change") => format!("Copying to the new disk{percent}"),
+        Some("wait") => "The copy waits until the pool is ready for it".into(),
+        _ => "Finishing the replacement".to_owned(),
+    };
+    (
+        "changing",
+        "A disk of this pool is being replaced.".into(),
+        format!("{stage}. The old disk stays in use until the copy is done."),
+        effect,
+    )
+}
+
 /// What to tell the owner about a running or stopped change of a parity set.
 fn reshape_guidance(r: &Value) -> (&'static str, String, String, &'static str) {
+    if r["beside"] == true {
+        return beside_guidance(r);
+    }
     let names: Vec<&str> = r["folders"]
         .as_array()
         .into_iter()
@@ -9114,7 +9265,9 @@ fn a_paused_move_keeps_the_read_only_folders_visible_when_a_disk_stops() {
 fn tell_stopped(s: &Store, id: &str, recovery: &mut Value) -> Result<()> {
     let mut stopped = super::absence::stopped_meanwhile(&s.journal, id)?;
     // The change of its own set names it already.
-    if let Some(job) = super::parity::reshape::pending_job(&s.journal, id)? {
+    if let Some(job) = super::parity::reshape::pending_job(&s.journal, id)?
+        && !super::parity::reshape::live::active(&job)
+    {
         stopped.retain(|disk| !job.uses(disk));
     }
     if stopped.is_empty() {
@@ -10718,6 +10871,8 @@ fn look_at(s: &Store, files: &StateFiles, id: &str) -> Result<Seen> {
                 value["unfinishedMirror"] = json!({"homeId":job.home_id,"name":job.folder_name});
             }
             value["inventory"] = inventory_with(s, id, &layout, revision, &mut trees)?;
+            value["inventory"]["protectedReplace"] =
+                super::parity::reshape::live::offers(s, id, &layout)?;
             let disks = if reuse {
                 disks
             } else {
@@ -10778,6 +10933,10 @@ fn look_at(s: &Store, files: &StateFiles, id: &str) -> Result<Seen> {
             }
             if layout.areas.is_empty() && layout.folders.is_empty() {
                 value["nextAction"] = json!("destroy");
+            } else if let Some(copy) =
+                super::parity::reshape::live::status(&s.journal, id, &layout)?
+            {
+                value["reshape"] = copy;
             } else if let Some(job) = super::parity::reshape::pending_job(&s.journal, id)? {
                 value["reshape"] = super::parity::reshape::status(id, &layout, &job);
                 let mut unused = super::parity::reshape::unused(id, &job);

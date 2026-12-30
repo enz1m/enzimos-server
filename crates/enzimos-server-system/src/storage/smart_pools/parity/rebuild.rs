@@ -802,7 +802,7 @@ fn sound(s: &Store, pool: &str, set: &ParitySet) -> Result<bool> {
         && !super::super::pool_check::areas_with_problems(&s.journal, pool)?.contains(&set.fs_uuid))
 }
 
-fn open_set(s: &Store, pool: &str, set: &ParitySet) -> Result<bool> {
+pub(super) fn open_set(s: &Store, pool: &str, set: &ParitySet) -> Result<bool> {
     Ok(sound(s, pool, set)? && session::healthy_open(&s.journal, pool, set)?)
 }
 
@@ -956,11 +956,7 @@ pub(super) fn run(mount: &IntentMount, pool: &str) -> Result<()> {
     {
         return Err(unknown_spare());
     }
-    let repair = Repair {
-        journal: Journal::pin(mount.clone(), false)?,
-        mount,
-        pool,
-    };
+    let repair = Repair::new(mount, pool)?;
     let result = repair
         .run()
         .or_else(|e| if e.0 == STOPPED { repair.run() } else { Err(e) });
@@ -1473,10 +1469,20 @@ struct Start {
     parted: bool,
 }
 
-struct Repair<'a> {
+pub(super) struct Repair<'a> {
     journal: Journal,
     mount: &'a IntentMount,
     pool: &'a str,
+}
+
+impl<'a> Repair<'a> {
+    pub(super) fn new(mount: &'a IntentMount, pool: &'a str) -> Result<Self> {
+        Ok(Self {
+            journal: Journal::pin(mount.clone(), false)?,
+            mount,
+            pool,
+        })
+    }
 }
 
 impl Repair<'_> {
@@ -2001,7 +2007,7 @@ impl Repair<'_> {
             places.len() + 1 == set.members.len() && away(&places, &set.members, &job.source) == 0,
             "the survivors changed",
         )?;
-        let _limits = RecoveryLimits::set(&tier.md)?;
+        let _limits = RecoveryLimits::set(&tier.md, "16384")?;
         super::super::failpoint("parity-rebuild-before-add")?;
         session::change_spare(&self.journal, self.pool, set, &new, "--add", &dev)?;
         let name = std::fs::canonicalize(&dev).map_err(unavailable)?;
@@ -2303,7 +2309,7 @@ impl Repair<'_> {
                     command("mdadm", &["--zero-superblock", &dev])?;
                 }
                 super::super::failpoint("parity-rebuild-before-add")?;
-                session::manage_spare(self.pool, &tier.md, "--add", &dev)
+                session::manage_spare(self.pool, &tier.md, vec!["--add".into(), dev.clone()])
                     .ok_or_else(unknown_spare)??;
             }
             let name = std::fs::canonicalize(&dev).map_err(unavailable)?;
@@ -2382,7 +2388,11 @@ impl Repair<'_> {
             }
             let dev = self.device(set, tier.index, disk);
             let added = missed::mark(&tier.md, others, parts, *sectors, *chunk).and_then(|()| {
-                let added = session::manage_spare(self.pool, &tier.md, "--re-add", &dev);
+                let added = session::manage_spare(
+                    self.pool,
+                    &tier.md,
+                    vec!["--re-add".into(), dev.clone()],
+                );
                 added.ok_or_else(unknown_spare)?
             });
             if let Err(e) = added {
@@ -2921,7 +2931,7 @@ impl Repair<'_> {
     }
 
     // Checks the rebuilt set online; if any error occurs, closes it for a full offline inspection.
-    fn check_in_use(&self, layout: &Layout, set: &ParitySet) -> Result<bool> {
+    pub(super) fn check_in_use(&self, layout: &Layout, set: &ParitySet) -> Result<bool> {
         use super::super::{pool_check, readiness, writers::cohort};
         let clean = (|| {
             require(
@@ -3418,9 +3428,10 @@ pub(in super::super) fn match_parity(
 }
 
 /// Only change arrays that still use both system defaults.
-struct RecoveryLimits(PathBuf);
+pub(super) struct RecoveryLimits(PathBuf);
 impl RecoveryLimits {
-    fn set(md: &str) -> Result<Self> {
+    /// Saves go first while a repair is faster than `least`.
+    pub(super) fn set(md: &str, least: &str) -> Result<Self> {
         let path = md_dir(md)?;
         for key in ["sync_speed_min", "sync_speed_max"] {
             require(
@@ -3429,7 +3440,7 @@ impl RecoveryLimits {
             )?;
         }
         let limits = Self(path);
-        for (key, value) in [("sync_speed_max", "131072"), ("sync_speed_min", "16384")] {
+        for (key, value) in [("sync_speed_max", "131072"), ("sync_speed_min", least)] {
             std::fs::write(limits.0.join(key), value).map_err(unavailable)?;
         }
         Ok(limits)
@@ -3579,7 +3590,7 @@ fn settle(md: &str, lost: usize, new: Option<(&str, bool)>) -> Result<Option<(St
     }
 }
 
-fn blank_header(dev: &str) -> Result<bool> {
+pub(super) fn blank_header(dev: &str) -> Result<bool> {
     let mut header = [0u8; 4096];
     std::fs::File::open(dev)
         .and_then(|f| f.read_exact_at(&mut header, 4096))

@@ -506,6 +506,20 @@ pub fn classify_per_member_examine(
     }
 }
 
+/// mdadm prints R for a slot that a new disk shares with the one it replaces.
+fn own_slots(out: &str) -> String {
+    let lines = out.lines().map(|line| {
+        line.trim_start()
+            .strip_prefix("Array State : ")
+            .and_then(|state| state.split_whitespace().next())
+            .map_or_else(
+                || line.to_owned(),
+                |state| format!("   Array State : {}", state.replace('R', "A")),
+            )
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 /// Slots that dropped out before the rest of the array stopped. The newest
 /// headers recorded them as gone, so nothing newer can be on them. Any other
 /// difference is not explained by that. The one that stopped first comes first.
@@ -1475,11 +1489,8 @@ fn verify_running_md_geometry(
         "running md array active/failed device counts do not match expected membership",
     )?;
     // Verify every component device is an authorized dm-integrity mapper with matching dm_uuid.
-    let allowed_dm_names: BTreeSet<String> = set
-        .members
-        .iter()
-        .map(|pm| dm_name(pool, &pm.member_guid, &set.home_id))
-        .collect();
+    let partner = partner::of(&set.home_id);
+    let allowed_dm_names = running_names(pool, set);
     super::guard::validate_md_components(md_dev, &detail, Some(&set.md_uuid), &allowed_dm_names)?;
     let components = super::guard::parse_md_detail_components(&detail)?;
     for (_, path) in &components {
@@ -1487,6 +1498,7 @@ fn verify_running_md_geometry(
         let pm = set
             .members
             .iter()
+            .chain(partner.iter().map(|p| &p.new))
             .find(|pm| dm_name(pool, &pm.member_guid, &set.home_id) == name)
             .ok_or_else(|| invalid("md component does not belong to parity set"))?;
         require(
@@ -1512,6 +1524,15 @@ fn verify_running_md_geometry(
         )?;
     }
     Ok(())
+}
+
+/// Every volume that may be in the running array.
+fn running_names(pool: &str, set: &ParitySet) -> BTreeSet<String> {
+    let members = set.members.iter();
+    members
+        .map(|m| dm_name(pool, &m.member_guid, &set.home_id))
+        .chain(partner::beside(set).map(|p| p.dm(pool, &set.home_id)))
+        .collect()
 }
 
 /// Lets an array in use take more of its disks. Without its bitmap md doesn't
@@ -1556,7 +1577,7 @@ pub(super) fn restore_bitmap(pool: &str, set: &ParitySet) -> Result<bool> {
     }
     session::allow_writes(pool, set)?;
     let md = md_device_path(pool, &set.home_id);
-    require(session::resynced(&md)?, "parity set lost a disk")?;
+    require(session::resynced(&md, false)?, "parity set lost a disk")?;
     add_bitmap(&md).map(|()| true)
 }
 
@@ -1564,6 +1585,7 @@ mod damaged;
 mod flush;
 mod header;
 mod missed;
+mod partner;
 mod protection;
 pub(super) mod rebuild;
 pub(super) mod reshape;
@@ -1798,8 +1820,9 @@ fn events(pool: &str, set: &ParitySet) -> Result<Vec<u64>> {
 
 /// Nothing may have moved the counts of a complete array while it was closed.
 /// Without one of its members it counts at every clean mark, never backwards.
-fn counts_follow(members: &[ParityMember], now: &[u64], known: &[u64]) -> bool {
-    if complete(members) {
+/// So does a complete one each time the copy to a new disk starts or pauses.
+fn counts_follow(members: &[ParityMember], copies: bool, now: &[u64], known: &[u64]) -> bool {
+    if complete(members) && !copies {
         return now == known;
     }
     now.len() == known.len() && now.iter().zip(known).all(|(now, known)| now >= known)
@@ -1814,7 +1837,7 @@ fn tier_counts_follow(
         && set.extra_tiers.iter().all(|t| {
             now.get(&t.md_uuid)
                 .zip(known.get(&t.md_uuid))
-                .is_some_and(|(now, known)| counts_follow(&t.members, now, known))
+                .is_some_and(|(now, known)| counts_follow(&t.members, false, now, known))
         })
 }
 
@@ -2108,21 +2131,44 @@ fn recovering(
 fn healthy(pool: &str, set: &ParitySet, examine: bool, checking: bool) -> Result<()> {
     let md = md_dir(&md_device_path(pool, &set.home_id))?;
     let field = |key: &str| md_field(&md, key);
-    let slots = set
-        .members
-        .iter()
-        .map(|m| (!m.absent.0).then(|| (dm_name(pool, &m.member_guid, &set.home_id), &*m.dm_uuid)));
-    all_in_place(
-        &md,
-        if dual(set) { "raid6" } else { "raid5" },
-        &set.md_uuid,
-        slots.collect(),
-    )?;
+    let partner = partner::of(&set.home_id);
+    let placed = |handed_over: bool| {
+        let members = set.members.iter().map(|m| match &partner {
+            Some(p) if handed_over && p.old == m.member_guid => &p.new,
+            _ => m,
+        });
+        let slots = members.map(|m| {
+            (!m.absent.0).then(|| (dm_name(pool, &m.member_guid, &set.home_id), &*m.dm_uuid))
+        });
+        let level = if dual(set) { "raid6" } else { "raid5" };
+        all_in_place(&md, level, &set.md_uuid, slots.collect())
+    };
+    let mut place = placed(false);
+    if partner.is_some() {
+        let end = Instant::now() + Duration::from_secs(3);
+        while place.is_err() && field("degraded")? == "0" && Instant::now() < end {
+            place = placed(true).or_else(|_| {
+                std::thread::sleep(Duration::from_millis(20));
+                placed(false)
+            });
+        }
+    }
+    place?;
     require(
         field("chunk_size")? == set.chunk_bytes.to_string(),
         "unexpected parity chunk size",
     )?;
-    check_sync(|policy| protects(set, policy), field, checking)?;
+    let sync = |key: &str| {
+        let value = field(key)?;
+        let copies = partner.is_some();
+        Ok(match (key, value.as_str()) {
+            ("sync_action", "recover" | "frozen") if copies => "idle".into(),
+            // The copy leaves the count of the resync before it as it was.
+            ("last_sync_action", "recover") if copies => "resync".into(),
+            _ => value,
+        })
+    };
+    check_sync(|policy| protects(set, policy), sync, checking)?;
     // A check finds errors and repairs them, and judges them at its end.
     if !checking {
         for pm in set.members.iter().filter(|m| !m.absent.0) {
@@ -2141,10 +2187,13 @@ fn healthy(pool: &str, set: &ParitySet, examine: bool, checking: bool) -> Result
 /// A check that runs while the set is in use found no wrong parity so far. What
 /// a resync after a power cut counted, it made consistent.
 fn no_mismatches(pool: &str, set: &ParitySet) -> Result<()> {
+    let copies = partner::of(&set.home_id).is_some();
     for md in span::all_tier_md_paths(pool, set) {
+        let last = reshape::sys(&md, "last_sync_action")?;
         require(
             reshape::sys(&md, "mismatch_cnt")? == "0"
-                || reshape::sys(&md, "last_sync_action")? == "resync",
+                || last == "resync"
+                || copies && last == "recover",
             "parity mismatch count is nonzero",
         )?;
     }
@@ -2297,6 +2346,8 @@ fn assemble_parity_set_ex(
         ));
     }
     let want_ro = set.state == ParitySetState::Frozen || proof.is_none();
+    let partner = partner::beside(set);
+    let copies = partner.is_some();
     let mounted_root = !skip_mount && mounted(&dir, &set.fs_uuid, 5)?;
     if mounted_root || Path::new(&md_dev).try_exists().map_err(unavailable)? {
         let ro = if want_ro {
@@ -2320,7 +2371,7 @@ fn assemble_parity_set_ex(
                     sample => {
                         let now = sample?;
                         proof.is_none_or(|known| {
-                            !counts_follow(&set.members, &now.0, &known.0)
+                            !counts_follow(&set.members, copies, &now.0, &known.0)
                                 || !tier_counts_follow(set, &now.1, &known.1)
                         })
                     }
@@ -2425,11 +2476,39 @@ fn assemble_parity_set_ex(
             marks: set.marks.clone(),
         });
     }
+    let mut copy = None;
+    if let Some(partner) = &partner {
+        let new = present_members
+            .iter()
+            .find(|m| m.records_guid == partner.new.member_guid)
+            .ok_or_else(|| unavailable("the new disk is missing"))
+            .and_then(|disk| {
+                let name = open_closed(pool, set, present_members, None, &partner.new)?;
+                Ok(Volume {
+                    disk: disk.clone(),
+                    path: parity_lv_path(pool, disk, &set.home_id),
+                    name,
+                    marks: set.marks.clone(),
+                })
+            });
+        match new {
+            Ok(volume) => {
+                copy = Some(format!("/dev/mapper/{}", volume.name));
+                volumes.push(volume);
+            }
+            Err(e) => {
+                close_opened(&opened_names);
+                return Err(e);
+            }
+        }
+    }
     if let Err(e) = checksums::settle(&volumes) {
         close_opened(&opened_names);
         return Err(e);
     }
     dm_paths.retain(|path| !checksums::is_broken(&path["/dev/mapper/".len()..]));
+    // One that isn't in the array has no header.
+    copy = copy.filter(|path| reshape::live::resumable(path).unwrap_or(false));
 
     if dm_paths.is_empty() {
         if set.is_spanned()
@@ -2444,7 +2523,8 @@ fn assemble_parity_set_ex(
     // Strict per-member examine gate BEFORE any mdadm --assemble.
     let mut per_member_out = Vec::with_capacity(dm_paths.len());
     for p in &dm_paths {
-        match command("mdadm", &["--examine", p]) {
+        let out = command("mdadm", &["--examine", p]);
+        match out.map(|out| if copies { own_slots(&out) } else { out }) {
             Ok(out)
                 if parse_member_header(&out)
                     .is_ok_and(|m| m.dual == dual(set) && (m.protected || want_ro)) =>
@@ -2578,12 +2658,28 @@ fn assemble_parity_set_ex(
         }
     }
 
+    // In the resync after a power cut, Linux can count blocks as copied to the
+    // new disk that it never read. Only a copy that was paused may go on.
+    let paused = |new: &ParityMember| {
+        let head = header::roles(dm_name(pool, &new.member_guid, &set.home_id), set);
+        let known = proof.and_then(|p| p.0.first());
+        head.is_ok_and(|h| !h.dirty && Some(&h.events) == known)
+    };
+    if let Some(partner) = &partner
+        && (effective_ro || !paused(&partner.new))
+        && let Some(path) = copy.take()
+        && let Err(e) = command("mdadm", &["--zero-superblock", &path])
+    {
+        close_opened(&opened_names);
+        return Err(e);
+    }
+
     let mut asm_args: Vec<&str> = vec!["--assemble", "--run", &md_dev];
     if hold {
         // The counters must stay as they were when the disk went missing.
         asm_args.push("--readonly");
     }
-    for p in &dm_paths {
+    for p in dm_paths.iter().chain(&copy) {
         asm_args.push(p);
     }
     missed::before_assembly(j, pool, &set.home_id, 0, &set.members, &asm_args);
@@ -2598,11 +2694,14 @@ fn assemble_parity_set_ex(
         return Err(e);
     }
 
-    let allowed_dm_names: BTreeSet<String> = set
-        .members
-        .iter()
-        .map(|pm| dm_name(pool, &pm.member_guid, &set.home_id))
-        .collect();
+    if copy.is_some()
+        && let Err(e) = reshape::live::freeze(&md_dev)
+    {
+        close_opened(&opened_names);
+        return Err(e);
+    }
+
+    let allowed_dm_names = running_names(pool, set);
     if let Err(e) = verify_running_md_geometry(pool, &md_dev, set, dm_paths.len(), !effective_ro) {
         // Own just-assembled array (verified via guard against our set's components).
         let _ = super::guard::verified_md_stop(&md_dev, None, &allowed_dm_names);
@@ -2657,7 +2756,7 @@ fn assemble_parity_set_ex(
         healthy(pool, set, false, false)?;
         let now = (events(pool, set)?, span::all_extra_tier_events(pool, set)?);
         effective_ro = proof.is_none_or(|known| {
-            !counts_follow(&set.members, &now.0, &known.0)
+            !counts_follow(&set.members, copies, &now.0, &known.0)
                 || !tier_counts_follow(set, &now.1, &known.1)
         });
     }
@@ -3050,12 +3149,14 @@ pub fn withdraw_and_close_parity_set(pool: &str, set: &ParitySet) -> Result<()> 
     for ((tier, members), uuid) in set.groups().zip(uuids) {
         let name =
             |pm: &ParityMember| span::tier_dm_name(pool, &pm.member_guid, &set.home_id, tier);
+        let copy = partner::beside(set).filter(|_| tier == 0);
+        let volumes = members.iter().chain(copy.iter().map(|p| &p.new));
         super::guard::verified_md_stop(
             &span::tier_md_path(pool, &set.home_id, tier),
             Some(uuid),
-            &members.iter().map(name).collect(),
+            &volumes.clone().map(name).collect(),
         )?;
-        for pm in members {
+        for pm in volumes {
             super::guard::verified_dm_close(&name(pm), Some(&pm.dm_uuid), None)?;
         }
     }
