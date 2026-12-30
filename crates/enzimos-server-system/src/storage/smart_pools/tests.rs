@@ -2128,3 +2128,113 @@ fn disk_reads_keep_leg_order_and_require_every_answer() {
         assert!(activation::read_legs(area, |id| require(id != missing, "missing")).is_err());
     }
 }
+
+#[test]
+fn replay_repairs_only_the_interrupted_header_opposite_the_parent() {
+    for cut in ["prepare", "partial", "decide"] {
+        let (dir, mut s, pool, mut layout, disks, files) = setup();
+        let base = create(&mut s, &pool, &layout, &disks).unwrap();
+        layout.name = "renamed".into();
+        if cut == "partial" {
+            let folder = shared_folder(&mut s, &mut layout, &nonce().unwrap());
+            let users = (0..64)
+                .map(|i| (nonce().unwrap(), format!("user{i}")))
+                .collect();
+            layout.folders[0].grants = s.replace_grants(&folder, &users, &BTreeSet::new()).unwrap();
+            assert!(encode(&layout).unwrap().len() > 4096);
+        }
+        s.stop = Some(if cut == "partial" { "prepare" } else { cut });
+        assert!(
+            s.commit(
+                &pool,
+                Some(&base),
+                SmartPoolScheduleSet,
+                &digest(b"change"),
+                &layout,
+                &disks
+            )
+            .is_err()
+        );
+        let target = slot(&disks[0], 1).revision.clone();
+        let offset = 17 << 20;
+        let expected = if cut != "decide" {
+            files[1].write_all_at(&[0; 4096], offset).unwrap();
+            if cut == "partial" {
+                files[1].set_len(offset + 8192).unwrap();
+                files[1].set_len(offset + (16 << 20)).unwrap();
+            }
+            assert!(matches!(
+                s.assemble(&pool, &[]).unwrap(),
+                Assembly::NeedsDecision(_)
+            ));
+            base
+        } else {
+            let mut checksum_sector = [0; 512];
+            files[0]
+                .read_exact_at(&mut checksum_sector, offset + 3584)
+                .unwrap();
+            disks[0].finish(1, &target).unwrap();
+            files[0]
+                .write_all_at(&checksum_sector, offset + 3584)
+                .unwrap();
+            target
+        };
+        drop(s);
+        let mut s = Store::fixture(dir.path(), false).unwrap();
+        for _ in 0..2 {
+            assert!(
+                matches!(s.assemble(&pool, &disks).unwrap(), Assembly::Ready { revision, .. } if revision == expected)
+            );
+        }
+        files[0].write_all_at(b"x", offset).unwrap();
+        assert!(matches!(
+            s.assemble(&pool, &disks).unwrap(),
+            Assembly::NeedsDecision(_)
+        ));
+    }
+}
+
+#[test]
+fn replay_recognizes_the_old_checksum_sector_from_a_decided_peer() {
+    let (_dir, mut s, pool, mut layout, disks, files) = setup();
+    let first = create(&mut s, &pool, &layout, &disks).unwrap();
+    let mut checksum = [0; 512];
+    let last = (1 << 20) + 3584;
+    files[0].read_exact_at(&mut checksum, last).unwrap();
+    let plan = digest(b"rename");
+    layout.name = "second".into();
+    let second = s
+        .commit(
+            &pool,
+            Some(&first),
+            SmartPoolScheduleSet,
+            &plan,
+            &layout,
+            &disks,
+        )
+        .unwrap();
+    layout.name = "third".into();
+    s.stop = Some("prepare");
+    assert!(
+        s.commit(
+            &pool,
+            Some(&second),
+            SmartPoolScheduleSet,
+            &plan,
+            &layout,
+            &disks
+        )
+        .is_err()
+    );
+    files[0].write_all_at(&checksum, last).unwrap();
+    let bytes = encode(&Layout {
+        name: "pool".into(),
+        ..layout
+    })
+    .unwrap();
+    disks[1].prepare(0, &first, &bytes).unwrap();
+    disks[1].finish(0, &first).unwrap();
+    assert!(
+        matches!(s.assemble(&pool, &disks).unwrap(), Assembly::Ready {revision, ..} if revision == second)
+    );
+}

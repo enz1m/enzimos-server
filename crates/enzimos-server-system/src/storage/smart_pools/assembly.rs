@@ -115,7 +115,123 @@ pub(super) fn inspect(history: &History, disk: &RecordDisk) -> Result<Inspect> {
     Ok(result)
 }
 
+fn prepared_copy(
+    devices: &[RecordDisk],
+    target: &super::store::Decision,
+) -> Result<Option<Vec<u8>>> {
+    for peer in devices
+        .iter()
+        .filter(|d| target.required.contains(&d.member))
+    {
+        for i in 0..2 {
+            if let Slot::Valid(h) = peer.slot(i)?
+                && !h.decided
+                && h.revision == target.revision
+            {
+                let body = peer.body(i, &h)?;
+                require(
+                    super::records::digest(&body) == target.revision.digest,
+                    "peer changed",
+                )?;
+                let layout: Layout = decode(&body)?;
+                require(
+                    layout.members == target.required && layout.retired == target.retired,
+                    "peer membership differs",
+                )?;
+                return Ok(Some(body));
+            }
+        }
+    }
+    Ok(None)
+}
+
+// A retained member always writes opposite its verified parent. An abort
+// can already be durable by the time the inventory is opened for replay.
+fn repair_interrupted(
+    history: &History,
+    devices: &[RecordDisk],
+    states: &[(String, MemberState)],
+) -> Result<bool> {
+    let (parent, target) = if history.unfinished {
+        (history.previous.as_ref(), history.head.as_ref())
+    } else {
+        (history.head.as_ref(), history.last_abort.as_ref())
+    };
+    let (Some(parent), Some(target)) = (parent, target) else {
+        return Ok(false);
+    };
+    let mut repairs = Vec::new();
+    let mut partial = None;
+    for (guid, state) in states {
+        match state {
+            MemberState::Current | MemberState::Prepared | MemberState::Retired => continue,
+            MemberState::Corrupt => (),
+            _ => return Ok(false),
+        }
+        let Some(disk) = devices.iter().find(|d| d.member.records_guid == *guid) else {
+            return Ok(false);
+        };
+        if !parent.required.contains(&disk.member) || !target.required.contains(&disk.member) {
+            return Ok(false);
+        }
+        let is_parent = |slot: &Slot| matches!(slot, Slot::Valid(h) if h.decided && h.revision == parent.revision);
+        let index = match (disk.slot(0)?, disk.slot(1)?) {
+            (a, Slot::Corrupt(_)) if is_parent(&a) => 1,
+            (Slot::Corrupt(_), b) if is_parent(&b) => 0,
+            _ => return Ok(false),
+        };
+        // A second interruption can leave sectors of the header two generations back.
+        let mut previous = None;
+        if !history.unfinished && parent.revision.generation > 1 {
+            for peer in devices
+                .iter()
+                .filter(|d| d.member != disk.member && parent.required.contains(&d.member))
+            {
+                for i in 0..2 {
+                    if let Slot::Valid(mut h) = peer.slot(i)?
+                        && h.decided
+                        && history.decided(&h.revision)
+                        && parent.revision.generation - 1 == h.revision.generation
+                        && parent.revision.parent.as_ref() == Some(&h.revision.digest)
+                    {
+                        h.disk = disk.member.clone();
+                        previous = Some(*h);
+                    }
+                }
+            }
+        }
+        if let Some(h) = disk.interrupted_header(index, target, history.unfinished, previous)? {
+            repairs.push((disk, index, h));
+        } else if !history.unfinished
+            && partial.is_none()
+            && let Some(body) = prepared_copy(devices, target)?
+            && disk.partial_prepare(index, &body)?
+        {
+            partial = Some((disk, index, body));
+        } else {
+            return Ok(false);
+        }
+    }
+    if let Some((disk, index, body)) = &partial {
+        disk.prepare(*index, &target.revision, body)?;
+    }
+    for (disk, index, h) in &repairs {
+        disk.header(*index, h)?;
+    }
+    Ok(partial.is_some() || !repairs.is_empty())
+}
+
 pub(super) fn assemble(history: &History, devices: &[RecordDisk]) -> Result<Assembly> {
+    let result = classify(history, devices)?;
+    if let Assembly::NeedsDecision(states) = &result
+        && repair_interrupted(history, devices, states)?
+    {
+        return classify(history, devices);
+    }
+    Ok(result)
+}
+
+fn classify(history: &History, devices: &[RecordDisk]) -> Result<Assembly> {
     if history.destroyed {
         return Ok(Assembly::Destroyed);
     }

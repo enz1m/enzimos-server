@@ -78,8 +78,9 @@ pub(super) struct History {
     import_excluded: Vec<Member>,
     // Retain the last data decision across owner-only membership changes.
     last_change: Option<(SmartOperation, String, Revision)>,
-    unfinished: bool,
-    previous: Option<Decision>,
+    pub(super) unfinished: bool,
+    pub(super) previous: Option<Decision>,
+    pub(super) last_abort: Option<Decision>,
     decisions: BTreeMap<String, Revision>,
     pub(super) discards: BTreeSet<String>,
     aborts: BTreeMap<String, Revision>,
@@ -214,7 +215,8 @@ impl History {
                     .take()
                     .ok_or_else(|| invalid("abort without intent"))?;
                 require(intent.decision.revision.txid == id, "wrong abort")?;
-                self.aborts.insert(id, intent.decision.revision);
+                self.aborts.insert(id, intent.decision.revision.clone());
+                self.last_abort = Some(intent.decision);
             }
             Event::Decide(id) => {
                 let intent = self
@@ -243,6 +245,7 @@ impl History {
                         intent.decision.revision.clone(),
                     ));
                 }
+                self.last_abort = None;
                 self.previous = self.head.replace(intent.decision);
                 self.unfinished = true;
             }

@@ -443,7 +443,107 @@ impl RecordDisk {
         Ok(Slot::Valid(Box::new(h)))
     }
 
-    fn header(&self, index: usize, h: &Header) -> Result<()> {
+    // Before the first header, an interrupted body can be proved by an
+    // exact prefix of a prepared peer followed by untouched blank space.
+    pub(super) fn partial_prepare(&self, index: usize, body: &[u8]) -> Result<bool> {
+        if let Some(patience) = self.patience {
+            let body = body.to_vec();
+            return self.ask(patience, move |disk| disk.partial_prepare(index, &body));
+        }
+        if body.len() <= BLOCK || self.read_block(OFFSETS[index])?.0 != [0; BLOCK] {
+            return Ok(false);
+        }
+        let mut offset = OFFSETS[index] + BLOCK as u64;
+        for (i, chunk) in body.chunks(BLOCK).enumerate() {
+            let block = self.read_block(offset)?;
+            if block.0 == [0; BLOCK] {
+                return if i == 0 {
+                    Ok(false)
+                } else {
+                    self.zero_range(offset, OFFSETS[index] + SLOT_BYTES - offset)
+                };
+            }
+            if block.0[..chunk.len()] != *chunk {
+                return Ok(false);
+            }
+            offset += BLOCK as u64;
+        }
+        Ok(false)
+    }
+
+    // A finish changes only the prepared header. Every durable sector must
+    // be from one of those two encodings, including the checksum sector.
+    pub(super) fn interrupted_header(
+        &self,
+        index: usize,
+        decision: &super::store::Decision,
+        finishing: bool,
+        previous: Option<Header>,
+    ) -> Result<Option<Header>> {
+        if let Some(patience) = self.patience {
+            let decision = decision.clone();
+            return self.ask(patience, move |disk| {
+                disk.interrupted_header(index, &decision, finishing, previous)
+            });
+        }
+        let mut h = Header {
+            revision: decision.revision.clone(),
+            disk: self.member.clone(),
+            decided: false,
+            length: MAX_BODY as u32,
+        };
+        let mut bytes = self.body(index, &h)?;
+        // A shorter replacement can leave old blocks beyond its padding.
+        let mut stream =
+            serde_json::Deserializer::from_slice(&bytes).into_iter::<serde::de::IgnoredAny>();
+        if !matches!(stream.next(), Some(Ok(_))) {
+            return Ok(None);
+        }
+        let n = stream.byte_offset();
+        if bytes[n..n.next_multiple_of(BLOCK)].iter().any(|b| *b != 0)
+            || digest(&bytes[..n]) != h.revision.digest
+        {
+            return Ok(None);
+        }
+        bytes.truncate(n);
+        let layout: Layout = decode(&bytes)?;
+        layout.validate(&h.revision.installation)?;
+        if layout.members != decision.required || layout.retired != decision.retired {
+            return Ok(None);
+        }
+        h.length = n as u32;
+        let prepared = h.block()?;
+        let actual = self.read_block(OFFSETS[index])?;
+        let matches = |other: &Block| {
+            actual
+                .0
+                .as_chunks::<512>()
+                .0
+                .iter()
+                .zip(prepared.0.as_chunks::<512>().0)
+                .zip(other.0.as_chunks::<512>().0)
+                .all(|((got, new), old)| got == new || got == old)
+        };
+        if finishing {
+            h.decided = true;
+            if !matches(&h.block()?) {
+                return Ok(None);
+            }
+        } else {
+            match self.slot(index)? {
+                Slot::Corrupt(None) if matches(&Block([0; BLOCK])) => (),
+                Slot::Corrupt(None)
+                    if previous
+                        .as_ref()
+                        .is_some_and(|old| old.block().is_ok_and(|b| matches(&b))) => {}
+                Slot::Corrupt(Some(old)) if old.revision.generation < h.revision.generation => (),
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some(h))
+    }
+
+    pub(super) fn header(&self, index: usize, h: &Header) -> Result<()> {
         self.file
             .write_all_at(&h.block()?.0, OFFSETS[index])
             .map_err(unavailable)?;
@@ -543,10 +643,12 @@ impl RecordDisk {
     fn zero_range(&self, start: u64, len: u64) -> Result<bool> {
         let mut buf = Window::new();
         for offset in (start..start + len).step_by(WINDOW) {
+            let remaining = (start + len - offset).min(WINDOW as u64) as usize;
+            let bytes = &mut buf.bytes()[..remaining];
             self.file
-                .read_exact_at(buf.bytes(), offset)
+                .read_exact_at(bytes, offset)
                 .map_err(unavailable)?;
-            if buf.bytes().iter().any(|b| *b != 0) {
+            if bytes.iter().any(|b| *b != 0) {
                 return Ok(false);
             }
         }
