@@ -443,6 +443,21 @@ impl RecordDisk {
         Ok(Slot::Valid(Box::new(h)))
     }
 
+    pub(super) fn clear_slot(&self, index: usize) -> Result<()> {
+        let start = OFFSETS[index];
+        let mut zero = Window::new();
+        for offset in (start..start + SLOT_BYTES).step_by(WINDOW) {
+            self.file
+                .write_all_at(zero.bytes(), offset)
+                .map_err(unavailable)?;
+        }
+        self.file.sync_data().map_err(unavailable)?;
+        require(
+            matches!(self.slot(index)?, Slot::Empty),
+            "slot erasure verification failed",
+        )
+    }
+
     // Before the first header, an interrupted body can be proved by an
     // exact prefix of a prepared peer followed by untouched blank space.
     pub(super) fn partial_prepare(&self, index: usize, body: &[u8]) -> Result<bool> {

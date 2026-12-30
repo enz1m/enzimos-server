@@ -2186,7 +2186,8 @@ fn replay_repairs_only_the_interrupted_header_opposite_the_parent() {
                 matches!(s.assemble(&pool, &disks).unwrap(), Assembly::Ready { revision, .. } if revision == expected)
             );
         }
-        files[0].write_all_at(b"x", offset).unwrap();
+        let current = if cut == "decide" { offset } else { 1 << 20 };
+        files[0].write_all_at(b"x", current).unwrap();
         assert!(matches!(
             s.assemble(&pool, &disks).unwrap(),
             Assembly::NeedsDecision(_)
@@ -2237,4 +2238,83 @@ fn replay_recognizes_the_old_checksum_sector_from_a_decided_peer() {
     assert!(
         matches!(s.assemble(&pool, &disks).unwrap(), Assembly::Ready {revision, ..} if revision == second)
     );
+}
+
+#[test]
+fn partial_body_keeps_the_decided_layout() {
+    for member_index in 0..3 {
+        for reused in [false, true] {
+            for cut in ["sector", "block", "last", "reset"] {
+                let (dir, mut s, pool, mut layout, mut disks, mut files) = setup();
+                let third = member(3);
+                let (device, file) = disk(&third);
+                disks.push(device);
+                files.push(file);
+                layout.members.push(third);
+                let folder = shared_folder(&mut s, &mut layout, &nonce().unwrap());
+                let users = (0..160)
+                    .map(|i| (nonce().unwrap(), format!("user{i}")))
+                    .collect();
+                layout.folders[0].grants =
+                    s.replace_grants(&folder, &users, &BTreeSet::new()).unwrap();
+                let mut base = create(&mut s, &pool, &layout, &disks).unwrap();
+                let plan = digest(b"rename");
+                if reused {
+                    layout.name = "second".into();
+                    base = s
+                        .commit(
+                            &pool,
+                            Some(&base),
+                            SmartPoolScheduleSet,
+                            &plan,
+                            &layout,
+                            &disks,
+                        )
+                        .unwrap();
+                }
+                let offset = if reused { 1 << 20 } else { 17 << 20 };
+                let mut before = vec![vec![0; 32768]; 3];
+                for (file, bytes) in files.iter().zip(&mut before) {
+                    file.read_exact_at(bytes, offset).unwrap();
+                }
+                let mut next = layout.clone();
+                next.name = "changed".into();
+                next.folders[0].name = "last".into();
+                let body = encode(&next).unwrap();
+                assert!((8192..32768 - 4096).contains(&body.len()));
+                s.stop = Some("prepare");
+                assert!(
+                    s.commit(
+                        &pool,
+                        Some(&base),
+                        SmartPoolScheduleSet,
+                        &plan,
+                        &next,
+                        &disks
+                    )
+                    .is_err()
+                );
+                let bytes = &mut before[member_index];
+                let n = match cut {
+                    "sector" => 512,
+                    "block" => 4096,
+                    _ => (body.len() - 1) / 4096 * 4096,
+                };
+                bytes[4096..4096 + n].copy_from_slice(&body[..n]);
+                if cut == "reset" {
+                    bytes[..8192].fill(0);
+                }
+                for (file, bytes) in files.iter().zip(before).skip(member_index) {
+                    file.write_all_at(&bytes, offset).unwrap();
+                }
+                drop(s);
+                let mut s = Store::fixture(dir.path(), false).unwrap();
+                let result = s.assemble(&pool, &disks).unwrap();
+                assert!(
+                    matches!(result, Assembly::Ready {revision, layout: l} if revision == base && *l == layout),
+                    "{member_index} {reused} {cut}"
+                );
+            }
+        }
+    }
 }

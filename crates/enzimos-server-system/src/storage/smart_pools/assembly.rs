@@ -162,6 +162,8 @@ fn repair_interrupted(
     };
     let mut repairs = Vec::new();
     let mut partial = None;
+    let mut resets = Vec::new();
+    let can_reset = history.settled() && !states.iter().any(|(_, s)| *s == MemberState::Prepared);
     for (guid, state) in states {
         match state {
             MemberState::Current | MemberState::Prepared | MemberState::Retired => continue,
@@ -200,7 +202,11 @@ fn repair_interrupted(
                 }
             }
         }
-        if let Some(h) = disk.interrupted_header(index, target, history.unfinished, previous)? {
+        let header = match disk.interrupted_header(index, target, history.unfinished, previous) {
+            Err(e) if can_reset && e.0 == "smart-record-invalid" => None,
+            result => result?,
+        };
+        if let Some(h) = header {
             repairs.push((disk, index, h));
         } else if !history.unfinished
             && partial.is_none()
@@ -208,9 +214,16 @@ fn repair_interrupted(
             && disk.partial_prepare(index, &body)?
         {
             partial = Some((disk, index, body));
+        } else if can_reset {
+            // After an abort, only the decided parent is needed. Inspect
+            // rejected conflicting headers. Check all members before erasing.
+            resets.push((disk, index));
         } else {
             return Ok(false);
         }
+    }
+    for (disk, index) in &resets {
+        disk.clear_slot(*index)?;
     }
     if let Some((disk, index, body)) = &partial {
         disk.prepare(*index, &target.revision, body)?;
@@ -218,7 +231,7 @@ fn repair_interrupted(
     for (disk, index, h) in &repairs {
         disk.header(*index, h)?;
     }
-    Ok(partial.is_some() || !repairs.is_empty())
+    Ok(!resets.is_empty() || partial.is_some() || !repairs.is_empty())
 }
 
 pub(super) fn assemble(history: &History, devices: &[RecordDisk]) -> Result<Assembly> {
