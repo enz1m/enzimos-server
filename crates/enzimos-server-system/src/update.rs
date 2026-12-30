@@ -2089,14 +2089,23 @@ fn space_error(size: u64, available: Option<u64>, failure: Refusal) -> Refusal {
     if size <= free {
         return failure;
     }
-    let missing = (size - free).div_ceil(1024 * 1024);
+    let missing = (size - free).div_ceil(100_000_000) as f64 / 10.0;
     refuse(
         "update-space",
         format!(
-            "The update did not finish. After cleanup, the system disk was about {missing} MiB short for the update files. Free space and try again. {}",
+            "Free at least {missing:.1} GB on the system disk and try again. You can remove unused models in AI settings. {}",
             failure.1
         ),
     )
+}
+
+#[test]
+fn update_shortfall_rounds_up_only_after_a_failed_transfer() {
+    let failure = || refuse("download", "stopped");
+    let short = space_error(718_365_095, Some(500_000_000), failure());
+    assert_eq!(short.0, "update-space");
+    assert!(short.1.contains("0.3 GB"));
+    assert_eq!(space_error(500, Some(500), failure()).0, "download");
 }
 
 fn apply(
@@ -2107,12 +2116,20 @@ fn apply(
 ) -> Result<Value, Refusal> {
     check_update_boot()?;
     progress("update-verify");
+    let _reserve = crate::system_space::release();
     let wanted = plan["sequence"].as_u64().unwrap_or_default();
     let dir = state("apply");
     let stages = Path::new(STAGES);
-    clear_stages(&dir)
-        .and_then(|()| clear_stages(stages))
-        .map_err(|e| refuse("state-write-failed", e.to_string()))?;
+    for parent in [dir.as_path(), stages] {
+        if let Err(e) = clear_stages(parent) {
+            tracing::warn!(%e, "could not clear abandoned update stages");
+        }
+    }
+    // KeepInstalled retains the running version. Rollback uses @restore
+    // and its own boot image, independently of the download cache.
+    if let Err(e) = run("pacman", &["-Sc", "--noconfirm"]) {
+        tracing::warn!(%e, "could not clean the package cache");
+    }
     // A failed download can leave .part files that pacman -Sc skips. Use
     // the same private, boot-cleaned directory scheme as the verified copies.
     std::fs::create_dir_all(stages).map_err(|e| refuse("state-write-failed", e.to_string()))?;
@@ -2167,9 +2184,6 @@ fn apply(
         (INCLUDE_ARCHIVE, &archive),
     ] {
         std::fs::write(path, body).map_err(|e| refuse("state-write-failed", e.to_string()))?;
-    }
-    if let Err(e) = run("pacman", &["-Sc", "--noconfirm"]) {
-        tracing::warn!(%e, "could not clean the package cache");
     }
     let before_download = free();
     if let Err(e) = run(

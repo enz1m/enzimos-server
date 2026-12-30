@@ -506,6 +506,7 @@ async fn finish(
     let (expired, created) = state
         .store
         .run(move |db| {
+            store::session_room(db);
             let tx = db.transaction()?;
             if sealed(&tx)?.is_none_or(|b| sha256(&b) != revision) {
                 return Err(denied());

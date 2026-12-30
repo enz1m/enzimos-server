@@ -28,6 +28,7 @@ pub mod service;
 pub mod settings;
 pub mod ssh;
 pub mod storage;
+pub mod system_space;
 pub mod timezone;
 pub mod totp;
 pub mod update;

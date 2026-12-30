@@ -2867,6 +2867,7 @@ pub fn spawn_background(state: AppState) {
         let mut interval = tokio::time::interval(Duration::from_secs(60));
         loop {
             interval.tick().await;
+            let _ = tokio::task::spawn_blocking(enzimos_server_system::system_space::refill).await;
             check_burn_ins(&burn_in_state).await;
             if let Err(e) = check_workloads(&burn_in_state).await {
                 tracing::warn!(message=%e.message,"workload check failed");

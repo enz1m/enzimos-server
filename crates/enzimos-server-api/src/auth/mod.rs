@@ -669,6 +669,7 @@ async fn login_totp(
     let accepted = state
         .store
         .run(move |conn| {
+            store::session_room(conn);
             if let Some(step) = totp::matching_step(&secret, &code, now) {
                 return store::claim_totp_step(conn, account_id, step);
             }

@@ -183,6 +183,9 @@ fn account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccountRow> {
 impl Store {
     /// Opens (creating if needed) the database at `path` with mode 0600.
     pub fn open(path: &Path) -> Result<Self> {
+        if path == Path::new("/var/lib/enzimos-server/server.db") {
+            enzimos_server_system::system_space::make_room();
+        }
         let conn = Connection::open(path)?;
         #[cfg(unix)]
         {
@@ -756,6 +759,12 @@ pub fn consume_recovery_code(conn: &Connection, id: i64, code_hash: &[u8; 32]) -
     Ok(changed == 1)
 }
 
+pub(crate) fn session_room(conn: &Connection) {
+    if conn.path() == Some("/var/lib/enzimos-server/server.db") {
+        enzimos_server_system::system_space::make_room();
+    }
+}
+
 pub fn insert_session(
     conn: &Connection,
     token_hash: &[u8; 32],
@@ -812,6 +821,7 @@ pub fn session(conn: &Connection, token_hash: &[u8; 32]) -> Result<Option<Sessio
 }
 
 pub fn touch_session(conn: &Connection, token_hash: &[u8; 32], now: i64) -> Result<()> {
+    session_room(conn);
     conn.execute(
         "UPDATE sessions SET last_seen = ?2 WHERE token_hash = ?1",
         params![&token_hash[..], now],
@@ -868,6 +878,7 @@ pub fn expire_sessions(
     idle_before: i64,
     created_before: i64,
 ) -> Result<Vec<[u8; 32]>> {
+    session_room(conn);
     let mut stmt =
         conn.prepare("SELECT token_hash FROM sessions WHERE last_seen < ?1 OR created_at < ?2")?;
     let rows = stmt.query_map(params![idle_before, created_before], |r| {
