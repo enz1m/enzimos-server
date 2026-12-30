@@ -139,7 +139,7 @@ impl Machine for Demo {
         })
     }
 
-    fn install(&self, _: &Plan, report: &dyn Fn(Step, u8)) -> Result<Installed, Failure> {
+    fn install(&self, plan: &Plan, report: &dyn Fn(Step, u8)) -> Result<Installed, Failure> {
         let steps = [
             (Step::Check, 0, 1),
             (Step::Disk, 1, 3),
@@ -150,6 +150,9 @@ impl Machine for Demo {
             (Step::Protect, 95, 100),
         ];
         for (step, from, to) in steps {
+            if !plan.encrypted && matches!(step, Step::Protect | Step::Encrypt) {
+                continue;
+            }
             for percent in from..to {
                 report(step, percent);
                 std::thread::sleep(Duration::from_millis(80));
@@ -165,7 +168,9 @@ impl Machine for Demo {
             }
         }
         Ok(Installed {
-            recovery_key: String::from("EXAM-PLEK-EYNO-TREA-LEXA-MPLE").into(),
+            recovery_key: plan
+                .encrypted
+                .then(|| String::from("EXAM-PLEK-EYNO-TREA-LEXA-MPLE").into()),
             tpm: self.has_tpm(),
             fingerprint: Some("3A:5F:0C:91:7E:42:D8:16:BB:20:6D:F4:88:1C:E3:57:A9:04:7B:62".into()),
         })

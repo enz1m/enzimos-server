@@ -14,16 +14,16 @@ export type Disk = {
 
 export type Network = { mode: "automatic" } | { mode: "fixed"; address: string; gateway: string; dns: string[] };
 
-export type Page = "" | "start" | "disk" | "server" | "review";
+export type Page = "" | "start" | "disk" | "server" | "protection" | "review";
 
-export type Draft = { language: string; keyboard: string; disk: string; hostname: string; network: Network; page: Page };
+export type Draft = { encrypted: boolean; language: string; keyboard: string; disk: string; hostname: string; network: Network; page: Page };
 
 export type Phase =
   | { name: "choosing" }
   | { name: "countdown"; seconds: number; from: string }
   | { name: "installing"; step: string; percent: number }
   | { name: "failed"; step: string; changed: boolean; text: Text | null; detail: string }
-  | { name: "done"; tpm: boolean; fingerprint: string | null; keyWritten: boolean; recoveryKey: string | null }
+  | { name: "done"; encrypted: boolean; tpm: boolean; fingerprint: string | null; keyWritten: boolean; recoveryKey: string | null }
   | { name: "over"; action: "restart" | "off" };
 
 export type Sign = {
@@ -47,7 +47,7 @@ export type State = {
   steps: string[];
   addresses: string[];
   languages: { tag: string; name: string }[];
-  keyboards: { id: string; name: string }[];
+  keyboards: { unavailable: string; id: string; name: string }[];
   sign: Sign | null;
 };
 
@@ -63,6 +63,7 @@ async function ask(path: string, body?: unknown): Promise<Reply> {
 }
 
 class Installer {
+  protection = $state({ passphrase: "", confirmation: "" });
   state = $state<State | null>(null);
   draft = $state<Draft | null>(null);
   locked = $state(false);
@@ -107,6 +108,7 @@ class Installer {
       this.ended ||= this.state !== null;
       this.locked = true;
       this.state = null;
+      this.protection = { passphrase: "", confirmation: "" };
       this.draft = null;
       this.wait = Number(body?.wait ?? 0);
     } else if (status === 200 && body?.phase) {
@@ -115,6 +117,8 @@ class Installer {
       if (!this.draft || back) this.draft = $state.snapshot(next.draft) as Draft;
       if (!next.here && this.draft.page === "") this.draft.language = this.language;
       this.locked = false;
+      if (next.phase.name !== "choosing") this.protection = { passphrase: "", confirmation: "" };
+      if (this.draft.page === "review" && !next.tpm && this.draft.encrypted && !this.protection.passphrase) this.draft.page = "protection";
       this.state = next;
     }
   }
@@ -135,7 +139,7 @@ class Installer {
       const reply = await ask(action, body);
       if (reply.status === 409) return (reply.body as { problem: Text }).problem;
       this.take(reply);
-      return null;
+      return reply.status === 200 ? null : { key: "problem-request", args: [] };
     } catch {
       this.lost = true;
       return { key: "lost", args: [] };

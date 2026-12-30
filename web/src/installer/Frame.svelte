@@ -6,7 +6,7 @@
   // One page of the installer: the logo, a card and its buttons, which stay
   // in sight while a long page scrolls.
   let { title, intro, step, narrow = false, buttons, children }: { title: string; intro?: string; step?: number; narrow?: boolean; buttons?: Snippet; children?: Snippet } = $props();
-  const steps = 4;
+  const steps = 5;
   const { t } = installer;
 </script>
 

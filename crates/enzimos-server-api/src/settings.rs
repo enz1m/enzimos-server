@@ -26,6 +26,7 @@ pub fn routes() -> Router<AppState> {
         .route("/sensors", get(crate::sensors::read))
         .route("/settings/time-zone", put(set_time_zone))
         .route("/settings/tpm", post(bind_tpm))
+        .route("/settings/disk-passphrase", post(set_disk_passphrase))
         .route("/settings/recovery-key/check", post(check_recovery_key))
         .route("/settings/recovery-key/prepare", post(prepare_recovery_key))
         .route("/settings/recovery-key/replace", post(replace_recovery_key))
@@ -440,6 +441,35 @@ async fn recovery_key(
     let outcome = if result.is_ok() { "ok" } else { "refused" };
     audit(state, Some(signed_in.account.name), event, client, outcome).await;
     result
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskPassphrase {
+    password: String,
+    recovery_key: String,
+    passphrase: String,
+    confirmation: String,
+}
+
+async fn set_disk_passphrase(
+    State(state): State<AppState>,
+    LocalAdmin(admin): LocalAdmin,
+    Client(client): Client,
+    Json(req): Json<DiskPassphrase>,
+) -> Result<StatusCode> {
+    crate::auth::confirm_password(&state, &admin, &client, req.password).await?;
+    let params = serde_json::json!({ "recoveryKey": req.recovery_key, "passphrase": req.passphrase, "confirmation": req.confirmation });
+    recovery_key(
+        &state,
+        admin,
+        client,
+        "passphrase",
+        "disk-passphrase",
+        params,
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn check_recovery_key(

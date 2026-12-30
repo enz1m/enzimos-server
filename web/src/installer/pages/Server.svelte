@@ -37,7 +37,7 @@
     draft.hostname = name;
     draft.network = mode === "fixed" ? { mode: "fixed", address, gateway: gateway.trim(), dns: dns.split(/[\s,]+/).filter(Boolean) } : { mode: "automatic" };
     problem = (await installer.tell("draft", draft)) ?? (await installer.tell("check"));
-    if (!problem) await installer.go("review");
+    if (!problem) await installer.go("protection");
   }
   const wrong = $derived(about("problem-address"));
   const value = $derived(problem?.args.find(([name]) => name === "value")?.[1]);

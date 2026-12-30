@@ -85,8 +85,7 @@ impl Step {
 }
 
 pub struct Installed {
-    pub recovery_key: Zeroizing<String>,
-    /// The TPM unlocks the disk; without one the recovery key is typed at every start.
+    pub recovery_key: Option<Zeroizing<String>>,
     pub tpm: bool,
     /// What the blue key screen shows at the first start; with Secure Boot
     /// off there is no such screen.
@@ -350,9 +349,13 @@ fn write_system(
     run("udevadm", &["settle"])?;
     let (esp, system) = (plan::partition(device, 1), plan::partition(device, 2));
     run("mkfs.fat", &["-F", "32", "-n", "ESP", &esp])?;
-    begin(Step::Encrypt);
-    encrypt(&system)?;
-    let root = format!("/dev/mapper/{}", plan::ROOT_MAPPING);
+    let root = if plan.encrypted {
+        begin(Step::Encrypt);
+        encrypt(&system, plan.passphrase.is_some())?;
+        format!("/dev/mapper/{}", plan::ROOT_MAPPING)
+    } else {
+        system.clone()
+    };
     // btrfs, so an update can keep the system as it was (a restore point).
     run("mkfs.btrfs", &["-q", "-f", "-L", "enzimos-server", &root])?;
     run("mount", &[&root, TARGET])?;
@@ -499,8 +502,13 @@ fn write_system(
     )?;
     begin(Step::Boot);
     make_bootable(plan, &system)?;
-    begin(Step::Protect);
-    let (recovery_key, tpm) = protect(&system)?;
+    let (recovery_key, tpm) = if plan.encrypted {
+        begin(Step::Protect);
+        let (key, tpm) = protect(&system, plan.passphrase.as_ref())?;
+        (Some(key), tpm)
+    } else {
+        (None, false)
+    };
     let (secure, _) = enzimos_server_system::boot::current();
     let fingerprint = (secure == Some(true)).then(owner_fingerprint).flatten();
     let finished = std::time::SystemTime::now()
@@ -520,12 +528,17 @@ fn write_system(
         format!("{TARGET}/var/log/enzimos-server-installer.log"),
     );
     run("sync", &[])?;
-    // Everything is written: the owner still needs the recovery key, and the
-    // restart lets go of the disk.
     if let Err(e) = release() {
         log(&format!("The disk stays mounted until the restart: {e}"));
     }
-    report(Step::Protect, 100);
+    report(
+        if plan.encrypted {
+            Step::Protect
+        } else {
+            Step::Boot
+        },
+        100,
+    );
     Ok(Installed {
         recovery_key,
         tpm,
@@ -572,10 +585,10 @@ const SECURE_BOOT: &str = "/usr/lib/enzimos-server/secure-boot";
 /// Boot on, the owner certificate is enrolled in MokList on the first start.
 fn make_bootable(plan: &Plan, system: &str) -> Result<(), String> {
     use std::os::unix::fs::DirBuilderExt;
-    let uuid = run("cryptsetup", &["luksUUID", system])?;
+    let uuid = run("blkid", &["-s", "UUID", "-o", "value", system])?;
     write(
         "/etc/kernel/cmdline",
-        &plan::kernel_options(uuid.trim()),
+        &plan::kernel_options(uuid.trim(), plan.encrypted),
         0o644,
     )?;
     // Only root may replace what gets signed below.
@@ -674,10 +687,10 @@ fn make_bootable(plan: &Plan, system: &str) -> Result<(), String> {
 }
 
 /// The system partition's temporary key, used only while installing: the
-/// installer replaces it with a recovery key and the TPM, then wipes it.
+/// installer wipes it after adding the permanent keys.
 const INSTALL_KEY: &str = "/run/enzimos-server-install.key";
 
-fn encrypt(system: &str) -> Result<(), String> {
+fn encrypt(system: &str, manual: bool) -> Result<(), String> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut key = [0u8; 64];
     std::fs::File::open("/dev/urandom")
@@ -698,7 +711,11 @@ fn encrypt(system: &str) -> Result<(), String> {
             "luks2",
             "--batch-mode",
             "--label",
-            "enzimos-server",
+            if manual {
+                "Passphrase or recovery key"
+            } else {
+                "enzimos-server"
+            },
             "--key-file",
             INSTALL_KEY,
             system,
@@ -720,14 +737,20 @@ fn encrypt(system: &str) -> Result<(), String> {
 /// Adds the recovery key and, with a TPM, a key the TPM releases to this
 /// server's own signed kernel images; then wipes the temporary key. The
 /// first start binds the TPM key to the boot chain (PCR 7) as well.
-fn protect(system: &str) -> Result<(Zeroizing<String>, bool), String> {
+fn protect(
+    system: &str,
+    passphrase: Option<&plan::Secret>,
+) -> Result<(Zeroizing<String>, bool), String> {
     let recovery_key = recovery_key::generate().map_err(|e| e.1)?;
     let opener = std::fs::read(INSTALL_KEY).map_err(|e| format!("{INSTALL_KEY}: {e}"))?;
     recovery_key::add(system, &recovery_key::Opener::Key(&opener), &recovery_key)
         .map_err(|e| format!("the recovery key could not be added: {}", e.1))?;
     write(recovery_key::DATES, &recovery_key::made_now(), 0o600)?;
     log("recovery key added");
-    let tpm = Path::new("/dev/tpmrm0").exists();
+    if let Some(secret) = passphrase {
+        recovery_key::add_passphrase(system, &opener, &secret.0).map_err(|e| e.1)?;
+    }
+    let tpm = passphrase.is_none() && Path::new("/dev/tpmrm0").exists();
     if tpm {
         let public = format!("{TARGET}/etc/enzimos-server/secure-boot/pcr-public.pem");
         run(

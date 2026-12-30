@@ -9,6 +9,7 @@ pub mod boot;
 pub mod cloud;
 pub mod config_backup;
 pub mod diagnostics;
+pub mod disk_passphrase;
 pub mod files;
 mod forwarding;
 mod hardware;

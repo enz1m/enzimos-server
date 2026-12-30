@@ -173,6 +173,8 @@ impl Query for BootSecurity {
             "encryption": metadata.as_ref().map(|_| "luks2"),
             "tpm": std::path::Path::new("/dev/tpmrm0").exists(),
             "tpmUnlock": metadata.as_ref().map(|m| tpm_unlock(m, pending)),
+            "unavailable": metadata.as_ref().map(|_| crate::disk_passphrase::installed()).unwrap_or_default(),
+            "passphrase": metadata.as_ref().map(|m| tokens(m, crate::recovery_key::PASSPHRASE).any(|t| t["keyslots"].as_array().is_some_and(|slots| !slots.is_empty()))),
             "recoveryKey": metadata.as_ref().map(recovery_key),
             "recoveryKeyMade": dates["made"],
             "recoveryKeyChecked": dates["checked"],

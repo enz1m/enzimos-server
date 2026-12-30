@@ -260,6 +260,8 @@ export const api = {
   restoreBackup: (setupToken: string, passphrase: string, data: string, approve: string[] = []) =>
     request<RestoreReport>("POST", "/setup/restore", { setupToken, passphrase, data, apply: true, approve }),
   bindTpm: (recoveryKey: string) => request<void>("POST", "/settings/tpm", { recoveryKey }),
+  setDiskPassphrase: (password: string, recoveryKey: string, passphrase: string, confirmation: string) =>
+    request<void>("POST", "/settings/disk-passphrase", { password, recoveryKey, passphrase, confirmation }),
   checkRecoveryKey: (recoveryKey: string) => request<void>("POST", "/settings/recovery-key/check", { recoveryKey }),
   prepareRecoveryKey: (password: string, recoveryKey: string) =>
     request<{ recoveryKey: string }>("POST", "/settings/recovery-key/prepare", { password, recoveryKey }),

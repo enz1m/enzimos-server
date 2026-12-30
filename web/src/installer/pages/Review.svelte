@@ -22,7 +22,7 @@
   async function install() {
     if (busy || !ready) return;
     busy = true;
-    problem = await installer.tell("install", { disk: disk?.id, erase: typed });
+    problem = await installer.tell("install", { disk: disk?.id, erase: typed, protection: { encrypted: draft.encrypted, ...installer.protection } });
     busy = false;
   }
   // Enter never erases a disk: it is pressed too easily.
@@ -33,7 +33,7 @@
   }
 </script>
 
-<Frame title={t("review-title")} step={4}>
+<Frame title={t("review-title")} step={5}>
   {#if disk}
     {#if disk.erase}
       <div class="erase">
@@ -60,7 +60,7 @@
       <div><dt>{t("review-name")}</dt><dd>{draft.hostname}</dd></div>
       <div><dt>{t("network")}</dt><dd>{draft.network.mode === "fixed" ? draft.network.address : t("network-auto")}</dd></div>
       <div><dt>{t("review-keyboard")}</dt><dd>{now.keyboards.find((k) => k.id === draft.keyboard)?.name}</dd></div>
-      <div><dt>{t("review-key")}</dt><dd>{now.tpm ? t("review-key-tpm") : t("review-key-typed")}</dd></div>
+      <div><dt>{t("review-key")}</dt><dd>{!draft.encrypted ? t("disk-risk") : now.tpm ? t("review-key-tpm") : t("review-key-typed")}</dd></div>
       <div>
         <dt>{t("review-untouched")}</dt>
         <dd>
@@ -73,7 +73,7 @@
   {/if}
   {#if problem}<p class="problem" role="alert">{text(problem)}</p>{:else if space}<p class="problem" role="status">{t("review-space")}</p>{/if}
   {#snippet buttons()}
-    <Button size="lg" onclick={() => installer.go("server")}>{t("back")}</Button>
+    <Button size="lg" onclick={() => installer.go("protection")}>{t("back")}</Button>
     {#if disk?.erase}
       <button class="install" type="button" disabled={!ready || busy} onclick={install} onkeydown={enter}>{t("install-erase")}</button>
     {:else if disk}

@@ -29,10 +29,11 @@
   const disk: State = $derived(
     boot.encryption
       ? { tone: "success", badge: t("boot-encrypted"), text: t("boot-disk-encrypted") }
-      : { tone: "warning", badge: t("boot-not-encrypted"), text: t("boot-disk-plain") },
+      : { tone: "neutral", badge: t("boot-not-encrypted"), text: t("boot-disk-plain") },
   );
   const unlock: State | null = $derived.by(() => {
     if (!boot.encryption) return null;
+    if (boot.passphrase && (!boot.tpm || boot.tpmUnlock === "none")) return { tone: "neutral", badge: t("disk-passphrase"), text: t("disk-manual") };
     switch (boot.tpmUnlock) {
       case "sealed":
         return { tone: "success", badge: t("boot-unlock-automatic"), text: t("boot-unlock-sealed") };
@@ -99,7 +100,7 @@
   {#if boot.secureBoot === false}
     <div class="steps">
       <h3>{t("boot-enable-title")}</h3>
-      {#if boot.encryption}<p class="note">{t("boot-enable-note")}</p>{/if}
+      {#if boot.encryption && boot.tpm}<p class="note">{t("boot-enable-note")}</p>{/if}
       <ol>
         <li>{t("boot-enable-firmware")}</li>
         <li>{t("boot-enable-mok")}</li>

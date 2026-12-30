@@ -53,6 +53,7 @@ pub enum Who {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Draft {
+    pub encrypted: bool,
     pub language: String,
     pub keyboard: String,
     #[serde(default)]
@@ -66,6 +67,7 @@ pub struct Draft {
 impl Default for Draft {
     fn default() -> Self {
         Self {
+            encrypted: true,
             language: "en".into(),
             keyboard: crate::keyboards::DEFAULT.into(),
             disk: String::new(),
@@ -130,12 +132,27 @@ pub enum Phase {
         from: String,
     },
     Installing {
+        encrypted: bool,
         step: Step,
         percent: u8,
     },
     Failed(Failure),
     Done(Installed),
     Over(Power),
+}
+
+impl Phase {
+    pub fn steps(&self) -> Vec<Step> {
+        let encrypted = match self {
+            Self::Countdown { plan, .. } => plan.encrypted,
+            Self::Installing { encrypted, .. } => *encrypted,
+            _ => true,
+        };
+        Step::ALL
+            .into_iter()
+            .filter(|step| encrypted || !matches!(step, Step::Protect | Step::Encrypt))
+            .collect()
+    }
 }
 
 pub struct State {
@@ -147,6 +164,15 @@ pub struct State {
     pub key_written: bool,
     /// When the installation succeeded.
     pub finished: Option<Instant>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Protection {
+    pub encrypted: bool,
+    #[serde(default)]
+    pub passphrase: String,
+    #[serde(default)]
+    pub confirmation: String,
 }
 
 pub struct Session {
@@ -215,6 +241,7 @@ impl Session {
         from: &str,
         disk: &str,
         erase: &str,
+        protection: Protection,
     ) -> Result<(), Text> {
         let disks = self.machine.disks().map_err(|e| {
             crate::engine::log(&format!("reading the disks: {e}"));
@@ -227,7 +254,7 @@ impl Session {
         if state.draft.disk != disk {
             return Err(Text::new("problem-disk-other"));
         }
-        let plan = plan::plan(
+        let mut plan = plan::plan(
             &disks,
             &Answers {
                 disk: state.draft.disk.clone(),
@@ -238,6 +265,22 @@ impl Session {
                 after: None,
             },
         )?;
+        if protection.encrypted != state.draft.encrypted {
+            return Err(Text::new("problem-request"));
+        }
+        plan.encrypted = protection.encrypted;
+        if plan.encrypted && !self.machine.has_tpm() {
+            if !enzimos_server_system::disk_passphrase::valid(
+                &protection.passphrase,
+                &plan.keyboard.unavailable(),
+            ) {
+                return Err(Text::new("disk-rule"));
+            }
+            if protection.passphrase != protection.confirmation {
+                return Err(Text::new("problem-passphrase"));
+            }
+            plan.passphrase = Some(plan::Secret(protection.passphrase.into()));
+        }
         crate::engine::log(&serde_json::to_string(&plan).unwrap_or_default());
         let begins = Instant::now()
             + match who {
@@ -271,13 +314,18 @@ impl Session {
             }
             let plan = plan.clone();
             state.phase = Phase::Installing {
+                encrypted: plan.encrypted,
                 step: Step::Check,
                 percent: 0,
             };
             plan
         };
         let result = self.machine.install(&plan, &|step, percent| {
-            self.state().phase = Phase::Installing { step, percent };
+            self.state().phase = Phase::Installing {
+                step,
+                percent,
+                encrypted: plan.encrypted,
+            };
         });
         let mut state = self.state();
         state.phase = match result {
@@ -324,11 +372,15 @@ impl Session {
 
     /// Restarts or switches off, once an installation is over. The recovery key is shown only
     /// once, so somebody must have written it down, or say with `without_key` that a new one will
-    /// be made later. Without a TPM the server can't even start without it.
+    /// be made later. Only TPM installations allow skipping it.
     pub fn power(&self, action: Power, without_key: bool) -> Result<(), Text> {
         let mut state = self.state();
         let allowed = match &state.phase {
-            Phase::Done(installed) => state.key_written || (installed.tpm && without_key),
+            Phase::Done(installed) => {
+                installed.recovery_key.is_none()
+                    || state.key_written
+                    || (installed.tpm && without_key)
+            }
             Phase::Failed(_) => true,
             _ => return Ok(()),
         };
@@ -348,7 +400,7 @@ impl Session {
     pub fn log(&self) -> String {
         let state = self.state();
         let key = match &state.phase {
-            Phase::Done(installed) => Some(installed.recovery_key.as_str()),
+            Phase::Done(installed) => installed.recovery_key.as_deref().map(String::as_str),
             _ => None,
         };
         self.machine.log(key)
@@ -406,9 +458,22 @@ mod tests {
         let session = Session::new(Arc::new(Fake), Way::Web);
         let disk = "/dev/disk/by-id/a";
         session.state().draft.disk = disk.into();
-        let other = session.begin(Who::Elsewhere, "laptop", "/dev/disk/by-id/b", "");
+        let protection = || Protection {
+            encrypted: true,
+            passphrase: String::new(),
+            confirmation: String::new(),
+        };
+        let other = session.begin(
+            Who::Elsewhere,
+            "laptop",
+            "/dev/disk/by-id/b",
+            "",
+            protection(),
+        );
         assert_eq!(other.unwrap_err().key, "problem-disk-other");
-        session.begin(Who::Elsewhere, "laptop", disk, "").unwrap();
+        session
+            .begin(Who::Elsewhere, "laptop", disk, "", protection())
+            .unwrap();
         let Phase::Countdown { begins, .. } = session.state().phase else {
             panic!("no countdown");
         };

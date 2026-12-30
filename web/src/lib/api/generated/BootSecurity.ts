@@ -37,4 +37,4 @@ recoveryKeyChecked: number | null,
 /**
  * The owner certificate's SHA-1 fingerprint, as the MOK manager shows it.
  */
-ownerCertificateSha1: string | null, };
+ownerCertificateSha1: string | null, passphrase: boolean | null, unavailable: string, };

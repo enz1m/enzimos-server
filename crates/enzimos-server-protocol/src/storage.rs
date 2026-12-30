@@ -757,6 +757,10 @@ pub struct BootSecurity {
     /// The owner certificate's SHA-1 fingerprint, as the MOK manager shows it.
     #[serde(default)]
     pub owner_certificate_sha1: Option<String>,
+    #[serde(default)]
+    pub passphrase: Option<bool>,
+    #[serde(default)]
+    pub unavailable: String,
 }
 
 /// `POST /api/v1/settings/tpm`: bind the TPM to this start, unlocking with

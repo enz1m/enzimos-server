@@ -1,4 +1,4 @@
-# The initramfs stays on the encrypted system partition; the post hook builds
+# The initramfs stays on the system partition; the post hook builds
 # one signed unified kernel image from it, which systemd-boot finds in EFI/Linux.
 ALL_kver="/boot/vmlinuz-linux"
 PRESETS=('default')

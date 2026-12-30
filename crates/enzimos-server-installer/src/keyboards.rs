@@ -19,6 +19,12 @@ pub struct Keyboard {
     pub console: &'static str,
 }
 
+impl Keyboard {
+    pub fn unavailable(&self) -> String {
+        enzimos_server_system::disk_passphrase::unavailable(self.console, self.layout, self.variant)
+    }
+}
+
 const fn latin(id: &'static str, name: &'static str, console: &'static str) -> Keyboard {
     Keyboard {
         id,

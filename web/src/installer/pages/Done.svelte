@@ -10,15 +10,16 @@
   const { t, text } = installer;
   let confirmed = $state(false);
   let problem = $state<Text | null>(null);
-  const ready = $derived(confirmed || (!now.here && phase.keyWritten));
+  const ready = $derived(!phase.encrypted || confirmed || (!now.here && phase.keyWritten));
 
   async function end(action: "restart" | "off") {
-    problem = now.here ? await installer.tell("key-written") : null;
+    problem = now.here && phase.encrypted ? await installer.tell("key-written") : null;
     problem ??= await installer.tell("power", { action, withoutKey: !now.here });
   }
 </script>
 
 <Frame title={t("done-title")}>
+  {#if phase.encrypted}
   <section class="key">
     <h2><Icon name="key-round" size={18} />{t("done-key-title")}</h2>
     {#if phase.recoveryKey}
@@ -37,6 +38,7 @@
       {/if}
     {/if}
   </section>
+  {/if}
   <section>
     <h2>{t("done-next-title")}</h2>
     <ol>

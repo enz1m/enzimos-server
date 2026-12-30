@@ -7,6 +7,7 @@
   import Frame from "./Frame.svelte";
   import Over from "./pages/Over.svelte";
   import Progress from "./pages/Progress.svelte";
+  import Protection from "./pages/Protection.svelte";
   import Review from "./pages/Review.svelte";
   import Server from "./pages/Server.svelte";
   import Sign from "./pages/Sign.svelte";
@@ -34,6 +35,8 @@
       <Disk {state} draft={installer.draft} />
     {:else if page === "server"}
       <Server draft={installer.draft} />
+    {:else if page === "protection"}
+      <Protection tpm={state.tpm} />
     {:else if page === "review"}
       <Review {state} draft={installer.draft} />
     {:else}

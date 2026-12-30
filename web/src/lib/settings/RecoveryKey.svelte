@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { validPassphrase } from "../diskPassphrase";
   import { api, ApiFailure } from "../api/client";
   import type { BootSecurity } from "../api/generated/BootSecurity";
   import { describe } from "../errors";
@@ -12,11 +13,15 @@
     if (!boot.recoveryKey) return t("disk-key-none");
     const made = boot.recoveryKeyMade ? t("disk-key-made", { when: date(boot.recoveryKeyMade) }) : "";
     const checked = boot.recoveryKeyChecked ? t("disk-key-checked", { when: date(boot.recoveryKeyChecked) }) : t("disk-key-unchecked");
-    return [t("disk-key-about"), made, checked].filter(Boolean).join(" ");
+    return [boot.tpm ? t("disk-key-about") : "", made, checked].filter(Boolean).join(" ");
   });
 
-  let step = $state<"" | "check" | "right" | "new" | "show">("");
+  let step = $state<"" | "check" | "right" | "new" | "show" | "passphrase">("");
   const checking = $derived(step === "check" || step === "right");
+  const passTitle = $derived(t(boot.passphrase ? "disk-change" : "disk-set"));
+  let passphrase = $state("");
+  const valid = $derived(validPassphrase(passphrase, boot.unavailable ?? ""));
+  let confirmation = $state("");
   let typed = $state("");
   let password = $state("");
   let key = $state("");
@@ -27,7 +32,7 @@
   let needsKey = $state(false);
 
   function go(next: typeof step) {
-    typed = password = key = last = error = "";
+    passphrase = confirmation = typed = password = key = last = error = "";
     step = next;
   }
   function leave(...from: (typeof step)[]) {
@@ -50,6 +55,13 @@
       busy = false;
     }
   }
+  const savePassphrase = () =>
+    run(async () => {
+      await api.setDiskPassphrase(password, typed, passphrase, confirmation);
+      go("");
+      showToast("success", t("disk-saved"));
+      onchanged();
+    });
   const check = () =>
     run(async () => {
       await api.checkRecoveryKey(typed);
@@ -90,6 +102,27 @@
     URL.revokeObjectURL(link.href);
   }
 </script>
+
+{#if boot.tpm === false && boot.recoveryKey}
+  <Row icon="key-round" title={t("disk-passphrase")}>
+    {#snippet trailing()}<Button onclick={() => go("passphrase")}>{passTitle}</Button>{/snippet}
+  </Row>
+  <Dialog bind:open={() => step === "passphrase", (open) => open || leave("passphrase")} icon="key-round" title={passTitle}>
+    <div class="form">
+      <p>{t("disk-manual")}</p>
+      <p>{t("disk-rule")}{boot.unavailable ? " " + t("disk-unavailable", { symbols: boot.unavailable }) : ""}</p>
+      <TextField label={t("disk-key-current")} type="password" autocomplete="off" bind:value={typed} />
+      <TextField label={t("disk-passphrase")} type="password" autocomplete="new-password" bind:value={passphrase} error={passphrase && !valid ? t("disk-rule") : undefined} />
+      <TextField label={t("disk-confirm")} type="password" autocomplete="new-password" bind:value={confirmation}
+        error={confirmation && passphrase !== confirmation ? t("disk-mismatch") : undefined} />
+      <TextField label={t("disk-key-password")} type="password" autocomplete="current-password" bind:value={password} error={error || undefined} />
+    </div>
+    {#snippet actions()}
+      <Button onclick={() => go("")}>{t("cancel")}</Button>
+      <Button variant="primary" disabled={busy} invalid={!typed.trim() || !password || !valid || passphrase !== confirmation} onclick={savePassphrase}>{passTitle}</Button>
+    {/snippet}
+  </Dialog>
+{/if}
 
 <Row icon="file-lock" title={t("boot-recovery-key")} subtitle={about}>
   {#snippet trailing()}

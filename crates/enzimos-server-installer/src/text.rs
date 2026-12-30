@@ -6,14 +6,14 @@ use std::time::Instant;
 use crate::engine::{LOG, Step};
 use crate::keyboards::KEYBOARDS;
 use crate::plan::{self, Network};
-use crate::session::{DiskView, Draft, Phase, Power, Session, Way, Who};
+use crate::session::{DiskView, Draft, Phase, Power, Protection, Session, Way, Who};
 use crate::terminal::{Key, Line, Look, Page, Terminal, line};
 use crate::texts::{LANGUAGES, Text};
 use crate::web::Web;
 
 /// Languages whose letters the kernel's own text screen can draw.
 const CONSOLE_LANGUAGES: [&str; 3] = ["en", "id", "ru"];
-const STEPS: usize = 5;
+const STEPS: usize = 6;
 
 enum Answer<T> {
     Next(T),
@@ -538,8 +538,96 @@ impl TextInstaller {
         }
     }
 
+    fn secret(&mut self, label: &'static str, problem: &str, excluded: &str) -> Answer<String> {
+        self.terminal.forget_typing();
+        let mut value = String::new();
+        loop {
+            let mut lines = self.head(&self.t("disk-encrypt"), &self.t("review-key-typed"));
+            lines.push(line(Look::Plain, self.t("disk-rule")));
+            if !excluded.is_empty() {
+                lines.push(line(
+                    Look::Plain,
+                    self.say(&Text::new("disk-unavailable").with("symbols", excluded)),
+                ));
+            }
+            lines.push(line(Look::Plain, self.t(label)));
+            lines.push(line(
+                Look::Chosen,
+                format!("> {}_", "*".repeat(value.chars().count())),
+            ));
+            lines.push(line(Look::Problem, problem));
+            self.draw(lines, "text-keys-type");
+            match self.terminal.key() {
+                Some(Key::Enter) => return Next(value),
+                Some(Key::Back) => return Back,
+                Some(Key::Erase) => {
+                    value.pop();
+                }
+                Some(Key::Char(letter)) => value.push(letter),
+                None if self.moved_on() => return Back,
+                _ => {}
+            }
+        }
+    }
+
     fn review(&mut self) -> bool {
         self.step = 5;
+        let tpm = self.session.machine.has_tpm();
+        let about = if tpm {
+            "review-key-tpm"
+        } else {
+            "review-key-typed"
+        };
+        let items = [
+            Item {
+                lines: vec![self.t("disk-encrypt"), self.t(about)],
+                usable: true,
+            },
+            Item {
+                lines: vec![self.t("disk-plain"), self.t("disk-risk")],
+                usable: true,
+            },
+        ];
+        let Next(choice) = self.choose(
+            &self.t("review-key"),
+            "",
+            &items,
+            usize::from(!self.draft().encrypted),
+            "text-keys-choose",
+        ) else {
+            return false;
+        };
+        self.change(|draft| draft.encrypted = choice == 0);
+        let mut protection = Protection {
+            encrypted: choice == 0,
+            passphrase: String::new(),
+            confirmation: String::new(),
+        };
+        if protection.encrypted && !tpm {
+            let excluded = crate::keyboards::find(&self.draft().keyboard)
+                .unwrap()
+                .unavailable();
+            let mut problem = String::new();
+            loop {
+                let Next(passphrase) = self.secret("disk-passphrase", &problem, &excluded) else {
+                    return false;
+                };
+                if !enzimos_server_system::disk_passphrase::valid(&passphrase, &excluded) {
+                    problem = self.t("disk-rule");
+                    continue;
+                }
+                let Next(confirmation) = self.secret("disk-confirm", "", &excluded) else {
+                    return false;
+                };
+                if passphrase == confirmation {
+                    protection.passphrase = passphrase;
+                    protection.confirmation = confirmation;
+                    break;
+                }
+                problem = self.t("problem-passphrase");
+            }
+        }
+        self.step = 6;
         let draft = self.draft();
         let disks = self.session.state().disks.clone();
         let Some(disk) = disks.iter().find(|d| d.id == draft.disk) else {
@@ -554,7 +642,9 @@ impl TextInstaller {
             Network::Fixed { address, .. } => address.clone(),
         };
         lines.push(named("network", &network));
-        let key = if self.session.machine.has_tpm() {
+        let key = if !protection.encrypted {
+            "disk-risk"
+        } else if tpm {
             "review-key-tpm"
         } else {
             "review-key-typed"
@@ -612,7 +702,10 @@ impl TextInstaller {
                 problem = self.t("text-review-wrong");
                 continue;
             }
-            match self.session.begin(Who::Here, "", &draft.disk, &typed) {
+            match self
+                .session
+                .begin(Who::Here, "", &draft.disk, &typed, protection.clone())
+            {
                 Ok(()) => return true,
                 Err(why) if why.key.starts_with("erase-type") => {
                     problem = self.say(&Text::new("erase-wrong").with("word", why.arg("word")));
@@ -644,13 +737,14 @@ impl TextInstaller {
                 continue;
             }
             let (step, percent) = match self.session.state().phase {
-                Phase::Installing { step, percent } => (step, percent),
+                Phase::Installing { step, percent, .. } => (step, percent),
                 Phase::Countdown { .. } => (Step::Check, 0),
                 _ => return,
             };
             let mut lines = self.head(&self.t("progress-title"), &self.t("progress-intro"));
-            let done = Step::ALL.iter().position(|s| *s == step).unwrap_or(0);
-            for (index, each) in Step::ALL.iter().enumerate() {
+            let steps = self.session.state().phase.steps();
+            let done = steps.iter().position(|s| *s == step).unwrap_or(0);
+            for (index, each) in steps.iter().enumerate() {
                 let text = self.say(&each.text());
                 lines.push(match index.cmp(&done) {
                     std::cmp::Ordering::Less => line(Look::Plain, format!("* {text}")),
@@ -740,23 +834,25 @@ impl TextInstaller {
         } else {
             "done-key-typed"
         };
-        let mut problem = String::new();
-        loop {
-            let mut lines = self.head(&self.t("done-title"), "");
-            lines.push(line(Look::Strong, self.t("done-key-title")));
-            lines.push(line(Look::Plain, ""));
-            lines.push(line(Look::Strong, format!("    {}", key.as_str())));
-            lines.push(line(Look::Plain, ""));
-            lines.push(line(Look::Plain, self.t(about)));
-            lines.push(line(Look::Plain, ""));
-            let label = self.t("text-type-key");
-            match self.field(lines, &label, "", &no_hint, &problem, "text-keys-enter") {
-                Next(typed) if typed.eq_ignore_ascii_case("yes") => break,
-                _ if self.moved_on() => return,
-                _ => problem = label,
+        if let Some(key) = key {
+            let mut problem = String::new();
+            loop {
+                let mut lines = self.head(&self.t("done-title"), "");
+                lines.push(line(Look::Strong, self.t("done-key-title")));
+                lines.push(line(Look::Plain, ""));
+                lines.push(line(Look::Strong, format!("    {}", key.as_str())));
+                lines.push(line(Look::Plain, ""));
+                lines.push(line(Look::Plain, self.t(about)));
+                lines.push(line(Look::Plain, ""));
+                let label = self.t("text-type-key");
+                match self.field(lines, &label, "", &no_hint, &problem, "text-keys-enter") {
+                    Next(typed) if typed.eq_ignore_ascii_case("yes") => break,
+                    _ if self.moved_on() => return,
+                    _ => problem = label,
+                }
             }
+            self.session.key_written();
         }
-        self.session.key_written();
         let draft = self.draft();
         let mut next = vec![format!("1. {}", self.t("done-next-medium"))];
         if let Some(fingerprint) = fingerprint {

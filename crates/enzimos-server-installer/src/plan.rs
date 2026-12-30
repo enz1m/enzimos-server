@@ -162,6 +162,9 @@ pub struct Untouched {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
+    pub encrypted: bool,
+    #[serde(skip)]
+    pub passphrase: Option<Secret>,
     pub by_id: String,
     /// `/dev/sda`, as found when the plan was made; checked again before use.
     pub device: String,
@@ -173,6 +176,15 @@ pub struct Plan {
     pub network: Network,
     pub keyboard: &'static Keyboard,
     pub untouched: Vec<Untouched>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(pub zeroize::Zeroizing<String>);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
 }
 
 /// A host name: one lower-case label of letters, digits and hyphens.
@@ -278,6 +290,8 @@ pub fn plan(disks: &[(StorageDisk, bool)], answers: &Answers) -> Result<Plan, Te
         })
         .collect();
     Ok(Plan {
+        encrypted: true,
+        passphrase: None,
         by_id: chosen.by_id.clone(),
         device: format!("/dev/{}", chosen.disk.name),
         model: chosen.disk.model.clone(),
@@ -316,15 +330,16 @@ pub fn partition(device: &str, number: u32) -> String {
 /// The name of the unlocked system partition.
 pub const ROOT_MAPPING: &str = "enzimos-root";
 
-/// The kernel command line in the unified kernel image: unlock the encrypted system partition
-/// `luks_uuid` through the TPM (or the recovery key). Without `module.async_probe` every driver
-/// loaded waits for all disks, so one that doesn't answer stops the start. The initramfs, not
-/// this line, locks the kernel down when Secure Boot is on.
-pub fn kernel_options(luks_uuid: &str) -> String {
-    format!(
-        "rd.luks.name={luks_uuid}={ROOT_MAPPING} rd.luks.options={luks_uuid}=tpm2-device=auto,discard \
-         root=/dev/mapper/{ROOT_MAPPING} rootflags=subvol=@ rw quiet module.async_probe=1\n"
-    )
+/// Without module.async_probe, one unresponsive disk can stall every driver.
+pub fn kernel_options(uuid: &str, encrypted: bool) -> String {
+    let root = if encrypted {
+        format!(
+            "rd.luks.name={uuid}={ROOT_MAPPING} rd.luks.options={uuid}=tpm2-device=auto,discard root=/dev/mapper/{ROOT_MAPPING}"
+        )
+    } else {
+        format!("root=UUID={uuid}")
+    };
+    format!("{root} rootflags=subvol=@ rw quiet module.async_probe=1\n")
 }
 
 /// The btrfs subvolumes of the system partition, with where they are mounted. `@` is the
@@ -457,6 +472,7 @@ pub fn receipt(plan: &Plan, media: &Value, finished_unix: u64) -> Value {
         "schema": 1,
         "media": media,
         "bootDisk": {
+            "encrypted": plan.encrypted,
             "byId": plan.by_id,
             "model": plan.model,
             "serial": plan.serial,
@@ -523,6 +539,15 @@ mod tests {
         ]
     }
 
+    #[test]
+    fn the_boot_image_selects_the_installed_root() {
+        let plain = kernel_options("fs", false);
+        assert!(plain.starts_with("root=UUID=fs rootflags=subvol=@ "));
+        assert!(kernel_options("disk", true).contains(
+            "rd.luks.options=disk=tpm2-device=auto,discard root=/dev/mapper/enzimos-root"
+        ));
+    }
+
     fn answers(disk: &str) -> Answers {
         Answers {
             disk: format!("/dev/disk/by-id/ata-{disk}"),
@@ -531,6 +556,20 @@ mod tests {
             erase: None,
             keyboard: None,
             after: None,
+        }
+    }
+
+    #[test]
+    fn the_installation_log_and_receipt_omit_the_passphrase() {
+        let mut plan = plan(&disks(), &answers("BOOT1")).unwrap();
+        let secret = enzimos_server_system::recovery_key::generate().unwrap();
+        plan.passphrase = Some(Secret(secret.clone()));
+        for output in [
+            serde_json::to_string(&plan).unwrap(),
+            format!("{plan:?}"),
+            receipt(&plan, &Value::Null, 0).to_string(),
+        ] {
+            assert!(!output.contains(secret.as_str()));
         }
     }
 

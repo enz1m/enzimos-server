@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Secure Boot and disk unlocking on an installed enzimOS Server. Each server
-# has its own keys, on its encrypted system partition:
+# has its own keys, on its system partition:
 # - the owner key signs the boot loader and every unified kernel image (UKI);
 #   shim, which the firmware trusts through the Microsoft UEFI CA, starts
 #   them once the owner certificate is enrolled in MokList;

@@ -40,9 +40,12 @@ fn show_result(installed: &Installed) {
              check that its fingerprint is\n  {fingerprint}"
         ));
     }
+    let Some(key) = &installed.recovery_key else {
+        return;
+    };
     println!(
         "\nThe system partition is encrypted. Its recovery key unlocks it if the TPM can't:\n\n    {}\n",
-        installed.recovery_key.as_str()
+        key.as_str()
     );
     if installed.tpm {
         println!("The TPM unlocks it at every start, as long as the boot chain is unchanged.");

@@ -618,6 +618,7 @@ impl Web {
         }
         #[derive(Deserialize)]
         struct Install {
+            protection: crate::session::Protection,
             disk: String,
             erase: String,
         }
@@ -641,7 +642,13 @@ impl Web {
             "install" => {
                 let who_asks = if here { Who::Here } else { Who::Elsewhere };
                 let install: Install = read(body)?;
-                return Ok(session.begin(who_asks, who, &install.disk, &install.erase));
+                return Ok(session.begin(
+                    who_asks,
+                    who,
+                    &install.disk,
+                    &install.erase,
+                    install.protection,
+                ));
             }
             "stop" => session.stop(),
             "again" => session.again(),
@@ -674,7 +681,7 @@ impl Web {
                 "seconds": begins.saturating_duration_since(Instant::now()).as_secs() + 1,
                 "from": from,
             }),
-            Phase::Installing { step, percent } => json!({
+            Phase::Installing { step, percent, .. } => json!({
                 "name": "installing", "step": step, "percent": percent,
             }),
             Phase::Failed(failure) => json!({
@@ -687,13 +694,20 @@ impl Web {
             Phase::Done(installed) => json!({
                 "name": "done",
                 "tpm": installed.tpm,
+                "encrypted": installed.recovery_key.is_some(),
                 "fingerprint": installed.fingerprint,
                 "keyWritten": state.key_written,
                 // The recovery key is for the server's own screen alone.
-                "recoveryKey": here.then(|| installed.recovery_key.as_str()),
+                "recoveryKey": if here { installed.recovery_key.as_deref() } else { None },
             }),
             Phase::Over(action) => json!({ "name": "over", "action": action }),
         };
+        static KEYBOARD_CHOICES: std::sync::LazyLock<Vec<Value>> = std::sync::LazyLock::new(|| {
+            KEYBOARDS
+                .iter()
+                .map(|k| json!({"id": k.id, "name": k.name, "unavailable": k.unavailable()}))
+                .collect()
+        });
         json!({
             "here": here,
             "way": state.way,
@@ -702,10 +716,10 @@ impl Web {
             "disks": state.disks,
             "tpm": self.session.machine.has_tpm(),
             "networkLength": plan::network_length(),
-            "steps": crate::engine::Step::ALL,
+            "steps": state.phase.steps(),
             "addresses": plan::addresses(&state.draft.hostname, &state.draft.network),
             "languages": LANGUAGES.map(|(tag, name, _)| json!({ "tag": tag, "name": name })),
-            "keyboards": KEYBOARDS.as_slice(),
+            "keyboards": KEYBOARD_CHOICES.as_slice(),
             "sign": sign.map(|sign| json!({
                 "addresses": sign.addresses,
                 "public": sign.public,

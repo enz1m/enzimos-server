@@ -356,7 +356,7 @@
   const tpmSummary = $derived.by(() => {
     const b = settings?.bootSecurity;
     if (!b) return null;
-    if (b.encryption && b.tpmUnlock === "sealed") {
+    if (b.encryption && b.tpm && b.tpmUnlock === "sealed") {
       return {
         tone: "success" as const,
         badge: t("boot-unlock-automatic"),
@@ -369,9 +369,12 @@
           .join(" · "),
       };
     }
+    if (b.encryption && b.passphrase && (!b.tpm || b.tpmUnlock === "none")) {
+      return { tone: "neutral" as const, badge: t("disk-passphrase"), detail: t("disk-manual") };
+    }
     if (b.encryption) {
       return {
-        tone: "warning" as const,
+        tone: b.tpm ? "warning" as const : "neutral" as const,
         badge: t("boot-unlock-recovery"),
         detail: b.tpm ? t("boot-unlock-none") : t("boot-unlock-no-tpm"),
       };

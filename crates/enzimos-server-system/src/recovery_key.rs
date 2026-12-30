@@ -12,6 +12,9 @@ use zeroize::Zeroizing;
 use crate::operation::Refusal;
 use crate::storage::encryption::{run_with_memfd_key, run_with_secret_bytes};
 
+const RECOVERY: &str = "systemd-recovery";
+pub(crate) const PASSPHRASE: &str = "enzimos-passphrase";
+
 const GROUPS: usize = 6;
 const LETTERS: usize = 4;
 /// Capital letters and digits that are hard to confuse on paper.
@@ -94,13 +97,12 @@ fn header(device: &str) -> Result<Value, Refusal> {
         .map_err(|_| Refusal("command-failed", "the disk's header is not readable".into()))
 }
 
-/// The recovery tokens of a LUKS2 header: token number and key slots.
-fn tokens(header: &Value) -> Vec<(String, Vec<String>)> {
+fn tokens(header: &Value, kind: &str) -> Vec<(String, Vec<String>)> {
     header["tokens"]
         .as_object()
         .into_iter()
         .flatten()
-        .filter(|(_, token)| token["type"] == "systemd-recovery")
+        .filter(|(_, token)| token["type"] == kind)
         .map(|(id, token)| {
             let slots = token["keyslots"].as_array().into_iter().flatten();
             let slots = slots.filter_map(Value::as_str).map(str::to_owned);
@@ -152,11 +154,27 @@ fn free_slot(device: &str) -> Result<String, Refusal> {
 
 /// Adds `key` to the disk and marks its slot. The key has opened the disk before this returns.
 pub fn add(device: &str, opener: &Opener<'_>, key: &str) -> Result<(), Refusal> {
-    add_to(device, &free_slot(device)?, opener, key)
+    add_to(device, &free_slot(device)?, opener, key, RECOVERY)
+}
+
+pub fn add_passphrase(device: &str, opener: &[u8], passphrase: &str) -> Result<(), Refusal> {
+    add_to(
+        device,
+        &free_slot(device)?,
+        &Opener::Key(opener),
+        passphrase,
+        PASSPHRASE,
+    )
 }
 
 /// Fails with `new-key-kept` if the slot could not be emptied again.
-fn add_to(device: &str, slot: &str, opener: &Opener<'_>, key: &str) -> Result<(), Refusal> {
+fn add_to(
+    device: &str,
+    slot: &str,
+    opener: &Opener<'_>,
+    key: &str,
+    kind: &str,
+) -> Result<(), Refusal> {
     let add = ["luksAddKey", "--batch-mode", "--new-key-slot", slot];
     let added = match opener {
         Opener::Key(opener) => run_with_memfd_key(
@@ -180,7 +198,10 @@ fn add_to(device: &str, slot: &str, opener: &Opener<'_>, key: &str) -> Result<()
             None,
         ),
     };
-    let token = json!({"type": "systemd-recovery", "keyslots": [slot], (MARK.0): MARK.1});
+    let mut token = json!({"type": kind, "keyslots": [slot]});
+    if kind == RECOVERY {
+        token[MARK.0] = MARK.1.into();
+    }
     let marked = added.is_ok()
         && opens(device, key, slot)
         && run_with_secret_bytes(
@@ -247,7 +268,7 @@ pub fn recover() {
 }
 
 /// Adds a key that replaces others, with a note that outlives a power cut.
-fn add_noted(device: &str, opener: &Opener<'_>, key: &str) -> Result<(), Refusal> {
+fn add_noted(device: &str, opener: &Opener<'_>, key: &str, kind: &str) -> Result<(), Refusal> {
     remove_leftover(device)?;
     let slot = free_slot(device)?;
     let note = std::path::Path::new(ADDING);
@@ -255,7 +276,7 @@ fn add_noted(device: &str, opener: &Opener<'_>, key: &str) -> Result<(), Refusal
     note.parent()
         .map_or(Ok(()), |dir| std::fs::File::open(dir)?.sync_all())
         .map_err(|e| Refusal("state-write-failed", format!("{ADDING}: {e}")))?;
-    let added = add_to(device, &slot, opener, key);
+    let added = add_to(device, &slot, opener, key, kind);
     let _ = remove_leftover(device);
     added
 }
@@ -294,7 +315,7 @@ pub fn dates() -> Value {
 }
 
 fn check(device: &str, typed: &str) -> Result<(), Refusal> {
-    let slots = tokens(&header(device)?);
+    let slots = tokens(&header(device)?, RECOVERY);
     let known = written(typed).is_some_and(|key| {
         slots
             .iter()
@@ -355,6 +376,19 @@ pub(crate) fn bind_tpm(device: &str, typed: &str, public: &str) -> Result<(), Re
     Ok(())
 }
 
+fn remove_old(device: &str, key: &str, old: Vec<(String, Vec<String>)>) -> Result<(), Refusal> {
+    for (token, slots) in old {
+        for slot in slots {
+            remove(device, key, &slot)
+                .map_err(|_| Refusal("old-key-kept", "the old key still works".into()))?;
+        }
+        let _ = std::process::Command::new("cryptsetup")
+            .args(["token", "remove", "--token-id", &token, device])
+            .output();
+    }
+    Ok(())
+}
+
 struct Pending {
     owner: (String, String),
     key: Zeroizing<String>,
@@ -382,6 +416,26 @@ pub fn act(action: &str, params: &Value) -> Result<Value, Refusal> {
     let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
     drop_expired(&mut waiting);
     match action {
+        "passphrase" => {
+            let passphrase = text("passphrase");
+            if std::path::Path::new("/dev/tpmrm0").exists()
+                || !crate::disk_passphrase::valid(passphrase, &crate::disk_passphrase::installed())
+                || passphrase != text("confirmation")
+            {
+                return Err(Refusal("request-invalid", "disk passphrase".into()));
+            }
+            check(&device, text("recoveryKey"))?;
+            let key = written(text("recoveryKey")).ok_or_else(|| failed("invalid recovery key"))?;
+            let old = tokens(&header(&device)?, PASSPHRASE);
+            add_noted(
+                &device,
+                &Opener::Key(key.as_bytes()),
+                passphrase,
+                PASSPHRASE,
+            )?;
+            remove_old(&device, &key, old)?;
+            Ok(Value::Null)
+        }
         "check" => {
             check(&device, text("recoveryKey"))?;
             let mut dates = dates();
@@ -430,25 +484,17 @@ pub fn act(action: &str, params: &Value) -> Result<Value, Refusal> {
                     "the last two groups do not match".into(),
                 ));
             }
-            let old = tokens(&header(&device)?);
+            let old = tokens(&header(&device)?, RECOVERY);
             let opener = pending
                 .current
                 .as_ref()
                 .map_or(Opener::Tpm, |key| Opener::Key(key.as_bytes()));
-            if let Err(refusal) = add_noted(&device, &opener, &pending.key) {
+            if let Err(refusal) = add_noted(&device, &opener, &pending.key, RECOVERY) {
                 *waiting = Some(pending);
                 return Err(refusal);
             }
             let _ = std::fs::write(DATES, made_now());
-            for (token, slots) in old {
-                for slot in slots {
-                    remove(&device, &pending.key, &slot)
-                        .map_err(|_| Refusal("old-key-kept", "the old key still works".into()))?;
-                }
-                let _ = std::process::Command::new("cryptsetup")
-                    .args(["token", "remove", "--token-id", &token, &device])
-                    .output();
-            }
+            remove_old(&device, &pending.key, old)?;
             Ok(Value::Null)
         }
         _ => Err(Refusal("request-invalid", "recovery key action".into())),
