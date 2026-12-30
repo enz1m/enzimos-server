@@ -327,6 +327,10 @@
       }
       if (request !== generation) return;
       loaded = { wanted: question, page: result };
+      if (clipboard && !pasting) {
+        await tick();
+        if (document.activeElement === document.body) void focusStrip();
+      }
       if (!keep || finding) return;
       selected = items.filter((item) => keep.includes(item.name));
       if (selected.length) {
@@ -533,6 +537,24 @@
     if (busy) return;
     clipboard = { items: tops(selected), cut };
     clearSelection();
+    at = anchor = "";
+    void focusStrip();
+  }
+  let strip = $state<HTMLElement>();
+  /** After the menu or dialog that started this has given its focus back. */
+  async function focusStrip() {
+    await new Promise((done) => setTimeout(done));
+    strip?.focus({ preventScroll: true });
+  }
+  async function forgetClipboard() {
+    const first = clipboard && keyOf(clipboard.items[0]);
+    clipboard = null;
+    if (first && places.has(first)) at = anchor = first;
+    await focusList();
+  }
+  async function focusList() {
+    await tick();
+    (grid?.querySelector<HTMLElement>('.entry[tabindex="0"]') ?? root?.querySelector<HTMLElement>(".crumbs .here"))?.focus({ preventScroll: true });
   }
   const from = $derived(clipboard?.items[0].share ?? "");
   const elsewhere = $derived(!!clipboard?.cut && !finding && from !== share);
@@ -559,6 +581,7 @@
     const arrived = () => share === target && path === to;
     const here = () => arrived() || (cut && share === source && pasted.some((item) => folderOf(item) === path));
     busy = pasting = true;
+    void focusStrip();
     try {
       const { moved, error: refusal } = cut ? await api.move(source, paths, to, was) : { moved: 0 };
       const made = cut ? names : (await follow("copy", target, api.copy(source, paths, target, to))).map((name) => name.split("/").pop()!);
@@ -578,6 +601,8 @@
       activeJob = null;
       progress = "";
       busy = pasting = false;
+      await tick();
+      if (document.activeElement === document.body) void focusList();
     }
   }
 
@@ -726,6 +751,7 @@
     { id: "folder", label: t("files-upload-folder"), icon: "folder", run: () => folderPicker?.click() },
   ]);
   const extras = $derived([
+    ...(writable && !finding && !selecting ? [{ id: "mkdir", label: t("files-new-folder"), icon: "folder-plus", run: () => start("mkdir") }] : []),
     { id: "all", label: t("files-select-all"), icon: "check-check", run: selectAll },
     ...sorts,
     ...(finding ? [] : sharePlaces()),
@@ -814,10 +840,11 @@
       if (act("rename")) e.preventDefault();
     } else if (e.key === "Escape") {
       if (selected.length) clearSelection();
-      else if (!busy) clipboard = null;
-    } else if (target === document.body || grid?.contains(target)) {
+      else if (clipboard && !busy) void forgetClipboard();
+    } else if (target === document.body || grid?.contains(target) || strip?.contains(target)) {
       const onControl = target.closest("button, a, input");
-      if (e.key === "Enter" && one && !onControl) activate(one);
+      const row = selected.length ? one : items[Number(target.dataset.row ?? -1)];
+      if (e.key === "Enter" && row && !onControl) activate(row);
       else if (e.key === " " && one && one.kind !== "folder" && !onControl) show(one);
       else if (!step(e)) return;
       e.preventDefault();
@@ -1032,17 +1059,17 @@
 
           {#if clipboard}
             {@const count = clipboard.items.length}
-            <div class="strip" role="status">
+            <div class="strip" role="group" aria-label={t(clipboard.cut ? "files-move" : "copy")} tabindex="-1" bind:this={strip}>
               <Icon name={clipboard.cut ? "folder-input" : "copy"} size={15} />
               {#if pasting}
-                <span>{progress || t("loading")}</span>
+                <span role="status">{progress || t("loading")}</span>
                 {#if activeJob}<Button onclick={cancelJob}>{t("cancel")}</Button>{/if}
               {:else}
-                <span>
+                <span role="status">
                   {t(clipboard.cut ? "files-moving" : "files-copying", { count, name: clipboard.items[0].name })}
                   {inItself ? t("files-paste-inside") : elsewhere ? t("files-move-within", { share: shareNamed(from) }) : t("files-paste-hint")}
                 </span>
-                <Button variant="ghost" onclick={() => (clipboard = null)}>{t("cancel")}</Button>
+                <Button variant="ghost" onclick={forgetClipboard}>{t("cancel")}</Button>
                 {#if elsewhere}
                   <Button variant="primary" disabled={busy || !canCopyInstead} onclick={() => paste(false)}>{t("files-copy-confirm")}</Button>
                 {:else}
@@ -1296,6 +1323,7 @@
   .crumbs button:hover { background: var(--enz-overlay-hover); }
 
   .strip { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--enz-space-3) var(--enz-space-4); padding: var(--enz-space-4) var(--enz-space-4) var(--enz-space-4) var(--enz-space-7); border-radius: var(--enz-shape-card); background: var(--enz-surface); box-shadow: inset 0 0 0 1px var(--enz-border); }
+  .strip:focus-visible { outline: var(--enz-stroke-focus-ring) solid var(--enz-focus-ring); outline-offset: -2px; }
   .strip span { flex: 1 1 200px; overflow-wrap: anywhere; }
   .strip.warning { background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); box-shadow: none; }
   .uploads { flex: none; max-height: 30vh; overflow-y: auto; border-radius: var(--enz-shape-card); background: var(--enz-surface); }
