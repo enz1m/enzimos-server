@@ -6638,6 +6638,7 @@ assistant-look-one = { $name } देखा
 assistant-look-logs = { $name } का लॉग पढ़ा
 assistant-problem-stopped = रोका गया
 assistant-continue = जारी रखें
+assistant-install-pending = जाँच के समय एक ऐप का इंस्टॉलेशन पूरा नहीं हुआ था। ताज़ा स्थिति के लिए ऐप्स देखें।
 assistant-card-results = सिर्फ़ वे बदलाव पूरे हुए हैं जिन्हें कार्ड पर पूरा दिखाया गया है।
 assistant-problem-unchanged = कोई बदलाव नहीं किया गया।
 assistant-problem-cut = जवाब बहुत लंबा हो गया और यहीं रुक गया।

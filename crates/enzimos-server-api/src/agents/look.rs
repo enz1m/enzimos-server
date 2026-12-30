@@ -2,8 +2,8 @@
 //! new field elsewhere, such as a serial number or a secret, stays here.
 
 use enzimos_server_protocol::{
-    AccessLevel, AppsOverview, InstalledApp, SnapshotSize, StorageOverview, VmDetails,
-    VmDiskSource, VmsOverview,
+    AccessLevel, AppsOverview, DiskHealth, InstalledApp, OperationState, SnapshotSize,
+    StorageOverview, VmDetails, VmDiskSource, VmsOverview,
 };
 use serde_json::{Value, json};
 
@@ -363,7 +363,7 @@ pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Valu
                 "model": plain(&disk.model),
                 "pool": pool_of.get(&disk.id),
                 "sizeBytes": disk.size_bytes,
-                "health": disk.health,
+                "health": if disk.health == DiskHealth::Unknown { json!("no health data") } else { json!(disk.health) },
                 "notes": disk.health_notes.iter().map(|note| plain(note)).collect::<Vec<_>>(),
                 "celsius": disk.temperature_celsius,
                 "asleep": disk.asleep,
@@ -462,7 +462,7 @@ pub(super) async fn app_logs(state: &AppState, app: &str, with: Option<&str>) ->
 }
 
 pub(super) async fn activity(state: &AppState) -> Result<Value> {
-    let answer = state
+    let mut answer = state
         .store
         .run(|conn| {
             let mut stmt = conn.prepare(
@@ -498,5 +498,27 @@ pub(super) async fn activity(state: &AppState) -> Result<Value> {
             Ok(json!({"changes": changes, "notifications": notifications}))
         })
         .await?;
+    for change in answer["changes"].as_array_mut().into_iter().flatten() {
+        if change["action"] != "app-install" || change["outcome"] != "submitted" {
+            continue;
+        }
+        let detail = change["detail"]
+            .as_str()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok());
+        let status = match detail.as_ref().and_then(|d| d["operation"].as_str()) {
+            Some(id) => crate::operations::status(state, id.to_owned()).await.ok(),
+            None => None,
+        };
+        change["outcome"] = match status.map(|op| op.state) {
+            Some(OperationState::Completed) => "installed",
+            Some(OperationState::Running) => "installing",
+            Some(OperationState::Queued) => "waiting to install",
+            Some(OperationState::Failed) => "installation failed",
+            Some(OperationState::Cancelled) => "installation cancelled",
+            _ => "installation requested, result unknown",
+        }
+        .into();
+        change["detail"] = detail.map(|d| d["target"].clone()).unwrap_or_default();
+    }
     Ok(fit(answer))
 }

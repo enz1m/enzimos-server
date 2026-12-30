@@ -6774,6 +6774,7 @@ assistant-look-one = Посмотрел { $name }
 assistant-look-logs = Прочитал журнал { $name }
 assistant-problem-stopped = Остановлено
 assistant-continue = Продолжить
+assistant-install-pending = Во время проверки установка приложения ещё не завершилась. Текущий статус можно посмотреть в разделе «Приложения».
 assistant-card-results = Выполнены только изменения, отмеченные на карточках как завершённые.
 assistant-problem-unchanged = Ничего не изменено.
 assistant-problem-cut = Ответ получился слишком длинным и обрывается здесь.

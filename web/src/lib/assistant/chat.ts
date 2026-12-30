@@ -69,6 +69,7 @@ export function lookText(tool: string, about: string | null): string {
 
 export function problemText(code: string): string {
   if (code === "stopped") return t("assistant-problem-stopped");
+  if (code === "install-pending") return t("assistant-install-pending");
   if (code === "card-results") return t("assistant-card-results");
   if (code === "unchanged") return t("assistant-problem-unchanged");
   if (code === "cut") return t("assistant-problem-cut");

@@ -6562,6 +6562,7 @@ assistant-look-one = { $name } を確認しました
 assistant-look-logs = { $name } のログを読みました
 assistant-problem-stopped = 停止しました
 assistant-continue = 続ける
+assistant-install-pending = 確認時点ではアプリのインストールが完了していませんでした。現在の状況は「アプリ」で確認できます。
 assistant-card-results = カードに完了と表示された変更だけが完了しています。
 assistant-problem-unchanged = 何も変更していません。
 assistant-problem-cut = 回答が長くなりすぎたため、ここで止まりました。

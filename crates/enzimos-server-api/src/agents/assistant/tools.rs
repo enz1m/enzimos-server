@@ -641,6 +641,9 @@ pub(super) async fn run(
         if tool.name == "get_storage" && said.text("only") == Some("shares") {
             group_access(&mut seen);
         }
+        if tool.name == "get_activity" {
+            separate_installs(&mut seen);
+        }
         if tool.name != "find_app" {
             seen["now"] = moment(state.now()).into();
         }
@@ -661,7 +664,7 @@ pub(super) async fn names(state: &AppState) -> String {
             apps.installed
                 .iter()
                 .map(|app| {
-                    let name = plain(&app.name);
+                    let name = format!("{} ({})", plain(&app.name), plain(&app.status));
                     match apps.catalogue.iter().find(|entry| entry.id == app.id) {
                         Some(info) => format!("{name} ({})", plain(&info.categories.join("/"))),
                         None => name,
@@ -692,7 +695,7 @@ pub(super) async fn names(state: &AppState) -> String {
     };
     [
         "The names of what is here now.".to_owned(),
-        list("Installed apps", apps),
+        list("Apps and current status", apps),
         list("Virtual machines", vms),
         list("Pools", pools),
         list("Folders", inside),
@@ -766,7 +769,7 @@ async fn find_app(state: &AppState, asked: &str) -> Result<Value> {
             json!({
                 "app": plain(&app.name),
                 "what": plain(&app.summary),
-                "installed": apps.installed.iter().any(|one| one.id == app.id),
+                "status": apps.installed.iter().find(|one| one.id == app.id).map_or("not installed", |one| one.status.as_str()),
             })
         })
         .collect();
@@ -1686,6 +1689,25 @@ fn size(bytes: u64) -> String {
     }
 }
 
+// A submitted installation is a request. Keep work in progress out of the
+// history so a summary cannot read "Anna installed X (still installing)".
+fn separate_installs(seen: &mut Value) {
+    let Some(changes) = seen["changes"].as_array_mut() else {
+        return;
+    };
+    let mut pending = Vec::new();
+    changes.retain(|change| {
+        if change["action"] != "app-install" || !matches!(change["outcome"].as_str(), Some("installing" | "waiting to install")) {
+            return true;
+        }
+        pending.push(json!({"app":change["detail"], "status":change["outcome"], "requestedBy":change["account"]}));
+        false
+    });
+    if !pending.is_empty() {
+        seen["appsNotYetInstalled"] = pending.into();
+    }
+}
+
 // Keep each person's folders together so a neighbouring account's rights
 // cannot be mistaken for theirs when reading a long list of shares.
 fn group_access(seen: &mut Value) {
@@ -1780,6 +1802,19 @@ fn moment(at: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unfinished_installs_are_separate_from_the_history() {
+        let mut seen = json!({"changes":[
+            {"action":"app-install","detail":"Photos","outcome":"installing","account":"anna"},
+            {"action":"app-install","detail":"Books","outcome":"installed"}
+        ]});
+        separate_installs(&mut seen);
+        assert_eq!(seen["changes"].as_array().unwrap().len(), 1);
+        assert_eq!(seen["changes"][0]["detail"], "Books");
+        assert_eq!(seen["appsNotYetInstalled"][0]["status"], "installing");
+        assert_eq!(seen["appsNotYetInstalled"][0]["app"], "Photos");
+    }
 
     #[test]
     fn share_access_distinguishes_readers_from_editors() {
