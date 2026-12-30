@@ -360,8 +360,21 @@ fn cannot_resurrect_retired_or_destroyed_members() {
         s.protected_disks().unwrap(),
         original.members.iter().map(|m| m.disk.id.clone()).collect()
     );
+    let inventory = s.disk_inventory().unwrap();
+    assert_eq!(inventory.protected, s.protected_disks().unwrap());
+    assert!(inventory.released.is_empty());
     assert!(s.tombstone(&first, &plan).is_err());
     s.tombstone(&r, &plan).unwrap();
+    let inventory = s.disk_inventory().unwrap();
+    assert!(inventory.protected.is_empty());
+    assert_eq!(
+        inventory.released,
+        original
+            .members
+            .iter()
+            .map(|m| m.records_guid.clone())
+            .collect()
+    );
     drop(s);
     let mut s = Store::fixture(dir.path(), false).unwrap();
     assert_eq!(s.assemble(&p, &d).unwrap(), Assembly::Destroyed);

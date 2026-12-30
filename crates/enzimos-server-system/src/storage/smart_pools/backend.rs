@@ -445,39 +445,6 @@ impl Operation {
 }
 
 impl Store {
-    /// No change is under way that could still need a retired disk.
-    fn retirement_settled(&self, pool: &str, h: &super::store::History) -> Result<bool> {
-        Ok(h.settled()
-            && self.pending_job(pool)?.is_none()
-            && super::disk_move::open_job(self, pool)?.is_none()
-            && super::cache_replace::pending(self, pool)?.is_none())
-    }
-
-    /// Records partitions that no pool needs any more: those of deleted pools
-    /// and of removed or replaced disks, or of disks that were never added.
-    pub(crate) fn released_records(&self) -> Result<BTreeSet<String>> {
-        let before = self.left_before()?;
-        let mut ids = BTreeSet::new();
-        for pool in self.enrolled_pools()? {
-            let h = self.history(&pool)?;
-            ids.extend(self.given_up(&pool)?);
-            let settled = self.retirement_settled(&pool, &h)?;
-            let Some(head) = h.head else { continue };
-            if h.destroyed && self.pending_job(&pool)?.is_none() {
-                ids.extend(
-                    head.required
-                        .into_iter()
-                        .chain(head.retired)
-                        .map(|m| m.records_guid),
-                );
-            } else if settled {
-                ids.extend(self.erasable(&pool, head.released));
-            }
-        }
-        ids.retain(|id| !before.contains_key(id));
-        Ok(ids)
-    }
-
     pub(crate) fn active_members(&self) -> Result<BTreeSet<String>> {
         let mut ids = BTreeSet::new();
         for pool in self.enrolled_pools()? {
@@ -497,21 +464,60 @@ impl Store {
 
     /// Every protected disk's id, with the name of its pool.
     pub(crate) fn disks_with_pool(&self) -> Result<BTreeMap<String, String>> {
+        self.collect_disks(None)
+    }
+
+    pub(in super::super) fn disk_inventory(&self) -> Result<super::super::inventory::SmartDisks> {
+        let mut inventory = super::super::inventory::SmartDisks::default();
+        inventory.protected = self
+            .collect_disks(Some(&mut inventory))?
+            .into_keys()
+            .collect();
+        inventory
+            .released
+            .retain(|id| !inventory.before.contains_key(id));
+        Ok(inventory)
+    }
+
+    fn collect_disks(
+        &self,
+        mut inventory: Option<&mut super::super::inventory::SmartDisks>,
+    ) -> Result<BTreeMap<String, String>> {
         let mut disks = BTreeMap::new();
         for pool in self.enrolled_pools()? {
             let h = self.history(&pool)?;
-            let job = self.pending_job(&pool)?;
+            let (job, given_up) = self.disk_jobs(&pool)?;
+            if let Some(info) = inventory.as_deref_mut() {
+                self.collect_left_before(&h, &mut info.before)?;
+                info.released.extend(given_up);
+            }
+            let settled = (!h.destroyed || inventory.is_some())
+                && h.settled()
+                && job.is_none()
+                && super::disk_move::open_job(self, &pool)?.is_none()
+                && super::cache_replace::pending(self, &pool)?.is_none();
             if h.destroyed && job.is_none() {
+                if let (Some(info), Some(head)) = (inventory.as_deref_mut(), h.head) {
+                    info.released.extend(
+                        head.required
+                            .into_iter()
+                            .chain(head.retired)
+                            .map(|m| m.records_guid),
+                    );
+                }
                 continue;
             }
             let mut ids = BTreeSet::new();
-            let settled = self.retirement_settled(&pool, &h)?;
+            let has_head = h.head.is_some();
             if let Some(head) = h.head.or(h.origin) {
                 let erasable = if settled {
                     self.erasable(&pool, head.released)
                 } else {
                     vec![]
                 };
+                if has_head && let Some(info) = inventory.as_deref_mut() {
+                    info.released.extend(erasable.iter().cloned());
+                }
                 let released = |m: &super::Member| erasable.contains(&m.records_guid);
                 ids.extend(
                     head.required

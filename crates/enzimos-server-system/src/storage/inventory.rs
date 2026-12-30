@@ -526,27 +526,16 @@ pub fn protect_smart(mount: super::smart_pools::IntentMount) {
 
 /// What the Smart Pool records say about disks.
 #[derive(Clone, Default)]
-struct SmartDisks {
-    protected: BTreeSet<String>,
-    released: BTreeSet<String>,
-    before: BTreeMap<String, String>,
+pub(super) struct SmartDisks {
+    pub(super) protected: BTreeSet<String>,
+    pub(super) released: BTreeSet<String>,
+    pub(super) before: BTreeMap<String, String>,
     /// They couldn't be read, so a disk that looks empty may not be free.
     unknown: bool,
 }
 
 /// What the records said last, for [`gather_for_page`].
 static LAST: std::sync::Mutex<Option<SmartDisks>> = std::sync::Mutex::new(None);
-
-impl SmartDisks {
-    fn read(store: &super::smart_pools::Store) -> Result<Self, Refusal> {
-        Ok(Self {
-            protected: store.protected_disks()?,
-            released: store.released_records()?,
-            before: store.left_before()?,
-            unknown: false,
-        })
-    }
-}
 
 pub(crate) fn smart_store() -> Result<Option<super::smart_pools::Store>, Refusal> {
     SMART
@@ -583,7 +572,7 @@ pub(super) fn refuse_smart<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result
 pub fn gather(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
     gather_by(managed, lsblk_full, || {
         smart_store()?
-            .map(|s| SmartDisks::read(&s))
+            .map(|s| s.disk_inventory())
             .transpose()
             .map(Option::unwrap_or_default)
     })
@@ -603,7 +592,7 @@ pub fn gather_for_page(managed: &Durable) -> Result<Vec<StorageDisk>, Refusal> {
         let wait = std::time::Duration::from_secs(if silent { 2 } else { 20 });
         match super::smart_pools::Store::review_within(mount, wait) {
             Ok(store) => {
-                let read = SmartDisks::read(&store)?;
+                let read = store.disk_inventory()?;
                 *last() = Some(read.clone());
                 Ok(read)
             }
@@ -624,7 +613,7 @@ pub(crate) fn gather_with(
 ) -> Result<Vec<StorageDisk>, Refusal> {
     gather_by(managed, lsblk_full, || {
         store
-            .map(SmartDisks::read)
+            .map(super::smart_pools::Store::disk_inventory)
             .transpose()
             .map(Option::unwrap_or_default)
     })

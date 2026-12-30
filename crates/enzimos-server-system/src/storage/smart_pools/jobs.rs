@@ -683,8 +683,9 @@ impl Store {
         )
     }
 
-    pub(super) fn given_up(&self, pool: &str) -> Result<Vec<String>> {
-        Ok(self.job_log(pool)?.given_up)
+    pub(super) fn disk_jobs(&self, pool: &str) -> Result<(Option<Job>, Vec<String>)> {
+        let log = self.job_log(pool)?;
+        Ok((log.active, log.given_up))
     }
 
     /// The area is published only by Decide. Never finish a partial format

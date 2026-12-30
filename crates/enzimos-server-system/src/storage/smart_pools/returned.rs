@@ -159,15 +159,23 @@ impl Store {
         let mut disks = BTreeMap::new();
         for pool in self.enrolled_pools()? {
             let h = self.history(&pool)?;
-            let Some(origin) = h.origin.filter(|_| !h.destroyed) else {
-                continue;
-            };
-            let name = self.pool_name(&pool)?;
-            for m in origin.retired {
-                disks.insert(m.records_guid, name.clone());
-            }
+            self.collect_left_before(&h, &mut disks)?;
         }
         Ok(disks)
+    }
+
+    pub(super) fn collect_left_before(
+        &self,
+        h: &super::store::History,
+        disks: &mut BTreeMap<String, String>,
+    ) -> Result<()> {
+        if let Some(origin) = h.origin.as_ref().filter(|_| !h.destroyed) {
+            let name = self.pool_name(&h.pool)?;
+            for m in &origin.retired {
+                disks.insert(m.records_guid.clone(), name.clone());
+            }
+        }
+        Ok(())
     }
 
     /// Leaves out the disks with newer files that the owner has not let go.
