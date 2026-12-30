@@ -9,6 +9,7 @@
 #include "../libcli/security/security.h"
 #include "lib/util/tevent_unix.h"
 #include "ahead.h"
+#include "copy_names.h"
 #include <sys/un.h>
 #include <sys/file.h>
 #include <sys/mman.h>
@@ -1716,18 +1717,6 @@ static files_struct *issued(files_struct *f, void *data)
     if (f->conn != p->handle->conn || !f->op || !f->op->global) return NULL;
     return f->op->global->open_persistent_id == BVAL(p->copy_key, 0) &&
            f->op->global->open_volatile_id == BVAL(p->copy_key, 8) ? f : NULL;
-}
-
-static bool ordinary_name(const char *name)
-{
-    while (name && *name) {
-        size_t n = strcspn(name, "/");
-        if (!n || name[0] == '.' || !strncasecmp_m(name, "@GMT-", 5) ||
-            (n == 12 && !strncasecmp_m(name, "$RECYCLE.BIN", n))) return false;
-        if (!name[n]) return true;
-        name += n + 1;
-    }
-    return false;
 }
 
 static bool live_file(files_struct *f, struct permit *p, uint32_t access, const char **folder)

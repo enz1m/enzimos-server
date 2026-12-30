@@ -38,6 +38,11 @@ The destination must be newly created and have room for the source size.
 Samba still checks the key, handles and byte locks. If a check fails or
 the write must go alone, the client can copy with reads and writes.
 
+Files publishes copies from a hidden directory. A leading dot alone does
+not prevent a direct copy. The module checks each component on both open
+files for staging names reserved by the server, previous versions and trash.
+A share with a custom hide or veto list still falls back to the client.
+
 When updating Samba, check the two open IDs in the resume key and that the default module still makes the direct
 copy and starts its first buffered read inside offload_write_send. Across
 shares the module refuses that read so no source I/O outlives its permit.
