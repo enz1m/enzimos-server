@@ -1804,38 +1804,41 @@ static bool ordinary_shares(const char *a, const char *b)
 
 static bool headroom(const uint8_t *id, uint64_t *left);
 
-static bool room_for_copy(files_struct *src)
+/* What the parts before `from` needed is already gone from the room. */
+static bool room_for_copy(files_struct *src, files_struct *dst, off_t from)
 {
     struct btrfs_ioctl_fs_info_args info = {0};
     struct stat st;
     uint64_t left;
-    int fd = fsp_get_io_fd(src);
-    return !fstat(fd, &st) && !ioctl(fd, BTRFS_IOC_FS_INFO, &info) &&
-           headroom(info.fsid, &left) && (uint64_t)st.st_size <= left;
+    return !fstat(fsp_get_io_fd(src), &st) &&
+           !ioctl(fsp_get_io_fd(dst), BTRFS_IOC_FS_INFO, &info) &&
+           headroom(info.fsid, &left) && (st.st_size <= from || (uint64_t)(st.st_size - from) <= left);
 }
 
-static bool same_area(const struct control *a, const struct control *b)
+/* Each storage area is a file system of its own. */
+enum { UNKNOWN_AREA, SAME_AREA, OTHER_AREA };
+static int areas(const struct control *a, const struct control *b)
 {
-    if (!a->mount || !b->mount || !b->edit || !a->home[0]) return false;
+    if (!a->mount || !b->mount || !b->edit || !a->home[0] || !b->home[0]) return UNKNOWN_AREA;
     for (unsigned i = 0; i < ARRAY_SIZE(a->home); i++)
-        if (a->home[i] != b->home[i]) return false;
-    return true;
+        if (a->home[i] != b->home[i]) return OTHER_AREA;
+    return SAME_AREA;
 }
 
-static bool across(struct permit *from, struct permit *to, files_struct *dst, const DATA_BLOB *token)
+static bool across(struct permit *from, struct permit *to, files_struct *dst, const DATA_BLOB *token,
+                   off_t offset)
 {
     const char *a, *b;
     files_struct *src = source_for(from, token);
     if (!src || !src->op->session || !dst->op || src->op->session != dst->op->session ||
         src->vuid != dst->vuid || dst->conn->read_only ||
-        !same_area(from->control, to->control) ||
         !live_file(src, from, SEC_FILE_READ_DATA, &a) ||
         !live_file(dst, to, SEC_FILE_WRITE_DATA, &b) || !strcmp(a, b) ||
         !dom_sid_equal(&from->sid, &to->sid)) return false;
     become_root();
     bool ok = ordinary_shares(a, b);
     unbecome_root();
-    return ok && room_for_copy(src);
+    return ok && room_for_copy(src, dst, offset);
 }
 
 /* Parallel copies can request several keys before the first COPYCHUNK. */
@@ -1895,6 +1898,14 @@ static struct tevent_req *copy_send(vfs_handle_struct *h, TALLOC_CTX *mem,
     c = changes(h, dst);
     if (!c || lost(h->data, c) || may_write(dst, c, monotonic()) != NOW ||
         c->age != BRAND_NEW || c->flushed) goto done;
+    if (from != p && from->control && p->control &&
+        areas(from->control, p->control) == OTHER_AREA) {
+        /* Nothing can be copied directly between two file systems. Samba
+         * reads and writes instead, and both ask for their own permit. */
+        if (!c->created || !across(from, p, dst, token, src)) goto done;
+        subreq = SMB_VFS_NEXT_OFFLOAD_WRITE_SEND(h, req, ev, code, token, src, dst, off, n);
+        goto sent;
+    }
     saving_hint(h, req);
     if (!begin(h, &e, n)) goto done;
     if (e.turn >= 0) {
@@ -1908,12 +1919,13 @@ static struct tevent_req *copy_send(vfs_handle_struct *h, TALLOC_CTX *mem,
     }
     if (from != p) {
         /* Hold both mounts through Samba's direct copy, as in begin_as. */
-        if (from->fd < 0 || !from->usage || !from->control) {
+        if (from->fd < 0 || !from->usage || !from->control || !p->control ||
+            areas(from->control, p->control) != SAME_AREA) {
             postpone(&e, false, false);
             goto done;
         }
         atomic_fetch_add(&from->usage->running, 1);
-        if (!c->created || !across(from, p, dst, token)) {
+        if (!c->created || !across(from, p, dst, token, src)) {
             atomic_fetch_sub(&from->usage->running, 1);
             postpone(&e, false, false);
             goto done;
@@ -1929,6 +1941,7 @@ static struct tevent_req *copy_send(vfs_handle_struct *h, TALLOC_CTX *mem,
     }
     changed(e.permit, c);
     postpone(&e, true, true);
+sent:
     if (subreq) {
         tevent_req_set_callback(subreq, copied_chunk, req);
         return req;

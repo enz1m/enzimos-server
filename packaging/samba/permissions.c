@@ -23,9 +23,11 @@ int main(void)
     if (unlinkat(fd, "inside", AT_REMOVEDIR) || rmdir(folder)) return 6;
     struct control a = { .mount = 1, .home = {1} };
     struct control b = { .mount = 2, .home = {1}, .edit = 1 };
-    if (!same_area(&a, &b) || same_area(&b, &a)) return 7;
+    if (areas(&a, &b) != SAME_AREA || areas(&b, &a) != UNKNOWN_AREA) return 7;
     b.home[8] = 2;
-    if (same_area(&a, &b)) return 8;
+    if (areas(&a, &b) != OTHER_AREA) return 8;
+    b.home[0] = 0;
+    if (areas(&a, &b) != UNKNOWN_AREA) return 8;
     struct permit p = {0};
     files_struct first = {0}, others[ARRAY_SIZE(p.keys)] = {0};
     remember_key(&p, (struct resume){ .file = &first, .key = {1} });

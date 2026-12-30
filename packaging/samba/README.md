@@ -40,9 +40,12 @@ For a copy to a new file, the module passes COPYCHUNK requests of up to
 1 MiB to Samba under the destination's normal write permit. Each tree keeps
 up to 16 resume keys, one per open source. Closing the source removes
 its key. A displaced key falls back to the client. Across shares,
-both open files must belong to the same user and session on live mounts
-in one storage area. The service supplies the mount IDs and the pool and
-area identifiers with each permit. Both permits cover the direct copy.
+both open files must belong to the same user and session on live mounts.
+The service supplies the mount IDs and the pool and area identifiers with
+each permit. In one storage area both permits cover the direct copy.
+Between two areas, which are different file systems, the kernel refuses a
+direct copy. Samba then reads and writes in the server, and each of the two
+gets its own admission from the read and write hooks.
 The destination must be newly created and have room for the source size.
 Samba still checks the key, handles and byte locks. If a check fails or
 the write must go alone, the client can copy with reads and writes.
@@ -53,8 +56,8 @@ files for staging names reserved by the server, previous versions and trash.
 A share with a custom hide or veto list still falls back to the client.
 
 When updating Samba, check the two open IDs in the resume key and that the default module still makes the direct
-copy and starts its first buffered read inside offload_write_send. Across
-shares the module refuses that read so no source I/O outlives its permit.
+copy and starts its first buffered read inside offload_write_send, and that both use the VFS hooks. Across
+shares in one area the module refuses that read so no source I/O outlives its permit.
 The permit accounts for the entire chunk
 even on a partial failure. Any later asynchronous writes must go through
 the ordinary VFS write hooks and obtain their own admission.
