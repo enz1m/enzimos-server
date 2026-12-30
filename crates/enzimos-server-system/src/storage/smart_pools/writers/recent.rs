@@ -26,6 +26,12 @@ pub(super) struct Free {
 }
 
 impl Free {
+    /// A reason to check capacity again, never credit for a pending deletion.
+    pub(super) fn recovered(&self, now: &Self) -> bool {
+        let (data, metadata) = now.spent(self);
+        data >= 128 << 20 || metadata >= 64 << 20
+    }
+
     /// Data and metadata used up between this and `now`.
     pub(super) fn spent(&self, now: &Self) -> (u64, u64) {
         (
@@ -600,4 +606,18 @@ fn assessed_space_is_not_spent_twice() {
     assert!(within(&then, &at(11 << 30, 2 << 30), write));
     assert!(!within(&then, &at(9 << 30, 1 << 30), write));
     assert!(!within(&then, &at(10 << 30, (1 << 30) - METADATA), write));
+}
+
+#[test]
+fn freeing_space_after_a_fill_requests_a_new_capacity_check() {
+    let free = |mib: u64| Free {
+        data: mib << 20,
+        metadata: METADATA,
+    };
+    let before = free(8192);
+    let full = free(512);
+    assert!(!before.recovered(&full));
+    assert!(!full.recovered(&free(520)));
+    assert!(full.recovered(&before));
+    assert!(!before.recovered(&before));
 }

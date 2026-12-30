@@ -1497,21 +1497,23 @@ impl Cohort {
             let due = inner.due.is_some_and(|t| t <= Instant::now());
             let wait = inner.retry_at.is_some_and(|next| next > Instant::now())
                 || inner.failing.is_some_and(|(_, next)| next > Instant::now());
-            let low = inner
+            let recheck = inner
                 .room
                 .as_ref()
                 .zip(inner.home.as_ref())
                 .is_some_and(|(r, h)| {
                     self.free(h).map_or(true, |now| {
                         let (d, m) = r.then.spent(&now);
-                        d > r.spare.0 / 2 || m > r.spare.1 / 2
+                        d > r.spare.0 / 2
+                            || m > r.spare.1 / 2
+                            || (busy && r.most < ROOMS[0][1] && r.then.recovered(&now))
                     })
                 });
             (
                 inner.list.clone(),
                 asking,
                 !inner.list.is_empty() && !wait && (changed || (busy && due)),
-                low,
+                recheck,
                 inner.retry_at.is_none() && inner.failing.is_none(),
             )
         };
