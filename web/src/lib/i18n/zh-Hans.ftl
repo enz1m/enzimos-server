@@ -5438,6 +5438,7 @@ smart-people-versions = 旧版本保留当时的访问权限，因此您添加�
 overview-smart-pool-attention = 需要注意
 devices-backups-pool-required = 电脑备份需要 ZFS 或 Btrfs 存储池。请在“存储池”页面创建一个。
 login-kiosk-lan-hint = 从其他设备打开：{ $url }
+login-kiosk-lan-number = 如果打不开：{ $url }
 login-kiosk-keys-hint = 按 Ctrl+Alt+F2 打开服务器自己的菜单：新密码或完全访问。
 net-app-access-tailscale-off = 请先开启 Tailscale，才能通过您的 tailnet 共享应用。
 net-app-access-netbird-off = 请先开启 NetBird，才能通过 NetBird 共享应用。

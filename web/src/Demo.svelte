@@ -412,7 +412,7 @@
   {#await pages.login()}
     <p role="status">{t("loading")}</p>
   {:then { default: Login }}
-    <Login server="demo1" onsignedin={() => {}} forgot={screen.startsWith("login-forgot")} choosingToken={screen === "login-new" ? "demo" : ""} />
+    <Login server="demo1" addresses={["192.0.2.20"]} onsignedin={() => {}} forgot={screen.startsWith("login-forgot")} choosingToken={screen === "login-new" ? "demo" : ""} />
   {:catch}
     <LoadError />
   {/await}

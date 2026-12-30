@@ -5544,6 +5544,7 @@ smart-people-versions = Старые версии сохраняют прежн�
 overview-smart-pool-attention = Требует внимания
 devices-backups-pool-required = Для резервных копий компьютеров нужен пул ZFS или Btrfs. Создайте его на странице «Пулы».
 login-kiosk-lan-hint = Откройте с другого устройства: { $url }
+login-kiosk-lan-number = Если не открывается: { $url }
 login-kiosk-keys-hint = Нажмите Ctrl+Alt+F2, чтобы открыть меню самого сервера: новый пароль или полный доступ.
 net-app-access-tailscale-off = Чтобы делиться приложениями в tailnet, сначала включите Tailscale.
 net-app-access-netbird-off = Чтобы делиться приложениями через NetBird, сначала включите NetBird.

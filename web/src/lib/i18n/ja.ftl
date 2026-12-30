@@ -5441,6 +5441,7 @@ smart-people-versions = 以前のバージョンは当時のアクセス権の�
 overview-smart-pool-attention = 要確認
 devices-backups-pool-required = コンピューターのバックアップには ZFS または Btrfs のプールが必要です。「プール」ページで作成してください。
 login-kiosk-lan-hint = 別のデバイスから { $url } で開けます
+login-kiosk-lan-number = 開けない場合: { $url }
 login-kiosk-keys-hint = Ctrl+Alt+F2 を押すと、サーバー本体のメニューが開きます（新しいパスワード、フルアクセス）。
 net-app-access-tailscale-off = tailnet でアプリを共有するには、先に Tailscale をオンにしてください。
 net-app-access-netbird-off = NetBird でアプリを共有するには、先に NetBird をオンにしてください。

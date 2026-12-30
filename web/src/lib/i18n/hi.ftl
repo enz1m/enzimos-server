@@ -5474,6 +5474,7 @@ smart-people-versions = पुराने संस्करणों की �
 overview-smart-pool-attention = ध्यान आवश्यक
 devices-backups-pool-required = कंप्यूटर का बैकअप लेने के लिए ZFS या Btrfs पूल चाहिए। पूल पेज पर एक बनाएँ।
 login-kiosk-lan-hint = किसी दूसरे डिवाइस से { $url } पर खोलें
+login-kiosk-lan-number = अगर यह न खुले: { $url }
 login-kiosk-keys-hint = सर्वर के अपने मेनू के लिए Ctrl+Alt+F2 दबाएँ: नया पासवर्ड या पूर्ण पहुँच।
 net-app-access-tailscale-off = अपने tailnet पर ऐप साझा करने के लिए पहले Tailscale चालू करें।
 net-app-access-netbird-off = NetBird पर ऐप साझा करने के लिए पहले NetBird चालू करें।

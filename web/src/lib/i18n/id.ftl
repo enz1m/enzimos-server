@@ -5441,6 +5441,7 @@ smart-people-versions = Versi lama tetap memiliki aksesnya semula, jadi orang ya
 overview-smart-pool-attention = Perlu perhatian
 devices-backups-pool-required = Pencadangan komputer memerlukan pool ZFS atau Btrfs. Buat pool di halaman Pool.
 login-kiosk-lan-hint = Buka dari perangkat lain di { $url }
+login-kiosk-lan-number = Jika tidak terbuka: { $url }
 login-kiosk-keys-hint = Tekan Ctrl+Alt+F2 untuk menu server: kata sandi baru atau akses penuh.
 net-app-access-tailscale-off = Aktifkan Tailscale dulu untuk membagikan aplikasi lewat tailnet Anda.
 net-app-access-netbird-off = Aktifkan NetBird dulu untuk membagikan aplikasi lewat NetBird.

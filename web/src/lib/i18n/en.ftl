@@ -5646,6 +5646,7 @@ smart-people-versions = Older versions keep the access they had, so people you a
 overview-smart-pool-attention = Attention
 devices-backups-pool-required = Computer backups need a ZFS or Btrfs pool. Create one on the Pools page.
 login-kiosk-lan-hint = Open from another device at { $url }
+login-kiosk-lan-number = If it doesn’t open: { $url }
 login-kiosk-keys-hint = Press Ctrl+Alt+F2 for the server’s own menu: a new password, or full access.
 net-app-access-tailscale-off = Turn on Tailscale first to share apps over your tailnet.
 net-app-access-netbird-off = Turn on NetBird first to share apps over NetBird.

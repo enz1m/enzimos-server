@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dashboardUrls } from "../lib/account/setup";
   import { validate } from "../lib/ui/validation";
   import { onMount } from "svelte";
   import { api } from "../lib/api/client";
@@ -8,8 +9,10 @@
   import { t } from "../lib/i18n";
   import { AuthCard, Button, Dialog, Icon, TextField } from "../lib/ui";
 
-  let { server, onsignedin, pendingToken = "", choosingToken = "", forgot = false }: {
+  let { server, addresses = [], onsignedin, pendingToken = "", choosingToken = "", forgot = false }: {
     server: string;
+    /** The numeric addresses, which only the server's own screen knows. */
+    addresses?: string[];
     onsignedin: (session: Session) => void;
     pendingToken?: string;
     /** Starts at choosing an own password; for the demo page. */
@@ -37,6 +40,7 @@
   });
   let busy = $state(false);
   const isLocalConsole = typeof location !== "undefined" && (location.hostname === "127.0.0.1" || location.hostname === "localhost");
+  const numbers = $derived(dashboardUrls("", addresses));
   const lanUrl = $derived(server ? `https://${server}.local` : "");
 
   async function run(step: () => Promise<void>) {
@@ -115,6 +119,7 @@
       {#if isLocalConsole}
         <div class="kiosk-hint">
           {#if lanUrl}<p>{t("login-kiosk-lan-hint", { url: lanUrl })}</p>{/if}
+          {#if numbers.length}<p>{t("login-kiosk-lan-number", { url: numbers.join(", ") })}</p>{/if}
           <p>{t("login-kiosk-keys-hint")}</p>
         </div>
       {/if}

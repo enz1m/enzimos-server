@@ -5465,6 +5465,7 @@ smart-people-versions = পুরোনো সংস্করণগুলোর 
 overview-smart-pool-attention = মনোযোগ প্রয়োজন
 devices-backups-pool-required = কম্পিউটারের ব্যাকআপের জন্য একটি ZFS বা Btrfs পুল দরকার। পুল পৃষ্ঠায় একটি তৈরি করুন।
 login-kiosk-lan-hint = অন্য ডিভাইস থেকে { $url } ঠিকানায় খুলুন
+login-kiosk-lan-number = না খুললে: { $url }
 login-kiosk-keys-hint = সার্ভারের নিজস্ব মেনুর জন্য Ctrl+Alt+F2 চাপুন: নতুন পাসওয়ার্ড বা সম্পূর্ণ অ্যাক্সেস।
 net-app-access-tailscale-off = আপনার tailnet-এ অ্যাপ শেয়ার করতে আগে Tailscale চালু করুন।
 net-app-access-netbird-off = NetBird-এ অ্যাপ শেয়ার করতে আগে NetBird চালু করুন।

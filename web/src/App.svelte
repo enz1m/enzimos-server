@@ -300,7 +300,7 @@
   {#await pages.login()}
     <p class="center" role="status">{t("loading")}</p>
   {:then { default: Login }}
-    <Login server={server || location.hostname} onsignedin={signedIn} />
+    <Login server={server || location.hostname} addresses={consoleAddresses} onsignedin={signedIn} />
   {:catch}
     <LoadError />
   {/await}
