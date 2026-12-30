@@ -3,7 +3,7 @@
   // Whole folders, apps and virtual machines from a backup: what, where to, and
   // what happens to things that are here already.
   import { untrack } from "svelte";
-  import { api, keepAsking } from "../api/client";
+  import { api, ApiFailure, keepAsking } from "../api/client";
   import { describe } from "../errors";
   import { bytes } from "../format";
   import { currentLocale, t } from "../i18n";
@@ -52,6 +52,22 @@
     });
   });
 
+  // Another backup task may be running first: a short check needs no words, a
+  // long one is named while this keeps asking.
+  async function contents(snapshot: string, still: () => boolean) {
+    for (let tries = 1; still(); tries++) {
+      try {
+        const status = await api.cloudBackup<CloudStatus>("contents", { destinationId: from, snapshot });
+        if (still()) error = "";
+        return status;
+      } catch (e) {
+        if (!(e instanceof ApiFailure && e.code === "busy")) throw e;
+        if (tries > 10 && still()) error = describe(e);
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+    }
+  }
+
   async function read(snapshot: string) {
     const mine = ++asked;
     found = null;
@@ -65,7 +81,9 @@
     try {
       let status: CloudStatus;
       do {
-        status = await api.cloudBackup<CloudStatus>("contents", { destinationId: from, snapshot });
+        const next = await contents(snapshot, () => open && mine === asked);
+        if (!next) return;
+        status = next;
         while (status.job && !status.job.done) {
           await new Promise((r) => setTimeout(r, 1000));
           busyPlace = status.job.phase === "locked";
