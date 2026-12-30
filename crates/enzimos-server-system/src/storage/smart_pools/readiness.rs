@@ -614,7 +614,25 @@ pub(super) fn await_files(id: &str, patience: std::time::Duration) -> Result<()>
 }
 
 fn await_close(id: &str) -> Result<()> {
-    await_smb(id, drained)
+    await_smb(id, |report, share, path| {
+        if !drained(report, share, path)? {
+            return Ok(false);
+        }
+        // Samba has closed the handles. A prefetch thread can still be in
+        // the kernel with a duplicate. Its shared lock ends after close.
+        match File::open(format!("{ROOT}/{id}.reading")) {
+            Ok(file) => match file.try_lock() {
+                Ok(()) => Ok(true),
+                Err(std::fs::TryLockError::WouldBlock) => Err(crate::operation::Refusal(
+                    "smart-folder-busy",
+                    "The server is still reading this folder. Try again shortly.".into(),
+                )),
+                Err(std::fs::TryLockError::Error(e)) => Err(unavailable(e)),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Err(e) => Err(unavailable(e)),
+        }
+    })
 }
 
 /// Longer than a save can keep Samba waiting, see `WAIT` in enzim_smart.c.

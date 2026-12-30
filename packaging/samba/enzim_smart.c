@@ -8,7 +8,9 @@
 #include "auth.h"
 #include "../libcli/security/security.h"
 #include "lib/util/tevent_unix.h"
+#include "ahead.h"
 #include <sys/un.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/ioctl.h>
 #include <linux/btrfs.h>
@@ -238,6 +240,7 @@ struct permit {
     struct tevent_timer *timer;
     const struct control *control;
     struct usage *usage;
+    struct activity *pool;
     uid_t uid;
     struct dom_sid sid;
     /* `sent` waits for its answer, `next` takes the edits after it. */
@@ -717,16 +720,52 @@ static char question(struct permit *p, uint64_t until)
 static struct permit *own(vfs_handle_struct *h)
 {
     struct permit *p = h->data;
-    if (p) return p;
+    if (p) {
+        if (!p->pool) {
+            become_root();
+            p->pool = ahead_pool(h->conn->connectpath);
+            unbecome_root();
+        }
+        return p;
+    }
     p = talloc_zero(NULL, struct permit);
     if (!p) { errno = ENOMEM; return NULL; }
     p->fd = p->wish = -1;
     p->next.id = 1;
     p->handle = h;
+    become_root();
+    p->pool = ahead_pool(h->conn->connectpath);
+    unbecome_root();
     p->other = permits;
     permits = p;
     SMB_VFS_HANDLE_SET_DATA(h, p, closed, struct permit, return NULL);
     return p;
+}
+
+/* A helper can still hold its duplicate after Samba removes the handle
+ * from smbstatus. Release this lock only after the duplicate is closed. */
+int ahead_drain(const files_struct *file)
+{
+    const char *id = lp_parm_const_string(SNUM(file->conn), "enzimos", "folder", "");
+    char path[128];
+    if (strlen(id) != 32 || strspn(id, "0123456789abcdef") != 32) return -1;
+    snprintf(path, sizeof(path), "/run/enzimos-server-system/smart/%s.reading", id);
+    become_root();
+    int fd = open(path, O_RDONLY|O_CREAT|O_CLOEXEC|O_NOFOLLOW, 0600);
+    unbecome_root();
+    if (fd >= 0 && flock(fd, LOCK_SH|LOCK_NB)) { close(fd); return -1; }
+    return fd;
+}
+
+static void saving_hint(vfs_handle_struct *h, TALLOC_CTX *request)
+{
+    int error = errno;
+    struct permit *p = own(h);
+    if (p) {
+        if (request) ahead_pending(p->pool, request);
+        else ahead_save(p->pool);
+    }
+    errno = error;
 }
 
 static void withdrawal_expired(struct tevent_context *ev, struct tevent_timer *te,
@@ -823,6 +862,7 @@ static bool begin_as(vfs_handle_struct *h, struct edit *e, const char *kind,
     for (;;) {
         struct permit *p = e->permit = current(h, end);
         if (!p) { gave_up(end, until); return false; }
+        if (kind) ahead_save(p->pool);
         /* Count first and look second. The service sets the state first and
          * looks at the count second, so one of the two always notices. */
         atomic_fetch_add(&p->usage->running, 1);
@@ -1228,6 +1268,8 @@ static NTSTATUS smart_create(vfs_handle_struct *h, struct smb_request *req, file
     static uint64_t vain;
     if (req && req->smb2req) resumed(req);
     if (req && req->smb2req && needs_permit(name, access, disposition)) {
+        struct permit *pending = own(h);
+        if (pending) ahead_save(pending->pool);
         uint64_t now = monotonic();
         bool tired = vain && now - vain < 1000000000U;
         struct edit e;
@@ -1258,6 +1300,7 @@ static int smart_openat(vfs_handle_struct *h, const files_struct *dir,
 {
     if (!(how->flags & (O_CREAT | O_TRUNC | O_WRONLY | O_RDWR)))
         return SMB_VFS_NEXT_OPENAT(h, dir, name, fsp, how);
+    saving_hint(h, NULL);
     bool same = !(how->flags & (O_CREAT | O_TRUNC));
     struct edit e;
     if (((how->flags & O_TRUNC) &&
@@ -1282,6 +1325,7 @@ static int smart_close(vfs_handle_struct *h, files_struct *f)
 {
     const struct changes *c = VFS_FETCH_FSP_EXTENSION(h, f);
     bool ok = !c || !lost(h->data, c);
+    ahead_closed(f);
     int result = SMB_VFS_NEXT_CLOSE(h, f);
     if (ok) return result;
     errno = EIO;
@@ -1291,6 +1335,7 @@ static int smart_close(vfs_handle_struct *h, files_struct *f)
  * seconds. Only a flush waits for the disks. */
 static ssize_t smart_pwrite(vfs_handle_struct *h, files_struct *f, const void *buf, size_t n, off_t off)
 {
+    saving_hint(h, NULL);
     struct changes *c = changes(h, f);
     struct edit e;
     if (c && lost(h->data, c)) {
@@ -1438,6 +1483,7 @@ static void push(struct permit *p)
             tevent_req_error(w->req, unstarted(w->handle, errno));
             continue;
         }
+        ahead_save(p->pool);
         enum turn turn = may_write(w->f, VFS_FETCH_FSP_EXTENSION(w->handle, w->f), w->since);
         if (turn == LATER && monotonic() - w->since < PATIENCE) return poke(p, 5);
         if (turn != NOW) {
@@ -1478,6 +1524,8 @@ static void push(struct permit *p)
 }
 static ssize_t smart_pread(vfs_handle_struct *h, files_struct *f, void *buf, size_t n, off_t off)
 {
+    struct permit *reader = own(h);
+    if (reader) ahead_reader(reader->pool, f);
     return current_soon(h) ? SMB_VFS_NEXT_PREAD(h, f, buf, n, off) : -1;
 }
 /* The share root is a dedicated Btrfs subvolume (inode 256). Count from
@@ -1547,6 +1595,7 @@ static int checked_rename(vfs_handle_struct *h, files_struct *src, const struct 
 
 static int smart_mkdir(vfs_handle_struct *h, files_struct *dir, const struct smb_filename *name, mode_t mode)
 {
+    saving_hint(h, NULL);
     struct edit e;
     if (!begin(h, &e, 0)) {
         not_now(h);
@@ -1563,6 +1612,7 @@ static bool fresh_rename(enum age age, bool waiting)
 static int smart_rename(vfs_handle_struct *h, files_struct *src, const struct smb_filename *a,
         files_struct *dst, const struct smb_filename *b, const struct vfs_rename_how *how)
 {
+    saving_hint(h, NULL);
     /* A name that was in use must never point to contents that are not safe.
      * The kernel itself keeps names and new files in order. If that takes too
      * long, nothing is renamed, and trying again finds it done. */
@@ -1593,6 +1643,7 @@ static int delete_later(vfs_handle_struct *h, int flags)
 
 static int smart_unlink(vfs_handle_struct *h, files_struct *dir, const struct smb_filename *name, int flags)
 {
+    saving_hint(h, NULL);
     struct edit e;
     uint64_t until = monotonic() + WAIT;
     /* A move to another share copies the file and then deletes it here. */
@@ -1608,6 +1659,7 @@ static int smart_unlink(vfs_handle_struct *h, files_struct *dir, const struct sm
 }
 static int smart_truncate(vfs_handle_struct *h, files_struct *f, off_t size)
 {
+    saving_hint(h, NULL);
     struct changes *c = changes(h, f);
     if (!wait_to_change(f, c, -1, NULL)) return not_now(h);
     /* Charge a full compression cluster even for a one-byte tail. */
@@ -1615,6 +1667,7 @@ static int smart_truncate(vfs_handle_struct *h, files_struct *f, off_t size)
 }
 static int smart_times(vfs_handle_struct *h, files_struct *f, struct smb_file_time *ft)
 {
+    saving_hint(h, NULL);
     GUARDED(f, 0, SMB_VFS_NEXT_FNTIMES(h, f, ft));
 }
 /* Smart shares do not store DOS attributes. Consume archive metadata here
@@ -1713,6 +1766,7 @@ static struct tevent_req *write_send(vfs_handle_struct *h, TALLOC_CTX *mem,
     const struct changes *c = changes(h, f);
     struct tevent_req *req = tevent_req_create(mem, &w, struct writing);
     if (!req) return NULL;
+    saving_hint(h, req);
     tevent_req_defer_callback(req, ev);
     *w = (struct writing){ .handle = h, .ev = ev, .req = req, .f = f, .buf = buf, .n = n,
                            .off = off, .since = monotonic(), .count = -1 };
@@ -1811,6 +1865,7 @@ static struct tevent_req *sync_send(vfs_handle_struct *h, TALLOC_CTX *mem,
     const struct changes *c = VFS_FETCH_FSP_EXTENSION(h, f);
     struct waiter *w = wait_for(mem, ev);
     if (!w) return NULL;
+    saving_hint(h, w->req);
     errno = EIO;
     if (c) w->changed = *c;
     for (files_struct *g = file_find_di_first(h->conn->sconn, f->file_id, true); g;
@@ -1871,6 +1926,8 @@ static void start_read(struct tevent_context *ev, struct tevent_timer *timer,
 {
     struct tevent_req *req = data, *next;
     struct reading *r = tevent_req_data(req, struct reading);
+    struct permit *reader = own(r->handle);
+    if (reader) ahead_reader(reader->pool, r->file);
     if (!timer) {
         r->permit = current_soon(r->handle);
     } else if (!change_to_user_and_service_by_fsp(r->file)) {
@@ -1891,6 +1948,7 @@ static void start_read(struct tevent_context *ev, struct tevent_timer *timer,
         tevent_req_error(req, error);
         return;
     }
+    ahead_read(r->file, r->offset, r->bytes, r->permit->pool);
     next = SMB_VFS_NEXT_PREAD_SEND(r, ev, r->handle, r->file, r->buf, r->bytes, r->offset);
     if (!tevent_req_nomem(next, req)) tevent_req_set_callback(next, read_done, req);
 }

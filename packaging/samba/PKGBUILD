@@ -1,6 +1,6 @@
 pkgname=enzimos-smart-vfs
 pkgver=4.25.4
-pkgrel=15
+pkgrel=16
 arch=(x86_64)
 pkgdesc='Smart pool admission filter and folder check for stock Samba'
 license=('GPL-3.0-or-later')
@@ -19,7 +19,7 @@ build() {
     -Ilib/tdb/include -Ilib -Ibin/default/source4 -Isource4 -Isource4/include)
   local module more
   for module in enzim_smart enzim_list; do
-    more=()
+    more=("$startdir/ahead.c")
     [[ $module == enzim_list ]] && more=("$startdir/leases.c")
     cc $CFLAGS -fPIC -shared "${flags[@]}" \
     "$startdir/$module.c" "${more[@]}" $LDFLAGS -Wl,-z,defs,-rpath,/usr/lib/samba \

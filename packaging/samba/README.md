@@ -27,6 +27,29 @@ not have, Samba reads the whole folder to look for other capitals. The module
 remembers hashes of the names it saw then, and answers from them while the
 folder's change time stays the same. `names` checks in the build that names
 Samba takes for equal have the same hash.
+`ahead.c` makes large files faster to read on folders that Btrfs keeps on
+several disks. Btrfs takes a file from one of its two copies only, and the
+disks wait each time it fetches more checksums. For a client that quickly reads
+a large file from start to end, threads fetch the checksums first and then
+large pieces from both copies into the kernel's cache. One of them becomes root
+to search in the checksums, which nobody else may do. On striped folders each
+request stays within one stripe, because Linux 7.3 can lose the error of a
+damaged block when Btrfs splits a request. A folder can't be closed while a
+disk still has to deliver something, so the threads only ask for more once what
+they asked for before appears in cache and stop when a disk gets slow.
+Closing a file signals the workers without waiting on the Samba event loop.
+Each group holds a shared lock until it closes its duplicate file descriptor.
+Share withdrawal checks that lock within its usual 12-second deadline and
+reports the folder busy if a worker is still stuck. Samba still reads the file itself, so nothing changes
+in what a client may read, and the kernel checks every block as before.
+If a piece still has not arrived after 150 ms of waiting, that Samba process
+starts no more helpers for 30 seconds. Each pool has a shared activity page in
+the service runtime directory. A read of another file in the last three seconds,
+in this or another Samba process, or a save in the last ten seconds stops
+speculative requests. Pending asynchronous writes
+and flushes hold off helpers until completion with a 130-second expiry.
+Activity is recorded before waiting for a permit. The hints expire if a
+client disappears and have no part in permission or durability decisions.
 A client with a read lease keeps what it read until Samba takes the lease back,
 and Samba only does that for changes by other clients. The module watches such
 files and takes the lease back when a program on the server changes one, also
