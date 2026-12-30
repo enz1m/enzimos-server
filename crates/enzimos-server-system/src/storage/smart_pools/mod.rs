@@ -300,8 +300,7 @@ fn covered_disks(
             && !pool_busy(&pool)
             && !preparing_disks(&pool)
             && failing::refusal(&pool).is_none()
-            && !s.has_active_job(&pool)?
-            && parity::rebuild::pending(&s.journal, &pool)?.is_none()
+            && !s.has_recorded_job(&pool)?
             && intact(&s.local(&pool, absence::incident(&s.journal, &pool)?)?)
             && head.required.iter().all(|m| {
                 answering.contains(&m.disk.id)

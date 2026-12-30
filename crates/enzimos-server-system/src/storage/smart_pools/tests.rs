@@ -131,6 +131,27 @@ fn a_disk_that_is_back_is_not_trusted_over_one_that_is_still_away() {
 }
 
 #[test]
+fn disk_retries_leave_the_record_disks_to_a_pending_rebuild() {
+    let (_dir, mut s, pool, layout, disks, _files) = setup();
+    create(&mut s, &pool, &layout, &disks).unwrap();
+    let both = layout.members.iter().map(|m| m.disk.id.clone()).collect();
+    s.stop = Some("verify-layout");
+    assert_eq!(covered_disks(&s, &both).unwrap().0.len(), 2);
+    parity::rebuild::fill_again(
+        &s.journal,
+        &pool,
+        &layout.members[0].records_guid,
+        vec![layout.areas[0].fs_uuid.clone()],
+        &"a".repeat(64),
+        false,
+    )
+    .unwrap();
+    let (covered, only_copy) = covered_disks(&s, &both).unwrap();
+    assert!(covered.is_empty());
+    assert_eq!(only_copy.into_iter().collect::<BTreeSet<_>>(), both);
+}
+
+#[test]
 fn recorded_damage_overrides_both_layout_caches_for_disk_retries() {
     let (_dir, mut s, pool, layout, disks, _files) = setup();
     create(&mut s, &pool, &layout, &disks).unwrap();

@@ -1165,6 +1165,24 @@ impl Store {
         {
             return Ok(true);
         }
+        self.has_other_auxiliary_job(pool)
+    }
+
+    /// The retry watcher runs outside the storage lock. Even an unconfirmed
+    /// rebuild rules out short retries, so leave the record disks to recovery.
+    pub(super) fn has_recorded_job(&self, pool: &str) -> Result<bool> {
+        Ok(self.fast_mirror_replacement(pool)?.is_some()
+            || self.pending_job(pool)?.is_some()
+            || !matches!(
+                super::parity::reshape::pending_job(&self.journal, pool),
+                Ok(None)
+            )
+            || super::parity::rebuild::pending(&self.journal, pool)?.is_some()
+            || self.has_other_auxiliary_job(pool)?
+            || !matches!(self.cache_detach_job(pool), Ok(None)))
+    }
+
+    fn has_other_auxiliary_job(&self, pool: &str) -> Result<bool> {
         let pc_path = format!("pools/{pool}/parity-create-job");
         if self.journal.exists(&pc_path)? {
             match self

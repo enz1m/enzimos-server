@@ -553,6 +553,8 @@ impl Store {
     /// A disk being pulled can fail its reads before the kernel removes it. Only
     /// then can the homes on the other disks be told apart.
     pub(super) fn verified_layout(&self, pool: &str) -> Result<Box<Layout>> {
+        #[cfg(test)]
+        assert_ne!(self.stop, Some("verify-layout"));
         self.layout_for_home(pool, None)
     }
 
