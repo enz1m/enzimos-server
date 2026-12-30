@@ -231,8 +231,12 @@ struct writing {
 struct permit {
     vfs_handle_struct *handle;
     struct permit *other;
-    uint8_t copy_key[24];
-    bool have_copy_key, direct_only;
+    struct resume {
+        files_struct *file;
+        uint8_t key[24];
+    } keys[16];
+    unsigned next_key;
+    bool direct_only;
     int fd;
     /* The request for a permit that has no answer yet, or -1. It keeps its
      * place in the line, however often somebody looks for the answer. */
@@ -456,6 +460,7 @@ static void drop(struct permit *p, bool safe)
     TALLOC_FREE(p->timer);
     safe &= !p->flying;
     p->life++;
+    memset(p->keys, 0, sizeof(p->keys));
     close(p->fd);
     p->fd = -1;
     munmap(discard_const(p->control), sizeof(*p->control));
@@ -1331,11 +1336,19 @@ static int smart_openat(vfs_handle_struct *h, const files_struct *dir,
     errno = EIO;
     return -1;
 }
+static void forget_keys(struct permit *p, files_struct *f)
+{
+    if (!p) return;
+    for (size_t i = 0; i < ARRAY_SIZE(p->keys); i++)
+        if (p->keys[i].file == f) p->keys[i] = (struct resume){0};
+}
+
 /* Closing waits for nothing, but tells what is already known. */
 static int smart_close(vfs_handle_struct *h, files_struct *f)
 {
     const struct changes *c = VFS_FETCH_FSP_EXTENSION(h, f);
     bool ok = !c || !lost(h->data, c);
+    forget_keys(h->data, f);
     ahead_closed(f);
     int result = SMB_VFS_NEXT_CLOSE(h, f);
     if (ok) return result;
@@ -1713,10 +1726,35 @@ static ssize_t no_recvfile(vfs_handle_struct *h, int from, files_struct *f, off_
  * against its own token table and checks the byte locks before copying. */
 static files_struct *issued(files_struct *f, void *data)
 {
-    struct permit *p = data;
-    if (f->conn != p->handle->conn || !f->op || !f->op->global) return NULL;
-    return f->op->global->open_persistent_id == BVAL(p->copy_key, 0) &&
-           f->op->global->open_volatile_id == BVAL(p->copy_key, 8) ? f : NULL;
+    struct resume *key = data;
+    if (!f->op || !f->op->global) return NULL;
+    return f->op->global->open_persistent_id == BVAL(key->key, 0) &&
+           f->op->global->open_volatile_id == BVAL(key->key, 8) ? f : NULL;
+}
+
+static void remember_key(struct permit *p, struct resume key)
+{
+    struct resume *vacant = NULL;
+    for (size_t i = 0; i < ARRAY_SIZE(p->keys); i++) {
+        if (p->keys[i].file == key.file) {
+            p->keys[i] = key;
+            return;
+        }
+        if (!vacant && !p->keys[i].file) vacant = &p->keys[i];
+    }
+    if (!vacant) vacant = &p->keys[p->next_key++ % ARRAY_SIZE(p->keys)];
+    *vacant = key;
+}
+
+static files_struct *source_for(struct permit *p, const DATA_BLOB *token)
+{
+    for (size_t i = 0; i < ARRAY_SIZE(p->keys); i++) {
+        struct resume *k = &p->keys[i];
+        if (!k->file || memcmp(k->key, token->data, sizeof(k->key))) continue;
+        files_struct *f = files_forall(p->handle->conn->sconn, issued, k);
+        if (f && f == k->file && f->conn == p->handle->conn) return f;
+    }
+    return NULL;
 }
 
 static bool live_file(files_struct *f, struct permit *p, uint32_t access, const char **folder)
@@ -1784,10 +1822,10 @@ static bool same_area(const struct control *a, const struct control *b)
     return true;
 }
 
-static bool across(struct permit *from, struct permit *to, files_struct *dst)
+static bool across(struct permit *from, struct permit *to, files_struct *dst, const DATA_BLOB *token)
 {
     const char *a, *b;
-    files_struct *src = files_forall(dst->conn->sconn, issued, from);
+    files_struct *src = source_for(from, token);
     if (!src || !src->op->session || !dst->op || src->op->session != dst->op->session ||
         src->vuid != dst->vuid || dst->conn->read_only ||
         !same_area(from->control, to->control) ||
@@ -1800,15 +1838,18 @@ static bool across(struct permit *from, struct permit *to, files_struct *dst)
     return ok && room_for_copy(src);
 }
 
-/* Remember only the most recent key on each live tree. */
+/* Parallel copies can request several keys before the first COPYCHUNK. */
 static NTSTATUS copy_key_recv(struct tevent_req *req, vfs_handle_struct *h,
         TALLOC_CTX *mem, uint32_t *flags, uint64_t *length, DATA_BLOB *key)
 {
     NTSTATUS status = SMB_VFS_NEXT_OFFLOAD_READ_RECV(req, h, mem, flags, length, key);
     struct permit *p = own(h);
-    if (p && NT_STATUS_IS_OK(status) && key->length == sizeof(p->copy_key)) {
-        memcpy(p->copy_key, key->data, sizeof(p->copy_key));
-        p->have_copy_key = true;
+    if (p && NT_STATUS_IS_OK(status) && key->length == sizeof(p->keys[0].key)) {
+        struct resume k = {0};
+        memcpy(k.key, key->data, sizeof(k.key));
+        k.file = files_forall(h->conn->sconn, issued, &k);
+        if (k.file && k.file->conn == h->conn)
+            remember_key(p, k);
     }
     return status;
 }
@@ -1843,13 +1884,12 @@ static struct tevent_req *copy_send(vfs_handle_struct *h, TALLOC_CTX *mem,
     if (!req) return NULL;
     *copy = (struct copying){ .handle = h, .status = NT_STATUS_NOT_SUPPORTED, .requested = n };
     if ((code != FSCTL_SRV_COPYCHUNK && code != FSCTL_SRV_COPYCHUNK_WRITE) ||
-        n <= 0 || n > (1 << 20) || !p || token->length != sizeof(p->copy_key)) goto done;
+        n <= 0 || n > (1 << 20) || !p || token->length != sizeof(p->keys[0].key)) goto done;
     struct permit *from = p;
-    if (!p->have_copy_key || memcmp(token->data, p->copy_key, sizeof(p->copy_key))) {
+    if (!source_for(p, token)) {
         for (from = permits; from; from = from->other)
             if (from->handle->conn->sconn == h->conn->sconn &&
-                from->handle->conn->vuid == h->conn->vuid && from->have_copy_key &&
-                !memcmp(token->data, from->copy_key, sizeof(from->copy_key))) break;
+                from->handle->conn->vuid == h->conn->vuid && source_for(from, token)) break;
         if (!from || !current_soon(from->handle)) goto done;
     }
     c = changes(h, dst);
@@ -1862,6 +1902,10 @@ static struct tevent_req *copy_send(vfs_handle_struct *h, TALLOC_CTX *mem,
         goto done;
     }
 
+    if (from == p && !source_for(p, token)) {
+        postpone(&e, false, false);
+        goto done;
+    }
     if (from != p) {
         /* Hold both mounts through Samba's direct copy, as in begin_as. */
         if (from->fd < 0 || !from->usage || !from->control) {
@@ -1869,7 +1913,7 @@ static struct tevent_req *copy_send(vfs_handle_struct *h, TALLOC_CTX *mem,
             goto done;
         }
         atomic_fetch_add(&from->usage->running, 1);
-        if (!c->created || !across(from, p, dst)) {
+        if (!c->created || !across(from, p, dst, token)) {
             atomic_fetch_sub(&from->usage->running, 1);
             postpone(&e, false, false);
             goto done;

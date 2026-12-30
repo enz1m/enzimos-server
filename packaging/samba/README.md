@@ -37,8 +37,9 @@ change-time rule applies. A process caches up to eight folders with at most
 The package test checks folding and a concurrent change of the same size.
 
 For a copy to a new file, the module passes COPYCHUNK requests of up to
-1 MiB to Samba under the destination's normal write permit. Only the most
-recent resume key issued on the source tree qualifies. Across shares,
+1 MiB to Samba under the destination's normal write permit. Each tree keeps
+up to 16 resume keys, one per open source. Closing the source removes
+its key. A displaced key falls back to the client. Across shares,
 both open files must belong to the same user and session on live mounts
 in one storage area. The service supplies the mount IDs and the pool and
 area identifiers with each permit. Both permits cover the direct copy.

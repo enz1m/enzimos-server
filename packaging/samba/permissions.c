@@ -26,5 +26,15 @@ int main(void)
     if (!same_area(&a, &b) || same_area(&b, &a)) return 7;
     b.home[8] = 2;
     if (same_area(&a, &b)) return 8;
+    struct permit p = {0};
+    files_struct first = {0}, others[ARRAY_SIZE(p.keys)] = {0};
+    remember_key(&p, (struct resume){ .file = &first, .key = {1} });
+    for (size_t i = 0; i < ARRAY_SIZE(others); i++) {
+        remember_key(&p, (struct resume){ .file = &others[i], .key = {i + 2} });
+        forget_keys(&p, &others[i]);
+    }
+    if (p.keys[0].file != &first || p.keys[0].key[0] != 1) return 9;
+    for (size_t i = 1; i < ARRAY_SIZE(p.keys); i++)
+        if (p.keys[i].file || p.keys[i].key[0]) return 10;
     return 0;
 }
