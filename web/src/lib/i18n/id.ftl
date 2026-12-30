@@ -616,6 +616,7 @@ shares-description = Windows: buka \\{ $server } di File Explorer. Mac: Finder â
 shares-new = Folder bersama baru
 shares-all-shared = Semua folder sudah dibagikan. Buat folder baru di Pool terlebih dahulu.
 shares-no-folders = Belum ada folder. Buat satu di Pool terlebih dahulu.
+shares-smart-folders = Buka folder di Pool, lalu pilih di sana siapa yang dapat memakainya.
 shares-none = Belum ada yang dibagikan
 shares-pool-down = Tidak ada yang dapat membuka folder bersama ini sekarang karena pool { $pool } bermasalah.
 shares-smart-unknown = Folder bersama di Smart Pool tidak dapat ditampilkan saat ini

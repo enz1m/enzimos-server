@@ -616,6 +616,7 @@ shares-description = Windows：在文件资源管理器中打开 \\{ $server }�
 shares-new = 新建共享
 shares-all-shared = 所有文件夹都已共享。请先在“存储池”中新建文件夹。
 shares-no-folders = 还没有文件夹。请先在“存储池”中新建一个。
+shares-smart-folders = 请在“存储池”中打开文件夹，并在那里选择谁可以使用它。
 shares-none = 尚未分享任何内容
 shares-pool-down = 存储池 { $pool } 有问题，现在没有人能打开此共享。
 shares-smart-unknown = 暂时无法显示 Smart Pool 上的共享文件夹

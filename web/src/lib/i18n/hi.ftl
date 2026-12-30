@@ -634,6 +634,7 @@ shares-description = Windows: फ़ाइल एक्सप्लोरर म
 shares-new = नया शेयर
 shares-all-shared = हर फ़ोल्डर पहले से साझा है। पहले पूल में नया फ़ोल्डर बनाएँ।
 shares-no-folders = अभी कोई फ़ोल्डर नहीं है। पहले पूल में एक बनाएँ।
+shares-smart-folders = पूल में फ़ोल्डर खोलें और वहीं चुनें कि उसे कौन इस्तेमाल कर सकता है।
 shares-none = अभी तक कुछ भी साझा नहीं किया गया है
 shares-pool-down = { $pool } पूल में समस्या है, इसलिए अभी कोई भी यह शेयर नहीं खोल सकता।
 shares-smart-unknown = Smart Pool के शेयर किए गए फ़ोल्डर अभी नहीं दिखाए जा सकते

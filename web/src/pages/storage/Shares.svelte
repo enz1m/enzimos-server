@@ -82,6 +82,7 @@
   let smart = $state(false);
   let smartLoading = $state(true);
   let folders = $state<SmartShare[]>([]);
+  let smartFolders = $state(false);
   let smartError = $state("");
   let smartRetry: ReturnType<typeof setTimeout> | undefined;
   let gone = false;
@@ -93,6 +94,7 @@
       smart = now.supported;
       pending ||= !!(now.busy || now.activity);
       folders = smartShares(now.pools);
+      smartFolders = now.pools.some((p) => p.inventory?.folders.some((f) => !f.retainedUntil));
       smartError = (now.busy || now.activity) && !now.pools.length ? t("ui-pools-busy") : "";
     } catch (e) {
       smartError = describe(e);
@@ -734,7 +736,7 @@
     {#if unshared.length === 0}
       <div class="create-form">
         <p class="muted">
-          {t(datasets.length > 0 ? "shares-all-shared" : "shares-no-folders")}
+          {t(smartFolders ? "shares-smart-folders" : datasets.length > 0 ? "shares-all-shared" : "shares-no-folders")}
         </p>
         {#if openPools}
           <div>

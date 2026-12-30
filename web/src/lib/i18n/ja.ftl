@@ -616,6 +616,7 @@ shares-description = Windows：エクスプローラーで \\{ $server } を開�
 shares-new = 新しい共有
 shares-all-shared = すべてのフォルダーが共有済みです。先に「プール」で新しいフォルダーを作成してください。
 shares-no-folders = フォルダーがまだありません。先に「プール」で作成してください。
+shares-smart-folders = 「プール」でフォルダーを開き、使える人を選んでください。
 shares-none = まだ何も共有されていません
 shares-pool-down = プール { $pool } に問題があるため、現在この共有は誰も開けません。
 shares-smart-unknown = 現在、Smart Pool の共有フォルダーを表示できません

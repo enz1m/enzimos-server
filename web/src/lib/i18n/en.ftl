@@ -765,6 +765,7 @@ shares-description = Windows: open \\{ $server } in File Explorer. Mac: Finder â
 shares-new = New share
 shares-all-shared = Every folder is already shared. Create a new folder in Pools first.
 shares-no-folders = There are no folders yet. Create one in Pools first.
+shares-smart-folders = Open a folder in Pools and choose there who can use it.
 shares-none = Nothing is shared yet
 shares-pool-down = Nobody can open this share now, because the pool { $pool } has a problem.
 shares-smart-unknown = The shared folders on Smart Pools can't be shown right now
