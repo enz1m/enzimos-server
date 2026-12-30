@@ -114,8 +114,10 @@ class Installer {
     } else if (status === 200 && body?.phase) {
       const next = body as State;
       const back = next.phase.name === "choosing" && this.state?.phase.name !== "choosing";
-      if (!this.draft || back) this.draft = $state.snapshot(next.draft) as Draft;
-      if (!next.here && this.draft.page === "") this.draft.language = this.language;
+      if (!this.draft || back) {
+        this.draft = $state.snapshot(next.draft) as Draft;
+        if (!next.here && this.draft.page === "") this.draft.language = this.language;
+      }
       this.locked = false;
       if (next.phase.name !== "choosing") this.protection = { passphrase: "", confirmation: "" };
       if (this.draft.page === "review" && !next.tpm && this.draft.encrypted && !this.protection.passphrase) this.draft.page = "protection";
