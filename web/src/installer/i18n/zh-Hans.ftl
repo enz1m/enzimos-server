@@ -1,5 +1,6 @@
 holds-nothing = 空
 holds-installer = 本安装程序
+holds-server = 已安装的 enzimOS Server
 holds-pool = enzimOS Server 存储池“{ $name }”
 holds-pool-unfinished = 存储池“{ $name }”的未完成副本
 holds-pool-replaced = 曾属于存储池“{ $name }”的磁盘上的文件

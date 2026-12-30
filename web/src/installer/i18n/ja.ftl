@@ -1,5 +1,6 @@
 holds-nothing = 空
 holds-installer = このインストーラー
+holds-server = インストール済みの enzimOS Server
 holds-pool = enzimOS Server のプール「{ $name }」
 holds-pool-unfinished = プール「{ $name }」の未完了のコピー
 holds-pool-replaced = 以前プール「{ $name }」に属していたディスクのファイル

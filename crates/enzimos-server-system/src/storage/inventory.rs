@@ -262,12 +262,14 @@ pub fn classify(disk: &Block, context: &Context) -> DiskRole {
     }
     let data = std::iter::once(disk)
         .chain(partitions.iter().copied())
-        .find(|d| {
+        .filter(|d| {
             [
                 "ext4", "ext3", "ext2", "xfs", "btrfs", "ntfs", "exfat", "vfat", "f2fs",
             ]
             .contains(&d.fstype.as_str())
-        });
+        })
+        // Not the small start partition in front of Windows or Linux.
+        .max_by_key(|d| d.size);
     if let Some(data) = data {
         return DiskRole::PlainData {
             filesystem: data.fstype.clone(),

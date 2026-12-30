@@ -1,5 +1,6 @@
 holds-nothing = ख़ाली
 holds-installer = यह इंस्टॉलर
+holds-server = इंस्टॉल किया हुआ enzimOS Server
 holds-pool = enzimOS Server पूल “{ $name }”
 holds-pool-unfinished = पूल “{ $name }” की अधूरी कॉपी
 holds-pool-replaced = उस डिस्क की फ़ाइलें जो पहले पूल “{ $name }” में थी

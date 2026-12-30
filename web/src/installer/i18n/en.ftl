@@ -5,6 +5,7 @@
 
 holds-nothing = Empty
 holds-installer = This installer
+holds-server = An installed enzimOS Server
 holds-pool = The enzimOS Server pool “{ $name }”
 holds-pool-unfinished = An unfinished copy of the pool “{ $name }”
 holds-pool-replaced = Files of a disk that used to belong to the pool “{ $name }”

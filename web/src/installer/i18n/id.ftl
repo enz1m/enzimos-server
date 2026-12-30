@@ -1,5 +1,6 @@
 holds-nothing = Kosong
 holds-installer = Penginstal ini
+holds-server = enzimOS Server yang sudah terpasang
 holds-pool = Pool enzimOS Server “{ $name }”
 holds-pool-unfinished = Salinan pool “{ $name }” yang belum selesai
 holds-pool-replaced = File dari disk yang dulu termasuk pool “{ $name }”

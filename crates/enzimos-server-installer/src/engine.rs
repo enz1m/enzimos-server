@@ -177,6 +177,7 @@ struct DiskStatus {
     busy: bool,
     read_only: bool,
     installer: bool,
+    server: bool,
 }
 
 // Archiso can detach the source automatically, even on smaller machines.
@@ -234,7 +235,7 @@ fn disk_status() -> Result<std::collections::BTreeMap<String, DiskStatus>, Strin
             "--json",
             "--tree",
             "--output",
-            "NAME,MOUNTPOINTS,RO,LABEL,FSTYPE",
+            "NAME,MOUNTPOINTS,RO,LABEL,FSTYPE,PARTLABEL",
         ],
     )?;
     let listing: Value = serde_json::from_str(&listing).map_err(|e| e.to_string())?;
@@ -264,6 +265,9 @@ fn disk_status() -> Result<std::collections::BTreeMap<String, DiskStatus>, Strin
                     busy: any_mount(d),
                     read_only: d["ro"].as_bool().unwrap_or(true),
                     installer: installer(d),
+                    server: d["children"]
+                        .as_array()
+                        .is_some_and(|c| c.iter().any(|part| part["partlabel"] == plan::SERVER)),
                 },
             ))
         })
@@ -292,6 +296,7 @@ pub fn inventory() -> Result<Vec<(StorageDisk, bool)>, String> {
                 busy,
                 read_only,
                 installer,
+                server,
             }) = status.get(&d.disk.name)
             else {
                 return (d, true);
@@ -311,6 +316,17 @@ pub fn inventory() -> Result<Vec<(StorageDisk, bool)>, String> {
                         label: "ENZIMOS_SRV".into(),
                     };
                 }
+            }
+            if server
+                && matches!(
+                    d.role,
+                    DiskRole::Unknown { .. } | DiskRole::PlainData { .. }
+                )
+            {
+                d.role = DiskRole::PlainData {
+                    filesystem: "btrfs".into(),
+                    label: plan::SERVER.into(),
+                };
             }
             if read_only && !matches!(d.role, DiskRole::System | DiskRole::InUse { .. }) {
                 d.role = DiskRole::InUse {

@@ -45,6 +45,7 @@ pub fn holds(role: &DiskRole) -> Text {
         {
             Text::new("holds-installer")
         }
+        DiskRole::PlainData { label, .. } if label == SERVER => Text::new("holds-server"),
         DiskRole::PlainData { filesystem, label } if label.is_empty() => {
             named("holds-files", filesystem)
         }
@@ -321,6 +322,9 @@ pub fn plan(disks: &[(StorageDisk, bool)], answers: &Answers) -> Result<Plan, Te
         untouched,
     })
 }
+
+/// The name of the system partition in [`PARTITIONS`]: tells an installed server from other data.
+pub const SERVER: &str = "enzimOS Server";
 
 /// The new partition table: an EFI system partition and the root.
 pub const PARTITIONS: &str = "label: gpt\n\

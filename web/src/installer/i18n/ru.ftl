@@ -1,5 +1,6 @@
 holds-nothing = Пустой
 holds-installer = Этот установщик
+holds-server = Установленный enzimOS Server
 holds-pool = Пул enzimOS Server «{ $name }»
 holds-pool-unfinished = Незаконченная копия пула «{ $name }»
 holds-pool-replaced = Файлы диска, который раньше входил в пул «{ $name }»
