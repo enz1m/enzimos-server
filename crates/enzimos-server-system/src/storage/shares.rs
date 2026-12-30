@@ -895,24 +895,71 @@ fn configure(state: &StateFiles, limit: Option<Duration>) -> Result<Applied, Ref
     })
 }
 
-// This service stops before Samba, so waiting on systemctl during shutdown deadlocks.
-fn drive_samba(on: bool) -> Result<(), Refusal> {
-    const UNIT: &str = "smb.service";
-    let systemctl = |args: &[&str]| run("share-config-failed", "systemctl", args);
-    systemctl(&[if on { "start" } else { "stop" }, "--no-block", UNIT])?;
-    for _ in 0..600 {
-        let state = systemctl(&["show", "--property=ActiveState", "--value", UNIT])?;
-        match (state.trim(), on) {
-            ("active", true) | ("inactive" | "failed", false) => return Ok(()),
-            ("failed", true) => break,
-            _ if super::smart_pools::writers::cohort::stopping() => break,
-            _ => std::thread::sleep(std::time::Duration::from_millis(50)),
-        }
+// systemctl waits for systemd's JobRemoved signal. This service stops
+// before Samba, so shutdown must also wake an outstanding wait.
+static STOP: std::sync::OnceLock<Option<std::os::fd::OwnedFd>> = std::sync::OnceLock::new();
+
+pub(crate) fn interrupt_samba_wait() {
+    if let Some(Some(fd)) = STOP.get() {
+        let _ = rustix::io::write(fd, &1u64.to_ne_bytes());
     }
-    Err(Refusal(
+}
+
+fn drive_samba(on: bool) -> Result<(), Refusal> {
+    use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
+    use rustix::process::{Pid, PidfdFlags, pidfd_open};
+    let failed = || {
+        Refusal(
+            "share-config-failed",
+            "File sharing could not be started or stopped. Try again.".into(),
+        )
+    };
+    let stop = STOP
+        .get_or_init(|| eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).ok())
+        .as_ref()
+        .ok_or_else(failed)?;
+    if super::smart_pools::writers::cohort::stopping() {
+        if !on {
+            let _ = super::try_run("systemctl", &["stop", "--no-block", "smb.service"]);
+        }
+        return Err(failed());
+    }
+    let mut child = Command::new("systemctl")
+        .args([if on { "start" } else { "stop" }, "smb.service"])
+        .stdin(Stdio::null())
+        .spawn()
+        .map_err(|_| failed())?;
+    let completed = pidfd_open(Pid::from_child(&child), PidfdFlags::empty()).is_ok_and(|pid| {
+        let mut fds = [
+            PollFd::new(&pid, PollFlags::IN),
+            PollFd::new(stop, PollFlags::IN),
+        ];
+        poll(
+            &mut fds,
+            Some(&Timespec {
+                tv_sec: 30,
+                tv_nsec: 0,
+            }),
+        )
+        .is_ok()
+            && fds[0].revents().contains(PollFlags::IN)
+    });
+    if !completed {
+        let _ = child.kill();
+    }
+    let result = child.wait().map_err(|_| failed())?;
+    if !completed || !result.success() {
+        return Err(failed());
+    }
+    let state = run(
         "share-config-failed",
-        "File sharing could not be started or stopped. Try again.".into(),
-    ))
+        "systemctl",
+        &["show", "--property=ActiveState", "--value", "smb.service"],
+    )?;
+    match (state.trim(), on) {
+        ("active", true) | ("inactive" | "failed", false) => Ok(()),
+        _ => Err(failed()),
+    }
 }
 
 // Samba only checks access on share open and never revokes write access on open connections.

@@ -1850,12 +1850,14 @@ impl Store {
         &mut self,
         base: &Revision,
         mut layout: Layout,
-        folder: &str,
         users: &BTreeMap<String, String>,
         params: &serde_json::Value,
         review: &str,
         open: Option<&str>,
     ) -> Result<(Layout, Revision)> {
+        let folder = params["folder"]
+            .as_str()
+            .ok_or_else(|| invalid("missing folder"))?;
         super::jobs::verify_layout(base, &layout)?;
         require(
             self.history(&base.pool)?.tip() == Some(base)

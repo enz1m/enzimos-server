@@ -138,6 +138,25 @@ fn activity_detail(action: &str, data: &Value) -> Value {
     json!({"target":target, "verb":verb})
 }
 
+// Only activity rows may lag behind a power cut. Keep the primary
+// connection at FULL even on error, and serialize with its other writes.
+fn activity_writer(db: &rusqlite::Connection) -> Option<rusqlite::Connection> {
+    let path = db.path().filter(|path| !path.is_empty())?;
+    let writer =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .ok()?;
+    let mode: String = writer
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .ok()?;
+    if mode != "wal" {
+        return None;
+    }
+    writer
+        .execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL")
+        .ok()?;
+    Some(writer)
+}
+
 async fn record_change(
     state: &AppState,
     actor: String,
@@ -151,7 +170,17 @@ async fn record_change(
     let result = state
         .store
         .run(move |conn| {
-            conn.execute(
+            let activity = match (action, outcome) {
+                (
+                    "smart-folder-share"
+                    | "smart-folder-create"
+                    | "smart-folder-delete"
+                    | "smart-pool-create",
+                    "planned" | "submitted",
+                ) => activity_writer(conn),
+                _ => None,
+            };
+            activity.as_ref().unwrap_or(conn).execute(
                 "INSERT INTO audit (at,actor,agent,action,client,outcome,detail)
                  VALUES (?,?,?,?,?,?,?)",
                 rusqlite::params![

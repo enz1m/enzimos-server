@@ -138,13 +138,10 @@ fn goes_on_without(pool: &str, caches: &[ssd_tier::CacheAttachmentRecord], id: &
 
 /// Runs in the loss watcher, so nothing here may wait for a disk.
 pub(super) fn watch(j: &Journal, pool: &str) {
-    // A service that just started has nothing in memory yet.
-    let snapshot = super::store::get_cached_layout_snapshot(pool)
-        .or_else(|| j.single(&format!("pools/{pool}/layout-cache")).ok());
-    let Some(snapshot) = snapshot else {
+    let Ok(Some(layout)) = absence::known_layout(j, pool) else {
         return;
     };
-    let layout = &snapshot.layout;
+    let layout = &layout;
     for m in &layout.members {
         let caches: Vec<_> = only_caches(layout, m).into_iter().cloned().collect();
         if caches.is_empty() {

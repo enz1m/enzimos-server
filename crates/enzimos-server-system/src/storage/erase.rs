@@ -548,14 +548,18 @@ fn device_identity(rdev: u64, by_id: &str) -> Result<PlannedDisk, Refusal> {
     else {
         return Err(Refusal("lsblk-failed", format!("{by_id} isn't listed")));
     };
+    Ok(listed_disk(entry, by_id))
+}
+
+fn listed_disk(entry: &Value, by_id: &str) -> PlannedDisk {
     let text = |k: &str| entry[k].as_str().unwrap_or_default().trim().to_owned();
-    Ok(PlannedDisk {
+    PlannedDisk {
         id: listed_id(entry),
         by_id: by_id.to_owned(),
         model: text("model"),
         serial: text("serial"),
         size_bytes: entry["size"].as_u64().unwrap_or(0),
-    })
+    }
 }
 
 /// Refuses a disk whose id another block device also has now.
@@ -570,6 +574,10 @@ fn refuse_shared(name: &str, id: &str) -> Result<(), Refusal> {
     let devices = listing["blockdevices"]
         .as_array()
         .ok_or_else(|| Refusal("lsblk-failed", "no device list".into()))?;
+    unique_identity(devices, name, id)
+}
+
+fn unique_identity(devices: &[Value], name: &str, id: &str) -> Result<(), Refusal> {
     if let Some(other) = devices
         .iter()
         .find(|d| d["name"].as_str() != Some(name) && d["type"] == "disk" && listed_id(d) == id)
@@ -1490,11 +1498,34 @@ pub(super) fn records_partition(
         probed.retain(|_, at| at.elapsed() < PROBE_VALID);
         probed.insert(key, std::time::Instant::now());
     }
-    let found = device_identity(whole.rdev(), path)?;
+    // Match the opened parent number and check duplicate IDs in one
+    // fresh inventory. Never reuse this observation after a device change.
+    let number = number_path(whole.rdev())?;
+    let out = super::run(
+        "lsblk-failed",
+        "lsblk",
+        &[
+            "--json",
+            "--bytes",
+            "--nodeps",
+            "--output",
+            "NAME,TYPE,MAJ:MIN,SIZE,MODEL,SERIAL,WWN",
+        ],
+    )?;
+    let listing: Value =
+        serde_json::from_str(&out).map_err(|e| Refusal("lsblk-failed", e.to_string()))?;
+    let devices = listing["blockdevices"]
+        .as_array()
+        .ok_or_else(|| unknown("no device list".into()))?;
+    let entry = devices
+        .iter()
+        .find(|d| d["name"] == name && d["maj:min"] == number.trim_start_matches("/dev/block/"))
+        .ok_or_else(|| Refusal("disk-changed", path.into()))?;
+    let found = listed_disk(entry, path);
     if let Some(why) = identity_mismatch(disk, &found) {
         return Err(Refusal("disk-changed", why));
     }
-    refuse_shared(name, &found.id)?;
+    unique_identity(devices, name, &found.id)?;
     if std::fs::metadata(path).map_err(io(path))?.rdev() != whole.rdev() {
         return Err(Refusal("disk-changed", path.into()));
     }

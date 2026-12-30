@@ -996,26 +996,17 @@ impl Journal {
                 tmp.write_all(data)?;
                 files.push(tmp);
             }
-            let mut snapshot = cache.and_then(|bytes| {
+            let snapshot = cache.and_then(|bytes| {
                 let mut tmp = temporary(pool_dir).ok()?;
                 tmp.write_all(bytes).ok()?;
                 Some(tmp)
             });
             f.write_all_at(&bytes, offset)?;
-            std::thread::scope(|scope| {
-                let cache_sync = snapshot
-                    .as_ref()
-                    .map(|tmp| start_sync(scope, tmp.as_file()));
-                let result = sync_group(files.iter().map(|tmp| tmp.as_file()).chain([&f]));
-                let cached = cache_sync.is_some_and(|sync| finish_sync(sync).is_ok());
-                result.map(|()| cached)
-            })
-            .map(|cached| {
-                if !cached {
-                    snapshot = None;
-                }
-                (files, snapshot)
-            })
+            // The checksummed layout cache is optional and its revision
+            // must match the decision. Publish it only after the actual log
+            // and companions are durable. A torn cache is a cache miss.
+            sync_group(files.iter().map(|tmp| tmp.as_file()).chain([&f]))?;
+            Ok((files, snapshot))
         };
         // A short write is retryable at the same offset only before publication.
         let mut staged = stage(cache.as_ref());

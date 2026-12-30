@@ -2631,9 +2631,23 @@ impl Operation {
         // The caller has verified this layout under the same Store lock.
         let mut change = super::access::AccessChange::capture(&s, id, layout, folder)?;
         let _changing = super::access::Changing::begin(id)?;
-        let result = s
-            .record_access_change(&change)
-            .and_then(|()| change_folder(s, &mut change));
+        // With no earlier access to restore, the witnessed layout alone
+        // selects private or fully granted on restart. A live failure still
+        // records the rollback before attempting to restore the root ACL.
+        let initial = self.kind == "smart-folder-share"
+            && plan["withdraw"] != true
+            && plan.get("rewriteEpoch").is_none()
+            && !plan["replacesWaiting"].is_string()
+            && plan["params"]["editors"].is_array()
+            && change.shares.is_empty()
+            && layout.folders.iter().all(|f| f.grants.is_empty())
+            && s.access_change(id)?.is_none();
+        let prepare = if initial {
+            Ok(())
+        } else {
+            s.record_access_change(&change)
+        };
+        let result = prepare.and_then(|()| change_folder(s, &mut change));
         if result.is_ok()
             && change.earlier.is_none()
             && change.shares.is_empty()
@@ -2643,9 +2657,12 @@ impl Operation {
         }
         // The record outlives a failure here and the next refresh or
         // service start settles it.
-        if let Err(e) = Store::for_dispatch(self.mount.clone())
-            .and_then(|mut s| s.settle_access_change(&change))
-        {
+        if let Err(e) = Store::for_dispatch(self.mount.clone()).and_then(|mut s| {
+            if initial {
+                s.record_access_change(&change)?;
+            }
+            s.settle_access_change(&change)
+        }) {
             tracing::warn!(pool = id, %e, "shares not restored after an access change");
         }
         result
@@ -2735,16 +2752,9 @@ impl Operation {
             let c = s.begin_writers_with(&base, &area, |s| {
                 s.check_writer_home(&base, &area, &layout)?;
                 s.check_loss(id)?;
-                let (_, revision) = s.set_folder_access(
-                    &base,
-                    *layout,
-                    folder,
-                    accounts,
-                    params,
-                    &digest,
-                    Some(&area),
-                )?;
-                Ok(revision)
+                let (verified, revision) =
+                    s.set_folder_access(&base, *layout, accounts, params, &digest, Some(&area))?;
+                Ok((revision, Some(Box::new(verified))))
             })?;
             super::pause("access-change");
             super::failpoint("access-change")?;
@@ -2752,8 +2762,7 @@ impl Operation {
             c.prepare_folder(&s, &home(&next)?)?;
             (*next, c.revision.clone())
         } else {
-            let (next, r) =
-                s.set_folder_access(&base, *layout, folder, accounts, params, &digest, None)?;
+            let (next, r) = s.set_folder_access(&base, *layout, accounts, params, &digest, None)?;
             super::pause("access-change");
             super::failpoint("access-change")?;
             if !Cohort::lookup_all(id).is_empty() {
@@ -2789,7 +2798,9 @@ impl Operation {
         change.earlier = None;
         change.shares.remove(folder);
         if change.shares.is_empty() && self.kind == "smart-folder-share" {
-            s.clear_access_change(id)?;
+            if s.access_change(id)?.is_some() {
+                s.clear_access_change(id)?;
+            }
         } else {
             s.record_access_change(change)?;
         }

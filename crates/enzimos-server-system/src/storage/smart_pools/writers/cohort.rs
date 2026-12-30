@@ -247,14 +247,16 @@ pub(super) fn offline_generation(pool: &str) -> Result<u64> {
 impl Store {
     /// Store is already exclusive and no worker may run while opening.
     pub fn begin_writers(&mut self, base: &Revision, area: &str) -> Result<Arc<Cohort>> {
-        self.begin_writers_with(base, area, |s| s.open_writer_epoch(base, area))
+        self.begin_writers_with(base, area, |s| {
+            s.open_writer_epoch(base, area).map(|r| (r, None))
+        })
     }
 
     pub(in super::super) fn begin_writers_with(
         &mut self,
         base: &Revision,
         area: &str,
-        open: impl FnOnce(&mut Store) -> Result<Revision>,
+        open: impl FnOnce(&mut Store) -> Result<(Revision, Option<Box<Layout>>)>,
     ) -> Result<Arc<Cohort>> {
         require(
             !super::super::pool_held(&base.pool),
@@ -277,8 +279,8 @@ impl Store {
             pools.home_version(&base.pool, area)
         };
         let kept = self.kept_epochs(&base.pool)?;
-        let revision = open(self)?;
-        let cohort = self.admit_writers(base, &revision, area, before);
+        let (revision, verified) = open(self)?;
+        let cohort = self.admit_writers(base, &revision, area, before, verified);
         // Nobody could save yet, so without a loss the home needs no check.
         if cohort.is_err()
             && revision == *base
@@ -298,9 +300,14 @@ impl Store {
         revision: &Revision,
         area: &str,
         before: (u64, u64),
+        verified: Option<Box<Layout>>,
     ) -> Result<Arc<Cohort>> {
         super::super::failpoint("admit-writers")?;
-        let layout = self.verified_layout(&base.pool)?;
+        // A combined grant already reopened every member under this lock.
+        let layout = match verified {
+            Some(layout) => layout,
+            None => self.verified_layout(&base.pool)?,
+        };
         super::super::jobs::verify_layout(revision, &layout)?;
         let epoch = layout
             .writer_epoch_for(area)
@@ -894,6 +901,7 @@ pub(crate) fn stopping() -> bool {
 pub fn begin_stop() {
     STOP_BEGAN.get_or_init(std::time::Instant::now);
     STOPPING.store(true, std::sync::atomic::Ordering::Release);
+    crate::storage::shares::interrupt_samba_wait();
 }
 
 /// Whether work failed only because the service stops. The programs it runs
