@@ -462,8 +462,12 @@ impl Store {
     }
 
     pub fn progress(&mut self, id: &str, step: &str, now: i64) -> Result<Record, Refusal> {
-        let record = self.running(id)?;
-        self.update(record, now, |r| r.progress = step.to_owned())
+        // Recovery uses the durable Running state and never resumes from a step.
+        let mut record = self.running(id)?;
+        record.progress = step.to_owned();
+        record.updated_at = now;
+        self.records.insert(id.to_owned(), record.clone());
+        Ok(record)
     }
 
     pub fn finish(
@@ -670,6 +674,22 @@ mod tests {
             "operation-uncertain"
         );
         assert_eq!(store.start(ID, 5).unwrap_err().0, "transition-refused");
+    }
+
+    #[test]
+    fn progress_is_live_but_restart_uses_the_running_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path(), 0).unwrap();
+        let plan = store.plan(ID, "noop", "anna", json!({}), 1).unwrap();
+        store.submit(ID, &plan.plan_sha256, 2).unwrap();
+        store.start(ID, 3).unwrap();
+        let before = std::fs::read(store.path(ID)).unwrap();
+        store.progress(ID, "checking", 4).unwrap();
+        assert_eq!(store.status(ID, 4).unwrap().progress, "checking");
+        assert_eq!(std::fs::read(store.path(ID)).unwrap(), before);
+        drop(store);
+        let reopened = Store::open(dir.path(), 5).unwrap();
+        assert_eq!(reopened.get(ID).unwrap().state, State::Uncertain);
     }
 
     #[test]

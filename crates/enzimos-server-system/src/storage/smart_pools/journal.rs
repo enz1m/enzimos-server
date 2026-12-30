@@ -11,6 +11,7 @@ use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 const MOUNT: &str = "/var/lib/enzimos-server-storage";
+const GROUP_TMP: &str = ".smart-write-";
 const RESERVE: u64 = 64 << 20;
 // A job carries the verified layout plus its bounded action list.
 const LIMIT: usize = 12 << 20;
@@ -113,14 +114,18 @@ pub(super) struct Journal {
     pub(super) prompt: bool,
 }
 
-#[cfg(test)]
 impl Drop for Journal {
     fn drop(&mut self) {
-        // A parallel test can fork just before a fixture restart. Its child
-        // keeps the lock until exec unless the fixture owner unlocks it.
-        // Staging journals share the descriptor and must leave the lock alone.
-        if self.mount.is_none() && self.staging.is_none() {
-            self.root.unlock().expect("unlock fixture journal");
+        if let Some(stage) = self.staging.take() {
+            let _ = self.remove_stage(&stage);
+        } else {
+            #[cfg(test)]
+            // A parallel test can fork just before a fixture restart. Its child
+            // keeps the lock until exec unless the fixture owner unlocks it.
+            // Staging journals share the descriptor and must leave the lock alone.
+            if self.mount.is_none() {
+                self.root.unlock().expect("unlock fixture journal");
+            }
         }
     }
 }
@@ -426,9 +431,10 @@ impl Journal {
     pub(super) fn stage(&self, pool: &str) -> Result<Self> {
         self.admit()?;
         let dir = format!("stage-{}", nonce()?);
+        let root = self.root.try_clone().map_err(unavailable)?;
         self.mkdir(&dir)?;
         let staged = Self {
-            root: self.root.try_clone().map_err(unavailable)?,
+            root,
             mount: self.mount.clone(),
             staging: Some(dir),
             review: false,
@@ -461,6 +467,50 @@ impl Journal {
         sync_parent(&from)
     }
 
+    // A staged pool has no readers until publish. Keep each original descriptor
+    // through fsync so a background writeback error cannot be missed on reopen.
+    pub(super) fn stage_pool<T: Serialize>(
+        &self,
+        pool: &str,
+        decisions: &[T],
+        plan: &serde_json::Value,
+    ) -> Result<()> {
+        require(self.staging.is_some(), "expected a private pool directory")?;
+        self.check()?;
+        let mut files = Vec::new();
+        let mut put = |name: &str, bytes: &[u8]| -> Result<()> {
+            let mut file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(self.path(name))
+                .map_err(unavailable)?;
+            file.write_all(bytes).map_err(unavailable)?;
+            files.push(file);
+            Ok(())
+        };
+        for (name, events) in [
+            (super::store::log(pool), decisions),
+            (super::jobs::path(pool), &[][..]),
+        ] {
+            let mut checkpoint = Checkpoint::initial(&name);
+            let mut bytes = Vec::new();
+            for event in events {
+                let line = frame(event)?;
+                checkpoint.extend(&line)?;
+                bytes.extend(line);
+            }
+            put(&name, &bytes)?;
+            put(&format!("{name}.head"), &frame(&checkpoint)?)?;
+        }
+        put(
+            &super::store::head(pool),
+            &frame(&None::<super::store::Decision>)?,
+        )?;
+        put(&format!("pools/{pool}/provision"), &frame(plan)?)?;
+        sync_group(files.iter()).map_err(unavailable)
+    }
+
     pub(super) fn publish(&self, staged: &Self, pool: &str) -> Result<()> {
         self.still()?;
         let _change = Change;
@@ -481,8 +531,6 @@ impl Journal {
         .map_err(unavailable)?;
         sync_parent(&to)?;
         sync_parent(&from)?;
-        let _ = std::fs::remove_dir(staged.path("pools"));
-        let _ = std::fs::remove_dir(staged.path(""));
         Ok(())
     }
 
@@ -506,6 +554,105 @@ impl Journal {
         )
     }
 
+    // A staging tree can only contain one unpublished enrollment. Never
+    // descend through an unexpected name, a link or a nested mount.
+    fn remove_stage(&self, stage: &str) -> Result<()> {
+        use crate::operation::valid_id;
+        require(
+            stage.strip_prefix("stage-").is_some_and(valid_id),
+            "invalid stage",
+        )?;
+        self.private_dir(stage)?;
+        let entries = |name: &str| -> Result<Vec<_>> {
+            std::fs::read_dir(self.path(name))
+                .map_err(unavailable)?
+                .map(|item| item.map_err(unavailable))
+                .collect()
+        };
+        let pools = format!("{stage}/pools");
+        let top = entries(stage)?;
+        if !top.is_empty() {
+            require(
+                top.len() == 1 && top[0].file_name() == "pools",
+                "unexpected stage contents",
+            )?;
+            self.private_dir(&pools)?;
+            let children = entries(&pools)?;
+            require(children.len() <= 1, "unexpected staged pools")?;
+            if let Some(child) = children.first() {
+                let id = child
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| invalid("invalid staged name"))?;
+                require(valid_id(&id), "invalid staged pool")?;
+                let pool = format!("{pools}/{id}");
+                self.private_dir(&pool)?;
+                let files = entries(&pool)?;
+                for f in &files {
+                    require(
+                        f.file_type().map_err(unavailable)?.is_file()
+                            && matches!(
+                                f.file_name().to_str(),
+                                Some(
+                                    "decisions.log"
+                                        | "jobs.log"
+                                        | "decisions.log.head"
+                                        | "jobs.log.head"
+                                        | "head"
+                                        | "provision"
+                                )
+                            ),
+                        "unexpected staged file",
+                    )?;
+                }
+                for f in files {
+                    std::fs::remove_file(f.path()).map_err(unavailable)?;
+                }
+                std::fs::remove_dir(self.path(&pool)).map_err(unavailable)?;
+            }
+            std::fs::remove_dir(self.path(&pools)).map_err(unavailable)?;
+        }
+        std::fs::remove_dir(self.path(stage)).map_err(unavailable)
+    }
+
+    pub(super) fn sweep(&self) -> Result<()> {
+        self.check()?;
+        require(
+            !self.review
+                && !self.rescue
+                && self.staging.is_none()
+                && (self.turn.is_some() || self.mount.is_none()),
+            "exclusive startup required",
+        )?;
+        let mut dirs = vec![String::new(), "accounts".into(), "intents".into()];
+        dirs.extend(self.pools()?.into_iter().map(|id| format!("pools/{id}")));
+        for dir in dirs {
+            if !dir.is_empty() {
+                self.private_dir(&dir)?;
+            }
+            for entry in std::fs::read_dir(self.path(&dir)).map_err(unavailable)? {
+                let item = entry.map_err(unavailable)?;
+                let name = item.file_name();
+                let Some(name) = name.to_str() else { continue };
+                if dir.is_empty()
+                    && name
+                        .strip_prefix("stage-")
+                        .is_some_and(crate::operation::valid_id)
+                {
+                    if let Err(e) = self.remove_stage(name) {
+                        tracing::warn!(%e, "leaving an unrecognized staging directory");
+                    }
+                } else if name.strip_prefix(GROUP_TMP).is_some_and(|id| {
+                    id.len() == 16 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+                }) && item.file_type().map_err(unavailable)?.is_file()
+                {
+                    std::fs::remove_file(item.path()).map_err(unavailable)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn verify_dirs(&self) -> Result<()> {
         for name in ["accounts", "intents", "pools"] {
             self.private_dir(name)?;
@@ -522,6 +669,7 @@ impl Journal {
         if self.review {
             return Ok(());
         }
+        let mut retained = 0;
         for entry in std::fs::read_dir(self.path("intents")).map_err(unavailable)? {
             let item = entry.map_err(unavailable)?;
             if let Some(tx) = item.file_name().to_str()
@@ -529,9 +677,18 @@ impl Journal {
                 && closed(tx)
             {
                 self.close_intent(tx)?;
+            } else if item
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.ends_with(".closed"))
+            {
+                retained += 1;
             }
         }
-        self.trim_closed()
+        if retained > 256 {
+            self.trim_closed()?;
+        }
+        Ok(())
     }
 
     // Only copies explicitly marked closed are eligible for eviction.
@@ -571,9 +728,9 @@ impl Journal {
         for (_, path) in closed.into_iter().take(expire) {
             std::fs::remove_file(path).map_err(unavailable)?;
         }
-        File::open(dir)
-            .and_then(|f| f.sync_all())
-            .map_err(unavailable)
+        // The terminal event is already durable. A lost rename or eviction
+        // is repeated by reconcile_intents on the next history read.
+        Ok(())
     }
 
     pub(super) fn rewrites(&self, pool: &str) -> Result<Vec<String>> {
@@ -786,6 +943,19 @@ impl Journal {
     }
 
     pub fn append<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
+        self.append_with(name, value, None::<(&str, &())>, None, || Ok(()))
+    }
+
+    // Companions may lag the log after a crash, never lead it. All data
+    // must be durable before any rename.
+    pub(super) fn append_with<T: Serialize, U: Serialize>(
+        &self,
+        name: &str,
+        value: &T,
+        companion: Option<(&str, &U)>,
+        snapshot: Option<&super::store::CachedLayoutSnapshot>,
+        recorded: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         self.still()?;
         let _change = Change;
         self.check()?;
@@ -803,14 +973,86 @@ impl Journal {
             "log length changed before append",
         )?;
         checkpoint.extend(&bytes)?;
-        // Under the exclusive store lock a short append can be retried at
-        // precisely the same offset. Never issue an abort on sync ambiguity.
-        let write = || f.write_all_at(&bytes, offset).and_then(|_| f.sync_all());
-        if let Err(e) = write() {
-            self.emergency(e)?;
-            write().map_err(unavailable)?;
+        let mut records = vec![(self.path(&anchor), frame(&checkpoint)?)];
+        if let Some((key, record)) = companion {
+            records.push((self.path(key), frame(record)?));
         }
-        self.replace(&anchor, &checkpoint)
+        let mut parents = std::collections::BTreeSet::new();
+        for (path, _) in &records {
+            parents.insert(path.parent().unwrap());
+        }
+        let cache = snapshot.and_then(|snap| frame(snap).ok());
+        let pool_dir = records[0].0.parent().unwrap();
+        let temporary = |dir: &Path| {
+            tempfile::Builder::new()
+                .prefix(GROUP_TMP)
+                .rand_bytes(16)
+                .tempfile_in(dir)
+        };
+        let stage = |cache: Option<&Vec<u8>>| -> std::io::Result<_> {
+            let mut files = Vec::new();
+            for (path, data) in &records {
+                let mut tmp = temporary(path.parent().unwrap())?;
+                tmp.write_all(data)?;
+                files.push(tmp);
+            }
+            let mut snapshot = cache.and_then(|bytes| {
+                let mut tmp = temporary(pool_dir).ok()?;
+                tmp.write_all(bytes).ok()?;
+                Some(tmp)
+            });
+            f.write_all_at(&bytes, offset)?;
+            std::thread::scope(|scope| {
+                let cache_sync = snapshot
+                    .as_ref()
+                    .map(|tmp| start_sync(scope, tmp.as_file()));
+                let result = sync_group(files.iter().map(|tmp| tmp.as_file()).chain([&f]));
+                let cached = cache_sync.is_some_and(|sync| finish_sync(sync).is_ok());
+                result.map(|()| cached)
+            })
+            .map(|cached| {
+                if !cached {
+                    snapshot = None;
+                }
+                (files, snapshot)
+            })
+        };
+        // A short write is retryable at the same offset only before publication.
+        let mut staged = stage(cache.as_ref());
+        if cache.is_some()
+            && staged
+                .as_ref()
+                .is_err_and(|e| e.raw_os_error() == Some(libc::ENOSPC))
+        {
+            staged = stage(None);
+        }
+        let (files, snapshot) = match staged {
+            Ok(files) => files,
+            Err(e) => {
+                self.emergency(e)?;
+                stage(None).map_err(unavailable)?
+            }
+        };
+        recorded()?;
+        for (tmp, (path, _)) in files.into_iter().zip(&records) {
+            if let Err(e) = tmp.persist(path) {
+                self.emergency(e.error)?;
+                e.file.persist(path).map_err(|e| unavailable(e.error))?;
+            }
+        }
+        if let Some(tmp) = snapshot {
+            let _ = tmp.persist(pool_dir.join("layout-cache"));
+        }
+        let dirs = parents
+            .into_iter()
+            .map(File::open)
+            .collect::<std::io::Result<Vec<_>>>()
+            .map_err(unavailable)?;
+        if let Err(e) = sync_group(dirs.iter()) {
+            self.emergency(e)?;
+            sync_group(dirs.iter()).map_err(unavailable)?;
+        }
+        Ok(())
     }
 
     pub fn scan<T: Serialize + DeserializeOwned>(
@@ -824,7 +1066,7 @@ impl Journal {
         // Pinned readers do not hold the journal lock. Only repair under
         // a storage turn (or the exclusive lock of a test fixture).
         let repair = !self.review && !self.rescue && (self.turn.is_some() || self.mount.is_none());
-        let tail = self.read_log(name, repair, |event: T| {
+        let (file, partial) = self.read_log(name, repair, |event: T| {
             if seen.generation == checkpoint.generation {
                 require(seen == checkpoint, "divergent log prefix")?;
             }
@@ -835,7 +1077,7 @@ impl Journal {
             seen.extend(&frame(&event)?)?;
             accept(event)
         })?;
-        if let Some(file) = tail {
+        if partial {
             // append cannot acknowledge a frame before its final newline
             // and sync. Never remove a byte covered by the checkpoint or
             // skip a complete frame that could itself be awaiting replay.
@@ -855,6 +1097,7 @@ impl Journal {
                 "log truncated or divergent",
             )?;
             if !self.review {
+                file.sync_all().map_err(unavailable)?;
                 self.replace(&anchor, &seen)?;
             }
         }
@@ -867,7 +1110,12 @@ impl Journal {
         name: &str,
         accept: impl FnMut(T) -> Result<()>,
     ) -> Result<()> {
-        self.read_log(name, false, accept).map(drop)
+        // An unlocked watcher can see End or Destroy before the writer syncs.
+        let (file, _) = self.read_log(name, false, accept)?;
+        if !self.rescue {
+            file.sync_all().map_err(unavailable)?;
+        }
+        Ok(())
     }
 
     fn read_log<T: Serialize + DeserializeOwned>(
@@ -875,7 +1123,7 @@ impl Journal {
         name: &str,
         repair: bool,
         mut accept: impl FnMut(T) -> Result<()>,
-    ) -> Result<Option<File>> {
+    ) -> Result<(File, bool)> {
         self.check()?;
         let f = OpenOptions::new()
             .read(true)
@@ -897,7 +1145,7 @@ impl Journal {
                 break;
             }
             if repair && line.len() < LIMIT && !line.ends_with(b"\n") && frame_prefix(&line) {
-                return Ok(Some(reader.into_inner()));
+                return Ok((reader.into_inner(), true));
             }
             require(
                 line.len() <= LIMIT && line.len() > 65 && line.pop() == Some(b'\n'),
@@ -907,10 +1155,7 @@ impl Journal {
             require(sum == digest(bytes).as_bytes(), "journal checksum mismatch")?;
             accept(decode(bytes)?)?;
         }
-        if !self.rescue {
-            reader.get_ref().sync_all().map_err(unavailable)?;
-        }
-        Ok(None)
+        Ok((reader.into_inner(), false))
     }
 
     pub fn exists(&self, name: &str) -> Result<bool> {
@@ -920,11 +1165,44 @@ impl Journal {
 
     pub fn single<T: Serialize + DeserializeOwned>(&self, name: &str) -> Result<T> {
         let mut value = None;
-        self.read_frames(name, |v| {
+        self.read_log(name, false, |v| {
             require(value.replace(v).is_none(), "duplicate journal entry")
         })?;
         value.ok_or_else(|| invalid("missing journal entry"))
     }
+}
+
+enum SyncTask<'a> {
+    Worker(std::thread::ScopedJoinHandle<'a, std::io::Result<()>>),
+    Inline(std::io::Result<()>),
+}
+
+fn start_sync<'a, 'env>(scope: &'a std::thread::Scope<'a, 'env>, file: &'a File) -> SyncTask<'a> {
+    match std::thread::Builder::new().spawn_scoped(scope, || file.sync_all()) {
+        Ok(handle) => SyncTask::Worker(handle),
+        Err(_) => SyncTask::Inline(file.sync_all()),
+    }
+}
+
+fn finish_sync(task: SyncTask<'_>) -> std::io::Result<()> {
+    match task {
+        SyncTask::Worker(handle) => handle
+            .join()
+            .map_err(|_| std::io::Error::other("journal sync interrupted"))?,
+        SyncTask::Inline(result) => result,
+    }
+}
+
+fn sync_group<'a>(files: impl Iterator<Item = &'a File>) -> std::io::Result<()> {
+    std::thread::scope(|scope| {
+        let syncs: Vec<_> = files.map(|file| start_sync(scope, file)).collect();
+        // Join every worker, even after the first error.
+        let mut result = Ok(());
+        for task in syncs {
+            result = result.and(finish_sync(task));
+        }
+        result
+    })
 }
 
 fn sync_parent(path: &Path) -> Result<()> {
@@ -1095,4 +1373,31 @@ fn only_an_unfinished_frame_after_the_exact_checkpoint_can_be_removed() {
         assert!(scan(&j).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), damaged);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn startup_only_removes_private_write_debris() {
+    let dir = tempfile::tempdir().unwrap();
+    let j = Journal::fixture(dir.path());
+    j.initialize().unwrap();
+    let pool = nonce().unwrap();
+    let mut abandoned = j.stage(&pool).unwrap();
+    let stage = abandoned.staging.take().unwrap();
+    let temp = j.path(&format!("intents/{GROUP_TMP}abcdefghijklmnop"));
+    let other = j.path("intents/.tmpUnrelated");
+    let link = j.path(&format!("stage-{}", nonce().unwrap()));
+    let pending = j.path("reserve.pending");
+    std::fs::rename(j.path("reserve"), &pending).unwrap();
+    std::fs::write(&temp, []).unwrap();
+    std::fs::write(&other, []).unwrap();
+    std::os::unix::fs::symlink(j.path("intents"), &link).unwrap();
+    j.sweep().unwrap();
+    assert!(!temp.exists() && !j.path(&stage).exists());
+    assert!(other.exists() && link.is_symlink());
+    // Only admission owns an interrupted reserve refill.
+    assert!(pending.is_file());
+    j.admit().unwrap();
+    assert!(!pending.exists() && j.path("reserve").is_file());
+    abandoned.staging = Some(stage);
 }

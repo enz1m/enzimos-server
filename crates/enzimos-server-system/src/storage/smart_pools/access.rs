@@ -162,14 +162,19 @@ impl Store {
             self.revert_access(pool, earlier)?;
         }
         let published = self.republish(change);
-        self.journal.replace(&path(pool), &None::<AccessChange>)?;
+        self.clear_access_change(pool)?;
         published
     }
 
+    pub(super) fn clear_access_change(&self, pool: &str) -> Result<()> {
+        self.journal.replace(&path(pool), &None::<AccessChange>)
+    }
+
     pub(super) fn ready(&mut self, pool: &str) -> Result<(Revision, Box<Layout>)> {
-        if !matches!(self.reconcile(pool)?, Assembly::Ready { .. }) {
-            self.activate(pool, false)?;
+        if let Assembly::Ready { revision, layout } = self.reconcile(pool)? {
+            return Ok((revision, layout));
         }
+        self.activate(pool, false)?;
         let Assembly::Ready { revision, layout } = self.reconcile(pool)? else {
             return Err(invalid("pool not ready"));
         };

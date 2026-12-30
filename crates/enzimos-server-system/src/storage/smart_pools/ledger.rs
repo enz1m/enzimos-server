@@ -27,7 +27,7 @@ pub const RAM_PER_DEDICATED_HOME_MIB: u64 = 4;
 pub const RAM_PER_ACTIVE_CACHE_PEAK_MIB: u64 = 120;
 pub const RAM_PER_RAID1_OVERHEAD_MIB: u64 = 4;
 
-const LEDGER_PATH: &str = "admission-ledger";
+pub(super) const LEDGER_PATH: &str = "admission-ledger";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1184,13 +1184,18 @@ impl Store {
         Ok(ledger)
     }
 
-    pub fn save_admission_ledger(&mut self, ledger: &AdmissionLedger) -> Result<()> {
+    pub(super) fn persistent_ledger(ledger: &AdmissionLedger) -> Result<AdmissionLedger> {
         require(
             ledger.default_journal_mib == 4 || ledger.default_journal_mib == 8,
             "unsupported journal size",
         )?;
         let mut clean = ledger.clone();
         strip_rescue_sessions(&mut clean);
+        Ok(clean)
+    }
+
+    pub fn save_admission_ledger(&mut self, ledger: &AdmissionLedger) -> Result<()> {
+        let clean = Self::persistent_ledger(ledger)?;
         self.journal.replace(LEDGER_PATH, &clean)?;
         super::store::cache_ledger(&clean);
         Ok(())

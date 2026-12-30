@@ -310,6 +310,7 @@ async fn serve() -> ExitCode {
             tracing::warn!(%e,"Smart SMB admission unavailable");
         }
         let result = smart_pools::Store::open(mount).and_then(|mut s| {
+            s.sweep_staging();
             // Reconstruct per pool so a quarantined pool does not block healthy pools.
             let recon = s.reconstruct_ledger()?;
             for (pool, reason) in &recon.parity_quarantined_pools {

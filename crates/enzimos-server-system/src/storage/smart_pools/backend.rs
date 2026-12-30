@@ -2612,8 +2612,8 @@ impl Operation {
         folder: &str,
         accounts: &BTreeMap<String, String>,
     ) -> Result<Value> {
-        self.restoring_shares(s, plan, folder, |s, change| {
-            self.change_people(s, priority, plan, folder, accounts, change)
+        self.restoring_shares(s, plan, folder, |s, layout, change| {
+            self.change_people(s, priority, plan, folder, accounts, layout, change)
         })
     }
 
@@ -2623,7 +2623,11 @@ impl Operation {
         mut s: Store,
         plan: &Value,
         folder: &str,
-        change_folder: impl FnOnce(Store, &mut super::access::AccessChange) -> Result<Value>,
+        change_folder: impl FnOnce(
+            Store,
+            &super::Layout,
+            &mut super::access::AccessChange,
+        ) -> Result<Value>,
     ) -> Result<Value> {
         let id = pool(&plan["params"])?;
         let (_, layout) = s.ready(id)?;
@@ -2631,7 +2635,14 @@ impl Operation {
         let _changing = super::access::Changing::begin(id)?;
         let result = s
             .record_access_change(&change)
-            .and_then(|()| change_folder(s, &mut change));
+            .and_then(|()| change_folder(s, &layout, &mut change));
+        if result.is_ok()
+            && change.earlier.is_none()
+            && change.shares.is_empty()
+            && self.kind == "smart-folder-share"
+        {
+            return result;
+        }
         // The record outlives a failure here and the next refresh or
         // service start settles it.
         if let Err(e) = Store::for_dispatch(self.mount.clone())
@@ -2651,6 +2662,7 @@ impl Operation {
         plan: &Value,
         folder: &str,
         accounts: &BTreeMap<String, String>,
+        layout: &super::Layout,
         change: &mut super::access::AccessChange,
     ) -> Result<Value> {
         use super::writers::cohort::Cohort;
@@ -2658,7 +2670,6 @@ impl Operation {
         let id = pool(params)?;
         let digest = plan_digest(plan);
         let edit = params.get("editors").is_some();
-        let (_, layout) = s.ready(id)?;
         let home = |layout: &super::Layout| {
             layout
                 .folders
@@ -2667,7 +2678,7 @@ impl Operation {
                 .cloned()
                 .ok_or_else(|| invalid("missing folder"))
         };
-        let reviewed = home(&layout)?;
+        let reviewed = home(layout)?;
         let area = reviewed.area.clone();
         // Samba drains while its workers may still wait for Store.
         drop(s);
@@ -2739,7 +2750,11 @@ impl Operation {
         s.publish(&r, &next, folder, accounts)?;
         change.earlier = None;
         change.shares.remove(folder);
-        s.record_access_change(change)?;
+        if change.shares.is_empty() && self.kind == "smart-folder-share" {
+            s.clear_access_change(id)?;
+        } else {
+            s.record_access_change(change)?;
+        }
         Ok(json!({"pool":id,"folder":folder,"readOnly":!edit}))
     }
 
@@ -2856,21 +2871,21 @@ impl Operation {
         priority: Option<super::writers::priority::Lease<'static>>,
         plan: &Value,
         folder: &str,
+        layout: &super::Layout,
         change: &mut super::access::AccessChange,
     ) -> Result<Value> {
         use super::writers::cohort::Cohort;
         let id = pool(&plan["params"])?;
-        let (_, layout) = s.ready(id)?;
-        super::folders::validate(self.kind, &layout, &plan["params"])?;
+        super::folders::validate(self.kind, layout, &plan["params"])?;
         let find = |l: &super::Layout| l.folders.iter().find(|f| f.id == folder).cloned();
-        let reviewed = find(&layout).ok_or_else(|| invalid("missing folder"))?;
+        let reviewed = find(layout).ok_or_else(|| invalid("missing folder"))?;
         if crate::cloud::copying(&format!("smart:{folder}")) {
             return Err(crate::operation::Refusal(
                 "smart-folder-busy",
                 "An off-site copy is saving the files in this folder. Nothing was changed. Try again when the copy has finished, or cancel it in Settings.".into(),
             ));
         }
-        super::readiness::require_closed(id, &layout, Some(folder))?;
+        super::readiness::require_closed(id, layout, Some(folder))?;
         // Samba drains while its workers may still wait for Store.
         drop(s);
         drop(priority);
@@ -2878,7 +2893,7 @@ impl Operation {
         super::pause("folder-delete-close");
         super::readiness::stop(folder)?;
         super::pause("folder-delete-unmount");
-        super::readiness::release_folder(&layout, &reviewed)?;
+        super::readiness::release_folder(layout, &reviewed)?;
         let _priority = super::writers::priority::policy(self.kind)?;
         s = Store::for_dispatch(self.mount.clone())?;
         let (base, layout) = s.ready(id)?;
@@ -3777,8 +3792,8 @@ impl Operation {
                     return Err(invalid("pool changed, review the change again"));
                 }
                 let folder = params["folder"].as_str().unwrap_or_default();
-                return self.restoring_shares(s, plan, folder, |s, change| {
-                    self.delete_folder(s, priority, plan, folder, change)
+                return self.restoring_shares(s, plan, folder, |s, layout, change| {
+                    self.delete_folder(s, priority, plan, folder, layout, change)
                 });
             }
             "smart-folder-restore-deleted"

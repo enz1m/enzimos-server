@@ -651,6 +651,12 @@ impl Store {
         })
     }
 
+    pub fn sweep_staging(&self) {
+        if let Err(e) = self.journal.sweep() {
+            tracing::warn!(%e, "unfinished Smart Pool file cleanup");
+        }
+    }
+
     pub fn installation(&self) -> &str {
         &self.installation
     }
@@ -686,20 +692,14 @@ impl Store {
     ) -> Result<String> {
         require(valid_id(&pool), "invalid pool ID")?;
         let staged = self.journal.stage(&pool)?;
-        staged.create(&log(&pool))?;
-        staged.create(&super::jobs::path(&pool))?;
-        staged.append(
-            &log(&pool),
-            &Event::Enrolled {
-                pool: pool.clone(),
-                installation: self.installation.clone(),
-            },
-        )?;
-        staged.replace(&head(&pool), &None::<Decision>)?;
-        staged.replace(&format!("pools/{pool}/provision"), plan)?;
+        let mut events = vec![Event::Enrolled {
+            pool: pool.clone(),
+            installation: self.installation.clone(),
+        }];
         if let Some(origin) = origin {
-            staged.append(&log(&pool), &Event::Origin(Box::new(origin.clone())))?;
+            events.push(Event::Origin(Box::new(origin.clone())));
         }
+        staged.stage_pool(&pool, &events, plan)?;
         self.journal.publish(&staged, &pool)?;
         Ok(pool)
     }
@@ -1062,10 +1062,13 @@ impl Store {
         if h.unfinished {
             self.journal.replace(&head(pool), &h.head)?;
         }
-        self.journal
-            .append(&log(pool), &Event::Begin(Box::new(intent.clone())))?;
-        self.journal
-            .replace(&format!("intents/{}", revision.txid), &intent)?;
+        self.journal.append_with(
+            &log(pool),
+            &Event::Begin(Box::new(intent.clone())),
+            Some((&format!("intents/{}", revision.txid), &intent)),
+            None,
+            || Ok(()),
+        )?;
         super::boundary("intent", revision.generation);
         for (disk, index) in &targets {
             if let Err(e) = disk.prepare(*index, &revision, &bytes) {
@@ -1079,13 +1082,19 @@ impl Store {
         #[cfg(test)]
         require(self.stop != Some("prepare"), "simulated crash")?;
         super::boundary("prepared", revision.generation);
-        self.journal
-            .append(&log(pool), &Event::Decide(revision.txid.clone()))?;
-        #[cfg(test)]
-        require(self.stop != Some("decide"), "simulated crash")?;
-        super::failpoint("commit-after-decide")?;
-        super::boundary("decided", revision.generation);
-        self.journal.replace(&head(pool), &Some(&intent.decision))?;
+        self.journal.append_with(
+            &log(pool),
+            &Event::Decide(revision.txid.clone()),
+            Some((&head(pool), &Some(&intent.decision))),
+            None,
+            || {
+                #[cfg(test)]
+                require(self.stop != Some("decide"), "simulated crash")?;
+                super::failpoint("commit-after-decide")?;
+                super::boundary("decided", revision.generation);
+                Ok(())
+            },
+        )?;
         #[cfg(test)]
         require(self.stop != Some("head"), "simulated crash")?;
         super::boundary("head", revision.generation);
@@ -1095,9 +1104,6 @@ impl Store {
             require(self.stop != Some("finish"), "simulated crash")?;
             super::boundary("finished", revision.generation);
         }
-        self.journal
-            .append(&log(pool), &Event::Done(revision.txid.clone()))?;
-        self.journal.close_intent(&revision.txid)?;
         let now = crate::storage::now();
         let snap = CachedLayoutSnapshot {
             revision: revision.clone(),
@@ -1105,14 +1111,20 @@ impl Store {
             captured_at: now,
             has_pending_job: false,
         };
-        let _ = self
-            .journal
-            .replace(&format!("pools/{pool}/layout-cache"), &snap);
-        invalidate_free_extents(pool);
-        cache_layout_snapshot(pool, &revision, layout, now, false);
         let mut ledger = self.admission_ledger()?;
         ledger.record_pool_coverage(pool, &revision.txid, revision.generation, layout);
-        self.save_admission_ledger(&ledger)?;
+        let clean = Self::persistent_ledger(&ledger)?;
+        self.journal.append_with(
+            &log(pool),
+            &Event::Done(revision.txid.clone()),
+            Some((super::ledger::LEDGER_PATH, &clean)),
+            Some(&snap),
+            || Ok(()),
+        )?;
+        cache_ledger(&clean);
+        invalidate_free_extents(pool);
+        cache_layout_snapshot(pool, &revision, layout, now, false);
+        self.journal.close_intent(&revision.txid)?;
         Ok(revision)
     }
 
@@ -1326,7 +1338,7 @@ impl Store {
 pub(super) fn head(pool: &str) -> String {
     format!("pools/{pool}/head")
 }
-fn log(pool: &str) -> String {
+pub(super) fn log(pool: &str) -> String {
     format!("pools/{pool}/decisions.log")
 }
 
