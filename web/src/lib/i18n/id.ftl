@@ -1711,6 +1711,7 @@ files-preview-none = Berkas ini tidak bisa dipratinjau di sini. Unduh untuk memb
 files-show-in-folder = Tampilkan di foldernya
 files-details = Detail
 files-actions-for = Tindakan untuk { $name }
+files-actions-in = Tindakan untuk { $name } di { $folder }
 files-clear-selection = Hapus pilihan
 files-copying = { $count ->
     [one] Menyalin “{ $name }”.
@@ -1764,6 +1765,7 @@ files-selection-bytes = Nama dan jalur file terlalu panjang untuk dikirim sekali
 files-selection-limit = Pilih hingga 10.000 item untuk dipindahkan, dihapus, atau dipulihkan, atau hingga 100.000 untuk unduhan ZIP.
 files-select-all = Pilih semuanya
 files-select = Pilih { $name }
+files-select-in = Pilih { $name } di { $folder }
 files-selected = { $count ->
     [one]1 dipilih
    *[other]{ $count } dipilih

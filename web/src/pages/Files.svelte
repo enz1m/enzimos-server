@@ -1093,7 +1093,7 @@
                   {@const kind = kindOf(item)}
                   <div class="entry" class:on={chosen.has(key)} class:cut={clipboard?.cut && clipboard.items.some((other) => keyOf(other) === key)} role="row" aria-selected={chosen.has(key)} data-row={i} tabindex={at === key || (!places.has(at) && i === 0) ? 0 : -1}
                     onclick={(e) => click(e, item)} oncontextmenu={(e) => showMenu(e, item)} onkeydown={() => {}}>
-                    <span role="gridcell"><label class="check"><input type="checkbox" tabindex="-1" aria-label={t("files-select", { name: item.name })} disabled={selecting} checked={chosen.has(key)} onchange={() => toggle(item)} /></label></span>
+                    <span role="gridcell"><label class="check"><input type="checkbox" tabindex="-1" aria-label={finding ? t("files-select-in", { name: item.name, folder: where(item) }) : t("files-select", { name: item.name })} disabled={selecting} checked={chosen.has(key)} onchange={() => toggle(item)} /></label></span>
                     <span class="name" role="gridcell">
                       <span class="icon" class:folder={kind === "folder"}><Icon name={ICONS[kind]} size={18} /></span>
                       <span class="label">
@@ -1104,7 +1104,7 @@
                     </span>
                     <span class="size" role="gridcell">{kind === "folder" ? "" : bytes(item.size)}</span>
                     <span class="modified" role="gridcell" title={when(item.modified)}>{changed(item)}</span>
-                    <span class="more" role="gridcell"><button type="button" tabindex="-1" aria-label={t("files-actions-for", { name: item.name })} onclick={(e) => showMenu(e, item, e.currentTarget)}><Icon name="ellipsis" size={16} /></button></span>
+                    <span class="more" role="gridcell"><button type="button" tabindex="-1" aria-label={finding ? t("files-actions-in", { name: item.name, folder: where(item) }) : t("files-actions-for", { name: item.name })} onclick={(e) => showMenu(e, item, e.currentTarget)}><Icon name="ellipsis" size={16} /></button></span>
                   </div>
                 {/each}
               </div>

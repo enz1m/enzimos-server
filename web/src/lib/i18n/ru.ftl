@@ -1760,6 +1760,7 @@ files-preview-none = Этот файл нельзя просмотреть зд�
 files-show-in-folder = Показать в папке
 files-details = Сведения
 files-actions-for = Действия для { $name }
+files-actions-in = Действия для { $name } в { $folder }
 files-clear-selection = Снять выделение
 files-copying = { $count ->
     [one] Копирование «{ $name }».
@@ -1815,6 +1816,7 @@ files-selection-bytes = Имена файлов и пути слишком дл�
 files-selection-limit = Для перемещения, удаления или восстановления выберите не более 10 000 объектов, для скачивания в ZIP — не более 100 000.
 files-select-all = Выбрать все
 files-select = Выберите { $name }
+files-select-in = Выберите { $name } в { $folder }
 files-selected = { $count ->
     [one]1 выбрано
    *[other]{ $count } выбрано

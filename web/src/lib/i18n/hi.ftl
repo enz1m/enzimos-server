@@ -1731,6 +1731,7 @@ files-preview-none = इस फ़ाइल का पूर्वावलो�
 files-show-in-folder = इसके फ़ोल्डर में दिखाएँ
 files-details = विवरण
 files-actions-for = { $name } के लिए विकल्प
+files-actions-in = { $folder } में { $name } के लिए विकल्प
 files-clear-selection = चयन हटाएँ
 files-copying = { $count ->
     [one] “{ $name }” कॉपी किया जा रहा है।
@@ -1784,6 +1785,7 @@ files-selection-bytes = फ़ाइलों के नाम और पथ ए
 files-selection-limit = ले जाने, हटाने या वापस लाने के लिए ज़्यादा से ज़्यादा 10,000 आइटम चुनें, या ZIP डाउनलोड के लिए 1,00,000 तक।
 files-select-all = सब कुछ चुनें
 files-select = { $name } चुनें
+files-select-in = { $folder } में { $name } चुनें
 files-selected = { $count ->
     [one]1 चयनित
    *[other]{ $count } चयनित

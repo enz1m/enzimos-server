@@ -1711,6 +1711,7 @@ files-preview-none = このファイルはここでプレビューできませ�
 files-show-in-folder = フォルダーで表示
 files-details = 詳細
 files-actions-for = { $name } の操作
+files-actions-in = { $folder } の { $name } の操作
 files-clear-selection = 選択を解除
 files-copying = { $count ->
     [one] 「{ $name }」をコピーします。
@@ -1764,6 +1765,7 @@ files-selection-bytes = ファイル名とパスが長すぎて、まとめて�
 files-selection-limit = 移動、削除、復元では 10,000 項目まで、ZIP のダウンロードでは 100,000 項目まで選択できます。
 files-select-all = すべてを選択
 files-select = { $name }を選択してください
+files-select-in = { $folder } の { $name } を選択
 files-selected = { $count ->
     [one]1 件が選択されました
    *[other]{ $count } が選択されました

@@ -1892,6 +1892,7 @@ files-preview-none = This file can’t be previewed here. Download it to open it
 files-show-in-folder = Show in its folder
 files-details = Details
 files-actions-for = Actions for { $name }
+files-actions-in = Actions for { $name } in { $folder }
 files-clear-selection = Clear selection
 files-copying = { $count ->
     [one] Copying “{ $name }”.
@@ -1945,6 +1946,7 @@ files-selection-bytes = The file names and paths are too long to send together. 
 files-selection-limit = Select up to 10,000 items to move, delete or restore, or up to 100,000 for a ZIP download.
 files-select-all = Select everything
 files-select = Select { $name }
+files-select-in = Select { $name } in { $folder }
 files-selected = { $count ->
     [one] 1 selected
    *[other] { $count } selected

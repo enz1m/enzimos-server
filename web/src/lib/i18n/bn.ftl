@@ -1722,6 +1722,7 @@ files-preview-none = এই ফাইলের প্রিভিউ এখা�
 files-show-in-folder = এর ফোল্ডারে দেখান
 files-details = বিবরণ
 files-actions-for = { $name }-এর জন্য বিকল্প
+files-actions-in = { $folder }-এ থাকা { $name }-এর জন্য বিকল্প
 files-clear-selection = নির্বাচন মুছুন
 files-copying = { $count ->
     [one] “{ $name }” কপি করা হচ্ছে।
@@ -1775,6 +1776,7 @@ files-selection-bytes = ফাইলের নাম ও পাথগুলো �
 files-selection-limit = সরানো, মুছে ফেলা বা ফিরিয়ে আনার জন্য সর্বোচ্চ ১০,০০০টি, অথবা ZIP ডাউনলোডের জন্য সর্বোচ্চ ১,০০,০০০টি আইটেম নির্বাচন করুন।
 files-select-all = সবকিছু নির্বাচন করুন
 files-select = { $name } নির্বাচন করুন
+files-select-in = { $folder }-এ থাকা { $name } নির্বাচন করুন
 files-selected = { $count ->
     [one]1টি নির্বাচিত৷
    *[other]{ $count } নির্বাচিত

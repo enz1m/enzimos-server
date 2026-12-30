@@ -1711,6 +1711,7 @@ files-preview-none = 此文件无法在这里预览。请下载后打开。
 files-show-in-folder = 在所在文件夹中显示
 files-details = 详细信息
 files-actions-for = { $name } 的操作
+files-actions-in = { $folder } 中 { $name } 的操作
 files-clear-selection = 清除选择
 files-copying = { $count ->
     [one] 正在复制“{ $name }”。
@@ -1764,6 +1765,7 @@ files-selection-bytes = 文件名和路径太长，无法一次发送。请减�
 files-selection-limit = 移动、删除或恢复时最多可选择 10,000 项，下载 ZIP 时最多可选择 100,000 项。
 files-select-all = 选择所有内容
 files-select = 选择{ $name }
+files-select-in = 选择 { $folder } 中的 { $name }
 files-selected = { $count ->
     [one]已选择 1 个
    *[other]已选择 { $count }
