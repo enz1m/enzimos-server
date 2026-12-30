@@ -463,6 +463,14 @@ export function applyStaticLeaseDefaults<T extends StaticPrefillTarget>(
   return next;
 }
 
+/**
+ * Switches an IP form to automatic IPv4. DNS servers entered for the fixed
+ * address go with it: on another network they'd leave the server without DNS.
+ */
+export function useRouterAddress<T extends StaticPrefillTarget>(form: T): T {
+  return form.v4 === "manual" ? { ...form, v4: "auto", address: "", gateway: "", dns: "" } : form;
+}
+
 export function missingPrimaryGateway(
   iface: { primary?: boolean } | null | undefined,
   form: Pick<StaticPrefillTarget, "v4" | "gateway">,

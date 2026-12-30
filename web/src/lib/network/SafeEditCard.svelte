@@ -3,7 +3,7 @@
   import { t } from "../i18n";
   import { Badge, Button, Icon, Segmented, TextField } from "../ui";
   import type { IpForm } from "./IpFields.svelte";
-  import { applyStaticLeaseDefaults, missingPrimaryGateway, primaryIpv4 } from "./network";
+  import { applyStaticLeaseDefaults, missingPrimaryGateway, primaryIpv4, useRouterAddress } from "./network";
 
   let {
     interfaces = [],
@@ -80,7 +80,7 @@
           role="radio"
           aria-checked={ip.v4 === "auto"}
           class:active={ip.v4 === "auto"}
-          onclick={() => (ip.v4 = "auto")}
+          onclick={() => (ip = useRouterAddress(ip))}
         >
           DHCP
         </button>
