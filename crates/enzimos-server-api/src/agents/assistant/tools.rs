@@ -1168,6 +1168,23 @@ async fn people(state: &AppState, who: &Caller, said: &Said) -> Result<Vec<store
     Ok(found)
 }
 
+// During a Smart Pool change the service can still be showing the previous inventory.
+pub(super) async fn wait_for_folder(state: &AppState, path: &str) {
+    let Some((pool, name)) = path.split_once('/') else {
+        return;
+    };
+    for _ in 0..8 {
+        let pools = smart_pools(state).await;
+        let Some(found) = pools.iter().find(|p| smart_name(p) == pool) else {
+            return;
+        };
+        if look::live_folders(&found["inventory"]).any(|f| f["name"] == name) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+}
+
 async fn share_folder(state: &AppState, who: &Caller, said: &Said) -> Result<Did> {
     let people = people(state, who, said).await?;
     let level = said.given("access");

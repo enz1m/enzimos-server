@@ -11,7 +11,7 @@ const at = (id: string) => `/assistant/chats/${encodeURIComponent(id)}`;
 
 export const assistantApi = {
   overview: () => request<AssistantOverview>("GET", "/assistant"),
-  /** Without the entries up to `after`, except for cards. */
+  /** Without the entries up to `after`, except for cards and the last answer. */
   chat: (id: string, after: number, signal: AbortSignal) =>
     request<AssistantChat>("GET", `${at(id)}?after=${after}`, undefined, signal),
   send: (message: AssistantMessage) => request<{ chat: string }>("POST", "/assistant/messages", message),
@@ -31,7 +31,7 @@ export function joined(known: AssistantChat | null, next: AssistantChat): Assist
 
 /** Whether the chat changes without anyone doing something. */
 export const moving = (chat: AssistantChat | null) =>
-  !!chat && (chat.running || chat.items.some(({ entry }) => entry.kind === "card" && entry.card.state === "running"));
+  !!chat && (chat.running || chat.checking || chat.items.some(({ entry }) => entry.kind === "card" && entry.card.state === "running"));
 
 const ICONS: [RegExp, string][] = [
   [/^backup-|-backup$/, "archive"],
@@ -69,6 +69,7 @@ export function lookText(tool: string, about: string | null): string {
 
 export function problemText(code: string): string {
   if (code === "stopped") return t("assistant-problem-stopped");
+  if (code === "card-results") return t("assistant-card-results");
   if (code === "unchanged") return t("assistant-problem-unchanged");
   if (code === "cut") return t("assistant-problem-cut");
   if (code === "busy") return t("assistant-problem-busy");

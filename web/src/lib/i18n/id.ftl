@@ -6562,6 +6562,7 @@ assistant-look-one = Melihat { $name }
 assistant-look-logs = Membaca log { $name }
 assistant-problem-stopped = Dihentikan
 assistant-continue = Lanjutkan
+assistant-card-results = Hanya perubahan yang ditandai selesai pada kartu yang sudah dilakukan.
 assistant-problem-unchanged = Tidak ada perubahan yang dibuat.
 assistant-problem-cut = Jawabannya terlalu panjang dan berhenti di sini.
 assistant-problem-busy = AI Lokal sedang sibuk. Coba lagi sebentar lagi.

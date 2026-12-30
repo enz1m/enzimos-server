@@ -600,7 +600,7 @@ pub(super) async fn decline(state: &AppState, who: Caller, id: i64) -> Result<()
     if let Some(operation) = data["operation"].as_str() {
         cancel(state, operation).await;
     }
-    tell(state, &chat, &data, State::Declined, None).await;
+    tell(state, &chat, id, &data, State::Declined, None).await;
     Ok(())
 }
 
@@ -663,14 +663,21 @@ async fn settle(state: &AppState, id: i64, chat: &str, (end, error): (State, Opt
     match data {
         Ok(Some(data)) => {
             let data: Value = serde_json::from_str(&data).unwrap_or_default();
-            tell(state, chat, &data, end, error.as_deref()).await;
+            tell(state, chat, id, &data, end, error.as_deref()).await;
         }
         Ok(None) => {}
         Err(e) => tracing::error!(error = %e.message, "the end of a change isn't on its card"),
     }
 }
 
-async fn tell(state: &AppState, chat: &str, data: &Value, end: State, error: Option<&str>) {
+async fn tell(
+    state: &AppState,
+    chat: &str,
+    id: i64,
+    data: &Value,
+    end: State,
+    error: Option<&str>,
+) {
     let how = match end {
         State::Done => "The person allowed it and it is done",
         State::Started => "The person allowed it. It was started and goes on in the background",
@@ -684,7 +691,7 @@ async fn tell(state: &AppState, chat: &str, data: &Value, end: State, error: Opt
         .map(|code| format!(" ({})", plain(code)))
         .unwrap_or_default();
     let text = format!("{} {}: {how}{error}.", word(data), data["name"]);
-    if let Err(e) = super::add(state, chat, "event", json!({"text": text})).await {
+    if let Err(e) = super::add(state, chat, "event", json!({"text": text, "card": id})).await {
         tracing::warn!(error = %e.message, "the Assistant doesn't know how a change ended");
     }
 }

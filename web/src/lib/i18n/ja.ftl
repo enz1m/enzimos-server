@@ -6562,6 +6562,7 @@ assistant-look-one = { $name } を確認しました
 assistant-look-logs = { $name } のログを読みました
 assistant-problem-stopped = 停止しました
 assistant-continue = 続ける
+assistant-card-results = カードに完了と表示された変更だけが完了しています。
 assistant-problem-unchanged = 何も変更していません。
 assistant-problem-cut = 回答が長くなりすぎたため、ここで止まりました。
 assistant-problem-busy = ローカル AI は処理中です。少し待ってからもう一度お試しください。

@@ -6758,6 +6758,7 @@ assistant-look-one = Looked at { $name }
 assistant-look-logs = Read the log of { $name }
 assistant-problem-stopped = Stopped
 assistant-continue = Continue
+assistant-card-results = Only changes marked as done on the cards are complete.
 assistant-problem-unchanged = No change was made.
 assistant-problem-cut = The answer got too long and stops here.
 assistant-problem-busy = Local AI is busy. Try again in a moment.

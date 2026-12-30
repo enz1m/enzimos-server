@@ -6618,6 +6618,7 @@ assistant-look-one = { $name } দেখেছে
 assistant-look-logs = { $name }-এর লগ পড়েছে
 assistant-problem-stopped = থামানো হয়েছে
 assistant-continue = চালিয়ে যান
+assistant-card-results = শুধু কার্ডে সম্পন্ন হিসেবে চিহ্নিত পরিবর্তনগুলোই শেষ হয়েছে।
 assistant-problem-unchanged = কোনো পরিবর্তন করা হয়নি।
 assistant-problem-cut = উত্তরটি খুব লম্বা হয়ে এখানে থেমে গেছে।
 assistant-problem-busy = স্থানীয় AI ব্যস্ত। একটু পরে আবার চেষ্টা করুন।

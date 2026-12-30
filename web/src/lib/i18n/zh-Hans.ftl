@@ -6559,6 +6559,7 @@ assistant-look-one = 查看了 { $name }
 assistant-look-logs = 读取了 { $name } 的日志
 assistant-problem-stopped = 已停止
 assistant-continue = 继续
+assistant-card-results = 只有卡片上标记为已完成的更改才已生效。
 assistant-problem-unchanged = 未做任何更改。
 assistant-problem-cut = 回答过长,在此中断。
 assistant-problem-busy = 本地 AI 正忙。请稍后再试。

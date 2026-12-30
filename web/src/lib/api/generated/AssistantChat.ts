@@ -10,6 +10,10 @@ export type AssistantChat = { id: string, title: string, items: Array<AssistantI
  */
 running: boolean, 
 /**
+ * The answer is saved and can still be corrected. Another question can start.
+ */
+checking: boolean, 
+/**
  * What there is of it so far.
  */
 partial: string, };

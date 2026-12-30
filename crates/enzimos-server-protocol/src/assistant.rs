@@ -142,6 +142,9 @@ pub struct AssistantChat {
     pub items: Vec<AssistantItem>,
     /// An answer is being written.
     pub running: bool,
+    /// The answer is saved and can still be corrected. Another question can start.
+    #[serde(default)]
+    pub checking: bool,
     /// What there is of it so far.
     pub partial: String,
 }

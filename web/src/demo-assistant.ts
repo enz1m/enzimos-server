@@ -77,7 +77,7 @@ export function demoAssistant(screen: string): AssistantClient {
     chat: async (id) => {
       const base = Object.keys(chats).indexOf(id) * 100;
       const { title, items, running = false, partial = "" } = at(id);
-      return { id, title, running, partial, items: items.map((entry, i) => ({ id: base + i, at: now, entry })) };
+      return { id, title, running, checking: false, partial, items: items.map((entry, i) => ({ id: base + i, at: now, entry })) };
     },
     send: async ({ chat = "new", text }) => {
       const open = at(chat);

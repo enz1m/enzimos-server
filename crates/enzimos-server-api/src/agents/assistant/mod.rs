@@ -106,13 +106,13 @@ fn items(conn: &Connection, chat: &str) -> Result<Vec<Item>> {
     )
 }
 
-/// What a page that knows the entries up to `after` still has to show. Only cards change later.
+/// What a page that knows the entries up to `after` still has to show. Cards and the most recent answer can still change.
 fn news(conn: &Connection, chat: &str, after: i64) -> Result<Vec<Item>> {
     read(
         conn,
         "SELECT id, at, kind, json_remove(data, '$.result', '$.call'), state FROM assistant_items
          WHERE chat = ?1 AND kind IN ('user', 'answer', 'look', 'card', 'problem')
-         AND (id > ?2 OR kind = 'card') ORDER BY id",
+         AND (id > ?2 OR kind = 'card' OR (id = ?2 AND kind IN ('answer', 'problem'))) ORDER BY id",
         chat,
         after,
     )
@@ -266,7 +266,7 @@ async fn chat(
 ) -> Result<Json<AssistantChat>> {
     let owner = who.signed_in.account.id;
     // Asked first: an answer that ends meanwhile is then shown twice for a moment, never not at all.
-    let (begun, partial) = state.assistant.partial(owner, &id);
+    let (begun, partial, checking) = state.assistant.partial(owner, &id);
     let now = state.now();
     let (id, title, items) = state
         .store
@@ -292,6 +292,7 @@ async fn chat(
             .collect(),
         // An answer that began since may belong to a change these entries show as ended.
         running: partial.is_some() || state.assistant.begun() != begun,
+        checking,
         partial: partial.unwrap_or_default(),
     }))
 }
