@@ -6569,6 +6569,8 @@ setup-update-automatic-hint = В { $time }. При необходимости с
 updates-automatic-enabled-notice = Автоматические обновления включены
 
 backup-app-copies = Копии приложений
+form-positive = Введите число больше 0.
+form-at-least-one = Введите число не меньше 1.
 form-enter = Укажите значение поля «{ $field }».
 form-check = Проверьте поля и выберите нужные параметры.
 form-admin = Введите имя администратора того сервера.

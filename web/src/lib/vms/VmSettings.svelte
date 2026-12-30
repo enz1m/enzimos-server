@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { wholeNumberError } from "../ui/validation";
   import type { VmDetails } from "../api/generated/VmDetails";
   import { dateLocale, t } from "../i18n";
   import ChangeDialog from "../storage/ChangeDialog.svelte";
@@ -21,10 +22,12 @@
     change(c);
     return { operation: "vm-update", params: { name: config.name, config: c } };
   }
+  const orderError = $derived(wholeNumberError(Number(start.order), 0, 1000));
+  const delayError = $derived(wholeNumberError(Number(start.delay), 0, 600));
   function startRequest() {
     const order = Number(start.order);
     const delay = Number(start.delay);
-    if (!Number.isInteger(order) || order < 0 || order > 1000 || !Number.isInteger(delay) || delay < 0 || delay > 600) return null;
+    if (orderError || delayError) return null;
     return update((c) => (c.autostart = { enabled: start.enabled, order, delaySeconds: delay }));
   }
 </script>
@@ -62,8 +65,8 @@
       <div class="vm-line"><span>{t("vm-settings-autostart")}<span class="vm-hint">{t("vm-settings-autostart-hint")}</span></span><Switch label={t("vm-settings-autostart")} bind:checked={start.enabled} /></div>
       {#if start.enabled}
         <div class="vm-grid">
-          <TextField type="number" label={t("vm-settings-order")} bind:value={start.order} hint={t("vm-settings-order-hint")} />
-          <TextField type="number" label={t("vm-settings-delay")} bind:value={start.delay} hint={t("vm-settings-delay-hint")} />
+          <TextField type="number" label={t("vm-settings-order")} need={orderError} bind:value={start.order} hint={t("vm-settings-order-hint")} />
+          <TextField type="number" label={t("vm-settings-delay")} need={delayError} bind:value={start.delay} hint={t("vm-settings-delay-hint")} />
         </div>
       {/if}
     </div>

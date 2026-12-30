@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { wholeNumberError } from "../ui/validation";
   import { homeOptions, homeLabel, type Home } from "../storage/homes";
   import { untrack } from "svelte";
   import type { VmBackup } from "../api/generated/VmBackup";
@@ -38,11 +39,12 @@
       : { on: true, frequency: "daily", hour: "3", weekday: "6", pool: otherPool(), keep: "7" };
     scheduleOpen = true;
   }
+  const keepError = $derived(wholeNumberError(Number(s.keep), 1, 100));
   function scheduleRequest() {
     const config = structuredClone($state.snapshot(details.config));
     if (s.on) {
       const keep = Number(s.keep);
-      if (!Number.isInteger(keep) || keep < 1 || keep > 100 || !s.pool) return null;
+      if (keepError || !s.pool) return null;
       config.backupSchedule = { frequency: s.frequency as "daily" | "weekly", hour: Number(s.hour), weekday: Number(s.weekday), pool: s.pool, keep };
     } else {
       delete config.backupSchedule;
@@ -140,7 +142,7 @@
         </div>
         <div class="vm-grid">
           <SelectField label={t("vm-backup-pool")} bind:value={s.pool} options={homeOptions(homes, host.pools, schedule ? [schedule.pool] : [])} />
-          <TextField type="number" label={t("vm-backup-keep")} bind:value={s.keep} />
+          <TextField type="number" label={t("vm-backup-keep")} need={keepError} bind:value={s.keep} />
         </div>
         {#if samePool(s.pool)}<p class="vm-hint">{t("vm-backup-same-pool")}</p>{/if}
       {/if}

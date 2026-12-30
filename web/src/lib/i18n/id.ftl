@@ -6384,6 +6384,8 @@ setup-update-automatic-hint = Pukul { $time }. Server dimulai ulang jika perlu. 
 updates-automatic-enabled-notice = Pembaruan otomatis aktif
 
 backup-app-copies = Salinan aplikasi
+form-positive = Masukkan angka yang lebih besar dari 0.
+form-at-least-one = Masukkan angka minimal 1.
 form-enter = Isi “{ $field }”.
 form-check = Periksa isian dan pilih opsi yang diperlukan.
 form-admin = Masukkan nama administrator di server tersebut.

@@ -6384,6 +6384,8 @@ setup-update-automatic-hint = { $time } に実行。必要に応じてサーバ�
 updates-automatic-enabled-notice = 自動アップデートはオンです
 
 backup-app-copies = アプリのコピー
+form-positive = 0 より大きい数値を入力してください。
+form-at-least-one = 1 以上の数値を入力してください。
 form-enter = 「{ $field }」を入力してください。
 form-check = 入力内容を確認し、必要な項目を選んでください。
 form-admin = 接続先サーバーの管理者名を入力してください。

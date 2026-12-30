@@ -6440,6 +6440,8 @@ setup-update-automatic-hint = { $time }-এ। প্রয়োজনে স�
 updates-automatic-enabled-notice = স্বয়ংক্রিয় আপডেট চালু আছে
 
 backup-app-copies = অ্যাপের কপি
+form-positive = ০-এর চেয়ে বড় একটি সংখ্যা লিখুন।
+form-at-least-one = ১ বা তার বেশি একটি সংখ্যা লিখুন।
 form-enter = “{ $field }” পূরণ করুন।
 form-check = তথ্য যাচাই করে প্রয়োজনীয় বিকল্প বাছুন।
 form-admin = ওই সার্ভারের প্রশাসকের নাম লিখুন।

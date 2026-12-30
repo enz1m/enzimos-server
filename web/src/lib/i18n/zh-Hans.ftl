@@ -6381,6 +6381,8 @@ setup-update-automatic-hint = { $time } 安装，必要时重启服务器。 服
 updates-automatic-enabled-notice = 自动更新已开启
 
 backup-app-copies = 应用副本
+form-positive = 请输入大于 0 的数字。
+form-at-least-one = 请输入不小于 1 的数字。
 form-enter = 请填写“{ $field }”。
 form-check = 请检查填写的内容并选择必选项。
 form-admin = 请输入该服务器的管理员名称。

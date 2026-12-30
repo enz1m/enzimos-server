@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { wholeNumberError } from "../ui/validation";
   import { untrack } from "svelte";
   import { api, type SnapshotWithSize } from "../api/client";
   import type { Peer } from "../api/generated/Peer";
@@ -148,7 +149,9 @@
   const snapSmart = $derived(smartFolders.find((sf) => sf.folder.id === snapDataset));
   const snapPolicy = $derived(snapSmart?.folder.snapshotPolicy ?? datasets.find((d) => d.name === snapDataset)?.snapshotPolicy);
   const snapTotalOk = $derived(!snapSmart || KINDS.reduce((sum, k) => sum + snapCounts[k], 0) <= 200);
-  const snapCountsOk = $derived(snapTotalOk && KINDS.every((k) => Number.isInteger(snapCounts[k]) && snapCounts[k] >= 0 && snapCounts[k] <= 1000));
+  const snapErrors = $derived(Object.fromEntries(KINDS.map((k) => [k, wholeNumberError(snapCounts[k], 0, snapSmart ? 200 : 1000)])));
+  const snapCountsOk = $derived(snapTotalOk && !KINDS.some((k) => snapErrors[k]));
+  const scheduleError = $derived(!snapTotalOk && t("snapshots-smart-most"));
   const SNAP_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 
   const automaticCount = (sf: SmartFolderSnapshots) => sf.folder.history?.filter((s) => s.automatic?.length).length ?? 0;
@@ -364,14 +367,15 @@
           <TextField
             type="number"
             label={t(`backups-keep-${kind}`)}
-            need={!snapTotalOk || !Number.isInteger(snapCounts[kind]) || snapCounts[kind] < 0 || snapCounts[kind] > 1000} bind:value={keep[kind]}
+            need={snapErrors[kind]}
+            bind:value={keep[kind]}
           />
         {/each}
       </div>
       {#if !hasSchedule(snapPolicy)}<p class="muted">{t("snapshots-suggested")}</p>{/if}
       {#if !snapTotalOk}<p class="muted">{t("snapshots-smart-most")}</p>{/if}
       <div class="row-actions">
-        <Button variant="primary" invalid={!snapCountsOk} onclick={() => (policyReviewOpen = true)}>
+        <Button variant="primary" invalid={scheduleError || !snapCountsOk} onclick={() => (policyReviewOpen = true)}>
           {t("app-backup-save")}
         </Button>
         {#if datasets.length > 1 && !snapSmart}

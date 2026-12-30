@@ -6556,6 +6556,8 @@ setup-update-automatic-hint = At { $time }. Restarts the server if needed. Apps 
 updates-automatic-enabled-notice = Automatic updates are on
 
 backup-app-copies = App copies
+form-positive = Enter a number greater than 0.
+form-at-least-one = Enter a number of at least 1.
 form-enter = Enter a value for “{ $field }”.
 form-check = Check your entries and choose the required options.
 form-admin = Type an administrator’s name on that server.

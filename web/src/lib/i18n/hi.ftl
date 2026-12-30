@@ -6457,6 +6457,8 @@ setup-update-automatic-hint = { $time } पर। ज़रूरत पड़�
 updates-automatic-enabled-notice = स्वचालित अपडेट चालू हैं
 
 backup-app-copies = ऐप की प्रतियाँ
+form-positive = 0 से बड़ी संख्या डालें।
+form-at-least-one = 1 या उससे बड़ी संख्या डालें।
 form-enter = “{ $field }” भरें।
 form-check = जानकारी जाँचें और ज़रूरी विकल्प चुनें।
 form-admin = उस सर्वर के एडमिन का नाम लिखें।

@@ -336,9 +336,9 @@
         {/if}
         {#if mode === "cloud"}{@render signIn()}{/if}
         <div class="sizes">
-          <TextField type="number" label={t("vm-cpu-count")} need={!(vcpuNum >= 1)} bind:value={vcpus} />
-          <TextField type="number" label={t("vm-memory-max")} need={!(memNum > 0)} bind:value={memory} />
-          <TextField type="number" label={t("vm-create-disk-size")} need={!(sizeNum >= 1)} bind:value={size} />
+          <TextField type="number" label={t("vm-cpu-count")} need={!(vcpuNum >= 1) && t("vm-cpu-invalid")} bind:value={vcpus} />
+          <TextField type="number" label={t("vm-memory-max")} need={!(memNum > 0) && t("form-positive")} bind:value={memory} />
+          <TextField type="number" label={t("vm-create-disk-size")} need={!(sizeNum >= 1) && t("form-at-least-one")} bind:value={size} />
         </div>
         <p class="vm-hint">{t("vm-create-host-headroom", { threads: onlineThreads, free: binaryBytes(host.memoryAvailableBytes) })}</p>
         <SelectField label={t("vm-pool")} bind:value={pool} disabled={!host.pools.length} options={homeOptions(homes, host.pools)} />
