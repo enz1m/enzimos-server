@@ -342,6 +342,7 @@ pub(super) async fn put_up(
     chat: &str,
     call: &Value,
     wish: Wish,
+    by_description: bool,
 ) -> Result<String> {
     let (now, of) = (state.now(), chat.to_owned());
     let before = state.store.run(move |conn| items(conn, &of)).await?;
@@ -391,6 +392,10 @@ pub(super) async fn put_up(
             ));
         };
         let password = planned.needs_password || FOR_GOOD.contains(&wish.action);
+        if password && by_description {
+            cancel(state, &planned.id).await;
+            return Err(refused("Ask the person to name the target of this change."));
+        }
         data["password"] = json!(password);
         data["review"] = json!(password || !ordinary || !PLAIN.contains(&wish.operation));
         data["operation"] = json!(planned.id);

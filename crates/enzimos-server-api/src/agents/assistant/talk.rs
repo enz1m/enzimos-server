@@ -522,7 +522,7 @@ enum Came {
 async fn carry_out(state: &AppState, who: &Caller, turn: &Turn, call: Called) -> Result<Came> {
     let chat = turn.chat.clone();
     let before = state.store.run(move |conn| items(conn, &chat)).await?;
-    let arguments = serde_json::from_str::<Value>(if call.arguments.trim().is_empty() {
+    let mut arguments = serde_json::from_str::<Value>(if call.arguments.trim().is_empty() {
         "{}"
     } else {
         &call.arguments
@@ -551,6 +551,7 @@ async fn carry_out(state: &AppState, who: &Caller, turn: &Turn, call: Called) ->
     let named = |said: &str| !tools::unnamed(&call.name, &kept["arguments"], said, &names);
     let theirs = named(&texts(&before, "user"));
     let offered = named(&texts(&before[..asked.unwrap_or(0)], "answer"));
+    let mut by_description = false;
     let stopped = if again {
         Some(AGAIN)
     } else if !tools::changes(&call.name) {
@@ -564,6 +565,12 @@ async fn carry_out(state: &AppState, who: &Caller, turn: &Turn, call: Called) ->
         said.trim_end().ends_with(['?', '？', '؟'])
     }) {
         Some(QUESTION)
+    } else if let Some(said) = asked.and_then(|at| before[at].data["text"].as_str())
+        && let Ok(args) = &mut arguments
+        && tools::described(state, &call.name, args, said).await
+    {
+        by_description = true;
+        None
     } else {
         Some(UNNAMED)
     };
@@ -595,10 +602,12 @@ async fn carry_out(state: &AppState, who: &Caller, turn: &Turn, call: Called) ->
     };
     let (kind, result) = match done {
         Ok(Did::Saw(seen)) => ("look", seen.to_string()),
-        Ok(Did::Wants(wish)) => match cards::put_up(state, who, &turn.chat, &kept, *wish).await {
-            Ok(_) => return Ok(Came::Card),
-            Err(e) => ("step", failed(&e)),
-        },
+        Ok(Did::Wants(wish)) => {
+            match cards::put_up(state, who, &turn.chat, &kept, *wish, by_description).await {
+                Ok(_) => return Ok(Came::Card),
+                Err(e) => ("step", failed(&e)),
+            }
+        }
         Err(e) => ("step", failed(&e)),
     };
     let data = json!({

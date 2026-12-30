@@ -108,7 +108,11 @@ const TOOLS: &[Tool] = &[
         looks: false,
         asks: || {
             vec![
-                ("app", true, text("The app the person named")),
+                (
+                    "app",
+                    true,
+                    text("The installed app named or uniquely described by the person"),
+                ),
                 (
                     "action",
                     true,
@@ -460,6 +464,9 @@ pub(super) fn unnamed(tool: &str, arguments: &Value, said: &str, names: &str) ->
         names
             .split([',', ':', '.'])
             .find(|one| one.contains(asked))
+            .unwrap_or(asked)
+            .split(" (")
+            .next()
             .unwrap_or(asked),
     );
     let words = said.split(|c: char| !c.is_alphanumeric()).map(squeezed);
@@ -470,6 +477,85 @@ pub(super) fn unnamed(tool: &str, arguments: &Value, said: &str, names: &str) ->
                     || word.contains(&name)
                     || distance(&word, &name) <= name.chars().count() / 4)
     })
+}
+
+fn unique_description(said: &str, candidates: &[(String, String)]) -> Option<String> {
+    let words = |s: &str| {
+        s.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| word.chars().count() >= 4)
+            .map(|word| word.trim_end_matches('s').to_owned())
+            .collect::<Vec<_>>()
+    };
+    let requested = words(said);
+    let mut matching = candidates.iter().filter(|(_, description)| {
+        words(description)
+            .iter()
+            .any(|word| requested.contains(word))
+    });
+    let (name, _) = matching.next()?;
+    matching.next().is_none().then(|| name.clone())
+}
+
+pub(super) async fn described(
+    state: &AppState,
+    tool: &str,
+    arguments: &mut Value,
+    said: &str,
+) -> bool {
+    match tool {
+        "control_app" | "limit_app" => {
+            let Ok(apps) = look::installed(state).await else {
+                return false;
+            };
+            let candidates: Vec<_> = apps
+                .installed
+                .iter()
+                .filter_map(|app| {
+                    let info = apps.catalogue.iter().find(|entry| entry.id == app.id)?;
+                    Some((app.id.clone(), info.categories.join(" ")))
+                })
+                .collect();
+            let Some(id) = unique_description(said, &candidates) else {
+                return false;
+            };
+            let Some(asked) = arguments["app"].as_str() else {
+                return false;
+            };
+            if let Some(app) = apps.installed.iter().find(|app| {
+                asked.eq_ignore_ascii_case(&app.name) || asked.eq_ignore_ascii_case(&app.id)
+            }) {
+                return app.id == id;
+            }
+            if unique_description(asked, &candidates).as_ref() != Some(&id) {
+                return false;
+            }
+            arguments["app"] = id.into();
+            true
+        }
+        "share_folder" | "stop_sharing" => {
+            let (storage, smart) = tokio::join!(storage(state), smart_pools(state));
+            let Ok(storage) = storage else { return false };
+            let mut candidates: Vec<_> = storage
+                .shares
+                .iter()
+                .map(|share| (share.name.clone(), share.source.clone()))
+                .collect();
+            for folder in folders(&storage, &smart) {
+                if let Some((_, now)) = &folder.smart
+                    && let Some(name) = now["share"].as_str()
+                {
+                    candidates.push((name.to_owned(), folder.path()));
+                }
+            }
+            unique_description(said, &candidates).is_some_and(|name| {
+                arguments["folder"]
+                    .as_str()
+                    .is_some_and(|asked| name.eq_ignore_ascii_case(asked))
+            })
+        }
+        _ => false,
+    }
 }
 
 fn wish(
@@ -567,8 +653,20 @@ pub(super) async fn names(state: &AppState) -> String {
         storage(state),
         smart_pools(state)
     );
-    let apps = apps.map(|apps| apps.installed).unwrap_or_default();
-    let apps = apps.iter().map(|app| plain(&app.name)).collect();
+    let apps = apps
+        .map(|apps| {
+            apps.installed
+                .iter()
+                .map(|app| {
+                    let name = plain(&app.name);
+                    match apps.catalogue.iter().find(|entry| entry.id == app.id) {
+                        Some(info) => format!("{name} ({})", plain(&info.categories.join("/"))),
+                        None => name,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let vms = vms.map(|all| all.vms).unwrap_or_default();
     let vms = vms
         .iter()
@@ -1631,6 +1729,18 @@ fn moment(at: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_unique_purpose_identifies_an_app() {
+        let mut apps = vec![("gallery".into(), "Photos and videos".into())];
+        assert_eq!(
+            unique_description("Restart the photo app", &apps).as_deref(),
+            Some("gallery")
+        );
+        assert_eq!(unique_description("Restart it", &apps), None);
+        apps.push(("album".into(), "Photo library".into()));
+        assert_eq!(unique_description("Restart the photo app", &apps), None);
+    }
 
     #[test]
     fn sloppy_names_find_what_was_meant_and_never_one_of_two() {
