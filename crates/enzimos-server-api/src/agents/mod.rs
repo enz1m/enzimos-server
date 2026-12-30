@@ -3,6 +3,7 @@
 
 mod assistant;
 mod decide;
+mod help;
 mod look;
 mod mcp;
 mod oauth;

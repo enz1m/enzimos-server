@@ -1,0 +1,623 @@
+[
+  {
+    "article": "Apps",
+    "heading": "",
+    "menu": [],
+    "pages": [
+      "pools"
+    ],
+    "text": "Apps need a pool for their data. Create one first.",
+    "shown": "Apps need a pool for their data. Create one first."
+  },
+  {
+    "article": "Apps",
+    "heading": "Install an app",
+    "menu": [
+      "Store"
+    ],
+    "pages": [
+      "appStore"
+    ],
+    "text": "1. Open Store and choose an app. 2. Look at What it can do. It lists the folders and devices the app wants to use. 3. Choose the pool for its data and the folders it may open. 4. Choose Install. You can keep using the dashboard while it downloads. Then open it from Apps. An app only sees the folders you give it. Some can also use a graphics card, if the server has a suitable one.",
+    "shown": "1. Open **Store** and choose an app.\n2. Look at **What it can do**. It lists the folders and devices the app wants to use.\n3. Choose the pool for its data and the folders it may open.\n4. Choose **Install**. You can keep using the dashboard while it downloads.\n\nThen open it from **Apps**.\n\nAn app only sees the folders you give it. Some can also use a graphics card, if the server has a suitable one."
+  },
+  {
+    "article": "Apps",
+    "heading": "Where to find an app password",
+    "menu": [
+      "Apps"
+    ],
+    "pages": [
+      "apps"
+    ],
+    "text": "1. Open Apps and select the installed app. 2. If the server generated a password during installation, choose Show beside the sign-in details. If you changed it in the app, use the app’s own sign-in or recovery options. For email alerts, create an app password with your mail provider if it requires one. Enter it in the email alert settings. Never put a password in chat.",
+    "shown": "1. Open **Apps** and select the installed app.\n2. If the server generated a password during installation, choose **Show** beside the sign-in details.\n\nIf you changed it in the app, use the app’s own sign-in or recovery options.\n\nFor email alerts, create an app password with your mail provider if it requires one. Enter it in the email alert settings. Never put a password in chat."
+  },
+  {
+    "article": "Apps",
+    "heading": "Update an app",
+    "menu": [
+      "Apps"
+    ],
+    "pages": [
+      "apps"
+    ],
+    "text": "Apps shows when a new version is available. The server takes a snapshot of the app's data first. If the new version doesn't start, the old one comes back with its data. If an update wants more access, you see what is new before you accept it.",
+    "shown": "**Apps** shows when a new version is available. The server takes a snapshot of the app's data first. If the new version doesn't start, the old one comes back with its data.\n\nIf an update wants more access, you see what is new before you accept it."
+  },
+  {
+    "article": "Apps",
+    "heading": "If an app is waiting",
+    "menu": [],
+    "pages": [
+      "apps"
+    ],
+    "text": "An app waits when a folder it uses is closed or almost full, or when nobody can edit the folder it saves to. Its page shows the reason. It starts by itself once that is solved.",
+    "shown": "An app waits when a folder it uses is closed or almost full, or when nobody can edit the folder it saves to. Its page shows the reason. It starts by itself once that is solved."
+  },
+  {
+    "article": "Apps",
+    "heading": "Add your own app",
+    "menu": [
+      "Apps"
+    ],
+    "pages": [
+      "apps"
+    ],
+    "text": "1. In Apps, choose Add custom app. 2. Paste a docker run command or a Compose file from the app's README, or fill in the form. Not every Compose option is supported. 3. Check the review before you install: these apps are not checked for enzimOS Server. Save files only in the app's data folders. Anything else inside the app is lost when it stops or updates.",
+    "shown": "1. In **Apps**, choose **Add custom app**.\n2. Paste a `docker run` command or a Compose file from the app's README, or fill in the form. Not every Compose option is supported.\n3. Check the review before you install: these apps are not checked for enzimOS Server.\n\nSave files only in the app's data folders. Anything else inside the app is lost when it stops or updates."
+  },
+  {
+    "article": "Back up and restore",
+    "heading": "Set up a backup",
+    "menu": [
+      "Backups"
+    ],
+    "pages": [
+      "backups"
+    ],
+    "text": "Open Backups and choose Set up backups. 1. Where. Choose a USB disk, another pool, cloud storage such as Google Drive, OneDrive or Dropbox, or S3 storage. Connect a USB disk under Disks first, with writing allowed. A pool in the same server is lost too if the server is stolen or burns. 2. What. Everything is chosen at first. New folders, apps and virtual machines are added by themselves. 3. Key. Save the key outside the server. Nobody can open the backups without it. The backup then runs every night. The server keeps the last 7 nights, 4 weeks and 12 months. Apps stop for a few seconds so that nothing is half saved. The first backup can take hours. Once a month the server brings back a few files as a test. Try it now does the same at any time. The backup doesn't include: - the backups your computers send to the server - CD images inserted in virtual machines - whole disks given to virtual machines",
+    "shown": "Open **Backups** and choose **Set up backups**.\n\n1. **Where.** Choose a USB disk, another pool, cloud storage such as Google Drive, OneDrive or Dropbox, or S3 storage. Connect a USB disk under **Disks** first, with writing allowed. A pool in the same server is lost too if the server is stolen or burns.\n2. **What.** Everything is chosen at first. New folders, apps and virtual machines are added by themselves.\n3. **Key.** Save the key outside the server. Nobody can open the backups without it.\n\nThe backup then runs every night. The server keeps the last 7 nights, 4 weeks and 12 months. Apps stop for a few seconds so that nothing is half saved. The first backup can take hours.\n\nOnce a month the server brings back a few files as a test. **Try it now** does the same at any time.\n\nThe backup doesn't include:\n\n- the backups your computers send to the server\n- CD images inserted in virtual machines\n- whole disks given to virtual machines"
+  },
+  {
+    "article": "Back up and restore",
+    "heading": "Restore a file or folder from a backup",
+    "menu": [
+      "Backups"
+    ],
+    "pages": [
+      "backups"
+    ],
+    "text": "1. In Backups, open Bring something back. 2. Choose the backup, the day and the files. Existing files are never replaced.",
+    "shown": "1. In **Backups**, open **Bring something back**.\n2. Choose the backup, the day and the files.\n\nExisting files are never replaced."
+  },
+  {
+    "article": "Back up and restore",
+    "heading": "Bring everything back",
+    "menu": [
+      "Backups"
+    ],
+    "pages": [
+      "backups",
+      "pools"
+    ],
+    "text": "1. On a new server, create your pools first, with the same names as before if you can. 2. Open Backups and choose Set up backups. 3. Select the old backup place and type its key. 4. Bring back everything, or choose folders, apps and virtual machines. You can use what is back while the rest is still coming. Some things need a hand: - Smart folders are skipped. Choose Bring something back and restore each one from its backup. Into a Smart folder you can restore up to 100,000 files and folders and up to 64 GiB at a time. For more, restore in parts, or restore to an ordinary shared folder with enough space and move the files. - Shared folders: on a new pool, share them again and choose who can use them. - Virtual machines stay off until you start them. If one doesn't start, eject its virtual CD. Keep the old disks until you have checked your files.",
+    "shown": "1. On a new server, create your pools first, with the same names as before if you can.\n2. Open **Backups** and choose **Set up backups**.\n3. Select the old backup place and type its key.\n4. Bring back everything, or choose folders, apps and virtual machines.\n\nYou can use what is back while the rest is still coming. Some things need a hand:\n\n- **Smart folders** are skipped. Choose **Bring something back** and restore each one from its backup. Into a Smart folder you can restore up to 100,000 files and folders and up to 64 GiB at a time. For more, restore in parts, or restore to an ordinary shared folder with enough space and move the files.\n- **Shared folders:** on a new pool, share them again and choose who can use them.\n- **Virtual machines** stay off until you start them. If one doesn't start, eject its virtual CD.\n\nKeep the old disks until you have checked your files."
+  },
+  {
+    "article": "Back up and restore",
+    "heading": "Settings backup",
+    "menu": [
+      "Settings › Backup & Reset"
+    ],
+    "pages": [
+      "settingsBackup"
+    ],
+    "text": "Under Settings › Backup & Reset, download a settings backup. This encrypted file holds accounts, shares, pools, apps and notifications, but not the files in your pools. You can only use it while setting up a new installation: connect the disks of your pools, then choose Restore a settings backup instead of creating an account. Afterwards, set up Wi-Fi and your backup places again, and pair your computers again.",
+    "shown": "Under **Settings › Backup & Reset**, download a **settings backup**. This encrypted file holds accounts, shares, pools, apps and notifications, but not the files in your pools.\n\nYou can only use it while setting up a new installation: connect the disks of your pools, then choose **Restore a settings backup** instead of creating an account. Afterwards, set up Wi-Fi and your backup places again, and pair your computers again."
+  },
+  {
+    "article": "When a disk fails",
+    "heading": "",
+    "menu": [],
+    "pages": [
+      "pools"
+    ],
+    "text": "Overview warns you when a disk has a problem. The pool's page shows which folders are affected and what you can do. A folder whose level covers the failure keeps its files. An Unsafe folder is lost if its disk fails, and a Fast folder is lost if any of its disks fails.",
+    "shown": "**Overview** warns you when a disk has a problem. The pool's page shows which folders are affected and what you can do.\n\nA folder whose level covers the failure keeps its files. An **Unsafe** folder is lost if its disk fails, and a **Fast** folder is lost if any of its disks fails."
+  },
+  {
+    "article": "When a disk fails",
+    "heading": "First, check the connection",
+    "menu": [],
+    "pages": [],
+    "text": "A loose cable can look like a broken disk. Shut the server down, check the cables and start it again. If the disk is back, follow what the pool's page says. - A Parity folder stays read-only after all disks were gone for a moment: choose Start disk check and wait until it passes. Large disks can take several hours. - A disk came back with newer files: choose Copy newer files before you choose Release disk. - The page offers to continue without a disk or an SSD: if the disk may still work, connect it again first. Continuing without it can cost you files.",
+    "shown": "A loose cable can look like a broken disk. Shut the server down, check the cables and start it again. If the disk is back, follow what the pool's page says.\n\n- **A Parity folder stays read-only** after all disks were gone for a moment: choose **Start disk check** and wait until it passes. Large disks can take several hours.\n- **A disk came back with newer files:** choose **Copy newer files** before you choose **Release disk**.\n- **The page offers to continue without a disk or an SSD:** if the disk may still work, connect it again first. Continuing without it can cost you files."
+  },
+  {
+    "article": "When a disk fails",
+    "heading": "Replace a disk in a Smart Pool",
+    "menu": [
+      "Change pool › Add disk"
+    ],
+    "pages": [
+      "pools"
+    ],
+    "text": "You don't need a new pool, as long as your folders still have enough disks to recover. 1. Pick a time when nobody needs the files. Folders and apps can pause, also those on other disks. 2. Put the new disk in. If it holds old data, erase it under Pools › Disks. Check that you picked the right one. 3. Open the pool. If the new disk isn't part of it yet, choose Change pool › Add disk and keep it as a spare. 4. Choose Replace disk and follow the steps. 5. Leave the server on until the page says the repair is finished. If the page asks you to remove the SSD cache first, open Details & Checks and choose Detach SSD cache. Turn it back on after the repair. Warning Until the repair is finished, one more broken disk can cost you files. Replace a failed disk soon.",
+    "shown": "You don't need a new pool, as long as your folders still have enough disks to recover.\n\n1. Pick a time when nobody needs the files. Folders and apps can pause, also those on other disks.\n2. Put the new disk in. If it holds old data, erase it under **Pools › Disks**. Check that you picked the right one.\n3. Open the pool. If the new disk isn't part of it yet, choose **Change pool › Add disk** and keep it as a spare.\n4. Choose **Replace disk** and follow the steps.\n5. Leave the server on until the page says the repair is finished.\n\nIf the page asks you to remove the SSD cache first, open **Details & Checks** and choose **Detach SSD cache**. Turn it back on after the repair.\n\n**Warning** Until the repair is finished, one more broken disk can cost you files. Replace a failed disk soon."
+  },
+  {
+    "article": "When a disk fails",
+    "heading": "What to expect",
+    "menu": [],
+    "pages": [],
+    "text": "- A folder with copies may open but refuse new files until they are all on the new disk. - A Parity folder can be closed until it is rebuilt and checked. On large disks this can take days. - Apps that use an affected folder stop and start again by themselves.",
+    "shown": "- A folder with copies may open but refuse new files until they are all on the new disk.\n- A Parity folder can be closed until it is rebuilt and checked. On large disks this can take days.\n- Apps that use an affected folder stop and start again by themselves."
+  },
+  {
+    "article": "When a disk fails",
+    "heading": "Classic pools",
+    "menu": [],
+    "pages": [
+      "pools"
+    ],
+    "text": "Open the pool and choose the disk to replace. An encrypted pool asks for its recovery key or passphrase. A ZFS mirror can still show \"Healthy\" for several minutes after a disk stops answering, so trust the warning on Overview. To add or replace a disk in an encrypted Smart Pool on a server without a TPM, do it within ten minutes of unlocking the pool.",
+    "shown": "Open the pool and choose the disk to replace. An encrypted pool asks for its recovery key or passphrase. A ZFS mirror can still show \"Healthy\" for several minutes after a disk stops answering, so trust the warning on **Overview**.\n\nTo add or replace a disk in an encrypted Smart Pool on a server without a TPM, do it within ten minutes of unlocking the pool."
+  },
+  {
+    "article": "enzimOS Server",
+    "heading": "",
+    "menu": [],
+    "pages": [],
+    "text": "enzimOS Server runs on its own PC. You manage it from a dashboard in the browser of any computer or phone on your home network. If the server has a screen, it shows the same dashboard. Warning This is an early alpha. Keep a separate backup of everything you store on the server.",
+    "shown": "enzimOS Server runs on its own PC. You manage it from a dashboard in the browser of any computer or phone on your home network. If the server has a screen, it shows the same dashboard.\n\n**Warning** This is an early alpha. Keep a separate backup of everything you store on the server."
+  },
+  {
+    "article": "enzimOS Server",
+    "heading": "Start here",
+    "menu": [],
+    "pages": [],
+    "text": "1. Install the server on a disk of its own and create your administrator account. 2. Create a pool from your other disks and add folders. 3. Add people and share folders with them. 4. Set up a backup to a USB disk or a place on the internet. After that, add what you need: apps, virtual machines, sandboxes, local AI or an enzimOS desktop.",
+    "shown": "1. Install the server on a disk of its own and create your administrator account.\n2. Create a pool from your other disks and add folders.\n3. Add people and share folders with them.\n4. Set up a backup to a USB disk or a place on the internet.\n\nAfter that, add what you need: apps, virtual machines, sandboxes, local AI or an enzimOS desktop."
+  },
+  {
+    "article": "enzimOS Server",
+    "heading": "Keep these safe",
+    "menu": [],
+    "pages": [],
+    "text": "Store them somewhere you can reach when the server doesn't start, such as a password manager or on paper: - the recovery key of the system disk, shown once during installation - the recovery key of every encrypted pool - the key of your backups - the settings backup file and its passphrase",
+    "shown": "Store them somewhere you can reach when the server doesn't start, such as a password manager or on paper:\n\n- the **recovery key** of the system disk, shown once during installation\n- the recovery key of every **encrypted pool**\n- the key of your **backups**\n- the **settings backup** file and its passphrase"
+  },
+  {
+    "article": "Install the server",
+    "heading": "What you need",
+    "menu": [],
+    "pages": [],
+    "text": "- A 64-bit PC with UEFI. - A disk of at least 16 GiB just for the system. Everything on this disk is erased. - More disks for your files. The system disk can't be part of a pool. - A USB stick for the installer. Everything on it is erased too. - A network cable to your router is the easiest way to connect. Moving from an older installation? First finish every disk repair in your Smart Pools and save the pools' recovery keys. A new installation can't open a Smart Pool with a missing disk.",
+    "shown": "- A 64-bit PC with UEFI.\n- A disk of at least 16 GiB just for the system. **Everything on this disk is erased.**\n- More disks for your files. The system disk can't be part of a pool.\n- A USB stick for the installer. Everything on it is erased too.\n- A network cable to your router is the easiest way to connect.\n\nMoving from an older installation? First finish every disk repair in your Smart Pools and save the pools' recovery keys. A new installation can't open a Smart Pool with a missing disk."
+  },
+  {
+    "article": "Install the server",
+    "heading": "Write the USB stick",
+    "menu": [],
+    "pages": [],
+    "text": "Download the Server ISO from the download page, then verify it and write it to the stick with the steps there. Start the PC from the stick. With Secure Boot on, a blue screen says \"Verification failed\" at the first start. That is expected. Follow the Secure Boot steps to accept the key on the stick.",
+    "shown": "Download the Server ISO from the download page, then verify it and write it to the stick with the steps there. Start the PC from the stick.\n\nWith Secure Boot on, a blue screen says \"Verification failed\" at the first start. That is expected. Follow the Secure Boot steps to accept the key on the stick."
+  },
+  {
+    "article": "Install the server",
+    "heading": "Check the computer first (optional)",
+    "menu": [],
+    "pages": [],
+    "text": "In the stick's start menu, choose Check this computer for virtual machines to see which devices you could give to a virtual machine. This check leaves your disks untouched.",
+    "shown": "In the stick's start menu, choose **Check this computer for virtual machines** to see which devices you could give to a virtual machine. This check leaves your disks untouched."
+  },
+  {
+    "article": "Install the server",
+    "heading": "Install",
+    "menu": [],
+    "pages": [],
+    "text": "You can install on the server's own screen, or choose Install from another computer: 1. Open the address from the server's screen on a computer or phone in the same network. 2. Your browser warns you, because it doesn't know this server yet. Compare the beginning of the certificate's SHA-256 fingerprint with the one on the server's screen before you continue. 3. Enter the 6 digits from the server's screen. If the PC can't show the graphical installer, a text installer with the same steps opens. The installer asks for: - The disk. Only this disk is changed. If it isn't empty, you see what is on it and type the end of its serial number to confirm. Some disks ask for their size instead. - The server's name. You open the dashboard at https://name.local. Choose a name you want to keep: renaming the server later can cut off paired computers. - The network. Automatic is right for most homes.",
+    "shown": "You can install on the server's own screen, or choose **Install from another computer**:\n\n1. Open the address from the server's screen on a computer or phone in the same network.\n2. Your browser warns you, because it doesn't know this server yet. Compare the beginning of the certificate's SHA-256 fingerprint with the one on the server's screen before you continue.\n3. Enter the 6 digits from the server's screen.\n\nIf the PC can't show the graphical installer, a text installer with the same steps opens.\n\nThe installer asks for:\n\n- **The disk.** Only this disk is changed. If it isn't empty, you see what is on it and type the end of its serial number to confirm. Some disks ask for their size instead.\n- **The server's name.** You open the dashboard at `https://name.local`. Choose a name you want to keep: renaming the server later can cut off paired computers.\n- **The network.** **Automatic** is right for most homes."
+  },
+  {
+    "article": "Install the server",
+    "heading": "Save the recovery key",
+    "menu": [],
+    "pages": [],
+    "text": "The system disk is encrypted. At the end, the server's screen shows its recovery key once. Write it down and keep it away from the server. - With a TPM (a security chip), the server normally unlocks its disk by itself. You need the key if that stops working, for example after a repair. - Without a TPM, someone types the key at the server at every start. Starting also takes about 90 seconds longer. If you installed from another computer, the key still appears only on the server's screen. You can check your copy or make a new key later under Settings › Security & TPM.",
+    "shown": "The system disk is encrypted. At the end, the server's screen shows its recovery key **once**. Write it down and keep it away from the server.\n\n- **With a TPM** (a security chip), the server normally unlocks its disk by itself. You need the key if that stops working, for example after a repair.\n- **Without a TPM**, someone types the key at the server at every start. Starting also takes about 90 seconds longer.\n\nIf you installed from another computer, the key still appears only on the server's screen.\n\nYou can check your copy or make a new key later under **Settings › Security & TPM**."
+  },
+  {
+    "article": "Install the server",
+    "heading": "First start",
+    "menu": [],
+    "pages": [],
+    "text": "1. Restart, and remove the USB stick when the screen goes dark. 2. With Secure Boot on, \"Verification failed\" appears once more. Accept ENROLL_THIS_KEY.cer from ESP. View key 0 shows a fingerprint, which must match the one from the installer. 3. Open the address from the server's screen on another computer, or use the server's own screen. 4. If you opened it on another computer, enter the 12 digits from the server's screen. 5. Choose a user name and a password of at least 12 characters. This is your administrator account. Setup checks for updates in the background. If a newer version is available, you can install it and restart, or finish setup now and update later in Settings. Next, create a pool for your files.",
+    "shown": "1. Restart, and remove the USB stick when the screen goes dark.\n2. With Secure Boot on, \"Verification failed\" appears once more. Accept `ENROLL_THIS_KEY.cer` from **ESP**. **View key 0** shows a fingerprint, which must match the one from the installer.\n3. Open the address from the server's screen on another computer, or use the server's own screen.\n4. If you opened it on another computer, enter the **12 digits** from the server's screen.\n5. Choose a user name and a password of at least 12 characters. This is your administrator account.\n\nSetup checks for updates in the background. If a newer version is available, you can install it and restart, or finish setup now and update later in Settings.\n\nNext, create a pool for your files."
+  },
+  {
+    "article": "Install the server",
+    "heading": "Forgot your password?",
+    "menu": [
+      "Users"
+    ],
+    "pages": [
+      "users"
+    ],
+    "text": "Another administrator can change it under Users. If you are the only one, connect a screen and keyboard to the server, press Ctrl + Alt + F2 and then 1. Your files stay as they are.",
+    "shown": "Another administrator can change it under **Users**. If you are the only one, connect a screen and keyboard to the server, press Ctrl + Alt + F2 and then 1. Your files stay as they are."
+  },
+  {
+    "article": "Local AI",
+    "heading": "",
+    "menu": [],
+    "pages": [
+      "localAi"
+    ],
+    "text": "Models run on the server's graphics card or processor. The server counts requests, but doesn't store your questions or the answers.",
+    "shown": "Models run on the server's graphics card or processor. The server counts requests, but doesn't store your questions or the answers."
+  },
+  {
+    "article": "Local AI",
+    "heading": "Get a model",
+    "menu": [],
+    "pages": [
+      "localAi"
+    ],
+    "text": "1. Open Local AI and look at the Model catalogue. It shows the download size and whether a model fits your server. 2. Download a model. If you have several, choose Set default for the one you want to use. You can also import your own model as a GGUF file. If a model doesn't fit, choose a smaller one or raise the memory limit under Service & resource limits. Leave enough memory for your apps and virtual machines. The model leaves memory after a while without questions.",
+    "shown": "1. Open **Local AI** and look at the **Model catalogue**. It shows the download size and whether a model fits your server.\n2. Download a model. If you have several, choose **Set default** for the one you want to use.\n\nYou can also import your own model as a GGUF file.\n\nIf a model doesn't fit, choose a smaller one or raise the memory limit under **Service & resource limits**. Leave enough memory for your apps and virtual machines. The model leaves memory after a while without questions."
+  },
+  {
+    "article": "Local AI",
+    "heading": "Use it",
+    "menu": [],
+    "pages": [
+      "localAi"
+    ],
+    "text": "- From an enzimOS desktop: pair the computer, turn on Use its AI models, then choose a model in its AI settings. The Assistant needs Max concurrent requests set to 1 on the server. - From apps on the server: apps that can use it are marked Uses AI in the Store. - From other programs: turn on Allow LAN API key clients and generate a key. It works with programs that support the OpenAI API. Anyone on your network with the key can use the models. It is off by default.",
+    "shown": "- **From an enzimOS desktop:** pair the computer, turn on **Use its AI models**, then choose a model in its AI settings. The Assistant needs **Max concurrent requests** set to 1 on the server.\n- **From apps on the server:** apps that can use it are marked **Uses AI** in the Store.\n- **From other programs:** turn on **Allow LAN API key clients** and generate a key. It works with programs that support the OpenAI API. Anyone on your network with the key can use the models. It is off by default."
+  },
+  {
+    "article": "Connect an enzimOS desktop",
+    "heading": "Pair the computer",
+    "menu": [],
+    "pages": [],
+    "text": "The server and the computer must be on the same network. 1. On the computer, open Settings › Servers and choose your server. If it isn't listed, choose Add by address and enter its name, such as tower.local. 2. Sign in with your account on the server. 3. The server shows a six-digit code in its dashboard and on its screen. Type it on the computer. If you didn't start the pairing yourself, don't share the code.",
+    "shown": "The server and the computer must be on the same network.\n\n1. On the computer, open **Settings › Servers** and choose your server. If it isn't listed, choose **Add by address** and enter its name, such as `tower.local`.\n2. Sign in with your account on the server.\n3. The server shows a **six-digit code** in its dashboard and on its screen. Type it on the computer.\n\nIf you didn't start the pairing yourself, don't share the code."
+  },
+  {
+    "article": "Connect an enzimOS desktop",
+    "heading": "Choose what to use",
+    "menu": [],
+    "pages": [],
+    "text": "In Settings › Servers you can turn on: - Shares in Files: the shares you can open appear in Files, without a password prompt. - Back up to this server: see below. - Use its AI models: choose them under AI. Nothing is sent to the server unless you choose one. - Notifications: news about the server's disks, backups and apps.",
+    "shown": "In **Settings › Servers** you can turn on:\n\n- **Shares in Files:** the shares you can open appear in Files, without a password prompt.\n- **Back up to this server:** see below.\n- **Use its AI models:** choose them under AI. Nothing is sent to the server unless you choose one.\n- **Notifications:** news about the server's disks, backups and apps."
+  },
+  {
+    "article": "Connect an enzimOS desktop",
+    "heading": "Back up the computer",
+    "menu": [
+      "Backups"
+    ],
+    "pages": [
+      "devices"
+    ],
+    "text": "1. On the server, an administrator opens Devices and chooses a pool for the backups. 2. On the computer, set up a backup drive under Backups. Backups to the server are copies of the backups on that drive. 3. Turn on Back up to this server in Settings › Servers. The computer encrypts its backups before sending them, so the server can't read them. These backups are not part of the server's own backup.",
+    "shown": "1. On the server, an administrator opens **Devices** and chooses a pool for the backups.\n2. On the computer, set up a backup drive under **Backups**. Backups to the server are copies of the backups on that drive.\n3. Turn on **Back up to this server** in **Settings › Servers**.\n\nThe computer encrypts its backups before sending them, so the server can't read them.\n\nThese backups are not part of the server's own backup."
+  },
+  {
+    "article": "Connect an enzimOS desktop",
+    "heading": "Server not reachable",
+    "menu": [],
+    "pages": [],
+    "text": "If you renamed the server and the computer says \"Not reachable right now\", choose Forget on the computer and pair it again. New backups then go to a new place. The old ones stay on the server, but Settings can't open them yet. To remove a computer from the server, open Devices and choose Remove.",
+    "shown": "If you renamed the server and the computer says \"Not reachable right now\", choose **Forget** on the computer and pair it again. New backups then go to a new place. The old ones stay on the server, but Settings can't open them yet.\n\nTo remove a computer from the server, open **Devices** and choose **Remove**."
+  },
+  {
+    "article": "Pools and folders",
+    "heading": "",
+    "menu": [
+      "Pools"
+    ],
+    "pages": [
+      "pools"
+    ],
+    "text": "A pool combines disks. A new pool needs empty disks. 1. If a disk holds old data, erase it under Pools › Disks. Everything on it is lost. 2. Open Pools and choose New pool.",
+    "shown": "A pool combines disks. A new pool needs empty disks.\n\n1. If a disk holds old data, erase it under **Pools › Disks**. Everything on it is lost.\n2. Open **Pools** and choose **New pool**."
+  },
+  {
+    "article": "Pools and folders",
+    "heading": "Which pool?",
+    "menu": [],
+    "pages": [],
+    "text": "Pool — Good for Smart Pool — Disks of different sizes, and folders with different protection on the same disks. Classic pool — One layout for the whole pool, with ZFS or btrfs. A classic pool can be encrypted when you create it. Save its recovery key: it is shown only once. With a TPM the pool can unlock by itself. That protects you if disks are stolen, but not if the whole server is.",
+    "shown": "- **Smart Pool** — Disks of different sizes, and folders with different protection on the same disks.\n- **Classic pool** — One layout for the whole pool, with ZFS or btrfs.\n\nA classic pool can be encrypted when you create it. Save its recovery key: it is shown only once. With a TPM the pool can unlock by itself. That protects you if disks are stolen, but not if the whole server is."
+  },
+  {
+    "article": "Pools and folders",
+    "heading": "Choose protection for a folder",
+    "menu": [],
+    "pages": [
+      "pools"
+    ],
+    "text": "In a Smart Pool, choose New folder and pick a level. You find the switch for Parity under More options: Level — What it does — Good for Unsafe — Keeps files on one disk, without a copy. — Files you can download again Safe — Keeps every file on two disks. — Documents and photos Safe with Parity — Needs less space than two copies. Uses at least three disks. — Large collections, such as films Super safe — Keeps every file on three disks. — What you can least afford to lose Fast — Spreads files over all disks. If one fails, the folder is lost. — Temporary files Super fast — Keeps one copy on an SSD and one on a hard disk. — Files that should open quickly Custom — You pick the disks yourself. — Special cases Before you create the folder, the dialog shows how many disks may fail and how much will fit. Note Protection covers failed disks. It doesn't bring back files you delete by mistake, and it doesn't help after a theft or fire. For that you need a backup.",
+    "shown": "In a Smart Pool, choose **New folder** and pick a level. You find the switch for Parity under **More options**:\n\n- **Unsafe** — Keeps files on one disk, without a copy. — Files you can download again\n- **Safe** — Keeps every file on two disks. — Documents and photos\n- **Safe with Parity** — Needs less space than two copies. Uses at least three disks. — Large collections, such as films\n- **Super safe** — Keeps every file on three disks. — What you can least afford to lose\n- **Fast** — Spreads files over all disks. If one fails, the folder is lost. — Temporary files\n- **Super fast** — Keeps one copy on an SSD and one on a hard disk. — Files that should open quickly\n- **Custom** — You pick the disks yourself. — Special cases\n\nBefore you create the folder, the dialog shows how many disks may fail and how much will fit.\n\n**Note** Protection covers failed disks. It doesn't bring back files you delete by mistake, and it doesn't help after a theft or fire. For that you need a backup."
+  },
+  {
+    "article": "Pools and folders",
+    "heading": "About Parity",
+    "menu": [],
+    "pages": [],
+    "text": "Parity protects against one lost disk. If the power fails while files are being saved and a disk is lost too, older files can also be damaged. Double Parity covers two lost disks, but once both are missing it has the same limit. Replace a missing disk promptly and keep a backup. Creating a Parity folder prepares the disks first. On large disks it can take up to an hour before you can save over the network, and the free space keeps growing for days.",
+    "shown": "Parity protects against one lost disk. If the power fails while files are being saved and a disk is lost too, older files can also be damaged. Double Parity covers two lost disks, but once both are missing it has the same limit. Replace a missing disk promptly and keep a backup.\n\nCreating a Parity folder prepares the disks first. On large disks it can take up to an hour before you can save over the network, and the free space keeps growing for days."
+  },
+  {
+    "article": "Pools and folders",
+    "heading": "Add an SSD cache",
+    "menu": [],
+    "pages": [
+      "pools"
+    ],
+    "text": "A folder with Parity or on a single disk can use an SSD as a cache. This makes reading faster, but a cache is not a copy. Preparing the SSD pauses saving in every Smart folder of the pool. The dialog estimates how long.",
+    "shown": "A folder with Parity or on a single disk can use an SSD as a cache. This makes reading faster, but a cache is not a copy.\n\nPreparing the SSD pauses saving in every Smart folder of the pool. The dialog estimates how long."
+  },
+  {
+    "article": "Pools and folders",
+    "heading": "Add a disk",
+    "menu": [
+      "Change pool › Add disk"
+    ],
+    "pages": [
+      "pools"
+    ],
+    "text": "1. Open the pool and choose Change pool › Add disk. 2. Give its space to your folders or keep it as a spare for later. Growing a folder can take hours, and in some folders nobody can save until it is done. The dialog tells you before you start.",
+    "shown": "1. Open the pool and choose **Change pool › Add disk**.\n2. Give its space to your folders or keep it as a spare for later.\n\nGrowing a folder can take hours, and in some folders nobody can save until it is done. The dialog tells you before you start."
+  },
+  {
+    "article": "Pools and folders",
+    "heading": "Check your files",
+    "menu": [],
+    "pages": [
+      "pools"
+    ],
+    "text": "A check reads the files and finds damage. For a Smart Pool, set a schedule under Change pool › Schedule checks. It has none until you do. Large disks can take many hours.",
+    "shown": "A check reads the files and finds damage. For a Smart Pool, set a schedule under **Change pool › Schedule checks**. It has none until you do. Large disks can take many hours."
+  },
+  {
+    "article": "Pools and folders",
+    "heading": "Bring disks from another system",
+    "menu": [],
+    "pages": [
+      "import",
+      "pools"
+    ],
+    "text": "Import lists disks from Unraid, TrueNAS and Proxmox. Importing them read-only changes nothing, so they still work in the old system. For a Smart Pool from another enzimOS Server, choose New pool › Import Smart Pool and connect all of its disks first. Afterwards, choose again who can use the folders, and set the times for snapshots and checks.",
+    "shown": "**Import** lists disks from Unraid, TrueNAS and Proxmox. Importing them read-only changes nothing, so they still work in the old system.\n\nFor a Smart Pool from another enzimOS Server, choose **New pool › Import Smart Pool** and connect all of its disks first. Afterwards, choose again who can use the folders, and set the times for snapshots and checks."
+  },
+  {
+    "article": "Sandboxes",
+    "heading": "",
+    "menu": [],
+    "pages": [],
+    "text": "A sandbox is a small Ubuntu computer on your server. Use it to build or test something without touching your files or apps. Warning Sandboxes are deleted by themselves some time after they stop, and there is no backup. Copy out what you want to keep.",
+    "shown": "A sandbox is a small Ubuntu computer on your server. Use it to build or test something without touching your files or apps.\n\n**Warning** Sandboxes are deleted by themselves some time after they stop, and there is no backup. Copy out what you want to keep."
+  },
+  {
+    "article": "Sandboxes",
+    "heading": "Make one",
+    "menu": [],
+    "pages": [
+      "developer"
+    ],
+    "text": "1. Turn on Intel VT-x or AMD-V in the computer's firmware settings. 2. Open Developer and turn sandboxes on. The server downloads Ubuntu. 3. Choose New sandbox, then pick a size and what it can reach. 4. Choose Open terminal. A sandbox can have no network, only the internet, or the internet and your home network. An administrator has to allow the home network in the sandbox settings. A sandbox can never reach the server itself. It stops when it hasn't been used for a while and is deleted later. You choose both times. Keep longer gives you more time. To connect with SSH from your own computer, add your public key on the sandbox's page.",
+    "shown": "1. Turn on Intel VT-x or AMD-V in the computer's firmware settings.\n2. Open **Developer** and turn sandboxes on. The server downloads Ubuntu.\n3. Choose **New sandbox**, then pick a size and what it can reach.\n4. Choose **Open terminal**.\n\nA sandbox can have no network, only the internet, or the internet and your home network. An administrator has to allow the home network in the sandbox settings. A sandbox can never reach the server itself.\n\nIt stops when it hasn't been used for a while and is deleted later. You choose both times. **Keep longer** gives you more time.\n\nTo connect with SSH from your own computer, add your public key on the sandbox's page."
+  },
+  {
+    "article": "Sandboxes",
+    "heading": "Let an AI agent use them",
+    "menu": [],
+    "pages": [
+      "settingsAgents"
+    ],
+    "text": "Agents such as Claude Code or Codex can make their own sandboxes. 1. Open Settings › AI agents and turn on access. 2. Add the address shown there to your agent. 3. The agent opens a page on the server. Choose what it may do. For sandboxes only, turn on Sandboxes and leave everything else off. The agent's computer must trust the server's certificate. An enzimOS computer paired with the server already does. For others, download the certificate on the same page.",
+    "shown": "Agents such as Claude Code or Codex can make their own sandboxes.\n\n1. Open **Settings › AI agents** and turn on access.\n2. Add the address shown there to your agent.\n3. The agent opens a page on the server. Choose what it may do. For sandboxes only, turn on **Sandboxes** and leave everything else off.\n\nThe agent's computer must trust the server's certificate. An enzimOS computer paired with the server already does. For others, download the certificate on the same page."
+  },
+  {
+    "article": "People and shared folders",
+    "heading": "Add a user account",
+    "menu": [
+      "Users"
+    ],
+    "pages": [
+      "users"
+    ],
+    "text": "1. Open Users and choose New user. 2. Choose what the person may do. An Administrator manages the server. A Member sees their own files, devices and account. Everyone who opens shared folders from a computer also needs a share password. It is separate from the password for the dashboard. When you generate one, it is shown only once.",
+    "shown": "1. Open **Users** and choose **New user**.\n2. Choose what the person may do. An **Administrator** manages the server. A **Member** sees their own files, devices and account.\n\nEveryone who opens shared folders from a computer also needs a **share password**. It is separate from the password for the dashboard. When you generate one, it is shown only once."
+  },
+  {
+    "article": "People and shared folders",
+    "heading": "Set a share password",
+    "menu": [
+      "Users"
+    ],
+    "pages": [
+      "users"
+    ],
+    "text": "1. Open Users and select the person. 2. Under Share password, choose Choose… or Generate. If one is already set, choose Change first. A generated password is shown only once. Use the user name and share password when connecting to a restricted share from Windows or a Mac. Keep passwords out of chat.",
+    "shown": "1. Open **Users** and select the person.\n2. Under **Share password**, choose **Choose…** or **Generate**. If one is already set, choose **Change** first.\n\nA generated password is shown only once. Use the user name and share password when connecting to a restricted share from Windows or a Mac. Keep passwords out of chat."
+  },
+  {
+    "article": "People and shared folders",
+    "heading": "Share a folder",
+    "menu": [
+      "Pools"
+    ],
+    "pages": [
+      "pools",
+      "shares"
+    ],
+    "text": "- In a Smart Pool: open the folder in Pools and choose Manage sharing. - In a classic pool: open Shares and choose New share. Then choose who can open it: - Restricted: people sign in, and only those you choose get in. They can view or edit. - Public: everyone on your network can open it without a password, including guests on your Wi-Fi.",
+    "shown": "- **In a Smart Pool:** open the folder in **Pools** and choose **Manage sharing**.\n- **In a classic pool:** open **Shares** and choose **New share**.\n\nThen choose who can open it:\n\n- **Restricted:** people sign in, and only those you choose get in. They can view or edit.\n- **Public:** everyone on your network can open it without a password, including guests on your Wi-Fi."
+  },
+  {
+    "article": "People and shared folders",
+    "heading": "Connect Windows to a shared folder",
+    "menu": [
+      "File Explorer"
+    ],
+    "pages": [
+      "users"
+    ],
+    "text": "1. In File Explorer, type \\\\server in the address bar and press Enter. Replace server with your server's name. 2. Sign in with your user name and the share password that is set for you under Users.",
+    "shown": "1. In File Explorer, type `\\\\server` in the address bar and press Enter. Replace `server` with your server's name.\n2. Sign in with your user name and the share password that is set for you under **Users**."
+  },
+  {
+    "article": "People and shared folders",
+    "heading": "Connect a Mac to a shared folder",
+    "menu": [
+      "Go › Connect to Server"
+    ],
+    "pages": [
+      "users"
+    ],
+    "text": "1. In Finder, choose Go › Connect to Server. 2. Enter smb://server and choose Connect. Replace server with your server's name. 3. Sign in with your user name and the share password that is set for you under Users.",
+    "shown": "1. In Finder, choose **Go › Connect to Server**.\n2. Enter `smb://server` and choose **Connect**. Replace `server` with your server's name.\n3. Sign in with your user name and the share password that is set for you under **Users**."
+  },
+  {
+    "article": "People and shared folders",
+    "heading": "Open it on enzimOS or in a browser",
+    "menu": [
+      "Files"
+    ],
+    "pages": [
+      "files"
+    ],
+    "text": "- enzimOS: pair the computer. Your shares then appear in Files. - Any browser: open Files in the dashboard.",
+    "shown": "- **enzimOS:** pair the computer. Your shares then appear in Files.\n- **Any browser:** open **Files** in the dashboard."
+  },
+  {
+    "article": "People and shared folders",
+    "heading": "Time Machine, NFS and \"access denied\"",
+    "menu": [],
+    "pages": [],
+    "text": "A share in a classic pool can also be used for Time Machine backups from a Mac, or shared over NFS. NFS has no passwords: every device at the addresses you allow can open the share. If a computer says \"access denied\" while the server is starting or handling a failed disk, wait a moment and try again.",
+    "shown": "A share in a classic pool can also be used for **Time Machine** backups from a Mac, or shared over **NFS**. NFS has no passwords: every device at the addresses you allow can open the share.\n\nIf a computer says \"access denied\" while the server is starting or handling a failed disk, wait a moment and try again."
+  },
+  {
+    "article": "People and shared folders",
+    "heading": "Open shared folders on a phone",
+    "menu": [
+      "Files"
+    ],
+    "pages": [
+      "files"
+    ],
+    "text": "1. In your phone’s browser, sign in to the dashboard and open Files. 2. Choose a shared folder you have access to.",
+    "shown": "1. In your phone’s browser, sign in to the dashboard and open **Files**.\n2. Choose a shared folder you have access to."
+  },
+  {
+    "article": "People and shared folders",
+    "heading": "Restore a deleted file",
+    "menu": [
+      "Files"
+    ],
+    "pages": [
+      "filesDeleted",
+      "filesSnapshots",
+      "backups"
+    ],
+    "text": "If you deleted the file in the dashboard: 1. Open Files and open the shared folder. 2. Choose Recently deleted. 3. Find the file and choose Restore. It goes back to its original location. If the name is taken, nothing is overwritten. Rename or move the current file first and try again. The dashboard keeps deleted files for 30 days. If the file is gone, check Earlier versions in Files or Bring something back in Backups.",
+    "shown": "If you deleted the file in the dashboard:\n\n1. Open **Files** and open the shared folder.\n2. Choose **Recently deleted**.\n3. Find the file and choose **Restore**. It goes back to its original location.\n\nIf the name is taken, nothing is overwritten. Rename or move the current file first and try again.\n\nThe dashboard keeps deleted files for 30 days. If the file is gone, check **Earlier versions** in **Files** or **Bring something back** in **Backups**."
+  },
+  {
+    "article": "People and shared folders",
+    "heading": "Free up space after deleting files",
+    "menu": [
+      "Files"
+    ],
+    "pages": [
+      "filesDeleted"
+    ],
+    "text": "Deleted files still take up space. 1. In Files, open the shared folder and choose Recently deleted. 2. Only if you are sure you no longer need a file, choose Delete permanently beside it and confirm. A snapshot can still hold a copy and use space.",
+    "shown": "Deleted files still take up space.\n\n1. In **Files**, open the shared folder and choose **Recently deleted**.\n2. Only if you are sure you no longer need a file, choose **Delete permanently** beside it and confirm.\n\nA snapshot can still hold a copy and use space."
+  },
+  {
+    "article": "People and shared folders",
+    "heading": "Go back to an earlier version",
+    "menu": [
+      "Backups"
+    ],
+    "pages": [
+      "filesSnapshots",
+      "backups"
+    ],
+    "text": "Snapshots keep older versions of files on the same disks. Turn them on for the folder under Backups before you need them. 1. Open the shared folder in Files and choose Earlier versions. 2. Pick a time. 3. Select the file and choose Restore. With write access you get a copy, numbered if the name is taken. Restore this folder and Restore whole share can replace changed files. Check the comparison before you confirm. Snapshots help after a mistake. They are gone if the disks break, so they don't replace a backup.",
+    "shown": "Snapshots keep older versions of files on the same disks. Turn them on for the folder under **Backups** before you need them.\n\n1. Open the shared folder in **Files** and choose **Earlier versions**.\n2. Pick a time.\n3. Select the file and choose **Restore**.\n\nWith write access you get a copy, numbered if the name is taken. **Restore this folder** and **Restore whole share** can replace changed files. Check the comparison before you confirm.\n\nSnapshots help after a mistake. They are gone if the disks break, so they don't replace a backup."
+  },
+  {
+    "article": "Updates and going back",
+    "heading": "Update",
+    "menu": [
+      "Settings › System & Updates"
+    ],
+    "pages": [
+      "settingsSystem"
+    ],
+    "text": "1. Open Settings › System & Updates and choose Check now. 2. When there is a new release, review it and choose Update and restart. Apps stop for a few minutes. Automatic updates are off at first. If you turn them on, the server installs new releases each day at the time you choose and then restarts. Without a TPM, someone has to type the recovery key at the server after every restart. Before an update, download a settings backup.",
+    "shown": "1. Open **Settings › System & Updates** and choose **Check now**.\n2. When there is a new release, review it and choose **Update and restart**. Apps stop for a few minutes.\n\n**Automatic updates** are off at first. If you turn them on, the server installs new releases each day at the time you choose and then restarts. Without a TPM, someone has to type the recovery key at the server after every restart.\n\nBefore an update, download a settings backup."
+  },
+  {
+    "article": "Updates and going back",
+    "heading": "Go back",
+    "menu": [
+      "Settings › System & Updates"
+    ],
+    "pages": [
+      "settingsSystem"
+    ],
+    "text": "The server keeps the system from before the last update as a restore point. If the updated system doesn't start, the server returns to it by itself. You can also go back yourself: in Settings › System & Updates, choose Roll back. - Pools, shares, snapshots and the data of your apps are not changed. - Changes to settings, accounts and paired computers since the update are undone. - Apps you installed since the update have to be installed again. Back them up first. There is only one restore point. The next update replaces it. Warning Don't put back your own old copy of the system disk, and don't build a second boot image by hand. Either can keep the server from working. Its own updates and restore point are safe to use.",
+    "shown": "The server keeps the system from before the last update as a **restore point**. If the updated system doesn't start, the server returns to it by itself.\n\nYou can also go back yourself: in **Settings › System & Updates**, choose **Roll back**.\n\n- Pools, shares, snapshots and the data of your apps are not changed.\n- Changes to settings, accounts and paired computers since the update are undone.\n- Apps you installed since the update have to be installed again. Back them up first.\n\nThere is only one restore point. The next update replaces it.\n\n**Warning** Don't put back your own old copy of the system disk, and don't build a second boot image by hand. Either can keep the server from working. Its own updates and restore point are safe to use."
+  },
+  {
+    "article": "Virtual machines",
+    "heading": "Before you start",
+    "menu": [],
+    "pages": [],
+    "text": "- Turn on Intel VT-x or AMD-V in the computer's firmware settings. - Create a pool. The disks of virtual machines are kept there.",
+    "shown": "- Turn on Intel VT-x or AMD-V in the computer's firmware settings.\n- Create a pool. The disks of virtual machines are kept there."
+  },
+  {
+    "article": "Virtual machines",
+    "heading": "Create one",
+    "menu": [],
+    "pages": [
+      "vms"
+    ],
+    "text": "1. Open Virtual machines › Image library and set it up. Upload an installer image (ISO), or download one from its web address. 2. Choose New VM and pick Windows 11, Linux or Other system. 3. Choose the installer image, the memory and the size of the disk. 4. Start the machine and open Screen to install the system. Windows needs the VirtIO drivers for its disk and network. The dialog offers to download them and attaches them as a second drive. Shut the machine down before you change its hardware. You can change the CD or USB devices while it runs.",
+    "shown": "1. Open **Virtual machines › Image library** and set it up. Upload an installer image (ISO), or download one from its web address.\n2. Choose **New VM** and pick **Windows 11**, **Linux** or **Other system**.\n3. Choose the installer image, the memory and the size of the disk.\n4. Start the machine and open **Screen** to install the system.\n\nWindows needs the VirtIO drivers for its disk and network. The dialog offers to download them and attaches them as a second drive.\n\nShut the machine down before you change its hardware. You can change the CD or USB devices while it runs."
+  },
+  {
+    "article": "Virtual machines",
+    "heading": "Try something risky",
+    "menu": [],
+    "pages": [
+      "vms"
+    ],
+    "text": "Take a snapshot first. For a clean one, shut the machine down. Roll back returns the machine to that moment. Everything changed since then is lost, and newer snapshots are removed.",
+    "shown": "Take a **snapshot** first. For a clean one, shut the machine down. **Roll back** returns the machine to that moment. Everything changed since then is lost, and newer snapshots are removed."
+  },
+  {
+    "article": "Virtual machines",
+    "heading": "Back it up",
+    "menu": [
+      "Backups"
+    ],
+    "pages": [
+      "vms",
+      "backups"
+    ],
+    "text": "The server's backup includes virtual machines. You can also make copies on a pool under the machine's Backups tab. Choose another pool than its own if you can. Whole disks given to a machine are not backed up. Do that inside the machine. If a restored machine doesn't start, eject its virtual CD: the CD image isn't in the backup. Warning Before you erase a disk, check whether a virtual machine uses it. The server doesn't warn you if that machine is off.",
+    "shown": "The server's backup includes virtual machines. You can also make copies on a pool under the machine's **Backups** tab. Choose another pool than its own if you can.\n\nWhole disks given to a machine are not backed up. Do that inside the machine.\n\nIf a restored machine doesn't start, eject its virtual CD: the CD image isn't in the backup.\n\n**Warning** Before you erase a disk, check whether a virtual machine uses it. The server doesn't warn you if that machine is off."
+  }
+]

@@ -12,10 +12,11 @@
     status,
     trailing,
     panel,
+    foot,
     flush = false,
     wide = false,
     children,
-  }: { sidebar: Snippet; route?: string; /** Figures in the bar. */ status?: Snippet; /** Buttons at the end of the bar. */ trailing?: Snippet; /** At the end edge: beside the page where there is room, over it where there is not. */ panel?: Snippet; flush?: boolean; wide?: boolean; children: Snippet } = $props();
+  }: { sidebar: Snippet; route?: string; /** Figures in the bar. */ status?: Snippet; /** Buttons at the end of the bar. */ trailing?: Snippet; /** At the end edge: beside the page where there is room, over it where there is not. */ panel?: Snippet; /** A bar below the page on a phone. */ foot?: Snippet; flush?: boolean; wide?: boolean; children: Snippet } = $props();
   let drawerOpen = $state(false);
   $effect(()=>{void route; drawerOpen=false});
 </script>
@@ -33,6 +34,7 @@
     <div class="content" class:flush class:wide>{@render children()}</div>
   </div>
   {#if panel}<div class="panel">{@render panel()}</div>{/if}
+  {#if foot}<div class="foot">{@render foot()}</div>{/if}
 </div>
 
 <style>
@@ -76,7 +78,7 @@
     min-height: 0;
   }
   .panel { display: flex; width: 460px; min-height: 0; border-inline-start: var(--enz-stroke-hairline) solid var(--enz-border); }
-  .menu, .scrim { display: none; }
+  .menu, .scrim, .foot { display: none; }
 
   @media (min-width: 1361px) and (max-width: 1680px) {
     .beside { --list-room: 270px; }
@@ -99,6 +101,7 @@
     .tools { gap: var(--enz-space-2); margin-inline-start: var(--enz-space-2); }
     .tools::before { display: none; }
     .scroller { grid-column: 1 / -1; }
+    .foot { display: flex; grid-column: 1 / -1; align-items: center; justify-content: space-between; padding: var(--enz-space-3) var(--enz-space-4) var(--enz-space-3) var(--enz-space-8); border-top: var(--enz-stroke-hairline) solid var(--enz-border); background: var(--enz-surface-alt); }
     .panel { inset-inline-start: 0; width: auto; border: 0; box-shadow: none; }
     .sidebar {
       position: fixed;

@@ -24,7 +24,7 @@ export const pages = {
   snapshots: () => import("./Backups.svelte"),
 };
 
-const KNOWN_PAGES = new Set([
+const PAGE_IDS = [
   "overview",
   "notifications",
   "activity",
@@ -44,8 +44,12 @@ const KNOWN_PAGES = new Set([
   "users",
   "system-devices",
   "settings",
-  ...(SANDBOXES ? ["developer"] : []),
-]);
+  "developer",
+] as const;
+export type PageId = (typeof PAGE_IDS)[number];
+
+const KNOWN_PAGES = new Set<string>(PAGE_IDS.filter((id) => SANDBOXES || id !== "developer"));
+export const hasPage = (id: string) => KNOWN_PAGES.has(id);
 
 export function parseLocation(pathname: string, hash = ""): { page: string; poolTab: string } {
   const clean = pathname.replace(/\/+$/, "") || "/";

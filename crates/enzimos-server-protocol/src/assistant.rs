@@ -99,6 +99,43 @@ pub struct AssistantCard {
 }
 }
 
+api_type! {
+/// A place in the dashboard that an answer can open.
+#[derive(Copy)]
+pub enum AssistantPage {
+    App,
+    Apps,
+    AppStore,
+    Backups,
+    Developer,
+    Devices,
+    Files,
+    FilesDeleted,
+    FilesSnapshots,
+    Import,
+    LocalAi,
+    Pool,
+    Pools,
+    SettingsAgents,
+    SettingsBackup,
+    SettingsSystem,
+    Shares,
+    Users,
+    Vms,
+}
+}
+
+api_type! {
+/// Chosen by the server, never by the model.
+pub struct AssistantLink {
+    pub page: AssistantPage,
+    /// The app, pool or shared folder to open there. Without one, the person chooses on the page.
+    pub target: Option<String>,
+    /// How the dashboard calls the target.
+    pub name: Option<String>,
+}
+}
+
 /// One entry of a chat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
@@ -109,6 +146,14 @@ pub enum AssistantEntry {
     },
     Answer {
         text: String,
+        links: Vec<AssistantLink>,
+    },
+    /// A section of the server's guide, word for word.
+    Guide {
+        section: String,
+        title: String,
+        text: String,
+        links: Vec<AssistantLink>,
     },
     /// The Assistant looked at something with this tool.
     Look {

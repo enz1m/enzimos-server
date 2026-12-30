@@ -684,7 +684,7 @@ async fn settled(state: &AppState, who: &Person, chat: &str, seen: usize) -> Vec
         let reply = api(state, who, "GET", &path, Value::Null).await.body;
         let items = reply["items"].as_array().cloned().unwrap_or_default();
         let newest = items.last().map(|item| item["entry"]["kind"].clone());
-        let there = ["answer", "card", "problem"].map(|kind| Some(json!(kind)));
+        let there = ["answer", "guide", "card", "problem"].map(|kind| Some(json!(kind)));
         if reply["running"] == false
             && reply["checking"] != true
             && items.len() > seen
@@ -917,7 +917,7 @@ async fn a_local_models_limits_are_kept_and_explained() {
     let items = settled(&state, &anna, chat, 1).await;
     let entries: Vec<_> = items.iter().map(|item| &item["entry"]).collect();
     assert!(entries.iter().all(|entry| entry["kind"] != "card"));
-    assert!(entries.contains(&&json!({"kind": "answer", "text": "One, two"})));
+    assert!(entries.contains(&&json!({"kind": "answer", "text": "One, two", "links": []})));
     assert_eq!(entries.last().unwrap()["code"], "cut");
     let told = script.lock().unwrap().1[1]["messages"].to_string();
     assert!(told.contains("no valid JSON"), "{told}");
@@ -949,6 +949,15 @@ async fn a_subfolder_uses_files_only_after_approval() {
     );
     system.set("files-mkdir", json!({}));
     let state = state.with_system(system.clone()).with_ai(socket);
+    script.lock().unwrap().0.extend([
+        calls_tool("make_folder", json!({"inside":"inbox","name":"new"})),
+        json!({"content":"What name should I use?"}),
+    ]);
+    let body = json!({"text":"Put a new folder inside inbox please","lookOnly":false});
+    let reply = api(&state, &owner, "POST", "/assistant/messages", body).await;
+    let items = settled(&state, &owner, reply.body["chat"].as_str().unwrap(), 1).await;
+    assert!(items.iter().all(|item| item["entry"]["kind"] != "card"));
+
     script.lock().unwrap().0.extend([
         calls_tool(
             "make_folder",

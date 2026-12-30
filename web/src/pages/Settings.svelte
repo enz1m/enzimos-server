@@ -100,6 +100,7 @@
     configBackup = {},
     onnavigate,
     initialTab,
+    openTab,
     initialSearch = "",
     initialArmReset = false,
     initialResetPreview = null,
@@ -137,6 +138,7 @@
     configBackup?: Record<string, unknown>;
     onnavigate?: (page: string) => void;
     initialTab?: SettingsTab;
+    openTab?: { tab: string };
     initialSearch?: string;
     initialArmReset?: boolean;
     initialResetPreview?: FactoryResetPreview | null;
@@ -681,6 +683,14 @@
       resetError = "";
     }
   }
+
+  $effect(() => {
+    const tab = parseSettingsTab(openTab?.tab);
+    if (tab) untrack(() => {
+      searchQuery = "";
+      selectTab(tab);
+    });
+  });
 
   function jumpToSetting(tab: SettingsTab, anchor: string, armReset = false, expand?: SearchDisclosure) {
     searchQuery = "";

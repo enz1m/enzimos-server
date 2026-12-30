@@ -1,4 +1,5 @@
 import type { AssistantCard } from "./lib/api/generated/AssistantCard";
+import type { AssistantLink } from "./lib/api/generated/AssistantLink";
 import type { AssistantEntry } from "./lib/api/generated/AssistantEntry";
 import type { AssistantOverview } from "./lib/api/generated/AssistantOverview";
 import type { Operation } from "./lib/api/generated/Operation";
@@ -11,7 +12,7 @@ const card = (card: Partial<AssistantCard>): AssistantEntry => ({
   card: { state: "waiting", action: "app-restart", name: "", facts: [], needsPassword: false, review: false, operation: null, expires: now + 600, error: null, ...card },
 });
 const user = (text: string): AssistantEntry => ({ kind: "user", text });
-const answer = (text: string): AssistantEntry => ({ kind: "answer", text });
+const answer = (text: string, links: AssistantLink[] = []): AssistantEntry => ({ kind: "answer", text, links });
 const look = (tool: string, about: string | null = null): AssistantEntry => ({ kind: "look", tool, about });
 
 const slow: AssistantEntry[] = [
@@ -30,6 +31,22 @@ const chats: Record<string, { title: string; items: AssistantEntry[]; running?: 
       ...slow, why, card({ ...limits, state: "done" }), answer("Done. Jellyfin may now use 4 GB."),
       user("ok and install immich"), look("find_app"),
       card({ action: "app-install", name: "Immich", state: "running", facts: [{ key: "version", value: "3.0.1" }, { key: "pool", value: "tank" }, { key: "new-shares", value: "photos" }], review: true }),
+    ],
+  },
+  "assistant-links": {
+    title: "Bring back a deleted file",
+    items: [
+      user("I deleted a file in family. How do I get it back?"), look("search_docs"),
+      answer("You can bring it back in Files."),
+      {
+        kind: "guide", section: "People and shared folders#Restore a deleted file", title: "Restore a deleted file",
+        text: "If you deleted the file in the dashboard:\n\n1. Open **Files** and open the shared folder.\n2. Choose **Recently deleted**.\n3. Find the file and choose **Restore**. It goes back to its original location.\n\nIf the name is taken, nothing is overwritten. Rename or move the current file first and try again.",
+        links: [
+          { page: "filesDeleted", target: "family", name: "family" },
+          { page: "filesSnapshots", target: "family", name: "family" },
+          { page: "backups", target: null, name: null },
+        ],
+      },
     ],
   },
   "assistant-delete": {

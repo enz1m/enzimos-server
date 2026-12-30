@@ -46,6 +46,8 @@
     poolPreview,
     diskPreview,
     openPool,
+    openApp,
+    openTab,
     backupsDemo,
   }: {
     page: string;
@@ -76,6 +78,8 @@
     poolPreview?: string;
     diskPreview?: string;
     openPool?: { name: string };
+    openApp?: { id: string };
+    openTab?: { tab: string };
     backupsDemo?: BackupsDemoData;
   } = $props();
   const me = $derived(account.name);
@@ -164,7 +168,7 @@
   {#await pages.settings()}
     <p class="loading" role="status">{t("loading")}</p>
   {:then { default: Settings }}
-    <Settings load={loadSettings} {server} {stats} {onnavigate} />
+    <Settings load={loadSettings} {server} {stats} {onnavigate} {openTab} />
   {:catch}
     <LoadError />
   {/await}
@@ -242,7 +246,7 @@
     {#await pages.apps()}
       <p class="loading" role="status">{t("loading")}</p>
     {:then { default: Apps }}
-      <Apps {server} mode={page === "app-store" ? "store" : "installed"} resetTick={appsReset} {apps} {storage} onchanged={(fresh) => { refresh(); refreshApps(fresh); }} loadDetails={loadAppDetails} loadLogs={loadAppLogs} loadHistory={loadAppHistory} {loadRestore} {showRestoreFailure} show={showApp} installId={installApp} manageId={manageApp} {onnavigate} />
+      <Apps {server} mode={page === "app-store" ? "store" : "installed"} resetTick={appsReset} {apps} {storage} onchanged={(fresh) => { refresh(); refreshApps(fresh); }} loadDetails={loadAppDetails} loadLogs={loadAppLogs} loadHistory={loadAppHistory} {loadRestore} {showRestoreFailure} show={showApp} installId={installApp} manageId={manageApp} openInstalled={openApp} {onnavigate} />
     {:catch}
       <LoadError />
     {/await}

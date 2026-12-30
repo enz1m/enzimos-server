@@ -325,6 +325,20 @@ const TOOLS: &[Entry] = &[
         }],
     },
     Entry {
+        name: "search_docs",
+        title: "Server guide",
+        description: "Search the server guide for how-to questions: recover deleted files, snapshots, restore backups, connect Windows, Mac or phone, passwords, users, disks, free space and updates. Not live status.",
+        needs: server(AgentLevel::Look),
+        looks: true,
+        plans: None,
+        asks: &[Asks {
+            name: "query",
+            description: "English search words for one task, e.g. restore deleted file or connect Mac Finder",
+            kind: Kind::Text,
+            required: true,
+        }],
+    },
+    Entry {
         name: "get_activity",
         title: "Recent activity",
         description: "The newest changes with who made them, and the newest notifications. Times are in seconds since 1970, newest first. `account` is null when it isn't known.",
@@ -951,6 +965,7 @@ impl ServerHandler for Tools {
             "get_apps" => look::apps(&self.state, maybe("app")).await,
             "get_vms" => look::vms(&self.state, maybe("vm")).await,
             "get_storage" => look::storage(&self.state, maybe("only")).await,
+            "search_docs" => Ok(super::help::search(given("query"))),
             "get_activity" => look::activity(&self.state).await,
             "get_app_logs" => look::app_logs(&self.state, given("app"), maybe("with")).await,
             "control_app" => {

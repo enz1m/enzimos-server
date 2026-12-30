@@ -57,6 +57,7 @@
     show,
     installId,
     manageId,
+    openInstalled,
     onnavigate,
   }: {
     mode?: "installed" | "store";
@@ -73,6 +74,7 @@
     show?: string;
     installId?: string;
     manageId?: string;
+    openInstalled?: { id: string };
     onnavigate?: (page: string) => void;
   } = $props();
 
@@ -311,6 +313,17 @@
       selectedId = entries[0]?.id ?? null;
       if (!selectedId) mobileDetailOpen = false;
     }
+  });
+
+  let opened: typeof openInstalled;
+  $effect(() => {
+    if (!openInstalled || openInstalled === opened || !entries.some((a) => a.id === openInstalled.id)) return;
+    opened = openInstalled;
+    untrack(() => {
+      installedQuery = "";
+      installedFilter = "all";
+      selectApp(openInstalled.id);
+    });
   });
 
   // Only a changed filter picks another app: one that leaves the list by itself, such as after its update, stays open.

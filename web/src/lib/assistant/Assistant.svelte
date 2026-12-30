@@ -14,14 +14,19 @@
   import Card from "./Card.svelte";
   import Review from "./Review.svelte";
   import { assistantApi, blocks, joined, lookText, moving, problemText, type AssistantClient } from "./chat";
+  import Guide from "./Guide.svelte";
+  import Links from "./Links.svelte";
+  import Words from "./Words.svelte";
 
-  let { client = assistantApi, chatId = $bindable(""), menuOpen = "", onclose, onnavigate }: {
+  let { client = assistantApi, chatId = $bindable(""), menuOpen = "", onclose, onnavigate, onlink = onnavigate }: {
     client?: AssistantClient;
     /** The chat that is open; empty for a new one. */
     chatId?: string;
     menuOpen?: "" | "chats" | "mode" | "model";
     onclose: () => void;
     onnavigate: (page: string) => void;
+    /** Opens a page beside the chat. */
+    onlink?: (page: string) => void;
   } = $props();
 
   const remembered = (key: string) => {
@@ -183,6 +188,13 @@
     await follow();
   }
 
+  /** Whether the guide answers the question that the entry `id` belongs to. */
+  function guided(id: number): boolean {
+    const later = (chat?.items ?? []).filter((item) => item.id > id);
+    const next = later.findIndex(({ entry }) => entry.kind === "user");
+    return later.slice(0, next < 0 ? undefined : next).some(({ entry }) => entry.kind === "guide");
+  }
+
   function onkeydown(e: KeyboardEvent) {
     if (e.key === "Escape" && menu) {
       menu = "";
@@ -197,19 +209,6 @@
 </script>
 
 <svelte:document onclick={(e) => { if (menu && !(e.target as Element).closest?.("[data-assistant-menu]")) menu = ""; }} />
-
-{#snippet words(said: string)}
-  {#each blocks(said) as block, i (i)}
-    {#if block.list}
-      <ul>{#each block.lines as line, n (n)}<li>{@render pieces(line)}</li>{/each}</ul>
-    {:else}
-      <p>{#each block.lines as line, n (n)}{#if n}<br />{/if}{@render pieces(line)}{/each}</p>
-    {/if}
-  {/each}
-{/snippet}
-{#snippet pieces(line: import("./chat").Piece[])}
-  {#each line as piece, i (i)}{#if piece.bold}<b>{piece.text}</b>{:else if piece.code}<code>{piece.text}</code>{:else}{piece.text}{/if}{/each}
-{/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <aside aria-label={t("assistant")} {onkeydown}>
@@ -249,7 +248,11 @@
     <div class="log" role="log" aria-label={title} bind:this={log}>
       {#each chat?.items ?? [] as { id, entry } (id)}
         {#if entry.kind === "user"}<div class="me">{entry.text}</div>
-        {:else if entry.kind === "answer"}<div class="answer">{@render words(entry.text)}</div>
+        {:else if entry.kind === "answer"}
+          <div class="answer"><Words blocks={blocks(entry.text)} /></div>
+          <Links links={entry.links} {onlink} />
+        {:else if entry.kind === "guide"}<Guide title={entry.title} text={entry.text} links={entry.links} {onlink} />
+        {:else if entry.kind === "look" && entry.tool === "search_docs" && guided(id)}<!-- The card says the same. -->
         {:else if entry.kind === "look"}<div class="step"><Icon name="eye" size={14} />{lookText(entry.tool, entry.about)}</div>
         {:else if entry.kind === "problem"}<div class="step"><Icon name={entry.code === "stopped" || entry.code === "unchanged" ? "circle-stop" : "triangle-alert"} size={14} />{problemText(entry.code)}</div>
           {#if entry.code === "cut" && id === chat?.items.at(-1)?.id && !running}<div><Button onclick={() => send(t("assistant-continue"))}>{t("assistant-continue")}</Button></div>{/if}
@@ -264,7 +267,7 @@
           />
         {/if}
       {/each}
-      {#if chat?.partial}<div class="answer">{@render words(chat.partial)}</div>{/if}
+      {#if chat?.partial}<div class="answer"><Words blocks={blocks(chat.partial)} /></div>{/if}
     </div>
     {#if running}<p class="working" role="status"><span class="spinner" aria-hidden="true"></span>{t("assistant-working")}</p>{/if}
   {/if}
@@ -347,10 +350,6 @@
   .log { display: flex; flex: 1; flex-direction: column; gap: var(--enz-space-7); min-height: 0; overflow-y: auto; padding: var(--enz-space-6) var(--enz-space-9) var(--enz-space-8); }
   .me { align-self: flex-end; max-width: 85%; padding: var(--enz-space-4) var(--enz-space-6); border-radius: 14px; background: var(--enz-accent-filled); color: var(--enz-accent-filled-ink); white-space: pre-wrap; overflow-wrap: anywhere; }
   .answer { display: flex; flex-direction: column; gap: var(--enz-space-4); line-height: 1.5; overflow-wrap: anywhere; }
-  .answer p, .answer ul { margin: 0; }
-  .answer ul { padding-inline-start: var(--enz-space-9); }
-  .answer b { font-weight: var(--enz-weight-semibold); }
-  .answer code { font-family: var(--enz-font-mono); font-size: var(--enz-text-monospace); }
   .step { display: flex; align-items: center; gap: var(--enz-space-4); color: var(--enz-text-muted); overflow-wrap: anywhere; }
   .step + .step { margin-top: calc(-1 * var(--enz-space-4)); }
   .working { display: flex; flex: none; align-items: center; gap: var(--enz-space-4); margin: 0; padding: 0 var(--enz-space-9) var(--enz-space-4); color: var(--enz-text-muted); }

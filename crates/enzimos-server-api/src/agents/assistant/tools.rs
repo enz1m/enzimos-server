@@ -4,12 +4,13 @@
 use std::sync::LazyLock;
 
 use enzimos_server_protocol::{
-    AppDetails, AppFolder, AppsOverview, CatalogueApp, PoolKind, Share, ShareLevel,
+    AppDetails, AppFolder, AppsOverview, CatalogueApp, InstalledApp, PoolKind, Share, ShareLevel,
     StorageOverview, VmDetails, VmOs, VmsOverview,
 };
 use serde_json::{Map, Value, json};
 
 use super::cards::{MKDIR, OFF_SITE, Wish};
+use super::links::Named;
 use crate::error::{Error, Result};
 use crate::operations::Caller;
 use crate::system::Call;
@@ -19,9 +20,6 @@ use super::super::look::{self, plain};
 use super::super::{mcp, work};
 
 pub(super) const LOGS: &str = "get_app_logs";
-/// What only counts as asked for when the person wrote the name themselves.
-pub(super) const RISKY: &[&str] = &["delete", "share_folder", "stop_sharing"];
-
 pub(super) enum Did {
     Saw(Value),
     Wants(Box<Wish>),
@@ -114,6 +112,20 @@ const TOOLS: &[Tool] = &[
         description: "Searches the catalogue for apps that can be installed, by name or purpose.",
         looks: true,
         asks: || vec![("text", true, text("One word, such as photos"))],
+    },
+    Tool {
+        name: "search_docs",
+        description: "Search the server guide for how-to questions: recover deleted files, snapshots, restore backups, connect Windows, Mac or phone, passwords, users, disks, free space and updates. Not live status.",
+        looks: true,
+        asks: || {
+            vec![(
+                "query",
+                true,
+                text(
+                    "English search words for one task, e.g. restore deleted file or connect Mac Finder",
+                ),
+            )]
+        },
     },
     Tool {
         name: "control_app",
@@ -470,9 +482,19 @@ fn pick<'a, T>(
     Err(look::unknown(kind, asked, known))
 }
 
-/// Whether a change is meant for something the person's words don't mention. `names` is what
-/// [`names`] told, which also says that a machine runs Windows.
-pub(super) fn unnamed(tool: &str, arguments: &Value, said: &str, names: &str) -> bool {
+/// Check complete names against the person's own chat messages, before resolving targets.
+pub(super) async fn unnamed(state: &AppState, tool: &str, arguments: &Value, said: &str) -> bool {
+    let said = said.to_lowercase();
+    let mentioned = |name: &str| {
+        let name = name.trim().to_lowercase();
+        let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
+        !name.is_empty()
+            && said.match_indices(&name).any(|(at, _)| {
+                let before = &said[..at];
+                let after = &said[at + name.len()..];
+                !before.ends_with(part) && !after.starts_with(part)
+            })
+    };
     let key = match tool {
         "control_app" | "limit_app" | "install_app" => "app",
         "control_vm" | "run_backup" => "vm",
@@ -480,25 +502,60 @@ pub(super) fn unnamed(tool: &str, arguments: &Value, said: &str, names: &str) ->
         "share_folder" | "stop_sharing" => "folder",
         _ => return false,
     };
-    let Some(asked) = arguments[key].as_str() else {
-        return false;
+    let Some(name) = arguments[key].as_str() else {
+        return tool != "run_backup";
     };
-    let name = squeezed(
-        names
-            .split([',', ':', '.'])
-            .find(|one| one.contains(asked))
-            .unwrap_or(asked)
-            .split(" (")
+    if !mentioned(name) {
+        // A misspelt app argument may still resolve to the exact app the person named.
+        if matches!(tool, "control_app" | "limit_app")
+            && let Ok((id, title)) = installed(state, name).await
+            && (mentioned(&id) || mentioned(&title))
+        {
+            return false;
+        }
+        return true;
+    }
+    if tool == "make_folder" {
+        let leaf = name
+            .rsplit('/')
             .next()
-            .unwrap_or(asked),
-    );
-    let words = said.split(|c: char| !c.is_alphanumeric()).map(squeezed);
-    !words.into_iter().any(|word| {
-        word == name
-            || word.chars().count() > 2
-                && (name.contains(&word)
-                    || word.contains(&name)
-                    || distance(&word, &name) <= name.chars().count() / 4)
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        // “A new folder” describes the request. It does not supply a name.
+        if matches!(
+            leaf.as_str(),
+            "new" | "folder" | "subfolder" | "directory" | "new folder"
+        ) && ![
+            "named ", "called ", "name it ", "'", "\"", "“", "‘", "`", "/",
+        ]
+        .iter()
+        .any(|prefix| said.contains(&format!("{prefix}{leaf}")))
+            && !said.lines().any(|line| line.trim() == leaf)
+        {
+            return true;
+        }
+        if let Some(parent) = arguments["inside"].as_str()
+            && (!mentioned(parent)
+                || (parent
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(&leaf))
+                    && said.matches(&leaf).count() < 2))
+        {
+            return true;
+        }
+    }
+    if let Some(pool) = arguments["pool"].as_str()
+        && !mentioned(pool)
+    {
+        return true;
+    }
+    arguments["people"].as_array().is_some_and(|people| {
+        people
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|person| person != "me" && !mentioned(person))
     })
 }
 
@@ -624,6 +681,15 @@ pub(super) async fn run(
     }
     let said = Said::new(tool, arguments)?;
     let mut result = match tool.name {
+        "search_docs" => {
+            let guide = super::super::help::guide(said.given("query"));
+            return Ok(Did::Saw(match guide {
+                Some(section) => json!({"shownBelow": section["title"]}),
+                None => {
+                    json!({"message": "No matching guide section. Say the guide does not say."})
+                }
+            }));
+        }
         "server_status" => mcp::status(state).await,
         "get_apps" => match said.text("app") {
             Some(app) => look::apps(state, Some(&installed(state, app).await?.0)).await,
@@ -806,6 +872,39 @@ pub(super) async fn names(state: &AppState) -> String {
 }
 
 /// Id and name of an installed app.
+/// The installed apps and the pools that the dashboard can open.
+pub(super) async fn known(state: &AppState, apps: bool, pools: bool) -> (Vec<Named>, Vec<Named>) {
+    let apps = async {
+        let found = if apps {
+            look::installed(state).await.ok()
+        } else {
+            None
+        };
+        let named = |app: InstalledApp| Named {
+            target: app.id,
+            name: app.name,
+        };
+        found.map(|all| all.installed.into_iter().map(named).collect())
+    };
+    let pools = async {
+        if !pools {
+            return Vec::new();
+        }
+        let (classic, smart) = tokio::join!(storage(state), smart_pools(state));
+        let classic = classic.map(|all| all.pools).unwrap_or_default();
+        let names = classic.into_iter().map(|pool| pool.name);
+        names
+            .chain(smart.iter().map(smart_name))
+            .map(|name| Named {
+                target: name.clone(),
+                name,
+            })
+            .collect()
+    };
+    let (apps, pools) = tokio::join!(apps, pools);
+    (apps.unwrap_or_default(), pools)
+}
+
 async fn installed(state: &AppState, asked: &str) -> Result<(String, String)> {
     let apps = look::installed(state).await?.installed;
     let app = pick("installed app", asked, &apps, |app| {
@@ -1309,27 +1408,47 @@ fn subfolder(shares: &Value, inside: &str, name: &str, pool: Option<&str>) -> Re
 }
 
 async fn make_folder(state: &AppState, who: &Caller, said: &Said) -> Result<Did> {
+    let mut refused = None;
     if let Some(inside) = said.0.get("inside") {
         let inside = inside
             .as_str()
             .ok_or_else(|| wrong("Give the parent folder in Files."))?
             .trim();
-        if said.text("protection").is_some() {
-            return Err(wrong(
+        let made = if said.text("protection").is_some() {
+            Err(wrong(
                 "Subfolders inherit protection. Use Files to create one.",
-            ));
+            ))
+        } else {
+            let shares = crate::files::visible_shares(state, &who.signed_in).await?;
+            subfolder(&shares, inside, said.given("name"), said.text("pool"))
+        };
+        match made {
+            Ok(did) => return Ok(did),
+            Err(e) => refused = Some((inside, e)),
         }
-        let shares = crate::files::visible_shares(state, &who.signed_in).await?;
-        return subfolder(&shares, inside, said.given("name"), said.text("pool"));
     }
     let (storage, smart) = tokio::join!(storage(state), smart_pools(state));
-    let storage = storage?;
+    let (storage, refused) = match (storage, refused) {
+        (Err(_), Some((_, e))) => return Err(e),
+        (storage, refused) => (storage?, refused),
+    };
     let classic = storage
         .pools
         .iter()
         .filter(|pool| pool.locked != Some(true))
         .map(|pool| pool.name.clone());
     let pools: Vec<_> = classic.chain(smart.iter().map(smart_name)).collect();
+    // The person can also have named a pool as the place.
+    let inside = match refused {
+        Some((inside, e)) => Some(
+            pools
+                .iter()
+                .find(|pool| pool.eq_ignore_ascii_case(inside))
+                .ok_or(e)?
+                .as_str(),
+        ),
+        None => None,
+    };
     // Models also write the pool into the name.
     let asked = said.given("name").trim_matches('/');
     let (written, name) = match asked.split_once('/') {
@@ -1343,7 +1462,7 @@ async fn make_folder(state: &AppState, who: &Caller, said: &Said) -> Result<Did>
             "For a subfolder give inside as the parent in Files and name as the new folder name only.",
         ));
     }
-    let pool = match (written.or(said.text("pool")), pools.as_slice()) {
+    let pool = match (written.or(inside).or(said.text("pool")), pools.as_slice()) {
         (Some(asked), _) => pick("pool", asked, &pools, |name| vec![name.clone()])?,
         (None, [only]) => only,
         (None, []) => {

@@ -22,7 +22,7 @@
   import { validate } from "../lib/ui/validation";
 
   type FilesApi = typeof liveFiles;
-  let { api = liveFiles, preview: initialPreview, initialShare, initialSnapshot }: { api?: FilesApi; preview?: string; initialShare?: string; initialSnapshot?: FileSnapshot } = $props();
+  let { api = liveFiles, preview: initialPreview, initialShare, initialSnapshot, target }: { api?: FilesApi; preview?: string; initialShare?: string; initialSnapshot?: FileSnapshot; /** A folder to show, or its `deleted` files or `snapshots`. */ target?: { share: string; view?: string } } = $props();
 
   const wide = new MediaQuery("(min-width: 1101px)", true);
   let root = $state<HTMLElement>();
@@ -899,6 +899,19 @@
         pick(items[0]);
         start("delete");
       }
+    });
+  });
+  let shown: typeof target;
+  $effect(() => {
+    if (!target || target === shown || !shares) return;
+    shown = target;
+    const { share: name, view } = target;
+    untrack(() => {
+      const known = shares!.find((s) => s.name === name);
+      if (!known) return;
+      if (share !== name || path || snapshot || binOpen || finding) open(name, "");
+      if (view === "deleted" && editable(known)) void showDeleted();
+      if (view === "snapshots" && known.snapshots) void chooseSnapshot();
     });
   });
   onAssistantChange(() => void refreshShares());

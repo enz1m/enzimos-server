@@ -61,6 +61,7 @@ export function factText({ key, value }: AssistantFact): string {
 
 export function lookText(tool: string, about: string | null): string {
   if (tool === "get_app_logs") return t("assistant-look-logs", { name: about ?? "" });
+  if (tool === "search_docs") return t("assistant-look-docs");
   if (tool === "find_app") return t("assistant-look-catalogue");
   if (about) return t("assistant-look-one", { name: about });
   const what = tool.replace(/^get_/, "");
@@ -82,7 +83,7 @@ export function problemText(code: string): string {
 }
 
 export type Piece = { text: string; bold?: boolean; code?: boolean };
-export type Block = { list: boolean; lines: Piece[][] };
+export type Block = { list: boolean; /** The first number of a numbered list. */ start?: number; lines: Piece[][] };
 
 /** The little formatting models use. Links and pictures stay the text they are. */
 export function blocks(text: string): Block[] {
@@ -94,9 +95,9 @@ export function blocks(text: string): Block[] {
       apart = true;
       continue;
     }
-    const item = line.match(/^(?:[-*•]|\d+[.)])\s+(.*)$/);
+    const item = line.match(/^(?:[-*•]|(\d+)[.)])\s+(.*)$/);
     const list = !!item;
-    const words = (item ? item[1] : line.replace(/^#+\s+/, ""))
+    const words = (item ? item[2] : line.replace(/^#+\s+/, ""))
       .split(/(\*\*[^*]+\*\*|`[^`]+`)/)
       .filter(Boolean)
       .map((part): Piece => {
@@ -105,8 +106,9 @@ export function blocks(text: string): Block[] {
         return { text: part };
       });
     const last = all.at(-1);
-    if (last && last.list === list && (list || !apart)) last.lines.push(words);
-    else all.push({ list, lines: [words] });
+    const start = item?.[1] ? Number(item[1]) : undefined;
+    if (last && last.list === list && !last.start === !start && (list || !apart)) last.lines.push(words);
+    else all.push({ list, start, lines: [words] });
     apart = false;
   }
   return all;

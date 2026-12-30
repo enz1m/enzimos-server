@@ -3,6 +3,7 @@
 //! carries one out after a click by the same person, and no tool reaches that.
 
 mod cards;
+mod links;
 mod talk;
 mod tools;
 
@@ -88,6 +89,7 @@ fn missing() -> Error {
 }
 
 /// Something that was said or done in a chat, as it is kept.
+#[derive(Clone)]
 struct Item {
     id: i64,
     at: i64,
@@ -111,7 +113,7 @@ fn news(conn: &Connection, chat: &str, after: i64) -> Result<Vec<Item>> {
     read(
         conn,
         "SELECT id, at, kind, json_remove(data, '$.result', '$.call'), state FROM assistant_items
-         WHERE chat = ?1 AND kind IN ('user', 'answer', 'look', 'card', 'problem')
+         WHERE chat = ?1 AND kind IN ('user', 'answer', 'guide', 'look', 'card', 'problem')
          AND (id > ?2 OR kind = 'card' OR (id = ?2 AND kind IN ('answer', 'problem'))) ORDER BY id",
         chat,
         after,
@@ -234,7 +236,16 @@ fn shown(item: Item, now: i64) -> Option<AssistantItem> {
     let text = |key: &str| item.data[key].as_str().unwrap_or_default().to_owned();
     let entry = match item.kind.as_str() {
         "user" => AssistantEntry::User { text: text("text") },
-        "answer" => AssistantEntry::Answer { text: text("text") },
+        "answer" => AssistantEntry::Answer {
+            text: text("text"),
+            links: serde_json::from_value(item.data["links"].clone()).unwrap_or_default(),
+        },
+        "guide" => AssistantEntry::Guide {
+            section: text("section"),
+            title: text("title"),
+            text: text("text"),
+            links: serde_json::from_value(item.data["links"].clone()).unwrap_or_default(),
+        },
         "look" => AssistantEntry::Look {
             tool: text("tool"),
             about: item.data["about"].as_str().map(str::to_owned),

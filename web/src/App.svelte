@@ -32,7 +32,7 @@
   // An agent sent the browser here to ask for access.
   const connecting = location.pathname === "/connect-agent";
   let page = $state(initialRoute.page);
-  let fileTarget = $state<{share:string;snapshot:import("./lib/api/client").FileSnapshot}>();
+  let fileTarget = $state.raw<{share:string;snapshot?:import("./lib/api/client").FileSnapshot;view?:string}>();
   $effect(()=>{const _p = page; untrack(clearTransientToasts); if(_p!=="files") fileTarget=undefined;});
   let poolTab = $state(initialRoute.poolTab);
   $effect(() => {
@@ -44,9 +44,12 @@
   });
   let appsReset = $state(0);
   // Links between pages; "disks" is the pools page's disks, "backups" opens the unified backups page.
-  // "disk:ID" is that disk, "pool:NAME" that pool.
+  // "disk:ID" is that disk, "pool:NAME" that pool, "app:ID" that app,
+  // "settings:TAB" that part of the settings, "files:VIEW:SHARE" that folder or a view of it.
   let shownDisk = $state("");
   let shownPool = $state.raw<{ name: string }>();
+  let shownApp = $state.raw<{ id: string }>();
+  let shownTab = $state.raw<{ tab: string }>();
   let question = $state<Leaving | null>(null);
   let leave = () => {};
   function asked(then: () => void): boolean {
@@ -58,8 +61,15 @@
     if (!sure && next !== page && asked(() => go(next, push, true))) return;
     shownDisk = next.startsWith("disk:") ? next.slice(5) : "";
     shownPool = next.startsWith("pool:") ? { name: next.slice(5) } : undefined;
+    shownApp = next.startsWith("app:") ? { id: next.slice(4) } : undefined;
+    shownTab = next.startsWith("settings:") ? { tab: next.slice(9) } : undefined;
+    const files = next.match(/^files:(\w*):(.+)$/s);
+    if (files) fileTarget = { share: files[2], view: files[1] };
     if (shownDisk) next = "disks";
     if (shownPool) next = "pools";
+    if (shownApp) next = "apps";
+    if (shownTab) next = "settings";
+    if (files) next = "files";
     const nextPoolTab = next === "disks" ? "disks" : "pools";
     const nextPage = next === "disks" ? "pools" : next === "backups" ? "snapshots" : next;
     poolTab = nextPoolTab;
@@ -78,6 +88,9 @@
   let notifRefresh = $state(0);
   let assistantOpen = $state(false);
   let assistantChat = $state("");
+  /** On a phone the chat made room for a page it opened. */
+  let assistantAside = $state(false);
+  $effect(() => { if (assistantOpen) assistantAside = false; });
   let events: EventSource | null = null;
   let pairings = $state<PendingPairing[]>([]);
   let hidden = $state<string[]>([]);
@@ -260,7 +273,7 @@
     } finally {
       session = null;
       setCsrfToken("");
-      assistantOpen = false;
+      assistantOpen = assistantAside = false;
       assistantChat = "";
       page = "overview";
       poolTab = "pools";
@@ -281,7 +294,17 @@
   <Assistant bind:chatId={assistantChat} onclose={() => (assistantOpen = false)} onnavigate={(next) => {
     if (window.innerWidth <= 1360) assistantOpen = false;
     go(next);
+  }} onlink={(next) => {
+    if (matchMedia("(max-width: 720px)").matches) {
+      assistantOpen = false;
+      assistantAside = true;
+    }
+    go(next);
   }} />
+{/snippet}
+{#snippet back()}
+  <Button icon="sparkles" onclick={() => (assistantOpen = true)}>{t("assistant-back")}</Button>
+  <IconButton icon="x" label={t("close")} onclick={() => (assistantAside = false)} />
 {/snippet}
 
 {#if driveFailed}
@@ -319,7 +342,7 @@
     <LoadError />
   {/await}
 {:else if view.kind === "app" && session}
-  <AppShell route={page} panel={admin && assistantOpen ? assistant : undefined} flush={page === "shares" || page === "files" || (page === "users" && admin) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications" || page === "activity" || page === "developer" || page.startsWith("sandbox:")}>
+  <AppShell route={page} panel={admin && assistantOpen ? assistant : undefined} foot={admin && assistantAside ? back : undefined} flush={page === "shares" || page === "files" || (page === "users" && admin) || page === "pools" || page === "apps" || page === "vms" || page.startsWith("vm:") || page === "network" || page === "settings"} wide={page === "overview" || page === "notifications" || page === "activity" || page === "developer" || page.startsWith("sandbox:")}>
     {#snippet sidebar()}<Sidebar {preload} {groups} selected={page.startsWith("sandbox:") ? "developer" : page} onselect={(id) => { if (id === "apps") appsReset += 1; go(id); }} />{/snippet}
     {#snippet status()}<StatusIndicators {stats} pools={poolGlances} onnavigate={go} />{/snippet}
     {#snippet trailing()}
@@ -393,7 +416,7 @@
       {#await pages.files()}
         <p role="status">{t("loading")}</p>
       {:then { default: Files }}
-        <Files initialShare={fileTarget?.share} initialSnapshot={fileTarget?.snapshot} />
+        <Files initialShare={fileTarget?.share} initialSnapshot={fileTarget?.snapshot} target={fileTarget?.view === undefined ? undefined : fileTarget} />
       {:catch}
         <LoadError />
       {/await}
@@ -413,7 +436,7 @@
         <LoadError />
       {/await}
     {:else if admin}
-      <Workspace appsReset={appsReset} browse={(share,snapshot)=>{fileTarget={share,snapshot};go("files")}} {page} account={session.account} {server} {stats} onnavigate={go} onaccount={refreshSession} bind:poolTab diskPreview={shownDisk} openPool={shownPool} />
+      <Workspace appsReset={appsReset} browse={(share,snapshot)=>{fileTarget={share,snapshot};go("files")}} {page} account={session.account} {server} {stats} onnavigate={go} onaccount={refreshSession} bind:poolTab diskPreview={shownDisk} openPool={shownPool} openApp={shownApp} openTab={shownTab} />
     {:else}
       <section class="not-found">
         <h1>{t("not-found-title")}</h1>
