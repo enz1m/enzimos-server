@@ -525,6 +525,7 @@ mod tests {
     #[tokio::test]
     async fn scheduled_updates_respect_policy_and_safety_guards() {
         let overview = AppsOverview {
+            unavailable_pool: None,
             catalogue: vec![],
             catalogue_problem: None,
             catalogue_checking: false,

@@ -25,4 +25,4 @@ newerApps: Array<NewerApp>, installed: Array<InstalledApp>, smartFolders: Array<
  * Apps' web interfaces are also reachable over plain HTTP on their own
  * ports from the home network.
  */
-plainWebPorts: boolean, };
+plainWebPorts: boolean, unavailablePool?: string, };

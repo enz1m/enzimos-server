@@ -1300,6 +1300,15 @@ impl Query for AppsQuery {
                     permissions: permissions_view(&e.permissions, None),
                 })
                 .collect(),
+            unavailable_pool: Apps::docker_root().and_then(|root| {
+                let pool = docker_home(&root)?;
+                let check = std::process::Command::new(
+                    "/usr/lib/enzimos-server/enzimos-server-docker-storage",
+                )
+                .output()
+                .ok()?;
+                (check.status.code() == Some(1)).then(|| pool.to_owned())
+            }),
             catalogue_problem: problem,
             catalogue_checking,
             catalogue_old_days: client.old_days(catalogue::unix_now()),
@@ -2850,7 +2859,12 @@ fn docker_storage(apps: &Apps, pool: &str) -> Result<(), Refusal> {
     };
     std::fs::create_dir_all("/etc/docker")
         .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
-    let config = json!({ "data-root": path, "log-driver": "local", "storage-driver": "overlay2" });
+    let config = json!({
+        "data-root": path,
+        "containerd-namespace": "enzimos",
+        "log-driver": "local",
+        "storage-driver": "overlay2",
+    });
     write_private(
         Path::new(DOCKER_CONFIG),
         &serde_json::to_vec_pretty(&config).expect("json"),
@@ -3981,6 +3995,27 @@ fn copy_app_data(from: &str, to: &str, zfs_pool: Option<&str>) -> Result<(), Ref
     rustix::fs::syncfs(&root).map_err(|e| Refusal("copy-failed", e.to_string()))?;
     if let Some(pool) = zfs_pool {
         run("copy-failed", "zpool", &["sync", pool])?;
+    }
+    verify_app_copy(&src, &dst)
+}
+
+fn verify_app_copy(src: &str, dst: &str) -> Result<(), Refusal> {
+    let changes = run(
+        "copy-failed",
+        "rsync",
+        &[
+            "--dry-run",
+            "--checksum",
+            "--itemize-changes",
+            "--delete",
+            "-rlHD",
+            "--",
+            src,
+            dst,
+        ],
+    )?;
+    if !changes.is_empty() {
+        return Err(Refusal("copy-failed", "App data did not match".into()));
     }
     Ok(())
 }
@@ -5164,6 +5199,15 @@ mod tests {
                 .symlink_metadata()
                 .unwrap()
                 .is_symlink()
+        );
+
+        std::fs::write(dst.join(".hidden"), b"broken").unwrap();
+        assert!(
+            verify_app_copy(
+                &format!("{}/.", src.display()),
+                &format!("{}/", dst.display()),
+            )
+            .is_err()
         );
 
         let empty_src = root.path().join("empty_src");

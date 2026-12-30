@@ -322,7 +322,10 @@ impl Apps {
                 && docker_storage(self, &app.pool).is_ok()
                 && runtime::start_docker("60s").is_ok()
                 && super::backup::settle(self, &format!("app:{id}")).is_ok()
-                && self.storage.require_open(&app.dataset).is_ok()
+                // ZFS can mount an app dataset with canmount=off on the pool root.
+                // Recheck the actual data mount after settling any interrupted restore.
+                && self.storage.require_unlocked(&app.dataset).is_ok()
+                && mounted_exactly(&self.storage, &app.dataset, &app.data_path)
         })
     }
 

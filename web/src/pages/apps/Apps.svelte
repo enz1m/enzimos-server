@@ -176,10 +176,25 @@
 
   let details = $state<AppDetails | null>(null);
   let pool = $state("");
+  function fastPool(name: string) {
+    const home = homes.find(h => h.name === name);
+    if (home) return level(home).startsWith("fast") || home.label.includes(" · SSD cache · ");
+    const members = storage.disks.filter(d => d.role.kind === "pool" && d.role.pool === name);
+    return members.length > 0 && members.every(d => !d.disk.rotational);
+  }
+  const bySpeed = (a: string, b: string) => Number(fastPool(b)) - Number(fastPool(a));
+  const customPools = $derived((inventory?.pools ?? [])
+    .filter(name => !storage.pools.some(p => p.name === name && p.locked))
+    .sort(bySpeed));
+  const missing = $derived(apps.unavailablePool);
+  const poolNotice = $derived(missing
+    ? t(storage.pools.some(p => p.name === missing && p.locked && p.lockReason !== "missing-member")
+      ? "apps-pool-locked" : "apps-pool-away", { pool: homeLabel(homes, missing) })
+    : t("apps-need-pool"));
   const availablePools = $derived([
     ...homes.filter(h => h.active && h.available).map(h => h.name),
-    ...storage.pools.filter(p => p.kind !== "array").map(p => p.name),
-  ]);
+    ...storage.pools.filter(p => p.kind !== "array" && !p.locked).map(p => p.name),
+  ].sort(bySpeed));
   const targets = $derived(homeOptions(homes, availablePools, [...(details?.existingDataPools ?? []), pool]));
   const selectedHome = $derived(homes.find(h => h.name === pool));
   const poolChoices = $derived(targets.filter((o, i) => targets.findIndex(p => samePool(p.value, o.value)) === i));
@@ -647,6 +662,10 @@
   );
 
   function startInstall(expandAdvanced = false) {
+    if (missing || !targets.length) {
+      detailsOpen = true;
+      return;
+    }
     const kept = details?.existingDataPools ?? [];
     const options = homeOptions(homes, availablePools, kept);
     pool = (options.find((o) => kept.includes(o.value)) ?? options[0])?.value ?? "";
@@ -938,6 +957,16 @@
   {/if}
 {/snippet}
 
+{#snippet storageNotice()}
+  <Section>
+    <Row icon="database" title={poolNotice}>
+      {#snippet trailing()}
+        <Button onclick={() => onnavigate?.("pools")}>{t(missing ? "ui-shares-open-pools" : "apps-create-pool")}</Button>
+      {/snippet}
+    </Row>
+  </Section>
+{/snippet}
+
 {#if mode === "store"}
   <PageHeader title={t("apps-store")} description={t("apps-store-description")}>
     {#snippet actions()}
@@ -954,8 +983,8 @@
     {:else if apps.catalogueOldDays}
       <Section><Row icon="info" title={t("apps-catalogue-old", { days: apps.catalogueOldDays })} subtitle={t("apps-catalogue-old-hint")} /></Section>
     {/if}
-    {#if !targets.length && !homes.length}
-      <Section><Row icon="database" title={t("apps-need-pool")} subtitle={t("apps-need-pool-hint")} /></Section>
+    {#if missing || (!targets.length && !homes.some(h => h.available))}
+      {@render storageNotice()}
     {/if}
 
     <div class="store-controls">
@@ -1054,6 +1083,7 @@
         />
     </div>
   {:else}
+    {#if missing}{@render storageNotice()}{/if}
     <SplitView label={t("apps-installed-label")} open={mobileDetailOpen}>
       {#snippet list()}
         <div class="master-header">
@@ -1198,7 +1228,12 @@
       {#if task || !entries.length || filteredInstalled.length}
       <section class="detail-pane" aria-label={t("apps-details-label")}>
         {#if task && inventory}
-          {#key task}<CustomApps {homes} {inventory} {task} onclose={endTask} />{/key}
+          {#if task.kind === "add" && (missing || !customPools.length)}
+            <Button icon="chevron-left" onclick={() => endTask()}>{t("apps-back")}</Button>
+            {#if !missing}{@render storageNotice()}{/if}
+          {:else}
+            {#key task}<CustomApps {homes} inventory={{ ...inventory, pools: customPools }} {task} onclose={endTask} />{/key}
+          {/if}
         {:else if customApp}
           {@const app = customApp}
           <div class="mobile-back">
@@ -1576,8 +1611,8 @@
         <p class="meta">
           <a href={details.homepage} target="_blank" rel="noopener noreferrer">{t("apps-homepage")}</a> · {t("apps-licence", { licence: chosen.license })}
         </p>
-        {#if !targets.length && !homes.length && !installedIds.has(chosen.id)}
-          <p class="meta">{t("apps-need-pool-hint")}</p>
+        {#if (missing || (!targets.length && !homes.some(h => h.available))) && !installedIds.has(chosen.id)}
+          <p class="meta">{poolNotice}</p>
         {/if}
       {:else}
         <p class="meta">{t("loading")}</p>
@@ -1599,7 +1634,9 @@
         {t("apps-manage")}
       </Button>
     {:else if chosen}
-      {#if !targets.length && homes.length}
+      {#if missing}
+        <Button variant="primary" onclick={() => { detailsOpen = false; onnavigate?.("pools"); }}>{t("ui-shares-open-pools")}</Button>
+      {:else if !targets.length && homes.some(h => h.available)}
         <Button onclick={() => { detailsOpen = false; window.scrollTo(0, 0); }}>{t("workload-use")}</Button>
       {:else if !targets.length}
         <Button variant="primary" autofocus onclick={() => { detailsOpen = false; onnavigate?.("pools"); }}>{t("apps-create-pool")}</Button>
@@ -1650,7 +1687,7 @@
       {:else if chosen?.id === "calibre-web"}
         <p>{t("app-calibre")}</p>
       {/if}
-      {#if targets.length}
+      {#if targets.length > 1}
         <SelectField label={t("apps-pool")} hint={t("apps-pool-hint")}
           bind:value={() => poolChoices.find(o => samePool(o.value, pool))?.value ?? pool, v => pool = v}
           options={poolChoices.map(o => ({ value: o.value, label: homeLabel(homes, o.value) }))} />

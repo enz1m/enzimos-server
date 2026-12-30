@@ -413,8 +413,6 @@
 {#if task.kind === "review"}
   {#if busy && !review}<p class="hint" role="status">{t("ui-custom-apps-resolving-images")}</p>{/if}
   {#if error}<div class="note error" role="alert"><Icon name="triangle-alert" size={16} /><div><span>{error}</span><Button onclick={() => run(() => inspect())}>{t("custom-form-try-again")}</Button></div></div>{/if}
-{:else if !inventory.pools.length}
-  <div class="note"><Icon name="info" size={16} /><div><strong>{t("apps-need-pool")}</strong><span>{t("apps-need-pool-hint")}</span></div></div>
 {:else}
   {#if task.kind === "add"}
     <Segmented label={t("custom-form-how")} bind:value={how} options={[{ value: "paste", label: t("ui-custom-apps-paste-from-readme") }, { value: "hand", label: t("custom-app-by-hand") }]} />

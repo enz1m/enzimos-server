@@ -39,6 +39,9 @@ echo "{\"data-root\":\"/srv/pools/smart-0123456789abcdef01234567/docker\"}" >/et
 "$g" /tmp/smart
 check "Smart Docker shutdown avoids circular wait" test ! -e "/tmp/smart/$order"
 check "Docker and its socket wait for their Smart mount" bash -c "for d in smart smart-reset; do for u in service socket; do grep -Fx ConditionPathIsMountPoint=/srv/pools/smart-0123456789abcdef01234567 /tmp/\$d/docker.\$u.d/50-enzimos-home.conf || exit 1; done; done"
+echo "{\"data-root\":\"/srv/pools/vault/docker\",\"containerd-namespace\":\"enzimos\"}" >/etc/docker/daemon.json
+"$g" /tmp/new-engine
+check "new engines keep containerd on the app pool" bash -c "! grep -r ConditionPathIsMountPoint /tmp/classic /tmp/new-engine && grep -Fx ExecCondition=/usr/lib/enzimos-server/enzimos-server-docker-storage /tmp/new-engine/containerd.service.d/50-enzimos-home.conf && grep -Fx \"ExecStart=/usr/bin/containerd --root /srv/pools/vault/docker/containerd\" /tmp/new-engine/containerd.service.d/50-enzimos-home.conf && test ! -e /tmp/classic/containerd.service.d"
 unlink /etc/docker/daemon.json
 check "the app catalogue is its own package" bash -c "pacman -Qqo /usr/share/enzimos-server-apps/catalogue.json | grep -Fx enzimos-server-apps"
 check "sysusers" systemd-sysusers

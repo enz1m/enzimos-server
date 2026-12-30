@@ -271,6 +271,9 @@ pub struct AppsOverview {
     /// Apps' web interfaces are also reachable over plain HTTP on their own
     /// ports from the home network.
     pub plain_web_ports: bool,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_pool: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -1,0 +1,41 @@
+#!/bin/bash
+# Socket activation can start Docker without going through the app manager.
+warn() { echo "Docker storage: $1; keeping the configured start" >&2; exit 0; }
+stop() { echo "Docker storage: $1" >&2; exit 1; }
+config=/etc/docker/daemon.json
+if [[ ! -e $config ]]; then
+    [[ -d /var/lib/docker/containers ]] && exit 0
+    stop "no engine configured"
+fi
+root=$(jq -er '."data-root" // "/var/lib/docker"' "$config" 2>/dev/null) || warn "cannot read configuration"
+[[ $root == /var/lib/docker && -d $root/containers ]] && exit 0
+[[ $root =~ ^/srv/pools/([^/]+)/docker(/engine-[0-9a-f]{48})?$ ]] || warn "unrecognized engine path"
+name=${BASH_REMATCH[1]}
+pool=/srv/pools/$name
+runtime=/run/enzimos-server-system/imports.json
+detail=
+if [[ -e $runtime ]]; then
+    locked=$(jq -r --arg name "$name" '.lockedPools[$name] // empty' "$runtime" 2>/dev/null) || detail="cannot read pool state"
+    [[ -z $locked ]] || stop "$name is locked"
+fi
+# Btrfs subvolumes share their parent's mount. ZFS mounts docker separately.
+seen= mounted= dataset= kind=
+while read -r id parent device sub path rest; do
+    [[ $path == / ]] && seen=yes
+    if [[ $path == "$pool" ]]; then
+        mounted=yes
+        kind=${rest#* - }
+        kind=${kind%% *}
+    fi
+    if [[ $path == "$pool/docker" ]]; then
+        dataset=yes
+        [[ $rest == *" - zfs $name/docker "* ]] || detail="unexpected dataset source"
+    fi
+done </proc/self/mountinfo
+[[ $seen ]] || warn "cannot read mounts"
+[[ $mounted || $dataset ]] || stop "$name is not mounted"
+[[ $kind != zfs || $dataset ]] || stop "$name/docker is not mounted"
+[[ $kind == btrfs || $kind == zfs ]] || detail="unexpected pool mount"
+[[ -d $root ]] || detail="unexpected engine directory"
+[[ -z $detail ]] || warn "$detail"
+exit 0
