@@ -73,6 +73,7 @@ export function problemText(code: string): string {
   if (code === "install-pending") return t("assistant-install-pending");
   if (code === "card-results") return t("assistant-card-results");
   if (code === "unchanged") return t("assistant-problem-unchanged");
+  if (code === "no-guide") return t("assistant-problem-no-guide");
   if (code === "cut") return t("assistant-problem-cut");
   if (code === "busy") return t("assistant-problem-busy");
   if (code === "assistant-no-answer") return t("assistant-problem-no-answer");

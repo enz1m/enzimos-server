@@ -6601,6 +6601,7 @@ assistant-continue = 继续
 assistant-install-pending = 检查时，应用还未安装完成。请前往“应用”查看当前状态。
 assistant-card-results = 只有卡片上标记为已完成的更改才已生效。
 assistant-problem-unchanged = 未做任何更改。
+assistant-problem-no-guide = 服务器指南中没有这方面的内容。
 assistant-problem-cut = 回答过长,在此中断。
 assistant-problem-busy = 本地 AI 正忙。请稍后再试。
 assistant-problem-no-answer = 没有得到回答。请换个说法再问一次。

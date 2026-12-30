@@ -6800,6 +6800,7 @@ assistant-continue = Continue
 assistant-install-pending = An app installation was still pending when I checked. See Apps for its current status.
 assistant-card-results = Only changes marked as done on the cards are complete.
 assistant-problem-unchanged = No change was made.
+assistant-problem-no-guide = The server guide has nothing on that.
 assistant-problem-cut = The answer got too long and stops here.
 assistant-problem-busy = Local AI is busy. Try again in a moment.
 assistant-problem-no-answer = No answer came. Ask again, maybe in other words.

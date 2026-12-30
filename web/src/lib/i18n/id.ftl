@@ -6604,6 +6604,7 @@ assistant-continue = Lanjutkan
 assistant-install-pending = Saat saya periksa, pemasangan aplikasi belum selesai. Lihat Aplikasi untuk status terkini.
 assistant-card-results = Hanya perubahan yang ditandai selesai pada kartu yang sudah dilakukan.
 assistant-problem-unchanged = Tidak ada perubahan yang dibuat.
+assistant-problem-no-guide = Panduan server tidak membahas hal itu.
 assistant-problem-cut = Jawabannya terlalu panjang dan berhenti di sini.
 assistant-problem-busy = AI Lokal sedang sibuk. Coba lagi sebentar lagi.
 assistant-problem-no-answer = Tidak ada jawaban. Tanyakan lagi, mungkin dengan kata lain.

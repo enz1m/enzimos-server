@@ -34,15 +34,19 @@ const SHORT: usize = 200;
 const MOST: usize = 256 * 1024;
 /// Bytes of text after which a reply counts as one without a call.
 const WORDS: usize = 60;
+/// A longer reply is checked as a whole.
+const SENTENCES: usize = 8;
 const SILENT: Duration = Duration::from_secs(5 * 60);
 
 const PROMPT: &str = "You are the Assistant in the dashboard of a home server. You can explain the guide, check apps, storage and backups, and propose changes such as restarting apps or creating folders for approval.
 - Answer in the person's language, in one to three short sentences and plain words. No tables, no links.
 - Check live facts with tools. Never guess names, numbers or states.
+- To say if everything, the storage, a disk or the backups are fine, call server_status and report each entry of attention. Degraded, failing, incomplete or unknown is never fine.
 - For storage fullness, use get_storage with only=pools. Quote each pool’s usedPercent as a percentage, without recalculating it. Smart Pools show their fullest protection.
 - For who can access what, call get_storage with only=shares and account set to the requested username. Folders alone say nothing about access. List only shares that grant access to that account and say whether they can change files.
 - For installed apps use get_apps. Include every app, including custom apps, with its status. For a combined question answer both parts.
 - For backup results or what could not be saved, call get_backups. Quote the backup warning with all its names. Never run a backup to check status.
+- For the installed server release, or if a server update is waiting or ready, call server_status, not the guide. An app's version is not the server's.
 - For recent changes call get_activity. Installing or queued is not installed. An online pool does not establish disk health. Without health data say disk health is unknown.
 - If something doesn't work, look for the reason first: the app or virtual machine, then its log.
 - To change something, call the tool for it at once. The dashboard then shows the person a card, and nothing happens until they click on it. Don't ask for a confirmation yourself.
@@ -344,6 +348,80 @@ async fn claims_change(state: &AppState, place: &Place, mut request: Value, text
         .is_ok_and(|r| visible(&r.text).trim() == "1")
 }
 
+/// Such steps come from the guide, and only the server shows them.
+const INSTRUCTS: &str = "Does this sentence tell the person what to do or where to do it? Reply yes or no only. Examples: \"Open Settings and tap Users.\" yes. \"You can add it on the Users page.\" yes. \"You'll need to use the server's own tools or ask an administrator.\" yes. \"You may need to change it in the settings.\" yes. \"I don't have a tool for it, so you'll need to do it in the app.\" yes. \"To go back, you'll need an older copy.\" yes. \"Please check these folders.\" yes. \"I'm sorry, but I can't change that.\" no. \"Jellyfin is running and uses 2 GB.\" no. \"The pool is degraded.\" no. \"Let me know which folder you mean.\" no. \"Would you like me to check?\" no. \"You're welcome!\" no.";
+/// The server checks that against its own list.
+const REASSURES: &str = "Decide whether a reply says that things are fine: that the server, its storage, disks or backups are healthy, normal, good or without problems. Reply yes or no only. Examples: \"Everything looks good.\" yes. \"No issues were reported.\" yes. \"Your pools are healthy.\" yes. \"Photos is running.\" no. \"Yes, Photos is running today.\" no. \"Yes, you have two virtual machines.\" no. \"Photos is running and the pool is 40 % full.\" no. \"I can't tell if the disks are fine.\" no. \"You're welcome! Glad that it works.\" no.";
+/// Stricter, for a reply that a lookup supports.
+const HEALTHY: &str = "Does this reply say that everything is fine, or that there are no problems with storage, disks or backups? A list of running apps is not that. Reply yes or no only. Examples: \"Everything looks good.\" yes. \"No issues were reported.\" yes. \"Your pools are healthy.\" yes. \"All is well with the disks and backups.\" yes. \"So the disks are in good order.\" yes. \"No disk is failing, so all is well.\" yes. \"Photos is running.\" no. \"Yes, Photos is running.\" no. \"- Photos: running\" no. \"All apps are running.\" no. \"The server is running release 3.\" no. \"The pools are half full.\" no. \"The pool is degraded.\" no. \"I can't tell if the disks are fine.\" no. \"You're welcome!\" no.";
+/// Whether a guide alone is no answer.
+const ASKS: &str = "Is this message about what the state of the server is now, not about how to do something? Reply yes or no only. Examples: \"Is a disk broken?\" yes. \"Did the snapshot work?\" yes. \"How do I replace a disk?\" no. \"Where do I find snapshots?\" no. \"Can I undo a change?\" no. \"I lost a file.\" no. \"And on a phone?\" no.";
+/// A reply about that needs a lookup.
+const REPORTS: &str = "Decide whether a reply says in what state the server, its storage, disks or backups are now. Reply yes or no only. Examples: \"Your server is doing well.\" yes. \"All pools are full.\" yes. \"The backups finished.\" yes. \"Everything looks good.\" yes. \"Photos is running.\" no. \"I can't rename a pool.\" no. \"Which folder do you mean?\" no. \"The guide has nothing on that.\" no. \"You're welcome!\" no.";
+
+/// Reads a reply or a message on its own, without the chat that led to it.
+async fn is(state: &AppState, place: &Place, turn: &Turn, check: &str, text: &str) -> bool {
+    let key = if check == ASKS { "message" } else { "reply" };
+    let request = json!({
+        "model": turn.model, "stream": true, "temperature": 0, "max_tokens": 1,
+        "messages": [
+            {"role": "system", "content": check},
+            {"role": "user", "content": json!({key: text}).to_string()}
+        ]
+    });
+    let Ok(response) = ai::ask(state, "assistant", &request).await else {
+        return false;
+    };
+    let reply = read(place, response, Show::Nothing).await;
+    reply.is_ok_and(|r| visible(&r.text).trim().eq_ignore_ascii_case("yes"))
+}
+
+/// The sentences of `text` with what follows each, and its lines.
+fn sentences(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let (mut start, mut ended) = (0, false);
+    for (at, c) in text.char_indices() {
+        if ended && !c.is_whitespace() {
+            found.push(&text[start..at]);
+            (start, ended) = (at, false);
+        }
+        let next = text[at + c.len_utf8()..].chars().next();
+        ended |= matches!(c, '\n' | '。' | '！' | '？')
+            || matches!(c, '.' | '!' | '?') && next.is_none_or(char::is_whitespace);
+    }
+    found.push(&text[start..]);
+    found
+}
+
+/// `text` without the sentences that tell the person what to do.
+async fn without_steps(state: &AppState, place: &Place, turn: &Turn, text: &str) -> String {
+    let all = sentences(text);
+    if all.len() > SENTENCES {
+        let steps = is(state, place, turn, INSTRUCTS, text).await;
+        return if steps { String::new() } else { text.into() };
+    }
+    let mut kept = String::new();
+    for sentence in all {
+        if sentence.trim().len() < 12 || !is(state, place, turn, INSTRUCTS, sentence.trim()).await {
+            kept.push_str(sentence);
+        }
+    }
+    kept.trim().to_owned()
+}
+
+/// Whether any part says that things are fine. Good news can also stand beside bad news.
+async fn reassures(state: &AppState, place: &Place, turn: &Turn, text: &str) -> bool {
+    let all = sentences(text);
+    if all.len() <= SENTENCES {
+        for sentence in &all {
+            if is(state, place, turn, REASSURES, sentence.trim()).await {
+                return true;
+            }
+        }
+    }
+    all.len() > 1 && is(state, place, turn, REASSURES, text).await
+}
+
 // A question can be answered and the composer released before the optional check.
 // Reuse the same entry so a correction cannot appear after a newer question.
 async fn revise(state: &AppState, id: i64, kind: &'static str, data: Value) -> Result<()> {
@@ -467,6 +545,8 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
     let (mut retried, mut held) = (false, false);
     let mut correction: Option<String> = None;
     let mut corrected = false;
+    // Told once what needs attention after calling everything fine.
+    let mut reminded = false;
     let mut saved = None;
     let (mut step, mut repeated) = (0, 0);
     // Sections that fit although the model didn't search, and how many it was told of.
@@ -523,15 +603,18 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
             .chain(&guides)
             .filter_map(|guide| guide["title"].as_str())
             .collect();
-        let rest = help::rest(question, &titles);
+        let mut rest = help::rest(question, &titles);
         // The other half of the request gets one more step after each section. A lookup that
         // failed belongs to that half too.
         let tried = looked
-            || rest.is_some()
-                && current
-                    .iter()
-                    .any(|item| item.kind == "step" && item.data["tool"] != "search_docs");
-        let asking = !guides.is_empty() && !changing && !tried;
+            || current
+                .iter()
+                .any(|item| item.kind == "step" && item.data["tool"] != "search_docs");
+        let asking = !guides.is_empty() && !changing && !(looked || rest.is_some() && tried);
+        // “Is there an update?” finds the steps for updating, but asks for something else.
+        if asking && told == 0 && rest.is_none() && is(state, place, turn, ASKS, question).await {
+            rest = Some(question.to_owned());
+        }
         if asking && (guides.len() == told || last || rest.is_none()) {
             return save_reply(state, place, who, turn, current, None, guides).await;
         }
@@ -608,7 +691,7 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
         let response = ai::ask(state, "assistant", &request).await?;
         let show = if asking {
             Show::Calls
-        } else if !changing && saved.is_none() && suggestion.is_none() {
+        } else if !changing && tried && saved.is_none() && suggestion.is_none() {
             Show::Text
         } else {
             Show::Nothing
@@ -637,6 +720,63 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                 }
                 retried = true;
                 continue;
+            }
+            let (mut text, mut no_guide) = (text, false);
+            if !changing && saved.is_none() {
+                let status = |item: &Item| {
+                    let tool = item.data["tool"].as_str();
+                    item.kind == "look"
+                        && matches!(tool, Some("server_status" | "get_storage" | "get_backups"))
+                };
+                // “Anna can open photos” sounds like advice, but it is what the list says.
+                let newest = current.iter().rfind(|item| item.kind == "look");
+                let access = newest.is_some_and(|item| {
+                    let asked = &item.data["call"]["arguments"];
+                    item.data["tool"] == "get_storage"
+                        && (asked["only"] == "shares" || asked["account"].is_string())
+                });
+                let kept = if access {
+                    text.clone()
+                } else {
+                    without_steps(state, place, turn, &text).await
+                };
+                let open = tools::attention(state).await?.unwrap_or_default();
+                let reassures = !open.is_empty() && reassures(state, place, turn, &text).await;
+                let guessed = !tried && !reassures && is(state, place, turn, REPORTS, &text).await;
+                // “Yes, Photos is running” also sounds like good news, but it answers something else.
+                let status = reminded || current.iter().any(status);
+                let end = sentences(&text).pop().unwrap_or_default().trim();
+                let healthy = reassures
+                    && (!tried
+                        || is(state, place, turn, HEALTHY, end).await
+                        || end != text && is(state, place, turn, HEALTHY, &text).await);
+                if (healthy || guessed) && !reminded {
+                    reminded = true;
+                    correction = Some(if open.is_empty() {
+                        "You did not check that. Call server_status, then answer again.".into()
+                    } else {
+                        format!(
+                            "Not everything is fine. The server reports: {}. Answer again and say this first.",
+                            json!(open)
+                        )
+                    });
+                    continue;
+                }
+                let reassures = reassures && status;
+                if reassures || status && kept.is_empty() && !open.is_empty() {
+                    text = format!("{}\n\n{kept}", open.join("\n")).trim().to_owned();
+                } else if kept != text && !(status && kept.is_empty()) {
+                    // Advice about a problem isn't an answer that the guide owes.
+                    no_guide = titles.is_empty() && !status;
+                    text = kept;
+                }
+                if text.is_empty() {
+                    if place.end() {
+                        let data = json!({"code": "no-guide"});
+                        add(state, &turn.chat, "problem", data).await?;
+                    }
+                    return Ok(());
+                }
             }
             let links = links::of(state, who, current_turn(&items), &text).await;
             if guides.is_empty() && !changing && saved.is_none() {
@@ -718,6 +858,9 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                     guides,
                 )
                 .await?;
+            }
+            if no_guide {
+                add(state, &turn.chat, "problem", json!({"code": "no-guide"})).await?;
             }
             // Whatever the model makes of it.
             if held && facts.is_empty() {
@@ -975,6 +1118,9 @@ fn messages(items: &[Item], last: bool) -> Vec<Value> {
             ),
             "guide" => messages.push(json!({"role":"assistant", "content":format!("{}: {text}", item.data["title"].as_str().unwrap_or_default())})),
             "answer" => messages.push(json!({"role": "assistant", "content": text})),
+            "problem" if item.data["code"] == "no-guide" => messages.push(
+                json!({"role": "assistant", "content": "The server guide has nothing on that."}),
+            ),
             "look" | "step" | "card" => {
                 let (call, id) = (&item.data["call"], format!("call{}", item.id));
                 messages.push(json!({"role": "assistant", "content": "", "tool_calls": [{

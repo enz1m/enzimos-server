@@ -6604,6 +6604,7 @@ assistant-continue = 続ける
 assistant-install-pending = 確認時点ではアプリのインストールが完了していませんでした。現在の状況は「アプリ」で確認できます。
 assistant-card-results = カードに完了と表示された変更だけが完了しています。
 assistant-problem-unchanged = 何も変更していません。
+assistant-problem-no-guide = サーバーガイドには、これについての説明がありません。
 assistant-problem-cut = 回答が長くなりすぎたため、ここで止まりました。
 assistant-problem-busy = ローカル AI は処理中です。少し待ってからもう一度お試しください。
 assistant-problem-no-answer = 回答がありませんでした。言い方を変えてもう一度聞いてみてください。

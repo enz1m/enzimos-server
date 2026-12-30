@@ -55,7 +55,7 @@ fn words(text: &str) -> BTreeSet<String> {
                 "iphone" | "android" | "mobile" | "smartphone" => "phone",
                 "yesterday" | "yesterdays" | "previous" | "older" => "earlier",
                 "bin" | "trash" | "removed" | "binned" | "delete" | "deleting" => "deleted",
-                "people" | "users" => "user",
+                "person" | "people" | "users" => "user",
                 "create" => "add",
                 "bring" | "recover" | "restoring" => "restore",
                 "shared" => "share",

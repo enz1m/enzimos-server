@@ -6660,6 +6660,7 @@ assistant-continue = চালিয়ে যান
 assistant-install-pending = দেখার সময় একটি অ্যাপ ইনস্টল করা শেষ হয়নি। বর্তমান অবস্থা জানতে অ্যাপস দেখুন।
 assistant-card-results = শুধু কার্ডে সম্পন্ন হিসেবে চিহ্নিত পরিবর্তনগুলোই শেষ হয়েছে।
 assistant-problem-unchanged = কোনো পরিবর্তন করা হয়নি।
+assistant-problem-no-guide = সার্ভার গাইডে এ বিষয়ে কিছু নেই।
 assistant-problem-cut = উত্তরটি খুব লম্বা হয়ে এখানে থেমে গেছে।
 assistant-problem-busy = স্থানীয় AI ব্যস্ত। একটু পরে আবার চেষ্টা করুন।
 assistant-problem-no-answer = কোনো উত্তর আসেনি। আবার জিজ্ঞাসা করুন, হয়তো অন্যভাবে।

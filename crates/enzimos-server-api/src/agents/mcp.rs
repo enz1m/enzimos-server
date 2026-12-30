@@ -9,7 +9,7 @@ use axum::extract::{Extension, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use enzimos_server_protocol::{AgentAccess, AgentLevel, UpdateCheck};
+use enzimos_server_protocol::{AgentAccess, AgentLevel, Release, StorageOverview, UpdateCheck};
 use rmcp::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, DiscoverResult,
@@ -276,7 +276,7 @@ const TOOLS: &[Entry] = &[
     Entry {
         name: "server_status",
         title: "Server status",
-        description: "How the server is doing: load, memory, how full the pools are, the busiest apps, current problems and whether an update is waiting. Start here when something is slow. A pool's `usedPercent` is that of its fullest protection, and null means unknown.",
+        description: "How the server is doing: load, memory, how full the pools are, the busiest apps, the installed server release and whether a server update is ready. `attention` lists what is wrong now, or says that nothing is and what was checked. Start here when something is slow. A pool's `usedPercent` is that of its fullest protection, and null means unknown.",
         needs: server(AgentLevel::Look),
         looks: true,
         plans: None,
@@ -313,7 +313,7 @@ const TOOLS: &[Entry] = &[
     Entry {
         name: "get_storage",
         title: "Storage",
-        description: "Pools with their checks, the health of the disks, folders, and shares with who may use them. `freeBytes` is the room for new files: Smart Pool folders with the same protection share it, and null means unknown. `rawDiskBytes` is not room for files. Long lists are cut and `leftOut` says by how much: use `only` to see more of one.",
+        description: "What needs attention, pools with their checks, the health of the disks, folders, and shares with who may use them. `freeBytes` is the room for new files: Smart Pool folders with the same protection share it, and null means unknown. `rawDiskBytes` is not room for files. Long lists are cut and `leftOut` says by how much: use `only` to see more of one.",
         needs: server(AgentLevel::Look),
         looks: true,
         plans: None,
@@ -1055,24 +1055,22 @@ pub(super) async fn status(state: &AppState) -> Result<Value> {
         name: "app-usage".into(),
         params: json!({}),
     });
-    let (usage, update, problems) = tokio::join!(
+    let (usage, update, storage, smart) = tokio::join!(
         usage,
         state.system.query("update-status"),
-        state.store.run(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT title FROM notifications
-                 WHERE condition IS NOT NULL AND level IN ('warning','error')
-                 ORDER BY critical DESC, id DESC LIMIT 8",
-            )?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-        }),
+        look::query::<StorageOverview>(state, "storage", json!({})),
+        state.system.query("smart-pool-status"),
     );
-    let update = update
-        .ok()
-        .and_then(|u| serde_json::from_value::<UpdateCheck>(u["lastCheck"].clone()).ok());
+    let (storage, smart) = (storage.ok(), smart.ok());
+    let attention = look::attention(state, storage.as_ref(), smart.as_ref()).await?;
+    // Without an answer, the last known state would read as the current one.
+    let pools = (storage.is_some() && smart.is_some()).then_some(pools);
+    let (release, update) = releases(&update.unwrap_or_default());
     Ok(json!({
+        "attention": attention,
         "name": state.name(),
+        "serverRelease": release,
+        "serverUpdate": update,
         "uptimeSeconds": stats.as_ref().map(|s| s.uptime_seconds),
         "cpuPercent": stats.as_ref().map(|s| s.cpu_percent.round()),
         "cpuCount": stats.as_ref().map(|s| s.cpu_count),
@@ -1082,9 +1080,35 @@ pub(super) async fn status(state: &AppState) -> Result<Value> {
         "pools": pools,
         // Null when Docker gives no answer.
         "busiestApps": usage.ok().map(|rows| busiest(&rows)),
-        "problems": problems?.iter().map(|p| plain(p)).collect::<Vec<_>>(),
-        "updateWaiting": update.map(|check| !check.changes.is_empty()),
     }))
+}
+
+/// The installed release, and whether a newer one is ready.
+fn releases(status: &Value) -> (String, String) {
+    let named = |release: &Value| {
+        let release: Release = serde_json::from_value(release.clone()).ok()?;
+        Some(format!(
+            "Release {}, published {}",
+            release.sequence, release.released
+        ))
+    };
+    let check = serde_json::from_value::<UpdateCheck>(status["lastCheck"].clone()).ok();
+    let update = match check {
+        _ if status["supported"] == false => "This server can't install updates.".into(),
+        None => "Unknown. No check for an update has a result yet.".into(),
+        Some(check) if check.error.is_some() => {
+            "Unknown. The last check for an update failed.".into()
+        }
+        Some(check) if check.changes.is_empty() => {
+            "No update is waiting. The newest release is installed.".into()
+        }
+        Some(_) => named(&status["lastCheck"]["release"]).map_or_else(
+            || "An update is ready to install.".into(),
+            |release| format!("{release} is ready to install."),
+        ),
+    };
+    let installed = named(&status["installed"]).unwrap_or_else(|| "Unknown".into());
+    (installed, update)
 }
 
 /// The five apps that use most, each with all its containers. The processor

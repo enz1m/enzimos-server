@@ -7,6 +7,7 @@ use enzimos_server_protocol::{
 };
 use serde_json::{Value, json};
 
+use crate::dashboard::{assess_smart_pool, pool_health_message};
 use crate::error::{Error, Result};
 use crate::{AppState, apps};
 
@@ -26,7 +27,7 @@ pub(super) fn fit(mut answer: Value) -> Value {
             .into_iter()
             .flatten()
             .filter_map(|(key, value)| Some((key.clone(), value.as_array_mut()?)))
-            .filter(|(_, list)| !list.is_empty())
+            .filter(|(key, list)| key != "attention" && !list.is_empty())
             .max_by_key(|(_, list)| list.iter().map(|v| v.to_string().len()).sum::<usize>())
         else {
             break;
@@ -245,6 +246,148 @@ fn fullness_preserves_small_percentages_and_unknown_capacity() {
     assert_eq!(used_percent(0, 0), None);
 }
 
+const ATTENTION: usize = 8;
+pub(super) const ALL_WELL: &str = "Nothing needs attention.";
+
+/// The same from a fresh look at everything.
+pub(super) async fn attention_now(state: &AppState) -> Result<Vec<String>> {
+    let (storage, smart) = tokio::join!(
+        query::<StorageOverview>(state, "storage", json!({})),
+        state.system.query("smart-pool-status"),
+    );
+    attention(state, storage.ok().as_ref(), smart.ok().as_ref()).await
+}
+
+/// What needs attention, in plain words. It only says that all is well about what gave an answer.
+pub(super) async fn attention(
+    state: &AppState,
+    storage: Option<&StorageOverview>,
+    smart: Option<&Value>,
+) -> Result<Vec<String>> {
+    let (apps, custom, open) = tokio::join!(
+        installed(state),
+        query::<Vec<Value>>(state, "custom-app-summary", json!({})),
+        state.store.run(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT condition, title, body FROM notifications
+                 WHERE condition IS NOT NULL AND level IN ('warning','error')
+                 ORDER BY critical DESC, id DESC",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<(String, String, String)>>>()?)
+        }),
+    );
+    let (mut found, mut unknown, mut well) = (Vec::new(), Vec::new(), Vec::new());
+    let mut no_data = Vec::new();
+    // What was just looked at says more than a notification about it.
+    let mut fresh = Vec::new();
+    let because = |title: &str, body: &str| {
+        let why = body.split_inclusive(". ").next().unwrap_or_default().trim();
+        format!("{}: {}", plain(title), plain(why))
+    };
+    if let Some(storage) = storage {
+        fresh.extend(["pool:", "disk:"]);
+        well.extend(["pools", "disks"]);
+        for pool in &storage.pools {
+            let connected = |id: &&String| storage.disks.iter().any(|d| d.disk.id == **id);
+            let missing = pool.disks.len() - pool.disks.iter().filter(connected).count();
+            if let Some((_, title, body)) = pool_health_message(None, pool, missing) {
+                found.push(because(&title, &body));
+            } else if !pool.replaceable.is_empty() {
+                found.push(format!("Pool {} has a disk to replace.", plain(&pool.name)));
+            }
+        }
+        for disk in storage.disks.iter().map(|disk| &disk.disk) {
+            let state = match disk.health {
+                DiskHealth::Good => continue,
+                DiskHealth::Attention => "needs attention",
+                DiskHealth::Failing => "is failing",
+                DiskHealth::Unknown => {
+                    no_data.push(disk.name.clone());
+                    continue;
+                }
+            };
+            let (name, notes) = (&disk.name, plain(&disk.health_notes.join(", ")));
+            found.push(format!("Disk {name} {state}: {notes}"));
+        }
+    } else {
+        unknown.push("pools and disks");
+    }
+    if let Some(pools) = smart.and_then(|s| s["pools"].as_array()) {
+        fresh.push("smart:");
+        for pool in pools {
+            let Some(seen) = assess_smart_pool(pool) else {
+                continue;
+            };
+            // The longer text can name a disk by its serial number.
+            let health = pool["inventory"]["health"].as_str().unwrap_or_default();
+            if let Some((_, title, _)) = seen.problem {
+                let why = if seen.disk_missing {
+                    ": a disk is missing."
+                } else {
+                    "."
+                };
+                found.push(format!("{}{why}", plain(&title)));
+            } else if !health.eq_ignore_ascii_case("ok") {
+                found.push(format!(
+                    "Smart Pool {} is not confirmed healthy.",
+                    plain(&seen.name)
+                ));
+            }
+        }
+    } else {
+        unknown.push("Smart Pools");
+    }
+    if let (Ok(apps), Ok(custom)) = (&apps, &custom) {
+        fresh.push("app:");
+        well.push("apps");
+        let own = custom.iter().map(|app| (&app["name"], &app["status"]));
+        let own = own.filter_map(|(name, status)| Some((name.as_str()?, status.as_str()?)));
+        let installed = apps.installed.iter().map(|app| (&*app.name, &*app.status));
+        for (name, status) in installed.chain(own) {
+            let what = match status {
+                "running" | "starting" | "downloading" | "registry-waits" | "stopping"
+                | "stopped" => continue,
+                "unhealthy" | "not-ready" => "runs but has a problem",
+                "exited" | "failed" => "stopped with an error",
+                _ => "could not start",
+            };
+            found.push(format!("App {} {what}.", plain(name)));
+        }
+    } else {
+        unknown.push("apps");
+    }
+    for (condition, title, body) in open? {
+        if condition.starts_with("cloud:") || condition.starts_with("backup:") {
+            found.push(because(&title, &body));
+        } else if !fresh.iter().any(|of| condition.starts_with(of)) {
+            found.push(plain(&title));
+        }
+    }
+    if found.len() > ATTENTION {
+        let more = found.len() - ATTENTION;
+        found.truncate(ATTENTION);
+        found.push(format!("{more} more on the dashboard."));
+    }
+    if !unknown.is_empty() {
+        found.insert(
+            0,
+            format!(
+                "The server gave no answer about {}, so nobody can say now if they are fine.",
+                unknown.join(", ")
+            ),
+        );
+    } else if found.is_empty() {
+        let well = well.join(", ");
+        found.push(format!("{ALL_WELL} Checked: {well} and backup warnings."));
+    }
+    if !no_data.is_empty() {
+        let disks = plain(&no_data.join(", "));
+        found.push(format!("No health data from disks: {disks}."));
+    }
+    Ok(found)
+}
+
 pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Value> {
     storage_for(state, only, None).await
 }
@@ -425,6 +568,10 @@ pub(super) async fn storage_for(
     if smart.is_err() {
         answer["smartPools"] = "The server gave no answer about Smart Pools.".into();
     }
+    if account.is_none() && matches!(only, None | Some("pools" | "disks")) {
+        let attention = attention(state, Some(&storage), smart.as_ref().ok()).await?;
+        answer["attention"] = json!(attention);
+    }
     Ok(fit(answer))
 }
 
@@ -542,4 +689,67 @@ pub(super) async fn activity(state: &AppState) -> Result<Value> {
         change["detail"] = detail.map(|d| d["target"].clone()).unwrap_or_default();
     }
     Ok(fit(answer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn attention_names_each_problem_and_never_calls_the_unknown_well() {
+        let system = crate::system::FixedSystem::default().with("custom-app-summary", json!([]));
+        let set = |health: &str, disk: &str, smart: &str, app: &str| {
+            system.set(
+                "storage",
+                json!({"imports": [], "shares": [],
+                    "pools": [{"name": "tank", "kind": "zfs", "layout": "mirror", "health": health,
+                        "sizeBytes": 9, "usedBytes": 1, "path": "/tank", "disks": [], "datasets": []}],
+                    "disks": [{"role": {"kind": "empty"}, "byId": "x", "disk": {
+                        "name": "sdb", "id": "secret-id", "model": "Disk", "serial": "secret",
+                        "sizeBytes": 1, "rotational": true, "transport": "sata",
+                        "health": disk, "healthNotes": ["8 reallocated sectors"]}}]}),
+            );
+            system.set(
+                "smart-pool-status",
+                json!({"pools": [{"pool": "p", "recordState": "active",
+                    "inventory": {"name": "family", "health": smart}}]}),
+            );
+            system.set(
+                "apps",
+                json!({"catalogue": [], "plainWebPorts": false, "installed": [{
+                    "id": "a", "name": "Photos", "version": "1", "status": app, "dataset": "tank/a",
+                    "gpu": false, "storage": [], "updateExpansions": [], "manualMigrations": false,
+                    "hasIcon": false}]}),
+            );
+        };
+        let state = AppState::for_tests(None).0.with_system(system.clone());
+        set("online", "good", "ok", "stopped");
+        let well = attention_now(&state).await.unwrap();
+        assert!(well.len() == 1 && well[0].starts_with(ALL_WELL), "{well:?}");
+        crate::dashboard::condition(
+            &state,
+            "backups",
+            "cloud:backup",
+            enzimos_server_protocol::NotificationLevel::Error,
+            "Backup failed".into(),
+            "The connection was refused. Try again.".into(),
+        )
+        .await
+        .unwrap();
+        set("degraded", "attention", "degraded", "unhealthy");
+        assert_eq!(
+            attention_now(&state).await.unwrap(),
+            [
+                "Pool tank is degraded: A disk is missing or failing.",
+                "Disk sdb needs attention: 8 reallocated sectors",
+                "Smart Pool family is degraded.",
+                "App Photos runs but has a problem.",
+                "Backup failed: The connection was refused.",
+            ]
+        );
+        system.set("storage", json!("refused:busy"));
+        let unknown = attention_now(&state).await.unwrap();
+        assert!(unknown[0].contains("no answer about pools and disks"));
+        assert!(!unknown.iter().any(|line| line.starts_with(ALL_WELL)));
+    }
 }

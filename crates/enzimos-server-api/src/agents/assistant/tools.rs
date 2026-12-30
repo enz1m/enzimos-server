@@ -45,7 +45,7 @@ fn choice(description: &str, choices: &[&str]) -> Value {
 const TOOLS: &[Tool] = &[
     Tool {
         name: "server_status",
-        description: "Server performance: CPU load, RAM, busiest apps and problems. For how full the server is use get_storage with only=pools.",
+        description: "Server performance: CPU load, RAM and busiest apps. Which server release is installed and if a server update is ready. Its attention list says if everything is fine or what is wrong with pools, disks, backups and apps. For how full the server is use get_storage with only=pools.",
         looks: true,
         asks: Vec::new,
     },
@@ -115,7 +115,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "search_docs",
-        description: "Search the server guide for how-to questions: recover deleted files, snapshots, restore backups, connect Windows, Mac or phone, passwords, users, disks, free space and updates. Not live status.",
+        description: "Search the server guide for how-to questions: recover deleted files, snapshots, restore backups, connect Windows, Mac or phone, passwords, users, disks, free space and how to update. Not live status, such as if an update is ready.",
         looks: true,
         asks: || {
             vec![(
@@ -794,6 +794,13 @@ async fn app_list(state: &AppState) -> Result<Value> {
     Ok(look::fit(answer))
 }
 
+/// What needs attention, unless all is well.
+pub(super) async fn attention(state: &AppState) -> Result<Option<Vec<String>>> {
+    let list = look::attention_now(state).await?;
+    let well = list.iter().any(|line| line.starts_with(look::ALL_WELL));
+    Ok((!well).then_some(list))
+}
+
 async fn backup_warnings(state: &AppState) -> Result<Vec<String>> {
     state
         .store
@@ -831,7 +838,7 @@ pub(super) async fn names(state: &AppState) -> String {
                 })
                 .collect()
         })
-        .unwrap_or_default();
+        .unwrap_or_else(|_| vec!["app list unavailable".into()]);
     match custom {
         Ok(custom) => apps.extend(
             custom
@@ -840,20 +847,26 @@ pub(super) async fn names(state: &AppState) -> String {
         ),
         Err(_) => apps.push("custom app list unavailable".into()),
     }
-    let vms = vms.map(|all| all.vms).unwrap_or_default();
-    let vms = vms
-        .iter()
-        .map(|vm| match vm.os {
-            VmOs::Windows11 => format!("{} (Windows)", plain(&vm.name)),
-            _ => plain(&vm.name),
-        })
-        .collect();
+    let vms = vms.map(|all| {
+        all.vms
+            .iter()
+            .map(|vm| match vm.os {
+                VmOs::Windows11 => format!("{} (Windows)", plain(&vm.name)),
+                _ => plain(&vm.name),
+            })
+            .collect()
+    });
+    let vms = vms.unwrap_or_else(|_| vec!["unknown, the server gave no answer".into()]);
     let (mut pools, mut inside, mut disks) = (Vec::new(), Vec::new(), Vec::new());
     if let Ok(storage) = storage {
         disks.extend(storage.disks.iter().map(|disk| plain(&disk.disk.name)));
         pools.extend(storage.pools.iter().map(|pool| plain(&pool.name)));
         pools.extend(smart.iter().map(|pool| plain(&smart_name(pool))));
         inside.extend(folders(&storage, &smart).iter().map(|f| plain(&f.path())));
+    } else {
+        for list in [&mut pools, &mut inside, &mut disks] {
+            list.push("unknown, the storage service gave no answer".into());
+        }
     }
     let list = |kind: &str, names: Vec<String>| match names.len() {
         0 => format!("{kind}: none."),

@@ -6680,6 +6680,7 @@ assistant-continue = जारी रखें
 assistant-install-pending = जाँच के समय एक ऐप का इंस्टॉलेशन पूरा नहीं हुआ था। ताज़ा स्थिति के लिए ऐप्स देखें।
 assistant-card-results = सिर्फ़ वे बदलाव पूरे हुए हैं जिन्हें कार्ड पर पूरा दिखाया गया है।
 assistant-problem-unchanged = कोई बदलाव नहीं किया गया।
+assistant-problem-no-guide = सर्वर गाइड में इसके बारे में कुछ नहीं है।
 assistant-problem-cut = जवाब बहुत लंबा हो गया और यहीं रुक गया।
 assistant-problem-busy = लोकल AI व्यस्त है। थोड़ी देर में फिर कोशिश करें।
 assistant-problem-no-answer = कोई जवाब नहीं आया। फिर पूछें, शायद दूसरे शब्दों में।
