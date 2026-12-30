@@ -45,6 +45,11 @@ pub fn plausible(zone: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"/_-+".contains(&b))
 }
 
+/// Whether the time zone files have `zone`, for when `timedatectl` can't be asked.
+pub fn known(zone: &str) -> bool {
+    plausible(zone) && Path::new("/usr/share/zoneinfo").join(zone).is_file()
+}
+
 pub fn set(zone: &str) -> Result<(), Refusal> {
     if !plausible(zone) || !available().iter().any(|z| z == zone) {
         return Err(Refusal(

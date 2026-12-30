@@ -1,4 +1,5 @@
 import { preferred, say, type Text } from "./texts";
+import { browserTimeZone } from "../lib/timezones";
 
 export type Disk = {
   id: string;
@@ -16,7 +17,7 @@ export type Network = { mode: "automatic" } | { mode: "fixed"; address: string; 
 
 export type Page = "" | "start" | "disk" | "server" | "protection" | "review";
 
-export type Draft = { encrypted: boolean; language: string; keyboard: string; disk: string; hostname: string; network: Network; page: Page };
+export type Draft = { encrypted: boolean; language: string; keyboard: string; disk: string; hostname: string; network: Network; timeZone: string; page: Page };
 
 export type Phase =
   | { name: "choosing" }
@@ -116,7 +117,10 @@ class Installer {
       const back = next.phase.name === "choosing" && this.state?.phase.name !== "choosing";
       if (!this.draft || back) {
         this.draft = $state.snapshot(next.draft) as Draft;
-        if (!next.here && this.draft.page === "") this.draft.language = this.language;
+        if (!next.here && this.draft.page === "") {
+          this.draft.language = this.language;
+          this.draft.timeZone = browserTimeZone();
+        }
       }
       this.locked = false;
       if (next.phase.name !== "choosing") this.protection = { passphrase: "", confirmation: "" };

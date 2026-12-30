@@ -153,6 +153,9 @@ pub struct Answers {
     /// The keyboard at the server, such as `de`; US English without it.
     #[serde(default)]
     pub keyboard: Option<String>,
+    /// Such as `Europe/Berlin`; UTC without it.
+    #[serde(default)]
+    pub time_zone: Option<String>,
     /// After an unattended install: `reboot`, `poweroff` or nothing.
     #[serde(default)]
     pub after: Option<String>,
@@ -183,6 +186,7 @@ pub struct Plan {
     pub hostname: String,
     pub network: Network,
     pub keyboard: &'static Keyboard,
+    pub time_zone: String,
     pub untouched: Vec<Untouched>,
 }
 
@@ -309,6 +313,11 @@ pub fn plan(disks: &[(StorageDisk, bool)], answers: &Answers) -> Result<Plan, Te
         hostname: hostname(&answers.hostname)?,
         network: answers.network.clone(),
         keyboard,
+        time_zone: answers
+            .time_zone
+            .clone()
+            .filter(|zone| enzimos_server_system::timezone::known(zone))
+            .unwrap_or_else(|| "UTC".into()),
         untouched,
     })
 }
@@ -491,6 +500,7 @@ pub fn receipt(plan: &Plan, media: &Value, finished_unix: u64) -> Value {
         "hostname": plan.hostname,
         "network": plan.network,
         "keyboard": plan.keyboard.id,
+        "timeZone": plan.time_zone,
         "finishedUnix": finished_unix,
     })
 }
@@ -563,6 +573,7 @@ mod tests {
             network: Network::Automatic,
             erase: None,
             keyboard: None,
+            time_zone: None,
             after: None,
         }
     }

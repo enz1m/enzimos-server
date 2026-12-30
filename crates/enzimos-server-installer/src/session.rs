@@ -60,6 +60,9 @@ pub struct Draft {
     pub disk: String,
     pub hostname: String,
     pub network: Network,
+    /// The zone of the computer that installs; UTC when it isn't known.
+    #[serde(default)]
+    pub time_zone: String,
     #[serde(default)]
     pub page: String,
 }
@@ -73,6 +76,7 @@ impl Default for Draft {
             disk: String::new(),
             hostname: "tower".into(),
             network: Network::Automatic,
+            time_zone: String::new(),
             page: String::new(),
         }
     }
@@ -262,6 +266,7 @@ impl Session {
                 network: state.draft.network.clone(),
                 erase: Some(erase.to_owned()),
                 keyboard: Some(state.draft.keyboard.clone()),
+                time_zone: Some(state.draft.time_zone.clone()),
                 after: None,
             },
         )?;

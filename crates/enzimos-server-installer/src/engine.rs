@@ -580,8 +580,11 @@ fn write_system(
     write("/etc/vconsole.conf", &plan::vconsole(plan.keyboard), 0o644)?;
     write("/etc/locale.conf", "LANG=C.UTF-8\n", 0o644)?;
     let _ = std::fs::remove_file(format!("{TARGET}/etc/localtime"));
-    std::os::unix::fs::symlink("/usr/share/zoneinfo/UTC", format!("{TARGET}/etc/localtime"))
-        .map_err(|e| e.to_string())?;
+    std::os::unix::fs::symlink(
+        format!("/usr/share/zoneinfo/{}", plan.time_zone),
+        format!("{TARGET}/etc/localtime"),
+    )
+    .map_err(|e| e.to_string())?;
     if let plan::Network::Fixed { gateway, .. } = &plan.network
         && let Some(profile) = plan::connection(&plan.network)
     {
