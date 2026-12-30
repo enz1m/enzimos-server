@@ -476,7 +476,7 @@
   const button = $derived(
     kind === "import" && found?.recovery?.missing.length ? t(found.recovery.missing.length === 1 ? "smart-found-without" : "smart-found-without-many") :
     kind === "create"
-      ? "Erase " + selected.length + " disks and create pool"
+      ? "Erase " + selected.length + (selected.length === 1 ? " disk" : " disks") + " and create pool"
       : kind === "add"
         ? "Erase and add disk"
         : kind === "expand"
@@ -1010,11 +1010,11 @@
         {/if}
       {/if}
       {#if (fast || single) && !damaged}<label class="warning">
-          <input type="checkbox" bind:checked={risk} />{single
+          <input type="checkbox" data-need={risk ? undefined : t("form-tick")} bind:checked={risk} />{single
             ? "Only one copy remains. I understand that losing it during rebuilding could lose these files."
             : "I understand that a single disk failure can lose every Fast folder."}
         </label>{/if}
-      {#if damaged}<label class="warning"><input type="checkbox" bind:checked={risk} />{t("smart-repair-accept-damage")}</label>{/if}
+      {#if damaged}<label class="warning"><input type="checkbox" data-need={risk ? undefined : t("form-tick")} bind:checked={risk} />{t("smart-repair-accept-damage")}</label>{/if}
       {#if required !== undefined}<TextField
           label={"Type " + required + " to confirm" + (topology ? " the source disk" : "")}
           bind:value={typed}
@@ -1077,7 +1077,7 @@
               {[entry.disk.serial || "No serial", distinctId(entry.disk)].filter(Boolean).join(" · ")}
             </span>
             {#if entry.contents}<span>
-                {entry.contents.partitions.length} partitions · {entry.contents.signatures.length} signatures
+                {#if entry.contents.partitions.length + entry.contents.signatures.length}{entry.contents.partitions.length} partitions · {entry.contents.signatures.length} signatures{:else}No data found{/if}
               </span>{/if}
             {#if entry.spare && (kind !== "add" || addChoice === "spare")}<span>Will be erased and kept as a spare.</span>{/if}
           </div>

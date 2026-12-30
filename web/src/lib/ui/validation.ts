@@ -26,7 +26,7 @@ function mark(field: HTMLElement, message: string, before = false) {
     group.prepend(note);
     group.addEventListener("change", reset, { once: true });
   } else if (wrapper) wrapper.append(note);
-  else field.after(note);
+  else (field.matches("[type=checkbox]") ? field.closest("label") ?? field : field).after(note);
   note.textContent = message;
   function reset() {
     note.remove();

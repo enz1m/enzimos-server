@@ -6387,6 +6387,7 @@ form-positive = 请输入大于 0 的数字。
 form-at-least-one = 请输入不小于 1 的数字。
 form-enter = 请填写“{ $field }”。
 form-check = 请检查填写的内容并选择必选项。
+form-tick = 请勾选此框以继续。
 form-admin = 请输入该服务器的管理员名称。
 form-admin-password = 请输入该管理员的密码。
 form-authorize = 请先允许访问，再继续。

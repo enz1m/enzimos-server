@@ -6390,6 +6390,7 @@ form-positive = Masukkan angka yang lebih besar dari 0.
 form-at-least-one = Masukkan angka minimal 1.
 form-enter = Isi “{ $field }”.
 form-check = Periksa isian dan pilih opsi yang diperlukan.
+form-tick = Centang kotak ini untuk melanjutkan.
 form-admin = Masukkan nama administrator di server tersebut.
 form-admin-password = Masukkan kata sandi administrator tersebut.
 form-authorize = Izinkan akses sebelum melanjutkan.

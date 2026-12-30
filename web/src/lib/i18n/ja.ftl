@@ -6390,6 +6390,7 @@ form-positive = 0 より大きい数値を入力してください。
 form-at-least-one = 1 以上の数値を入力してください。
 form-enter = 「{ $field }」を入力してください。
 form-check = 入力内容を確認し、必要な項目を選んでください。
+form-tick = 続けるにはチェックを入れてください。
 form-admin = 接続先サーバーの管理者名を入力してください。
 form-admin-password = その管理者のパスワードを入力してください。
 form-authorize = 続ける前にアクセスを許可してください。

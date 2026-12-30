@@ -6562,6 +6562,7 @@ form-positive = Enter a number greater than 0.
 form-at-least-one = Enter a number of at least 1.
 form-enter = Enter a value for “{ $field }”.
 form-check = Check your entries and choose the required options.
+form-tick = Tick this box to continue.
 form-admin = Type an administrator’s name on that server.
 form-admin-password = Type that administrator’s password.
 form-authorize = Allow access before you go on.
