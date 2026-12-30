@@ -1,6 +1,17 @@
 #!/bin/bash
 
 build() {
+    # Early NvPCR setup needs udev to finish identifying the TPM. Use the
+    # systemd generator so machines without a TPM do not wait for one.
+    add_binary /usr/lib/systemd/system-generators/systemd-tpm2-generator
+    add_file /usr/lib/systemd/system/tpm2.target
+    add_file /usr/lib/udev/rules.d/60-tpm2-id.rules
+    # Some firmware announces a TPM that no driver ever finds.
+    add_file - /etc/systemd/system/dev-tpmrm0.device.d/enzimos-server.conf 644 <<'EOT'
+[Unit]
+JobRunningTimeoutSec=20s
+EOT
+
     # A disk that doesn't answer keeps udev from ending, and the start goes on
     # only after that. The running system looks at every disk again, but not for
     # a controller whose driver was starting in udev: this needs the kernel
