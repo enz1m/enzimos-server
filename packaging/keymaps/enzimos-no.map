@@ -1,0 +1,4 @@
+# The stock map has the dollar sign on Shift instead of AltGr.
+include "/usr/share/kbd/keymaps/i386/qwerty/no-latin1.map.gz"
+shift keycode 5 = currency
+altgr keycode 5 = dollar

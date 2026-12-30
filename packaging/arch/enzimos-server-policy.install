@@ -1,0 +1,5 @@
+post_upgrade() {
+    # These keyboards had maps that differ from the keys.
+    sed -i 's/^KEYMAP=lt$/KEYMAP=enzimos-lt/; s/^KEYMAP=no-latin1$/KEYMAP=enzimos-no/; s/^KEYMAP=sk-qwertz$/KEYMAP=enzimos-sk/' \
+        /etc/vconsole.conf
+}

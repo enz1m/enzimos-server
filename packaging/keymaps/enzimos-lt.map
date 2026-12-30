@@ -1,0 +1,25 @@
+# The stock map starts as an American keyboard, with the Lithuanian letters on AltGr.
+include "/usr/share/kbd/keymaps/i386/qwerty/lt.map.gz"
+altgr keycode 2 = one
+shift altgr keycode 2 = exclam
+altgr keycode 3 = two
+shift altgr keycode 3 = at
+altgr keycode 4 = three
+shift altgr keycode 4 = numbersign
+altgr keycode 5 = four
+shift altgr keycode 5 = dollar
+altgr keycode 6 = five
+shift altgr keycode 6 = percent
+altgr keycode 7 = six
+shift altgr keycode 7 = asciicircum
+altgr keycode 8 = seven
+shift altgr keycode 8 = ampersand
+altgr keycode 9 = eight
+shift altgr keycode 9 = asterisk
+altgr keycode 10 = nine
+shift altgr keycode 10 = parenleft
+altgr keycode 11 = zero
+shift altgr keycode 11 = parenright
+altgr keycode 13 = equal
+shift altgr keycode 13 = plus
+altgr keycode 16 = at

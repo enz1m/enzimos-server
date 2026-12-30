@@ -1,0 +1,9 @@
+# The stock map starts as an American keyboard.
+include "/usr/share/kbd/keymaps/i386/qwertz/cz-qwertz.map.gz"
+plain keycode 3 = +lcaron
+plain keycode 6 = +tcaron
+plain keycode 27 = +adiaeresis
+shiftl keycode 27 = parenleft
+plain keycode 39 = +ocircumflex
+plain keycode 43 = +ncaron
+shiftl keycode 43 = parenright

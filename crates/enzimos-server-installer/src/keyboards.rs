@@ -99,15 +99,15 @@ pub const KEYBOARDS: [Keyboard; 38] = [
     latin("is", "Íslenska", "is-latin1"),
     latin("it", "Italiano", "it"),
     latin("lv", "Latviešu", "lv"),
-    latin("lt", "Lietuvių", "lt"),
+    latin("lt", "Lietuvių", "enzimos-lt"),
     latin("hu", "Magyar", "hu"),
     latin("nl", "Nederlands", "nl"),
-    latin("no", "Norsk", "no-latin1"),
+    latin("no", "Norsk", "enzimos-no"),
     latin("pl", "Polski", "pl2"),
     latin("pt", "Português", "pt-latin1"),
     latin("br", "Português (Brasil)", "br-abnt2"),
     latin("ro", "Română", "ro"),
-    latin("sk", "Slovenčina", "sk-qwertz"),
+    latin("sk", "Slovenčina", "enzimos-sk"),
     latin("si", "Slovenščina", "slovene"),
     latin("fi", "Suomi", "fi"),
     latin("se", "Svenska", "sv-latin1"),
@@ -120,4 +120,13 @@ pub const KEYBOARDS: [Keyboard; 38] = [
 
 pub fn find(id: &str) -> Option<&'static Keyboard> {
     KEYBOARDS.iter().find(|keyboard| keyboard.id == id)
+}
+
+#[test]
+fn own_console_maps_exist() {
+    let maps = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/keymaps");
+    for keyboard in &KEYBOARDS {
+        let map = format!("{maps}/{}.map", keyboard.console);
+        assert!(!keyboard.console.starts_with("enzimos-") || std::path::Path::new(&map).exists());
+    }
 }
