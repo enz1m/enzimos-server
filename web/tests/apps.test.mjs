@@ -87,6 +87,15 @@ test("validateAdvancedDraft validates Docker overrides and enforces policy", () 
   assert.ok(res.errors.some((e) => e.includes("conflicts with the app's web port")));
 });
 
+test("a wrong app setting is reported at its own field and tab", () => {
+  const draft = emptyAdvancedDraft();
+  draft.memoryMb = 1;
+  const { errors, fields, tabs } = validateAdvancedDraft(draft, { usedPorts: [], hostNetworkAllowed: false });
+  assert.equal(errors.length, 1);
+  assert.deepEqual(fields, { memory: errors[0] });
+  assert.deepEqual(tabs, { resources: errors[0] });
+});
+
 test("a pinned image shows its tag and keeps its version until asked for a newer one", () => {
   const image = `docker.io/org/app:latest@sha256:${"a".repeat(64)}`;
   const draft = advancedConfigToDraft({ image });

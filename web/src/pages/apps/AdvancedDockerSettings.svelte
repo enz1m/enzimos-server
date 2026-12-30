@@ -8,6 +8,7 @@
     claimedTemplateMountTargets,
     imageTag,
     type AdvancedDraft,
+    type AdvancedTab,
     type AdvancedValidation,
   } from "../../lib/apps/apps";
   import { t } from "../../lib/i18n";
@@ -31,7 +32,13 @@
     oncheckimage?: () => void;
   } = $props();
 
-  let tab = $state<"folders" | "network" | "env" | "resources" | "devices">("folders");
+  let tab = $state<AdvancedTab>("folders");
+
+  /** A problem is shown at its own field, or at its tab when that field isn't on screen. */
+  function tabNeed(id: AdvancedTab) {
+    const atField = id === tab && id === "resources" && Object.keys(validation.fields).length > 0;
+    return atField ? undefined : validation.tabs[id];
+  }
 
   const keepsImage = $derived(Boolean(oncheckimage && draft.imagePinned && draft.image.trim() === imageTag(draft.imagePinned)));
   const allowedCaps = $derived(details?.allowedCapabilities ?? [...ALLOWED_CAPABILITIES]);
@@ -148,7 +155,8 @@
         class="adv-tab"
         class:active={tab === item.id}
         aria-selected={tab === item.id}
-        onclick={() => (tab = item.id as typeof tab)}
+        data-need={tabNeed(item.id as AdvancedTab)}
+        onclick={() => (tab = item.id as AdvancedTab)}
       >
         {item.label}
       </button>
@@ -430,7 +438,7 @@
           <span class="hint">{t("apps-adv-memory-hint")}</span>
         </label>
         <div class="field-control">
-          <input id="adv-mem" class="grid-input mono" type="number" min="64" max="65536" bind:value={draft.memoryMb} placeholder={t("apps-adv-default")} />
+          <input id="adv-mem" data-need={validation.fields.memory} class="grid-input mono" type="number" min="64" max="65536" bind:value={draft.memoryMb} placeholder={t("apps-adv-default")} />
         </div>
 
         <label class="field-label" for="adv-cpu">
@@ -438,7 +446,7 @@
           <span class="hint">{t("apps-adv-cpus-hint")}</span>
         </label>
         <div class="field-control">
-          <input id="adv-cpu" class="grid-input mono" type="text" bind:value={draft.cpus} placeholder={t("apps-adv-ph-cpus")} />
+          <input id="adv-cpu" data-need={validation.fields.cpus} class="grid-input mono" type="text" bind:value={draft.cpus} placeholder={t("apps-adv-ph-cpus")} />
         </div>
 
         <label class="field-label" for="adv-shm">
@@ -446,7 +454,7 @@
           <span class="hint">{t("apps-adv-shm-hint")}</span>
         </label>
         <div class="field-control">
-          <input id="adv-shm" class="grid-input mono" type="number" min="16" max="8192" bind:value={draft.shmMb} placeholder={t("apps-adv-default")} />
+          <input id="adv-shm" data-need={validation.fields.shm} class="grid-input mono" type="number" min="16" max="8192" bind:value={draft.shmMb} placeholder={t("apps-adv-default")} />
         </div>
 
         <label class="field-label" for="adv-pids">
@@ -454,7 +462,7 @@
           <span class="hint">{t("apps-adv-pids-hint")}</span>
         </label>
         <div class="field-control">
-          <input id="adv-pids" class="grid-input mono" type="number" min="64" max="32768" bind:value={draft.pidsLimit} placeholder="4096" />
+          <input id="adv-pids" data-need={validation.fields.pids} class="grid-input mono" type="number" min="64" max="32768" bind:value={draft.pidsLimit} placeholder="4096" />
         </div>
 
         <label class="field-label" for="adv-restart">
@@ -476,8 +484,8 @@
           <span class="hint">{t("apps-adv-uid-gid-hint")}</span>
         </label>
         <div class="field-control uid-pair">
-          <input id="adv-uid" class="grid-input mono" type="number" min="100" max="65534" bind:value={draft.uid} placeholder={t("apps-adv-ph-uid")} />
-          <input class="grid-input mono" type="number" min="100" max="65534" bind:value={draft.gid} placeholder={t("apps-adv-ph-gid")} aria-label="PGID" />
+          <input id="adv-uid" data-need={validation.fields.uid} class="grid-input mono" type="number" min="100" max="65534" bind:value={draft.uid} placeholder={t("apps-adv-ph-uid")} />
+          <input class="grid-input mono" type="number" min="100" max="65534" bind:value={draft.gid} data-need={validation.fields.gid} placeholder={t("apps-adv-ph-gid")} aria-label="PGID" />
         </div>
 
         <label class="field-label" for="adv-hc-mode">
@@ -498,7 +506,7 @@
             <span class="hint">CMD ... / CMD-SHELL ...</span>
           </label>
           <div class="field-control">
-            <input id="adv-hc-test" class="grid-input mono" type="text" bind:value={draft.healthTest} placeholder="CMD curl -fsS http://127.0.0.1:8080/" />
+            <input id="adv-hc-test" data-need={validation.fields.healthTest} class="grid-input mono" type="text" bind:value={draft.healthTest} placeholder="CMD curl -fsS http://127.0.0.1:8080/" />
           </div>
 
           <div class="field-label"><span>{t("apps-adv-hc-timing")}</span></div>
@@ -669,6 +677,7 @@
   .field-control { display: flex; flex-direction: column; gap: var(--enz-space-2); min-width: 0; }
   .switch-cell { align-items: flex-start; }
   .uid-pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--enz-space-2); }
+  .uid-pair :global(.field-error), .adv-tabs :global(.field-error) { order: 1; grid-column: 1 / -1; flex-basis: 100%; }
   .hc-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--enz-space-2); }
   .grid-input {
     width: 100%;

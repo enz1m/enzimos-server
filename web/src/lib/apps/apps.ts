@@ -257,9 +257,16 @@ export function suggestShareForStorage(
   return { value: usable[0]?.name ?? folders[0]?.value ?? "" };
 }
 
+export type AdvancedTab = "folders" | "network" | "env" | "resources" | "devices";
+export type AdvancedField = "memory" | "cpus" | "shm" | "pids" | "uid" | "gid" | "healthTest";
+
 export interface AdvancedValidation {
   valid: boolean;
   errors: string[];
+  /** What is wrong with each field that has a place of its own. */
+  fields: Partial<Record<AdvancedField, string>>;
+  /** The first problem on each tab. */
+  tabs: Partial<Record<AdvancedTab, string>>;
   portError: string;
   memoryError: string;
   envErrors: Record<number, string>;
@@ -323,9 +330,16 @@ export function validateAdvancedDraft(
     usedPorts: opts.usedPorts,
   });
   const errors: string[] = [];
-  if (base.portError) errors.push(base.portError);
-  if (base.memoryError) errors.push(base.memoryError);
-  for (const msg of Object.values(base.envErrors)) errors.push(msg);
+  const fields: AdvancedValidation["fields"] = {};
+  const tabs: AdvancedValidation["tabs"] = {};
+  const report = (tab: AdvancedTab, message: string, field?: AdvancedField) => {
+    errors.push(message);
+    tabs[tab] ??= message;
+    if (field) fields[field] = message;
+  };
+  if (base.portError) report("network", base.portError);
+  if (base.memoryError) report("resources", base.memoryError, "memory");
+  for (const msg of Object.values(base.envErrors)) report("env", msg);
 
   const config: AdvancedConfig = {};
   if (Object.keys(base.env).length) config.env = base.env;
@@ -336,14 +350,14 @@ export function validateAdvancedDraft(
 
   if (draft.networkMode) {
     if (draft.networkMode === "host" && !opts.hostNetworkAllowed) {
-      errors.push(tr("apps-err-host-network"));
+      report("network", tr("apps-err-host-network"));
     } else if (draft.networkMode === "macvlan" && !opts.macvlanAllowed) {
-      errors.push(tr("apps-err-macvlan"));
+      report("network", tr("apps-err-macvlan"));
     } else if (draft.networkMode === "vpn-container") {
       if (!draft.vpnApp || !(opts.vpnApps ?? []).includes(draft.vpnApp)) {
-        errors.push(tr("apps-err-vpn-choose"));
+        report("network", tr("apps-err-vpn-choose"));
       } else if (draft.webPort !== null || draft.ports.some((p) => p.hostPort.trim() || p.containerPort.trim())) {
-        errors.push(tr("apps-err-vpn-ports"));
+        report("network", tr("apps-err-vpn-ports"));
       } else {
         config.networkMode = "vpn-container";
         config.vpnApp = draft.vpnApp;
@@ -359,15 +373,15 @@ export function validateAdvancedDraft(
     const hp = Number(row.hostPort);
     const cp = Number(row.containerPort);
     if (!Number.isInteger(hp) || hp < 1024 || hp > 65535) {
-      errors.push(tr("apps-err-host-port-range", { port: row.hostPort || "?" }));
+      report("network", tr("apps-err-host-port-range", { port: row.hostPort || "?" }));
     } else if (RESERVED_PORTS.has(hp)) {
-      errors.push(tr("apps-err-host-port-reserved", { port: hp }));
+      report("network", tr("apps-err-host-port-reserved", { port: hp }));
     } else if (opts.usedPorts.includes(hp)) {
-      errors.push(tr("apps-err-host-port-used", { port: hp }));
+      report("network", tr("apps-err-host-port-used", { port: hp }));
     } else if (base.webPort !== undefined && hp === base.webPort) {
-      errors.push(tr("apps-err-host-port-web-conflict", { port: hp }));
+      report("network", tr("apps-err-host-port-web-conflict", { port: hp }));
     } else if (!Number.isInteger(cp) || cp < 1 || cp > 65535) {
-      errors.push(tr("apps-err-container-port-range", { port: row.containerPort || "?" }));
+      report("network", tr("apps-err-container-port-range", { port: row.containerPort || "?" }));
     } else {
       ports.push({ hostPort: hp, containerPort: cp, protocol: row.protocol, bind: row.bind });
     }
@@ -381,21 +395,21 @@ export function validateAdvancedDraft(
     const target = m.target.trim();
     if (!src && !target) continue;
     if (!src) {
-      errors.push(tr("apps-err-mount-source"));
+      report("folders", tr("apps-err-mount-source"));
       continue;
     }
     if (!target.startsWith("/") || target === "/" || target.includes("..") || target.includes(":") || target.includes("$")) {
-      errors.push(tr("apps-err-mount-target", { target }));
+      report("folders", tr("apps-err-mount-target", { target }));
       continue;
     }
     if (seenTargets.has(target)) {
-      errors.push(tr("apps-err-mount-dup", { target }));
+      report("folders", tr("apps-err-mount-dup", { target }));
       continue;
     }
     seenTargets.add(target);
     const sub = m.subpath.trim().replace(/^\/+|\/+$/g, "");
     if (sub.includes("..") || sub.includes("$")) {
-      errors.push(tr("apps-err-mount-subpath", { subpath: sub }));
+      report("folders", tr("apps-err-mount-subpath", { subpath: sub }));
       continue;
     }
     extraMounts.push({
@@ -411,21 +425,21 @@ export function validateAdvancedDraft(
   if (draft.cpus.trim()) {
     const c = Number(draft.cpus);
     if (!Number.isFinite(c) || c < 0.1 || c > 64) {
-      errors.push(tr("apps-err-cpus"));
+      report("resources", tr("apps-err-cpus"), "cpus");
     } else {
       config.cpuMillicores = Math.round(c * 1000);
     }
   }
   if (draft.shmMb !== null && draft.shmMb !== undefined) {
     if (!Number.isInteger(draft.shmMb) || draft.shmMb < 16 || draft.shmMb > 8192) {
-      errors.push(tr("apps-err-shm"));
+      report("resources", tr("apps-err-shm"), "shm");
     } else {
       config.shmMb = draft.shmMb;
     }
   }
   if (draft.pidsLimit !== null && draft.pidsLimit !== undefined) {
     if (!Number.isInteger(draft.pidsLimit) || draft.pidsLimit < 64 || draft.pidsLimit > 32768) {
-      errors.push(tr("apps-err-pids"));
+      report("resources", tr("apps-err-pids"), "pids");
     } else {
       config.pidsLimit = draft.pidsLimit;
     }
@@ -434,14 +448,14 @@ export function validateAdvancedDraft(
 
   if (draft.uid !== null && draft.uid !== undefined) {
     if (!Number.isInteger(draft.uid) || draft.uid < 100 || draft.uid > 65534) {
-      errors.push(tr("apps-err-uid"));
+      report("resources", tr("apps-err-uid"), "uid");
     } else {
       config.uid = draft.uid;
     }
   }
   if (draft.gid !== null && draft.gid !== undefined) {
     if (!Number.isInteger(draft.gid) || draft.gid < 100 || draft.gid > 65534) {
-      errors.push(tr("apps-err-gid"));
+      report("resources", tr("apps-err-gid"), "gid");
     } else {
       config.gid = draft.gid;
     }
@@ -452,7 +466,7 @@ export function validateAdvancedDraft(
   const devices = draft.extraDevices.map((d) => d.trim()).filter(Boolean);
   for (const dev of devices) {
     if (!(dev === "/dev/dri" || dev.startsWith("/dev/dri/") || dev.startsWith("/dev/nvidia")) || dev.includes("..")) {
-      errors.push(tr("apps-err-device", { device: dev }));
+      report("devices", tr("apps-err-device", { device: dev }));
     }
   }
   if (devices.length) config.extraDevices = devices;
@@ -463,7 +477,7 @@ export function validateAdvancedDraft(
     const k = row.key.trim();
     if (!k && !row.value.trim()) continue;
     if (!/^[a-zA-Z0-9._-]+$/.test(k) || k.startsWith("dev.enzim.server.") || k.startsWith("com.docker.")) {
-      errors.push(tr("apps-err-label", { key: k }));
+      report("resources", tr("apps-err-label", { key: k }));
     } else {
       labels[k] = row.value;
     }
@@ -477,7 +491,7 @@ export function validateAdvancedDraft(
     const parts = draft.healthTest.trim().split(/\s+/).filter(Boolean);
     if (parts.length) {
       if (!["CMD", "CMD-SHELL", "NONE"].includes(parts[0])) {
-        errors.push(tr("apps-err-hc-test"));
+        report("resources", tr("apps-err-hc-test"), "healthTest");
       } else {
         hc.test = parts;
       }
@@ -492,7 +506,7 @@ export function validateAdvancedDraft(
   const img = draft.image.trim();
   if (img) {
     if (!img.includes("/") || (!img.includes(":") && !img.includes("@sha256:"))) {
-      errors.push(tr("apps-err-image"));
+      report("env", tr("apps-err-image"));
     } else {
       config.image = draft.imagePinned && img === imageTag(draft.imagePinned) ? draft.imagePinned : img;
     }
@@ -505,6 +519,8 @@ export function validateAdvancedDraft(
   return {
     valid: errors.length === 0,
     errors,
+    fields,
+    tabs,
     portError: base.portError,
     memoryError: base.memoryError,
     envErrors: base.envErrors,

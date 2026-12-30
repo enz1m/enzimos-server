@@ -1427,6 +1427,7 @@
                         type="button"
                         class="advanced-toggle"
                         aria-expanded={configureAdvancedOpen}
+                        data-need={configureAdvancedOpen ? undefined : configureValidation.errors[0]}
                         onclick={() => (configureAdvancedOpen = !configureAdvancedOpen)}
                       >
                         <span>
@@ -1694,6 +1695,7 @@
           type="button"
           class="advanced-toggle"
           aria-expanded={advancedOpen}
+          data-need={advancedOpen ? undefined : installValidation.errors[0]}
           onclick={() => (advancedOpen = !advancedOpen)}
         >
           <span>
