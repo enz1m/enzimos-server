@@ -762,6 +762,7 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
     let req: Request = serde_json::from_str(raw)?;
     let now = crate::vms::now();
     match req.action.as_str() {
+        "model-pools" => Ok(super::models::choices(&apps)?),
         "set-app-pool" if req.confirm => {
             let _guard = CHANGE.blocking_lock();
             apps.set_app_pool(&req.pool).map_err(reason)?;

@@ -2527,6 +2527,7 @@ fn one_copy_left(shown: &str) -> Option<&str> {
 
 // Stops consumers and unmounts; stays fenced with holders until the kernel releases the filesystem.
 fn close(state: &StateFiles, pool: &ManagedPool, reason: &str, boot: bool) -> Result<(), Refusal> {
+    let _models = crate::apps::models::withdraw(pool);
     let fenced = state.runtime().locked_pools.get(&pool.name).cloned();
     let closing = if reason == REBUILDING {
         reason

@@ -1,7 +1,8 @@
 [Unit]
 Description=enzimOS Server AI socket relay
 Documentation=https://github.com/enz1m/enzimos-server
-Requires=enzimos-server-ai.service enzimos-server-ai-proxy.socket
+BindsTo=enzimos-server-ai.service
+Requires=enzimos-server-ai-proxy.socket
 After=enzimos-server-ai.service
 
 [Service]

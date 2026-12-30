@@ -6,6 +6,7 @@ pub(crate) mod boundary;
 pub mod catalogue;
 pub mod containers;
 pub mod custom;
+pub(crate) mod models;
 pub(crate) mod resume;
 pub mod runtime;
 
@@ -618,7 +619,9 @@ impl Apps {
                 .and_then(app_pool_id)
                 .ok_or_else(|| Refusal("pool-not-found", name.into()))?;
             self.storage.require_open(name)?;
-            let label = workloads::app_pool_label(name).unwrap_or_else(|| name.into());
+            let label = workloads::model_home(name)
+                .map(|h| h.0)
+                .unwrap_or_else(|| name.into());
             json!([id, label])
         };
         std::fs::create_dir_all(&self.state)

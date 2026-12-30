@@ -169,6 +169,9 @@ pub trait SystemClient: Send + Sync {
 
 /// Refusal codes the root service uses, as static strings for [`Error`].
 const CODES: &[&str] = &[
+    "app-storage",
+    "insufficient-space",
+    "busy",
     "no-tpm",
     "not-encrypted",
     "recovery-key-refused",

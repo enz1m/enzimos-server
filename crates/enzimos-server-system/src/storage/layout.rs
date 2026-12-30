@@ -1259,6 +1259,7 @@ fn destroy_claimed(
     )?;
     super::mirror::check_no_vms(&pool)?;
     // Stop dependents while keeping state so a failed destroy can restore them.
+    let models = crate::apps::models::withdraw(&pool);
     progress("pool-stop-apps");
     for id in &app_ids {
         apps.stop_app(id);
@@ -1335,6 +1336,8 @@ fn destroy_claimed(
         Ok(())
     });
     super::pools::forget_waits(&name);
+    drop(models);
+    crate::apps::models::forget(&pool);
     // The disks keep their old data until the owner erases them.
     Ok(json!({ "destroyed": name, "disks": disks.len() }))
 }

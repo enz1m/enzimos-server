@@ -17,7 +17,7 @@ pub(crate) fn reserved(dataset: &str) -> bool {
     dataset
         .split('/')
         .nth(1)
-        .is_some_and(|s| s == "docker" || s.starts_with("app-"))
+        .is_some_and(|s| s == "docker" || s == super::models::PRIVATE || s.starts_with("app-"))
 }
 
 pub(crate) fn directory(path: &Path) -> Result<(File, (u64, u64)), Refusal> {

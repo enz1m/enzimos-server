@@ -1174,6 +1174,7 @@ fn mount_all(pool: &str) {
 /// Imports known ZFS pools whose disks are present again, and backfills
 /// missing pool GUIDs for already-imported managed ZFS pools.
 pub fn reconnect(state: &StateFiles) {
+    crate::apps::models::reconcile(state);
     let durable = state.durable();
     let zfs_pools: Vec<ManagedPool> = durable
         .pools

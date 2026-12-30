@@ -80,7 +80,7 @@
 
   function managePolling(o: AiOverview) {
     const active = o.models.some(
-      (m) => m.downloadProgress && (m.downloadProgress.status === "downloading" || m.downloadProgress.status === "verifying"),
+      (m) => downloading(m),
     );
     if (active && !stopPolling) {
       stopPolling = pollVisible(refresh, 1500);
@@ -114,7 +114,7 @@
 
   function downloading(model: AiModelEntry): boolean {
     const status = model.downloadProgress?.status;
-    return status === "downloading" || status === "verifying";
+    return status === "downloading" || status === "verifying" || status === "cancelling";
   }
 
   const idleOptions = $derived([
@@ -248,6 +248,16 @@
     }
   }
 
+  async function moveModel(id: string) {
+    if (!data?.modelPoolId) return;
+    try {
+      data = await aiApi.moveModel(id, data.modelPoolId);
+      managePolling(data);
+    } catch (e) {
+      showToast("error", t("local-ai-move-failed"), describe(e));
+    }
+  }
+
   async function downloadModel(id: string) {
     try {
       data = await aiApi.startDownload(id);
@@ -259,6 +269,8 @@
   }
 
   async function cancelDownload(id: string) {
+    const progress = data?.models.find((m) => m.id === id)?.downloadProgress;
+    if (progress) progress.status = "cancelling";
     try {
       data = await aiApi.cancelDownload(id);
       managePolling(data);
@@ -386,11 +398,13 @@
     <div class="meter-pad download-meter">
       <div class="dl-meta">
         <span>
-          {model.downloadProgress.status === "verifying"
-            ? t("local-ai-dl-verifying")
-            : model.downloadProgress.status === "failed"
-              ? model.downloadProgress.error ?? t("local-ai-download-failed")
-              : `${bytes(model.downloadProgress.downloadedBytes)} / ${bytes(model.downloadProgress.totalBytes)}`}
+          {model.downloadProgress.status === "cancelling"
+            ? t("local-ai-dl-cancelling")
+            : model.downloadProgress.status === "verifying"
+              ? t("local-ai-dl-verifying")
+              : model.downloadProgress.status === "failed"
+                ? model.downloadProgress.error ?? t("local-ai-download-failed")
+                : `${bytes(model.downloadProgress.downloadedBytes)} / ${bytes(model.downloadProgress.totalBytes)}`}
         </span>
         <span>
           {model.downloadProgress.totalBytes > 0
@@ -550,14 +564,14 @@
       <Row
         icon="triangle-alert"
         title={model.title}
-        subtitle={model.source === "custom" ? t("local-ai-missing-hint-custom") : t("local-ai-missing-hint")}
+        subtitle={model.pool ? t("local-ai-open-pool", { pool: model.pool }) : model.source === "custom" ? t("local-ai-missing-hint-custom") : t("local-ai-missing-hint")}
       >
         {#snippet trailing()}
           <div class="model-controls">
             <Badge tone="warning">{t("local-ai-missing")}</Badge>
             {#if downloading(model)}
-              <Button onclick={() => cancelDownload(model.id)}>{t("cancel")}</Button>
-            {:else}
+              <Button disabled={model.downloadProgress?.status === "cancelling"} onclick={() => cancelDownload(model.id)}>{t("cancel")}</Button>
+            {:else if !model.pool}
               {#if model.source !== "custom"}
                 <Button variant="primary" onclick={() => downloadModel(model.id)}>{t("local-ai-download-again")}</Button>
               {/if}
@@ -581,7 +595,7 @@
       <Row
         icon="box"
         title={model.title}
-        subtitle={`${bytes(model.sizeBytes)} · ~${fmtMib(model.estimatedMemoryMib)} · ${model.decision.reason}`}
+        subtitle={`${model.pool ? model.pool + " · " : ""}${bytes(model.sizeBytes)} · ~${fmtMib(model.estimatedMemoryMib)} · ${model.decision.reason}`}
       >
         {#snippet trailing()}
           <div class="model-controls">
@@ -598,9 +612,14 @@
               disabled={saving}
               onchange={(val) => setModelBackend(model.id, val)}
             />
+            {#if downloading(model)}
+              <Button disabled={model.downloadProgress?.status === "cancelling"} onclick={() => cancelDownload(model.id)}>{t("cancel")}</Button>
+            {:else if !model.pool && data?.modelPool}
+              <Button disabled={saving} onclick={() => moveModel(model.id)}>{t("local-ai-move", { pool: data.modelPool })}</Button>
+            {/if}
             <Button
               variant="destructive"
-              disabled={saving}
+              disabled={saving || downloading(model)}
               onclick={() => {
                 removing = model;
                 removeOpen = true;
@@ -611,6 +630,7 @@
           </div>
         {/snippet}
       </Row>
+      {@render progress(model)}
     {:else}
       {#if !missingModels.length}
         <Row icon="box" title={t("local-ai-models-none")} subtitle={t("local-ai-models-none-hint")} />
@@ -618,7 +638,7 @@
     {/each}
   </Section>
 
-  <Section title={t("local-ai-catalogue-title")} description={t("local-ai-catalogue-desc")}>
+  <Section title={t("local-ai-catalogue-title")} description={data?.modelPool ? t("local-ai-download-pool", { pool: data.modelPool }) : t("local-ai-catalogue-desc")}>
     {#each catalogueModels as model (model.id)}
       <Row
         icon="download"
@@ -635,7 +655,7 @@
             {/if}
             <Badge tone={fitTone(model.decision.fitStatus)}>{fitLabel(model.decision.fitStatus)}</Badge>
             {#if downloading(model)}
-              <Button onclick={() => cancelDownload(model.id)}>{t("cancel")}</Button>
+              <Button disabled={model.downloadProgress?.status === "cancelling"} onclick={() => cancelDownload(model.id)}>{t("cancel")}</Button>
             {:else}
               <Button variant="primary" disabled={data?.enabled && !data.available} onclick={() => downloadModel(model.id)}>{t("local-ai-download")}</Button>
             {/if}

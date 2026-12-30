@@ -690,6 +690,7 @@ pub fn close_read_only(state: &StateFiles, pool: &ManagedPool) -> Result<(), Ref
 }
 
 fn export(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
+    let _models = crate::apps::models::withdraw(pool);
     let fence = |reason: &str| {
         state.update_runtime(|r| {
             r.locked_pools.insert(pool.name.clone(), reason.to_owned());

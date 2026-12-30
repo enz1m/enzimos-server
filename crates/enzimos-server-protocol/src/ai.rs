@@ -108,7 +108,7 @@ pub struct AiDownloadProgress {
     pub downloaded_bytes: u64,
     #[ts(type = "number")]
     pub total_bytes: u64,
-    /// `downloading`, `verifying`, or `failed`.
+    /// `downloading`, `verifying`, `cancelling`, or `failed`.
     pub status: String,
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,6 +145,9 @@ pub struct AiModelEntry {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub download_progress: Option<AiDownloadProgress>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
 }
 }
 
@@ -260,6 +263,12 @@ pub struct AiOverview {
     /// saved while the inference service is stopped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_note: Option<String>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_pool_id: Option<String>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_pool: Option<String>,
 }
 }
 

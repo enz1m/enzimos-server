@@ -16,4 +16,4 @@ export type AiOverview = { available: boolean, enabled: boolean, defaultModel?: 
  * Optional status note when a config change is deferred (409 busy) or
  * saved while the inference service is stopped.
  */
-syncNote?: string | null, };
+syncNote?: string | null, modelPoolId?: string, modelPool?: string, };

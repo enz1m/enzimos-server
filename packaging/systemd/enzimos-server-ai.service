@@ -2,6 +2,7 @@
 Description=enzimOS Server AI models for paired devices
 Documentation=https://github.com/enz1m/enzimos-server
 # Installed with enzimos-inference-service; set up from the dashboard.
+After=enzimos-server-system.service
 ConditionPathExists=/usr/bin/enzimos-inference
 ConditionPathExists=/var/lib/enzimos-server-ai/config/enzimos/inference.json
 
@@ -11,6 +12,7 @@ User=enzimos-ai
 Group=enzimos-ai
 SupplementaryGroups=enzimos-ai-models
 Environment=HOME=/var/lib/enzimos-server-ai
+Environment=ENZIMOS_SERVER_MODEL_POOLS=1
 Environment=XDG_CONFIG_HOME=/var/lib/enzimos-server-ai/config
 Environment=XDG_DATA_HOME=/var/lib/enzimos-server-ai/data
 Environment=XDG_STATE_HOME=/var/lib/enzimos-server-ai/state
@@ -32,6 +34,6 @@ PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
 KillMode=control-group
-TimeoutStopSec=10
+TimeoutStopSec=2
 Restart=on-failure
 RestartSec=2

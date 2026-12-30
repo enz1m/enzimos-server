@@ -548,6 +548,10 @@ pub fn cleanup() -> Result<()> {
     let mounts = fs::read_to_string("/proc/self/mountinfo").map_err(unavailable)?;
     let mut result = super::app_folders::cleanup();
     for path in mounts.lines().filter_map(workload_mount) {
+        let alias = path
+            .strip_prefix(&format!("{POOL_ROOT}/"))
+            .ok_or_else(|| invalid("Invalid home"))?;
+        let _guard = crate::apps::models::close(alias, alias);
         if let Err(e) = withdraw(path, false) {
             result = Err(e)
         }
@@ -856,10 +860,15 @@ impl Home {
         }
     }
 }
-pub(crate) fn app_pool_label(name: &str) -> Option<String> {
+pub(crate) fn model_home(name: &str) -> Option<(String, bool)> {
     let homes = HOMES.lock().ok()?;
     let home = homes.get(name)?;
-    (home.active && home.available).then(|| home.pool_name.clone())
+    (home.active && home.available).then(|| {
+        (
+            home.pool_name.clone(),
+            home.protection.starts_with("fast") || home.label.contains(" · SSD cache · "),
+        )
+    })
 }
 
 fn active() -> Vec<Home> {
@@ -1033,6 +1042,7 @@ pub fn watch(mount: super::IntentMount) {
 pub(crate) fn extend(pools: &mut Vec<ManagedPool>) {
     for h in active() {
         if !pools.iter().any(|p| p.name == h.name) && h.verified() {
+            crate::apps::models::opened(&h.name);
             pools.push(h.managed())
         }
     }
@@ -1182,6 +1192,7 @@ pub(crate) fn request(name: Option<&str>) -> Result<serde_json::Value> {
                     }
                     return Err(e);
                 }
+                crate::apps::models::opened(&h.name);
                 open_library(&h.dest());
                 // The fence stops socket activation too. Only restore it after
                 // publication, when consumers can validate the data root. The
@@ -1264,6 +1275,7 @@ pub(super) fn fence(name: &str) -> bool {
     {
         return false;
     }
+    let _models = crate::apps::models::close(name, name);
     let backup = crate::apps::backup::cancel_home(name) | crate::cloud::cancel_home(name);
     let result = withdraw(&home.dest(), backup);
     if let Err(e) = result {

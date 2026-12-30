@@ -1232,6 +1232,9 @@ impl Service {
         let params: Value = serde_json::from_str(&params)
             .map_err(|e| Error::Refused(format!("request-invalid: {e}")))?;
         let (fd, details) = tokio::task::spawn_blocking(move || {
+            if account.is_empty() && mode == "model" {
+                return crate::apps::models::open(&state, &params);
+            }
             crate::files::open(&state, &account, &mode, &params)
         })
         .await

@@ -221,6 +221,7 @@ fn release(
         r.locked_pools.remove(name);
         Ok(())
     });
+    crate::apps::models::forget(&pool);
     forget(&pool)?;
     Ok(json!({ "released": name, "shares": shares }))
 }
@@ -309,6 +310,7 @@ fn keep_content(pool: &ManagedPool, lost: &[String]) -> Result<(), Refusal> {
 }
 
 fn close(pool: &ManagedPool) -> Result<(), Refusal> {
+    let _models = crate::apps::models::withdraw(pool);
     if pool.array.is_none() {
         return super::mirror::close_to_delete(pool);
     }

@@ -2,6 +2,6 @@
 
 export type AiDownloadProgress = { downloadedBytes: number, totalBytes: number, 
 /**
- * `downloading`, `verifying`, or `failed`.
+ * `downloading`, `verifying`, `cancelling`, or `failed`.
  */
 status: string, error?: string, };

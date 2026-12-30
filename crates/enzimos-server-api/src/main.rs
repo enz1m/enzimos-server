@@ -145,6 +145,7 @@ async fn main() -> ExitCode {
         }
     };
 
+    tokio::spawn(enzimos_server_api::ai::resume(state.clone()));
     if args.plain_http {
         tracing::warn!(address = %args.listen, "serving plain HTTP for development");
         if let Some(address) = args.app_ai {

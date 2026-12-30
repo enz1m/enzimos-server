@@ -806,6 +806,7 @@ export const agentsApi = {
 export const aiApi = {
   overview: () => request<AiOverview>("GET", "/ai/overview"),
   updateSettings: (body: AiSettingsUpdate) => request<AiOverview>("PUT", "/ai/settings", body),
+  moveModel: (id: string, identity: string) => request<AiOverview>("POST", `/ai/models/${encodeURIComponent(id)}/move`, { identity }),
   startDownload: (id: string) => request<AiOverview>("POST", `/ai/models/${encodeURIComponent(id)}/download`, {}),
   cancelDownload: (id: string) => request<AiOverview>("DELETE", `/ai/models/${encodeURIComponent(id)}/download`),
   removeModel: (id: string) => request<AiOverview>("DELETE", `/ai/models/${encodeURIComponent(id)}`),

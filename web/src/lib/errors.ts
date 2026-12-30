@@ -3,6 +3,7 @@ import { t } from "./i18n";
 
 const KNOWN = new Set([
   "starting",
+  "model-staging-space",
   "wrong-credentials",
   "app-catalogue-older",
   "app-needs-newer-server",

@@ -20,6 +20,8 @@ ExecStart=/usr/lib/enzimos-server/enzimos-server-system --state-dir /var/lib/enz
 # minutes, and stopping it halfway only starts it all over.
 TimeoutStartSec=1h
 ExecStopPost=/usr/lib/enzimos-server/enzimos-server-system --stop-smart-workloads
+RuntimeDirectory=enzimos-server-ai-fence
+RuntimeDirectoryPreserve=yes
 StateDirectory=enzimos-server-system
 StateDirectoryMode=0700
 Restart=on-failure

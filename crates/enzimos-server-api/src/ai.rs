@@ -1,6 +1,8 @@
 //! The server's Local AI management, model catalogue, hardware detection, per-device access/usage
 //! counts, optional LAN OpenAI-compatible API key, and fair per-device request queuing.
 
+mod pools;
+pub use pools::resume;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -263,6 +265,10 @@ struct StoredConfig {
     #[serde(default)]
     installed_catalogue: HashMap<String, String>,
     #[serde(default)]
+    pools: HashMap<String, pools::Pool>,
+    #[serde(default)]
+    pending: HashMap<String, pools::Pool>,
+    #[serde(default)]
     custom_models: HashMap<String, StoredCustomModel>,
 }
 
@@ -291,6 +297,8 @@ impl Default for StoredConfig {
             idle_unload_seconds: 300,
             model_backends: HashMap::new(),
             installed_catalogue: HashMap::new(),
+            pools: HashMap::new(),
+            pending: HashMap::new(),
             custom_models: HashMap::new(),
         }
     }
@@ -371,7 +379,9 @@ pub struct Ai {
     /// Cached hardware inventory (TTL 30s) so request-path checks do not spawn probes.
     hw_cache: Mutex<Option<(Instant, AiHardware)>>,
     sync_note: Mutex<Option<String>>,
+    pool_models: AtomicBool,
     deferred_reload_active: AtomicBool,
+    publication: tokio::sync::Mutex<()>,
     config_update: tokio::sync::Mutex<()>,
     backend: Arc<tokio::sync::RwLock<Option<String>>>,
 }
@@ -412,7 +422,9 @@ impl Ai {
             downloads: Mutex::default(),
             hw_cache: Mutex::default(),
             sync_note: Mutex::default(),
+            pool_models: AtomicBool::new(false),
             deferred_reload_active: AtomicBool::new(false),
+            publication: tokio::sync::Mutex::new(()),
             config_update: tokio::sync::Mutex::new(()),
             backend: Arc::default(),
         }
@@ -567,11 +579,17 @@ fn fits(cfg: &StoredConfig, hw: &AiHardware, model: &str) -> Result<()> {
 /// Builds the narrow typed `POST /v1/config/apply` RPC payload. Never sends
 /// `runtimes` or `speech` — the inference service derives installed runtimes
 /// itself and confines new model paths to its model store.
-fn build_apply_rpc_payload(cfg: &StoredConfig, hw: &AiHardware) -> serde_json::Value {
+fn build_apply_rpc_payload(
+    cfg: &StoredConfig,
+    hw: &AiHardware,
+    allow_pools: bool,
+) -> serde_json::Value {
     let mut models = serde_json::Map::new();
 
     for (id, path) in &cfg.installed_catalogue {
         if let Some(spec) = CATALOGUE.iter().find(|s| s.id == id)
+            && !cfg.pools.get(id).is_some_and(pools::Pool::closed)
+            && (allow_pools || !Path::new(path).starts_with("/srv/pools"))
             && Path::new(path).is_file()
         {
             models.insert(
@@ -591,7 +609,11 @@ fn build_apply_rpc_payload(cfg: &StoredConfig, hw: &AiHardware) -> serde_json::V
     }
 
     for custom in cfg.custom_models.values() {
-        if Path::new(&custom.path).is_file() {
+        if !cfg.pools.get(&custom.id).is_some_and(pools::Pool::closed)
+            && (!Path::new(&custom.path).starts_with("/srv/pools")
+                || allow_pools && is_hex64(&custom.sha256))
+            && Path::new(&custom.path).is_file()
+        {
             let sha = if is_hex64(&custom.sha256) {
                 custom.sha256.clone()
             } else {
@@ -703,8 +725,10 @@ fn spawn_deferred_reload(state: AppState) {
             let Ok(hw) = state.ai.detect_hardware_cached(false).await else {
                 continue;
             };
+            let allow = pools::supported(&state, &cfg).await;
             let Ok(rpc_body) =
-                tokio::task::spawn_blocking(move || build_apply_rpc_payload(&cfg, &hw)).await
+                tokio::task::spawn_blocking(move || build_apply_rpc_payload(&cfg, &hw, allow))
+                    .await
             else {
                 continue;
             };
@@ -730,6 +754,9 @@ fn spawn_deferred_reload(state: AppState) {
                 Ok(resp) if resp.status().is_success() => {
                     *active = rpc_body["backend"].as_str().map(str::to_owned);
                     state.ai.set_sync_note(None);
+                    drop(active);
+                    drop(_guard);
+                    pools::recover(&state).await;
                     break;
                 }
                 Ok(resp) if resp.status() == StatusCode::CONFLICT => continue,
@@ -754,10 +781,11 @@ async fn sync_inference_config(
 ) -> Result<()> {
     let socket = state.ai.socket.as_deref().ok_or_else(unavailable)?;
 
+    let allow = pools::supported(state, cfg).await;
     let cfg_clone = cfg.clone();
     let hw_clone = hw.clone();
     let rpc_body =
-        tokio::task::spawn_blocking(move || build_apply_rpc_payload(&cfg_clone, &hw_clone))
+        tokio::task::spawn_blocking(move || build_apply_rpc_payload(&cfg_clone, &hw_clone, allow))
             .await
             .map_err(Error::internal)?;
     let payload = Bytes::from(serde_json::to_vec(&rpc_body).map_err(Error::internal)?);
@@ -877,9 +905,11 @@ async fn load_config(state: &AppState) -> Result<StoredConfig> {
         .store
         .run(|conn| store::setting(conn, SETTING_CONFIG))
         .await?;
-    Ok(raw
+    let mut cfg: StoredConfig = raw
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default())
+        .unwrap_or_default();
+    pools::placements(state, &mut cfg).await;
+    Ok(cfg)
 }
 
 async fn save_config(state: &AppState, cfg: &StoredConfig) -> Result<()> {
@@ -969,7 +999,10 @@ async fn forward(
 }
 
 pub async fn models(state: &AppState) -> Vec<String> {
-    answered_models(state)
+    let Ok(cfg) = load_config(state).await else {
+        return Vec::new();
+    };
+    pools::ready(state, &cfg)
         .await
         .unwrap_or_default()
         .into_iter()
@@ -1002,6 +1035,10 @@ async fn answered_models(state: &AppState) -> Option<Vec<LiveModel>> {
         }
         let body = response.into_body().collect().await.ok()?.to_bytes();
         let value: serde_json::Value = serde_json::from_slice(&body).ok()?;
+        state
+            .ai
+            .pool_models
+            .store(value["pool_models"] == true, Ordering::Release);
         return Some(
             value["data"]
                 .as_array()
@@ -1032,6 +1069,7 @@ pub fn routes() -> Router<AppState> {
             "/ai/models/{id}/download",
             post(start_download).delete(cancel_download),
         )
+        .route("/ai/models/{id}/move", post(pools::move_model))
         .route("/ai/models/{id}", delete(remove_model))
         .route("/ai/devices/{id}", put(set_device_access))
         .route(
@@ -1056,7 +1094,7 @@ pub fn routes() -> Router<AppState> {
 async fn status(State(state): State<AppState>, _admin: Admin) -> Json<AiStatus> {
     let cfg = load_config(&state).await.unwrap_or_default();
     let live = if cfg.enabled {
-        answered_models(&state).await
+        pools::ready(&state, &cfg).await
     } else {
         None
     };
@@ -1071,15 +1109,8 @@ async fn status(State(state): State<AppState>, _admin: Admin) -> Json<AiStatus> 
 }
 
 async fn build_overview(state: &AppState) -> Result<AiOverview> {
-    let cfg = load_config(state).await?;
-    let lan = load_lan(state).await?;
-    let benchmarks = load_benchmarks(state).await?;
-    let hw: AiHardware = state.ai.detect_hardware_cached(true).await?;
-
-    let live = answered_models(state).await;
-    let available = cfg.enabled && live.is_some();
-    let live_models = live.unwrap_or_default();
-
+    // Completion saves the new path before clearing the job. Read in reverse
+    // order so a refresh cannot miss both and stop tracking the move early.
     let downloads_snapshot: HashMap<String, AiDownloadProgress> = state
         .ai
         .downloads
@@ -1089,12 +1120,23 @@ async fn build_overview(state: &AppState) -> Result<AiOverview> {
         .map(|(k, v)| (k.clone(), v.progress.clone()))
         .collect();
 
+    let cfg = load_config(state).await?;
+    let lan = load_lan(state).await?;
+    let benchmarks = load_benchmarks(state).await?;
+    let hw: AiHardware = state.ai.detect_hardware_cached(true).await?;
+
+    let live = pools::ready(state, &cfg).await;
+    let available = cfg.enabled && live.is_some();
+    let live_models = live.unwrap_or_default();
+    let target = pools::target(state).await.unwrap_or_default();
+    let offline = |id: &str| cfg.pools.contains_key(id) && !live_models.iter().any(|m| m.id == id);
+
     let default_override = cfg.backend_override.as_str();
     let mut model_entries = Vec::new();
 
     for spec in CATALOGUE {
         let path = cfg.installed_catalogue.get(spec.id);
-        let missing = path.is_some_and(|path| !Path::new(path).is_file());
+        let missing = offline(spec.id) || path.is_some_and(|path| !Path::new(path).is_file());
         let installed = !missing && (path.is_some() || live_models.iter().any(|m| m.id == spec.id));
         let override_str = cfg
             .model_backends
@@ -1131,6 +1173,7 @@ async fn build_overview(state: &AppState) -> Result<AiOverview> {
             supports_vision: spec.supports_vision,
             decision,
             backend_override: override_str.to_owned(),
+            pool: cfg.pools.get(spec.id).map(|p| p.label.clone()),
             download_progress: downloads_snapshot.get(spec.id).cloned(),
         });
     }
@@ -1153,7 +1196,7 @@ async fn build_overview(state: &AppState) -> Result<AiOverview> {
             ram_cap(&cfg, &hw),
             cfg.vram_cap_mib,
         );
-        let missing = !Path::new(&custom.path).is_file();
+        let missing = offline(&custom.id) || !Path::new(&custom.path).is_file();
         model_entries.push(AiModelEntry {
             id: custom.id.clone(),
             title: custom.title.clone(),
@@ -1172,7 +1215,8 @@ async fn build_overview(state: &AppState) -> Result<AiOverview> {
             supports_vision: false,
             decision,
             backend_override: override_str.to_owned(),
-            download_progress: None,
+            pool: cfg.pools.get(&custom.id).map(|p| p.label.clone()),
+            download_progress: downloads_snapshot.get(&custom.id).cloned(),
         });
     }
 
@@ -1330,6 +1374,8 @@ async fn build_overview(state: &AppState) -> Result<AiOverview> {
 
     let sync_note = state.ai.sync_note();
     Ok(AiOverview {
+        model_pool: target.as_ref().map(|t| t.label.clone()),
+        model_pool_id: target.map(|t| t.id),
         available,
         enabled: cfg.enabled,
         default_model,
@@ -1454,6 +1500,28 @@ async fn start_download(
             "catalogue model is missing a pinned SHA-256 digest",
         ));
     }
+    let cfg = load_config(&state).await?;
+    if cfg.pools.contains_key(&id) {
+        return Err(Error::bad_request(
+            "app-storage",
+            "Open the model pool first",
+        ));
+    }
+    answered_models(&state).await.ok_or_else(unavailable)?;
+    if !cfg.installed_catalogue.contains_key(&id)
+        && let Some(pool) = pools::target(&state).await?
+    {
+        pools::transfer(&state, &id, pool, None, false).await?;
+        audit(
+            &state,
+            Some(admin.0.account.name),
+            "ai-download-model",
+            client,
+            "ok",
+        )
+        .await;
+        return Ok(Json(build_overview(&state).await?));
+    }
     let dir = state.ai.models_storage_dir()?;
     discard_download_parts(&dir).map_err(Error::internal)?;
     let dir_lock = std::fs::File::open(&dir).map_err(Error::internal)?;
@@ -1505,6 +1573,7 @@ async fn start_download(
                     file,
                     total_bytes,
                     Arc::clone(&cancelled),
+                    None,
                 )
                 .await;
                 (result, Some(guard))
@@ -1519,6 +1588,7 @@ async fn start_download(
                     .lock()
                     .expect("ai lock")
                     .get_mut(&model_id)
+                    && !cancelled.load(Ordering::Acquire)
                 {
                     dl.progress.status = "verifying".to_owned();
                 }
@@ -1645,32 +1715,37 @@ async fn download_file(
     mut file: std::fs::File,
     expected_total: u64,
     cancelled: Arc<AtomicBool>,
+    source: Option<String>,
 ) -> std::result::Result<(), String> {
     let state = state.clone();
     let model_id = model_id.to_owned();
     let url = url.to_owned();
     tokio::task::spawn_blocking(move || {
         use std::io::{Read, Write};
-        let agent = ureq::Agent::config_builder()
-            .timeout_connect(Some(CONNECT))
-            .timeout_per_read(Some(Duration::from_secs(30)))
-            .build()
-            .new_agent();
-        let resp = agent
-            .get(&url)
-            .call()
-            .map_err(|e| format!("download failed: {e}"))?;
         let max_bytes = expected_total;
-        if let Some(cl) = resp
-            .headers()
-            .get("content-length")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok())
-            && cl > max_bytes
-        {
-            return Err("download exceeds expected model size".to_owned());
-        }
-        let mut reader = resp.into_body().into_reader();
+        let mut reader: Box<dyn Read> = if let Some(path) = source {
+            Box::new(std::fs::File::open(path).map_err(|e| e.to_string())?)
+        } else {
+            let agent = ureq::Agent::config_builder()
+                .timeout_connect(Some(CONNECT))
+                .timeout_per_read(Some(Duration::from_secs(30)))
+                .build()
+                .new_agent();
+            let resp = agent
+                .get(&url)
+                .call()
+                .map_err(|e| format!("download failed: {e}"))?;
+            if let Some(cl) = resp
+                .headers()
+                .get("content-length")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok())
+                && cl > max_bytes
+            {
+                return Err("download exceeds expected model size".to_owned());
+            }
+            Box::new(resp.into_body().into_reader())
+        };
         let mut buf = vec![0u8; 256 * 1024];
         let mut downloaded = 0u64;
         loop {
@@ -1714,13 +1789,23 @@ async fn cancel_download(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<AiOverview>> {
     {
+        let _commit = state.ai.publication.lock().await;
         let mut downloads = state.ai.downloads.lock().expect("ai lock");
-        if let Some(dl) = downloads.get(&id) {
+        if let Some(dl) = downloads.get_mut(&id) {
+            dl.cancelled.store(true, Ordering::Release);
             if dl.progress.status == "failed" {
                 downloads.remove(&id);
             } else {
-                dl.cancelled.store(true, Ordering::Relaxed);
+                dl.progress.status = "cancelling".into();
             }
+        }
+    }
+    pools::cancel(&state, &id).await;
+    {
+        let _guard = state.ai.config_update.lock().await;
+        let mut cfg = load_config(&state).await?;
+        if cfg.pending.remove(&id).is_some() {
+            save_config(&state, &cfg).await?;
         }
     }
     Ok(Json(build_overview(&state).await?))
@@ -1734,6 +1819,22 @@ async fn remove_model(
 ) -> Result<Json<AiOverview>> {
     let _guard = state.ai.config_update.lock().await;
     let mut cfg = load_config(&state).await?;
+    if state
+        .ai
+        .downloads
+        .lock()
+        .unwrap()
+        .get(&id)
+        .is_some_and(|job| job.progress.status != "failed")
+    {
+        return Err(Error::bad_request(
+            "busy",
+            "A model transfer is in progress",
+        ));
+    }
+    let previous = cfg.clone();
+    cfg.pools.remove(&id);
+    cfg.pending.remove(&id);
     let removed_path = cfg
         .installed_catalogue
         .remove(&id)
@@ -1751,6 +1852,7 @@ async fn remove_model(
     cfg.model_backends.remove(&id);
     let hw = state.ai.detect_hardware_cached(false).await?;
     sync_inference_config(&state, &cfg, &hw).await?;
+    pools::remove(&state, &previous, &id).await?;
     save_config(&state, &cfg).await?;
     if Path::new(&path).parent() == Some(state.ai.models_dir.as_path()) {
         let _ = std::fs::remove_file(path);
@@ -1803,6 +1905,16 @@ async fn import_model(
         .unwrap_or_default()
         .to_owned();
     let dir = state.ai.models_storage_dir()?;
+    let space = |bytes: u64| -> Result<()> {
+        let disk = nix::sys::statvfs::statvfs(&dir).map_err(Error::internal)?;
+        if bytes > disk.blocks_available().saturating_mul(disk.fragment_size()) {
+            return Err(Error::bad_request(
+                "model-staging-space",
+                "Not enough space on the system drive to import this model.",
+            ));
+        }
+        Ok(())
+    };
     let tmp = dir.join(format!(".import-{}.part", random::token()));
     let lease = Lease::new(&state, &admin.0);
     let body = Body::from_stream(lease.clone().stream(body.into_data_stream()));
@@ -1834,6 +1946,7 @@ async fn import_model(
                 "specify an absolute path to an existing .gguf file",
             ));
         }
+        space(src.metadata().map_err(Error::internal)?.len())?;
         // Validate source header before copying gigabytes of data.
         ai_hardware::probe_gguf(&src).map_err(|msg| Error::bad_request("invalid-gguf", msg))?;
         let stem = src
@@ -1879,6 +1992,12 @@ async fn import_model(
         .map_err(|msg| Error::bad_request("import-failed", msg))?;
         (req.title, stem, sha)
     } else {
+        let length = headers
+            .get("content-length")
+            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+        if let Some(size) = length {
+            space(size)?;
+        }
         let filename = headers
             .get("x-model-filename")
             .and_then(|v| v.to_str().ok())
@@ -1906,6 +2025,9 @@ async fn import_model(
                     "payload-too-large",
                     "uploaded model exceeds maximum allowed size",
                 ));
+            }
+            if length.is_none() {
+                space(chunk.len() as u64)?;
             }
             tokio::io::AsyncWriteExt::write_all(&mut out, &chunk)
                 .await
@@ -2175,6 +2297,14 @@ async fn run_benchmark(
         .model
         .or(overview_before.default_model.clone())
         .unwrap_or_else(|| "qwen3.5-2b".to_owned());
+    if cfg.pools.contains_key(&model)
+        && !overview_before
+            .models
+            .iter()
+            .any(|m| m.id == model && m.installed)
+    {
+        return Err(unavailable());
+    }
     let wanted = req
         .backend
         .as_deref()
@@ -2294,14 +2424,25 @@ async fn run_benchmark(
     Ok(Json(result))
 }
 
+async fn visible_models(state: &AppState) -> Result<Response> {
+    let socket = state.ai.socket.clone().ok_or_else(unavailable)?;
+    let cfg = load_config(state).await?;
+    if !cfg.pools.is_empty() {
+        let live = pools::ready(state, &cfg).await.ok_or_else(unavailable)?;
+        if !state.ai.pool_models.load(Ordering::Acquire) {
+            return Ok(Json(serde_json::json!({"object":"list","data":live.into_iter().map(|m|serde_json::json!({"id":m.id,"object":"model"})).collect::<Vec<_>>()})).into_response());
+        }
+    }
+    let response = forward(&socket, "GET", "/v1/models", None, Bytes::new()).await?;
+    relay(response, Vec::new())
+}
+
 async fn list_models(State(state): State<AppState>, auth: DeviceAuth) -> Result<Response> {
     auth.require(DeviceFeature::Ai)?;
     if !load_config(&state).await?.enabled {
         return Err(disabled_err());
     }
-    let socket = state.ai.socket.clone().ok_or_else(unavailable)?;
-    let response = forward(&socket, "GET", "/v1/models", None, Bytes::new()).await?;
-    relay(response, Vec::new())
+    visible_models(&state).await
 }
 
 async fn lan_models(
@@ -2310,9 +2451,7 @@ async fn lan_models(
     headers: HeaderMap,
 ) -> Result<Response> {
     verify_lan_key(&state, &client, &headers).await?;
-    let socket = state.ai.socket.clone().ok_or_else(unavailable)?;
-    let response = forward(&socket, "GET", "/v1/models", None, Bytes::new()).await?;
-    relay(response, Vec::new())
+    visible_models(&state).await
 }
 
 async fn lan_chat(
@@ -2451,9 +2590,7 @@ async fn app_models(State(state): State<AppState>, headers: HeaderMap) -> Result
     if !load_config(&state).await?.enabled {
         return Err(disabled_err());
     }
-    let socket = state.ai.socket.clone().ok_or_else(unavailable)?;
-    let response = forward(&socket, "GET", "/v1/models", None, Bytes::new()).await?;
-    relay(response, Vec::new())
+    visible_models(&state).await
 }
 
 async fn app_chat(
@@ -2525,7 +2662,7 @@ pub(crate) async fn chat_models(
         return Err(disabled_err());
     }
     let none = cfg.installed_catalogue.is_empty() && cfg.custom_models.is_empty();
-    let live = match answered_models(state).await {
+    let live = match pools::ready(state, &cfg).await {
         Some(live) => live,
         None if none => Vec::new(),
         None => return Err(unavailable()),
@@ -2594,7 +2731,7 @@ async fn turn(
     client: &str,
     path: &str,
     headers: HeaderMap,
-    body: Bytes,
+    mut body: Bytes,
 ) -> Result<Response> {
     let cfg = load_config(state).await?;
     if !cfg.enabled {
@@ -2602,17 +2739,36 @@ async fn turn(
     }
     let mut wanted = None;
     if matches!(path, "/v1/chat/completions" | "/v1/embeddings") {
-        let requested_model = serde_json::from_slice::<serde_json::Value>(&body)
-            .ok()
-            .and_then(|v| {
-                v.get("model")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-            })
+        let request = serde_json::from_slice::<serde_json::Value>(&body).ok();
+        let mut requested_model = request
+            .as_ref()
+            .and_then(|v| v.get("model")?.as_str().map(str::to_owned))
             .or_else(|| cfg.default_model.clone());
+        if !cfg.pools.is_empty()
+            && let Some(mut request) = request.filter(|v| v.is_object() && v["model"].is_null())
+        {
+            let model = match requested_model {
+                Some(model) => model,
+                None => pools::fallback(state, &cfg).await?,
+            };
+            request["model"] = model.clone().into();
+            body = Bytes::from(request.to_string());
+            requested_model = Some(model);
+        }
         let effective = cfg.backend_for(requested_model.as_deref());
         wanted = Some(effective);
         if let Some(model_id) = requested_model {
+            if let Some(pool) = cfg.pools.get(&model_id)
+                && !pools::ready(state, &cfg)
+                    .await
+                    .is_some_and(|live| live.iter().any(|m| m.id == model_id))
+            {
+                return Err(Error::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "app-storage",
+                    format!("Model unavailable on {}", pool.label),
+                ));
+            }
             let hw = state.ai.detect_hardware_cached(false).await?;
             fits(&cfg, &hw, &model_id)?;
         }

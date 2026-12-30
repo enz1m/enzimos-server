@@ -17,4 +17,4 @@ source: string, installed: boolean, missing: boolean, isDefault: boolean, licens
 /**
  * `auto` or an explicit backend override (`cuda`, `rocm`, `sycl`, `vulkan`, `cpu`).
  */
-backendOverride: string, downloadProgress?: AiDownloadProgress, };
+backendOverride: string, downloadProgress?: AiDownloadProgress, pool?: string, };
