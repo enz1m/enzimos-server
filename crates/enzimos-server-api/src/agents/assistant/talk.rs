@@ -768,7 +768,7 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
             say(
                 &mut history,
                 &format!(
-                    "[Server] The server guide has {title}. Call search_docs to show it. Use live tools for current facts."
+                    "[Server] If this asks how to do something, call search_docs to show the guide section {title}. If it asks how things are now, use the live tools."
                 ),
             );
         } else if !titles.is_empty() && !changing {
