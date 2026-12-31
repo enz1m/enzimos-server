@@ -51,8 +51,10 @@
     localeDisplayName,
     nextScheduledInstant,
     parseSettingsTab,
+    searchPlace,
     searchSettings,
     type SearchDisclosure,
+    type SettingSearchEntry,
     type SettingsTab,
   } from "../lib/settings/settings";
   import ChangeDialog from "../lib/storage/ChangeDialog.svelte";
@@ -708,6 +710,11 @@
     }, 2400);
   }
 
+  function openResult(item: SettingSearchEntry) {
+    if (item.tab === "users") onnavigate?.("users");
+    else jumpToSetting(item.tab, item.anchor, !!item.armReset, item.expand);
+  }
+
   function armFactoryReset() {
     activeTab = "backup";
     resetArmed = true;
@@ -823,8 +830,7 @@
             if (e.isComposing || !searchQuery.trim() || !searchResults.length) return;
             if (e.key === "Enter") {
               e.preventDefault();
-              const item = searchResults[0];
-              jumpToSetting(item.tab, item.anchor, !!item.armReset, item.expand);
+              openResult(searchResults[0]);
             } else if (e.key === "Tab" && !e.shiftKey) {
               const first = document.querySelector<HTMLButtonElement>(".main-col button");
               if (first) { e.preventDefault(); first.focus(); }
@@ -887,13 +893,13 @@
             {:else}
               {#each searchResults as item (item.id)}
                 <Row
-                  icon={SETTINGS_TABS.find((tab) => tab.id === item.tab)?.icon ?? "settings"}
+                  icon={searchPlace(item).icon}
                   title={t(item.titleKey)}
-                  subtitle={t(`settings-tab-${item.tab}`)}
-                  onclick={() => jumpToSetting(item.tab, item.anchor, !!item.armReset, item.expand)}
+                  subtitle={t(searchPlace(item).labelKey)}
+                  onclick={() => openResult(item)}
                 >
                   {#snippet trailing()}
-                    <Button variant="ghost" onclick={() => jumpToSetting(item.tab, item.anchor, !!item.armReset, item.expand)}>
+                    <Button variant="ghost" onclick={() => openResult(item)}>
                       {item.armReset ? t("settings-reset-review") : t("settings-jump")}
                     </Button>
                   {/snippet}
@@ -970,48 +976,50 @@
             </Section>
           </div>
 
-          <Section title={t("settings-summary-title")}>
-            {#if tpmSummary}
-              <Row icon="key-round" title={t("boot-unlock")} subtitle={tpmSummary.detail}>
+          <div id="setting-summary" class:highlight={highlightedAnchor === "setting-summary"}>
+            <Section title={t("settings-summary-title")}>
+              {#if tpmSummary}
+                <Row icon="key-round" title={t("boot-unlock")} subtitle={tpmSummary.detail}>
+                  {#snippet trailing()}
+                    <Badge tone={tpmSummary.tone}>{tpmSummary.badge}</Badge>
+                    <Button onclick={() => selectTab("security")}>{t("settings-manage")}</Button>
+                  {/snippet}
+                </Row>
+              {/if}
+
+              <Row
+                icon="bell"
+                title={firstEnabledAgent
+                  ? `${t("alerts-title")} (${t(`alerts-kind-${firstEnabledAgent.kind}`)})`
+                  : t("alerts-title")}
+                subtitle={firstEnabledAgent
+                  ? [firstEnabledAgent.name, firstEnabledAgent.config?.server || firstEnabledAgent.config?.topic || ""].filter(Boolean).join(" · ")
+                  : t("alerts-none-hint")}
+              >
                 {#snippet trailing()}
-                  <Badge tone={tpmSummary.tone}>{tpmSummary.badge}</Badge>
-                  <Button onclick={() => selectTab("security")}>{t("settings-manage")}</Button>
+                  {#if firstEnabledAgent}
+                    <Button onclick={testFirstAgent}>{t("alerts-test")}</Button>
+                  {/if}
+                  <Button onclick={() => selectTab("alerts")}>{t("settings-configure")}</Button>
                 {/snippet}
               </Row>
-            {/if}
 
-            <Row
-              icon="bell"
-              title={firstEnabledAgent
-                ? `${t("alerts-title")} (${t(`alerts-kind-${firstEnabledAgent.kind}`)})`
-                : t("alerts-title")}
-              subtitle={firstEnabledAgent
-                ? [firstEnabledAgent.name, firstEnabledAgent.config?.server || firstEnabledAgent.config?.topic || ""].filter(Boolean).join(" · ")
-                : t("alerts-none-hint")}
-            >
-              {#snippet trailing()}
-                {#if firstEnabledAgent}
-                  <Button onclick={testFirstAgent}>{t("alerts-test")}</Button>
-                {/if}
-                <Button onclick={() => selectTab("alerts")}>{t("settings-configure")}</Button>
-              {/snippet}
-            </Row>
-
-            <Row
-              icon="zap"
-              title={t("settings-power-schedules")}
-              subtitle={powerSummary
-                ? t("settings-power-summary", {
-                    button: t(`power-button-${powerSummary.settings.button}`),
-                    drives: powerSummary.disks.length,
-                  })
-                : t("settings-power-schedules-hint")}
-            >
-              {#snippet trailing()}
-                <Button onclick={() => selectTab("power")}>{t("settings-configure")}</Button>
-              {/snippet}
-            </Row>
-          </Section>
+              <Row
+                icon="zap"
+                title={t("settings-power-schedules")}
+                subtitle={powerSummary
+                  ? t("settings-power-summary", {
+                      button: t(`power-button-${powerSummary.settings.button}`),
+                      drives: powerSummary.disks.length,
+                    })
+                  : t("settings-power-schedules-hint")}
+              >
+                {#snippet trailing()}
+                  <Button onclick={() => selectTab("power")}>{t("settings-configure")}</Button>
+                {/snippet}
+              </Row>
+            </Section>
+          </div>
 
           {#if showUpdates}
             <div id="setting-updates" class:highlight={highlightedAnchor === "setting-updates"}>
@@ -1231,27 +1239,35 @@
           </div>
 
           <div id="setting-access" class:highlight={highlightedAnchor === "setting-access"}>
-            <SshAccess />
+            <div id="setting-ssh" class:highlight={highlightedAnchor === "setting-ssh"}>
+              <SshAccess />
+            </div>
             <div class="spacer-sm"></div>
-            <Certificate />
+            <div id="setting-certificate" class:highlight={highlightedAnchor === "setting-certificate"}>
+              <Certificate />
+            </div>
             <div class="spacer-sm"></div>
-            <WayBack />
+            <div id="setting-way-back" class:highlight={highlightedAnchor === "setting-way-back"}>
+              <WayBack />
+            </div>
             <div class="spacer-sm"></div>
-            <button
-              type="button"
-              class="disclosure-btn"
-              aria-expanded={showAccessDetails}
-              onclick={() => (showAccessDetails = !showAccessDetails)}
-            >
-              <Icon name={showAccessDetails ? "chevron-down" : "chevron-right"} size={14} />
-              {t("settings-access-advanced")}
-            </button>
-            {#if showAccessDetails}
-              <div class="disclosure-body">
-                <Access admin />
-                <AutomationAccess />
-              </div>
-            {/if}
+            <div id="setting-advanced" class:highlight={highlightedAnchor === "setting-advanced"}>
+              <button
+                type="button"
+                class="disclosure-btn"
+                aria-expanded={showAccessDetails}
+                onclick={() => (showAccessDetails = !showAccessDetails)}
+              >
+                <Icon name={showAccessDetails ? "chevron-down" : "chevron-right"} size={14} />
+                {t("settings-access-advanced")}
+              </button>
+              {#if showAccessDetails}
+                <div class="disclosure-body">
+                  <Access admin />
+                  <AutomationAccess />
+                </div>
+              {/if}
+            </div>
           </div>
         {:else if activeTab === "agents"}
           <div id="setting-agents" class:highlight={highlightedAnchor === "setting-agents"}>
@@ -1670,6 +1686,9 @@
     font: inherit;
     font-size: var(--enz-text-body);
     outline: none;
+  }
+  .search-box input::-webkit-search-cancel-button {
+    display: none;
   }
   .search-box kbd {
     padding: 1px 6px;
