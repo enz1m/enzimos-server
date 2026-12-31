@@ -54,6 +54,14 @@ export function demoFiles(photo: string, interrupted = false): typeof files {
       restored: [],
       merge: merge === "review" ? restore : { ...restore, done: true, copied: 14, kept: 1, issues: [{ path: "Holidays/tram.jpg", kept: true }] },
     }),
+    deleted: async (share) => ({
+      everyone: true, networkDays: 14,
+      items: share !== "family" ? [] : [
+        { id: "a", path: "Recipes/apple cake.txt", deletedAt: now - 2 * 3600, deletedBy: "ann" },
+        { id: "b", path: "Holidays/old tickets.pdf", deletedAt: now - day },
+        { id: "c", path: "Scans/school report.pdf", deletedAt: now - 2 * day, deletedBy: "ben", network: true },
+      ],
+    }),
     url: () => photo,
   };
 }

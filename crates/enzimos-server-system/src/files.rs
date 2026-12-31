@@ -683,8 +683,15 @@ pub fn handle(
             Ok(Value::Null)
         }
         "trash" => deleted::handle(state, account, "delete", params),
-        "deleted" | "delete" | "undelete" | "purge" => {
-            deleted::handle(state, account, action, params)
+        "delete" | "undelete" | "purge" => deleted::handle(state, account, action, params),
+        "deleted" => {
+            let share = allowed(state, account, params)?;
+            let (state, account, params) = (state.clone(), account.to_owned(), params.clone());
+            answering::wait(&share.clone(), move |asked| {
+                let mut p = enter(&state, share, &params, true)?;
+                p.asked = asked;
+                deleted::list(&state, &account, &params, &p)
+            })
         }
         "mkdir" | "start-folder" | "rename" | "move" | "erase" | "commit" | "discard" => {
             let _editing = Editing::begin(params)?;

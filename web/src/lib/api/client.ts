@@ -481,7 +481,16 @@ export type RestoreResult =
   | { restored: string[]; merge?: FolderRestore }
   | { job: string; bytes?: number; files?: number; done?: boolean; error?: string; status?: string };
 export type FileEntry = { current?: { kind: string; size: number; modified: number } | null; name: string; kind: "folder" | "file" | "other"; size: number; modified: number };
-export type DeletedFile = { id: string; path: string; deletedAt: number };
+/** `deletedBy` is set on what someone else deleted, and empty if that person is unknown. */
+export type DeletedFile = { id: string; path: string; deletedAt: number; deletedBy?: string; network?: boolean };
+/** `everyone` says that nothing is left out: neither what others deleted nor what the person may not open. */
+export type DeletedFiles = {
+  items: DeletedFile[];
+  everyone: boolean;
+  more?: boolean;
+  /** How long the share keeps files deleted over the network. 0 keeps no new ones. */
+  networkDays?: number;
+};
 /** `unread` counts the entries that a disk couldn't read. They are not in `entries`. */
 export type FileListing = { networkDeleted?: string; next?: string | null; unread?: number; share: string; path: string; writable: boolean; entries: FileEntry[] };
 export type FileOrder = { sort?: "name" | "size" | "modified"; down?: boolean; limit?: number };
@@ -523,10 +532,11 @@ export const files = {
   /** `was` is each file's size and date as shown. A file that differs now is not moved. `error` says why only the first `moved` were. */
   move: (share: string, paths: string[], to: string, was: [number, number][]) => request<{ moved: number; error?: string }>("POST", `${at(share)}/move`, { paths, to, was }),
   trash: (share: string, paths: string[]) => request<{ ids: string[]; remaining?: [string, string][]; error?: string }>("POST", `${at(share)}/trash`, { paths }),
-  deleted: (share: string) => request<DeletedFile[]>("POST", `${at(share)}/deleted`, {}),
+  deleted: (share: string) => request<DeletedFiles>("POST", `${at(share)}/deleted`, {}),
   /** `renamed` holds the new names of items whose own name was taken. */
   undelete: (share: string, ids: string[]) => request<{ renamed?: string[] }>("POST", `${at(share)}/undelete`, { ids }),
-  purge: (share: string, ids: string[]) => request<unknown>("POST", `${at(share)}/purge`, { ids, permanent: true }),
+  /** `others` confirms that the items include some that someone else deleted. */
+  purge: (share: string, ids: string[], others = false) => request<unknown>("POST", `${at(share)}/purge`, { ids, permanent: true, others }),
   remove: (share: string, paths: string[], versions?: string[]) => request<unknown>("POST", `${at(share)}/erase`, { paths, versions, permanent: true }),
   restore: (share: string, snapshot: string, paths: string[]) => request<RestoreResult>("POST", `${at(share)}/restore`, { snapshot, paths, background: true }),
   /** Compares a folder with an earlier version ("review"), restores what was reviewed, or forgets an interrupted restore ("dismiss"). */

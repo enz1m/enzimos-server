@@ -4,7 +4,7 @@
   import { onAssistantChange } from "../lib/assistant/changes";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
-  import { ApiFailure, api as serverApi, files as liveFiles, keepAsking, type DeletedFile, type FileEntry, type FileListing, type FileOrder, type FileShare, type FileSnapshot, type FilesFound } from "../lib/api/client";
+  import { ApiFailure, api as serverApi, files as liveFiles, keepAsking, type DeletedFile, type DeletedFiles, type FileEntry, type FileListing, type FileOrder, type FileShare, type FileSnapshot, type FilesFound } from "../lib/api/client";
   import FileDetails from "../lib/files/FileDetails.svelte";
   import FileMenu from "../lib/files/FileMenu.svelte";
   import FilePreview from "../lib/files/FilePreview.svelte";
@@ -198,7 +198,7 @@
   }
 
   let binOpen = $state(false);
-  let removed = $state<DeletedFile[]>();
+  let removed = $state<DeletedFiles>();
   let binError = $state("");
   let undo = $state<{ share: string; ids: string[] }>();
   let purge = $state<DeletedFile>();
@@ -217,19 +217,29 @@
     binOpen = true;
     removed = undefined;
     binError = "";
+    await loadDeleted(target);
+  }
+  async function loadDeleted(target: string) {
     try {
       const result = await api.deleted(target);
-      if (target === share) removed = result.sort((a, b) => b.deletedAt - a.deletedAt);
+      if (target === share) removed = { ...result, items: result.items.sort((a, b) => b.deletedAt - a.deletedAt) };
     } catch (e) {
       if (target === share) binError = describe(e);
     }
   }
 
+  const keptNetwork = $derived(
+    removed?.networkDays ? t("files-kept-network", { days: removed.networkDays })
+    : listing?.networkDeleted || removed?.items.some((item) => item.network) ? t("files-kept-network-off") : "",
+  );
+  const deletedBy = (item: DeletedFile) =>
+    item.deletedBy === undefined ? "" : " · " + (item.deletedBy ? t("files-deleted-by", { name: item.deletedBy }) : t("files-deleted-by-unknown"));
+
   async function recover(ids: string[], erase = false, target = share) {
     if (busy) return;
     busy = true;
     try {
-      if (erase) await api.purge(target, ids);
+      if (erase) await api.purge(target, ids, purge?.deletedBy !== undefined);
       else {
         const { renamed = [] } = await api.undelete(target, ids);
         if (renamed.length) {
@@ -240,7 +250,8 @@
       if (undo?.ids.some((id) => ids.includes(id))) undo = undefined;
       purgeOpen = false;
       if (target !== share && !finding) return;
-      removed = removed?.filter((item) => !ids.includes(item.id));
+      if (removed) removed.items = removed.items.filter((item) => !ids.includes(item.id));
+      if (binOpen && removed?.more) await loadDeleted(target);
       if (!binOpen) await refresh();
     } catch (e) {
       purgeOpen = false;
@@ -1008,7 +1019,7 @@
             <IconButton icon="chevron-left" label={t("change-back")} onclick={back} />
             <h2>{t("files-recent")}</h2>
           </div>
-          <p class="note">{t("files-kept")}</p>
+          <p class="note">{t("files-kept")}{keptNetwork ? " " + keptNetwork : ""}</p>
           <div class="scroll">
             {#if listing?.networkDeleted}
               <Row icon="network" title={t("files-recycle-bin-hint")} onclick={() => open(share, listing!.networkDeleted!)} />
@@ -1017,17 +1028,20 @@
               <p class="error" role="alert">{binError}</p>
             {:else if !removed}
               <p class="wait" role="status">{t("loading")}</p>
-            {:else if !removed.length && !listing?.networkDeleted}
-              <p class="empty">{t("files-bin-empty")}</p>
+            {:else if !removed.items.length && removed.more}
+              <p class="empty">{t("files-bin-unlisted")}</p>
+            {:else if !removed.items.length && !listing?.networkDeleted}
+              <p class="empty">{t(removed.everyone ? "files-bin-empty" : "files-bin-empty-own")}</p>
             {:else}
-              {#each removed as item (item.id)}
-                <Row icon="file" title={item.path} subtitle={when(item.deletedAt)}>
+              {#each removed.items as item (item.id)}
+                <Row icon={item.network ? "network" : "file"} title={item.path} subtitle={when(item.deletedAt) + deletedBy(item)}>
                   {#snippet trailing()}
                     <Button disabled={busy} onclick={() => recover([item.id])}>{t("files-restore")}</Button>
                     <Button disabled={busy} variant="destructive" onclick={() => { purge = item; purgeOpen = true; }}>{t("files-erase")}</Button>
                   {/snippet}
                 </Row>
               {/each}
+              {#if removed.more}<p class="note">{t("files-bin-more")}</p>{/if}
             {/if}
           </div>
         {:else}
@@ -1226,7 +1240,7 @@
 </dialog>
 
 <Dialog bind:open={purgeOpen} dismissible={!busy} icon="trash-2" title={t("files-delete-title", { count: 1, name: purge?.path ?? "" })}>
-  <p>{t("files-delete-body")}</p>
+  <p>{purge?.deletedBy ? t("files-erase-other", { name: purge.deletedBy }) : t(purge?.deletedBy === "" ? "files-erase-unknown" : "files-delete-body")}</p>
   {#snippet actions()}
     <Button autofocus disabled={busy} onclick={() => purgeOpen = false}>{t("cancel")}</Button>
     <Button variant="destructive" disabled={busy} onclick={() => purge && recover([purge.id], true)}>{t("files-erase")}</Button>

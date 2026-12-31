@@ -1746,6 +1746,13 @@ files-key-enter = Enter
 files-key-space = Spasi
 files-mixed = Tindakan lain tersedia jika semua yang dipilih ada dalam satu folder.
 files-bin-empty = Belum ada yang dihapus baru-baru ini.
+files-bin-empty-own = Belum ada yang Anda hapus baru-baru ini.
+files-bin-more = Masih ada file terhapus lainnya. Pulihkan atau hapus sebagian untuk melihat sisanya.
+files-bin-unlisted = Terlalu banyak file yang dihapus di sini untuk ditampilkan.
+files-deleted-by = Dihapus oleh { $name }
+files-deleted-by-unknown = Dihapus oleh orang lain
+files-erase-other = { $name } menghapus ini. Jika Anda menghapusnya secara permanen, { $name } juga tidak bisa memulihkannya.
+files-erase-unknown = Orang lain menghapus ini. Jika Anda menghapusnya secara permanen, tidak ada yang bisa memulihkannya.
 files-location = Lokasi
 files-upload-folder = Unggah folder
 files-upload-failed = Gagal mengunggah
@@ -6527,6 +6534,11 @@ activity-submitted = Diminta · { $action }
 activity-unrecorded = Tidak ada rincian lain yang tercatat.
 files-recent = Baru dihapus
 files-kept = Berkas yang dihapus di dasbor ini disimpan di sini selama 30 hari dan tetap memakai ruang.
+files-kept-network = { $days ->
+    [one] Berkas yang dihapus dari komputer lain disimpan selama { $days } hari.
+   *[other] Berkas yang dihapus dari komputer lain disimpan selama { $days } hari.
+}
+files-kept-network-off = Berkas yang dihapus dari komputer lain dan masih ada di sini tetap disimpan sampai ada yang menghapusnya.
 files-erase = Hapus permanen
 files-moved-recent = Dipindahkan ke Baru dihapus
 files-no-bin = Folder jaringan ini tidak dapat menyimpan file yang dihapus.

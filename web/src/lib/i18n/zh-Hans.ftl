@@ -1746,6 +1746,13 @@ files-key-enter = Enter
 files-key-space = 空格
 files-mixed = 所选内容都在同一文件夹中时，可以使用更多操作。
 files-bin-empty = 最近没有删除任何内容。
+files-bin-empty-own = 你最近没有删除任何内容。
+files-bin-more = 还有更多已删除的文件。恢复或删除其中一些即可查看其余文件。
+files-bin-unlisted = 此处已删除的文件过多，无法列出。
+files-deleted-by = 由 { $name } 删除
+files-deleted-by-unknown = 由其他人删除
+files-erase-other = 这是 { $name } 删除的。永久删除后，{ $name } 也无法恢复。
+files-erase-unknown = 这是其他人删除的。永久删除后，任何人都无法恢复。
 files-location = 位置
 files-upload-folder = 上传文件夹
 files-upload-failed = 上传失败
@@ -6524,6 +6531,11 @@ activity-submitted = 已请求 · { $action }
 activity-unrecorded = 没有记录更多详细信息。
 files-recent = 最近删除
 files-kept = 在此面板中删除的文件会在这里保留 30 天，仍占用空间。
+files-kept-network = { $days ->
+    [one] 从其他电脑删除的文件会保留 { $days } 天。
+   *[other] 从其他电脑删除的文件会保留 { $days } 天。
+}
+files-kept-network-off = 从其他电脑删除且仍在此处的文件会一直保留，直到有人将其删除。
 files-erase = 永久删除
 files-moved-recent = 已移到“最近删除”
 files-no-bin = 此网络文件夹无法保留已删除的文件。

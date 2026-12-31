@@ -1766,6 +1766,13 @@ files-key-enter = Enter
 files-key-space = Space
 files-mixed = चुनी गई सभी चीज़ें एक ही फ़ोल्डर में हों तो और विकल्प मिलते हैं।
 files-bin-empty = हाल में कुछ नहीं हटाया गया।
+files-bin-empty-own = आपने हाल में कुछ नहीं हटाया।
+files-bin-more = और भी हटाई गई फ़ाइलें हैं। बाकी देखने के लिए इनमें से कुछ वापस लाएँ या हटाएँ।
+files-bin-unlisted = यहाँ इतनी ज़्यादा हटाई गई फ़ाइलें हैं कि उन्हें सूची में नहीं दिखाया जा सकता।
+files-deleted-by = { $name } ने हटाया
+files-deleted-by-unknown = किसी और ने हटाया
+files-erase-other = इसे { $name } ने हटाया था। हमेशा के लिए हटाने पर { $name } भी इसे वापस नहीं ला सकेंगे।
+files-erase-unknown = इसे किसी और ने हटाया था। हमेशा के लिए हटाने पर कोई इसे वापस नहीं ला सकेगा।
 files-location = स्थान
 files-upload-folder = फ़ोल्डर अपलोड करें
 files-upload-failed = अपलोड नहीं हो सका
@@ -6604,6 +6611,11 @@ activity-submitted = अनुरोध किया · { $action }
 activity-unrecorded = और जानकारी दर्ज नहीं है।
 files-recent = हाल में हटाया गया
 files-kept = इस डैशबोर्ड में हटाई गई फ़ाइलें यहाँ 30 दिन रहती हैं और जगह लेती हैं।
+files-kept-network = { $days ->
+    [one] दूसरे कंप्यूटरों से हटाई गई फ़ाइलें { $days } दिन रहती हैं।
+   *[other] दूसरे कंप्यूटरों से हटाई गई फ़ाइलें { $days } दिन रहती हैं।
+}
+files-kept-network-off = दूसरे कंप्यूटरों से हटाई गई जो फ़ाइलें अभी यहाँ हैं, वे तब तक रहती हैं जब तक कोई उन्हें न हटाए।
 files-erase = हमेशा के लिए हटाएँ
 files-moved-recent = हाल ही में हटाई गई फ़ाइलों में भेजा गया
 files-no-bin = इस नेटवर्क फ़ोल्डर में हटाई गई फ़ाइलें नहीं रख सकते।

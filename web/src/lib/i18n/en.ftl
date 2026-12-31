@@ -1927,6 +1927,13 @@ files-key-enter = Enter
 files-key-space = Space
 files-mixed = More actions are available when everything selected is in one folder.
 files-bin-empty = Nothing deleted recently.
+files-bin-empty-own = Nothing you deleted recently.
+files-bin-more = There are more deleted files. Restore or delete some of these to see the rest.
+files-bin-unlisted = There are more deleted files here than can be listed.
+files-deleted-by = Deleted by { $name }
+files-deleted-by-unknown = Deleted by someone else
+files-erase-other = { $name } deleted this. If you delete it permanently, { $name } can't restore it either.
+files-erase-unknown = Someone else deleted this. If you delete it permanently, nobody can restore it.
 files-location = Location
 files-upload-folder = Upload folder
 files-upload-failed = Could not upload
@@ -6703,6 +6710,11 @@ activity-submitted = Requested · { $action }
 activity-unrecorded = No further details were recorded.
 files-recent = Recently deleted
 files-kept = Files deleted in this dashboard stay here for 30 days and still use space.
+files-kept-network = { $days ->
+    [one] Files deleted from other computers stay for { $days } day.
+   *[other] Files deleted from other computers stay for { $days } days.
+}
+files-kept-network-off = Files deleted from other computers that are still here stay until someone deletes them.
 files-erase = Delete permanently
 files-moved-recent = Moved to Recently deleted
 files-no-bin = This network folder can’t keep deleted files.

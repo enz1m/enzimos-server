@@ -617,6 +617,44 @@ async fn files_go_to_the_root_service_as_the_signed_in_account() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
+#[tokio::test]
+async fn only_administrators_ask_for_what_others_deleted() {
+    let (state, system) = fixture();
+    let anna = admin(&state).await;
+    let ben = json!({"name": "ben", "password": PASSWORD, "role": "member"});
+    let (status, _) = send(&state, "POST", "/accounts", Some(ben), &anna).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let login = json!({"name": "ben", "password": PASSWORD});
+    let (_, reply) = send(&state, "POST", "/auth/login", Some(login), &Auth::default()).await;
+    let ben = auth_of(&reply);
+    let (_, accounts) = send(&state, "GET", "/accounts", None, &anna).await;
+    let uid = &accounts[1]["uid128"];
+    for (auth, everyone) in [(&anna, true), (&ben, false)] {
+        system.set(
+            "files-deleted",
+            json!({"items":[{"id":"a","uid":uid},{"id":"b","uid":"gone"},{"id":"c"}]}),
+        );
+        let path = "/files/photos/deleted";
+        let (status, body) = send(
+            &state,
+            "POST",
+            path,
+            Some(json!({"everyone":!everyone})),
+            auth,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["items"],
+            json!([{"id":"a","deletedBy":"ben"},{"id":"b","deletedBy":""},{"id":"c"}])
+        );
+        assert!(matches!(
+            system.calls().last(),
+            Some(Call::Files { params, .. }) if params["everyone"] == everyone
+        ));
+    }
+}
+
 async fn reset_requires_both_confirmations_and_defaults_to_preview() {
     let (state, system) = fixture();
     let anna = admin(&state).await;

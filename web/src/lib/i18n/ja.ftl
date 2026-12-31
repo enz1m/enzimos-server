@@ -1746,6 +1746,13 @@ files-key-enter = Enter
 files-key-space = スペース
 files-mixed = 選択したものがすべて同じフォルダーにあると、ほかの操作も使えます。
 files-bin-empty = 最近削除した項目はありません。
+files-bin-empty-own = あなたが最近削除した項目はありません。
+files-bin-more = 削除されたファイルはほかにもあります。残りを表示するには、一部を復元または削除してください。
+files-bin-unlisted = 削除されたファイルが多すぎるため、ここには表示できません。
+files-deleted-by = { $name } が削除
+files-deleted-by-unknown = ほかの人が削除
+files-erase-other = { $name } が削除した項目です。完全に削除すると、{ $name } も復元できなくなります。
+files-erase-unknown = ほかの人が削除した項目です。完全に削除すると、誰も復元できなくなります。
 files-location = 場所
 files-upload-folder = フォルダーをアップロード
 files-upload-failed = アップロードできませんでした
@@ -6527,6 +6534,11 @@ activity-submitted = リクエスト済み · { $action }
 activity-unrecorded = これ以上の詳細は記録されていません。
 files-recent = 最近削除した項目
 files-kept = このダッシュボードで削除したファイルは30日間ここに残り、容量を使います。
+files-kept-network = { $days ->
+    [one] ほかのコンピューターから削除したファイルは{ $days }日間残ります。
+   *[other] ほかのコンピューターから削除したファイルは{ $days }日間残ります。
+}
+files-kept-network-off = ほかのコンピューターから削除され、まだここにあるファイルは、誰かが削除するまで残ります。
 files-erase = 完全に削除
 files-moved-recent = 「最近削除した項目」に移動しました
 files-no-bin = このネットワークフォルダでは削除したファイルを保管できません。

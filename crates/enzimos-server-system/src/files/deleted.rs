@@ -2,6 +2,8 @@ use super::*;
 use std::fs::File;
 use std::io::{Read, Write};
 
+mod network;
+
 pub(crate) const BIN: &str = ".enzimos-restore-deleted";
 pub(crate) const MARK: &str = ".enzimos-managed";
 const PURGING: &str = "purging";
@@ -277,6 +279,197 @@ pub(super) fn version(dir: &OwnedFd, name: &str) -> Result<String, Refusal> {
     ))
 }
 
+/// Whether the calling thread could open what was deleted from `parent` if it
+/// were still there. Folders that are gone no longer restrict it.
+fn could_open(p: &Place, parent: &str, item: &OwnedFd) -> Result<bool, Refusal> {
+    use nix::unistd::AccessFlags;
+    let mut dir = directory(&p.root, "")?;
+    for part in components(parent)? {
+        dir = match directory(&dir, part) {
+            Ok(next) => next,
+            Err(Refusal("not-found", _)) => break,
+            Err(_) => return Ok(false),
+        };
+    }
+    let mut needed = AccessFlags::R_OK;
+    if is_dir(&fstat(item)?) {
+        needed |= AccessFlags::X_OK;
+    }
+    Ok(may_access(item, needed))
+}
+
+fn may_access(fd: &OwnedFd, needed: nix::unistd::AccessFlags) -> bool {
+    nix::unistd::faccessat(fd, "", needed, nix::fcntl::AtFlags::AT_EMPTY_PATH).is_ok()
+}
+
+/// Others who may write to the parent can put another folder under the name of
+/// a new one before it is opened. Only a new one may change its owner.
+fn just_made(dir: &OwnedFd, maker: u32) -> Result<(), Refusal> {
+    if fstat(dir)?.st_uid != maker || empty(dir).is_err() {
+        return Err(refuse("file-changed", "The folder changed. Try again."));
+    }
+    Ok(())
+}
+
+/// Something in the bin that another person deleted.
+struct Theirs<'a> {
+    from: &'a OwnedFd,
+    name: &'a str,
+    path: &'a str,
+    person: u32,
+}
+
+impl Theirs<'_> {
+    fn check(&self, p: &Place, who: (u32, u32)) -> Result<(), Refusal> {
+        let (parent, _) = parent_and_name(self.path)?;
+        let item = restores::open_beneath(self.from, self.name, libc::O_PATH, 0)?;
+        match run_as(who, false, p, || could_open(p, &parent, &item))? {
+            true => Ok(()),
+            false => Err(refuse("not-found", "Unknown item")),
+        }
+    }
+
+    /// The caller needs access to the folder. Only the move itself is
+    /// privileged, because the bin belongs to the other person.
+    fn restore(&self, p: &Place, who: (u32, u32)) -> Result<String, Refusal> {
+        use nix::unistd::AccessFlags;
+        let (parent, name) = parent_and_name(self.path)?;
+        as_restorer(who, p, || {
+            let mut dir = directory(&p.root, "")?;
+            for part in components(&parent)? {
+                dir = match directory(&dir, part) {
+                    Err(Refusal("not-found", _)) => {
+                        mkdir_at(&dir, part)?;
+                        let made = directory(&dir, part)?;
+                        just_made(&made, who.0)?;
+                        privileged(|| chown_fd(&made, (self.person, who.1), 0o2770))?;
+                        made
+                    }
+                    found => found?,
+                };
+            }
+            if !may_access(&dir, AccessFlags::W_OK | AccessFlags::X_OK) {
+                return Err(refuse("read-only", "no write access to the folder"));
+            }
+            privileged(|| rename_free(self.from, self.name, &dir, &name))
+        })
+    }
+}
+
+/// Someone who may change the files in a folder.
+struct Editor<'a> {
+    account: &'a str,
+    uid: &'a str,
+    who: (u32, u32),
+    /// It comes from the API, which sets it for administrators only. They
+    /// still need edit access to the folder, like for its other files.
+    everyone: bool,
+}
+
+impl<'a> Editor<'a> {
+    fn of(account: &'a str, params: &'a Value, p: &Place) -> Result<Self, Refusal> {
+        let who = owner(account)?;
+        let uid = param_str(params, "uid")?;
+        if uid.is_empty() || who.0 == 0 || p.share.read_only {
+            return Err(swapped());
+        }
+        Ok(Self {
+            account,
+            uid,
+            who,
+            everyone: params["everyone"] == true,
+        })
+    }
+
+    /// The item, and whether this person deleted it.
+    fn find(&self, p: &Place, bin: Option<&OwnedFd>, key: &str) -> Result<(Slot, bool), Refusal> {
+        let slot = lookup(bin.ok_or_else(swapped)?, key, &p.share.source)?;
+        let mine = slot.record.uid == self.uid && slot.record.user == self.who.0;
+        if !mine {
+            if !self.everyone {
+                return Err(refuse("not-found", "Unknown item"));
+            }
+            theirs(&slot).check(p, self.who)?;
+        }
+        Ok((slot, mine))
+    }
+
+    fn find_network(&self, p: &Place, id: &str) -> Result<network::Item, Refusal> {
+        if !self.everyone {
+            return Err(refuse("not-found", "Unknown item"));
+        }
+        let item = network::find(&p.root, self.account, id)?;
+        theirs_network(&item).check(p, self.who)?;
+        Ok(item)
+    }
+}
+
+/// CIFS and SMB mounts can synthesize ownership and ignore private modes.
+fn can_keep(root: &OwnedFd) -> Result<bool, Refusal> {
+    let kind = rustix::fs::fstatfs(root).map_err(|e| io(e.into()))?.f_type;
+    Ok(!matches!(kind as u32, 0xff534d42 | 0xfe534d42 | 0x517b))
+}
+
+/// This changes nothing and can take long, so nobody waits for it: what others
+/// restore or delete meanwhile is left out.
+pub(super) fn list(
+    state: &StateFiles,
+    account: &str,
+    params: &Value,
+    p: &Place,
+) -> Result<Value, Refusal> {
+    let editor = Editor::of(account, params, p)?;
+    if !can_keep(&p.root)? {
+        return Ok(json!({"items":[],"everyone":editor.everyone}));
+    }
+    let bin = match repository(&p.root, false) {
+        Err(Refusal("not-found", _)) => None,
+        result => Some(result?),
+    };
+    let mut items = Vec::new();
+    let mut withheld = false;
+    for key in bin.as_ref().map(entries).transpose()?.unwrap_or_default() {
+        p.asked.step();
+        let Ok((slot, mine)) = editor.find(p, bin.as_ref(), &key) else {
+            withheld = true;
+            continue;
+        };
+        if !slot.purging {
+            let record = slot.record;
+            let mut item = json!({"id":key,"path":record.path,"deletedAt":record.at});
+            if !mine {
+                item["uid"] = json!(record.uid);
+            }
+            items.push(item);
+        }
+    }
+    let mut more = false;
+    if editor.everyone {
+        let (ids, rest) = network::list(&p.root, account, || p.asked.step())?;
+        more = rest;
+        for id in ids {
+            p.asked.step();
+            let item = editor.find_network(p, &id);
+            withheld |= item.is_err();
+            if let Ok(item) = item {
+                items.push(json!({"id":id,"path":item.path,"deletedAt":item.at,"network":true,"deletedBy":item.person}));
+            }
+        }
+    }
+    if !may_change(state, account, params, p) {
+        return Err(refuse("read-only", "Access changed"));
+    }
+    let mut answer = json!({"items":items,"everyone":editor.everyone && !withheld,"more":more});
+    if let Some(share) = crate::storage::shares::eligible_shares(state)
+        .unwrap_or_default()
+        .iter()
+        .find(|s| s.name == p.share.name && s.source == p.share.source)
+    {
+        answer["networkDays"] = json!(share.recycle_days);
+    }
+    Ok(answer)
+}
+
 pub(super) fn handle(
     state: &StateFiles,
     account: &str,
@@ -285,11 +478,8 @@ pub(super) fn handle(
 ) -> Result<Value, Refusal> {
     let _editing = Editing::begin(params)?;
     let p = place(state, account, params, true)?;
-    let who = owner(account)?;
-    let uid = param_str(params, "uid")?;
-    if uid.is_empty() || who.0 == 0 || p.share.read_only {
-        return Err(swapped());
-    }
+    let editor = Editor::of(account, params, &p)?;
+    let (who, uid) = (editor.who, editor.uid);
     if action == "purge" && params["permanent"] != true {
         return Err(refuse(
             "request-invalid",
@@ -322,85 +512,116 @@ pub(super) fn handle(
             .collect();
         json!({"ids":ids,"deleted":ids.len(),"remaining":remaining,"error":code})
     };
-    // CIFS and SMB mounts can synthesize ownership and ignore private modes.
-    if matches!(
-        rustix::fs::fstatfs(&p.root)
-            .map_err(|e| io(e.into()))?
-            .f_type as u32,
-        0xff534d42 | 0xfe534d42 | 0x517b
-    ) {
+    if !can_keep(&p.root)? {
         return match action {
             "delete" => Ok(partial(&[], "trash-unavailable")),
-            "deleted" => Ok(json!([])),
             _ => Err(swapped()),
         };
     }
     let bin = match repository(&p.root, action == "delete") {
-        Err(Refusal("not-found", _)) if action == "deleted" => return Ok(json!([])),
+        Err(Refusal("not-found", _)) if action != "delete" => None,
         Err(Refusal("folder-full", _)) if action == "delete" => {
             return Ok(partial(&[], "folder-full"));
         }
-        result => result?,
+        result => Some(result?),
     };
-    let lock = File::from(bin.try_clone().map_err(io)?);
-    lock.lock().map_err(io)?;
+    let _lock = match &bin {
+        Some(bin) => {
+            let lock = File::from(bin.try_clone().map_err(io)?);
+            lock.lock().map_err(io)?;
+            Some(lock)
+        }
+        None => None,
+    };
     if !may_change(state, account, params, &p) {
         return Err(refuse("read-only", "Access changed"));
     }
-    let mine = |key: &str| {
-        let slot = lookup(&bin, key, &p.share.source)?;
-        if slot.record.uid != uid || slot.record.user != who.0 {
-            return Err(refuse("not-found", "Unknown item"));
-        }
-        Ok(slot)
-    };
-    if action == "deleted" {
-        let mut items = Vec::new();
-        for key in entries(&bin)? {
-            if let Ok(slot) = mine(&key)
-                && !slot.purging
-            {
-                items.push(json!({"id":key,"path":slot.record.path,"deletedAt":slot.record.at}));
-            }
-        }
-        return Ok(json!(items));
-    }
     if action == "delete" {
+        let bin = bin.as_ref().ok_or_else(swapped)?;
         let mut ids = Vec::new();
         for (path, stamp) in &pending {
             if !may_change(state, account, params, &p) {
                 return Ok(partial(&ids, "read-only"));
             }
-            match save(&bin, &p, who, uid, path.clone(), stamp) {
+            match save(bin, &p, who, uid, path.clone(), stamp) {
                 Ok(key) => ids.push(key),
                 Err(e) => return Ok(partial(&ids, e.0)),
             }
         }
         return Ok(json!({"deleted":ids.len(),"ids":ids}));
     }
+    let ids = string_list(params, "ids")?;
+    if action == "purge" && params["others"] != true {
+        for id in &ids {
+            if network::is_id(id) || !editor.find(&p, bin.as_ref(), id)?.1 {
+                return Err(refuse(
+                    "request-invalid",
+                    "Someone else deleted this. Deleting it for good requires confirmation",
+                ));
+            }
+        }
+    }
     let mut renamed = Vec::new();
-    for key in string_list(params, "ids")? {
+    let mut restored = |path: &str, name: String| {
+        if parent_and_name(path).is_ok_and(|(_, old)| old != name) {
+            renamed.push(name);
+        }
+    };
+    for key in ids {
         if !may_change(state, account, params, &p) {
             return Err(swapped());
         }
-        let slot = mine(&key)?;
+        if network::is_id(&key) {
+            let item = editor.find_network(&p, &key)?;
+            if action == "purge" {
+                let name = std::ffi::CString::new(item.name.as_str()).map_err(|_| swapped())?;
+                clear_item(&item.from, &name)?;
+            } else {
+                restored(&item.path, theirs_network(&item).restore(&p, who)?);
+            }
+            network::tidy(&item);
+            continue;
+        }
+        let (slot, mine) = editor.find(&p, bin.as_ref(), &key)?;
         if action == "purge" {
             purge(&slot)?;
         } else if action == "undelete" && !slot.purging {
-            let (parent, name) = parent_and_name(&slot.record.path)?;
-            let back = run_as(who, false, &p, || {
-                let dest = directory(&p.root, &parent)?;
-                rename_free(&slot.work, ITEM, &dest, &name)
-            })?;
-            if back != name {
-                renamed.push(back);
-            }
+            let back = if mine {
+                let (parent, name) = parent_and_name(&slot.record.path)?;
+                run_as(who, false, &p, || {
+                    let dest = directory(&p.root, &parent)?;
+                    rename_free(&slot.work, ITEM, &dest, &name)
+                })?
+            } else {
+                theirs(&slot).restore(&p, who)?
+            };
+            restored(&slot.record.path, back);
         } else {
             return Err(swapped());
         }
-        retire(&bin, &key, &slot.dir);
+        if let Some(bin) = &bin {
+            retire(bin, &key, &slot.dir);
+        }
     }
     Ok(json!({ "renamed": renamed }))
+}
+
+fn theirs(slot: &Slot) -> Theirs<'_> {
+    Theirs {
+        from: &slot.work,
+        name: ITEM,
+        path: &slot.record.path,
+        person: slot.record.user,
+    }
+}
+
+fn theirs_network(item: &network::Item) -> Theirs<'_> {
+    Theirs {
+        from: &item.from,
+        name: &item.name,
+        path: &item.path,
+        person: item.keeper,
+    }
 }
 
 fn expire(path: &str, source: &str, now: i64) -> Result<(), Refusal> {
@@ -436,5 +657,21 @@ pub(crate) fn sweep(state: &StateFiles, now: i64) {
         for (path, source) in folders {
             let _ = expire(&path, &source, now);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_empty_folder_of_the_maker_counts_as_new() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = open_root(temp.path().to_str().unwrap()).unwrap();
+        let me = nix::unistd::geteuid().as_raw();
+        assert!(just_made(&dir, me).is_ok());
+        assert!(just_made(&dir, me + 1).is_err());
+        std::fs::write(temp.path().join("file"), "x").unwrap();
+        assert!(just_made(&dir, me).is_err());
     }
 }

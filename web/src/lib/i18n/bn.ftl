@@ -1757,6 +1757,13 @@ files-key-enter = Enter
 files-key-space = Space
 files-mixed = নির্বাচিত সবকিছু একই ফোল্ডারে থাকলে আরও বিকল্প পাওয়া যায়।
 files-bin-empty = সম্প্রতি কিছু মুছে ফেলা হয়নি।
+files-bin-empty-own = আপনি সম্প্রতি কিছু মুছে ফেলেননি।
+files-bin-more = আরও মুছে ফেলা ফাইল আছে। বাকিগুলো দেখতে এর কয়েকটি ফিরিয়ে আনুন বা মুছুন।
+files-bin-unlisted = এখানে এত বেশি মুছে ফেলা ফাইল আছে যে তালিকায় দেখানো যাচ্ছে না।
+files-deleted-by = { $name } মুছেছেন
+files-deleted-by-unknown = অন্য কেউ মুছেছেন
+files-erase-other = এটি { $name } মুছেছেন। স্থায়ীভাবে মুছলে { $name }-ও এটি আর ফেরাতে পারবেন না।
+files-erase-unknown = এটি অন্য কেউ মুছেছেন। স্থায়ীভাবে মুছলে কেউ এটি আর ফেরাতে পারবেন না।
 files-location = অবস্থান
 files-upload-folder = ফোল্ডার আপলোড করুন
 files-upload-failed = আপলোড করা যায়নি
@@ -6587,6 +6594,11 @@ activity-submitted = অনুরোধ করা হয়েছে · { $actio
 activity-unrecorded = আর কোনো তথ্য রাখা হয়নি।
 files-recent = সম্প্রতি মুছে ফেলা
 files-kept = এই ড্যাশবোর্ডে মোছা ফাইল এখানে ৩০ দিন থাকে এবং জায়গা নেয়।
+files-kept-network = { $days ->
+    [one] অন্য কম্পিউটার থেকে মোছা ফাইল { $days } দিন থাকে।
+   *[other] অন্য কম্পিউটার থেকে মোছা ফাইল { $days } দিন থাকে।
+}
+files-kept-network-off = অন্য কম্পিউটার থেকে মোছা যে ফাইল এখনও এখানে আছে, সেগুলো কেউ না মোছা পর্যন্ত থাকে।
 files-erase = স্থায়ীভাবে মুছুন
 files-moved-recent = সম্প্রতি মুছে ফেলা তালিকায় সরানো হয়েছে
 files-no-bin = এই নেটওয়ার্ক ফোল্ডারে মুছে ফেলা ফাইল রাখা যায় না।

@@ -17,6 +17,7 @@ use crate::AppState;
 use crate::auth::{SignedIn, lease::Lease};
 use crate::error::{Error, Result};
 use crate::system::Call;
+use enzimos_server_protocol::Role;
 
 pub(crate) mod archive;
 pub(crate) mod lent;
@@ -245,7 +246,27 @@ pub(crate) async fn change_in_share(
     }
     params["share"] = json!(share);
     params["uid"] = json!(me.account.uid128);
-    files(state, &me.account.name, action, params).await
+    if matches!(action, "deleted" | "undelete" | "purge") {
+        params["everyone"] = json!(me.account.role == Role::Admin);
+    }
+    let mut answer = files(state, &me.account.name, action, params).await?;
+    if action == "deleted" {
+        name_people(state, &mut answer).await?;
+    }
+    Ok(answer)
+}
+
+/// Turns the account IDs in a list of deleted files into names. An account
+/// that no longer exists has an empty name.
+async fn name_people(state: &AppState, answer: &mut Value) -> Result<()> {
+    let accounts = state.store.run(|db| crate::store::accounts(db)).await?;
+    for item in answer["items"].as_array_mut().into_iter().flatten() {
+        if let Some(uid) = item.as_object_mut().and_then(|item| item.remove("uid")) {
+            let account = accounts.iter().find(|a| uid == a.uid128.as_str());
+            item["deletedBy"] = json!(account.map_or("", |a| &a.name));
+        }
+    }
+    Ok(())
 }
 
 fn preview_type(name: &str) -> Option<&'static str> {
