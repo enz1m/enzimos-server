@@ -834,6 +834,10 @@ fn mutate(
                 {
                     return Err(swapped());
                 }
+                let name = match folder_attempt(&name) {
+                    Some(prefix) => detach(&dir, &name, prefix)?,
+                    None => name,
+                };
                 remove_tree(&dir, &name, None, ended)?;
             }
             Ok(json!({ "deleted": paths.len() }))
@@ -869,6 +873,34 @@ fn mutate(
 const STAGE: &str = ".enzimos-restore-";
 const UPLOAD_PREFIX: &str = ".enzimos-upload-";
 
+/// The part of an unfinished folder upload's name that every attempt at it shares.
+fn folder_attempt(name: &str) -> Option<&str> {
+    let (prefix, nonce) = name.split_at_checked(name.len().checked_sub(32)?)?;
+    let key = prefix
+        .strip_prefix(UPLOAD_PREFIX)?
+        .strip_prefix("folder-")?
+        .strip_suffix('-')?;
+    let hex = |text: &str| text.bytes().all(|b| b.is_ascii_hexdigit());
+    (key.len() == 64 && hex(key) && hex(nonce)).then_some(prefix)
+}
+
+fn fresh_attempt(prefix: &str) -> Result<String, Refusal> {
+    let mut nonce = [0; 16];
+    getrandom(&mut nonce)?;
+    Ok(format!(
+        "{prefix}{}",
+        data_encoding::HEXLOWER.encode(&nonce)
+    ))
+}
+
+/// Renames an unfinished folder upload before it is deleted, so that a late rename cannot publish
+/// a partial tree. Fails if the folder was published first.
+fn detach(dir: &OwnedFd, name: &str, prefix: &str) -> Result<String, Refusal> {
+    let discarded = fresh_attempt(prefix)?;
+    rename(dir, name, dir, &discarded)?;
+    Ok(discarded)
+}
+
 fn start_folder(dir: &OwnedFd, uid: &str, name: &str, who: (u32, u32)) -> Result<String, Refusal> {
     use sha2::{Digest, Sha256};
     valid_name(name)?;
@@ -890,21 +922,11 @@ fn start_folder(dir: &OwnedFd, uid: &str, name: &str, who: (u32, u32)) -> Result
         "{UPLOAD_PREFIX}folder-{}-",
         data_encoding::HEXLOWER.encode(&key)
     );
-    let fresh = || {
-        let mut nonce = [0; 16];
-        getrandom(&mut nonce)?;
-        Ok::<_, Refusal>(format!(
-            "{prefix}{}",
-            data_encoding::HEXLOWER.encode(&nonce)
-        ))
-    };
     let mut stale = Vec::new();
     for entry in rustix::fs::Dir::read_from(dir).map_err(|e| io(e.into()))? {
         let entry = entry.map_err(|e| io(e.into()))?;
         if let Ok(old) = entry.file_name().to_str()
-            && let Some(suffix) = old.strip_prefix(&prefix)
-            && suffix.len() == 32
-            && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+            && folder_attempt(old) == Some(prefix.as_str())
         {
             stale.push(old.to_owned());
         }
@@ -912,13 +934,10 @@ fn start_folder(dir: &OwnedFd, uid: &str, name: &str, who: (u32, u32)) -> Result
     for old in stale {
         let info = stat_at(dir, &old)?;
         if is_dir(&info) && info.st_uid == who.0 {
-            // Detach the old attempt before deletion so a late rename cannot publish a partial tree.
-            let discarded = fresh()?;
-            rename(dir, &old, dir, &discarded)?;
-            remove(dir, &discarded)?;
+            remove(dir, &detach(dir, &old, &prefix)?)?;
         }
     }
-    let stage = fresh()?;
+    let stage = fresh_attempt(&prefix)?;
     mkdir_at(dir, &stage)?;
     let fd = open_beneath(dir, &stage, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
     chown_fd(&fd, who, 0o2770)?;
@@ -2011,16 +2030,8 @@ mod tests {
         assert!(tmp.path().join(next).is_dir());
     }
 
-    #[test]
-    fn a_move_changes_nothing_unless_every_file_can_go() {
-        let dir = temp();
-        for folder in ["a", "b", "to"] {
-            std::fs::create_dir(dir.path().join(folder)).unwrap();
-        }
-        for file in ["a/plan", "a/note", "b/plan"] {
-            std::fs::write(dir.path().join(file), "text").unwrap();
-        }
-        let p = Place {
+    fn docs(dir: &tempfile::TempDir) -> Place {
+        Place {
             share: Visible {
                 name: "docs".into(),
                 display_name: None,
@@ -2034,7 +2045,41 @@ mod tests {
             path: String::new(),
             live: None,
             asked: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_folder_being_erased_can_no_longer_be_published() {
+        let dir = temp();
+        let p = docs(&dir);
+        let who = fstat(&p.root).unwrap();
+        let begin = || start_folder(&p.root, "first", "album", (who.st_uid, who.st_gid)).unwrap();
+        let erase = |name: &str, ended: bool| {
+            let params = json!({"paths": [name], "permanent": true});
+            mutate("anna", &p, "erase", &params, &AtomicBool::new(ended)).map_err(|e| e.0)
         };
+        let publish = |name: &str| rename(&p.root, name, &p.root, "album");
+        let stage = begin();
+        assert_eq!(erase(&stage, true).unwrap_err(), "forbidden");
+        assert!(publish(&stage).is_err());
+        let stage = begin();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        std::fs::write(dir.path().join(&stage).join("photo"), "x").unwrap();
+        publish(&stage).unwrap();
+        assert_eq!(erase(&stage, false).unwrap_err(), "not-found");
+        assert!(dir.path().join("album/photo").exists());
+    }
+
+    #[test]
+    fn a_move_changes_nothing_unless_every_file_can_go() {
+        let dir = temp();
+        for folder in ["a", "b", "to"] {
+            std::fs::create_dir(dir.path().join(folder)).unwrap();
+        }
+        for file in ["a/plan", "a/note", "b/plan"] {
+            std::fs::write(dir.path().join(file), "text").unwrap();
+        }
+        let p = docs(&dir);
         let go = |params: Value| mutate("anna", &p, "move", &params, &AtomicBool::new(false));
         let there = |file: &str| dir.path().join(file).exists();
         let refused = go(json!({"to": "to", "paths": ["a/plan", "b/plan"]}));
