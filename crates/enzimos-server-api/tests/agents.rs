@@ -643,7 +643,13 @@ fn model(script: Script) -> axum::Router {
         }
         if request["max_tokens"] == 1 {
             let asked = request["messages"].to_string();
-            let yes = asked.contains("Stopped.") || asked.contains("Is this message about");
+            let yes = [
+                "Stopped.",
+                "Is this message about",
+                "without an account or a password",
+            ]
+            .iter()
+            .any(|words| asked.contains(words));
             let content = if yes { "yes" } else { "no" };
             let chunk = json!({"choices":[{"delta":{"content":content},"finish_reason":"length"}]});
             return Ok(format!("data: {chunk}\n\ndata: [DONE]\n\n"));
@@ -1110,7 +1116,8 @@ async fn a_lookup_leads_to_the_ordered_change_or_the_list_and_keeps_strangers_ap
 
     let stop = calls_tool("stop_sharing", json!({"folder": "inbox"}));
     let take = || json!({"content": "take"});
-    let order = vec![look(), take(), stop];
+    let close = json!({"content": "close"});
+    let order = vec![look(), take(), close, stop];
     let items = ask("Take inbox off the network", order).await;
     assert_eq!(items.last().unwrap()["entry"]["card"]["name"], "inbox");
     assert!(told().contains("Call stop_sharing now"));
@@ -1234,6 +1241,37 @@ async fn a_share_card_gives_what_was_ordered_and_is_allowed_only_as_shown() {
         }
     }
     assert_eq!(shown().await["entry"]["card"]["state"], "waiting");
+}
+
+#[tokio::test]
+async fn opening_a_folder_to_guests_never_offers_to_stop_sharing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("inference.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let script = Script::default();
+    let service = model(script.clone());
+    tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+    let (state, _, owner) = server().await;
+    let system = Arc::new(FixedSystem::default());
+    let share = json!({"name": "inbox", "source": "home/inbox", "path": "/home/inbox",
+        "readOnly": false, "access": [], "effective": []});
+    let storage = json!({"disks": [], "imports": [], "pools": [], "shares": [share]});
+    system.set("storage", storage);
+    system.set("smart-pool-status", json!({"pools": []}));
+    let state = state.with_system(system).with_ai(socket);
+    let word = |word: &str| json!({"content": word});
+    let replies = [
+        calls_tool("stop_sharing", json!({"folder": "inbox"})),
+        word("take"),
+        word("open"),
+    ];
+    script.lock().unwrap().0.extend(replies);
+    let body = json!({"text": "Open inbox to anyone without an account", "lookOnly": false});
+    let reply = api(&state, &owner, "POST", "/assistant/messages", body).await;
+    let chat = reply.body["chat"].as_str().unwrap();
+    let items = settled(&state, &owner, chat, 1).await;
+    assert!(items.iter().all(|item| item["entry"]["kind"] != "card"));
+    assert_eq!(items.last().unwrap()["entry"]["code"], "no-guests");
 }
 
 #[tokio::test]

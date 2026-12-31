@@ -389,6 +389,10 @@ const GETS: &str = "Who shall get access to the folder? Reply with everyone, me,
 const ALL: &str = "Whom does this message name? Reply with all, some or nobody only. all: everyone, all people or all accounts. some: one or more people or a group. nobody: it does not say who. Examples: \"Share plans with everyone\" all. \"Share plans\" nobody. \"Share notes with Tom\" some. \"Please share the folder notes\" nobody. \"All of us should see plans\" all. \"Let my friends see notes\" some. \"Everybody may edit notes\" all. \"Can you share books\" nobody. \"Alle dürfen notes sehen\" all. \"I want to see books\" some. \"Give all accounts access to books\" all. \"Make books public\" nobody. \"Todos pueden ver notes\" all. \"Open plans to guests\" some. \"Share books\" nobody. \"Let them edit plans\" some. \"Set up a share for notes\" nobody.";
 const RIGHTS: &str = "Which access does this message ask for? Reply with read or write only. write: to change, edit, save, upload or delete files, too. read: to open, see or share. Examples: \"Lisa should be able to put files into plans\" write. \"Connect Tom with books\" read. \"Give Tom access to plans\" read. \"Tom darf in notes schreiben\" write. \"Lisa may read plans but not edit them\" read. \"Share books with Tom and Lisa\" read. \"Everybody may edit notes\" write. \"Lisa may add songs to notes\" write. \"Give me plans\" read. \"Tom may open and change notes\" write. \"Gib Tom Zugriff auf notes\" read. \"Let Tom see the books folder\" read. \"Lass Lisa Dateien in notes ändern\" write. \"Tom should only be able to view notes\" read. \"Share notes with everyone\" read. \"Lisa needs plans\" read. \"Add Lisa to the folder books\" read. \"Add Tom to notes\" read. \"Take write access to books away from Tom\" read. \"Tom should be able to delete things in books\" write. \"Let Tom upload to books\" write. \"Give Tom write permission for books\" write.";
 const FEWER: &str = "What does this message do to the rights of somebody? Reply with more, less or none only. more: they get access. less: they lose only the right to change files, and can still open the folder. none: they lose all access. Examples: \"Let Tom see books\" more. \"Tom should only read books from now on\" less. \"Take books away from Tom\" none. \"Give Lisa write access to notes\" more. \"Take write access to notes away from Lisa\" less. \"Share plans with Tom\" more. \"Tom may no longer open plans\" none. \"Tom may no longer change files in plans, only look\" less. \"Give Tom read access to books\" more. \"Stop sharing plans with Lisa\" none. \"Lisa should only be able to view notes\" less. \"Lisa may read notes\" more. \"Make Lisa read-only in books\" less. \"Remove Tom from plans\" none. \"Tom darf notes nur noch lesen\" less. \"Lisa needs books\" more.";
+/// Asked before anybody loses a folder: "without an account" sounds like taking one away.
+const OPENS: &str = "Does this message ask to open the folder to somebody, or to close it? Reply with open or close only. Examples: \"Open plans to guests\" open. \"Close plans for guests\" close. \"Make books public, without a password\" open. \"Stop sharing notes\" close. \"Let people without an account see notes\" open. \"Nobody without an account may see notes any more\" close. \"No password needed for books\" open. \"Make plans private\" close. \"Anyone can open notes from now on\" open. \"Unshare books\" close. \"Let Tom see plans\" open. \"Visitors should no longer open plans\" close. \"Share notes with everyone\" open. \"Take books off the network\" close.";
+/// Only for an order that [`OPENS`] found, as small models say yes to everyone here.
+const GUESTS: &str = "Does this message ask to open the folder without an account or a password? Reply yes or no only. Examples: \"Open plans to guests\" yes. \"Share plans with everyone\" no. \"Make books public\" yes. \"All of us should see books\" no. \"Let people without an account see notes\" yes. \"Give all accounts access to notes\" no. \"No password needed for books\" yes. \"Everybody may edit books\" no. \"Visitors may see plans\" yes. \"Let Tom see plans\" no. \"Anyone can open notes without signing in\" yes. \"Alle dürfen notes sehen\" no.";
 const WHOSE: &str = "Whose access does this message ask about? Reply with the name of that person exactly as written there, or with none if it names nobody. Examples: \"Which folders can Ben see?\" Ben. \"What is shared?\" none. \"What can I open?\" none. \"Is there anything lisa may change?\" lisa. \"Which folders are open to guests?\" none. \"Which folders can a visitor open?\" none. \"Is Photos shared?\" none. \"Show me all shares\" none. \"Who can open what?\" none.";
 const RENAMES: &str = "Does this message ask to rename something? Reply yes or no only. Examples: \"Rename photos to pictures\" yes. \"Make a folder called films\" no. \"Can you call the books folder library?\" yes. \"Create the folder notes in books\" no. \"Change the name of notes to drafts\" yes. \"Put a new folder named 2024 in photos\" no.";
 /// Later in a chat, small models look up all folders for that, shared or not. No other topic
@@ -399,8 +403,9 @@ const WHICH: &str = "Which folder does it name? Answer only with that name, or w
 /// Some models take apps and machines for shares here, but miss no question about shares.
 const ANSWERS: &str = "Could a list of the shared folders, with who can open and change each one, answer this? Reply yes or no only. Examples: \"Which people may use which shares\" yes. \"Is a backup running\" no. \"who can write\" yes. \"Which apps are there\" no. \"with which people\" yes. \"Is Books up\" no. \"What do we share\" yes. \"Stop Notes\" no. \"who may change something\" yes. \"the machines\" no. \"Show me my shares\" yes. \"is a new version there\" no. \"who can read them\" yes. \"Make a folder named drafts\" no. \"which are open\" yes. \"how warm are the disks\" no. \"for whom\" yes. \"who is logged in now\" no. \"their permissions\" yes. \"Is my storage fine\" no. \"who gets in\" yes. \"List what is installed\" no.";
 /// These read the message, the others the reply.
-const MESSAGES: [&str; 12] = [
-    SHARED, ASKS, ORDERS, HOW, STARTS, RENAMES, WHICH, ANSWERS, GETS, ALL, RIGHTS, FEWER,
+const MESSAGES: [&str; 14] = [
+    SHARED, ASKS, ORDERS, HOW, STARTS, RENAMES, WHICH, ANSWERS, GETS, ALL, RIGHTS, FEWER, OPENS,
+    GUESTS,
 ];
 
 /// Reads a reply or a message on its own, without the chat that led to it.
@@ -814,8 +819,8 @@ async fn access_order(
             wish = again;
         }
     }
+    let guests = async || gets(state, place, turn, message).await == "guests";
     Ok(if wish.eq_ignore_ascii_case("give") {
-        let guests = async || gets(state, place, turn, message).await == "guests";
         match people.is_empty() && guests().await {
             true => Some(Order::GiveGuests),
             false => Some(Order::Give),
@@ -831,8 +836,30 @@ async fn access_order(
             false => Some(Order::TakeFromOne),
         }
     } else {
-        Some(Order::TakeFromAll)
+        let gives = opens(state, place, turn, message).await?;
+        Some(gives.unwrap_or(Order::TakeFromAll))
     })
+}
+
+/// The order to let more people open a folder, if a message is one.
+async fn opens(
+    state: &AppState,
+    place: &Place,
+    turn: &Turn,
+    message: &str,
+) -> Result<Option<Order>> {
+    let (folder, _) = tools::share_named(state, message).await?;
+    let plain = called(message, folder.as_deref(), "books");
+    let open = async |asked| one_word(state, place, turn, asked).await == "open";
+    if !open(as_chat(OPENS, &plain)).await {
+        return Ok(None);
+    }
+    if says_yes(state, place, turn, as_chat(GUESTS, &plain)).await {
+        return Ok(Some(Order::GiveGuests));
+    }
+    // Some models take "private again" for opening it, but not when asked both ways.
+    let gives = open(as_system(OPENS, &plain)).await;
+    Ok(gives.then_some(Order::Give))
 }
 
 /// Whether something was looked up for this message and it orders no change. The person must see
@@ -1736,7 +1763,11 @@ async fn carry_out(
             _ => false,
         };
         if corrected.is_none() && (looks || stops || app || call.name == "share_folder" && named) {
-            let order = access_order(state, place, turn, message).await?;
+            let mut order = access_order(state, place, turn, message).await?;
+            // No card takes a folder away from everybody when somebody shall get it.
+            if stops && order.is_none() && !turn.look_only {
+                order = opens(state, place, turn, message).await?;
+            }
             if call.name == "share_folder" {
                 let asked = asked_for(state, place, turn, message).await?;
                 let people = asked.fits_people(&meant, &who.signed_in.account.name);
@@ -1752,7 +1783,7 @@ async fn carry_out(
                 everyone = asked.people.iter().any(|name| name == EVERYONE);
             }
             ordered = order.filter(|order| match order {
-                Order::Give => looks,
+                Order::Give => looks || stops,
                 Order::GiveGuests => !app,
                 Order::TakeChanging => looks || stops,
                 // Some models call it with another folder than the one that is named.

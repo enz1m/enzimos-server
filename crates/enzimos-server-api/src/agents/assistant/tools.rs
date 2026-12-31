@@ -803,8 +803,21 @@ async fn carry(
             let mut storage = storage.unwrap_or_default();
             if !status["pools"].is_null() && storage["pools"].is_array() {
                 space_in_words(&mut storage, message);
-                for key in ["pools", "howFull", "almostFull", "mostSpaceLeft"] {
-                    status[key] = storage[key].take();
+                let told = [
+                    "pools",
+                    "howFull",
+                    "byFullness",
+                    "byRoom",
+                    "fullestPool",
+                    "leastFullPool",
+                    "almostFull",
+                    "mostSpaceLeft",
+                    "leastSpaceLeft",
+                ];
+                for key in told {
+                    if !storage[key].is_null() {
+                        status[key] = storage[key].take();
+                    }
                 }
             }
             // Asked about apps too, small models look no further than this.
@@ -2579,10 +2592,12 @@ fn fullness(used: u64, size: u64) -> &'static str {
     }
 }
 
-/// Says how full each pool is. Small models take 1.2 % for "mostly full" and mix up the numbers.
+/// Says how full each pool is, and which is the fullest and has the most room. Small models take
+/// 1.2 % for "mostly full" and mix up the numbers, more so the more often they read each one.
 fn space_in_words(seen: &mut Value, message: &str) {
-    let mut most: Option<(u64, String)> = None;
-    let (mut low, mut all) = (Vec::new(), Vec::new());
+    let (mut fills, mut rooms) = (Vec::new(), Vec::new());
+    let mut sizes = std::collections::HashMap::new();
+    let mut low = Vec::new();
     let mut unknown = Vec::new();
     for pool in seen["pools"].as_array_mut().into_iter().flatten() {
         let name = quoted(pool["pool"].as_str().unwrap_or_default());
@@ -2621,7 +2636,7 @@ fn space_in_words(seen: &mut Value, message: &str) {
         let health = health.map(str::to_lowercase);
         let health = health.filter(|is| !["online", "ok", ""].contains(&&**is));
         let ill = health.map_or_else(String::new, |is| format!("{is} and "));
-        let mut lines = Vec::new();
+        let (mut lines, mut in_all) = (Vec::new(), Vec::new());
         for (kind, used, size_of, free) in spaces.iter().filter(|_| known) {
             let part = match *kind {
                 "" => name.clone(),
@@ -2635,17 +2650,22 @@ fn space_in_words(seen: &mut Value, message: &str) {
                 size(*used),
                 size(*size_of)
             ));
+            let (total, taken) = (size(*size_of), size(*used));
+            in_all.push(match *kind {
+                kind if spaces.len() > 1 && !kind.is_empty() => {
+                    format!("protection {kind}: {taken} used of {total}")
+                }
+                _ => format!("{taken} used of {total}"),
+            });
             if u128::from(*used) * 100 >= u128::from(*size_of) * u128::from(POOL_LOW_SPACE) {
                 low.push(format!("{part} ({percent:.1} % used)"));
             }
-            if most.as_ref().is_none_or(|(bytes, _)| bytes < free) {
-                most = Some((*free, format!("{part}: {} free", size(*free))));
-            }
+            rooms.push((*free, part));
         }
         if let Some((_, used, size, _)) = spaces.first().filter(|_| known) {
-            all.push(format!("{name} is {ill}{}", fullness(*used, *size)));
-        } else {
-            all.push(format!("{name} is unknown"));
+            let how = format!("{ill}{}", fullness(*used, *size));
+            fills.push((percent(*used, *size), name.clone(), how));
+            sizes.insert(name.clone(), in_all.join(". "));
         }
         if lines.is_empty() {
             let why = match closed {
@@ -2657,15 +2677,73 @@ fn space_in_words(seen: &mut Value, message: &str) {
         }
         fields.insert("space".into(), lines.join(". ").into());
     }
-    if !all.is_empty() {
-        seen["howFull"] = all.join(", ").into();
+    fills.sort_by(|a, b| b.0.total_cmp(&a.0));
+    rooms.sort_by_key(|(free, _)| std::cmp::Reverse(*free));
+    let but = match unknown.is_empty() {
+        true => String::new(),
+        false => format!(". How much is left on {} is unknown", unknown.join(", ")),
+    };
+    let unknown_ones = |is: &str| -> Vec<_> {
+        let ones = unknown.iter().map(|name| format!("{name}{is} unknown"));
+        ones.collect()
+    };
+    if let [(most, fullest, _), .., (least, emptiest, _)] = fills.as_slice()
+        && most > least
+    {
+        let last = fills.len() - 1;
+        let lines = fills.iter().enumerate().map(|(at, (percent, name, how))| {
+            let which = match at {
+                0 => " (the fullest)",
+                at if at == last => " (the emptiest)",
+                _ => "",
+            };
+            format!("{name}: {percent:.1} % used, {how}{which}")
+        });
+        seen["byFullness"] = lines.chain(unknown_ones(":")).collect();
+        seen["fullestPool"] =
+            format!("{fullest} is the fullest pool: {most:.1} % used{but}").into();
+        seen["leastFullPool"] =
+            format!("{emptiest} is the least full pool, the emptiest: {least:.1} % used{but}")
+                .into();
+        // The lists say the rest.
+        for pool in seen["pools"].as_array_mut().into_iter().flatten() {
+            let name = pool["pool"].as_str().unwrap_or_default();
+            if let Some(size) = sizes.remove(&quoted(name))
+                && !is_named(name, message)
+            {
+                pool["space"] = size.into();
+            }
+        }
+    } else {
+        let lines = fills
+            .iter()
+            .map(|(_, name, how)| format!("{name} is {how}"));
+        let all: Vec<_> = lines.chain(unknown_ones(" is")).collect();
+        if !all.is_empty() {
+            seen["howFull"] = all.join(", ").into();
+        }
     }
-    if let Some((_, most)) = most {
-        let but = match unknown.is_empty() {
-            true => String::new(),
-            false => format!(". How much is left on {} is unknown", unknown.join(", ")),
-        };
-        seen["mostSpaceLeft"] = format!("The most space is left on {most}{but}").into();
+    if let [(most, _), .., (free, least)] = rooms.as_slice()
+        && most > free
+    {
+        let last = rooms.len() - 1;
+        let lines = rooms.iter().enumerate().map(|(at, (free, part))| {
+            let which = match at {
+                0 => " (the most room)",
+                at if at == last => " (the least room)",
+                _ => "",
+            };
+            format!("{part}: {} free{which}", size(*free))
+        });
+        seen["byRoom"] = lines.chain(unknown_ones(":")).collect();
+        let free = size(*free);
+        seen["leastSpaceLeft"] =
+            format!("The least space is left on {least}: {free} free{but}").into();
+    }
+    if let Some((free, most)) = rooms.first() {
+        let free = size(*free);
+        seen["mostSpaceLeft"] =
+            format!("The most space is left on {most}: {free} free{but}").into();
         seen["almostFull"] = match low.is_empty() {
             true => format!("No pool that could be checked is almost full{but}"),
             false => format!("Almost full or low on space: {}{but}", low.join(", ")),
@@ -4145,9 +4223,15 @@ mod tests {
         ]});
         space_in_words(&mut seen, "How full is vault?");
         assert_eq!(
-            seen["howFull"],
-            "“tank” is nearly empty, “vault” is about half full, “archive” is almost full, \
-             “films” is running low on space, “family” is degraded and more than half full, “attic” is unknown"
+            seen["byFullness"],
+            json!([
+                "“archive”: 95.0 % used, almost full (the fullest)",
+                "“films”: 85.0 % used, running low on space",
+                "“family”: 70.0 % used, degraded and more than half full",
+                "“vault”: 52.0 % used, about half full",
+                "“tank”: 1.2 % used, nearly empty (the emptiest)",
+                "“attic”: unknown"
+            ])
         );
         let but = "How much is left on “attic” is unknown";
         assert_eq!(
@@ -4158,7 +4242,18 @@ mod tests {
         );
         let most = seen["mostSpaceLeft"].as_str().unwrap();
         assert!(most.starts_with("The most space is left on “tank”: ") && most.ends_with(but));
+        let is = |key: &str, start: &str| seen[key].as_str().unwrap().starts_with(start);
+        assert!(is(
+            "fullestPool",
+            "“archive” is the fullest pool: 95.0 % used"
+        ));
+        assert!(is("leastFullPool", "“tank” is the least full pool"));
+        assert!(is(
+            "leastSpaceLeft",
+            "The least space is left on “archive”: "
+        ));
         assert_eq!(seen["pools"][0]["pool"], "vault");
+        assert_eq!(seen["pools"][1]["space"], "0.0 KB used of 1.0 KB");
         assert!(seen["pools"][0]["sizeBytes"].is_null());
     }
 
