@@ -3433,6 +3433,10 @@ async fn access(state: &AppState, who: &Caller, asked: &str, message: &str) -> R
         let can = shares
             .iter()
             .filter(|share| has(share) && share["open"] == true);
+        let edits = |share: &Value| ways(share, name).iter().any(|way| way.1);
+        let changes = asks_for_changes(message);
+        // Asked for that, small models name the folders that can be opened.
+        let none = changes && !unchecked && !can.clone().any(edits);
         let mut can: Vec<_> = can
             .map(|share| match ways(share, name)[0].0 {
                 true => quoted(path_of(share)),
@@ -3473,6 +3477,12 @@ async fn access(state: &AppState, who: &Caller, asked: &str, message: &str) -> R
         };
         answer["answer"] = match (can.is_empty(), unchecked) {
             (true, false) => format!("{name} can open no shared folder now."),
+            (false, false) if none => {
+                let none = format!(
+                    "{name} cannot change files in any shared folder, not even in those that {name} can open."
+                );
+                return Ok(json!({"answer": none}));
+            }
             (false, false) => format!("{name} can open only {can} now.{fixed}"),
             (true, true) => format!("It is unknown which folders {name} can open, because not every folder could be checked.{more}"),
             (false, true) => format!("{name} can open {can} now.{fixed}{more} Not every folder could be checked, so there may be more."),
