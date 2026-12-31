@@ -27,7 +27,7 @@
     protect,
     stable,
     nameOf,
-    opening,
+    opening, startsNow,
     recoveryFolders,
     type Status,
     type Draft,
@@ -1538,6 +1538,10 @@
           unsure={late ? t("health-attention") : answer === "fresh" ? "" : problem}
           change={openSmart}
           {refresh}
+          onunlocked={() => {
+            if (smart) smart = startsNow(smart, selectedSmart.pool);
+            void refresh(true);
+          }}
           onInspectDisk={openDiskSmart}
           openFolder={openFolder?.pool === selectedSmart.pool ? openFolder : undefined}
           onfolderopened={() => (openFolder = undefined)}

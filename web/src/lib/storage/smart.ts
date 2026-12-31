@@ -621,6 +621,24 @@ export function networkFoldersOpening(p: Pool, accounts?: Account[]) {
 }
 /** Being read while the server opens its pools, as after a power cut. */
 export const opening = (p: Pick<Pool, "recordState">) => p.recordState === "opening";
+/** The server can take seconds to say the same once it accepted the key. Its next answer replaces this. */
+export const startsNow = (status: Status, pool: string): Status => ({
+  ...status,
+  pools: status.pools.map((p) =>
+    p.pool === pool && p.recordState === "locked"
+      ? {
+          ...p,
+          recordState: "opening",
+          recovery: {
+            ...p.recovery,
+            lifecycle: "opening",
+            reason: "Unlocked. Starting the pool…",
+            prerequisite: "This can take a few minutes after a power cut or a restart.",
+          },
+        }
+      : p,
+  ),
+});
 /** The pool, or a disk that came back, waits for the recovery key. */
 export const locked = (p: Pool) => p.recordState === "locked" || Object.values(p.returned ?? {}).includes("locked");
 /** A move that can't go on without a disk that may never come back. */

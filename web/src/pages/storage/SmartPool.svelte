@@ -96,6 +96,7 @@
     offReason = "",
     change,
     refresh,
+    onunlocked,
     onInspectDisk,
     openFolder,
     onfolderopened,
@@ -112,6 +113,8 @@
     offReason?: string;
     change: (d: Draft) => void;
     refresh: (check: boolean) => Promise<boolean>;
+    /** The server accepted the recovery key. */
+    onunlocked: () => void;
     onInspectDisk?: (diskId: string) => void;
     openFolder?: { folder: string; people?: Had[] };
     onfolderopened?: () => void;
@@ -2910,7 +2913,7 @@
   label={t("boot-recovery-key")}
   hint=""
   unlock={(secret) => api.unlockSmartPool(pool.pool, secret.trim())}
-  ondone={() => void refresh(true)}
+  ondone={onunlocked}
 />
 <ParityMaintenanceDialog
   bind:open={maintOpen}
