@@ -974,8 +974,8 @@
                   <SelectField
                     label={t("ui-cloud-restore-to")}
                     need={!cloudDest} bind:value={cloudDest}
-                    options={cloudChoices.options}
-                    hint={cloudDest === "original" ? t("backups-restore-original-hint") : ""}
+                    options={cloudChoices.options.map((o) => (o.value !== cloudDest && cloudChoices.closed.includes(o.value) ? { ...o, label: t("backups-no-access", { place: o.label }) } : o))}
+                    hint={[cloudDest === "original" && t("backups-restore-original-hint"), cloudChoices.closed.includes(cloudDest) && t("backups-no-access-hint", { shares: t("nav-shares") })].filter(Boolean).join(" ")}
                   />
                   {#if cloudDest && cloudDest !== "original"}
                     <TextField

@@ -36,7 +36,7 @@
   import { describe } from "../lib/errors";
   import { bytes } from "../lib/format";
   import { currentLocale, t } from "../lib/i18n";
-  import type { Source } from "../lib/settings/cloudRestore";
+  import { markClosed, type Source } from "../lib/settings/cloudRestore";
   import { smartRebuildInfo } from "../lib/storage/pools";
   import { folderLayout, status as parseSmartPools } from "../lib/storage/smart";
   import { Badge, Button, Icon, PageHeader, Row, Section, Switch, showToast } from "../lib/ui";
@@ -100,6 +100,8 @@
   let cloudSnapshots = $state<CloudSnapshot[]>([]);
   let cloudSources = $state<Source[]>([]);
   let cloudSourcesFailed = $state(false);
+  /** The shared folders that the signed-in person can open. */
+  let openShares = $state<string[] | null>(null);
   let localPlaces = $state<LocalPlace[] | null>(null);
   let replication = $state<ReplicationInventory | null>(null);
   let peers = $state<Peer[]>([]);
@@ -268,6 +270,11 @@
         .catch(() => {
           cloudSourcesFailed = true;
         }),
+
+      files
+        .shares()
+        .then((found) => (openShares = found.map((s) => s.name)))
+        .catch(() => (openShares = null)),
 
       api
         .cloudBackup<LocalPlace[]>("places")
@@ -750,7 +757,7 @@
       {appPools}
       {cloudStatus}
       bind:cloudSnapshots
-      {cloudSources}
+      cloudSources={markClosed(cloudSources, openShares)}
       {replication}
       {peers}
       browseInFiles={browse}
