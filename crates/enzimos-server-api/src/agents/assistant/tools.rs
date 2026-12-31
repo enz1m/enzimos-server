@@ -2,6 +2,7 @@
 //! [`super::cards`] then asks the person. None of them changes anything.
 
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use enzimos_server_protocol::{
     AppDetails, AppFolder, AppsOverview, CatalogueApp, InstalledApp, PoolKind, Share, ShareLevel,
@@ -728,6 +729,25 @@ pub(super) async fn run(
     arguments: &Value,
     message: &str,
 ) -> Result<Did> {
+    // Changes only get as far as their card here.
+    look::in_time(
+        WHOLE,
+        carry(state, who, look_only, name, arguments, message),
+    )
+    .await
+}
+
+/// How long a tool may take with all its parts, some of which wait for each other.
+const WHOLE: Duration = Duration::from_secs(60);
+
+async fn carry(
+    state: &AppState,
+    who: &Caller,
+    look_only: bool,
+    name: &str,
+    arguments: &Value,
+    message: &str,
+) -> Result<Did> {
     let tool = TOOLS
         .iter()
         .find(|tool| tool.name == name)
@@ -1014,7 +1034,7 @@ pub(super) async fn names(state: &AppState) -> String {
         custom_apps(state),
         look::query::<VmsOverview>(state, "vms", json!({"watch": true})),
         storage(state),
-        state.system.query("smart-pool-status"),
+        look::smart_pools(state),
         look::served(state)
     );
     let unsure = smart.as_ref().map_or(true, |all| {
@@ -1550,7 +1570,7 @@ fn for_people(dataset: &str) -> bool {
 }
 
 async fn smart_pools(state: &AppState) -> Vec<Value> {
-    let answer = state.system.query("smart-pool-status").await;
+    let answer = look::smart_pools(state).await;
     answer.map(named_pools).unwrap_or_default()
 }
 

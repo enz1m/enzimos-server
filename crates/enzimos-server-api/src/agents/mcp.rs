@@ -30,7 +30,6 @@ use super::work::{self, Asker};
 use super::{DAY, access_from, in_good_standing, sha256};
 use crate::auth::Client;
 use crate::error::{Error, Result};
-use crate::system::Call;
 use crate::{AppState, store};
 
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
@@ -1051,15 +1050,11 @@ async fn in_sandboxes(
 pub(super) async fn status(state: &AppState) -> Result<Value> {
     let stats = state.latest_stats.lock().expect("stats lock").clone();
     let pools = state.latest_pools.lock().expect("pools lock").clone();
-    let usage = state.system.call(Call::Query {
-        name: "app-usage".into(),
-        params: json!({}),
-    });
     let (usage, update, storage, smart) = tokio::join!(
-        usage,
-        state.system.query("update-status"),
+        look::query::<Value>(state, "app-usage", json!({})),
+        look::query::<Value>(state, "update-status", json!({})),
         look::query::<StorageOverview>(state, "storage", json!({})),
-        state.system.query("smart-pool-status"),
+        look::smart_pools(state),
     );
     let (storage, smart) = (storage.ok(), smart.ok());
     let attention = look::attention(state, storage.as_ref(), smart.as_ref()).await?;

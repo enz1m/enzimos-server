@@ -7,6 +7,9 @@ use enzimos_server_protocol::{
 };
 use serde_json::{Value, json};
 
+use axum::http::StatusCode;
+use std::time::Duration;
+
 use crate::dashboard::{assess_smart_pool, pool_health_message};
 use crate::error::{Error, Result};
 use crate::{AppState, apps, store};
@@ -72,8 +75,27 @@ pub(super) async fn query<T: serde::de::DeserializeOwned>(
     name: &str,
     params: Value,
 ) -> Result<T> {
-    let answer = apps::query(state, name, params).await?;
+    let answer = in_time(PART, apps::query(state, name, params)).await?;
     serde_json::from_value(answer).map_err(Error::internal)
+}
+
+/// How long one part of the server may take. The first look at the Smart Pools takes up to 20
+/// seconds by itself.
+const PART: Duration = Duration::from_secs(25);
+
+/// Nothing else ends a question that the system service never answers.
+pub(super) async fn in_time<T>(most: Duration, look: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(most, look).await.unwrap_or_else(|_| {
+        Err(Error::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "no-answer",
+            "This could not be checked, because the server gave no answer in time.",
+        ))
+    })
+}
+
+pub(super) async fn smart_pools(state: &AppState) -> Result<Value> {
+    in_time(PART, state.system.query("smart-pool-status")).await
 }
 
 pub(super) async fn installed(state: &AppState) -> Result<AppsOverview> {
@@ -254,7 +276,7 @@ pub(super) const ALL_WELL: &str = "Nothing needs attention.";
 pub(super) async fn attention_now(state: &AppState) -> Result<Vec<String>> {
     let (storage, smart) = tokio::join!(
         query::<StorageOverview>(state, "storage", json!({})),
-        state.system.query("smart-pool-status"),
+        smart_pools(state),
     );
     attention(state, storage.ok().as_ref(), smart.ok().as_ref()).await
 }
@@ -416,7 +438,7 @@ pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Valu
 pub(super) async fn storage_now(state: &AppState, only: Option<&str>) -> Result<Value> {
     let (storage, smart, served, accounts) = tokio::join!(
         query::<StorageOverview>(state, "storage", json!({})),
-        state.system.query("smart-pool-status"),
+        smart_pools(state),
         served(state),
         state.store.run(|conn| store::accounts(conn)),
     );
@@ -843,5 +865,32 @@ mod tests {
         let unknown = attention_now(&state).await.unwrap();
         assert!(unknown[0].contains("no answer about pools and disks"));
         assert!(!unknown.iter().any(|line| line.starts_with(ALL_WELL)));
+    }
+
+    struct Stuck(std::sync::Arc<crate::system::FixedSystem>);
+
+    impl crate::system::SystemClient for Stuck {
+        fn call(&self, call: crate::system::Call) -> crate::system::QueryFuture<'_> {
+            match &call {
+                crate::system::Call::Query { name, .. } if name == "smart-pool-status" => {
+                    Box::pin(std::future::pending())
+                }
+                _ => self.0.call(call),
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_part_that_never_answers_is_named_and_the_rest_is_shown() {
+        let system = crate::system::FixedSystem::default().with("shares-served", json!([]));
+        system.set(
+            "storage",
+            json!({"imports": [], "shares": [], "pools": [], "disks": []}),
+        );
+        let system = std::sync::Arc::new(Stuck(system));
+        let state = AppState::for_tests(None).0.with_system(system);
+        let seen = storage_now(&state, Some("shares")).await.unwrap();
+        let unchecked = seen["couldNotCheck"].as_str().unwrap();
+        assert!(unchecked.contains("the Smart Pools"), "{seen}");
     }
 }
