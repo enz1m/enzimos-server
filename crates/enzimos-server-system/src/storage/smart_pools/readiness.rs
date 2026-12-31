@@ -425,6 +425,123 @@ pub(crate) fn browser_shares(uid: &str, account: &str) -> Result<Vec<crate::file
     Ok(shares)
 }
 
+/// Every folder this person was given, also while it can't be opened, and whether no pool is
+/// missing. This reads only what the server has recorded, without the storage lock, whose holder
+/// can wait for a disk.
+pub(crate) fn given_folders(
+    uid: &str,
+    account: &str,
+) -> Result<(Vec<crate::files::Visible>, bool)> {
+    let Some(mount) = super::super::inventory::SMART.get() else {
+        return Ok((Vec::new(), true));
+    };
+    require(
+        ACCOUNTS_READ.load(std::sync::atomic::Ordering::SeqCst),
+        "accounts not known yet",
+    )?;
+    if CURRENT
+        .read()
+        .map_err(unavailable)?
+        .get(uid)
+        .map(String::as_str)
+        != Some(account)
+    {
+        return Ok((Vec::new(), true));
+    }
+    let mut journal = super::journal::Journal::pin(mount.clone(), false)?;
+    journal.review = true;
+    let store = Store::load(journal)?;
+    let layouts = store.enrolled_pools()?.into_iter().filter_map(|pool| {
+        let history = match store.history(&pool) {
+            Ok(history) => history,
+            Err(e) => return Some(Err(e)),
+        };
+        let head = history.head.as_ref().filter(|_| !history.destroyed)?;
+        let layout = super::absence::layout_of(&store.journal, &pool, head);
+        Some(layout.ok_or_else(|| invalid("folders not known yet")))
+    });
+    Ok(given_in(layouts, uid, account))
+}
+
+/// A pool that can't be read right now doesn't hide the folders of the others.
+fn given_in(
+    layouts: impl Iterator<Item = Result<Layout>>,
+    uid: &str,
+    account: &str,
+) -> (Vec<crate::files::Visible>, bool) {
+    let mut complete = true;
+    let mut given = Vec::new();
+    for layout in layouts {
+        let layout = match layout {
+            Ok(layout) => layout,
+            Err(e) => {
+                tracing::debug!("a pool's shared folders aren't known: {e:#}");
+                complete = false;
+                continue;
+            }
+        };
+        let folders = { layout.folders.iter() }.filter(|f| f.retained_until.is_none());
+        given.extend(folders.filter_map(|f| {
+            let mut grants = f.grants.iter();
+            let grant = grants.find(|g| g.account_uid == uid && g.name_at_grant == account)?;
+            let writable = grant.edit == Some(true);
+            Some(crate::files::Visible {
+                name: format!("sp-{}", f.id),
+                display_name: Some(f.name.clone()),
+                path: target(&layout.name, &f.name),
+                source: format!("smart:{}", f.id),
+                level: if writable {
+                    enzimos_server_protocol::ShareLevel::Write
+                } else {
+                    enzimos_server_protocol::ShareLevel::Read
+                },
+                read_only: !writable,
+                history: None,
+            })
+        }));
+    }
+    (given, complete)
+}
+
+#[test]
+fn a_paused_folder_is_named_only_to_the_people_it_was_given_to() {
+    let folder = |name: &str, uid: &str, retained_until| Folder {
+        previous_versions: None,
+        snapshots: vec![],
+        retained_from: None,
+        id: name.into(),
+        name: name.into(),
+        area: "area".into(),
+        subvolume_id: 257,
+        subvolume_uuid: "uuid".into(),
+        grants: vec![enzimos_server_protocol::SmartGrant {
+            account_uid: uid.into(),
+            name_at_grant: "ben".into(),
+            installation_id: "installation".into(),
+            epoch: 1,
+            edit: Some(true),
+        }],
+        retained_until,
+    };
+    let folders = [
+        folder("docs", "ben", None),
+        folder("deleted", "ben", Some(500)),
+        folder("private", "anna", None),
+    ];
+    let layout: Layout = serde_json::from_value(serde_json::json!({
+        "name":"pool","members":[],"retired":[],"areas":[],"folders":folders,
+    }))
+    .unwrap();
+    let names = |uid, account| {
+        let pools = [Err(invalid("unreadable")), Ok(layout.clone())];
+        let (given, complete) = given_in(pools.into_iter(), uid, account);
+        assert!(!complete);
+        given.into_iter().map(|s| s.name).collect::<Vec<_>>()
+    };
+    assert_eq!(names("ben", "ben"), ["sp-docs"]);
+    assert!(names("ben", "renamed").is_empty());
+}
+
 pub(crate) fn save_before_restore(state: &StateFiles, f: &Folder) -> Result<String> {
     let mount = super::super::inventory::SMART
         .get()
@@ -2086,6 +2203,8 @@ fn pool_shares(pool: &str) -> Result<BTreeSet<String>> {
         .collect())
 }
 
+static ACCOUNTS_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Enabled share accounts by ID, from the last refresh and from the access
 /// changes planned since then.
 static CURRENT: std::sync::RwLock<BTreeMap<String, String>> =
@@ -2157,6 +2276,7 @@ pub(super) fn schedule_refresh(mount: &super::IntentMount, immediate: bool) {
 /// between pools so that writes to one never wait for the others.
 pub fn refresh_shares(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Result<()> {
     *CURRENT.write().map_err(unavailable)? = enabled.clone();
+    ACCOUNTS_READ.store(true, std::sync::atomic::Ordering::SeqCst);
     let mut last = ENABLED.lock().unwrap_or_else(|e| e.into_inner());
     *last = Some(enabled.clone());
     refresh(mount, enabled)

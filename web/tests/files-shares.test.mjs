@@ -68,6 +68,12 @@ export { toasts } from ${from("lib/ui/toast.svelte.ts")};`,
   assert.deepEqual(names(), ["films", "photos"]);
   assert.ok(target.textContent.includes("a file in films"));
 
+  listed = [{ ...share("photos"), incomplete: true }];
+  await poll();
+  await settle();
+  assert.deepEqual(names(), ["photos", "films"]);
+  assert.ok(target.textContent.includes("a file in films"));
+
   listed = [share("music"), share("work")];
   await poll();
   await settle();

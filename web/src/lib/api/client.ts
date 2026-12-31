@@ -472,7 +472,7 @@ export const screenshotUrl = (id: string, index: number) => assets.screenshot(id
 
 /** A share the signed-in person can open in the file browser. */
 export type SnapshotWithSize = Snapshot & { referencedBytes?: number | null };
-export type FileShare = { restore?: boolean; name: string; displayName?: string | null; pool?: string | null; level: "read" | "write"; readOnly: boolean; snapshots: boolean; interrupted?: { snapshot: string; path: string } | null; /** Its disks don't answer right now. */ unavailable?: boolean };
+export type FileShare = { restore?: boolean; name: string; displayName?: string | null; pool?: string | null; level: "read" | "write"; readOnly: boolean; snapshots: boolean; interrupted?: { snapshot: string; path: string } | null; /** It can't be opened right now. */ unavailable?: boolean; /** Its pool is not open, rather than slow to answer. */ paused?: boolean; /** The server doesn't know all folders right now. */ incomplete?: boolean };
 export type FolderRestore = {
   review: string; missing: number; changed: number; equal: number; skipped: number; kept: number;
   issues: { path: string; kept: boolean }[]; needed: number; available: number; fits: boolean; done: boolean; copied: number;

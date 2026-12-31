@@ -62,11 +62,18 @@ impl Visible {
 /// The shares `account` may open, with what it may do there.
 pub fn shares(state: &StateFiles, account: &str) -> Vec<Visible> {
     let configs = crate::storage::shares::eligible_shares(state).unwrap_or_default();
-    let groups = state.durable().groups;
+    given(configs, &state.durable().groups, account)
+}
+
+fn given(
+    configs: Vec<crate::storage::state::ShareConfig>,
+    groups: &[enzimos_server_protocol::ShareGroup],
+    account: &str,
+) -> Vec<Visible> {
     configs
         .into_iter()
         .filter_map(|s| {
-            let level = match effective(&s, &groups, account).level {
+            let level = match effective(&s, groups, account).level {
                 AccessLevel::None => return None,
                 AccessLevel::Read => ShareLevel::Read,
                 AccessLevel::Write => ShareLevel::Write,
@@ -99,6 +106,35 @@ fn visible(state: &StateFiles, account: &str, params: &Value) -> Vec<Visible> {
         all.extend(smart);
     }
     all
+}
+
+/// The folders `account` was given that aren't among the `open` ones, and whether these are all.
+fn paused(
+    state: &StateFiles,
+    account: &str,
+    params: &Value,
+    open: &[(Visible, bool)],
+) -> (Vec<Visible>, bool) {
+    let durable = state.durable_checked();
+    let mut complete = durable.is_ok();
+    let mut all = durable.map_or_else(
+        |_| Vec::new(),
+        |durable| given(durable.shares, &durable.groups, account),
+    );
+    if let Some(uid) = params["uid"].as_str() {
+        match readiness::given_folders(uid, account) {
+            Ok((folders, known)) => {
+                all.extend(folders);
+                complete &= known;
+            }
+            Err(e) => {
+                tracing::debug!("shared folders not known yet: {e:#}");
+                complete = false;
+            }
+        }
+    }
+    all.retain(|s| !open.iter().any(|(o, _)| o.name == s.name));
+    (all, complete)
 }
 
 fn refuse(code: &'static str, detail: impl Into<String>) -> Refusal {
@@ -334,6 +370,13 @@ fn allowed(state: &StateFiles, account: &str, params: &Value) -> Result<Visible,
         .into_iter()
         .find(|s| s.name == name)
         .ok_or_else(|| {
+            let (paused, _) = paused(state, account, params, &[]);
+            if paused.iter().any(|s| s.name == name) {
+                return refuse(
+                    "share-paused",
+                    "This folder is paused right now. It opens again once its pool is available.",
+                );
+            }
             refuse(
                 "not-found",
                 "This folder can't be opened right now. It may be paused, or your access has changed. Try again later.",
@@ -550,7 +593,15 @@ pub fn handle(
 ) -> Result<Value, Refusal> {
     match action {
         "shares" => {
-            let entries = answering::glance(visible(state, account, params))
+            let open = answering::glance(visible(state, account, params));
+            let (paused, complete) = paused(state, account, params, &open);
+            if !complete && open.is_empty() && paused.is_empty() {
+                return Err(refuse(
+                    "shares-checking",
+                    "The server is still checking your shared folders. Try again shortly.",
+                ));
+            }
+            let mut entries = open
                 .into_iter()
                 .map(|(s, silent)| {
                     let snapshots = s.history.is_some() || snapshot_root(state, &s, "x").is_ok();
@@ -561,6 +612,18 @@ pub fn handle(
                     })
                 })
                 .collect::<Vec<_>>();
+            entries.extend(paused.into_iter().map(|s| {
+                json!({
+                    "interrupted": null, "unavailable": true, "paused": true,
+                    "name": s.name, "displayName": s.display_name, "pool": s.pool(), "level": s.level,
+                    "readOnly": s.read_only, "snapshots": false, "restore": false
+                })
+            }));
+            if !complete {
+                for entry in &mut entries {
+                    entry["incomplete"] = json!(true);
+                }
+            }
             Ok(json!(entries))
         }
         "list" => {

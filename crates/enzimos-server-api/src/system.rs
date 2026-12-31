@@ -304,6 +304,8 @@ const CODES: &[&str] = &[
     "pool-unavailable",
     "disk-read-failed",
     "pool-not-answering",
+    "share-paused",
+    "shares-checking",
     "mount-failed",
     "parity-sync-failed",
     "no-kvm",

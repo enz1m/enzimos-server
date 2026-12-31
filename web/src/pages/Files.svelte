@@ -295,6 +295,7 @@
   }
 
   let sharesError = $state("");
+  let checking = $state(false);
   let sharesRetry: ReturnType<typeof setTimeout> | undefined;
   const first = (all: FileShare[]) => (initialShare ? all.find((s) => s.name === initialShare) : (all.find((s) => !s.unavailable) ?? all[0]));
   async function loadShares() {
@@ -302,8 +303,14 @@
     try {
       const all = await api.shares();
       sharesError = "";
+      checking = false;
       if (gone) return;
       const start = first(all);
+      if (!start && all.some((s) => s.incomplete)) {
+        checking = true;
+        sharesRetry = setTimeout(loadShares, 5000);
+        return;
+      }
       shares = start ? all : [];
       if (!start) return;
       inside = all.length === 1 || !!initialShare;
@@ -311,7 +318,8 @@
       snapshot = initialSnapshot ?? null;
       await load();
     } catch (e) {
-      sharesError = describe(e);
+      checking = e instanceof ApiFailure && e.code === "shares-checking";
+      sharesError = checking ? "" : describe(e);
       if (!gone) sharesRetry = setTimeout(loadShares, 5000);
     }
   }
@@ -358,7 +366,7 @@
       if (request !== generation) return;
       error = describe(e);
       loaded = null;
-      if (e instanceof ApiFailure && e.code === "pool-not-answering") void refreshShares();
+      if (e instanceof ApiFailure && ["pool-not-answering", "share-paused", "not-found"].includes(e.code)) void refreshShares();
     }
   }
   /** Files here changed, so the folder is listed again now or when the search is closed. */
@@ -683,8 +691,13 @@
     }
   }
   async function refreshShares() {
-    const now = await api.shares().catch(() => null);
+    let now = await api.shares().catch(() => null);
     if (gone || !now || !shares) return;
+    // A folder the server doesn't know about right now isn't gone.
+    if (now.some((s) => s.incomplete)) {
+      const listed = new Set(now.map((s) => s.name));
+      now = [...now, ...shares.filter((s) => !listed.has(s.name)).map((s) => ({ ...s, unavailable: true, paused: true }))];
+    }
     const lost = !!current && !now.some((s) => s.name === share);
     if (lost) showToast("error", shareNamed(share), t("files-share-gone"));
     const next = lost ? first(now) : current;
@@ -699,9 +712,18 @@
     if (scope === "here") query = "";
     if (next && !finding) await load();
   }
-  const silent = $derived(!!shares?.some((s) => s.unavailable));
+  const silent = $derived(!!shares?.some((s) => s.unavailable || s.incomplete));
+  /** A folder can come back read-only and accept changes a little later. */
+  let settling = $state(false);
   $effect(() => {
-    if (!silent) return;
+    if (silent) settling = true;
+    else if (settling) {
+      const timer = setTimeout(() => (settling = false), 120_000);
+      return () => clearTimeout(timer);
+    }
+  });
+  $effect(() => {
+    if (!silent && !settling) return;
     const timer = setInterval(refreshShares, 3000);
     return () => clearInterval(timer);
   });
@@ -714,6 +736,15 @@
       awaited = "";
       if (back && untrack(() => error && !finding)) untrack(() => void load());
     }
+  });
+  /** The open folder was listed before it accepted changes, or stopped doing so. */
+  $effect(() => {
+    const now = current;
+    if (!now || now.unavailable) return;
+    untrack(() => {
+      if (!listing || snapshot || finding || binOpen || busy || listing.writable === editable(now)) return;
+      void load(selected.map((item) => item.name));
+    });
   });
   async function folderRestored() {
     await refreshShares();
@@ -988,7 +1019,7 @@
             {@const here = s.name === share && !(finding && scope === "all")}
             <button type="button" class="place" class:on={here && !binOpen} aria-current={here ? "true" : undefined} onclick={() => open(s.name, "")}>
               <Icon name="folder" size={17} />
-              <span><strong>{shareLabel(s)}</strong><small>{t(s.unavailable ? "files-not-answering" : editable(s) ? "files-can-edit" : "files-view-only")}</small></span>
+              <span><strong>{shareLabel(s)}</strong><small>{t(s.paused ? "files-paused" : s.unavailable ? "files-not-answering" : editable(s) ? "files-can-edit" : "files-view-only")}</small></span>
             </button>
             {#if s.name === share}
               {#each sharePlaces() as place (place.id)}
@@ -1011,7 +1042,7 @@
             <Row icon="triangle-alert" title={t("files-shares-unknown")} subtitle={sharesError}>
               {#snippet trailing()}<Button onclick={loadShares}>{t("ui-pools-retry")}</Button>{/snippet}
             </Row>
-          {:else}<p class="wait" role="status">{t("loading")}</p>{/if}
+          {:else}<p class="wait" role="status">{t(checking ? "files-shares-checking" : "loading")}</p>{/if}
         {:else if !shares.length}
           <Row icon="folder-lock" title={t("files-no-shares")} subtitle={t("files-no-shares-hint")} />
         {:else if binOpen}

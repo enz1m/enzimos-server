@@ -47,6 +47,8 @@ const KNOWN = new Set([
   "folder-full",
   "disk-read-failed",
   "pool-not-answering",
+  "share-paused",
+  "shares-checking",
   "upload-disk",
   "pool-newer",
   "zfs-not-loaded",
