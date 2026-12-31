@@ -134,6 +134,21 @@ fn a_p256_authority_is_kept_and_signs_p384_certificates() {
     assert!(key.is_compatible(&rcgen::PKCS_ECDSA_P384_SHA384));
 }
 
+#[test]
+fn a_certificate_beside_another_key_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let pki = Pki::new(dir.path());
+    let now = OffsetDateTime::now_utc();
+    pki.ensure_current(&identity(&[]), now).unwrap();
+    let other = rcgen::KeyPair::generate().unwrap().serialize_pem();
+    std::fs::write(dir.path().join("server.key"), other).unwrap();
+    let renewal = pki.ensure_current(&identity(&[]), now).unwrap();
+    assert_eq!(renewal, Renewal::Issued);
+    let (chain, key) = pki.leaf_pem().unwrap();
+    let pair = enzimos_server_api::serve::certified_key(&chain, &key).unwrap();
+    pair.keys_match().unwrap();
+}
+
 /// Even someone holding the CA key cannot make a certificate a browser that
 /// installed the CA would accept for another website or a public address.
 #[test]

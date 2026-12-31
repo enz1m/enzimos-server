@@ -541,7 +541,11 @@ impl Pki {
         let Ok(chain) = std::fs::read(self.path(LEAF_CHAIN)) else {
             return false;
         };
-        if !self.path(LEAF_KEY).exists() {
+        // A cut between the two writes leaves the old chain beside the new key.
+        let Ok(key) = std::fs::read(self.path(LEAF_KEY)) else {
+            return false;
+        };
+        if !crate::serve::certified_key(&chain, &key).is_ok_and(|k| k.keys_match().is_ok()) {
             return false;
         }
         let Ok((_, pem)) = x509_parser::pem::parse_x509_pem(&chain) else {
