@@ -10902,24 +10902,54 @@ fn look_at(s: &Store, files: &StateFiles, id: &str) -> Result<Seen> {
 }
 
 #[test]
+fn a_change_does_not_wait_for_a_read_that_waits_for_the_lock() {
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::fixture(dir.path(), true).unwrap();
+    let change = std::fs::File::open(dir.path()).unwrap();
+    store.journal.look().unwrap();
+    change.try_lock().unwrap();
+    std::thread::scope(|s| {
+        let settled = s.spawn(|| store.journal.settle(Duration::from_secs(20)));
+        std::thread::sleep(Duration::from_millis(200));
+        let start = Instant::now();
+        super::look::let_reads_end();
+        assert!(start.elapsed() < Duration::from_secs(2));
+        super::look::changed();
+        change.unlock().unwrap();
+        assert!(!settled.join().unwrap().unwrap());
+    });
+}
+
+#[test]
 fn a_read_without_the_lock_never_mixes_two_states() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::fixture(dir.path(), true).unwrap();
     store.journal.replace("shown", &0u32).unwrap();
     let other = std::fs::File::open(dir.path()).unwrap();
     let shown = |s: &Store| s.journal.single::<u32>("shown").unwrap();
-    // Other tests change records as well.
     let read = |store: &mut Store, look: &dyn Fn(&Store) -> [u32; 2]| {
         let look = |s: &Store| {
             other.try_lock().expect("a read holds the lock");
             other.unlock().unwrap();
             look(s)
         };
-        let wait = std::time::Duration::from_secs(5);
-        (0..100).find_map(|_| store.without_lock(wait, look).ok())
+        store.without_lock(std::time::Duration::from_secs(5), look)
+    };
+    // Nothing counts while another test writes a record.
+    let counted = |store: &mut Store, look: &dyn Fn(&Store) -> [u32; 2]| {
+        let start = std::time::Instant::now();
+        loop {
+            match read(store, look) {
+                Err(_) if start.elapsed().as_secs() < 60 => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                found => return found.unwrap(),
+            }
+        }
     };
 
-    let found = read(&mut store, &|s| {
+    let found = counted(&mut store, &|s| {
         let first = shown(s);
         if first == 0 {
             let other = super::journal::Journal::fixture(dir.path());
@@ -10927,7 +10957,7 @@ fn a_read_without_the_lock_never_mixes_two_states() {
         }
         [first, shown(s)]
     });
-    assert_eq!(found, Some([1, 1]));
+    assert_eq!(found, [1, 1]);
     assert!(other.try_lock().is_err());
 
     let found = read(&mut store, &|s| {
@@ -10937,9 +10967,9 @@ fn a_read_without_the_lock_never_mixes_two_states() {
         }
         [first; 2]
     });
-    assert_eq!(found, None);
+    assert!(found.is_err());
 
-    let found = read(&mut store, &|s| {
+    let found = counted(&mut store, &|s| {
         let first = shown(s);
         if first == 1 {
             let _ = s.journal.decide(|| {
@@ -10949,7 +10979,7 @@ fn a_read_without_the_lock_never_mixes_two_states() {
         }
         [first, shown(s)]
     });
-    assert_eq!(found, Some([2, 2]));
+    assert_eq!(found, [2, 2]);
 }
 
 pub(super) fn layout_preview(params: &Value) -> Result<Value> {

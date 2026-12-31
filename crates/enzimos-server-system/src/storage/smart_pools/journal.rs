@@ -460,6 +460,10 @@ impl Journal {
     #[track_caller]
     pub(super) fn settle(&mut self, budget: std::time::Duration) -> Result<bool> {
         let look = self.look.take();
+        // Whoever holds the lock can be waiting for this read to end.
+        if let Some(look) = &look {
+            look.end();
+        }
         self.enter(budget, false)?;
         Ok(look.is_some_and(|look| look.counts()))
     }

@@ -71,6 +71,12 @@ impl Look {
         !self.due.load(SeqCst) && !super::journal::writing() && self.began == state()
     }
 
+    /// Nothing is read from now on, so a change doesn't have to wait for it.
+    pub(super) fn end(&self) {
+        open().1.retain(|(id, _)| *id != self.id);
+        ENDED.notify_all();
+    }
+
     pub(super) fn decides(&self) -> bool {
         self.decides.load(SeqCst)
     }
@@ -95,7 +101,6 @@ impl Look {
 
 impl Drop for Look {
     fn drop(&mut self) {
-        open().1.retain(|(id, _)| *id != self.id);
-        ENDED.notify_all();
+        self.end();
     }
 }
