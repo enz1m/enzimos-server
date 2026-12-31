@@ -1,6 +1,7 @@
 //! The server's WireGuard VPN: `enzimos-vpn`, run by `wg-quick`, so phones and laptops away from
 //! home reach the server, and with the owner's choice the home network behind it.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -57,6 +58,10 @@ pub struct Settings {
     pub private_key: String,
     pub public_key: String,
     pub peers: Vec<Peer>,
+    /// The extra secret shared with a peer, by the peer's public key. Peers without one connect
+    /// with their keys alone.
+    #[serde(skip)]
+    pub preshared: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -72,6 +77,7 @@ impl Default for Settings {
             private_key: String::new(),
             public_key: String::new(),
             peers: Vec::new(),
+            preshared: BTreeMap::new(),
         }
     }
 }
@@ -124,16 +130,47 @@ impl Store {
         Self { path: path.into() }
     }
 
+    /// An earlier version rewrites the settings without the fields it does not know, which would
+    /// lock these peers out for good. It leaves a file of its own alone.
+    fn preshared_path(&self) -> PathBuf {
+        self.path.with_file_name("vpn-preshared.json")
+    }
+
     pub fn read(&self) -> Result<Settings, Refusal> {
-        match std::fs::read(&self.path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| bad("VPN state is unreadable")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
-            Err(e) => Err(bad(e.to_string())),
-        }
+        let mut s: Settings = read_or_default(&self.path)?;
+        s.preshared = read_or_default(&self.preshared_path())?;
+        s.preshared
+            .retain(|key, _| s.peers.iter().any(|p| &p.public_key == key));
+        Ok(s)
     }
 
     pub fn write(&self, s: &Settings) -> Result<(), Refusal> {
-        write_private(&self.path, &serde_json::to_vec_pretty(s).expect("json"))
+        let path = self.preshared_path();
+        let secrets = |all: &BTreeMap<String, String>| {
+            write_private(&path, &serde_json::to_vec_pretty(all).expect("json"))
+        };
+        let mut wanted = s.preshared.clone();
+        wanted.retain(|key, _| s.peers.iter().any(|p| &p.public_key == key));
+        let stored: BTreeMap<String, String> = read_or_default(&path)?;
+        // Secrets of removed peers stay until the settings no longer name those peers.
+        let mut all = stored.clone();
+        all.extend(wanted.clone());
+        if all != stored {
+            secrets(&all)?;
+        }
+        write_private(&self.path, &serde_json::to_vec_pretty(s).expect("json"))?;
+        if all != wanted {
+            secrets(&wanted)?;
+        }
+        Ok(())
+    }
+}
+
+fn read_or_default<T: Default + serde::de::DeserializeOwned>(path: &Path) -> Result<T, Refusal> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| bad("VPN state is unreadable")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(bad(e.to_string())),
     }
 }
 
@@ -204,13 +241,21 @@ pub fn server_config(s: &Settings) -> String {
     );
     for p in &s.peers {
         out.push_str(&format!(
-            "\n[Peer]\n# {}\nPublicKey = {}\nAllowedIPs = {}/32\n",
+            "\n[Peer]\n# {}\nPublicKey = {}\n{}AllowedIPs = {}/32\n",
             p.name.replace('\n', " "),
             p.public_key,
+            preshared_line(s, p),
             p.address
         ));
     }
     out
+}
+
+fn preshared_line(s: &Settings, peer: &Peer) -> String {
+    s.preshared
+        .get(&peer.public_key)
+        .map(|secret| format!("PresharedKey = {secret}\n"))
+        .unwrap_or_default()
 }
 
 /// Only directly attached private IPv4 networks on the dashboard's
@@ -254,7 +299,9 @@ pub fn lan_subnets() -> Vec<String> {
     lan_links().into_iter().map(|(_, n)| n).collect()
 }
 
-/// A peer's configuration file. `private_key` is `None` for a peer that keeps its own key.
+/// A peer's configuration file. `private_key` is `None` for a peer that keeps its own key. The
+/// secret it shares with the server is always included: a paired computer replaces its whole
+/// profile with this one.
 pub fn peer_config(
     s: &Settings,
     peer: &Peer,
@@ -280,8 +327,9 @@ pub fn peer_config(
         s.endpoint.clone()
     };
     out.push_str(&format!(
-        "\n[Peer]\nPublicKey = {}\nEndpoint = {host}:{}\nAllowedIPs = {}\nPersistentKeepalive = 25\n",
+        "\n[Peer]\nPublicKey = {}\n{}Endpoint = {host}:{}\nAllowedIPs = {}\nPersistentKeepalive = 25\n",
         s.public_key,
+        preshared_line(s, peer),
         s.port,
         allowed.join(", ")
     ));
@@ -740,6 +788,11 @@ pub fn add_peer(name: &str, public_key: &str, device: Option<&str>) -> Result<Va
         created: now(),
         device: device.map(String::from),
     };
+    let secret = run("vpn-failed", "wg", &["genpsk"])?.trim().to_owned();
+    if !valid_key(&secret) {
+        return Err(Refusal("vpn-failed", "wg genpsk gave no key".into()));
+    }
+    s.preshared.insert(peer.public_key.clone(), secret);
     s.peers.push(peer.clone());
     commit(&store, &mut s)?;
     peer_reply(&s, &peer, private.as_deref())
@@ -828,6 +881,36 @@ mod tests {
             }],
             ..Settings::default()
         }
+    }
+
+    #[test]
+    fn preshared_keys_are_kept_apart_and_only_given_to_their_peer() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().join("vpn.json"));
+        let mut s = settings();
+        assert!(!server_config(&s).contains("PresharedKey"));
+        assert!(!peer_config(&s, &s.peers[0], None, &[], &[]).contains("PresharedKey"));
+        let added = Peer {
+            id: "p2".into(),
+            public_key: KEY_A.into(),
+            address: "10.77.0.3".into(),
+            ..s.peers[0].clone()
+        };
+        let secret = KEY_A.replace("yAnz", "zzzz");
+        s.peers.push(added.clone());
+        s.preshared.insert(KEY_A.into(), secret.clone());
+        store.write(&s).unwrap();
+        let settings_file = std::fs::read_to_string(dir.path().join("vpn.json")).unwrap();
+        assert!(!settings_file.contains(&secret));
+        let mut s = store.read().unwrap();
+        let line = format!("PresharedKey = {secret}\n");
+        assert_eq!(server_config(&s).matches(&line).count(), 1);
+        assert!(peer_config(&s, &added, None, &[], &[]).contains(&line));
+        assert!(!s.view().to_string().contains(&secret));
+        revoke(&mut s, None, |p| p.id == "p2");
+        store.write(&s).unwrap();
+        let left = std::fs::read_to_string(dir.path().join("vpn-preshared.json")).unwrap();
+        assert!(!left.contains(&secret));
     }
 
     #[test]
