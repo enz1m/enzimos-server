@@ -24,3 +24,12 @@ for (const file of readdirSync(root).filter((name) => name.endsWith(".ftl"))) {
     }
   });
 }
+
+test("the page that tries the start again says the same as the catalogs", () => {
+  const start = readFileSync(new URL("../public/start.js", import.meta.url), "utf8");
+  for (const file of readdirSync(root).filter((name) => name.endsWith(".ftl"))) {
+    const text = lines(read(file));
+    const said = ["error-unreachable", "startup-retry-hint", "startup-retry"].map((key) => JSON.stringify(text.get(key)));
+    assert.ok(start.includes(`${file.slice(0, 2)}: [${said.join(", ")}]`), file);
+  }
+});
