@@ -8613,7 +8613,7 @@ pub(crate) fn keep_inventory(status: &mut Value, before: &Value) {
             continue;
         }
         if let Some(old) = before.iter().find(|old| old["pool"] == pool["pool"]) {
-            for key in ["inventory", "protections", "fullest", "encryption"] {
+            for key in ["inventory", "space", "encryption"] {
                 if !old[key].is_null() {
                     pool[key] = old[key].clone();
                 }
@@ -9088,11 +9088,13 @@ fn a_disk_that_is_being_filled_keeps_only_its_own_pool_busy() {
     drop(lease);
     assert!(!running("smart-pool-disk-rejoin", "filled-a"));
 
-    let before = json!({"pools":[{"pool":"filled-a","inventory":{"name":"media"}}]});
+    let before = json!({"pools":[{"pool":"filled-a","inventory":{"name":"media"},
+        "space":{"sizeBytes":9}}]});
     let mut now = json!({"pools":[{"pool":"filled-a","job":null,"recordState":"enrolled",
-        "rebuild":{"stage":COPY}}, {"pool":"filled-b"}]});
+        "space":{"sizeBytes":0},"rebuild":{"stage":COPY}}, {"pool":"filled-b"}]});
     keep_inventory(&mut now, &before);
     assert_eq!(now["pools"][0]["inventory"]["name"], "media");
+    assert_eq!(now["pools"][0]["space"]["sizeBytes"], 9);
     assert!(now["pools"][1]["inventory"].is_null());
     assert_eq!(guidance(&now["pools"][0])["action"], "changing");
 }

@@ -1321,7 +1321,7 @@
               </div>
             {/if}
             <div class="pool-card-foot">
-              {#if !item.recovery.movePaused && !item.disconnectedDisks?.length}<span>{fullest ? `${mixed ? `${t(`protection-type-${fullest.protection}`)} ` : ""}${bytes(fullest.usedBytes)} / ${bytes(fullest.sizeBytes)}` : usedBytes != null ? t("protection-used", { size: bytes(usedBytes) }) : t("pool-raw", { size: bytes(rawBytes) })}</span>{/if}
+              {#if !item.recovery.movePaused && !item.disconnectedDisks?.length && (fullest || usedBytes != null || rawBytes)}<span>{fullest ? `${mixed ? `${t(`protection-type-${fullest.protection}`)} ` : ""}${bytes(fullest.usedBytes)} / ${bytes(fullest.sizeBytes)}` : usedBytes != null ? t("protection-used", { size: bytes(usedBytes) }) : t("pool-raw", { size: bytes(rawBytes) })}</span>{/if}
               {#if folderCount != null}<span>{t("pool-folder-count", { count: folderCount })}</span>{/if}
             </div>
           </button>

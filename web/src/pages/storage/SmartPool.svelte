@@ -2034,7 +2034,7 @@
           </div>
         {/if}
         {#if types.length}
-          <PoolProtection {types} reopens={!!pool.reopens} aside={(guid) => !pool.decision && everyDisk.some((m) => m.records_guid === guid && gone.back.some((d) => d.id === m.disk.id))} loading={forecast === undefined} opening={opening(pool)} disk={memberOf} grows={(k) => k.areas.some(growable)} ongrow={(k) => begin("grow", undefined, k.areas.find(growable))}>
+          <PoolProtection {types} reopens={!!pool.reopens} aside={(guid) => !pool.decision && everyDisk.some((m) => m.records_guid === guid && gone.back.some((d) => d.id === m.disk.id))} loading={forecast === undefined} opening={opening(pool)} filling={pool.rebuild?.stage === "copy"} disk={memberOf} grows={(k) => k.areas.some(growable)} ongrow={(k) => begin("grow", undefined, k.areas.find(growable))}>
             {#snippet more(k)}
               {#each i.paritySets?.filter((ps) => !k.missing.length && k.areas.includes(ps.fs_uuid)) ?? [] as ps (ps.home_id)}{@render parityGroups(ps)}{/each}
             {/snippet}
