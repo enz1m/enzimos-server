@@ -413,7 +413,7 @@ async fn looking_shows_no_secrets_or_serials_and_helps_with_wrong_names() {
             "inventory": {
                 "name": "family", "members": [],
                 "folders": [
-                    {"name": "Photos", "share": "photos", "area": "a", "publication": ["anna", "ben"],
+                    {"name": "Photos", "share": "photos", "area": "a", "publication": ["anna", "ben"], "editors": ["anna"],
                         "grants": [{"nameAtGrant": "anna", "edit": true}, {"nameAtGrant": "ben", "edit": false}]},
                     {"name": "Films", "area": "b"}]}}]}),
     );

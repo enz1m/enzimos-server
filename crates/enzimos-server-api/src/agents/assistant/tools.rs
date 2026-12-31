@@ -834,6 +834,7 @@ pub(super) async fn run(
                 let folders = said.text("only") == Some("folders");
                 let only = said.text("only").filter(|_| !folders);
                 let mut seen = look::storage_now(state, only).await?;
+                let guests = for_guests(&seen);
                 say_access(&mut seen);
                 if matches!(only, Some("pools" | "disks")) {
                     let shares = look::storage_now(state, Some("shares")).await?;
@@ -851,7 +852,10 @@ pub(super) async fn run(
                 {
                     // Small models list every folder when the person asks for their own.
                     let own = access(state, who, "me", message).await?;
-                    seen["personAsking"] = own["answer"].clone();
+                    let own = own["answer"].as_str().unwrap_or_default();
+                    seen["personAsking"] =
+                        format!("The person who asks has this account: {own}").into();
+                    seen["guests"] = guests.into();
                 }
                 if let Some(lists) = seen.as_object_mut().filter(|_| folders) {
                     lists.retain(|key, _| ["folders", "couldNotCheck"].contains(&key.as_str()));
@@ -916,7 +920,10 @@ pub(super) async fn run(
     let unsure = |line: &Value| line.to_string().contains("could not check");
     if tool.name == "get_storage" && !asked.is_empty() && !asked.iter().any(unsure) {
         let fields = seen.as_object_mut();
-        fields.map(|fields| fields.remove("couldNotCheck"));
+        fields.map(|fields| {
+            let other = fields.remove("couldNotCheck")?;
+            fields.insert("otherFoldersNotChecked".into(), other)
+        });
     }
     // The end of a longer result would be cut off, whatever stands there.
     seen = look::fit(seen);
@@ -1008,7 +1015,7 @@ pub(super) async fn names(state: &AppState) -> String {
         look::query::<VmsOverview>(state, "vms", json!({"watch": true})),
         storage(state),
         state.system.query("smart-pool-status"),
-        look::query::<Vec<Share>>(state, "shares-served", json!({}))
+        look::served(state)
     );
     let unsure = smart.as_ref().map_or(true, |all| {
         let mut all = all["pools"].as_array().into_iter().flatten();
@@ -1047,10 +1054,13 @@ pub(super) async fn names(state: &AppState) -> String {
         pools.extend(storage.pools.iter().map(|pool| plain(&pool.name)));
         pools.extend(smart.iter().map(|pool| plain(&smart_name(pool))));
         inside.extend(folders(&storage, &smart).iter().map(|f| plain(&f.path())));
+        if served.is_err() {
+            inside.push(format!("others from other devices: {UNKNOWN}"));
+        }
         let served = served.iter().flatten();
         inside.extend(
             served
-                .filter_map(|share| share.source.strip_prefix("mount:"))
+                .filter_map(|one| one.share.source.strip_prefix("mount:"))
                 .map(plain),
         );
         if unsure {
@@ -2263,24 +2273,54 @@ fn who_can(share: &Value) -> String {
     if share["open"].is_null() {
         return "shared, but could not check who can open it now".into();
     }
-    let entries = |list: &'static str| share[list].as_array().into_iter().flatten();
-    let waiting: Vec<_> = entries("waiting").collect();
-    let people = |keys: &[&'static str]| {
-        let names = keys.iter().flat_map(|key| entries(key));
-        let names = names.filter(|name| !waiting.iter().any(|one| one["name"] == **name));
-        let names: Vec<_> = names.filter_map(Value::as_str).map(quoted).collect();
+    let people = |list: &Value| {
+        let names = list.as_array().into_iter().flatten();
+        let names = names.filter_map(Value::as_str);
+        names.map(str::to_owned).collect::<Vec<_>>()
+    };
+    let listed = |names: &[String]| {
+        let names: Vec<_> = names.iter().map(|name| quoted(name)).collect();
         names.join(", ")
     };
     let fixed = share["readOnly"] == true;
-    let (editors, readers) = match fixed {
-        true => (String::new(), people(&["mayRead", "mayWrite"])),
-        false => (people(&["mayWrite"]), people(&["mayRead"])),
-    };
+    let (mut writers, mut readers) = (people(&share["mayWrite"]), people(&share["mayRead"]));
+    if fixed {
+        readers.append(&mut writers);
+    }
     let everyone = share["everyone"].as_str();
+    // Those who get further on the dashboard than over the network.
+    let mut writes_there = people(&share["files"]["mayWrite"]);
+    writes_there.retain(|name| !writers.contains(name));
+    let mut reads_there = people(&share["files"]["mayRead"]);
+    reads_there
+        .retain(|name| everyone.is_none() && !readers.contains(name) && !writers.contains(name));
+    let waiting: Vec<_> = share["waiting"].as_array().into_iter().flatten().collect();
+    if share["open"] == false {
+        // Small models take whoever stands here for somebody who can open it now.
+        let allowed = listed(&[writers, readers].concat());
+        let state = match share["locked"] == true {
+            true => "locked",
+            false => "closed",
+        };
+        return match (share["failed"] == true, allowed.is_empty()) {
+            (true, false) => {
+                format!("{allowed} should be able to open it, but it is not open right now")
+            }
+            (true, true) => "it should be open, but is not right now".into(),
+            (false, true) => format!("{state} now, so nobody can open it"),
+            (false, false) => {
+                format!("{state} now, so nobody can open it, not even {allowed}")
+            }
+        };
+    }
+    let (editors, viewers) = (listed(&writers), listed(&readers));
     let devices = share["nfs"]["devices"].as_array().into_iter().flatten();
     let devices: Vec<_> = devices.filter_map(Value::as_str).collect();
     let over_nfs = share["nfs"]["mayWrite"] == true;
-    let accounts = !editors.is_empty() || !readers.is_empty() || !waiting.is_empty();
+    let accounts = ![&writers, &readers, &writes_there, &reads_there]
+        .iter()
+        .all(|names| names.is_empty())
+        || !waiting.is_empty();
     let mut can = Vec::new();
     match everyone {
         Some("write") if !fixed => {
@@ -2293,7 +2333,7 @@ fn who_can(share: &Value) -> String {
                 true => "everyone, guests too, can open it without a password, but not change or delete files".into(),
                 false => format!(
                     "{}{editors} can change or delete files; everyone else, guests too, can open it without a password, but not change files",
-                    if over_nfs { "" } else { "only " }
+                    if over_nfs || !writes_there.is_empty() { "" } else { "only " }
                 ),
             });
         }
@@ -2301,10 +2341,22 @@ fn who_can(share: &Value) -> String {
             if !editors.is_empty() {
                 can.push(format!("{editors} can open it and change files"));
             }
-            if !readers.is_empty() {
-                can.push(format!("{readers} can open it but not change files"));
+            if !viewers.is_empty() {
+                can.push(format!("{viewers} can open it but not change files"));
             }
         }
+    }
+    let why = network_closed(share);
+    if !writes_there.is_empty() && everyone.is_none_or(|level| level != "write") {
+        let names = listed(&writes_there);
+        can.push(match everyone.is_some() {
+            true => format!("{names} can change files only in Files on the dashboard, because {why}"),
+            false => format!("{names} can open it and change files only in Files on the dashboard, not over the network, because {why}"),
+        });
+    }
+    if !reads_there.is_empty() {
+        let names = listed(&reads_there);
+        can.push(format!("{names} can open it only in Files on the dashboard but not change files, not over the network, because {why}"));
     }
     if !devices.is_empty() {
         can.push(format!(
@@ -2326,40 +2378,72 @@ fn who_can(share: &Value) -> String {
         let name = quoted(one["name"].as_str().unwrap_or_default());
         can.push(match one["noSharePassword"] == true {
             true => format!("{name} is allowed, but has no share password yet and cannot open it"),
-            false => format!("{name} is allowed, but cannot open it yet"),
+            false => format!("{name} should be able to open it, but cannot right now"),
         });
     }
     if everyone.is_none() {
         match (accounts, devices.is_empty()) {
             (false, false) => can.push("people cannot open it with their account".into()),
-            (true, _) => can.push("nobody else can open it".into()),
+            (true, _) => can.push("nobody else and no guests can open it".into()),
             (false, true) => can.push("nobody can open it".into()),
         }
     }
     // "Writable" would be read as true for those who can only look.
-    let change = !editors.is_empty() || everyone == Some("write") && !fixed || over_nfs;
-    let looks_only = !readers.is_empty() || everyone == Some("read") || !devices.is_empty();
+    let change = !writers.is_empty()
+        || !writes_there.is_empty()
+        || everyone == Some("write") && !fixed
+        || over_nfs;
+    let looks_only = !readers.is_empty()
+        || !reads_there.is_empty()
+        || everyone == Some("read")
+        || !devices.is_empty();
     let kind = match change {
         false if looks_only => "read-only, ",
         false => "",
-        true if !looks_only => "writable, ",
+        true if !looks_only => "not read-only, ",
         true => "",
     };
-    let can = format!("{kind}{}", can.join("; "));
-    if share["open"] != false {
-        return can;
+    format!("{kind}{}", can.join("; "))
+}
+
+/// Why somebody who can open a folder in Files can't over the network.
+fn network_closed(share: &Value) -> &'static str {
+    match share["overNetwork"] == false {
+        true => "it is not shared over the network right now",
+        false => "they have no share password yet",
     }
-    // Small models take whoever stands here for somebody who can open it now.
-    let state = if share["locked"] == true {
-        "locked"
-    } else {
-        "closed"
+}
+
+/// What people without an account can open. Small models don't find that in a long list.
+fn for_guests(seen: &Value) -> String {
+    let shares = || seen["shares"].as_array().into_iter().flatten();
+    let named = |wanted: &dyn Fn(&Value) -> bool| {
+        let found = shares().filter(|share| wanted(share));
+        let found: Vec<_> = found.map(|share| quoted(path_of(share))).collect();
+        found.join(", ")
     };
-    let allowed = people(&["mayWrite", "mayRead"]);
-    match allowed.is_empty() {
-        true => format!("{state} now, so nobody can open it"),
-        false => format!("{state} now, so nobody can open it, not even {allowed}"),
+    let open = named(&|share| share["open"] == true && share["everyone"].is_string());
+    let unsure = !named(&|share| share["open"].is_null()).is_empty();
+    let unsure = unsure || !seen["couldNotCheck"].is_null();
+    let others = match unsure {
+        true => "None of the other folders that could be checked is",
+        false => "No other folder is",
+    };
+    let mut text = match open.is_empty() {
+        true => "No folder that could be checked is shared with guests, people without an account"
+            .into(),
+        false => format!(
+            "Shared with guests, people without an account: {open}. {others} shared with guests"
+        ),
+    };
+    let devices = named(&|share| share["open"] == true && share["nfs"].is_object());
+    if !devices.is_empty() {
+        text += &format!(". Some devices can open {devices} over NFS without a password");
     }
+    if unsure {
+        text += ". Some folders could not be checked, so it is unknown if guests can open those";
+    }
+    text
 }
 
 /// Names can hold commas and be words such as "everyone".
@@ -2378,34 +2462,91 @@ fn said_of(share: &Value, without: Option<&str>) -> Value {
         format!(" (shared as {})", quoted(name))
     };
     let without = without.map_or_else(String::new, |who| {
-        format!("{} has no access; ", quoted(who))
+        format!("{} has no access at all; ", quoted(who))
     });
     let folder = quoted(folder);
     json!(format!("{folder}{called}: {without}{}", who_can(share)))
 }
 
-/// The access of one account to a folder that it is allowed to open, then that of everyone.
-fn yes_or_no(share: &Value, name: &str, can: bool) -> Value {
-    let edits = share["mayWrite"].as_array().into_iter().flatten();
-    let edits = edits
-        .filter_map(Value::as_str)
-        .any(|one| one == plain(name))
-        || share["everyone"] == "write";
-    let open = share["open"] != false;
-    let edits = edits && share["readOnly"] != true;
-    let account = quoted(name);
-    let what = match (can && open, edits) {
-        (false, _) => format!("{account} cannot open it or change files in it"),
-        (true, false) => {
-            format!("{account} can only open it, not save, change or delete files in it")
-        }
-        (true, true) => format!("{account} can open it and change files in it"),
+/// Whether a list of a share has this account.
+fn lists(list: &Value, name: &str) -> bool {
+    let mut names = list.as_array().into_iter().flatten();
+    names.any(|one| one.as_str() == Some(&plain(name)))
+}
+
+/// Whether an account can open and change a folder over the network, then in Files.
+fn ways(share: &Value, name: &str) -> [(bool, bool); 2] {
+    let (everyone, fixed) = (&share["everyone"], share["readOnly"] == true);
+    let level = |of: &Value, everyone: &Value| {
+        let edits = lists(&of["mayWrite"], name);
+        (
+            edits || lists(&of["mayRead"], name) || everyone.is_string(),
+            !fixed && (edits || everyone == "write"),
+        )
     };
-    json!(format!(
-        "{}: {what}. Everyone: {}",
-        quoted(path_of(share)),
-        who_can(share)
-    ))
+    [level(share, everyone), level(&share["files"], &Value::Null)]
+}
+
+/// What one account can do with a folder, then what the others can.
+fn yes_or_no(share: &Value, name: &str) -> [Value; 2] {
+    let (account, folder) = (quoted(name), quoted(path_of(share)));
+    let [network, files] = ways(share, name);
+    let mut waiting = share["waiting"].as_array().into_iter().flatten();
+    let waiting = waiting.find(|one| one["name"] == plain(name));
+    let edits = |edits: bool| match edits {
+        true => "and change files",
+        false => "but not change files",
+    };
+    let what = if share["open"] == false {
+        let state = match (share["failed"] == true, share["locked"] == true) {
+            (true, _) => "it should be open, but is not right now",
+            (_, true) => "it is locked now",
+            _ => "it is closed now",
+        };
+        format!("{account} cannot open it, because {state}")
+    } else if files > network {
+        let why = network_closed(share);
+        let here = match network.0 {
+            true => "only open it",
+            false => "not open it",
+        };
+        format!(
+            "in Files on the dashboard {account} can open it {}, but over the network {account} can {here}, because {why}",
+            edits(files.1)
+        )
+    } else if network.0 {
+        format!("{account} can open it {}", edits(network.1))
+    } else {
+        match waiting {
+            Some(one) if one["noSharePassword"] == true => format!(
+                "{account} cannot open it or change files in it, because {account} has no share password yet. It is shared with {account}"
+            ),
+            Some(_) => format!("{account} should be able to open it, but cannot right now"),
+            None => {
+                format!("{account} has no access. {account} cannot open it or change files in it")
+            }
+        }
+    };
+    // Beside "is allowed", small models say that the person can.
+    let mut others = share.clone();
+    for list in ["waiting", "mayRead", "mayWrite"] {
+        for of in [None, Some("files")] {
+            let all = match of {
+                None => others.get_mut(list),
+                Some(files) => others[files]
+                    .as_object_mut()
+                    .and_then(|all| all.get_mut(list)),
+            };
+            if let Some(all) = all.and_then(Value::as_array_mut) {
+                all.retain(|one| *one != plain(name) && one["name"] != plain(name));
+            }
+        }
+    }
+    let others = who_can(&others).replace("nobody else and no guests", "no others and no guests");
+    [
+        format!("{folder}: {what}").into(),
+        format!("{folder}: {others}").into(),
+    ]
 }
 
 /// The folder of an entry or of a line that starts with it.
@@ -2621,14 +2762,9 @@ async fn access(state: &AppState, who: &Caller, asked: &str, message: &str) -> R
         let mut all = share["waiting"].as_array().into_iter().flatten();
         !share["everyone"].is_string() && all.any(|one| one["name"] == plain(name))
     };
-    let has = |share: &Value| {
-        let mut names = ["mayWrite", "mayRead"]
-            .into_iter()
-            .flat_map(|key| share[key].as_array().into_iter().flatten());
-        share["everyone"].is_string()
-            || !waits(share) && names.any(|one| one.as_str() == Some(&plain(name)))
-    };
+    let has = |share: &Value| ways(share, name).iter().any(|way| way.0);
     let known = shares.iter().any(|share| is_named(path_of(share), message));
+    let named = known && is_named(name, message);
     let mut add = |list: &str, line: Value| match answer[list].as_array_mut() {
         Some(lines) => lines.push(line),
         None => answer[list] = json!([line]),
@@ -2639,13 +2775,16 @@ async fn access(state: &AppState, who: &Caller, asked: &str, message: &str) -> R
         let line = said_of(share, without.then_some(name));
         let folder = share["folder"].clone();
         if is_named(path_of(share), message) {
-            let line =
-                if (can || waits(share)) && share["open"].is_boolean() && is_named(name, message) {
-                    yes_or_no(share, name, can)
-                } else {
-                    line.clone()
-                };
-            add("askedAbout", line);
+            if named && share["open"].is_boolean() {
+                let [own, others] = yes_or_no(share, name);
+                add("askedAbout", own);
+                add("otherPeople", others);
+            } else {
+                add("askedAbout", line.clone());
+            }
+        } else if named && !(can && share["open"] == true) {
+            // Small models go on with folders that nobody asked about.
+            continue;
         }
         // The named folders stay in these lists too: one that is missing would seem not to exist.
         if share["open"].is_null() {
@@ -2660,15 +2799,26 @@ async fn access(state: &AppState, who: &Caller, asked: &str, message: &str) -> R
                 } else {
                     "closed"
                 };
-                format!("{path} is {state} now, so nobody can open it")
+                match share["failed"] == true {
+                    true => format!("{path} should be open, but is not right now"),
+                    false => format!("{path} is {state} now, so nobody can open it"),
+                }
             } else if waits(share) {
-                format!(
-                    "{path} is shared with {}, but they have no working share password yet",
-                    quoted(name)
-                )
+                let one = share["waiting"].as_array().into_iter().flatten();
+                let mut one = one.filter(|one| one["name"] == plain(name));
+                match one.any(|one| one["noSharePassword"] == true) {
+                    true => format!(
+                        "{path} is shared with {}, but they have no share password yet",
+                        quoted(name)
+                    ),
+                    false => format!(
+                        "{path} should be open to {}, but is not right now",
+                        quoted(name)
+                    ),
+                }
             } else if share["nfs"].is_object() {
                 format!(
-                    "{path} is open only to devices over NFS, not to {}",
+                    "{path}: {} cannot open it, only some devices can, over NFS",
                     quoted(name)
                 )
             } else {
@@ -2680,7 +2830,9 @@ async fn access(state: &AppState, who: &Caller, asked: &str, message: &str) -> R
     let mut asked = shares
         .iter()
         .filter(|share| is_named(path_of(share), message));
-    if let (Some(share), None) = (asked.next(), asked.next())
+    let first = asked.next();
+    let unchecked = unsure.is_some() || shares.iter().any(|share| share["open"].is_null());
+    if let (Some(share), None) = (first, asked.next())
         && share["open"].is_null()
     {
         // Beside lists of other folders, small models take this one for closed to the account.
@@ -2689,15 +2841,41 @@ async fn access(state: &AppState, who: &Caller, asked: &str, message: &str) -> R
             quoted(name),
             quoted(path_of(share))
         );
-        return Ok(json!({"account": plain(name), "answer": unknown}));
+        let mut only = json!({"account": plain(name), "answer": unknown});
+        if let Some(unsure) = unsure {
+            only["couldNotCheck"] = unsure.into();
+        }
+        return Ok(only);
     }
     if !known {
         // Asked for a list, small models go on with folders that aren't in it.
-        let can = answer["canOpen"].as_array().into_iter().flatten();
-        let can: Vec<_> = can.map(|line| quoted(path_of(line))).collect();
-        answer["answer"] = match can.len() {
-            0 => format!("{} can open no shared folder now.", quoted(name)),
-            _ => format!("{} can open only {} now.", quoted(name), can.join(", ")),
+        let can = shares
+            .iter()
+            .filter(|share| has(share) && share["open"] == true);
+        let can: Vec<_> = can
+            .map(|share| match ways(share, name)[0].0 {
+                true => quoted(path_of(share)),
+                false => format!(
+                    "{} (only in Files on the dashboard, not over the network)",
+                    quoted(path_of(share))
+                ),
+            })
+            .collect();
+        let can = can.join(", ");
+        let cannot = shares
+            .iter()
+            .filter(|share| share["open"] == false || share["open"] == true && !has(share));
+        let cannot: Vec<_> = cannot.map(|share| quoted(path_of(share))).collect();
+        let name = quoted(name);
+        let more = match cannot.is_empty() {
+            true => String::new(),
+            false => format!(" {name} cannot open {}.", cannot.join(", ")),
+        };
+        answer["answer"] = match (can.is_empty(), unchecked) {
+            (true, false) => format!("{name} can open no shared folder now."),
+            (false, false) => format!("{name} can open only {can} now."),
+            (true, true) => format!("It is unknown which folders {name} can open, because not every folder could be checked.{more}"),
+            (false, true) => format!("{name} can open {can} now.{more} Not every folder could be checked, so there may be more."),
         }
         .into();
     }
@@ -2786,6 +2964,7 @@ mod tests {
     async fn access_is_said_in_words_and_never_better_or_worse_than_it_is() {
         let share = |name: &str, nfs: Value| {
             json!({"name": name, "source": format!("tank/{name}"), "path": "", "readOnly": false,
+                "overNetwork": name != "films", "inFiles": name != "films",
                 "access": [], "nfs": nfs, "effective": [{"user": "Lee, everyone", "level": "write",
                 "reason": {"kind": "direct"}}]})
         };
@@ -2828,12 +3007,20 @@ mod tests {
         assert_eq!(
             lines(&said().await),
             [
-                "“tank/music”: writable, “Lee, everyone” can open it and change files; nobody else can open it",
-                "“tank/old”: read-only, “Lee, everyone” can open it but not change files; nobody else can open it",
+                "“tank/music”: not read-only, “Lee, everyone” can open it and change files; nobody else and no guests can open it",
+                "“tank/old”: read-only, “Lee, everyone” can open it but not change files; nobody else and no guests can open it",
                 "“tank/films”: read-only, only devices at 10.0.0.0/24 can open it but not change files, over NFS without a password; people cannot open it with their account",
                 "“tank/vault”: locked now, so nobody can open it, not even “Lee, everyone”",
-                "“family/Photos”: “ben” is allowed, but cannot open it yet; nobody else can open it",
+                "“family/Photos”: “ben” should be able to open it, but cannot right now; nobody else and no guests can open it",
             ]
+        );
+        assert_eq!(
+            for_guests(&json!({"shares": [
+                {"folder": "tank/films", "everyone": "read", "open": true},
+                {"folder": "tank/vault", "everyone": "read", "open": false},
+                {"folder": "tank/old", "open": null}
+            ]})),
+            "Shared with guests, people without an account: “tank/films”. None of the other folders that could be checked is shared with guests. Some folders could not be checked, so it is unknown if guests can open those"
         );
         let ben = state.store.run(|conn| {
             store::insert_account(conn, "ben", enzimos_server_protocol::Role::Member, "", 0)?;
@@ -2854,7 +3041,7 @@ mod tests {
         assert!(can["canOpen"].is_null());
         assert_eq!(
             can["askedAbout"][0],
-            "“family/Photos”: “ben” cannot open it or change files in it. Everyone: “ben” is allowed, but has no share password yet and cannot open it; nobody else can open it"
+            "“family/Photos”: “ben” cannot open it or change files in it, because “ben” has no share password yet. It is shared with “ben”"
         );
         system.set("smart-pool-status", smart("notAnswering"));
         system.answers.lock().unwrap().remove("shares-served");

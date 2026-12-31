@@ -36,6 +36,7 @@ pub(super) fn fit(mut answer: Value) -> Value {
         let count = left_out.get(&key).and_then(Value::as_u64).unwrap_or(0);
         left_out.insert(key, json!(count + 1));
         answer["leftOut"] = Value::Object(left_out.clone());
+        answer["incomplete"] = "Some entries are missing here. Ask for one by its name.".into();
     }
     answer
 }
@@ -393,6 +394,20 @@ pub(super) async fn attention(
     Ok(found)
 }
 
+/// A share that can be opened now, and how.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Served {
+    #[serde(flatten)]
+    pub share: Share,
+    over_network: bool,
+    in_files: bool,
+}
+
+pub(super) async fn served(state: &AppState) -> Result<Vec<Served>> {
+    query(state, "shares-served", json!({})).await
+}
+
 pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Value> {
     Ok(fit(storage_now(state, only).await?))
 }
@@ -402,7 +417,7 @@ pub(super) async fn storage_now(state: &AppState, only: Option<&str>) -> Result<
     let (storage, smart, served, accounts) = tokio::join!(
         query::<StorageOverview>(state, "storage", json!({})),
         state.system.query("smart-pool-status"),
-        query::<Vec<Share>>(state, "shares-served", json!({})),
+        served(state),
         state.store.run(|conn| store::accounts(conn)),
     );
     let (storage, accounts) = (storage?, accounts?);
@@ -410,6 +425,14 @@ pub(super) async fn storage_now(state: &AppState, only: Option<&str>) -> Result<
     if smart.is_err() {
         unanswered.push("the Smart Pools".to_owned());
     }
+    if served.is_err() {
+        unanswered.push("the folders passed on from other devices".to_owned());
+    }
+    // While these run, the server still reports who could open the folders before.
+    let changing = smart.as_ref().is_ok_and(|smart| {
+        let kind = smart["activity"]["kind"].as_str().unwrap_or_default();
+        smart["busy"] == true || kind.starts_with("smart-folder-") || kind == "smart-pool-unlock"
+    });
     let without_password = |name: &str| {
         let mut accounts = accounts.iter();
         accounts.any(|one| one.name == name && one.share_password_at.is_none())
@@ -487,29 +510,43 @@ pub(super) async fn storage_now(state: &AppState, only: Option<&str>) -> Result<
             let Some(share) = folder["share"].as_str() else {
                 continue;
             };
-            let who = |edit: bool| {
-                let grants = folder["grants"].as_array().into_iter().flatten();
-                grants
-                    .filter(|grant| (grant["edit"] == true) == edit)
-                    .filter_map(|grant| grant["nameAtGrant"].as_str().map(plain))
+            let grants = || folder["grants"].as_array().into_iter().flatten();
+            let named = |list: &Value| {
+                let names = list.as_array().into_iter().flatten();
+                names
+                    .filter_map(Value::as_str)
+                    .map(plain)
                     .collect::<Vec<_>>()
             };
             let published = folder["publication"].as_array();
-            let grants = folder["grants"].as_array().into_iter().flatten();
-            let waiting = grants
+            let (editors, readers) = match published {
+                Some(_) => {
+                    let editors = named(&folder["editors"]);
+                    let mut readers = named(&folder["publication"]);
+                    readers.retain(|name| !editors.contains(name));
+                    (editors, readers)
+                }
+                None => {
+                    let all = grants().filter_map(|grant| grant["nameAtGrant"].as_str());
+                    (all.map(plain).collect(), Vec::new())
+                }
+            };
+            let waiting = grants()
                 .filter_map(|grant| grant["nameAtGrant"].as_str())
                 .filter(|name| published.is_some_and(|all| !all.iter().any(|one| one == name)))
                 .map(|name| waits(name, without_password(name)))
                 .collect::<Vec<_>>();
+            let known = answers && !changing && folder["changingAccess"] != true;
             smart_shares.push(json!({
                 "share": plain(share),
                 "folder": path,
-                "open": answers.then_some(published.is_some()),
+                "open": known.then_some(published.is_some()),
+                // The pool is open, but the server couldn't open this folder.
+                "failed": published.is_none() && folder.get("publication").is_some(),
                 "waiting": waiting,
                 "readOnly": !folder["editingHold"].is_null(),
-                "mayRead": who(false),
-                "mayWrite": who(true),
-                "everyone": false,
+                "mayRead": readers,
+                "mayWrite": editors,
             }));
         }
         pools.push(json!({
@@ -550,33 +587,36 @@ pub(super) async fn storage_now(state: &AppState, only: Option<&str>) -> Result<
         .collect();
     let served = served.as_deref();
     let saved = storage.shares.iter().map(|share| {
-        let live = served.map(|all| all.iter().find(|one| one.name == share.name));
-        (
-            live.ok().flatten().unwrap_or(share),
-            live.ok().map(|live| live.is_some()),
-        )
+        let live = served.map(|all| all.iter().find(|one| one.share.name == share.name));
+        let how = live.ok().flatten();
+        let open = live.ok().map(|live| live.is_some());
+        (how.map_or(share, |one| &one.share), open, how)
     });
-    let passed_on = served.into_iter().flatten().filter(|share| {
+    let passed_on = served.into_iter().flatten().filter(|one| {
         let mut saved = storage.shares.iter();
-        !saved.any(|one| one.name == share.name)
+        !saved.any(|share| share.name == one.share.name)
     });
     let mut shares: Vec<_> = saved
-        .chain(passed_on.map(|share| (share, Some(true))))
-        .map(|(share, open)| {
+        .chain(passed_on.map(|one| (&one.share, Some(true), Some(one))))
+        .map(|(share, open, how)| {
             let pool = share.source.split('/').next();
             let pool = storage.pools.iter().find(|one| Some(&*one.name) == pool);
-            let waiting = share
-                .access
-                .iter()
-                .filter(|one| one.level != AccessLevel::None && without_password(&one.user));
-            let waiting = waiting.map(|one| waits(&one.user, true));
-            let who = |level| {
-                share
-                    .effective
-                    .iter()
-                    .filter(|person| person.level == level)
-                    .map(|person| plain(&person.user))
+            let who = |level, over_network: bool| {
+                let people = share.effective.iter().filter(|one| one.level == level);
+                people
+                    .filter(|one| match over_network {
+                        true => !without_password(&one.user),
+                        false => accounts
+                            .iter()
+                            .any(|account| account.name == one.user && !account.disabled),
+                    })
+                    .map(|one| plain(&one.user))
                     .collect::<Vec<_>>()
+            };
+            let over_network = how.is_none_or(|how| how.over_network);
+            let network = |level| match over_network {
+                true => who(level, true),
+                false => Vec::new(),
             };
             json!({
                 "share": plain(&share.name),
@@ -584,16 +624,21 @@ pub(super) async fn storage_now(state: &AppState, only: Option<&str>) -> Result<
                 "folder": plain(share.source.strip_prefix("mount:").unwrap_or(&share.source)),
                 "open": open,
                 "locked": pool.and_then(|pool| pool.locked).filter(|locked| *locked),
-                "waiting": waiting.collect::<Vec<_>>(),
+                "overNetwork": over_network,
+                // Files on the dashboard needs only the account, the network a share password.
+                "files": how.filter(|how| how.in_files).map(|_| json!({
+                    "mayRead": who(AccessLevel::Read, false),
+                    "mayWrite": who(AccessLevel::Write, false),
+                })),
                 "nfs": share.nfs.as_ref().map(|nfs| json!({
                     "devices": nfs.clients.iter().map(|one| plain(one)).collect::<Vec<_>>(),
                     "mayWrite": !nfs.read_only && !share.read_only,
                 })),
                 "readOnly": share.read_only,
-                "mayRead": who(AccessLevel::Read),
-                "mayWrite": who(AccessLevel::Write),
+                "mayRead": network(AccessLevel::Read),
+                "mayWrite": network(AccessLevel::Write),
                 // What anyone may do without a password.
-                "everyone": share.guest,
+                "everyone": share.guest.filter(|_| over_network),
                 "timeMachine": share.time_machine.is_some(),
             })
         })

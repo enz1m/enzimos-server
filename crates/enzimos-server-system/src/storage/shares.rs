@@ -1780,13 +1780,36 @@ pub fn list(state: &StateFiles) -> Vec<Share> {
     described(shares, &groups, &logins)
 }
 
-/// What Samba and the NFS server offer now, with the network folders and disks passed on.
-/// Fails if any of it can't be read, so that nobody takes a folder for closed.
-pub(super) fn served(state: &StateFiles) -> Result<Vec<Share>, Refusal> {
+/// A share that can be opened now, and how.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Served {
+    #[serde(flatten)]
+    share: Share,
+    /// Samba offers it to who signs in with a share password.
+    over_network: bool,
+    /// The file browser shows it, which needs only the account.
+    in_files: bool,
+}
+
+/// What Samba, the NFS server and the file browser offer now, with the network folders and
+/// disks passed on. Fails if any of it can't be read, so that nobody takes a folder for closed.
+pub(super) fn served(state: &StateFiles) -> Result<Vec<Served>, Refusal> {
     let unread = |e: std::io::Error| Refusal("share-config-failed", e.to_string());
-    let runs = |unit: &str| try_run("systemctl", &["is-active", "--quiet", unit]).is_some();
+    let runs = |unit: &str| {
+        let said = Command::new("systemctl").args(["is-active", unit]).output();
+        let said = said.map_err(unread)?;
+        match String::from_utf8_lossy(&said.stdout).trim() {
+            "active" | "reloading" => Ok(true),
+            "inactive" | "failed" | "activating" | "deactivating" => Ok(false),
+            _ => Err(Refusal(
+                "share-config-failed",
+                format!("the state of {unit} is unknown"),
+            )),
+        }
+    };
     let read = |unit: &str, path: &str| {
-        if runs(unit) {
+        if runs(unit)? {
             std::fs::read_to_string(path).map_err(unread)
         } else {
             Ok(String::new())
@@ -1798,26 +1821,24 @@ pub(super) fn served(state: &StateFiles) -> Result<Vec<Share>, Refusal> {
     let logins = crate::config_backup::accounts(&passwd);
     let logins: Vec<_> = logins.into_iter().map(|(name, _)| name).collect();
     let mut shares = eligible_shares(state)?;
+    let own = shares.len();
     super::mounts::exports(state, &mut shares)
         .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
-    let mut shares = described(shares, &state.durable_checked()?.groups, &logins);
-    keep_served(&mut shares, &smb, &nfs);
-    Ok(shares)
-}
-
-fn keep_served(shares: &mut Vec<Share>, smb: &str, nfs: &str) {
-    shares.retain_mut(|share| {
+    let shares = described(shares, &state.durable_checked()?.groups, &logins);
+    let shares = shares.into_iter().enumerate().map(|(at, mut share)| {
         let (section, export) = (format!("[{}]", share.name), format!("\"{}\" ", share.path));
-        let signed_in = smb.lines().any(|line| line == section);
-        if !signed_in {
-            share.effective.clear();
-            share.guest = None;
-        }
         if !nfs.lines().any(|line| line.starts_with(&export)) {
             share.nfs = None;
         }
-        signed_in || share.nfs.is_some()
+        Served {
+            over_network: smb.lines().any(|line| line == section),
+            in_files: at < own,
+            share,
+        }
     });
+    Ok(shares
+        .filter(|one| one.over_network || one.in_files || one.share.nfs.is_some())
+        .collect())
 }
 
 fn described(shares: Vec<ShareConfig>, groups: &[ShareGroup], logins: &[String]) -> Vec<Share> {
