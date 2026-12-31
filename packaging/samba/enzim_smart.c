@@ -1762,7 +1762,7 @@ static bool live_file(files_struct *f, struct permit *p, uint32_t access, const 
     connection_struct *conn = f->conn;
     struct statx st;
     const struct auth_session_info *user = who(p->handle, folder);
-    if (!user || p->fd < 0 || !valid(p) || state(p) != OPEN ||
+    if (!user || p->fd < 0 || !valid(p) ||
         p->uid != user->unix_token->uid || !dom_sid_equal(&p->sid, &user->security_token->sids[0]) ||
         !conn->tcon || !conn->tcon_done || !NT_STATUS_IS_OK(conn->tcon->status) ||
         !f->op || f->op->tcon != conn->tcon || !NT_STATUS_IS_OK(f->op->status) ||
@@ -1825,12 +1825,16 @@ static int areas(const struct control *a, const struct control *b)
     return SAME_AREA;
 }
 
+/* A share is paused for a moment after a quiet time. Only a direct copy needs
+ * both open: otherwise each read and write waits for its own permit. */
 static bool across(struct permit *from, struct permit *to, files_struct *dst, const DATA_BLOB *token,
                    off_t offset)
 {
     const char *a, *b;
     files_struct *src = source_for(from, token);
-    if (!src || !src->op->session || !dst->op || src->op->session != dst->op->session ||
+    bool direct = areas(from->control, to->control) != OTHER_AREA;
+    if (!src || (direct && (state(from) != OPEN || state(to) != OPEN)) ||
+        !src->op->session || !dst->op || src->op->session != dst->op->session ||
         src->vuid != dst->vuid || dst->conn->read_only ||
         !live_file(src, from, SEC_FILE_READ_DATA, &a) ||
         !live_file(dst, to, SEC_FILE_WRITE_DATA, &b) || !strcmp(a, b) ||
