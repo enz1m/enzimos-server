@@ -68,16 +68,28 @@ static char *read_pairing(const char *path) {
     return contents;
 }
 
+// The page takes these calls only once its texts are loaded, which can be after
+// the load has finished. Until then the value counts as not shown.
+static void on_shown(GObject *view, GAsyncResult *result, gpointer data) {
+    char **shown = data;
+    g_autoptr(JSCValue) taken = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(view), result, NULL);
+    if (!taken || !jsc_value_to_boolean(taken))
+        g_clear_pointer(shown, g_free);
+}
+
+static void show(Kiosk *kiosk, const char *function, const char *json, char **shown) {
+    if (g_strcmp0(json, *shown) == 0)
+        return;
+    g_autofree char *script = g_strdup_printf("!!window.%s && (window.%s(%s), true)", function, function, json);
+    g_free(*shown);
+    *shown = g_strdup(json);
+    webkit_web_view_evaluate_javascript(kiosk->view, script, -1, NULL, NULL, NULL, on_shown, shown);
+}
+
 static gboolean show_pairing(gpointer data) {
     Kiosk *kiosk = data;
     g_autofree char *pairing = read_pairing(kiosk->pairing_path);
-    if (g_strcmp0(pairing, kiosk->pairing_shown) == 0)
-        return G_SOURCE_CONTINUE;
-    g_autofree char *script =
-        g_strdup_printf("window.enzimosConsolePairing && window.enzimosConsolePairing(%s)", pairing);
-    webkit_web_view_evaluate_javascript(kiosk->view, script, -1, NULL, NULL, NULL, NULL, NULL);
-    g_free(kiosk->pairing_shown);
-    kiosk->pairing_shown = g_strdup(pairing);
+    show(kiosk, "enzimosConsolePairing", pairing, &kiosk->pairing_shown);
     return G_SOURCE_CONTINUE;
 }
 
@@ -121,13 +133,7 @@ static char *read_addresses(void) {
 static gboolean show_addresses(gpointer data) {
     Kiosk *kiosk = data;
     g_autofree char *addresses = read_addresses();
-    if (g_strcmp0(addresses, kiosk->addresses_shown) == 0)
-        return G_SOURCE_CONTINUE;
-    g_autofree char *script =
-        g_strdup_printf("window.enzimosConsoleAddresses && window.enzimosConsoleAddresses(%s)", addresses);
-    webkit_web_view_evaluate_javascript(kiosk->view, script, -1, NULL, NULL, NULL, NULL, NULL);
-    g_free(kiosk->addresses_shown);
-    kiosk->addresses_shown = g_strdup(addresses);
+    show(kiosk, "enzimosConsoleAddresses", addresses, &kiosk->addresses_shown);
     return G_SOURCE_CONTINUE;
 }
 
