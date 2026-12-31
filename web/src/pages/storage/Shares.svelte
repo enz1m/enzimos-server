@@ -31,6 +31,7 @@
     sharePool,
     sharePoolDown,
     shareUsedBytes,
+    gettingReady,
     smartShares,
     stackedAccessUsers,
     suggested,
@@ -42,6 +43,7 @@
   } from "../../lib/storage/shares";
   import { levelName } from "../../lib/storage/accessText";
   import { status } from "../../lib/storage/smart";
+  import { pollVisible } from "../../lib/poll";
   import type { Again } from "../../lib/backups/bring";
   import ShareAgain from "../../lib/storage/ShareAgain.svelte";
   import {
@@ -87,15 +89,15 @@
   let folders = $state<SmartShare[]>([]);
   let free = $state<FreeFolder[]>([]);
   let smartError = $state("");
-  let smartRetry: ReturnType<typeof setTimeout> | undefined;
+  let stopRetry: (() => void) | undefined;
   let gone = false;
   async function loadSmart(afterChange = false) {
     let pending = afterChange;
-    clearTimeout(smartRetry);
+    stopRetry?.();
     try {
       const now = status(await api.smartPools());
       smart = now.supported;
-      pending ||= !!(now.busy || now.activity);
+      pending ||= !!(now.busy || now.activity) || gettingReady(now.pools);
       folders = smartShares(now.pools);
       free = freeFolders(now.pools);
       smartError = (now.busy || now.activity) && !now.pools.length ? t("ui-pools-busy") : "";
@@ -104,14 +106,15 @@
     }
     smartLoading = false;
     // A busy service can return the inventory from before the operation.
-    if (!gone && (pending || smartError)) smartRetry = setTimeout(loadSmart, 5000);
+    stopRetry?.();
+    if (!gone && (pending || smartError)) stopRetry = pollVisible(() => loadSmart(), 5000);
   }
   onMount(() => {
     if (openPools) void loadSmart();
     else smartLoading = false;
     return () => {
       gone = true;
-      clearTimeout(smartRetry);
+      stopRetry?.();
     };
   });
 

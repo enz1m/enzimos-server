@@ -9,6 +9,7 @@ import {
   buildShareRequest,
   hasWriter,
   nfsConflict,
+  gettingReady,
   smartShares,
   suggested,
 } from "../src/lib/storage/shares.ts";
@@ -230,6 +231,13 @@ test("shared Smart Pool folders are listed by their network name with their peop
   assert.deepEqual(smartShares([{ inventory: { name: "media", folders } }, {}]), [
     { id: "a", name: "docs-media", folder: "docs", pool: "media", people: [{ user: "anna", level: "write" }, { user: "ben", level: "read" }] },
   ]);
+});
+
+test("the page asks again only while a Smart Pool is getting ready", () => {
+  const ready = { recordState: "enrolled", inventory: { folders: [] } };
+  assert.equal(gettingReady([{ recordState: "notAnswering" }, ready]), true);
+  assert.equal(gettingReady([{ ...ready, settling: true }]), true);
+  assert.equal(gettingReady([ready, { recordState: "destroyed" }]), false);
 });
 
 test("a pool folder is shared only with people who have a share password", () => {

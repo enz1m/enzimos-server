@@ -79,6 +79,10 @@ export function smartShares(pools: Pick<SmartPool, "inventory">[]): SmartShare[]
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/** Whether folders can still appear, as after a start. */
+export const gettingReady = (pools: Pick<SmartPool, "inventory" | "recordState" | "settling">[]) =>
+  pools.some((p) => p.recordState !== "destroyed" && (!p.inventory || p.settling || p.recordState === "notAnswering"));
+
 /** A Smart Pool folder that nobody can open yet. */
 export type FreeFolder = {
   id: string;
