@@ -994,7 +994,13 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                 let asks_facts = kept != text
                     && only_reads(state, place, turn, current).await
                     && !surely(state, place, turn, HOW, question).await;
-                if asks_facts && kept.is_empty() {
+                // Some models take “Can I see all shares?” for a how-to question.
+                let lists = |item: &Item| {
+                    let result = item.data["result"].as_str().unwrap_or_default();
+                    item.kind == "look" && about_access(item) && tools::lists_folders(&text, result)
+                };
+                let answered = asks_facts || current.iter().any(lists);
+                if answered && kept.is_empty() {
                     kept = text.clone();
                 }
                 if kept != text && again {
