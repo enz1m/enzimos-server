@@ -55,5 +55,6 @@ export const restoreReport: RestoreReport = {
     apps: ["Immich", "Jellyfin", "Paperless-ngx"],
     ups: "usb",
     notes: [],
+    outside: [{ dataset: "tank/films", mountpoint: "/mnt/old/films" }],
   },
 };

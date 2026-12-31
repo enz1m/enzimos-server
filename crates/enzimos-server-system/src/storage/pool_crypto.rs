@@ -217,7 +217,7 @@ pub fn mount_zfs_pool_datasets(pool: &str, children: &[String]) -> Result<(), Re
         }
         let canmount =
             try_run("zfs", &["get", "-H", "-o", "value", "canmount", ds]).unwrap_or_default();
-        if canmount.trim() == "off" {
+        if canmount.trim() == "off" || super::set_aside::is(ds) {
             continue;
         }
         if let Err(e) = run("mount-failed", "zfs", &["mount", ds]) {

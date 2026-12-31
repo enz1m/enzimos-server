@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::state::{Durable, ManagedPool, StateFiles};
-use super::{POOL_ROOT, inventory, param_str, run, try_run, valid_name};
+use super::{POOL_ROOT, inventory, param_str, run, set_aside, try_run, valid_name};
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 
@@ -853,7 +853,7 @@ pub(super) fn list_with(
                     } else {
                         fields.iter().map(String::as_str).collect()
                     };
-                    let datasets = try_run(
+                    let listed = try_run(
                         "zfs",
                         &[
                             "list",
@@ -863,23 +863,30 @@ pub(super) fn list_with(
                             "-t",
                             "filesystem",
                             "-o",
-                            "name,used,mountpoint",
+                            &format!("name,used,mountpoint,{}", set_aside::FORMER),
                             &pool.name,
                         ],
                     )
-                    .unwrap_or_default()
-                    .lines()
-                    .filter_map(|l| {
-                        let f: Vec<&str> = l.split('\t').collect();
-                        (f.len() == 3 && f[0] != pool.name && !super::replication_dataset(f[0]))
-                            .then(|| Dataset {
-                                name: f[0].to_owned(),
-                                used_bytes: f[1].parse().unwrap_or(0),
-                                path: f[2].to_owned(),
-                                snapshot_policy: policy(f[0]),
-                            })
-                    })
-                    .collect();
+                    .unwrap_or_default();
+                    let rows = listed.lines().map(|l| l.split('\t').collect::<Vec<_>>());
+                    // The datasets below one that is set aside show its mark as well.
+                    let marked = rows.clone().any(|f| f.len() == 4 && f[3] != "-");
+                    let aside = marked
+                        .then(|| set_aside::all(&pool.name).ok())
+                        .flatten()
+                        .unwrap_or_default();
+                    let datasets = rows
+                        .filter_map(|f| {
+                            (f.len() == 4 && f[0] != pool.name && !super::replication_dataset(f[0]))
+                                .then(|| Dataset {
+                                    name: f[0].to_owned(),
+                                    used_bytes: f[1].parse().unwrap_or(0),
+                                    path: f[2].to_owned(),
+                                    snapshot_policy: policy(f[0]),
+                                    set_aside: aside.lines().any(|a| a == f[0]).then_some(true),
+                                })
+                        })
+                        .collect();
                     (
                         fields
                             .first()
@@ -903,6 +910,7 @@ pub(super) fn list_with(
                             path: format!("{POOL_ROOT}/{name}"),
                             used_bytes: 0,
                             snapshot_policy: policy(name),
+                            set_aside: None,
                         })
                         .collect();
                     (
@@ -934,6 +942,7 @@ pub(super) fn list_with(
                             name,
                             used_bytes: 0,
                             snapshot_policy: SnapshotPolicy::default(),
+                            set_aside: None,
                         })
                         .collect();
                     (health, size, used, datasets)

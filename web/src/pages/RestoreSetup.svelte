@@ -140,6 +140,7 @@
       <ul>
         {#each report.system.missing as m (m.name)}<li>{missingText(m)}</li>{/each}
         {#each report.system.appsWaiting ?? [] as app}<li>{app} · {t("restore-pool-skipped")}</li>{/each}
+        {#each report.system.outside ?? [] as o (o.dataset)}<li>{o.mountpoint.startsWith("/srv/pools/") ? t("dataset-closed", { name: o.dataset }) : t("dataset-outside", { name: o.dataset, path: o.mountpoint })}</li>{/each}
         {#each report.system.notes as note (note)}<li>{note}</li>{/each}
         <li>{t("restore-pair-again")}</li>
       </ul>

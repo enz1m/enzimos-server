@@ -169,6 +169,10 @@ pub struct Dataset {
     #[ts(type = "number")]
     pub used_bytes: u64,
     pub snapshot_policy: SnapshotPolicy,
+    /// It stays closed until someone opens it in the pool's folder.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_aside: Option<bool>,
 }
 
 /// What is known of a pool that may hold an older state.

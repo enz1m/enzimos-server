@@ -1960,8 +1960,8 @@
                 <Row icon="folder" title={dataset.name.split("/").slice(1).join("/")} subtitle={dataset.path}>
                   {#snippet trailing()}
                     {#if dataset.usedBytes}<span class="muted tabular">{bytes(dataset.usedBytes)}</span>{/if}
-                    {#if pool.kind !== "array" && !locked && !isSuspended(pool) && dataset.name.split("/").length === 2}
-                      <DatasetActions dataset={dataset.name} zfs={pool.kind === "zfs"} {onchanged} />
+                    {#if pool.kind !== "array" && !locked && !isSuspended(pool) && (dataset.setAside ? !pool.datasets.some((d) => d.setAside && dataset.name.startsWith(d.name + "/")) : dataset.name.split("/").length === 2)}
+                      <DatasetActions dataset={dataset.name} path={dataset.path} zfs={pool.kind === "zfs"} setAside={dataset.setAside} {onchanged} />
                     {/if}
                   {/snippet}
                 </Row>

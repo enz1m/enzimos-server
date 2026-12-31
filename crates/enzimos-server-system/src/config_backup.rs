@@ -14,12 +14,11 @@ use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 use crate::storage::access::check_entries;
 use crate::storage::mirror;
+use crate::storage::set_aside::{self, SetAside};
 use crate::storage::state::{Durable, ManagedPool, PowerSettings, ShareConfig, StateFiles};
-use crate::storage::{POOL_ROOT, groups, run, shares, try_run, valid_name};
+use crate::storage::{CACHE_FILE, POOL_ROOT, groups, run, shares, try_run, valid_name};
 use crate::ups;
 use crate::ups::write_private;
-use crate::vms::on_pool;
-use enzimos_server_vms::layout::LIBRARY_PATH;
 use std::path::Path;
 
 pub const VERSION: u64 = 2;
@@ -820,50 +819,14 @@ pub fn bundle_id(bundle: &Value) -> String {
         .collect()
 }
 
-/// Which datasets of an imported pool to mount now, from `zfs list -H -o
-/// name,mountpoint,canmount,keystatus -r POOL`. Every mount point stays in the pool's folder,
-/// except the VM library's, and the device backups dataset the backup names, which belongs at the
-/// backups folder and is mounted later, once checked. Locked datasets wait for their key.
-fn mount_plan(listed: &str, pool: &str, backups: Option<&str>) -> Result<Vec<String>, Refusal> {
-    let root = format!("{POOL_ROOT}/{pool}");
-    let mut mount = Vec::new();
-    for line in listed.lines() {
-        let f: Vec<&str> = line.split('\t').collect();
-        let [name, mountpoint, canmount, keystatus] = f[..] else {
-            continue;
-        };
-        if matches!(mountpoint, "none" | "legacy" | "-") || canmount == "off" {
-            continue;
-        }
-        if Some(name) == backups && mountpoint == crate::storage::backups::BACKUPS_PATH {
-            continue;
-        }
-        if mountpoint != root
-            && !mountpoint.starts_with(&format!("{root}/"))
-            && !on_pool::is_library(name, pool, mountpoint)
-        {
-            return Err(Refusal(
-                "pool-conflict",
-                format!(
-                    "{name} would mount at {mountpoint}, outside the pool's folder; not imported"
-                ),
-            ));
-        }
-        if keystatus != "unavailable" {
-            mount.push(name.to_owned());
-        }
-    }
-    Ok(mount)
-}
-
 /// Imports a ZFS pool by GUID without mounting, checks where its datasets
-/// would mount, then mounts them.
+/// would mount, then mounts those that belong in its folder. Returns the others.
 fn import_zfs(
     pool: &ManagedPool,
     guid: &str,
     force: bool,
     backups: Option<&str>,
-) -> Result<(), Refusal> {
+) -> Result<Vec<SetAside>, Refusal> {
     let imported = try_run("zpool", &["get", "-H", "-o", "value", "guid", &pool.name]);
     match imported {
         Some(g) if g.trim() == guid => {}
@@ -874,7 +837,15 @@ fn import_zfs(
             ));
         }
         None => {
-            let mut args = vec!["import", "-d", "/dev/disk/by-id", "-N"];
+            // The next start opens it only once every dataset outside its folder stays closed.
+            let mut args = vec![
+                "import",
+                "-d",
+                "/dev/disk/by-id",
+                "-N",
+                "-o",
+                "cachefile=none",
+            ];
             if force {
                 args.push("-f");
             }
@@ -882,36 +853,14 @@ fn import_zfs(
             run("import-failed", "zpool", &args)?;
         }
     }
-    let listed = run(
-        "import-failed",
-        "zfs",
-        &[
-            "list",
-            "-H",
-            "-o",
-            "name,mountpoint,canmount,keystatus",
-            "-r",
-            &pool.name,
-        ],
-    )?;
-    let mount = match mount_plan(&listed, &pool.name, backups) {
-        Ok(mount) => mount,
-        Err(e) => {
-            let _ = try_run("zpool", &["export", &pool.name]);
-            return Err(e);
-        }
-    };
-    for name in mount {
-        if name == on_pool::library(&pool.name) && crate::storage::mounted_at(LIBRARY_PATH) {
-            continue;
-        }
-        if try_run("zfs", &["get", "-H", "-o", "value", "mounted", &name])
-            .is_some_and(|m| m.trim() == "no")
-        {
-            run("import-failed", "zfs", &["mount", &name])?;
-        }
+    let outside = set_aside::mount_others(&pool.name, backups).and_then(|outside| {
+        run("import-failed", "zpool", &["set", CACHE_FILE, &pool.name])?;
+        Ok(outside)
+    });
+    if outside.is_err() {
+        let _ = try_run("zpool", &["export", &pool.name]);
     }
-    Ok(())
+    outside
 }
 
 /// Validate the whole bundle before applying it. Journal storage before restored accounts
@@ -972,10 +921,12 @@ pub fn restore(
     let mut restored = Vec::new();
     let mut failed = Vec::new();
     let mut closed = Vec::new();
+    let mut outside = Vec::new();
     let mut durable = plan.durable.clone();
     for (pool, guid, force) in &plan.pools {
         let done = match pool.kind {
-            PoolKind::Zfs => import_zfs(pool, guid, *force, plan.durable.backups.as_deref()),
+            PoolKind::Zfs => import_zfs(pool, guid, *force, plan.durable.backups.as_deref())
+                .map(|found| outside.extend(found)),
             PoolKind::Btrfs => {
                 let opened = mirror::mount_restored(state, &mut pool.clone(), &mut durable);
                 if matches!(opened, Ok(true)) {
@@ -1081,6 +1032,7 @@ pub fn restore(
         "appsWaiting": waiting,
         "ups": plan.ups.mode,
         "notes": notes,
+        "outside": outside,
     });
     save_journal(&Journal {
         id,
@@ -1592,20 +1544,6 @@ mod tests {
             pool_guid: String::new(),
             luks_members: Vec::new(),
         }
-    }
-
-    #[test]
-    fn only_the_pools_own_vm_library_may_mount_outside_it() {
-        let listed = |library: &str| {
-            format!("tank\t/srv/pools/tank\ton\t-\ntank/{library}\t/srv/vm-library\ton\t-\n")
-        };
-        assert_eq!(
-            mount_plan(&listed("vm-library"), "tank", None).unwrap(),
-            ["tank", "tank/vm-library"]
-        );
-        assert!(mount_plan(&listed("media"), "tank", None).is_err());
-        let elsewhere = listed("vm-library").replace("/srv/vm-library", "/etc");
-        assert!(mount_plan(&elsewhere, "tank", None).is_err());
     }
 
     #[test]

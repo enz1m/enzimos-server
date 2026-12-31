@@ -28,6 +28,7 @@ pub mod pools;
 pub mod queries;
 pub mod release;
 pub mod replace;
+pub mod set_aside;
 mod shadow;
 pub mod shares;
 pub mod silent;
@@ -37,6 +38,7 @@ pub mod snapshots;
 pub mod state;
 pub mod unraid;
 pub mod unreadable;
+pub mod way;
 pub mod zfs_keys;
 pub mod zfs_older;
 pub mod zfs_return;
@@ -144,6 +146,9 @@ pub fn now() -> i64 {
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
 }
+
+/// The next start opens the pools in this file.
+pub const CACHE_FILE: &str = "cachefile=/etc/zfs/zpool.cache";
 
 /// Like [`run`], but a missing program or a failure yields `None`.
 pub fn try_run(program: &str, args: &[&str]) -> Option<String> {

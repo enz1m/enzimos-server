@@ -5,15 +5,19 @@
 
   let {
     dataset,
+    path,
     snapshot,
     oldest = false,
     zfs,
+    setAside = false,
     onchanged,
   }: {
     dataset: string;
+    path?: string;
     snapshot?: string;
     oldest?: boolean;
     zfs: boolean;
+    setAside?: boolean;
     onchanged: () => void;
   } = $props();
   let open = $state(false);
@@ -26,7 +30,7 @@
   const destructive = $derived(["delete", "snapshot-delete", "rollback"].includes(action));
   // Deleting the folder asks for the password instead.
   const typesName = $derived(destructive && action !== "delete");
-  const icons: Record<string, string> = { clone: "copy", rollback: "rotate-ccw", properties: "sliders-horizontal", delete: "trash-2", "snapshot-delete": "trash-2" };
+  const icons: Record<string, string> = { open: "folder-open", clone: "copy", rollback: "rotate-ccw", properties: "sliders-horizontal", delete: "trash-2", "snapshot-delete": "trash-2" };
   function start(next: string) {
     action = next;
     typed = quota = compression = recordsize = "";
@@ -45,6 +49,8 @@
         action,
         ...(destructive
           ? { confirm: object }
+          : action === "open"
+            ? {}
           : action === "clone"
             ? { name: typed }
             : {
@@ -65,7 +71,7 @@
   {#if oldest && snapshot}
     <Button target={object} icon="trash-2" onclick={() => start("snapshot-delete")}>{t("smart-full-oldest")}</Button>
   {:else}
-    {#each snapshot ? ["clone", "rollback", "snapshot-delete"] : zfs ? ["properties", "delete"] : ["delete"] as item}
+    {#each snapshot ? ["clone", "rollback", "snapshot-delete"] : setAside ? ["open"] : zfs ? ["properties", "delete"] : ["delete"] as item}
       <Button target={object} variant="ghost" onclick={() => start(item)}>{t("ops-" + item)}</Button>
     {/each}
   {/if}
@@ -86,6 +92,8 @@
       {#if destructive}
         <p>{t("ops-warn-" + action)}</p>
         {#if typesName}<TextField label={t("ops-type", { name: object })} bind:value={typed} />{/if}
+      {:else if action === "open"}
+        <p>{path?.startsWith("/srv/pools/") ? t("ops-open-closed-hint") : t("ops-open-hint", { path: path ?? "" })}</p>
       {:else if action === "clone"}
         <TextField label={t("dataset-name")} bind:value={typed} />
       {:else}

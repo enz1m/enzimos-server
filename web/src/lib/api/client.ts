@@ -679,7 +679,7 @@ export type RestoreSummary = {
 };
 export type RestoreReport = {
   accounts: string[];
-  system: { pools: string[]; missing: { name: string; why: string }[]; shares: number; apps: string[]; appsWaiting?: string[]; ups: string; notes: string[] };
+  system: { pools: string[]; missing: { name: string; why: string }[]; shares: number; apps: string[]; appsWaiting?: string[]; ups: string; notes: string[]; outside?: { dataset: string; mountpoint: string }[] };
   /** Per app id: `queued`, `running` or `failed: …`. */
   apps?: Record<string, string>;
 };

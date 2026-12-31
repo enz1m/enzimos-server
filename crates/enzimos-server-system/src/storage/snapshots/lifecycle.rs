@@ -1,5 +1,5 @@
 use super::*;
-use crate::storage::{mounted_exactly_in, pool_mounted, shadow};
+use crate::storage::{mounted_exactly_in, pool_mounted, set_aside, shadow};
 use std::{io::ErrorKind, path::Path};
 
 pub struct DatasetChange {
@@ -75,9 +75,16 @@ fn confirmation(p: &Value, object: &str) -> Result<(), Refusal> {
 fn review(state: &StateFiles, d: &Durable, p: &Value) -> Result<Value, Refusal> {
     let ds = param_str(p, "dataset")?;
     state.require_unlocked(ds)?;
+    let action = param_str(p, "action")?;
+    if action == "open" {
+        let from = set_aside::openable(set_aside::find(d, ds)?, ds)?;
+        let kind = PoolKind::Zfs;
+        return Ok(
+            json!({"action":action,"dataset":ds,"kind":kind,"identity":identity(kind, ds)?,"mountpoint":from,"request":p}),
+        );
+    }
     let kind = known_dataset(d, ds)?;
     let path = format!("{POOL_ROOT}/{ds}");
-    let action = param_str(p, "action")?;
     // An app's data goes with the app, but its snapshots can be in the way.
     let of_app = action == "snapshot-delete"
         && ds
@@ -195,6 +202,9 @@ fn apply(state: &StateFiles, d: &mut Durable, plan: &Value) -> Result<(), Refusa
         return Err(invalid("The dataset or snapshot changed. Review it again"));
     }
     let ds = param_str(plan, "dataset")?;
+    if plan["action"] == "open" {
+        return set_aside::open(set_aside::find(d, ds)?, ds);
+    }
     let path = format!("{POOL_ROOT}/{ds}");
     let zfs = known_dataset(d, ds)? == PoolKind::Zfs;
     let source = plan["source"].as_str().unwrap_or_default();

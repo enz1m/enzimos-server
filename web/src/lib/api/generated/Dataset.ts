@@ -5,4 +5,8 @@ export type Dataset = {
 /**
  * `pool/name`.
  */
-name: string, path: string, usedBytes: number, snapshotPolicy: SnapshotPolicy, };
+name: string, path: string, usedBytes: number, snapshotPolicy: SnapshotPolicy, 
+/**
+ * It stays closed until someone opens it in the pool's folder.
+ */
+setAside?: boolean, };
