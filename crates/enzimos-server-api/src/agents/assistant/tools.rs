@@ -2939,7 +2939,7 @@ async fn access(state: &AppState, who: &Caller, asked: &str, message: &str) -> R
                 add("askedAbout", own);
                 add("otherPeople", others);
             } else {
-                add("askedAbout", line.clone());
+                add("askedAbout", line);
             }
         } else if named && !(can && share["open"] == true) {
             // Small models go on with folders that nobody asked about.
@@ -2949,7 +2949,8 @@ async fn access(state: &AppState, who: &Caller, asked: &str, message: &str) -> R
         if share["open"].is_null() {
             add("couldNotCheckAccess", folder);
         } else if can && share["open"] == true {
-            add("canOpen", if known { folder } else { line });
+            // Beside "read-only", small models leave a folder out.
+            add("canOpen", folder);
         } else {
             let path = quoted(path_of(share));
             let why = if share["open"] == false {
@@ -3026,6 +3027,13 @@ async fn access(state: &AppState, who: &Caller, asked: &str, message: &str) -> R
             more => format!("these {more} folders: "),
         };
         let can = format!("{count}{}", by_pool(&can));
+        // Small models leave these out, or say that all files can be changed.
+        let fixed = shares.iter().filter(|share| {
+            let [network, files] = ways(share, name);
+            share["open"] == true && has(share) && !network.1 && !files.1
+        });
+        let mut fixed: Vec<_> = fixed.map(|share| quoted(path_of(share))).collect();
+        fixed.sort();
         let cannot = shares
             .iter()
             .filter(|share| share["open"] == false || share["open"] == true && !has(share));
@@ -3035,11 +3043,18 @@ async fn access(state: &AppState, who: &Caller, asked: &str, message: &str) -> R
             true => String::new(),
             false => format!(" {name} cannot open {}.", cannot.join(", ")),
         };
+        let fixed = match fixed.is_empty() {
+            true => String::new(),
+            false => format!(
+                " {name} can open {} too, but not change files there.",
+                by_pool(&fixed)
+            ),
+        };
         answer["answer"] = match (can.is_empty(), unchecked) {
             (true, false) => format!("{name} can open no shared folder now."),
-            (false, false) => format!("{name} can open only {can} now."),
+            (false, false) => format!("{name} can open only {can} now.{fixed}"),
             (true, true) => format!("It is unknown which folders {name} can open, because not every folder could be checked.{more}"),
-            (false, true) => format!("{name} can open {can} now.{more} Not every folder could be checked, so there may be more."),
+            (false, true) => format!("{name} can open {can} now.{fixed}{more} Not every folder could be checked, so there may be more."),
         }
         .into();
     }
