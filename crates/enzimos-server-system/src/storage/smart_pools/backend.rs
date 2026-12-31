@@ -10097,18 +10097,23 @@ pub(super) fn disconnected(member: &super::Member) -> bool {
     all_members_disconnected(std::slice::from_ref(member), device_path_missing)
 }
 
-fn disconnected_pool(s: &Store, pool: &str, head: &super::store::Decision) -> Option<Value> {
-    if !all_members_disconnected(&head.required, device_path_missing) {
-        return None;
-    }
+/// The name of a pool without a look at its disks.
+fn recorded_name(s: &Store, pool: &str) -> Option<String> {
     let valid_name = |name: &String| crate::storage::valid_name(name);
-    let name = s.known_name(pool).filter(valid_name).or_else(|| {
+    s.known_name(pool).filter(valid_name).or_else(|| {
         let plan: Value = s.journal.single(&format!("pools/{pool}/provision")).ok()?;
         plan["request"]["name"]
             .as_str()
             .map(str::to_owned)
             .filter(valid_name)
-    });
+    })
+}
+
+fn disconnected_pool(s: &Store, pool: &str, head: &super::store::Decision) -> Option<Value> {
+    if !all_members_disconnected(&head.required, device_path_missing) {
+        return None;
+    }
+    let name = recorded_name(s, pool);
     let disks: Vec<_> = head.required.iter().map(|member| &member.disk).collect();
     Some(json!({
         "pool":pool,"recordState":"needsDecision","revision":head.revision,
@@ -10216,6 +10221,12 @@ static READING: std::sync::Mutex<BTreeMap<String, std::time::Instant>> =
 static UNREAD: std::sync::Mutex<BTreeMap<String, std::time::Instant>> =
     std::sync::Mutex::new(BTreeMap::new());
 
+/// Pools that were read since the start.
+static READ: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// How long the first look at the disks may take. They are busy at the start.
+const FIRST_LOOK: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// How long a pool may be getting ready.
 const GETS_READY: std::time::Duration = std::time::Duration::from_secs(600);
 
@@ -10238,13 +10249,19 @@ impl Drop for Reading<'_> {
 
 /// While other pools open, reading this one starts over and waits for the store
 /// each time. Only a long read says something about its disks, or a wait
-/// without end.
-fn unread(pool: &str) -> &'static str {
+/// without end. `slow` if a disk already answered too slowly.
+fn unread(pool: &str, slow: bool) -> &'static str {
     let longer = |all: &std::sync::Mutex<BTreeMap<String, std::time::Instant>>, than| {
         let all = all.lock().unwrap_or_else(|e| e.into_inner());
         all.get(pool).is_some_and(|since| since.elapsed() >= than)
     };
-    if longer(&READING, DISKS_ANSWER / 2) || longer(&UNREAD, GETS_READY) {
+    let first = !(READ.lock().unwrap_or_else(|e| e.into_inner())).contains(pool);
+    let stalled = if first {
+        longer(&READING, FIRST_LOOK) || slow && longer(&UNREAD, FIRST_LOOK)
+    } else {
+        longer(&READING, DISKS_ANSWER / 2) || slow
+    };
+    if stalled || longer(&UNREAD, GETS_READY) {
         NOT_ANSWERING
     } else {
         OPENING
@@ -10283,18 +10300,40 @@ fn unknown(pool: &str, name: Option<String>, state: &str) -> Value {
 
 #[test]
 fn only_a_long_read_says_that_disks_dont_answer() {
-    assert_eq!(unread("waits"), OPENING);
+    let long_ago = |past| std::time::Instant::now() - past;
+    let wait = |past| {
+        UNREAD
+            .lock()
+            .unwrap()
+            .insert("waits".into(), long_ago(past))
+    };
+    let read = |past| {
+        READING
+            .lock()
+            .unwrap()
+            .insert("waits".into(), long_ago(past))
+    };
     let reading = Reading::start("waits");
-    assert_eq!(unread("waits"), OPENING);
-    let long_ago = std::time::Instant::now() - DISKS_ANSWER;
-    READING.lock().unwrap().insert("waits".into(), long_ago);
-    assert_eq!(unread("waits"), NOT_ANSWERING);
-    drop(reading);
-    let row = unknown("waits", None, unread("waits"));
+    // The first look after a start may take longer, but not forever.
+    wait(DISKS_ANSWER);
+    read(DISKS_ANSWER);
+    assert_eq!(unread("waits", true), OPENING);
+    let row = unknown("waits", Some("media".into()), OPENING);
+    assert_eq!(row["name"], "media");
     assert_eq!(row["recovery"]["reason"], "This pool is getting ready.");
-    let long_ago = std::time::Instant::now() - GETS_READY;
-    UNREAD.lock().unwrap().insert("waits".into(), long_ago);
-    assert_eq!(unread("waits"), NOT_ANSWERING);
+    read(FIRST_LOOK);
+    assert_eq!(unread("waits", false), NOT_ANSWERING);
+    read(std::time::Duration::ZERO);
+    wait(FIRST_LOOK);
+    assert_eq!(unread("waits", false), OPENING);
+    assert_eq!(unread("waits", true), NOT_ANSWERING);
+    READ.lock().unwrap().insert("waits".into());
+    assert_eq!(unread("waits", false), OPENING);
+    read(DISKS_ANSWER);
+    assert_eq!(unread("waits", false), NOT_ANSWERING);
+    drop(reading);
+    wait(GETS_READY);
+    assert_eq!(unread("waits", false), NOT_ANSWERING);
 }
 
 struct Status(IntentMount, StateFiles);
@@ -10315,7 +10354,7 @@ impl Query for Status {
         };
         let s = review()?;
         let enrolled = s.enrolled_pools()?.into_iter();
-        let enrolled: Vec<_> = enrolled.map(|id| (s.known_name(&id), id)).collect();
+        let enrolled: Vec<_> = enrolled.map(|id| (recorded_name(&s, &id), id)).collect();
         drop(s);
         let mut pools = Vec::new();
         for (name, id) in enrolled {
@@ -10337,8 +10376,8 @@ impl Query for Status {
             let value = super::media::in_time(&format!("status {id}"), DISKS_ANSWER, read);
             // The others are shown as usual.
             pools.push(match value {
-                None => unknown(&id, name, unread(&id)),
-                Some(Err(e)) if super::parity::is_slow(&e) => unknown(&id, name, NOT_ANSWERING),
+                None => unknown(&id, name, unread(&id, false)),
+                Some(Err(e)) if super::parity::is_slow(&e) => unknown(&id, name, unread(&id, true)),
                 Some(value) => value?,
             });
         }
@@ -10454,6 +10493,9 @@ fn read_pool(
             ),
         );
     }
+    READ.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id.to_owned());
     UNREAD.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
     Ok(item)
 }
