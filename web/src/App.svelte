@@ -97,6 +97,8 @@
   } catch {}
   let assistantOpen = $state(openChat !== null);
   let assistantChat = $state(openChat ?? "");
+  let assistantText = $state("");
+  let assistantOf = "";
   /** On a phone the chat made room for a page it opened. */
   let assistantAside = $state(false);
   $effect(() => { if (assistantOpen) assistantAside = false; });
@@ -203,6 +205,9 @@
   }
 
   function signedIn(s: Session) {
+    // After a session ran out, the next person may be another one.
+    if (assistantOf && assistantOf !== s.account.uid128) assistantChat = assistantText = "";
+    assistantOf = s.account.uid128;
     session = s;
     setCsrfToken(s.csrfToken);
     if (s.locale) {
@@ -291,7 +296,7 @@
       session = null;
       setCsrfToken("");
       assistantOpen = assistantAside = false;
-      assistantChat = "";
+      assistantChat = assistantText = "";
       page = "overview";
       poolTab = "pools";
       if (typeof history !== "undefined" && typeof location !== "undefined" && location.pathname !== "/") {
@@ -308,7 +313,7 @@
 </script>
 
 {#snippet assistant()}
-  <Assistant bind:chatId={assistantChat} onclose={() => (assistantOpen = false)} onnavigate={(next) => {
+  <Assistant bind:chatId={assistantChat} bind:text={assistantText} onclose={() => (assistantOpen = false)} onnavigate={(next) => {
     if (window.innerWidth <= 1360) assistantOpen = false;
     go(next);
   }} onlink={(next) => {

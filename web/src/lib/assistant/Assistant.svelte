@@ -21,10 +21,12 @@
   import Links from "./Links.svelte";
   import Words from "./Words.svelte";
 
-  let { client = assistantApi, chatId = $bindable(""), menuOpen = "", onclose, onnavigate, onlink = onnavigate }: {
+  let { client = assistantApi, chatId = $bindable(""), text = $bindable(""), menuOpen = "", onclose, onnavigate, onlink = onnavigate }: {
     client?: AssistantClient;
     /** The chat that is open; empty for a new one. */
     chatId?: string;
+    /** What was typed and not sent yet. */
+    text?: string;
     menuOpen?: "" | "chats" | "mode" | "model";
     onclose: () => void;
     onnavigate: (page: string) => void;
@@ -41,7 +43,6 @@
 
   let overview = $state.raw<AssistantOverview | null>(null);
   let chat = $state.raw<AssistantChat | null>(null);
-  let text = $state("");
   /** A question the server has and that this page has not read back yet. */
   let sent = $state("");
   let error = $state("");
