@@ -2235,9 +2235,8 @@ fn a_new_account_can_get_a_folder_before_the_next_refresh() {
     check_enabled(&new).unwrap();
 }
 
-/// The accounts of the last refresh. Held during a refresh, so that none runs
-/// with accounts that have been changed since.
-static ENABLED: std::sync::Mutex<Option<BTreeMap<String, String>>> = std::sync::Mutex::new(None);
+/// Held during a refresh, so that only one runs at a time.
+static REFRESHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(super) fn refresh_soon(mount: &super::IntentMount) {
     schedule_refresh(mount, false);
@@ -2258,11 +2257,8 @@ pub(super) fn schedule_refresh(mount: &super::IntentMount, immediate: bool) {
                     std::thread::sleep(std::time::Duration::from_secs(2));
                 }
                 WAITING.store(false, Ordering::SeqCst);
-                let enabled = ENABLED.lock().unwrap_or_else(|e| e.into_inner());
-                if enabled
-                    .as_ref()
-                    .is_none_or(|enabled| refresh(mount.clone(), enabled).is_ok())
-                {
+                let _refreshing = REFRESHING.lock().unwrap_or_else(|e| e.into_inner());
+                if !ACCOUNTS_READ.load(Ordering::SeqCst) || refresh(mount.clone()).is_ok() {
                     return;
                 }
             }
@@ -2275,20 +2271,20 @@ pub(super) fn schedule_refresh(mount: &super::IntentMount, immediate: bool) {
 /// Publish the shares each pool's recorded grants call for. Storage is let go
 /// between pools so that writes to one never wait for the others.
 pub fn refresh_shares(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Result<()> {
-    *CURRENT.write().map_err(unavailable)? = enabled.clone();
-    ACCOUNTS_READ.store(true, std::sync::atomic::Ordering::SeqCst);
-    let mut last = ENABLED.lock().unwrap_or_else(|e| e.into_inner());
-    *last = Some(enabled.clone());
-    refresh(mount, enabled)
-}
-
-fn refresh(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Result<()> {
     require(
         enabled
             .iter()
             .all(|(uid, name)| valid_id(uid) && valid_name(name)),
         "invalid enabled account",
     )?;
+    *CURRENT.write().map_err(unavailable)? = enabled.clone();
+    ACCOUNTS_READ.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _refreshing = REFRESHING.lock().unwrap_or_else(|e| e.into_inner());
+    refresh(mount)
+}
+
+fn refresh(mount: super::IntentMount) -> Result<()> {
+    let accounts = || CURRENT.read().map(|a| a.clone()).map_err(unavailable);
     let review = Store::review(mount.clone())?;
     let pools = review.enrolled_pools()?;
     let refill = matches!(review.journal.exists("reserve"), Ok(false));
@@ -2298,11 +2294,12 @@ fn refresh(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Res
     }
     let mut failure = None;
     'pools: for pool in &pools {
-        if Refreshed::current(pool, enabled)? {
+        let mut enabled = accounts()?;
+        if Refreshed::current(pool, &enabled)? {
             continue;
         }
         // Whoever lost their access must not keep it until the disks answer.
-        if !shrinks(pool, enabled)? && !answers(pool) {
+        if !shrinks(pool, &enabled)? && !answers(pool) {
             failure = Some(super::parity::slow());
             continue;
         }
@@ -2315,7 +2312,9 @@ fn refresh(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Res
                 "the server is stopping",
             )?;
             store.journal.answer_in = super::media::PROMPT;
-            let refreshed = store.refresh_pool_shares(pool, enabled, &mut round);
+            // Someone may have got a folder and an account since the refresh began.
+            enabled = accounts()?;
+            let refreshed = store.refresh_pool_shares(pool, &enabled, &mut round);
             let late = store.journal.unanswered().cloned();
             if !std::mem::take(&mut round.left) && late.is_none() {
                 break (store, refreshed.and(round.failure.map_or(Ok(()), Err)));
@@ -2366,7 +2365,7 @@ fn refresh(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Res
                         members,
                         changes,
                         at: std::time::Instant::now(),
-                        enabled: enabled.clone(),
+                        enabled,
                         shares: pool_shares(pool)?,
                     },
                 );
