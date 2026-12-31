@@ -1040,6 +1040,58 @@ async fn a_subfolder_uses_files_only_after_approval() {
 }
 
 #[tokio::test]
+async fn a_lookup_leads_to_the_ordered_change_and_keeps_strangers_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("inference.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let script = Script::default();
+    let service = model(script.clone());
+    tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+    let (state, _, owner) = server().await;
+    let system = Arc::new(FixedSystem::default());
+    let share = json!({"name": "inbox", "source": "home/inbox", "path": "/home/inbox",
+        "readOnly": false, "access": [{"user": "anna", "level": "write"}],
+        "effective": [{"user": "anna", "level": "write", "reason": {"kind": "direct"}}]});
+    let storage = json!({"disks": [], "imports": [], "pools": [], "shares": [share]});
+    system.set("storage", storage);
+    system.set("smart-pool-status", json!({"pools": []}));
+    system.set(
+        "plan",
+        json!({"id": "0123456789abcdef0123456789abcdef", "operation": "share-remove",
+            "state": "planned", "plan": {"name": "inbox"}, "planSha256": "digest",
+            "progress": "", "result": null}),
+    );
+    let state = state.with_system(system).with_ai(socket);
+    let ask = async |text: &str, replies: Vec<Value>| {
+        script.lock().unwrap().0.extend(replies);
+        let body = json!({"text": text, "lookOnly": false});
+        let reply = api(&state, &owner, "POST", "/assistant/messages", body).await;
+        settled(&state, &owner, reply.body["chat"].as_str().unwrap(), 1).await
+    };
+    let look = || calls_tool("get_storage", json!({"only": "shares"}));
+    let told = || {
+        let asked = &script.lock().unwrap().1;
+        json!(asked).to_string()
+    };
+
+    let stop = calls_tool("stop_sharing", json!({"folder": "inbox"}));
+    let take = || json!({"content": "take"});
+    let order = vec![look(), take(), stop, take()];
+    let items = ask("Take inbox off the network", order).await;
+    assert_eq!(items.last().unwrap()["entry"]["card"]["name"], "inbox");
+    assert!(told().contains("Call stop_sharing now"));
+
+    let nobody = json!({"content": "There is no account named bob."});
+    ask(
+        "What can bob open?",
+        vec![look(), json!({"content": "bob"}), nobody],
+    )
+    .await;
+    assert!(told().contains("There is no account named"));
+    assert!(!told().contains("personAsking"));
+}
+
+#[tokio::test]
 async fn guide_steps_stay_when_the_next_step_fails() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("inference.sock");

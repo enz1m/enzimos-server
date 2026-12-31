@@ -227,11 +227,11 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "share_folder",
-        description: "Change permissions only when explicitly asked to grant access. To create a subfolder use make_folder with inside.",
+        description: "Give people access to a folder, or change the access they have. Only when the person asks for that, not for a question.",
         looks: false,
         asks: || {
             vec![
-                ("folder", true, text("Folder name")),
+                ("folder", true, text(FOLDER)),
                 (
                     "people",
                     true,
@@ -248,9 +248,9 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "stop_sharing",
-        description: "Ends sharing a folder with everyone. Its files stay.",
+        description: "Takes a folder off the network and makes it private: nobody else can open it any more. Its files stay.",
         looks: false,
-        asks: || vec![("folder", true, text("Folder name"))],
+        asks: || vec![("folder", true, text(FOLDER))],
     },
     Tool {
         name: "take_snapshot",
@@ -635,7 +635,14 @@ pub(super) async fn unnamed(state: &AppState, tool: &str, arguments: &Value, sai
     {
         return true;
     }
+    let others = names_account(state, &said).await.unwrap_or(true);
     account_names(&arguments["people"]).is_some_and(|people| {
+        // Some models write "me" although the person named somebody else, or nobody.
+        let mine = |name: &String| ME.contains(&name.to_lowercase().as_str());
+        let guessed = others || arguments["access"] == "read";
+        if guessed && people.iter().all(mine) && !ME.iter().any(|me| mentioned(me)) {
+            return true;
+        }
         people
             .iter()
             .any(|person| !person.eq_ignore_ascii_case("me") && !mentioned(person))
@@ -1092,6 +1099,7 @@ async fn backup_warnings(state: &AppState) -> Result<Vec<String>> {
         .await
 }
 
+const FOLDER: &str = "Only the name that the person wrote, without the pool";
 const UNKNOWN: &str = "unknown, the server gave no answer";
 
 /// What there is on the server, so that the model knows what a word can mean.
@@ -3066,7 +3074,7 @@ pub(super) async fn meant(
     message: &str,
 ) -> Value {
     // They also put a pool before the folder that the person never mentioned.
-    if name == "share_folder"
+    if matches!(name, "share_folder" | "stop_sharing")
         && let Some((pool, folder)) = arguments["folder"].as_str().and_then(|f| f.split_once('/'))
         && !is_named(pool, message)
         && is_named(folder, message)
@@ -3110,6 +3118,25 @@ pub(super) async fn meant(
 pub(super) async fn names_account(state: &AppState, message: &str) -> Result<bool> {
     let accounts = state.store.run(|conn| store::accounts(conn)).await?;
     Ok(accounts.iter().any(|one| is_named(&one.name, message)))
+}
+
+/// The folder and the people that an order names. Small models ask for them again or take others.
+pub(super) async fn share_named(
+    state: &AppState,
+    message: &str,
+) -> Result<Option<(String, Vec<String>)>> {
+    let seen = look::storage_now(state, Some("shares")).await;
+    let seen = seen.unwrap_or_default();
+    let shares = seen["shares"].as_array().into_iter().flatten();
+    let mut folders = shares.map(path_of).filter(|path| is_named(path, message));
+    let (Some(folder), None) = (folders.next(), folders.next()) else {
+        return Ok(None);
+    };
+    let accounts = state.store.run(|conn| store::accounts(conn)).await?;
+    let people = accounts.into_iter().map(|one| one.name);
+    let people = people.filter(|name| is_named(name, message)).collect();
+    let folder = folder.rsplit('/').next().unwrap_or(folder);
+    Ok(Some((folder.to_owned(), people)))
 }
 
 /// Whether a lookup of who can open what may leave out that somebody without an account is meant.
