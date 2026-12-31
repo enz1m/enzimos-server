@@ -334,6 +334,17 @@ pub(super) fn probe(pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedAre
     probe_growth(pool, layout, a, None)
 }
 
+impl Store {
+    /// The same for someone who can keep the storage of all pools waiting.
+    pub(super) fn probe(&self, pool: &str, layout: &Layout, a: &Area) -> Result<VerifiedArea> {
+        let (id, layout, area) = (pool.to_owned(), layout.clone(), a.clone());
+        self.journal
+            .ask(&format!("area {pool} {}", a.fs_uuid), move || {
+                probe(&id, &layout, &area)
+            })
+    }
+}
+
 pub(super) fn probe_growth(
     pool: &str,
     layout: &Layout,

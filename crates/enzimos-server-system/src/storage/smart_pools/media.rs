@@ -214,6 +214,19 @@ impl Drop for Asking {
     }
 }
 
+/// Gives a late check until `patience` after its start to end. Not for anyone
+/// who holds the store.
+pub(super) fn ends(key: &str, patience: Duration) -> bool {
+    loop {
+        match asked().get(key) {
+            None => return true,
+            Some(since) if since.elapsed() >= patience => return false,
+            Some(_) => {}
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Whether something asked with `in_time` has no answer yet.
 pub(super) fn unanswered(key: &str) -> bool {
     asked().contains_key(key)

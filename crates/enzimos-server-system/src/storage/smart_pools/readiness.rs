@@ -1370,7 +1370,7 @@ impl Store {
                 )?;
                 (dm.clone(), vec![dm])
             } else {
-                let paths = area_devices(&revision.pool, layout, a, &mut turn.devices)?;
+                let paths = self.area_devices(&revision.pool, layout, a, &mut turn.devices)?;
                 let allowed_refs: Vec<&str> = paths.iter().map(String::as_str).collect();
                 require(
                     verify_mount_backing_device_in_set(&home, &allowed_refs)?,
@@ -2001,21 +2001,24 @@ fn runtime_share_is_bound_to_the_recorded_uid_and_folder() {
     assert!(b.validate(&id).is_err());
 }
 
-/// The verified devices of an area, looked up once per refresh.
-fn area_devices(
-    pool: &str,
-    layout: &Layout,
-    a: &super::Area,
-    known: &mut BTreeMap<String, Vec<String>>,
-) -> Result<Vec<String>> {
-    if let Some(paths) = known.get(&a.fs_uuid) {
-        return Ok(paths.clone());
+impl Store {
+    /// The verified devices of an area, looked up once per refresh.
+    fn area_devices(
+        &self,
+        pool: &str,
+        layout: &Layout,
+        a: &super::Area,
+        known: &mut BTreeMap<String, Vec<String>>,
+    ) -> Result<Vec<String>> {
+        if let Some(paths) = known.get(&a.fs_uuid) {
+            return Ok(paths.clone());
+        }
+        let verified = self.probe(pool, layout, a)?;
+        require(verified.status.readable, "unreadable folder")?;
+        require(!verified.paths.is_empty(), "empty area")?;
+        known.insert(a.fs_uuid.clone(), verified.paths.clone());
+        Ok(verified.paths)
     }
-    let verified = super::activation::probe(pool, layout, a)?;
-    require(verified.status.readable, "unreadable folder")?;
-    require(!verified.paths.is_empty(), "empty area")?;
-    known.insert(a.fs_uuid.clone(), verified.paths.clone());
-    Ok(verified.paths)
 }
 
 struct Refreshed {
@@ -2174,7 +2177,7 @@ fn refresh(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Res
         let _ = store.journal.admit();
     }
     let mut failure = None;
-    for pool in &pools {
+    'pools: for pool in &pools {
         if Refreshed::current(pool, enabled)? {
             continue;
         }
@@ -2191,15 +2194,30 @@ fn refresh(mount: super::IntentMount, enabled: &BTreeMap<String, String>) -> Res
                 !super::writers::cohort::stopping(),
                 "the server is stopping",
             )?;
+            store.journal.answer_in = super::media::PROMPT;
             let refreshed = store.refresh_pool_shares(pool, enabled, &mut round);
-            if !std::mem::take(&mut round.left) {
+            let late = store.journal.unanswered().cloned();
+            if !std::mem::take(&mut round.left) && late.is_none() {
                 break (store, refreshed.and(round.failure.map_or(Ok(()), Err)));
             }
-            if let Err(e) = refreshed {
+            if let Err(e) = refreshed
+                && !(late.is_some() && super::parity::is_slow(&e))
+            {
                 round.failure = Some(e);
             }
             // The checks that let the waiting saves go on get in line first.
             drop(store);
+            require(
+                !super::writers::cohort::stopping(),
+                "the server is stopping",
+            )?;
+            // The next check gets the time that this one needed.
+            if let Some(check) = late
+                && !(super::media::ends(&check, super::media::AWAKE) && answers(pool))
+            {
+                failure = Some(super::parity::slow());
+                continue 'pools;
+            }
             std::thread::sleep(std::time::Duration::from_millis(200));
         };
         let rewriting = refreshed.is_ok() && super::backend::rewrite::resume(&store, &mount, pool);

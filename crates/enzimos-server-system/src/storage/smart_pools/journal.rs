@@ -129,6 +129,9 @@ pub(super) struct Journal {
     late: bool,
     /// The saves of all pools wait, so no disk may keep this waiting for long.
     pub(super) prompt: bool,
+    /// How long the checks of `ask` may take, unless the last one took longer.
+    pub(super) answer_in: std::time::Duration,
+    silent: std::sync::OnceLock<String>,
     /// Reads go on without the lock until `settle`.
     look: Option<super::look::Look>,
 }
@@ -241,6 +244,51 @@ impl Journal {
         (self.prompt || self.late).then(|| self.patience())
     }
 
+    /// Runs a check that waits for disks. One without an answer in time fails
+    /// with `slow`, and the next ones don't wait for the same disks again. Disks
+    /// that are always slow get the time they need, but nobody waits here for a
+    /// check that was late already. A change that the owner started waits as
+    /// long as it takes.
+    pub(super) fn ask<T: Send + 'static>(
+        &self,
+        what: &str,
+        check: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        use super::media::{in_time, unanswered};
+        use std::{
+            collections::BTreeMap,
+            sync::Mutex,
+            time::{Duration, Instant},
+        };
+        /// How long the last answer took, also one that came too late.
+        static TOOK: Mutex<BTreeMap<String, Duration>> = Mutex::new(BTreeMap::new());
+        let took = || TOOK.lock().unwrap_or_else(|e| e.into_inner());
+        if self.set_patience().is_none() {
+            return check();
+        }
+        let last = took().get(what).copied().unwrap_or_default();
+        let key = what.to_owned();
+        let timed = move || {
+            let start = Instant::now();
+            let found = check();
+            took().insert(key, start.elapsed());
+            found
+        };
+        if self.silent.get().is_none()
+            && !unanswered(what)
+            && let Some(found) = in_time(what, self.answer_in.max(last * 2), timed)
+        {
+            return found;
+        }
+        self.silent.get_or_init(|| what.to_owned());
+        Err(super::parity::slow())
+    }
+
+    /// The check of `ask` that had no answer in time.
+    pub(super) fn unanswered(&self) -> Option<&String> {
+        self.silent.get()
+    }
+
     /// Only for the dispatcher, which already has its turn.
     pub(super) fn for_writers(mount: IntentMount) -> Result<Self> {
         let journal = Self::pin(mount, false)?;
@@ -323,6 +371,8 @@ impl Journal {
             quiet: Default::default(),
             late: false,
             prompt: false,
+            answer_in: super::media::AWAKE,
+            silent: Default::default(),
             look: None,
         };
         journal.check()?;
@@ -344,6 +394,8 @@ impl Journal {
             quiet: Default::default(),
             late: false,
             prompt: false,
+            answer_in: super::media::AWAKE,
+            silent: Default::default(),
             look: None,
         }
     }
@@ -524,6 +576,8 @@ impl Journal {
             quiet: Default::default(),
             late: false,
             prompt: false,
+            answer_in: super::media::AWAKE,
+            silent: Default::default(),
             look: None,
         };
         staged.mkdir("pools")?;
@@ -1403,6 +1457,43 @@ fn dispatcher_only_retries_transient_contention_within_budget() {
     lock_journal(&pending, Duration::from_secs(1)).unwrap();
     release.join().unwrap();
     assert!(File::open(dir.path()).unwrap().try_lock().is_err());
+}
+
+#[test]
+fn a_late_check_proves_nothing_and_the_next_one_gets_enough_time() {
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let turn = |millis| {
+        let mut journal = Journal::fixture(dir.path());
+        journal.late = true;
+        journal.answer_in = Duration::from_millis(millis);
+        journal
+    };
+    let not_asked = || -> Result<()> { panic!("asked after a late one") };
+    let journal = turn(50);
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let hangs = journal.ask("silent area", move || wait.recv().map_err(unavailable));
+    assert!(super::parity::is_slow(&hangs.unwrap_err()));
+    assert!(super::parity::is_slow(
+        &journal.ask("other area", not_asked).unwrap_err()
+    ));
+    drop(journal);
+
+    let journal = turn(60_000);
+    let start = std::time::Instant::now();
+    assert!(journal.ask("silent area", not_asked).is_err());
+    assert!(start.elapsed() < Duration::from_secs(30));
+    assert_eq!(journal.unanswered().unwrap(), "silent area");
+    drop(journal);
+    std::thread::sleep(Duration::from_millis(300));
+    go.send(()).unwrap();
+    assert!(super::media::ends("silent area", Duration::from_secs(30)));
+
+    let slow = || {
+        std::thread::sleep(Duration::from_millis(100));
+        Ok(())
+    };
+    turn(1).ask("silent area", slow).unwrap();
 }
 
 #[test]

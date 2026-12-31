@@ -125,10 +125,14 @@ pub(super) fn settled(key: (String, String), failed: bool) {
     );
 }
 
-/// A concurrent change invalidates this attempt, not the disks. Keep the
-/// refresh pending so it checks the new revision and grants from scratch.
+/// A concurrent change invalidates this attempt, not the disks, and one that
+/// hasn't answered yet proves nothing. Keep the refresh pending so it checks
+/// the new revision and grants from scratch.
 fn record_reopen(key: (String, String), opened: &Result<()>) {
-    if opened.as_ref().is_err_and(|e| e.1 == CHANGED_MEANWHILE) {
+    if opened
+        .as_ref()
+        .is_err_and(|e| e.1 == CHANGED_MEANWHILE || super::parity::is_slow(e))
+    {
         let now = Instant::now();
         attempts().insert(
             key,

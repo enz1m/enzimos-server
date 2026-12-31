@@ -657,7 +657,7 @@ impl Cohort {
             )?;
             return Ok(l);
         }
-        let v = activation::probe(pool, &l, a)?;
+        let v = store.probe(pool, &l, a)?;
         require(
             super::eligible(&l, a) && v.status.writable && v.bindings == a.devices,
             "writer device changed",
