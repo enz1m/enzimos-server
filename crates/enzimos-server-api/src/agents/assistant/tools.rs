@@ -855,7 +855,23 @@ async fn carry(
                 let only = said.text("only").filter(|_| !folders);
                 let mut seen = look::storage_now(state, only).await?;
                 let guests = for_guests(&seen);
-                say_access(&mut seen);
+                // The model forgot to say whom the person asks about.
+                let mut shares = seen["shares"].as_array().into_iter().flatten();
+                let own = only == Some("shares")
+                    && !shares.any(|share| is_named(path_of(share), message));
+                // The model forgot to say whom the person asks about.
+                if only == Some("shares") && ME.iter().any(|me| is_named(me, message)) {
+                    if own {
+                        let mut own = access(state, who, "me", message).await?;
+                        own["guests"] = guests.into();
+                        return Ok(Did::Saw(readable(own)));
+                    }
+                    let name = quoted(&who.signed_in.account.name);
+                    seen["personAsking"] = format!("The person who asks is {name}").into();
+                }
+                // Beside "only devices can open it", small models list that folder as the person's.
+                let me = own.then_some(who.signed_in.account.name.as_str());
+                say_access(&mut seen, me);
                 if matches!(only, Some("pools" | "disks")) {
                     let shares = look::storage_now(state, Some("shares")).await?;
                     let shares = shares["shares"].as_array().into_iter().flatten();
@@ -867,9 +883,7 @@ async fn carry(
                         seen["askedAbout"] = named.into();
                     }
                 }
-                let mut shares = seen["shares"].as_array().into_iter().flatten();
-                if only == Some("shares") && !shares.any(|share| is_named(path_of(share), message))
-                {
+                if own {
                     // Small models list every folder when the person asks for their own.
                     let own = access(state, who, "me", message).await?;
                     let own = own["answer"].as_str().unwrap_or_default();
@@ -2494,6 +2508,12 @@ fn lists(list: &Value, name: &str) -> bool {
     names.any(|one| one.as_str() == Some(&plain(name)))
 }
 
+/// Whether an account may open a folder that it can't open yet.
+fn is_waiting(share: &Value, name: &str) -> bool {
+    let mut all = share["waiting"].as_array().into_iter().flatten();
+    all.any(|one| one["name"] == plain(name))
+}
+
 /// Whether an account can open and change a folder over the network, then in Files.
 fn ways(share: &Value, name: &str) -> [(bool, bool); 2] {
     let (everyone, fixed) = (&share["everyone"], share["readOnly"] == true);
@@ -2663,7 +2683,7 @@ fn name_first(seen: &mut Value, message: &str) {
 }
 
 /// Puts who can open them next to the shares and folders.
-fn say_access(seen: &mut Value) {
+fn say_access(seen: &mut Value, account: Option<&str>) {
     let shares = seen["shares"].as_array().cloned();
     for folder in seen["folders"].as_array_mut().into_iter().flatten() {
         let path = folder["folder"].clone();
@@ -2678,7 +2698,17 @@ fn say_access(seen: &mut Value) {
         };
     }
     if let Some(all) = shares {
-        seen["shares"] = all.iter().map(|share| said_of(share, None)).collect();
+        seen["shares"] = all
+            .iter()
+            .map(|share| {
+                let closed = |name: &&str| {
+                    share["open"] == true
+                        && !is_waiting(share, name)
+                        && ways(share, name).iter().all(|way| !way.0)
+                };
+                said_of(share, account.filter(closed))
+            })
+            .collect();
     }
 }
 
@@ -2778,10 +2808,7 @@ async fn access(state: &AppState, who: &Caller, asked: &str, message: &str) -> R
             )));
         }
     };
-    let waits = |share: &Value| {
-        let mut all = share["waiting"].as_array().into_iter().flatten();
-        !share["everyone"].is_string() && all.any(|one| one["name"] == plain(name))
-    };
+    let waits = |share: &Value| !share["everyone"].is_string() && is_waiting(share, name);
     let has = |share: &Value| ways(share, name).iter().any(|way| way.0);
     let known = shares.iter().any(|share| is_named(path_of(share), message));
     let named = known && is_named(name, message);
@@ -3021,7 +3048,7 @@ mod tests {
         let state = AppState::for_tests(None).0.with_system(system.clone());
         let said = async || {
             let mut seen = look::storage_now(&state, Some("shares")).await.unwrap();
-            say_access(&mut seen);
+            say_access(&mut seen, None);
             seen
         };
         assert_eq!(
