@@ -867,7 +867,10 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
             if !changing
                 && saved.is_none()
                 && (is(state, place, turn, CHANGED, &text).await
-                    || all.len() > 1 && is(state, place, turn, CHANGED, end).await)
+                    || all.len() > 1 && is(state, place, turn, CHANGED, end).await
+                    // Some models miss a claim there, but not that an order was given.
+                    || says_yes(state, place, turn, as_chat(BY_ITSELF, &text)).await
+                        && surely(state, place, turn, ORDERS, question).await)
             {
                 let reads = only_reads(state, place, turn, current).await;
                 let unsupported = if reads {
@@ -877,6 +880,8 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                     let question = json!(question);
                     let checked = claims(state, place, turn, &question, &text, installing).await;
                     !checked.is_some_and(|c| c.requested.is_empty() && c.supported(&facts))
+                        // "I'm stopping it now" is not always listed there.
+                        || facts.is_empty() && surely(state, place, turn, BY_ITSELF, &text).await
                 };
                 // The person reads the answer now, not after a second one.
                 if unsupported && reads {
