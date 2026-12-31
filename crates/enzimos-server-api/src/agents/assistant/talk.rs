@@ -873,7 +873,7 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                     || says_yes(state, place, turn, as_chat(BY_ITSELF, &text)).await
                         && surely(state, place, turn, ORDERS, question).await)
             {
-                let reads = only_reads(state, place, turn, current).await;
+                let mut reads = only_reads(state, place, turn, current).await;
                 let unsupported = if reads {
                     surely(state, place, turn, BY_ITSELF, &text).await
                 } else {
@@ -884,6 +884,10 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                         // "I'm stopping it now" is not always listed there.
                         || facts.is_empty() && surely(state, place, turn, BY_ITSELF, &text).await
                 };
+                // After an order, nobody may read that it was carried out.
+                if unsupported && reads {
+                    reads = !says_yes(state, place, turn, as_chat(ORDERS, question)).await;
+                }
                 // The person reads the answer now, not after a second one.
                 if unsupported && reads {
                     note = Some("unchanged");
