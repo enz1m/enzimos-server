@@ -6543,6 +6543,7 @@ files-kept-network = { $days ->
    *[other] ほかのコンピューターから削除したファイルは{ $days }日間残ります。
 }
 files-kept-network-off = ほかのコンピューターから削除され、まだここにあるファイルは、誰かが削除するまで残ります。
+files-kept-network-none = ほかのコンピューターから削除したファイルは保管されません。
 files-erase = 完全に削除
 files-moved-recent = 「最近削除した項目」に移動しました
 files-no-bin = このネットワークフォルダでは削除したファイルを保管できません。

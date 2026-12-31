@@ -6540,6 +6540,7 @@ files-kept-network = { $days ->
    *[other] 从其他电脑删除的文件会保留 { $days } 天。
 }
 files-kept-network-off = 从其他电脑删除且仍在此处的文件会一直保留，直到有人将其删除。
+files-kept-network-none = 从其他电脑删除的文件不会保留。
 files-erase = 永久删除
 files-moved-recent = 已移到“最近删除”
 files-no-bin = 此网络文件夹无法保留已删除的文件。

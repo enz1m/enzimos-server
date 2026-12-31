@@ -6543,6 +6543,7 @@ files-kept-network = { $days ->
    *[other] Berkas yang dihapus dari komputer lain disimpan selama { $days } hari.
 }
 files-kept-network-off = Berkas yang dihapus dari komputer lain dan masih ada di sini tetap disimpan sampai ada yang menghapusnya.
+files-kept-network-none = Berkas yang dihapus dari komputer lain tidak disimpan.
 files-erase = Hapus permanen
 files-moved-recent = Dipindahkan ke Baru dihapus
 files-no-bin = Folder jaringan ini tidak dapat menyimpan file yang dihapus.

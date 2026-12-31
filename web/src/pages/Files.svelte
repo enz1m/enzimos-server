@@ -229,8 +229,9 @@
   }
 
   const keptNetwork = $derived(
-    removed?.networkDays ? t("files-kept-network", { days: removed.networkDays })
-    : listing?.networkDeleted || removed?.items.some((item) => item.network) ? t("files-kept-network-off") : "",
+    !removed ? ""
+    : removed.networkDays ? t("files-kept-network", { days: removed.networkDays })
+    : listing?.networkDeleted || removed.more || removed.items.some((item) => item.network) ? t("files-kept-network-off") : t("files-kept-network-none"),
   );
   const deletedBy = (item: DeletedFile) =>
     item.deletedBy === undefined ? "" : " · " + (item.deletedBy ? t("files-deleted-by", { name: item.deletedBy }) : t("files-deleted-by-unknown"));

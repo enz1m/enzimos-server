@@ -6719,6 +6719,7 @@ files-kept-network = { $days ->
    *[other] Files deleted from other computers stay for { $days } days.
 }
 files-kept-network-off = Files deleted from other computers that are still here stay until someone deletes them.
+files-kept-network-none = Files deleted from other computers aren't kept.
 files-erase = Delete permanently
 files-moved-recent = Moved to Recently deleted
 files-no-bin = This network folder can’t keep deleted files.
