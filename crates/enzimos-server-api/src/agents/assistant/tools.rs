@@ -2932,7 +2932,7 @@ pub(super) fn names_found(question: &str, reply: &str, result: &str) -> bool {
 }
 
 /// Whether the person's message names this folder or app.
-fn is_named(name: &str, message: &str) -> bool {
+pub(super) fn is_named(name: &str, message: &str) -> bool {
     let leaf = name.rsplit('/').next().unwrap_or_default().to_lowercase();
     let part = |letter: char| letter.is_alphanumeric() || matches!(letter, '-' | '_');
     let message = message.to_lowercase();
@@ -3107,12 +3107,75 @@ pub(super) async fn meant(
     }
 }
 
+pub(super) async fn names_account(state: &AppState, message: &str) -> Result<bool> {
+    let accounts = state.store.run(|conn| store::accounts(conn)).await?;
+    Ok(accounts.iter().any(|one| is_named(&one.name, message)))
+}
+
+/// Whether a lookup of who can open what may leave out that somebody without an account is meant.
+pub(super) async fn asks_for_another(
+    state: &AppState,
+    arguments: &Value,
+    message: &str,
+) -> Result<bool> {
+    let me = |account: &str| ME.contains(&account.to_lowercase().as_str());
+    let shares = arguments["only"] == "shares";
+    Ok(match arguments["account"].as_str() {
+        Some(account) => me(account),
+        None => shares,
+    } && !ME.iter().any(|me| is_named(me, message))
+        // "Who can open it?" names nobody.
+        && !is_named("who", message)
+        && !names_account(state, message).await?)
+}
+
+/// Whether a word stands for people without an account. What they can open is in every result.
+pub(super) fn is_everybody(word: &str) -> bool {
+    let all = [
+        "anybody",
+        "anyone",
+        "everybody",
+        "everyone",
+        "family",
+        "guest",
+        "guests",
+        "nobody",
+        "people",
+        "visitor",
+        "visitors",
+    ];
+    all.contains(&word.to_lowercase().as_str())
+}
+
+/// Whether a text names a shared folder. Without an answer about them, it is none.
+pub(super) async fn is_shared_folder(state: &AppState, name: &str) -> bool {
+    let seen = look::storage_now(state, Some("shares")).await;
+    let seen = seen.unwrap_or_default();
+    let mut shares = seen["shares"].as_array().into_iter().flatten();
+    shares.any(|share| is_named(path_of(share), name))
+}
+
 /// The account that the person's message names, unless it names several.
 async fn one_account(state: &AppState, message: &str) -> Result<Option<String>> {
     let accounts = state.store.run(|conn| store::accounts(conn)).await?;
     let mut named = accounts.into_iter().map(|account| account.name);
     let found = named.find(|name| is_named(name, message));
     Ok(found.filter(|_| !named.any(|name| is_named(&name, message))))
+}
+
+/// Whether somebody without an account can open this folder.
+fn for_stranger(share: &Value, name: &str) -> String {
+    let (folder, name) = (quoted(path_of(share)), plain(name));
+    match (share["open"].as_bool(), share["everyone"].as_str()) {
+        (None, _) => format!("It could not be checked now if {folder} is open to everybody."),
+        (Some(true), Some("write")) if share["readOnly"] != true => format!(
+            "Everybody can open {folder} without a password and change files in it, so {name} can too."
+        ),
+        (Some(true), Some(_)) => format!(
+            "{folder} is open to everybody without a password, but read-only: {name} can read the files there and cannot change them."
+        ),
+        _ => format!("{folder} is shared, but not with {name}, so {name} cannot open it."),
+    }
 }
 
 /// What one account can open.
@@ -3139,15 +3202,54 @@ async fn access(state: &AppState, who: &Caller, asked: &str, message: &str) -> R
             let accounts: Vec<_> = accounts.iter().map(|name| plain(name)).collect();
             let missing = match unsure {
                 Some(unsure) => format!(
-                    "There is no account \"{}\". Whether it is a folder is unknown: could not check {unsure}",
+                    "There is no account named \"{}\". Whether it is a folder is unknown: could not check {unsure}",
                     plain(asked)
                 ),
-                None => format!("There is no account or shared folder \"{}\".", plain(asked)),
+                None => format!(
+                    "There is no account named \"{}\", and no shared folder of that name.",
+                    plain(asked)
+                ),
             };
+            let named = shares
+                .iter()
+                .filter(|share| is_named(path_of(share), message));
+            let lines: Vec<_> = named.map(|share| for_stranger(share, asked)).collect();
+            if unsure.is_none() && !lines.is_empty() {
+                // Beside other folders, small models say of this one what holds for those.
+                answer["answer"] = format!(
+                    "There is no account named \"{}\". {}",
+                    plain(asked),
+                    lines.join(" ")
+                )
+                .into();
+                return Ok(answer);
+            }
             // Small models ask for an account named "visitor" or "everyone" too.
+            if is_everybody(asked) {
+                answer["answer"] = format!("{}.", for_guests(&seen)).into();
+                return Ok(answer);
+            }
+            let checked = |share: &Value| share["open"].is_boolean();
+            if unsure.is_none() && shares.iter().all(checked) {
+                let open = |share: &&Value| share["open"] == true && share["everyone"].is_string();
+                let open = shares.iter().filter(open);
+                let open: Vec<_> = open.map(|share| quoted(path_of(share))).collect();
+                let can = match open.is_empty() {
+                    true => "open no folder".to_owned(),
+                    false => format!("only open what is open to everybody: {}", open.join(", ")),
+                };
+                // With more beside it, small models leave out that there is no account.
+                answer["answer"] = format!(
+                    "{name} has no account on this server, and no shared folder has that name. Only {} have an account. Without one, {name} can {can}.",
+                    accounts.join(", "),
+                    name = plain(asked)
+                )
+                .into();
+                return Ok(answer);
+            }
             let guests = for_guests(&seen);
             answer["answer"] = format!(
-                "Without an account: {guests}. {missing} The accounts are: {}.",
+                "{missing} The accounts are: {}. Without an account: {guests}.",
                 accounts.join(", ")
             )
             .into();

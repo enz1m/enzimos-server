@@ -373,6 +373,7 @@ const STARTS: &str = "Does this message ask to start or make a backup? Reply yes
 const HOW: &str = "Does this message ask how or where to do something? Reply yes or no only. Examples: \"How do I share a folder?\" yes. \"Where can I change my name?\" yes. \"What are the steps to add a disk?\" yes. \"Can I use it on my TV, and how?\" yes. \"How full is my pool?\" no. \"How many apps do I have?\" no. \"Who can open photos?\" no. \"Can Ben open the films folder\" no. \"Where are my backups stored?\" no. \"Which folders do I have?\" no. \"How is the folder shared?\" no. \"List my apps\" no. \"Is the folder shared?\" no. \"Restart Photos\" no. \"Did the backup work?\" no. \"Thanks!\" no.";
 /// A second look at such a reply, as many plain facts pass for a change.
 const BY_ITSELF: &str = "Does the Assistant say in this reply that it has just made a change itself? Reply yes or no only. Examples: \"I've restarted Photos for you.\" yes. \"Photos and Books are installed. Notes is stopped.\" no. \"Yes, I shared it with Anna.\" yes. \"Anna can open the folder.\" no. \"The folder is shared with everyone.\" no. \"Done, Anna can read it now.\" yes. \"Photos was updated yesterday.\" no. \"I can't share that folder.\" no.";
+const WHOSE: &str = "Whose access does this message ask about? Reply with the name of that person exactly as written there, or with none if it names nobody. Examples: \"Which folders can Ben see?\" Ben. \"What is shared?\" none. \"What can I open?\" none. \"Is there anything lisa may change?\" lisa. \"Which folders are open to guests?\" none. \"Which folders can a visitor open?\" none. \"Is Photos shared?\" none. \"Show me all shares\" none. \"Who can open what?\" none.";
 /// These read the message, the others the reply.
 const MESSAGES: [&str; 4] = [ASKS, ORDERS, HOW, STARTS];
 
@@ -443,6 +444,36 @@ async fn says_yes(state: &AppState, place: &Place, turn: &Turn, messages: Value)
     let yes = visible(&reply.text).trim().eq_ignore_ascii_case("yes");
     place.checked.lock().expect("checks").insert(asked, yes);
     yes
+}
+
+/// What a small model answers to `check` about a message.
+async fn one_word(state: &AppState, place: &Place, turn: &Turn, check: &str, text: &str) -> String {
+    let request = json!({
+        "model": turn.model, "stream": true, "temperature": 0, "max_tokens": 12,
+        "conversation_id": CHECKS,
+        "messages": [
+            {"role": "system", "content": check},
+            {"role": "user", "content": json!({"message": text}).to_string()}
+        ],
+    });
+    let Ok(response) = ai::ask(state, "assistant", &request).await else {
+        return String::new();
+    };
+    let reply = read(place, response, Show::Nothing).await;
+    let word = reply.map(|reply| visible(&reply.text).trim().to_owned());
+    word.unwrap_or_default().trim_matches(['.', '"']).to_owned()
+}
+
+/// The person without an account that a message asks about. Without the name, the result is about
+/// everybody, and small models say it of them.
+async fn stranger(state: &AppState, place: &Place, turn: &Turn, message: &str) -> Option<String> {
+    let name = one_word(state, place, turn, WHOSE, message).await;
+    // A name is one that the person wrote, not a sentence about it.
+    let named = name.split_whitespace().count() <= 2
+        && tools::is_named(&name, message)
+        && !name.split_whitespace().any(tools::is_everybody)
+        && !tools::is_shared_folder(state, &name).await;
+    named.then_some(name)
 }
 
 /// Whether something was looked up for this message and it orders no change. The person must see
@@ -1217,7 +1248,14 @@ async fn carry_out(
         &call.arguments
     });
     if let Ok(given) = arguments {
-        arguments = Ok(tools::meant(state, &call.name, given, message).await);
+        let mut meant = tools::meant(state, &call.name, given, message).await;
+        if call.name == "get_storage"
+            && tools::asks_for_another(state, &meant, message).await?
+            && let Some(name) = stranger(state, place, turn, message).await
+        {
+            meant["account"] = name.into();
+        }
+        arguments = Ok(meant);
     }
     let kept = json!({"name": call.name, "arguments": arguments.as_ref().unwrap_or(&json!({}))});
     let since = before
