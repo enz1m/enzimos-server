@@ -6,8 +6,8 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use enzimos_server_protocol::{
-    AppDetails, AppFolder, AppsOverview, CatalogueApp, InstalledApp, PoolKind, Share, ShareLevel,
-    StorageOverview, VmDetails, VmOs, VmsOverview,
+    AppDetails, AppFolder, AppsOverview, CatalogueApp, InstalledApp, POOL_ALMOST_FULL,
+    POOL_LOW_SPACE, PoolKind, Share, ShareLevel, StorageOverview, VmDetails, VmOs, VmsOverview,
 };
 use serde_json::{Map, Value, json};
 
@@ -71,7 +71,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "get_storage",
-        description: "How full is the server? Use only=pools and quote usedPercent for each pool. Who can open or change a folder? Use only=shares. What can one person open? Use account. Also lists disks, health, folders and shares.",
+        description: "How full is the server? Use only=pools and repeat the space of each pool. Who can open or change a folder? Use only=shares. What can one person open? Use account. Also lists disks, health, folders and shares.",
         looks: true,
         asks: || {
             vec![
@@ -770,8 +770,20 @@ async fn carry(
             }));
         }
         "server_status" => {
-            let (status, apps) = tokio::join!(mcp::status(state), app_list(state));
+            let (status, apps, storage) = tokio::join!(
+                mcp::status(state),
+                app_list(state),
+                look::storage_now(state, Some("pools"))
+            );
             let mut status = status?;
+            // A percentage alone does not tell which pool has the most space left.
+            let mut storage = storage.unwrap_or_default();
+            if !status["pools"].is_null() && storage["pools"].is_array() {
+                space_in_words(&mut storage, message);
+                for key in ["pools", "howFull", "almostFull", "mostSpaceLeft"] {
+                    status[key] = storage[key].take();
+                }
+            }
             // Asked about apps too, small models look no further than this.
             let unknown = json!({"apps": [], "couldNotCheck": "the apps"});
             let apps = apps.unwrap_or(unknown);
@@ -859,6 +871,10 @@ async fn carry(
                 let folders = said.text("only") == Some("folders");
                 let only = said.text("only").filter(|_| !folders);
                 let mut seen = look::storage_now(state, only).await?;
+                space_in_words(&mut seen, message);
+                if only == Some("pools") {
+                    about_pools(&mut seen);
+                }
                 let guests = for_guests(&seen);
                 let mut shares = seen["shares"].as_array().into_iter().flatten();
                 let own = only == Some("shares")
@@ -2295,6 +2311,136 @@ fn size(bytes: u64) -> String {
     }
 }
 
+/// How full something is, by the limits at which the dashboard warns.
+fn fullness(used: u64, size: u64) -> &'static str {
+    match u128::from(used) * 100 / u128::from(size.max(1)) {
+        percent if percent >= POOL_ALMOST_FULL.into() => "almost full",
+        percent if percent >= POOL_LOW_SPACE.into() => "running low on space",
+        60.. => "more than half full",
+        40.. => "about half full",
+        10.. => "less than half full",
+        _ => "nearly empty",
+    }
+}
+
+/// Says how full each pool is. Small models take 1.2 % for "mostly full" and mix up the numbers.
+fn space_in_words(seen: &mut Value, message: &str) {
+    let mut most: Option<(u64, String)> = None;
+    let (mut low, mut all) = (Vec::new(), Vec::new());
+    let mut unknown = Vec::new();
+    for pool in seen["pools"].as_array_mut().into_iter().flatten() {
+        let name = quoted(pool["pool"].as_str().unwrap_or_default());
+        let Some(fields) = pool.as_object_mut() else {
+            continue;
+        };
+        for key in ["rawDiskBytes", "usedPercent", "fullestProtection"] {
+            fields.remove(key);
+        }
+        let mut take = |key: &str| fields.remove(key).and_then(|bytes| bytes.as_u64());
+        let (size_of, used, free) = (take("sizeBytes"), take("usedBytes"), take("freeBytes"));
+        let kinds = fields.remove("protections");
+        // A Smart Pool has room of its own for each protection.
+        let kinds = kinds.iter().filter_map(Value::as_array).flatten();
+        let mut spaces: Vec<_> = kinds
+            .filter_map(|kind| {
+                let (used, free) = (kind["usedBytes"].as_u64()?, kind["freeBytes"].as_u64()?);
+                Some((kind["protection"].as_str()?, used, used + free, free))
+            })
+            .collect();
+        let percent = |used: u64, size: u64| used as f64 * 100.0 / size.max(1) as f64;
+        // The fullest first, as the pool counts as that full.
+        spaces.sort_by(|a, b| percent(b.1, b.2).total_cmp(&percent(a.1, a.2)));
+        if let (Some(size), Some(used), Some(free)) = (size_of.filter(|size| *size > 0), used, free)
+        {
+            spaces.push(("", used, size, free));
+        }
+        let state = |is: &str| fields.get("state").is_some_and(|state| state == is);
+        let closed = fields.get("locked") == Some(&json!(true)) || state("locked");
+        let known = !state("notAnswering");
+        if state("active") {
+            // Small models take that for healthy.
+            fields.remove("state");
+        }
+        let health = fields.get("health").and_then(Value::as_str);
+        let health = health.map(str::to_lowercase);
+        let health = health.filter(|is| !["online", "ok", ""].contains(&&**is));
+        let ill = health.map_or_else(String::new, |is| format!("{is} and "));
+        let mut lines = Vec::new();
+        for (kind, used, size_of, free) in spaces.iter().filter(|_| known) {
+            let part = match *kind {
+                "" => name.clone(),
+                kind => format!("{name} with protection {kind}"),
+            };
+            let percent = percent(*used, *size_of);
+            lines.push(format!(
+                "{part} is {ill}{}: {percent:.1} % used, {} free, {} used, {} in all",
+                fullness(*used, *size_of),
+                size(*free),
+                size(*used),
+                size(*size_of)
+            ));
+            if u128::from(*used) * 100 >= u128::from(*size_of) * u128::from(POOL_LOW_SPACE) {
+                low.push(format!("{part} ({percent:.1} % used)"));
+            }
+            if most.as_ref().is_none_or(|(bytes, _)| bytes < free) {
+                most = Some((*free, format!("{part}: {} free", size(*free))));
+            }
+        }
+        if let Some((_, used, size, _)) = spaces.first().filter(|_| known) {
+            all.push(format!("{name} is {ill}{}", fullness(*used, *size)));
+        } else {
+            all.push(format!("{name} is unknown"));
+        }
+        if lines.is_empty() {
+            let why = match closed {
+                true => "it is locked now",
+                false => "that could not be checked now",
+            };
+            lines.push(format!("It is unknown how full {name} is, because {why}"));
+            unknown.push(name);
+        }
+        fields.insert("space".into(), lines.join(". ").into());
+    }
+    if !all.is_empty() {
+        seen["howFull"] = all.join(", ").into();
+    }
+    if let Some((_, most)) = most {
+        let but = match unknown.is_empty() {
+            true => String::new(),
+            false => format!(". How much is left on {} is unknown", unknown.join(", ")),
+        };
+        seen["mostSpaceLeft"] = format!("The most space is left on {most}{but}").into();
+        seen["almostFull"] = match low.is_empty() {
+            true => format!("No pool that could be checked is almost full{but}"),
+            false => format!("Almost full or low on space: {}{but}", low.join(", ")),
+        }
+        .into();
+    }
+    if let Some(pools) = seen["pools"].as_array_mut() {
+        pools.sort_by_key(|pool| !is_named(pool["pool"].as_str().unwrap_or_default(), message));
+    }
+}
+
+/// Leaves out what needs attention elsewhere. Small models answer with that instead.
+fn about_pools(seen: &mut Value) {
+    let pools = seen["pools"].as_array().into_iter().flatten();
+    let names: Vec<_> = pools
+        .filter_map(|pool| pool["pool"].as_str().map(str::to_owned))
+        .collect();
+    if let Some(list) = seen["attention"].as_array_mut() {
+        list.retain(|line| {
+            let line = line.as_str().unwrap_or_default();
+            ["pool", "Pool", "disk", "Disk"]
+                .iter()
+                .any(|word| line.contains(word))
+                || names.iter().any(|name| is_named(name, line))
+        });
+        if list.is_empty() {
+            list.push("Nothing about the pools or disks.".into());
+        }
+    }
+}
+
 // A submitted installation is a request. Keep work in progress out of the
 // history so a summary cannot read "Anna installed X (still installing)".
 fn separate_installs(seen: &mut Value) {
@@ -3255,6 +3401,35 @@ mod tests {
             all.iter()
                 .all(|line| line.ends_with(", but could not check who can open it now"))
         );
+    }
+
+    #[test]
+    fn each_pool_says_in_words_how_full_it_is() {
+        let pool = |name: &str, used: u64| json!({"pool": name, "sizeBytes": 1000, "usedBytes": used, "freeBytes": 1000 - used});
+        let mut seen = json!({"pools": [
+            pool("tank", 12), pool("vault", 520), pool("archive", 950), pool("films", 850),
+            {"pool": "family", "health": "degraded", "state": "active", "protections": [
+                {"protection": "safe", "usedBytes": 100, "freeBytes": 900},
+                {"protection": "parity", "usedBytes": 700, "freeBytes": 300}]},
+            {"pool": "attic", "state": "notAnswering", "sizeBytes": null},
+        ]});
+        space_in_words(&mut seen, "How full is vault?");
+        assert_eq!(
+            seen["howFull"],
+            "“tank” is nearly empty, “vault” is about half full, “archive” is almost full, \
+             “films” is running low on space, “family” is degraded and more than half full, “attic” is unknown"
+        );
+        let but = "How much is left on “attic” is unknown";
+        assert_eq!(
+            seen["almostFull"],
+            format!(
+                "Almost full or low on space: “archive” (95.0 % used), “films” (85.0 % used). {but}"
+            )
+        );
+        let most = seen["mostSpaceLeft"].as_str().unwrap();
+        assert!(most.starts_with("The most space is left on “tank”: ") && most.ends_with(but));
+        assert_eq!(seen["pools"][0]["pool"], "vault");
+        assert!(seen["pools"][0]["sizeBytes"].is_null());
     }
 
     #[test]
