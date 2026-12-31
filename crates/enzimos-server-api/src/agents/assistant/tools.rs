@@ -879,7 +879,11 @@ async fn carry(
                 // Beside "only devices can open it", small models list that folder as the person's.
                 let me = own.then_some(who.signed_in.account.name.as_str());
                 let all = all_shared(&seen);
+                let answer = is_shared(&seen["shares"], message);
                 say_access(&mut seen, me);
+                if let Some(answer) = answer {
+                    seen["answer"] = answer.into();
+                }
                 if matches!(only, Some("pools" | "disks")) {
                     let shares = look::storage_now(state, Some("shares")).await?;
                     let shares = shares["shares"].as_array().into_iter().flatten();
@@ -2519,6 +2523,23 @@ fn all_shared(seen: &Value) -> String {
     text
 }
 
+/// The answer to “Is photos shared?”. From “not read-only” alone, small models go on to say no.
+fn is_shared(shares: &Value, message: &str) -> Option<String> {
+    let message = message.trim().to_lowercase();
+    if !message.starts_with("is ") || !is_named("shared", &message) || is_named("with", &message) {
+        return None;
+    }
+    let shares = shares.as_array().into_iter().flatten();
+    let mut asked = shares.filter(|share| is_named(path_of(share), &message));
+    let share = asked.next().filter(|_| asked.next().is_none())?;
+    let folder = quoted(path_of(share));
+    Some(match share["open"].as_bool() {
+        Some(true) => format!("Yes, {folder} is shared: {}", who_can(share)),
+        Some(false) => format!("Yes, {folder} is shared, but {}", who_can(share)),
+        None => format!("Yes, {folder} is {}", who_can(share)),
+    })
+}
+
 /// What people without an account can open. Small models don't find that in a long list.
 fn for_guests(seen: &Value) -> String {
     let shares = || seen["shares"].as_array().into_iter().flatten();
@@ -3057,6 +3078,9 @@ async fn access(state: &AppState, who: &Caller, asked: &str, message: &str) -> R
             (false, true) => format!("{name} can open {can} now.{fixed}{more} Not every folder could be checked, so there may be more."),
         }
         .into();
+    }
+    if let Some(shared) = is_shared(&seen["shares"], message) {
+        answer["answer"] = shared.into();
     }
     answer["account"] = plain(name).into();
     Ok(answer)
