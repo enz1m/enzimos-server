@@ -848,24 +848,30 @@ async fn carry(
                 None if said.text("only") == Some("shares") => one_account(state, message).await?,
                 None => None,
             };
-            if let Some(account) = &account {
+            // Some models write "me" for "show me what is shared" too.
+            let doubted = said.text("only") == Some("shares")
+                && account.as_deref().is_some_and(mine)
+                && !asks_for_own(message);
+            if let Some(account) = account.as_ref().filter(|_| !doubted) {
                 access(state, who, account, message).await
             } else {
                 let folders = said.text("only") == Some("folders");
                 let only = said.text("only").filter(|_| !folders);
                 let mut seen = look::storage_now(state, only).await?;
                 let guests = for_guests(&seen);
-                // The model forgot to say whom the person asks about.
                 let mut shares = seen["shares"].as_array().into_iter().flatten();
                 let own = only == Some("shares")
                     && !shares.any(|share| is_named(path_of(share), message));
-                // The model forgot to say whom the person asks about.
-                if only == Some("shares") && ME.iter().any(|me| is_named(me, message)) {
-                    if own {
-                        let mut own = access(state, who, "me", message).await?;
-                        own["guests"] = guests.into();
-                        return Ok(Did::Saw(readable(own)));
-                    }
+                if doubted && !own {
+                    return Ok(Did::Saw(readable(access(state, who, "me", message).await?)));
+                }
+                if own && asks_for_own(message) {
+                    // The model forgot to say whom the person asks about.
+                    let mut own = access(state, who, "me", message).await?;
+                    own["guests"] = guests.into();
+                    return Ok(Did::Saw(readable(own)));
+                }
+                if only == Some("shares") && !own && ME.iter().any(|me| is_named(me, message)) {
                     let name = quoted(&who.signed_in.account.name);
                     seen["personAsking"] = format!("The person who asks is {name}").into();
                 }
@@ -2738,6 +2744,40 @@ fn say_access(seen: &mut Value, account: Option<&str>) {
 
 /// How models write the account of the person themselves.
 const ME: [&str; 3] = ["me", "myself", "i"];
+
+/// Whether the person asks only for what they can open themselves. In doubt they don't: "show me"
+/// and "can I see" ask for everything, and so does a question with "who".
+fn asks_for_own(message: &str) -> bool {
+    let message = message.to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<_> = message
+        .split(|letter: char| !letter.is_alphanumeric() && letter != '\'')
+        .filter(|word| !word.is_empty())
+        .collect();
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
+    let asks = words.iter().enumerate().any(|(at, word)| {
+        let after = words.get(at + 1).copied().unwrap_or_default();
+        let wants = [
+            "want", "need", "wonder", "would", "see", "get", "know", "find",
+        ];
+        match *word {
+            "i" => !wants.contains(&after),
+            "i'm" => true,
+            _ => false,
+        }
+    });
+    asks && has(&[
+        "open", "access", "able", "allowed", "change", "edit", "write", "read", "use",
+    ]) && !has(&[
+        "who",
+        "everyone",
+        "everybody",
+        "anyone",
+        "anybody",
+        "others",
+        "all",
+        "every",
+    ])
+}
 
 /// Some models name the folder as the account when asked who can open it. Left like that, they
 /// go on to call it a person.
