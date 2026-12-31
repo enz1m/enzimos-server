@@ -9,6 +9,7 @@
   let {
     types,
     loading,
+    reopens = false,
     disk,
     grows,
     ongrow,
@@ -17,6 +18,8 @@
     types: ProtectionType[];
     /** The free space of the disks is still being read. */
     loading: boolean;
+    /** The missing disks are connected again, but not used yet. */
+    reopens?: boolean;
     disk: (member: string) => { name: string; look: { rotational: boolean; transport: string } };
     /** Whether this kind can get more space now. */
     grows: (type: ProtectionType) => boolean;
@@ -44,6 +47,10 @@
   }
   function meaning(k: ProtectionType) {
     if (k.growing) return [t("smart-expand-closed")];
+    if (k.missing.length && reopens) {
+      const closed = k.closed.length ? [t("smart-closed-title", { folders: k.closed.join(", ") })] : [];
+      return [t("smart-disk-back-title", { count: k.missing.length, disks: list(k.missing.map((m) => disk(m).name)) }), ...closed];
+    }
     if (k.missing.length) {
       const count = k.missing.length;
       const folders = list(k.folders.map((f) => `“${f}”`));

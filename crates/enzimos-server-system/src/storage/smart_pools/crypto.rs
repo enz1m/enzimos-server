@@ -12,7 +12,7 @@ use crate::storage::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::{LazyLock, Mutex},
 };
@@ -102,6 +102,63 @@ fn verify_name(c: &Container) -> Result<()> {
         uuid.trim() == format!("CRYPT-LUKS2-{}-{}", c.uuid.replace('-', ""), c.name()),
         "unexpected Smart crypt mapper",
     )
+}
+/// Whether the only device below this mapping no longer exists.
+fn device_gone(sys: &Path, dm: &str) -> Result<bool> {
+    let below = entries(&sys.join("block").join(dm).join("slaves"))?;
+    Ok(below.len() == 1
+        && !sys
+            .join("class/block")
+            .join(&below[0])
+            .try_exists()
+            .map_err(unavailable)?)
+}
+fn entries(dir: &Path) -> Result<Vec<String>> {
+    std::fs::read_dir(dir)
+        .map_err(unavailable)?
+        .map(|e| Ok(e.map_err(unavailable)?.file_name().to_string_lossy().into()))
+        .collect()
+}
+/// The kernel name of this disk's mapping if its device was pulled.
+fn left_behind(m: &Member) -> Result<Option<String>> {
+    let Some(c) = &m.luks else { return Ok(None) };
+    if !Path::new(&c.path()).try_exists().map_err(unavailable)? {
+        return Ok(None);
+    }
+    verify_name(c)?;
+    let dm = std::fs::canonicalize(c.path()).map_err(unavailable)?;
+    let dm = dm
+        .file_name()
+        .ok_or_else(|| invalid("unparseable crypt mapper"))?
+        .to_string_lossy()
+        .into_owned();
+    Ok(device_gone(Path::new("/sys"), &dm)?.then_some(dm))
+}
+pub(super) fn is_left_behind(m: &Member) -> bool {
+    left_behind(m).is_ok_and(|dm| dm.is_some())
+}
+/// Closes the mapping of a pulled disk once nothing uses it. The caller has
+/// verified the header of the disk that is connected now.
+fn close_left_behind(m: &Member) -> Result<()> {
+    let Some(dm) = left_behind(m)? else {
+        return Ok(());
+    };
+    let c = container(m)?;
+    // Mounts, arrays and volumes on top all keep it open.
+    let open = command(
+        "dmsetup",
+        &["info", "-c", "--noheadings", "-o", "open", &c.path()],
+    )?;
+    let holders = entries(&Path::new("/sys/block").join(dm).join("holders"))?;
+    if open.trim() != "0" || !holders.is_empty() {
+        return Err(unavailable(format!(
+            "{} is still in use after its disk was pulled",
+            c.path()
+        )));
+    }
+    command("cryptsetup", &["close", &c.name()])?;
+    tracing::info!(mapper = %c.name(), "closed the mapping of a pulled disk");
+    Ok(())
 }
 /// Remove a mapper whose disk went away underneath it.
 pub(super) fn discard_stale(m: &Member) -> Result<()> {
@@ -330,6 +387,23 @@ fn credential(pool: &str, g: &Generation) -> Result<LockedKey32> {
         return LockedKey32::from_slice(t.key.as_slice());
     }
     g.tpm(pool)
+}
+
+/// Pools whose last unlock failed although the key was right.
+static NOT_OPENED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+pub(super) fn unlock_failed(pool: &str) -> bool {
+    let pools = NOT_OPENED.lock().unwrap_or_else(|e| e.into_inner());
+    pools.contains(pool)
+}
+
+pub(super) fn note_unlock(pool: &str, failed: bool) {
+    let mut pools = NOT_OPENED.lock().unwrap_or_else(|e| e.into_inner());
+    if failed {
+        pools.insert(pool.to_owned());
+    } else {
+        pools.remove(pool);
+    }
 }
 
 /// Whether this disk stays closed until someone enters the recovery key.
@@ -849,6 +923,9 @@ fn open_verified(pool: &str, members: &[Member], generation: &Generation) -> Res
                     header(m)?["tokens"][generation.slot()] == generation.token(),
                     "active mapper recovery token changed",
                 )?;
+                close_left_behind(m)?;
+            }
+            if Path::new(&c.path()).try_exists().map_err(unavailable)? {
                 verify_mapper(m)?;
                 continue;
             }
@@ -915,6 +992,8 @@ impl crate::query::Query for Control {
         };
         if self.1 == "smart-pool-unlock" {
             let key = keys.current().recover(pool, field("secret")?)?;
+            // From here on only the disks can be the reason, until it is open.
+            note_unlock(pool, true);
             let h = s.history(pool)?;
             require(!h.destroyed, "pool destroyed")?;
             let (members, activate) = if let Some(head) = &h.head {
@@ -947,8 +1026,9 @@ impl crate::query::Query for Control {
                 open_verified(pool, &members, keys.current()).and_then(|()| s.open_for_review(pool))
             };
             if let Err(e) = result {
-                // The key is right. The pool then offers to go on without the disk.
-                if super::failing::refusal(pool).is_none() {
+                // The key is right. The pool then offers to go on without the disk,
+                // or the refresh releases what still uses a pulled one.
+                if super::failing::refusal(pool).is_none() && !members.iter().any(is_left_behind) {
                     MANUAL.lock().map_err(unavailable)?.remove(pool);
                     return Err(e);
                 }
@@ -957,6 +1037,8 @@ impl crate::query::Query for Control {
             if let Err(e) = keys.renew_tpm(&s.journal, pool, &key) {
                 tracing::warn!(pool, error = %e, "unlocked manually but could not renew automatic unlock");
             }
+            note_unlock(pool, false);
+            super::writers::settled((pool.to_owned(), "returned".to_owned()), false);
             super::readiness::refresh_soon(&self.0);
         } else {
             require(
@@ -1049,6 +1131,23 @@ mod tests {
         );
         disk.luks.as_mut().unwrap().offset_bytes -= 4096;
         assert!(disk.validate().is_err());
+    }
+
+    #[test]
+    fn only_a_mapping_without_its_device_is_left_behind() {
+        let sys = tempfile::tempdir().unwrap();
+        let slaves = sys.path().join("block/dm-0/slaves");
+        std::fs::create_dir_all(&slaves).unwrap();
+        std::fs::create_dir_all(sys.path().join("class/block/sdb2")).unwrap();
+        let gone = || device_gone(sys.path(), "dm-0").unwrap();
+        assert!(!gone());
+        let below = |name: &str| std::os::unix::fs::symlink("../missing", slaves.join(name));
+        below("sda2").unwrap();
+        assert!(gone());
+        below("sdb2").unwrap();
+        assert!(!gone());
+        std::fs::remove_file(slaves.join("sda2")).unwrap();
+        assert!(!gone());
     }
 
     #[test]

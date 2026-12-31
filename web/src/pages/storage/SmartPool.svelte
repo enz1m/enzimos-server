@@ -54,6 +54,7 @@
     recoveryFolders,
     ready,
     holdMessage,
+    reconnectedDisks,
     returnedButton,
     waitingForReplacement,
     mirrorWaits,
@@ -986,6 +987,7 @@
   const addBlock = $derived(
     !enabled ? offReason || t("ui-pools-busy") :
     locked(pool) ? t("pool-unlock") :
+    pool.reopens ? t(`smart-reopens-${pool.reopens}`) :
     needsRestart ? t("smart-restart-review") :
     reconnectFirst ? t("ui-smart-pool-reconnect-missing-disks-and-check-the") :
     pool.decision ? t("smart-mirror-review-first") :
@@ -1000,6 +1002,10 @@
     const disks = { count: goneCount, disks: firstOf([...gone.disks.map(label), ...gone.rest.map(plain)]) };
     const names = goneCount > 0;
     if (disconnectedDisks.length) return { text: t("smart-no-disks-connected", { count: disconnectedDisks.length }), reason: true };
+    if (pool.reopens) {
+      const back = reconnectedDisks(pool);
+      return { text: t("smart-disk-back-title", { count: back.length, disks: firstOf(back.map(label)) }) };
+    }
     if (r.movePaused || copiesNewest(pool) || pool.repair?.closed) return { text: plain(r.reason), reason: true };
     if (action === "scrub") return { text: t("smart-partly-read-only") };
     if (i?.fastMirrorStatus?.some((fm) => fm.newDisk) && r.reason) return { text: plain(r.reason), reason: true };
@@ -1838,7 +1844,7 @@
         <Icon name="triangle-alert" size={16} />
         <div class="callout-body">
           <strong>{t("smart-closed-title", { folders: shutBox.map((f) => f.name).join(", ") })}</strong>
-          <span>{partly.length ? t("smart-closed-parts", { folders: partly.join(", ") }) : t(shutBox.every((f) => f.there) ? "smart-closed-files" : "smart-closed-unknown")}</span>
+          <span>{partly.length && !pool.reopens ? t("smart-closed-parts", { folders: partly.join(", ") }) : t(shutBox.every((f) => f.there) ? "smart-closed-files" : "smart-closed-unknown")}</span>
           {#if i?.disksBehind}
             <span>{t("smart-closed-needed", { disks: plain(i.disksBehind.disks.join(", ")), folders: i.disksBehind.folders.join(", ") })}</span>
             {#if i.disksBehind.comparing?.length}<span>{t("smart-closed-comparing", { folders: i.disksBehind.comparing.join(", ") })}</span>{/if}
@@ -1876,6 +1882,7 @@
       </div>
     {:else if blocked && !repairSteps && !pausedRepair}
       {@const usual = action !== "repairing" && action !== "changing"}
+      {@const leaves = pool.reopenFailed && action === "adjudicate"}
       {@const cancels = action === "resume-reshape" && pool.reshape?.canCancel}
       {@const destroys = destroyable(pool) && action !== "destroy" && !cancels}
       {@const aborts = action === "resume-cache-replace" && pool.canAbortCacheReplacement}
@@ -1891,7 +1898,9 @@
       {#snippet nextStep()}
         {#if disconnectedDisks.length}
           <Button size="md" variant="primary" onclick={() => refresh(true)}>{t("ui-smart-pool-check-again")}</Button>
-        {:else if locked(pool)}
+        {:else if pool.reopens === "wait"}
+          <Button size="md" variant="primary" onclick={() => refresh(true)}>{t("ui-smart-pool-check-again")}</Button>
+        {:else if locked(pool) || pool.reopens === "restart"}
           <Button size="md" variant="primary" disabled={!enabled} onclick={() => (unlockOpen = true)}>{t("pool-unlock")}</Button>
         {:else if mirrorReady}
           {@render replaceSide(mirrorReady, true)}
@@ -1902,7 +1911,7 @@
         {/if}
       {/snippet}
       {#snippet otherOptions()}
-        {#if usual && (locked(pool) || mirrorLeads) && action !== "none"}{@render usualAction(false)}{/if}
+        {#if leaves || (usual && !pool.reopens && (locked(pool) || mirrorLeads) && action !== "none")}{@render usualAction(false)}{/if}
         {#if mirrorReady || (locked(pool) && mirrorLeads) || oldDiskWaits}
           <Button size="md" disabled={!enabled || !!reason("add")} onclick={() => begin("add")}>{t("pool-add-disk")}</Button>
         {/if}
@@ -1929,7 +1938,7 @@
         {@const pick = (names: string[], known: string[]) => names.filter((n) => known.includes(n) === below).join(", ")}
         {@const states = { paused: pick(paused, told.paused), closed: pick(closed, told.closed), exposed: pick(exposed, told.exposed) }}
         {#if states.paused}<span class="banner-meta">{t("smart-nothing-saved", { folders: states.paused })}</span>{/if}
-        {#if states.closed}<span class="banner-meta">{t("smart-folders-closed", { count: goneCount || 1, folders: states.closed })}</span>{/if}
+        {#if states.closed}<span class="banner-meta">{pool.reopens ? t("smart-closed-title", { folders: states.closed }) : t("smart-folders-closed", { count: goneCount || 1, folders: states.closed })}</span>{/if}
         {#if states.exposed}<span class="banner-meta">{t("smart-exposed-folders", { folders: states.exposed })}</span>{/if}
       {/snippet}
       {#snippet missingDetails()}
@@ -1946,12 +1955,14 @@
         textId={id + "-warning"}
         details={blockTitle.names || disconnectedDisks.length || toldBelow ? missingDetails : undefined}
         action={usual ? nextStep : destroys ? giveUp : undefined}
-        others={(usual && locked(pool)) || joined.length || cancels || (usual && destroys) || aborts || oldDiskWaits || removableNow.length ? otherOptions : undefined}
+        others={leaves || (usual && locked(pool) && !pool.reopens) || joined.length || cancels || (usual && destroys) || aborts || oldDiskWaits || removableNow.length ? otherOptions : undefined}
       >
           <strong>{blockTitle.text}</strong>
           <span>
             {#if disconnectedDisks.length}
               {t("smart-no-disks-reconnect")}
+            {:else if pool.reopens}
+              {t(`smart-reopens-${pool.reopens}`)}
             {:else if goneCount && pool.decision?.waiting?.for === "cutOff" && pool.decision.waiting.folders?.length && !pool.job?.goBack && !r.movePaused}
               {t("smart-saving-decision", { folders: pool.decision.waiting.folders.join(", ") })}
             {:else if action === "adjudicate" && live && !pool.job?.goBack && disksBehind(pool) && pool.decision?.waiting?.for === "cutOff" && gone.back.length === 1 && !keepsReturned(pool)}
@@ -1981,7 +1992,7 @@
           {#each lostFolders.filter((lost) => lost.back) as lost (lost.area)}<span class="banner-meta">{t("smart-lost-remove-back", { folders: lost.folders || t("smart-lost-remove-part"), disks: plain(lost.back) })}</span>{/each}
           {#if i?.unguardedSaves?.length}<span class="banner-meta">{t("smart-unguarded-saves", { folders: i.unguardedSaves.join(", ") })}</span>{/if}
           {#if pool.keepDisks && !namedFiles}<span class="banner-meta">{t("smart-keep-disks", { disks: plain(pool.keepDisks.join(", ")) })}</span>{/if}
-          {#if newestWaiting(pool)}{#if readable.length}<span class="banner-meta">{t("smart-newest-waiting")}</span>{/if}{:else if pool.decision && !allMembersCurrent(pool) && !disksBehind(pool) && !copiesNewest(pool)}<span class="banner-meta">{t("smart-newest-hidden", { count: goneCount || 1 })}</span>{/if}
+          {#if newestWaiting(pool)}{#if readable.length}<span class="banner-meta">{t("smart-newest-waiting")}</span>{/if}{:else if pool.decision && !pool.reopens && !allMembersCurrent(pool) && !disksBehind(pool) && !copiesNewest(pool)}<span class="banner-meta">{t("smart-newest-hidden", { count: goneCount || 1 })}</span>{/if}
           {#if !blockTitle.names && othersWork}<span class="banner-meta">{t("smart-other-folders-work")}</span>{/if}
           {#if needsRestart}
             <span class="banner-meta">{t("smart-restart-review")}</span>
@@ -2010,7 +2021,7 @@
           </div>
         {/if}
         {#if types.length}
-          <PoolProtection {types} loading={forecast === undefined} disk={memberOf} grows={(k) => k.areas.some(growable)} ongrow={(k) => begin("grow", undefined, k.areas.find(growable))}>
+          <PoolProtection {types} reopens={!!pool.reopens} loading={forecast === undefined} disk={memberOf} grows={(k) => k.areas.some(growable)} ongrow={(k) => begin("grow", undefined, k.areas.find(growable))}>
             {#snippet more(k)}
               {#each i.paritySets?.filter((ps) => !k.missing.length && k.areas.includes(ps.fs_uuid)) ?? [] as ps (ps.home_id)}{@render parityGroups(ps)}{/each}
             {/snippet}

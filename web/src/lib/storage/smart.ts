@@ -116,6 +116,8 @@ export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: 
   }
   if (folder.retired) return t("smart-return-closed");
   const readable = !i || folderLayout(i, folder.area).readable;
+  if (pool?.reopens && ["diskMissing", "diskChanged", "needsRepair", "unreadable", "cutOff"].includes(folder.editingHold ?? (readable ? "" : "unreadable")))
+    return t(readable ? "smart-hold-review" : "smart-hold-closed-unknown");
   const copy = i && readable ? [t("smart-hold-copy")] : [];
   if (["diskMissing", "diskChanged", "needsRepair", "unreadable"].includes(folder.editingHold ?? "") && pool?.recovery?.action === "adjudicate" && !pool.job) {
     const button = returnedButton(pool);
@@ -528,6 +530,10 @@ export type Pool = {
   decision?: Decision;
   keepDisks?: string[];
   returned?: Record<string, string>;
+  /** All disks are connected and nothing speaks against them. This is what opens the pool. */
+  reopens?: "unlock" | "wait" | "restart";
+  /** That has failed before, so going on without a disk is offered too. */
+  reopenFailed?: boolean;
   oldDisk?: string | null;
   planSha256?: string;
   job?: { id: string; kind: string; name: string; members?: Member[]; folders?: [string, string][]; planSha256?: string; goBack?: object };
@@ -657,6 +663,12 @@ export function missingDisks(p: Pool): { disks: Member["disk"][]; back: Member["
   const known = [...away, ...(p.decision?.expected.map((e) => e.expected) ?? [])].map(label);
   const back = p.decision?.expected.filter((e) => e.state === "returned").map((e) => e.expected.disk) ?? [];
   return { disks: away.map((m) => m.disk), back, rest: listed.filter((name) => !known.includes(name)) };
+}
+/** The disks that are connected again while the pool still has to open. */
+export function reconnectedDisks(p: Pool): Member["disk"][] {
+  const expected = p.decision?.expected ?? [];
+  const away = expected.filter((e) => e.state === "returned" || p.inventory?.disksMissing?.includes(`${e.expected.disk.model.trim()} (${e.expected.disk.serial})`));
+  return (away.length ? away : expected).map((e) => e.expected.disk);
 }
 /** How many disks can still fail before files on this disk are lost, for the least protected of them. */
 function sparesOn(i: Inventory, guid: string) {

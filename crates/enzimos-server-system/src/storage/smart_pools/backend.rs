@@ -7645,6 +7645,79 @@ fn record_of(
     }
 }
 
+/// What opens a pool again whose disks are all connected, as long as nothing
+/// speaks against any of them: `unlock`, `wait` or `restart`. Also whether that
+/// has failed, so that going on without a disk is offered as well.
+fn reopens(
+    pool: &str,
+    layout: &super::records::Layout,
+    v: &Value,
+    verdicts: &BTreeMap<String, super::absence::Returned>,
+    attached: impl Fn(&super::Member) -> bool,
+) -> Option<(&'static str, bool)> {
+    let decision = &v["decision"];
+    let expected = decision["expected"].as_array()?;
+    let connected = |m: &Value| m["state"] == "current" || m["state"] == "returned";
+    let missing = &layout.local.missing;
+    let mut away = layout.members.iter();
+    let undecided = expected.iter().all(connected)
+        && !missing.is_empty()
+        && away.all(|m| !missing.contains(&m.records_guid) || attached(m))
+        && verdicts.is_empty()
+        && matches!(
+            decision["waiting"]["for"].as_str(),
+            None | Some("pause" | "return" | "onlyCopy" | "oneSsd" | "cutOff")
+        )
+        && decision["usableAgain"].is_null()
+        && decision["apart"] != true
+        && v["stopped"].as_array().is_none_or(Vec::is_empty);
+    if !undecided {
+        return None;
+    }
+    let failed = super::writers::failed(&(pool.to_owned(), "returned".to_owned()));
+    let next = if v["returned"].as_object().is_some_and(|r| !r.is_empty()) {
+        "unlock"
+    } else if failed && layout.members.iter().any(super::crypto::is_left_behind) {
+        "restart"
+    } else {
+        "wait"
+    };
+    Some((next, failed || super::crypto::unlock_failed(pool)))
+}
+
+#[test]
+fn a_disk_with_a_missing_part_does_not_reopen_the_pool() {
+    let (_dir, _store, pool, mut layout, ..) = super::tests::setup();
+    let back = layout.members[1].records_guid.clone();
+    layout.local.missing.insert(back.clone());
+    let v =
+        json!({"returned":{},"decision":{"expected":[{"state":"current"},{"state":"returned"}]}});
+    let none = BTreeMap::new();
+    let whole = reopens(&pool, &layout, &v, &none, |_| true);
+    assert_eq!(whole, Some(("wait", false)));
+    assert_eq!(
+        reopens(&pool, &layout, &v, &none, |m| m.records_guid != back),
+        None
+    );
+}
+
+#[test]
+fn a_failed_unlock_or_a_verdict_leaves_the_choice_to_go_on_without_the_disk() {
+    use super::absence::Returned;
+    let (_dir, _store, pool, mut layout, ..) = super::tests::setup();
+    let back = layout.members[1].records_guid.clone();
+    layout.local.missing.insert(back.clone());
+    let mut v = json!({"decision":{"expected":[{"state":"current"},{"state":"returned"}]}});
+    v["returned"][&back] = json!("locked");
+    let look = |verdicts| reopens(&pool, &layout, &v, &verdicts, |_| true);
+    assert_eq!(look(BTreeMap::new()), Some(("unlock", false)));
+    super::crypto::note_unlock(&pool, true);
+    assert_eq!(look(BTreeMap::new()), Some(("unlock", true)));
+    super::crypto::note_unlock(&pool, false);
+    assert_eq!(look(BTreeMap::new()), Some(("unlock", false)));
+    assert_eq!(look(BTreeMap::from([(back, Returned::Different)])), None);
+}
+
 // Inventory never activates groups or authorizes a decision. Plan and
 // Submit both re-read the disks under the mutation lock.
 pub(super) fn decision_inventory(s: &Store, id: &str) -> Result<Value> {
@@ -9460,7 +9533,19 @@ fn guidance(v: &Value) -> Value {
                 .flatten()
                 .any(|m| m["state"] == "missing");
             let current = |m: &&Value| m["state"] == "current";
-            if !needed.iter().all(current) {
+            if v["reopens"].is_string() {
+                (
+                    "All disks of this pool are connected again.",
+                    match v["reopens"].as_str() {
+                        Some("unlock") => "Unlock the pool with its recovery key to open it.",
+                        Some("restart") => {
+                            "The pool couldn't be opened yet. Try again. If that doesn't help, restart the server."
+                        }
+                        _ => "The server checks them and opens the pool by itself.",
+                    },
+                    "Nothing is erased.",
+                )
+            } else if !needed.iter().all(current) {
                 (
                     "A disk of this pool is connected, but the server can't read it properly.",
                     keep.as_str(),
@@ -10524,7 +10609,8 @@ fn look_at(s: &Store, files: &StateFiles, id: &str) -> Result<Seen> {
                 let mut stopped = super::absence::stopped(&s.journal, id)?;
                 let lost = super::absence::incident(&s.journal, id)?;
                 stopped.retain(|g| lost.contains(g));
-                value["returned"] = json!(s.returned(id)?);
+                let verdicts = s.returned(id)?;
+                value["returned"] = json!(verdicts);
                 value["stopped"] = json!(stopped);
                 for m in &layout.members {
                     if layout.local.missing.contains(&m.records_guid)
@@ -10533,6 +10619,11 @@ fn look_at(s: &Store, files: &StateFiles, id: &str) -> Result<Seen> {
                     {
                         value["returned"][&m.records_guid] = json!("locked");
                     }
+                }
+                let attached = super::absence::attached;
+                if let Some((next, failed)) = reopens(id, &layout, &value, &verdicts, attached) {
+                    value["reopens"] = json!(next);
+                    value["reopenFailed"] = json!(failed);
                 }
             } else if super::adoption::unfinished(s, id, &layout)? {
                 value["recordState"] = json!("adopting");
