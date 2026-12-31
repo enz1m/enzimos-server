@@ -758,7 +758,14 @@ impl Service {
         }
         let params: Value = serde_json::from_str(&params)
             .map_err(|e| Error::Refused(format!("request-invalid: {e}")))?;
-        Ok(self.answer(&name, params).await?.to_string())
+        let unlocks = (name == "smart-pool-unlock").then(|| params["pool"].clone());
+        let answer = self.answer(&name, params).await?;
+        if let Some(pool) = unlocks.as_ref().and_then(Value::as_str)
+            && let Some((_, known)) = &mut *self.smart_status.lock().await
+        {
+            crate::storage::smart_pools::backend::unlocked(known, pool);
+        }
+        Ok(answer.to_string())
     }
 
     /// Creates or updates the share login of a server account and sets its share password. Not an

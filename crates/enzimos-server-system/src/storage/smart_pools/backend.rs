@@ -8735,6 +8735,30 @@ pub(crate) fn keep_inventory(status: &mut Value, before: &Value) {
     }
 }
 
+/// What was read before the key was accepted would ask for it again. It is
+/// shown until the pool can be read, which can take a minute.
+pub(crate) fn unlocked(status: &mut Value, pool: &str) {
+    let mut pools = status["pools"].as_array_mut().into_iter().flatten();
+    if let Some(row) = pools.find(|row| row["pool"] == pool && row["recordState"] == "locked") {
+        row["recordState"] = json!(OPENING);
+        row["encryption"]["locked"] = json!(false);
+        row["recovery"] = guidance(row);
+        row["recovery"]["reason"] = json!("Unlocked. Starting the pool…");
+    }
+}
+
+#[test]
+fn an_accepted_key_is_not_asked_for_again() {
+    let locked = |pool| json!({"pool":pool,"recordState":"locked","encryption":{"locked":true}});
+    let mut status = json!({"pools":[locked("other"),locked("mine")]});
+    unlocked(&mut status, "mine");
+    assert_eq!(status["pools"][0], locked("other"));
+    let mine = &status["pools"][1];
+    assert_eq!(mine["recordState"], OPENING);
+    assert_eq!(mine["encryption"]["locked"], false);
+    assert_eq!(mine["recovery"]["reason"], "Unlocked. Starting the pool…");
+}
+
 /// What to tell the owner about a running or stopped parity repair.
 fn rebuild_guidance(r: &Value) -> (&'static str, &'static str, String, &'static str) {
     if r["stage"] == COPY {
