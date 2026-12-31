@@ -57,6 +57,7 @@ check "console share is 2750 enzimos-server:enzimos-console" bash -c "[ \"\$(sta
 check "mdmonitor sends events to the server" bash -c "grep -Fx \"PROGRAM /usr/lib/enzimos-server/md-event\" /etc/mdadm.conf.d/enzimos-server-md.conf && test -x /usr/lib/enzimos-server/md-event"
 check "Wait for any connected interface" grep -Fx "ExecStart=/usr/bin/nm-online -q" /usr/lib/systemd/system/NetworkManager-wait-online.service.d/10-enzimos-online.conf
 check "only root and the API reach the socket of the menu" bash -c "[ \"\$(stat -c %a:%U:%G /run/enzimos-server-local)\" = 2750:enzimos-server:root ]"
+check "avahi has the settings its unit names" grep -qx publish-aaaa-on-ipv4=no /usr/share/enzimos-server/avahi-daemon.conf
 check "units verify" systemd-analyze verify /usr/lib/systemd/system/enzimos-server-api.service /usr/lib/systemd/system/enzimos-server-system.service /usr/lib/systemd/system/enzimos-server-console.service /usr/lib/systemd/system/enzimos-server-full-access.service /usr/lib/systemd/system/enzimos-fullaccess.slice
 check "tty2 reserved for local enrollment" test "$(systemctl is-enabled getty@tty2.service)" = masked -a -x /usr/bin/enzimos-server
 check "console account exists with a runtime home" bash -c "getent passwd enzimos-console | grep -q /run/enzimos-console"

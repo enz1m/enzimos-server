@@ -151,6 +151,8 @@ package_enzimos-server-policy() {
     install -Dm644 packaging/keymaps/*.map -t "$pkgdir/usr/share/kbd/keymaps/enzimos"
     install -Dm644 packaging/etc/server.toml -t "$pkgdir/etc/enzimos-server"
     install -Dm644 packaging/avahi/enzimos-server.service -t "$pkgdir/etc/avahi/services"
+    install -Dm644 packaging/avahi/avahi-daemon.conf -t "$pkgdir/usr/share/enzimos-server"
+    install -Dm644 packaging/systemd/10-enzimos-avahi.conf -t "$pkgdir/usr/lib/systemd/system/avahi-daemon.service.d"
     install -Dm755 packaging/secure-boot/enzimos-server-secure-boot "$pkgdir/usr/lib/enzimos-server/secure-boot"
     install -Dm755 packaging/secure-boot/enzimos-server-sign-uki -t "$pkgdir/usr/lib/initcpio/post"
     install -Dm644 packaging/secure-boot/80-enzimos-server-vm-devices.hook -t "$pkgdir/usr/share/libalpm/hooks"
