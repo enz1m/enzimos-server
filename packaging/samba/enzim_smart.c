@@ -2148,18 +2148,27 @@ struct reading {
     void *buf;
     size_t bytes;
     off_t offset;
-    uint64_t until;
+    uint64_t until, life;
+    struct tevent_context *ev;
     const struct permit *permit;
     struct vfs_aio_state aio;
     ssize_t count;
 };
+static void start_read(struct tevent_context *ev, struct tevent_timer *timer,
+                       struct timeval now, void *data);
 static void read_done(struct tevent_req *done)
 {
     struct tevent_req *req = tevent_req_callback_data(done, struct tevent_req);
     struct reading *r = tevent_req_data(req, struct reading);
     r->count = SMB_VFS_PREAD_RECV(done, &r->aio);
     TALLOC_FREE(done);
-    if (r->count >= 0 && (r->permit->fd < 0 || !valid(r->permit))) {
+    if (r->count >= 0 && r->permit->fd >= 0 && valid(r->permit) &&
+        r->life != r->permit->life && monotonic() < r->until) {
+        /* A new permit says nothing about what was read under the last one. */
+        tevent_req_nomem(tevent_add_timer(r->ev, r, timeval_zero(), start_read, req), req);
+        return;
+    }
+    if (r->count >= 0 && (r->permit->fd < 0 || !valid(r->permit) || r->life != r->permit->life)) {
         r->count = -1;
         r->aio.error = EIO;
     }
@@ -2194,6 +2203,7 @@ static void start_read(struct tevent_context *ev, struct tevent_timer *timer,
         tevent_req_error(req, error);
         return;
     }
+    r->life = r->permit->life;
     ahead_read(r->file, r->offset, r->bytes, r->permit->pool);
     next = SMB_VFS_NEXT_PREAD_SEND(r, ev, r->handle, r->file, r->buf, r->bytes, r->offset);
     if (!tevent_req_nomem(next, req)) tevent_req_set_callback(next, read_done, req);
@@ -2209,7 +2219,7 @@ static struct tevent_req *read_send(vfs_handle_struct *h, TALLOC_CTX *mem,
         tevent_req_error(req, EOPNOTSUPP);
         return tevent_req_post(req, ev);
     }
-    *r = (struct reading){ .handle = h, .file = f, .buf = buf, .bytes = n,
+    *r = (struct reading){ .handle = h, .file = f, .ev = ev, .buf = buf, .bytes = n,
                            .offset = off, .until = monotonic() + 48000000000U };
     start_read(ev, NULL, (struct timeval){0}, req);
     return tevent_req_is_in_progress(req) ? req : tevent_req_post(req, ev);
