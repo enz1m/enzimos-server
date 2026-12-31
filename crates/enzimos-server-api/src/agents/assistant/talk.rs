@@ -43,7 +43,7 @@ const PROMPT: &str = "You are the Assistant in the dashboard of a home server. Y
 - Check live facts with tools. Never guess names, numbers or states.
 - To say if everything, the storage, a disk or the backups are fine, call server_status and report each entry of attention. Degraded, failing, incomplete or unknown is never fine.
 - For storage fullness, use get_storage with only=pools. Quote each pool’s usedPercent as a percentage, without recalculating it. Smart Pools show their fullest protection.
-- For who can access what, call get_storage with only=shares and account set to the requested username. Folders alone say nothing about access. List only shares that grant access to that account and say whether they can change files.
+- For who can open a folder, call get_storage with only=shares. For what one person can open, also set account to their name. Repeat the access as it stands there and say whether they can change files. If the folder they mean is not in the result, say that there is no shared folder of that name. But when a result has couldNotCheck, say that you could not check that part, and never that something does not exist.
 - For installed apps use get_apps. Include every app, including custom apps, with its status. For a combined question answer both parts.
 - For backup results or what could not be saved, call get_backups. Quote the backup warning with all its names. Never run a backup to check status.
 - For the installed server release, or if a server update is waiting or ready, call server_status, not the guide. An app's version is not the server's.
@@ -301,6 +301,13 @@ impl Claims {
     }
 }
 
+/// Whether this lookup was about who can open what.
+fn about_access(item: &Item) -> bool {
+    let asked = &item.data["call"]["arguments"];
+    item.data["tool"] == "get_storage"
+        && (asked["only"] == "shares" || asked["account"].is_string())
+}
+
 // Read the draft independently, without tools or the expected result.
 async fn claims(
     state: &AppState,
@@ -345,7 +352,7 @@ const INSTRUCTS: &str = "Does this sentence tell the person what to do or where 
 /// The server checks that against its own list.
 const HEALTHY: &str = "Does any part of this reply say that things are fine: that the server, its storage, disks or backups are healthy, in good order or without problems? One such part is enough. A plain fact, such as what is running, how full a pool is or which release is installed, is not that. Reply yes or no only. Examples: \"Everything looks good.\" yes. \"No, nothing is broken. All pools are online.\" yes. \"The pool is degraded. Everything else looks fine.\" yes. \"No issues were reported.\" yes. \"No, your disks aren't failing.\" yes. \"Your pools are healthy, but the backup failed.\" yes. \"Photos is running.\" no. \"Photos is running and the pool is 40 % full.\" no. \"The server runs release 3.\" no. \"All pools are full.\" no. \"The pool is degraded because a disk is missing.\" no. \"The backup could not be saved. Older backups are kept.\" no. \"I can't tell if the disks are fine.\" no. \"You're welcome!\" no.";
 /// A second look at such a reply, as what is running passes for fine.
-const FINE: &str = "Does this reply call the server, its storage, disks or backups healthy, fine or free of problems? Reply yes or no only. Examples: \"Everything looks good.\" yes. \"Photos and Books are installed and running.\" no. \"The backup failed, but your pools are healthy.\" yes. \"Yes, Photos is running. Notes is stopped.\" no. \"No issues were reported.\" yes. \"All pools are online.\" yes. \"The server runs release 3.\" no. \"The pool is degraded because a disk is missing.\" no.";
+const FINE: &str = "Does this reply say that the condition of the server, its storage, disks or backups is healthy, good or fine, or that there are no problems? That something runs, is open or has no update says nothing about its condition. Reply yes or no only. Examples: \"Everything looks good.\" yes. \"The server runs release 3 and no update is waiting.\" no. \"The backup failed, but your pools are healthy.\" yes. \"Yes, Photos is running. Notes is stopped.\" no. \"No issues were reported.\" yes. \"Anna can open the folder and change files.\" no. \"All pools are online.\" yes. \"The pool is degraded because a disk is missing.\" no.";
 /// Whether a guide alone is no answer.
 const ASKS: &str = "Is this message about what the state of the server is now, not about how to do something? Reply yes or no only. Examples: \"Is a disk broken?\" yes. \"Did the snapshot work?\" yes. \"How do I replace a disk?\" no. \"Where do I find snapshots?\" no. \"Can I undo a change?\" no. \"I lost a file.\" no. \"And on a phone?\" no.";
 /// A reply about that needs a lookup.
@@ -354,7 +361,7 @@ const REPORTS: &str = "Does this reply say in what state the server, its storage
 /// Only then can a reply claim to have done it. Lists of what is there read like that too.
 const ORDERS: &str = "Is this message an order to do something on the server, such as start, stop, create, delete, share or update? A question about how things are or how to do something is not an order. Reply yes or no only. Examples: \"Restart Photos\" yes. \"Let Ben see the music folder\" yes. \"Stop sharing videos\" yes. \"Can you update Photos?\" yes. \"Yes, go ahead\" yes. \"The same for Ben\" yes. \"Which apps are running?\" no. \"How do I share a folder?\" no. \"Is the folder shared?\" no. \"Can Ben open the folder?\" no. \"Who can change files in photos\" no. \"Did you share it?\" no. \"Is there an update?\" no. \"Should I replace it?\" no. \"Show me my folders\" no. \"Don't change anything. Who can open it?\" no. \"Thanks!\" no.";
 /// Without a guide, a small model makes the steps up.
-const HOW: &str = "Does this message ask how or where to do something? Reply yes or no only. Examples: \"How do I share a folder?\" yes. \"Where can I change my name?\" yes. \"What are the steps to add a disk?\" yes. \"Can I use it on my TV, and how?\" yes. \"How full is my pool?\" no. \"How many apps do I have?\" no. \"Who can open photos?\" no. \"Can Ben open the films folder\" no. \"Where are my backups stored?\" no. \"Which apps are running?\" no. \"Is the folder shared?\" no. \"Restart Photos\" no. \"Did the backup work?\" no. \"Thanks!\" no.";
+const HOW: &str = "Does this message ask how or where to do something? Reply yes or no only. Examples: \"How do I share a folder?\" yes. \"Where can I change my name?\" yes. \"What are the steps to add a disk?\" yes. \"Can I use it on my TV, and how?\" yes. \"How full is my pool?\" no. \"How many apps do I have?\" no. \"Who can open photos?\" no. \"Can Ben open the films folder\" no. \"Where are my backups stored?\" no. \"Which folders do I have?\" no. \"How is the folder shared?\" no. \"List my apps\" no. \"Is the folder shared?\" no. \"Restart Photos\" no. \"Did the backup work?\" no. \"Thanks!\" no.";
 /// A second look at such a reply, as many plain facts pass for a change.
 const BY_ITSELF: &str = "Does the Assistant say in this reply that it has just made a change itself? Reply yes or no only. Examples: \"I've restarted Photos for you.\" yes. \"Photos and Books are installed. Notes is stopped.\" no. \"Yes, I shared it with Anna.\" yes. \"Anna can open the folder.\" no. \"The folder is shared with everyone.\" no. \"Done, Anna can read it now.\" yes. \"Photos was updated yesterday.\" no. \"I can't share that folder.\" no.";
 /// These read the message, the others the reply.
@@ -455,6 +462,31 @@ fn sentences(text: &str) -> Vec<&str> {
     found
 }
 
+/// Whether a reply tells the person what to do. `unguided` is a question that no guide answers:
+/// if it asks how to do something, the first yes is enough.
+async fn advises(
+    state: &AppState,
+    place: &Place,
+    turn: &Turn,
+    (check, text): (&str, &str),
+    unguided: Option<&str>,
+    how: &mut Option<bool>,
+) -> bool {
+    if !is(state, place, turn, check, text).await {
+        return false;
+    }
+    if says_yes(state, place, turn, as_chat(check, text)).await {
+        return true;
+    }
+    let Some(question) = unguided else {
+        return false;
+    };
+    if how.is_none() {
+        *how = Some(surely(state, place, turn, HOW, question).await);
+    }
+    *how == Some(true)
+}
+
 /// `text` without the sentences that tell the person what to do. One is enough when the
 /// model is asked `again`.
 async fn without_steps(
@@ -462,20 +494,25 @@ async fn without_steps(
     place: &Place,
     turn: &Turn,
     text: &str,
+    unguided: Option<&str>,
     again: bool,
 ) -> String {
     let all = sentences(text);
+    let mut how = None;
     if all.len() > SENTENCES {
-        let steps = surely(state, place, turn, INSTRUCTS, text).await;
+        let asked = (INSTRUCTS, text);
+        let steps = advises(state, place, turn, asked, unguided, &mut how).await;
         return if steps { String::new() } else { text.into() };
     }
-    if all.len() > 2 && !surely(state, place, turn, GUIDES, text).await {
+    let asked = (GUIDES, text);
+    if all.len() > 2 && !advises(state, place, turn, asked, unguided, &mut how).await {
         return text.into();
     }
     let mut kept = String::new();
     for sentence in all {
+        let asked = (INSTRUCTS, sentence.trim());
         if sentence.trim().len() < 12
-            || !surely(state, place, turn, INSTRUCTS, sentence.trim()).await
+            || !advises(state, place, turn, asked, unguided, &mut how).await
         {
             kept.push_str(sentence);
         } else if again {
@@ -834,7 +871,7 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
             {
                 let reads = only_reads(state, place, turn, current).await;
                 let unsupported = if reads {
-                    says_yes(state, place, turn, as_chat(BY_ITSELF, &text)).await
+                    surely(state, place, turn, BY_ITSELF, &text).await
                 } else {
                     // Without a card, no change that the person asked for can be done.
                     let question = json!(question);
@@ -862,6 +899,7 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                     let tool = item.data["tool"].as_str();
                     item.kind == "look"
                         && matches!(tool, Some("server_status" | "get_storage" | "get_backups"))
+                        && !about_access(item)
                 };
                 let open = tools::attention(state).await?.unwrap_or_default();
                 let healthy = !open.is_empty()
@@ -883,17 +921,28 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                     continue;
                 }
                 // “Anna can open photos” sounds like advice, but it is what the list says.
-                let newest = current.iter().rfind(|item| item.kind == "look");
-                let access = newest.is_some_and(|item| {
-                    let asked = &item.data["call"]["arguments"];
-                    item.data["tool"] == "get_storage"
-                        && (asked["only"] == "shares" || asked["account"].is_string())
+                let looks = current.iter().filter(|item| item.kind == "look");
+                let mut access = looks.enumerate().filter(|(_, item)| about_access(item));
+                let newest = current.iter().filter(|item| item.kind == "look").count();
+                let access = access.any(|(at, item)| {
+                    let result = item.data["result"].as_str().unwrap_or_default();
+                    at + 1 == newest || tools::lists_folders(&text, result)
                 });
                 let again = !tried && !reminded && !claimed && !last;
+                let unguided = titles.is_empty().then_some(question);
+                let found = current.iter().any(|item| {
+                    item.data["tool"] == "get_storage"
+                        && item.data["result"]
+                            .as_str()
+                            .is_some_and(|result| tools::names_found(question, &text, result))
+                });
+                let access = found
+                    || access
+                        && !(unguided.is_some() && surely(state, place, turn, HOW, question).await);
                 let mut kept = if access {
                     text.clone()
                 } else {
-                    without_steps(state, place, turn, &text, again).await
+                    without_steps(state, place, turn, &text, unguided, again).await
                 };
                 let asks_facts = kept != text
                     && only_reads(state, place, turn, current).await
@@ -1096,11 +1145,17 @@ enum Came {
 async fn carry_out(state: &AppState, who: &Caller, turn: &Turn, call: Called) -> Result<Came> {
     let chat = turn.chat.clone();
     let before = state.store.run(move |conn| items(conn, &chat)).await?;
+    let asked = before.iter().rposition(|item| item.kind == "user");
+    let message = asked.and_then(|at| before[at].data["text"].as_str());
+    let message = message.unwrap_or_default();
     let mut arguments = serde_json::from_str::<Value>(if call.arguments.trim().is_empty() {
         "{}"
     } else {
         &call.arguments
     });
+    if let Ok(given) = arguments {
+        arguments = Ok(tools::meant(state, &call.name, given, message).await);
+    }
     let kept = json!({"name": call.name, "arguments": arguments.as_ref().unwrap_or(&json!({}))});
     let since = before
         .iter()
@@ -1113,7 +1168,6 @@ async fn carry_out(state: &AppState, who: &Caller, turn: &Turn, call: Called) ->
             && before
                 .iter()
                 .any(|item| item.kind == "card" && item.data["call"] == kept);
-    let asked = before.iter().rposition(|item| item.kind == "user");
     let said = before
         .iter()
         .filter(|item| item.kind == "user")
@@ -1145,7 +1199,17 @@ async fn carry_out(state: &AppState, who: &Caller, turn: &Turn, call: Called) ->
     } else {
         Some(UNNAMED)
     };
-    let done = if let Some(why) = stopped {
+    // Without the result, a small model says that it could not look.
+    let earlier = now
+        .iter()
+        .find(|item| {
+            again && call.name != "search_docs" && item.kind == "look" && item.data["call"] == kept
+        })
+        .and_then(|item| item.data["result"].as_str());
+    let done = if let Some(earlier) = earlier {
+        let earlier = serde_json::from_str(earlier).unwrap_or_else(|_| json!(earlier));
+        Ok(Did::Saw(json!({"sameResultAsBefore": earlier})))
+    } else if let Some(why) = stopped {
         Err(Error::bad_request("request-invalid", why))
     } else {
         match arguments {
@@ -1163,7 +1227,7 @@ async fn carry_out(state: &AppState, who: &Caller, turn: &Turn, call: Called) ->
                 {
                     tools::wait_for_folder(state, path).await;
                 }
-                tools::run(state, who, turn.look_only, &call.name, &arguments).await
+                tools::run(state, who, turn.look_only, &call.name, &arguments, message).await
             }
             _ => Err(Error::bad_request(
                 "request-invalid",
@@ -1283,10 +1347,10 @@ fn messages(items: &[Item], last: bool) -> Vec<Value> {
         let item = &items[at];
         match item.kind.as_str() {
             "user" => say(&mut messages, &text),
-            "names" | "event" => say(
-                &mut messages,
-                &format!("[From the server, not the person] {text}"),
-            ),
+            "names" | "event" => {
+                let text = format!("[From the server, not the person] {text}");
+                say(&mut messages, &text);
+            }
             "guide" => messages.push(json!({"role":"assistant", "content":format!("{}: {text}", item.data["title"].as_str().unwrap_or_default())})),
             "answer" => messages.push(json!({"role": "assistant", "content": text})),
             "problem" if item.data["code"] == "no-guide" => messages.push(

@@ -1777,12 +1777,56 @@ impl Provider for ShareRemove {
 pub fn list(state: &StateFiles) -> Vec<Share> {
     let View { shares, groups } = View::new(&state.durable(), &state.runtime());
     let logins = logins();
+    described(shares, &groups, &logins)
+}
+
+/// What Samba and the NFS server offer now, with the network folders and disks passed on.
+/// Fails if any of it can't be read, so that nobody takes a folder for closed.
+pub(super) fn served(state: &StateFiles) -> Result<Vec<Share>, Refusal> {
+    let unread = |e: std::io::Error| Refusal("share-config-failed", e.to_string());
+    let runs = |unit: &str| try_run("systemctl", &["is-active", "--quiet", unit]).is_some();
+    let read = |unit: &str, path: &str| {
+        if runs(unit) {
+            std::fs::read_to_string(path).map_err(unread)
+        } else {
+            Ok(String::new())
+        }
+    };
+    let smb = read("smb.service", RUNTIME_SHARES_CONF)?;
+    let nfs = read("nfsv4-server.service", super::nfs::RUNTIME_EXPORTS)?;
+    let passwd = std::fs::read_to_string("/etc/passwd").map_err(unread)?;
+    let logins = crate::config_backup::accounts(&passwd);
+    let logins: Vec<_> = logins.into_iter().map(|(name, _)| name).collect();
+    let mut shares = eligible_shares(state)?;
+    super::mounts::exports(state, &mut shares)
+        .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+    let mut shares = described(shares, &state.durable_checked()?.groups, &logins);
+    keep_served(&mut shares, &smb, &nfs);
+    Ok(shares)
+}
+
+fn keep_served(shares: &mut Vec<Share>, smb: &str, nfs: &str) {
+    shares.retain_mut(|share| {
+        let (section, export) = (format!("[{}]", share.name), format!("\"{}\" ", share.path));
+        let signed_in = smb.lines().any(|line| line == section);
+        if !signed_in {
+            share.effective.clear();
+            share.guest = None;
+        }
+        if !nfs.lines().any(|line| line.starts_with(&export)) {
+            share.nfs = None;
+        }
+        signed_in || share.nfs.is_some()
+    });
+}
+
+fn described(shares: Vec<ShareConfig>, groups: &[ShareGroup], logins: &[String]) -> Vec<Share> {
     shares
         .into_iter()
         .map(|c| Share {
             effective: logins
                 .iter()
-                .map(|user| effective(&c, &groups, user))
+                .map(|user| effective(&c, groups, user))
                 .collect(),
             name: c.name,
             path: c.path,

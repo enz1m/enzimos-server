@@ -250,6 +250,22 @@ impl Query for Storage {
     }
 }
 
+/// `shares-served`: the shares that can be opened now.
+pub struct SharesServed {
+    pub state: StateFiles,
+}
+
+impl Query for SharesServed {
+    fn name(&self) -> &'static str {
+        "shares-served"
+    }
+
+    fn run(&self, _params: &Value) -> Result<Value, Refusal> {
+        serde_json::to_value(shares::served(&self.state)?)
+            .map_err(|e| Refusal("internal", e.to_string()))
+    }
+}
+
 /// `time-zone`: the server's zone and the zones it can use.
 pub struct TimeZone;
 

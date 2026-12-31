@@ -69,14 +69,14 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "get_storage",
-        description: "How full is the server? Use only=pools and quote usedPercent for each pool. For folder permissions use only=shares and account. Also lists disks, health and folders.",
+        description: "How full is the server? Use only=pools and quote usedPercent for each pool. Who can open or change a folder? Use only=shares. What can one person open? Use account. Also lists disks, health, folders and shares.",
         looks: true,
         asks: || {
             vec![
                 (
                     "account",
                     false,
-                    text("Account name to show only this person’s folder permissions"),
+                    text("Account name, to list what this person can open. me for the person"),
                 ),
                 (
                     "only",
@@ -88,7 +88,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "get_activity",
-        description: "The newest changes, who made them, and the newest notifications.",
+        description: "The newest changes, such as new folders and shares, who made them, and the newest notifications.",
         looks: true,
         asks: Vec::new,
     },
@@ -726,6 +726,7 @@ pub(super) async fn run(
     look_only: bool,
     name: &str,
     arguments: &Value,
+    message: &str,
 ) -> Result<Did> {
     let tool = TOOLS
         .iter()
@@ -747,10 +748,45 @@ pub(super) async fn run(
                 }
             }));
         }
-        "server_status" => mcp::status(state).await,
+        "server_status" => {
+            let (status, apps) = tokio::join!(mcp::status(state), app_list(state));
+            let mut status = status?;
+            // Asked about apps too, small models look no further than this.
+            let unknown = json!({"apps": [], "couldNotCheck": "the apps"});
+            let apps = apps.unwrap_or(unknown);
+            if let Some(unchecked) = apps["couldNotCheck"].as_str() {
+                status["couldNotCheck"] = unchecked.into();
+            }
+            let asked = states(&apps, Some(message));
+            if !asked.is_empty() {
+                status["askedAbout"] = asked.into();
+            }
+            status["apps"] = states(&apps, None).into();
+            if status["couldNotCheck"] == "the apps" {
+                status["apps"] = Value::Null;
+            }
+            Ok(status)
+        }
         "get_apps" => match said.text("app") {
-            Some(app) => look::apps(state, Some(&installed(state, app).await?.0)).await,
-            None => app_list(state).await,
+            Some(app) => match custom_app(state, app).await {
+                Some(custom) => Ok(custom.said()),
+                None => look::apps(state, Some(&installed(state, app).await?.0)).await,
+            },
+            None => {
+                let mut all = app_list(state).await?;
+                if let Some(apps) = all["apps"].as_array_mut() {
+                    // The end of a long list is cut off.
+                    apps.sort_by_key(|app| {
+                        !is_named(app["name"].as_str().unwrap_or_default(), message)
+                    });
+                    let mut names = apps.iter().filter_map(|app| app["name"].as_str());
+                    let named = names.any(|name| is_named(name, message));
+                    if !named && all["couldNotCheck"].is_string() {
+                        all["answer"] = "Whether an app that is not listed is installed is unknown now, because the custom apps could not be checked.".into();
+                    }
+                }
+                Ok(all)
+            }
         },
         "get_backups" => {
             let results = cloud::backup_results(state).await?;
@@ -761,12 +797,67 @@ pub(super) async fn run(
         }
         "get_vms" => match said.text("vm") {
             Some(vm) => look::vms(state, Some(&vm_named(state, vm).await?)).await,
-            None => look::vms(state, None).await,
+            None => {
+                let all = look::vms(state, None).await?;
+                let apps = app_list(state).await.unwrap_or_default();
+                let asked = states(&apps, Some(message));
+                let mut vms = all["vms"].as_array().into_iter().flatten();
+                if asked.is_empty()
+                    || vms.any(|vm| is_named(vm["vm"].as_str().unwrap_or_default(), message))
+                {
+                    return Ok(Did::Saw(readable(all)));
+                }
+                // Small models look for apps here too, and take an empty list for "not running".
+                let answer = format!(
+                    "{}. That is an app, not a virtual machine.",
+                    asked.join(", ")
+                );
+                Ok(json!({"answer": answer}))
+            }
         },
         "get_storage" => {
-            let account = said.text("account");
-            let only = account.map(|_| "shares").or(said.text("only"));
-            look::storage_for(state, only, account).await
+            let mine = |account: &str| ME.contains(&account.to_lowercase().as_str());
+            let account = match said.text("account") {
+                // Some models write "me" when the person asks about somebody else.
+                Some(account) if mine(account) && !ME.iter().any(|me| is_named(me, message)) => {
+                    let named = one_account(state, message).await?;
+                    Some(named.unwrap_or_else(|| account.to_owned()))
+                }
+                Some(account) => Some(account.to_owned()),
+                // Also when the model forgets to say whom the person asks about.
+                None if said.text("only") == Some("shares") => one_account(state, message).await?,
+                None => None,
+            };
+            if let Some(account) = &account {
+                access(state, who, account, message).await
+            } else {
+                let folders = said.text("only") == Some("folders");
+                let only = said.text("only").filter(|_| !folders);
+                let mut seen = look::storage_now(state, only).await?;
+                say_access(&mut seen);
+                if matches!(only, Some("pools" | "disks")) {
+                    let shares = look::storage_now(state, Some("shares")).await?;
+                    let shares = shares["shares"].as_array().into_iter().flatten();
+                    let named: Vec<_> = shares
+                        .filter(|share| is_named(path_of(share), message))
+                        .map(|share| said_of(share, None))
+                        .collect();
+                    if !named.is_empty() {
+                        seen["askedAbout"] = named.into();
+                    }
+                }
+                let mut shares = seen["shares"].as_array().into_iter().flatten();
+                if only == Some("shares") && !shares.any(|share| is_named(path_of(share), message))
+                {
+                    // Small models list every folder when the person asks for their own.
+                    let own = access(state, who, "me", message).await?;
+                    seen["personAsking"] = own["answer"].clone();
+                }
+                if let Some(lists) = seen.as_object_mut().filter(|_| folders) {
+                    lists.retain(|key, _| ["folders", "couldNotCheck"].contains(&key.as_str()));
+                }
+                Ok(seen)
+            }
         }
         "get_activity" => look::activity(state).await,
         LOGS => {
@@ -797,20 +888,38 @@ pub(super) async fn run(
         result["backupWarnings"] = json!(backup_warnings(state).await?);
     }
     let mut seen = readable(result);
-    if tool.name == "get_storage"
-        && (said.text("only") == Some("shares") || said.text("account").is_some())
-    {
-        group_access(&mut seen);
-        if let Some(account) = said.text("account") {
-            seen["account"] = plain(account).into();
-            if let Some(fields) = seen.as_object_mut() {
-                fields.remove("shares");
+    if tool.name == "get_activity" {
+        for change in seen["changes"].as_array_mut().into_iter().flatten() {
+            let detail = change["detail"].as_str().unwrap_or_default();
+            if let Ok(detail @ Value::Object(_)) = serde_json::from_str::<Value>(detail) {
+                change["detail"] = detail["target"].clone();
             }
         }
-    }
-    if tool.name == "get_activity" {
         separate_installs(&mut seen);
     }
+    name_first(&mut seen, message);
+    // What else is unknown says nothing about folders that were found and checked.
+    let mut asked = seen["askedAbout"].as_array().cloned().unwrap_or_default();
+    if tool.name == "get_storage"
+        && said.text("account").is_none()
+        && asked.iter().any(Value::is_string)
+        && let Some(account) = one_account(state, message).await?
+    {
+        // The model looked at everything, but the person asks about one account.
+        let mut about = access(state, who, &account, message).await?;
+        asked.retain(|line| !line.is_string());
+        if let Some(lines) = about["askedAbout"].as_array_mut() {
+            asked.splice(0..0, lines.drain(..));
+        }
+        seen["askedAbout"] = asked.clone().into();
+    }
+    let unsure = |line: &Value| line.to_string().contains("could not check");
+    if tool.name == "get_storage" && !asked.is_empty() && !asked.iter().any(unsure) {
+        let fields = seen.as_object_mut();
+        fields.map(|fields| fields.remove("couldNotCheck"));
+    }
+    // The end of a longer result would be cut off, whatever stands there.
+    seen = look::fit(seen);
     if tool.name != "find_app" {
         seen["now"] = moment(state.now()).into();
     }
@@ -823,8 +932,20 @@ struct CustomApp {
     status: String,
 }
 
+impl CustomApp {
+    fn said(&self) -> Value {
+        json!({ "name": plain(&self.name), "status": plain(&self.status), "custom": true })
+    }
+}
+
 async fn custom_apps(state: &AppState) -> Result<Vec<CustomApp>> {
     look::query(state, "custom-app-summary", json!({})).await
+}
+
+async fn custom_app(state: &AppState, asked: &str) -> Option<CustomApp> {
+    let apps = custom_apps(state).await.ok()?;
+    let mut apps = apps.into_iter();
+    apps.find(|app| squeezed(&app.name) == squeezed(asked))
 }
 
 async fn app_list(state: &AppState) -> Result<Value> {
@@ -840,15 +961,19 @@ async fn app_list(state: &AppState) -> Result<Value> {
         .collect();
     let mut answer = json!({});
     match custom {
-        Ok(custom) => list.extend(custom.into_iter().map(|app| {
-            json!({
-                "name": plain(&app.name), "status": plain(&app.status), "custom": true
-            })
-        })),
-        Err(_) => answer["incomplete"] = "Custom apps unavailable".into(),
+        Ok(custom) => {
+            list.extend(custom.iter().map(CustomApp::said));
+            // Small models leave some out or count them wrongly.
+            answer["appCount"] = list.len().into();
+        }
+        Err(_) => {
+            answer["couldNotCheck"] = "the custom apps".into();
+            // Models read this list and little else.
+            list.push(json!({"name": "Custom apps", "status": "could not be checked, so more apps may be installed"}));
+        }
     }
     answer["apps"] = list.into();
-    Ok(look::fit(answer))
+    Ok(answer)
 }
 
 /// What needs attention, unless all is well.
@@ -873,36 +998,38 @@ async fn backup_warnings(state: &AppState) -> Result<Vec<String>> {
         .await
 }
 
+const UNKNOWN: &str = "unknown, the server gave no answer";
+
 /// What there is on the server, so that the model knows what a word can mean.
 pub(super) async fn names(state: &AppState) -> String {
-    let (apps, custom, vms, storage, smart) = tokio::join!(
+    let (apps, custom, vms, storage, smart, served) = tokio::join!(
         look::installed(state),
         custom_apps(state),
         look::query::<VmsOverview>(state, "vms", json!({"watch": true})),
         storage(state),
-        smart_pools(state)
+        state.system.query("smart-pool-status"),
+        look::query::<Vec<Share>>(state, "shares-served", json!({}))
     );
-    let mut apps: Vec<String> = apps
-        .map(|apps| {
-            apps.installed
-                .iter()
-                .map(|app| {
-                    let name = format!("{} ({})", plain(&app.name), plain(&app.status));
-                    match apps.catalogue.iter().find(|entry| entry.id == app.id) {
-                        Some(info) => format!("{name} ({})", plain(&info.categories.join("/"))),
-                        None => name,
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_else(|_| vec!["app list unavailable".into()]);
+    let unsure = smart.as_ref().map_or(true, |all| {
+        let mut all = all["pools"].as_array().into_iter().flatten();
+        all.any(|pool| pool["recordState"] == "notAnswering")
+    });
+    let smart = smart.map(named_pools).unwrap_or_default();
+    // Without their states: small models would answer from this list, and get them wrong.
+    let mut names = Vec::new();
+    match apps {
+        Ok(apps) => names.extend(apps.installed.iter().map(|app| {
+            let name = plain(&app.name);
+            match apps.catalogue.iter().find(|entry| entry.id == app.id) {
+                Some(info) => format!("{name} ({})", plain(&info.categories.join("/"))),
+                None => name,
+            }
+        })),
+        Err(_) => names.push(UNKNOWN.into()),
+    }
     match custom {
-        Ok(custom) => apps.extend(
-            custom
-                .into_iter()
-                .map(|app| format!("{} ({}, custom)", plain(&app.name), plain(&app.status))),
-        ),
-        Err(_) => apps.push("custom app list unavailable".into()),
+        Ok(custom) => names.extend(custom.iter().map(|app| plain(&app.name))),
+        Err(_) => names.push(format!("custom apps: {UNKNOWN}")),
     }
     let vms = vms.map(|all| {
         all.vms
@@ -913,26 +1040,41 @@ pub(super) async fn names(state: &AppState) -> String {
             })
             .collect()
     });
-    let vms = vms.unwrap_or_else(|_| vec!["unknown, the server gave no answer".into()]);
+    let vms = vms.unwrap_or_else(|_| vec![UNKNOWN.into()]);
     let (mut pools, mut inside, mut disks) = (Vec::new(), Vec::new(), Vec::new());
     if let Ok(storage) = storage {
         disks.extend(storage.disks.iter().map(|disk| plain(&disk.disk.name)));
         pools.extend(storage.pools.iter().map(|pool| plain(&pool.name)));
         pools.extend(smart.iter().map(|pool| plain(&smart_name(pool))));
         inside.extend(folders(&storage, &smart).iter().map(|f| plain(&f.path())));
+        let served = served.iter().flatten();
+        inside.extend(
+            served
+                .filter_map(|share| share.source.strip_prefix("mount:"))
+                .map(plain),
+        );
+        if unsure {
+            for list in [&mut pools, &mut inside] {
+                list.push(format!("others in Smart Pools: {UNKNOWN}"));
+            }
+        }
     } else {
         for list in [&mut pools, &mut inside, &mut disks] {
-            list.push("unknown, the storage service gave no answer".into());
+            list.push(UNKNOWN.into());
         }
     }
     let list = |kind: &str, names: Vec<String>| match names.len() {
         0 => format!("{kind}: none."),
-        1..=40 => format!("{kind}: {}.", names.join(", ")),
-        _ => format!("{kind}: {} and more.", names[..40].join(", ")),
+        // A number would leave out those that are unknown.
+        _ if names.iter().any(|name| name.ends_with(UNKNOWN)) => {
+            format!("{kind}: {}.", names.join(", "))
+        }
+        count @ 1..=40 => format!("{kind} ({count}): {}.", names.join(", ")),
+        count => format!("{kind} ({count}): {} and more.", names[..40].join(", ")),
     };
     [
         "The names of what is here now.".to_owned(),
-        list("Apps and current status", apps),
+        list("Installed apps", names),
         list("Virtual machines", vms),
         list("Pools", pools),
         list("Folders", inside),
@@ -979,8 +1121,27 @@ async fn installed(state: &AppState, asked: &str) -> Result<(String, String)> {
     let apps = look::installed(state).await?.installed;
     let app = pick("installed app", asked, &apps, |app| {
         vec![app.name.clone(), app.id.clone()]
-    })?;
-    Ok((app.id.clone(), app.name.clone()))
+    });
+    match app {
+        Ok(app) => Ok((app.id.clone(), app.name.clone())),
+        Err(error) => match custom_apps(state).await {
+            Ok(_) => Err(only_by_hand(state, asked).await.unwrap_or(error)),
+            Err(_) => Err(wrong(format!(
+                "Could not check the custom apps, so it is unknown whether \"{}\" is installed.",
+                plain(asked)
+            ))),
+        },
+    }
+}
+
+/// Why nothing here works on an app that the person added themselves.
+async fn only_by_hand(state: &AppState, asked: &str) -> Option<Error> {
+    let app = custom_app(state, asked).await?;
+    Some(wrong(format!(
+        "\"{}\" is installed and {}. It is a custom app, which only its own page under Apps can change.",
+        plain(&app.name),
+        plain(&app.status)
+    )))
 }
 
 async fn vm_names(state: &AppState) -> Result<Vec<String>> {
@@ -1380,9 +1541,11 @@ fn for_people(dataset: &str) -> bool {
 
 async fn smart_pools(state: &AppState) -> Vec<Value> {
     let answer = state.system.query("smart-pool-status").await;
-    let pools = answer
-        .ok()
-        .and_then(|mut answer| answer["pools"].as_array_mut().map(std::mem::take));
+    answer.map(named_pools).unwrap_or_default()
+}
+
+fn named_pools(mut answer: Value) -> Vec<Value> {
+    let pools = answer["pools"].as_array_mut().map(std::mem::take);
     let mut pools = pools.unwrap_or_default();
     pools.retain(|pool| pool["inventory"]["name"].is_string());
     pools
@@ -1922,7 +2085,11 @@ async fn delete(state: &AppState, said: &Said) -> Result<Did> {
             let apps = look::installed(state).await?.installed;
             let app = exact("installed app", asked, &apps, |app| {
                 vec![app.name.clone(), app.id.clone()]
-            })?;
+            });
+            let app = match app {
+                Ok(app) => app,
+                Err(error) => return Err(only_by_hand(state, asked).await.unwrap_or(error)),
+            };
             let (app, name) = (app.id.clone(), app.name.clone());
             let all = kind == "app_with_data";
             let params = json!({"id": app, "keepData": !all});
@@ -2090,58 +2257,458 @@ fn separate_installs(seen: &mut Value) {
     }
 }
 
-// Keep each person's folders together so a neighbouring account's rights
-// cannot be mistaken for theirs when reading a long list of shares.
-fn group_access(seen: &mut Value) {
-    let Some(shares) = seen["shares"].as_array_mut() else {
+/// Who can do what with a shared folder, in words: small models read lists of names and
+/// levels wrongly.
+fn who_can(share: &Value) -> String {
+    if share["open"].is_null() {
+        return "shared, but could not check who can open it now".into();
+    }
+    let entries = |list: &'static str| share[list].as_array().into_iter().flatten();
+    let waiting: Vec<_> = entries("waiting").collect();
+    let people = |keys: &[&'static str]| {
+        let names = keys.iter().flat_map(|key| entries(key));
+        let names = names.filter(|name| !waiting.iter().any(|one| one["name"] == **name));
+        let names: Vec<_> = names.filter_map(Value::as_str).map(quoted).collect();
+        names.join(", ")
+    };
+    let fixed = share["readOnly"] == true;
+    let (editors, readers) = match fixed {
+        true => (String::new(), people(&["mayRead", "mayWrite"])),
+        false => (people(&["mayWrite"]), people(&["mayRead"])),
+    };
+    let everyone = share["everyone"].as_str();
+    let devices = share["nfs"]["devices"].as_array().into_iter().flatten();
+    let devices: Vec<_> = devices.filter_map(Value::as_str).collect();
+    let over_nfs = share["nfs"]["mayWrite"] == true;
+    let accounts = !editors.is_empty() || !readers.is_empty() || !waiting.is_empty();
+    let mut can = Vec::new();
+    match everyone {
+        Some("write") if !fixed => {
+            can.push("everyone can open it and change or delete files without a password".into());
+        }
+        Some(_) => {
+            // Who can change files comes first: after "everyone can open it", small models go on
+            // with everyone.
+            can.push(match editors.is_empty() {
+                true => "everyone, guests too, can open it without a password, but not change or delete files".into(),
+                false => format!(
+                    "{}{editors} can change or delete files; everyone else, guests too, can open it without a password, but not change files",
+                    if over_nfs { "" } else { "only " }
+                ),
+            });
+        }
+        None => {
+            if !editors.is_empty() {
+                can.push(format!("{editors} can open it and change files"));
+            }
+            if !readers.is_empty() {
+                can.push(format!("{readers} can open it but not change files"));
+            }
+        }
+    }
+    if !devices.is_empty() {
+        can.push(format!(
+            "{}devices at {} can open it {}, over NFS without a password",
+            if accounts || everyone.is_some() {
+                ""
+            } else {
+                "only "
+            },
+            devices.join(", "),
+            if over_nfs {
+                "and change files"
+            } else {
+                "but not change files"
+            }
+        ));
+    }
+    for one in &waiting {
+        let name = quoted(one["name"].as_str().unwrap_or_default());
+        can.push(match one["noSharePassword"] == true {
+            true => format!("{name} is allowed, but has no share password yet and cannot open it"),
+            false => format!("{name} is allowed, but cannot open it yet"),
+        });
+    }
+    if everyone.is_none() {
+        match (accounts, devices.is_empty()) {
+            (false, false) => can.push("people cannot open it with their account".into()),
+            (true, _) => can.push("nobody else can open it".into()),
+            (false, true) => can.push("nobody can open it".into()),
+        }
+    }
+    // "Writable" would be read as true for those who can only look.
+    let change = !editors.is_empty() || everyone == Some("write") && !fixed || over_nfs;
+    let looks_only = !readers.is_empty() || everyone == Some("read") || !devices.is_empty();
+    let kind = match change {
+        false if looks_only => "read-only, ",
+        false => "",
+        true if !looks_only => "writable, ",
+        true => "",
+    };
+    let can = format!("{kind}{}", can.join("; "));
+    if share["open"] != false {
+        return can;
+    }
+    // Small models take whoever stands here for somebody who can open it now.
+    let state = if share["locked"] == true {
+        "locked"
+    } else {
+        "closed"
+    };
+    let allowed = people(&["mayWrite", "mayRead"]);
+    match allowed.is_empty() {
+        true => format!("{state} now, so nobody can open it"),
+        false => format!("{state} now, so nobody can open it, not even {allowed}"),
+    }
+}
+
+/// Names can hold commas and be words such as "everyone".
+fn quoted(name: &str) -> String {
+    format!("“{}”", plain(name))
+}
+
+/// One line for each shared folder, which also names an account that cannot open it.
+fn said_of(share: &Value, without: Option<&str>) -> Value {
+    let folder = share["folder"].as_str().unwrap_or_default();
+    let name = share["share"].as_str().unwrap_or_default();
+    let known = folder.rsplit('/').next() == Some(name);
+    let called = if known {
+        String::new()
+    } else {
+        format!(" (shared as {})", quoted(name))
+    };
+    let without = without.map_or_else(String::new, |who| {
+        format!("{} has no access; ", quoted(who))
+    });
+    let folder = quoted(folder);
+    json!(format!("{folder}{called}: {without}{}", who_can(share)))
+}
+
+/// The access of one account to a folder that it is allowed to open, then that of everyone.
+fn yes_or_no(share: &Value, name: &str, can: bool) -> Value {
+    let edits = share["mayWrite"].as_array().into_iter().flatten();
+    let edits = edits
+        .filter_map(Value::as_str)
+        .any(|one| one == plain(name))
+        || share["everyone"] == "write";
+    let open = share["open"] != false;
+    let edits = edits && share["readOnly"] != true;
+    let account = quoted(name);
+    let what = match (can && open, edits) {
+        (false, _) => format!("{account} cannot open it or change files in it"),
+        (true, false) => {
+            format!("{account} can only open it, not save, change or delete files in it")
+        }
+        (true, true) => format!("{account} can open it and change files in it"),
+    };
+    json!(format!(
+        "{}: {what}. Everyone: {}",
+        quoted(path_of(share)),
+        who_can(share)
+    ))
+}
+
+/// The folder of an entry or of a line that starts with it.
+fn path_of(one: &Value) -> &str {
+    let line = one.as_str().unwrap_or_default();
+    let path = line.trim_start_matches('“').split('”').next();
+    let path = path.unwrap_or_default();
+    one["folder"].as_str().unwrap_or(path)
+}
+
+/// Whether a reply goes through the folders of a result about access.
+pub(super) fn lists_folders(reply: &str, result: &str) -> bool {
+    let result: Value = serde_json::from_str(result).unwrap_or_default();
+    let result = result.get("sameResultAsBefore").unwrap_or(&result);
+    let lists = result.as_object().into_iter().flat_map(Map::values);
+    let folders = lists.filter_map(Value::as_array).flatten().map(path_of);
+    folders
+        .filter(|path| {
+            path.contains('/') && reply.contains(path.rsplit('/').next().unwrap_or(path))
+        })
+        .take(3)
+        .count()
+        == 3
+}
+
+/// Whether a reply is about a folder that a lookup found, when the person named the folder or the
+/// account that can open it.
+pub(super) fn names_found(question: &str, reply: &str, result: &str) -> bool {
+    let result: Value = serde_json::from_str(result).unwrap_or_default();
+    let result = result.get("sameResultAsBefore").unwrap_or(&result);
+    // Some models write another hyphen.
+    let reply = reply.replace('\u{2011}', "-");
+    let account = result["account"].as_str().unwrap_or_default();
+    let list = if is_named(account, question) {
+        "canOpen"
+    } else {
+        "askedAbout"
+    };
+    let lists = [&result["askedAbout"], &result[list]];
+    let mut found = lists.into_iter().filter_map(Value::as_array).flatten();
+    found.any(|line| is_named(path_of(line), &reply))
+}
+
+/// Whether the person's message names this folder or app.
+fn is_named(name: &str, message: &str) -> bool {
+    let leaf = name.rsplit('/').next().unwrap_or_default().to_lowercase();
+    let part = |letter: char| letter.is_alphanumeric() || matches!(letter, '-' | '_');
+    let message = message.to_lowercase();
+    !leaf.is_empty()
+        && message.match_indices(&leaf).any(|(at, _)| {
+            !message[..at].ends_with(part) && !message[at + leaf.len()..].starts_with(part)
+        })
+}
+
+/// The apps with their state in words, or only those that a message names.
+fn states(apps: &Value, message: Option<&str>) -> Vec<String> {
+    let apps = apps["apps"].as_array().into_iter().flatten();
+    apps.filter_map(|app| {
+        let name = app["name"].as_str()?;
+        let state = app["status"].as_str().unwrap_or("in an unknown state");
+        (message.is_none_or(|message| is_named(name, message)))
+            .then(|| format!("“{name}” is {state}"))
+    })
+    .collect()
+}
+
+/// The folders that the person names stand apart from the others: small models mix up who can
+/// open which, and a long list loses its end.
+fn name_first(seen: &mut Value, message: &str) {
+    let Some(lists) = seen.as_object_mut() else {
         return;
     };
-    let mut accounts = std::collections::BTreeMap::new();
-    for share in shares {
-        let Some(access) = share["access"].as_object_mut().map(std::mem::take) else {
+    let mut named = Vec::new();
+    for list in ["shares", "folders"] {
+        let Some(Value::Array(all)) = lists.get_mut(list) else {
             continue;
         };
-        for (person, level) in access {
-            let folders = accounts
-                .entry(person)
-                .or_insert_with(std::collections::BTreeMap::new);
-            folders
-                .entry(level.as_str().unwrap_or_default().to_owned())
-                .or_insert_with(Vec::new)
-                .push(share["folder"].clone());
-        }
-        share.as_object_mut().unwrap().remove("access");
+        let (ours, others) = std::mem::take(all)
+            .into_iter()
+            .partition(|one: &Value| is_named(path_of(one), message));
+        *all = others;
+        named.extend::<Vec<_>>(ours);
     }
-    seen["accessByAccount"] = json!(accounts);
+    if named.is_empty() {
+        return;
+    }
+    lists.insert("askedAbout".into(), named.into());
+    // Small models say of these names whatever holds for the folder that was asked about.
+    lists.remove("shares");
+    if let Some(Value::Array(all)) = lists.remove("folders") {
+        let names = all.iter().map(|one| json!(path_of(one)));
+        lists.insert("otherFolders".into(), names.collect());
+    }
+}
+
+/// Puts who can open them next to the shares and folders.
+fn say_access(seen: &mut Value) {
+    let shares = seen["shares"].as_array().cloned();
+    for folder in seen["folders"].as_array_mut().into_iter().flatten() {
+        let path = folder["folder"].clone();
+        let share = shares
+            .iter()
+            .flatten()
+            .find(|share| share["folder"] == path);
+        folder["access"] = match share {
+            Some(share) => who_can(share).into(),
+            None if folder["unchecked"] == true => "could not check who can open it now".into(),
+            None => "not shared".into(),
+        };
+    }
+    if let Some(all) = shares {
+        seen["shares"] = all.iter().map(|share| said_of(share, None)).collect();
+    }
+}
+
+/// How models write the account of the person themselves.
+const ME: [&str; 3] = ["me", "myself", "i"];
+
+/// Some models name the folder as the account when asked who can open it. Left like that, they
+/// go on to call it a person.
+pub(super) async fn meant(
+    state: &AppState,
+    name: &str,
+    mut arguments: Value,
+    message: &str,
+) -> Value {
+    // They also put a pool before the folder that the person never mentioned.
+    if name == "share_folder"
+        && let Some((pool, folder)) = arguments["folder"].as_str().and_then(|f| f.split_once('/'))
+        && !is_named(pool, message)
+        && is_named(folder, message)
+    {
+        arguments["folder"] = folder.to_owned().into();
+        return arguments;
+    }
+    let account = arguments["account"].as_str().map(str::to_lowercase);
+    let Some(account) = account.filter(|_| name == "get_storage") else {
+        return arguments;
+    };
+    let Ok(accounts) = state.store.run(|conn| store::accounts(conn)).await else {
+        return arguments;
+    };
+    if accounts
+        .iter()
+        .any(|one| one.name.to_lowercase() == account)
+    {
+        return arguments;
+    }
+    let Ok(seen) = look::storage_now(state, Some("shares")).await else {
+        return arguments;
+    };
+    let mut shares = seen["shares"].as_array().into_iter().flatten();
+    let folder = shares.any(|share| {
+        let path = path_of(share).to_lowercase();
+        let name = share["share"].as_str().unwrap_or_default().to_lowercase();
+        // "Can guests open it?" is about the folder too, as there is no such account.
+        !ME.contains(&&*account) && is_named(&path, message)
+            || path == account
+            || name == account
+            || path.rsplit('/').next() == Some(&*account)
+    });
+    if folder {
+        json!({"only": "shares"})
+    } else {
+        arguments
+    }
+}
+
+/// The account that the person's message names, unless it names several.
+async fn one_account(state: &AppState, message: &str) -> Result<Option<String>> {
+    let accounts = state.store.run(|conn| store::accounts(conn)).await?;
+    let mut named = accounts.into_iter().map(|account| account.name);
+    let found = named.find(|name| is_named(name, message));
+    Ok(found.filter(|_| !named.any(|name| is_named(&name, message))))
+}
+
+/// What one account can open.
+async fn access(state: &AppState, who: &Caller, asked: &str, message: &str) -> Result<Value> {
+    let accounts = state.store.run(|conn| store::accounts(conn)).await?;
+    let accounts: Vec<_> = accounts.into_iter().map(|account| account.name).collect();
+    let me = ME.contains(&asked.to_lowercase().as_str());
+    let named = if me {
+        &who.signed_in.account.name
+    } else {
+        asked
+    };
+    let name = exact("account", named, &accounts, |name| vec![name.clone()]);
+    let seen = look::storage_now(state, Some("shares")).await?;
+    let shares = seen["shares"].as_array().cloned().unwrap_or_default();
+    let mut answer = json!({});
+    let unsure = seen["couldNotCheck"].as_str();
+    if let Some(unsure) = unsure {
+        answer["couldNotCheck"] = unsure.into();
+    }
+    let name = match name {
+        Ok(name) => name,
+        Err(_) => {
+            let accounts: Vec<_> = accounts.iter().map(|name| plain(name)).collect();
+            let missing = match unsure {
+                Some(unsure) => format!(
+                    "There is no account \"{}\". Whether it is a folder is unknown: could not check {unsure}",
+                    plain(asked)
+                ),
+                None => format!("There is no account or shared folder \"{}\".", plain(asked)),
+            };
+            return Err(wrong(format!(
+                "{missing} The accounts are: {}.",
+                accounts.join(", ")
+            )));
+        }
+    };
+    let waits = |share: &Value| {
+        let mut all = share["waiting"].as_array().into_iter().flatten();
+        !share["everyone"].is_string() && all.any(|one| one["name"] == plain(name))
+    };
+    let has = |share: &Value| {
+        let mut names = ["mayWrite", "mayRead"]
+            .into_iter()
+            .flat_map(|key| share[key].as_array().into_iter().flatten());
+        share["everyone"].is_string()
+            || !waits(share) && names.any(|one| one.as_str() == Some(&plain(name)))
+    };
+    let known = shares.iter().any(|share| is_named(path_of(share), message));
+    let mut add = |list: &str, line: Value| match answer[list].as_array_mut() {
+        Some(lines) => lines.push(line),
+        None => answer[list] = json!([line]),
+    };
+    for share in &shares {
+        let can = has(share);
+        let without = !can && !waits(share) && share["open"].is_boolean();
+        let line = said_of(share, without.then_some(name));
+        let folder = share["folder"].clone();
+        if is_named(path_of(share), message) {
+            let line =
+                if (can || waits(share)) && share["open"].is_boolean() && is_named(name, message) {
+                    yes_or_no(share, name, can)
+                } else {
+                    line.clone()
+                };
+            add("askedAbout", line);
+        }
+        // The named folders stay in these lists too: one that is missing would seem not to exist.
+        if share["open"].is_null() {
+            add("couldNotCheckAccess", folder);
+        } else if can && share["open"] == true {
+            add("canOpen", if known { folder } else { line });
+        } else {
+            let path = quoted(path_of(share));
+            let why = if share["open"] == false {
+                let state = if share["locked"] == true {
+                    "locked"
+                } else {
+                    "closed"
+                };
+                format!("{path} is {state} now, so nobody can open it")
+            } else if waits(share) {
+                format!(
+                    "{path} is shared with {}, but they have no working share password yet",
+                    quoted(name)
+                )
+            } else if share["nfs"].is_object() {
+                format!(
+                    "{path} is open only to devices over NFS, not to {}",
+                    quoted(name)
+                )
+            } else {
+                path
+            };
+            add("cannotOpen", why.into());
+        }
+    }
+    let mut asked = shares
+        .iter()
+        .filter(|share| is_named(path_of(share), message));
+    if let (Some(share), None) = (asked.next(), asked.next())
+        && share["open"].is_null()
+    {
+        // Beside lists of other folders, small models take this one for closed to the account.
+        let unknown = format!(
+            "It is unknown whether {} can open {}, because that folder could not be checked now.",
+            quoted(name),
+            quoted(path_of(share))
+        );
+        return Ok(json!({"account": plain(name), "answer": unknown}));
+    }
+    if !known {
+        // Asked for a list, small models go on with folders that aren't in it.
+        let can = answer["canOpen"].as_array().into_iter().flatten();
+        let can: Vec<_> = can.map(|line| quoted(path_of(line))).collect();
+        answer["answer"] = match can.len() {
+            0 => format!("{} can open no shared folder now.", quoted(name)),
+            _ => format!("{} can open only {} now.", quoted(name), can.join(", ")),
+        }
+        .into();
+    }
+    answer["account"] = plain(name).into();
+    Ok(answer)
 }
 
 /// The same with numbers a small model can repeat: sizes and times as people write them, and
 /// nothing that says nothing.
 fn readable(value: Value) -> Value {
     match value {
-        Value::Object(mut share) if share.contains_key("mayWrite") => {
-            let mut access = Map::new();
-            for key in ["mayRead", "mayWrite"] {
-                let level = if share.get("open").is_some_and(|open| open == false) {
-                    "currently unavailable"
-                } else if key == "mayWrite"
-                    && !share
-                        .get("readOnly")
-                        .is_some_and(|read_only| read_only == true)
-                {
-                    "can read and change files"
-                } else {
-                    "can only read files"
-                };
-                if let Some(Value::Array(people)) = share.remove(key) {
-                    for person in people.iter().filter_map(Value::as_str) {
-                        access.insert(person.to_owned(), level.into());
-                    }
-                }
-            }
-            share.insert("access".into(), Value::Object(access));
-            Value::Object(share)
-        }
         Value::Object(fields) => fields
             .into_iter()
             .filter_map(|(key, value)| {
@@ -2193,6 +2760,11 @@ fn moment(at: i64) -> String {
 mod tests {
     use super::*;
 
+    fn lines(seen: &Value) -> Vec<&str> {
+        let all = seen["shares"].as_array().into_iter().flatten();
+        all.filter_map(Value::as_str).collect()
+    }
+
     #[tokio::test]
     async fn the_app_list_includes_custom_states_without_their_configuration() {
         let system = crate::system::FixedSystem::default().with(
@@ -2206,7 +2778,92 @@ mod tests {
         let state = AppState::for_tests(None).0.with_system(system);
         assert_eq!(
             app_list(&state).await.unwrap(),
-            json!({"apps":[{"name":"Notes","status":"paused","custom":true}]})
+            json!({"appCount":1,"apps":[{"name":"Notes","status":"paused","custom":true}]})
+        );
+    }
+
+    #[tokio::test]
+    async fn access_is_said_in_words_and_never_better_or_worse_than_it_is() {
+        let share = |name: &str, nfs: Value| {
+            json!({"name": name, "source": format!("tank/{name}"), "path": "", "readOnly": false,
+                "access": [], "nfs": nfs, "effective": [{"user": "Lee, everyone", "level": "write",
+                "reason": {"kind": "direct"}}]})
+        };
+        let mut nfs = share(
+            "films",
+            json!({"clients": ["10.0.0.0/24"], "readOnly": true}),
+        );
+        nfs["effective"] = json!([]);
+        let mut fixed = share("old", Value::Null);
+        fixed["readOnly"] = true.into();
+        let saved = json!([
+            share("music", Value::Null),
+            share("old", Value::Null),
+            nfs,
+            share("vault", Value::Null)
+        ]);
+        let pool = json!({"name": "tank", "kind": "zfs", "layout": "single", "health": "online",
+            "sizeBytes": 1, "usedBytes": 0, "path": "", "disks": [], "datasets": [], "locked": true});
+        let system = crate::system::FixedSystem::default().with(
+            "storage",
+            json!({"pools": [pool], "shares": saved, "imports": [], "disks": []}),
+        );
+        let folder = json!({"name": "Photos", "share": "Photos", "publication": [],
+            "grants": [{"nameAtGrant": "ben", "edit": true}]});
+        let smart = |state: &str| {
+            json!({"pools": [{"pool": "p", "recordState": state,
+                "inventory": {"name": "family", "folders": [folder]}}]})
+        };
+        system.set("smart-pool-status", smart("active"));
+        system.set(
+            "shares-served",
+            json!([share("music", Value::Null), fixed, nfs]),
+        );
+        let state = AppState::for_tests(None).0.with_system(system.clone());
+        let said = async || {
+            let mut seen = look::storage_now(&state, Some("shares")).await.unwrap();
+            say_access(&mut seen);
+            seen
+        };
+        assert_eq!(
+            lines(&said().await),
+            [
+                "“tank/music”: writable, “Lee, everyone” can open it and change files; nobody else can open it",
+                "“tank/old”: read-only, “Lee, everyone” can open it but not change files; nobody else can open it",
+                "“tank/films”: read-only, only devices at 10.0.0.0/24 can open it but not change files, over NFS without a password; people cannot open it with their account",
+                "“tank/vault”: locked now, so nobody can open it, not even “Lee, everyone”",
+                "“family/Photos”: “ben” is allowed, but cannot open it yet; nobody else can open it",
+            ]
+        );
+        let ben = state.store.run(|conn| {
+            store::insert_account(conn, "ben", enzimos_server_protocol::Role::Member, "", 0)?;
+            store::accounts(conn)
+        });
+        let who = Caller {
+            signed_in: crate::auth::SignedIn {
+                account: ben.await.unwrap().remove(0),
+                token_hash: [0; 32],
+                csrf_token: String::new(),
+                local: true,
+            },
+            client: String::new(),
+            agent: None,
+        };
+        let can = access(&state, &who, "me", "Can Ben open Photos?").await;
+        let can = can.unwrap();
+        assert!(can["canOpen"].is_null());
+        assert_eq!(
+            can["askedAbout"][0],
+            "“family/Photos”: “ben” cannot open it or change files in it. Everyone: “ben” is allowed, but has no share password yet and cannot open it; nobody else can open it"
+        );
+        system.set("smart-pool-status", smart("notAnswering"));
+        system.answers.lock().unwrap().remove("shares-served");
+        let seen = said().await;
+        assert!(seen["couldNotCheck"].as_str().unwrap().contains("“family”"));
+        let all = lines(&seen);
+        assert!(
+            all.iter()
+                .all(|line| line.ends_with(", but could not check who can open it now"))
         );
     }
 
@@ -2221,50 +2878,6 @@ mod tests {
         assert_eq!(seen["changes"][0]["detail"], "Books");
         assert_eq!(seen["appsNotYetInstalled"][0]["status"], "installing");
         assert_eq!(seen["appsNotYetInstalled"][0]["app"], "Photos");
-    }
-
-    #[test]
-    fn share_access_distinguishes_readers_from_editors() {
-        let share = readable(json!({"folder":"media/films","mayRead":["one"],"mayWrite":["two"]}));
-        assert_eq!(share["access"]["one"], "can only read files");
-        assert_eq!(share["access"]["two"], "can read and change files");
-        let mut seen = json!({"shares":[share]});
-        group_access(&mut seen);
-        assert_eq!(
-            seen["accessByAccount"]["two"]["can read and change files"],
-            json!(["media/films"])
-        );
-    }
-
-    #[tokio::test]
-    async fn account_access_is_filtered_before_the_share_list_is_shortened() {
-        let system = crate::system::FixedSystem::default().with(
-            "storage",
-            json!({"pools":[], "shares":[], "imports":[], "disks":[]}),
-        );
-        let folders: Vec<_> = (0..50)
-            .map(|i| {
-                json!({
-                    "name":format!("folder{i}"), "share":format!("share{i}"), "publication":[],
-                    "grants":[{"nameAtGrant":if i == 49 {"editor"} else {"other"}, "edit":true}]
-                })
-            })
-            .collect();
-        system.set(
-            "smart-pool-status",
-            json!({"pools":[{"inventory":{"name":"pool","folders":folders}}]}),
-        );
-        let state = AppState::for_tests(None).0.with_system(system);
-        let mut seen = readable(
-            look::storage_for(&state, Some("shares"), Some("editor"))
-                .await
-                .unwrap(),
-        );
-        group_access(&mut seen);
-        assert_eq!(
-            seen["accessByAccount"],
-            json!({"editor":{"can read and change files":["pool/folder49"]}})
-        );
     }
 
     #[test]

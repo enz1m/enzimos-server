@@ -521,6 +521,9 @@ async fn serve() -> ExitCode {
                 .with(queries::Storage {
                     state: storage.clone(),
                 })
+                .with(queries::SharesServed {
+                    state: storage.clone(),
+                })
                 .with(health::NotRestored {
                     state: storage.clone(),
                 })

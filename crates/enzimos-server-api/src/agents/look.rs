@@ -2,14 +2,14 @@
 //! new field elsewhere, such as a serial number or a secret, stays here.
 
 use enzimos_server_protocol::{
-    AccessLevel, AppsOverview, DiskHealth, InstalledApp, OperationState, SnapshotSize,
+    AccessLevel, AppsOverview, DiskHealth, InstalledApp, OperationState, Share, SnapshotSize,
     StorageOverview, VmDetails, VmDiskSource, VmsOverview,
 };
 use serde_json::{Value, json};
 
 use crate::dashboard::{assess_smart_pool, pool_health_message};
 use crate::error::{Error, Result};
-use crate::{AppState, apps};
+use crate::{AppState, apps, store};
 
 const LIMIT: usize = 3000;
 
@@ -20,7 +20,7 @@ pub(super) fn plain(text: &str) -> String {
 /// Shortens the longest list until the answer fits, and says how many entries
 /// are missing from which.
 pub(super) fn fit(mut answer: Value) -> Value {
-    let mut left_out = serde_json::Map::new();
+    let mut left_out = answer["leftOut"].as_object().cloned().unwrap_or_default();
     while answer.to_string().len() > LIMIT {
         let Some((key, list)) = answer
             .as_object_mut()
@@ -283,6 +283,9 @@ pub(super) async fn attention(
     let mut fresh = Vec::new();
     let because = |title: &str, body: &str| {
         let why = body.split_inclusive(". ").next().unwrap_or_default().trim();
+        if why.starts_with(title) {
+            return plain(why);
+        }
         format!("{}: {}", plain(title), plain(why))
     };
     if let Some(storage) = storage {
@@ -383,25 +386,34 @@ pub(super) async fn attention(
     }
     if !no_data.is_empty() {
         let disks = plain(&no_data.join(", "));
-        found.push(format!("No health data from disks: {disks}."));
+        found.push(format!(
+            "Whether these disks are fine is unknown, because they report no health data: {disks}."
+        ));
     }
     Ok(found)
 }
 
 pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Value> {
-    storage_for(state, only, None).await
+    Ok(fit(storage_now(state, only).await?))
 }
 
-pub(super) async fn storage_for(
-    state: &AppState,
-    only: Option<&str>,
-    account: Option<&str>,
-) -> Result<Value> {
-    let (storage, smart) = tokio::join!(
+/// All of it, however long.
+pub(super) async fn storage_now(state: &AppState, only: Option<&str>) -> Result<Value> {
+    let (storage, smart, served, accounts) = tokio::join!(
         query::<StorageOverview>(state, "storage", json!({})),
         state.system.query("smart-pool-status"),
+        query::<Vec<Share>>(state, "shares-served", json!({})),
+        state.store.run(|conn| store::accounts(conn)),
     );
-    let storage = storage?;
+    let (storage, accounts) = (storage?, accounts?);
+    let mut unanswered = Vec::new();
+    if smart.is_err() {
+        unanswered.push("the Smart Pools".to_owned());
+    }
+    let without_password = |name: &str| {
+        let mut accounts = accounts.iter();
+        accounts.any(|one| one.name == name && one.share_password_at.is_none())
+    };
     let mut pool_of = std::collections::HashMap::<String, String>::new();
     let (mut pools, mut folders) = (Vec::new(), Vec::new());
     for pool in &storage.pools {
@@ -431,7 +443,6 @@ pub(super) async fn storage_for(
             |dataset| json!({"folder": plain(&dataset.name), "usedBytes": dataset.used_bytes}),
         ));
     }
-    let wanted = |name: &String| account.is_none_or(|user| name.eq_ignore_ascii_case(user));
     let mut smart_shares = Vec::new();
     let smart_pools = smart.as_ref().ok().and_then(|s| s["pools"].as_array());
     for pool in smart_pools.into_iter().flatten() {
@@ -439,8 +450,14 @@ pub(super) async fn storage_for(
             continue;
         }
         let (inventory, decision) = (&pool["inventory"], &pool["decision"]);
-        let name = inventory["name"].as_str().or(decision["poolName"].as_str());
+        let name = [&inventory["name"], &decision["poolName"], &pool["name"]];
+        let name = name.into_iter().find_map(Value::as_str);
         let name = plain(name.unwrap_or("Smart Pool"));
+        // Its folders are the last ones that the server saw, if any.
+        let answers = pool["recordState"] != "notAnswering";
+        if !answers {
+            unanswered.push(format!("the pool “{name}”"));
+        }
         for member in inventory["members"].as_array().into_iter().flatten() {
             if let Some(id) = member["disk"]["id"].as_str() {
                 pool_of.insert(id.to_owned(), name.clone());
@@ -465,6 +482,7 @@ pub(super) async fn storage_for(
                 "folder": path,
                 "protection": kind.map(|kind| &kind["protection"]),
                 "freeBytes": kind.map(|kind| &kind["freeBytes"]),
+                "unchecked": (!answers).then_some(true),
             }));
             let Some(share) = folder["share"].as_str() else {
                 continue;
@@ -474,13 +492,20 @@ pub(super) async fn storage_for(
                 grants
                     .filter(|grant| (grant["edit"] == true) == edit)
                     .filter_map(|grant| grant["nameAtGrant"].as_str().map(plain))
-                    .filter(wanted)
                     .collect::<Vec<_>>()
             };
+            let published = folder["publication"].as_array();
+            let grants = folder["grants"].as_array().into_iter().flatten();
+            let waiting = grants
+                .filter_map(|grant| grant["nameAtGrant"].as_str())
+                .filter(|name| published.is_some_and(|all| !all.iter().any(|one| one == name)))
+                .map(|name| waits(name, without_password(name)))
+                .collect::<Vec<_>>();
             smart_shares.push(json!({
                 "share": plain(share),
                 "folder": path,
-                "open": folder["publication"].is_array(),
+                "open": answers.then_some(published.is_some()),
+                "waiting": waiting,
                 "readOnly": !folder["editingHold"].is_null(),
                 "mayRead": who(false),
                 "mayWrite": who(true),
@@ -523,22 +548,47 @@ pub(super) async fn storage_for(
             })
         })
         .collect();
-    let mut shares: Vec<_> = storage
-        .shares
-        .iter()
-        .map(|share| {
+    let served = served.as_deref();
+    let saved = storage.shares.iter().map(|share| {
+        let live = served.map(|all| all.iter().find(|one| one.name == share.name));
+        (
+            live.ok().flatten().unwrap_or(share),
+            live.ok().map(|live| live.is_some()),
+        )
+    });
+    let passed_on = served.into_iter().flatten().filter(|share| {
+        let mut saved = storage.shares.iter();
+        !saved.any(|one| one.name == share.name)
+    });
+    let mut shares: Vec<_> = saved
+        .chain(passed_on.map(|share| (share, Some(true))))
+        .map(|(share, open)| {
+            let pool = share.source.split('/').next();
+            let pool = storage.pools.iter().find(|one| Some(&*one.name) == pool);
+            let waiting = share
+                .access
+                .iter()
+                .filter(|one| one.level != AccessLevel::None && without_password(&one.user));
+            let waiting = waiting.map(|one| waits(&one.user, true));
             let who = |level| {
                 share
                     .effective
                     .iter()
                     .filter(|person| person.level == level)
                     .map(|person| plain(&person.user))
-                    .filter(wanted)
                     .collect::<Vec<_>>()
             };
             json!({
                 "share": plain(&share.name),
-                "folder": plain(&share.source),
+                // Network folders and disks that the server passes on are in no pool.
+                "folder": plain(share.source.strip_prefix("mount:").unwrap_or(&share.source)),
+                "open": open,
+                "locked": pool.and_then(|pool| pool.locked).filter(|locked| *locked),
+                "waiting": waiting.collect::<Vec<_>>(),
+                "nfs": share.nfs.as_ref().map(|nfs| json!({
+                    "devices": nfs.clients.iter().map(|one| plain(one)).collect::<Vec<_>>(),
+                    "mayWrite": !nfs.read_only && !share.read_only,
+                })),
                 "readOnly": share.read_only,
                 "mayRead": who(AccessLevel::Read),
                 "mayWrite": who(AccessLevel::Write),
@@ -549,30 +599,27 @@ pub(super) async fn storage_for(
         })
         .collect();
     shares.append(&mut smart_shares);
-    // Filter before fitting the result so unrelated shares cannot displace this account's grants.
-    if account.is_some() {
-        shares.retain(|share| {
-            ["mayRead", "mayWrite"].iter().any(|key| {
-                share[*key]
-                    .as_array()
-                    .is_some_and(|people| !people.is_empty())
-            })
-        });
-    }
     let mut answer = json!({
         "pools": pools, "disks": disks, "folders": folders, "shares": shares,
     });
     if let (Some(only), Some(lists)) = (only, answer.as_object_mut()) {
         lists.retain(|key, _| key == only);
     }
-    if smart.is_err() {
-        answer["smartPools"] = "The server gave no answer about Smart Pools.".into();
+    if !unanswered.is_empty() {
+        let what = unanswered.join(" and ");
+        answer["couldNotCheck"] = format!("{what}. Folders there can be missing here.").into();
     }
-    if account.is_none() && matches!(only, None | Some("pools" | "disks")) {
+    if matches!(only, None | Some("pools" | "disks")) {
         let attention = attention(state, Some(&storage), smart.as_ref().ok()).await?;
         answer["attention"] = json!(attention);
     }
-    Ok(fit(answer))
+    Ok(answer)
+}
+
+/// Someone who is allowed to open a folder but can't yet.
+fn waits(name: &str, without_password: bool) -> Value {
+    let name = plain(name);
+    json!({"name": name, "noSharePassword": without_password})
 }
 
 /// The snapshots of a folder that can have some.
