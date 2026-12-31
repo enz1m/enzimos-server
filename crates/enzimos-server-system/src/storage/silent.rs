@@ -466,6 +466,7 @@ fn output_if(
     if !ready() || lock(&STUCK).contains(&key) {
         return None;
     }
+    let _import = super::import_turn(program, args);
     let mut child = Command::new(program)
         .args(args)
         .env("LC_ALL", "C")

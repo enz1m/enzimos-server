@@ -50,8 +50,28 @@ pub const POOL_ROOT: &str = "/srv/pools";
 /// Where imported storage is mounted, read-only. Gone after a reboot.
 pub const IMPORT_ROOT: &str = "/run/enzimos-server/import";
 
+static ZPOOL_IMPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Two `zpool import` at the same time miss pools and disks of each other, so each waits for its
+/// turn. One that hangs on a disk doesn't hold up the others for good.
+fn import_turn(program: &str, args: &[&str]) -> Option<std::sync::MutexGuard<'static, ()>> {
+    if program != "zpool" || args.first() != Some(&"import") {
+        return None;
+    }
+    let start = std::time::Instant::now();
+    loop {
+        match ZPOOL_IMPORT.try_lock() {
+            Ok(turn) => return Some(turn),
+            Err(std::sync::TryLockError::Poisoned(turn)) => return Some(turn.into_inner()),
+            Err(_) if start.elapsed() >= silent::LIMIT => return None,
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
+}
+
 pub fn run(code: &'static str, program: &str, args: &[&str]) -> Result<String, Refusal> {
     tracing::debug!(program, ?args, "running");
+    let _turn = import_turn(program, args);
     let output = Command::new(program)
         .args(args)
         .env("LC_ALL", "C")
