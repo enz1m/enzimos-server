@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use rcgen::{
     BasicConstraints, CertificateParams, CidrSubnet, DistinguishedName, DnType,
     ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, Issuer, KeyPair, KeyUsagePurpose,
-    NameConstraints, PKCS_ECDSA_P256_SHA256, SanType,
+    NameConstraints, PKCS_ECDSA_P384_SHA384, SanType,
 };
 use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime};
@@ -396,7 +396,7 @@ impl Pki {
         if self.path(DEVICE_CA_CERT).exists() && self.path(DEVICE_CA_KEY).exists() {
             return Ok(());
         }
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_error)?;
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).map_err(tls_error)?;
         let mut params = CertificateParams::default();
         let mut dn = DistinguishedName::new();
         dn.push(DnType::OrganizationName, "enzimOS Server");
@@ -463,7 +463,7 @@ impl Pki {
     pub fn apps_ca_pem(&self, now: OffsetDateTime) -> Result<String> {
         create_private_dir(&self.dir)?;
         if !self.path(APPS_CA_CERT).exists() || !self.path(APPS_CA_KEY).exists() {
-            let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_error)?;
+            let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).map_err(tls_error)?;
             let mut params = CertificateParams::default();
             let mut dn = DistinguishedName::new();
             dn.push(DnType::OrganizationName, "enzimOS Server");
@@ -517,7 +517,7 @@ impl Pki {
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         params.use_authority_key_identifier_extension = true;
         params.serial_number = Some(crate::random::bytes::<16>().to_vec().into());
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_error)?;
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).map_err(tls_error)?;
         let cert = params.signed_by(&key, &issuer).map_err(tls_error)?;
         Ok((
             format!("{}{}", cert.pem(), ca_pem).into_bytes(),
@@ -526,7 +526,7 @@ impl Pki {
     }
 
     fn create_ca(&self, identity: &Identity, now: OffsetDateTime) -> Result<()> {
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_error)?;
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).map_err(tls_error)?;
         let cert = ca_params(identity, now)
             .self_signed(&key)
             .map_err(tls_error)?;
@@ -662,7 +662,7 @@ impl Pki {
         params.use_authority_key_identifier_extension = true;
         params.serial_number = Some(crate::random::bytes::<16>().to_vec().into());
 
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(tls_error)?;
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).map_err(tls_error)?;
         let cert = params.signed_by(&key, &issuer).map_err(tls_error)?;
         Ok((
             format!("{}{}", cert.pem(), ca_pem).into_bytes(),

@@ -108,6 +108,32 @@ fn renewal_keeps_the_ca_and_rename_resumes_the_staged_generation() {
     interrupted_rename_reuses_the_staged_generation();
 }
 
+#[test]
+fn a_p256_authority_is_kept_and_signs_p384_certificates() {
+    use rcgen::{CertificateParams, GeneralSubtree, KeyPair, NameConstraints};
+
+    let dir = tempfile::tempdir().unwrap();
+    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut params = CertificateParams::default();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+    params.name_constraints = Some(NameConstraints {
+        permitted_subtrees: vec![GeneralSubtree::DnsName("demo1.local".into())],
+        excluded_subtrees: vec![],
+    });
+    let ca = params.self_signed(&key).unwrap().pem();
+    std::fs::write(dir.path().join("ca.key"), key.serialize_pem()).unwrap();
+    std::fs::write(dir.path().join("ca.pem"), &ca).unwrap();
+
+    let pki = Pki::new(dir.path());
+    let now = OffsetDateTime::now_utc();
+    pki.ensure_current(&identity(&[]), now).unwrap();
+    assert_eq!(pki.ca_pem().unwrap(), ca);
+    let (chain, key) = pki.leaf_pem().unwrap();
+    verify(&pki, &chain, "demo1.local", now).unwrap();
+    let key = KeyPair::from_pem(std::str::from_utf8(&key).unwrap()).unwrap();
+    assert!(key.is_compatible(&rcgen::PKCS_ECDSA_P384_SHA384));
+}
+
 /// Even someone holding the CA key cannot make a certificate a browser that
 /// installed the CA would accept for another website or a public address.
 #[test]

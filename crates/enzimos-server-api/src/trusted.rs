@@ -291,7 +291,7 @@ impl Service {
                 "run",
                 "--accept-tos",
                 "--key-type",
-                "EC256",
+                "EC384",
                 "--renew-force",
                 "--no-random-sleep",
                 "--path",
