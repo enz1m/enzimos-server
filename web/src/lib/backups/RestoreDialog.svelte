@@ -49,6 +49,7 @@
     appInventory,
     appPoints,
     appNames,
+    localCopies,
     appPools,
     cloudStatus,
     cloudSnapshots = $bindable<CloudSnapshot[]>([]),
@@ -69,6 +70,8 @@
     appInventory: AppBackupInventory | null;
     appPoints: AppBackupPoint[];
     appNames: Record<string, string>;
+    /** The apps whose data browsers and phones keep too. */
+    localCopies: string[];
     appPools: Record<string, string>;
     cloudStatus: CloudStatus | null;
     cloudSnapshots?: CloudSnapshot[];
@@ -1146,7 +1149,9 @@
     appReviewOpen = false;
     void restoreAppPoint();
   }}
-/>
+>
+  {#if localCopies.some((id) => selectedAppPoint?.item === "app:" + id)}<p>{t("app-backup-local-copies")}</p>{/if}
+</Question>
 
 <ChangeDialog
   datasetName={name => homeLabel(homes, name)}

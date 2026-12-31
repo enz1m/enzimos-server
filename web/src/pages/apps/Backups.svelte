@@ -25,7 +25,7 @@
   let { homes = [], source, catalogue, onnavigate, onchanged, onreview }: {
     homes?: Home[];
     source?: string;
-    catalogue: { id: string; name: string; dataset?: string }[];
+    catalogue: { id: string; name: string; dataset?: string; localCopies?: boolean }[];
     onnavigate?: (page: string) => void; onchanged: () => void; onreview: (definition: Definition) => void;
   } = $props();
   const send = api.appBackup;
@@ -48,6 +48,7 @@
   const appPools = $derived(installedAppPools(catalogue));
   const appPool = $derived(selected && appPools[selected.item]);
   const restorePool = $derived(appPool ?? pool);
+  const localCopies = $derived(catalogue.some(app => app.localCopies && selected?.item === "app:" + app.id));
   const mismatched = $derived(selected?.item.startsWith("custom:") && (!installedPool || installedPool !== pool));
   let show = $state(false);
   let reviewing = $state(false);
@@ -238,6 +239,7 @@
   {#if selected && inventory}
     <div class="restore">
       <p>{t(selected.item.startsWith("vm:") ? "app-backup-vm" : "app-backup-replace")}</p>
+      {#if localCopies}<p>{t("app-backup-local-copies")}</p>{/if}
       <SelectField label={t("app-backup-pool")} disabled={!!appPool} hint={selected.item.startsWith("custom:") ? t("app-backup-pool-hint") : undefined} bind:value={() => restorePool, (value) => pool = value} options={names(inventory.pools)} />
       {#if selected.item.startsWith("custom:")}
         <p>{t("app-backup-custom")}</p>

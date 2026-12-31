@@ -69,6 +69,10 @@ pub struct Entry {
     pub screenshots: Vec<File>,
     pub permissions: Permissions,
     pub manual_migrations: bool,
+    /// Browsers and phones keep the app's data too and send newer changes back after a restore.
+    /// It comes from `listing.toml`, because older servers refuse unknown keys in `app.toml`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_copies: bool,
     /// The sequence of the catalogue it was read from.
     #[serde(skip)]
     pub sequence: u64,
@@ -135,6 +139,7 @@ pub fn entry(
         screenshots,
         permissions: app.permissions(),
         manual_migrations: app.manual_migrations,
+        local_copies: false,
         sequence: 0,
     };
     Ok((app, entry))

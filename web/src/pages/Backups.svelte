@@ -49,6 +49,7 @@
     appInventory: AppBackupInventory;
     appPoints: AppBackupPoint[];
     appNames: Record<string, string>;
+    localCopies?: string[];
     cloudStatus: CloudStatus;
     cloudSnapshots: CloudSnapshot[];
     cloudSources: Source[];
@@ -93,6 +94,7 @@
   let appJob = $state<AppBackupJob | null>(null);
   let appPools = $state<Record<string, string>>({});
   let catalogueNames = $state<Record<string, string>>({});
+  let localCopies = $state<string[]>([]);
   const appNames = $derived(
     Object.keys(catalogueNames).length ? { "": t("backups-app-removed"), ...catalogueNames, ...appInventory?.customNames } : {},
   );
@@ -140,6 +142,7 @@
       appPoints = demoData.appPoints;
       appPointCount = appPoints.length;
       catalogueNames = demoData.appNames;
+      localCopies = demoData.localCopies ?? [];
       cloudStatus = demoData.cloudStatus;
       cloudSnapshots = demoData.cloudSnapshots;
       cloudSources = demoData.cloudSources;
@@ -244,6 +247,7 @@
         .then((overview) => {
           appPools = installedAppPools(overview.installed);
           catalogueNames = Object.fromEntries([...overview.catalogue, ...overview.installed].map((a) => [a.id, a.name]));
+          localCopies = overview.catalogue.filter((a) => a.localCopies).map((a) => a.id);
         })
         .catch(() => { appPools = {}; }),
 
@@ -754,6 +758,7 @@
       {appInventory}
       {appPoints}
       {appNames}
+      {localCopies}
       {appPools}
       {cloudStatus}
       bind:cloudSnapshots

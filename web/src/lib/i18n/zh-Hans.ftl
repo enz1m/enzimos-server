@@ -3298,6 +3298,7 @@ backups-app-first = 如果已重新安装应用，请在“应用 → 备份”�
 backups-app-ask = 将 { $name } 恢复到 { $when } 的状态？
 app-backup-review = 恢复这个备份吗？
 app-backup-replace = 这会替换应用的当前数据，并可能启动应用。请只恢复您信任的备份。它使用的共享必须以原来的名称存在。
+app-backup-local-copies = 此应用还会在浏览器或手机中保存数据。请先在那里清除数据，再重新打开应用，否则较新的更改会重新出现。
 app-backup-pool = 安装池
 app-backup-pool-hint = 如果应用已安装，请选择它当前所在的存储池。
 app-backup-vm = 在应用 VM 设置之前,请先查看它们。 现有磁盘将保留。 新 VM 将接收空卷。

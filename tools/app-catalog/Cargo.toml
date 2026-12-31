@@ -22,6 +22,7 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"
 tokio.workspace = true
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 tough = "=0.24.0"
 zeroize = "1"
 

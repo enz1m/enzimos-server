@@ -61,6 +61,10 @@ pub struct CatalogueApp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screenshots: Option<u32>,
     pub manual_migrations: bool,
+    /// Browsers and phones keep the app's data too and send newer changes back after a restore.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_copies: Option<bool>,
     pub permissions: AppPermissions,
 }
 

@@ -251,6 +251,21 @@ fn screenshots(app: &Path, problems: &mut Vec<String>) -> Result<Vec<Vec<u8>>> {
     Ok(out)
 }
 
+/// What the catalogue says about an app besides its template.
+#[derive(Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Listing {
+    local_copies: bool,
+}
+
+fn listing(app: &Path) -> Result<Listing> {
+    match std::fs::read_to_string(app.join("listing.toml")) {
+        Ok(text) => Ok(toml::from_str(&text)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Listing::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn build(apps: &Path) -> Result<Built> {
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(apps)?
         .map(|e| e.map(|e| e.path()))
@@ -282,6 +297,10 @@ fn build(apps: &Path) -> Result<Built> {
             None => problems.push("icon.svg is missing".into()),
         }
         let shots = screenshots(&dir, &mut problems)?;
+        let listing = listing(&dir).unwrap_or_else(|e| {
+            problems.push(format!("listing.toml: {e}"));
+            Listing::default()
+        });
         match catalogue::entry(
             &toml,
             icon.as_deref().map(File::of),
@@ -291,7 +310,8 @@ fn build(apps: &Path) -> Result<Built> {
                 "the directory must be named after the id {}",
                 entry.id
             )),
-            Ok((_, entry)) => {
+            Ok((_, mut entry)) => {
+                entry.local_copies = listing.local_copies;
                 built.files.push((entry.template.clone(), "toml", toml));
                 built.apps.push(entry);
             }
@@ -749,6 +769,21 @@ mod tests {
         std::fs::create_dir_all(apps.join(id)).unwrap();
         std::fs::write(apps.join(id).join("app.toml"), template).unwrap();
         std::fs::write(apps.join(id).join("icon.svg"), "<svg/>").unwrap();
+    }
+
+    #[test]
+    fn a_listing_marks_only_its_own_app() {
+        let dir = tempfile::tempdir().unwrap();
+        app(dir.path(), "budget", "1.0");
+        app(dir.path(), "gallery", "1.0");
+        let file = dir.path().join("budget/listing.toml");
+        std::fs::write(&file, "local_copies = true").unwrap();
+        let body = catalogue::publish(1, build(dir.path()).unwrap().apps).unwrap();
+        let read = Catalogue::read(&body).unwrap();
+        assert!(read.get("budget").unwrap().local_copies);
+        assert!(!read.get("gallery").unwrap().local_copies);
+        std::fs::write(&file, "local_copy = true").unwrap();
+        assert!(build(dir.path()).is_err());
     }
 
     fn copy(from: &Path, to: &Path) {

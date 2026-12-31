@@ -1358,6 +1358,7 @@ impl Query for AppsQuery {
                     has_icon: e.icon.is_some(),
                     screenshots: Some(e.screenshots.len() as u32),
                     manual_migrations: e.manual_migrations,
+                    local_copies: e.local_copies.then_some(true),
                     permissions: permissions_view(&e.permissions, None),
                 })
                 .collect(),

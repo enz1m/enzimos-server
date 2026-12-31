@@ -45,6 +45,7 @@ export function makeBackupsDemo(variant: "ok" | "bad" | "none" | "restore" | "fi
     { item: "app:immich", bytes: 42_600_000_000 },
     { item: "app:nextcloud", bytes: 18_400_000_000 },
     { item: "app:home-assistant", bytes: 1_900_000_000 },
+    { item: "app:actual-budget", bytes: 71_700 },
   ];
   const appHistories: Record<string, { at: number; action: "backup"; result: "success" }[]> = {};
   for (const a of apps) appHistories[a.item] = [];
@@ -205,7 +206,9 @@ export function makeBackupsDemo(variant: "ok" | "bad" | "none" | "restore" | "fi
       immich: "Immich",
       nextcloud: "Nextcloud",
       "home-assistant": "Home Assistant",
+      "actual-budget": "Actual Budget",
     },
+    localCopies: ["actual-budget"],
     cloudStatus: variant === "none" ? {} : variant === "fix" || variant === "restore" ? {
       id: "default",
       plan: {

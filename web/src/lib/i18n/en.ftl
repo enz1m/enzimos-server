@@ -3397,6 +3397,7 @@ backups-app-first = For a reinstalled app, choose the matching stack in Apps →
 backups-app-ask = Restore { $name } from { $when }?
 app-backup-review = Restore this backup?
 app-backup-replace = This replaces the app's current data and can start the app. Only restore a backup you trust. Shares it uses must exist under their original names.
+app-backup-local-copies = This app also keeps data in browsers or on phones. Clear it there before you open the app again, or newer changes come back.
 app-backup-pool = Installation pool
 app-backup-pool-hint = If the app is installed, choose the pool it is on now.
 app-backup-vm = Review the VM settings before applying them. Existing disks are kept. A new VM receives empty volumes. Autostart stays off.

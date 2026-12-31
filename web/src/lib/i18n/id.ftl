@@ -3301,6 +3301,7 @@ backups-app-first = Untuk aplikasi yang diinstal ulang, pilih tumpukan yang coco
 backups-app-ask = Pulihkan { $name } dari { $when }?
 app-backup-review = Pulihkan cadangan ini?
 app-backup-replace = Ini menggantikan data aplikasi saat ini dan dapat menjalankan aplikasi. Pulihkan hanya cadangan yang Anda percayai. Folder berbagi yang dipakainya harus ada dengan nama aslinya.
+app-backup-local-copies = Aplikasi ini juga menyimpan data di browser atau ponsel. Hapus data di sana sebelum membuka aplikasi lagi, atau perubahan yang lebih baru akan kembali.
 app-backup-pool = Pool instalasi
 app-backup-pool-hint = Jika aplikasi sudah terpasang, pilih pool tempatnya sekarang.
 app-backup-vm = Tinjau pengaturan VM sebelum menerapkannya. Diska yang ada dipertahankan. VM baru menerima volume kosong. Autostart tetap dimatikan.
