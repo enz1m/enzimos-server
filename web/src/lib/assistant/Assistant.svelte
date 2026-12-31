@@ -5,6 +5,7 @@
   import type { AssistantCard } from "../api/generated/AssistantCard";
   import type { AssistantChat } from "../api/generated/AssistantChat";
   import type { AssistantOverview } from "../api/generated/AssistantOverview";
+  import { ApiFailure } from "../api/client";
   import { sentence } from "../errors";
   import { relativeTime } from "../format";
   import { t } from "../i18n";
@@ -41,6 +42,8 @@
   let overview = $state.raw<AssistantOverview | null>(null);
   let chat = $state.raw<AssistantChat | null>(null);
   let text = $state("");
+  /** A question the server has and that this page has not read back yet. */
+  let sent = $state("");
   let error = $state("");
   let sending = $state(false);
   let acting = $state(0);
@@ -61,7 +64,7 @@
   const models = $derived(overview?.models ?? []);
   const chosen = $derived(models.find((m) => m.id === model) ?? models.find((m) => m.id === overview?.defaultModel) ?? models[0]);
   const problem = $derived(overview?.problem ?? null);
-  const running = $derived(sending || !!chat?.running);
+  const running = $derived(sending || !!sent || !!chat?.running);
   const title = $derived(chat?.title || t("assistant-new"));
 
   async function loadOverview() {
@@ -86,15 +89,17 @@
       const atEnd = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60;
       notifyChanges(chat, next);
       chat = joined(chat, next);
+      sent = "";
       refreshing = 0;
       refreshError = "";
       if (atEnd) void toEnd();
     } catch (e) {
-      if (asking === mine && refreshing) refreshError = sentence(e);
-      if (asking === mine && !chat) {
-        chatId = "";
+      if (asking !== mine) return;
+      if (e instanceof ApiFailure && e.status === 404) {
+        text ||= sent;
+        open("");
         error = sentence(e);
-      }
+      } else if (refreshing || sent || !chat) refreshError = sentence(e);
     } finally {
       clearTimeout(late);
       if (asking === mine) asking = null;
@@ -118,7 +123,7 @@
       if (overview?.problem) return loadOverview();
     }, 5000);
   });
-  const lively = $derived(!!refreshing || moving(chat));
+  const lively = $derived(!!refreshing || !!sent || (!!chatId && !chat) || moving(chat));
   $effect(() => {
     if (lively) return pollVisible(() => { if (!asking) void follow(); }, 600);
   });
@@ -134,6 +139,7 @@
     try {
       const reply = await client.send({ ...(chatId ? { chat: chatId } : {}), text: said, model: chosen.id, lookOnly });
       text = "";
+      sent = said;
       chatId = reply.chat;
       await follow();
       await toEnd();
@@ -156,6 +162,7 @@
     if (id === chatId && chat) return;
     chatId = id;
     chat = null;
+    sent = "";
     refreshing = 0;
     refreshError = "";
     error = "";
@@ -275,6 +282,7 @@
         {:else}<div class="step"><Icon name="info" size={14} />{t("assistant-page-old")}</div>
         {/if}
       {/each}
+      {#if sent}<div class="me">{sent}</div>{/if}
       {#if chat?.partial}<div class="answer"><Words blocks={blocks(chat.partial)} /></div>{/if}
     </div>
     {#if running}<p class="working" role="status"><span class="spinner" aria-hidden="true"></span>{t("assistant-working")}</p>{/if}
