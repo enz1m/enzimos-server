@@ -280,6 +280,20 @@ impl Member {
         erase::verify_partition(&records, &self.disk.by_id, 1).is_ok()
     }
 
+    /// Whether the records are on the very disk that is on record.
+    pub(super) fn on_recorded_disk(&self) -> bool {
+        !self.disk.serial.is_empty()
+            && self.original_parent()
+            && erase::records_parent(&self.records_guid).is_ok_and(|now| {
+                (now.id, now.serial, now.size_bytes)
+                    == (
+                        self.disk.id.clone(),
+                        self.disk.serial.clone(),
+                        self.disk.size_bytes,
+                    )
+            })
+    }
+
     pub(super) fn connected_disk(
         &self,
     ) -> Result<std::borrow::Cow<'_, crate::storage::pools::PlannedDisk>> {

@@ -194,6 +194,12 @@ fn resume_one(mount: super::IntentMount, pool: String, id: String) {
     if !crate::update::automation_ready() || super::pool_busy(&pool) {
         return defer(pool, id);
     }
+    let waited = (waiting().get(&pool).filter(|j| j.id == id)).cloned();
+    // Opening the store pauses the writers of all pools. A disk that is away
+    // or hangs must not do that.
+    if (waited.iter().flat_map(|j| &j.layout.members)).any(|m| !answers(m)) {
+        return;
+    }
     let Ok(mut s) = Store::open_wait(mount.clone(), std::time::Duration::from_secs(10)) else {
         return defer(pool, id);
     };
@@ -205,6 +211,24 @@ fn resume_one(mount: super::IntentMount, pool: String, id: String) {
         Ok(_) => return,
         Err(_) => return defer(pool, id),
     };
+    match (source_lost(&s, &j), waited) {
+        (Err(_), _) => return defer(pool, id),
+        (Ok(true), None) => {
+            waiting().insert(pool.clone(), j);
+            return defer(pool, id);
+        }
+        (Ok(true), Some(_)) => match s.take_source_back(&j) {
+            Ok(true) => drop(waiting().remove(&pool)),
+            Ok(false) => return tracing::warn!(pool, "the owner decides about the returned disk"),
+            Err(e) => return tracing::warn!(pool, %e, "could not check the returned disk"),
+        },
+        // The owner decided meanwhile.
+        (Ok(false), Some(_)) => {
+            waiting().remove(&pool);
+            return;
+        }
+        (Ok(false), None) => {}
+    }
     match (
         s.stopped_action(&j),
         super::parity::rebuild::unsaved_in(&s.journal, &pool, &j.moving()),
@@ -221,6 +245,33 @@ fn resume_one(mount: super::IntentMount, pool: String, id: String) {
     }
     drop(s);
     super::readiness::refresh_soon(&mount);
+}
+
+/// Replacements that wait for the disk they copy from. Each is looked at again
+/// only once one of the lost disks comes or goes, or the pool is opened anew.
+fn waiting() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<String, Job>> {
+    static WAITING: std::sync::Mutex<std::collections::BTreeMap<String, Job>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    WAITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn disks_changed(pool: &str) {
+    let id = waiting().get(pool).map(|j| j.id.clone());
+    if let Some(id) = id {
+        defer(pool.to_owned(), id);
+    }
+}
+
+fn answers(m: &super::Member) -> bool {
+    use super::media::{AWAKE, RecordDisk};
+    super::absence::attached(m) && RecordDisk::in_time(m.clone(), Some(AWAKE), false, false).is_ok()
+}
+
+/// Whether the disk that is copied from is on record as lost.
+fn source_lost(s: &Store, j: &Job) -> Result<bool> {
+    let mut lost = super::absence::incident(&s.journal, &j.pool)?;
+    lost.extend(s.members_gone(&j.pool)?);
+    Ok(j.lost_source(lost.iter().map(String::as_str)))
 }
 
 /// Does what the owner could choose on the page when only the new disk went
@@ -737,6 +788,31 @@ fn target_state(j: &Job, id: &str, target: &str, devid: u64) -> Result<Target> {
             Target::Done(s)
         }
     })
+}
+/// Whether every copy that was already finished is as old as this disk.
+pub(super) fn copies_match(j: &Job, disk: &str) -> Result<bool> {
+    for step in &j.steps {
+        let Step::Reconfigure {
+            area: id,
+            source,
+            target: Some(target),
+        } = step
+        else {
+            continue;
+        };
+        let Some(a) = j.layout.areas.iter().find(|a| a.fs_uuid == *id) else {
+            continue;
+        };
+        if a.legs.iter().any(|leg| leg == disk)
+            && let Target::Done(copy) = target_state(j, id, target, a.devices[source].devid)?
+        {
+            let own = activation::lv_path(&j.pool, member(j, disk)?, id);
+            if super::absence::commit_of(&own, a, disk)?[0] != copy.generation {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 /// btrfs clears the signature of the replaced device just before it commits
 /// the switch. A power cut between the two leaves the old device complete but
@@ -2342,6 +2418,50 @@ mod parity_retirement_tests {
         })
         .unwrap();
         assert_eq!(next.legs, [target]);
+    }
+
+    #[test]
+    fn only_the_disk_a_lost_copy_is_made_from_returns_by_itself() {
+        let (_, _, pool, mut layout, _, _) = super::super::tests::setup();
+        let lost = layout.areas[0].legs[0].clone();
+        let source = layout.areas[0].legs[1].clone();
+        let (spare, other) = (
+            super::super::tests::member(6),
+            super::super::tests::member(7),
+        );
+        let (target, other) = (spare.records_guid.clone(), {
+            layout.members.push(other);
+            layout.members.last().unwrap().records_guid.clone()
+        });
+        layout.members.push(spare);
+        let id = layout.areas[0].fs_uuid.clone();
+        let mut j = Job {
+            id: "copy".into(),
+            pool,
+            base: None,
+            layout,
+            operation: enzimos_server_protocol::SmartOperation::SmartPoolDiskReplace,
+            plan_digest: String::new(),
+            steps: vec![Step::Reconfigure {
+                area: id,
+                source: lost.clone(),
+                target: Some(target.clone()),
+            }],
+        };
+        assert!(!j.lost_source([source.as_str()].into_iter()));
+        let old = j.layout.members.iter().position(|m| m.records_guid == lost);
+        let old = j.layout.members.remove(old.unwrap());
+        j.layout.retired.push(old);
+        assert!(j.lost_source([source.as_str()].into_iter()));
+        for gone in [
+            &[][..],
+            &[target.as_str()],
+            &[other.as_str()],
+            &[lost.as_str()],
+            &[source.as_str(), target.as_str()],
+        ] {
+            assert!(!j.lost_source(gone.iter().copied()), "{gone:?}");
+        }
     }
 
     #[test]

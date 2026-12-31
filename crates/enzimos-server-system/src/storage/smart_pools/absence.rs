@@ -3073,6 +3073,72 @@ impl Store {
         Ok(())
     }
 
+    /// Take back the disk that lost copies are made again from, if it went away
+    /// during the copy and no other disk has anything newer. The caller starts
+    /// the copy again at once, with the store still locked. Until then the loss
+    /// stays on record. Otherwise the owner decides.
+    pub(super) fn take_source_back(&mut self, job: &super::jobs::Job) -> Result<bool> {
+        let pool = job.pool.as_str();
+        let epoch = self.loss_epoch(pool)?;
+        let back = incident(&self.journal, pool)?;
+        let Some((_, mut layout, _)) = self.unmoved(pool)? else {
+            return Ok(false);
+        };
+        let Some(disk) =
+            (back.first()).filter(|_| job.lost_source(back.iter().map(String::as_str)))
+        else {
+            return Ok(false);
+        };
+        let doubted = [
+            failing::left(&self.journal, pool)?,
+            stopped(&self.journal, pool)?,
+            stopped_meanwhile(&self.journal, pool)?,
+            self.unreliable(pool)?,
+        ];
+        let mut returns = self.returns(pool)?;
+        if doubted.iter().any(|all| all.contains(disk))
+            || returns.iter().filter(|(g, _)| g == disk).count() >= RETURNS_PER_HOUR
+        {
+            return Ok(false);
+        }
+        let members = job.layout.members.clone();
+        // A copy of the disk has the same records and the same commits.
+        let same_disk = || -> Result<bool> {
+            activation::check_inventory(&members)?;
+            Ok((members.iter())
+                .filter(|m| m.records_guid == *disk)
+                .all(Member::on_recorded_disk))
+        };
+        if !same_disk()? {
+            return Ok(false);
+        }
+        layout.complete(self.local(pool, back.clone())?);
+        let mut verdicts = BTreeMap::new();
+        if self.compare(pool, &layout, &back, &back, &mut verdicts, false)? != back {
+            require(!verdicts.is_empty(), "the returned disk was not read yet")
+                .map_err(unavailable)?;
+            return Ok(false);
+        }
+        // Closing the folders gave up the store for a while.
+        self.current(&self.history(pool)?, members.iter(), true)?;
+        for m in &members {
+            open_volumes(&self.journal, pool, m, None)?;
+        }
+        if !super::topology::copies_match(job, disk)? || !same_disk()? {
+            return Ok(false);
+        }
+        require(
+            self.pending_job(pool)?.as_ref() == Some(job) && self.loss_epoch(pool)? == epoch,
+            "the disks changed during the check",
+        )
+        .map_err(unavailable)?;
+        returns.push((disk.clone(), crate::storage::now()));
+        self.journal.replace(&returns_path(pool), &returns)?;
+        subtract(&self.journal, pool, &back)?;
+        tracing::info!(pool, %disk, "the disk is back unchanged, copying from it again");
+        Ok(true)
+    }
+
     /// A stopped disk that the owner kept in the pool is one like the others.
     fn keep_stopped(&self, pool: &str) -> Result<()> {
         let mut stopped = stopped(&self.journal, pool)?;

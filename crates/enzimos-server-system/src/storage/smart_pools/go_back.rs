@@ -582,6 +582,20 @@ impl Job {
         })
     }
 
+    /// Whether only a disk is gone that lost copies are made again from.
+    pub(super) fn lost_source<'a>(&self, lost: impl Iterator<Item = &'a str>) -> bool {
+        let [lost] = lost.collect::<Vec<_>>()[..] else {
+            return false;
+        };
+        let moving = self.moving();
+        self.native_replacement()
+            && self.degraded_repair()
+            && self.replaced_by().is_some_and(|(_, target)| target != lost)
+            && self.layout.members.iter().any(|m| m.records_guid == lost)
+            && (self.layout.areas.iter())
+                .any(|a| moving.contains(&a.fs_uuid) && a.legs.iter().any(|leg| leg == lost))
+    }
+
     /// The areas that open with the old disk again, and that disk.
     pub(super) fn goes_back(&self) -> Option<(BTreeSet<String>, &str)> {
         let Some(Step::KeepSource { source }) = self.steps.last() else {

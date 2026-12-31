@@ -3075,7 +3075,11 @@ pub fn watch(mount: super::IntentMount) -> Result<()> {
             Ok(new) => changed |= new,
             Err(e) => tracing::warn!(%pool, %e, "file system error not recorded"),
         }
-        changed |= super::absence::changed(&j, &pool)? || super::absence::pause_over(&pool);
+        if super::absence::changed(&j, &pool)? {
+            super::topology::disks_changed(&pool);
+            changed = true;
+        }
+        changed |= super::absence::pause_over(&pool);
     }
     if changed {
         super::readiness::refresh_soon(&mount);
