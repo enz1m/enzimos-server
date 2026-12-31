@@ -1202,6 +1202,7 @@ pub(crate) fn request(name: Option<&str>) -> Result<serde_json::Value> {
                     return Err(e);
                 }
                 crate::apps::models::opened(&h.name);
+                on_pool::adopt_library(&h.name);
                 open_library(&h.dest());
                 // The fence stops socket activation too. Only restore it after
                 // publication, when consumers can validate the data root. The

@@ -18,6 +18,8 @@ use crate::storage::state::{Durable, ManagedPool, PowerSettings, ShareConfig, St
 use crate::storage::{POOL_ROOT, groups, run, shares, try_run, valid_name};
 use crate::ups;
 use crate::ups::write_private;
+use crate::vms::on_pool;
+use enzimos_server_vms::layout::LIBRARY_PATH;
 use std::path::Path;
 
 pub const VERSION: u64 = 2;
@@ -819,8 +821,8 @@ pub fn bundle_id(bundle: &Value) -> String {
 
 /// Which datasets of an imported pool to mount now, from `zfs list -H -o
 /// name,mountpoint,canmount,keystatus -r POOL`. Every mount point stays in the pool's folder,
-/// except the device backups dataset the backup names, which belongs at the backups folder and is
-/// mounted later, once checked. Locked datasets wait for their key.
+/// except the VM library's, and the device backups dataset the backup names, which belongs at the
+/// backups folder and is mounted later, once checked. Locked datasets wait for their key.
 fn mount_plan(listed: &str, pool: &str, backups: Option<&str>) -> Result<Vec<String>, Refusal> {
     let root = format!("{POOL_ROOT}/{pool}");
     let mut mount = Vec::new();
@@ -835,7 +837,10 @@ fn mount_plan(listed: &str, pool: &str, backups: Option<&str>) -> Result<Vec<Str
         if Some(name) == backups && mountpoint == crate::storage::backups::BACKUPS_PATH {
             continue;
         }
-        if mountpoint != root && !mountpoint.starts_with(&format!("{root}/")) {
+        if mountpoint != root
+            && !mountpoint.starts_with(&format!("{root}/"))
+            && !on_pool::is_library(name, pool, mountpoint)
+        {
             return Err(Refusal(
                 "pool-conflict",
                 format!(
@@ -896,6 +901,9 @@ fn import_zfs(
         }
     };
     for name in mount {
+        if name == on_pool::library(&pool.name) && crate::storage::mounted_at(LIBRARY_PATH) {
+            continue;
+        }
         if try_run("zfs", &["get", "-H", "-o", "value", "mounted", &name])
             .is_some_and(|m| m.trim() == "no")
         {
@@ -1583,6 +1591,20 @@ mod tests {
             pool_guid: String::new(),
             luks_members: Vec::new(),
         }
+    }
+
+    #[test]
+    fn only_the_pools_own_vm_library_may_mount_outside_it() {
+        let listed = |library: &str| {
+            format!("tank\t/srv/pools/tank\ton\t-\ntank/{library}\t/srv/vm-library\ton\t-\n")
+        };
+        assert_eq!(
+            mount_plan(&listed("vm-library"), "tank", None).unwrap(),
+            ["tank", "tank/vm-library"]
+        );
+        assert!(mount_plan(&listed("media"), "tank", None).is_err());
+        let elsewhere = listed("vm-library").replace("/srv/vm-library", "/etc");
+        assert!(mount_plan(&elsewhere, "tank", None).is_err());
     }
 
     #[test]

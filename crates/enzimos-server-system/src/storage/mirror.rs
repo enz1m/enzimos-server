@@ -508,6 +508,7 @@ pub fn mount_restored(
         ));
     }
     mount(state, pool)?;
+    crate::vms::on_pool::adopt_library(&pool.name);
     Ok(other.is_some())
 }
 
@@ -2919,6 +2920,7 @@ fn pool_of_unit(unit: &str) -> Option<&str> {
 }
 
 fn start_binds(pool: &str) {
+    crate::vms::on_pool::adopt_library(pool);
     if let Err(e) = guard_binds(pool) {
         tracing::warn!(%e, "a folder of the pool");
     }

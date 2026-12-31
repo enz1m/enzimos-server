@@ -1,7 +1,7 @@
 //! The VMs that a pool's deletion takes with it.
 
 use std::collections::BTreeSet;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 use enzimos_server_protocol::{PoolKind, VmConfig};
@@ -10,17 +10,59 @@ use enzimos_server_vms::names::valid_vm_name;
 
 use super::{CONNECT, Vms, effective_config, trust, virsh};
 use crate::operation::Refusal;
+use crate::safe_fs;
 use crate::storage::{
     mounted_at, pool_mounted, run, state::ManagedPool, state::StateFiles, try_run,
 };
 
 const LIBRARY: &str = "vm-library";
+const LIBRARY_UNIT: &str = "/etc/systemd/system/srv-vm\\x2dlibrary.mount";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct OnPool {
     /// VMs with their disks and settings on the pool, usable or not.
     pub vms: BTreeSet<String>,
     pub library: bool,
+}
+
+pub fn library(pool: &str) -> String {
+    format!("{pool}/{LIBRARY}")
+}
+
+pub fn is_library(dataset: &str, pool: &str, mountpoint: &str) -> bool {
+    dataset == library(pool) && mountpoint == LIBRARY_PATH
+}
+
+/// Mounts the library folder of a btrfs or Smart Pool at the library path, now and at every start.
+pub fn bind_library(pool: &str) -> Result<(), Refusal> {
+    let source = format!("{POOL_ROOT}/{}", library(pool));
+    let only_when_open = crate::storage::mirror::only_when_open(&source);
+    let unit = format!(
+        "# Written by enzimOS Server.\n[Unit]\nDescription=enzimOS Server ISO library\nRequiresMountsFor={source}\n{only_when_open}\n[Mount]\nWhat={source}\nWhere={LIBRARY_PATH}\nType=none\nOptions=bind\n\n[Install]\nWantedBy=local-fs.target\n"
+    );
+    std::fs::write(LIBRARY_UNIT, unit).map_err(|e| Refusal("command-failed", e.to_string()))?;
+    run("command-failed", "systemctl", &["daemon-reload"])?;
+    run(
+        "command-failed",
+        "systemctl",
+        &["enable", "--now", "srv-vm\\x2dlibrary.mount"],
+    )?;
+    Ok(())
+}
+
+/// Takes over the library of a pool that comes from another system disk, unless there is one.
+pub fn adopt_library(pool: &str) {
+    let dataset = library(pool);
+    let named = safe_fs::open_dir(&Path::new(POOL_ROOT).join(&dataset))
+        .and_then(|dir| safe_fs::open_file_beneath(&dir, Path::new(LIBRARY_MARKER)))
+        .and_then(|file| std::io::read_to_string(file.take(1024)));
+    if named.is_ok_and(|named| named.trim() == dataset)
+        && !Path::new(LIBRARY_UNIT).exists()
+        && !mounted_at(LIBRARY_PATH)
+        && let Err(e) = bind_library(pool)
+    {
+        tracing::warn!(pool, %e, "the VM library of a pool can't be used");
+    }
 }
 
 fn unreadable(what: impl std::fmt::Display, why: impl std::fmt::Display) -> Refusal {
