@@ -6,9 +6,9 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use enzimos_server_protocol::{
-    AppDetails, AppFolder, AppsOverview, AssistantShare, AssistantSharePerson, AssistantShareState,
-    CatalogueApp, InstalledApp, POOL_ALMOST_FULL, POOL_LOW_SPACE, PoolKind, Share, ShareLevel,
-    StorageOverview, VmDetails, VmOs, VmsOverview,
+    AccessLevel, AppDetails, AppFolder, AppsOverview, AssistantAccessChange, AssistantShare,
+    AssistantSharePerson, AssistantShareState, CatalogueApp, InstalledApp, POOL_ALMOST_FULL,
+    POOL_LOW_SPACE, PoolKind, Share, ShareLevel, StorageOverview, VmDetails, VmOs, VmsOverview,
 };
 use serde_json::{Map, Value, json};
 
@@ -26,6 +26,8 @@ use super::super::{mcp, work};
 pub(super) const LOGS: &str = "get_app_logs";
 /// All shared folders for the page, beside what the model reads.
 pub(super) const LIST: &str = "shareList";
+/// What the page says itself instead of the model, in a result.
+pub(super) const PROBLEM: &str = "pageProblem";
 pub(super) enum Did {
     Saw(Value),
     Wants(Box<Wish>),
@@ -239,12 +241,15 @@ const TOOLS: &[Tool] = &[
                     "people",
                     true,
                     json!({"type": "array", "items": {"type": "string"},
-                        "description": "Account names the person said. me for the person"}),
+                        "description": "Account names the person said, or everyone for all accounts"}),
                 ),
                 (
                     "access",
                     true,
-                    choice("write also lets them change files", &["read", "write"]),
+                    choice(
+                        "read: only open the files. write: also change, add, save and delete them",
+                        &["read", "write"],
+                    ),
                 ),
             ]
         },
@@ -522,7 +527,7 @@ fn exact<'a, T>(
 }
 
 /// The account names in `people`, which models write as a list or as one text.
-fn account_names(people: &Value) -> Option<Vec<String>> {
+pub(super) fn account_names(people: &Value) -> Option<Vec<String>> {
     let names: Vec<&str> = match people {
         Value::Array(names) => names.iter().map(Value::as_str).collect::<Option<_>>()?,
         Value::String(names) => names.split([',', ';']).collect(),
@@ -725,6 +730,9 @@ fn wish(
         operation,
         params,
         facts,
+        access: Vec::new(),
+        level: None,
+        already: None,
     }))
 }
 
@@ -987,7 +995,13 @@ async fn carry(
         "install_app" => return install_app(state, &said).await,
         "limit_app" => return limit_app(state, &said).await,
         "make_folder" => return make_folder(state, who, &said).await,
-        "share_folder" => return share_folder(state, who, &said).await,
+        "share_folder" => {
+            let level = match said.given("access") {
+                "write" => ShareLevel::Write,
+                _ => ShareLevel::Read,
+            };
+            return share_folder(state, who, said.given("folder"), &said.0["people"], level).await;
+        }
         "stop_sharing" => return stop_sharing(state, said.given("folder")).await,
         "take_snapshot" => return take_snapshot(state, said.given("name")).await,
         "run_backup" => {
@@ -1909,10 +1923,27 @@ async fn make_folder(state: &AppState, who: &Caller, said: &Said) -> Result<Did>
     ))
 }
 
-/// The accounts that were meant, all of which can sign in to shares.
-async fn people(state: &AppState, who: &Caller, said: &Said) -> Result<Vec<store::AccountRow>> {
-    let asked = account_names(&said.0["people"])
-        .ok_or_else(|| wrong("\"people\" is a list of account names."))?;
+/// Words for all accounts at once, which models put in the place of a name.
+pub(super) fn is_all_accounts(name: &str) -> bool {
+    let all = [
+        "all",
+        "everyone",
+        "everybody",
+        "all accounts",
+        "all people",
+        "all users",
+    ];
+    all.contains(&name.to_lowercase().as_str())
+}
+
+/// The accounts that were meant and can sign in to shares, and those left out of everyone.
+async fn people(
+    state: &AppState,
+    who: &Caller,
+    asked: &Value,
+) -> Result<(Vec<store::AccountRow>, Vec<String>)> {
+    let asked =
+        account_names(asked).ok_or_else(|| wrong("\"people\" is a list of account names."))?;
     let accounts = state
         .store
         .run(|conn| store::accounts(conn))
@@ -1920,10 +1951,15 @@ async fn people(state: &AppState, who: &Caller, said: &Said) -> Result<Vec<store
         .into_iter()
         .filter(|account| !account.disabled)
         .collect::<Vec<_>>();
+    if asked.iter().any(|name| is_all_accounts(name)) {
+        let ready = |account: &store::AccountRow| account.share_password_at.is_some();
+        let (found, without): (Vec<_>, Vec<_>) = accounts.into_iter().partition(ready);
+        let without = without.into_iter().map(|account| account.name).collect();
+        return Ok((found, without));
+    }
     let mut found: Vec<store::AccountRow> = Vec::new();
     for name in &asked {
-        let me = ["me", "myself", "i"].contains(&name.to_lowercase().as_str());
-        let name = if me {
+        let name = if is_own(name) {
             &who.signed_in.account.name
         } else {
             name
@@ -1944,7 +1980,7 @@ async fn people(state: &AppState, who: &Caller, said: &Said) -> Result<Vec<store
     if found.is_empty() {
         return Err(wrong("Ask the person who may use it."));
     }
-    Ok(found)
+    Ok((found, Vec::new()))
 }
 
 // During a Smart Pool change the service can still be showing the previous inventory.
@@ -1964,19 +2000,202 @@ pub(super) async fn wait_for_folder(state: &AppState, path: &str) {
     }
 }
 
-async fn share_folder(state: &AppState, who: &Caller, said: &Said) -> Result<Did> {
-    let people = people(state, who, said).await?;
-    let level = said.given("access");
+/// What `person` may do in a folder now. Nothing when what is saved for them is not what they
+/// have at the moment.
+fn access_now(
+    folder: &Folder,
+    share: Option<&Share>,
+    person: &store::AccountRow,
+) -> Option<AccessLevel> {
+    let name = person.name.as_str();
+    if let Some((_, now)) = &folder.smart {
+        let listed = |key: &str| {
+            let names = now[key].as_array();
+            names.is_some_and(|names| names.iter().any(|one| one == name))
+        };
+        let (opens, edits) = (listed("publication"), listed("editors"));
+        let of = |grant: &&Value| {
+            grant["accountUid"] == person.uid128.as_str() || grant["nameAtGrant"] == name
+        };
+        let grants = now["grants"].as_array().into_iter().flatten();
+        let saved: Vec<_> = grants.filter(of).collect();
+        return match saved.as_slice() {
+            [] => (!opens).then_some(AccessLevel::None),
+            [one] => {
+                let same =
+                    one["accountUid"] == person.uid128.as_str() && one["nameAtGrant"] == name;
+                let edit = one["edit"] == true;
+                let level = match edit {
+                    true => AccessLevel::Write,
+                    false => AccessLevel::Read,
+                };
+                (same && opens && edits == edit).then_some(level)
+            }
+            _ => None,
+        };
+    }
+    let own = share.and_then(|share| share.effective.iter().find(|one| one.user == name));
+    // Naming groups or keeping somebody out closes a share to guests.
+    let open = |share: &&Share| {
+        share.groups.is_empty()
+            && share
+                .access
+                .iter()
+                .all(|one| one.level != AccessLevel::None)
+    };
+    let guest = share.filter(open).and_then(|share| share.guest);
+    Some(match (own, guest) {
+        (Some(own), _) if own.level != AccessLevel::None => own.level,
+        (_, Some(ShareLevel::Read)) => AccessLevel::Read,
+        (_, Some(ShareLevel::Write)) => AccessLevel::Write,
+        _ => AccessLevel::None,
+    })
+}
+
+/// The card for `arguments`, for a person who chose the access on it.
+pub(super) async fn shared_with(state: &AppState, who: &Caller, arguments: &Value) -> Result<Wish> {
+    let level = serde_json::from_value(arguments["access"].clone()).map_err(Error::internal)?;
+    let folder = arguments["folder"].as_str().unwrap_or_default();
+    match share_folder(state, who, folder, &arguments["people"], level).await? {
+        Did::Wants(wish) if wish.already.is_none() => Ok(*wish),
+        _ => Err(wrong("This changes nothing any more.")),
+    }
+}
+
+async fn share_folder(
+    state: &AppState,
+    who: &Caller,
+    asked: &str,
+    people_asked: &Value,
+    level: ShareLevel,
+) -> Result<Did> {
+    let (people, without) = people(state, who, people_asked).await?;
     let (storage, smart) = tokio::join!(storage(state), smart_pools(state));
     let storage = storage?;
     let folders = folders(&storage, &smart);
-    let folder = find_folder(&folders, &storage, said.given("folder"))?;
+    let folder = find_folder(&folders, &storage, asked)?;
+    let share = storage
+        .shares
+        .iter()
+        .find(|share| folder.smart.is_none() && share.source == folder.path());
+    if share.is_some_and(|share| share.read_only) {
+        return Err(wrong("Imported folders are shared on the Shares page."));
+    }
+    let left_out: Vec<_> = without.iter().map(|name| plain(name)).collect();
+    if people.is_empty() {
+        return Ok(Did::Saw(json!({
+            "answer": format!(
+                "Nobody has a password for shares yet: {}. Nothing was changed. The person sets the passwords on the Users page.",
+                left_out.join(", ")
+            ),
+            PROBLEM: {"code": "no-share-passwords", "names": left_out},
+        })));
+    }
+    let now = people
+        .iter()
+        .map(|person| access_now(folder, share, person));
+    let Some(now) = now.collect::<Option<Vec<_>>>() else {
+        return Ok(Did::Saw(json!({
+            "answer": format!(
+                "The saved access to “{}” is not all in effect now. Nothing was changed. The person checks it on the Shares page.",
+                plain(&folder.path())
+            ),
+            PROBLEM: {"code": "access-unsettled", "names": []},
+        })));
+    };
+    let gains = |now: &AccessLevel, level: ShareLevel| match level {
+        ShareLevel::Read => *now == AccessLevel::None,
+        ShareLevel::Write => *now != AccessLevel::Write,
+    };
+    let given = |level: ShareLevel| match level {
+        ShareLevel::Read => AccessLevel::Read,
+        ShareLevel::Write => AccessLevel::Write,
+    };
+    // Somebody who may do more already keeps that beside the others.
+    let raises = now.iter().any(|now| gains(now, level));
+    let changes = |now: &AccessLevel| gains(now, level) || !raises && *now != given(level);
+    let access: Vec<_> = people
+        .iter()
+        .zip(&now)
+        .map(|(person, now)| AssistantAccessChange {
+            name: plain(&person.name),
+            now: *now,
+            then: if changes(now) { given(level) } else { *now },
+        })
+        .collect();
+    let changed: Vec<_> = people
+        .iter()
+        .zip(&now)
+        .filter(|(_, now)| changes(now))
+        .map(|(person, _)| person.clone())
+        .collect();
+    let already = async || {
+        let path = plain(&folder.path());
+        let mut said = format!("They have this access to “{path}” already. Nothing was changed.");
+        if !left_out.is_empty() {
+            said += &format!(" No password for shares yet: {}.", left_out.join(", "));
+        }
+        let problem = json!({"code": "shared-already", "names": left_out});
+        let mut already = json!({"answer": said, PROBLEM: problem});
+        if let Ok(seen) = look::storage_now(state, Some("shares")).await {
+            let mut list = share_list(&seen, &who.signed_in.account.name);
+            list.retain(|share| share.folder == path);
+            if !list.is_empty() {
+                already[LIST] = json!(list).to_string().into();
+            }
+        }
+        already
+    };
+    if changed.is_empty() {
+        return Ok(Did::Saw(already().await));
+    }
+    let mut wish = share_wish(&storage, folder, share, &changed, level)?;
+    if !without.is_empty() {
+        wish.facts.push(("without", without.join(", ")));
+    }
+    if !raises {
+        wish.already = Some(already().await);
+        wish.access = access;
+        return Ok(Did::Wants(Box::new(wish)));
+    }
+    let other = match level {
+        ShareLevel::Read => ShareLevel::Write,
+        ShareLevel::Write => ShareLevel::Read,
+    };
+    if now.iter().any(|now| gains(now, other)) {
+        wish.level = Some(level);
+    }
+    wish.access = access;
+    Ok(Did::Wants(Box::new(wish)))
+}
+
+/// The change that gives `people` this access, and leaves everybody else's as it is.
+fn share_wish(
+    storage: &StorageOverview,
+    folder: &Folder,
+    share: Option<&Share>,
+    people: &[store::AccountRow],
+    level: ShareLevel,
+) -> Result<Wish> {
     let names: Vec<_> = people.iter().map(|person| person.name.clone()).collect();
-    let mut facts = vec![("people", names.join(", ")), ("access", level.to_owned())];
+    let word = match level {
+        ShareLevel::Read => "read",
+        ShareLevel::Write => "write",
+    };
+    let mut wish = Wish {
+        action: "share-change",
+        name: folder.path(),
+        operation: "share-set",
+        params: Value::Null,
+        facts: vec![("people", names.join(", ")), ("access", word.to_owned())],
+        access: Vec::new(),
+        level: None,
+        already: None,
+    };
     if let Some((pool, now)) = &folder.smart {
         let grants = now["grants"].as_array().cloned().unwrap_or_default();
         let (mut users, mut editors) = (names.clone(), Vec::new());
-        if level == "write" {
+        if level == ShareLevel::Write {
             editors.clone_from(&names);
         }
         let mut keep = Vec::new();
@@ -2009,18 +2228,12 @@ async fn share_folder(state: &AppState, who: &Caller, said: &Said) -> Result<Did
         if !editors.is_empty() {
             params["editors"] = json!(editors);
         }
-        let word = if grants.is_empty() {
-            "share-make"
-        } else {
-            "share-change"
-        };
-        return Ok(wish(
-            word,
-            folder.path(),
-            "smart-folder-share",
-            params,
-            facts,
-        ));
+        if grants.is_empty() {
+            wish.action = "share-make";
+        }
+        wish.operation = "smart-folder-share";
+        wish.params = params;
+        return Ok(wish);
     }
     let entries: Vec<_> = names
         .iter()
@@ -2030,14 +2243,7 @@ async fn share_folder(state: &AppState, who: &Caller, said: &Said) -> Result<Did
         .iter()
         .map(|person| (person.name.clone(), json!(person.uid128)))
         .collect();
-    let now = storage
-        .shares
-        .iter()
-        .find(|share| share.source == folder.path());
-    if let Some(now) = now {
-        if now.read_only {
-            return Err(wrong("Imported folders are shared on the Shares page."));
-        }
+    if let Some(now) = share {
         let mut access: Vec<Value> = Vec::new();
         for old in &now.access {
             let old_level = json!(old.level);
@@ -2055,10 +2261,7 @@ async fn share_folder(state: &AppState, who: &Caller, said: &Said) -> Result<Did
             .iter()
             .filter(|entry| !now.access.iter().any(|old| entry["user"] == old.user));
         access.extend(added.cloned());
-        if json!(access) == json!(now.access) {
-            return Err(wrong("Nothing to do: they have this access already."));
-        }
-        let params = json!({
+        wish.params = json!({
             "name": now.name,
             "dataset": now.source,
             "expectedAccounts": ids,
@@ -2076,13 +2279,8 @@ async fn share_folder(state: &AppState, who: &Caller, said: &Said) -> Result<Did
         if now.guest == Some(ShareLevel::Write) {
             return Err(wrong("Everyone may write there already."));
         }
-        return Ok(wish(
-            "share-change",
-            now.name.clone(),
-            "share-set",
-            params,
-            facts,
-        ));
+        wish.name = now.name.clone();
+        return Ok(wish);
     }
     let name = share_name(&folder.name);
     if storage.shares.iter().any(|share| share.name == name) {
@@ -2090,10 +2288,11 @@ async fn share_folder(state: &AppState, who: &Caller, said: &Said) -> Result<Did
             "Another folder is shared as {name} already. The person picks a name on the Shares page."
         )));
     }
-    facts.insert(0, ("folder", folder.path()));
-    let params = json!({
+    wish.action = "share-make";
+    wish.facts.insert(0, ("folder", folder.path()));
+    wish.params = json!({
         "name": name,
-        "dataset": folder.path(),
+        "dataset": wish.name,
         "createOnly": true,
         "expectedAccounts": ids,
         "access": entries,
@@ -2103,7 +2302,8 @@ async fn share_folder(state: &AppState, who: &Caller, said: &Said) -> Result<Did
         "previousVersions": true,
         "guest": null,
     });
-    Ok(wish("share-make", name, "share-set", params, facts))
+    wish.name = name;
+    Ok(wish)
 }
 
 /// A share's name has small letters, digits, `-` and `_`, and begins with a letter.
@@ -3068,16 +3268,24 @@ pub(super) fn names_found(question: &str, reply: &str, result: &str) -> bool {
 
 /// Whether the person's message names this folder or app.
 pub(super) fn is_named(name: &str, message: &str) -> bool {
+    named_at(name, message).is_some()
+}
+
+/// Where that is in the message in lower case.
+fn named_at(name: &str, message: &str) -> Option<std::ops::Range<usize>> {
     let leaf = name.rsplit('/').next().unwrap_or_default().to_lowercase();
     let part = |letter: char| letter.is_alphanumeric() || matches!(letter, '-' | '_');
     let message = message.to_lowercase();
+    let find = |name: &str| {
+        let mut found = message.match_indices(name);
+        found.find_map(|(at, _)| {
+            let end = at + name.len();
+            let whole = !message[..at].ends_with(part) && !message[end..].starts_with(part);
+            (!name.is_empty() && whole).then_some(at..end)
+        })
+    };
     // "mirror files" is the folder "mirror-files".
-    let spaced = leaf.replace(['-', '_'], " ");
-    spaced != leaf && is_named(&spaced, &message)
-        || !leaf.is_empty()
-            && message.match_indices(&leaf).any(|(at, _)| {
-                !message[..at].ends_with(part) && !message[at + leaf.len()..].starts_with(part)
-            })
+    find(&leaf).or_else(|| find(&leaf.replace(['-', '_'], " ")))
 }
 
 /// The apps with their state in words, or only those that a message names.
@@ -3160,6 +3368,11 @@ fn say_access(seen: &mut Value, account: Option<&str>) {
 
 /// How models write the account of the person themselves.
 const ME: [&str; 3] = ["me", "myself", "i"];
+
+/// Whether a name in a call stands for the person who asks.
+pub(super) fn is_own(name: &str) -> bool {
+    ME.contains(&name.to_lowercase().as_str())
+}
 
 /// Whether the person asks only for what they can open themselves. In doubt they don't: "show me"
 /// and "can I see" ask for everything, and so does a question with "who".
@@ -3250,23 +3463,32 @@ pub(super) async fn names_account(state: &AppState, message: &str) -> Result<boo
     Ok(accounts.iter().any(|one| is_named(&one.name, message)))
 }
 
+/// The message with another name for the folder in it.
+pub(super) fn with_folder(message: &str, folder: &str, other: &str) -> String {
+    let changed = named_at(folder, message).and_then(|found| {
+        let (before, after) = (message.get(..found.start)?, message.get(found.end..)?);
+        Some(format!("{before}{other}{after}"))
+    });
+    changed.unwrap_or_else(|| message.to_owned())
+}
+
 /// The folder and the people that an order names. Small models ask for them again or take others.
 pub(super) async fn share_named(
     state: &AppState,
     message: &str,
-) -> Result<Option<(String, Vec<String>)>> {
+) -> Result<(Option<String>, Vec<String>)> {
     let seen = look::storage_now(state, Some("shares")).await;
     let seen = seen.unwrap_or_default();
     let shares = seen["shares"].as_array().into_iter().flatten();
     let mut folders = shares.map(path_of).filter(|path| is_named(path, message));
-    let (Some(folder), None) = (folders.next(), folders.next()) else {
-        return Ok(None);
+    let folder = match (folders.next(), folders.next()) {
+        (Some(folder), None) => Some(folder.rsplit('/').next().unwrap_or(folder).to_owned()),
+        _ => None,
     };
     let accounts = state.store.run(|conn| store::accounts(conn)).await?;
     let people = accounts.into_iter().map(|one| one.name);
     let people = people.filter(|name| is_named(name, message)).collect();
-    let folder = folder.rsplit('/').next().unwrap_or(folder);
-    Ok(Some((folder.to_owned(), people)))
+    Ok((folder, people))
 }
 
 /// Whether a lookup of who can open what may leave out that somebody without an account is meant.
@@ -3737,6 +3959,78 @@ mod tests {
         assert_eq!(
             app_list(&state).await.unwrap(),
             json!({"appCount":1,"apps":[{"name":"Notes","status":"paused","custom":true}]})
+        );
+    }
+
+    /// The answer to sharing a new Smart Pool folder, or the access on its card.
+    async fn shared(people: &Value, ready: bool, mut folder: Value) -> Value {
+        let system = crate::system::FixedSystem::default().with(
+            "storage",
+            json!({"pools": [], "shares": [], "imports": [], "disks": []}),
+        );
+        let state = AppState::for_tests(None).0.with_system(system.clone());
+        let accounts = state.store.run(move |conn| {
+            store::insert_account(conn, "ben", enzimos_server_protocol::Role::Member, "", 0)?;
+            let ben = "UPDATE accounts SET share_password_at = ?1";
+            conn.execute(ben, [ready.then_some(1)])?;
+            store::accounts(conn)
+        });
+        let ben = accounts.await.unwrap().remove(0);
+        if folder["grants"][0]["accountUid"] == "ben's" {
+            folder["grants"][0]["accountUid"] = ben.uid128.clone().into();
+        }
+        system.set(
+            "smart-pool-status",
+            json!({"pools": [{"pool": "p", "recordState": "active",
+                "inventory": {"name": "family", "folders": [folder]}}]}),
+        );
+        let who = Caller {
+            signed_in: crate::auth::SignedIn {
+                account: ben,
+                token_hash: [0; 32],
+                csrf_token: String::new(),
+                local: true,
+            },
+            client: String::new(),
+            agent: None,
+        };
+        let did = share_folder(&state, &who, "Photos", people, ShareLevel::Read).await;
+        match did.unwrap() {
+            Did::Saw(seen) => seen[PROBLEM].clone(),
+            Did::Wants(wish) => json!(wish.access),
+        }
+    }
+
+    #[tokio::test]
+    async fn no_card_guesses_at_access_that_is_saved_but_not_in_effect() {
+        let folder = |uid: &str, opens: Value, edits: Value| {
+            json!({"id": "f", "name": "Photos", "share": "Photos", "publication": opens, "editors": edits,
+                "grants": [{"accountUid": uid, "nameAtGrant": "ben", "edit": true}]})
+        };
+        let ben = json!(["ben"]);
+        for folder in [
+            folder("ben's", Value::Null, json!([])),
+            folder("ben's", json!([]), json!([])),
+            folder("ben's", json!(["ben"]), json!([])),
+            folder("another", json!(["ben"]), json!(["ben"])),
+        ] {
+            let said = shared(&ben, true, folder.clone()).await;
+            assert_eq!(said["code"], "access-unsettled", "{folder}");
+        }
+        let access = shared(&ben, true, folder("ben's", ben.clone(), ben.clone())).await;
+        assert_eq!(
+            access,
+            json!([{"name": "ben", "now": "write", "then": "read"}])
+        );
+    }
+
+    #[tokio::test]
+    async fn everyone_without_a_share_password_is_named() {
+        let folder = json!({"id": "f", "name": "Photos", "grants": []});
+        let said = shared(&json!(["everyone"]), false, folder).await;
+        assert_eq!(
+            said,
+            json!({"code": "no-share-passwords", "names": ["ben"]})
         );
     }
 

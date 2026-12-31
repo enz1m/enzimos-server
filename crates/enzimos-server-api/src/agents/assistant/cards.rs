@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use enzimos_server_protocol::{
-    AgentLevel, AssistantCard, AssistantCardState as State, AssistantFact, Operation,
-    OperationRequest, OperationState, OperationSubmit,
+    AgentLevel, AssistantAccessChange, AssistantAllow, AssistantCard, AssistantCardState as State,
+    AssistantDecline, AssistantFact, Operation, OperationRequest, OperationState, OperationSubmit,
+    ShareLevel,
 };
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
@@ -15,7 +16,7 @@ use serde_json::{Value, json};
 use super::super::decide::{Decision, decide};
 use super::super::look::plain;
 use super::super::work::cancel;
-use super::{Item, items, missing, put, talk};
+use super::{Item, items, missing, put, talk, tools};
 use crate::auth::confirm_password;
 use crate::error::{Error, Result};
 use crate::operations::{self, Caller};
@@ -41,6 +42,11 @@ pub(super) struct Wish {
     pub operation: &'static str,
     pub params: Value,
     pub facts: Vec<(&'static str, String)>,
+    pub access: Vec<AssistantAccessChange>,
+    /// The access it gives, when the other one would change something too.
+    pub level: Option<ShareLevel>,
+    /// The answer unless the person wants it, as somebody would only lose access.
+    pub already: Option<Value>,
 }
 
 /// These can't be undone, so they need the password also where the dashboard's own page
@@ -101,6 +107,8 @@ pub(super) fn shown(item: &Item, now: i64) -> Option<AssistantCard> {
         action: text(&data["action"])?,
         name: text(&data["name"])?,
         facts: serde_json::from_value::<Vec<AssistantFact>>(data["facts"].clone()).ok()?,
+        access: serde_json::from_value(data["access"].clone()).unwrap_or_default(),
+        level: serde_json::from_value(data["level"].clone()).unwrap_or_default(),
         needs_password: data["password"] == true,
         review: data["review"] == true,
         operation: text(&data["operation"]),
@@ -366,6 +374,34 @@ pub(super) async fn put_up(
         Some(_) => return Err(refused("The server is already doing this.")),
         None => {}
     }
+    let (data, operation) = prepared(state, who, call, wish, by_description).await?;
+    let result = data["result"].as_str().unwrap_or_default().to_owned();
+    let chat = chat.to_owned();
+    state
+        .store
+        .run(move |conn| {
+            put(
+                conn,
+                now,
+                &chat,
+                "card",
+                &data,
+                Some(state_name(State::Waiting)),
+                operation.as_deref(),
+            )
+        })
+        .await?;
+    Ok(result)
+}
+
+/// What is kept of a card, with its planned operation.
+async fn prepared(
+    state: &AppState,
+    who: &Caller,
+    call: &Value,
+    wish: Wish,
+    by_description: bool,
+) -> Result<(Value, Option<String>)> {
     let mut data = json!({
         "call": call,
         "action": wish.action,
@@ -374,6 +410,8 @@ pub(super) async fn put_up(
         "facts": wish.facts.iter()
             .map(|(key, value)| json!({"key": key, "value": plain(value)}))
             .collect::<Vec<_>>(),
+        "access": wish.access,
+        "level": wish.level,
     });
     let mut operation = None;
     if wish.operation == MKDIR {
@@ -405,24 +443,56 @@ pub(super) async fn put_up(
         data["digest"] = json!(planned.plan_sha256);
         operation = Some(planned.id);
     }
-    let result = "Not done yet. A card now asks the person to allow it. Nothing changes until they click on it.";
-    data["result"] = json!(result);
-    let chat = chat.to_owned();
-    state
+    data["result"] = json!(
+        "Not done yet. A card now asks the person to allow it. Nothing changes until they click on it."
+    );
+    Ok((data, operation))
+}
+
+/// Plans a waiting card again with the access that the person chose on it.
+pub(super) async fn choose(
+    state: &AppState,
+    who: Caller,
+    id: i64,
+    level: ShareLevel,
+) -> Result<()> {
+    let (_, old) = waiting(state, who.signed_in.account.id, id).await?;
+    if old["level"].is_null() {
+        return Err(over());
+    }
+    if old["level"] == json!(level) {
+        return Ok(());
+    }
+    let mut call = old["call"].clone();
+    call["arguments"]["access"] = json!(level);
+    let wish = tools::shared_with(state, &who, &call["arguments"]).await?;
+    let (data, operation) = prepared(state, &who, &call, wish, false).await?;
+    let (before, planned) = (old["operation"].clone(), operation.clone());
+    let kept = state
         .store
         .run(move |conn| {
-            put(
-                conn,
-                now,
-                &chat,
-                "card",
-                &data,
-                Some(state_name(State::Waiting)),
-                operation.as_deref(),
-            )
+            let changed = conn.execute(
+                "UPDATE assistant_items SET data = ?1, operation = ?2
+                 WHERE id = ?3 AND state = ?4 AND operation = ?5",
+                params![
+                    data.to_string(),
+                    operation,
+                    id,
+                    state_name(State::Waiting),
+                    before.as_str()
+                ],
+            )?;
+            if changed == 0 { Err(over()) } else { Ok(()) }
         })
-        .await?;
-    Ok(result.into())
+        .await;
+    let unused = match kept {
+        Ok(()) => old["operation"].as_str(),
+        Err(_) => planned.as_deref(),
+    };
+    if let Some(unused) = unused {
+        cancel(state, unused).await;
+    }
+    kept
 }
 
 fn refused(text: &str) -> Error {
@@ -469,14 +539,25 @@ async fn waiting(state: &AppState, owner: i64, id: i64) -> Result<(String, Value
         .await
 }
 
-/// Takes the card from `from` to `to`, which only one request can do.
-async fn turn(state: &AppState, id: i64, from: State, to: State) -> Result<()> {
+/// Whether the person saw this operation on the card. One with a switch can have another since.
+fn seen(data: &Value, operation: Option<&str>) -> Result<()> {
+    let same = match operation {
+        Some(shown) => data["operation"] == shown,
+        None => data["level"].is_null(),
+    };
+    if same { Ok(()) } else { Err(changed()) }
+}
+
+/// Takes the card with this operation from waiting to `to`, which only one request can do.
+async fn turn(state: &AppState, id: i64, data: &Value, to: State) -> Result<()> {
+    let operation = data["operation"].as_str().map(str::to_owned);
     state
         .store
         .run(move |conn| {
             let changed = conn.execute(
-                "UPDATE assistant_items SET state = ?1 WHERE id = ?2 AND state = ?3",
-                params![state_name(to), id, state_name(from)],
+                "UPDATE assistant_items SET state = ?1
+                 WHERE id = ?2 AND state = ?3 AND operation IS ?4",
+                params![state_name(to), id, state_name(State::Waiting), operation],
             )?;
             if changed == 0 { Err(over()) } else { Ok(()) }
         })
@@ -487,10 +568,14 @@ pub(super) async fn allow(
     state: &AppState,
     who: Caller,
     id: i64,
-    password: Option<String>,
+    AssistantAllow {
+        password,
+        operation,
+    }: AssistantAllow,
 ) -> Result<()> {
     let owner = who.signed_in.account.id;
     let (chat, data) = waiting(state, owner, id).await?;
+    seen(&data, operation.as_deref())?;
     if data["password"] == true {
         if !who.signed_in.local {
             return Err(Error::password_unavailable());
@@ -500,7 +585,7 @@ pub(super) async fn allow(
         // Checking a password takes a moment.
         waiting(state, owner, id).await?;
     }
-    turn(state, id, State::Waiting, State::Running).await?;
+    turn(state, id, &data, State::Running).await?;
     let state = state.clone();
     // On its own, so that a closed page can't leave it half done.
     let work = tokio::spawn(async move {
@@ -636,9 +721,15 @@ async fn off_site(state: &AppState, who: &Caller) -> Result<()> {
         .await
 }
 
-pub(super) async fn decline(state: &AppState, who: Caller, id: i64) -> Result<()> {
+pub(super) async fn decline(
+    state: &AppState,
+    who: Caller,
+    id: i64,
+    AssistantDecline { operation }: AssistantDecline,
+) -> Result<()> {
     let (chat, data) = waiting(state, who.signed_in.account.id, id).await?;
-    turn(state, id, State::Waiting, State::Declined).await?;
+    seen(&data, operation.as_deref())?;
+    turn(state, id, &data, State::Declined).await?;
     if let Some(operation) = data["operation"].as_str() {
         cancel(state, operation).await;
     }

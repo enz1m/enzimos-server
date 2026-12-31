@@ -10,7 +10,7 @@ import { destroyPlan } from "./demo-storage";
 const now = Math.floor(Date.now() / 1000);
 const card = (card: Partial<AssistantCard>): AssistantEntry => ({
   kind: "card",
-  card: { state: "waiting", action: "app-restart", name: "", facts: [], needsPassword: false, review: false, operation: null, expires: now + 600, error: null, ...card },
+  card: { state: "waiting", action: "app-restart", name: "", facts: [], access: [], level: null, needsPassword: false, review: false, operation: null, expires: now + 600, error: null, ...card },
 });
 const user = (text: string): AssistantEntry => ({ kind: "user", text });
 const answer = (text: string, links: AssistantLink[] = []): AssistantEntry => ({ kind: "answer", text, links });
@@ -71,6 +71,24 @@ const chats: Record<string, { title: string; items: AssistantEntry[]; running?: 
       },
     ],
   },
+  "assistant-share": {
+    title: "Share films with everyone",
+    items: [
+      user("Let everyone change files in films"), look("get_storage"),
+      card({
+        action: "share-change", name: "tank/films", review: true, operation: "demo", level: "write",
+        facts: [{ key: "people", value: "anna, ben" }, { key: "access", value: "write" }, { key: "without", value: "lisa" }],
+        access: [{ name: "anna", now: "none", then: "write" }, { name: "ben", now: "read", then: "write" }, { name: "max", now: "write", then: "write" }],
+      }),
+    ],
+  },
+  "assistant-shared": {
+    title: "Let everyone see films",
+    items: [
+      user("Let everyone see films"), look("share_folder"), { kind: "problem", code: "shared-already", names: ["lisa"] },
+      { kind: "shares", incomplete: false, shares: [share("tank/films", { open: [person("ben"), person("max", true)], change: [person("max", true)] })] },
+    ],
+  },
   "assistant-delete": {
     title: "Delete the pool tank",
     items: [
@@ -87,7 +105,7 @@ const chats: Record<string, { title: string; items: AssistantEntry[]; running?: 
       card({ action: "folder-snapshot", name: "tank/photos", state: "expired" }),
       user("share the media folder with ben, he only needs to watch"),
       card({ action: "share-make", name: "tank/media", state: "refused", facts: [{ key: "people", value: "ben" }, { key: "access", value: "read" }] }),
-      { kind: "problem", code: "stopped" },
+      { kind: "problem", code: "stopped", names: [] },
     ],
   },
 };
@@ -121,12 +139,20 @@ export function demoAssistant(screen: string): AssistantClient {
     send: async ({ chat = "new", text }) => {
       const open = at(chat);
       open.title ||= text;
-      open.items = [...open.items, user(text), { kind: "problem", code: "assistant-no-answer" }];
+      open.items = [...open.items, user(text), { kind: "problem", code: "assistant-no-answer", names: [] }];
       return { chat };
     },
     stop: async (id) => { at(id).running = false; },
     forget: async (id) => { delete chats[id]; },
     allow: async (n) => change(n, "done"),
+    choose: async (n, level) => {
+      const chat = Object.values(chats)[Math.floor(n / 100)];
+      chat.items = chat.items.map((entry, i) =>
+        i === n % 100 && entry.kind === "card"
+          ? { kind: "card", card: { ...entry.card, level, access: entry.card.access.map((one) => ({ ...one, then: one.now === "write" || level === "write" ? "write" : "read" })) } }
+          : entry,
+      );
+    },
     decline: async (n) => change(n, "declined"),
     plan: async () => ({ plan: destroyPlan }) as unknown as Operation,
   };

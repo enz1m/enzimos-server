@@ -3,6 +3,7 @@
   // is closed; here it is only shown.
   import { onMount, tick } from "svelte";
   import type { AssistantCard } from "../api/generated/AssistantCard";
+  import type { ShareLevel } from "../api/generated/ShareLevel";
   import type { AssistantChat } from "../api/generated/AssistantChat";
   import type { AssistantOverview } from "../api/generated/AssistantOverview";
   import { ApiFailure } from "../api/client";
@@ -48,6 +49,7 @@
   let error = $state("");
   let sending = $state(false);
   let acting = $state(0);
+  let choosing = $state(0);
   let refreshing = $state(0);
   let refreshError = $state("");
   let lookOnly = $state(remembered("enzimos-assistant-look") === "1");
@@ -196,6 +198,19 @@
     }
   }
 
+  async function choose(id: number, level: ShareLevel) {
+    const current = chatId;
+    choosing = id;
+    error = "";
+    try {
+      await client.choose(id, level);
+    } catch (e) {
+      if (current === chatId) error = sentence(e);
+    }
+    if (current === chatId) await follow();
+    choosing = 0;
+  }
+
   // A lost response can follow a successful submission. Retry only the read.
   async function refreshCard(id: number) {
     refreshing = id;
@@ -269,16 +284,18 @@
         {:else if entry.kind === "shares"}<Shares shares={entry.shares} incomplete={entry.incomplete} />
         {:else if entry.kind === "look" && entry.tool === "search_docs" && guided(id)}<!-- The card says the same. -->
         {:else if entry.kind === "look"}<div class="step"><Icon name="eye" size={14} />{lookText(entry.tool, entry.about)}</div>
-        {:else if entry.kind === "problem"}<div class="step"><Icon name={entry.code === "stopped" || entry.code === "unchanged" ? "circle-stop" : entry.code === "no-guide" ? "info" : "triangle-alert"} size={14} />{problemText(entry.code)}</div>
+        {:else if entry.kind === "problem"}<div class="step"><Icon name={entry.code === "stopped" || entry.code === "unchanged" ? "circle-stop" : ["no-guide", "no-guests", "shared-already", "no-share-passwords", "access-unsettled"].includes(entry.code) ? "info" : "triangle-alert"} size={14} /><span>{problemText(entry.code)}{#if entry.names?.length}<br />{t("assistant-problem-no-password", { names: entry.names.join(", ") })}{/if}</span></div>
           {#if entry.code === "cut" && id === chat?.items.at(-1)?.id && !running}<div><Button onclick={() => send(t("assistant-continue"))}>{t("assistant-continue")}</Button></div>{/if}
         {:else if entry.kind === "card"}
           <Card
             card={entry.card}
             {now}
             busy={acting === id || refreshing === id}
+            choosing={choosing === id}
+            onchoose={(level) => choose(id, level)}
             onallow={() => act(id, () => client.allow(id))}
             onreview={() => { reviewing = { id, card: entry.card }; reviewOpen = true; }}
-            ondecline={() => act(id, () => client.decline(id))}
+            ondecline={() => act(id, () => client.decline(id, entry.card.operation ?? undefined))}
           />
         {:else}<div class="step"><Icon name="info" size={14} />{t("assistant-page-old")}</div>
         {/if}
@@ -349,7 +366,7 @@
 </aside>
 
 <Question bind:open={forgetting} icon="trash-2" title={t("assistant-forget-title")} text={t("assistant-forget-text")} confirm={t("assistant-forget")} destructive onconfirm={forget} />
-{#if reviewing}{#key reviewing.id}
+{#if reviewing}{#key `${reviewing.id} ${reviewing.card.operation}`}
   <Review bind:open={reviewOpen} id={reviewing.id} card={reviewing.card} {client} onallowed={() => refreshCard(reviewing!.id)} />
 {/key}{/if}
 

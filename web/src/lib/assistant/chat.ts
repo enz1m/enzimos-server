@@ -1,10 +1,12 @@
 import { request } from "../api/client";
+import type { AccessLevel } from "../api/generated/AccessLevel";
 import type { AssistantCard } from "../api/generated/AssistantCard";
 import type { AssistantChat } from "../api/generated/AssistantChat";
 import type { AssistantFact } from "../api/generated/AssistantFact";
 import type { AssistantMessage } from "../api/generated/AssistantMessage";
 import type { AssistantOverview } from "../api/generated/AssistantOverview";
 import type { Operation } from "../api/generated/Operation";
+import type { ShareLevel } from "../api/generated/ShareLevel";
 import { t } from "../i18n";
 
 const at = (id: string) => `/assistant/chats/${encodeURIComponent(id)}`;
@@ -17,8 +19,9 @@ export const assistantApi = {
   send: (message: AssistantMessage) => request<{ chat: string }>("POST", "/assistant/messages", message),
   stop: (id: string) => request<void>("POST", `${at(id)}/stop`, {}),
   forget: (id: string) => request<void>("DELETE", at(id)),
-  allow: (card: number, password?: string) => request<void>("POST", `/assistant/cards/${card}/allow`, { password }, AbortSignal.timeout(30_000)),
-  decline: (card: number) => request<void>("POST", `/assistant/cards/${card}/decline`, {}, AbortSignal.timeout(30_000)),
+  allow: (card: number, password?: string, operation?: string) => request<void>("POST", `/assistant/cards/${card}/allow`, { password, operation }, AbortSignal.timeout(30_000)),
+  choose: (card: number, level: ShareLevel) => request<void>("POST", `/assistant/cards/${card}/access`, { level }, AbortSignal.timeout(30_000)),
+  decline: (card: number, operation?: string) => request<void>("POST", `/assistant/cards/${card}/decline`, { operation }, AbortSignal.timeout(30_000)),
   plan: (operation: string) => request<Operation>("GET", `/operations/${operation}`),
 };
 export type AssistantClient = typeof assistantApi;
@@ -52,9 +55,14 @@ export const forGood = (card: AssistantCard) => /^disk-erase$|-delete$/.test(car
 /** What a card is about. The words are the dashboard's own, the names come from the server's plan. */
 export const cardTitle = (card: AssistantCard) => t(`assistant-card-${card.action}`, { name: card.name });
 
+/** The facts of a card that its list of people doesn't show better. */
+export const plainFacts = ({ facts, access }: AssistantCard) => facts.filter(({ key }) => !access.length || !["people", "access"].includes(key));
+
+export const accessText = (level: AccessLevel) => t(level === "none" ? "access-none" : `assistant-access-${level}`);
+
 export function factText({ key, value }: AssistantFact): string {
   if (key === "protection") return value === "fastMirror" ? t("ui-smart-pool-fast-mirror") : t(`folder-level-${value}`);
-  if (key === "access") return t(value === "write" ? "assistant-access-write" : "assistant-access-read");
+  if (key === "access") return accessText(value === "write" ? "write" : "read");
   if ((key === "memory" || key === "cores") && value === "0") return t("assistant-no-limit");
   return value;
 }
@@ -69,10 +77,13 @@ export function lookText(tool: string, about: string | null): string {
 }
 
 export function problemText(code: string): string {
+  if (["no-share-passwords", "access-unsettled"].includes(code)) return t(`assistant-problem-${code}`);
   if (code === "stopped") return t("assistant-problem-stopped");
   if (code === "install-pending") return t("assistant-install-pending");
   if (code === "card-results") return t("assistant-card-results");
   if (code === "unchanged") return t("assistant-problem-unchanged");
+  if (code === "no-guests") return t("assistant-problem-no-guests");
+  if (code === "shared-already") return t("assistant-problem-shared-already");
   if (code === "no-guide") return t("assistant-problem-no-guide");
   if (code === "cut") return t("assistant-problem-cut");
   if (code === "busy") return t("assistant-problem-busy");

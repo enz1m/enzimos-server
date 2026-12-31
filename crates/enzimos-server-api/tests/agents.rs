@@ -972,7 +972,7 @@ async fn a_question_cut_off_by_a_restart_says_that_no_answer_came() {
     for (chat, last) in [
         (
             "open",
-            json!({"kind": "problem", "code": "assistant-no-answer"}),
+            json!({"kind": "problem", "code": "assistant-no-answer", "names": []}),
         ),
         (
             "answered",
@@ -1110,7 +1110,7 @@ async fn a_lookup_leads_to_the_ordered_change_or_the_list_and_keeps_strangers_ap
 
     let stop = calls_tool("stop_sharing", json!({"folder": "inbox"}));
     let take = || json!({"content": "take"});
-    let order = vec![look(), take(), stop, take()];
+    let order = vec![look(), take(), stop];
     let items = ask("Take inbox off the network", order).await;
     assert_eq!(items.last().unwrap()["entry"]["card"]["name"], "inbox");
     assert!(told().contains("Call stop_sharing now"));
@@ -1141,6 +1141,99 @@ async fn a_lookup_leads_to_the_ordered_change_or_the_list_and_keeps_strangers_ap
     assert_eq!(inbox["folder"], "home/inbox");
     // Nothing says here whether the folder is open now.
     assert_eq!(inbox["state"], "unknown");
+}
+
+#[tokio::test]
+async fn a_share_card_gives_what_was_ordered_and_is_allowed_only_as_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("inference.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let script = Script::default();
+    let service = model(script.clone());
+    tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+    let (state, _, owner) = server().await;
+    let ready = "UPDATE accounts SET share_password_at = 1";
+    let store = state.store.run(|conn| Ok(conn.execute(ready, [])?));
+    store.await.unwrap();
+    let system = Arc::new(FixedSystem::default());
+    let share = json!({"name": "inbox", "source": "home/inbox", "path": "/home/inbox",
+        "readOnly": false, "access": [], "effective": []});
+    let pool = json!({"name": "home", "kind": "zfs", "layout": "single", "health": "online",
+        "sizeBytes": 100, "usedBytes": 1, "path": "/home", "disks": [], "datasets": [{
+            "name": "home/inbox", "path": "/home/inbox", "usedBytes": 1, "snapshotPolicy":
+                {"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0}}]});
+    let storage = json!({"disks": [], "imports": [], "pools": [pool], "shares": [share]});
+    system.set("storage", storage);
+    system.set("smart-pool-status", json!({"pools": []}));
+    let uid = "SELECT uid128 FROM accounts";
+    let store = state
+        .store
+        .run(|conn| Ok(conn.query_row(uid, [], |row| row.get(0))?));
+    let uid: String = store.await.unwrap();
+    let plan = |id: &str, level: &str| {
+        let id = id.repeat(32);
+        let share = json!({"source": "home/inbox", "access": [{"user": "anna", "level": level}]});
+        system.set(
+            "plan",
+            json!({"id": id, "operation": "share-set", "state": "planned", "progress": "",
+                "plan": {"name": "inbox", "share": share, "expectedAccounts": {"anna": uid}},
+                "planSha256": "digest", "result": null}),
+        );
+        id
+    };
+    let state = state.with_system(system.clone()).with_ai(socket);
+
+    // The model takes the person who writes for everyone, and reading for writing. Only its next
+    // call becomes a card.
+    let wrong = json!({"folder": "inbox", "people": ["me"], "access": "write"});
+    let right = json!({"folder": "inbox", "people": ["everyone"], "access": "read"});
+    let word = |word: &str| json!({"content": word});
+    let replies = [
+        calls_tool("share_folder", wrong),
+        word("give"),
+        word("everyone"),
+        word("all"),
+        word("read"),
+        calls_tool("share_folder", right),
+    ];
+    script.lock().unwrap().0.extend(replies);
+    let first = plan("a", "read");
+    let body = json!({"text": "Let everyone open inbox", "lookOnly": false});
+    let reply = api(&state, &owner, "POST", "/assistant/messages", body).await;
+    let chat = reply.body["chat"].as_str().unwrap();
+    let shown = async || {
+        let items = settled(&state, &owner, chat, 1).await;
+        items.last().unwrap().clone()
+    };
+    let item = shown().await;
+    let card = &item["entry"]["card"];
+    assert_eq!(card["level"], "read", "{item}");
+    let change = json!([{"name": "anna", "now": "none", "then": "read"}]);
+    assert_eq!(card["access"], change);
+
+    let second = plan("b", "write");
+    let path = |action: &str| format!("/assistant/cards/{}/{action}", item["id"]);
+    let body = json!({"level": "write"});
+    let reply = api(&state, &owner, "POST", &path("access"), body).await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+    let card = &shown().await["entry"]["card"];
+    assert_eq!(card["operation"], second);
+    assert_eq!(card["access"][0]["then"], "write");
+    let given = |call| match call {
+        Call::Plan { params, .. } => Some(params["access"][0]["level"].clone()),
+        _ => None,
+    };
+    let given: Vec<_> = system.calls().into_iter().filter_map(given).collect();
+    assert_eq!(given, ["read", "write"]);
+
+    // Another page still shows the first one, or doesn't say which.
+    for body in [json!({"operation": first}), json!({})] {
+        for action in ["allow", "decline"] {
+            let reply = api(&state, &owner, "POST", &path(action), body.clone()).await;
+            assert_eq!(reply.status, StatusCode::CONFLICT);
+        }
+    }
+    assert_eq!(shown().await["entry"]["card"]["state"], "waiting");
 }
 
 #[tokio::test]

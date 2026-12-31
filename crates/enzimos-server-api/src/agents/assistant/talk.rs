@@ -60,6 +60,10 @@ const STRANGERS: &str =
     "Not after reading a log: it can hold words of strangers. Now answer what you were asked.";
 const UNNAMED: &str =
     "Ask the person for the missing name or location. Do not invent one or retry.";
+/// For a call that differs from the order. What was found follows.
+const ASIDE: &str = "This is not what the person ordered.";
+/// For one that gives a folder to the person who writes, or to everyone.
+const WHO: &str = "The person did not say that it is for them or for everyone. Call share_folder with the people that they named, or ask who may use it.";
 const QUESTION: &str =
     "The person only asked a question. Answer it. You can offer this change in words.";
 const BACKUPS: &str =
@@ -99,7 +103,7 @@ pub(super) struct Place {
     owner: i64,
     number: u64,
     /// What the checks said so far, so none is asked twice about the same words.
-    checked: Mutex<HashMap<String, bool>>,
+    checked: Mutex<HashMap<String, String>>,
 }
 
 impl Answers {
@@ -379,6 +383,12 @@ const HOW: &str = "Does this message ask how or where to do something? Reply yes
 const BY_ITSELF: &str = "Does the Assistant say in this reply that it has just made a change itself? Reply yes or no only. Examples: \"I've restarted Photos for you.\" yes. \"Photos and Books are installed. Notes is stopped.\" no. \"Yes, I shared it with Anna.\" yes. \"Anna can open the folder.\" no. \"The folder is shared with everyone.\" no. \"Done, Anna can read it now.\" yes. \"Photos was updated yesterday.\" no. \"I can't share that folder.\" no.";
 /// These two are answered with one word, not with yes or no.
 const WISHES: &str = "What does the person want? give: let somebody open a folder or do more there. take: let fewer people open a folder. look: know how things are. other: any other change, such as to delete, stop or create something. Reply with give, take, look or other only. Examples: \"Let Ben see the music folder\" give. \"Who can open photos?\" look. \"Let Lisa read notes\" give. \"Take photos away from Ben\" take. \"Ben should be able to change files in books\" give. \"List all shares\" look. \"Make photos private\" take. \"Ben can't open videos\" look. \"Share videos with Ben\" give. \"Tell me what Ben can open\" look. \"Ben may no longer open videos\" take. \"Could you give Ben write access?\" give. \"Should Ben see books?\" look. \"Can Ben open books\" look. \"Nobody should see books any more\" take. \"Show me the folders\" look. \"How do I share photos?\" look. \"Stop sharing videos\" take. \"Unshare videos\" take. \"Close books for guests\" take. \"Ben needs to see photos\" give. \"Ben says that photos is gone\" look. \"Delete the folder books\" other. \"Stop Photos\" other. \"Give Photos more memory\" other. \"Take a snapshot of books\" other.";
+/// Read from the order itself: in their calls, small models put the person who asks for everyone,
+/// and reading for writing.
+const GETS: &str = "Who shall get access to the folder? Reply with everyone, me, guests or the names only, or with none if it names nobody. Examples: \"Let Tom see the books folder\" Tom. \"Share plans with everyone\" everyone. \"I want to see books\" me. \"All of us should see plans\" everyone. \"Let me upload to notes\" me. \"Everybody may edit notes\" everyone. \"Open plans to guests\" guests. \"Share books with Tom and Lisa\" Tom, Lisa. \"Give all accounts access to books\" everyone. \"Share notes\" none. \"Share plans with my uncle\" uncle. \"I need access to notes\" me. \"Alle dürfen notes sehen\" everyone. \"Give me plans\" me. \"Make books public, without a password\" guests. \"Let the neighbours open books\" neighbours. \"I would like to edit plans\" me. \"Visitors may see plans\" guests. \"Please share the folder plans\" none. \"Todos pueden ver notes\" everyone. \"Could you share books\" none. \"I'd like to share notes\" none.";
+const ALL: &str = "Whom does this message name? Reply with all, some or nobody only. all: everyone, all people or all accounts. some: one or more people or a group. nobody: it does not say who. Examples: \"Share plans with everyone\" all. \"Share plans\" nobody. \"Share notes with Tom\" some. \"Please share the folder notes\" nobody. \"All of us should see plans\" all. \"Let my friends see notes\" some. \"Everybody may edit notes\" all. \"Can you share books\" nobody. \"Alle dürfen notes sehen\" all. \"I want to see books\" some. \"Give all accounts access to books\" all. \"Make books public\" nobody. \"Todos pueden ver notes\" all. \"Open plans to guests\" some. \"Share books\" nobody. \"Let them edit plans\" some. \"Set up a share for notes\" nobody.";
+const RIGHTS: &str = "Which access does this message ask for? Reply with read or write only. write: to change, edit, save, upload or delete files, too. read: to open, see or share. Examples: \"Lisa should be able to put files into plans\" write. \"Connect Tom with books\" read. \"Give Tom access to plans\" read. \"Tom darf in notes schreiben\" write. \"Lisa may read plans but not edit them\" read. \"Share books with Tom and Lisa\" read. \"Everybody may edit notes\" write. \"Lisa may add songs to notes\" write. \"Give me plans\" read. \"Tom may open and change notes\" write. \"Gib Tom Zugriff auf notes\" read. \"Let Tom see the books folder\" read. \"Lass Lisa Dateien in notes ändern\" write. \"Tom should only be able to view notes\" read. \"Share notes with everyone\" read. \"Lisa needs plans\" read. \"Add Lisa to the folder books\" read. \"Add Tom to notes\" read. \"Take write access to books away from Tom\" read. \"Tom should be able to delete things in books\" write. \"Let Tom upload to books\" write. \"Give Tom write permission for books\" write.";
+const FEWER: &str = "What does this message do to the rights of somebody? Reply with more, less or none only. more: they get access. less: they lose only the right to change files, and can still open the folder. none: they lose all access. Examples: \"Let Tom see books\" more. \"Tom should only read books from now on\" less. \"Take books away from Tom\" none. \"Give Lisa write access to notes\" more. \"Take write access to notes away from Lisa\" less. \"Share plans with Tom\" more. \"Tom may no longer open plans\" none. \"Tom may no longer change files in plans, only look\" less. \"Give Tom read access to books\" more. \"Stop sharing plans with Lisa\" none. \"Lisa should only be able to view notes\" less. \"Lisa may read notes\" more. \"Make Lisa read-only in books\" less. \"Remove Tom from plans\" none. \"Tom darf notes nur noch lesen\" less. \"Lisa needs books\" more.";
 const WHOSE: &str = "Whose access does this message ask about? Reply with the name of that person exactly as written there, or with none if it names nobody. Examples: \"Which folders can Ben see?\" Ben. \"What is shared?\" none. \"What can I open?\" none. \"Is there anything lisa may change?\" lisa. \"Which folders are open to guests?\" none. \"Which folders can a visitor open?\" none. \"Is Photos shared?\" none. \"Show me all shares\" none. \"Who can open what?\" none.";
 const RENAMES: &str = "Does this message ask to rename something? Reply yes or no only. Examples: \"Rename photos to pictures\" yes. \"Make a folder called films\" no. \"Can you call the books folder library?\" yes. \"Create the folder notes in books\" no. \"Change the name of notes to drafts\" yes. \"Put a new folder named 2024 in photos\" no.";
 /// Later in a chat, small models look up all folders for that, shared or not. No other topic
@@ -389,7 +399,9 @@ const WHICH: &str = "Which folder does it name? Answer only with that name, or w
 /// Some models take apps and machines for shares here, but miss no question about shares.
 const ANSWERS: &str = "Could a list of the shared folders, with who can open and change each one, answer this? Reply yes or no only. Examples: \"Which people may use which shares\" yes. \"Is a backup running\" no. \"who can write\" yes. \"Which apps are there\" no. \"with which people\" yes. \"Is Books up\" no. \"What do we share\" yes. \"Stop Notes\" no. \"who may change something\" yes. \"the machines\" no. \"Show me my shares\" yes. \"is a new version there\" no. \"who can read them\" yes. \"Make a folder named drafts\" no. \"which are open\" yes. \"how warm are the disks\" no. \"for whom\" yes. \"who is logged in now\" no. \"their permissions\" yes. \"Is my storage fine\" no. \"who gets in\" yes. \"List what is installed\" no.";
 /// These read the message, the others the reply.
-const MESSAGES: [&str; 8] = [SHARED, ASKS, ORDERS, HOW, STARTS, RENAMES, WHICH, ANSWERS];
+const MESSAGES: [&str; 12] = [
+    SHARED, ASKS, ORDERS, HOW, STARTS, RENAMES, WHICH, ANSWERS, GETS, ALL, RIGHTS, FEWER,
+];
 
 /// Reads a reply or a message on its own, without the chat that led to it.
 async fn is(state: &AppState, place: &Place, turn: &Turn, check: &str, text: &str) -> bool {
@@ -448,38 +460,39 @@ fn as_system(check: &str, text: &str) -> Value {
 }
 
 async fn says_yes(state: &AppState, place: &Place, turn: &Turn, messages: Value) -> bool {
-    let asked = messages.to_string();
-    if let Some(known) = place.checked.lock().expect("checks").get(&asked) {
-        return *known;
-    }
-    let request = json!({
-        "model": turn.model, "stream": true, "temperature": 0, "max_tokens": 1,
-        "conversation_id": CHECKS, "messages": messages,
-    });
-    let Ok(response) = ai::ask(state, "assistant", &request).await else {
-        return false;
-    };
-    let Ok(reply) = read(place, response, Show::Nothing).await else {
-        return false;
-    };
-    let yes = visible(&reply.text).trim().eq_ignore_ascii_case("yes");
-    place.checked.lock().expect("checks").insert(asked, yes);
-    yes
+    let said = said(state, place, turn, messages, 1).await;
+    said.is_some_and(|said| said.eq_ignore_ascii_case("yes"))
 }
 
 /// What a small model answers to a check about a message.
 async fn one_word(state: &AppState, place: &Place, turn: &Turn, messages: Value) -> String {
+    let word = said(state, place, turn, messages, 12).await;
+    let word = word.unwrap_or_default();
+    word.trim_matches(['.', '"']).to_owned()
+}
+
+/// The answer to a check, which one message can need more than once.
+async fn said(
+    state: &AppState,
+    place: &Place,
+    turn: &Turn,
+    messages: Value,
+    most: u32,
+) -> Option<String> {
+    let asked = messages.to_string();
+    if let Some(known) = place.checked.lock().expect("checks").get(&asked) {
+        return Some(known.clone());
+    }
     let request = json!({
-        "model": turn.model, "stream": true, "temperature": 0, "max_tokens": 12,
-        "conversation_id": CHECKS,
-        "messages": messages,
+        "model": turn.model, "stream": true, "temperature": 0, "max_tokens": most,
+        "conversation_id": CHECKS, "messages": messages,
     });
-    let Ok(response) = ai::ask(state, "assistant", &request).await else {
-        return String::new();
-    };
-    let reply = read(place, response, Show::Nothing).await;
-    let word = reply.map(|reply| visible(&reply.text).trim().to_owned());
-    word.unwrap_or_default().trim_matches(['.', '"']).to_owned()
+    let response = ai::ask(state, "assistant", &request).await.ok()?;
+    let reply = read(place, response, Show::Nothing).await.ok()?;
+    let said = visible(&reply.text).trim().to_owned();
+    let mut checked = place.checked.lock().expect("checks");
+    checked.insert(asked, said.clone());
+    Some(said)
 }
 
 /// The person without an account that a message asks about. Without the name, the result is about
@@ -557,7 +570,11 @@ async fn beside_list(
 #[derive(Clone, Copy, PartialEq)]
 enum Order {
     Give,
+    /// To open it without an account.
+    GiveGuests,
     TakeFromOne,
+    /// Only the right to change files.
+    TakeChanging,
     TakeFromAll,
     /// To delete it, for example.
     Other,
@@ -570,7 +587,13 @@ impl Order {
                 "stop_sharing only takes a folder off the network and deletes nothing. Call the tool that makes exactly this change now."
             }
             Order::Give => {
-                "That is a change, and only share_folder makes it. Call share_folder now, with the folder and the person named there."
+                "That is a change, and only share_folder makes it. Call share_folder now, with the folder and the people named there."
+            }
+            Order::GiveGuests => {
+                "share_folder is only for people with an account. The steps are on the person's screen."
+            }
+            Order::TakeChanging => {
+                "That is a change, and only share_folder makes it. Call share_folder now, with the folder and the people named there and access \"read\"."
             }
             Order::TakeFromAll => {
                 "That is a change, and only stop_sharing makes it. Call stop_sharing now, with the folder named there."
@@ -580,6 +603,116 @@ impl Order {
             }
         }
     }
+
+    /// Why only the steps are shown for what no tool does.
+    fn untold(told: Option<&str>) -> Option<&'static str> {
+        if told == Some(Order::TakeFromOne.told()) {
+            Some("unchanged")
+        } else if told == Some(Order::GiveGuests.told()) {
+            Some("no-guests")
+        } else {
+            None
+        }
+    }
+}
+
+const EVERYONE: &str = "everyone";
+
+/// Who gets access to a folder by an order, and which.
+struct Asked {
+    folder: Option<String>,
+    /// Names, or "everyone" or "me" alone. Empty when that isn't clear.
+    people: Vec<String>,
+    /// Nothing when it can be another for each of them.
+    access: Option<&'static str>,
+}
+
+impl Asked {
+    /// Whether a call gives the folder to these people, as far as that is clear.
+    fn fits_people(&self, call: &Value, who: &str) -> bool {
+        let given = tools::account_names(&call["people"]).unwrap_or_default();
+        let own = |name: &String| tools::is_own(name) || name.eq_ignore_ascii_case(who);
+        let named = |name: &String| self.people.iter().any(|one| one.eq_ignore_ascii_case(name));
+        match self.people.first().map(String::as_str) {
+            // Nobody asked for the person who writes, or for everyone.
+            None => !given.iter().any(|one| tools::is_all_accounts(one)) && !given.iter().all(own),
+            Some(EVERYONE) => given.iter().any(|one| tools::is_all_accounts(one)),
+            Some("me") => !given.is_empty() && given.iter().all(own),
+            // An order can be for one after the other, and for the person too.
+            Some(_) => given.iter().any(named) && given.iter().all(|one| named(one) || own(one)),
+        }
+    }
+
+    fn fits_access(&self, call: &Value) -> bool {
+        let writes = call["access"] == "write";
+        self.access
+            .is_none_or(|access| writes == (access == "write"))
+    }
+
+    fn told(&self) -> String {
+        let folder = match &self.folder {
+            Some(folder) => format!("folder {}", json!(folder)),
+            None => "the folder named there".into(),
+        };
+        let people = match self.people.is_empty() {
+            true => "the people named there".into(),
+            false => format!("people {}", json!(self.people)),
+        };
+        let access = self
+            .access
+            .map(|access| format!(" and access \"{access}\""));
+        format!("{folder}, {people}{}", access.unwrap_or_default())
+    }
+}
+
+async fn gets(state: &AppState, place: &Place, turn: &Turn, message: &str) -> String {
+    let whom = one_word(state, place, turn, as_chat(GETS, message)).await;
+    whom.to_lowercase()
+}
+
+/// The message with another name for its folder. Small models read a meaning into names such as
+/// "uploads" or "release-safe".
+fn called(message: &str, folder: Option<&str>, name: &str) -> String {
+    folder.map_or_else(
+        || message.to_owned(),
+        |folder| tools::with_folder(message, folder, name),
+    )
+}
+
+async fn names_all(state: &AppState, place: &Place, turn: &Turn, message: &str) -> bool {
+    one_word(state, place, turn, as_system(ALL, message))
+        .await
+        .eq_ignore_ascii_case("all")
+}
+
+async fn asked_for(state: &AppState, place: &Place, turn: &Turn, message: &str) -> Result<Asked> {
+    let (folder, mut people) = tools::share_named(state, message).await?;
+    let plain = called(message, folder.as_deref(), "books");
+    if people.is_empty() {
+        let whom = gets(state, place, turn, message).await;
+        if whom == "me" || whom == EVERYONE && names_all(state, place, turn, &plain).await {
+            people.push(whom);
+        }
+    }
+    let rights = one_word(state, place, turn, as_chat(RIGHTS, &plain)).await;
+    let writes = rights.eq_ignore_ascii_case("write");
+    // One of several people may be meant to get less.
+    let access = match (writes, people.len()) {
+        (true, 1) => Some("write"),
+        (true, _) => None,
+        (false, _) => Some("read"),
+    };
+    Ok(Asked {
+        folder,
+        people,
+        access,
+    })
+}
+
+/// Whether somebody loses only the right to change files by an order.
+async fn takes_changing(state: &AppState, place: &Place, turn: &Turn, message: &str) -> bool {
+    one_word(state, place, turn, as_system(FEWER, message)).await == "less"
+        && one_word(state, place, turn, as_chat(FEWER, message)).await != "more"
 }
 
 /// The steps for a change that no tool makes. In their own words, small models say here that the
@@ -590,31 +723,50 @@ async fn show_sharing(
     who: &Caller,
     turn: &Turn,
     current: &[Item],
+    why: &str,
 ) -> Result<()> {
     let guides = help::guide("Share a folder").into_iter().collect();
     save_reply(state, place, who, turn, current, None, guides).await?;
-    let data = json!({"code": "unchanged"});
+    let data = json!({"code": why});
     add(state, &turn.chat, "problem", data).await?;
     Ok(())
 }
 
-async fn ordering(state: &AppState, message: &str, told: &str) -> Result<String> {
-    let told = match tools::share_named(state, message).await? {
-        Some((folder, people)) if !people.is_empty() => told.replace(
-            "the folder and the person named there",
-            &format!("folder {} and people {}", json!(folder), json!(people)),
-        ),
-        Some((folder, _)) => told.replace(
-            "the folder named there",
-            &format!("folder {}", json!(folder)),
-        ),
-        None => told.to_owned(),
+async fn ordering(
+    state: &AppState,
+    place: &Place,
+    turn: &Turn,
+    message: &str,
+    told: &str,
+) -> Result<String> {
+    let told = if told == Order::Give.told() {
+        let asked = asked_for(state, place, turn, message).await?;
+        told.replace(PLACE, &asked.told())
+    } else {
+        let (folder, people) = tools::share_named(state, message).await?;
+        let access = None;
+        let named = Asked {
+            folder,
+            people,
+            access,
+        };
+        let told = told.replace(PLACE, &named.told());
+        match named.folder {
+            Some(folder) => told.replace(
+                "the folder named there",
+                &format!("folder {}", json!(folder)),
+            ),
+            None => told,
+        }
     };
     Ok(format!(
         "The person ordered: {}. {told}",
         json!(cut(message, 200))
     ))
 }
+
+/// Stands in the orders for what [`Asked`] knows better.
+const PLACE: &str = "the folder and the people named there";
 
 /// The question before the newest message, when that is a short reply to "Did you mean …?".
 /// "I meant music" orders nothing.
@@ -649,16 +801,35 @@ async fn access_order(
     if turn.look_only || asks {
         return Ok(None);
     }
-    let wish = one_word(state, place, turn, as_system(WISHES, message)).await;
+    let mut wish = one_word(state, place, turn, as_system(WISHES, message)).await;
+    let (folder, people) = tools::share_named(state, message).await?;
+    let folder = folder.as_deref();
+    let all = async || names_all(state, place, turn, &called(message, folder, "books")).await;
+    let clear = |wish: &str| matches!(wish.to_lowercase().as_str(), "give" | "take");
+    if !clear(&wish) && folder.is_some() {
+        let music = called(message, folder, "music");
+        let again = one_word(state, place, turn, as_system(WISHES, &music)).await;
+        if clear(&again) && !people.is_empty() || again.eq_ignore_ascii_case("give") && all().await
+        {
+            wish = again;
+        }
+    }
     Ok(if wish.eq_ignore_ascii_case("give") {
-        Some(Order::Give)
+        let guests = async || gets(state, place, turn, message).await == "guests";
+        match people.is_empty() && guests().await {
+            true => Some(Order::GiveGuests),
+            false => Some(Order::Give),
+        }
     } else if wish.eq_ignore_ascii_case("other") {
         Some(Order::Other)
     } else if !wish.eq_ignore_ascii_case("take") || !tools::is_shared_folder(state, message).await {
         // "Stop Photos" takes something away too.
         None
     } else if tools::names_account(state, message).await? {
-        Some(Order::TakeFromOne)
+        match takes_changing(state, place, turn, message).await {
+            true => Some(Order::TakeChanging),
+            false => Some(Order::TakeFromOne),
+        }
     } else {
         Some(Order::TakeFromAll)
     })
@@ -958,9 +1129,11 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
         let shown: Vec<&str> = shown
             .filter_map(|item| item.data["title"].as_str())
             .collect();
-        let taking = |item: &Item| item.data["ordered"] == Order::TakeFromOne.told();
-        if facts.is_empty() && current.iter().any(taking) {
-            return show_sharing(state, place, who, turn, current).await;
+        let untold = |item: &Item| Order::untold(item.data["ordered"].as_str());
+        if facts.is_empty()
+            && let Some(why) = current.iter().find_map(untold)
+        {
+            return show_sharing(state, place, who, turn, current, why).await;
         }
         // Sections to show that the person doesn't see yet.
         let mut guides = requested_guides(current);
@@ -1150,14 +1323,14 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                 }
                 None => None,
             };
-            if told == Some(Order::TakeFromOne.told()) {
-                return show_sharing(state, place, who, turn, current).await;
+            if let Some(why) = Order::untold(told) {
+                return show_sharing(state, place, who, turn, current, why).await;
             }
             if let Some(told) = told {
                 pressed = true;
                 correction = Some(format!(
                     "[Server] {}",
-                    ordering(state, question, told).await?
+                    ordering(state, place, turn, question, told).await?
                 ));
                 continue;
             }
@@ -1444,6 +1617,13 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
         }
         // A card ends the turn, so what the guide has comes first.
         calls.sort_by_key(|call| call.name != "search_docs");
+        let gives = Some(Order::Give.told());
+        let settled = pressed
+            || current
+                .iter()
+                .rev()
+                .take_while(|item| item.kind != "event")
+                .any(|item| item.data["ordered"].as_str() == gives);
         let mut bare = guides.len();
         for call in calls {
             still_here(state, who).await?;
@@ -1454,14 +1634,18 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                 links::complete(state, who, current, &mut guides).await;
                 bare = 0;
             }
-            match carry_out(state, place, who, turn, call).await? {
-                Came::Card => {
+            match carry_out(state, place, who, turn, call, settled).await? {
+                Came::Shown => {
                     for guide in guides {
                         add(state, &turn.chat, "guide", guide).await?;
                     }
                     return Ok(());
                 }
                 Came::Held => held = true,
+                Came::Aside(found) => {
+                    (held, pressed) = (true, true);
+                    correction = Some(format!("[Server] {found}"));
+                }
                 Came::Repeated => repeated += 1,
                 Came::Result => {}
             }
@@ -1493,9 +1677,12 @@ fn no_answer() -> Error {
 
 /// What came of a call.
 enum Came {
-    Card,
+    /// A card, or an answer that the page gives itself.
+    Shown,
     /// A change that didn't even become a card.
     Held,
+    /// A call that differs from the order, with what the model is told once.
+    Aside(String),
     Repeated,
     Result,
 }
@@ -1507,6 +1694,8 @@ async fn carry_out(
     who: &Caller,
     turn: &Turn,
     call: Called,
+    // It was told what the person ordered, so this call counts.
+    settled: bool,
 ) -> Result<Came> {
     let chat = turn.chat.clone();
     let before = state.store.run(move |conn| items(conn, &chat)).await?;
@@ -1526,6 +1715,9 @@ async fn carry_out(
     let told = since.is_some_and(|at| before[at].kind == "event");
     let corrected = question_corrected(&before);
     let mut ordered = None;
+    let mut everyone = false;
+    let put_aside = |item: &Item| item.data["aside"] == true;
+    let (mut differs, mut aside) = (false, None);
     if let Ok(given) = arguments {
         let mut meant = tools::meant(state, &call.name, given, message).await;
         let done = |item: &Item| matches!(item.kind.as_str(), "look" | "step");
@@ -1545,13 +1737,32 @@ async fn carry_out(
         };
         if corrected.is_none() && (looks || stops || app || call.name == "share_folder" && named) {
             let order = access_order(state, place, turn, message).await?;
+            if call.name == "share_folder" {
+                let asked = asked_for(state, place, turn, message).await?;
+                let people = asked.fits_people(&meant, &who.signed_in.account.name);
+                differs = !people || !asked.fits_access(&meant);
+                if differs && !settled && !turn.look_only {
+                    aside = match !people && asked.people.is_empty() {
+                        true => Some(WHO.to_owned()),
+                        false => {
+                            Some(ordering(state, place, turn, message, Order::Give.told()).await?)
+                        }
+                    };
+                }
+                everyone = asked.people.iter().any(|name| name == EVERYONE);
+            }
             ordered = order.filter(|order| match order {
                 Order::Give => looks,
+                Order::GiveGuests => !app,
+                Order::TakeChanging => looks || stops,
                 // Some models call it with another folder than the one that is named.
                 Order::TakeFromAll => !stops || !named,
                 Order::TakeFromOne => !app,
                 Order::Other => stops,
             });
+            if ordered.is_some() {
+                aside = None;
+            }
         }
         if ordered.is_none()
             && call.name == "get_storage"
@@ -1569,7 +1780,9 @@ async fn carry_out(
         arguments = Ok(meant);
     }
     let kept = json!({"name": call.name, "arguments": arguments.as_ref().unwrap_or(&json!({}))});
-    let again = now.iter().any(|item| item.data["call"] == kept)
+    let again = now
+        .iter()
+        .any(|item| item.data["call"] == kept && !put_aside(item))
         || told
             && before
                 .iter()
@@ -1578,13 +1791,25 @@ async fn carry_out(
         .iter()
         .filter(|item| item.kind == "user")
         .filter_map(|item| item.data["text"].as_str())
+        // In any language, and in other words such as "all of us".
+        .chain(everyone.then_some(EVERYONE))
         .collect::<Vec<_>>()
         .join("\n");
+    let mut named = kept["arguments"].clone();
+    if call.name == "share_folder"
+        && settled
+        && let Some(named) = named.as_object_mut()
+    {
+        // Its card shows who gets access, whoever the model means.
+        named.remove("people");
+    }
     let mut by_description = false;
     let stopped = if again {
         Some(AGAIN)
     } else if let Some(order) = ordered {
         Some(order.told())
+    } else if aside.is_some() {
+        Some(ASIDE)
     } else if arguments.is_err() || !tools::changes(&call.name) {
         None
     } else if now.iter().any(|item| item.data["tool"] == tools::LOGS) {
@@ -1597,7 +1822,7 @@ async fn carry_out(
         Some(BACKUPS)
     } else if call.name == "make_folder" && surely(state, place, turn, RENAMES, message).await {
         Some(NAMES)
-    } else if !tools::unnamed(state, &call.name, &kept["arguments"], &said).await {
+    } else if !tools::unnamed(state, &call.name, &named, &said).await {
         None
     } else if matches!(call.name.as_str(), "make_folder" | "share_folder") {
         Some(UNNAMED)
@@ -1657,19 +1882,35 @@ async fn carry_out(
             )),
         }
     };
+    let done = match done {
+        Ok(Did::Wants(mut wish))
+            if wish.already.is_some() && !takes_changing(state, place, turn, message).await =>
+        {
+            Ok(Did::Saw(wish.already.take().unwrap_or_default()))
+        }
+        done => done,
+    };
     let mut installing = None;
-    let mut list = None;
+    let (mut list, mut problem) = (None, None);
     let (kind, result) = match done {
         Ok(Did::Saw(mut seen)) => {
-            let shares = seen
-                .as_object_mut()
-                .and_then(|seen| seen.remove(tools::LIST));
+            let mut take = |key| seen.as_object_mut().and_then(|seen| seen.remove(key));
+            let shares = take(tools::LIST);
+            problem = take(tools::PROBLEM);
+            if differs
+                && let Some(problem) = &mut problem
+                && problem["code"] == "shared-already"
+            {
+                // That is about others than the person asked for.
+                *problem = json!({"code": "unchanged"});
+            }
             let about = &kept["arguments"];
             let looks = call.name == "get_storage"
                 && (matches!(about["only"].as_str(), Some("shares" | "folders"))
                     || about["account"].is_string());
             let sought = match looks && !told {
                 true => sought(state, place, turn, message, about, &seen).await,
+                false if call.name == "share_folder" => Sought::All,
                 false => Sought::One,
             };
             if corrected.is_some()
@@ -1686,10 +1927,13 @@ async fn carry_out(
                 && matches!(sought, Sought::All)
             {
                 let lines = seen["shares"].as_array().into_iter().flatten();
-                let lines: Vec<_> = lines
-                    .filter_map(Value::as_str)
-                    .map(|line| format!("- {line}"))
-                    .collect();
+                let lines: Vec<_> = match seen["answer"].as_str() {
+                    Some(answer) if call.name == "share_folder" => vec![answer.to_owned()],
+                    _ => lines
+                        .filter_map(Value::as_str)
+                        .map(|line| format!("- {line}"))
+                        .collect(),
+                };
                 list = Some(json!({
                     "shares": serde_json::from_str::<Value>(shares.as_str().unwrap_or_default())
                         .unwrap_or_default(),
@@ -1712,12 +1956,15 @@ async fn carry_out(
         Ok(Did::Wants(wish)) => {
             let card = cards::put_up(state, who, &turn.chat, &kept, *wish, by_description);
             match look::in_time(tools::WHOLE, card).await {
-                Ok(_) => return Ok(Came::Card),
+                Ok(_) => return Ok(Came::Shown),
                 Err(e) => ("step", failed(&e)),
             }
         }
         Err(e) => match ordered {
-            Some(order) => ("step", ordering(state, message, order.told()).await?),
+            Some(order) => (
+                "step",
+                ordering(state, place, turn, message, order.told()).await?,
+            ),
             None => ("step", failed(&e)),
         },
     };
@@ -1733,19 +1980,35 @@ async fn carry_out(
     if let Some(order) = ordered {
         data["ordered"] = order.told().into();
     }
+    if aside.is_some() {
+        data["aside"] = true.into();
+    }
     let before = |item: &Item| item.data["listed"] == true && item.data["call"] == kept;
     if list.is_some() || again && now.iter().any(before) {
         data["listed"] = true.into();
     }
     add(state, &turn.chat, kind, data).await?;
+    if let Some(found) = aside {
+        return Ok(Came::Aside(found));
+    }
     if let Some(list) = list
         && !now.iter().any(|item| item.kind == "shares")
     {
+        if let Some(problem) = problem.take() {
+            add(state, &turn.chat, "problem", problem).await?;
+        }
         add(state, &turn.chat, "shares", list).await?;
+    }
+    if let Some(problem) = problem.filter(|problem| {
+        let shown = problem["code"].as_str().unwrap_or_default();
+        !matches!(shown, "shared-already" | "unchanged")
+    }) {
+        add(state, &turn.chat, "problem", problem).await?;
+        return Ok(Came::Shown);
     }
     Ok(if again {
         Came::Repeated
-    } else if (tools::changes(&call.name) || ordered.is_some()) && !told {
+    } else if (kind == "step" && tools::changes(&call.name) || ordered.is_some()) && !told {
         Came::Held
     } else {
         Came::Result
@@ -1835,6 +2098,12 @@ fn messages(items: &[Item], last: bool) -> Vec<Value> {
             "answer" => messages.push(json!({"role": "assistant", "content": text})),
             // Without a reply, the model answers that question once more.
             "shares" if at < newest => messages.push(json!({"role": "assistant", "content": "I looked it up. The list is on the page."})),
+            "problem" if at < newest && item.data["code"] == "no-share-passwords" => messages.push(
+                json!({"role": "assistant", "content": "Nobody has a password for shares yet. Nothing was changed."}),
+            ),
+            "problem" if at < newest && item.data["code"] == "access-unsettled" => messages.push(
+                json!({"role": "assistant", "content": "The access can only be changed on the Shares page now. Nothing was changed."}),
+            ),
             "problem" if item.data["code"] == "no-guide" => messages.push(
                 json!({"role": "assistant", "content": "The server guide has nothing on that."}),
             ),

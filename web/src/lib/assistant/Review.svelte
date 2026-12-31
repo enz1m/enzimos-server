@@ -7,7 +7,8 @@
   import { backupHomes, homeLabel } from "../storage/homes";
   import PlanReview from "../storage/PlanReview.svelte";
   import { Button, Dialog, TextField } from "../ui";
-  import { cardTitle, factText, forGood, type AssistantClient } from "./chat";
+  import Access from "./Access.svelte";
+  import { cardTitle, factText, forGood, plainFacts, type AssistantClient } from "./chat";
 
   let { open = $bindable(false), id, card, client, onallowed }: {
     open?: boolean;
@@ -18,6 +19,7 @@
   } = $props();
 
   let plan = $state.raw<Operation>();
+  const facts = $derived(plainFacts(card));
   let password = $state("");
   let wrong = $state("");
   let error = $state("");
@@ -36,7 +38,7 @@
     busy = true;
     wrong = error = "";
     try {
-      await client.allow(id, password || undefined);
+      await client.allow(id, password || undefined, card.operation ?? undefined);
       open = false;
       onallowed();
     } catch (e) {
@@ -55,9 +57,10 @@
 
 <Dialog bind:open size="lg" title={cardTitle(card)} dismissible={!busy} submitOnEnter>
   <div class="body">
-    {#if card.facts.length}
+    {#if card.access.length}<Access changes={card.access} />{/if}
+    {#if facts.length}
       <dl>
-        {#each card.facts as fact (fact.key)}<dt>{t(`assistant-fact-${fact.key}`)}</dt><dd>{factText(fact)}</dd>{/each}
+        {#each facts as fact (fact.key)}<dt>{t(`assistant-fact-${fact.key}`)}</dt><dd>{factText(fact)}</dd>{/each}
       </dl>
     {/if}
     {#if plan}

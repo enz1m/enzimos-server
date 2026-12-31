@@ -10,4 +10,8 @@ export type AssistantEntry = { "kind": "user", text: string, } | { "kind": "answ
 /**
  * Some folders couldn't be checked and can be missing.
  */
-incomplete: boolean, } | { "kind": "look", tool: string, about: string | null, } | { "kind": "card", card: AssistantCard, } | { "kind": "problem", code: string, };
+incomplete: boolean, } | { "kind": "look", tool: string, about: string | null, } | { "kind": "card", card: AssistantCard, } | { "kind": "problem", code: string, 
+/**
+ * Whom it is about.
+ */
+names: Array<string>, };

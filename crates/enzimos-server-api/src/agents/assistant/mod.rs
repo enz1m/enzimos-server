@@ -15,8 +15,9 @@ use axum::http::{StatusCode, header};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use enzimos_server_protocol::{
-    AssistantAllow, AssistantChat, AssistantChatEntry, AssistantEntry, AssistantItem,
-    AssistantMessage, AssistantModel, AssistantOverview, AssistantProblem,
+    AssistantAllow, AssistantCardAccess, AssistantChat, AssistantChatEntry, AssistantDecline,
+    AssistantEntry, AssistantItem, AssistantMessage, AssistantModel, AssistantOverview,
+    AssistantProblem,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -60,6 +61,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/assistant/chats/{id}", get(chat).delete(forget))
         .route("/assistant/chats/{id}/stop", post(stop))
         .route("/assistant/cards/{id}/allow", post(allow))
+        .route("/assistant/cards/{id}/access", post(access))
         .route("/assistant/cards/{id}/decline", post(decline))
 }
 
@@ -290,7 +292,10 @@ fn shown(item: Item, now: i64, knows: u8) -> Option<AssistantItem> {
         "card" => AssistantEntry::Card {
             card: cards::shown(&item, now)?,
         },
-        "problem" => AssistantEntry::Problem { code: text("code") },
+        "problem" => AssistantEntry::Problem {
+            code: text("code"),
+            names: serde_json::from_value(item.data["names"].clone()).unwrap_or_default(),
+        },
         _ => return None,
     };
     Some(AssistantItem {
@@ -486,7 +491,17 @@ async fn allow(
     Path(id): Path<i64>,
     Json(req): Json<AssistantAllow>,
 ) -> Result<StatusCode> {
-    cards::allow(&state, who, id, req.password).await?;
+    cards::allow(&state, who, id, req).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn access(
+    State(state): State<AppState>,
+    Person(who): Person,
+    Path(id): Path<i64>,
+    Json(req): Json<AssistantCardAccess>,
+) -> Result<StatusCode> {
+    cards::choose(&state, who, id, req.level).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -494,8 +509,9 @@ async fn decline(
     State(state): State<AppState>,
     Person(who): Person,
     Path(id): Path<i64>,
+    Json(req): Json<AssistantDecline>,
 ) -> Result<StatusCode> {
-    cards::decline(&state, who, id).await?;
+    cards::decline(&state, who, id, req).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

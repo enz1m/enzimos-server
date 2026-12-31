@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::storage::{AccessLevel, ShareLevel};
+
 macro_rules! api_type {
     ($item:item) => {
         #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -78,6 +80,15 @@ pub struct AssistantFact {
 }
 
 api_type! {
+/// What somebody may do in a folder now, and once the card is allowed.
+pub struct AssistantAccessChange {
+    pub name: String,
+    pub now: AccessLevel,
+    pub then: AccessLevel,
+}
+}
+
+api_type! {
 /// A change the Assistant asks for. Everything here comes from the server's own plan,
 /// nothing from the model's words.
 pub struct AssistantCard {
@@ -87,6 +98,10 @@ pub struct AssistantCard {
     /// What it happens to.
     pub name: String,
     pub facts: Vec<AssistantFact>,
+    /// The people a folder is shared with, on a card about that.
+    pub access: Vec<AssistantAccessChange>,
+    /// The access that the card gives, while the person can choose another there.
+    pub level: Option<ShareLevel>,
     pub needs_password: bool,
     /// The plan has to be shown before it can be allowed.
     pub review: bool,
@@ -212,6 +227,8 @@ pub enum AssistantEntry {
     /// An answer that didn't come, by its error code.
     Problem {
         code: String,
+        /// Whom it is about.
+        names: Vec<String>,
     },
 }
 
@@ -260,5 +277,24 @@ api_type! {
 pub struct AssistantAllow {
     #[ts(optional)]
     pub password: Option<String>,
+    /// The operation that the person was shown.
+    #[ts(optional)]
+    pub operation: Option<String>,
+}
+}
+
+api_type! {
+/// `POST /api/v1/assistant/cards/{id}/decline`.
+pub struct AssistantDecline {
+    /// The operation that the person was shown.
+    #[ts(optional)]
+    pub operation: Option<String>,
+}
+}
+
+api_type! {
+/// `POST /api/v1/assistant/cards/{id}/access`.
+pub struct AssistantCardAccess {
+    pub level: ShareLevel,
 }
 }

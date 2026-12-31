@@ -3,4 +3,8 @@
 /**
  * `POST /api/v1/assistant/cards/{id}/allow`.
  */
-export type AssistantAllow = { password?: string, };
+export type AssistantAllow = { password?: string, 
+/**
+ * The operation that the person was shown.
+ */
+operation?: string, };
