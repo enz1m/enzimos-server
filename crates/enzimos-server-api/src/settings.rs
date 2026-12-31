@@ -537,6 +537,16 @@ async fn replace_recovery_key(
 
 pub(crate) static SSH_ACCESS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Tells the root service which accounts exist. It holds some SSH keys back
+/// after a start until it knows.
+pub(crate) async fn name_ssh_accounts(state: &AppState) -> Result<()> {
+    let _guard = SSH_ACCESS.lock().await;
+    let users = state.store.run(|db| crate::store::accounts(db)).await?;
+    let uids: Vec<_> = users.into_iter().map(|r| r.uid128).collect();
+    let request = serde_json::json!({"action":"accounts","uids":uids});
+    state.system.call(Call::Ssh(request)).await.map(drop)
+}
+
 async fn ssh(
     State(state): State<AppState>,
     Admin(admin): Admin,

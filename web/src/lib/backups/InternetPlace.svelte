@@ -63,7 +63,7 @@
     <TextField label={t("ui-cloud-secret-key")} type="password" autocomplete="off" need={!value.secret} bind:value={value.secret} />
   {:else if value.kind === "sftp"}
     <TextField label={t("ui-cloud-ssh-user")} autocomplete="off" need={!value.access.trim()} bind:value={value.access} />
-    <TextField label={t("ui-cloud-host-key")} placeholder="ssh-ed25519 …" need={!value.hostKey.trim()} bind:value={value.hostKey} />
+    <TextField label={t("ui-cloud-host-key")} hint={t("ui-cloud-host-key-hint")} placeholder="ssh-ed25519 …" need={!value.hostKey.trim()} bind:value={value.hostKey} />
     <TextArea label={t("ui-cloud-private-key")} need={!value.secret} bind:value={value.secret} />
   {:else}
     <TextField label={t("ui-cloud-oauth-client-id")} autocomplete="off" need={!value.access.trim()} bind:value={value.access} />

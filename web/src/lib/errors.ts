@@ -54,6 +54,7 @@ const KNOWN = new Set([
   "zfs-not-loaded",
   "backup-newer",
   "backups-changed",
+  "vm-key-type",
 ]);
 
 /** Why the server refused a custom app or couldn't start it. */

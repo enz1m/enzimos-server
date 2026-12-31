@@ -44,6 +44,8 @@ const FAILED: &str =
     "Restic failed. Check connectivity, repository password, permissions and available space.";
 const PASSWORD: &str = "Repository password rejected.";
 const KEY: &str = "The storage server refused the access key or sign-in. Update the credentials.";
+const HOST_KEY_TYPE: &str =
+    "Use the storage server's Ed25519, ECDSA P-384, ECDSA P-521 or ML-DSA-44 host key.";
 const HOST_KEY: &str = "The storage server's host key does not match the saved one. If you did not change the server, do not continue.";
 const UNREACHABLE: &str =
     "The storage server could not be reached. Check that it is online and the address is right.";
@@ -864,11 +866,19 @@ fn repository(p: &Plan, dir: &Path) -> Result<Command> {
         }
         "sftp" if u.scheme() == "sftp" && token(&p.access) => {
             let host = u.host_str().ok_or(INVALID)?;
-            if !token(host)
-                || p.host_key.contains(['\r', '\n'])
-                || !p.host_key.starts_with("ssh-ed25519 ")
-            {
+            if !token(host) || p.host_key.contains(['\r', '\n']) {
                 return Err(INVALID);
+            }
+            if ![
+                "ssh-ed25519 ",
+                "ecdsa-sha2-nistp384 ",
+                "ecdsa-sha2-nistp521 ",
+                "ssh-mldsa44-ed25519 ",
+            ]
+            .iter()
+            .any(|kind| p.host_key.starts_with(kind))
+            {
+                return Err(HOST_KEY_TYPE);
             }
             let port = u.port().unwrap_or(22);
             let host_line = if port == 22 {
@@ -2823,6 +2833,11 @@ mod tests {
             std::fs::read_to_string(dir.path().join("known_hosts")).unwrap(),
             "[archive.example]:2222 ssh-ed25519 test\n"
         );
+        p.host_key = "ssh-mldsa44-ed25519 test".into();
+        assert!(repository(&p, dir.path()).is_ok());
+        p.host_key = "ssh-dss test".into();
+        assert_eq!(repository(&p, dir.path()).unwrap_err(), HOST_KEY_TYPE);
+        p.host_key = "ssh-ed25519 test".into();
         p.access = "-oProxyCommand=bad".into();
         assert!(repository(&p, dir.path()).is_err());
     }

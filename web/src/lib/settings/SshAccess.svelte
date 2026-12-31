@@ -48,7 +48,7 @@
     if (input.size > 8192) { error = t("ssh-invalid"); return; }
     try { key = await input.text(); } catch { error = t("ssh-invalid"); }
   }
-  const valid = $derived(/^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521))[ \t]+[A-Za-z0-9+/=]+([ \t]+[^\r\n]*)?$/.test(key.trim()));
+  const valid = $derived(/^(ssh-ed25519|ssh-mldsa44-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521))[ \t]+[A-Za-z0-9+/=]+([ \t]+[^\r\n]*)?$/.test(key.trim()));
 </script>
 
 <Section title={t("ssh-title")} description={t("ssh-help")}>

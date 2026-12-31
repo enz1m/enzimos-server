@@ -8,18 +8,26 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const STATE: &str = "/var/lib/enzimos-server-system/ssh.json";
+/// Keys of [`APART`] types. An earlier version turns SSH off when `ssh.json`
+/// holds a type it does not know, and drops what else it does not know there.
+const MORE: &str = "/var/lib/enzimos-server-system/ssh-more-keys.json";
 const HOST: &str = "/var/lib/enzimos-server-system/ssh_host_ed25519_key";
 const SOCKET: &str = "enzimos-ssh.socket";
 const UNIT: &str = "/run/systemd/system/enzimos-ssh.socket";
 const SERVICE: &str = "/run/systemd/system/enzimos-ssh@.service";
 const RUN: &str = "/run/enzimos-ssh";
 const CONFIG: &str = "/run/enzimos-ssh/config";
+const APART: &str = "ssh-mldsa44-ed25519 ";
 static LOCK: Mutex<()> = Mutex::new(());
+/// An earlier version leaves [`MORE`] alone when an account is deleted, so
+/// after a start its keys wait until the API has named the accounts.
+static ACCOUNTS_KNOWN: AtomicBool = AtomicBool::new(false);
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Deserialize)]
 struct Settings {
     enabled: bool,
     interface: String,
@@ -40,6 +48,9 @@ impl Key {
             &self.uid[..14]
         )
     }
+    fn apart(&self) -> bool {
+        self.public.starts_with(APART)
+    }
 }
 fn account(user: &str, uid: &str) -> Result<()> {
     if !valid_name(user) || uid.len() != 32 || !uid.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -48,15 +59,51 @@ fn account(user: &str, uid: &str) -> Result<()> {
     Ok(())
 }
 fn load() -> Result<Settings> {
-    let data = match fs::read(STATE) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::default()),
-        other => other?,
+    let mut config = match fs::read(STATE) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
+        other => serde_json::from_slice(&other?)?,
     };
-    let config: Settings = serde_json::from_slice(&data)?;
     for key in &config.keys {
         account(&key.user, &key.uid)?;
     }
+    config.keys.extend(more_keys());
     Ok(config)
+}
+/// Whatever is wrong with this file must not keep the other keys from working.
+fn more_keys() -> Vec<Key> {
+    match fs::read(MORE) {
+        Ok(data) => readable(&data),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => {
+            tracing::warn!("{MORE}: {e}");
+            Vec::new()
+        }
+    }
+}
+fn readable(data: &[u8]) -> Vec<Key> {
+    let stored: Vec<Value> = serde_json::from_slice(data).unwrap_or_else(|e| {
+        tracing::warn!("{MORE}: {e}");
+        Vec::new()
+    });
+    stored
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<Key>(v).ok())
+        .filter(|k| {
+            k.apart()
+                && account(&k.user, &k.uid).is_ok()
+                && public_key(&k.public).is_ok_and(|p| p == k.public)
+        })
+        .collect()
+}
+/// The contents of [`STATE`] and [`MORE`].
+fn pack(config: &Settings) -> Result<(Vec<u8>, Vec<u8>)> {
+    let (more, keys): (Vec<_>, Vec<_>) = config.keys.iter().partition(|k| k.apart());
+    let stored = json!({"enabled":config.enabled,"interface":config.interface,"keys":keys});
+    Ok((serde_json::to_vec(&stored)?, serde_json::to_vec(&more)?))
+}
+fn keep_accounts(config: &mut Settings, uids: &[String]) {
+    config.keys.retain(|k| !k.apart() || uids.contains(&k.uid));
+    config.enabled &= !config.keys.is_empty();
 }
 fn write(path: &str, bytes: &[u8], mode: u32) -> Result<()> {
     let parent = Path::new(path).parent().ok_or("Missing directory")?;
@@ -87,6 +134,7 @@ fn public_key(raw: &str) -> Result<String> {
             | "ecdsa-sha2-nistp256"
             | "ecdsa-sha2-nistp384"
             | "ecdsa-sha2-nistp521"
+            | "ssh-mldsa44-ed25519"
     ) || blob.is_empty()
         || !blob
             .bytes()
@@ -273,14 +321,25 @@ fn apply(config: &Settings) -> Result<()> {
         return Err("Selected interface unavailable. SSH is off.".into());
     }
     let mut files: BTreeMap<String, String> = BTreeMap::new();
-    for key in &config.keys {
-        let public = public_key(&key.public)?;
-        if fingerprint(&public)? != key.fingerprint {
-            return Err("Invalid stored public key".into());
+    let known = ACCOUNTS_KNOWN.load(Ordering::SeqCst);
+    for key in config.keys.iter().filter(|k| known || !k.apart()) {
+        let usable = || -> Result<(String, String)> {
+            let public = public_key(&key.public)?;
+            if fingerprint(&public)? != key.fingerprint {
+                return Err("Invalid stored public key".into());
+            }
+            let login = key.login();
+            ensure_login(&login, &key.uid)?;
+            Ok((login, public))
+        };
+        match usable() {
+            Ok((login, public)) => files.entry(login).or_default().push_str(&public),
+            Err(e) if key.apart() => tracing::warn!("SSH key of {} left out: {e}", key.user),
+            Err(e) => return Err(e),
         }
-        let login = key.login();
-        ensure_login(&login, &key.uid)?;
-        files.entry(login).or_default().push_str(&public);
+    }
+    if files.is_empty() && !known && !config.keys.is_empty() {
+        return Ok(());
     }
     let cfg = daemon(&files.keys().cloned().collect::<Vec<_>>())?;
     host()?;
@@ -296,10 +355,35 @@ fn apply(config: &Settings) -> Result<()> {
     command("systemctl", &["daemon-reload"])?;
     command("systemctl", &["start", SOCKET])
 }
+fn save(config: &Settings) -> Result<()> {
+    let (state, more) = pack(config)?;
+    if more != serde_json::to_vec(&more_keys())? {
+        write(MORE, &more, 0o600)?;
+    }
+    write(STATE, &state, 0o600)
+}
 fn commit(config: &Settings) -> Result<()> {
     stop()?;
-    write(STATE, &serde_json::to_vec(config)?, 0o600)?;
+    save(config)?;
     apply(config)
+}
+/// Drops keys of accounts deleted while an earlier version ran and lets the
+/// others in. Sessions stay open: nothing in use is taken away.
+fn accounts_known(uids: &[String]) -> Result<()> {
+    if ACCOUNTS_KNOWN.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let mut config = load()?;
+    let before = config.keys.len();
+    keep_accounts(&mut config, uids);
+    if config.keys.len() != before {
+        save(&config)?;
+    }
+    ACCOUNTS_KNOWN.store(true, Ordering::SeqCst);
+    if config.keys.iter().any(Key::apart) {
+        apply(&config)?;
+    }
+    Ok(())
 }
 pub fn reconcile() -> Result<()> {
     let _guard = LOCK.lock().map_err(|_| "SSH settings locked")?;
@@ -319,6 +403,10 @@ pub fn forget(uid: &str) -> Result<()> {
 pub fn request(raw: &str) -> Result<Value> {
     let _guard = LOCK.lock().map_err(|_| "SSH settings locked")?;
     let v: Value = serde_json::from_str(raw)?;
+    if v["action"] == "accounts" {
+        accounts_known(&serde_json::from_value::<Vec<String>>(v["uids"].clone())?)?;
+        return Ok(json!({}));
+    }
     let text = |name: &str| v[name].as_str().unwrap_or_default();
     let mut config = load()?;
     let interfaces = interfaces();
@@ -395,6 +483,42 @@ mod tests {
             assert!(public_key(bad).is_err());
         }
         assert!(account("root\nPermitRootLogin yes", &"0".repeat(32)).is_err());
+    }
+    #[test]
+    fn an_earlier_version_saving_its_keys_leaves_the_others() {
+        let key = |uid: &str, public: &str| Key {
+            uid: uid.repeat(32),
+            user: "anna".into(),
+            public: public_key(public).unwrap(),
+            fingerprint: public.into(),
+        };
+        let kinds = [
+            "ssh-ed25519 AAAA",
+            "ssh-rsa AAAA",
+            "ecdsa-sha2-nistp256 AAAA",
+            "ecdsa-sha2-nistp384 AAAA",
+            "ecdsa-sha2-nistp521 AAAA",
+            "ssh-mldsa44-ed25519 AAAA",
+        ];
+        let mut keys: Vec<_> = kinds.iter().map(|k| key("0", k)).collect();
+        keys.push(key("1", "ssh-mldsa44-ed25519 BBBB"));
+        let (state, more) = pack(&Settings {
+            enabled: true,
+            keys,
+            ..Settings::default()
+        })
+        .unwrap();
+        // What an earlier version reads, and writes back without the rest.
+        let mut config: Settings = serde_json::from_slice(&state).unwrap();
+        assert_eq!(config.keys.len(), 5);
+        assert!(!config.keys.iter().any(Key::apart));
+        config.keys.extend(readable(&more));
+        assert_eq!(config.keys.len(), 7);
+        // Account 1 was deleted meanwhile.
+        keep_accounts(&mut config, &["0".repeat(32)]);
+        assert_eq!(config.keys.len(), 6);
+        assert_eq!(config.keys[5].public, "ssh-mldsa44-ed25519 AAAA\n");
+        assert!(config.enabled && readable(b"[{").is_empty());
     }
     #[test]
     fn socket_and_daemon_fail_closed() {

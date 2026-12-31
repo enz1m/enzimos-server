@@ -2932,6 +2932,9 @@ pub fn spawn_background(state: AppState) {
                 continue;
             }
             crate::accounts::finish_login_removals(state).await;
+            if let Err(e) = crate::settings::name_ssh_accounts(state).await {
+                tracing::warn!(message=%e.message,"SSH accounts not confirmed");
+            }
             let accounts = state
                 .store
                 .run(|db| {

@@ -903,12 +903,6 @@ fn open_partial(dir: &Path, name: &str, transfer: &str) -> Result<(Partial, std:
 }
 
 fn cloud_user(user: &str, key: &str) -> Result<String> {
-    let bad = || {
-        Error::bad_request(
-            "request-invalid",
-            "Use a Linux user name and an Ed25519 public key.",
-        )
-    };
     if user.is_empty()
         || user.len() > 32
         || !user.as_bytes()[0].is_ascii_lowercase()
@@ -916,21 +910,42 @@ fn cloud_user(user: &str, key: &str) -> Result<String> {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
     {
-        return Err(bad());
+        return Err(Error::bad_request(
+            "request-invalid",
+            "Use a Linux user name.",
+        ));
     }
+    let bad = || {
+        Error::bad_request(
+            "vm-key-type",
+            "Use an Ed25519, ECDSA P-384 or ECDSA P-521 public key.",
+        )
+    };
     let mut parts = key.split_whitespace();
-    if parts.next() != Some("ssh-ed25519") {
-        return Err(bad());
-    }
+    let kind = parts.next().unwrap_or_default();
+    // The guest's SSH version is unknown and this key is its only way in, so
+    // types that only recent versions read are refused.
+    let (start, length): (&[u8], usize) = match kind {
+        "ssh-ed25519" => (b"\0\0\0\x0bssh-ed25519\0\0\0\x20", 51),
+        "ecdsa-sha2-nistp384" => (
+            b"\0\0\0\x13ecdsa-sha2-nistp384\0\0\0\x08nistp384\0\0\0\x61\x04",
+            136,
+        ),
+        "ecdsa-sha2-nistp521" => (
+            b"\0\0\0\x13ecdsa-sha2-nistp521\0\0\0\x08nistp521\0\0\0\x85\x04",
+            172,
+        ),
+        _ => return Err(bad()),
+    };
     let data = parts.next().ok_or_else(bad)?;
     let bytes = data_encoding::BASE64
         .decode(data.as_bytes())
         .map_err(|_| bad())?;
-    if bytes.len() != 51 || !bytes.starts_with(b"\0\0\0\x0bssh-ed25519\0\0\0\x20") {
+    if bytes.len() != length || !bytes.starts_with(start) {
         return Err(bad());
     }
     Ok(format!(
-        "#cloud-config\nssh_pwauth: false\nusers:\n  - name: '{user}'\n    lock_passwd: true\n    sudo: 'ALL=(ALL) NOPASSWD:ALL'\n    ssh_authorized_keys:\n      - ssh-ed25519 {data}\n"
+        "#cloud-config\nssh_pwauth: false\nusers:\n  - name: '{user}'\n    lock_passwd: true\n    sudo: 'ALL=(ALL) NOPASSWD:ALL'\n    ssh_authorized_keys:\n      - {kind} {data}\n"
     ))
 }
 fn make_seed(dir: &Path, user_data: String) -> std::io::Result<(String, Vec<u8>)> {
