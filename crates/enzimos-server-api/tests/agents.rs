@@ -833,10 +833,10 @@ async fn the_assistant_changes_only_what_its_person_clicked_on() {
     assert_eq!(items[1]["entry"]["text"], "Still running.");
     assert_eq!(submits(), before);
 
-    // What was looked up for a question is shown, even when every check keeps objecting.
+    // What was looked up for a question is shown, even when every check keeps objecting. Only
+    // the check for problems of the server has the model answer again.
     let found = json!({"content": "Installed: Immich. Stopped."});
-    let mut replies = vec![calls_tool("get_apps", json!({}))];
-    replies.resize(4, found);
+    let replies = vec![calls_tool("get_apps", json!({})), found.clone(), found];
     let chat = ask("Which apps are installed?", replies).await;
     let items = settled(&state, &anna, &chat, 1).await;
     let [.., answer, notice] = &items[..] else {

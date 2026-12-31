@@ -62,7 +62,6 @@ const UNNAMED: &str =
 const QUESTION: &str =
     "The person only asked a question. Answer it. You can offer this change in words.";
 const UNCHANGED: &str = "Nothing was changed: no tool for it was called. If that is a change, call the tool that makes it now. Otherwise answer without claiming a change.";
-const ANSWERS: &str = "You changed nothing in this turn. Answer the question again from the results above, without saying that you changed something.";
 const LAST: &str = "No more tool calls are possible in this turn. Tell the user what was done and what is still open.";
 
 pub(super) struct Turn {
@@ -842,21 +841,20 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                     let checked = claims(state, place, turn, &question, &text, installing).await;
                     !checked.is_some_and(|c| c.requested.is_empty() && c.supported(&facts))
                 };
-                if unsupported {
+                // The person reads the answer now, not after a second one.
+                if unsupported && reads {
+                    note = Some("unchanged");
+                } else if unsupported {
                     if !claimed && !last {
                         claimed = true;
-                        let again = if reads { ANSWERS } else { UNCHANGED };
-                        correction = Some(again.into());
+                        correction = Some(UNCHANGED.into());
                         continue;
                     }
-                    if !reads || says_yes(state, place, turn, as_chat(ORDERS, question)).await {
-                        if place.end() {
-                            let data = json!({"code": "unchanged"});
-                            add(state, &turn.chat, "problem", data).await?;
-                        }
-                        return Ok(());
+                    if place.end() {
+                        let data = json!({"code": "unchanged"});
+                        add(state, &turn.chat, "problem", data).await?;
                     }
-                    note = Some("unchanged");
+                    return Ok(());
                 }
             }
             if !changing && saved.is_none() {
