@@ -510,6 +510,7 @@ impl Away<'_> {
 
     /// Others may hold the lock for hours, and giving up would throw away
     /// hours of work. So this waits until it is free or the server stops.
+    #[track_caller]
     fn back(&mut self, quiet: bool) -> Result<()> {
         let start = std::time::Instant::now();
         loop {
@@ -540,6 +541,7 @@ impl Store {
     /// Runs long work on disks without the lock, so all other storage stays
     /// usable. The caller holds the pool's lease, has recorded the job, and
     /// afterwards reads the layout again: other changes may have been made.
+    #[track_caller]
     pub(super) fn unlocked<T>(&mut self, work: impl FnOnce(&mut Away) -> Result<T>) -> Result<T> {
         self.journal.leave()?;
         let mut away = Away(self);
