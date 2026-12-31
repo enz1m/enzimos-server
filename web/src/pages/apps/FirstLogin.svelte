@@ -3,11 +3,16 @@
   import { describe } from "../../lib/errors";
   import { t } from "../../lib/i18n";
   import { Button, Row } from "../../lib/ui";
+  import { holdPage } from "../../lib/updated";
 
   let { id, added }: { id: string; added: boolean } = $props();
   let busy = $state(false);
   let password = $state("");
   let error = $state("");
+  // Someone may be writing it down.
+  $effect(() => {
+    if (password) return holdPage();
+  });
   async function reveal() {
     busy = true;
     error = "";

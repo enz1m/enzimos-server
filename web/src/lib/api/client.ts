@@ -1,3 +1,4 @@
+import { holdPage } from "../updated.ts";
 import type { UpdateSchedule } from "./generated/UpdateSchedule";
 import type { UpdateStatus } from "./generated/UpdateStatus";
 import type { WayBackSetting } from "./generated/WayBackSetting";
@@ -53,6 +54,16 @@ export function setCsrfToken(token: string): void {
 }
 
 export async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  if (method === "GET") return ask(method, path, body, signal);
+  const release = holdPage();
+  try {
+    return await ask(method, path, body, signal);
+  } finally {
+    release();
+  }
+}
+
+async function ask<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (method !== "GET" && csrfToken) headers["X-CSRF-Token"] = csrfToken;
@@ -414,6 +425,15 @@ export async function finished(op: Operation, { onprogress, onlost, until }: Fol
 
 /** Runs a reviewed operation and waits for it. A lost reply never runs it twice. */
 export async function runPlanned(op: Operation, options: Follow & { password?: string; vmPoolWarning?: string } = {}): Promise<Operation> {
+  const release = holdPage();
+  try {
+    return await runHeld(op, options);
+  } finally {
+    release();
+  }
+}
+
+async function runHeld(op: Operation, options: Follow & { password?: string; vmPoolWarning?: string }): Promise<Operation> {
   if (op.operation !== "system-update") return submitPlan(op, options);
   const previous = (await answered(api.updates())).outcome?.at;
   let result: Operation;
@@ -840,6 +860,7 @@ export const aiApi = {
 export function uploadGgufModel(file: File, onprogress: (sent: number, total: number) => void): Promise<AiOverview> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    xhr.onloadend = holdPage();
     xhr.open("POST", "/api/v1/ai/models/import");
     xhr.setRequestHeader("X-CSRF-Token", csrfToken);
     xhr.setRequestHeader("Content-Type", "application/octet-stream");

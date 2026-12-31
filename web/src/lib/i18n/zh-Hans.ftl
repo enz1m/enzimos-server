@@ -6681,6 +6681,7 @@ assistant-problem-busy = 本地 AI 正忙。请稍后再试。
 assistant-problem-no-answer = 没有得到回答。请换个说法再问一次。
 assistant-problem-memory = 当前内存不足以运行此模型。请在本地 AI 页面选择较小的模型。
 assistant-problem-other = 出了点问题。请重试。
+assistant-page-old = 此页面的版本比服务器旧。请重新加载页面以查看这部分内容。
 assistant-state-running = 正在执行…
 assistant-state-done = 已完成
 assistant-state-started = 已开始,在后台继续

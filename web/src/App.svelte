@@ -13,6 +13,8 @@
   import StatusIndicators from "./lib/StatusIndicators.svelte";
   import type { PoolGlance } from "./lib/api/generated/PoolGlance";
   import { setLocale, t } from "./lib/i18n";
+  import { pollVisible } from "./lib/poll";
+  import { shouldLoadAgain, watchInput } from "./lib/updated";
   import { leaving, type Leaving } from "./lib/leaving.svelte";
   import { AppShell, AuthCard, Button, IconButton, Question, Sidebar, Toasts, showToast, type SidebarGroup } from "./lib/ui";
   import Workspace from "./pages/Workspace.svelte";
@@ -86,8 +88,15 @@
   let cpuHistory = $state<number[]>([]);
   let networkHistory = $state<number[]>([]);
   let notifRefresh = $state(0);
-  let assistantOpen = $state(false);
-  let assistantChat = $state("");
+  // The chat that was open when the page loaded itself again.
+  const CHAT = "enzimos-open-chat";
+  let openChat: string | null = null;
+  try {
+    openChat = sessionStorage.getItem(CHAT);
+    sessionStorage.removeItem(CHAT);
+  } catch {}
+  let assistantOpen = $state(openChat !== null);
+  let assistantChat = $state(openChat ?? "");
   /** On a phone the chat made room for a page it opened. */
   let assistantAside = $state(false);
   $effect(() => { if (assistantOpen) assistantAside = false; });
@@ -138,6 +147,12 @@
       finally { checking = false; }
     }, 15000);
     start();
+    const stopWatching = watchInput();
+    const stopAsking = pollVisible(async () => {
+      if (view.kind !== "app" || connecting || leaving() || !(await shouldLoadAgain())) return;
+      if (assistantOpen) sessionStorage.setItem(CHAT, assistantChat);
+      location.reload();
+    }, 30_000);
     const syncFromUrl = () => {
       const next = parseLocation(location.pathname, location.hash);
       if (next.page !== page && leaving()) {
@@ -152,6 +167,8 @@
     window.addEventListener("hashchange", syncFromUrl);
     return () => {
       window.clearInterval(driveCheck);
+      stopWatching();
+      stopAsking();
       events?.close();
       window.removeEventListener("popstate", syncFromUrl);
       window.removeEventListener("hashchange", syncFromUrl);

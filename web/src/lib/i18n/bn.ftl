@@ -6744,6 +6744,7 @@ assistant-problem-busy = স্থানীয় AI ব্যস্ত। এ�
 assistant-problem-no-answer = কোনো উত্তর আসেনি। আবার জিজ্ঞাসা করুন, হয়তো অন্যভাবে।
 assistant-problem-memory = এই মডেলের জন্য এখন যথেষ্ট মেমরি নেই। স্থানীয় AI পাতায় ছোট একটি বেছে নিন।
 assistant-problem-other = কিছু একটা সমস্যা হয়েছে। আবার চেষ্টা করুন।
+assistant-page-old = এই পৃষ্ঠাটি সার্ভারের চেয়ে পুরোনো। এই অংশটি দেখতে পৃষ্ঠাটি আবার লোড করুন।
 assistant-state-running = চলছে…
 assistant-state-done = সম্পন্ন
 assistant-state-started = শুরু হয়েছে, পেছনে চলতে থাকবে

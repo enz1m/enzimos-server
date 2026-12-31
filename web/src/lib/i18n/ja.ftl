@@ -6684,6 +6684,7 @@ assistant-problem-busy = ローカル AI は処理中です。少し待ってか
 assistant-problem-no-answer = 回答がありませんでした。言い方を変えてもう一度聞いてみてください。
 assistant-problem-memory = このモデルに必要なメモリが今は足りません。ローカル AI のページで小さいモデルを選んでください。
 assistant-problem-other = 問題が発生しました。もう一度お試しください。
+assistant-page-old = このページはサーバーより古いものです。この部分を表示するには、ページを再読み込みしてください。
 assistant-state-running = 実行中…
 assistant-state-done = 完了
 assistant-state-started = 開始しました。バックグラウンドで続きます

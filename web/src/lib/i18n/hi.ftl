@@ -6764,6 +6764,7 @@ assistant-problem-busy = लोकल AI व्यस्त है। थोड�
 assistant-problem-no-answer = कोई जवाब नहीं आया। फिर पूछें, शायद दूसरे शब्दों में।
 assistant-problem-memory = अभी इस मॉडल के लिए मेमोरी कम है। लोकल AI पेज पर छोटा मॉडल चुनें।
 assistant-problem-other = कुछ गड़बड़ हुई। फिर कोशिश करें।
+assistant-page-old = यह पेज सर्वर से पुराना है। यह हिस्सा देखने के लिए पेज फिर से लोड करें।
 assistant-state-running = चल रहा है…
 assistant-state-done = हो गया
 assistant-state-started = शुरू हो गया, पीछे चलता रहेगा

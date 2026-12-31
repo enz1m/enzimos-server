@@ -9,6 +9,7 @@
   import { relativeTime } from "../format";
   import { t } from "../i18n";
   import { pollVisible } from "../poll";
+  import { holdPage } from "../updated";
   import { Button, Icon, IconButton, Question } from "../ui";
   import { notifyChanges } from "./changes";
   import Card from "./Card.svelte";
@@ -120,6 +121,10 @@
   const lively = $derived(!!refreshing || moving(chat));
   $effect(() => {
     if (lively) return pollVisible(() => { if (!asking) void follow(); }, 600);
+  });
+
+  $effect(() => {
+    if (running || lively) return holdPage();
   });
 
   async function send(said = text.trim()) {
@@ -258,7 +263,7 @@
         {:else if entry.kind === "look"}<div class="step"><Icon name="eye" size={14} />{lookText(entry.tool, entry.about)}</div>
         {:else if entry.kind === "problem"}<div class="step"><Icon name={entry.code === "stopped" || entry.code === "unchanged" ? "circle-stop" : entry.code === "no-guide" ? "info" : "triangle-alert"} size={14} />{problemText(entry.code)}</div>
           {#if entry.code === "cut" && id === chat?.items.at(-1)?.id && !running}<div><Button onclick={() => send(t("assistant-continue"))}>{t("assistant-continue")}</Button></div>{/if}
-        {:else}
+        {:else if entry.kind === "card"}
           <Card
             card={entry.card}
             {now}
@@ -267,6 +272,7 @@
             onreview={() => { reviewing = { id, card: entry.card }; reviewOpen = true; }}
             ondecline={() => act(id, () => client.decline(id))}
           />
+        {:else}<div class="step"><Icon name="info" size={14} />{t("assistant-page-old")}</div>
         {/if}
       {/each}
       {#if chat?.partial}<div class="answer"><Words blocks={blocks(chat.partial)} /></div>{/if}

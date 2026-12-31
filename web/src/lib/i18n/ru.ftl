@@ -6902,6 +6902,7 @@ assistant-problem-busy = Локальный ИИ занят. Попробуйт�
 assistant-problem-no-answer = Ответа нет. Спросите ещё раз, может быть, другими словами.
 assistant-problem-memory = Сейчас для этой модели не хватает памяти. Выберите модель поменьше на странице локального ИИ.
 assistant-problem-other = Что-то пошло не так. Попробуйте ещё раз.
+assistant-page-old = Эта страница старше, чем сервер. Обновите её, чтобы увидеть эту часть.
 assistant-state-running = Выполняется…
 assistant-state-done = Готово
 assistant-state-started = Запущено, продолжается в фоне

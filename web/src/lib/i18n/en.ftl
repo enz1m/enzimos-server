@@ -6884,6 +6884,7 @@ assistant-problem-busy = Local AI is busy. Try again in a moment.
 assistant-problem-no-answer = No answer came. Ask again, maybe in other words.
 assistant-problem-memory = There isn’t enough memory for this model now. Choose a smaller one on the Local AI page.
 assistant-problem-other = Something went wrong. Try again.
+assistant-page-old = This page is older than the server. Reload it to see this part.
 assistant-state-running = Working…
 assistant-state-done = Done
 assistant-state-started = Started, goes on in the background

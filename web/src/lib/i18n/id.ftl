@@ -6684,6 +6684,7 @@ assistant-problem-busy = AI Lokal sedang sibuk. Coba lagi sebentar lagi.
 assistant-problem-no-answer = Tidak ada jawaban. Tanyakan lagi, mungkin dengan kata lain.
 assistant-problem-memory = Memori saat ini tidak cukup untuk model ini. Pilih yang lebih kecil di halaman AI Lokal.
 assistant-problem-other = Terjadi kesalahan. Coba lagi.
+assistant-page-old = Halaman ini lebih lama dari server. Muat ulang untuk melihat bagian ini.
 assistant-state-running = Sedang berjalan…
 assistant-state-done = Selesai
 assistant-state-started = Dimulai, berlanjut di latar belakang
