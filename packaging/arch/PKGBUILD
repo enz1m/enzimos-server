@@ -109,6 +109,10 @@ package_enzimos-server-system() {
     ln -s /dev/null "$pkgdir/usr/local/lib/systemd/system/lvm2-monitor.service"
     install -Dm644 packaging/systemd/10-enzimos-wsdd.conf -t "$pkgdir/usr/lib/systemd/system/wsdd.service.d"
     install -Dm644 packaging/systemd/nfsv4-server.service.d/10-enzimos-pool-unlock.conf -t "$pkgdir/usr/lib/systemd/system/nfsv4-server.service.d"
+    local measured
+    for measured in systemd-pcrmachine systemd-pcrphase-sysinit systemd-pcrphase; do
+        install -Dm644 "packaging/systemd/$measured.service.d/10-enzimos-keep-running.conf" -t "$pkgdir/usr/lib/systemd/system/$measured.service.d"
+    done
     install -Dm644 packaging/systemd/docker.service.d/enzimos-server-vms.conf -t "$pkgdir/usr/lib/systemd/system/docker.service.d"
     install -Dm644 packaging/libvirt/libvirt-guests "$pkgdir/etc/conf.d/libvirt-guests"
     install -Dm644 packaging/dbus/dev.enzim.ServerSystem1.conf -t "$pkgdir/usr/share/dbus-1/system.d"
