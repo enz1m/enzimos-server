@@ -7,7 +7,6 @@ mod links;
 mod talk;
 mod tools;
 
-pub(crate) use cards::resume;
 pub(crate) use talk::Answers;
 
 use axum::extract::{FromRequestParts, Path, Query, State};
@@ -106,6 +105,30 @@ fn items(conn: &Connection, chat: &str) -> Result<Vec<Item>> {
         chat,
         0,
     )
+}
+
+/// Goes on after a restart: changes are followed again, and a question whose answer was lost with
+/// the service says so. Runs before anyone can ask.
+pub(crate) async fn resume(state: AppState) {
+    let now = state.now();
+    let told = state
+        .store
+        .run(move |conn| {
+            conn.execute(
+                "INSERT INTO assistant_items (chat, at, kind, data)
+                 SELECT chat, ?1, 'problem', ?2 FROM assistant_items
+                 GROUP BY chat
+                 HAVING max(CASE WHEN kind = 'user' THEN id END) > max(CASE WHEN kind IN
+                 ('answer', 'guide', 'shares', 'card', 'problem') THEN id ELSE 0 END)",
+                params![now, json!({"code": "assistant-no-answer"}).to_string()],
+            )?;
+            Ok(())
+        })
+        .await;
+    if let Err(e) = told {
+        tracing::error!(error = %e.message, "questions to the Assistant stay without an answer");
+    }
+    cards::resume(state).await;
 }
 
 /// What a page that knows the entries up to `after` still has to show. Cards and the most recent answer can still change.

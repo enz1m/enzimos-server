@@ -953,6 +953,40 @@ async fn a_local_models_limits_are_kept_and_explained() {
 }
 
 #[tokio::test]
+async fn a_question_cut_off_by_a_restart_says_that_no_answer_came() {
+    let (state, _, anna) = server().await;
+    let cut_off = "INSERT INTO assistant_chats
+         SELECT value, (SELECT id FROM accounts LIMIT 1), 'Chat', 0
+         FROM json_each('[\"open\", \"answered\"]');
+        INSERT INTO assistant_items (chat, at, kind, data) VALUES
+         ('open', 0, 'user', '{\"text\": \"first\"}'), ('open', 0, 'answer', '{\"text\": \"Yes.\"}'),
+         ('open', 0, 'user', '{\"text\": \"second\"}'),
+         ('open', 0, 'look', '{\"tool\": \"get_apps\"}'),
+         ('answered', 0, 'user', '{\"text\": \"first\"}'),
+         ('answered', 0, 'answer', '{\"text\": \"Yes.\"}');";
+    let set = state
+        .store
+        .run(move |conn| Ok(conn.execute_batch(cut_off)?));
+    set.await.unwrap();
+    enzimos_server_api::resume_agent_changes(state.clone()).await;
+    for (chat, last) in [
+        (
+            "open",
+            json!({"kind": "problem", "code": "assistant-no-answer"}),
+        ),
+        (
+            "answered",
+            json!({"kind": "answer", "text": "Yes.", "links": []}),
+        ),
+    ] {
+        let path = format!("/assistant/chats/{chat}");
+        let shown = api(&state, &anna, "GET", &path, Value::Null).await;
+        let items = shown.body["items"].as_array().unwrap();
+        assert_eq!(items.last().unwrap()["entry"], last, "{chat}");
+    }
+}
+
+#[tokio::test]
 async fn a_subfolder_uses_files_only_after_approval() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("inference.sock");
