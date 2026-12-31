@@ -887,8 +887,8 @@ async fn carry(
                 }
                 let guests = for_guests(&seen);
                 let mut shares = seen["shares"].as_array().into_iter().flatten();
-                let own = only == Some("shares")
-                    && !shares.any(|share| is_named(path_of(share), message));
+                let named = shares.any(|share| is_named(path_of(share), message));
+                let own = only == Some("shares") && !named;
                 if doubted && !own {
                     return Ok(Did::Saw(readable(access(state, who, "me", message).await?)));
                 }
@@ -897,6 +897,18 @@ async fn carry(
                     let mut own = access(state, who, "me", message).await?;
                     own[GUESTS] = guests.into();
                     return Ok(Did::Saw(readable(own)));
+                }
+                if matches!(only, None | Some("shares"))
+                    && !named
+                    && asks_for_guests(message)
+                    && !names_account(state, message).await?
+                {
+                    // Beside the other folders, small models say that guests can open those too.
+                    let mut open = json!({"answer": format!("{}.", about_guests(&seen, message))});
+                    if let Some(unsure) = seen.get("couldNotCheck") {
+                        open["couldNotCheck"] = unsure.clone();
+                    }
+                    return Ok(Did::Saw(readable(open)));
                 }
                 if only == Some("shares") && !own && ME.iter().any(|me| is_named(me, message)) {
                     let name = quoted(&who.signed_in.account.name);
@@ -913,6 +925,9 @@ async fn carry(
                 }
                 if matches!(only, Some("pools" | "disks")) {
                     let shares = look::storage_now(state, Some("shares")).await?;
+                    if asks_for_guests(message) {
+                        seen[GUESTS] = about_guests(&shares, message).into();
+                    }
                     let shares = shares["shares"].as_array().into_iter().flatten();
                     let named: Vec<_> = shares
                         .filter(|share| is_named(path_of(share), message))
@@ -2789,6 +2804,38 @@ fn for_guests(seen: &Value) -> String {
     text
 }
 
+fn about_guests(seen: &Value, message: &str) -> String {
+    match asks_for_changes(message) {
+        true => changed_by_guests(seen),
+        false => for_guests(seen),
+    }
+}
+
+/// What people without an account can change.
+fn changed_by_guests(seen: &Value) -> String {
+    let shares = || seen["shares"].as_array().into_iter().flatten();
+    let open = shares().filter(|share| {
+        share["open"] == true && share["everyone"] == "write" && share["readOnly"] != true
+    });
+    let open: Vec<_> = open.map(|share| quoted(path_of(share))).collect();
+    let unchecked =
+        seen["couldNotCheck"].is_string() || shares().any(|share| share["open"].is_null());
+    let checked = if unchecked {
+        " that could be checked"
+    } else {
+        ""
+    };
+    match open.is_empty() {
+        true => format!(
+            "Guests and visitors cannot change files in any shared folder{checked}, not even in those that they can open"
+        ),
+        false => format!(
+            "Guests and visitors can change files only in {}, and in no other shared folder{checked}",
+            open.join(", ")
+        ),
+    }
+}
+
 /// Names can hold commas and be words such as "everyone".
 fn quoted(name: &str) -> String {
     format!("“{}”", plain(name))
@@ -3156,6 +3203,17 @@ pub(super) async fn asks_for_another(
         && !names_account(state, message).await?)
 }
 
+fn asks_for_changes(message: &str) -> bool {
+    let words = ["change", "edit", "write", "save", "upload"];
+    words.iter().any(|word| is_named(word, message))
+}
+
+/// Whether the person asks what guests can open.
+fn asks_for_guests(message: &str) -> bool {
+    let words = ["guest", "guests", "visitor", "visitors"];
+    words.iter().any(|word| is_named(word, message))
+}
+
 /// Whether a word stands for people without an account. What they can open is in every result.
 pub(super) fn is_everybody(word: &str) -> bool {
     let all = [
@@ -3253,7 +3311,7 @@ async fn access(state: &AppState, who: &Caller, asked: &str, message: &str) -> R
             }
             // Small models ask for an account named "visitor" or "everyone" too.
             if is_everybody(asked) {
-                answer["answer"] = format!("{}.", for_guests(&seen)).into();
+                answer["answer"] = format!("{}.", about_guests(&seen, message)).into();
                 return Ok(answer);
             }
             let checked = |share: &Value| share["open"].is_boolean();
