@@ -1087,6 +1087,11 @@ fn releases(status: &Value) -> (String, String) {
             release.sequence, release.released
         ))
     };
+    // The check from before an update still offers the release that runs now.
+    let sequence = |release: &Value| release["sequence"].as_u64();
+    let runs = sequence(&status["installed"])
+        .zip(sequence(&status["lastCheck"]["release"]))
+        .is_some_and(|(installed, offered)| offered <= installed);
     let check = serde_json::from_value::<UpdateCheck>(status["lastCheck"].clone()).ok();
     let update = match check {
         _ if status["supported"] == false => "This server can't install updates.".into(),
@@ -1094,7 +1099,7 @@ fn releases(status: &Value) -> (String, String) {
         Some(check) if check.error.is_some() => {
             "Unknown. The last check for an update failed.".into()
         }
-        Some(check) if check.changes.is_empty() => {
+        Some(check) if runs || check.changes.is_empty() => {
             "No update is waiting. The newest release is installed.".into()
         }
         Some(_) => named(&status["lastCheck"]["release"]).map_or_else(
@@ -1130,6 +1135,19 @@ fn busiest(rows: &Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_installed_release_is_not_waiting() {
+        let release = |sequence: u64| json!({"channel": "alpha", "sequence": sequence, "released": "2030-03-15"});
+        let status = |offered: u64| {
+            json!({"supported": true, "installed": release(7), "lastCheck": {
+                "at": 1, "release": release(offered), "summary": "",
+                "changes": [{"name": "enzimos-server", "from": "1", "to": "2"}],
+            }})
+        };
+        assert!(releases(&status(7)).1.starts_with("No update"));
+        assert!(releases(&status(8)).1.contains("Release 8"));
+    }
 
     #[test]
     fn levels_and_sandboxes_never_include_each_other() {
