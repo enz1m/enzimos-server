@@ -1852,6 +1852,10 @@ files-restored = { $count ->
     [one]Pulih
    *[other]{ $count } item dipulihkan
 }
+files-restored-renamed = { $count ->
+    [one] Nama itu sudah dipakai, jadi namanya sekarang { $names }.
+   *[other] Beberapa nama sudah dipakai. Namanya sekarang { $names }.
+}
 
 ## Maintenance
 

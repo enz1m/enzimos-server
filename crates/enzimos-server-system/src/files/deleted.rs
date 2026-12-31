@@ -378,6 +378,7 @@ pub(super) fn handle(
         }
         return Ok(json!({"deleted":ids.len(),"ids":ids}));
     }
+    let mut renamed = Vec::new();
     for key in string_list(params, "ids")? {
         if !may_change(state, account, params, &p) {
             return Err(swapped());
@@ -386,17 +387,20 @@ pub(super) fn handle(
         if action == "purge" {
             purge(&slot)?;
         } else if action == "undelete" && !slot.purging {
-            run_as(who, false, &p, || {
-                let (parent, name) = parent_and_name(&slot.record.path)?;
+            let (parent, name) = parent_and_name(&slot.record.path)?;
+            let back = run_as(who, false, &p, || {
                 let dest = directory(&p.root, &parent)?;
-                rename(&slot.work, ITEM, &dest, &name)
+                rename_free(&slot.work, ITEM, &dest, &name)
             })?;
+            if back != name {
+                renamed.push(back);
+            }
         } else {
             return Err(swapped());
         }
         retire(&bin, &key, &slot.dir);
     }
-    Ok(json!({}))
+    Ok(json!({ "renamed": renamed }))
 }
 
 fn expire(path: &str, source: &str, now: i64) -> Result<(), Refusal> {

@@ -1397,6 +1397,18 @@ fn free_name(dir: &OwnedFd, name: &str) -> Result<String, Refusal> {
     Err(refuse("exists", name))
 }
 
+/// Moves an entry under `name`, or its next free number, and returns the name it got.
+fn rename_free(from: &OwnedFd, old: &str, to: &OwnedFd, name: &str) -> Result<String, Refusal> {
+    loop {
+        let free = free_name(to, name)?;
+        match rename(from, old, to, &free) {
+            // Someone else took it in between.
+            Err(Refusal("exists", _)) if stat_at(to, &free).is_ok() => {}
+            result => return result.map(|()| free),
+        }
+    }
+}
+
 fn ensure_dirs(
     root: &OwnedFd,
     source: &OwnedFd,
@@ -1924,6 +1936,29 @@ mod tests {
             assert_eq!(dir.path().read_dir().unwrap().count(), usize::from(race));
         }
         assert_eq!(std::fs::read(dir.path().join("item")).unwrap(), b"winner");
+    }
+
+    #[test]
+    fn entries_brought_back_together_each_get_their_own_name() {
+        let (bin, dir) = (temp(), temp());
+        std::fs::write(dir.path().join("note.txt"), "newer").unwrap();
+        for n in 0..32 {
+            std::fs::write(bin.path().join(n.to_string()), n.to_string()).unwrap();
+        }
+        let open = |d: &tempfile::TempDir| open_root(d.path().to_str().unwrap()).unwrap();
+        std::thread::scope(|s| {
+            for n in 0..32 {
+                let (from, to, dir) = (open(&bin), open(&dir), &dir);
+                s.spawn(move || {
+                    let name = rename_free(&from, &n.to_string(), &to, "note.txt").unwrap();
+                    let text = std::fs::read_to_string(dir.path().join(name)).unwrap();
+                    assert_eq!(text, n.to_string());
+                });
+            }
+        });
+        let newer = std::fs::read(dir.path().join("note.txt")).unwrap();
+        assert_eq!(newer, b"newer");
+        assert!(dir.path().join("note (33).txt").exists());
     }
 
     #[test]

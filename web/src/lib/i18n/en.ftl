@@ -2033,6 +2033,10 @@ files-restored = { $count ->
     [one] Restored
    *[other] { $count } items restored
 }
+files-restored-renamed = { $count ->
+    [one] The name was already taken, so it is now called { $names }.
+   *[other] Some names were already taken. These are now called { $names }.
+}
 
 ## Maintenance
 

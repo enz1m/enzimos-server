@@ -1903,6 +1903,10 @@ files-restored = { $count ->
     [one]Восстановлен
    *[other]{ $count } элементов восстановлено
 }
+files-restored-renamed = { $count ->
+    [one] Имя уже было занято, новое имя: { $names }.
+   *[other] Некоторые имена уже были заняты, новые имена: { $names }.
+}
 
 ## Maintenance
 

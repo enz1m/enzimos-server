@@ -1852,6 +1852,10 @@ files-restored = { $count ->
     [one]已恢复
    *[other]{ $count } 项目已恢复
 }
+files-restored-renamed = { $count ->
+    [one] 该名称已被占用，现在的名称是 { $names }。
+   *[other] 部分名称已被占用，现在的名称是 { $names }。
+}
 
 ## Maintenance
 

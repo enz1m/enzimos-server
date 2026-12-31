@@ -524,7 +524,8 @@ export const files = {
   move: (share: string, paths: string[], to: string, was: [number, number][]) => request<{ moved: number; error?: string }>("POST", `${at(share)}/move`, { paths, to, was }),
   trash: (share: string, paths: string[]) => request<{ ids: string[]; remaining?: [string, string][]; error?: string }>("POST", `${at(share)}/trash`, { paths }),
   deleted: (share: string) => request<DeletedFile[]>("POST", `${at(share)}/deleted`, {}),
-  undelete: (share: string, ids: string[]) => request<unknown>("POST", `${at(share)}/undelete`, { ids }),
+  /** `renamed` holds the new names of items whose own name was taken. */
+  undelete: (share: string, ids: string[]) => request<{ renamed?: string[] }>("POST", `${at(share)}/undelete`, { ids }),
   purge: (share: string, ids: string[]) => request<unknown>("POST", `${at(share)}/purge`, { ids, permanent: true }),
   remove: (share: string, paths: string[], versions?: string[]) => request<unknown>("POST", `${at(share)}/erase`, { paths, versions, permanent: true }),
   restore: (share: string, snapshot: string, paths: string[]) => request<RestoreResult>("POST", `${at(share)}/restore`, { snapshot, paths, background: true }),

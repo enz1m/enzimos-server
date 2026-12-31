@@ -230,7 +230,13 @@
     busy = true;
     try {
       if (erase) await api.purge(target, ids);
-      else await api.undelete(target, ids);
+      else {
+        const { renamed = [] } = await api.undelete(target, ids);
+        if (renamed.length) {
+          const names = renamed.slice(0, 3).map((name) => `“${name}”`).join(", ") + (renamed.length > 3 ? " …" : "");
+          showToast("success", t("files-restored", { count: ids.length }), t("files-restored-renamed", { count: renamed.length, names }));
+        }
+      }
       if (undo?.ids.some((id) => ids.includes(id))) undo = undefined;
       purgeOpen = false;
       if (target !== share && !finding) return;

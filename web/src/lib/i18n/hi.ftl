@@ -1872,6 +1872,10 @@ files-restored = { $count ->
     [one]पुनः स्थापित किए गए
    *[other]{ $count } आइटम पुनर्स्थापित किए गए
 }
+files-restored-renamed = { $count ->
+    [one] यह नाम पहले से इस्तेमाल में था, इसलिए अब इसका नाम { $names } है।
+   *[other] कुछ नाम पहले से इस्तेमाल में थे। अब इनके नाम { $names } हैं।
+}
 
 ## Maintenance
 

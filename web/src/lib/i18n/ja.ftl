@@ -1852,6 +1852,10 @@ files-restored = { $count ->
     [one]復元されました
    *[other]{ $count } アイテムが復元されました
 }
+files-restored-renamed = { $count ->
+    [one] 同じ名前がすでにあるため、{ $names } という名前になりました。
+   *[other] 一部の名前はすでに使われていたため、{ $names } という名前になりました。
+}
 
 ## Maintenance
 
