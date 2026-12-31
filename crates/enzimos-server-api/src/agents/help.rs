@@ -45,7 +45,7 @@ fn words(text: &str) -> BTreeSet<String> {
         .replace("back up", "backup");
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|s| {
-            const COMMON: &str = "an and another are back by can do does for from get go have here how in is it just look my need of on open or should single start the to want what where which with work you your";
+            const COMMON: &str = "an and another are back by can do does for from get go have here how in is it just let look my need of on open or should single start the to want what where which with work you your";
             s.len() > 1 && !COMMON.split_whitespace().any(|word| word == *s)
         })
         .map(|s| {
@@ -179,7 +179,19 @@ fn scored(query: &str) -> Option<(usize, &'static Section)> {
     let terms = query_words(query);
     let (score, best) = rank(&terms, &BTreeSet::new()).into_iter().next()?;
     // An incidental mention in the body is not enough to volunteer advice.
-    let minimum = if live(&terms) { 60 } else { 36 };
+    let how = query
+        .split_whitespace()
+        .any(|word| word.eq_ignore_ascii_case("how"));
+    // The model searches for the title itself. "Which folders are shared" has the same words.
+    let count = |text: &str| text.split_whitespace().count();
+    let title = best.heading == terms && count(query) <= count(&best.section.heading);
+    let named = title || how && !best.heading.is_empty() && best.heading.is_subset(&terms);
+    let minimum = match live(&terms) {
+        true => 60,
+        // Short titles are made of common words, which count little.
+        false if named => 30,
+        false => 36,
+    };
     (score >= minimum && names(best, &terms)).then_some((score, &best.section))
 }
 
@@ -384,6 +396,13 @@ mod tests {
             offered("My son forgot his share password. Where do I set one?").unwrap()["title"],
             "Set a share password"
         );
+        assert_eq!(
+            offered("How do I share a folder with my sister?").unwrap()["title"],
+            "Share a folder"
+        );
+        assert!(guide("share folder").is_some());
+        assert!(offered("Is there a shared folder called holidays?").is_none());
+        assert!(offered("Which shared folders do I have?").is_none());
         let add = "Add a user account";
         assert_eq!(
             offered("Can I create an account for a guest?").unwrap()["title"],
