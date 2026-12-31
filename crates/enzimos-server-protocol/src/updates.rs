@@ -139,6 +139,10 @@ pub struct UpdateStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<UpdateOutcome>,
     pub schedule: UpdateSchedule,
+    /// An automatic update waits for a pool, but no longer than until then.
+    #[ts(optional, type = "number")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_until: Option<i64>,
     #[ts(optional, type = "number")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule_notice: Option<i64>,

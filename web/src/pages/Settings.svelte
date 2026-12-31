@@ -267,10 +267,13 @@
 
   let powerAction = $state<"restart" | "shutdown">("restart");
   let preparesNewDisk = $state(false);
-  const restartWarning = $derived(preparesNewDisk ? t("settings-restart-new-disk") : undefined);
+  let copiesToDisk = $state(false);
+  const restartWarning = $derived(preparesNewDisk ? t("settings-restart-new-disk") : copiesToDisk ? t("settings-restart-copying") : undefined);
   async function beforeRestart<T>(change: T): Promise<T> {
     const raw = await api.smartPools().catch(() => null);
-    preparesNewDisk = !!raw && parseSmartPools(raw).pools.some((p) => p.inventory?.fastMirrorStatus?.some((m) => m.preparing != null));
+    const pools = raw ? parseSmartPools(raw).pools : [];
+    preparesNewDisk = pools.some((p) => p.inventory?.fastMirrorStatus?.some((m) => m.preparing != null));
+    copiesToDisk = pools.some((p) => p.rebuild?.stage === "copy");
     return change;
   }
   let powerOpen = $state(false);
@@ -1037,6 +1040,9 @@
                         <Button onclick={() => dismissScheduleNotice(updateStatus?.scheduleNotice ?? 0)}>{t("notifications-dismiss-short")}</Button>
                       {/snippet}
                     </Row>
+                  {/if}
+                  {#if updateStatus.waitsUntil && updateStatus.schedule.enabled}
+                    <Row icon="hard-drive" title={t("updates-waits-for-pool")} subtitle={t("updates-waits-for-pool-hint", { when: scheduledTime(updateStatus.waitsUntil) })} />
                   {/if}
                   <Row
                     icon="clock"

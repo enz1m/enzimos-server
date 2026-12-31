@@ -14,4 +14,8 @@ export type UpdateStatus = { installAt?: number,
  * False on servers installed before updates were possible (alpha-1 on
  * ext4): they are reinstalled instead.
  */
-supported: boolean, checking: boolean, kernel: string, installed?: Release, lastCheck?: UpdateCheck, restorePoint?: RestorePoint, outcome?: UpdateOutcome, schedule: UpdateSchedule, scheduleNotice?: number, source: UpdateSource, setupUpdate?: string, };
+supported: boolean, checking: boolean, kernel: string, installed?: Release, lastCheck?: UpdateCheck, restorePoint?: RestorePoint, outcome?: UpdateOutcome, schedule: UpdateSchedule, 
+/**
+ * An automatic update waits for a pool, but no longer than until then.
+ */
+waitsUntil?: number, scheduleNotice?: number, source: UpdateSource, setupUpdate?: string, };

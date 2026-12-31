@@ -408,14 +408,18 @@ impl Store {
         if record.state == State::Planned
             && record.is_scheduled_update()
             && (self.records.values().any(|r| {
-                matches!(r.state, State::Running | State::Queued) && !r.waiting_for_replacement()
+                matches!(r.state, State::Running | State::Queued)
+                    && !r.waiting_for_replacement()
+                    && !r.is_preparing_disks()
             }) || self.records.values().any(|other| {
                 other.id != record.id
                     && other.operation == "system-update"
                     && other.actor != record.actor
                     && other.state == State::Planned
                     && now.saturating_sub(other.created_at) <= PLAN_LIFETIME_SECONDS
-            }) || crate::update::scheduled_admission().is_err())
+            }) || !crate::update::storage_allows_update(self.records.values().any(|r| {
+                matches!(r.state, State::Running | State::Queued) && r.is_preparing_disks()
+            })) || crate::update::scheduled_admission().is_err())
         {
             return Err(refuse("server-busy", "wait for running operations"));
         }

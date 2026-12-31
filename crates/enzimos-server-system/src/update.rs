@@ -1900,6 +1900,7 @@ impl Query for UpdateStatus {
             })),
             "restorePoint": if supported { restore_point() } else { None },
             "outcome": read_json::<OutcomeRecord>(&state("outcome.json")),
+            "waitsUntil": waits_until(),
             "source": { "url": url, "custom": custom.is_some(), "fingerprint": custom.map(|s| s.fingerprint) },
             "runningFrom": current_subvolume(),
             "kernel": std::fs::read_to_string("/proc/sys/kernel/osrelease").map(|k| k.trim().to_owned()).unwrap_or_default(),
@@ -2443,6 +2444,8 @@ fn apply(
     build_image(None)?;
     let _ = std::fs::remove_file(TRIAL_FLAG);
     write_json(&state("installed.json"), &to)?;
+    // The next release waits again.
+    let _ = std::fs::remove_file(state("storage-wait.json"));
     write_json(
         &state("journal.json"),
         &Journal {
@@ -2462,6 +2465,74 @@ fn apply(
     Ok(json!({ "sequence": to.sequence, "released": to.released, "restart": true }))
 }
 
+/// A disk can take days to be filled or repaired, and a restart in that time
+/// can keep a folder closed until the copy ends. Automatic updates wait for it,
+/// but no longer than this, so that nothing can keep them away for good.
+const STORAGE_PATIENCE: i64 = 3 * 24 * 60 * 60;
+/// Every night asks again. After a longer gap the waiting begins anew.
+const STORAGE_GAP: i64 = 36 * 60 * 60;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+struct StorageWait {
+    since: i64,
+    last: i64,
+}
+
+impl StorageWait {
+    fn read() -> Option<Self> {
+        read_json(&state("storage-wait.json"))
+    }
+
+    fn current(&self, now: i64) -> bool {
+        self.since <= self.last && (0..=STORAGE_GAP).contains(&(now - self.last))
+    }
+
+    fn again(before: Option<Self>, now: i64) -> Self {
+        let since = before.filter(|w| w.current(now)).map_or(now, |w| w.since);
+        Self { since, last: now }
+    }
+
+    fn over(&self) -> bool {
+        self.last - self.since >= STORAGE_PATIENCE
+    }
+}
+
+/// Whether a scheduled update may start as far as the pools are concerned.
+/// `copying` is true if an operation is filling a disk.
+pub(crate) fn storage_allows_update(copying: bool) -> bool {
+    let path = state("storage-wait.json");
+    if !copying && !crate::storage::smart_pools::maintenance_running() {
+        let _ = std::fs::remove_file(path);
+        return true;
+    }
+    let wait = StorageWait::again(StorageWait::read(), now());
+    if let Err(e) = write_json(&path, &wait) {
+        tracing::warn!(%e, "could not record that the update waits for a pool");
+    }
+    wait.over()
+}
+
+/// Until when at the latest a scheduled update waits for the pools.
+fn waits_until() -> Option<i64> {
+    let wait = StorageWait::read().filter(|w| w.current(now()) && !w.over())?;
+    crate::storage::smart_pools::maintenance_running().then_some(wait.since + STORAGE_PATIENCE)
+}
+
+#[test]
+fn an_update_waits_for_a_copy_but_never_for_good() {
+    let night = 24 * 60 * 60;
+    let mut wait = StorageWait::again(None, 1_000);
+    for _ in 0..3 {
+        assert!(!wait.over());
+        wait = StorageWait::again(Some(wait), wait.last + night);
+    }
+    assert!(wait.over());
+    // Another copy much later, or a clock that was set back.
+    for now in [wait.last + STORAGE_GAP + 1, wait.last - 1] {
+        assert_eq!(StorageWait::again(Some(wait), now).since, now);
+    }
+}
+
 pub(crate) struct ScheduledAdmission {
     _change: tokio::sync::MutexGuard<'static, ()>,
     _jobs: tokio::sync::RwLockWriteGuard<'static, ()>,
@@ -2472,7 +2543,9 @@ pub(crate) fn scheduled_admission() -> Result<ScheduledAdmission, Refusal> {
     let busy = |_| refuse("server-busy", "wait for running operations");
     let change = crate::apps::backup::CHANGE.try_lock().map_err(busy)?;
     let jobs = crate::cloud::UPDATE_GATE.try_write().map_err(busy)?;
-    if crate::storage::smart_pools::maintenance_running() {
+    if crate::storage::smart_pools::maintenance_running()
+        && !StorageWait::read().is_some_and(|w| w.over())
+    {
         return Err(refuse("server-busy", "wait for running operations"));
     }
     Ok(ScheduledAdmission {
