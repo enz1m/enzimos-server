@@ -2,6 +2,7 @@
   import { t } from "../i18n";
   import { Button, SelectField, TextField } from "../ui";
   import ChangeDialog from "./ChangeDialog.svelte";
+  import { belongsElsewhere } from "./pools";
 
   let {
     dataset,
@@ -93,7 +94,7 @@
         <p>{t("ops-warn-" + action)}</p>
         {#if typesName}<TextField label={t("ops-type", { name: object })} bind:value={typed} />{/if}
       {:else if action === "open"}
-        <p>{path?.startsWith("/srv/pools/") ? t("ops-open-closed-hint") : t("ops-open-hint", { path: path ?? "" })}</p>
+        <p>{path && belongsElsewhere(path) ? t("ops-open-hint", { path }) : t("ops-open-closed-hint")}</p>
       {:else if action === "clone"}
         <TextField label={t("dataset-name")} bind:value={typed} />
       {:else}

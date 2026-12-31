@@ -183,6 +183,7 @@ mod tests {
             previous_versions: None,
             recycle_days: 0,
             guest: None,
+            folder: false,
         }
     }
 

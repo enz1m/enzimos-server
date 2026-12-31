@@ -43,6 +43,7 @@ const KNOWN = new Set([
   "assistant-card-changed",
   "assistant-no-model",
   "exists",
+  "folder-closed",
   "file-changed",
   "folder-full",
   "disk-read-failed",
@@ -78,6 +79,7 @@ export function describe(error: unknown): string {
   if (error instanceof ApiFailure) {
     if (error.code === "too-many-attempts") return t("error-too-many-attempts", { seconds: error.retryAfter ?? 1 });
     if (KNOWN.has(error.code)) return t(`error-${error.code}`);
+    if (error.code.startsWith("import-refused-")) return t(error.code);
     if (error.code.startsWith("app-folder-")) return t(`apps-waiting-${error.code}`);
     // The root service explains its refusals in plain sentences.
     if (error.code !== "internal" && error.message && error.status >= 400 && error.status < 500) return error.message;
@@ -96,6 +98,7 @@ export const failure = (title: string, error: unknown): [string, string?] =>
  * its explanation in `result.detail` and the stable code in `error`. */
 export function describeOperationError(error: string | undefined, result?: unknown): string {
   if (error === "smart-folder-people") return t(`error-${error}`);
+  if (error?.startsWith("import-refused-")) return t(error.split(": ")[0]);
   const detail = (result as { detail?: unknown } | null | undefined)?.detail;
   if (typeof detail === "string" && detail.trim()) return detail.trim();
   if (!error) return t("error-generic", { code: "unknown" });

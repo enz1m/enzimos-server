@@ -28,7 +28,7 @@ mod first_pass;
 mod folders;
 mod found;
 mod fullness;
-mod go_back;
+pub(super) mod go_back;
 mod growth;
 pub mod guard;
 pub mod health;

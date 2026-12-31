@@ -107,12 +107,6 @@ pub fn handle(dir: &OwnedFd, name: &std::ffi::OsStr) -> io::Result<OwnedFd> {
     Ok(nix::fcntl::openat2(dir, name, how(OFlag::O_PATH, 0))?)
 }
 
-/// [`handle`] for what is at `rel` beneath `base`.
-pub fn handle_beneath(base: &OwnedFd, rel: &Path) -> io::Result<OwnedFd> {
-    let (dir, name) = parent(base, rel)?;
-    handle(&dir, name)
-}
-
 /// What is at `rel` beneath `base`; of a link, the link itself.
 pub fn entry_beneath(base: &OwnedFd, rel: &Path) -> io::Result<rustix::fs::Stat> {
     let (dir, name) = parent(base, rel)?;

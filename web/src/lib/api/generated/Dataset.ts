@@ -9,4 +9,8 @@ name: string, path: string, usedBytes: number, snapshotPolicy: SnapshotPolicy,
 /**
  * It stays closed until someone opens it in the pool's folder.
  */
-setAside?: boolean, };
+setAside?: boolean, 
+/**
+ * An ordinary folder of a pool from another system: it can be shared and nothing else.
+ */
+folder?: boolean, };

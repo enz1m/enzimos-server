@@ -81,6 +81,9 @@ pub fn candidates(
                 encrypted: false,
                 unlocked: String::new(),
                 locked_datasets: Vec::new(),
+                adoptable: false,
+                adopt_refused: String::new(),
+                other_system: None,
             }
         })
         .collect()

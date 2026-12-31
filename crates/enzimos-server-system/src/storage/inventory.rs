@@ -81,6 +81,7 @@ pub struct ZfsLabel {
     pub pool: String,
     pub guid: String,
     pub host: String,
+    pub txg: u64,
 }
 
 /// What classification needs besides the disk itself.
@@ -302,10 +303,26 @@ pub fn parse_zdb_label(output: &str) -> ZfsLabel {
             "name" if label.pool.is_empty() => label.pool = value,
             "pool_guid" if label.guid.is_empty() => label.guid = value,
             "hostname" if label.host.is_empty() => label.host = value,
+            "txg" if label.txg == 0 => label.txg = value.parse().unwrap_or(0),
             _ => {}
         }
     }
     label
+}
+
+/// Gives all disks of a pool the system that used it last. A disk that was away names an earlier
+/// one.
+fn name_last_hosts(labels: &mut BTreeMap<String, ZfsLabel>) {
+    let mut last: BTreeMap<String, (u64, String)> = BTreeMap::new();
+    for label in labels.values() {
+        let known = last.entry(label.guid.clone()).or_default();
+        if label.txg >= known.0 {
+            *known = (label.txg, label.host.clone());
+        }
+    }
+    for label in labels.values_mut() {
+        label.host.clone_from(&last[&label.guid].1);
+    }
 }
 
 /// Parses `zpool list -v -H -P -L`: device names under each pool.
@@ -474,6 +491,37 @@ fn zfs_label(disk: &str, device: &Block) -> Option<ZfsLabel> {
         (device.uuid.clone(), device.size, label.clone()),
     );
     Some(label)
+}
+
+/// Reads the labels again from now on: a pool can have been elsewhere since.
+pub fn forget_labels() {
+    LABELS.lock().expect("label cache").clear();
+}
+
+/// The kernel names of all block devices that answer, partitions and mappings too, with the
+/// kind of data that udev found on each.
+pub fn devices() -> BTreeMap<String, String> {
+    fn add(devices: &[Value], out: &mut BTreeMap<String, String>) {
+        for device in devices {
+            if let Some(name) = device["kname"].as_str() {
+                let kind = device["fstype"].as_str().unwrap_or_default();
+                out.insert(name.to_owned(), kind.to_owned());
+            }
+            if let Some(children) = device["children"].as_array() {
+                add(children, out);
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    let listed = super::silent::lsblk(&["--json", "--output", "NAME,KNAME,FSTYPE"]);
+    add(&listed.unwrap_or_default(), &mut out);
+    out
+}
+
+/// Whether the device `upper` is a partition or a mapping of `lower`, and so shows its data.
+pub fn is_below(lower: &str, upper: &str) -> bool {
+    let lower = Path::new("/sys/class/block").join(lower);
+    lower.join(upper).exists() || lower.join("holders").join(upper).exists()
 }
 
 /// Disks from `lsblk` alone, reading nothing from them: for the work that
@@ -687,6 +735,7 @@ fn gather_by(
             context.zfs_labels.insert(device.name.clone(), label);
         }
     }
+    name_last_hosts(&mut context.zfs_labels);
     let open = super::silent::run("zpool", &["list", "-v", "-H", "-P", "-L"]);
     if let Some(out) = &open {
         context.zfs_devices = parse_zpool_devices(out);
@@ -1062,6 +1111,7 @@ mod tests {
                 pool: "tank".into(),
                 guid: "123".into(),
                 host: "truenas".into(),
+                txg: 1,
             },
         );
         context.lvm.insert("sdf3".into(), ("pve".into(), true));
@@ -1225,9 +1275,18 @@ mod tests {
             ZfsLabel {
                 pool: "tank".into(),
                 guid: "1234567".into(),
-                host: "truenas".into()
+                host: "truenas".into(),
+                txg: 4,
             }
         );
+        let newer = ZfsLabel {
+            host: "proxmox".into(),
+            txg: 9,
+            ..label.clone()
+        };
+        let mut labels = BTreeMap::from([("sda1".into(), newer), ("sdb1".into(), label)]);
+        name_last_hosts(&mut labels);
+        assert!(labels.values().all(|l| l.host == "proxmox"));
         let devices = parse_zpool_devices(
             "tank\t7.50G\t1M\t-\n\tmirror-0\t7.50G\t1M\n\t/dev/vdb1\t-\t-\n\t/dev/vdc1\t-\t-\ncache\t-\t-\n\t/dev/vdd1\t-\t-\n/dev/vde1\t-\t-\nfast\t1G\n\t/dev/nvme0n1p1\t-\n",
         );

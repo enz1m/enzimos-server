@@ -15,6 +15,11 @@ use crate::vms::on_pool;
 /// The `canmount` a dataset had before it was set aside. ZFS would mount it with `on`.
 pub const FORMER: &str = "dev.enzim.server:former-canmount";
 
+/// The name, `canmount`, `mountpoint`, `sharenfs` and `sharesmb` that a pool had on the system it
+/// came from. A dataset without a value of its own has [`INHERIT`].
+const ORIGINAL: &str = "dev.enzim.server:original-";
+const INHERIT: &str = "inherit";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SetAside {
     pub dataset: String,
@@ -96,7 +101,13 @@ fn mount_plan(
             outside.push(name.to_owned());
             continue;
         };
-        if matches!(mountpoint, "none" | "legacy" | "-") || canmount == "off" {
+        if canmount == "off" {
+            continue;
+        }
+        if matches!(mountpoint, "none" | "legacy" | "-") {
+            if closed.contains(&name) {
+                outside.push(name.to_owned());
+            }
             continue;
         }
         if Some(name) == backups && mountpoint == super::backups::BACKUPS_PATH {
@@ -175,16 +186,28 @@ fn mount_at(name: &str, place: &str, pool: &str) -> Result<(), Refusal> {
 
 /// Mounts the datasets of a pool that belong in its folder. Those that belong elsewhere or can't
 /// be mounted there are set aside and returned. `backups` is the dataset that belongs at the
-/// device backups folder.
-pub fn mount_others(pool: &str, backups: Option<&str>) -> Result<Vec<SetAside>, Refusal> {
-    let closed = all(pool)?;
-    let (mount, outside) = mount_plan(
-        &listed("name", pool)?,
-        &listed("name,mountpoint,canmount,keystatus", pool)?,
-        &closed.lines().collect::<Vec<_>>(),
-        pool,
-        backups,
-    )?;
+/// device backups folder. What a `foreign` system didn't open by itself, or mounted without ZFS,
+/// stays closed as well.
+pub fn mount_others(
+    pool: &str,
+    backups: Option<&str>,
+    foreign: bool,
+) -> Result<Vec<SetAside>, Refusal> {
+    let aside = all(pool)?;
+    let rows = listed("name,mountpoint,canmount,keystatus", pool)?;
+    let by_hand = |l: &'_ str| {
+        let f: Vec<&str> = l.split('\t').collect();
+        foreign
+            && f[0] != pool
+            && (f.get(2) == Some(&"noauto") || matches!(f.get(1), Some(&("none" | "legacy"))))
+    };
+    let mut closed: Vec<&str> = aside.lines().collect();
+    closed.extend(
+        rows.lines()
+            .filter(|l| by_hand(l))
+            .filter_map(|l| l.split('\t').next()),
+    );
+    let (mount, outside) = mount_plan(&listed("name", pool)?, &rows, &closed, pool, backups)?;
     // All of them before the first mount, which can be interrupted.
     let mut kept: Vec<SetAside> = outside.iter().map(|d| keep(d)).collect::<Result<_, _>>()?;
     for (name, place) in mount {
@@ -197,6 +220,127 @@ pub fn mount_others(pool: &str, backups: Option<&str>) -> Result<Vec<SetAside>, 
         }
     }
     Ok(kept)
+}
+
+/// Gives a pool of another system, where it was called `name`, its folder here, and stops ZFS from
+/// sharing datasets on the network by itself. The old values stay with the datasets.
+pub fn bring_home(pool: &str, name: &str, canmount: &str) -> Result<(), Refusal> {
+    let marker = format!("{ORIGINAL}name");
+    if own(&marker, pool).is_none() {
+        let args = ["set", &format!("{marker}={name}"), pool];
+        run("import-failed", "zfs", &args)?;
+    }
+    let place = format!("{POOL_ROOT}/{pool}");
+    for (property, wanted) in [("mountpoint", place.as_str()), ("canmount", canmount)] {
+        if get(property, pool)? != wanted {
+            replace(pool, property, wanted)?;
+        }
+    }
+    let args = [
+        "get",
+        "-H",
+        "-r",
+        "-t",
+        "filesystem",
+        "-s",
+        "local,received",
+        "-o",
+        "name,property,value",
+        "sharenfs,sharesmb",
+        pool,
+    ];
+    for line in run("import-failed", "zfs", &args)?.lines() {
+        if let [name, property, now] = line.split('\t').collect::<Vec<_>>()[..]
+            && now != "off"
+        {
+            replace(name, property, "off")?;
+        }
+    }
+    Ok(())
+}
+
+/// `-u`: ZFS would mount every dataset that inherits a changed mount point.
+fn replace(dataset: &str, property: &str, value: &str) -> Result<(), Refusal> {
+    let original = original(dataset, property)?;
+    let value = format!("{property}={value}");
+    let mut args = vec!["set", "-u"];
+    args.extend(original.as_deref());
+    args.extend([value.as_str(), dataset]);
+    run("import-failed", "zfs", &args).map(|_| ())
+}
+
+/// What to note before this server changes a property for the first time.
+fn original(dataset: &str, property: &str) -> Result<Option<String>, Refusal> {
+    let marker = format!("{ORIGINAL}{property}");
+    if own(&marker, dataset).is_some() {
+        return Ok(None);
+    }
+    let args = ["get", "-H", "-o", "source", property, dataset];
+    let source = run("import-failed", "zfs", &args)?;
+    // `canmount` can't be inherited.
+    let value = if property == "canmount" || matches!(source.trim(), "local" | "received") {
+        get(property, dataset)?
+    } else {
+        INHERIT.to_owned()
+    };
+    Ok(Some(format!("{marker}={value}")))
+}
+
+/// Gives a closed pool the name and the properties that it had on the system it came from, and
+/// closes it again. `name` is its former name when the pool doesn't say.
+pub fn give_back(pool: &str, guid: &str, name: Option<&str>) -> Result<(), Refusal> {
+    let import = |name: &str| {
+        // Whatever ZFS mounts now would be in this folder.
+        let place = "/run/enzimos-server-release";
+        let cache = "cachefile=none";
+        let args = ["import", "-N", "-o", cache, "-R", place, guid, name];
+        run("release-failed", "zpool", &args).map(drop)
+    };
+    import(pool)?;
+    let original = own(&format!("{ORIGINAL}name"), pool);
+    let restored = restore_properties(pool);
+    super::export_pool("release-failed", pool)?;
+    restored?;
+    if let Some(name) = original.as_deref().or(name).filter(|n| *n != pool) {
+        import(name)?;
+        super::export_pool("release-failed", name)?;
+    }
+    Ok(())
+}
+
+fn restore_properties(pool: &str) -> Result<(), Refusal> {
+    let args = [
+        "get",
+        "-H",
+        "-r",
+        "-t",
+        "filesystem",
+        "-s",
+        "local",
+        "-o",
+        "name,property,value",
+        "all",
+        pool,
+    ];
+    let listed = run("release-failed", "zfs", &args)?;
+    let mut marks: Vec<[&str; 3]> = listed
+        .lines()
+        .filter_map(|l| <[&str; 3]>::try_from(l.split('\t').collect::<Vec<_>>()).ok())
+        .filter(|[_, property, _]| *property == FORMER || property.starts_with(ORIGINAL))
+        .collect();
+    // A dataset that was opened and set aside again has both. The original comes last.
+    marks.sort_by_key(|[_, property, _]| *property != FORMER);
+    for [dataset, marker, value] in marks {
+        let property = marker.strip_prefix(ORIGINAL).unwrap_or("canmount");
+        if value == INHERIT {
+            run("release-failed", "zfs", &["inherit", property, dataset])?;
+        } else if property != "name" {
+            let value = format!("{property}={value}");
+            run("release-failed", "zfs", &["set", "-u", &value, dataset])?;
+        }
+        run("release-failed", "zfs", &["inherit", marker, dataset])?;
+    }
+    Ok(())
 }
 
 /// The pool of a dataset that is set aside, whatever its name is.
@@ -252,9 +396,12 @@ pub fn openable(pool: &ManagedPool, dataset: &str) -> Result<String, Refusal> {
 pub fn open(pool: &ManagedPool, dataset: &str) -> Result<(), Refusal> {
     let zfs = |args: &[&str]| run("command-failed", "zfs", args);
     let place = format!("{POOL_ROOT}/{dataset}");
+    if let Some(original) = original(dataset, "mountpoint")? {
+        zfs(&["set", &original, dataset])?;
+    }
     zfs(&["inherit", "mountpoint", dataset])?;
     if get("mountpoint", dataset)? != place {
-        zfs(&["set", &format!("mountpoint={place}"), dataset])?;
+        zfs(&["set", "-u", &format!("mountpoint={place}"), dataset])?;
     }
     let mut opened = Vec::new();
     for line in listed("name,mountpoint,keystatus", dataset)?.lines() {
@@ -272,6 +419,9 @@ pub fn open(pool: &ManagedPool, dataset: &str) -> Result<(), Refusal> {
         }
         // Setting `canmount` can mount it.
         let done = mount_at(name, mountpoint, &pool.name).and_then(|()| {
+            if own(&format!("{ORIGINAL}canmount"), name).is_none() {
+                zfs(&["set", &format!("{ORIGINAL}canmount={former}"), name])?;
+            }
             let canmount = if by_hand { "on" } else { &former };
             zfs(&["set", &format!("canmount={canmount}"), name])
         });
@@ -311,6 +461,7 @@ mod tests {
         let rest = ("tank tank/docs".to_owned(), "tank/media".to_owned());
         assert_eq!(plan("/srv/pools/tank/media", &[]), all);
         assert_eq!(plan("/srv/pools/tank/media", &["tank/media"]), rest);
+        assert_eq!(plan("legacy", &["tank/media"]), rest);
         for elsewhere in [
             "/srv/vm-library",
             "/etc",

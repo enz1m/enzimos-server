@@ -137,6 +137,9 @@ export function isPoolLocked(pool: Pool): boolean {
   return Boolean(pool.locked) || pool.health === "locked";
 }
 
+/** Whether a dataset's mount point is a real path that isn't in a pool's folder. */
+export const belongsElsewhere = (path = "") => path.startsWith("/") && !path.startsWith("/srv/pools/");
+
 /** Not open, though not because it needs a key: its size and folders can't be read. */
 export function isPoolClosed(pool: Pool): boolean {
   return !isPoolLocked(pool) && pool.sizeBytes === 0;

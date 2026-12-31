@@ -3080,6 +3080,7 @@ mod tests {
             replace_interrupted: false,
             not_restored: None,
             gone_files: None,
+            foreign: None,
             second_copy: None,
             replaceable_min_bytes: None,
             vdevs: vec![],

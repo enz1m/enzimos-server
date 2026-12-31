@@ -918,6 +918,7 @@
         { mode: "release", icon: "log-out" },
       ];
     if (isSuspended(pool)) return [];
+    const files = pool.foreign ? [{ mode: "files-open" as const, icon: "users" }, ...(pool.filesOpened ? [{ mode: "files-undo" as const, icon: "history" }] : [])] : [];
     const locked = isLocked(pool) && pool.kind === "btrfs";
     if (pool.lockReason && !isPoolClosed(pool) && !locked) return [];
     if (isPoolClosed(pool) || locked) return [{ mode: "delete", icon: "trash-2", advanced: true }];
@@ -931,6 +932,7 @@
       ...(attachable ? [{ mode: "attach" as const, icon: "hard-drive-upload" }] : []),
       ...(zfs && pool.layout !== "single" ? [{ mode: "upgrade" as const, icon: "arrow-right-left" }] : []),
       ...(zfs ? [{ mode: "special" as const, icon: "layers", advanced: true }] : []),
+      ...files,
       { mode: "delete" as const, icon: "trash-2", advanced: true },
     ];
   }
@@ -1960,7 +1962,7 @@
                 <Row icon="folder" title={dataset.name.split("/").slice(1).join("/")} subtitle={dataset.path}>
                   {#snippet trailing()}
                     {#if dataset.usedBytes}<span class="muted tabular">{bytes(dataset.usedBytes)}</span>{/if}
-                    {#if pool.kind !== "array" && !locked && !isSuspended(pool) && (dataset.setAside ? !pool.datasets.some((d) => d.setAside && dataset.name.startsWith(d.name + "/")) : dataset.name.split("/").length === 2)}
+                    {#if pool.kind !== "array" && !dataset.folder && !locked && !isSuspended(pool) && (dataset.setAside ? !pool.datasets.some((d) => d.setAside && dataset.name.startsWith(d.name + "/")) : dataset.name.split("/").length === 2)}
                       <DatasetActions dataset={dataset.name} path={dataset.path} zfs={pool.kind === "zfs"} setAside={dataset.setAside} {onchanged} />
                     {/if}
                   {/snippet}

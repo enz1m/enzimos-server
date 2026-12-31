@@ -187,7 +187,7 @@ fn release(
     array::close_unfinished(&durable, &pool);
     if let Err(e) = applied
         .and_then(|_| keep_content(&pool, &lost(&durable, &pool)))
-        .and_then(|_| close(&pool))
+        .and_then(|_| close(state, &pool))
         .and_then(|_| disable(&pool))
     {
         // Still this server's: open again as before.
@@ -309,10 +309,10 @@ fn keep_content(pool: &ManagedPool, lost: &[String]) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn close(pool: &ManagedPool) -> Result<(), Refusal> {
+fn close(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
     let _models = crate::apps::models::withdraw(pool);
     if pool.array.is_none() {
-        return super::mirror::close_to_delete(pool);
+        return super::mirror::close_to_delete(state, pool);
     }
     for path in mounts(pool) {
         // Programs may take a moment to let go of their files.
@@ -439,7 +439,7 @@ fn forget(pool: &ManagedPool) -> Result<(), Refusal> {
         super::closed::remove_folder(&path);
     }
     let _ = std::fs::remove_dir(format!("{}/{}", array::ARRAY_ROOT, pool.name));
-    super::file_rights::forget(&pool.name);
+    let _ = super::file_rights::forget(pool);
     if pool
         .array
         .as_ref()

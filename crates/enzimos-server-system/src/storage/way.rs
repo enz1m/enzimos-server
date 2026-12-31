@@ -78,6 +78,34 @@ pub fn is_clear(mounts: &Datasets, root: &Path, pool: &str, rel: &Path) -> io::R
     Ok(())
 }
 
+/// Whether the folder `rel` of a pool shows the pool's own files: every dataset on the way to it
+/// is mounted there, and nothing else is. `is_dataset` is asked about folders that aren't mounts.
+pub fn is_own(
+    pools: &Path,
+    pool: &str,
+    rel: &Path,
+    is_dataset: impl Fn(&str) -> io::Result<bool>,
+) -> io::Result<bool> {
+    let mounts = Datasets::mounted()?;
+    let mut at = safe_fs::open_dir(&pools.join(pool))?;
+    let mut id = mount_id(&at)?;
+    if id == mount_id(&safe_fs::open_dir(pools)?)? {
+        return Ok(false);
+    }
+    let zfs = mounts.at(id).is_some();
+    let mut name = pool.to_owned();
+    for part in rel.components() {
+        at = safe_fs::open_dir_beneath(&at, Path::new(part.as_os_str()))?;
+        name = format!("{name}/{}", part.as_os_str().to_string_lossy());
+        let next = mount_id(&at)?;
+        if next != id && mounts.at(next) != Some(&name) || next == id && zfs && is_dataset(&name)? {
+            return Ok(false);
+        }
+        id = next;
+    }
+    Ok(true)
+}
+
 /// Whether `dataset` is what is mounted at `place`.
 pub fn shows(place: &str, dataset: &str) -> io::Result<bool> {
     let id = mount_id(&safe_fs::open_dir(Path::new(place))?)?;

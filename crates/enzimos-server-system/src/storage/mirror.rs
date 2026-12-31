@@ -447,6 +447,14 @@ fn behind(found: &BTreeMap<String, Super>, own: &[String]) -> Option<String> {
         .cloned()
 }
 
+/// Whether each of these disks has what was saved last.
+pub fn are_current(uuid: &str, devices: &[&str]) -> bool {
+    let read = |d: &&str| Some(((*d).to_owned(), superblock(d, uuid)?));
+    let found: BTreeMap<String, Super> = devices.iter().filter_map(read).collect();
+    let own: Vec<String> = found.keys().cloned().collect();
+    found.len() == devices.len() && behind(&found, &own).is_none()
+}
+
 fn on_disks(pool: &ManagedPool) -> BTreeMap<String, Super> {
     let mut found = BTreeMap::new();
     if !is_mirror(pool) || !mounted_devices(&pool.uuid).is_empty() {
@@ -507,7 +515,7 @@ pub fn mount_restored(
             format!("{old} holds older data than the pool's other disks"),
         ));
     }
-    mount(state, pool)?;
+    mount_as(state, pool, durable.foreign.contains(&pool.name))?;
     crate::vms::on_pool::adopt_library(&pool.name);
     Ok(other.is_some())
 }
@@ -687,7 +695,18 @@ pub fn named(state: &StateFiles, ids: &[String]) -> Result<Vec<String>, Refusal>
         .collect()
 }
 
-pub const OPTIONS: &str = "noatime,compress=zstd:1";
+/// Another system can have made one of its subvolumes the default.
+pub const OPTIONS: &str = "noatime,compress=zstd:1,subvolid=5";
+
+/// The options for a pool. One from another system doesn't go on with a balance started there.
+pub fn options_for(foreign: bool) -> String {
+    let skip = if foreign { ",skip_balance" } else { "" };
+    format!("{OPTIONS}{skip}")
+}
+
+pub fn is_foreign(state: &StateFiles, pool: &str) -> bool {
+    state.durable().foreign.contains(pool)
+}
 
 /// Mounts without a systemd unit (which would wait indefinitely when a disk is missing or mid-copy).
 pub fn mount_directly(pool: &ManagedPool, base: &str, devices: &[String]) -> Result<(), Refusal> {
@@ -734,20 +753,70 @@ pub fn forget() -> Result<(), Refusal> {
 
 /// Mounts a mirror with all disks named; avoids mount units so silent disks never block boot or other btrfs mounts.
 pub fn mount(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
+    mount_as(state, pool, is_foreign(state, &pool.name))
+}
+
+fn mount_as(state: &StateFiles, pool: &ManagedPool, foreign: bool) -> Result<(), Refusal> {
     if !super::mounted_at(&format!("{POOL_ROOT}/{}", pool.name)) {
+        let options = options_for(foreign);
         if is_mirror(pool) {
-            open_from(pool, &named(state, &pool.disks)?)?;
+            open_from(pool, &named(state, &pool.disks)?, &options)?;
+        } else if foreign {
+            let device = only_device(pool)?;
+            forget()?;
+            mount_directly(pool, &options, &[device])?;
         } else {
-            mount_directly(pool, OPTIONS, &[by_uuid(pool)])?;
+            mount_directly(pool, &options, &[by_uuid(pool)])?;
         }
     }
     super::pools::remove_unit(&pool.name)
 }
 
+/// Every connected device with the header of this file system, and its number there: 0 for one
+/// that is still being copied to. The name by UUID can be that of a copy.
+pub fn carriers(uuid: &str) -> Vec<(String, u64)> {
+    let found: Vec<(String, u64)> = inventory::devices()
+        .into_keys()
+        .filter_map(|name| {
+            let device = superblock(&format!("/dev/{name}"), uuid)?.device;
+            Some((name, device))
+        })
+        .collect();
+    let below = |name: &str| {
+        found
+            .iter()
+            .any(|(upper, _)| inventory::is_below(name, upper))
+    };
+    found
+        .iter()
+        .filter(|(name, _)| !below(name))
+        .map(|(name, device)| (format!("/dev/{name}"), *device))
+        .collect()
+}
+
+/// Where the only disk of a pool is: the disk that is saved, whatever copies there are.
+fn only_device(pool: &ManagedPool) -> Result<String, Refusal> {
+    let found = carriers(&pool.uuid);
+    let disks = inventory::passive();
+    let saved = found.iter().find(|(device, _)| {
+        let disk = super::layout::kernel_disk(device);
+        disks
+            .iter()
+            .any(|d| Some(&d.name) == disk.as_ref() && pool.disks.contains(&d.id))
+    });
+    match (saved, &found[..]) {
+        (Some((device, _)), _) | (None, [(device, _)]) => Ok(device.clone()),
+        _ => Err(Refusal(
+            "missing-member",
+            format!("the disk of {} is not connected", pool.name),
+        )),
+    }
+}
+
 // Cancels any interrupted replace first: btrfs otherwise skips the interrupted region and marks it done.
-fn open_from(pool: &ManagedPool, names: &[String]) -> Result<(), Refusal> {
+fn open_from(pool: &ManagedPool, names: &[String], options: &str) -> Result<(), Refusal> {
     let path = format!("{POOL_ROOT}/{}", pool.name);
-    let mount = || mount_directly(pool, OPTIONS, names);
+    let mount = || mount_directly(pool, options, names);
     if !clear_targets(pool, None) {
         forget()?;
         let Err(e) = mount() else {
@@ -758,10 +827,10 @@ fn open_from(pool: &ManagedPool, names: &[String]) -> Result<(), Refusal> {
         if !all_own(pool, names) || super::mounted_at(&path) {
             return Err(e);
         }
-        end_copy(pool, names).map_err(|_| e)?;
+        end_copy(pool, names, options).map_err(|_| e)?;
         return mount();
     }
-    end_copy(pool, names)?;
+    end_copy(pool, names, options)?;
     mount()
 }
 
@@ -869,13 +938,18 @@ fn is_ours(pool: &ManagedPool, id: &str) -> bool {
 }
 
 /// Mounts a closed mirror from the `others`, to copy to the `late` disk.
-fn open_without(pool: &ManagedPool, late: &str, others: &[String]) -> Result<(), Refusal> {
+fn open_without(
+    pool: &ManagedPool,
+    late: &str,
+    others: &[String],
+    options: &str,
+) -> Result<(), Refusal> {
     let path = format!("{POOL_ROOT}/{}", pool.name);
     std::fs::create_dir_all(&path).map_err(|e| Refusal("mount-failed", e.to_string()))?;
     clear_targets(pool, Some(late));
     let _ = try_run("udevadm", &["settle", "--timeout=10"]);
     forget()?;
-    mount_directly(pool, &format!("degraded,{OPTIONS}"), others)?;
+    mount_directly(pool, &format!("degraded,{options}"), others)?;
     if live_disks(&pool.uuid).is_ok_and(|live| !live.iter().any(|id| id == late)) {
         return Ok(());
     }
@@ -1479,6 +1553,7 @@ fn reopen(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refu
         None => late_disk(state, pool)?,
         Some(_) => None,
     };
+    let options = options_for(is_foreign(state, &pool.name));
     if let Some(late) = &late {
         note_away(state, pool, std::slice::from_ref(late))?;
         let others: Vec<String> = disks
@@ -1487,9 +1562,9 @@ fn reopen(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refu
             .filter(|(id, _)| *id != late)
             .map(|(_, name)| name)
             .collect();
-        open_without(pool, late, &others)?;
+        open_without(pool, late, &others, &options)?;
     } else {
-        open_from(pool, &names)?;
+        open_from(pool, &names, &options)?;
     }
     if let Some((new, old)) = done {
         return finish(state, pool, &old, &new, boot);
@@ -1634,24 +1709,25 @@ pub fn open_encrypted(
         .filter(|m| late.as_ref() != Some(&m.id))
         .map(|m| format!("/dev/mapper/{}", m.mapper))
         .collect();
+    let options = options_for(is_foreign(state, &pool.name));
     // As in `open_from`: an interrupted copy never goes on.
     if interrupted {
-        end_copy(pool, &devices)?;
+        end_copy(pool, &devices, &options)?;
     }
     if let Some(late) = &late {
         note_away(state, &own, std::slice::from_ref(late))?;
-        open_without(pool, late, &devices)?;
+        open_without(pool, late, &devices, &options)?;
     } else {
         forget()?;
     }
     if late.is_none()
-        && let Err(e) = mount_directly(pool, OPTIONS, &devices)
+        && let Err(e) = mount_directly(pool, &options, &devices)
     {
         if done.is_some() || interrupted || unfinished.is_empty() || !all_own(pool, &devices) {
             return Err(e);
         }
-        end_copy(pool, &devices).map_err(|_| e)?;
-        mount_directly(pool, OPTIONS, &devices)?;
+        end_copy(pool, &devices, &options).map_err(|_| e)?;
+        mount_directly(pool, &options, &devices)?;
     }
     opened.0.clear();
     if let Some((new, old)) = done {
@@ -2163,10 +2239,10 @@ pub fn end_attempts(
     Ok(())
 }
 
-fn end_copy(pool: &ManagedPool, names: &[String]) -> Result<(), Refusal> {
+fn end_copy(pool: &ManagedPool, names: &[String], options: &str) -> Result<(), Refusal> {
     let path = format!("{POOL_ROOT}/{}", pool.name);
     forget()?;
-    mount_directly(pool, &format!("degraded,{OPTIONS}"), names)?;
+    mount_directly(pool, &format!("degraded,{options}"), names)?;
     let ended = cancel(&path);
     run("unmount-failed", "umount", &[&path])?;
     ended
@@ -2581,8 +2657,16 @@ fn bring_back(state: &StateFiles, pool: &ManagedPool, id: &str) -> Result<(), Re
 /// Converts what has only one copy, and makes sure nothing is left.
 pub fn two_copies(pool: &str) -> Result<(), Refusal> {
     let path = format!("{POOL_ROOT}/{pool}");
-    // The kernel continues one that was interrupted.
-    while try_run("btrfs", &["balance", "status", &path]).is_none() {
+    // The kernel continues one that was interrupted, except on a pool from another system.
+    loop {
+        let (none, status) = health::capture("btrfs", &["balance", "status", &path]);
+        if none {
+            break;
+        }
+        if status.contains("is paused") {
+            run("replace-failed", "btrfs", &["balance", "cancel", &path])?;
+            continue;
+        }
         std::thread::sleep(Duration::from_secs(5));
         if !super::mounted_at(&path) {
             return Err(Refusal("replace-failed", format!("{pool} is not open")));
@@ -2957,8 +3041,13 @@ pub fn check_no_vms(pool: &ManagedPool) -> Result<(), Refusal> {
 
 /// Unmounts a pool everywhere and locks it, to delete it. When something
 /// still uses it, it is open again afterwards.
-pub fn close_to_delete(pool: &ManagedPool) -> Result<(), Refusal> {
+pub fn close_to_delete(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
     let path = format!("{POOL_ROOT}/{}", pool.name);
+    let options = options_for(is_foreign(state, &pool.name));
+    let mut devices: Vec<String> = mounted_devices(&pool.uuid)
+        .iter()
+        .map(|d| format!("/dev/{d}"))
+        .collect();
     let closed = unmount_all(pool, &path).and_then(|()| {
         pool.luks_members
             .iter()
@@ -2974,9 +3063,12 @@ pub fn close_to_delete(pool: &ManagedPool) -> Result<(), Refusal> {
                 .filter(|p| Path::new(p).exists())
                 .collect();
             let opened = if pool.encrypted {
-                mount_directly(pool, OPTIONS, &unlocked)
+                mount_directly(pool, &options, &unlocked)
             } else {
-                mount_directly(pool, OPTIONS, &[by_uuid(pool)])
+                if devices.is_empty() {
+                    devices.push(by_uuid(pool));
+                }
+                mount_directly(pool, &options, &devices)
             };
             if let Err(e) = opened {
                 tracing::error!(pool = pool.name, %e, "not deleted, and not open any more");

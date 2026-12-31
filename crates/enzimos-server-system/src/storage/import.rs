@@ -1,4 +1,4 @@
-//! Read-only imports of foreign ZFS pools (`readonly=on`, no cachefile) and Unraid arrays (`norecovery`/`rescue=nologreplay`, parity unopened).
+//! Read-only imports of foreign ZFS pools (`readonly=on`, no cachefile), Btrfs file systems and Unraid arrays (`norecovery`/`rescue=nologreplay`, parity unopened).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -24,6 +24,8 @@ pub struct ScannedPool {
     pub status: String,
     /// Present leaf devices listed under `config:`.
     pub devices: Vec<String>,
+    /// Whether a device is missing or being replaced.
+    pub incomplete: bool,
 }
 
 fn is_vdev_header(name: &str) -> bool {
@@ -98,6 +100,9 @@ pub fn parse_zpool_scan(output: &str) -> Vec<ScannedPool> {
                 continue;
             };
             let state = cols.next().unwrap_or_default();
+            pool.incomplete |= dev.starts_with("replacing-")
+                || dev.starts_with("spare-")
+                || ["DEGRADED", "FAULTED", "OFFLINE", "REMOVED", "UNAVAIL"].contains(&state);
             if dev == pool.name
                 || is_vdev_header(dev)
                 || dev.chars().all(|c| c.is_ascii_digit())
@@ -119,6 +124,7 @@ pub struct Scan {
     pub taken: BTreeSet<String>,
     /// LVM volume groups whose name more than one group has.
     pub shared_groups: BTreeSet<String>,
+    pub btrfs: Vec<super::adopt::FoundBtrfs>,
 }
 
 /// Reads labels only; it imports nothing.
@@ -136,12 +142,13 @@ pub fn scan(durable: &Durable, inventory: &[StorageDisk]) -> Scan {
             .unwrap_or_default(),
         taken: pools::taken_names(durable),
         shared_groups: super::lvm::shared_names(inventory),
+        btrfs: super::adopt::scan_btrfs(durable, inventory),
     }
 }
 
 /// `name` when it is free, or the first free one of `name-2`, `name-3`, ….
 /// A name the server's rules don't allow is only kept with `keep`.
-fn free_name(name: &str, keep: bool, taken: &BTreeSet<String>) -> String {
+pub fn free_name(name: &str, keep: bool, taken: &BTreeSet<String>) -> String {
     if (keep || pools::check_name(name).is_ok()) && !taken.contains(name) {
         return name.to_owned();
     }
@@ -160,12 +167,22 @@ fn free_name(name: &str, keep: bool, taken: &BTreeSet<String>) -> String {
         .expect("endless names")
 }
 
+/// The features of a pool that ZFS doesn't know here, when it can still be read.
+pub fn unknown_features(pool: &ScannedPool) -> Option<&str> {
+    let (_, features) = pool.status.split_once("read-only mode")?;
+    Some(features.split_once("this system:")?.1.trim())
+}
+
 /// Why a scanned pool cannot be imported read-only here, if it cannot.
 fn zfs_blockers(scan: Option<&ScannedPool>) -> Vec<ImportNote> {
     let mut notes = Vec::new();
     match scan {
         None => notes.push(ImportNote::new("incomplete", "")),
+        Some(pool) if unknown_features(pool).is_some() => {}
         Some(pool) => {
+            if pool.status.contains("currently imported by another system") {
+                notes.push(ImportNote::new("in-use-elsewhere", ""));
+            }
             if !["ONLINE", "DEGRADED"].contains(&pool.state.as_str()) {
                 notes.push(ImportNote::new("pool-state", pool.state.to_lowercase()));
             }
@@ -218,6 +235,15 @@ pub fn candidates(
                 None => ImportNote::new("name-taken", name.clone()),
             });
         }
+        let (refused, elsewhere) = match active {
+            Some(a) => (a.adopt_refused.clone(), a.other_system),
+            None => scanned
+                .map(super::adopt::zfs_verdict)
+                .map_or_else(Default::default, |(refused, elsewhere)| {
+                    (refused.to_owned(), elsewhere)
+                }),
+        };
+        let other_system = elsewhere.then(|| host.clone());
         if !host.is_empty() {
             notes.insert(0, ImportNote::new("last-used-by", host));
         }
@@ -231,6 +257,9 @@ pub fn candidates(
             && blockers.is_empty()
         {
             notes.push(ImportNote::new("zfs-status", pool.status.clone()));
+        }
+        if blockers.is_empty() && scanned.is_some_and(|p| p.state == "DEGRADED") {
+            notes.push(ImportNote::new("degraded", ""));
         }
         out.push(ImportCandidate {
             id,
@@ -249,6 +278,9 @@ pub fn candidates(
             encrypted: false,
             unlocked: String::new(),
             locked_datasets: active.map(|a| a.locked.clone()).unwrap_or_default(),
+            adoptable: blockers.is_empty() && refused.is_empty(),
+            adopt_refused: refused,
+            other_system,
         });
     }
     let data: Vec<String> = inventory
@@ -336,8 +368,16 @@ pub fn candidates(
             encrypted: !modes.is_empty(),
             unlocked,
             locked_datasets: Vec::new(),
+            adoptable: false,
+            adopt_refused: String::new(),
+            other_system: None,
         });
     }
+    out.extend(super::adopt::btrfs_candidates(
+        &scan.btrfs,
+        runtime,
+        &scan.taken,
+    ));
     out.extend(super::cache::candidates(inventory));
     out.extend(super::lvm::candidates(
         inventory,
@@ -380,6 +420,7 @@ pub fn import_disk(disk: &StorageDisk) -> ImportDisk {
             DiskRole::UnraidData { filesystem, .. } => filesystem.clone(),
             DiskRole::ZfsMember { .. } => "zfs".into(),
             DiskRole::UnraidCache { .. } => "btrfs".into(),
+            DiskRole::PlainData { filesystem, .. } => filesystem.clone(),
             _ => String::new(),
         },
     }
@@ -488,6 +529,14 @@ impl Provider for ImportReadOnly {
             return Err(Refusal("not-importable", why.join("; ")));
         }
         let mut import_name = String::new();
+        if candidate.kind == ImportKind::BtrfsPool {
+            import_name = candidate.name.clone();
+            for disk in &inventory {
+                if candidate.disks.contains(&disk.disk.id) {
+                    durable.refuse_vm_disk(disk)?;
+                }
+            }
+        }
         if candidate.kind == ImportKind::ZfsPool {
             import_name = match params["name"].as_str() {
                 Some(name) => name.to_owned(),
@@ -526,6 +575,10 @@ impl Provider for ImportReadOnly {
             ImportKind::ZfsPool => (
                 vec!["zfs-import", "zfs-mount", "share-folders"],
                 vec![import, vec!["zfs", "mount"]],
+            ),
+            ImportKind::BtrfsPool => (
+                vec!["btrfs-mount", "share-folders"],
+                vec![vec!["mount", "-t", "btrfs", "-o", "ro,rescue=nologreplay"]],
             ),
             ImportKind::LvmVolumeGroup => (
                 vec!["lvm-activate", "lvm-mount", "share-folders"],
@@ -569,6 +622,8 @@ impl Provider for ImportReadOnly {
             "untouchedDisks": untouched,
             "missing": candidate.missing,
             "readers": readers,
+            "adoptRefused": candidate.adopt_refused,
+            "otherSystem": candidate.other_system.is_some(),
             "stepIds": steps,
             "commands": commands,
             "writes": "Nothing is written to these disks.",
@@ -611,6 +666,8 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
         volume_group: String::new(),
         readers: readers.clone(),
         locked: Vec::new(),
+        adopt_refused: String::new(),
+        other_system: false,
         shares: Vec::new(),
     };
     let access: Vec<ShareAccess> = readers
@@ -670,6 +727,11 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
             active.zfs_pool = pool.clone();
             active.zfs_original = original.to_owned();
             active.locked = super::zfs_keys::locked(&pool)?;
+            active.adopt_refused = plan["adoptRefused"].as_str().unwrap_or_default().to_owned();
+            if active.adopt_refused.is_empty() && !active.locked.is_empty() {
+                active.adopt_refused = "encrypted".into();
+            }
+            active.other_system = plan["otherSystem"] == true;
             progress("mounting");
             let listing = run(
                 "import-failed",
@@ -689,6 +751,7 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
                 let f: Vec<&str> = line.split('\t').collect();
                 if f.len() != 4
                     || f[2] == "off"
+                    || f[2] == "noauto" && f[0] != pool
                     || f[1] == "none"
                     || f[1] == "legacy"
                     || f[3] == "unavailable"
@@ -782,6 +845,28 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
                 active.mounts.push(target.clone());
                 folders.push((name, target));
             }
+        } else if let Some(uuid) = id.strip_prefix("btrfs-") {
+            let scanned = super::adopt::scan_btrfs(&durable, &inventory);
+            let found = scanned
+                .iter()
+                .find(|f| f.uuid == uuid)
+                .ok_or_else(|| Refusal("plan-stale", id.clone()))?;
+            progress("mounting");
+            let target = format!("{root}/disks/1");
+            std::fs::create_dir_all(&target)
+                .map_err(|e| Refusal("command-failed", e.to_string()))?;
+            super::adopt::mount_to_read(found, &target)?;
+            active.mounts.push(target.clone());
+            for entry in std::fs::read_dir(&target).into_iter().flatten().flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if super::array::folder_name(&name) && entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    folders.push((name, entry.path().to_string_lossy().into_owned()));
+                }
+            }
+            folders.sort();
+            if folders.is_empty() {
+                folders.push((param_str(plan, "importName")?.to_owned(), target));
+            }
         } else if let Some(vg) = id.strip_prefix("lvm-") {
             if !super::lvm::valid_vg(vg) {
                 return Err(Refusal("plan-invalid", id.clone()));
@@ -832,6 +917,7 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
                 previous_versions: None,
                 recycle_days: 0,
                 guest: None,
+                folder: false,
             });
         }
     }
@@ -846,7 +932,7 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
     Ok(json!({ "imported": id, "shares": names }))
 }
 
-fn release_mounts(active: &ActiveImport) -> Vec<String> {
+pub fn release_mounts(active: &ActiveImport) -> Vec<String> {
     let mut problems = Vec::new();
     for mount in active.mounts.iter().rev() {
         if let Err(e) = run("release-failed", "umount", &[mount]) {
@@ -864,7 +950,7 @@ fn release_mounts(active: &ActiveImport) -> Vec<String> {
         problems.push(e.1);
     }
     if !active.zfs_pool.is_empty()
-        && let Err(e) = run("release-failed", "zpool", &["export", &active.zfs_pool])
+        && let Err(e) = super::export_pool("release-failed", &active.zfs_pool)
     {
         problems.push(e.1);
     }
@@ -959,6 +1045,16 @@ mod tests {
 \t  mirror-0  ONLINE
 \t    vdb1    ONLINE
 
+   pool: ahead
+     id: 98
+  state: UNAVAIL
+ status: The pool can only be accessed in read-only mode on this system. It
+\tcannot be accessed in read-write mode because it uses the following
+\tfeature(s) not supported on this system:
+\tcom.example:counted
+ action: The pool cannot be imported in read-write mode.
+ config:
+
    pool: newer
      id: 99
   state: UNAVAIL
@@ -1003,6 +1099,7 @@ mod tests {
             disk("a", zfs("tank", "1234567")),
             disk("b", zfs("tank", "1234567")),
             disk("c", zfs("newer", "99")),
+            disk("i", zfs("ahead", "98")),
             disk(
                 "d",
                 DiskRole::UnraidData {
@@ -1039,14 +1136,27 @@ mod tests {
                 pools: parse_zpool_scan(SCAN),
                 taken: ["tank", "tank-2", "demo1"].map(str::to_owned).into(),
                 shared_groups: BTreeSet::new(),
+                btrfs: Vec::new(),
             },
         );
-        assert_eq!(found.len(), 3);
+        assert_eq!(found.len(), 4);
         let tank = &found[0];
         assert_eq!((tank.id.as_str(), tank.importable), ("zfs-1234567", true));
         assert_eq!(tank.disks, ["a", "b"]);
         assert_eq!(tank.import_name, "tank-3");
         assert_eq!(tank.notes[0], ImportNote::new("last-used-by", "truenas"));
+        assert!(tank.adoptable);
+        assert_eq!(tank.other_system.as_deref(), Some("truenas"));
+        let ahead = found.iter().find(|c| c.id == "zfs-98").unwrap();
+        assert!(ahead.importable && !ahead.adoptable);
+        assert_eq!(ahead.adopt_refused, "features");
+        for unfinished in ["replacing-0  ONLINE", "mirror-0  DEGRADED"] {
+            let scan = parse_zpool_scan(&SCAN.replace("mirror-0  ONLINE", unfinished));
+            assert_eq!(
+                super::super::adopt::zfs_verdict(&scan[0]),
+                ("incomplete", true)
+            );
+        }
         let newer = found.iter().find(|c| c.id == "zfs-99").unwrap();
         assert!(!newer.importable);
         assert!(
@@ -1072,6 +1182,8 @@ mod tests {
                 volume_group: String::new(),
                 readers: vec![],
                 locked: vec![],
+                adopt_refused: String::new(),
+                other_system: false,
                 shares: vec![],
             }],
             last_change: BTreeMap::new(),

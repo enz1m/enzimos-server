@@ -6,7 +6,7 @@
  */
 export type ImportNote = { 
 /**
- * `last-used-by`, `parity-untouched`, `flash-shares`, `incomplete`, `pool-state`,
+ * `last-used-by`, `in-use-elsewhere`, `degraded`, `btrfs-missing`, `parity-untouched`, `flash-shares`, `incomplete`, `pool-state`,
  * `unsupported-features`, `name-taken`, `imported-as`, `lvm-name-shared` or `zfs-status`.
  */
 id: string, value: string, };

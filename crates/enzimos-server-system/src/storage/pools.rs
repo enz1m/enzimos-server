@@ -829,7 +829,9 @@ pub(super) fn list_with(
                     .copied()
                     .unwrap_or(SnapshotPolicy::default())
             };
-            let (health, size_bytes, used_bytes, datasets) = match pool.kind {
+            let (health, size_bytes, used_bytes, mut datasets): (_, _, _, Vec<Dataset>) = match pool
+                .kind
+            {
                 PoolKind::Zfs => {
                     let health = try_run("zpool", &["list", "-H", "-o", "health", &pool.name])
                         .unwrap_or_default();
@@ -884,6 +886,7 @@ pub(super) fn list_with(
                                     path: f[2].to_owned(),
                                     snapshot_policy: policy(f[0]),
                                     set_aside: aside.lines().any(|a| a == f[0]).then_some(true),
+                                    folder: None,
                                 })
                         })
                         .collect();
@@ -911,6 +914,7 @@ pub(super) fn list_with(
                             used_bytes: 0,
                             snapshot_policy: policy(name),
                             set_aside: None,
+                            folder: None,
                         })
                         .collect();
                     (
@@ -943,11 +947,24 @@ pub(super) fn list_with(
                             used_bytes: 0,
                             snapshot_policy: SnapshotPolicy::default(),
                             set_aside: None,
+                            folder: None,
                         })
                         .collect();
                     (health, size, used, datasets)
                 }
             };
+            if ["online", "degraded"].contains(&health.as_str()) {
+                let known: Vec<String> = datasets.iter().map(|d| d.name.clone()).collect();
+                let folders = super::adopt::folders(durable, pool, &known);
+                datasets.extend(folders.into_iter().map(|name| Dataset {
+                    path: format!("{POOL_ROOT}/{name}"),
+                    name,
+                    used_bytes: 0,
+                    snapshot_policy: SnapshotPolicy::default(),
+                    set_aside: None,
+                    folder: Some(true),
+                }));
+            }
             let (vdevs, activity) = if pool.kind == PoolKind::Zfs && health != "unavailable" {
                 super::layout::vdevs(&pool.name)
             } else {
@@ -1023,7 +1040,8 @@ pub(super) fn list_with(
                 unproven_disk: None,
                 older: None,
                 adopted: pool.array.is_some() || pool.is_adopted_cache(),
-                files_opened: super::file_rights::is_recorded(&pool.name),
+                foreign: durable.foreign.contains(&pool.name).then_some(true),
+                files_opened: super::file_rights::is_recorded(pool),
                 replace_interrupted: false,
                 not_restored: None,
                 gone_files: None,

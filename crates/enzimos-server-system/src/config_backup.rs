@@ -16,7 +16,9 @@ use crate::storage::access::check_entries;
 use crate::storage::mirror;
 use crate::storage::set_aside::{self, SetAside};
 use crate::storage::state::{Durable, ManagedPool, PowerSettings, ShareConfig, StateFiles};
-use crate::storage::{CACHE_FILE, POOL_ROOT, groups, run, shares, try_run, valid_name};
+use crate::storage::{
+    CACHE_FILE, POOL_ROOT, export_pool, groups, run, shares, try_run, valid_name,
+};
 use crate::ups;
 use crate::ups::write_private;
 use std::path::Path;
@@ -280,6 +282,7 @@ fn check_share(
         previous_versions: s.previous_versions,
         recycle_days: s.recycle_days,
         guest: shares::parse_guest(&json!({ "guest": s.guest }))?,
+        folder: s.folder,
     })
 }
 
@@ -424,6 +427,12 @@ pub fn preflight(apps: &Apps, bundle: &Value, approve: &[String]) -> Result<Plan
         pools: plan.pools.iter().map(|(p, ..)| p.clone()).collect(),
         groups: check_groups(&saved.groups, &names)?,
         retired_uid: saved.retired_uid,
+        foreign: saved
+            .foreign
+            .iter()
+            .filter(|p| restored.contains(&p.as_str()))
+            .cloned()
+            .collect(),
         ..Durable::default()
     };
     for share in &saved.shares {
@@ -853,12 +862,12 @@ fn import_zfs(
             run("import-failed", "zpool", &args)?;
         }
     }
-    let outside = set_aside::mount_others(&pool.name, backups).and_then(|outside| {
+    let outside = set_aside::mount_others(&pool.name, backups, false).and_then(|outside| {
         run("import-failed", "zpool", &["set", CACHE_FILE, &pool.name])?;
         Ok(outside)
     });
     if outside.is_err() {
-        let _ = try_run("zpool", &["export", &pool.name]);
+        let _ = export_pool("internal", &pool.name);
     }
     outside
 }
@@ -954,15 +963,14 @@ pub fn restore(
     // A share goes on the network only from its own dataset, mounted where
     // it belongs: not from a locked dataset's empty folder or a stand-in.
     let pools = durable.pools.clone();
+    let foreign = durable.foreign.clone();
     durable.shares.retain(|s| {
         if closed.iter().any(|p| p == pool_of(&s.source)) {
             return true;
         }
-        let here = crate::storage::mounted_exactly_in(
-            &pools,
-            &s.source,
-            &format!("{POOL_ROOT}/{}", s.source),
-        );
+        let place = format!("{POOL_ROOT}/{}", s.source);
+        let here = crate::storage::mounted_exactly_in(&pools, &s.source, &place)
+            || s.folder && foreign.contains(pool_of(&s.source)) && shares::is_open_folder(&place);
         if !here {
             notes.push(format!(
                 "share {} wasn't restored: {} isn't mounted (locked or missing)",
@@ -1444,6 +1452,7 @@ mod tests {
                     previous_versions: None,
                     recycle_days: 0,
                     guest: Some(enzimos_server_protocol::ShareLevel::Write),
+                    folder: false,
                 });
                 s.groups.push(enzimos_server_protocol::ShareGroup {
                     id: "g1".into(),
@@ -1553,7 +1562,7 @@ mod tests {
             guid: guid.into(),
             state: "ONLINE".into(),
             status: status.into(),
-            devices: Vec::new(),
+            ..ScannedPool::default()
         };
         let tank = pool("tank");
         assert_eq!(

@@ -8,15 +8,16 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use enzimos_server_protocol::PoolKind;
 use serde_json::{Value, json};
 
-use super::state::{ManagedPool, StateFiles};
-use super::{POOL_ROOT, health, param_str};
+use super::state::{Durable, ManagedPool, StateFiles};
+use super::{POOL_ROOT, health, param_str, way};
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 use crate::safe_fs;
 
-/// The former permissions, one file per pool.
+/// The former permissions, one file per pool, see [`record_of`].
 const RECORDS: &str = "/var/lib/enzimos-server-system/file-rights";
 /// Folders that apps and Docker keep their own data in.
 const APP_FOLDERS: [&str; 2] = ["appdata", "system"];
@@ -79,7 +80,8 @@ impl Provider for Open {
             let trees = trees(&pool, &folders(&state, &pool, &names)?)?;
             // Counted again: a link may have appeared outside the shares.
             let survey = Survey::of(&trees)?;
-            let mut record = Record::open(Path::new(RECORDS), name).map_err(failed(RECORDS))?;
+            let mut record =
+                Record::open(Path::new(RECORDS), &record_of(&pool)).map_err(failed(RECORDS))?;
             for tree in &trees {
                 walk(tree, &mut |found| {
                     if let Some(mode) = survey.wanted(&found) {
@@ -102,9 +104,9 @@ impl Provider for Undo {
 
     fn plan(&self, params: &Value) -> Result<Value, Refusal> {
         let pool = find(&self.state, param_str(params, "pool")?)?;
-        let count = recorded(&pool.name)
+        let count = recorded(&pool)
             .ok_or_else(|| Refusal("no-change", "no permissions were changed".into()))?;
-        check_open(&pool)?;
+        check_shown(&pool)?;
         Ok(json!({
             "pool": pool.name,
             "restoreFiles": count,
@@ -116,9 +118,10 @@ impl Provider for Undo {
         let state = self.state.clone();
         in_background(plan, move |name, _| {
             progress("share-files-undo");
-            check_open(&find(&state, name)?)?;
-            let (restored, left) =
-                undo(Path::new(RECORDS), name).map_err(failed("the former permissions"))?;
+            let pool = find(&state, name)?;
+            check_shown(&pool)?;
+            let (restored, left) = undo(Path::new(RECORDS), &record_of(&pool), &datasets(&pool))
+                .map_err(failed("the former permissions"))?;
             Ok(json!({ "pool": name, "restored": restored, "left": left }))
         })
     }
@@ -152,11 +155,11 @@ fn in_background(
 }
 
 fn find(state: &StateFiles, name: &str) -> Result<ManagedPool, Refusal> {
-    state
-        .durable_checked()?
-        .pools
+    let Durable { pools, foreign, .. } = state.durable_checked()?;
+    let came = |p: &ManagedPool| p.array.is_some() || p.is_adopted_cache();
+    pools
         .into_iter()
-        .find(|p| p.name == name && (p.array.is_some() || p.is_adopted_cache()))
+        .find(|p| p.name == name && (came(p) || foreign.contains(name)))
         .ok_or_else(|| Refusal("pool-not-found", format!("{name} was not adopted")))
 }
 
@@ -167,7 +170,11 @@ fn folders(
     names: &[String],
 ) -> Result<Vec<PathBuf>, Refusal> {
     let root = format!("{POOL_ROOT}/{}/", pool.name);
-    let shares = state.durable().shares;
+    let durable = state.durable_checked()?;
+    let shares = &durable.shares;
+    for share in shares.iter().filter(|s| names.contains(&s.name)) {
+        super::shares::require_shown(&durable, &share.source)?;
+    }
     let mut folders = names
         .iter()
         .map(|name| {
@@ -205,6 +212,10 @@ struct Tree {
     /// The disk's mount point.
     base: String,
     folder: PathBuf,
+    /// The pool's other datasets.
+    inside: Datasets,
+    /// The folders of datasets that aren't open. Other files can show there.
+    closed: Vec<PathBuf>,
 }
 
 /// The mount points of the pool's file systems.
@@ -222,17 +233,123 @@ fn check_open(pool: &ManagedPool) -> Result<(), Refusal> {
     Err(Refusal("locked", format!("{} isn't open", pool.name)))
 }
 
+/// The datasets of a ZFS pool that can be mounted, and whether each is.
+fn mounted_datasets(pool: &ManagedPool) -> Result<Vec<(String, bool)>, Refusal> {
+    if pool.kind != PoolKind::Zfs || pool.is_adopted_cache() {
+        return Ok(Vec::new());
+    }
+    let columns = "name,mounted,canmount";
+    let args = [
+        "list",
+        "-H",
+        "-r",
+        "-t",
+        "filesystem",
+        "-o",
+        columns,
+        &pool.name,
+    ];
+    let listed = super::run("command-failed", "zfs", &args)?;
+    let rows = listed.lines().filter_map(|l| {
+        let [name, mounted, canmount] =
+            <[&str; 3]>::try_from(l.split('\t').collect::<Vec<_>>()).ok()?;
+        (canmount != "off").then(|| (name.to_owned(), mounted == "yes"))
+    });
+    Ok(rows.collect())
+}
+
+/// Refuses to undo while a dataset whose files were changed is closed: others show there.
+fn check_shown(pool: &ManagedPool) -> Result<(), Refusal> {
+    check_open(pool)?;
+    let listed = mounted_datasets(pool)?;
+    if listed.is_empty() {
+        return Ok(());
+    }
+    let mounted: HashMap<&Path, bool> = (listed.iter())
+        .map(|(name, mounted)| (Path::new(name), *mounted))
+        .collect();
+    let bytes = std::fs::read(Path::new(RECORDS).join(record_of(pool)))
+        .map_err(failed("the former permissions"))?;
+    for path in bytes.split(|b| *b == 0).skip(1).step_by(2) {
+        let path = Path::new(&pool.name).join(std::ffi::OsStr::from_bytes(path));
+        let dataset = path.ancestors().find(|p| mounted.contains_key(p));
+        if let Some(closed) = dataset.filter(|d| !mounted[d]) {
+            return Err(Refusal(
+                "folder-closed",
+                format!("{} isn't open", closed.display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn trees(pool: &ManagedPool, folders: &[PathBuf]) -> Result<Vec<Tree>, Refusal> {
     check_open(pool)?;
+    let inside = datasets(pool);
+    let closed: Vec<PathBuf> = (mounted_datasets(pool)?.into_iter())
+        .filter(|(_, mounted)| !mounted)
+        .filter_map(|(name, _)| Some(Path::new(&name).strip_prefix(&pool.name).ok()?.into()))
+        .collect();
     Ok(bases(pool)
         .into_iter()
         .flat_map(|base| {
+            let (inside, closed) = (&inside, &closed);
             folders.iter().map(move |f| Tree {
                 base: base.clone(),
                 folder: f.clone(),
+                inside: inside.clone(),
+                closed: closed.clone(),
             })
         })
         .collect())
+}
+
+/// The ZFS pool whose datasets may be mounted inside it, each at the folder with its name.
+#[derive(Clone, Debug, Default)]
+struct Datasets(Option<String>);
+
+fn datasets(pool: &ManagedPool) -> Datasets {
+    Datasets((pool.kind == PoolKind::Zfs).then(|| pool.name.clone()))
+}
+
+/// Which mounts belong to the pool. Everything else that is mounted in its folder, also a part
+/// of the same file system, is left alone.
+struct Mounts<'a> {
+    mounted: way::Datasets,
+    inside: &'a Datasets,
+}
+
+impl<'a> Mounts<'a> {
+    fn of(inside: &'a Datasets) -> io::Result<Self> {
+        let mounted = way::Datasets::mounted()?;
+        Ok(Self { mounted, inside })
+    }
+
+    /// Whether what is at `path`, on the mount `there`, belongs to the folder on the mount `id`.
+    fn goes_on(&self, id: u64, there: u64, path: &Path) -> bool {
+        id == there
+            || self.inside.0.as_ref().is_some_and(|pool| {
+                let dataset = Path::new(pool).join(path);
+                self.mounted.at(there).map(Path::new) == Some(&dataset)
+            })
+    }
+
+    /// What is at `path` below `base`, unless something else is mounted on the way.
+    fn open(&self, base: &OwnedFd, path: &Path) -> io::Result<Option<(OwnedFd, u64)>> {
+        let mut at = base.try_clone()?;
+        let mut id = way::mount_id(&at)?;
+        let mut so_far = PathBuf::new();
+        for part in path {
+            at = safe_fs::handle(&at, part)?;
+            so_far.push(part);
+            let there = way::mount_id(&at)?;
+            if !self.goes_on(id, there, &so_far) {
+                return Ok(None);
+            }
+            id = there;
+        }
+        Ok(Some((at, id)))
+    }
 }
 
 struct Found {
@@ -244,23 +361,28 @@ struct Found {
 }
 
 /// Every file and folder inside the tree, but not the share's folder itself.
-/// Never follows a link and never leaves the file system.
+/// Never follows a link and never leaves the tree's file systems.
 fn walk(tree: &Tree, each: &mut impl FnMut(Found) -> io::Result<()>) -> io::Result<()> {
+    let mounts = Mounts::of(&tree.inside)?;
     let base = safe_fs::open_dir(Path::new(&tree.base))?;
-    let top = match safe_fs::open_dir_beneath(&base, &tree.folder) {
-        Ok(top) => File::from(top),
-        // Not every disk has every folder.
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    let device = top.metadata()?.dev();
-    let mut waiting = vec![tree.folder.clone()];
-    while let Some(folder) = waiting.pop() {
-        let dir = match safe_fs::open_dir_beneath(&base, &folder) {
-            Ok(dir) => dir,
-            // Removed or replaced since its parent was read.
+    let mut waiting = vec![(tree.folder.clone(), None)];
+    while let Some((folder, device)) = waiting.pop() {
+        let (at, id) = match mounts.open(&base, &folder) {
+            Ok(Some(found)) => found,
+            Ok(None) => continue,
+            // Not every disk has every folder, and one can be removed or replaced since its
+            // parent was read.
             Err(e) if gone(&e) => continue,
             Err(e) => return Err(e),
+        };
+        let dir = match safe_fs::open_dir_beneath(&at, Path::new("")) {
+            Ok(dir) => dir,
+            Err(e) if gone(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        let device = match device {
+            Some(device) => device,
+            None => std::fs::metadata(by_fd(&dir))?.dev(),
         };
         for entry in std::fs::read_dir(by_fd(&dir))? {
             let name = entry?.file_name();
@@ -271,11 +393,19 @@ fn walk(tree: &Tree, each: &mut impl FnMut(Found) -> io::Result<()>) -> io::Resu
             };
             let stat = std::fs::metadata(by_fd(&fd))?;
             let path = folder.join(&name);
-            if stat.dev() != device || !(stat.is_dir() || stat.is_file()) {
+            if tree.closed.contains(&path) {
+                continue;
+            }
+            let there = way::mount_id(&fd)?;
+            // A Btrfs subvolume has its own device on the same mount.
+            if !mounts.goes_on(id, there, &path)
+                || there == id && stat.dev() != device
+                || !(stat.is_file() || stat.is_dir())
+            {
                 continue;
             }
             if stat.is_dir() {
-                waiting.push(path.clone());
+                waiting.push((path.clone(), Some(stat.dev())));
             }
             each(Found { path, stat, fd })?;
         }
@@ -441,8 +571,9 @@ fn complete(bytes: &[u8]) -> usize {
 
 /// Puts the recorded permissions back, newest first. What was changed again
 /// since, moved or deleted stays as it is.
-fn undo(dir: &Path, pool: &str) -> io::Result<(u64, u64)> {
-    let path = dir.join(pool);
+fn undo(dir: &Path, record: &str, inside: &Datasets) -> io::Result<(u64, u64)> {
+    let mounts = Mounts::of(inside)?;
+    let path = dir.join(record);
     let bytes = std::fs::read(&path)?;
     let parts: Vec<&[u8]> = bytes[..complete(&bytes)].split(|b| *b == 0).collect();
     let (mut restored, mut left) = (0, 0);
@@ -462,8 +593,12 @@ fn undo(dir: &Path, pool: &str) -> io::Result<(u64, u64)> {
             bases.insert(base, safe_fs::open_dir(Path::new(base))?);
         }
         let rel = Path::new(std::ffi::OsStr::from_bytes(entry[1]));
-        let fd = match safe_fs::handle_beneath(&bases[base], rel) {
-            Ok(fd) => fd,
+        let fd = match mounts.open(&bases[base], rel) {
+            Ok(Some((fd, _))) => fd,
+            Ok(None) => {
+                left += 1;
+                continue;
+            }
             Err(e) if gone(&e) => {
                 left += 1;
                 continue;
@@ -487,20 +622,29 @@ fn undo(dir: &Path, pool: &str) -> io::Result<(u64, u64)> {
     Ok((restored, left))
 }
 
-/// Whether some files or folders got more permissions.
-pub fn is_recorded(pool: &str) -> bool {
-    std::fs::metadata(Path::new(RECORDS).join(pool)).is_ok_and(|m| m.len() > 0)
+/// The file with a pool's former permissions. That of a pool from another system names the pool
+/// itself too: a later one can get the same name.
+fn record_of(pool: &ManagedPool) -> String {
+    if pool.array.is_some() || pool.is_adopted_cache() {
+        return pool.name.clone();
+    }
+    format!("{}.{}{}", pool.name, pool.uuid, pool.pool_guid)
 }
 
-fn recorded(pool: &str) -> Option<u64> {
-    let bytes = std::fs::read(Path::new(RECORDS).join(pool)).ok()?;
+/// Whether some files or folders got more permissions.
+pub fn is_recorded(pool: &ManagedPool) -> bool {
+    std::fs::metadata(Path::new(RECORDS).join(record_of(pool))).is_ok_and(|m| m.len() > 0)
+}
+
+fn recorded(pool: &ManagedPool) -> Option<u64> {
+    let bytes = std::fs::read(Path::new(RECORDS).join(record_of(pool))).ok()?;
     let count = bytes.iter().filter(|b| **b == 0).count() as u64 / 2;
     (count > 0).then_some(count)
 }
 
 /// Forgets the former permissions of a pool this server no longer uses.
-pub fn forget(pool: &str) {
-    let _ = std::fs::remove_file(Path::new(RECORDS).join(pool));
+pub fn forget(pool: &ManagedPool) -> io::Result<()> {
+    std::fs::remove_file(Path::new(RECORDS).join(record_of(pool)))
 }
 
 #[cfg(test)]
@@ -516,11 +660,13 @@ mod tests {
             std::fs::set_permissions(root.join(p), std::fs::Permissions::from_mode(m)).unwrap();
         };
         std::fs::create_dir_all(root.join("disk/movies/film")).unwrap();
+        std::fs::create_dir_all(root.join("disk/movies/closed")).unwrap();
         std::fs::create_dir_all(root.join("disk/other")).unwrap();
         for (file, m) in [
             ("disk/movies/film/a.mkv", 0o600),
             ("disk/movies/run.sh", 0o750),
             ("disk/movies/changed", 0o640),
+            ("disk/movies/closed/hidden", 0o600),
             ("disk/other/outside", 0o600),
             ("disk/other/shared-link", 0o600),
         ] {
@@ -537,6 +683,8 @@ mod tests {
         let tree = Tree {
             base: root.join("disk").to_string_lossy().into_owned(),
             folder: "movies".into(),
+            inside: Datasets::default(),
+            closed: vec!["movies/closed".into()],
         };
         let trees = [tree];
         let survey = Survey::of(&trees).unwrap();
@@ -556,11 +704,12 @@ mod tests {
         assert_eq!(mode("disk/movies/film"), 0o777);
         assert_eq!(mode("disk/movies/run.sh"), 0o777);
         assert_eq!(mode("disk/movies"), 0o770);
+        assert_eq!(mode("disk/movies/closed/hidden"), 0o600);
         assert_eq!(mode("disk/other/outside"), 0o600);
         assert_eq!(mode("disk/other/shared-link"), 0o600);
 
         set("disk/movies/changed", 0o444);
-        assert_eq!(undo(&records, "demo1").unwrap(), (3, 1));
+        assert_eq!(undo(&records, "demo1", &trees[0].inside).unwrap(), (3, 1));
         assert_eq!(mode("disk/movies/film/a.mkv"), 0o600);
         assert_eq!(mode("disk/movies/film"), 0o700);
         assert_eq!(mode("disk/movies/run.sh"), 0o750);

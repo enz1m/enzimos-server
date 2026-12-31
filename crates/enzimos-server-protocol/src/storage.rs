@@ -173,6 +173,10 @@ pub struct Dataset {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_aside: Option<bool>,
+    /// An ordinary folder of a pool from another system: it can be shared and nothing else.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<bool>,
 }
 
 /// What is known of a pool that may hold an older state.
@@ -246,6 +250,10 @@ pub struct Pool {
     pub older: Option<OlderState>,
     #[serde(default)]
     pub adopted: bool,
+    /// It comes from another system and is an ordinary pool here.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreign: Option<bool>,
     /// Whether everyone with access was let change files on it, which can be undone.
     #[serde(default)]
     pub files_opened: bool,
@@ -373,6 +381,7 @@ pub struct MissingDisk {
 pub enum ImportKind {
     ZfsPool,
     UnraidArray,
+    BtrfsPool,
     /// An encrypted cache disk of an Unraid server.
     UnraidCache,
     /// A Proxmox LVM volume group with a thin pool: its volumes (the host's
@@ -386,7 +395,7 @@ pub enum ImportKind {
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
 #[serde(rename_all = "camelCase")]
 pub struct ImportNote {
-    /// `last-used-by`, `parity-untouched`, `flash-shares`, `incomplete`, `pool-state`,
+    /// `last-used-by`, `in-use-elsewhere`, `degraded`, `btrfs-missing`, `parity-untouched`, `flash-shares`, `incomplete`, `pool-state`,
     /// `unsupported-features`, `name-taken`, `imported-as`, `lvm-name-shared` or `zfs-status`.
     pub id: String,
     #[serde(default)]
@@ -437,6 +446,16 @@ pub struct ImportCandidate {
     /// While imported: encrypted ZFS datasets still waiting for their key.
     #[serde(default)]
     pub locked_datasets: Vec<LockedDataset>,
+    /// It can become a pool of this server as it is.
+    #[serde(default)]
+    pub adoptable: bool,
+    /// Why it can't, when it can be shown read-only: `features`, `encrypted`, `missing-disks`,
+    /// `partitions`, `layout` or `older-disk`.
+    #[serde(default)]
+    pub adopt_refused: String,
+    /// The system that used it last and may still do so, empty when it left no name.
+    #[serde(default)]
+    pub other_system: Option<String>,
 }
 
 /// An encrypted ZFS dataset (an encryption root) whose key isn't loaded.

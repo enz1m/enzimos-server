@@ -1152,6 +1152,7 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
             previous_versions: None,
             recycle_days: 0,
             guest: None,
+            folder: false,
         });
     }
     // Flush share folder permissions to disk before recording the pool.

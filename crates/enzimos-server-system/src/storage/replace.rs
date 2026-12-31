@@ -1042,7 +1042,8 @@ fn mount_degraded(state: &StateFiles, pool: &ManagedPool, r: &Replacing) -> Resu
     };
     let mount = |devices: &[String]| {
         super::mirror::forget()?;
-        let options = format!("degraded,{}", super::mirror::OPTIONS);
+        let foreign = super::mirror::is_foreign(state, &pool.name);
+        let options = format!("degraded,{}", super::mirror::options_for(foreign));
         super::mirror::mount_directly(pool, &options, devices)
     };
     if !failing.is_empty() && mount(&[left.as_slice(), failing.as_slice()].concat()).is_ok() {

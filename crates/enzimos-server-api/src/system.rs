@@ -377,6 +377,18 @@ const CODES: &[&str] = &[
     "vm-scan-incomplete",
     "vm-state-unknown",
     "vm-root-untrusted",
+    "import-refused-copies",
+    "import-refused-encrypted",
+    "import-refused-features",
+    "import-refused-in-use",
+    "import-refused-incomplete",
+    "import-refused-layout",
+    "import-refused-missing-disks",
+    "import-refused-older-disk",
+    "import-refused-other-system",
+    "import-refused-partitions",
+    "import-refused-replacing",
+    "folder-closed",
 ];
 
 /// Turns the root service's `Refused` error (`code: detail`) into an API

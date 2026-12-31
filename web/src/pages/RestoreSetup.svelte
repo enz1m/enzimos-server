@@ -6,6 +6,7 @@
   import { ApiFailure, api, type RestoreReport, type RestoreSummary } from "../lib/api/client";
   import { describe } from "../lib/errors";
   import { dateLocale, t } from "../lib/i18n";
+  import { belongsElsewhere } from "../lib/storage/pools";
   import { AuthCard, Button, TextField } from "../lib/ui";
 
   let {
@@ -140,7 +141,7 @@
       <ul>
         {#each report.system.missing as m (m.name)}<li>{missingText(m)}</li>{/each}
         {#each report.system.appsWaiting ?? [] as app}<li>{app} · {t("restore-pool-skipped")}</li>{/each}
-        {#each report.system.outside ?? [] as o (o.dataset)}<li>{o.mountpoint.startsWith("/srv/pools/") ? t("dataset-closed", { name: o.dataset }) : t("dataset-outside", { name: o.dataset, path: o.mountpoint })}</li>{/each}
+        {#each report.system.outside ?? [] as o (o.dataset)}<li>{belongsElsewhere(o.mountpoint) ? t("dataset-outside", { name: o.dataset, path: o.mountpoint }) : t("dataset-closed", { name: o.dataset })}</li>{/each}
         {#each report.system.notes as note (note)}<li>{note}</li>{/each}
         <li>{t("restore-pair-again")}</li>
       </ul>

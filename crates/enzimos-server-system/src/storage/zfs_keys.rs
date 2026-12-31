@@ -159,6 +159,7 @@ pub fn unlock(state: &StateFiles, dataset: &str, secret: &str) -> Result<Value, 
         let f: Vec<&str> = line.split('\t').collect();
         if f.len() != 4
             || f[2] == "off"
+            || f[2] == "noauto" && f[0] != dataset
             || f[1] == "none"
             || f[1] == "legacy"
             || f[3] != "available"
@@ -166,8 +167,7 @@ pub fn unlock(state: &StateFiles, dataset: &str, secret: &str) -> Result<Value, 
             continue;
         }
         // Mounted read-only: the pool was imported read-only.
-        let _ = run("import-failed", "zfs", &["mount", f[0]]);
-        if f[0].matches('/').count() == 1 {
+        if run("import-failed", "zfs", &["mount", f[0]]).is_ok() && f[0].matches('/').count() == 1 {
             folders.push((
                 f[0].rsplit('/').next().unwrap_or(f[0]).to_owned(),
                 f[1].to_owned(),
@@ -207,6 +207,7 @@ pub fn unlock(state: &StateFiles, dataset: &str, secret: &str) -> Result<Value, 
                 previous_versions: None,
                 recycle_days: 0,
                 guest: None,
+                folder: false,
             });
         }
     }

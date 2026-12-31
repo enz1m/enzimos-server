@@ -83,6 +83,7 @@ const RULES: &[(&str, Rule)] = &[
     ("pool-close-read-only", Never),
     ("pool-create", Never),
     ("pool-destroy", Never),
+    ("pool-import", Never),
     ("pool-open-read-only", Never),
     ("pool-remove-device", Never),
     ("pool-use-disks", Never),

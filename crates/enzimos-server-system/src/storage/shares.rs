@@ -487,6 +487,55 @@ fn left_behind(mounted: impl Fn(&Path) -> bool, path: &str) -> bool {
     on_the_way.peek().is_some() && !on_the_way.any(mounted)
 }
 
+/// Whether a folder of a ZFS or Btrfs pool from another system shows its own files: each dataset
+/// on the way to it is mounted, and nothing else is. Without its dataset, the folder below shows.
+pub fn is_open_folder(path: &str) -> bool {
+    let Some((pool, rel)) = Path::new(path)
+        .strip_prefix(POOL_ROOT)
+        .ok()
+        .and_then(Path::to_str)
+        .and_then(|p| p.split_once('/'))
+    else {
+        return false;
+    };
+    super::way::is_own(Path::new(POOL_ROOT), pool, Path::new(rel), |name| {
+        let out = Command::new("zfs")
+            .args(["list", "-H", "-t", "filesystem", "-o", "name", name])
+            .env("LC_ALL", "C")
+            .output()?;
+        let said = String::from_utf8_lossy(&out.stderr);
+        match out.status.success() {
+            true => Ok(true),
+            false if said.contains("does not exist") => Ok(false),
+            false => Err(std::io::Error::other(said.into_owned())),
+        }
+    })
+    .unwrap_or(false)
+}
+
+/// Refuses a folder whose dataset isn't open: other files, or none, show there.
+pub fn require_shown(durable: &Durable, source: &str) -> Result<(), Refusal> {
+    let pool = source.split('/').next().unwrap_or_default();
+    let datasets = |p: &super::state::ManagedPool| {
+        p.kind == enzimos_server_protocol::PoolKind::Zfs && !p.is_adopted_cache()
+    };
+    let asked = durable.foreign.contains(pool)
+        || durable.pools.iter().any(|p| p.name == pool && datasets(p));
+    if !asked || is_open_folder(&format!("{POOL_ROOT}/{source}")) {
+        return Ok(());
+    }
+    Err(Refusal(
+        "folder-closed",
+        format!("{source} isn't open; open it on the Storage page first"),
+    ))
+}
+
+/// Whether a share of a pool from another system shows what it was made for.
+fn is_shown(pools: &[super::state::ManagedPool], share: &ShareConfig) -> bool {
+    is_open_folder(&share.path)
+        && (share.folder || super::mounted_exactly_in(pools, &share.source, &share.path))
+}
+
 /// Filters durable shares to those whose backing pool is unlocked and mounted,
 /// for encrypted pools with that exact dataset/subvolume. Those on a pool that
 /// is open read-only are read-only too.
@@ -511,7 +560,8 @@ pub fn eligible_shares(state: &StateFiles) -> Result<Vec<ShareConfig>, Refusal> 
             && (left_behind(mount_point, &share.path)
                 || pool.encrypted
                     && !super::mounted_exactly_in(&durable.pools, &share.source, &share.path)
-                    && !super::cache::shows(pool, &share.path))
+                    && !super::cache::shows(pool, &share.path)
+                || durable.foreign.contains(pool_name) && !is_shown(&durable.pools, &share))
         {
             continue;
         }
@@ -1551,6 +1601,7 @@ impl Provider for ShareSet {
             .split_once('/')
             .ok_or_else(|| Refusal("request-invalid", "dataset is pool/name".into()))?;
         self.state.require_open(dataset)?;
+        require_shown(&durable, dataset)?;
         crate::apps::Apps::system(self.state.clone())
             .check_bindings(Some((name, Some(&format!("{POOL_ROOT}/{dataset}")))), None)?;
         let managed = durable
@@ -1563,6 +1614,9 @@ impl Provider for ShareSet {
             || (managed.kind == enzimos_server_protocol::PoolKind::Array
                 && super::array::folders(pool).iter().any(|d| d == dataset))
             || super::cache::has_folder(managed, dataset)
+            || super::adopt::folders(&durable, managed, &managed.datasets)
+                .iter()
+                .any(|d| d == dataset)
             || try_run("zfs", &["list", "-H", "-o", "name", dataset])
                 .is_some_and(|o| o.trim() == dataset);
         if !known {
@@ -1605,6 +1659,9 @@ impl Provider for ShareSet {
             }),
             recycle_days: days(params, recycled)?,
             guest,
+            folder: super::adopt::folders(&durable, managed, &managed.datasets)
+                .iter()
+                .any(|f| f == dataset),
         };
         Ok(reviewed_share(
             json!({
@@ -1661,7 +1718,9 @@ impl Provider for ShareSet {
                         return Err(Refusal("plan-invalid", source));
                     }
                     let mut runtime = state.runtime();
-                    View::new(&state.durable_checked()?, &runtime).require_reviewed(&plan)?;
+                    let durable = state.durable_checked()?;
+                    View::new(&durable, &runtime).require_reviewed(&plan)?;
+                    require_shown(&durable, &source)?;
                     let (fd, _) = crate::apps::boundary::check_share(&state, Path::new(&path))?;
                     let group = nix::unistd::Group::from_name(GROUP)
                         .ok()
@@ -1953,6 +2012,7 @@ mod tests {
                     level: *l,
                 })
                 .collect(),
+            folder: false,
         }
     }
 

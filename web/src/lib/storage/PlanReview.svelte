@@ -415,6 +415,10 @@
     <dl><dt>{t("plan-name")}</dt><dd>{plan.importName}</dd></dl>
     <p class="hint">{t("import-name-temporary", { name: String(plan.name) })}</p>
   {/if}
+  {#if plan.adoptsPool === true}
+    <dl><dt>{t("plan-name")}</dt><dd>{String(plan.name)}</dd></dl>
+    <p class="note safe"><Icon name="shield" size={16} /><span>{t("import-pool-use-hint")}</span></p>
+  {/if}
   {#if typeof plan.writes === "string"}
     <p class="note safe"><Icon name="shield" size={16} /><span>{t("plan-writes-nothing")}</span></p>
   {/if}

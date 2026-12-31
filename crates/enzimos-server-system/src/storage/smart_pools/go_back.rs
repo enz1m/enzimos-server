@@ -128,18 +128,21 @@ fn finished(lv: &str) -> Result<bool> {
     copy_ended(&text)
 }
 
-fn copy_ended(tree: &str) -> Result<bool> {
-    let mut lines = tree.lines().skip_while(|l| !l.contains("DEV_REPLACE"));
-    if lines.next().is_none() {
-        return Ok(false);
-    }
-    let state = lines
+/// The state of the last disk replacement in a device tree.
+pub(in crate::storage) fn replace_state(tree: &str) -> Option<&str> {
+    let lines = tree.lines().skip_while(|l| !l.contains("DEV_REPLACE"));
+    lines
+        .skip(1)
         .take(4)
         .find_map(|l| l.trim().strip_prefix("state "))
-        .and_then(|l| l.split_whitespace().next());
-    match state {
+        .and_then(|l| l.split_whitespace().next())
+}
+
+fn copy_ended(tree: &str) -> Result<bool> {
+    match replace_state(tree) {
         Some("FINISHED") => Ok(true),
         Some("NEVER_STARTED" | "STARTED" | "SUSPENDED" | "CANCELED") => Ok(false),
+        None if !tree.contains("DEV_REPLACE") => Ok(false),
         _ => Err(invalid("unknown replace state")),
     }
 }

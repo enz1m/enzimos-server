@@ -45,4 +45,17 @@ unlocked: string,
 /**
  * While imported: encrypted ZFS datasets still waiting for their key.
  */
-lockedDatasets: Array<LockedDataset>, };
+lockedDatasets: Array<LockedDataset>, 
+/**
+ * It can become a pool of this server as it is.
+ */
+adoptable: boolean, 
+/**
+ * Why it can't, when it can be shown read-only: `features`, `encrypted`, `missing-disks`,
+ * `partitions`, `layout` or `older-disk`.
+ */
+adoptRefused: string, 
+/**
+ * The system that used it last and may still do so, empty when it left no name.
+ */
+otherSystem: string | null, };

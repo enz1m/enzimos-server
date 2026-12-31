@@ -125,6 +125,9 @@ pub struct ShareConfig {
     pub recycle_days: u16,
     #[serde(default)]
     pub guest: Option<enzimos_server_protocol::ShareLevel>,
+    /// It is an ordinary folder of a pool from another system, not a dataset.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folder: bool,
 }
 
 /// A device missing from an open ZFS pool or Btrfs mirror.
@@ -186,6 +189,9 @@ pub struct Durable {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub gone_files: BTreeMap<String, BTreeMap<String, u64>>,
     pub stopped: BTreeMap<String, super::mirror::Stopped>,
+    /// Pools that another system made.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub foreign: BTreeSet<String>,
     /// Cached VM disk claims (VM settings are unreadable while its pool is locked or away).
     #[serde(skip_serializing)]
     pub vm_disks: Vec<VmDisks>,
@@ -404,6 +410,12 @@ pub struct ActiveImport {
     /// Encrypted ZFS datasets whose keys aren't loaded.
     #[serde(default)]
     pub locked: Vec<enzimos_server_protocol::LockedDataset>,
+    /// Why its ZFS pool can't become one of this server.
+    #[serde(default)]
+    pub adopt_refused: String,
+    /// Another system used its ZFS pool last and didn't export it.
+    #[serde(default)]
+    pub other_system: bool,
     /// Read-only shares exposed from it.
     pub shares: Vec<ShareConfig>,
 }

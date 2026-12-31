@@ -85,19 +85,18 @@ pub(crate) fn check_share(state: &StateFiles, path: &Path) -> Result<(File, (u64
     for line in mounts.lines() {
         let mut fields = line.split_whitespace();
         let root = fields.nth(3).ok_or_else(denied)?;
-        let point = fields
-            .next()
-            .ok_or_else(denied)?
-            .replace("\\040", " ")
-            .replace("\\134", "\\");
+        let raw = fields.next().ok_or_else(denied)?;
+        let point = raw.replace("\\040", " ").replace("\\134", "\\");
         let p = Path::new(&point);
         if let Ok(relative) = p.strip_prefix(path) {
             if snapshot_mount(name, relative, root, line) {
                 continue;
             }
-            // A direct ZFS dataset is a mount. A bind of another dataset,
-            // a subdirectory or a mount nested below the grant is not.
-            if p != path || root != "/" || !line.contains(&format!(" - zfs {name} ")) {
+            // A ZFS dataset is a mount, also one nested below the grant. A bind
+            // of another dataset or of a subdirectory is not where it belongs.
+            let own = raw.strip_prefix(POOL_ROOT).unwrap_or_default();
+            let own = own.trim_start_matches('/');
+            if root != "/" || !line.contains(&format!(" - zfs {own} ")) {
                 return Err(denied());
             }
         }

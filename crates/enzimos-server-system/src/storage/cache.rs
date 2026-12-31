@@ -75,6 +75,9 @@ pub fn candidates(inventory: &[StorageDisk]) -> Vec<ImportCandidate> {
                 encrypted: true,
                 unlocked: unlocked.clone(),
                 locked_datasets: Vec::new(),
+                adoptable: false,
+                adopt_refused: String::new(),
+                other_system: None,
             }),
             _ => None,
         })
@@ -297,6 +300,7 @@ fn record(
             previous_versions: Some(false),
             recycle_days: 0,
             guest: None,
+            folder: false,
         });
     }
     // A power cut must not leave recorded shares whose folders refuse everyone.
@@ -330,7 +334,7 @@ pub fn shows(pool: &ManagedPool, path: &str) -> bool {
 }
 
 /// The top-level folders that came with an adopted cache, sorted.
-fn folders(pool: &str) -> Vec<String> {
+pub fn folders(pool: &str) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(format!("{POOL_ROOT}/{pool}"))
         .into_iter()
         .flatten()

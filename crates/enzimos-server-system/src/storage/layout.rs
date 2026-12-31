@@ -1299,7 +1299,7 @@ fn destroy_claimed(
         PoolKind::Zfs => {
             run("destroy-failed", "zpool", &["destroy", "-f", &name]).map_err(undo)?;
         }
-        PoolKind::Btrfs => super::mirror::close_to_delete(&pool).map_err(undo)?,
+        PoolKind::Btrfs => super::mirror::close_to_delete(state, &pool).map_err(undo)?,
         PoolKind::Array => {}
     }
     crate::vms::on_pool::forget(state, |pool| pool == name);
@@ -1318,6 +1318,7 @@ fn destroy_claimed(
         Ok(())
     })?;
     super::closed::remove(&name);
+    let _ = super::file_rights::forget(&pool);
     state.update_durable(|s| {
         s.pools.retain(|p| p.name != name);
         s.snapshot_policies
@@ -1326,6 +1327,7 @@ fn destroy_claimed(
         s.replaced_disks.retain(|_, p| p != &name);
         s.replacements.retain(|_, r| r.pool != name);
         s.one_copy.remove(&name);
+        s.foreign.remove(&name);
         s.unproven.retain(|_, p| p != &name);
         s.away.retain(|_, a| a.pool != name);
         s.stopped.remove(&name);

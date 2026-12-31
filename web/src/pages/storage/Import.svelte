@@ -5,9 +5,11 @@
   import { api } from "../../lib/api/client";
   import { bytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
+  import Choice from "../../lib/backups/Choice.svelte";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import PoolChange from "../../lib/storage/PoolChange.svelte";
   import UnlockDialog from "../../lib/storage/UnlockDialog.svelte";
+  import { belongsElsewhere } from "../../lib/storage/pools";
   import { roleLabel } from "../../lib/storage/roles";
   import { Badge, Button, Icon, PageHeader, Row, Section, TextField, showToast } from "../../lib/ui";
   import { describe } from "../../lib/errors";
@@ -39,8 +41,22 @@
     if (taken.has(name)) return t("pool-name-taken", { name });
     return name === own || NAME.test(name) ? undefined : t("name-invalid");
   }
+  let importUse = $state("look");
+  let otherOff = $state(false);
+  // Datasets of the pool imported last that stayed closed.
+  let outside = $state<{ dataset: string; mountpoint: string }[]>([]);
+  const isPool = (candidate: ImportCandidate | null) => candidate?.kind === "zfsPool" || candidate?.kind === "btrfsPool";
+  const using = $derived(isPool(chosen) && importUse === "use");
+  // Another system's pool can have a name that this server doesn't use.
+  $effect(() => {
+    if (using && !NAME.test(importName) && (importName === chosen?.name || importName === chosen?.importName))
+      importName = importName.toLowerCase().replace(/[^a-z0-9_-]/g, "-").replace(/^[^a-z]+/, "").slice(0, 32) || "pool";
+  });
+  const otherHost = $derived(chosen?.otherSystem || t("import-other-unknown"));
   function openImport(candidate: ImportCandidate) {
     importName = candidate.importName;
+    importUse = candidate.imported || (candidate.adoptable && candidate.otherSystem === null) ? "use" : "look";
+    otherOff = false;
     importOpen = true;
   }
   const isCache = $derived(chosen?.kind === "unraidCache");
@@ -113,9 +129,16 @@
 
 {#if adoptedPool}
   <Section>
-    <Row icon="users" title={t("import-adopted-title", { name: adoptedPool.name })} subtitle={t("import-adopted-files")}>
-      {#snippet trailing()}<Button onclick={() => (filesOpen = true)}>{t("import-adopted-files-action")}</Button>{/snippet}
-    </Row>
+    {#if adoptedPool.foreign}
+      <Row icon="hard-drive" title={t("import-adopted-title", { name: adoptedPool.name })} subtitle={t("import-pool-next")} />
+      {#each outside as o (o.dataset)}
+        <Row icon="info" title={belongsElsewhere(o.mountpoint) ? t("dataset-outside", { name: o.dataset, path: o.mountpoint }) : t("dataset-closed", { name: o.dataset })} />
+      {/each}
+    {:else}
+      <Row icon="users" title={t("import-adopted-title", { name: adoptedPool.name })} subtitle={t("import-adopted-files")}>
+        {#snippet trailing()}<Button onclick={() => (filesOpen = true)}>{t("import-adopted-files-action")}</Button>{/snippet}
+      </Row>
+    {/if}
   </Section>
 {/if}
 
@@ -127,7 +150,7 @@
 
 {#each storage.imports as candidate (candidate.id)}
   <Section
-    title={t(candidate.kind === "unraidCache" ? "import-cache-found" : candidate.kind === "unraidArray" ? "import-unraid-found" : candidate.kind === "lvmVolumeGroup" ? "import-lvm-found" : "import-zfs-found", { name: candidate.name })}
+    title={t(candidate.kind === "unraidCache" ? "import-cache-found" : candidate.kind === "unraidArray" ? "import-unraid-found" : candidate.kind === "lvmVolumeGroup" ? "import-lvm-found" : candidate.kind === "btrfsPool" ? "import-btrfs-found" : "import-zfs-found", { name: candidate.name })}
     description={t("import-counts", {
       data: candidate.disks.length + candidate.missing.filter((m) => !m.parity).length,
       missing: candidate.missing.filter((m) => !m.parity).length,
@@ -205,17 +228,21 @@
       <Row icon="folder-lock" title={t("import-shared-as", { shares: candidate.shares.join(", ") || "–" })}>
         {#snippet trailing()}<Badge tone="success">{t("import-read-only")}</Badge>{/snippet}
       </Row>
+      {#if candidate.adoptRefused}<Row icon="info" title={t(`import-refused-${candidate.adoptRefused}`)} />{/if}
     {/if}
     <div class="footer">
       {#if candidate.imported}
         <Button target={candidate.name} onclick={() => { chosen = candidate; releaseOpen = true; }}>{t("import-release")}</Button>
+        {#if candidate.adoptable}
+          <Button target={candidate.name} variant="primary" icon="hard-drive" onclick={() => startImport(candidate)}>{t("import-pool-use")}</Button>
+        {/if}
       {:else}
         {#if candidate.kind === "unraidArray" || candidate.kind === "unraidCache"}
           <Button target={candidate.name} disabled={!candidate.importable} onclick={() => beginAdopt(candidate)}>{t("import-adopt")}</Button>
         {/if}
         {#if candidate.kind !== "unraidCache"}
-          <Button target={candidate.name} variant={candidate.notes.some((n) => n.id === "system-pool") ? "default" : "primary"} icon="eye" disabled={!candidate.importable} onclick={() => startImport(candidate)}>
-            {t("import-show")}
+          <Button target={candidate.name} variant={candidate.notes.some((n) => n.id === "system-pool") ? "default" : "primary"} icon={isPool(candidate) ? "hard-drive-download" : "eye"} disabled={!candidate.importable} onclick={() => startImport(candidate)}>
+            {t(isPool(candidate) ? "import-pool" : "import-show")}
           </Button>
         {/if}
       {/if}
@@ -230,28 +257,54 @@
 
 <ChangeDialog
   bind:open={importOpen}
-  icon="eye"
-  facts={[...importFacts, { label: t("ops-access"), value: t("import-read-only") }]}
-  title={t("import-show-title", { name: chosen?.name ?? "" })}
-  reviewTitle={t("import-show-title", { name: chosen?.name ?? "" })}
-  confirm={t("import-show")}
-  done={t("import-shown", { name: chosen?.name ?? "" })}
-  form={chosen?.kind === "zfsPool" ? nameForm : undefined}
+  icon={using ? "hard-drive" : "eye"}
+  facts={[...importFacts, { label: t("ops-access"), value: t(using ? "access-write" : "import-read-only") }]}
+  title={t(isPool(chosen) ? "import-pool-title" : "import-show-title", { name: chosen?.name ?? "" })}
+  reviewTitle={t(using ? "import-pool-review" : "import-show-title", { name: using ? importName : (chosen?.name ?? "") })}
+  confirm={t(using ? "import-pool-confirm" : "import-show")}
+  done={t(using ? "import-pool-done" : "import-shown", { name: using ? importName : (chosen?.name ?? "") })}
+  form={isPool(chosen) ? poolForm : undefined}
   request={() => {
     if (!chosen) return null;
+    const own = chosen.kind === "zfsPool" && (chosen.imported || !using) ? (chosen.imported ? chosen.importName : chosen.name) : undefined;
+    const named = importName && (importName === own || !nameError(importName, own));
+    if (using) {
+      const other = chosen.otherSystem !== null;
+      return named && NAME.test(importName) && (!other || otherOff) ? { operation: "pool-import", params: { candidate: chosen.id, name: importName, ...(other ? { otherSystem: chosen.otherSystem } : {}) } } : null;
+    }
     const params = { candidate: chosen.id, readers: [account] };
     if (chosen.kind !== "zfsPool") return { operation: "import-readonly", params };
-    return importName && !nameError(importName, chosen.name) ? { operation: "import-readonly", params: { ...params, name: importName } } : null;
+    return named ? { operation: "import-readonly", params: { ...params, name: importName } } : null;
   }}
-  ondone={() => {
+  onrefused={onchanged}
+  ondone={(op) => {
     preview = false;
+    if (using) {
+      adopted = importName;
+      outside = (op.result as { outside?: typeof outside } | null)?.outside ?? [];
+    }
     onchanged();
   }}
 />
-{#snippet nameForm()}
+{#snippet poolForm()}
+  {@const own = chosen?.imported ? chosen.importName : using ? undefined : chosen?.name}
   <div class="form">
-    <TextField label={t("pool-name")} bind:value={importName} hint={t("name-hint")} error={nameError(importName, chosen?.name)} />
-    <p class="intro">{t("import-name-temporary", { name: chosen?.name ?? "" })}</p>
+    {#if !chosen?.imported}
+      <div class="choices">
+        <Choice bind:picked={importUse} name="import-use" value="use" icon="hard-drive" title={t("import-pool-use")} text={t(chosen?.adoptRefused ? `import-refused-${chosen.adoptRefused}` : "import-pool-use-hint")} disabled={!chosen?.adoptable} />
+        <Choice bind:picked={importUse} name="import-use" value="look" icon="eye" title={t("import-pool-look")} text={t("import-pool-look-hint")} />
+      </div>
+    {:else}
+      <p class="intro">{t("import-pool-use-hint")}</p>
+    {/if}
+    {#if using || chosen?.kind === "zfsPool"}
+      <TextField label={t("pool-name")} bind:value={importName} hint={t("name-hint")} error={importName === own ? undefined : nameError(importName, own)} />
+      {#if !using}<p class="intro">{t("import-name-temporary", { name: chosen?.name ?? "" })}</p>{/if}
+    {/if}
+    {#if using && chosen?.otherSystem !== null}
+      <p class="warning"><Icon name="triangle-alert" size={16} /><span>{t("import-other-system", { host: otherHost })}</span></p>
+      <label class="check"><input type="checkbox" bind:checked={otherOff} /><span>{t("import-other-off", { host: otherHost })}</span></label>
+    {/if}
   </div>
 {/snippet}
 <ChangeDialog
@@ -336,6 +389,7 @@
 <style>
   .warn-icon { display: flex; justify-content: center; width: 24px; color: var(--enz-tone-warning-fg); }
   .form { display: flex; flex-direction: column; gap: var(--enz-space-6); color: var(--enz-text); }
+  .choices { display: grid; gap: var(--enz-space-3); }
   .intro { margin: 0; color: var(--enz-text-muted); }
   .warning { margin: 0; display: flex; gap: var(--enz-space-3); align-items: flex-start; padding: var(--enz-space-4) var(--enz-space-5); border-radius: var(--enz-shape-row); background: var(--enz-warning-soft); color: var(--enz-tone-warning-fg); }
   .warning :global(.icon) { flex: none; margin-top: 2px; }

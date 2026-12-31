@@ -318,5 +318,5 @@ export function snapshotKeep(policy?: SnapshotPolicy | null): Record<string, str
 export function snapshotFolders(storage: StorageOverview | null) {
   return (storage?.pools ?? [])
     .filter((p) => p.kind !== "array")
-    .flatMap((p) => p.datasets.filter((d) => !["docker", "vms", "vm-backups", "app-backups"].includes(d.name.split("/")[1])));
+    .flatMap((p) => p.datasets.filter((d) => !d.folder && !["docker", "vms", "vm-backups", "app-backups"].includes(d.name.split("/")[1])));
 }

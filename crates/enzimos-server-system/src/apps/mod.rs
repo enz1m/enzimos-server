@@ -1149,6 +1149,7 @@ fn ensure_media_share(apps: &Apps, pool: &str, name: &str) -> Result<String, Ref
                 previous_versions: None,
                 recycle_days: 0,
                 guest: None,
+                folder: false,
             });
         }
         Ok(())
@@ -5201,6 +5202,7 @@ mod tests {
                     previous_versions: None,
                     recycle_days: 0,
                     guest: None,
+                    folder: false,
                 });
                 Ok(())
             })
@@ -5521,6 +5523,7 @@ mod tests {
                     previous_versions: None,
                     recycle_days: 0,
                     guest: None,
+                    folder: false,
                 });
                 Ok(())
             })

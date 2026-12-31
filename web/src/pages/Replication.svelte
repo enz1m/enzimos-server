@@ -30,7 +30,7 @@
   let asking=$state(false);
   let pending=$state<{a:string;r:Ref;p?:Point}>();
   const options=(xs:string[])=>[{label:t("ops-choose"),value:""},...xs.map(value=>({value,label:value}))];
-  const sources=$derived(zfs.flatMap(p=>p.datasets.map(d=>d.name)));
+  const sources=$derived(zfs.flatMap(p=>p.datasets.filter(d=>!d.folder).map(d=>d.name)));
   async function choices(){
     try{zfs=(await api.storage()).pools.filter(p=>p.kind==="zfs"&&!p.lockReason)}
     catch{zfs=[];error=t("ops-storage-unavailable")}

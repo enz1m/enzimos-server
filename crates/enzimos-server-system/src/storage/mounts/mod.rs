@@ -384,6 +384,7 @@ pub(super) fn exports(state: &StateFiles, shares: &mut Vec<ShareConfig>) -> Resu
                 clients: vec![p.nfs],
                 read_only: !p.write,
             }),
+            folder: false,
         });
     }
     Ok(())

@@ -382,6 +382,9 @@ async fn serve() -> ExitCode {
         .with(pools::DatasetCreate {
             state: storage.clone(),
         })
+        .with(enzimos_server_system::storage::adopt::PoolImport {
+            state: storage.clone(),
+        })
         .with(import::ImportReadOnly {
             state: storage.clone(),
         })

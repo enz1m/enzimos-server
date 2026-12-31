@@ -4,6 +4,7 @@
 //! a foreign filesystem requires an explicit unassigned-device mount.
 
 pub mod access;
+pub mod adopt;
 pub mod array;
 pub mod backups;
 pub(crate) mod btrfs_mounts;
@@ -147,12 +148,27 @@ pub fn now() -> i64 {
         .unwrap_or(0)
 }
 
-/// The next start opens the pools in this file.
-pub const CACHE_FILE: &str = "cachefile=/etc/zfs/zpool.cache";
-
 /// Like [`run`], but a missing program or a failure yields `None`.
 pub fn try_run(program: &str, args: &[&str]) -> Option<String> {
     run("internal", program, args).ok()
+}
+
+/// The next start opens the pools in this file.
+pub const CACHE_FILE: &str = "cachefile=/etc/zfs/zpool.cache";
+
+/// Closes a ZFS pool. Its event daemon reads a pool that has just been opened, which refuses this
+/// for a moment.
+pub fn export_pool(code: &'static str, pool: &str) -> Result<(), Refusal> {
+    let mut left = 20;
+    loop {
+        match run(code, "zpool", &["export", pool]) {
+            Err(e) if left > 0 && e.1.contains("pool is busy") => {
+                left -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            done => return done.map(drop),
+        }
+    }
 }
 
 /// `SOURCE FSTYPE` from findmnt, split.

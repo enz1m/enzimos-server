@@ -32,6 +32,10 @@ unprovenDisk?: string,
  */
 older?: OlderState, adopted: boolean, 
 /**
+ * It comes from another system and is an ordinary pool here.
+ */
+foreign?: boolean, 
+/**
  * Whether everyone with access was let change files on it, which can be undone.
  */
 filesOpened: boolean, 
