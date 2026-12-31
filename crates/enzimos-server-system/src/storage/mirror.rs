@@ -41,11 +41,16 @@ const LOCKED: &str = "manual-unlock-required";
 /// Encrypted, and closed because a disk is missing.
 const MISSING: &str = "missing-member";
 const NO_ANSWER: &str = "disk-no-answer";
+/// Encrypted, and closed because all of its disks were pulled out.
+const PULLED: &str = "disks-pulled";
+/// Like the one above, but something still uses it. The names follow a colon.
+const PULLED_IN_USE: &str = "disks-pulled-in-use";
 
 /// Whether a pool is fenced for a reason from here.
 pub fn is_fence(reason: &str) -> bool {
     [WRONG_DISK, UNKNOWN_DISK, CLOSING, REBUILDING, READ_ONLY].contains(&reason)
         || reason.starts_with(IN_USE)
+        || reason.starts_with(PULLED)
         || reason.starts_with(OTHER_DISKS)
         || reason.starts_with(OLD_DATA)
         || reason.starts_with(zfs_older::OLDER)
@@ -116,6 +121,24 @@ pub(super) fn is_connected(device: &str) -> bool {
     let there = |name: &str| Path::new("/sys/class/block").join(name).exists();
     let below = disks_under(device);
     there(device) && below.iter().all(|disk| there(disk))
+}
+
+/// Whether a pool is still mounted though every device it was mounted from is
+/// gone. A disk that comes back is a new device, which the kernel doesn't use.
+fn is_pulled(pool: &ManagedPool) -> bool {
+    all_gone(&mounted_devices(&pool.uuid), is_connected)
+}
+
+fn all_gone(devices: &[String], connected: impl Fn(&str) -> bool) -> bool {
+    !devices.is_empty() && !devices.iter().any(|d| connected(d))
+}
+
+/// Whether an open encrypted device has lost the disk under it for good.
+pub(super) fn is_left_behind(mapper: &str) -> bool {
+    std::fs::canonicalize(Path::new("/dev/mapper").join(mapper))
+        .ok()
+        .and_then(|device| Some(device.file_name()?.to_string_lossy().into_owned()))
+        .is_some_and(|device| !is_connected(&device))
 }
 
 /// The disk under an open encrypted device; none for a disk itself.
@@ -1136,14 +1159,40 @@ fn check_pool(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), 
     if devices.is_empty() {
         // The same names can belong to other disks next time.
         CHECKED.lock().expect("checked pools").remove(&pool.name);
-        return if pool.encrypted {
-            Ok(())
-        } else {
+        return if !pool.encrypted {
             reopen(state, pool, boot)
+        } else if !boot && was_pulled(state, pool) && pool.tpm_auto_unlock {
+            unlock_returned(state, pool)
+        } else {
+            Ok(())
         };
     }
-    if !is_mirror(pool) || is_read_only(state, pool) {
+    if is_read_only(state, pool) {
         return Ok(());
+    }
+    if pool.encrypted && is_pulled(pool) {
+        let key = format!("{}/unlock", pool.name);
+        if !health::claim(&key) {
+            return Ok(());
+        }
+        let closed = close(state, pool, PULLED, boot);
+        health::release(&key);
+        return closed;
+    }
+    if !is_mirror(pool) {
+        // Open again after its disk was pulled out.
+        let stopped = state.durable().stopped.contains_key(&pool.name);
+        if !pool.encrypted || !(stopped || was_pulled(state, pool)) {
+            return Ok(());
+        }
+        let reason = match verdict(state, pool) {
+            Ok(Verdict::Old) => WRONG_DISK,
+            Ok(Verdict::Unknown) => UNKNOWN_DISK,
+            // A disk without a serial number was found by its LUKS header.
+            Err(e) if e.0 != "disk-no-identity" => return Err(e),
+            _ => return release(state, pool, boot),
+        };
+        return close(state, pool, reason, boot);
     }
     let recorded = state.durable().one_copy.contains(&pool.name);
     notice_dropped(state, pool, &devices)?;
@@ -1183,6 +1232,36 @@ fn check_pool(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), 
         }
         Err(e) => Err(e),
     }
+}
+
+fn was_pulled(state: &StateFiles, pool: &ManagedPool) -> bool {
+    let locked = state.runtime().locked_pools;
+    locked
+        .get(&pool.name)
+        .is_some_and(|reason| reason.starts_with(PULLED))
+}
+
+/// Unlocks a pool by itself once its disks are back, as at start-up. If that is
+/// refused, it waits for its key.
+fn unlock_returned(state: &StateFiles, pool: &ManagedPool) -> Result<(), Refusal> {
+    let back = |m: &LuksMember| Path::new(&m.by_id).exists();
+    let key = format!("{}/unlock", pool.name);
+    if !pool.luks_members.iter().all(back) || !health::claim(&key) {
+        return Ok(());
+    }
+    let opened = pool_crypto::unlock_btrfs_pool_tpm(state, pool);
+    health::release(&key);
+    if let Err(e) = opened {
+        // Once it is mounted, the next check releases it.
+        if was_pulled(state, pool)
+            && ![MISSING, "disk-in-use"].contains(&e.0)
+            && mounted_devices(&pool.uuid).is_empty()
+        {
+            fence(state, &pool.name, Some(e.0))?;
+        }
+        return Err(e);
+    }
+    check_pool(state, pool, false)
 }
 
 fn settle(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refusal> {
@@ -1238,6 +1317,7 @@ fn settle(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refu
 }
 
 fn release(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Refusal> {
+    let pulled = was_pulled(state, pool);
     let mut changed = fence(state, &pool.name, None)?;
     if pool.encrypted {
         // Open, so it is unlocked too.
@@ -1250,8 +1330,12 @@ fn release(state: &StateFiles, pool: &ManagedPool, boot: bool) -> Result<(), Ref
     if boot {
         return Ok(());
     }
-    if changed {
-        super::shares::sync_runtime_exports(state)?;
+    if changed && let Err(e) = super::shares::sync_runtime_exports(state) {
+        if pulled {
+            // The next check tries again.
+            fence(state, &pool.name, Some(PULLED))?;
+        }
+        return Err(e);
     }
     let Some(stopped) = stopped else {
         return Ok(());
@@ -1456,7 +1540,13 @@ pub fn open_encrypted(
             .luks_members
             .iter()
             .find(|m| pool_crypto::is_open(m) && Path::new(&m.by_id).exists());
-        return member.map_or(Ok(()), open);
+        if !is_pulled(pool) {
+            return member.map_or(Ok(()), open);
+        }
+        let member = member
+            .ok_or_else(|| Refusal(MISSING, format!("the disks of {} are missing", pool.name)))?;
+        open(member)?;
+        close(state, pool, PULLED, boot)?;
     }
     if pool.luks_members.is_empty() {
         return Err(Refusal("missing-member", "no LUKS members recorded".into()));
@@ -2529,16 +2619,18 @@ fn one_copy_left(shown: &str) -> Option<&str> {
 fn close(state: &StateFiles, pool: &ManagedPool, reason: &str, boot: bool) -> Result<(), Refusal> {
     let _models = crate::apps::models::withdraw(pool);
     let fenced = state.runtime().locked_pools.get(&pool.name).cloned();
-    let closing = if reason == REBUILDING {
+    let pulled = reason == PULLED;
+    let closing = if pulled || reason == REBUILDING {
         reason
     } else {
         CLOSING
     };
-    let again = fenced.is_some_and(|f| f.starts_with(IN_USE));
+    let in_use = if pulled { PULLED_IN_USE } else { IN_USE };
+    let again = fenced.is_some_and(|f| f.starts_with(in_use));
     let new = !again && fence(state, &pool.name, Some(closing))?;
     CHECKED.lock().expect("checked pools").remove(&pool.name);
     TRIED.lock().expect("tried pools").remove(&pool.name);
-    if new && reason != REBUILDING {
+    if new && reason != REBUILDING && is_mirror(pool) {
         // Its own missing disk may lack what was written meanwhile.
         if let Err(e) = note_dropped(state, pool) {
             tracing::error!(pool = pool.name, %e, "which disks were in use");
@@ -2563,22 +2655,26 @@ fn close(state: &StateFiles, pool: &ManagedPool, reason: &str, boot: bool) -> Re
     let mut own = own;
     own.sort_by_key(|p| std::cmp::Reverse(p.len()));
     own.iter().for_each(|p| unmount(p));
-    for _ in 0..20 {
+    // Other pools wait for this check, and it is repeated anyway.
+    let looks = if pulled && again { 1 } else { 20 };
+    for look in 0..looks {
+        if look > 0 {
+            std::thread::sleep(Duration::from_millis(500));
+        }
         if mounted_devices(&pool.uuid).is_empty() {
             close_mappers(pool, &[]);
             fence(state, &pool.name, Some(reason))?;
             return Ok(());
         }
-        std::thread::sleep(Duration::from_millis(500));
     }
     let left = mount_points(&pool.uuid);
     let users = holders(&pool.uuid, &left);
     fence(
         state,
         &pool.name,
-        Some(&format!("{IN_USE}:{}", users.join(", "))),
+        Some(&format!("{in_use}:{}", users.join(", "))),
     )?;
-    for place in &left {
+    for place in left.iter().filter(|_| !pulled) {
         if let Err(e) = run("command-failed", "mount", &["-o", "remount,ro,bind", place]) {
             tracing::error!(%e, "a pool with a wrong disk can still be written to");
         }
@@ -2921,6 +3017,18 @@ fn unmount_all(pool: &ManagedPool, path: &str) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pool_is_only_pulled_when_none_of_its_devices_is_left() {
+        let pulled = |devices: &[&str]| {
+            let devices: Vec<String> = devices.iter().map(|d| d.to_string()).collect();
+            all_gone(&devices, |d| !d.starts_with("gone"))
+        };
+        assert!(pulled(&["gone-1"]));
+        assert!(pulled(&["gone-1", "gone-2"]));
+        assert!(!pulled(&["gone-1", "dm-2"]));
+        assert!(!pulled(&[]));
+    }
 
     #[test]
     fn only_a_copy_that_could_go_on_counts_as_left() {

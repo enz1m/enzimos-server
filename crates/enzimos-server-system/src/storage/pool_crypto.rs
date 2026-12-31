@@ -1472,7 +1472,8 @@ impl PendingMappings {
         member: &LuksMember,
         open: &dyn Fn(&LuksMember) -> Result<(), Refusal>,
     ) -> Result<(), Refusal> {
-        let was_open = is_open(member);
+        let left_behind = is_open(member) && super::mirror::is_left_behind(&member.mapper);
+        let was_open = is_open(member) && !left_behind;
         if !Path::new(&member.by_id).exists() {
             if was_open {
                 return Ok(());
@@ -1483,6 +1484,18 @@ impl PendingMappings {
             ));
         }
         open(member)?;
+        if left_behind {
+            // The disk came back as another device. The kernel refuses to close
+            // one that is in use.
+            super::mirror::close_mapper(&member.mapper);
+            if is_open(member) {
+                return Err(Refusal(
+                    "disk-in-use",
+                    format!("{} is still in use by its old connection", member.id),
+                ));
+            }
+            open(member)?;
+        }
         if !was_open {
             self.0.push(member.mapper.clone());
         }

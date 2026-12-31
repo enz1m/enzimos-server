@@ -752,7 +752,7 @@
   const allConnected = (p: Pool) => p.disks.every((id) => member(id));
   const canOpenReadOnly = (p: Pool) =>
     hasOlderCopy(p) || p.kind === "btrfs" && p.layout === "mirror" && (isPoolClosed(p) || isLocked(p)) && !allConnected(p) && p.disks.some((id) => member(id)) &&
-    !/^(rebuilding|other-disks|wrong-disk-)/.test(p.lockReason ?? "");
+    !/^(rebuilding|other-disks|wrong-disk-|disks-pulled-in-use)/.test(p.lockReason ?? "");
   function openReadOnly(pool: Pool) {
     readOnlyPool = pool;
     if (pool.encrypted) readOnlyKeyOpen = true;
