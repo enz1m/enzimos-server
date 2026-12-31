@@ -887,7 +887,7 @@ async fn carry(
                 if own && asks_for_own(message) {
                     // The model forgot to say whom the person asks about.
                     let mut own = access(state, who, "me", message).await?;
-                    own["guests"] = guests.into();
+                    own[GUESTS] = guests.into();
                     return Ok(Did::Saw(readable(own)));
                 }
                 if only == Some("shares") && !own && ME.iter().any(|me| is_named(me, message)) {
@@ -898,6 +898,7 @@ async fn carry(
                 let me = own.then_some(who.signed_in.account.name.as_str());
                 let all = all_shared(&seen);
                 let answer = is_shared(&seen["shares"], message);
+                let open = open_to_all(&seen["shares"], message);
                 say_access(&mut seen, me);
                 if let Some(answer) = answer {
                     seen["answer"] = answer.into();
@@ -913,13 +914,21 @@ async fn carry(
                         seen["askedAbout"] = named.into();
                     }
                 }
+                if matches!(only, None | Some("shares")) {
+                    let mut shares = seen["shares"].as_array().into_iter().flatten();
+                    let named = shares.any(|share| is_named(path_of(share), message));
+                    if let Some(open) = open.or_else(|| (!named).then(|| guests.clone())) {
+                        seen[GUESTS] = open.into();
+                    }
+                }
                 if own {
                     // Small models list every folder when the person asks for their own.
                     let own = access(state, who, "me", message).await?;
                     let own = own["answer"].as_str().unwrap_or_default();
-                    seen["personAsking"] =
-                        format!("The person who asks has this account: {own}").into();
-                    seen["guests"] = guests.into();
+                    seen["personAsking"] = format!(
+                        "The person who asks has this account: {own} Without an account: {guests}"
+                    )
+                    .into();
                     seen["allShared"] = all.into();
                 }
                 if let Some(lists) = seen.as_object_mut().filter(|_| folders) {
@@ -2700,6 +2709,31 @@ fn is_shared(shares: &Value, message: &str) -> Option<String> {
     })
 }
 
+/// Small models take the list of folders for the answer unless this name says what it is.
+const GUESTS: &str = "answerIfOpenToEverybodyOrGuests";
+
+/// The same about the folders that a message names. The line of each other one says enough, and
+/// small models would repeat a "no" when asked if it is shared.
+fn open_to_all(shares: &Value, message: &str) -> Option<String> {
+    let shares = shares.as_array().into_iter().flatten();
+    let named = shares.filter(|share| is_named(path_of(share), message));
+    let lines: Vec<_> = named
+        .filter_map(|share| {
+            let folder = quoted(path_of(share));
+            match share["open"].as_bool() {
+                Some(true) if share["everyone"].is_string() => Some(format!(
+                    "Yes, everybody can open {folder} without a password, guests and visitors too"
+                )),
+                Some(_) => None,
+                None => Some(format!(
+                    "Unknown: it could not be checked now if {folder} is open to everybody"
+                )),
+            }
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join(". "))
+}
+
 /// What people without an account can open. Small models don't find that in a long list.
 fn for_guests(seen: &Value) -> String {
     let shares = || seen["shares"].as_array().into_iter().flatten();
@@ -2709,25 +2743,39 @@ fn for_guests(seen: &Value) -> String {
         found.join(", ")
     };
     let open = named(&|share| share["open"] == true && share["everyone"].is_string());
-    let unsure = !named(&|share| share["open"].is_null()).is_empty();
-    let unsure = unsure || !seen["couldNotCheck"].is_null();
-    let others = match unsure {
-        true => "None of the other folders that could be checked is",
-        false => "No other folder is",
+    let closed = named(&|share| share["open"] == false && share["everyone"].is_string());
+    let devices = named(&|share| {
+        share["open"] == true && share["nfs"].is_object() && !share["everyone"].is_string()
+    });
+    let mut unchecked = named(&|share| share["open"].is_null());
+    // The pools that gave no answer can have more folders than those.
+    if let Some(more) = seen["couldNotCheck"].as_str() {
+        let more = more.split(". ").next().unwrap_or_default();
+        unchecked = match unchecked.is_empty() {
+            true => more.to_owned(),
+            false => format!("{unchecked} and {more}"),
+        };
+    }
+    let checked = match unchecked.is_empty() {
+        true => "",
+        false => " that could be checked",
     };
     let mut text = match open.is_empty() {
-        true => "No folder that could be checked is shared with guests, people without an account"
-            .into(),
+        true => format!(
+            "No folder{checked} can be opened without a password, not by guests, visitors or everybody: every folder needs an account"
+        ),
         false => format!(
-            "Shared with guests, people without an account: {open}. {others} shared with guests"
+            "Everybody, guests and visitors too, can open only {open} without a password. All other folders{checked} need an account"
         ),
     };
-    let devices = named(&|share| share["open"] == true && share["nfs"].is_object());
-    if !devices.is_empty() {
-        text += &format!(". Some devices can open {devices} over NFS without a password");
+    if !closed.is_empty() {
+        text += &format!(". Closed now, so that nobody can open it: {closed}");
     }
-    if unsure {
-        text += ". Some folders could not be checked, so it is unknown if guests can open those";
+    if !devices.is_empty() {
+        text += &format!(". People cannot open {devices} that way, only some devices over NFS");
+    }
+    if !unchecked.is_empty() {
+        text += &format!(". Unknown, as it could not be checked now: {unchecked}");
     }
     text
 }
@@ -3095,10 +3143,14 @@ async fn access(state: &AppState, who: &Caller, asked: &str, message: &str) -> R
                 ),
                 None => format!("There is no account or shared folder \"{}\".", plain(asked)),
             };
-            return Err(wrong(format!(
-                "{missing} The accounts are: {}.",
+            // Small models ask for an account named "visitor" or "everyone" too.
+            let guests = for_guests(&seen);
+            answer["answer"] = format!(
+                "Without an account: {guests}. {missing} The accounts are: {}.",
                 accounts.join(", ")
-            )));
+            )
+            .into();
+            return Ok(answer);
         }
     };
     let waits = |share: &Value| !share["everyone"].is_string() && is_waiting(share, name);
@@ -3383,7 +3435,12 @@ mod tests {
                 {"folder": "tank/vault", "everyone": "read", "open": false},
                 {"folder": "tank/old", "open": null}
             ]})),
-            "Shared with guests, people without an account: “tank/films”. None of the other folders that could be checked is shared with guests. Some folders could not be checked, so it is unknown if guests can open those"
+            "Everybody, guests and visitors too, can open only “tank/films” without a password. All other folders that could be checked need an account. Closed now, so that nobody can open it: “tank/vault”. Unknown, as it could not be checked now: “tank/old”"
+        );
+        let one = json!([{"folder": "tank/old", "open": null}, {"folder": "tank/films"}]);
+        assert_eq!(
+            open_to_all(&one, "Is old open to everybody?").unwrap(),
+            "Unknown: it could not be checked now if “tank/old” is open to everybody"
         );
         let ben = state.store.run(|conn| {
             store::insert_account(conn, "ben", enzimos_server_protocol::Role::Member, "", 0)?;
