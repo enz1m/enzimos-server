@@ -113,7 +113,7 @@ fn news(conn: &Connection, chat: &str, after: i64) -> Result<Vec<Item>> {
     read(
         conn,
         "SELECT id, at, kind, json_remove(data, '$.result', '$.call'), state FROM assistant_items
-         WHERE chat = ?1 AND kind IN ('user', 'answer', 'guide', 'look', 'card', 'problem')
+         WHERE chat = ?1 AND kind IN ('user', 'answer', 'guide', 'shares', 'look', 'card', 'problem')
          AND (id > ?2 OR kind = 'card' OR (id = ?2 AND kind IN ('answer', 'problem'))) ORDER BY id",
         chat,
         after,
@@ -232,8 +232,9 @@ async fn overview(
     }))
 }
 
-/// A page from before the last update can't show `guides`, and gets their words.
-fn shown(item: Item, now: i64, guides: bool) -> Option<AssistantItem> {
+/// A page from before the last update can't show guides or shares, and gets their words.
+/// `knows` counts what it can show.
+fn shown(item: Item, now: i64, knows: u8) -> Option<AssistantItem> {
     let text = |key: &str| item.data[key].as_str().unwrap_or_default().to_owned();
     let entry = match item.kind.as_str() {
         "user" => AssistantEntry::User { text: text("text") },
@@ -241,7 +242,7 @@ fn shown(item: Item, now: i64, guides: bool) -> Option<AssistantItem> {
             text: text("text"),
             links: serde_json::from_value(item.data["links"].clone()).unwrap_or_default(),
         },
-        "guide" if !guides => AssistantEntry::Answer {
+        "guide" if knows < 1 => AssistantEntry::Answer {
             text: format!("{}\n\n{}", text("title"), text("text")),
             links: Vec::new(),
         },
@@ -250,6 +251,14 @@ fn shown(item: Item, now: i64, guides: bool) -> Option<AssistantItem> {
             title: text("title"),
             text: text("text"),
             links: serde_json::from_value(item.data["links"].clone()).unwrap_or_default(),
+        },
+        "shares" if knows < 2 => AssistantEntry::Answer {
+            text: text("text"),
+            links: Vec::new(),
+        },
+        "shares" => AssistantEntry::Shares {
+            shares: serde_json::from_value(item.data["shares"].clone()).unwrap_or_default(),
+            incomplete: item.data["incomplete"] == true,
         },
         "look" => AssistantEntry::Look {
             tool: text("tool"),
@@ -306,7 +315,7 @@ async fn chat(
         title,
         items: items
             .into_iter()
-            .filter_map(|item| shown(item, now, known.guides > 0))
+            .filter_map(|item| shown(item, now, known.guides))
             .collect(),
         // An answer that began since may belong to a change these entries show as ended.
         running: partial.is_some() || state.assistant.begun() != begun,

@@ -136,6 +136,46 @@ pub struct AssistantLink {
 }
 }
 
+api_type! {
+#[derive(Copy)]
+pub enum AssistantShareState {
+    Open,
+    Closed,
+    Locked,
+    /// It should be open.
+    Failed,
+    /// The server couldn't check it.
+    Unknown,
+}
+}
+
+api_type! {
+/// Somebody who can use a shared folder, or a device over NFS.
+pub struct AssistantSharePerson {
+    pub name: String,
+    pub you: bool,
+    /// In Files on the dashboard, not over the network.
+    pub files_only: bool,
+}
+}
+
+api_type! {
+/// A shared folder and who can use it now, as the server knows it.
+pub struct AssistantShare {
+    pub folder: String,
+    /// When it isn't the folder's own name.
+    pub shared_as: Option<String>,
+    pub state: AssistantShareState,
+    /// Everyone can open it without a password.
+    pub everyone_opens: bool,
+    pub everyone_changes: bool,
+    pub open: Vec<AssistantSharePerson>,
+    pub change: Vec<AssistantSharePerson>,
+    /// They are allowed to, but can't open it yet.
+    pub waiting: Vec<String>,
+}
+}
+
 /// One entry of a chat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../web/src/lib/api/generated/")]
@@ -154,6 +194,12 @@ pub enum AssistantEntry {
         title: String,
         text: String,
         links: Vec<AssistantLink>,
+    },
+    /// All shared folders, from the server and not in the model's words.
+    Shares {
+        shares: Vec<AssistantShare>,
+        /// Some folders couldn't be checked and can be missing.
+        incomplete: bool,
     },
     /// The Assistant looked at something with this tool.
     Look {

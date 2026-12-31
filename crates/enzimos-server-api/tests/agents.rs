@@ -686,10 +686,10 @@ fn calls_tool(name: &str, arguments: Value) -> Value {
 /// The chat once an answer or a card after its first `seen` entries is there.
 async fn settled(state: &AppState, who: &Person, chat: &str, seen: usize) -> Vec<Value> {
     for _ in 0..5000 {
-        let path = format!("/assistant/chats/{chat}?guides=1");
+        let path = format!("/assistant/chats/{chat}?guides=2");
         let reply = api(state, who, "GET", &path, Value::Null).await.body;
         let items = reply["items"].as_array().cloned().unwrap_or_default();
-        let there = ["answer", "guide", "card", "problem"].map(|kind| json!(kind));
+        let there = ["answer", "guide", "shares", "card", "problem"].map(|kind| json!(kind));
         let mut new = items.iter().skip(seen);
         if reply["running"] == false
             && reply["checking"] != true
@@ -1040,7 +1040,7 @@ async fn a_subfolder_uses_files_only_after_approval() {
 }
 
 #[tokio::test]
-async fn a_lookup_leads_to_the_ordered_change_and_keeps_strangers_apart() {
+async fn a_lookup_leads_to_the_ordered_change_or_the_list_and_keeps_strangers_apart() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("inference.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
@@ -1089,6 +1089,16 @@ async fn a_lookup_leads_to_the_ordered_change_and_keeps_strangers_apart() {
     .await;
     assert!(told().contains("There is no account named"));
     assert!(!told().contains("personAsking"));
+
+    // The page shows the whole list itself, and the model says nothing about it.
+    let none = || json!({"content": "none"});
+    let items = ask("Who can open what?", vec![look(), none(), none()]).await;
+    let list = &items.last().unwrap()["entry"];
+    assert_eq!(list["kind"], "shares", "{items:?}");
+    let inbox = &list["shares"][0];
+    assert_eq!(inbox["folder"], "home/inbox");
+    // Nothing says here whether the folder is open now.
+    assert_eq!(inbox["state"], "unknown");
 }
 
 #[tokio::test]

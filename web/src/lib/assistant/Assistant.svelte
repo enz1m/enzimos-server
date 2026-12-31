@@ -13,6 +13,7 @@
   import { notifyChanges } from "./changes";
   import Card from "./Card.svelte";
   import Review from "./Review.svelte";
+  import Shares from "./Shares.svelte";
   import { assistantApi, blocks, joined, lookText, moving, problemText, type AssistantClient } from "./chat";
   import Guide from "./Guide.svelte";
   import Links from "./Links.svelte";
@@ -252,6 +253,7 @@
           <div class="answer"><Words blocks={blocks(entry.text)} /></div>
           <Links links={entry.links} {onlink} />
         {:else if entry.kind === "guide"}<Guide title={entry.title} text={entry.text} links={entry.links} {onlink} />
+        {:else if entry.kind === "shares"}<Shares shares={entry.shares} incomplete={entry.incomplete} />
         {:else if entry.kind === "look" && entry.tool === "search_docs" && guided(id)}<!-- The card says the same. -->
         {:else if entry.kind === "look"}<div class="step"><Icon name="eye" size={14} />{lookText(entry.tool, entry.about)}</div>
         {:else if entry.kind === "problem"}<div class="step"><Icon name={entry.code === "stopped" || entry.code === "unchanged" ? "circle-stop" : entry.code === "no-guide" ? "info" : "triangle-alert"} size={14} />{problemText(entry.code)}</div>

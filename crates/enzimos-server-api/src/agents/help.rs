@@ -218,7 +218,7 @@ pub(super) fn guide(query: &str) -> Option<Value> {
 
 const END: [char; 6] = ['?', '.', '!', '？', '。', '؟'];
 
-fn parts(message: &str) -> Vec<&str> {
+pub(super) fn parts(message: &str) -> Vec<&str> {
     message
         .split(END)
         .flat_map(|sentence| sentence.split([',', ';', '，', '、']))

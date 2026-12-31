@@ -6,8 +6,9 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use enzimos_server_protocol::{
-    AppDetails, AppFolder, AppsOverview, CatalogueApp, InstalledApp, POOL_ALMOST_FULL,
-    POOL_LOW_SPACE, PoolKind, Share, ShareLevel, StorageOverview, VmDetails, VmOs, VmsOverview,
+    AppDetails, AppFolder, AppsOverview, AssistantShare, AssistantSharePerson, AssistantShareState,
+    CatalogueApp, InstalledApp, POOL_ALMOST_FULL, POOL_LOW_SPACE, PoolKind, Share, ShareLevel,
+    StorageOverview, VmDetails, VmOs, VmsOverview,
 };
 use serde_json::{Map, Value, json};
 
@@ -23,6 +24,8 @@ use super::super::look::{self, plain};
 use super::super::{mcp, work};
 
 pub(super) const LOGS: &str = "get_app_logs";
+/// All shared folders for the page, beside what the model reads.
+pub(super) const LIST: &str = "shareList";
 pub(super) enum Did {
     Saw(Value),
     Wants(Box<Wish>),
@@ -917,6 +920,10 @@ async fn carry(
                 // Beside "only devices can open it", small models list that folder as the person's.
                 let me = own.then_some(who.signed_in.account.name.as_str());
                 let all = all_shared(&seen);
+                if own {
+                    let list = share_list(&seen, &who.signed_in.account.name);
+                    seen[LIST] = json!(list).to_string().into();
+                }
                 let answer = is_shared(&seen["shares"], message);
                 let open = open_to_all(&seen["shares"], message);
                 say_access(&mut seen, me);
@@ -2644,6 +2651,77 @@ fn who_can(share: &Value) -> String {
         true => "",
     };
     format!("{kind}{}", can.join("; "))
+}
+
+/// All shared folders as the page shows them.
+fn share_list(seen: &Value, me: &str) -> Vec<AssistantShare> {
+    let me = plain(me);
+    let one = |share: &Value| {
+        let names = |list: &Value| {
+            let names = list.as_array().into_iter().flatten();
+            let names = names.filter_map(Value::as_str).map(str::to_owned);
+            names.collect::<Vec<_>>()
+        };
+        let state = match share["open"].as_bool() {
+            None => AssistantShareState::Unknown,
+            Some(true) => AssistantShareState::Open,
+            Some(false) if share["failed"] == true => AssistantShareState::Failed,
+            Some(false) if share["locked"] == true => AssistantShareState::Locked,
+            Some(false) => AssistantShareState::Closed,
+        };
+        let person = |name: String, files_only| AssistantSharePerson {
+            you: name == me,
+            name,
+            files_only,
+        };
+        let fixed = share["readOnly"] == true;
+        let everyone_opens = share["everyone"].is_string();
+        let everyone_changes = share["everyone"] == "write" && !fixed;
+        let (mut open, mut change) = (Vec::new(), Vec::new());
+        let mut people = Vec::new();
+        for list in ["mayWrite", "mayRead"] {
+            people.extend(names(&share[list]));
+            people.extend(names(&share["files"][list]));
+        }
+        let people = distinct(people);
+        for name in people {
+            let [network, files] = ways(share, &name);
+            if !everyone_opens && (network.0 || files.0) {
+                open.push(person(name.clone(), !network.0));
+            }
+            if !everyone_changes && (network.1 || files.1) {
+                change.push(person(name, !network.1));
+            }
+        }
+        for device in names(&share["nfs"]["devices"]) {
+            if !everyone_opens {
+                open.push(person(device.clone(), false));
+            }
+            if !everyone_changes && share["nfs"]["mayWrite"] == true {
+                change.push(person(device, false));
+            }
+        }
+        let waiting = share["waiting"].as_array().into_iter().flatten();
+        let (folder, name) = (path_of(share).to_owned(), share["share"].as_str());
+        AssistantShare {
+            shared_as: name
+                .filter(|name| folder.rsplit('/').next() != Some(name))
+                .map(str::to_owned),
+            folder,
+            state,
+            everyone_opens,
+            everyone_changes,
+            open,
+            change,
+            waiting: waiting
+                .filter_map(|one| one["name"].as_str().map(str::to_owned))
+                .collect(),
+        }
+    };
+    let shares = seen["shares"].as_array().into_iter().flatten();
+    let mut list: Vec<_> = shares.map(one).collect();
+    list.sort_by(|a, b| a.folder.cmp(&b.folder));
+    list
 }
 
 /// Everybody with an account who can open a folder, when not all of them can do it the same way.

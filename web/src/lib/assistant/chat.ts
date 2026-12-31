@@ -13,7 +13,7 @@ export const assistantApi = {
   overview: () => request<AssistantOverview>("GET", "/assistant"),
   /** Without the entries up to `after`, except for cards and the last answer. */
   chat: (id: string, after: number, signal: AbortSignal) =>
-    request<AssistantChat>("GET", `${at(id)}?after=${after}&guides=1`, undefined, signal),
+    request<AssistantChat>("GET", `${at(id)}?after=${after}&guides=2`, undefined, signal),
   send: (message: AssistantMessage) => request<{ chat: string }>("POST", "/assistant/messages", message),
   stop: (id: string) => request<void>("POST", `${at(id)}/stop`, {}),
   forget: (id: string) => request<void>("DELETE", at(id)),

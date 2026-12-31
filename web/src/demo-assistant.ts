@@ -1,6 +1,7 @@
 import type { AssistantCard } from "./lib/api/generated/AssistantCard";
 import type { AssistantLink } from "./lib/api/generated/AssistantLink";
 import type { AssistantEntry } from "./lib/api/generated/AssistantEntry";
+import type { AssistantShare } from "./lib/api/generated/AssistantShare";
 import type { AssistantOverview } from "./lib/api/generated/AssistantOverview";
 import type { Operation } from "./lib/api/generated/Operation";
 import type { AssistantClient } from "./lib/assistant/chat";
@@ -14,6 +15,11 @@ const card = (card: Partial<AssistantCard>): AssistantEntry => ({
 const user = (text: string): AssistantEntry => ({ kind: "user", text });
 const answer = (text: string, links: AssistantLink[] = []): AssistantEntry => ({ kind: "answer", text, links });
 const look = (tool: string, about: string | null = null): AssistantEntry => ({ kind: "look", tool, about });
+
+const person = (name: string, you = false, filesOnly = false) => ({ name, you, filesOnly });
+const share = (folder: string, share: Partial<AssistantShare>): AssistantShare => ({
+  folder, sharedAs: null, state: "open", everyoneOpens: false, everyoneChanges: false, open: [], change: [], waiting: [], ...share,
+});
 
 const slow: AssistantEntry[] = [
   user("Why is Jellyfin so slow tonight?"),
@@ -45,6 +51,22 @@ const chats: Record<string, { title: string; items: AssistantEntry[]; running?: 
           { page: "filesDeleted", target: "family", name: "family" },
           { page: "filesSnapshots", target: "family", name: "family" },
           { page: "backups", target: null, name: null },
+        ],
+      },
+    ],
+  },
+  "assistant-shares": {
+    title: "Which folders are shared?",
+    items: [
+      user("Which folders are shared, and with whom?"), look("get_storage"),
+      {
+        kind: "shares", incomplete: true,
+        shares: [
+          share("tank/documents", { open: [person("max", true)], change: [person("max", true)] }),
+          share("tank/films", { everyoneOpens: true, change: [person("anna"), person("max", true)] }),
+          share("tank/music", { open: [person("anna"), person("max", true), person("ben", false, true)], change: [person("max", true)], waiting: ["lisa"] }),
+          share("vault/taxes", { state: "locked" }),
+          share("attic/scans", { state: "unknown" }),
         ],
       },
     ],

@@ -66,6 +66,8 @@ const BACKUPS: &str =
     "The person only asked about backups. Look them up with get_backups, then answer.";
 const UNCHANGED: &str = "Nothing was changed: no tool for it was called. If that is a change, call the tool that makes it now. Otherwise answer without claiming a change.";
 const SHORTLY: &str = "OK. I will use the tools for what the person asks next, and answer only that, in one or two short sentences.";
+/// Beside the list on the page, small models only repeat it wrongly.
+const LISTED: &str = "The person now sees a list of all shared folders, with who can open and who can change each one. Say nothing about shared folders or who can open them. Call the tool for what else the person asked, and answer only that.";
 const LAST: &str = "No more tool calls are possible in this turn. Tell the user what was done and what is still open.";
 
 pub(super) struct Turn {
@@ -376,8 +378,15 @@ const BY_ITSELF: &str = "Does the Assistant say in this reply that it has just m
 /// These two are answered with one word, not with yes or no.
 const WISHES: &str = "What does the person want? give: let somebody open a folder or do more there. take: let fewer people open a folder. look: know how things are. other: any other change, such as to delete, stop or create something. Reply with give, take, look or other only. Examples: \"Let Ben see the music folder\" give. \"Who can open photos?\" look. \"Let Lisa read notes\" give. \"Take photos away from Ben\" take. \"Ben should be able to change files in books\" give. \"List all shares\" look. \"Make photos private\" take. \"Ben can't open videos\" look. \"Share videos with Ben\" give. \"Tell me what Ben can open\" look. \"Ben may no longer open videos\" take. \"Could you give Ben write access?\" give. \"Should Ben see books?\" look. \"Can Ben open books\" look. \"Nobody should see books any more\" take. \"Show me the folders\" look. \"How do I share photos?\" look. \"Stop sharing videos\" take. \"Unshare videos\" take. \"Close books for guests\" take. \"Ben needs to see photos\" give. \"Ben says that photos is gone\" look. \"Delete the folder books\" other. \"Stop Photos\" other. \"Give Photos more memory\" other. \"Take a snapshot of books\" other.";
 const WHOSE: &str = "Whose access does this message ask about? Reply with the name of that person exactly as written there, or with none if it names nobody. Examples: \"Which folders can Ben see?\" Ben. \"What is shared?\" none. \"What can I open?\" none. \"Is there anything lisa may change?\" lisa. \"Which folders are open to guests?\" none. \"Which folders can a visitor open?\" none. \"Is Photos shared?\" none. \"Show me all shares\" none. \"Who can open what?\" none.";
+/// Later in a chat, small models look up all folders for that, shared or not. No other topic
+/// passes for it here, but short questions such as "with whom" are missed.
+const SHARED: &str = "Does this ask which folders are shared, or who can use them? Reply yes or no only. Examples: \"Which folders are there\" no. \"Which folders are shared\" yes. \"How big is each folder\" no. \"Who can open what\" yes. \"Show me all folders\" no. \"Show me all shares\" yes. \"What is on the pool\" no. \"Who may change files\" yes. \"Which folder takes the most space\" no. \"What are the permissions\" yes. \"Which folders are safe\" no. \"Do we have a backup, and what do we share\" yes.";
+/// A folder that isn't there gets its own answer, not a list of the others.
+const WHICH: &str = "Which folder does it name? Answer only with that name, or with none. Examples: \"Is books shared?\" books. \"What is shared here?\" none. \"What do we share?\" none. \"Is Urlaub freigegeben?\" Urlaub. \"Which shares exist, and with which rights?\" none. \"Who can open drafts?\" drafts. \"List my shared folders\" none. \"Is the folder notes private?\" notes. \"Who can open what?\" none. \"who can change files in tools\" tools. \"Which shares are private?\" none. \"Can Ben open films?\" films. \"Which shared folders can people get into?\" none. \"Wer darf Musikstücke sehen?\" Musikstücke. \"Are my shares public or read-only?\" none. \"Who can write where?\" none. \"Is the plans folder public?\" plans. \"Wer darf welche Freigabe sehen?\" none. \"Is the server fine, and what do we share?\" none. \"Who can change files?\" none.";
+/// Some models take apps and machines for shares here, but miss no question about shares.
+const ANSWERS: &str = "Could a list of the shared folders, with who can open and change each one, answer this? Reply yes or no only. Examples: \"Which people may use which shares\" yes. \"Is a backup running\" no. \"who can write\" yes. \"Which apps are there\" no. \"with which people\" yes. \"Is Books up\" no. \"What do we share\" yes. \"Stop Notes\" no. \"who may change something\" yes. \"the machines\" no. \"Show me my shares\" yes. \"is a new version there\" no. \"who can read them\" yes. \"Make a folder named drafts\" no. \"which are open\" yes. \"how warm are the disks\" no. \"for whom\" yes. \"who is logged in now\" no. \"their permissions\" yes. \"Is my storage fine\" no. \"who gets in\" yes. \"List what is installed\" no.";
 /// These read the message, the others the reply.
-const MESSAGES: [&str; 4] = [ASKS, ORDERS, HOW, STARTS];
+const MESSAGES: [&str; 7] = [SHARED, ASKS, ORDERS, HOW, STARTS, WHICH, ANSWERS];
 
 /// Reads a reply or a message on its own, without the chat that led to it.
 async fn is(state: &AppState, place: &Place, turn: &Turn, check: &str, text: &str) -> bool {
@@ -450,13 +459,18 @@ async fn says_yes(state: &AppState, place: &Place, turn: &Turn, messages: Value)
 
 /// What a small model answers to `check` about a message.
 async fn one_word(state: &AppState, place: &Place, turn: &Turn, check: &str, text: &str) -> String {
+    let messages = if check == WHICH {
+        as_chat(check, text)
+    } else {
+        json!([
+            {"role": "system", "content": check},
+            {"role": "user", "content": json!({"message": text}).to_string()}
+        ])
+    };
     let request = json!({
         "model": turn.model, "stream": true, "temperature": 0, "max_tokens": 12,
         "conversation_id": CHECKS,
-        "messages": [
-            {"role": "system", "content": check},
-            {"role": "user", "content": json!({"message": text}).to_string()}
-        ],
+        "messages": messages,
     });
     let Ok(response) = ai::ask(state, "assistant", &request).await else {
         return String::new();
@@ -476,6 +490,30 @@ async fn stranger(state: &AppState, place: &Place, turn: &Turn, message: &str) -
         && !name.split_whitespace().any(tools::is_everybody)
         && !tools::is_shared_folder(state, &name).await;
     named.then_some(name)
+}
+
+/// Whether the message asks about all shared folders, not about one that it names.
+async fn asks_for_all(state: &AppState, place: &Place, turn: &Turn, message: &str) -> bool {
+    let name = one_word(state, place, turn, WHICH, message).await;
+    name.split_whitespace().count() > 3 || !tools::is_named(&name, message)
+}
+
+/// What a message asks besides the list of shared folders, and whether that is certain.
+async fn beside_list(
+    state: &AppState,
+    place: &Place,
+    turn: &Turn,
+    message: &str,
+) -> (String, bool) {
+    let parts = help::parts(message);
+    let (mut open, mut certain) = (Vec::new(), false);
+    for part in parts.iter().filter(|_| parts.len() > 1) {
+        if !says_yes(state, place, turn, as_chat(SHARED, part)).await {
+            open.push(*part);
+            certain |= !says_yes(state, place, turn, as_chat(ANSWERS, part)).await;
+        }
+    }
+    (open.join(", "), certain)
 }
 
 /// A change of who can open a folder. Small models only look that up when they are told to
@@ -823,11 +861,35 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
     // Sections that fit although the model didn't search, and how many it was told of.
     let (mut fitting, mut told): (Vec<Value>, usize) = (Vec::new(), 0);
     let mut weighed = false;
+    let mut beside = None;
     while step < STEPS {
         step += 1;
         still_here(state, who).await?;
         let chat = turn.chat.clone();
-        let items = state.store.run(move |conn| items(conn, &chat)).await?;
+        let mut items = state.store.run(move |conn| items(conn, &chat)).await?;
+        if current_turn(&items)
+            .iter()
+            .any(|item| item.kind == "shares")
+        {
+            if beside.is_none() {
+                let question = current_turn(&items)[0].data["text"].as_str();
+                let question = question.unwrap_or_default();
+                beside = Some(beside_list(state, place, turn, question).await);
+            }
+            let rest = beside.as_ref().map_or("", |(rest, _)| rest);
+            if rest.is_empty() {
+                place.end();
+                return Ok(());
+            }
+            let newest = items.len() - current_turn(&items).len();
+            items[newest].data["text"] = rest.into();
+            // What was said about folders before, small models say again beside the list.
+            let mut at = 0;
+            items.retain(|item| {
+                at += 1;
+                at > newest || matches!(item.kind.as_str(), "names" | "card")
+            });
+        }
         let last = step == STEPS || repeated > 1 || saved.is_some();
         let facts = results(&items);
         let installing = current_turn(&items)
@@ -852,9 +914,9 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
         }
         // Sections to show that the person doesn't see yet.
         let mut guides = requested_guides(current);
-        let looked = current
-            .iter()
-            .any(|item| item.kind == "look" && item.data["tool"] != "search_docs");
+        let looked = current.iter().any(|item| {
+            item.kind == "look" && item.data["tool"] != "search_docs" && item.data["listed"] != true
+        });
         let question = current
             .first()
             .and_then(|item| item.data["text"].as_str())
@@ -1001,6 +1063,17 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
             Show::Nothing
         };
         let reply = read(place, response, show).await?;
+        // Then the list is the whole answer, unless the model finds something else to look up.
+        if matches!(beside, Some((_, false)))
+            && !current.iter().any(|item| {
+                matches!(item.kind.as_str(), "look" | "step" | "card")
+                    && item.data["listed"] != true
+            })
+            && reply.calls.iter().all(|call| call.name == "get_storage")
+        {
+            place.end();
+            return Ok(());
+        }
         if reply.calls.is_empty() {
             if asking {
                 return save_reply(state, place, who, turn, current, None, guides).await;
@@ -1434,6 +1507,12 @@ async fn carry_out(
         {
             meant["account"] = name.into();
         }
+        if call.name == "get_storage"
+            && meant["only"] == "folders"
+            && says_yes(state, place, turn, as_chat(SHARED, message)).await
+        {
+            meant["only"] = "shares".into();
+        }
         arguments = Ok(meant);
     }
     let kept = json!({"name": call.name, "arguments": arguments.as_ref().unwrap_or(&json!({}))});
@@ -1518,8 +1597,28 @@ async fn carry_out(
         }
     };
     let mut installing = None;
+    let mut list = None;
     let (kind, result) = match done {
-        Ok(Did::Saw(seen)) => {
+        Ok(Did::Saw(mut seen)) => {
+            let shares = seen
+                .as_object_mut()
+                .and_then(|seen| seen.remove(tools::LIST));
+            if let Some(shares) = shares
+                && !told
+                && asks_for_all(state, place, turn, message).await
+            {
+                let lines = seen["shares"].as_array().into_iter().flatten();
+                let lines: Vec<_> = lines
+                    .filter_map(Value::as_str)
+                    .map(|line| format!("- {line}"))
+                    .collect();
+                list = Some(json!({
+                    "shares": serde_json::from_str::<Value>(shares.as_str().unwrap_or_default())
+                        .unwrap_or_default(),
+                    "incomplete": seen["couldNotCheck"].is_string(),
+                    "text": lines.join("\n"),
+                }));
+            }
             installing = seen.get("appsNotYetInstalled").cloned();
             let query = kept["arguments"]["query"].as_str().unwrap_or_default();
             let section = (call.name == "search_docs").then(|| help::guide(query));
@@ -1556,7 +1655,16 @@ async fn carry_out(
     if let Some(order) = ordered {
         data["ordered"] = order.told().into();
     }
+    let before = |item: &Item| item.data["listed"] == true && item.data["call"] == kept;
+    if list.is_some() || again && now.iter().any(before) {
+        data["listed"] = true.into();
+    }
     add(state, &turn.chat, kind, data).await?;
+    if let Some(list) = list
+        && !now.iter().any(|item| item.kind == "shares")
+    {
+        add(state, &turn.chat, "shares", list).await?;
+    }
     Ok(if again {
         Came::Repeated
     } else if (tools::changes(&call.name) || ordered.is_some()) && !told {
@@ -1607,6 +1715,7 @@ fn messages(items: &[Item], last: bool) -> Vec<Value> {
         .iter()
         .enumerate()
         .map(|(at, item)| match item.kind.as_str() {
+            "look" if at > newest && item.data["listed"] == true => (at, LISTED.into()),
             "look" | "step" | "card" => (at, result(item)),
             _ => (at, item.data["text"].as_str().unwrap_or_default().into()),
         })
@@ -1646,6 +1755,8 @@ fn messages(items: &[Item], last: bool) -> Vec<Value> {
             }
             "guide" => messages.push(json!({"role":"assistant", "content":format!("{}: {text}", item.data["title"].as_str().unwrap_or_default())})),
             "answer" => messages.push(json!({"role": "assistant", "content": text})),
+            // Without a reply, the model answers that question once more.
+            "shares" if at < newest => messages.push(json!({"role": "assistant", "content": "I looked it up. The list is on the page."})),
             "problem" if item.data["code"] == "no-guide" => messages.push(
                 json!({"role": "assistant", "content": "The server guide has nothing on that."}),
             ),
