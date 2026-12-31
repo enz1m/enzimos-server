@@ -150,7 +150,24 @@ struct CatalogSpec {
     sha256: &'static str,
 }
 
+/// The first one is recommended to a server without a model.
 const CATALOGUE: &[CatalogSpec] = &[
+    CatalogSpec {
+        id: "lfm3-vl-2b",
+        title: "LFM3-VL 2B (Q4_K_M)",
+        description: "Recommended for the Assistant. Small and fast (~2 GiB RAM or 2+ GiB GPU).",
+        kind: "text",
+        license: "LFM Open License v1.0",
+        architecture: "lfm3",
+        size_bytes: 1_099_627_808,
+        estimated_memory_mib: 2200,
+        context_length: 8192,
+        supports_reasoning: true,
+        // Its picture part is a second file, which nothing on a server needs.
+        supports_vision: false,
+        url: "https://huggingface.co/LiquidAI/LFM3-VL-2B-GGUF/resolve/1add221a5ea6c047fcf1eaaf2d247939d7cf8849/LFM3-VL-2B-Q4_K_M.gguf",
+        sha256: "56dac2e192ff0d9ab8507f4f1aeb4aed0463449bbbefaac79497f041c95f21eb",
+    },
     CatalogSpec {
         id: "qwen3.5-2b",
         title: "Qwen3.5 2B (Q4_K_M)",
@@ -324,6 +341,31 @@ impl StoredConfig {
             .filter(|b| *b != "auto")
             .unwrap_or(&self.backend_override)
     }
+
+    /// Another model must not take the place of the one in use just because it arrives.
+    fn keep_default(&mut self, arriving: &str) {
+        if self.default_model.is_some() || self.installed_catalogue.contains_key(arriving) {
+            return;
+        }
+        let mut offered = CATALOGUE.iter().map(|spec| spec.id);
+        self.default_model = offered
+            .find(|id| self.installed_catalogue.contains_key(*id))
+            .map(str::to_owned)
+            .or_else(|| self.custom_models.keys().min().cloned());
+    }
+}
+
+#[test]
+fn a_new_model_does_not_replace_the_one_in_use() {
+    let mut cfg = StoredConfig::default();
+    cfg.keep_default(CATALOGUE[0].id);
+    assert_eq!(cfg.default_model, None);
+    cfg.installed_catalogue
+        .insert("qwen3.5-2b".into(), "/models/qwen3.5-2b.gguf".into());
+    cfg.keep_default("qwen3.5-2b");
+    assert_eq!(cfg.default_model, None);
+    cfg.keep_default(CATALOGUE[0].id);
+    assert_eq!(cfg.default_model.as_deref(), Some("qwen3.5-2b"));
 }
 
 type Backend = tokio::sync::OwnedRwLockReadGuard<Option<String>>;
@@ -1290,7 +1332,9 @@ async fn build_overview(state: &AppState) -> Result<AiOverview> {
     let units = vec![
         AiUnitAssignment {
             workload: "chat".to_owned(),
-            model: default_model.clone().unwrap_or_else(|| "qwen3.5-2b".into()),
+            model: default_model
+                .clone()
+                .unwrap_or_else(|| CATALOGUE[0].id.into()),
             backend: default_decision.backend.clone(),
             unit_label: default_decision.unit_label.clone(),
             reason: default_decision.reason.clone(),
@@ -1299,7 +1343,9 @@ async fn build_overview(state: &AppState) -> Result<AiOverview> {
         speech_unit,
         AiUnitAssignment {
             workload: "embeddings".to_owned(),
-            model: default_model.clone().unwrap_or_else(|| "qwen3.5-2b".into()),
+            model: default_model
+                .clone()
+                .unwrap_or_else(|| CATALOGUE[0].id.into()),
             backend: default_decision.backend.clone(),
             unit_label: default_decision.unit_label.clone(),
             reason: format!(
@@ -1628,6 +1674,7 @@ async fn start_download(
                     let hw = state_bg.ai.detect_hardware_cached(false).await?;
                     set_shared_model_mode(&tmp).map_err(Error::internal)?;
                     let staged = publish_verified_model(&tmp, &dest, spec.sha256).await?;
+                    cfg.keep_default(&model_id);
                     cfg.installed_catalogue
                         .insert(model_id.clone(), dest.to_string_lossy().into_owned());
                     sync_inference_config(&state_bg, &cfg, &hw).await?;
@@ -2296,7 +2343,7 @@ async fn run_benchmark(
     let model = req
         .model
         .or(overview_before.default_model.clone())
-        .unwrap_or_else(|| "qwen3.5-2b".to_owned());
+        .unwrap_or_else(|| CATALOGUE[0].id.to_owned());
     if cfg.pools.contains_key(&model)
         && !overview_before
             .models

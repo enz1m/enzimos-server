@@ -357,6 +357,7 @@ pub(super) async fn transfer(
             if let Some(model) = cfg.custom_models.get_mut(&id) {
                 model.path = path.clone()
             } else {
+                cfg.keep_default(&id);
                 cfg.installed_catalogue.insert(id.clone(), path.clone());
             }
             cfg.pending.remove(&id);

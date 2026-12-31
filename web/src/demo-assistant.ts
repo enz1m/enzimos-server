@@ -71,7 +71,7 @@ const chats: Record<string, { title: string; items: AssistantEntry[]; running?: 
 };
 const models: AssistantOverview["models"] = [
   { id: "4b", title: "Qwen3.5 4B" },
-  { id: "2b", title: "Qwen3.5 2B" },
+  { id: "2b", title: "LFM3-VL 2B" },
 ];
 
 export const assistantChatOf = (screen: string) => (chats[screen] ? screen : "");
@@ -88,7 +88,7 @@ export function demoAssistant(screen: string): AssistantClient {
     overview: async () => ({
       problem: none ? "noModel" : null,
       models: none ? [] : models,
-      defaultModel: none ? null : "4b",
+      defaultModel: none ? null : "2b",
       chats: Object.entries(chats).map(([id, { title }], i) => ({ id, title, updated: now - 60 - i * 9000 })),
     }),
     chat: async (id) => {
