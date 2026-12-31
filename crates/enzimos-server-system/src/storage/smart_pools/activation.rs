@@ -3128,6 +3128,7 @@ pub(super) fn resume_later() {
 /// are any. Called again and again.
 pub fn resume_fast_mirrors(mount: super::IntentMount) {
     super::first_pass::finish(&mount);
+    super::again::resume(&mount);
     if !RESUME_FAST_MIRRORS.swap(false, std::sync::atomic::Ordering::AcqRel) {
         return;
     }

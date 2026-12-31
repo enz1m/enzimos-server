@@ -171,7 +171,7 @@ struct Log {
     entered: bool,
     seen: std::collections::BTreeSet<String>,
     /// Disks whose add was given up. They may carry this pool's partitions.
-    given_up: Vec<String>,
+    given_up: Vec<super::Member>,
 }
 
 impl Job {
@@ -521,7 +521,7 @@ impl Log {
                     && self.cursor <= 1 =>
             {
                 self.given_up.extend(j.steps.iter().filter_map(|s| match s {
-                    Step::NewDisk { member } => Some(member.records_guid.clone()),
+                    Step::NewDisk { member } => Some((**member).clone()),
                     _ => None,
                 }));
                 self.active = None
@@ -688,7 +688,7 @@ impl Store {
         )
     }
 
-    pub(super) fn disk_jobs(&self, pool: &str) -> Result<(Option<Job>, Vec<String>)> {
+    pub(super) fn disk_jobs(&self, pool: &str) -> Result<(Option<Job>, Vec<super::Member>)> {
         let log = self.job_log(pool)?;
         Ok((log.active, log.given_up))
     }

@@ -975,6 +975,41 @@
   const mirrorLeads = $derived(joined.length > 0 && mirrorWaits(pool) && ["none", "inspect"].includes(action));
   const oldDiskWaits = $derived(action !== "add" && !mirrorLeads && (!!oldDisk(pool) || !!pool.repair?.closed) && takesDisk(pool));
   const mirrorReady = $derived(mirrorLeads ? joined.find(spareFor) : undefined);
+  const again = $derived(mirrorReady || locked(pool) || pool.reopens ? undefined : (pool.useAgain ?? undefined));
+  let againOpen = $state(false);
+  let againDisk = $state<Pool["useAgain"]>();
+  let againKey = $state("");
+  let againError = $state("");
+  function askAgain() {
+    againDisk = again;
+    againKey = againError = "";
+    againOpen = true;
+  }
+  async function takeAgain() {
+    if (!againDisk) return;
+    if (pool.needsDiskKey && !againKey.trim()) {
+      againError = t("pool-unlock-encrypted-body");
+      return;
+    }
+    layoutSubmitting = true;
+    try {
+      if (pool.needsDiskKey) await api.unlockSmartPool(pool.pool, againKey.trim());
+    } catch (e) {
+      againError = sentence(e);
+      layoutSubmitting = false;
+      return;
+    }
+    againKey = "";
+    againOpen = false;
+    try {
+      await runReviewedOp("smart-pool-disk-reuse", { pool: pool.pool, disk: againDisk.id });
+      poolNotice = t("smart-repair-started");
+    } catch (e) {
+      trouble(e);
+    } finally {
+      layoutSubmitting = false;
+    }
+  }
   const diskAway = $derived(joined.length > 0 || Boolean(pool.decision?.expected.some((e) => e.state === "missing")));
   const unsaved = $derived(
     diskAway
@@ -1692,12 +1727,18 @@
     {/each}
     {#each mirrorsOut.filter((fm) => !joined.includes(fm)) as fm (fm.homeId)}
       {@const adds = blocked && mirrorWaits(pool)}
+      {@const mirror = i?.fastMirrors?.find((m) => m.homeId === fm.homeId)}
+      {@const side = fm.missingSide === "ssd" ? mirror?.ssdSide : mirror?.hddSide}
+      {@const reuse = !blocked && again && losesSide(fm) && i?.retired?.some((m) => m.disk.id === again.id && side?.includes(m.records_guid))}
       {#snippet others()}
+        {#if reuse}{@render replaceSide(fm)}{/if}
         {#if adds}<Button target={onlyCopy(fm).folder || fm.homeId} size="md" disabled={!enabled || !!reason("add")} onclick={() => begin("add")}>{t("pool-add-disk")}</Button>{/if}
         {@render oneSideAction(fm)}
       {/snippet}
       {#snippet action()}
-        {#if losesSide(fm)}
+        {#if reuse}
+          {@render useAgain()}
+        {:else if losesSide(fm)}
           {@render replaceSide(fm)}
         {:else if fm.nextAction === "open-older"}
           <Button target={onlyCopy(fm).folder || fm.homeId} size="md" disabled={!enabled || layoutSubmitting} onclick={() => { olderMirror = fm; olderOpen = true; }}>
@@ -1713,7 +1754,7 @@
       {/snippet}
       <ProblemBox
         {action}
-        others={losesSide(fm) && (adds || fm.savesOn || (fm.mounted && !fm.olderCopy)) ? others : undefined}
+        others={losesSide(fm) && (reuse || adds || fm.savesOn || (fm.mounted && !fm.olderCopy)) ? others : undefined}
       >
         {@render mirrorText(fm)}
       </ProblemBox>
@@ -1940,6 +1981,8 @@
           <Button size="md" variant="primary" disabled={!enabled} onclick={() => (unlockOpen = true)}>{t("pool-unlock")}</Button>
         {:else if mirrorReady}
           {@render replaceSide(mirrorReady, true)}
+        {:else if again}
+          {@render useAgain()}
         {:else if mirrorLeads}
           <Button size="md" variant="primary" disabled={!enabled || !!reason("add")} onclick={() => begin("add")}>{t("pool-add-disk")}</Button>
         {:else}
@@ -1947,8 +1990,8 @@
         {/if}
       {/snippet}
       {#snippet otherOptions()}
-        {#if leaves || (usual && !pool.reopens && (locked(pool) || mirrorLeads) && action !== "none")}{@render usualAction(false)}{/if}
-        {#if mirrorReady || (locked(pool) && mirrorLeads) || oldDiskWaits}
+        {#if leaves || (usual && !pool.reopens && !again && (locked(pool) || mirrorLeads) && action !== "none")}{@render usualAction(false)}{/if}
+        {#if mirrorReady || (locked(pool) && mirrorLeads) || oldDiskWaits || (again && action === "add")}
           <Button size="md" disabled={!enabled || !!reason("add")} onclick={() => begin("add")}>{t("pool-add-disk")}</Button>
         {/if}
         {#each joined as fm (fm.homeId)}
@@ -1991,7 +2034,7 @@
         textId={id + "-warning"}
         details={blockTitle.names || disconnectedDisks.length || toldBelow ? missingDetails : undefined}
         action={usual ? nextStep : destroys ? giveUp : undefined}
-        others={leaves || (usual && locked(pool) && !pool.reopens) || joined.length || cancels || (usual && destroys) || aborts || oldDiskWaits || removableNow.length ? otherOptions : undefined}
+        others={leaves || (usual && locked(pool) && !pool.reopens) || joined.length || cancels || (usual && destroys) || aborts || oldDiskWaits || (again && action === "add") || removableNow.length ? otherOptions : undefined}
       >
           <strong>{blockTitle.text}</strong>
           <span>
@@ -2005,6 +2048,8 @@
               {blockReason} {t("smart-reuse-after-check")}
             {:else if action === "adjudicate" && allMembersCurrent(pool) && !keepsReturned(pool) && !copiesNewest(pool)}
               {t("smart-reconnected-hint")}
+            {:else if again}
+              {t("smart-again-hint")}
             {:else if action === "discard-fast" && i}
               {@const lost = lostFast(i, pool.repair?.area)}
               {lost.folder && !pool.repair?.unreadable && lost.alone ? `${r.reason} ${r.prerequisite} ${r.effect}` : t(pool.repair?.unreadable ? "smart-part-unreadable" : pool.repair?.empty ? "smart-fast-empty" : lost.folder ? "smart-fast-lost" : "smart-fast-unchecked", lost)}
@@ -2057,7 +2102,7 @@
           </div>
         {/if}
         {#if types.length}
-          <PoolProtection {types} reopens={!!pool.reopens} aside={(guid) => !pool.decision && everyDisk.some((m) => m.records_guid === guid && gone.back.some((d) => d.id === m.disk.id))} loading={forecast === undefined} opening={opening(pool)} filling={pool.rebuild?.stage === "copy"} disk={memberOf} grows={(k) => k.areas.some(growable)} ongrow={(k) => begin("grow", undefined, k.areas.find(growable))}>
+          <PoolProtection {types} reopens={!!pool.reopens} aside={(guid) => !pool.decision && everyDisk.some((m) => m.records_guid === guid && gone.back.some((d) => d.id === m.disk.id))} again={(guid) => everyDisk.some((m) => m.records_guid === guid && m.disk.id === again?.id)} loading={forecast === undefined} opening={opening(pool)} filling={pool.rebuild?.stage === "copy"} disk={memberOf} grows={(k) => k.areas.some(growable)} ongrow={(k) => begin("grow", undefined, k.areas.find(growable))}>
             {#snippet more(k)}
               {#each i.paritySets?.filter((ps) => !k.missing.length && k.areas.includes(ps.fs_uuid)) ?? [] as ps (ps.home_id)}{@render parityGroups(ps)}{/each}
             {/snippet}
@@ -2401,6 +2446,9 @@
   {/if}
   {#if fm.warning && !fm.olderCopy && !fm.newerConnected && !fm.savesOn && !fm.refusing?.length}<div>{fm.warning}</div>{/if}
 {/snippet}
+{#snippet useAgain()}
+  <Button size="md" variant="primary" disabled={!enabled || layoutSubmitting} onclick={askAgain}>{t("smart-use-disk-again")}</Button>
+{/snippet}
 {#snippet replaceSide(fm: FastMirrorStatus, primary = false)}
   {@const side = fm.missingSide as MirrorSide}
   <Button size="md" variant={primary ? "primary" : undefined} disabled={!enabled || layoutSubmitting} onclick={() => startMirrorRebuild(fm, side)}>
@@ -2494,6 +2542,21 @@
     void controlJob("stop-growing");
   }}
 />
+<Question
+  bind:open={againOpen}
+  icon="hard-drive"
+  title={t("smart-use-disk-again")}
+  text={t("smart-again-text", { disk: everyDisk.filter((m) => m.disk.id === againDisk?.id).map((m) => label(m.disk))[0] ?? "", size: bytes(againDisk?.sizeBytes ?? 0) })}
+  confirm={t("smart-again-confirm")}
+  destructive
+  busy={layoutSubmitting}
+  error={againError}
+  onconfirm={() => void takeAgain()}
+>
+  {#if pool.repair?.offline?.length}<p>{t("smart-repair-offline", { folders: pool.repair.offline.join(", ") })}</p>{/if}
+  {#if pool.repair?.mayClose?.length}<p>{t("smart-repair-may-close", { folders: pool.repair.mayClose.join(", ") })}</p>{/if}
+  {#if pool.needsDiskKey}<TextField label={t("pool-key-or-passphrase")} type="password" autocomplete="off" bind:value={againKey} />{/if}
+</Question>
 {#if olderMirror}
   {@const mirror = olderMirror}
   <Dialog bind:open={olderOpen} title={t("smart-older-confirm", olderFolder(i, mirror))}>

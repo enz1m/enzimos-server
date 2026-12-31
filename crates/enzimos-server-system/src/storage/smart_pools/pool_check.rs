@@ -637,6 +637,20 @@ pub(super) fn findings(j: &Journal, pool: &str, layout: &Layout) -> Result<Optio
     })))
 }
 
+/// Whether a check found damage in the pool, or errors on one of these disks.
+pub(super) fn doubts(j: &Journal, pool: &str, disks: &[&super::Member]) -> Result<bool> {
+    let found = Findings::read(j, pool)?;
+    let settled = Settled::read(j, pool)?;
+    let errors = |m: &&super::Member| {
+        let id = &m.records_guid;
+        found.repaired.contains_key(id) || settled.failed.contains_key(id)
+    };
+    Ok(
+        !found.problems.is_empty() && !only_interrupted(&found.problems)
+            || disks.iter().any(errors),
+    )
+}
+
 /// Lets go of what was noted about a part that was removed from the pool.
 pub(super) fn forget(j: &Journal, pool: &str, area: &str) -> Result<()> {
     super::damage::clear(j, pool, area)?;

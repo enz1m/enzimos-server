@@ -427,6 +427,9 @@ fn locked(m: &Member) -> bool {
 }
 
 fn group_present(j: &Job, m: &Member) -> Result<bool> {
+    has_group(&j.pool, m)
+}
+pub(super) fn has_group(pool: &str, m: &Member) -> Result<bool> {
     let dev = pv(m);
     erase::verify_partition(&super::crypto::raw(m), &m.connected_disk()?.by_id, 2)?;
     super::crypto::verify_mapper(m)?;
@@ -451,7 +454,7 @@ fn group_present(j: &Job, m: &Member) -> Result<bool> {
         return Ok(false);
     }
     require(
-        fields[1] == m.vg_uuid && fields[2] == group(j, m) && fields[3] == "1",
+        fields[1] == m.vg_uuid && fields[2] == super::provision::vg(pool, m) && fields[3] == "1",
         "unexpected volume group",
     )?;
     Ok(true)

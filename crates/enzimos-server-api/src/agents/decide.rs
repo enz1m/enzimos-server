@@ -126,6 +126,7 @@ const RULES: &[(&str, Rule)] = &[
     ("smart-pool-disk-rejoin", Never),
     ("smart-pool-disk-remove", Never),
     ("smart-pool-disk-replace", Never),
+    ("smart-pool-disk-reuse", Never),
     ("smart-pool-grow", Never),
     ("smart-pool-import", Never),
     ("smart-pool-job-control", Never),

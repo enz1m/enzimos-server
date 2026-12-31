@@ -91,8 +91,55 @@ pub(super) fn still_holds(d: &StorageDisk, l: &Layout, before: &BTreeMap<String,
 
 /// Whether a disk that left this pool still holds what the pool wrote on it, or
 /// nothing at all. Another computer or a virtual machine may have used it since.
-pub(super) fn still_ours(pool: &str, d: &StorageDisk, l: &Layout) -> bool {
-    matches!(d.role, DiskRole::Empty) || matches_disk(pool, &d.disk.id, &d.by_id, l, true)
+pub(super) fn still_ours(s: &Store, pool: &str, d: &StorageDisk, l: &Layout) -> bool {
+    matches!(d.role, DiskRole::Empty)
+        || matches_disk(pool, &d.disk.id, &d.by_id, l, true)
+        || cut_off(s, pool, &d.disk.id, &d.by_id)
+}
+
+/// Whether adding this disk again was cut off after it had been erased, and
+/// nothing else was written to it since.
+pub(super) fn cut_off(s: &Store, pool: &str, id: &str, path: &str) -> bool {
+    let Ok((_, given_up)) = s.disk_jobs(pool) else {
+        return false;
+    };
+    let mut new = given_up.iter().filter(|m| m.disk.id == id).peekable();
+    new.peek().is_some()
+        && listed(path).is_some_and(|now| {
+            new.any(|m| {
+                holds_member(pool, &now, m) || only_parts(&now, m) || orphan(pool, &now, m, path)
+            })
+        })
+}
+
+// Power failed between pvcreate and vgcreate on this cancelled addition.
+fn orphan(pool: &str, now: &Value, m: &Member, path: &str) -> bool {
+    if m.luks.is_some() || !partitions_match(now, m) || m.disk.by_id != path || !m.original_parent()
+    {
+        return false;
+    }
+    matches!(super::linux::has_group(pool, m), Ok(false))
+}
+
+fn only_parts(now: &Value, m: &Member) -> bool {
+    let blank =
+        |v: &Value| v.get("fstype") == Some(&Value::Null) && v.get("uuid") == Some(&Value::Null);
+    now["pttype"] == "gpt"
+        && now["children"].as_array().is_some_and(|parts| {
+            parts.len() == 2
+                && parts.iter().all(blank)
+                && [&m.records_guid, &m.data_guid]
+                    .iter()
+                    .all(|id| parts.iter().any(|p| p["partuuid"] == **id))
+        })
+}
+
+pub(super) fn listed(path: &str) -> Option<Value> {
+    let columns = "PTTYPE,FSTYPE,UUID,PARTUUID";
+    let args = ["--json", "--tree", "--output", columns, path];
+    let listing = crate::storage::silent::run("lsblk", &args)?;
+    let mut listing: Value = serde_json::from_str(&listing).ok()?;
+    Some(listing["blockdevices"][0].take())
 }
 
 pub(super) fn matches_disk(
@@ -102,14 +149,7 @@ pub(super) fn matches_disk(
     l: &Layout,
     allow_blank: bool,
 ) -> bool {
-    let columns = "PTTYPE,FSTYPE,UUID,PARTUUID";
-    let listed = || {
-        let args = ["--json", "--tree", "--output", columns, path];
-        let listing = crate::storage::silent::run("lsblk", &args)?;
-        let mut listing: Value = serde_json::from_str(&listing).ok()?;
-        Some(listing["blockdevices"][0].take())
-    };
-    listed().is_some_and(|now| {
+    listed(path).is_some_and(|now| {
         if allow_blank && is_blank(&now) {
             return true;
         }
@@ -131,6 +171,13 @@ fn is_blank(now: &Value) -> bool {
 
 /// Both partitions, and in the second the volume that the pool made there.
 pub(super) fn holds_member(pool: &str, now: &Value, m: &Member) -> bool {
+    partitions_match(now, m)
+        // A PV can join another group without changing its UUID. A locked
+        // container exposes only its LUKS identity.
+        && (m.luks.is_some() || super::provision::report(pool, m).is_ok())
+}
+
+fn partitions_match(now: &Value, m: &Member) -> bool {
     let Some(parts) = now["children"].as_array() else {
         return false;
     };
@@ -146,9 +193,6 @@ pub(super) fn holds_member(pool: &str, now: &Value, m: &Member) -> bool {
     part(&m.records_guid).is_some_and(|p| {
         p.get("fstype") == Some(&Value::Null) && p.get("uuid") == Some(&Value::Null)
     }) && part(&m.data_guid).is_some_and(|p| p["fstype"] == kind && p["uuid"] == *id)
-        // A PV can join another group without changing its UUID. A locked
-        // container exposes only its LUKS identity.
-        && (m.luks.is_some() || super::provision::report(pool, m).is_ok())
 }
 
 impl Store {

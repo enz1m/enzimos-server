@@ -549,6 +549,8 @@ export type Pool = {
   /** That has failed before, so going on without a disk is offered too. */
   reopenFailed?: boolean;
   oldDisk?: string | null;
+  /** The old disk, if the server can use it again by itself. */
+  useAgain?: Pick<Member["disk"], "id" | "model" | "serial" | "sizeBytes"> | null;
   planSha256?: string;
   job?: { id: string; kind: string; name: string; members?: Member[]; folders?: [string, string][]; planSha256?: string; goBack?: object };
   provision?: { action: string; confirm: string; revision?: Revision };

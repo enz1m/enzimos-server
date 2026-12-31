@@ -550,11 +550,24 @@ impl Operation {
 
     /// Reviews and does the change without a person in between.
     pub(super) fn run_now(&self, params: &Value) -> Result<Value> {
+        self.run_in_turn(params, None)
+    }
+
+    pub(super) fn perform_reviewed(&self, plan: &Value) -> Result<Value> {
+        self.perform(plan, &(std::sync::Arc::new(|_: &str| {}) as ProgressFn))
+    }
+
+    pub(super) fn run_in_turn(
+        &self,
+        params: &Value,
+        turn: Option<tokio::sync::MutexGuard<'static, ()>>,
+    ) -> Result<Value> {
         let plan = {
             let _priority = super::writers::priority::policy(self.kind)?;
             self.review(&Store::review_policy(self.mount.clone())?, params)?
         };
-        self.perform(&plan, &(std::sync::Arc::new(|_: &str| {}) as ProgressFn))
+        let progress: ProgressFn = std::sync::Arc::new(|_: &str| {});
+        self.perform_with_turn(&plan, &progress, turn)
     }
 }
 
@@ -603,7 +616,8 @@ impl Store {
             let (job, given_up) = self.disk_jobs(&pool)?;
             if let Some(info) = inventory.as_deref_mut() {
                 self.collect_left_before(&h, &mut info.before)?;
-                info.released.extend(given_up);
+                info.released
+                    .extend(given_up.into_iter().map(|m| m.records_guid));
             }
             let settled = (!h.destroyed || inventory.is_some())
                 && h.settled()
@@ -660,7 +674,7 @@ impl Store {
 }
 
 impl Operation {
-    fn review(&self, s: &Store, params: &Value) -> Result<Value> {
+    pub(super) fn review(&self, s: &Store, params: &Value) -> Result<Value> {
         require(
             self.kind != "smart-parity-set-reshape",
             "This disk change is unavailable. Use the Storage page to add space or replace a disk.",
@@ -687,6 +701,9 @@ impl Operation {
         )?;
         if params["folder"].is_string() {
             rewrite::guard(s, id, params, self.kind == "smart-folder-share")?;
+        }
+        if self.kind == super::again::KIND {
+            return super::again::review(s, &self.state, id, params);
         }
         let mut automatic_member_bytes = None;
         let mut chosen_growth = None;
@@ -3179,6 +3196,10 @@ impl Operation {
         }
         let params = &plan["params"];
         let id = pool(params)?;
+        if self.kind == super::again::KIND {
+            require(self.review(&s, params)? == *plan, super::PLAN_CHANGED)?;
+            return super::again::begin(s, &self.mount, &self.state, id, plan);
+        }
         let changing = (!self.everyday() && !self.moves_folder())
             .then(|| super::silent_disk::Changing::begin(id));
         let mut current = self.review(&s, params)?;
@@ -8354,12 +8375,12 @@ fn reusable(
     Ok(super::provision::needed_from(s, pool, l, m)?.is_none()
         && !crate::storage::silent::gone(&entry.by_id)
         && !super::returned::still_holds(entry, l, &s.left_before()?)
-        && super::returned::still_ours(pool, entry, l))
+        && super::returned::still_ours(s, pool, entry, l))
 }
 
 /// A lost disk of this pool that is connected again. It is offered whatever has
 /// to be repaired first, because there may be no other disk for its place.
-fn returned_disk(
+pub(super) fn returned_disk(
     s: &Store,
     state: &StateFiles,
     pool: &str,
@@ -8445,7 +8466,12 @@ fn tell_given_up(item: &Value, recovery: &mut Value) {
     recovery["reason"] = json!(reason);
 }
 
-fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -> Result<Value> {
+pub(super) fn repair_choice(
+    s: &Store,
+    state: &StateFiles,
+    pool: &str,
+    l: &super::Layout,
+) -> Result<Value> {
     use super::parity::rebuild;
     if s.fast_mirror_fills(pool)?
         || s.fast_mirror_replacement(pool)?.is_some() && super::pool_busy(pool)
@@ -8665,15 +8691,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
     for set in &parity {
         may_be_damaged |= rebuild::may_be_damaged(&s.journal, pool, set)?;
     }
-    let single = l.areas.iter().any(|a| {
-        a.legs.contains(&m.records_guid)
-            && !l.home_given_up(&a.fs_uuid)
-            && a.legs
-                .iter()
-                .filter(|id| l.retired.iter().any(|d| d.records_guid == **id))
-                .count()
-                == 2
-    });
+    let single = super::topology::single_survivor(l, &m.records_guid);
     let mut offline = Vec::new();
     let mut may_close = Vec::new();
     for f in l
@@ -11023,10 +11041,18 @@ fn look_at(s: &Store, files: &StateFiles, id: &str) -> Result<Seen> {
                     value["repair"]["onlyReadable"] = only;
                 }
             } else if super::activation::degraded(&layout) {
-                value["repair"] = repair_choice(s, files, id, &layout)
+                let choice = repair_choice(s, files, id, &layout)
                     .unwrap_or_else(|_| json!({"action":"inspect"}));
+                let old = returned_disk(s, files, id, &layout).unwrap_or_default();
+                if super::again::waits(&s.journal, id) {
+                    value["repair"] = json!({"action":"repairing"});
+                } else {
+                    let again = super::again::offer(s, files, id, &layout, &choice, old.as_deref());
+                    value["useAgain"] = json!(again.ok().map(|d| d.disk));
+                    value["repair"] = choice;
+                    value["oldDisk"] = json!(old);
+                }
                 value["repair"]["newDisk"] = json!(s.lost_new_disk(id)?.as_ref().map(disk_name));
-                value["oldDisk"] = json!(returned_disk(s, files, id, &layout).unwrap_or_default());
             }
             if value["repair"]["closed"] == true {
                 value["canCheckRemaining"] = json!(
@@ -11485,6 +11511,7 @@ pub fn register(
         "smart-pool-disk-remove",
         "smart-pool-disk-replace",
         "smart-pool-disk-rejoin",
+        super::again::KIND,
         "smart-pool-grow",
         "smart-pool-import",
         "smart-pool-create",

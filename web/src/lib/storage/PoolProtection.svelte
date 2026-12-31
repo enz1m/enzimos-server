@@ -13,6 +13,7 @@
     opening = false,
     filling = false,
     aside = () => false,
+    again = () => false,
     disk,
     grows,
     ongrow,
@@ -28,6 +29,8 @@
     filling?: boolean;
     /** Whether this missing disk is connected although the pool went on without it. */
     aside?: (member: string) => boolean;
+    /** Whether this missing disk can be used again with one button. */
+    again?: (member: string) => boolean;
     disk: (member: string) => { name: string; look: { rotational: boolean; transport: string } };
     /** Whether this kind can get more space now. */
     grows: (type: ProtectionType) => boolean;
@@ -68,7 +71,7 @@
       if (away.length) lines.push(t("protection-missing", { count: away.length, disks: list(away.map((m) => disk(m).name)) }));
       if (k.readable) {
         lines.push(t(k.saves ? "protection-opens-saves" : "protection-opens", { folders }));
-        if (!filling) lines.push(k.givenUp ? t("protection-add-disk") : t("protection-replace", { count }));
+        if (!filling) lines.push(k.missing.some(again) ? t("protection-use-again") : k.givenUp ? t("protection-add-disk") : t("protection-replace", { count }));
       } else if (k.complete === false) {
         lines.push(t("protection-parts", { count, folders: list(k.closed.map((f) => `“${f}”`)) }), t("protection-bring-back", { count }));
       } else {

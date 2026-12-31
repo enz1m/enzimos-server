@@ -1021,7 +1021,7 @@ pub(super) fn reserve(
                         "This disk belongs to a virtual machine, so it is not erased. Take it out of the virtual machine first.",
                     ));
                 }
-                if !super::returned::still_ours(pool, d, l) {
+                if !super::returned::still_ours(store, pool, d, l) {
                     return Err(invalid(format!(
                         "This disk no longer holds what {} wrote on it. Something else may have used it since, so it is not erased. If nothing on it is needed, delete its partitions on another computer first.",
                         l.name
@@ -1046,9 +1046,11 @@ pub(super) fn reserve(
                 && !l.members.iter().any(|m| m.disk.id == id),
             "confirm the new disk serial",
         )?;
-        return Ok(
-            json!({"vmPoolWarning":warning,"encrypted":l.members[0].luks.is_some(),"disk":disks[0],"contents":erase::review(&disks)?,"erases":true,"mayHoldCopies":may_hold_copies}),
-        );
+        let mut reservation = json!({"vmPoolWarning":warning,"encrypted":l.members[0].luks.is_some(),"disk":disks[0],"contents":erase::review(&disks)?,"erases":true,"mayHoldCopies":may_hold_copies});
+        if p["reuse"] == true {
+            reservation["reuse"] = json!(true);
+        }
+        return Ok(reservation);
     }
     let preset: SmartPreset = serde_json::from_value(p["preset"].clone()).map_err(invalid)?;
     let selected = p
@@ -1275,7 +1277,8 @@ impl Provider for Allocation<'_> {
                 }
                 let reviewed = erase::reviewed(plan, &m.disk)?;
                 // Erase signatures include the PV UUID but cannot detect a new VG.
-                if j.layout.retired.iter().any(|old| old.disk.id == m.disk.id)
+                if plan["reuse"] != true
+                    && j.layout.retired.iter().any(|old| old.disk.id == m.disk.id)
                     && !reviewed.partitions.is_empty()
                 {
                     require(
@@ -1285,7 +1288,7 @@ impl Provider for Allocation<'_> {
                             &m.disk.by_id,
                             &j.layout,
                             false,
-                        ),
+                        ) || super::returned::cut_off(store, &j.pool, &m.disk.id, &m.disk.by_id),
                         "The disk no longer matches the pool's records or cannot be read. It was not erased.",
                     )?;
                 }
@@ -1301,6 +1304,9 @@ impl Provider for Allocation<'_> {
                     }),
                     "The disk is unavailable or belongs to a virtual machine.",
                 )?;
+                if plan["reuse"] == true {
+                    super::again::stale(store, &j.pool, &j.layout, &m.disk.id, &m.disk.by_id)?;
+                }
                 let held = erase::erase_held(&m.disk, &reviewed)?;
                 erase::handoff(&[held], || {
                     command(

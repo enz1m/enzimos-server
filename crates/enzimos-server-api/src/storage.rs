@@ -134,6 +134,7 @@ pub const OPERATIONS: &[(&str, Confirm)] = &[
     ("smart-pool-disk-remove", Session),
     ("smart-pool-disk-replace", PasswordIf(may_damage_files)),
     ("smart-pool-disk-rejoin", Session),
+    ("smart-pool-disk-reuse", Session),
     ("smart-pool-grow", Session),
     ("smart-pool-import", Session),
     ("smart-pool-create", Session),

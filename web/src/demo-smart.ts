@@ -38,7 +38,7 @@ let foundLocked = true;
 export function fixtureStorage() {
   const mode = new URLSearchParams(location.search).get("smart");
   const isMb2 = mode === "mb2" || mode === "mb2-recovery" || mode === "mb2-rebuild" || mode === "mb2-first-pass";
-  const physical = mode?.startsWith("new-disk-") ? [member(5), member(2), member(3)] : mode === "missing-disk" ? [member(1), member(2), member(3)] : mode === "disk-back" ? [member(5), member(1), member(2), member(3)] : mode === "missing-disks" ? [member(1), member(3)] : isMb2 ? mb2All : mode === "mixed" ? all.slice(0, 2) : mode === "repair" ? [all[0], member(4)] : all;
+  const physical = mode?.startsWith("new-disk-") ? [member(5), member(2), member(3)] : mode === "missing-disk" ? [member(1), member(2), member(3)] : mode === "disk-back" ? [member(5), member(1), member(2), member(3)] : mode === "missing-disks" ? [member(1), member(3)] : mode === "use-again" ? [member(2), member(3)] : isMb2 ? mb2All : mode === "mixed" ? all.slice(0, 2) : mode === "repair" ? [all[0], member(4)] : all;
   const worn = isMb2 && state !== "fine" ? 2 : -1;
   const disks = physical.map(({ disk: d }, n): StorageDisk => {
     const isSsd = d.id.startsWith("nvme-");
@@ -145,7 +145,33 @@ function newDisk(step: "prepare" | "copy" | "last" | "lost"): Pool {
   };
   return pool;
 }
+function returnedDisk(): Pool {
+  const pool = missingDisk();
+  const i = pool.inventory!;
+  const [kept, back] = [member(2), member(3)];
+  pool.decision = undefined;
+  i.members = [kept];
+  i.retired = [back];
+  i.disksMissing = [`${back.disk.model} (${back.disk.serial})`];
+  i.fastMirrors = i.fastMirrorStatus = [];
+  i.fastMirrorHealth = undefined;
+  i.folders = i.folders.filter((f) => f.area === area);
+  Object.assign(i.areas[0], { writable: true, redundancy: 0 });
+  i.degradedHomes = [area];
+  i.exposed = ["originals"];
+  pool.oldDisk = back.disk.id;
+  pool.useAgain = back.disk;
+  pool.repair = { action: "add", returned: back.disk.id, candidates: [back.disk.id], member: back.records_guid, targets: [] };
+  pool.recovery = {
+    ...pool.recovery, action: "add",
+    reason: "A disk of this pool is connected again, but the pool already went on without it. Its files may be out of date.",
+    prerequisite: "In Add disk, choose the returned disk only if you no longer need its contents. Otherwise keep it and choose another empty disk.",
+    effect: "Adding the disk erases it. Follow the repair steps to rebuild copies from the other disks.",
+  };
+  return pool;
+}
 function fixture(mode: string): Pool {
+  if (mode === "use-again") return returnedDisk();
   if (mode.startsWith("new-disk-")) return newDisk(mode.slice(9) as "prepare" | "copy" | "last" | "lost");
   if (mode === "disk-back") {
     const pool = missingDisk();

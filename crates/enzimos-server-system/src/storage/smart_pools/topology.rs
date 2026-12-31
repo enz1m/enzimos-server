@@ -738,6 +738,18 @@ pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation,
     });
     Ok((op, steps))
 }
+/// Whether a folder of this lost disk that is meant to have three copies has
+/// only one left.
+pub(super) fn single_survivor(l: &Layout, source: &String) -> bool {
+    l.areas.iter().any(|a| {
+        a.legs.contains(source)
+            && !l.home_given_up(&a.fs_uuid)
+            && (a.legs.iter())
+                .filter(|id| l.retired.iter().any(|m| m.records_guid == **id))
+                .count()
+                == 2
+    })
+}
 /// Whether the repair of this lost disk leaves a home as it is, because it lost
 /// too many disks. The parts on its other disks are kept.
 fn stays_closed(l: &Layout, source: &str, area: &str) -> bool {
