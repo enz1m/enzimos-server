@@ -1,6 +1,7 @@
 //! What the model can call. A tool either looks at the server or says which change it wants;
 //! [`super::cards`] then asks the person. None of them changes anything.
 
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -877,6 +878,7 @@ async fn carry(
                 }
                 // Beside "only devices can open it", small models list that folder as the person's.
                 let me = own.then_some(who.signed_in.account.name.as_str());
+                let all = all_shared(&seen);
                 say_access(&mut seen, me);
                 if matches!(only, Some("pools" | "disks")) {
                     let shares = look::storage_now(state, Some("shares")).await?;
@@ -896,6 +898,7 @@ async fn carry(
                     seen["personAsking"] =
                         format!("The person who asks has this account: {own}").into();
                     seen["guests"] = guests.into();
+                    seen["allShared"] = all.into();
                 }
                 if let Some(lists) = seen.as_object_mut().filter(|_| folders) {
                     lists.retain(|key, _| ["folders", "couldNotCheck"].contains(&key.as_str()));
@@ -2471,6 +2474,51 @@ fn network_closed(share: &Value) -> &'static str {
     }
 }
 
+/// Small models leave out the end of a long list, but not of a few short ones.
+fn by_pool(names: &[String]) -> String {
+    if names.len() <= 6 {
+        return names.join(", ");
+    }
+    let mut pools: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for name in names {
+        let bare = name.trim_start_matches('“');
+        let (pool, folder) = bare.split_once('/').unwrap_or(("", bare));
+        pools.entry(pool).or_default().push(format!("“{folder}"));
+    }
+    let pools = pools.iter().map(|(pool, folders)| match *pool {
+        "" => folders.join(", "),
+        pool => format!("on the pool {pool}: {}", folders.join(", ")),
+    });
+    pools.collect::<Vec<_>>().join("; ")
+}
+
+/// The names of all shared folders. From their lines alone, small models leave some out or mix up
+/// who can open them.
+fn all_shared(seen: &Value) -> String {
+    let shares = || seen["shares"].as_array().into_iter().flatten();
+    let named = |open: Value| {
+        let found = shares().filter(|share| share["open"] == open);
+        let mut found: Vec<_> = found.map(|share| quoted(path_of(share))).collect();
+        found.sort();
+        (found.len(), by_pool(&found))
+    };
+    let mut text = match named(true.into()) {
+        (0, _) => "No shared folder is open now".into(),
+        (1, name) => format!("The shared folder is {name}"),
+        (count, names) => format!("The {count} shared folders are {names}"),
+    };
+    for (state, open) in [
+        ("closed or locked now", json!(false)),
+        ("could not be checked", Value::Null),
+    ] {
+        let (count, names) = named(open);
+        if count > 0 {
+            text += &format!(". Shared too, but {state}: {names}");
+        }
+    }
+    text
+}
+
 /// What people without an account can open. Small models don't find that in a long list.
 fn for_guests(seen: &Value) -> String {
     let shares = || seen["shares"].as_array().into_iter().flatten();
@@ -2963,7 +3011,7 @@ async fn access(state: &AppState, who: &Caller, asked: &str, message: &str) -> R
         let can = shares
             .iter()
             .filter(|share| has(share) && share["open"] == true);
-        let can: Vec<_> = can
+        let mut can: Vec<_> = can
             .map(|share| match ways(share, name)[0].0 {
                 true => quoted(path_of(share)),
                 false => format!(
@@ -2972,7 +3020,12 @@ async fn access(state: &AppState, who: &Caller, asked: &str, message: &str) -> R
                 ),
             })
             .collect();
-        let can = can.join(", ");
+        can.sort();
+        let count = match can.len() {
+            0 | 1 => String::new(),
+            more => format!("these {more} folders: "),
+        };
+        let can = format!("{count}{}", by_pool(&can));
         let cannot = shares
             .iter()
             .filter(|share| share["open"] == false || share["open"] == true && !has(share));
