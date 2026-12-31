@@ -426,6 +426,16 @@ fn distance(a: &str, b: &str) -> usize {
     rows[a.len()][b.len()]
 }
 
+/// Whether one name can be the other with a typing mistake.
+fn is_close(name: &str, wanted: &str) -> bool {
+    let most = match wanted.chars().count() {
+        0..=3 => 0,
+        4..=6 => 1,
+        _ => 2,
+    };
+    name.chars().count().abs_diff(wanted.chars().count()) <= most && distance(name, wanted) <= most
+}
+
 /// Finds what somebody typed among the names things have. The card shows what was found, so a
 /// near miss is fine, but two that fit equally well are not.
 fn pick<'a, T>(
@@ -441,15 +451,7 @@ fn pick<'a, T>(
         |name, wanted| {
             wanted.chars().count() >= 3 && (name.contains(wanted) || wanted.contains(name))
         },
-        |name, wanted| {
-            let most = match wanted.chars().count() {
-                0..=3 => 0,
-                4..=6 => 1,
-                _ => 2,
-            };
-            name.chars().count().abs_diff(wanted.chars().count()) <= most
-                && distance(name, wanted) <= most
-        },
+        is_close,
     ];
     if let Some(exact) = all
         .iter()
@@ -3069,10 +3071,13 @@ pub(super) fn is_named(name: &str, message: &str) -> bool {
     let leaf = name.rsplit('/').next().unwrap_or_default().to_lowercase();
     let part = |letter: char| letter.is_alphanumeric() || matches!(letter, '-' | '_');
     let message = message.to_lowercase();
-    !leaf.is_empty()
-        && message.match_indices(&leaf).any(|(at, _)| {
-            !message[..at].ends_with(part) && !message[at + leaf.len()..].starts_with(part)
-        })
+    // "mirror files" is the folder "mirror-files".
+    let spaced = leaf.replace(['-', '_'], " ");
+    spaced != leaf && is_named(&spaced, &message)
+        || !leaf.is_empty()
+            && message.match_indices(&leaf).any(|(at, _)| {
+                !message[..at].ends_with(part) && !message[at + leaf.len()..].starts_with(part)
+            })
 }
 
 /// The apps with their state in words, or only those that a message names.
@@ -3318,6 +3323,77 @@ pub(super) async fn is_shared_folder(state: &AppState, name: &str) -> bool {
     shares.any(|share| is_named(path_of(share), name))
 }
 
+pub(super) const PASS_ON: &str = "Answer with exactly this, in the person's language:";
+
+/// A result that is the answer itself. Small models leave out the end of one that they put into
+/// their own words.
+pub(super) fn to_pass_on(said: &str) -> Value {
+    json!({"answer": format!("{PASS_ON} {said}")})
+}
+
+/// A name as the message has it: small models put a typing mistake right.
+pub(super) fn as_written(name: &str, message: &str) -> Option<String> {
+    if is_named(name, message) {
+        return Some(name.to_owned());
+    }
+    let name = squeezed(name);
+    let mut words = message.split_whitespace();
+    let word = words.find(|word| name != "none" && is_close(&name, &squeezed(word)))?;
+    Some(word.trim_matches(|c: char| !c.is_alphanumeric()).to_owned())
+}
+
+/// What to say about a shared folder that does not exist, and whether its name is one letter or
+/// two from a real one. Nothing when it exists or the name is somebody's.
+pub(super) async fn missing_folder(
+    state: &AppState,
+    name: &str,
+    account: &str,
+    seen: &Value,
+) -> Result<Option<(String, bool)>> {
+    let wanted = squeezed(name);
+    let accounts = state.store.run(|conn| store::accounts(conn)).await?;
+    let mut accounts = accounts.iter().map(|account| squeezed(&account.name));
+    if is_everybody(name) || accounts.any(|account| is_close(&account, &wanted)) {
+        return Ok(None);
+    }
+    let shared = look::storage_now(state, Some("shares")).await?;
+    let lists = [&shared["shares"], &seen["folders"]];
+    let folders = lists.into_iter().filter_map(Value::as_array).flatten();
+    let folders: Vec<_> = folders
+        .map(|one| quoted(path_of(one).rsplit('/').next().unwrap_or_default()))
+        .collect();
+    let far = |folder: &&String| distance(&squeezed(folder), &wanted);
+    let close = folders.iter().filter(|f| is_close(&squeezed(f), &wanted));
+    let least = close.clone().map(|folder| far(&folder)).min();
+    let mut meant: Vec<_> = close.filter(|folder| Some(far(folder)) == least).collect();
+    let near = !meant.is_empty();
+    if !near && squeezed(account) == wanted {
+        return Ok(None);
+    }
+    if !near && wanted.chars().count() >= 3 {
+        meant.extend(folders.iter().filter(|f| squeezed(f).contains(&wanted)));
+    }
+    meant.sort_unstable();
+    meant.dedup();
+    // With more beside a suggestion, small models say who can open that folder.
+    let name = quoted(name);
+    let part = shared["couldNotCheck"].as_str();
+    let part = part.and_then(|part| part.split('.').next());
+    let missing = match part {
+        Some(_) => format!("I can't find a shared folder named {name}."),
+        None => format!("There is no shared folder named {name}."),
+    };
+    let meant: Vec<_> = meant.into_iter().take(3).cloned().collect();
+    let said = match (meant.is_empty(), part) {
+        (false, _) => format!("{missing} Did you mean {}?", meant.join(" or ")),
+        (true, Some(part)) => {
+            format!("{missing} It may be in {part}, which could not be checked now.")
+        }
+        (true, None) => missing,
+    };
+    Ok(Some((said, near)))
+}
+
 /// The account that the person's message names, unless it names several.
 async fn one_account(state: &AppState, message: &str) -> Result<Option<String>> {
     let accounts = state.store.run(|conn| store::accounts(conn)).await?;
@@ -3362,6 +3438,19 @@ async fn access(state: &AppState, who: &Caller, asked: &str, message: &str) -> R
     let name = match name {
         Ok(name) => name,
         Err(_) => {
+            let wanted = squeezed(asked);
+            let close: Vec<_> = accounts
+                .iter()
+                .filter(|name| is_close(&squeezed(name), &wanted))
+                .map(|name| quoted(name))
+                .collect();
+            if !close.is_empty() && !is_everybody(asked) {
+                return Ok(to_pass_on(&format!(
+                    "There is no account named {}. Did you mean {}?",
+                    quoted(asked),
+                    close.join(" or ")
+                )));
+            }
             let accounts: Vec<_> = accounts.iter().map(|name| plain(name)).collect();
             let missing = match unsure {
                 Some(unsure) => format!(

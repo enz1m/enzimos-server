@@ -1090,6 +1090,14 @@ async fn a_lookup_leads_to_the_ordered_change_or_the_list_and_keeps_strangers_ap
     assert!(told().contains("There is no account named"));
     assert!(!told().contains("personAsking"));
 
+    let missing = json!({"content": "There is no folder inbax. Did you mean inbox?"});
+    ask(
+        "Who can open inbax?",
+        vec![look(), json!({"content": "inbax"}), missing],
+    )
+    .await;
+    assert!(told().contains("I can't find a shared folder named “inbax”. Did you mean “inbox”?"));
+
     // The page shows the whole list itself, and the model says nothing about it.
     let none = || json!({"content": "none"});
     let items = ask("Who can open what?", vec![look(), none(), none()]).await;

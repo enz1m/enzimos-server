@@ -440,6 +440,13 @@ fn as_chat(check: &str, text: &str) -> Value {
     messages.into()
 }
 
+fn as_system(check: &str, text: &str) -> Value {
+    json!([
+        {"role": "system", "content": check},
+        {"role": "user", "content": json!({"message": text}).to_string()}
+    ])
+}
+
 async fn says_yes(state: &AppState, place: &Place, turn: &Turn, messages: Value) -> bool {
     let asked = messages.to_string();
     if let Some(known) = place.checked.lock().expect("checks").get(&asked) {
@@ -460,16 +467,8 @@ async fn says_yes(state: &AppState, place: &Place, turn: &Turn, messages: Value)
     yes
 }
 
-/// What a small model answers to `check` about a message.
-async fn one_word(state: &AppState, place: &Place, turn: &Turn, check: &str, text: &str) -> String {
-    let messages = if check == WHICH {
-        as_chat(check, text)
-    } else {
-        json!([
-            {"role": "system", "content": check},
-            {"role": "user", "content": json!({"message": text}).to_string()}
-        ])
-    };
+/// What a small model answers to a check about a message.
+async fn one_word(state: &AppState, place: &Place, turn: &Turn, messages: Value) -> String {
     let request = json!({
         "model": turn.model, "stream": true, "temperature": 0, "max_tokens": 12,
         "conversation_id": CHECKS,
@@ -486,7 +485,7 @@ async fn one_word(state: &AppState, place: &Place, turn: &Turn, check: &str, tex
 /// The person without an account that a message asks about. Without the name, the result is about
 /// everybody, and small models say it of them.
 async fn stranger(state: &AppState, place: &Place, turn: &Turn, message: &str) -> Option<String> {
-    let name = one_word(state, place, turn, WHOSE, message).await;
+    let name = one_word(state, place, turn, as_system(WHOSE, message)).await;
     // A name is one that the person wrote, not a sentence about it.
     let named = name.split_whitespace().count() <= 2
         && tools::is_named(&name, message)
@@ -495,10 +494,44 @@ async fn stranger(state: &AppState, place: &Place, turn: &Turn, message: &str) -
     named.then_some(name)
 }
 
-/// Whether the message asks about all shared folders, not about one that it names.
-async fn asks_for_all(state: &AppState, place: &Place, turn: &Turn, message: &str) -> bool {
-    let name = one_word(state, place, turn, WHICH, message).await;
-    name.split_whitespace().count() > 3 || !tools::is_named(&name, message)
+/// Which shared folders a message asks about.
+enum Sought {
+    All,
+    One,
+    /// One that does not exist, with what to say about it.
+    Missing(String),
+}
+
+async fn sought(
+    state: &AppState,
+    place: &Place,
+    turn: &Turn,
+    message: &str,
+    call: &Value,
+    seen: &Value,
+) -> Sought {
+    if tools::is_shared_folder(state, message).await {
+        return Sought::One;
+    }
+    let name = one_word(state, place, turn, as_chat(WHICH, message)).await;
+    let written = tools::as_written(&name, message);
+    let Some(name) = written.filter(|name| name.split_whitespace().count() <= 3) else {
+        return Sought::All;
+    };
+    let account = call["account"].as_str().unwrap_or_default();
+    let missing = tools::missing_folder(state, &name, account, seen).await;
+    match missing.ok().flatten() {
+        None => Sought::One,
+        Some((said, true)) => Sought::Missing(said),
+        // Small models take a word like "shares" for a name too, but not when asked both ways.
+        Some((said, false)) => {
+            let again = one_word(state, place, turn, as_system(WHICH, message)).await;
+            match tools::is_named(&again, &name) {
+                true => Sought::Missing(said),
+                false => Sought::All,
+            }
+        }
+    }
 }
 
 /// What a message asks besides the list of shared folders, and whether that is certain.
@@ -583,6 +616,20 @@ async fn ordering(state: &AppState, message: &str, told: &str) -> Result<String>
     ))
 }
 
+/// The question before the newest message, when that is a short reply to "Did you mean …?".
+/// "I meant music" orders nothing.
+fn question_corrected(items: &[Item]) -> Option<&str> {
+    let asked = items.iter().rposition(|item| item.kind == "user")?;
+    let text = items[asked].data["text"].as_str()?;
+    let mut earlier = items[..asked].iter().rev();
+    let last = earlier.find_map(|item| item.data["result"].as_str())?;
+    if text.split_whitespace().count() > 3 || !last.contains(tools::PASS_ON) {
+        return None;
+    }
+    let question = earlier.find(|item| item.kind == "user")?;
+    question.data["text"].as_str()
+}
+
 async fn access_order(
     state: &AppState,
     place: &Place,
@@ -602,7 +649,7 @@ async fn access_order(
     if turn.look_only || asks {
         return Ok(None);
     }
-    let wish = one_word(state, place, turn, WISHES, message).await;
+    let wish = one_word(state, place, turn, as_system(WISHES, message)).await;
     Ok(if wish.eq_ignore_ascii_case("give") {
         Some(Order::Give)
     } else if wish.eq_ignore_ascii_case("other") {
@@ -1095,10 +1142,12 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
             let done = |item: &&Item| matches!(item.kind.as_str(), "look" | "step");
             let told = match current.iter().rfind(done) {
                 Some(item) => item.data["ordered"].as_str(),
-                None if shown.is_empty() => access_order(state, place, turn, question)
-                    .await?
-                    .filter(|order| *order != Order::Other)
-                    .map(Order::told),
+                None if shown.is_empty() && question_corrected(&items).is_none() => {
+                    access_order(state, place, turn, question)
+                        .await?
+                        .filter(|order| *order != Order::Other)
+                        .map(Order::told)
+                }
                 None => None,
             };
             if told == Some(Order::TakeFromOne.told()) {
@@ -1475,6 +1524,7 @@ async fn carry_out(
     let now = &before[since.map_or(0, |at| at + 1)..];
     // Told how a change went, a small model likes to ask for the same one once more.
     let told = since.is_some_and(|at| before[at].kind == "event");
+    let corrected = question_corrected(&before);
     let mut ordered = None;
     if let Ok(given) = arguments {
         let mut meant = tools::meant(state, &call.name, given, message).await;
@@ -1493,7 +1543,7 @@ async fn carry_out(
             ("control_app", Some(app)) => tools::is_shared_folder(state, app).await,
             _ => false,
         };
-        if looks || stops || app || call.name == "share_folder" && named {
+        if corrected.is_none() && (looks || stops || app || call.name == "share_folder" && named) {
             let order = access_order(state, place, turn, message).await?;
             ordered = order.filter(|order| match order {
                 Order::Give => looks,
@@ -1593,7 +1643,13 @@ async fn carry_out(
                 {
                     tools::wait_for_folder(state, path).await;
                 }
-                tools::run(state, who, turn.look_only, &call.name, &arguments, message).await
+                {
+                    // The question names what a short correction leaves out, and a "yes" both.
+                    let account = arguments["account"].as_str().unwrap_or_default();
+                    let whole = corrected.map(|asked| format!("{asked} {message} {account}"));
+                    let about = whole.as_deref().unwrap_or(message);
+                    tools::run(state, who, turn.look_only, &call.name, &arguments, about).await
+                }
             }
             _ => Err(Error::bad_request(
                 "request-invalid",
@@ -1608,9 +1664,26 @@ async fn carry_out(
             let shares = seen
                 .as_object_mut()
                 .and_then(|seen| seen.remove(tools::LIST));
-            if let Some(shares) = shares
-                && !told
-                && asks_for_all(state, place, turn, message).await
+            let about = &kept["arguments"];
+            let looks = call.name == "get_storage"
+                && (matches!(about["only"].as_str(), Some("shares" | "folders"))
+                    || about["account"].is_string());
+            let sought = match looks && !told {
+                true => sought(state, place, turn, message, about, &seen).await,
+                false => Sought::One,
+            };
+            if corrected.is_some()
+                && let Some(seen) = seen.as_object_mut()
+            {
+                // After "yes, that one", small models take the folders that somebody cannot open
+                // for more that they can.
+                seen.remove("cannotOpen");
+            }
+            if let Sought::Missing(said) = &sought {
+                // Beside other folders, small models say of this one what holds for those.
+                seen = tools::to_pass_on(said);
+            } else if let Some(shares) = shares
+                && matches!(sought, Sought::All)
             {
                 let lines = seen["shares"].as_array().into_iter().flatten();
                 let lines: Vec<_> = lines
