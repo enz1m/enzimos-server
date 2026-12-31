@@ -68,6 +68,8 @@ const UNCHANGED: &str = "Nothing was changed: no tool for it was called. If that
 const SHORTLY: &str = "OK. I will use the tools for what the person asks next, and answer only that, in one or two short sentences.";
 /// Beside the list on the page, small models only repeat it wrongly.
 const LISTED: &str = "The person now sees a list of all shared folders, with who can open and who can change each one. Say nothing about shared folders or who can open them. Call the tool for what else the person asked, and answer only that.";
+const NAMES: &str =
+    "You have no tool to rename a folder, and a new folder is not that. Say so in one sentence.";
 const LAST: &str = "No more tool calls are possible in this turn. Tell the user what was done and what is still open.";
 
 pub(super) struct Turn {
@@ -378,6 +380,7 @@ const BY_ITSELF: &str = "Does the Assistant say in this reply that it has just m
 /// These two are answered with one word, not with yes or no.
 const WISHES: &str = "What does the person want? give: let somebody open a folder or do more there. take: let fewer people open a folder. look: know how things are. other: any other change, such as to delete, stop or create something. Reply with give, take, look or other only. Examples: \"Let Ben see the music folder\" give. \"Who can open photos?\" look. \"Let Lisa read notes\" give. \"Take photos away from Ben\" take. \"Ben should be able to change files in books\" give. \"List all shares\" look. \"Make photos private\" take. \"Ben can't open videos\" look. \"Share videos with Ben\" give. \"Tell me what Ben can open\" look. \"Ben may no longer open videos\" take. \"Could you give Ben write access?\" give. \"Should Ben see books?\" look. \"Can Ben open books\" look. \"Nobody should see books any more\" take. \"Show me the folders\" look. \"How do I share photos?\" look. \"Stop sharing videos\" take. \"Unshare videos\" take. \"Close books for guests\" take. \"Ben needs to see photos\" give. \"Ben says that photos is gone\" look. \"Delete the folder books\" other. \"Stop Photos\" other. \"Give Photos more memory\" other. \"Take a snapshot of books\" other.";
 const WHOSE: &str = "Whose access does this message ask about? Reply with the name of that person exactly as written there, or with none if it names nobody. Examples: \"Which folders can Ben see?\" Ben. \"What is shared?\" none. \"What can I open?\" none. \"Is there anything lisa may change?\" lisa. \"Which folders are open to guests?\" none. \"Which folders can a visitor open?\" none. \"Is Photos shared?\" none. \"Show me all shares\" none. \"Who can open what?\" none.";
+const RENAMES: &str = "Does this message ask to rename something? Reply yes or no only. Examples: \"Rename photos to pictures\" yes. \"Make a folder called films\" no. \"Can you call the books folder library?\" yes. \"Create the folder notes in books\" no. \"Change the name of notes to drafts\" yes. \"Put a new folder named 2024 in photos\" no.";
 /// Later in a chat, small models look up all folders for that, shared or not. No other topic
 /// passes for it here, but short questions such as "with whom" are missed.
 const SHARED: &str = "Does this ask which folders are shared, or who can use them? Reply yes or no only. Examples: \"Which folders are there\" no. \"Which folders are shared\" yes. \"How big is each folder\" no. \"Who can open what\" yes. \"Show me all folders\" no. \"Show me all shares\" yes. \"What is on the pool\" no. \"Who may change files\" yes. \"Which folder takes the most space\" no. \"What are the permissions\" yes. \"Which folders are safe\" no. \"Do we have a backup, and what do we share\" yes.";
@@ -386,7 +389,7 @@ const WHICH: &str = "Which folder does it name? Answer only with that name, or w
 /// Some models take apps and machines for shares here, but miss no question about shares.
 const ANSWERS: &str = "Could a list of the shared folders, with who can open and change each one, answer this? Reply yes or no only. Examples: \"Which people may use which shares\" yes. \"Is a backup running\" no. \"who can write\" yes. \"Which apps are there\" no. \"with which people\" yes. \"Is Books up\" no. \"What do we share\" yes. \"Stop Notes\" no. \"who may change something\" yes. \"the machines\" no. \"Show me my shares\" yes. \"is a new version there\" no. \"who can read them\" yes. \"Make a folder named drafts\" no. \"which are open\" yes. \"how warm are the disks\" no. \"for whom\" yes. \"who is logged in now\" no. \"their permissions\" yes. \"Is my storage fine\" no. \"who gets in\" yes. \"List what is installed\" no.";
 /// These read the message, the others the reply.
-const MESSAGES: [&str; 7] = [SHARED, ASKS, ORDERS, HOW, STARTS, WHICH, ANSWERS];
+const MESSAGES: [&str; 8] = [SHARED, ASKS, ORDERS, HOW, STARTS, RENAMES, WHICH, ANSWERS];
 
 /// Reads a reply or a message on its own, without the chat that led to it.
 async fn is(state: &AppState, place: &Place, turn: &Turn, check: &str, text: &str) -> bool {
@@ -1542,6 +1545,8 @@ async fn carry_out(
         && !says_yes(state, place, turn, as_chat(STARTS, message)).await
     {
         Some(BACKUPS)
+    } else if call.name == "make_folder" && surely(state, place, turn, RENAMES, message).await {
+        Some(NAMES)
     } else if !tools::unnamed(state, &call.name, &kept["arguments"], &said).await {
         None
     } else if matches!(call.name.as_str(), "make_folder" | "share_folder") {
