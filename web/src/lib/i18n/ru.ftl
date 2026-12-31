@@ -116,11 +116,11 @@ stat-memory-detail = { $used } из { $total }
 stat-network = Сеть
 stat-network-value = ↓ { $down }/с
 stat-network-detail = ↑ { $up }/с отправлено
-stat-uptime = Бег за
+stat-uptime = Время работы
 stat-storage = Хранилище
-stat-storage-detail = { $used } из { $size } в{ $count ->
-    [one]один бассейн
-   *[other]{ $count } пулы
+stat-storage-detail = { $used } из { $size } в { $count ->
+    [one] { $count } пуле
+   *[other] { $count } пулах
 }
 stat-storage-none = Пулов пока нет
 overview-apps = Приложения
