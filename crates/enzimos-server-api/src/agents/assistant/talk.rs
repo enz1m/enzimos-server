@@ -62,6 +62,7 @@ const UNNAMED: &str =
 const QUESTION: &str =
     "The person only asked a question. Answer it. You can offer this change in words.";
 const UNCHANGED: &str = "Nothing was changed: no tool for it was called. If that is a change, call the tool that makes it now. Otherwise answer without claiming a change.";
+const SHORTLY: &str = "OK. I will use the tools for what the person asks next, and answer only that, in one or two short sentences.";
 const LAST: &str = "No more tool calls are possible in this turn. Tell the user what was done and what is still open.";
 
 pub(super) struct Turn {
@@ -1355,6 +1356,10 @@ fn messages(items: &[Item], last: bool) -> Vec<Value> {
             "names" | "event" => {
                 let text = format!("[From the server, not the person] {text}");
                 say(&mut messages, &text);
+                // In one turn with the question, small models describe the list instead.
+                if item.kind == "names" {
+                    messages.push(json!({"role": "assistant", "content": SHORTLY}));
+                }
             }
             "guide" => messages.push(json!({"role":"assistant", "content":format!("{}: {text}", item.data["title"].as_str().unwrap_or_default())})),
             "answer" => messages.push(json!({"role": "assistant", "content": text})),
