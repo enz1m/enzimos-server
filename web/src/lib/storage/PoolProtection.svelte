@@ -10,6 +10,7 @@
     types,
     loading,
     reopens = false,
+    opening = false,
     disk,
     grows,
     ongrow,
@@ -20,6 +21,7 @@
     loading: boolean;
     /** The missing disks are connected again, but not used yet. */
     reopens?: boolean;
+    opening?: boolean;
     disk: (member: string) => { name: string; look: { rotational: boolean; transport: string } };
     /** Whether this kind can get more space now. */
     grows: (type: ProtectionType) => boolean;
@@ -39,6 +41,7 @@
   }
 
   function state(k: ProtectionType) {
+    if (opening) return { text: t("backups-preparing"), bad: false };
     if (!k.readable) return { text: t("protection-closed"), bad: true };
     if (k.key === "fast" || k.key === "unsafe") return { text: t("protection-none"), bad: true };
     if (k.spare == null) return { text: t("ui-smart-pool-protection-hasn-t-been-checked"), bad: false };

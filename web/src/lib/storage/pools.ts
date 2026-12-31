@@ -291,6 +291,7 @@ export function reopeningFolders(pool: SmartPool): boolean {
 
 export function smartNeedsAttention(pool: SmartPool): boolean {
   const inv = pool.inventory;
+  if (pool.recordState === "opening") return false;
   return (
     !isSmartWritable(pool) ||
     Boolean(inv?.activeExpandJob?.missingMembers?.length) ||

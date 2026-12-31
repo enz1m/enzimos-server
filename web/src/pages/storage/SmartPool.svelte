@@ -74,6 +74,7 @@
     destroyable,
     distinctId,
     locked,
+    opening,
     type Disk,
     type Draft,
     type CacheRuntimeStatus,
@@ -1509,6 +1510,8 @@
         </button>
       {:else if i?.deviceChange || (action === "discard-fast" && pool.repair?.empty && !pool.repair.unreadable && !shut.length && !held.length)}
         <Badge tone="warning">{t("health-attention")}</Badge>
+      {:else if opening(pool)}
+        <Badge tone="neutral">{t("backups-preparing")}</Badge>
       {:else if blocked}
         <Badge tone="warning">{repairSteps ? t("health-attention") : r.movePaused ? t("smart-move-paused") : givenUp.length && !held.length && !closed.length ? t("smart-disk-missing") : partlyAffected(pool) ? t("smart-partly-read-only") : i?.areas.some((a) => a.readable) ? t("ui-smart-pool-read-only") : t("ui-smart-pool-access-paused")}</Badge>
       {:else if smartNeedsAttention(pool)}
@@ -1880,6 +1883,14 @@
           {#if move.repairs}<span>{t("smart-move-then-repair")}</span>{/if}
         </div>
       </div>
+    {:else if opening(pool)}
+      <div class="callout info" role="status">
+        <Icon name="clock" size={16} />
+        <div class="callout-body" id={id + "-warning"}>
+          <strong>{plain(r.reason)}</strong>
+          <span>{plain(r.prerequisite)} {t("storage-updates-itself")}</span>
+        </div>
+      </div>
     {:else if blocked && !repairSteps && !pausedRepair}
       {@const usual = action !== "repairing" && action !== "changing"}
       {@const leaves = pool.reopenFailed && action === "adjudicate"}
@@ -2021,7 +2032,7 @@
           </div>
         {/if}
         {#if types.length}
-          <PoolProtection {types} reopens={!!pool.reopens} loading={forecast === undefined} disk={memberOf} grows={(k) => k.areas.some(growable)} ongrow={(k) => begin("grow", undefined, k.areas.find(growable))}>
+          <PoolProtection {types} reopens={!!pool.reopens} loading={forecast === undefined} opening={opening(pool)} disk={memberOf} grows={(k) => k.areas.some(growable)} ongrow={(k) => begin("grow", undefined, k.areas.find(growable))}>
             {#snippet more(k)}
               {#each i.paritySets?.filter((ps) => !k.missing.length && k.areas.includes(ps.fs_uuid)) ?? [] as ps (ps.home_id)}{@render parityGroups(ps)}{/each}
             {/snippet}

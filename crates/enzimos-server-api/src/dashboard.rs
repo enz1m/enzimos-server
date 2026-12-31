@@ -1533,13 +1533,16 @@ pub fn assess_smart_pool_with_name(
     Some(assess(pool, known_name)?.settle(std::time::Instant::now()))
 }
 
+/// Whether the server couldn't read this pool. What it says then is from the last time.
+pub(crate) fn unread(state: &serde_json::Value) -> bool {
+    matches!(state.as_str(), Some("notAnswering" | "opening"))
+}
+
 fn assess(pool: &serde_json::Value, known_name: Option<&str>) -> Option<SmartPoolAssessment> {
     let record_state = pool["recordState"].as_str();
-    // Disks that don't answer say nothing about the pool, good or bad.
-    if matches!(
-        record_state,
-        Some("destroyed" | "uncommitted" | "adopting" | "notAnswering")
-    ) {
+    if unread(&pool["recordState"])
+        || matches!(record_state, Some("destroyed" | "uncommitted" | "adopting"))
+    {
         return None;
     }
     let inv = &pool["inventory"];

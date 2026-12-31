@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use axum::http::StatusCode;
 use std::time::Duration;
 
-use crate::dashboard::{assess_smart_pool, pool_health_message};
+use crate::dashboard::{assess_smart_pool, pool_health_message, unread};
 use crate::error::{Error, Result};
 use crate::{AppState, apps, store};
 
@@ -95,7 +95,13 @@ pub(super) async fn in_time<T>(most: Duration, look: impl Future<Output = Result
 }
 
 pub(super) async fn smart_pools(state: &AppState) -> Result<Value> {
-    in_time(PART, state.system.query("smart-pool-status")).await
+    let mut all = in_time(PART, state.system.query("smart-pool-status")).await?;
+    for pool in all["pools"].as_array_mut().into_iter().flatten() {
+        if unread(&pool["recordState"]) {
+            pool["space"] = Value::Null;
+        }
+    }
+    Ok(all)
 }
 
 pub(super) async fn installed(state: &AppState) -> Result<AppsOverview> {
@@ -342,6 +348,9 @@ pub(super) async fn attention(
     if let Some(pools) = smart.and_then(|s| s["pools"].as_array()) {
         fresh.push("smart:");
         for pool in pools {
+            if unread(&pool["recordState"]) && !unknown.contains(&"a Smart Pool") {
+                unknown.push("a Smart Pool");
+            }
             let Some(seen) = assess_smart_pool(pool) else {
                 continue;
             };
@@ -499,7 +508,7 @@ pub(super) async fn storage_now(state: &AppState, only: Option<&str>) -> Result<
         let name = name.into_iter().find_map(Value::as_str);
         let name = plain(name.unwrap_or("Smart Pool"));
         // Its folders are the last ones that the server saw, if any.
-        let answers = pool["recordState"] != "notAnswering";
+        let answers = !unread(&pool["recordState"]);
         if !answers {
             unanswered.push(format!("the pool “{name}”"));
         }

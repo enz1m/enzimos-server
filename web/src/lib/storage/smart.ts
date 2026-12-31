@@ -115,6 +115,7 @@ export const holdMessage = (folder: Folder, i: Inventory | null | undefined, t: 
       : t("smart-return-reconnect", { disk: folder.recovery.disk });
   }
   if (folder.retired) return t("smart-return-closed");
+  if (pool && opening(pool)) return t("smart-opening-hold");
   const readable = !i || folderLayout(i, folder.area).readable;
   if (pool?.reopens && ["diskMissing", "diskChanged", "needsRepair", "unreadable", "cutOff"].includes(folder.editingHold ?? (readable ? "" : "unreadable")))
     return t(readable ? "smart-hold-review" : "smart-hold-closed-unknown");
@@ -600,6 +601,8 @@ export function networkFoldersOpening(p: Pool, accounts?: Account[]) {
     )
   );
 }
+/** Being read while the server opens its pools, as after a power cut. */
+export const opening = (p: Pick<Pool, "recordState">) => p.recordState === "opening";
 /** The pool, or a disk that came back, waits for the recovery key. */
 export const locked = (p: Pool) => p.recordState === "locked" || Object.values(p.returned ?? {}).includes("locked");
 /** A move that can't go on without a disk that may never come back. */

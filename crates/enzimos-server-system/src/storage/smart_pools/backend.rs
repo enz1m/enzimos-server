@@ -9098,6 +9098,12 @@ fn guidance(v: &Value) -> Value {
             "prerequisite":"This can take a moment while they start. If it lasts, check their cables and power.",
             "effect":"The pool can be changed again once they answer. Other pools work as usual."});
     }
+    if state == OPENING {
+        return json!({"pool":v["pool"],"revision":v["revision"],"job":null,"lifecycle":state,"action":"inspect",
+            "reason":"This pool is getting ready.",
+            "prerequisite":"This can take a few minutes after a power cut or a restart.",
+            "effect":"The pool can be changed again after that. Other pools work as usual."});
+    }
     if let Some(reason) = v["unplug"].as_str() {
         return json!({"pool":v["pool"],"revision":null,"job":null,"lifecycle":state,"action":"inspect","reason":reason,
             "prerequisite":"Start the server again with that disk disconnected.",
@@ -10178,13 +10184,57 @@ fn answered(pool: &str) -> Option<Value> {
 const DISKS_ANSWER: std::time::Duration = std::time::Duration::from_secs(10);
 
 const NOT_ANSWERING: &str = "notAnswering";
+const OPENING: &str = "opening";
 
-/// What the page shows of a pool whose disks don't answer: what it is made of,
-/// as read last. Nothing can be changed with it, and how it is doing is unknown.
-fn not_answering(pool: &str, name: Option<String>) -> Value {
+/// Since when the disks of a pool are being read, without the wait for the store.
+static READING: std::sync::Mutex<BTreeMap<String, std::time::Instant>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// Since when there is no fresh answer about a pool, whatever it waits for.
+static UNREAD: std::sync::Mutex<BTreeMap<String, std::time::Instant>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// How long a pool may be getting ready.
+const GETS_READY: std::time::Duration = std::time::Duration::from_secs(600);
+
+struct Reading<'a>(&'a str);
+
+impl<'a> Reading<'a> {
+    fn start(pool: &'a str) -> Self {
+        let mut reading = READING.lock().unwrap_or_else(|e| e.into_inner());
+        reading.insert(pool.to_owned(), std::time::Instant::now());
+        Self(pool)
+    }
+}
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        let mut reading = READING.lock().unwrap_or_else(|e| e.into_inner());
+        reading.remove(self.0);
+    }
+}
+
+/// While other pools open, reading this one starts over and waits for the store
+/// each time. Only a long read says something about its disks, or a wait
+/// without end.
+fn unread(pool: &str) -> &'static str {
+    let longer = |all: &std::sync::Mutex<BTreeMap<String, std::time::Instant>>, than| {
+        let all = all.lock().unwrap_or_else(|e| e.into_inner());
+        all.get(pool).is_some_and(|since| since.elapsed() >= than)
+    };
+    if longer(&READING, DISKS_ANSWER / 2) || longer(&UNREAD, GETS_READY) {
+        NOT_ANSWERING
+    } else {
+        OPENING
+    }
+}
+
+/// What the page shows of a pool that couldn't be read in time: what it is made
+/// of, as read last. Nothing can be changed with it, and how it is doing is unknown.
+fn unknown(pool: &str, name: Option<String>, state: &str) -> Value {
     let last = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
     let last = last.get(pool).map(|(_, _, value, _)| value);
-    let mut row = json!({"pool":pool,"recordState":NOT_ANSWERING,"name":name,"revision":null});
+    let mut row = json!({"pool":pool,"recordState":state,"name":name,"revision":null});
     if let Some(last) = last {
         for key in ["revision", "space"] {
             row[key] = last[key].clone();
@@ -10207,6 +10257,22 @@ fn not_answering(pool: &str, name: Option<String>) -> Value {
     }
     row["recovery"] = guidance(&row);
     row
+}
+
+#[test]
+fn only_a_long_read_says_that_disks_dont_answer() {
+    assert_eq!(unread("waits"), OPENING);
+    let reading = Reading::start("waits");
+    assert_eq!(unread("waits"), OPENING);
+    let long_ago = std::time::Instant::now() - DISKS_ANSWER;
+    READING.lock().unwrap().insert("waits".into(), long_ago);
+    assert_eq!(unread("waits"), NOT_ANSWERING);
+    drop(reading);
+    let row = unknown("waits", None, unread("waits"));
+    assert_eq!(row["recovery"]["reason"], "This pool is getting ready.");
+    let long_ago = std::time::Instant::now() - GETS_READY;
+    UNREAD.lock().unwrap().insert("waits".into(), long_ago);
+    assert_eq!(unread("waits"), NOT_ANSWERING);
 }
 
 struct Status(IntentMount, StateFiles);
@@ -10235,6 +10301,11 @@ impl Query for Status {
                 pools.push(value);
                 continue;
             }
+            UNREAD
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(id.clone())
+                .or_insert_with(std::time::Instant::now);
             let (mount, state, pool) = (self.0.clone(), self.1.clone(), id.clone());
             let wait = left.get();
             let read = move || match answered(&pool) {
@@ -10243,9 +10314,10 @@ impl Query for Status {
             };
             let value = super::media::in_time(&format!("status {id}"), DISKS_ANSWER, read);
             // The others are shown as usual.
-            pools.push(match value.unwrap_or_else(|| Err(super::parity::slow())) {
-                Err(e) if super::parity::is_slow(&e) => not_answering(&id, name),
-                value => value?,
+            pools.push(match value {
+                None => unknown(&id, name, unread(&id)),
+                Some(Err(e)) if super::parity::is_slow(&e) => unknown(&id, name, NOT_ANSWERING),
+                Some(value) => value?,
             });
         }
         let host_budget = review()?.host_budget().ok();
@@ -10309,7 +10381,10 @@ fn read_pool(
 ) -> Result<Value> {
     let mut s = review_promptly(mount, wait)?;
     let before = super::look::state();
-    let read = s.without_lock(wait, |s| look_at(s, files, id));
+    let read = s.without_lock(wait, |s| {
+        let _reading = Reading::start(id);
+        look_at(s, files, id)
+    });
     if super::look::state() != before {
         // It may have been measured in the middle of the change.
         super::store::invalidate_free_extents(id);
@@ -10330,6 +10405,7 @@ fn read_pool(
         super::readiness::account_probe(id, &checked.layout.members, &probe);
     }
     drop(s);
+    let _reading = Reading::start(id);
     if let Some((copied, layout)) = lost_layout {
         item["lostFolders"] = json!(
             super::discard::removable(id, &layout, &copied, &mut item["inventory"])
@@ -10356,6 +10432,7 @@ fn read_pool(
             ),
         );
     }
+    UNREAD.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
     Ok(item)
 }
 

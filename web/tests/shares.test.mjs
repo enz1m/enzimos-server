@@ -236,6 +236,7 @@ test("shared Smart Pool folders are listed by their network name with their peop
 test("the page asks again only while a Smart Pool is getting ready", () => {
   const ready = { recordState: "enrolled", inventory: { folders: [] } };
   assert.equal(gettingReady([{ recordState: "notAnswering" }, ready]), true);
+  assert.equal(gettingReady([{ ...ready, recordState: "opening" }]), true);
   assert.equal(gettingReady([{ ...ready, settling: true }]), true);
   assert.equal(gettingReady([ready, { recordState: "destroyed" }]), false);
 });

@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 
 use super::cards::{MKDIR, OFF_SITE, Wish};
 use super::links::Named;
+use crate::dashboard::unread;
 use crate::error::{Error, Result};
 use crate::operations::Caller;
 use crate::system::Call;
@@ -1105,7 +1106,7 @@ pub(super) async fn names(state: &AppState) -> String {
     );
     let unsure = smart.as_ref().map_or(true, |all| {
         let mut all = all["pools"].as_array().into_iter().flatten();
-        all.any(|pool| pool["recordState"] == "notAnswering")
+        all.any(|pool| unread(&pool["recordState"]))
     });
     let smart = smart.map(named_pools).unwrap_or_default();
     // Without their states: small models would answer from this list, and get them wrong.
@@ -2379,7 +2380,7 @@ fn space_in_words(seen: &mut Value, message: &str) {
         }
         let state = |is: &str| fields.get("state").is_some_and(|state| state == is);
         let closed = fields.get("locked") == Some(&json!(true)) || state("locked");
-        let known = !state("notAnswering");
+        let known = !fields.get("state").is_some_and(unread);
         if state("active") {
             // Small models take that for healthy.
             fields.remove("state");
@@ -3482,7 +3483,7 @@ mod tests {
             {"pool": "family", "health": "degraded", "state": "active", "protections": [
                 {"protection": "safe", "usedBytes": 100, "freeBytes": 900},
                 {"protection": "parity", "usedBytes": 700, "freeBytes": 300}]},
-            {"pool": "attic", "state": "notAnswering", "sizeBytes": null},
+            {"pool": "attic", "state": "opening", "sizeBytes": 1000, "usedBytes": 1, "freeBytes": 999},
         ]});
         space_in_words(&mut seen, "How full is vault?");
         assert_eq!(

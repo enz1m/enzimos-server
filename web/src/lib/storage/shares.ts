@@ -81,7 +81,7 @@ export function smartShares(pools: Pick<SmartPool, "inventory">[]): SmartShare[]
 
 /** Whether folders can still appear, as after a start. */
 export const gettingReady = (pools: Pick<SmartPool, "inventory" | "recordState" | "settling">[]) =>
-  pools.some((p) => p.recordState !== "destroyed" && (!p.inventory || p.settling || p.recordState === "notAnswering"));
+  pools.some((p) => p.recordState !== "destroyed" && (!p.inventory || p.settling || ["notAnswering", "opening"].includes(p.recordState)));
 
 /** A Smart Pool folder that nobody can open yet. */
 export type FreeFolder = {

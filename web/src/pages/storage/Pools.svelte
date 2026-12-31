@@ -27,6 +27,7 @@
     protect,
     stable,
     nameOf,
+    opening,
     recoveryFolders,
     type Status,
     type Draft,
@@ -321,7 +322,8 @@
               (p) =>
                 nameOf(p, t("smart-unnamed-pool")) +
                 " · " +
-                (!writable(p) ? t("ui-pools-changes-blocked") + " " + p.recovery.reason
+                (opening(p) ? t("backups-preparing")
+                  : !writable(p) ? t("ui-pools-changes-blocked") + " " + p.recovery.reason
                   : smartNeedsAttention(p) ? t("health-attention")
                   : networkFoldersOpening(p, shareAccounts) ? t("smart-network-folders-opening")
                   : reopeningFolders(p) ? t("smart-reopening")
@@ -1283,6 +1285,8 @@
                 <Badge tone={rb.tone}>
                   {t(rb.kind === "rebuild" ? "pool-state-rebuilding" : "pool-state-working")}{rb.percent != null ? ` ${rb.percent}%` : ""}
                 </Badge>
+              {:else if opening(item)}
+                <Badge tone="neutral">{t("backups-preparing")}</Badge>
               {:else if isBlocked}
                 <Badge tone="warning">{t("overview-smart-pool-attention")}</Badge>
               {:else if late || smartNeedsAttention(item)}
@@ -1298,9 +1302,10 @@
               {/if}
             </div>
             <div class="pool-card-sub">
-              Smart Pool · {item.disconnectedDisks?.length
-                ? t("smart-no-disks-connected", { count: item.disconnectedDisks.length })
-                : item.recovery.movePaused ? t("smart-move-paused") : t("plan-disks", { count: verifiedMembers.length })}
+              Smart Pool{item.disconnectedDisks?.length
+                ? " · " + t("smart-no-disks-connected", { count: item.disconnectedDisks.length })
+                : item.recovery.movePaused ? " · " + t("smart-move-paused")
+                : opening(item) && !item.inventory ? "" : " · " + t("plan-disks", { count: verifiedMembers.length })}
             </div>
             {#if pct != null}
               <div class="mini-bar" aria-hidden="true">
