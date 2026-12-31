@@ -2440,6 +2440,23 @@ fn who_can(share: &Value) -> String {
     format!("{kind}{}", can.join("; "))
 }
 
+/// Everybody with an account who can open a folder, when not all of them can do it the same way.
+/// Small models name only the first of several groups.
+fn everybody(share: &Value) -> Option<String> {
+    let people = |of: &Value| {
+        let lists = [&of["mayWrite"], &of["mayRead"]].map(|list| list.as_array().cloned());
+        lists.into_iter().flatten().flatten().collect::<Vec<_>>()
+    };
+    let (network, files) = (people(share), people(&share["files"]));
+    let only_there: Vec<_> = files.iter().filter(|one| !network.contains(one)).collect();
+    if share["open"] != true || share["everyone"].is_string() || network.is_empty() {
+        return None;
+    }
+    let names = network.iter().chain(only_there.iter().copied());
+    let names: Vec<_> = names.filter_map(Value::as_str).map(quoted).collect();
+    (!only_there.is_empty()).then(|| format!("{} can open it", names.join(" and ")))
+}
+
 /// Why somebody who can open a folder in Files can't over the network.
 fn network_closed(share: &Value) -> &'static str {
     match share["overNetwork"] == false {
@@ -2706,7 +2723,14 @@ fn say_access(seen: &mut Value, account: Option<&str>) {
                         && !is_waiting(share, name)
                         && ways(share, name).iter().all(|way| !way.0)
                 };
-                said_of(share, account.filter(closed))
+                match everybody(share) {
+                    Some(all) => {
+                        let line = said_of(share, None);
+                        let line = line.as_str().unwrap_or_default();
+                        line.replacen("”: ", &format!("”: {all}; "), 1).into()
+                    }
+                    None => said_of(share, account.filter(closed)),
+                }
             })
             .collect();
     }
