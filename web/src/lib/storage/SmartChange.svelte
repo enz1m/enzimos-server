@@ -771,7 +771,7 @@
         <fieldset>
           <legend>{kind === "create" ? "Choose disks" : "Choose a new disk"}</legend>
           {#each empty as entry (entry.disk.id)}
-            <label class="choice">
+            <label class="choice choice-card">
               {#if kind === "create"}<input
                   type="checkbox"
                   checked={selected.includes(entry.disk.id)}
@@ -826,18 +826,18 @@
             <fieldset>
               <legend>What should happen with this disk?</legend>
               {#if growth === "grows"}
-                <label class="choice">
+                <label class="choice choice-card">
                   <input type="radio" name="addChoice" value="autogrow" bind:group={addChoice} />
                   <span><strong>Grow Protected folders automatically</strong>{t("smart-add-protected")}</span>
                 </label>
               {/if}
               {#if attachableFolder}
-                <label class="choice">
+                <label class="choice choice-card">
                   <input type="radio" name="addChoice" value="attach" bind:group={addChoice} />
                   <span><strong>Grow {attachableFolder.folder.name} onto the new disk</strong>{t("smart-add-grow", { folder: attachableFolder.folder.name })}</span>
                 </label>
               {/if}
-              <label class="choice">
+              <label class="choice choice-card">
                 <input type="radio" name="addChoice" value="spare" bind:group={addChoice} />
                 <span><strong>Keep as spare</strong>Reserve this disk for replacing a failed drive without allocating it yet.</span>
               </label>
@@ -860,7 +860,7 @@
       {#if kind === "area" && i}
         <fieldset><legend>Disks for this area</legend>
           {#each i.members as m}
-            <label class="choice"><input type="checkbox" value={m.records_guid} bind:group={selected} />
+            <label class="choice choice-card"><input type="checkbox" value={m.records_guid} bind:group={selected} />
               {m.disk.serial || m.disk.id} · {free[m.records_guid] == null ? "Free space unknown" : bytes(free[m.records_guid]) + " available after reserves"}
             </label>
           {/each}
@@ -871,7 +871,7 @@
         <fieldset>
           <legend>Protection for these folders</legend>
           {#each presets.filter((k) => k !== "fast" || !i?.areas.some((a) => a.preset === k)) as key}
-            <label class="choice" class:chosen={preset === key}>
+            <label class="choice choice-card">
               <input
                 type="radio"
                 name="preset"
@@ -892,7 +892,7 @@
         <fieldset>
           <legend>{kind === "move" ? "Move to" : "Protection level"}</legend>
           {#each i?.areas.filter((a) => a.id !== f?.area && !lostHere(a.id)) ?? [] as a}
-            <label class="choice">
+            <label class="choice choice-card">
               <input type="radio" name="level" value={a.id} bind:group={area} onchange={() => (risk = false)} /><span>
                 <strong>{t("smart-" + a.preset)} · {disksFor(a.id)}</strong>{t("smart-" + a.preset + "-help")}
                 {#if kind === "folder"}<span>
@@ -938,7 +938,7 @@
         <fieldset>
           <legend>Source disk</legend>
           {#each sources as m}
-            <label class="choice">
+            <label class="choice choice-card">
               <input
                 type="radio"
                 bind:group={source}
@@ -958,7 +958,7 @@
         {#if kind !== "remove"}
           <fieldset>
             <legend>Replacement spare</legend>
-            {#each spare as m}<label class="choice">
+            {#each spare as m}<label class="choice choice-card">
                 <input type="radio" bind:group={target} value={m.records_guid} />{[driveName(m.disk, t), bytes(m.disk.sizeBytes), m.disk.serial, distinctId(m.disk)].filter(Boolean).join(" · ")}
               </label>
             {:else}<p>Add an unused disk first. A spare does not grow the level.</p>{/each}
@@ -970,7 +970,7 @@
         {#if kind === "share"}
           {#if had.length}<ShareAgain absent={earlier.absent} />{/if}
           {#each unknown as grant}
-            <label class="choice"><input type="checkbox" bind:group={retained} value={grant.accountUid} />
+            <label class="choice choice-card"><input type="checkbox" bind:group={retained} value={grant.accountUid} />
               {t("share-unknown-account")} · {grant.nameAtGrant} · {grant.edit ? "Can edit" : "Read only"}
             </label>
           {/each}
@@ -991,7 +991,7 @@
         <fieldset>
           <legend>{kind === "share" ? "Accounts with access" : "New owner"}</legend>
           {#each accounts.filter((a) => a.sharePassword) as user}
-            <label class="choice">
+            <label class="choice choice-card">
               {#if kind === "owners"}<input type="radio" name="owner" onchange={() => (users = [user.name])} />{:else}<input
                   type="checkbox"
                   value={user.name}
@@ -1009,7 +1009,7 @@
           {#if kind === "share"}<p class="muted">{t("groups-smart-note")}</p>{/if}
         </fieldset>
         {#if kind === "share"}
-          <label class="choice"><input type="checkbox" bind:checked={previousVersions} />{t("share-previous-versions")}</label>
+          <label class="choice choice-card"><input type="checkbox" bind:checked={previousVersions} />{t("share-previous-versions")}</label>
           <p class="muted">{t("share-previous-help")}</p>
         {/if}
         {#if kind === "share" && f?.canEdit}
@@ -1020,7 +1020,7 @@
             {/if}
             <p>Everyone else with access can only read and copy files.</p>
             {#each users as name}
-              <label class="choice"><input type="checkbox" value={name} bind:group={selectedEditors} />{name}</label>
+              <label class="choice choice-card"><input type="checkbox" value={name} bind:group={selectedEditors} />{name}</label>
             {/each}
           </fieldset>
         {:else if kind === "share" && f?.editors?.length}
@@ -1276,7 +1276,7 @@
     {/if}
   </div>
   {#if planned && warning}
-    <label class="choice approval"><input type="checkbox" checked={acceptedFor === planned.op.id} onchange={(e) => acceptedFor = e.currentTarget.checked ? planned!.op.id : ""} />{warning}</label>
+    <label class="choice choice-card approval"><input type="checkbox" checked={acceptedFor === planned.op.id} onchange={(e) => acceptedFor = e.currentTarget.checked ? planned!.op.id : ""} />{warning}</label>
   {/if}
   {#if planned && needsDiskKey}
     <TextField label={t("pool-key-or-passphrase")} type="password" autocomplete="off" bind:value={diskKey} />
@@ -1284,7 +1284,7 @@
   {#if planned?.op.needsPassword}
     <TextField label={t("server-password")} type="password" autocomplete="current-password" bind:value={password} />
   {:else if planned}
-    <label class="choice approval">
+    <label class="choice choice-card approval">
       <input type="checkbox" bind:checked={agree} disabled={invalid || busy} />{goBack ? t("smart-go-back-agree") : "I checked the disks and what will happen."}
     </label>
   {:else if kind === "create"}
@@ -1389,10 +1389,6 @@
     padding: 10px 12px;
     border: 1px solid var(--enz-border);
     border-radius: 10px;
-  }
-  .choice:has(input:checked) {
-    background: var(--enz-accent-soft);
-    border-color: var(--enz-accent);
   }
   .choice span,
   .line {

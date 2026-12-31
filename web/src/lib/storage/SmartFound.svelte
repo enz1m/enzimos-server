@@ -89,7 +89,7 @@
 {:else}
   <p>{t(pools.length ? "smart-found-intro" : "smart-found-none")}</p>
   {#each pools as p}
-    <div class="pool" class:chosen={p === current}>
+    <div class="pool choice-card">
       <label class:off={!!p.problem}>
         <input type="radio" name="found" value={p.pool} bind:group={selected} disabled={!!p.problem || busy} onchange={() => (key = error = "")} />
         <span>
@@ -148,7 +148,6 @@
   ul { padding-inline-start: 18px; color: var(--enz-text-muted); }
   li strong { color: var(--enz-text); font-weight: 600; }
   .pool { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--enz-border); border-radius: 10px; }
-  .chosen { border-color: var(--enz-accent); background: var(--enz-accent-soft); }
   label { display: flex; align-items: flex-start; gap: 9px; cursor: pointer; }
   label.off { cursor: default; }
   label span { display: flex; flex-direction: column; min-width: 0; }

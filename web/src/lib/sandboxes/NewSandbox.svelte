@@ -80,7 +80,7 @@
     <TextField label={t("sandbox-name")} bind:value={name} maxlength={40} autocomplete="off" hint={t("sandbox-name-hint")} error={name && !validName(name) ? t("sandbox-name-invalid") : undefined} autofocus />
     <div class="sizes" role="radiogroup" aria-label={t("sandbox-size")}>
       {#each offered as s (s.name)}
-        <button type="button" role="radio" aria-checked={size === s.name} class:selected={size === s.name} onclick={() => (size = s.name)}>
+        <button type="button" role="radio" aria-checked={size === s.name} class="choice-card" onclick={() => (size = s.name)}>
           <b>{t(`sandbox-size-${s.name}`)}</b><small>{sizeText(s)}</small>
         </button>
       {/each}
@@ -108,7 +108,6 @@
   .sizes { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
   .sizes button { padding: 10px 8px; border: 1px solid var(--enz-border); border-radius: 10px; background: none; color: var(--enz-text); font: inherit; cursor: pointer; }
   .sizes button:hover { background: var(--enz-overlay-hover); }
-  .sizes .selected { border-color: var(--enz-accent); background: var(--enz-accent-soft); }
   .sizes b { display: block; font-weight: var(--enz-weight-semibold); }
   .sizes small { font-size: var(--enz-text-label); color: var(--enz-text-muted); }
   .error { margin: 0; color: var(--enz-tone-error-fg); }

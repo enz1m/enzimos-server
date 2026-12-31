@@ -573,7 +573,7 @@
         <p class="panel-hint">{t("apps-adv-caps-hint")}</p>
         <div class="cap-grid">
           {#each allowedCaps as cap (cap)}
-            <label class="cap-item">
+            <label class="cap-item choice-card">
               <input
                 type="checkbox"
                 checked={draft.extraCapabilities.includes(cap)}

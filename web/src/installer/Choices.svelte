@@ -27,6 +27,7 @@
   {#each options as option, i (option.value)}
     {@const chosen = value === option.value}
     <button
+      class="choice-card"
       type="button"
       role="radio"
       aria-checked={chosen}
@@ -57,12 +58,11 @@
     cursor: pointer;
   }
   button:hover { background: var(--enz-overlay-hover); }
-  button[aria-checked="true"] { border-color: var(--enz-accent); background: var(--enz-accent-soft); }
   .tall button { flex: none; min-height: 34px; padding: var(--enz-space-2) var(--enz-space-5); border-color: transparent; border-radius: var(--enz-shape-row); }
+  .tall button[aria-checked="true"] { border-color: transparent; }
   .dot { flex: none; width: 16px; height: 16px; border: 1.5px solid var(--enz-control-border); border-radius: 50%; }
   button[aria-checked="true"] .dot { border: 5px solid var(--enz-accent); }
   .tall .dot { display: none; }
   .body { flex: 1; min-width: 0; }
-  button:focus-visible { outline-offset: 1px; }
-  .tall button:focus-visible { outline-offset: -2px; }
+  .tall button:focus-visible { outline-offset: calc(-1 * var(--enz-stroke-focus-ring) - 1px); }
 </style>

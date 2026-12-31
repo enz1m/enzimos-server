@@ -16,6 +16,11 @@ button, input, select, textarea { font-family: inherit; font-feature-settings: i
 :root[data-theme="dark"] { --enz-brand-ink: #f1f0ee; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --enz-brand-ink: #f1f0ee; } }
 :focus-visible { outline: var(--enz-stroke-focus-ring) solid var(--enz-focus-ring); outline-offset: 2px; }
+/* A card with a radio or checkbox, or one that is a radio itself. The card shows
+   the state for its control: the focus ring lies over the card's border. */
+.choice-card:is(:has(:is([type="radio"], [type="checkbox"]):checked), [aria-checked="true"]) { border-color: var(--enz-accent); background: var(--enz-accent-soft); }
+.choice-card:is(:has(:is([type="radio"], [type="checkbox"]):focus-visible), :focus-visible) { outline: calc(var(--enz-stroke-focus-ring) + 1px) solid var(--enz-focus-ring); outline-offset: -1px; }
+.choice-card :is([type="radio"], [type="checkbox"]):focus-visible { outline: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; }
 }

@@ -26,7 +26,7 @@
 </script>
 
 {#snippet box(title: string, hint: string, checked: boolean, set: (on: boolean) => void)}
-  <label class:selected={checked}>
+  <label class="choice-card">
     <input type="checkbox" bind:checked={() => checked, set} />
     <span class="mark">{#if checked}<Icon name="check" size={12} />{/if}</span>
     <span><b>{title}</b><small>{hint}</small></span>
@@ -46,7 +46,7 @@
   {#if server || !sandboxes}
     <div class="levels" class:below={sandboxes} role="radiogroup" aria-label={t("agents-access")}>
       {#each levels as level (level)}
-        <label class:selected={access.level === level}>
+        <label class="choice-card">
           <input type="radio" name="{id}-level" value={level} bind:group={access.level} data-autofocus={(!sandboxes && access.level === level) || undefined} />
           <span class="mark"></span>
           <span><b>{t(`agents-level-${level}`)}</b><small>{t(`agents-level-${level}-hint`)}</small></span>
@@ -68,8 +68,6 @@
   .access, .levels { display: grid; gap: var(--enz-space-4); text-align: start; }
   .below { margin-inline-start: var(--enz-space-9); }
   label { position: relative; display: flex; align-items: flex-start; gap: var(--enz-space-5); padding: var(--enz-space-5); border: 1px solid var(--enz-border); border-radius: var(--enz-shape-row); color: var(--enz-text); cursor: pointer; }
-  .selected { border-color: var(--enz-accent); background: var(--enz-accent-soft); }
-  label:focus-within { outline: var(--enz-stroke-focus-ring) solid var(--enz-focus-ring); }
   input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; }
   .mark { display: grid; flex: none; place-items: center; box-sizing: border-box; width: 16px; height: 16px; margin-top: 1px; border: 1px solid var(--enz-field-border-strong); border-radius: 5px; color: var(--enz-accent-filled-ink); }
   [type="radio"] + .mark { border-radius: 50%; }

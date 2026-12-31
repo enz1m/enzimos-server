@@ -525,7 +525,7 @@
     {#each offered as key (key)}
       {@const lacks = missingFor(key)}
       {@const shields = SHIELDS[key]}
-      <label class="preset" class:active={preset === key}>
+      <label class="preset choice-card">
         <input class="sr-only" type="radio" name="layout-preset" value={key} bind:group={preset} />
         <span class="preset-head">
           <strong>{t(`folder-level-${key}`)}</strong>
@@ -1065,9 +1065,7 @@
   }
   .preset.only { cursor: default; }
   .beyond { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; padding: 0; list-style: none; font-size: 12px; }
-  .preset:hover { border-color: var(--enz-border-strong); }
-  .preset.active { border-color: var(--enz-accent); background: var(--enz-accent-soft); }
-  .preset:has(input:focus-visible) { outline: 2px solid var(--enz-accent); outline-offset: 2px; }
+  .preset:hover:not(:has(:checked)) { border-color: var(--enz-border-strong); }
   .preset-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
   .preset-note, small { font-size: 12px; color: var(--enz-text-muted); }
   .preset-note.lacks { color: var(--enz-tone-warning-fg); }
