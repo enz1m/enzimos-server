@@ -2,7 +2,7 @@
 //! installed apps' choices and the numeric ids that files on the pools are owned by. The API
 //! encrypts it with the owner's passphrase together with its own part.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use enzimos_server_protocol::{PoolKind, ShareGroup};
 use serde::{Deserialize, Serialize};
@@ -14,8 +14,11 @@ use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 use crate::storage::access::check_entries;
 use crate::storage::mirror;
+use crate::storage::pool_crypto::{self, LuksDevice};
 use crate::storage::set_aside::{self, SetAside};
-use crate::storage::state::{Durable, ManagedPool, PowerSettings, ShareConfig, StateFiles};
+use crate::storage::state::{
+    Durable, LuksMember, ManagedPool, PowerSettings, ShareConfig, StateFiles,
+};
 use crate::storage::{
     CACHE_FILE, POOL_ROOT, export_pool, groups, run, shares, try_run, valid_name,
 };
@@ -169,19 +172,94 @@ pub enum PoolState {
     /// old system disk): importing it needs the owner's approval.
     OtherSystem,
     Imported,
+    /// It comes back closed, until the owner enters its key.
+    Locked,
+    /// Encrypted disks are connected that may be its own. Only its key can tell.
+    NeedsKey,
     Missing,
     Conflict,
     Array,
 }
 
+/// What the connected disks hold.
+#[derive(Debug, Default)]
+pub struct Connected {
+    /// The open ZFS pools: name and GUID.
+    pub imported: Vec<(String, String)>,
+    pub scanned: Vec<crate::storage::import::ScannedPool>,
+    pub luks: Vec<LuksDevice>,
+}
+
+impl Connected {
+    fn look(saved: &Durable) -> Self {
+        let imported = try_run("zpool", &["list", "-H", "-o", "name,guid"])
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| {
+                l.split_once('\t')
+                    .map(|(n, g)| (n.to_owned(), g.trim().to_owned()))
+            })
+            .collect();
+        let scanned = try_run("zpool", &["import", "-d", "/dev/disk/by-id"])
+            .map(|o| crate::storage::import::parse_zpool_scan(&o))
+            .unwrap_or_default();
+        let wanted = |p: &ManagedPool| p.kind == PoolKind::Btrfs && p.encrypted;
+        Self {
+            imported,
+            scanned,
+            luks: if saved.pools.iter().any(wanted) {
+                pool_crypto::luks_devices()
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    fn with_luks(&self, uuid: &str) -> Vec<&LuksDevice> {
+        self.luks.iter().filter(|l| l.uuid == uuid).collect()
+    }
+
+    /// Gives a saved pool's members the names their disks have now.
+    fn rename_members(&self, pool: &mut ManagedPool) {
+        for member in &mut pool.luks_members {
+            if let [now] = self.with_luks(&member.luks_uuid)[..] {
+                crate::storage::replace::replace_member_id(&mut pool.disks, &member.id, &now.disk);
+                member.id.clone_from(&now.disk);
+                member.by_id.clone_from(&now.path);
+            }
+        }
+    }
+}
+
+fn locked_state(pool: &ManagedPool, connected: &Connected, saved: &[ManagedPool]) -> PoolState {
+    let copies = |m: &LuksMember| connected.with_luks(&m.luks_uuid).len();
+    let known = |l: &LuksDevice| {
+        let mut members = saved.iter().flat_map(|p| &p.luks_members);
+        members.any(|m| m.luks_uuid == l.uuid)
+    };
+    if pool.luks_members.iter().any(|m| copies(m) > 1) {
+        PoolState::NeedsKey
+    } else if pool.luks_members.iter().any(|m| copies(m) == 1) {
+        PoolState::Locked
+    } else if connected.luks.iter().any(|l| !known(l)) {
+        PoolState::NeedsKey
+    } else {
+        PoolState::Missing
+    }
+}
+
 pub fn pool_state(
     pool: &ManagedPool,
     guid: Option<&str>,
-    imported: &[(String, String)],
-    scanned: &[crate::storage::import::ScannedPool],
+    connected: &Connected,
+    saved: &[ManagedPool],
 ) -> PoolState {
+    let Connected {
+        imported, scanned, ..
+    } = connected;
     match pool.kind {
         PoolKind::Array => PoolState::Array,
+        PoolKind::Btrfs if pool.encrypted => locked_state(pool, connected, saved),
         PoolKind::Btrfs => {
             let found = !pool.uuid.is_empty()
                 && pool.uuid.len() <= 64
@@ -209,6 +287,7 @@ pub fn pool_state(
             }
             match scanned.iter().find(|s| s.guid == guid) {
                 Some(s) if s.status.contains("another system") => PoolState::OtherSystem,
+                Some(_) if pool.encrypted => PoolState::Locked,
                 Some(_) => PoolState::Found,
                 None if scanned.iter().any(|s| s.name == pool.name) => PoolState::Conflict,
                 None => PoolState::Missing,
@@ -235,6 +314,20 @@ pub struct Plan {
     pub apps: Vec<Installed>,
     pub apps_waiting: Vec<String>,
     pub left_out: Vec<(String, PoolState)>,
+    /// Pools that come back, but whose disks only their key can tell for certain.
+    pub needs_key: Vec<String>,
+}
+
+/// The ZFS pools' GUIDs. One that was closed during the backup has only its own record.
+fn saved_guids(bundle: &Value, saved: &Durable) -> BTreeMap<String, String> {
+    let mut guids: BTreeMap<String, String> =
+        serde_json::from_value(bundle["guids"].clone()).unwrap_or_default();
+    for pool in saved.pools.iter().filter(|p| !p.pool_guid.is_empty()) {
+        guids
+            .entry(pool.name.clone())
+            .or_insert_with(|| pool.pool_guid.clone());
+    }
+    guids
 }
 
 fn check_share(
@@ -314,8 +407,7 @@ pub fn preflight(apps: &Apps, bundle: &Value, approve: &[String]) -> Result<Plan
     }
     let saved: Durable = serde_json::from_value(bundle["storage"].clone())
         .map_err(|e| bad(format!("storage settings: {e}")))?;
-    let guids: BTreeMap<String, String> =
-        serde_json::from_value(bundle["guids"].clone()).unwrap_or_default();
+    let guids = saved_guids(bundle, &saved);
 
     let mut problems = Vec::new();
     let mut users: Vec<(String, u32)> = Vec::new();
@@ -369,17 +461,7 @@ pub fn preflight(apps: &Apps, bundle: &Value, approve: &[String]) -> Result<Plan
         .chain([shares::GUEST.to_owned()])
         .collect();
 
-    let imported: Vec<(String, String)> = try_run("zpool", &["list", "-H", "-o", "name,guid"])
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            l.split_once('\t')
-                .map(|(n, g)| (n.to_owned(), g.trim().to_owned()))
-        })
-        .collect();
-    let scanned = try_run("zpool", &["import", "-d", "/dev/disk/by-id"])
-        .map(|o| crate::storage::import::parse_zpool_scan(&o))
-        .unwrap_or_default();
+    let connected = Connected::look(&saved);
     let mut plan = Plan::default();
     for pool in &saved.pools {
         if !valid_name(&pool.name) {
@@ -399,10 +481,16 @@ pub fn preflight(apps: &Apps, bundle: &Value, approve: &[String]) -> Result<Plan
         if guid.is_some_and(|g| g.is_empty() || !g.chars().all(|c| c.is_ascii_digit())) {
             return Err(bad(format!("pool {} has no valid GUID", pool.name)));
         }
-        match pool_state(pool, guid, &imported, &scanned) {
-            PoolState::Found | PoolState::Imported => {
+        let found = pool_state(pool, guid, &connected, &saved.pools);
+        match found {
+            PoolState::Found | PoolState::Imported | PoolState::Locked | PoolState::NeedsKey => {
+                if found == PoolState::NeedsKey {
+                    plan.needs_key.push(pool.name.clone());
+                }
+                let mut pool = pool.clone();
+                connected.rename_members(&mut pool);
                 plan.pools
-                    .push((pool.clone(), guid.unwrap_or_default().to_owned(), false));
+                    .push((pool, guid.unwrap_or_default().to_owned(), false));
             }
             PoolState::OtherSystem if approve.contains(&pool.name) => {
                 plan.pools
@@ -546,6 +634,8 @@ pub struct Journal {
     pub report: Value,
     /// Per app: `queued`, `running` or `failed: …`.
     pub apps: BTreeMap<String, String>,
+    /// Restored pools that still wait for their key.
+    pub locked: BTreeSet<String>,
 }
 
 /// The restore journal. One that exists but can't be read stands for an
@@ -557,6 +647,7 @@ fn journal() -> Option<Journal> {
             phase: "unreadable".into(),
             report: Value::Null,
             apps: BTreeMap::new(),
+            locked: BTreeSet::new(),
         })),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => Some(Journal {
@@ -564,6 +655,7 @@ fn journal() -> Option<Journal> {
             phase: "unreadable".into(),
             report: Value::Null,
             apps: BTreeMap::new(),
+            locked: BTreeSet::new(),
         }),
     }
 }
@@ -904,6 +996,7 @@ pub fn restore(
             phase: "started".into(),
             report: Value::Null,
             apps: BTreeMap::new(),
+            locked: BTreeSet::new(),
         })?;
     }
     let mut notes = Vec::new();
@@ -930,6 +1023,7 @@ pub fn restore(
     let mut restored = Vec::new();
     let mut failed = Vec::new();
     let mut closed = Vec::new();
+    let mut locked = BTreeSet::new();
     let mut outside = Vec::new();
     let mut durable = plan.durable.clone();
     for (pool, guid, force) in &plan.pools {
@@ -952,7 +1046,14 @@ pub fn restore(
             PoolKind::Array => continue,
         };
         match done {
+            Ok(()) if pool.encrypted && !pool_crypto::is_unlocked(pool) => {
+                closed.push(pool.name.clone());
+                locked.insert(pool.name.clone());
+            }
             Ok(()) => restored.push(pool.name.clone()),
+            Err(e) if e.0 == mirror::LOCKED => {
+                locked.insert(pool.name.clone());
+            }
             Err(e) => failed.push(json!({ "name": pool.name, "why": e.1 })),
         }
     }
@@ -1034,6 +1135,10 @@ pub fn restore(
     );
     let report = json!({
         "pools": restored,
+        "locked": locked.iter().map(|name| {
+            let state = if plan.needs_key.contains(name) { PoolState::NeedsKey } else { PoolState::Locked };
+            json!({ "name": name, "state": state })
+        }).collect::<Vec<_>>(),
         "missing": plan.left_out.iter().map(|(n, s)| json!({ "name": n, "why": s })).chain(failed).collect::<Vec<_>>(),
         "shares": durable.shares.len(),
         "apps": apps_now.iter().map(|a| &a.name).collect::<Vec<_>>(),
@@ -1048,8 +1153,12 @@ pub fn restore(
         report: report.clone(),
         apps: apps_now
             .iter()
-            .map(|a| (a.id.clone(), "queued".to_owned()))
+            .map(|a| {
+                let waits = locked.contains(&a.pool).then(|| failed_locked(&a.pool));
+                (a.id.clone(), waits.unwrap_or_else(|| "queued".to_owned()))
+            })
             .collect(),
+        locked,
     })?;
     Ok(report)
 }
@@ -1078,6 +1187,7 @@ pub fn finish(state: &StateFiles, apps: &Apps, id: &str) -> Result<Value, Refusa
     shares::apply(state)?;
     let mut notes: Vec<String> = Vec::new();
     if let Some(dataset) = state.durable().backups
+        && !j.locked.contains(pool_of(&dataset))
         && let Err(e) = crate::storage::backups::restore_mount(state, &dataset)
     {
         notes.push(format!("device backups: {}", e.1));
@@ -1091,6 +1201,33 @@ pub fn finish(state: &StateFiles, apps: &Apps, id: &str) -> Result<Value, Refusa
     close_setup()?;
     reinstall_in_background(apps)?;
     Ok(json!({ "apps": j.apps, "notes": notes }))
+}
+
+fn failed_locked(pool: &str) -> String {
+    format!("failed: pool-locked: {pool} is locked")
+}
+
+/// Goes on with what a restored pool held back until its key came: the VM library, the device
+/// backups and its apps.
+pub fn pool_unlocked(state: &StateFiles, apps: &Apps, pool: &str) {
+    let Some(mut j) = journal().filter(|j| j.phase == "finished" && j.locked.contains(pool)) else {
+        return;
+    };
+    crate::vms::on_pool::adopt_library(pool);
+    if let Some(dataset) = state.durable().backups
+        && pool_of(&dataset) == pool
+        && let Err(e) = crate::storage::backups::restore_mount(state, &dataset)
+    {
+        tracing::error!(pool, error = %e.1, "the device backups of a restored pool stay off");
+    }
+    j.locked.remove(pool);
+    let waits = failed_locked(pool);
+    for status in j.apps.values_mut().filter(|s| **s == waits) {
+        *status = "queued".into();
+    }
+    if let Err(e) = save_journal(&j).and_then(|()| reinstall_in_background(apps)) {
+        tracing::error!(pool, error = %e.1, "restored apps not resumed");
+    }
 }
 
 /// Where a restore of the backup `id` starts: `Some(report)` when its storage phase is already
@@ -1310,19 +1447,8 @@ impl crate::query::Query for CheckQuery {
         let bundle = &params["bundle"];
         let plan = preflight(&self.0, bundle, &[])?;
         let saved: Durable = serde_json::from_value(bundle["storage"].clone()).unwrap_or_default();
-        let guids: BTreeMap<String, String> =
-            serde_json::from_value(bundle["guids"].clone()).unwrap_or_default();
-        let imported: Vec<(String, String)> = try_run("zpool", &["list", "-H", "-o", "name,guid"])
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| {
-                l.split_once('\t')
-                    .map(|(n, g)| (n.to_owned(), g.trim().to_owned()))
-            })
-            .collect();
-        let scanned = try_run("zpool", &["import", "-d", "/dev/disk/by-id"])
-            .map(|o| crate::storage::import::parse_zpool_scan(&o))
-            .unwrap_or_default();
+        let guids = saved_guids(bundle, &saved);
+        let connected = Connected::look(&saved);
         let states: serde_json::Map<String, Value> = saved
             .pools
             .iter()
@@ -1330,8 +1456,8 @@ impl crate::query::Query for CheckQuery {
                 let s = pool_state(
                     p,
                     guids.get(&p.name).map(String::as_str),
-                    &imported,
-                    &scanned,
+                    &connected,
+                    &saved.pools,
                 );
                 (p.name.clone(), serde_json::to_value(s).expect("json"))
             })
@@ -1352,7 +1478,7 @@ mod tests {
             id: id.into(),
             phase: phase.into(),
             report: json!({"pools": ["tank"]}),
-            apps: BTreeMap::new(),
+            ..Journal::default()
         };
         // Cut off after the journal but before the storage was written, or after: the same backup
         // runs its storage phase again, even though the server now has pools.
@@ -1393,7 +1519,7 @@ mod tests {
                 id: "r1".into(),
                 phase: phase.into(),
                 report: Value::Null,
-                apps: BTreeMap::new(),
+                ..Journal::default()
             })
             .unwrap();
             assert_eq!(
@@ -1413,6 +1539,7 @@ mod tests {
             phase: "finished".into(),
             report: Value::Null,
             apps: BTreeMap::new(),
+            locked: BTreeSet::new(),
         })
         .unwrap();
         assert!(setup_allowed(journal().as_ref()).is_ok());
@@ -1467,6 +1594,7 @@ mod tests {
             phase: "storage".into(),
             report: Value::Null,
             apps: BTreeMap::new(),
+            locked: BTreeSet::new(),
         })
         .unwrap();
         discard_unfinished(&state).unwrap();
@@ -1564,13 +1692,22 @@ mod tests {
             status: status.into(),
             ..ScannedPool::default()
         };
+        let state =
+            |p: &ManagedPool, guid, imported: &[(String, String)], scanned: &[ScannedPool]| {
+                let connected = Connected {
+                    imported: imported.to_vec(),
+                    scanned: scanned.to_vec(),
+                    luks: Vec::new(),
+                };
+                pool_state(p, guid, &connected, &[])
+            };
         let tank = pool("tank");
         assert_eq!(
-            pool_state(&tank, Some("1"), &[], &[scan("tank", "1", "")]),
+            state(&tank, Some("1"), &[], &[scan("tank", "1", "")]),
             PoolState::Found
         );
         assert_eq!(
-            pool_state(
+            state(
                 &tank,
                 Some("1"),
                 &[],
@@ -1583,21 +1720,61 @@ mod tests {
             PoolState::OtherSystem
         );
         assert_eq!(
-            pool_state(&tank, Some("1"), &[], &[scan("tank", "2", "")]),
+            state(&tank, Some("1"), &[], &[scan("tank", "2", "")]),
             PoolState::Conflict
         );
         assert_eq!(
-            pool_state(&tank, Some("1"), &[("tank".into(), "2".into())], &[]),
+            state(&tank, Some("1"), &[("tank".into(), "2".into())], &[]),
             PoolState::Conflict
         );
         assert_eq!(
-            pool_state(&tank, Some("1"), &[("tank".into(), "1".into())], &[]),
+            state(&tank, Some("1"), &[("tank".into(), "1".into())], &[]),
             PoolState::Imported
         );
-        assert_eq!(pool_state(&tank, Some("1"), &[], &[]), PoolState::Missing);
+        assert_eq!(state(&tank, Some("1"), &[], &[]), PoolState::Missing);
         assert_eq!(
-            pool_state(&tank, None, &[], &[scan("tank", "1", "")]),
+            state(&tank, None, &[], &[scan("tank", "1", "")]),
             PoolState::Missing
         );
+        let safe = ManagedPool {
+            kind: PoolKind::Btrfs,
+            encrypted: true,
+            disks: vec!["old-a".into(), "b".into()],
+            luks_members: ["a", "b"]
+                .map(|d| LuksMember {
+                    id: if d == "a" { "old-a".into() } else { d.into() },
+                    luks_uuid: format!("uuid-{d}"),
+                    ..LuksMember::default()
+                })
+                .into(),
+            ..pool("safe")
+        };
+        let found = |luks: &[(&str, &str)]| {
+            let connected = Connected {
+                luks: luks
+                    .iter()
+                    .map(|(disk, uuid)| LuksDevice {
+                        disk: (*disk).into(),
+                        path: format!("/dev/disk/by-id/{disk}"),
+                        uuid: (*uuid).into(),
+                    })
+                    .collect(),
+                ..Connected::default()
+            };
+            let mut now = safe.clone();
+            connected.rename_members(&mut now);
+            let state = pool_state(&safe, None, &connected, std::slice::from_ref(&safe));
+            (state, now.disks.join(" "))
+        };
+        let same = "old-a b".to_owned();
+        assert_eq!(
+            found(&[("a", "uuid-a")]),
+            (PoolState::Locked, "a b".to_owned())
+        );
+        let copied = [("a", "uuid-a"), ("c", "uuid-a")];
+        assert_eq!(found(&copied), (PoolState::NeedsKey, same.clone()));
+        let replaced = [("c", "uuid-c")];
+        assert_eq!(found(&replaced), (PoolState::NeedsKey, same.clone()));
+        assert_eq!(found(&[]), (PoolState::Missing, same));
     }
 }

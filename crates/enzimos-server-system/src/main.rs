@@ -596,6 +596,7 @@ async fn serve() -> ExitCode {
                 .with(queries::EncryptionPurgeSession)
                 .with(queries::PoolUnlock {
                     state: storage.clone(),
+                    apps: apps.clone(),
                 })
                 .with(queries::PoolResealTpm {
                     state: storage.clone(),

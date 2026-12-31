@@ -37,7 +37,7 @@ const OTHER_DISKS: &str = "other-disks";
 const OLD_DATA: &str = "old-data";
 
 /// Encrypted, and not unlocked since the settings came.
-const LOCKED: &str = "manual-unlock-required";
+pub const LOCKED: &str = "manual-unlock-required";
 /// Encrypted, and closed because a disk is missing.
 const MISSING: &str = "missing-member";
 const NO_ANSWER: &str = "disk-no-answer";

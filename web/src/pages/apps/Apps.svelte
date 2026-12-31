@@ -249,6 +249,7 @@
   const reasons: Record<string, string> = {
     "command-failed": "download",
     "pool-not-found": "pool",
+    "pool-locked": "locked",
     policy: "policy",
     "not-found": "gone",
     "port-taken": "port",
@@ -261,10 +262,10 @@
     return {
       reason: t(`apps-restore-why-${reasons[code] ?? "other"}`),
       details: coded ? coded[2] : rest,
-      pool: code === "pool-not-found",
+      kept: code === "pool-not-found" ? "pool" : code === "pool-locked" ? "locked" : "",
     };
   }
-  let failedApp = $state<{ id: string; name: string; reason: string; details: string; pool: boolean } | null>(null);
+  let failedApp = $state<{ id: string; name: string; reason: string; details: string; kept: string } | null>(null);
   let failedOpen = $state(false);
   let retryOpen = $state(false);
 
@@ -1789,7 +1790,7 @@
 <Dialog bind:open={failedOpen} icon="triangle-alert" title={t("apps-restore-failed-title", { name: failedApp?.name ?? "" })}>
   {#if failedApp}
     <p>{t("apps-restore-failed-because", { name: failedApp.name, reason: failedApp.reason })}</p>
-    <p class="hint-line">{t("apps-restore-kept")}{#if failedApp.pool} {t("apps-restore-kept-pool")}{/if}</p>
+    <p class="hint-line">{t("apps-restore-kept")}{#if failedApp.kept} {t(`apps-restore-kept-${failedApp.kept}`)}{/if}</p>
     <details class="technical">
       <summary>{t("apps-restore-details")}</summary>
       <p>{failedApp.details}</p>

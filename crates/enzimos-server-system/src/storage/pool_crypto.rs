@@ -16,7 +16,7 @@ use super::encryption::{
 };
 use super::pools::PlannedDisk;
 use super::state::{LuksMember, ManagedPool, StateFiles};
-use super::{POOL_ROOT, run, try_run};
+use super::{POOL_ROOT, run, set_aside, try_run};
 use crate::operation::Refusal;
 
 // Serializes key rotation, TPM reseal, and pending-envelope promotion over ZFS properties and LUKS slots.
@@ -167,66 +167,93 @@ fn zfs_dataset_guid(dataset: &str) -> Result<String, Refusal> {
     .to_owned())
 }
 
-/// Mounts the root dataset and every explicitly allowlisted child dataset of an
-/// unlocked encrypted ZFS pool. Unwinds on failure.
+/// The root dataset, `children` and the others below this encryption root, parents first. `listed`
+/// is `zfs list -H -r -o name,encryptionroot POOL`. Children that are gone, and the reserved
+/// replica and restore namespaces, are left out. Without a list these are all `children`.
+fn mount_targets<'a>(
+    pool: &'a str,
+    children: &'a [String],
+    listed: Option<&'a str>,
+) -> Vec<&'a str> {
+    let Some(listed) = listed else {
+        let mut known: Vec<&str> = children.iter().map(String::as_str).collect();
+        known.retain(|c| c.strip_prefix(pool).is_some_and(|c| c.starts_with('/')));
+        known.sort_unstable();
+        return std::iter::once(pool).chain(known).collect();
+    };
+    let below = listed.lines().filter_map(|line| {
+        let (dataset, root) = line.split_once('\t')?;
+        let ours = ["-", pool].contains(&root.trim());
+        let wanted = ours && !super::replication_dataset(dataset);
+        let known = children.iter().any(|c| c == dataset);
+        (dataset != pool && (known || wanted)).then_some(dataset)
+    });
+    std::iter::once(pool).chain(below).collect()
+}
+
+/// Reads from ZFS, and once more after a moment when that fails.
+fn read_zfs(args: &[&str]) -> Result<String, Refusal> {
+    run("mount-failed", "zfs", args).or_else(|_| {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        run("mount-failed", "zfs", args)
+    })
+}
+
+/// Mounts the datasets of an unlocked encrypted ZFS pool. One that can't be mounted is set aside
+/// with what is below it until the next start, and the others open.
 pub fn mount_zfs_pool_datasets(pool: &str, children: &[String]) -> Result<(), Refusal> {
-    let mut mounted: Vec<String> = Vec::new();
-    let mut targets = vec![pool.to_owned()];
-    for child in children {
-        if child.starts_with(&format!("{pool}/")) {
-            targets.push(child.clone());
-        }
+    let columns = "name,encryptionroot";
+    let listed = read_zfs(&["list", "-H", "-r", "-t", "filesystem", "-o", columns, pool]);
+    if let Err(e) = &listed {
+        tracing::warn!(pool, %e, "can't be listed, so only the saved datasets open");
     }
-    // Mount child datasets under this encryption root, skipping reserved replica/restore namespaces.
-    if let Some(list) = try_run(
-        "zfs",
-        &[
-            "list",
-            "-H",
-            "-r",
-            "-t",
-            "filesystem",
-            "-o",
-            "name,encryptionroot",
-            pool,
-        ],
-    ) {
-        for line in list.lines() {
-            let mut parts = line.split('\t');
-            let ds = parts.next().unwrap_or("").trim();
-            let root = parts.next().unwrap_or("").trim();
-            if ds.is_empty() || ds == pool {
+    let asked = format!(
+        "mounted,canmount,{},{}",
+        set_aside::FORMER,
+        set_aside::RETRY
+    );
+    let mut closed: Vec<String> = Vec::new();
+    for ds in mount_targets(pool, children, listed.as_deref().ok()) {
+        let listed = match read_zfs(&["get", "-H", "-o", "property,value,source", &asked, ds]) {
+            Ok(listed) => listed,
+            Err(e) if ds == pool => return Err(e),
+            Err(e) => {
+                tracing::warn!(dataset = ds, %e, "can't be read, so it stays closed");
+                closed.push(format!("{ds}/"));
                 continue;
             }
-            if super::replication_dataset(ds) {
-                continue;
-            }
-            if root != "-" && root != pool {
-                continue;
-            }
-            if !targets.iter().any(|t| t == ds) {
-                targets.push(ds.to_owned());
-            }
-        }
-    }
-    for ds in &targets {
-        let already = try_run("zfs", &["get", "-H", "-o", "value", "mounted", ds])
-            .is_some_and(|v| v.trim() == "yes");
-        if already {
+        };
+        let has = |line: &str| listed.lines().any(|l| l.starts_with(line));
+        let marked = |mark: &str| {
+            let line = |l: &str| l.starts_with(&format!("{mark}\t")) && l.ends_with("\tlocal");
+            listed.lines().any(line)
+        };
+        let again = marked(set_aside::RETRY);
+        if has("mounted\tyes\t") || has("canmount\toff\t") || marked(set_aside::FORMER) && !again {
             continue;
         }
-        let canmount =
-            try_run("zfs", &["get", "-H", "-o", "value", "canmount", ds]).unwrap_or_default();
-        if canmount.trim() == "off" || super::set_aside::is(ds) {
-            continue;
+        let mounted = if closed.iter().any(|c| ds.starts_with(c)) {
+            Err(Refusal("mount-failed", "what it is in is closed".into()))
+        } else {
+            run("mount-failed", "zfs", &["mount", ds])
+        };
+        if again
+            && mounted.is_ok()
+            && let Err(e) = set_aside::settle(ds)
+        {
+            tracing::warn!(dataset = ds, %e, "is open, but still noted as closed");
         }
-        if let Err(e) = run("mount-failed", "zfs", &["mount", ds]) {
-            for m in mounted.iter().rev() {
-                let _ = try_run("zfs", &["unmount", m]);
+        if let Err(e) = mounted {
+            if ds == pool {
+                return Err(e);
             }
-            return Err(e);
+            tracing::warn!(dataset = ds, %e, "stays closed");
+            closed.push(format!("{ds}/"));
+            // A pool that is open read-only can't note it.
+            if let Err(e) = set_aside::keep_for_now(ds) {
+                tracing::warn!(dataset = ds, %e, "can't be set aside");
+            }
         }
-        mounted.push(ds.clone());
     }
     Ok(())
 }
@@ -459,6 +486,14 @@ pub fn unlock_zfs_pool_secret(
 fn has_zfs_key(pool: &str) -> bool {
     try_run("zfs", &["get", "-H", "-o", "value", "keystatus", pool])
         .is_some_and(|v| v.trim() == "available")
+}
+
+/// Whether an open pool's key is loaded, or its disks are unlocked.
+pub fn is_unlocked(pool: &ManagedPool) -> bool {
+    match pool.kind {
+        PoolKind::Zfs => has_zfs_key(&pool.name),
+        _ => pool.luks_members.iter().all(is_open),
+    }
 }
 
 fn load_zfs_key(
@@ -1511,6 +1546,35 @@ impl Drop for PendingMappings {
     }
 }
 
+/// An encrypted disk, or the first partition of one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LuksDevice {
+    pub disk: String,
+    pub path: String,
+    pub uuid: String,
+}
+
+/// The connected LUKS devices that a pool of this server can be on.
+pub fn luks_devices() -> Vec<LuksDevice> {
+    let links = super::inventory::by_id_links(Path::new("/dev/disk/by-id"));
+    let mut found = Vec::new();
+    for disk in super::inventory::answering() {
+        let Some(whole) = links.get(&disk.name) else {
+            continue;
+        };
+        let read = |path: String| {
+            let uuid = try_run("cryptsetup", &["luksUUID", &path])?;
+            Some(LuksDevice {
+                disk: disk.id.clone(),
+                uuid: uuid.trim().to_owned(),
+                path,
+            })
+        };
+        found.extend(read(whole.clone()).or_else(|| read(format!("{whole}-part1"))));
+    }
+    found
+}
+
 /// The name under which a pool's disk with this LUKS UUID is opened.
 pub fn mapper_name(pool: &str, luks_uuid: &str) -> String {
     let short: String = luks_uuid.chars().filter(|c| *c != '-').take(12).collect();
@@ -2137,6 +2201,16 @@ pub fn unlock_all_at_boot(state: &StateFiles) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dataset_that_is_gone_does_not_keep_the_others_closed() {
+        let listed = "p\tp\np/a\tp\np/a/b\tp\np/own-key\tp/own-key\np/known\tp/known\n";
+        let children = ["p/known", "p/gone", "p/a"].map(String::from);
+        let targets = mount_targets("p", &children, Some(listed));
+        assert_eq!(targets, ["p", "p/a", "p/a/b", "p/known"]);
+        let saved = mount_targets("p", &children, None);
+        assert_eq!(saved, ["p", "p/a", "p/gone", "p/known"]);
+    }
 
     #[test]
     fn a_wrong_typed_key_is_not_made_good_by_the_tpm() {

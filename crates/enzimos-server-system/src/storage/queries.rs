@@ -374,6 +374,7 @@ impl Query for EncryptionPurgeSession {
 /// Non-persistent unlock of a locked encrypted pool via recovery key or passphrase.
 pub struct PoolUnlock {
     pub state: StateFiles,
+    pub apps: crate::apps::Apps,
 }
 
 impl Query for PoolUnlock {
@@ -410,6 +411,7 @@ impl Query for PoolUnlock {
                 if pool.is_adopted_cache() {
                     super::unraid::open_others(&self.state, name, secret);
                 }
+                crate::config_backup::pool_unlocked(&self.state, &self.apps, name);
                 return Ok(json!({ "unlocked": true, "name": name }));
             }
             PoolKind::Array => {
@@ -424,6 +426,7 @@ impl Query for PoolUnlock {
             Ok(())
         });
         shares::sync_runtime_exports(&self.state)?;
+        crate::config_backup::pool_unlocked(&self.state, &self.apps, name);
         Ok(json!({ "unlocked": true, "name": name }))
     }
 }

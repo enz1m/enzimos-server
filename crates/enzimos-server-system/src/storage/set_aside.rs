@@ -15,6 +15,10 @@ use crate::vms::on_pool;
 /// The `canmount` a dataset had before it was set aside. ZFS would mount it with `on`.
 pub const FORMER: &str = "dev.enzim.server:former-canmount";
 
+/// On a dataset that is only set aside because it couldn't be mounted, which the next start tries
+/// again.
+pub(super) const RETRY: &str = "dev.enzim.server:mount-again";
+
 /// The name, `canmount`, `mountpoint`, `sharenfs` and `sharesmb` that a pool had on the system it
 /// came from. A dataset without a value of its own has [`INHERIT`].
 const ORIGINAL: &str = "dev.enzim.server:original-";
@@ -47,11 +51,12 @@ fn get(property: &str, dataset: &str) -> Result<String, Refusal> {
 
 /// Makes sure that ZFS doesn't mount `dataset`, now or at a later start. `canmount` isn't
 /// inherited, so each dataset below this one needs it too.
-fn keep(dataset: &str) -> Result<SetAside, Refusal> {
+pub(super) fn keep(dataset: &str) -> Result<SetAside, Refusal> {
     let now = get("canmount", dataset)?;
     let former = own(FORMER, dataset).filter(|_| now == "noauto");
     let canmount = former.unwrap_or(now);
     let former = format!("{FORMER}={canmount}");
+    run("import-failed", "zfs", &["inherit", RETRY, dataset])?;
     let args = ["set", &former, "canmount=noauto", dataset];
     run("import-failed", "zfs", &args)?;
     if get("mounted", dataset)? != "no" {
@@ -68,6 +73,31 @@ fn keep(dataset: &str) -> Result<SetAside, Refusal> {
         mountpoint: get("mountpoint", dataset)?.replace(char::is_control, " "),
         canmount,
     })
+}
+
+/// Sets aside a dataset that belongs in its pool's folder but can't be mounted now.
+pub(super) fn keep_for_now(dataset: &str) -> Result<SetAside, Refusal> {
+    let kept = keep(dataset)?;
+    let args = ["set", &format!("{RETRY}=yes"), dataset];
+    run("import-failed", "zfs", &args)?;
+    Ok(kept)
+}
+
+/// Ends [`keep_for_now`] for a dataset that is mounted again.
+pub(super) fn settle(dataset: &str) -> Result<(), Refusal> {
+    let Some(former) = own(FORMER, dataset) else {
+        return Ok(());
+    };
+    let canmount = format!("canmount={former}");
+    run("import-failed", "zfs", &["set", &canmount, dataset])?;
+    forget_marks(dataset)
+}
+
+fn forget_marks(dataset: &str) -> Result<(), Refusal> {
+    for mark in [FORMER, RETRY] {
+        run("import-failed", "zfs", &["inherit", mark, dataset])?;
+    }
+    Ok(())
 }
 
 /// A dataset and where it is mounted.
@@ -187,7 +217,8 @@ fn mount_at(name: &str, place: &str, pool: &str) -> Result<(), Refusal> {
 /// Mounts the datasets of a pool that belong in its folder. Those that belong elsewhere or can't
 /// be mounted there are set aside and returned. `backups` is the dataset that belongs at the
 /// device backups folder. What a `foreign` system didn't open by itself, or mounted without ZFS,
-/// stays closed as well.
+/// stays closed as well. In an encrypted pool of this server, one that can't be mounted now is
+/// tried again at every unlock.
 pub fn mount_others(
     pool: &str,
     backups: Option<&str>,
@@ -201,7 +232,10 @@ pub fn mount_others(
             && f[0] != pool
             && (f.get(2) == Some(&"noauto") || matches!(f.get(1), Some(&("none" | "legacy"))))
     };
-    let mut closed: Vec<&str> = aside.lines().collect();
+    let encrypted = |l: &str| l.starts_with(&format!("{pool}\t")) && !l.ends_with("\t-");
+    let retries = !foreign && rows.lines().any(encrypted);
+    let again = |dataset: &str| retries && own(RETRY, dataset).is_some();
+    let mut closed: Vec<&str> = aside.lines().filter(|d| !again(d)).collect();
     closed.extend(
         rows.lines()
             .filter(|l| by_hand(l))
@@ -216,7 +250,13 @@ pub fn mount_others(
                 return Err(e);
             }
             tracing::warn!(dataset = name, %e, "stays closed");
-            kept.push(keep(&name)?);
+            kept.push(if retries {
+                keep_for_now(&name)?
+            } else {
+                keep(&name)?
+            });
+        } else if again(&name) {
+            settle(&name)?;
         }
     }
     Ok(kept)
@@ -460,7 +500,7 @@ pub fn open(pool: &ManagedPool, dataset: &str) -> Result<(), Refusal> {
     }
     // The dataset itself comes last, so that this can be finished after a power cut.
     for name in opened.iter().rev() {
-        zfs(&["inherit", FORMER, name])?;
+        forget_marks(name)?;
     }
     Ok(())
 }

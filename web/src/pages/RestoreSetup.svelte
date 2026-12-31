@@ -101,6 +101,7 @@
   // when the owner ticks them.
   let approve = $state<string[]>([]);
   const toggleApprove = (p: string) => (approve = approve.includes(p) ? approve.filter((x) => x !== p) : [...approve, p]);
+  const closedState = (done: RestoreReport, pool: string) => done.system.locked?.find((l) => l.name === pool)?.state;
   function missingText(m: { name: string; why: string }): string {
     if (m.why === "array") return t("restore-array-again", { pool: m.name });
     if (m.why === "missing") return t("restore-pool-not-connected", { pool: m.name });
@@ -122,7 +123,7 @@
       {/each}
       {#if sum.pools.length === 0 && !sum.smartPools?.length && !sum.skippedSmartPools?.length}{t("restore-none")}{/if}
       {#each sum.pools as pool (pool)}
-        {@const state = done ? (done.system.pools.includes(pool) ? "restored" : "skipped") : (sum.poolStates?.[pool] ?? "")}
+        {@const state = done ? (done.system.pools.includes(pool) ? "restored" : (closedState(done, pool) ?? "skipped")) : (sum.poolStates?.[pool] ?? "")}
         <span class="pool">{pool}{#if state}<span class="state {state}">{t(`restore-pool-${state}`)}</span>{/if}</span>
       {/each}
     </dd>
@@ -139,6 +140,7 @@
     <div class="notes" role="status">
       <strong>{t("restore-needs-attention")}</strong>
       <ul>
+        {#each report.system.locked ?? [] as l (l.name)}<li>{t(`restore-unlock-${l.state}`, { pool: l.name })}</li>{/each}
         {#each report.system.missing as m (m.name)}<li>{missingText(m)}</li>{/each}
         {#each report.system.appsWaiting ?? [] as app}<li>{app} · {t("restore-pool-skipped")}</li>{/each}
         {#each report.system.outside ?? [] as o (o.dataset)}<li>{belongsElsewhere(o.mountpoint) ? t("dataset-outside", { name: o.dataset, path: o.mountpoint }) : t("dataset-closed", { name: o.dataset })}</li>{/each}
@@ -218,7 +220,7 @@
   .pool { display: flex; align-items: baseline; gap: var(--enz-space-3); }
   .state { font-size: var(--enz-text-label); }
   .state.found, .state.restored { color: var(--enz-tone-success-fg); }
-  .state.missing, .state.skipped { color: var(--enz-tone-warning-fg); }
+  .state.missing, .state.skipped, .state.locked, .state.needs-key { color: var(--enz-tone-warning-fg); }
   .state.array { color: var(--enz-text-muted); }
   .state.other-system { color: var(--enz-tone-warning-fg); }
   .state.imported { color: var(--enz-tone-success-fg); }
