@@ -433,7 +433,7 @@
       {#await pages.files()}
         <p role="status">{t("loading")}</p>
       {:then { default: Files }}
-        <Files initialShare={fileTarget?.share} initialSnapshot={fileTarget?.snapshot} target={fileTarget?.view === undefined ? undefined : fileTarget} />
+        <Files account={session.account.name} initialShare={fileTarget?.share} initialSnapshot={fileTarget?.snapshot} target={fileTarget?.view === undefined ? undefined : fileTarget} />
       {:catch}
         <LoadError />
       {/await}

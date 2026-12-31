@@ -1720,6 +1720,7 @@ files-not-answering = 磁盘没有响应
 files-paused = 目前已暂停
 files-shares-checking = 仍在检查您的共享文件夹…
 files-share-gone = 此文件夹已无法打开。它可能已暂停，或者你的访问权限已更改。
+files-folder-gone = 找不到此文件夹。它可能已被移动、重命名或删除。
 files-changed = 更改时间
 files-folders = 文件夹
 files-open = 打开

@@ -1720,6 +1720,7 @@ files-not-answering = ディスクが応答していません
 files-paused = 一時停止中
 files-shares-checking = 共有フォルダーを確認しています…
 files-share-gone = このフォルダーは開けなくなりました。一時停止中か、アクセス権が変更された可能性があります。
+files-folder-gone = このフォルダーが見つかりません。移動、名前の変更、または削除された可能性があります。
 files-changed = 変更日時
 files-folders = フォルダー
 files-open = 開く

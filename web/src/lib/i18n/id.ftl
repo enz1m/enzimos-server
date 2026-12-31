@@ -1720,6 +1720,7 @@ files-not-answering = Disk tidak merespons
 files-paused = Sedang dijeda
 files-shares-checking = Masih memeriksa folder bersama Anda…
 files-share-gone = Folder ini tidak dapat dibuka lagi. Mungkin sedang dijeda, atau akses Anda telah berubah.
+files-folder-gone = Folder ini tidak ditemukan. Mungkin sudah dipindahkan, diganti namanya, atau dihapus.
 files-changed = Diubah
 files-folders = Folder
 files-open = Buka

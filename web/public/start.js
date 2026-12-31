@@ -1,6 +1,7 @@
 // Loads the page again when one of its files never arrived. Without this, a
-// single lost file leaves the window empty. It stands alone because it has to
-// work when the other files don't.
+// single lost file leaves the window empty. Once the app runs, only a missing
+// style sheet is asked for again. It stands alone because it has to work when
+// the other files don't.
 (() => {
   const PAUSES = [3, 10, 30]; // seconds before each new try
   const LATE = 30;
@@ -26,7 +27,8 @@
       }
     });
   // The app can run while the browser still waits for a style sheet and draws nothing.
-  const started = () => app.childElementCount > 0 && !missing().length;
+  const running = () => app.childElementCount > 0;
+  const started = () => running() && !missing().length;
   // Without storage there is no count, so there are no tries by itself either.
   const tries = () => {
     try {
@@ -45,6 +47,8 @@
     }
   };
   let note, planned;
+  let asked = 0; // times the missing style sheets were asked for
+  let awaited = 0; // answers still to come
 
   function language() {
     let saved;
@@ -59,7 +63,7 @@
   }
 
   function tell() {
-    if (note || started()) return;
+    if (note || running()) return;
     const lang = language();
     const [title, hint, again] = TEXTS[lang];
     note = document.createElement("main");
@@ -85,19 +89,52 @@
     document.body.append(note);
   }
 
+  function restyle() {
+    const answered = () => {
+      if (--awaited) return;
+      settle();
+      again();
+    };
+    asked++;
+    for (const old of missing()) {
+      const link = old.cloneNode();
+      awaited++;
+      // The old one may still be on its way.
+      link.onload = () => {
+        styles[styles.indexOf(old)] = link;
+        old.remove();
+        answered();
+      };
+      link.onerror = () => {
+        link.remove();
+        answered();
+      };
+      old.after(link);
+    }
+  }
+
   function again() {
-    if (planned || started()) return;
-    const n = tries();
+    if (planned || awaited || started()) return;
+    const n = running() ? Math.min(asked, PAUSES.length - 1) : tries();
     if (n >= PAUSES.length) return tell();
     planned = setTimeout(() => {
-      if (!started() && count(n + 1)) location.reload();
+      planned = undefined;
+      if (started()) return;
+      if (running()) restyle();
+      else if (count(n + 1)) location.reload();
       else tell();
     }, PAUSES[n] * 1000);
   }
 
   const seen = new MutationObserver(settle);
   function settle() {
-    if (!started()) return;
+    if (!started()) {
+      if (!note || !running()) return;
+      note.remove();
+      note = undefined;
+      app.hidden = false;
+      return again();
+    }
     seen.disconnect();
     clearTimeout(planned);
     clearTimeout(late);

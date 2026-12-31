@@ -15,6 +15,7 @@
   import { dropped, picked, transfer, type UploadItem } from "../lib/files/transfers";
   import { describe } from "../lib/errors";
   import { askBeforeLeaving, holdTab } from "../lib/leaving.svelte";
+  import { holdPage } from "../lib/updated";
   import { bytes, relativeTime } from "../lib/format";
   import { dateLocale, t } from "../lib/i18n";
   import { clearTransientToasts } from "../lib/ui/toast.svelte";
@@ -22,7 +23,7 @@
   import { validate } from "../lib/ui/validation";
 
   type FilesApi = typeof liveFiles;
-  let { api = liveFiles, preview: initialPreview, initialShare, initialSnapshot, target }: { api?: FilesApi; preview?: string; initialShare?: string; initialSnapshot?: FileSnapshot; /** A folder to show, or its `deleted` files or `snapshots`. */ target?: { share: string; view?: string } } = $props();
+  let { api = liveFiles, account = "", preview: initialPreview, initialShare, initialSnapshot, target }: { api?: FilesApi; account?: string; preview?: string; initialShare?: string; initialSnapshot?: FileSnapshot; /** A folder to show, or its `deleted` files or `snapshots`. */ target?: { share: string; view?: string } } = $props();
 
   const wide = new MediaQuery("(min-width: 1101px)", true);
   let root = $state<HTMLElement>();
@@ -41,6 +42,8 @@
   const listing = $derived(loaded?.wanted === wanted ? loaded.page : null);
   let error = $state("");
   const current = $derived(shares?.find((s) => s.name === share));
+  /** The open share is no longer listed. Files stays where it is, and nothing can be changed there. */
+  const absent = $derived(!!shares && !!share && !current);
   const shareLabel = (s: FileShare | undefined, fallback = "") => (s && shareTitle(s, shares ?? [])) || fallback;
   const shareNamed = (name: string) => shareLabel(shares?.find((s) => s.name === name), name);
   const editable = (s: FileShare | undefined) => s?.level === "write" && !s.readOnly;
@@ -65,7 +68,7 @@
   });
   const places = $derived(new Map(items.map((item, i) => [keyOf(item), i])));
   const waiting = $derived(finding ? searching : !listing && !error);
-  const writable = $derived(!finding && !!listing?.writable && !snapshot);
+  const writable = $derived(!finding && !absent && !!listing?.writable && !snapshot);
 
   $effect(() => {
     const [name, question] = [query.trim(), sought];
@@ -299,6 +302,31 @@
   let checking = $state(false);
   let sharesRetry: ReturnType<typeof setTimeout> | undefined;
   const first = (all: FileShare[]) => (initialShare ? all.find((s) => s.name === initialShare) : (all.find((s) => !s.unavailable) ?? all[0]));
+  /** Where someone was in this tab when the page was loaded again. */
+  const PLACE = "enzimos-files-place";
+  type Place = { account: string; share: string; path: string; snapshot: FileSnapshot | null; bin: boolean; inside: boolean; order: FileOrder };
+  let kept: Place | undefined;
+  try {
+    const last: Place | null = JSON.parse(sessionStorage.getItem(PLACE) ?? "null");
+    // svelte-ignore state_referenced_locally
+    if (last?.account === account && !initialShare) kept = last;
+  } catch {}
+  $effect(() => {
+    if (!shares || !share) return;
+    const place: Place = { account, share, path, snapshot, bin: binOpen, inside, order };
+    try { sessionStorage.setItem(PLACE, JSON.stringify(place)); } catch {}
+  });
+  onDestroy(() => {
+    try { sessionStorage.removeItem(PLACE); } catch {}
+  });
+  async function openKept({ snapshot: version, bin, ...place }: Place, known: boolean) {
+    kept = undefined;
+    ({ share, path, inside, order } = place);
+    snapshot = version;
+    if (!known) error = t("files-share-gone");
+    else if (bin) await Promise.all([load(), showDeleted()]);
+    else await load();
+  }
   async function loadShares() {
     clearTimeout(sharesRetry);
     try {
@@ -306,13 +334,14 @@
       sharesError = "";
       checking = false;
       if (gone) return;
-      const start = first(all);
+      const start = kept ? all.find((s) => s.name === kept!.share) : first(all);
       if (!start && all.some((s) => s.incomplete)) {
         checking = true;
         sharesRetry = setTimeout(loadShares, 5000);
         return;
       }
-      shares = start ? all : [];
+      shares = start || kept ? all : [];
+      if (kept) return await openKept(kept, !!start);
       if (!start) return;
       inside = all.length === 1 || !!initialShare;
       share = start.name;
@@ -365,7 +394,7 @@
       }
     } catch (e) {
       if (request !== generation) return;
-      error = describe(e);
+      error = absent ? t("files-share-gone") : path && !snapshot && e instanceof ApiFailure && e.code === "not-found" ? t("files-folder-gone") : describe(e);
       loaded = null;
       if (e instanceof ApiFailure && ["pool-not-answering", "share-paused", "not-found"].includes(e.code)) void refreshShares();
     }
@@ -700,20 +729,22 @@
       now = [...now, ...shares.filter((s) => !listed.has(s.name)).map((s) => ({ ...s, unavailable: true, paused: true }))];
     }
     const lost = !!current && !now.some((s) => s.name === share);
-    if (lost) showToast("error", shareNamed(share), t("files-share-gone"));
-    const next = lost ? first(now) : current;
-    shares = next ? now : [];
-    if (!lost) return;
-    generation++;
-    inside = binOpen = false;
-    snapshot = null;
-    path = error = "";
-    share = next?.name ?? "";
-    clearSelection();
-    if (scope === "here") query = "";
-    if (next && !finding) await load();
+    const back = absent && now.some((s) => s.name === share);
+    shares = now;
+    if (lost) {
+      generation++;
+      binOpen = false;
+      loaded = null;
+      asked = "";
+      error = t("files-share-gone");
+      if (scope === "here") query = "";
+      if (!finding) clearSelection();
+    } else if (back) {
+      error = asked = "";
+      if (!finding) await load();
+    }
   }
-  const silent = $derived(!!shares?.some((s) => s.unavailable || s.incomplete));
+  const silent = $derived(absent || !!shares?.some((s) => s.unavailable || s.incomplete));
   /** A folder can come back read-only and accept changes a little later. */
   let settling = $state(false);
   $effect(() => {
@@ -732,7 +763,7 @@
   let awaited = "";
   $effect(() => {
     if (current?.unavailable) awaited = share;
-    else if (awaited) {
+    else if (current && awaited) {
       const back = awaited === share;
       awaited = "";
       if (back && untrack(() => error && !finding)) untrack(() => void load());
@@ -909,6 +940,10 @@
   let failures = $state<{name:string; reason:string}[]>([]);
 
   askBeforeLeaving(() => (uploading ? { title: t("leave-upload-title"), text: t("leave-upload-text"), confirm: t("leave-page") } : null));
+  // None of this comes back when the page is loaded again.
+  $effect(() => {
+    if (selected.length || clipboard || failures.length) return holdPage();
+  });
   type Destination = { share: string; path: string };
   let retry = $state<{ into: Destination; items: UploadItem[] } | null>(null);
   let uploadController: AbortController | null = null;
@@ -967,7 +1002,8 @@
   function drop(event: DragEvent) {
     event.preventDefault();
     dragging = false;
-    if (event.dataTransfer?.files.length) void upload(event.dataTransfer);
+    if (absent && !finding) showToast("error", share, t("files-share-gone"));
+    else if (event.dataTransfer?.files.length) void upload(event.dataTransfer);
   }
 
   $effect(() => {
@@ -1044,7 +1080,7 @@
               {#snippet trailing()}<Button onclick={loadShares}>{t("ui-pools-retry")}</Button>{/snippet}
             </Row>
           {:else}<p class="wait" role="status">{t(checking ? "files-shares-checking" : "loading")}</p>{/if}
-        {:else if !shares.length}
+        {:else if !shares.length && !share}
           <Row icon="folder-lock" title={t("files-no-shares")} subtitle={t("files-no-shares-hint")} />
         {:else if binOpen}
           <div class="tools">

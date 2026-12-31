@@ -1904,6 +1904,7 @@ files-not-answering = Its disks aren't answering
 files-paused = Paused right now
 files-shares-checking = Still checking your shared folders…
 files-share-gone = This folder can't be opened any more. It may be paused, or your access has changed.
+files-folder-gone = This folder can’t be found. It may have been moved, renamed or deleted.
 files-changed = Changed
 files-folders = Folders
 files-open = Open
