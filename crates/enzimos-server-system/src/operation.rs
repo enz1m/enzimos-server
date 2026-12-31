@@ -126,8 +126,16 @@ fn canonicalize(value: &Value) -> Value {
 }
 
 impl Record {
+    /// These take their turn themselves and give it back before they copy.
+    pub(crate) fn replaces_disk(&self) -> bool {
+        matches!(
+            self.operation.as_str(),
+            "smart-pool-disk-replace" | "smart-pool-disk-rejoin"
+        )
+    }
+
     pub(crate) fn waiting_for_replacement(&self) -> bool {
-        self.operation == "smart-pool-disk-replace"
+        self.replaces_disk()
             && self.state == State::Running
             && self.progress == "waiting-for-replacement"
     }
@@ -160,8 +168,9 @@ impl Record {
         {
             return pool.is_some_and(crate::storage::smart_pools::copying_folder);
         }
-        if self.operation == "smart-pool-disk-replace" {
-            return pool.is_some_and(crate::storage::smart_pools::refilling);
+        if self.replaces_disk() {
+            use crate::storage::smart_pools::{refilling, replacing};
+            return pool.is_some_and(|pool| refilling(pool) || replacing(pool));
         }
         matches!(
             self.operation.as_str(),

@@ -163,7 +163,10 @@ impl Service {
             let before = activity;
             activity = running().await;
             match (answer, &activity) {
-                (Ok(status), None) => {
+                (Ok(mut status), None) => {
+                    if let Some((_, known)) = &*self.smart_status.lock().await {
+                        crate::storage::smart_pools::backend::keep_inventory(&mut status, known);
+                    }
                     if before.is_none() {
                         *self.smart_status.lock().await =
                             Some((std::time::Instant::now(), status.clone()));
@@ -182,6 +185,9 @@ impl Service {
                     };
                 }
                 (Ok(mut status), Some(now)) if checks(now) && settled(&status) => {
+                    if let Some((_, known)) = &*self.smart_status.lock().await {
+                        crate::storage::smart_pools::backend::keep_inventory(&mut status, known);
+                    }
                     *self.smart_status.lock().await =
                         Some((std::time::Instant::now(), status.clone()));
                     status["activity"] = now.clone();
@@ -308,7 +314,7 @@ impl Worker {
             let id = record.id.clone();
             let scheduled = record.is_scheduled_update();
             // Replacement takes CHANGE itself once the journal is available.
-            let beside = record.is_check() || record.operation == "smart-pool-disk-replace";
+            let beside = record.is_check() || record.replaces_disk();
             let long = record.clone();
             let _ = Service::changed(&emitter, &id, "running").await;
             let work = perform(self.service.clone(), emitter.to_owned(), record);

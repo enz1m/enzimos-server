@@ -268,7 +268,7 @@ pub(super) fn pool_reading(pool: &str) -> bool {
 /// An operation prepares this pool's disks for hours, or waits for a failing
 /// one. Other changes go on.
 pub(crate) fn preparing_disks(pool: &str) -> bool {
-    expand::running(pool) || refilling(pool) || failing::leaving(pool).is_some()
+    expand::running(pool) || refilling(pool) || replacing(pool) || failing::leaving(pool).is_some()
 }
 
 pub(super) fn copies(
@@ -370,7 +370,7 @@ pub(super) fn pool_shared(pool: &str) -> bool {
 }
 
 pub(super) const REPLACING: &str = "smart-native-replace";
-pub(super) fn replacing(pool: &str) -> bool {
+pub(crate) fn replacing(pool: &str) -> bool {
     pool_owners()
         .lock()
         .is_ok_and(|map| map.get(pool).is_some_and(|(owner, _)| owner == REPLACING))

@@ -1099,13 +1099,8 @@ impl Operation {
                             || returned && choice["action"] != "repairing"
                             || closed
                     }
-                    "smart-pool-disk-replace" | "smart-pool-disk-rejoin" => {
-                        choice["action"]
-                            == if self.kind == "smart-pool-disk-rejoin" {
-                                "rejoin"
-                            } else {
-                                "replace"
-                            }
+                    "smart-pool-disk-replace" => {
+                        (choice["action"] == "replace" || choice["action"] == "rejoin")
                             && params["member"] == choice["member"]
                             && choice["targets"]
                                 .as_array()
@@ -3036,7 +3031,6 @@ impl Operation {
         mut turn: Option<tokio::sync::MutexGuard<'static, ()>>,
     ) -> Result<Value> {
         use std::time::{Duration, Instant};
-        let _turn;
         // Declare the guard first so the store lock drops before the guard reopens it.
         let mut pending_guard = PendingJobCacheGuard::new(&self.mount);
         let mut stopped = super::workloads::Stopped::none(&self.mount);
@@ -3208,7 +3202,7 @@ impl Operation {
             drop(priority);
             let more = super::MoreParts::after_refill(id);
             half.perform_with_turn(&reviewed, progress, turn.take())?;
-            _turn = more.take_turn()?;
+            turn = Some(more.take_turn()?);
             if replacement_stopping() {
                 return Err(super::unavailable(super::BUSY));
             }
@@ -3351,9 +3345,7 @@ impl Operation {
                 require(closed["steps"] == plan["steps"], super::PLAN_CHANGED)?;
                 plan = &closed;
             }
-        } else if matches!(self.kind, "smart-pool-disk-rejoin" | "smart-fast-discard")
-            && plan["volumes"].is_null()
-        {
+        } else if self.kind == "smart-fast-discard" && plan["volumes"].is_null() {
             let live = super::writers::cohort::Cohort::lookup_all(id);
             if !live.is_empty() {
                 // Samba drains while its workers may still wait for Store. The
@@ -3372,13 +3364,7 @@ impl Operation {
                 (s, priority) = self.take_again()?;
                 // The md check already waits for clean headers. Retrying here
                 // would keep writers on unrelated pools paused too.
-                super::writers::cohort::Cohort::retire_all(id, &mut s).map_err(|e| {
-                    if self.kind == "smart-pool-disk-rejoin" && super::parity::pending(&e) {
-                        crate::operation::Refusal(e.0, "The disks are still busy. Pause saving, then try rebuilding the copies again.".into())
-                    } else {
-                        e
-                    }
-                })?;
+                super::writers::cohort::Cohort::retire_all(id, &mut s)?;
                 closed = self.review(&s, params)?;
                 require(closed["steps"] == plan["steps"], super::PLAN_CHANGED)?;
                 plan = &closed;
@@ -3719,6 +3705,7 @@ impl Operation {
                 {
                     let op = serde_json::from_value(plan["operation"].clone()).map_err(invalid)?;
                     s.begin_job(&base, &layout, op, &digest, steps)?;
+                    drop(turn);
                     s.resume_linux(id)?;
                 }
                 pending_guard.refresh_with(&s);
@@ -3739,11 +3726,15 @@ impl Operation {
             "smart-pool-reassign-owners"
             | "smart-fast-discard"
             | "smart-pool-disk-remove"
-            | "smart-pool-disk-replace"
-            | "smart-pool-disk-rejoin" => {
+            | "smart-pool-disk-replace" => {
                 let steps = serde_json::from_value(plan["steps"].clone()).map_err(invalid)?;
                 let op = serde_json::from_value(plan["operation"].clone()).map_err(invalid)?;
                 s.begin_job(&base, &layout, op, &digest, steps)?;
+                // The recorded job keeps other changes away from this pool. The
+                // copy can take hours, and nothing else waits for it.
+                if self.kind == "smart-pool-disk-replace" {
+                    drop(turn);
+                }
             }
             "smart-pool-grow" => {
                 // Invalidate free-extent witness and mark pending job before spending extents.
@@ -6674,6 +6665,10 @@ impl Operation {
         if op.kind == "smart-fast-discard" && params["homeId"].is_string() {
             op.kind = "smart-cache-discard";
         }
+        // A disk that was added again is filled like any other new disk.
+        if op.kind == "smart-pool-disk-rejoin" {
+            op.kind = "smart-pool-disk-replace";
+        }
         op
     }
 
@@ -8481,15 +8476,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
             && moved_to.as_ref() != Some(&spare.records_guid)
             && spare.disk.id == m.disk.id;
         let params = json!({"member":m.records_guid,"target":spare.records_guid,"confirm":m.disk.serial,"acceptSingleSurvivor":true});
-        super::topology::plan(
-            &rest,
-            &params,
-            if same {
-                "smart-pool-disk-rejoin"
-            } else {
-                "smart-pool-disk-replace"
-            },
-        )?;
+        super::topology::plan(&rest, &params, "smart-pool-disk-replace")?;
         if same {
             rejoin.push(&spare.records_guid)
         } else {
@@ -8577,9 +8564,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
         .filter(|f| f.retained_until.is_none() && !l.home_given_up(&f.area))
     {
         if let Some(set) = parity.iter().find(|set| set.fs_uuid == f.area) {
-            if action != "rejoin"
-                && rebuild::may_stay_open(s, pool, l, set, &m.records_guid).unwrap_or(false)
-            {
+            if rebuild::may_stay_open(s, pool, l, set, &m.records_guid).unwrap_or(false) {
                 may_close.push(&f.name);
             } else {
                 offline.push(&f.name);
@@ -8589,7 +8574,7 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
             .iter()
             .any(|a| a.fs_uuid == f.area && a.legs.contains(&m.records_guid))
         {
-            if action != "rejoin" && super::topology::may_stay_open(l, &m.records_guid) {
+            if super::topology::may_stay_open(l, &m.records_guid) {
                 may_close.push(&f.name);
             } else {
                 offline.push(&f.name);
@@ -8615,8 +8600,39 @@ fn repair_choice(s: &Store, state: &StateFiles, pool: &str, l: &super::Layout) -
     }))
 }
 
+/// The disk of a mirror or a pool without copies is being filled.
+const COPY: &str = "copy";
+
+/// The records can't be read as a layout while a disk is being filled, so the
+/// inventory from before is shown.
+pub(crate) fn keep_inventory(status: &mut Value, before: &Value) {
+    let before = before["pools"].as_array().into_iter().flatten();
+    let before: Vec<_> = before.collect();
+    for pool in status["pools"].as_array_mut().into_iter().flatten() {
+        if pool["rebuild"]["stage"] != COPY {
+            continue;
+        }
+        if let Some(old) = before.iter().find(|old| old["pool"] == pool["pool"]) {
+            for key in ["inventory", "protections", "fullest", "encryption"] {
+                if !old[key].is_null() {
+                    pool[key] = old[key].clone();
+                }
+            }
+        }
+    }
+}
+
 /// What to tell the owner about a running or stopped parity repair.
 fn rebuild_guidance(r: &Value) -> (&'static str, &'static str, String, &'static str) {
+    if r["stage"] == COPY {
+        return (
+            "changing",
+            "Files are being copied to a disk of this pool.",
+            "This can take hours. Keep all disks of this pool connected. Other pools work as usual."
+                .into(),
+            "The server goes on by itself, also after a restart.",
+        );
+    }
     let names = |v: &Value| {
         v.as_array()
             .into_iter()
@@ -9057,6 +9073,28 @@ fn paused_move(recovery: &mut Value, read_only: &[&str]) {
             read_only.join(", ")
         ));
     }
+}
+
+#[test]
+fn a_disk_that_is_being_filled_keeps_only_its_own_pool_busy() {
+    let running = |kind: &str, pool: &str| {
+        let plan = json!({"params":{"pool":pool}});
+        crate::operation::Store::preview("id", kind, "anna", plan, 0).is_preparing_disks()
+    };
+    let lease = super::acquire_pool_lease("filled-a", super::REPLACING).unwrap();
+    for kind in ["smart-pool-disk-replace", "smart-pool-disk-rejoin"] {
+        assert!(running(kind, "filled-a") && !running(kind, "filled-b"));
+    }
+    drop(lease);
+    assert!(!running("smart-pool-disk-rejoin", "filled-a"));
+
+    let before = json!({"pools":[{"pool":"filled-a","inventory":{"name":"media"}}]});
+    let mut now = json!({"pools":[{"pool":"filled-a","job":null,"recordState":"enrolled",
+        "rebuild":{"stage":COPY}}, {"pool":"filled-b"}]});
+    keep_inventory(&mut now, &before);
+    assert_eq!(now["pools"][0]["inventory"]["name"], "media");
+    assert!(now["pools"][1]["inventory"].is_null());
+    assert_eq!(guidance(&now["pools"][0])["action"], "changing");
 }
 
 #[test]
@@ -10530,6 +10568,18 @@ fn look_at(s: &Store, files: &StateFiles, id: &str) -> Result<Seen> {
             return Ok(disconnected);
         }
         let job = s.pending_job(id)?;
+        if !h.destroyed
+            && super::replacing(id)
+            && let Some(j) = &job
+            && j.native_replacement()
+            && j.goes_back().is_none()
+        {
+            return Ok(
+                json!({"pool":id,"recordState":"enrolled","schedule":s.schedule(id)?,
+                "revision":h.tip(),"job":null,"name":j.layout.name,
+                "rebuild":{"stage":COPY,"changed":true,"unattended":true}}),
+            );
+        }
         let state = if h.destroyed {
             "destroyed"
         } else if job.is_some() {

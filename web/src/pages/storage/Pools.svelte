@@ -146,6 +146,8 @@
   let pending = $state(localStorage.getItem(pendingKey) ?? "");
   let waitingReplacement = $state("");
   let waitingPool = $state("");
+  let waitingStep = $state("");
+  const fillsDisk = ["smart-pool-disk-replace", "smart-pool-disk-rejoin", "smart-pool-job-control"];
   const parkedKey = pendingKey + "-waiting";
   const formKey = pendingKey + "-form";
   let expired = $state(false);
@@ -227,11 +229,12 @@
           : t("ui-pools-check-the-storage-service-and-disk"),
   );
   const waitingHere = $derived(!!pending && pending === waitingReplacement);
-  const enabled = $derived(smart?.supported === true && !smart.activity && (!pending || (waitingHere && selectedKey !== "smart:" + waitingPool)) && !unavailable);
+  const free = $derived(smart?.supported === true && !smart.activity && (!pending || waitingHere) && !unavailable);
+  const enabled = $derived(free && !(waitingHere && selectedKey === "smart:" + waitingPool));
 
   let origin: HTMLElement | null = null;
   function openSmart(next: Draft) {
-    if (!enabled) return;
+    if (!(next.pool ? enabled : free)) return;
     const active = document.activeElement;
     if (active instanceof HTMLElement && active !== document.body && !active.closest("dialog")) origin = active;
     people = ["share", "owners"].includes(next.kind) ? loadAccounts() : undefined;
@@ -306,13 +309,18 @@
         : null;
       if (seq === revision && op) {
         followAgain = id === followed && (op.state === "running" || op.state === "queued");
-        waitingReplacement = op.operation === "smart-pool-disk-replace" && op.state === "running" &&
-          op.progress === "waiting-for-replacement" ? id : "";
         waitingPool = (op.plan.params as { pool?: string } | undefined)?.pool ?? "";
       }
       const data = status(await api.smartPools());
       // Under load the disk list takes seconds or fails. The pools need not wait for it.
       if (seq === revision) {
+        // The server names no activity while a disk is being filled. Only its own pool is busy then.
+        if (op) {
+          const waits = op.progress === "waiting-for-replacement";
+          waitingStep = waits ? op.progress : op.operation;
+          waitingReplacement = op.state === "running" && fillsDisk.includes(op.operation) &&
+            (waits || (data.busy ? waitingReplacement === id : !data.activity)) ? id : "";
+        }
         if (data.busy) answer = answered(undefined, true);
         smart = data.activity && data.pools.length === 0 && smart?.pools.length
           ? { ...data, pools: smart.pools }
@@ -632,7 +640,7 @@
       startPool(preselectDiskId);
       return;
     }
-    if (enabled) {
+    if (free) {
       origin = document.activeElement as HTMLElement;
       choosing = true;
     } else {
@@ -1477,8 +1485,8 @@
       <div class="callout info" role="status">
         <Icon name="clock" size={16} />
         <div class="callout-body">
-          <strong>{smart?.activity ? t("ui-pools-change-in-progress") : t("ui-pools-checking-whether-the-change-started")}</strong>
-          <span>{activityText(smart?.activity?.progress) || t(waitingHere ? "step-waiting-for-replacement" : "ui-pools-waiting-for-a-verified-result-do")}</span>
+          <strong>{smart?.activity || waitingHere ? t("ui-pools-change-in-progress") : t("ui-pools-checking-whether-the-change-started")}</strong>
+          <span>{activityText(smart?.activity?.progress ?? (waitingHere ? waitingStep : "")) || t("ui-pools-waiting-for-a-verified-result-do")}</span>
         </div>
       </div>
     {:else if terminal}
@@ -2110,7 +2118,7 @@
   {#await people ?? accounts}
     <p role="status">{t("loading")}</p>
   {:then loaded}
-  <SmartChange {draft} accounts={loaded} {stamp} disks={storage.disks} current={items.find((p) => p.pool === draft?.pool?.pool)} {enabled} storageBusy={unavailable && (busy || late)} {refresh} {remember} {forget} {setup} {openApps} {openVms} close={closeSmart} />
+  <SmartChange {draft} accounts={loaded} {stamp} disks={storage.disks} current={items.find((p) => p.pool === draft?.pool?.pool)} enabled={draft?.pool ? enabled : free} storageBusy={unavailable && (busy || late)} {refresh} {remember} {forget} {setup} {openApps} {openVms} close={closeSmart} />
   {:catch error}
     <Dialog open dismissible={false} title={t("users-unavailable")}>
       <p>{describe(error)}</p>

@@ -381,7 +381,6 @@ pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation,
     let op = match kind {
         "smart-pool-disk-remove" if !retired => SmartPoolDiskRemove,
         "smart-pool-disk-replace" => SmartPoolDiskReplace,
-        "smart-pool-disk-rejoin" if retired => SmartPoolDiskRejoin,
         _ => return Err(invalid("unexpected membership transition")),
     };
     require(
@@ -400,20 +399,10 @@ pub(super) fn plan(l: &Layout, p: &Value, kind: &str) -> Result<(SmartOperation,
             m.records_guid != source && (retired || !member_in_use(l, &m.records_guid)),
             "target is not a spare",
         )?;
-        if op == SmartPoolDiskRejoin {
-            require(
-                m.disk.id == old.disk.id,
-                "rejoin requires the re-enrolled disk",
-            )?;
-        }
         Some(m.records_guid.clone())
     };
     require(
-        if retired {
-            op == SmartPoolDiskReplace || super::parity::rebuild::affected(l, source).is_empty()
-        } else {
-            !l.parity_sets.iter().any(|set| set.has_member(source))
-        },
+        retired || !l.parity_sets.iter().any(|set| set.has_member(source)),
         "This disk holds part of a Parity folder, so it can't be taken out of the pool",
     )?;
     require(

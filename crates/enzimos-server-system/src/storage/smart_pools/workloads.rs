@@ -1064,14 +1064,20 @@ pub(crate) fn pause(name: &str) -> Result<()> {
         home.active || home.withdrawal.is_some(),
         "workload home already paused",
     )?;
+    require(!super::replacing(&home.pool), super::POOL_BUSY)?;
     crate::cloud::cancel_home(name);
     crate::apps::backup::cancel_home(name);
     let _change = crate::apps::backup::CHANGE.blocking_lock();
-    want(
-        &Store::open_wait(mount.clone(), Duration::from_secs(20))?.journal,
-        name,
-        false,
-    )?;
+    {
+        let s = Store::open_wait(mount.clone(), Duration::from_secs(20))?;
+        // An interrupted replacement goes on by itself and doesn't take CHANGE.
+        let job = s.pending_job(&home.pool)?;
+        require(
+            !super::replacing(&home.pool) && !job.is_some_and(|job| job.native_replacement()),
+            super::POOL_BUSY,
+        )?;
+        want(&s.journal, name, false)?;
+    }
     if let Err(e) = drain(&home, mount.clone())
         && pending(name).is_none()
     {
