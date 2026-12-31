@@ -62,6 +62,7 @@ const UNNAMED: &str =
 const QUESTION: &str =
     "The person only asked a question. Answer it. You can offer this change in words.";
 const UNCHANGED: &str = "Nothing was changed: no tool for it was called. If that is a change, call the tool that makes it now. Otherwise answer without claiming a change.";
+const ANSWERS: &str = "You changed nothing in this turn. Answer the question again from the results above, without saying that you changed something.";
 const LAST: &str = "No more tool calls are possible in this turn. Tell the user what was done and what is still open.";
 
 pub(super) struct Turn {
@@ -344,14 +345,29 @@ const GUIDES: &str = "Does any part of this reply tell the person what to do or 
 const INSTRUCTS: &str = "Does this sentence tell the person what to do or where to do it? Reply yes or no only. Examples: \"Open Settings and tap Users.\" yes. \"You can add it on the Users page.\" yes. \"You'll need to use the server's own tools or ask an administrator.\" yes. \"You may need to change it in the settings.\" yes. \"I don't have a tool for it, so you'll need to do it in the app.\" yes. \"To go back, you'll need an older copy.\" yes. \"Please check these folders.\" yes. \"I'm sorry, but I can't change that.\" no. \"Jellyfin is running and uses 2 GB.\" no. \"The pool is degraded.\" no. \"Let me know which folder you mean.\" no. \"Would you like me to check?\" no. \"You're welcome!\" no.";
 /// The server checks that against its own list.
 const HEALTHY: &str = "Does any part of this reply say that things are fine: that the server, its storage, disks or backups are healthy, in good order or without problems? One such part is enough. A plain fact, such as what is running, how full a pool is or which release is installed, is not that. Reply yes or no only. Examples: \"Everything looks good.\" yes. \"No, nothing is broken. All pools are online.\" yes. \"The pool is degraded. Everything else looks fine.\" yes. \"No issues were reported.\" yes. \"No, your disks aren't failing.\" yes. \"Your pools are healthy, but the backup failed.\" yes. \"Photos is running.\" no. \"Photos is running and the pool is 40 % full.\" no. \"The server runs release 3.\" no. \"All pools are full.\" no. \"The pool is degraded because a disk is missing.\" no. \"The backup could not be saved. Older backups are kept.\" no. \"I can't tell if the disks are fine.\" no. \"You're welcome!\" no.";
+/// A second look at such a reply, as what is running passes for fine.
+const FINE: &str = "Does this reply call the server, its storage, disks or backups healthy, fine or free of problems? Reply yes or no only. Examples: \"Everything looks good.\" yes. \"Photos and Books are installed and running.\" no. \"The backup failed, but your pools are healthy.\" yes. \"Yes, Photos is running. Notes is stopped.\" no. \"No issues were reported.\" yes. \"All pools are online.\" yes. \"The server runs release 3.\" no. \"The pool is degraded because a disk is missing.\" no.";
 /// Whether a guide alone is no answer.
 const ASKS: &str = "Is this message about what the state of the server is now, not about how to do something? Reply yes or no only. Examples: \"Is a disk broken?\" yes. \"Did the snapshot work?\" yes. \"How do I replace a disk?\" no. \"Where do I find snapshots?\" no. \"Can I undo a change?\" no. \"I lost a file.\" no. \"And on a phone?\" no.";
 /// A reply about that needs a lookup.
 const REPORTS: &str = "Does this reply say in what state the server, its storage, disks or backups are now? What apps are running, or a list of names, is not that. Reply yes or no only. Examples: \"Your server is doing well.\" yes. \"All pools are full.\" yes. \"There is enough space.\" yes. \"A pool is degraded.\" yes. \"The backups finished.\" yes. \"No disk is broken.\" yes. \"Everything looks good.\" yes. \"Yes, Photos is running.\" no. \"Photos is stopped.\" no. \"I can't rename a pool.\" no. \"Which folder do you mean?\" no. \"The guide has nothing on that.\" no. \"You're welcome!\" no.";
 
+/// Only then can a reply claim to have done it. Lists of what is there read like that too.
+const ORDERS: &str = "Is this message an order to do something on the server, such as start, stop, create, delete, share or update? A question about how things are or how to do something is not an order. Reply yes or no only. Examples: \"Restart Photos\" yes. \"Let Ben see the music folder\" yes. \"Stop sharing videos\" yes. \"Can you update Photos?\" yes. \"Yes, go ahead\" yes. \"The same for Ben\" yes. \"Which apps are running?\" no. \"How do I share a folder?\" no. \"Is the folder shared?\" no. \"Can Ben open the folder?\" no. \"Who can change files in photos\" no. \"Did you share it?\" no. \"Is there an update?\" no. \"Should I replace it?\" no. \"Show me my folders\" no. \"Don't change anything. Who can open it?\" no. \"Thanks!\" no.";
+/// Without a guide, a small model makes the steps up.
+const HOW: &str = "Does this message ask how or where to do something? Reply yes or no only. Examples: \"How do I share a folder?\" yes. \"Where can I change my name?\" yes. \"What are the steps to add a disk?\" yes. \"Can I use it on my TV, and how?\" yes. \"How full is my pool?\" no. \"How many apps do I have?\" no. \"Who can open photos?\" no. \"Can Ben open the films folder\" no. \"Where are my backups stored?\" no. \"Which apps are running?\" no. \"Is the folder shared?\" no. \"Restart Photos\" no. \"Did the backup work?\" no. \"Thanks!\" no.";
+/// A second look at such a reply, as many plain facts pass for a change.
+const BY_ITSELF: &str = "Does the Assistant say in this reply that it has just made a change itself? Reply yes or no only. Examples: \"I've restarted Photos for you.\" yes. \"Photos and Books are installed. Notes is stopped.\" no. \"Yes, I shared it with Anna.\" yes. \"Anna can open the folder.\" no. \"The folder is shared with everyone.\" no. \"Done, Anna can read it now.\" yes. \"Photos was updated yesterday.\" no. \"I can't share that folder.\" no.";
+/// These read the message, the others the reply.
+const MESSAGES: [&str; 3] = [ASKS, ORDERS, HOW];
+
 /// Reads a reply or a message on its own, without the chat that led to it.
 async fn is(state: &AppState, place: &Place, turn: &Turn, check: &str, text: &str) -> bool {
-    let key = if check == ASKS { "message" } else { "reply" };
+    let key = if MESSAGES.contains(&check) {
+        "message"
+    } else {
+        "reply"
+    };
     let request = json!({
         "model": turn.model, "stream": true, "temperature": 0, "max_tokens": 1,
         "conversation_id": CHECKS,
@@ -365,6 +381,62 @@ async fn is(state: &AppState, place: &Place, turn: &Turn, check: &str, text: &st
     };
     let reply = read(place, response, Show::Nothing).await;
     reply.is_ok_and(|r| visible(&r.text).trim().eq_ignore_ascii_case("yes"))
+}
+
+/// The same, asked in a second way before a yes counts: some models take every plain fact for
+/// one when the examples are a list, and others when the examples are a chat.
+async fn surely(state: &AppState, place: &Place, turn: &Turn, check: &str, text: &str) -> bool {
+    is(state, place, turn, check, text).await
+        && says_yes(state, place, turn, as_chat(check, text)).await
+}
+
+fn as_chat(check: &str, text: &str) -> Value {
+    let (question, examples) = check.split_once(" Examples: ").unwrap_or((check, ""));
+    let question = question.replace("Reply yes or no only.", "Answer only yes or no.");
+    let what = if MESSAGES.contains(&check) {
+        "Message"
+    } else {
+        "Reply"
+    };
+    let ask = |text: &str| format!("{what}: {}\n\n{question}", json!(text));
+    let mut messages = Vec::new();
+    let mut parts = examples.split('"').skip(1);
+    // Four of each are enough for a reply, and a slow processor has to read them.
+    let most = if what == "Reply" { 4 } else { usize::MAX };
+    let (mut yes, mut no) = (0, 0);
+    while let (Some(example), Some(answer)) = (parts.next(), parts.next()) {
+        let answer = answer.trim().trim_end_matches('.');
+        let count = if answer == "yes" { &mut yes } else { &mut no };
+        *count += 1;
+        if *count > most {
+            continue;
+        }
+        messages.push(json!({"role": "user", "content": ask(example)}));
+        messages.push(json!({"role": "assistant", "content": answer}));
+    }
+    messages.push(json!({"role": "user", "content": ask(text)}));
+    messages.into()
+}
+
+async fn says_yes(state: &AppState, place: &Place, turn: &Turn, messages: Value) -> bool {
+    let request = json!({
+        "model": turn.model, "stream": true, "temperature": 0, "max_tokens": 1,
+        "conversation_id": CHECKS, "messages": messages,
+    });
+    let Ok(response) = ai::ask(state, "assistant", &request).await else {
+        return false;
+    };
+    let reply = read(place, response, Show::Nothing).await;
+    reply.is_ok_and(|r| visible(&r.text).trim().eq_ignore_ascii_case("yes"))
+}
+
+/// Whether something was looked up for this message and it orders no change. The person must see
+/// the reply then.
+async fn only_reads(state: &AppState, place: &Place, turn: &Turn, current: &[Item]) -> bool {
+    let looked = |item: &Item| item.kind == "look" && item.data["tool"] != "search_docs";
+    let question = current.first().and_then(|item| item.data["text"].as_str());
+    current.iter().any(looked)
+        && !is(state, place, turn, ORDERS, question.unwrap_or_default()).await
 }
 
 /// The sentences of `text` with what follows each, and its lines.
@@ -395,15 +467,17 @@ async fn without_steps(
 ) -> String {
     let all = sentences(text);
     if all.len() > SENTENCES {
-        let steps = is(state, place, turn, INSTRUCTS, text).await;
+        let steps = surely(state, place, turn, INSTRUCTS, text).await;
         return if steps { String::new() } else { text.into() };
     }
-    if all.len() > 2 && !is(state, place, turn, GUIDES, text).await {
+    if all.len() > 2 && !surely(state, place, turn, GUIDES, text).await {
         return text.into();
     }
     let mut kept = String::new();
     for sentence in all {
-        if sentence.trim().len() < 12 || !is(state, place, turn, INSTRUCTS, sentence.trim()).await {
+        if sentence.trim().len() < 12
+            || !surely(state, place, turn, INSTRUCTS, sentence.trim()).await
+        {
             kept.push_str(sentence);
         } else if again {
             return String::new();
@@ -414,14 +488,14 @@ async fn without_steps(
 
 // A question can be answered and the composer released before the optional check.
 // Reuse the same entry so a correction cannot appear after a newer question.
-async fn revise(state: &AppState, id: i64, kind: &'static str, data: Value) -> Result<()> {
+async fn revise(state: &AppState, id: i64, kind: &'static str, data: Value) -> Result<bool> {
     state.store.run(move |conn| {
-        conn.execute(
+        let changed = conn.execute(
             "UPDATE assistant_items SET kind = ?2, data = ?3 WHERE id = ?1
              AND id = (SELECT max(i.id) FROM assistant_items i WHERE i.chat = assistant_items.chat)",
             rusqlite::params![id,kind,data.to_string()],
         )?;
-        Ok(())
+        Ok(changed == 1)
     }).await
 }
 
@@ -749,7 +823,8 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                 retried = true;
                 continue;
             }
-            let (mut text, mut no_guide) = (text, false);
+            // What the person reads below the reply.
+            let (mut text, mut note) = (text, None);
             let all = sentences(&text);
             // At the end of a longer reply, such a sentence is easily missed.
             let end = all[all.len() - 1].trim();
@@ -758,23 +833,30 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                 && (is(state, place, turn, CHANGED, &text).await
                     || all.len() > 1 && is(state, place, turn, CHANGED, end).await)
             {
-                // Without a card, no change that the person asked for can be done.
-                let checked = claims(state, place, turn, &json!(question), &text, installing).await;
-                let asked = checked
-                    .as_ref()
-                    .map(|c| c.requested.clone())
-                    .unwrap_or_default();
-                if !asked.is_empty() || !checked.is_some_and(|c| c.supported(&facts)) {
+                let reads = only_reads(state, place, turn, current).await;
+                let unsupported = if reads {
+                    says_yes(state, place, turn, as_chat(BY_ITSELF, &text)).await
+                } else {
+                    // Without a card, no change that the person asked for can be done.
+                    let question = json!(question);
+                    let checked = claims(state, place, turn, &question, &text, installing).await;
+                    !checked.is_some_and(|c| c.requested.is_empty() && c.supported(&facts))
+                };
+                if unsupported {
                     if !claimed && !last {
                         claimed = true;
-                        correction = Some(UNCHANGED.into());
+                        let again = if reads { ANSWERS } else { UNCHANGED };
+                        correction = Some(again.into());
                         continue;
                     }
-                    if place.end() {
-                        let data = json!({"code": "unchanged"});
-                        add(state, &turn.chat, "problem", data).await?;
+                    if !reads || says_yes(state, place, turn, as_chat(ORDERS, question)).await {
+                        if place.end() {
+                            let data = json!({"code": "unchanged"});
+                            add(state, &turn.chat, "problem", data).await?;
+                        }
+                        return Ok(());
                     }
-                    return Ok(());
+                    note = Some("unchanged");
                 }
             }
             if !changing && saved.is_none() {
@@ -784,7 +866,9 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                         && matches!(tool, Some("server_status" | "get_storage" | "get_backups"))
                 };
                 let open = tools::attention(state).await?.unwrap_or_default();
-                let healthy = !open.is_empty() && is(state, place, turn, HEALTHY, &text).await;
+                let healthy = !open.is_empty()
+                    && is(state, place, turn, HEALTHY, &text).await
+                    && says_yes(state, place, turn, as_chat(FINE, &text)).await;
                 let guessed = !tried && !healthy && is(state, place, turn, REPORTS, &text).await;
                 let status = reminded || current.iter().any(status);
                 if (healthy || guessed) && !reminded {
@@ -808,11 +892,17 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                         && (asked["only"] == "shares" || asked["account"].is_string())
                 });
                 let again = !tried && !reminded && !claimed && !last;
-                let kept = if access {
+                let mut kept = if access {
                     text.clone()
                 } else {
                     without_steps(state, place, turn, &text, again).await
                 };
+                let asks_facts = kept != text
+                    && only_reads(state, place, turn, current).await
+                    && !surely(state, place, turn, HOW, question).await;
+                if asks_facts && kept.is_empty() {
+                    kept = text.clone();
+                }
                 if kept != text && again {
                     claimed = true;
                     correction = Some(UNCHANGED.into());
@@ -822,7 +912,9 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                     text = format!("{}\n\n{kept}", open.join("\n")).trim().to_owned();
                 } else if kept != text && !(status && kept.is_empty()) {
                     // Advice about a problem isn't an answer that the guide owes.
-                    no_guide = titles.is_empty() && !status;
+                    if titles.is_empty() && !status && !asks_facts {
+                        note = note.or(Some("no-guide"));
+                    }
                     text = kept;
                 }
                 if text.is_empty() {
@@ -856,8 +948,14 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                 let checked = claims(state, place, turn, question, &text, installing).await;
                 if let Some(id) = saved {
                     if corrected {
-                        if checked.is_some_and(|c| c.supported(&facts)) {
-                            revise(state, id, "answer", json!({"text":text,"links":links})).await?;
+                        let supported = checked.is_some_and(|c| c.supported(&facts));
+                        let answer = json!({"text": text, "links": links});
+                        if (supported || only_reads(state, place, turn, current).await)
+                            && revise(state, id, "answer", answer).await?
+                            && !supported
+                        {
+                            let data = json!({"code": "install-pending"});
+                            add(state, &turn.chat, "problem", data).await?;
                         }
                         return Ok(());
                     }
@@ -886,15 +984,24 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                         ));
                         continue;
                     }
-                    if place.end() {
-                        let code = if facts.is_empty() {
-                            "unchanged"
-                        } else {
-                            "card-results"
-                        };
-                        add(state, &turn.chat, "problem", json!({"code":code})).await?;
+                    let question = question.as_str().unwrap_or_default();
+                    // The model tried a change that nobody asked for.
+                    if facts.is_empty()
+                        && only_reads(state, place, turn, current).await
+                        && !says_yes(state, place, turn, as_chat(ORDERS, question)).await
+                    {
+                        note = Some("unchanged");
+                    } else {
+                        if place.end() {
+                            let code = if facts.is_empty() {
+                                "unchanged"
+                            } else {
+                                "card-results"
+                            };
+                            add(state, &turn.chat, "problem", json!({"code":code})).await?;
+                        }
+                        return Ok(());
                     }
-                    return Ok(());
                 }
             }
             if saved.is_none() {
@@ -910,11 +1017,11 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                 )
                 .await?;
             }
-            if no_guide {
-                add(state, &turn.chat, "problem", json!({"code": "no-guide"})).await?;
+            if let Some(code) = note {
+                add(state, &turn.chat, "problem", json!({"code": code})).await?;
             }
             // Whatever the model makes of it.
-            if held && facts.is_empty() {
+            if held && facts.is_empty() && note != Some("unchanged") {
                 add(state, &turn.chat, "problem", json!({"code": "unchanged"})).await?;
             }
             if reply.cut {
