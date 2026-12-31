@@ -938,6 +938,12 @@ pub(super) fn stop_pool(pool: &str) -> Result<()> {
     result
 }
 
+/// `systemctl show` quotes a name that contains a backslash and doubles it.
+fn lists_unit(list: &str, unit: &str) -> bool {
+    list.split_whitespace()
+        .any(|u| u.trim_matches('"').replace(r"\\", r"\") == unit)
+}
+
 /// A deleted folder is unmounted before that is recorded, and a new folder may
 /// already be mounted under its name.
 fn undeleted(layout: &Layout) -> impl Iterator<Item = &Folder> {
@@ -1582,7 +1588,9 @@ impl Store {
         // PID 1 can discover a new unit on start. A changed definition
         // or a cached miss needs a reload. Check the live dependencies
         // before publishing, including on a retry after an interruption.
-        let start = || {
+        // A fresh reload has read the definition, so a mismatch after it
+        // must not keep the folder closed.
+        let start = |reloaded: bool| {
             command("systemctl", &["start", &unit(id)])?;
             // Hold the runtime lock from the active check through marking
             // ready, so ExecStop cannot complete between the two.
@@ -1603,20 +1611,21 @@ impl Store {
             };
             require(
                 field("ActiveState=") == "active"
-                    && field("FragmentPath=") == fragment
-                    && field("NeedDaemonReload=") == "no"
-                    && ["BindsTo=", "After="]
-                        .iter()
-                        .all(|key| field(key).split_whitespace().any(|u| u == mount)),
+                    && (reloaded
+                        || field("FragmentPath=") == fragment
+                            && field("NeedDaemonReload=") == "no"
+                            && ["BindsTo=", "After="]
+                                .iter()
+                                .all(|key| lists_unit(field(key), mount))),
                 "folder mount unit changed",
             )?;
             Ok::<_, crate::operation::Refusal>(lock)
         };
-        let _lock = match (!changed).then(start) {
+        let _lock = match (!changed).then(|| start(false)) {
             Some(Ok(lock)) => lock,
             _ => {
                 command("systemctl", &["daemon-reload"])?;
-                start()?
+                start(true)?
             }
         };
         b.verify(id)?;
@@ -3214,4 +3223,18 @@ fn a_folder_waits_for_samba_longer_than_a_save_does() {
     let wait = module.split_once("#define WAIT ").unwrap().1;
     let nanos = wait.split_once('U').unwrap().0.parse().unwrap();
     assert!(SAMBA_WAIT > std::time::Duration::from_nanos(nanos));
+}
+
+#[test]
+fn a_quoted_mount_unit_is_recognised() {
+    let mount = r"srv-pools-tank-my\x2dfiles.mount";
+    assert!(lists_unit(
+        r#"basic.target "srv-pools-tank-my\\x2dfiles.mount""#,
+        mount
+    ));
+    assert!(lists_unit(mount, mount));
+    assert!(!lists_unit(
+        r#""srv-pools-tank-other\\x2dfiles.mount""#,
+        mount
+    ));
 }
