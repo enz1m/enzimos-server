@@ -2,6 +2,10 @@
 /* Exercise the callbacks even when negotiation blocks POSIX requests. */
 #include "enzim_smart.c"
 
+/* Nobody waits here, and the check runs without Samba's libraries. */
+void _tevent_req_done(struct tevent_req *req, const char *location) {}
+bool _tevent_req_error(struct tevent_req *req, uint64_t error, const char *location) { return true; }
+
 int main(void)
 {
     mode_t modes[] = { 0620, 0600, 0777, 0700, 0730 };
@@ -16,8 +20,7 @@ int main(void)
         return 3;
     /* Samba renames each folder it makes. Only one without contents is new. */
     char folder[] = "/tmp/folder-XXXXXX";
-    if (!mkdtemp(folder) || !fresh_rename(age_of(AT_FDCWD, folder), true)
-        || fresh_rename(BRAND_NEW, true)) return 4;
+    if (!mkdtemp(folder) || age_of(AT_FDCWD, folder) != NEW_DIRECTORY) return 4;
     int fd = open(folder, O_RDONLY | O_DIRECTORY);
     if (mkdirat(fd, "inside", 0700) || age_of(AT_FDCWD, folder) != OLDER) return 5;
     if (unlinkat(fd, "inside", AT_REMOVEDIR) || rmdir(folder)) return 6;
@@ -38,5 +41,14 @@ int main(void)
     if (p.keys[0].file != &first || p.keys[0].key[0] != 1) return 9;
     for (size_t i = 1; i < ARRAY_SIZE(p.keys); i++)
         if (p.keys[i].file || p.keys[i].key[0]) return 10;
+    /* A name stays unconfirmed until its own group is safe. If that one fails,
+     * a later success must not bring early answers back. */
+    struct permit q = { .replaced = 3 };
+    settle(&q, 2, true);
+    if (q.replaced <= q.safe || name_lost(&q)) return 11;
+    settle(&q, 3, false);
+    if (q.replaced <= q.safe || !name_lost(&q)) return 12;
+    settle(&q, 4, true);
+    if (!q.losses || name_lost(&q)) return 13;
     return 0;
 }

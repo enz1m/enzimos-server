@@ -189,7 +189,9 @@ struct changes {
     uint64_t born;
     /* The age of the file when it was first written through this handle. */
     enum age age;
-    bool flushed, created;
+    /* `replaces` if it was made so soon after an older file went that it may
+     * take its place. */
+    bool flushed, created, replaces;
 };
 
 struct waiter {
@@ -266,6 +268,10 @@ struct permit {
     uint64_t asked;
     /* When an older file was last renamed or deleted here. */
     uint64_t moved;
+    /* The last group with a new file that got its name soon after that, or with
+     * its contents. It may take the place of the older one. Groups become safe
+     * in order, and once one failed, nothing is answered early any more. */
+    uint64_t replaced;
     /* The last group with a flush that was answered before it was safe, and
      * when such a group failed. */
     uint64_t early, hurt;
@@ -1115,12 +1121,21 @@ static bool brand_new(int dir, const char *name)
     enum age age = age_of(dir, name);
     return age == BRAND_NEW || age == NEW_DIRECTORY;
 }
+static bool just_moved(const struct permit *p)
+{
+    return p && p->moved && monotonic() - p->moved <= NEW;
+}
+/* Whether such a file failed to reach the disks and nothing worked since. */
+static bool name_lost(const struct permit *p)
+{
+    return p->replaced > p->safe && p->replaced <= p->done;
+}
 static bool may_lose_new(vfs_handle_struct *h)
 {
     const struct permit *p = h->data;
     uint64_t now = monotonic();
     return p && p->fd >= 0 && valid(p) && !p->losses && !p->loose &&
-           (!p->moved || now - p->moved > NEW) &&
+           !just_moved(p) && p->replaced <= p->safe &&
            (!p->sent.steps || now - p->sent.since < NEW) &&
            (!p->next.steps || now - p->next.since < NEW) &&
            !lp_parm_bool(SNUM(h->conn), "fruit", "time machine", false);
@@ -1299,12 +1314,14 @@ static NTSTATUS smart_create(vfs_handle_struct *h, struct smb_request *req, file
         }
     }
     no_folder = false;
+    bool soon = just_moved(h->data);
     NTSTATUS status = SMB_VFS_NEXT_CREATE_FILE(h, req, dir, name, access, share, disposition,
                                                options, attributes, oplock, lease, size, flags,
                                                sd, eas, result, info, in, out);
     if (NT_STATUS_IS_OK(status) && info && *info == FILE_WAS_CREATED && result && *result) {
         struct changes *c = changes(h, *result);
         if (c) c->created = true;
+        if (c) c->replaces = soon && !(*result)->fsp_flags.is_directory;
     }
     if (no_folder && req && req->smb2req && NT_STATUS_EQUAL(status, NT_STATUS_NETWORK_BUSY) &&
         defer(req)) return NT_STATUS_SHARING_VIOLATION;
@@ -1348,6 +1365,8 @@ static int smart_close(vfs_handle_struct *h, files_struct *f)
 {
     const struct changes *c = VFS_FETCH_FSP_EXTENSION(h, f);
     bool ok = !c || !lost(h->data, c);
+    struct permit *p = h->data;
+    if (p && c && c->replaces) p->replaced = MAX(p->replaced, c->upto);
     forget_keys(h->data, f);
     ahead_closed(f);
     int result = SMB_VFS_NEXT_CLOSE(h, f);
@@ -1628,11 +1647,6 @@ static int smart_mkdir(vfs_handle_struct *h, files_struct *dir, const struct smb
     }
     return over(&e, NULL, checked_mkdir(h, dir, name, mode));
 }
-static bool fresh_rename(enum age age, bool waiting)
-{
-    return age == NEW_DIRECTORY || (!waiting && age == BRAND_NEW);
-}
-
 static int smart_rename(vfs_handle_struct *h, files_struct *src, const struct smb_filename *a,
         files_struct *dst, const struct smb_filename *b, const struct vfs_rename_how *how)
 {
@@ -1642,14 +1656,20 @@ static int smart_rename(vfs_handle_struct *h, files_struct *src, const struct sm
      * long, nothing is renamed, and trying again finds it done. */
     struct edit e;
     uint64_t until = monotonic() + WAIT;
-    bool waiting = !may_lose_new(h);
+    bool waiting = !may_lose_new(h), soon = just_moved(h->data);
     if (waiting && h->data && exposed(h->data) && !barrier(h, until)) return not_now(h);
-    /* Publishing an empty folder must not extend an earlier delete's wait.
-     * A file could be the replacement for the deleted one. */
-    if (fresh_rename(age_of(fsp_get_pathref_fd(src), a->base_name), waiting)) {
+    /* A new file or empty folder must not extend an earlier delete's wait. The
+     * file could be the replacement for the deleted one, so the next flush
+     * confirms its name, however long after the delete that is. */
+    enum age age = age_of(fsp_get_pathref_fd(src), a->base_name);
+    if (age == BRAND_NEW || age == NEW_DIRECTORY) {
         const struct vfs_rename_how free = { .flags = how->flags | VFS_RENAME_HOW_NO_REPLACE };
         if (!begin_as(h, &e, "SP1", 0, until)) return not_now(h);
         int done = over(&e, NULL, checked_rename(h, src, a, dst, b, &free));
+        if (done == 0 && soon && age == BRAND_NEW) {
+            struct permit *p = h->data;
+            p->replaced = MAX(p->replaced, last(p)->id);
+        }
         if (done == 0 || errno != EEXIST || how->flags == free.flags) return done;
     }
     if (!waiting && h->data && exposed(h->data) && !barrier(h, until)) return not_now(h);
@@ -2094,7 +2114,7 @@ static bool sync_alone(vfs_handle_struct *h, struct waiter *w, struct tevent_con
     int fd = fsp_get_io_fd(f);
     /* Several flushes at once are quicker together. */
     if (p->files || p->sent.waiting || p->next.waiting) return false;
-    if (p->moved && monotonic() - p->moved < NEW) return false;
+    if (just_moved(p) || p->replaced > p->safe) return false;
     if (p->fd < 0 || !valid(p) || !atomic_load(&p->control->lone) || p->loose || p->losses ||
         fd < 0 || age_of(fd, "") != OLDER || f->fsp_flags.is_directory ||
         !(next = SMB_VFS_NEXT_FSYNC_SEND(w, ev, h, f))) return false;
@@ -2118,14 +2138,17 @@ static struct tevent_req *sync_send(vfs_handle_struct *h, TALLOC_CTX *mem,
     saving_hint(h, w->req);
     errno = EIO;
     if (c) w->changed = *c;
+    bool replaces = false;
     for (files_struct *g = file_find_di_first(h->conn->sconn, f->file_id, true); g;
          g = file_find_di_next(g, true)) {
         struct changes *other = g->conn == h->conn ? changes(h, g) : NULL;
         if (other) other->flushed = true;
+        replaces |= p && other && other->replaces && other->upto > p->safe;
     }
     if (lost(p, &w->changed)) return posted(w, ev, false);
-    if (!p || !(p->sent.steps || p->next.steps || p->loose)) return posted(w, ev, true);
-    if (may_lose_new(h) && brand_new(fsp_get_pathref_fd(f), "")) {
+    if (!p || !(p->sent.steps || p->next.steps || p->loose))
+        return posted(w, ev, !p || !name_lost(p));
+    if (!replaces && may_lose_new(h) && brand_new(fsp_get_pathref_fd(f), "")) {
         p->early = last(p)->id;
         return posted(w, ev, true);
     }
