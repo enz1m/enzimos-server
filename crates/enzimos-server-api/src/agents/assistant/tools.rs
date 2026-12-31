@@ -738,7 +738,7 @@ pub(super) async fn run(
 }
 
 /// How long a tool may take with all its parts, some of which wait for each other.
-const WHOLE: Duration = Duration::from_secs(60);
+pub(super) const WHOLE: Duration = Duration::from_secs(60);
 
 async fn carry(
     state: &AppState,

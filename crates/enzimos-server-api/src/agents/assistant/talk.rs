@@ -11,7 +11,8 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::task::AbortHandle;
 
-use super::super::{help, look::plain};
+use super::super::help;
+use super::super::look::{self, plain};
 use super::links;
 use super::tools::{self, Did};
 use super::{Item, add, cards, items};
@@ -1297,7 +1298,8 @@ async fn carry_out(state: &AppState, who: &Caller, turn: &Turn, call: Called) ->
             ("look", seen.to_string())
         }
         Ok(Did::Wants(wish)) => {
-            match cards::put_up(state, who, &turn.chat, &kept, *wish, by_description).await {
+            let card = cards::put_up(state, who, &turn.chat, &kept, *wish, by_description);
+            match look::in_time(tools::WHOLE, card).await {
                 Ok(_) => return Ok(Came::Card),
                 Err(e) => ("step", failed(&e)),
             }
