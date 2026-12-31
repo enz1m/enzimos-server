@@ -2631,12 +2631,14 @@ pub(super) fn resynced(md: &str, copies: bool) -> Result<bool> {
     Ok(whole)
 }
 
-/// After the check of a set in use, `settle` has to follow.
+/// After the check of a set in use, `settle` has to follow. Nobody waits for a
+/// `planned` one.
 pub(in super::super) fn check(
     j: &Journal,
     pool: &str,
     set: &ParitySet,
     cache: Option<&Cache>,
+    planned: bool,
 ) -> Result<ScrubProof> {
     let h = home(pool, &set.home_id);
     let in_use = {
@@ -2650,7 +2652,7 @@ pub(in super::super) fn check(
     } else {
         allow_writes(pool, set).and_then(|()| stop_leftover(pool, set))
     }
-    .and_then(|()| check_twice(pool, set, cache))
+    .and_then(|()| check_twice(pool, set, cache, planned && in_use))
     .and_then(|proof| {
         if !unproven(j, pool, &set.home_id) || proof.degraded_during_check {
             return Ok(proof);
@@ -2660,7 +2662,7 @@ pub(in super::super) fn check(
             return Ok(proof);
         }
         super::rebuild::derive(pool, set, 0)?;
-        check_twice(pool, set, cache)
+        check_twice(pool, set, cache, false)
     });
     if in_use {
         return result;
@@ -2679,7 +2681,12 @@ pub(in super::super) fn check(
 
 /// md writes a block that fails its checksum again. Only a second check that
 /// finds no more of them shows that the disk kept the new contents.
-fn check_twice(pool: &str, set: &ParitySet, cache: Option<&Cache>) -> Result<ScrubProof> {
+fn check_twice(
+    pool: &str,
+    set: &ParitySet,
+    cache: Option<&Cache>,
+    planned: bool,
+) -> Result<ScrubProof> {
     let count = || {
         mappings(pool, set)
             .into_iter()
@@ -2692,14 +2699,14 @@ fn check_twice(pool: &str, set: &ParitySet, cache: Option<&Cache>) -> Result<Scr
             .collect::<Result<BTreeMap<_, _>>>()
     };
     let mut before = count()?;
-    let mut proof = run_verified_md_check(pool, set, cache)?;
+    let mut proof = run_verified_md_check(pool, set, cache, planned)?;
     let mut after = count()?;
     // Wrong parity or a lost disk is worse than a bad block, and the caller
     // locks the set for it.
     let damaged = |proof: &ScrubProof| proof.mismatch_cnt > 0 || proof.degraded_during_check;
     if after != before && !damaged(&proof) {
         before = after;
-        proof = run_verified_md_check(pool, set, cache)?;
+        proof = run_verified_md_check(pool, set, cache, false)?;
         after = count()?;
     }
     if damaged(&proof) {

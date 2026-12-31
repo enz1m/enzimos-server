@@ -59,6 +59,7 @@ mod records;
 mod returned;
 pub mod schedule;
 pub(crate) mod scrub_pace;
+pub use scrub_pace::release_arrays;
 pub mod silent_disk;
 mod snapshots;
 pub mod ssd_tier;

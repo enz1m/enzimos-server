@@ -69,6 +69,7 @@ async fn serve() -> ExitCode {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--stop-smart-workloads" => {
+                enzimos_server_system::storage::smart_pools::release_arrays();
                 enzimos_server_system::storage::smart_pools::keep::leave_safe();
                 return match enzimos_server_system::storage::smart_pools::workloads::cleanup() {
                     Ok(()) => ExitCode::SUCCESS,
@@ -294,6 +295,7 @@ async fn serve() -> ExitCode {
         }
     };
     enzimos_server_system::storage::silent::recall();
+    enzimos_server_system::storage::smart_pools::release_arrays();
     std::thread::spawn(enzimos_server_system::storage::silent::watch);
     if let Some(mount) = smart_mount.clone() {
         use enzimos_server_system::storage::smart_pools;
@@ -958,6 +960,7 @@ async fn serve() -> ExitCode {
         _ = sigterm.recv() => {}
     }
     enzimos_server_system::storage::smart_pools::writers::cohort::begin_stop();
+    enzimos_server_system::storage::smart_pools::release_arrays();
     vms::jobs::stopping();
     let _turn = if enzimos_server_system::update::scheduled_restart_queued() {
         None

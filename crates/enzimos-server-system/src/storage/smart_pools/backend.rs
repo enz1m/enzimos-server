@@ -5786,8 +5786,13 @@ impl Operation {
                     .ok_or_else(|| invalid("missing homeId"))?;
                 drop(s);
                 drop(priority);
-                let mismatch_cnt =
-                    super::pool_check::check_parity_set(&self.mount, id, home_id, &digest, false)?;
+                let mismatch_cnt = super::pool_check::check_parity_set(
+                    &self.mount,
+                    id,
+                    home_id,
+                    &digest,
+                    super::pool_check::Cause::Asked,
+                )?;
                 let journal = super::journal::Journal::pin(self.mount.clone(), false)?;
                 let damaged = match layout.parity_sets.iter().find(|p| p.home_id == home_id) {
                     Some(set) => super::parity::rebuild::has_named_damage(&journal, id, set)?,
@@ -6026,7 +6031,7 @@ impl Operation {
                 let mut damage_reason: Option<String> = None;
                 let mut incomplete_reason: Option<String> = None;
                 let mut scrubbed = None;
-                let mut checked = super::parity::session::check(&journal, id, &set, cache);
+                let mut checked = super::parity::session::check(&journal, id, &set, cache, false);
                 if let Ok(proof) = &checked
                     && proof.mismatch_cnt > 0
                     && !proof.degraded_during_check

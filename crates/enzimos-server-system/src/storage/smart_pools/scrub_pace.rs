@@ -4,7 +4,7 @@ use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -212,6 +212,222 @@ pub(super) fn watch(pool: &str, root: &str, uuid: &str) -> io::Result<Guard> {
             }
         })?;
     Ok(Guard(stop, Some(worker)))
+}
+
+const SPEEDS: [&str; 2] = ["sync_speed_max", "sync_speed_min"];
+// Slower than any array, so that md holds its check back.
+const HELD: &str = "1021";
+// A held check goes on this long after the last save or read.
+const HOLD: Duration = Duration::from_secs(1);
+const GLANCE: Duration = Duration::from_millis(50);
+// Which array has our limits, and which ones. Nothing else is ever restored.
+const RECORDS: &str = "/run/enzimos-server-system/held-checks";
+static ARRAYS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct Array {
+    md: PathBuf,
+    record: PathBuf,
+    uuid: String,
+    held: bool,
+}
+
+impl Array {
+    fn hold(&mut self, hold: bool) -> io::Result<()> {
+        if self.held == hold {
+            return Ok(());
+        }
+        let _one = ARRAYS.lock().unwrap_or_else(|e| e.into_inner());
+        if !hold {
+            release(&self.md, &self.record)?;
+            self.held = false;
+            return Ok(());
+        }
+        for key in SPEEDS {
+            let speed = fs::read_to_string(self.md.join(key))?;
+            if super::writers::cohort::stopping() || !speed.trim().ends_with("(system)") {
+                return Err(io::Error::other("the check speed is not ours to change"));
+            }
+        }
+        self.held = true;
+        fs::write(
+            &self.record,
+            format!("{}\n{}", self.uuid, SPEEDS.join("\n")),
+        )?;
+        SPEEDS
+            .iter()
+            .try_for_each(|key| fs::write(self.md.join(key), HELD))
+    }
+}
+
+impl Drop for Array {
+    fn drop(&mut self) {
+        if let Err(e) = self.hold(false) {
+            tracing::warn!(md = %self.md.display(), %e, "could not restore the check speed");
+        }
+    }
+}
+
+/// Restores what the record names, if it is still ours on the same array. The
+/// record stays until that succeeded.
+fn release(md: &Path, record: &Path) -> io::Result<()> {
+    let ours = match fs::read_to_string(record) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        ours => ours?,
+    };
+    let mut ours = ours.lines();
+    let uuid = ours.next().unwrap_or_default();
+    if md.is_dir() && fs::read_to_string(md.join("uuid"))?.trim() == uuid {
+        let restore = |key| {
+            let file = md.join(key);
+            let speed = fs::read_to_string(&file)?;
+            if speed.trim().trim_end_matches(" (local)") == HELD {
+                fs::write(file, "system")?;
+            }
+            Ok(())
+        };
+        // One that fails must not keep the other.
+        let done: Vec<io::Result<()>> = ours
+            .filter(|key| SPEEDS.contains(key))
+            .map(restore)
+            .collect();
+        done.into_iter().collect::<io::Result<()>>()?;
+    }
+    fs::remove_file(record)
+}
+
+/// Before and after this service runs, no array may be left slowed down.
+pub fn release_arrays() {
+    let _one = ARRAYS.lock().unwrap_or_else(|e| e.into_inner());
+    for record in fs::read_dir(RECORDS).into_iter().flatten().flatten() {
+        let md = Path::new("/sys/block").join(record.file_name()).join("md");
+        if let Err(e) = release(&md, &record.path()) {
+            tracing::warn!(md = %md.display(), %e, "could not restore the check speed");
+        }
+    }
+}
+
+/// The array, while it is complete and does nothing but its check.
+fn checking(md: &Path) -> Option<String> {
+    let read = |key| Some(fs::read_to_string(md.join(key)).ok()?.trim().to_owned());
+    (read("sync_action")? == "check" && read("degraded")? == "0").then(|| read("uuid"))?
+}
+
+// Reads and writes of the array so far, and whether one is running. The check
+// itself is not counted.
+fn traffic(stat: &str) -> Option<(String, bool)> {
+    let stat: Vec<_> = stat.split_whitespace().collect();
+    let done = format!("{} {}", stat.first()?, stat.get(4)?);
+    Some((done, *stat.get(8)? != "0"))
+}
+
+fn should_hold(start: Instant, now: Instant, used: Option<Instant>) -> bool {
+    let phase = now.duration_since(start).as_secs() % PERIOD.as_secs();
+    phase < (PERIOD - RESERVED).as_secs() && used.is_some_and(|t| now.duration_since(t) < HOLD)
+}
+
+/// Holds a planned md check back while the array is in use. Its queue would
+/// keep every save waiting. For checks that nobody waits for only. The first
+/// sign of anything else, like a rebuild, ends it for good.
+pub(super) fn watch_array(pool: &str, kname: &str) -> io::Result<Guard> {
+    let block = PathBuf::from("/sys/block").join(kname);
+    let md = block.join("md");
+    let uuid = checking(&md).ok_or_else(|| io::Error::other("no check is running"))?;
+    fs::create_dir_all(RECORDS)?;
+    let mut array = Array {
+        md,
+        record: Path::new(RECORDS).join(kname),
+        uuid,
+        held: true,
+    };
+    // An earlier check can have failed to.
+    array.hold(false)?;
+    let pool = pool.to_owned();
+    let (stop, done) = mpsc::channel();
+    let worker = thread::Builder::new()
+        .name("check-pace".into())
+        .spawn(move || {
+            let start = Instant::now();
+            let mut before = None;
+            let mut used = None;
+            while matches!(done.recv_timeout(GLANCE), Err(RecvTimeoutError::Timeout)) {
+                if checking(&array.md).as_ref() != Some(&array.uuid) {
+                    break;
+                }
+                let urgent = URGENT
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(&pool);
+                let stat = fs::read_to_string(block.join("stat")).ok();
+                let Some((count, running)) = stat.as_deref().and_then(traffic) else {
+                    break;
+                };
+                let now = Instant::now();
+                if running || before.as_ref().is_some_and(|b| *b != count) {
+                    used = Some(now);
+                }
+                before = Some(count);
+                if urgent || array.hold(should_hold(start, now, used)).is_err() {
+                    break;
+                }
+            }
+        })?;
+    Ok(Guard(stop, Some(worker)))
+}
+
+#[test]
+fn a_held_check_keeps_its_turns_and_an_operators_limit() {
+    let t = Instant::now();
+    let held = |s| {
+        should_hold(
+            t,
+            t + Duration::from_secs(s),
+            Some(t + Duration::from_secs(s)),
+        )
+    };
+    assert_eq!((0..60).filter(|s| !held(*s)).count(), 12);
+    assert!(!should_hold(t, t + HOLD, Some(t)));
+
+    let dir = tempfile::tempdir().unwrap();
+    let md = dir.path();
+    let record = md.join("record");
+    let put = |key: &str, value: &str| fs::write(md.join(key), value).unwrap();
+    let set = |speed: &str| SPEEDS.map(|key| put(key, speed));
+    let is = |speed: &str| {
+        SPEEDS
+            .iter()
+            .all(|key| fs::read_to_string(md.join(key)).unwrap() == speed)
+    };
+    let array = || Array {
+        md: md.into(),
+        record: record.clone(),
+        uuid: "a".into(),
+        held: false,
+    };
+    put("uuid", "a\n");
+    set("200000 (system)\n");
+    let mut ours = array();
+    ours.hold(true).unwrap();
+    assert!(is(HELD));
+    // It stays ours until it could be restored.
+    fs::remove_file(md.join("uuid")).unwrap();
+    assert!(ours.hold(false).is_err());
+    put("uuid", "a\n");
+    drop(ours);
+    assert!(is("system") && !record.exists());
+    // An operator's own limits, even with our value, and another array.
+    set("1021 (local)\n");
+    assert!(array().hold(true).is_err());
+    release(md, &record).unwrap();
+    assert!(is("1021 (local)\n"));
+    fs::write(&record, "b\nsync_speed_max\nsync_speed_min").unwrap();
+    release(md, &record).unwrap();
+    assert!(is("1021 (local)\n") && !record.exists());
+
+    put("degraded", "0\n");
+    put("sync_action", "check\n");
+    assert_eq!(checking(md).as_deref(), Some("a"));
+    put("sync_action", "recover\n");
+    assert_eq!(checking(md), None);
 }
 
 #[test]

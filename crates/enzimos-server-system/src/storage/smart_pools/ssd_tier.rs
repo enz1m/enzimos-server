@@ -5819,6 +5819,7 @@ pub(super) fn check_fast_mirror(
     fm: &FastMirrorRecord,
     layout: &super::Layout,
     journal: &super::journal::Journal,
+    planned: bool,
 ) -> Result<super::writers::recent::ErrorCounts> {
     const MISSING: &str = "not checked, one side of the Fast mirror is missing";
     require(
@@ -5849,7 +5850,7 @@ pub(super) fn check_fast_mirror(
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or_else(|| unavailable("invalid FastMirror md device"))?;
-        let proof = super::parity::observe_md_check(kname)?;
+        let proof = super::parity::observe_md_check(kname, planned.then_some(pool))?;
         require(
             proof.mismatch_cnt == 0,
             &format!(

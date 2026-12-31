@@ -1269,7 +1269,7 @@ pub(super) fn create_parity_set_on_linux(
             &dir,
         ],
     )?;
-    verify_scrub_completion(&session::check(journal, pool, &set, None)?)?;
+    verify_scrub_completion(&session::check(journal, pool, &set, None, false)?)?;
     command("btrfs", &["scrub", "start", "-B", "-r", &dir])?;
     require(
         super::linux::clean_scrub(&command("btrfs", &["scrub", "status", &dir])?),
@@ -2888,7 +2888,12 @@ pub(super) fn check_source(pool: &str, set: &ParitySet, cache: Option<&Cache>) -
 
 /// Checks every group of the set, one after the other. Stops at the first group
 /// that is not proven clean and returns its result.
-fn run_verified_md_check(pool: &str, set: &ParitySet, cache: Option<&Cache>) -> Result<ScrubProof> {
+fn run_verified_md_check(
+    pool: &str,
+    set: &ParitySet,
+    cache: Option<&Cache>,
+    planned: bool,
+) -> Result<ScrubProof> {
     let md_dev = md_device_path(pool, &set.home_id);
     let geometry = || {
         check_source(pool, set, cache)?;
@@ -2901,7 +2906,7 @@ fn run_verified_md_check(pool: &str, set: &ParitySet, cache: Option<&Cache>) -> 
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or_else(|| invalid("invalid md device name"))?;
-        observe_md_check(kname)
+        observe_md_check(kname, planned.then_some(pool))
     };
     let mut proof = check(&md_dev)?;
     geometry()?;
@@ -2918,7 +2923,8 @@ fn run_verified_md_check(pool: &str, set: &ParitySet, cache: Option<&Cache>) -> 
 }
 
 /// Runs a full md `check` and collects the proof that it covered everything.
-pub(super) fn observe_md_check(kname: &str) -> Result<ScrubProof> {
+/// It makes room for saves only when it is a `planned` check of that pool.
+pub(super) fn observe_md_check(kname: &str, planned: Option<&str>) -> Result<ScrubProof> {
     let md_sys = format!("/sys/block/{kname}/md");
     // md refuses a check while it brings the disks back in line after an
     // unclean stop, which can take hours.
@@ -2962,6 +2968,7 @@ pub(super) fn observe_md_check(kname: &str) -> Result<ScrubProof> {
     std::fs::write(format!("{md_sys}/sync_min"), "0").map_err(unavailable)?;
     std::fs::write(format!("{md_sys}/sync_max"), "max").map_err(unavailable)?;
     std::fs::write(format!("{md_sys}/sync_action"), "check").map_err(unavailable)?;
+    let _pace = planned.map(|pool| super::scrub_pace::watch_array(pool, kname));
 
     struct KmsgState {
         last_seq: Option<u64>,
@@ -3028,12 +3035,14 @@ pub(super) fn observe_md_check(kname: &str) -> Result<ScrubProof> {
     let mut last_completed = String::new();
     let mut last_progress = Instant::now();
 
+    let sync_action = || {
+        std::fs::read_to_string(format!("{md_sys}/sync_action"))
+            .map(|action| action.trim().to_owned())
+            .map_err(unavailable)
+    };
     loop {
         drain_kmsg(&mut kmsg, kname, &mut raw_buf, &mut st)?;
-        let action = std::fs::read_to_string(format!("{md_sys}/sync_action"))
-            .map_err(unavailable)?
-            .trim()
-            .to_owned();
+        let action = sync_action()?;
         let completed = progress(&format!("/dev/{kname}"))?;
         let deg = std::fs::read_to_string(format!("{md_sys}/degraded"))
             .map_err(unavailable)?
@@ -3047,6 +3056,11 @@ pub(super) fn observe_md_check(kname: &str) -> Result<ScrubProof> {
             last_completed = completed;
             last_progress = Instant::now();
         }
+        if !matches!(action.as_str(), "check" | "idle") {
+            // A rebuild, for one. It took the place of the check.
+            st.interrupted = true;
+            break;
+        }
         if action == "idle"
             && (st.done_after_start || st.interrupted || st.log_gap || degraded_seen)
         {
@@ -3057,8 +3071,10 @@ pub(super) fn observe_md_check(kname: &str) -> Result<ScrubProof> {
         }
         if last_progress.elapsed() > STALL_TIMEOUT {
             // Nobody follows this check anymore, and a check that goes on
-            // unnoticed looks like a fault.
-            std::fs::write(format!("{md_sys}/sync_action"), "idle").map_err(unavailable)?;
+            // unnoticed looks like a fault. Anything else has to go on.
+            if sync_action()? == "check" {
+                std::fs::write(format!("{md_sys}/sync_action"), "idle").map_err(unavailable)?;
+            }
             break;
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -3071,10 +3087,7 @@ pub(super) fn observe_md_check(kname: &str) -> Result<ScrubProof> {
     let interrupted = st.interrupted;
     let log_gap = st.log_gap;
 
-    let action = std::fs::read_to_string(format!("{md_sys}/sync_action"))
-        .map_err(unavailable)?
-        .trim()
-        .to_owned();
+    let action = sync_action()?;
     let last_action = std::fs::read_to_string(format!("{md_sys}/last_sync_action"))
         .map_err(unavailable)?
         .trim()

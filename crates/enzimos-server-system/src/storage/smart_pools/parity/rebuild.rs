@@ -2938,7 +2938,7 @@ impl Repair<'_> {
                 pool_check::begin_in_use(self.mount, self.pool, &set.home_id)?.is_some(),
                 "the set is not open for saving",
             )?;
-            let checked = session::check(&self.journal, self.pool, set, None);
+            let checked = session::check(&self.journal, self.pool, set, None, false);
             session::settle(self.mount, self.pool, set)?;
             let proof = checked?;
             verify_scrub_completion(&proof)?;
@@ -3047,7 +3047,7 @@ impl Repair<'_> {
             }
             return Ok(None);
         }
-        let proof = session::check(&self.journal, self.pool, set, None)?;
+        let proof = session::check(&self.journal, self.pool, set, None, false)?;
         // Which files a wrong stripe belongs to is only known for those with
         // checksums, so the others are named as well.
         let wrong = proof.mismatch_cnt > 0 || forced(&self.journal, self.pool, &set.home_id)?;
@@ -3098,7 +3098,7 @@ impl Repair<'_> {
             // The files are what the owner saw. Derive the parity from them,
             // and prove it with another check.
             self.derive_parity(set, 0)?;
-            let proof = session::check(&self.journal, self.pool, set, None)?;
+            let proof = session::check(&self.journal, self.pool, set, None, false)?;
             require(
                 proof.mismatch_cnt == 0,
                 "The disks keep returning different data. Shut the server down, disconnect the disk that reports errors, and start again. Then go on without it and repair the pool with a new disk.",
@@ -3424,7 +3424,7 @@ pub(in super::super) fn match_parity(
     }
     tracing::warn!(pool, home = %set.home_id, "deriving the parity from the files again");
     derive(pool, set, 0)?;
-    session::check(j, pool, set, cache).map(|proof| Some((proof, status)))
+    session::check(j, pool, set, cache, false).map(|proof| Some((proof, status)))
 }
 
 /// Only change arrays that still use both system defaults.

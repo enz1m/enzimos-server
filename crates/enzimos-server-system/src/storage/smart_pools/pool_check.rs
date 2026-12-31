@@ -52,6 +52,17 @@ fn cut_short(pool: &str) -> bool {
     ending(pool) || super::writers::cohort::ended_by_stop()
 }
 
+/// What a check is for. Only a planned one makes room for saves.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cause {
+    /// Its time has come, and nobody waits for it.
+    Planned,
+    /// Someone or a repair waits for it.
+    Asked,
+    /// The set was cut off, and may need only its marked areas repaired.
+    Stop,
+}
+
 /// Runs what is due on every pool. Checks take hours and get their own
 /// threads, so other pools stay maintained.
 pub fn maintain(mount: &IntentMount, now: i64) -> Result<()> {
@@ -251,7 +262,7 @@ pub(super) fn check_interrupted(mount: &IntentMount, pool: &str, now: i64) -> Re
         .iter()
         .filter(|set| waits(pool, &layout, set) && !held(pool, &layout, set))
     {
-        let checked = check_parity_set(mount, pool, &set.home_id, &review, true).map(drop);
+        let checked = check_parity_set(mount, pool, &set.home_id, &review, Cause::Stop).map(drop);
         if checked.is_err() {
             if super::writers::cohort::ended_by_stop() {
                 return checked;
@@ -361,7 +372,9 @@ fn check_reported(mount: &IntentMount, pool: &str, now: i64) -> Result<()> {
         let set = layout.parity_sets.iter().find(|set| set.fs_uuid == *area);
         let connection = returned(pool, &layout, area);
         let checked = check_damaged(mount, pool, area, false).and_then(|_| match set {
-            Some(set) => check_parity_set(mount, pool, &set.home_id, &review, false).map(drop),
+            Some(set) => {
+                check_parity_set(mount, pool, &set.home_id, &review, Cause::Asked).map(drop)
+            }
             None => Ok(()),
         });
         if checked.is_err() && cut_short(pool) {
@@ -730,6 +743,11 @@ fn check_everything(
     let mut checked_areas = BTreeSet::new();
     let mut waiting = BTreeMap::new();
     let mut guided = by_owner;
+    let cause = if by_owner {
+        Cause::Asked
+    } else {
+        Cause::Planned
+    };
     let mut record = |area: &str, result: Result<()>| {
         if let Err(e) = &result {
             if let Some(step) = next_step(e) {
@@ -763,7 +781,7 @@ fn check_everything(
     {
         let checked = match set.state {
             ParitySetState::Ready if set.absent().is_empty() => {
-                check_parity_set(mount, pool, &set.home_id, review, false).map(drop)
+                check_parity_set(mount, pool, &set.home_id, review, cause).map(drop)
             }
             _ if !set.absent().is_empty() => Err(invalid("a disk of this storage is missing")),
             _ => Err(invalid("not checked, this storage needs repair first")),
@@ -782,7 +800,7 @@ fn check_everything(
         .iter()
         .filter(|m| !done.contains(&m.fs_uuid) && !too_early.contains(&m.fs_uuid))
     {
-        let checked = check_fast_mirror(mount, pool, &layout, mirror).map(drop);
+        let checked = check_fast_mirror(mount, pool, &layout, mirror, cause).map(drop);
         record(&mirror.fs_uuid, checked);
     }
     let mut scrubbed = BTreeSet::new();
@@ -1232,7 +1250,7 @@ fn check_mirror(
         super::ssd_tier::unmount_fast_mirror(pool, mirror)?;
         s.activate(pool, false)?;
     }
-    let counts = check_fast_mirror(mount, pool, layout, mirror)?;
+    let counts = check_fast_mirror(mount, pool, layout, mirror, Cause::Asked)?;
     let mut s = Store::open_wait(mount.clone(), STORE_WAIT)?;
     super::damage::accept(&s.journal, pool, area, counts)?;
     reopen_checked(&mut s, pool, area)?;
@@ -1407,10 +1425,11 @@ fn check_fast_mirror(
     pool: &str,
     layout: &Layout,
     mirror: &super::ssd_tier::FastMirrorRecord,
+    cause: Cause,
 ) -> Result<super::writers::recent::ErrorCounts> {
     goes_on(pool)?;
     let journal = Journal::pin(mount.clone(), false)?;
-    super::ssd_tier::check_fast_mirror(pool, mirror, layout, &journal)
+    super::ssd_tier::check_fast_mirror(pool, mirror, layout, &journal, cause == Cause::Planned)
 }
 
 /// A folder that needed a disk may do without it since its check has passed.
@@ -1531,13 +1550,13 @@ pub(super) fn begin_in_use(
     Ok(ready.then_some(layout))
 }
 
-// Caller holds the pool lease; `after_stop` lets an interrupted set repair only marked areas.
+// Caller holds the pool lease.
 pub(super) fn check_parity_set(
     mount: &IntentMount,
     id: &str,
     home_id: &str,
     digest: &str,
-    after_stop: bool,
+    cause: Cause,
 ) -> Result<u64> {
     goes_on(id)?;
     if super::parity::session::unread(id, home_id) {
@@ -1605,7 +1624,7 @@ pub(super) fn check_parity_set(
         // The files can be read while the check runs.
         super::readiness::schedule_refresh(mount, true);
     }
-    let repaired = after_stop
+    let repaired = cause == Cause::Stop
         && match super::parity::session::repair_marked(&journal, id, &set, &layout.members) {
             Ok(repaired) => repaired,
             Err(e) => {
@@ -1617,13 +1636,13 @@ pub(super) fn check_parity_set(
         Ok(None)
     } else {
         super::parity::reshape::live::drop_copy(mount, id, &layout, &set)?;
-        super::parity::session::check(&journal, id, &set, cache).map(Some)
+        super::parity::session::check(&journal, id, &set, cache, cause == Cause::Planned).map(Some)
     };
     let wrong =
         |proof: &super::parity::ScrubProof| proof.mismatch_cnt > 0 && !proof.degraded_during_check;
     if generation.is_none() && matches!(&md_res, Ok(Some(proof)) if wrong(proof)) {
         super::parity::session::fence_for_check(&journal, id, &set)?;
-        return check_parity_set(mount, id, home_id, digest, false);
+        return check_parity_set(mount, id, home_id, digest, Cause::Asked);
     }
     let mut scrubbed = None;
     let md_res = match md_res {
@@ -1709,7 +1728,7 @@ pub(super) fn check_parity_set(
             }
             Ok(_) if generation.is_none() => {
                 super::parity::session::fence_for_check(&journal, id, &set)?;
-                return check_parity_set(mount, id, home_id, digest, false);
+                return check_parity_set(mount, id, home_id, digest, Cause::Asked);
             }
             Ok(status) => {
                 match super::parity::rebuild::name_damage(&journal, id, &layout, &set, &status) {
