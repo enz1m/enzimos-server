@@ -3051,6 +3051,10 @@ pub fn watch(mount: super::IntentMount) -> Result<()> {
         }
         result = isolated.and(result);
         super::cache_ssd::watch(&j, &pool);
+        let looked = super::crypto::watch_key(&j, &pool);
+        if let Some(e) = super::news(&pool, "key", &looked) {
+            tracing::warn!(%pool, %e, "not known whether the key has to be kept or removed");
+        }
         // A power cut before the next refresh would hide the error.
         match super::damage::notice(&j, &pool) {
             Ok(new) => changed |= new,

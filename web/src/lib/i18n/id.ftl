@@ -6124,6 +6124,7 @@ smart-disk-missing = Disk hilang
 smart-unnamed-pool = Pool penyimpanan
 smart-no-disks-connected = 0 dari { $count } disk terhubung
 smart-no-disks-reconnect = Sambungkan kembali disk asli pool ini, lalu pilih Periksa lagi. Biarkan disk sebagaimana adanya.
+smart-set-aside = { $disks } tersambung, tetapi pool tetap berjalan tanpanya.
 smart-goes-on-title =
     { $count ->
         [0] Satu disk hilang. Penyimpanan tetap berjalan tanpanya.

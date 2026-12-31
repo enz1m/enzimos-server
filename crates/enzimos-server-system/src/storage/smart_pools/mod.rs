@@ -35,6 +35,7 @@ pub mod health;
 pub mod jobs;
 mod journal;
 pub mod keep;
+mod kept_key;
 pub mod ledger;
 mod linux;
 pub mod live_change;

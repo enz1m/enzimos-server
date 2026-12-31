@@ -6275,6 +6275,7 @@ smart-disk-missing = Диск отсутствует
 smart-unnamed-pool = Пул хранения
 smart-no-disks-connected = Подключено 0 из { $count } дисков
 smart-no-disks-reconnect = Подключите исходные диски этого пула и выберите «Проверить снова». Оставьте диски как есть.
+smart-set-aside = { $disks }: диск подключён, но пул работает без него.
 smart-goes-on-title =
     { $count ->
         [0] Одного диска не хватает. Сохранение продолжается без него.

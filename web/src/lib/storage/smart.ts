@@ -665,6 +665,8 @@ export function missingDisks(p: Pool): { disks: Member["disk"][]; back: Member["
       if (listed.includes(label(m)) && !away.some((a) => a.disk.id === m.disk.id)) away.push(m);
   const known = [...away, ...(p.decision?.expected.map((e) => e.expected) ?? [])].map(label);
   const back = p.decision?.expected.filter((e) => e.state === "returned").map((e) => e.expected.disk) ?? [];
+  const aside = p.decision ? -1 : away.findIndex((m) => m.disk.id === oldDisk(p));
+  if (aside >= 0) back.push(...away.splice(aside, 1).map((m) => m.disk));
   return { disks: away.map((m) => m.disk), back, rest: listed.filter((name) => !known.includes(name)) };
 }
 /** The disks that are connected again while the pool still has to open. */

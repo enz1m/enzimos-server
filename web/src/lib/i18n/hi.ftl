@@ -6184,6 +6184,7 @@ smart-disk-missing = डिस्क गायब है
 smart-unnamed-pool = स्टोरेज पूल
 smart-no-disks-connected = { $count } में से 0 डिस्क जुड़ी हैं
 smart-no-disks-reconnect = इस पूल की मूल डिस्क फिर से जोड़ें, फिर दोबारा जाँचें चुनें। डिस्क को वैसे ही रहने दें।
+smart-set-aside = { $disks } जुड़ी हुई है, लेकिन पूल उसके बिना चल रहा है।
 smart-goes-on-title =
     { $count ->
         [0] एक डिस्क गायब है। उसके बिना भी सहेजना जारी है।

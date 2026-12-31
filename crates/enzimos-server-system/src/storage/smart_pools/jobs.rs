@@ -1103,6 +1103,7 @@ impl Store {
         super::workloads::unwant(&self.journal, &job.pool, &job.layout)?;
         self.execute(job, provider)?;
         provider.forget(job);
+        super::crypto::forget(&job.pool);
         let mut ledger = self.admission_ledger()?;
         ledger.release_pool(&job.pool);
         self.save_admission_ledger(&ledger)?;

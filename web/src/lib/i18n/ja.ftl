@@ -6124,6 +6124,7 @@ smart-disk-missing = ディスクが見つかりません
 smart-unnamed-pool = ストレージプール
 smart-no-disks-connected = { $count } 台中 0 台のディスクが接続されています
 smart-no-disks-reconnect = このプールの元のディスクを接続し直し、再確認を選んでください。ディスクには変更を加えないでください。
+smart-set-aside = { $disks } は接続されていますが、プールはそのディスクなしで動作しています。
 smart-goes-on-title =
     { $count ->
         [0] ディスクが1台見つかりません。保存はそのディスクなしで続いています。

@@ -11,6 +11,7 @@
     loading,
     reopens = false,
     opening = false,
+    aside = () => false,
     disk,
     grows,
     ongrow,
@@ -22,6 +23,8 @@
     /** The missing disks are connected again, but not used yet. */
     reopens?: boolean;
     opening?: boolean;
+    /** Whether this missing disk is connected although the pool went on without it. */
+    aside?: (member: string) => boolean;
     disk: (member: string) => { name: string; look: { rotational: boolean; transport: string } };
     /** Whether this kind can get more space now. */
     grows: (type: ProtectionType) => boolean;
@@ -57,7 +60,9 @@
     if (k.missing.length) {
       const count = k.missing.length;
       const folders = list(k.folders.map((f) => `“${f}”`));
-      const lines = [t("protection-missing", { count, disks: list(k.missing.map((m) => disk(m).name)) })];
+      const away = k.missing.filter((m) => !aside(m));
+      const lines = k.missing.filter(aside).map((m) => t("smart-set-aside", { disks: disk(m).name }));
+      if (away.length) lines.push(t("protection-missing", { count: away.length, disks: list(away.map((m) => disk(m).name)) }));
       if (k.readable) {
         lines.push(t(k.saves ? "protection-opens-saves" : "protection-opens", { folders }), k.givenUp ? t("protection-add-disk") : t("protection-replace", { count }));
       } else if (k.complete === false) {

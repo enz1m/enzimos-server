@@ -3910,6 +3910,7 @@ smart-disk-missing = Disk missing
 smart-unnamed-pool = Storage pool
 smart-no-disks-connected = 0 of { $count } disks connected
 smart-no-disks-reconnect = Reconnect this pool’s original disks, then choose Check again. Leave the disks as they are.
+smart-set-aside = { $disks } is connected, but the pool goes on without it.
 smart-goes-on-title =
     { $count ->
         [0] A disk is missing. Saving goes on without it.

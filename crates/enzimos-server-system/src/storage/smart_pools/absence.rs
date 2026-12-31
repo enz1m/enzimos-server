@@ -2423,7 +2423,13 @@ impl Store {
         }
         writers::settled(key, decided.is_err());
         decided?;
-        tracing::warn!(pool, ?lost, "disks missing, saving goes on without them");
+        let read_only = folder_names(&layout, |home| layout.home_waits(home));
+        tracing::warn!(
+            pool,
+            ?lost,
+            ?read_only,
+            "the pool goes on without these disks"
+        );
         self.note_spares(pool, &layout, &lost)?;
         Ok(())
     }

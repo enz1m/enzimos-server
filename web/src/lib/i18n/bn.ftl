@@ -6171,6 +6171,7 @@ smart-disk-missing = ডিস্ক পাওয়া যাচ্ছে ন�
 smart-unnamed-pool = স্টোরেজ পুল
 smart-no-disks-connected = { $count }টি ডিস্কের মধ্যে ০টি সংযুক্ত
 smart-no-disks-reconnect = এই পুলের আসল ডিস্কগুলো আবার সংযুক্ত করুন, তারপর আবার পরীক্ষা করুন। ডিস্কগুলো যেমন আছে তেমনই রাখুন।
+smart-set-aside = { $disks } সংযুক্ত আছে, কিন্তু পুল সেটি ছাড়াই চলছে।
 smart-goes-on-title =
     { $count ->
         [0] একটি ডিস্ক পাওয়া যাচ্ছে না। সেটি ছাড়াই সংরক্ষণ চলছে।

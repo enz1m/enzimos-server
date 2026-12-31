@@ -9215,6 +9215,28 @@ fn guidance(v: &Value) -> Value {
         return json!({"pool":v["pool"],"revision":v["revision"],"job":null,"lifecycle":state,"action":action,
             "reason":reason,"prerequisite":next,"effect":"Saving resumes after the check passes."});
     }
+    // Everything else in the pool can still be changed, so this stays "none".
+    if action == "none"
+        && state == "enrolled"
+        && v["job"].is_null()
+        && let Some(m) = v["inventory"]["fastMirrorStatus"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|m| m["nextAction"] == "replace-side" && m["writable"] == false)
+        && let Some(side) = m["missingSide"].as_str()
+    {
+        let side = side.to_uppercase();
+        let next = if m["restartFirst"] == true {
+            format!("Restart the server first. Then replace the {side} side on the Storage page.")
+        } else {
+            format!("Replace the {side} side on the Storage page.")
+        };
+        return json!({"pool":v["pool"],"revision":v["revision"],"job":null,"lifecycle":state,"action":action,
+            "reason":format!("A Fast mirror runs without its {side} side, so nothing new can be saved there."),
+            "prerequisite":next,
+            "effect":"Saving is possible again when all files are on the new disk."});
+    }
     if action == "inspect"
         && state == "enrolled"
         && !checking.is_empty()
@@ -9844,7 +9866,7 @@ fn guidance(v: &Value) -> Value {
             "Everything on the disk you choose is erased. Its files are then rebuilt from the other disks.",
         ),
         "add" if v["repair"]["returned"].is_string() => (
-            "The pool checked the returned disk. Its files may be out of date.",
+            "A disk of this pool is connected again, but the pool already went on without it. Its files may be out of date.",
             "In Add disk, choose the returned disk only if you no longer need its contents. Otherwise keep it and choose another empty disk.",
             "Adding the disk erases it. Follow the repair steps to rebuild copies from the other disks.",
         ),

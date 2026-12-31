@@ -2,7 +2,8 @@
 //! Only wrapped keys cross the intent boundary. A rotation changes LUKS slots,
 //! never the volume keys or any of the higher-level filesystem identities.
 use super::{
-    Member, Result, Store, invalid, journal::Journal, linux::command, require, unavailable,
+    Member, Result, Store, invalid, journal::Journal, kept_key, linux::command, require,
+    unavailable,
 };
 use crate::storage::silent::gone;
 use crate::storage::{
@@ -355,6 +356,7 @@ impl Keys {
 
 // A recovery-only pool can enroll another disk for ten minutes after
 // confirmation. The watcher drops expired locked pages even on idle hosts.
+// Its own disks open for as long as the pool is open, see `kept_key`.
 struct Ticket {
     generation: u64,
     expires: std::time::Instant,
@@ -363,9 +365,10 @@ struct Ticket {
 static MANUAL: LazyLock<Mutex<BTreeMap<String, Ticket>>> = LazyLock::new(Default::default);
 pub(super) fn expire() {
     let now = std::time::Instant::now();
-    if let Ok(mut tickets) = MANUAL.lock() {
-        tickets.retain(|_, t| t.expires > now);
-    }
+    let mut tickets = MANUAL.lock().unwrap_or_else(|e| e.into_inner());
+    tickets.retain(|_, t| t.expires > now);
+    let again = to_remove().clone();
+    again.iter().for_each(|pool| remove_kept(pool));
 }
 fn remember(pool: &str, g: &Generation, key: &LockedKey32) -> Result<()> {
     let ticket = Ticket {
@@ -378,6 +381,93 @@ fn remember(pool: &str, g: &Generation, key: &LockedKey32) -> Result<()> {
         .map_err(unavailable)?
         .insert(pool.into(), ticket);
     Ok(())
+}
+/// Pools whose kept key could not be removed yet. This and the kept keys only
+/// change while `MANUAL` is locked.
+static TO_REMOVE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+fn to_remove() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
+    TO_REMOVE.lock().unwrap_or_else(|e| e.into_inner())
+}
+/// Removes the key of a pool. The watcher tries again if that fails.
+pub(super) fn forget(pool: &str) {
+    let mut tickets = MANUAL.lock().unwrap_or_else(|e| e.into_inner());
+    tickets.remove(pool);
+    remove_kept(pool);
+}
+fn remove_kept(pool: &str) {
+    let removed = kept_key::forget(pool);
+    if removed.is_ok() {
+        to_remove().remove(pool);
+    } else {
+        to_remove().insert(pool.to_owned());
+    }
+    if let Some(e) = super::news(pool, "kept key", &removed) {
+        tracing::warn!(pool, %e, "key not removed from memory, trying again");
+    }
+}
+/// Keeps the key that was entered once the pool's disks are on record and open,
+/// and removes it once none of them is open or the pool has another key.
+pub(super) fn watch_key(j: &Journal, pool: &str) -> Result<()> {
+    let tickets = MANUAL.lock().unwrap_or_else(|e| e.into_inner());
+    let ticket = tickets
+        .get(pool)
+        .filter(|t| t.expires > std::time::Instant::now());
+    let kept = kept_key::generation(pool)?;
+    if ticket.is_none() && kept.is_none() {
+        return Ok(());
+    }
+    let current = Keys::load(j, pool)?.current().number();
+    let mut open = false;
+    for m in &recorded(j, pool)? {
+        open = open || is_open(m)?;
+    }
+    if kept.is_some_and(|g| g != current) || ticket.is_none() && !open {
+        remove_kept(pool);
+    }
+    if let Some(t) = ticket.filter(|t| t.generation == current && open && kept != Some(current)) {
+        let done = kept_key::keep(pool, current, &t.key);
+        if done.is_ok() {
+            to_remove().remove(pool);
+        } else {
+            remove_kept(pool);
+        }
+        if let Some(e) = super::news(pool, "keep key", &done) {
+            tracing::warn!(pool, %e, "a disk that leaves later needs the recovery key again");
+        }
+    }
+    Ok(())
+}
+fn recorded(j: &Journal, pool: &str) -> Result<Vec<Member>> {
+    let head: Option<super::store::Decision> = j.single(&super::store::head(pool))?;
+    Ok(head.map(|h| h.required).unwrap_or_default())
+}
+/// Whether the disk that is connected now is open. A mapping that a pulled disk
+/// left behind doesn't count.
+fn is_open(m: &Member) -> Result<bool> {
+    let Some(c) = &m.luks else { return Ok(false) };
+    if !Path::new(&c.path()).try_exists().map_err(unavailable)? || is_left_behind(m) {
+        return Ok(false);
+    }
+    match verify_mapper(m) {
+        Ok(()) => Ok(true),
+        Err(e) if e.0 == "disk-changed" => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+/// The kept key. It only opens a recorded disk while another one is open.
+fn reopening_key(
+    j: &Journal,
+    pool: &str,
+    g: &Generation,
+    wanted: &[Member],
+    m: &Member,
+) -> Result<Option<LockedKey32>> {
+    let recorded = recorded(j, pool)?;
+    let mut others = recorded.iter().filter(|o| *o != m && o.luks.is_some());
+    if !wanted.iter().all(|m| recorded.contains(m)) || !others.any(|o| verify_mapper(o).is_ok()) {
+        return Ok(None);
+    }
+    kept_key::kept(pool, g.number())
 }
 fn credential(pool: &str, g: &Generation) -> Result<LockedKey32> {
     if let Some(t) = MANUAL.lock().map_err(unavailable)?.get(pool)
@@ -412,14 +502,12 @@ pub(super) fn needs_key(j: &Journal, pool: &str, m: &Member) -> Result<bool> {
         return Ok(false);
     }
     let keys = Keys::load(j, pool)?;
-    let known = MANUAL
-        .lock()
-        .map_err(unavailable)?
-        .get(pool)
-        .is_some_and(|t| {
-            t.generation == keys.current().number() && t.expires > std::time::Instant::now()
-        });
-    Ok(keys.current().sealed.is_none() && !known)
+    let g = keys.current();
+    if g.sealed.is_some() || entered(pool) == Some(g.number()) {
+        return Ok(false);
+    }
+    let kept = reopening_key(j, pool, g, std::slice::from_ref(m), m);
+    Ok(!matches!(kept, Ok(Some(_))))
 }
 
 /// The wrapped keys a disk carries for this pool, newest first. During a change
@@ -479,8 +567,8 @@ pub(super) fn unlock_found(pool: &str, members: &[Member], secret: &str) -> Resu
             g.test(m, &key)?;
         }
         remember(pool, &g, &key)?;
-        if let Err(e) = open_verified(pool, members, &g) {
-            MANUAL.lock().map_err(unavailable)?.remove(pool);
+        if let Err(e) = open_verified(pool, members, &g, None) {
+            forget(pool);
             return Err(e);
         }
         return Ok(g.number());
@@ -798,6 +886,7 @@ impl Keys {
             }
             self.retiring = true;
             self.save(j, pool)?;
+            forget(pool);
         }
         // Verify the whole cohort before retiring even one old slot, including
         // after restart with an untrusted or partially written member header.
@@ -816,7 +905,7 @@ impl Keys {
         self.pending = None;
         self.retiring = false;
         self.save(j, pool)?;
-        MANUAL.lock().map_err(unavailable)?.remove(pool);
+        forget(pool);
         if self.active.sealed.is_none() {
             remember(pool, &self.active, key)?;
         }
@@ -863,7 +952,7 @@ pub(super) fn activate(j: &Journal, pool: &str, members: &[Member]) -> Result<()
             keys.finish(j, pool, members, old.as_ref(), &key)?;
         }
     }
-    open_verified(pool, members, keys.current())
+    open_verified(pool, members, keys.current(), Some(j))
 }
 
 // Opening containers is independent of normal activation. In particular a
@@ -874,7 +963,7 @@ pub(super) fn open_members(j: &Journal, pool: &str, members: &[Member]) -> Resul
     }
     b18::check_secret_environment()?;
     let keys = Keys::load(j, pool)?;
-    open_verified(pool, members, keys.current())
+    open_verified(pool, members, keys.current(), Some(j))
 }
 
 pub(super) fn retired_key(j: &Journal, pool: &str, m: &Member) -> Result<Option<&'static str>> {
@@ -912,7 +1001,12 @@ pub(super) fn open_retired(j: &Journal, pool: &str, m: &Member) -> Result<()> {
     )
 }
 
-fn open_verified(pool: &str, members: &[Member], generation: &Generation) -> Result<()> {
+fn open_verified(
+    pool: &str,
+    members: &[Member],
+    generation: &Generation,
+    reopens: Option<&Journal>,
+) -> Result<()> {
     let mut opened = Vec::new();
     let result = (|| {
         let mut key = None;
@@ -928,6 +1022,11 @@ fn open_verified(pool: &str, members: &[Member], generation: &Generation) -> Res
             if Path::new(&c.path()).try_exists().map_err(unavailable)? {
                 verify_mapper(m)?;
                 continue;
+            }
+            if key.is_none()
+                && let Some(j) = reopens
+            {
+                key = reopening_key(j, pool, generation, members, m).unwrap_or_default();
             }
             if key.is_none() {
                 key = Some(credential(pool, generation)?);
@@ -1023,13 +1122,18 @@ impl crate::query::Query for Control {
             let result = if activate && members.iter().any(|m| verify_mapper(m).is_err()) {
                 s.activate_at_start(pool)
             } else {
-                open_verified(pool, &members, keys.current()).and_then(|()| s.open_for_review(pool))
+                open_verified(pool, &members, keys.current(), None)
+                    .and_then(|()| s.open_for_review(pool))
             };
             if let Err(e) = result {
                 // The key is right. The pool then offers to go on without the disk,
                 // or the refresh releases what still uses a pulled one.
                 if super::failing::refusal(pool).is_none() && !members.iter().any(is_left_behind) {
-                    MANUAL.lock().map_err(unavailable)?.remove(pool);
+                    if members.iter().any(|m| verify_mapper(m).is_ok()) {
+                        MANUAL.lock().map_err(unavailable)?.remove(pool);
+                    } else {
+                        forget(pool);
+                    }
                     return Err(e);
                 }
                 tracing::warn!(pool, %e, "unlocked, but not every folder opened");
@@ -1216,5 +1320,25 @@ mod tests {
             slots(&json!({"keyslots":{"0":{},"1":{}}})).unwrap(),
             ["0", "1"]
         );
+    }
+
+    #[test]
+    fn a_kept_key_answers_no_other_question_and_can_be_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = (Store::fixture(dir.path(), true).unwrap().new_pool()).unwrap();
+        let secret = b18::generate_recovery_key().unwrap();
+        let (g, key) = Generation::create(&pool, 1, &secret, false).unwrap();
+        if kept_key::generation(&pool).is_err() {
+            eprintln!("no kernel keyring here");
+            return;
+        }
+        kept_key::keep(&pool, 1, &key).unwrap();
+        // As after the ten minutes or a restart of the service.
+        assert_eq!(entered(&pool), None);
+        assert!(credential(&pool, &g).is_err());
+        assert_eq!(*kept_key::kept(&pool, 1).unwrap().unwrap(), *key);
+        assert!(kept_key::kept(&pool, 2).unwrap().is_none());
+        forget(&pool);
+        assert_eq!(kept_key::generation(&pool).unwrap(), None);
     }
 }

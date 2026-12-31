@@ -99,7 +99,7 @@ function missingDisk(two = false): Pool {
       fastMirrorHealth: "degraded",
       fastMirrorStatus: [{
         ...mirror, mounted: true, writable: false, degraded: true, failuresTolerated: 0, missingSide: "ssd", nextAction: "replace-side",
-        warning: "Fast mirror is degraded (0 failures tolerated): the SSD side is missing. You can open and copy the files, but not save new ones. Losing the remaining side will lose this folder. Replace the SSD side.",
+        warning: "Fast mirror is degraded (0 failures tolerated): it runs without its SSD side. You can open and copy the files, but not save new ones. Losing the remaining side will lose this folder. Replace the SSD side.",
       }],
       areas: [{ id: area, preset: "safe", readable: true, writable: false, redundancy: 1, salvage: "known" }],
       bindings: [{ fs_uuid: area, preset: "safe", legs: [slot(2), slot(3)] }],

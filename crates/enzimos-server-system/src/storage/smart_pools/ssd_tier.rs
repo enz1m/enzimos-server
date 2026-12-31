@@ -1618,6 +1618,9 @@ pub struct FastMirrorRuntimeStatus {
     pub failures_tolerated: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing_side: Option<String>,
+    /// The server has to restart before the missing side can be replaced.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restart_first: bool,
     /// The disks of the missing side are connected, so it can be rebuilt on
     /// them.
     #[serde(default)]
@@ -2294,6 +2297,7 @@ pub fn probe_fast_mirror_status(
         .unwrap_or_default();
     let loses_newer = (undecided.iter())
         .any(|found| matches!(&keep_sides[..], [keep] if found.loses(keep) == Newer::Yes));
+    let restart = degraded && missing_side.as_deref() == Some("ssd") && restart_first(pool, fm);
     let (warning, next_action) = if !mounted_any
         && super::checksums::failed_stripe(pool, &fm.home_id)
     {
@@ -2344,15 +2348,15 @@ pub fn probe_fast_mirror_status(
         } else {
             "Files are read-only until a new disk is in"
         };
-        let what = if missing_side.as_deref() == Some("ssd") && restart_first(pool, fm) {
-            "the SSD side is missing. You can open and copy the files, but not save new ones. Losing the remaining side will lose this folder. Restart the server first, then replace the SSD side.".to_owned()
+        let what = if restart {
+            "it runs without its SSD side. You can open and copy the files, but not save new ones. Losing the remaining side will lose this folder. Restart the server first, then replace the SSD side.".to_owned()
         } else if ssd_ok && hdd_ok {
             format!(
                 "the {side_label} side is out of date and not in use. {rw_note}, but losing the other side will lose this folder. Rebuild the {side_label} side."
             )
         } else {
             format!(
-                "the {side_label} side is missing. You can open and copy the files, but not save new ones. Losing the remaining side will lose this folder. Replace the {side_label} side."
+                "it runs without its {side_label} side. You can open and copy the files, but not save new ones. Losing the remaining side will lose this folder. Replace the {side_label} side."
             )
         };
         (
@@ -2392,6 +2396,7 @@ pub fn probe_fast_mirror_status(
         refusing: Vec::new(),
         stopped: Vec::new(),
         missing_side,
+        restart_first: restart,
         warning,
         next_action,
     }

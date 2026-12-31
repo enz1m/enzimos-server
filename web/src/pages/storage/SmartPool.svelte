@@ -194,7 +194,8 @@
           const flash = cacheDisks.has(m.records_guid) || !!i.fastMirrors?.some((fm) => fm.ssdSide?.includes(m.records_guid));
           const found = gone ? "missing" : standingOf(phys?.disk, phys?.silent);
           const unsaved = !gone && lostSaves(m);
-          const standing = (unsaved || back) && ["good", "unknown"].includes(found) ? "attention" : found;
+          const aside = gone && !again && !pool.decision && !!phys && m.disk.id === oldDisk(pool);
+          const standing = aside ? "attention" : (unsaved || back) && ["good", "unknown"].includes(found) ? "attention" : found;
           return {
             key: m.records_guid,
             diskId: phys?.disk.id,
@@ -1011,6 +1012,7 @@
     if (action === "scrub") return { text: t("smart-partly-read-only") };
     if (i?.fastMirrorStatus?.some((fm) => fm.newDisk) && r.reason) return { text: plain(r.reason), reason: true };
     if (missingCopy.length && !closed.length && !held.length) return { text: t("smart-missing-copy", { folders: missingCopy.join(", ") }), reason: true };
+    if (givenUp.length && !goneCount && gone.back.length) return { text: t("smart-set-aside", { disks: firstOf(gone.back.map(label)) }) };
     if (givenUp.length) return { text: t(lossAccess.allWritable ? "smart-goes-on-title" : "smart-missing-title", disks), names };
     if (disksBehind(pool)) return { text: t("smart-disk-behind-title") };
     if (action === "changing" && checked.length) return { text: t("smart-parity-checking") };
@@ -1314,7 +1316,7 @@
   });
   const away = $derived([
     ...memberDisks.filter((d) => d.standing === "missing").map((d) => d.key),
-    ...everyDisk.filter((m) => gone.disks.some((d) => d.id === m.disk.id)).map((m) => m.records_guid),
+    ...everyDisk.filter((m) => [...gone.disks, ...(pool.decision ? [] : gone.back)].some((d) => d.id === m.disk.id)).map((m) => m.records_guid),
   ]);
   const types = $derived(i ? protectionTypes(i, away, forecast) : []);
   /** Folders whose state the protection types on this page already explain. */
@@ -2032,7 +2034,7 @@
           </div>
         {/if}
         {#if types.length}
-          <PoolProtection {types} reopens={!!pool.reopens} loading={forecast === undefined} opening={opening(pool)} disk={memberOf} grows={(k) => k.areas.some(growable)} ongrow={(k) => begin("grow", undefined, k.areas.find(growable))}>
+          <PoolProtection {types} reopens={!!pool.reopens} aside={(guid) => !pool.decision && everyDisk.some((m) => m.records_guid === guid && gone.back.some((d) => d.id === m.disk.id))} loading={forecast === undefined} opening={opening(pool)} disk={memberOf} grows={(k) => k.areas.some(growable)} ongrow={(k) => begin("grow", undefined, k.areas.find(growable))}>
             {#snippet more(k)}
               {#each i.paritySets?.filter((ps) => !k.missing.length && k.areas.includes(ps.fs_uuid)) ?? [] as ps (ps.home_id)}{@render parityGroups(ps)}{/each}
             {/snippet}
