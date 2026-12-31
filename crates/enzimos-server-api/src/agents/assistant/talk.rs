@@ -62,6 +62,8 @@ const UNNAMED: &str =
     "Ask the person for the missing name or location. Do not invent one or retry.";
 const QUESTION: &str =
     "The person only asked a question. Answer it. You can offer this change in words.";
+const BACKUPS: &str =
+    "The person only asked about backups. Look them up with get_backups, then answer.";
 const UNCHANGED: &str = "Nothing was changed: no tool for it was called. If that is a change, call the tool that makes it now. Otherwise answer without claiming a change.";
 const SHORTLY: &str = "OK. I will use the tools for what the person asks next, and answer only that, in one or two short sentences.";
 const LAST: &str = "No more tool calls are possible in this turn. Tell the user what was done and what is still open.";
@@ -365,12 +367,14 @@ const REPORTS: &str = "Does this reply say in what state the server, its storage
 
 /// Only then can a reply claim to have done it. Lists of what is there read like that too.
 const ORDERS: &str = "Is this message an order to do something on the server, such as start, stop, create, delete, share or update? A question about how things are or how to do something is not an order. Reply yes or no only. Examples: \"Restart Photos\" yes. \"Let Ben see the music folder\" yes. \"Stop sharing videos\" yes. \"Can you update Photos?\" yes. \"Yes, go ahead\" yes. \"The same for Ben\" yes. \"Which apps are running?\" no. \"How do I share a folder?\" no. \"Is the folder shared?\" no. \"Can Ben open the folder?\" no. \"Who can change files in photos\" no. \"Did you share it?\" no. \"Is there an update?\" no. \"Should I replace it?\" no. \"Show me my folders\" no. \"Don't change anything. Who can open it?\" no. \"Thanks!\" no.";
+/// Small models start a backup when asked whether one runs.
+const STARTS: &str = "Does this message ask to start or make a backup? Reply yes or no only. Examples: \"Back up my server\" yes. \"Is a backup running?\" no. \"Can you make a backup?\" yes. \"Did the backup work?\" no. \"Could you start the backup now?\" yes. \"Are my backups fine?\" no. \"Would you back up the Windows machine?\" yes. \"When was the last backup?\" no.";
 /// Without a guide, a small model makes the steps up.
 const HOW: &str = "Does this message ask how or where to do something? Reply yes or no only. Examples: \"How do I share a folder?\" yes. \"Where can I change my name?\" yes. \"What are the steps to add a disk?\" yes. \"Can I use it on my TV, and how?\" yes. \"How full is my pool?\" no. \"How many apps do I have?\" no. \"Who can open photos?\" no. \"Can Ben open the films folder\" no. \"Where are my backups stored?\" no. \"Which folders do I have?\" no. \"How is the folder shared?\" no. \"List my apps\" no. \"Is the folder shared?\" no. \"Restart Photos\" no. \"Did the backup work?\" no. \"Thanks!\" no.";
 /// A second look at such a reply, as many plain facts pass for a change.
 const BY_ITSELF: &str = "Does the Assistant say in this reply that it has just made a change itself? Reply yes or no only. Examples: \"I've restarted Photos for you.\" yes. \"Photos and Books are installed. Notes is stopped.\" no. \"Yes, I shared it with Anna.\" yes. \"Anna can open the folder.\" no. \"The folder is shared with everyone.\" no. \"Done, Anna can read it now.\" yes. \"Photos was updated yesterday.\" no. \"I can't share that folder.\" no.";
 /// These read the message, the others the reply.
-const MESSAGES: [&str; 3] = [ASKS, ORDERS, HOW];
+const MESSAGES: [&str; 4] = [ASKS, ORDERS, HOW, STARTS];
 
 /// Reads a reply or a message on its own, without the chat that led to it.
 async fn is(state: &AppState, place: &Place, turn: &Turn, check: &str, text: &str) -> bool {
@@ -1148,7 +1152,7 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                 links::complete(state, who, current, &mut guides).await;
                 bare = 0;
             }
-            match carry_out(state, who, turn, call).await? {
+            match carry_out(state, place, who, turn, call).await? {
                 Came::Card => {
                     for guide in guides {
                         add(state, &turn.chat, "guide", guide).await?;
@@ -1195,7 +1199,13 @@ enum Came {
 }
 
 /// Runs one call and keeps its result.
-async fn carry_out(state: &AppState, who: &Caller, turn: &Turn, call: Called) -> Result<Came> {
+async fn carry_out(
+    state: &AppState,
+    place: &Place,
+    who: &Caller,
+    turn: &Turn,
+    call: Called,
+) -> Result<Came> {
     let chat = turn.chat.clone();
     let before = state.store.run(move |conn| items(conn, &chat)).await?;
     let asked = before.iter().rposition(|item| item.kind == "user");
@@ -1234,6 +1244,12 @@ async fn carry_out(state: &AppState, who: &Caller, turn: &Turn, call: Called) ->
         None
     } else if now.iter().any(|item| item.data["tool"] == tools::LOGS) {
         Some(STRANGERS)
+    } else if call.name == "run_backup"
+        && message.trim_end().ends_with(['?', '？', '؟'])
+        && !is(state, place, turn, STARTS, message).await
+        && !says_yes(state, place, turn, as_chat(STARTS, message)).await
+    {
+        Some(BACKUPS)
     } else if !tools::unnamed(state, &call.name, &kept["arguments"], &said).await {
         None
     } else if matches!(call.name.as_str(), "make_folder" | "share_folder") {

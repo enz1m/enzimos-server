@@ -1077,6 +1077,7 @@ fn backup_result(record: &Record) -> Option<Value> {
             .collect::<Vec<_>>()
     };
     Some(json!({
+        "running": record.busy() && record.job["action"] == "backup",
         "latestAttempt": latest.map_or("no backup yet", |r| r["result"].as_str().unwrap_or("unknown")),
         "lastSavedAt": saved.map(|r| &r["endedAt"]),
         "couldNotBeSaved": names("missed"),

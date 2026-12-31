@@ -571,7 +571,9 @@ pub(super) async fn unnamed(state: &AppState, tool: &str, arguments: &Value, sai
         "share_folder" | "stop_sharing" => "folder",
         _ => return false,
     };
-    let Some(name) = arguments[key].as_str() else {
+    // Some models write "" for no virtual machine.
+    let name = arguments[key].as_str();
+    let Some(name) = name.filter(|name| !name.trim().is_empty()) else {
         return tool != "run_backup";
     };
     if !mentioned(name) {
@@ -947,12 +949,24 @@ async fn carry(
         "share_folder" => return share_folder(state, who, &said).await,
         "stop_sharing" => return stop_sharing(state, said.given("folder")).await,
         "take_snapshot" => return take_snapshot(state, said.given("name")).await,
-        "run_backup" => return run_backup(state, said.text("vm")).await,
+        "run_backup" => {
+            return run_backup(state, said.text("vm").filter(|vm| !vm.is_empty())).await;
+        }
         "delete" => return delete(state, &said).await,
         name => return Err(Error::internal(format_args!("no such tool: {name}"))),
     }?;
     if matches!(tool.name, "get_backups" | "server_status" | "get_activity") {
         result["backupWarnings"] = json!(backup_warnings(state).await?);
+        if tool.name != "get_activity" {
+            let results = cloud::backup_results(state).await?;
+            let running = results.iter().any(|one| one["running"] == true);
+            result["backupRunning"] = match (results.is_empty(), running) {
+                (true, _) => "No off-site backup is running now, as none is set up.",
+                (_, true) => "An off-site backup is running now.",
+                (_, false) => "No off-site backup is running now.",
+            }
+            .into();
+        }
     }
     let mut seen = readable(result);
     if tool.name == "get_activity" {
