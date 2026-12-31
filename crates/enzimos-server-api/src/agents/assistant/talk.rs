@@ -1,7 +1,7 @@
 //! One answer: the model is asked, may look at things or ask for changes, and is asked again
 //! until it answers in words.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -91,6 +91,8 @@ pub(super) struct Place {
     answers: Arc<Answers>,
     owner: i64,
     number: u64,
+    /// What the checks said so far, so none is asked twice about the same words.
+    checked: Mutex<HashMap<String, bool>>,
 }
 
 impl Answers {
@@ -121,6 +123,7 @@ impl Answers {
             answers: self.clone(),
             owner,
             number,
+            checked: Mutex::default(),
         })
     }
 
@@ -375,19 +378,11 @@ async fn is(state: &AppState, place: &Place, turn: &Turn, check: &str, text: &st
     } else {
         "reply"
     };
-    let request = json!({
-        "model": turn.model, "stream": true, "temperature": 0, "max_tokens": 1,
-        "conversation_id": CHECKS,
-        "messages": [
-            {"role": "system", "content": check},
-            {"role": "user", "content": json!({key: text}).to_string()}
-        ]
-    });
-    let Ok(response) = ai::ask(state, "assistant", &request).await else {
-        return false;
-    };
-    let reply = read(place, response, Show::Nothing).await;
-    reply.is_ok_and(|r| visible(&r.text).trim().eq_ignore_ascii_case("yes"))
+    let messages = json!([
+        {"role": "system", "content": check},
+        {"role": "user", "content": json!({key: text}).to_string()}
+    ]);
+    says_yes(state, place, turn, messages).await
 }
 
 /// The same, asked in a second way before a yes counts: some models take every plain fact for
@@ -426,6 +421,10 @@ fn as_chat(check: &str, text: &str) -> Value {
 }
 
 async fn says_yes(state: &AppState, place: &Place, turn: &Turn, messages: Value) -> bool {
+    let asked = messages.to_string();
+    if let Some(known) = place.checked.lock().expect("checks").get(&asked) {
+        return *known;
+    }
     let request = json!({
         "model": turn.model, "stream": true, "temperature": 0, "max_tokens": 1,
         "conversation_id": CHECKS, "messages": messages,
@@ -433,8 +432,12 @@ async fn says_yes(state: &AppState, place: &Place, turn: &Turn, messages: Value)
     let Ok(response) = ai::ask(state, "assistant", &request).await else {
         return false;
     };
-    let reply = read(place, response, Show::Nothing).await;
-    reply.is_ok_and(|r| visible(&r.text).trim().eq_ignore_ascii_case("yes"))
+    let Ok(reply) = read(place, response, Show::Nothing).await else {
+        return false;
+    };
+    let yes = visible(&reply.text).trim().eq_ignore_ascii_case("yes");
+    place.checked.lock().expect("checks").insert(asked, yes);
+    yes
 }
 
 /// Whether something was looked up for this message and it orders no change. The person must see
@@ -444,6 +447,22 @@ async fn only_reads(state: &AppState, place: &Place, turn: &Turn, current: &[Ite
     let question = current.first().and_then(|item| item.data["text"].as_str());
     current.iter().any(looked)
         && !is(state, place, turn, ORDERS, question.unwrap_or_default()).await
+}
+
+fn words(text: &str) -> impl Iterator<Item = String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+}
+
+/// Whether every sentence takes at least two of three words from what was looked up. Such a
+/// reply repeats facts, and the checks for claims and advice find nothing in it.
+fn repeats(text: &str, facts: &HashSet<String>) -> bool {
+    sentences(text).into_iter().all(|sentence| {
+        let all = words(sentence).count();
+        let known = words(sentence).filter(|word| facts.contains(word)).count();
+        known * 3 >= all * 2
+    })
 }
 
 /// The sentences of `text` with what follows each, and its lines.
@@ -496,9 +515,12 @@ async fn without_steps(
     turn: &Turn,
     text: &str,
     unguided: Option<&str>,
+    facts: &HashSet<String>,
     again: bool,
 ) -> String {
     let all = sentences(text);
+    let own = all.iter().filter(|sentence| !repeats(sentence, facts));
+    let own = own.count();
     let mut how = None;
     if all.len() > SENTENCES {
         let asked = (INSTRUCTS, text);
@@ -506,13 +528,14 @@ async fn without_steps(
         return if steps { String::new() } else { text.into() };
     }
     let asked = (GUIDES, text);
-    if all.len() > 2 && !advises(state, place, turn, asked, unguided, &mut how).await {
+    if all.len() > 2 && own > 1 && !advises(state, place, turn, asked, unguided, &mut how).await {
         return text.into();
     }
     let mut kept = String::new();
     for sentence in all {
         let asked = (INSTRUCTS, sentence.trim());
         if sentence.trim().len() < 12
+            || repeats(sentence, facts)
             || !advises(state, place, turn, asked, unguided, &mut how).await
         {
             kept.push_str(sentence);
@@ -865,13 +888,23 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
             let all = sentences(&text);
             // At the end of a longer reply, such a sentence is easily missed.
             let end = all[all.len() - 1].trim();
+            let live = current
+                .iter()
+                .filter(|item| item.kind == "look" && item.data["tool"] != "search_docs");
+            let live: HashSet<_> = live
+                .filter_map(|item| item.data["result"].as_str())
+                .flat_map(words)
+                .collect();
+            let repeated_facts = looked && repeats(&text, &live);
             if !changing
                 && saved.is_none()
                 && (is(state, place, turn, CHANGED, &text).await
-                    || all.len() > 1 && is(state, place, turn, CHANGED, end).await
-                    // Some models miss a claim there, but not that an order was given.
-                    || says_yes(state, place, turn, as_chat(BY_ITSELF, &text)).await
-                        && surely(state, place, turn, ORDERS, question).await)
+                    || !repeated_facts
+                        && (!looked || is(state, place, turn, ORDERS, question).await)
+                        && (all.len() > 1 && is(state, place, turn, CHANGED, end).await
+                            // Some models miss a claim there, but not that an order was given.
+                            || surely(state, place, turn, ORDERS, question).await
+                                && says_yes(state, place, turn, as_chat(BY_ITSELF, &text)).await))
             {
                 let mut reads = only_reads(state, place, turn, current).await;
                 let unsupported = if reads {
@@ -912,11 +945,13 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                         && !about_access(item)
                 };
                 let open = tools::attention(state).await?.unwrap_or_default();
+                let status = current.iter().any(status);
                 let healthy = !open.is_empty()
+                    && (status || !repeated_facts)
                     && is(state, place, turn, HEALTHY, &text).await
                     && says_yes(state, place, turn, as_chat(FINE, &text)).await;
                 let guessed = !tried && !healthy && is(state, place, turn, REPORTS, &text).await;
-                let status = reminded || current.iter().any(status);
+                let status = reminded || status;
                 if (healthy || guessed) && !reminded {
                     reminded = true;
                     correction = Some(if guessed {
@@ -947,12 +982,13 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                             .is_some_and(|result| tools::names_found(question, &text, result))
                 });
                 let access = found
+                    || repeated_facts
                     || access
                         && !(unguided.is_some() && surely(state, place, turn, HOW, question).await);
                 let mut kept = if access {
                     text.clone()
                 } else {
-                    without_steps(state, place, turn, &text, unguided, again).await
+                    without_steps(state, place, turn, &text, unguided, &live, again).await
                 };
                 let asks_facts = kept != text
                     && only_reads(state, place, turn, current).await
