@@ -1189,6 +1189,22 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
             } else {
                 None
             };
+        // Splitting at “and” can separate the app from its data. Let the model
+        // weigh the whole question before it searches for installation steps.
+        const APP_POOL: &str = "Choose a pool to save app data";
+        const CHOOSING: &str = "Is this a question about how or where to choose an app's data pool? Reply yes or no only. Examples: Where do I pick storage when installing an app? yes. What button lets me set the app pool? yes. Which pool is Photos using? no. Install Photos on tank. no. Which pool is least full? no.";
+        if step == 1
+            && matches!(
+                suggestion.as_ref().and_then(|g| g["title"].as_str()),
+                Some(APP_POOL | "Install" | "Install an app")
+            )
+            && says_yes(state, place, turn, as_system(CHOOSING, question)).await
+            && let Some(guide) = help::guide(APP_POOL)
+        {
+            fitting.push(guide);
+            suggestion = None;
+            weighed = true;
+        }
         if step > 1
             && let Some(guide) = suggestion.take()
         {
