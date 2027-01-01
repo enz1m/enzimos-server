@@ -132,6 +132,10 @@ packages) whose repositories are not public yet.
   security boundaries, and [CONTRIBUTING.md](CONTRIBUTING.md) for contribution
   guidelines.
 
+## Community
+
+Questions, ideas or something to show? Join the [enzimOS forum](https://forum.enzim.dev).
+
 ## Licence
 
 enzimOS Server's own code is licensed under the [MIT licence](LICENSE), with
