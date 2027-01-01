@@ -19,7 +19,7 @@
   import { bytes, relativeTime } from "../lib/format";
   import { dateLocale, t } from "../lib/i18n";
   import { clearTransientToasts } from "../lib/ui/toast.svelte";
-  import { Button, Dialog, Icon, IconButton, Row, SearchField, Segmented, SplitView, TextField, showToast } from "../lib/ui";
+  import { Button, Dialog, Icon, IconButton, Row, SearchField, Segmented, Select, SplitView, TextField, showToast } from "../lib/ui";
   import { validate } from "../lib/ui/validation";
 
   type FilesApi = typeof liveFiles;
@@ -208,6 +208,11 @@
   let purgeOpen = $state(false);
   let versions = $state<string[]>();
   let unavailable = $state(false);
+  function switchDeleted(name: string) {
+    if (name === share) return;
+    open(name, "");
+    void showDeleted();
+  }
   async function showDeleted() {
     clearSelection();
     query = "";
@@ -1090,9 +1095,14 @@
         {:else if !shares.length && !share}
           <Row icon="folder-lock" title={t("files-no-shares")} subtitle={t("files-no-shares-hint")} />
         {:else if binOpen}
-          <div class="tools">
+          <div class="tools deleted">
             <IconButton icon="chevron-left" label={t("change-back")} onclick={back} />
             <h2>{t("files-recent")}</h2>
+            <Select label={t("shares-title")} bind:value={() => share, switchDeleted} disabled={busy}
+              options={[
+                ...(!editable(current) ? [{ value: share, label: shareNamed(share), disabled: true }] : []),
+                ...shares.filter(editable).map((s) => ({ value: s.name, label: shareLabel(s) })),
+              ]} />
           </div>
           <p class="note">{t("files-kept")}{keptNetwork ? " " + keptNetwork : ""}</p>
           <div class="scroll">
@@ -1423,6 +1433,8 @@
   .tools { display: flex; flex: none; align-items: center; gap: var(--enz-space-4); min-height: 32px; }
   .tools :global(.button) { flex: none; }
   h2 { margin: 0; font-size: var(--enz-text-body); font-weight: var(--enz-weight-semibold); }
+  .deleted :global(.select) { min-width: 0; max-width: 55%; margin-inline-start: auto; }
+  .deleted :global(.select select) { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
   .tools > h2:first-child { padding-inline-start: var(--enz-space-3); }
   .crumbs { display: flex; align-items: center; min-width: 0; color: var(--enz-text-muted); }
   .crumbs :global(.icon) { flex: none; }
