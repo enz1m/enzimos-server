@@ -884,6 +884,7 @@ import-refused-older-disk = На одном из дисков файлы ста�
 import-refused-other-system = Последней этот пул использовала другая система, и она его не экспортировала. Подтвердите, что она выключена, и импортируйте пул снова.
 import-refused-in-use = Файлы пула, импортированного только для чтения, ещё открыты. Закройте их и повторите попытку.
 error-folder-closed = Эта папка закрыта, поэтому ничего не изменено. Сначала откройте её в разделе «Хранилище».
+error-disks-starting = Сервер только что запустился, и дискам этого пула может понадобиться несколько минут. Повторите попытку чуть позже.
 import-release = Прекратить импорт
 import-release-title = Прекратить импортировать { $name }?
 import-released = { $name } больше не импортируется
@@ -1692,9 +1693,15 @@ pool-change-release-lost = { $count ->
    *[other] Disks { $disks } are missing or not completely replaced.
 } If you choose Replace first, the files may still be brought back from the parity. If you stop using the array now, that is no longer possible.
 pool-change-release-give-up = I give up the files on { $disks }
+pool-change-release-own-why = Закрывает пул и удаляет его общие папки с этого сервера, чтобы пул могла использовать другая система. Файлы остаются на дисках.
+pool-change-release-own-hint = Сервер закроет { $name } и удалит его общие папки. Ваши файлы останутся на дисках, и после этого диски можно вынуть.
+pool-change-release-closed-hint = Сервер удалит сохранённые настройки { $name } вместе с его общими папками, приложениями и виртуальными машинами. Ваши файлы останутся на дисках.
+pool-change-release-groups = Когда сервер принял этот пул, общие папки получили другую группу и другие права доступа. Они такими и останутся.
+pool-change-release-key = Сохраните ключ восстановления. Он может понадобиться, чтобы снова импортировать этот пул.
 pool-change-release-confirm = Stop using it
 pool-change-release-done = { $name } is no longer used by this server
 pool-change-release-opened = You let everyone with access change files in this pool. To get the old permissions back in Unraid, undo that first.
+pool-change-release-opened-own = Вы разрешили всем, у кого есть доступ, изменять файлы в этом пуле. Отменить это можно только до того, как вы перестанете использовать пул.
 pool-management-adopted-hint = Who can change its files, or stop using it
 pool-change-files-open = Let everyone with access change these files
 pool-change-files-open-why = For files that were already in the shares. They kept the permissions they had before.
@@ -1770,6 +1777,17 @@ plan-restores-files = Up to { $count ->
    *[other] { $count } files and folders get
 } the old permissions back.
 plan-releases = The files on the disks stay as they are.
+plan-forgets-apps = Приложения будут удалены (их файлы останутся на дисках): { $apps }
+plan-forgets-vms = Виртуальные машины будут удалены (их файлы останутся на дисках): { $vms }
+plan-forgets-backups = Резервное копирование других устройств остановится, пока вы не выберете для него другой пул.
+plan-forgets-docker = Docker хранил свои файлы в этом пуле, поэтому эти приложения будут снова загружены в другой пул и перезапущены: { $apps }
+plan-forgets-folders = Эти приложения остановятся, потому что используют папку в этом пуле. Они останутся установленными: { $apps }
+plan-forgets-vm-disks = Диски, которые использовали эти виртуальные машины, освободятся для других целей: { $disks }
+plan-forgets-missing = Эти диски пула не подключены: { $disks }. Возможно, диск просто медленно запускается. Проверьте кабель и питание и повторите попытку, прежде чем удалять пул.
+plan-try-again = Повторить
+plan-settings-stay = Этот пул из другой системы. Его прежние имя и настройки можно вернуть, только пока он открыт, поэтому сейчас они не вернутся.
+plan-former-name = Пул получит обратно настройки, с которыми он был импортирован, и имя { $name }.
+plan-name-taken = На этом сервере уже есть пул с именем { $name }, поэтому этот пул сохранит нынешнее имя.
 plan-releases-lost = The files on { $disks } can no longer be brought back from the parity after this.
 plan-destroys = Все в пуле удаляется.
 plan-unreadable = Пул не открыт, поэтому его папки, снимки и виртуальные машины нельзя показать здесь.

@@ -1045,7 +1045,7 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
     }
     progress("checking-disks");
     let durable = state.durable_checked()?;
-    if durable.pools.iter().any(|p| p.name == name) {
+    if durable.has_pool(&name) {
         return Err(Refusal("name-taken", name));
     }
     let inventory = inventory::gather(&durable)?;

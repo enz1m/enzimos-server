@@ -846,6 +846,7 @@ import-refused-older-disk = এর একটি ডিস্কে অন্য�
 import-refused-other-system = এই পুলটি শেষবার অন্য একটি সিস্টেম ব্যবহার করেছে এবং এক্সপোর্ট করেনি। সেটি বন্ধ আছে তা নিশ্চিত করুন, তারপর আবার আমদানি করুন।
 import-refused-in-use = শুধুমাত্র-পঠন আমদানির ফাইল এখনও খোলা আছে। সেগুলি বন্ধ করে আবার চেষ্টা করুন।
 error-folder-closed = এই ফোল্ডারটি বন্ধ আছে, তাই কিছুই বদলানো হয়নি। আগে স্টোরেজ থেকে এটি খুলুন।
+error-disks-starting = সার্ভারটি এইমাত্র চালু হয়েছে, এবং এই পুলের ডিস্কগুলোর কয়েক মিনিট লাগতে পারে। একটু পরে আবার চেষ্টা করুন।
 import-release = আমদানি বন্ধ করুন
 import-release-title = { $name } আমদানি করা বন্ধ করবেন?
 import-released = { $name } আর আমদানি করা হয় না
@@ -1654,9 +1655,15 @@ pool-change-release-lost = { $count ->
    *[other] Disks { $disks } are missing or not completely replaced.
 } If you choose Replace first, the files may still be brought back from the parity. If you stop using the array now, that is no longer possible.
 pool-change-release-give-up = I give up the files on { $disks }
+pool-change-release-own-why = পুলটি বন্ধ করে এবং এই সার্ভার থেকে এর শেয়ারগুলো সরিয়ে দেয়, যাতে অন্য কোনো সিস্টেম এটি ব্যবহার করতে পারে। ফাইলগুলো ডিস্কেই থাকে।
+pool-change-release-own-hint = এই সার্ভার { $name } বন্ধ করবে এবং এর শেয়ারগুলো সরিয়ে দেবে। আপনার ফাইলগুলো ডিস্কে থাকবে, এবং এরপর আপনি ডিস্কগুলো খুলে নিতে পারেন।
+pool-change-release-closed-hint = এই সার্ভার { $name }-এর সংরক্ষিত কনফিগারেশন সরিয়ে দেবে, সঙ্গে এর শেয়ার, অ্যাপ ও ভার্চুয়াল মেশিনগুলোও। আপনার ফাইলগুলো ডিস্কে থাকবে।
+pool-change-release-groups = এই সার্ভার পুলটি নেওয়ার সময় শেয়ার করা ফোল্ডারগুলোর গ্রুপ ও অনুমতি বদলে গিয়েছিল। সেগুলো তেমনই থাকবে।
+pool-change-release-key = আপনার রিকভারি কী সংরক্ষণ করুন। পুলটি আবার ইমপোর্ট করতে এটি লাগতে পারে।
 pool-change-release-confirm = Stop using it
 pool-change-release-done = { $name } is no longer used by this server
 pool-change-release-opened = You let everyone with access change files in this pool. To get the old permissions back in Unraid, undo that first.
+pool-change-release-opened-own = আপনি অ্যাক্সেস থাকা সবাইকে এই পুলের ফাইল বদলাতে দিয়েছেন। পুলটির ব্যবহার বন্ধ করার আগেই কেবল তা ফিরিয়ে নেওয়া যায়।
 pool-management-adopted-hint = Who can change its files, or stop using it
 pool-change-files-open = Let everyone with access change these files
 pool-change-files-open-why = For files that were already in the shares. They kept the permissions they had before.
@@ -1732,6 +1739,17 @@ plan-restores-files = Up to { $count ->
    *[other] { $count } files and folders get
 } the old permissions back.
 plan-releases = The files on the disks stay as they are.
+plan-forgets-apps = যে অ্যাপগুলো সরানো হবে (ফাইলগুলো ডিস্কে থাকবে): { $apps }
+plan-forgets-vms = যে ভার্চুয়াল মেশিনগুলো সরানো হবে (ফাইলগুলো ডিস্কে থাকবে): { $vms }
+plan-forgets-backups = অন্য ডিভাইসের ব্যাকআপের জন্য আরেকটি পুল বেছে না নেওয়া পর্যন্ত সেগুলো বন্ধ থাকবে।
+plan-forgets-docker = Docker-এর ফাইল এই পুলে ছিল, তাই এই অ্যাপগুলো অন্য একটি পুলে আবার ডাউনলোড হয়ে চালু হবে: { $apps }
+plan-forgets-folders = এই অ্যাপগুলো এই পুলের একটি ফোল্ডার ব্যবহার করে, তাই এগুলো বন্ধ হবে। এগুলো ইনস্টল করা থাকবে: { $apps }
+plan-forgets-vm-disks = এই ভার্চুয়াল মেশিনগুলোর ব্যবহৃত ডিস্ক অন্য কাজে ব্যবহার করা যাবে: { $disks }
+plan-forgets-missing = পুলের এই ডিস্কগুলো সংযুক্ত নেই: { $disks }। ডিস্ক শুধু ধীরও হতে পারে। পুলটি সরানোর আগে কেবল ও বিদ্যুৎ সংযোগ দেখে আবার চেষ্টা করুন।
+plan-try-again = আবার চেষ্টা করুন
+plan-settings-stay = এই পুলটি অন্য একটি সিস্টেম থেকে এসেছে। এর আগের নাম ও সেটিংস শুধু পুলটি খোলা থাকলে ফিরিয়ে আনা যায়, তাই এখন তা করা হবে না।
+plan-former-name = পুলটি আগের সেটিংস এবং { $name } নামটি ফিরে পাবে।
+plan-name-taken = এই সার্ভারে { $name } নামে আরেকটি পুল আছে, তাই এই পুলের বর্তমান নামই থাকবে।
 plan-releases-lost = The files on { $disks } can no longer be brought back from the parity after this.
 plan-destroys = পুলের সবকিছু মুছে ফেলা হয়েছে।
 plan-unreadable = পুলটি খোলা নেই, তাই এর ফোল্ডার, স্ন্যাপশট ও ভার্চুয়াল মেশিন এখানে দেখানো যাচ্ছে না।

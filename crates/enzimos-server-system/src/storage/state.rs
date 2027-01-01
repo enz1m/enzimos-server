@@ -38,6 +38,14 @@ pub struct VmDisks {
     pub usb: BTreeMap<String, BTreeSet<String>>,
 }
 
+impl VmDisks {
+    /// Every disk that is reserved for the VM, itself or through a controller or a USB device.
+    pub fn all(&self) -> impl Iterator<Item = &String> {
+        let behind = self.by_controller.values().chain(self.usb.values());
+        (self.disks.iter().chain(&self.behind)).chain(behind.flatten())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedPool {
@@ -150,6 +158,49 @@ pub struct Away {
     pub changed: Option<String>,
 }
 
+/// A pool that this server stopped using, and what is still to be done for that. Until then
+/// nothing else gets its name or its disks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Leaving {
+    pub pool: ManagedPool,
+    /// What this server kept for it on its own disk is gone.
+    #[serde(default)]
+    pub settled: bool,
+    /// Apps to remove, with the installation that each of them was.
+    #[serde(default)]
+    pub apps: BTreeMap<String, String>,
+    /// VMs to remove.
+    #[serde(default)]
+    pub vms: Vec<String>,
+    /// Apps to stop: a folder that they use was on the pool.
+    #[serde(default)]
+    pub stop: BTreeMap<String, String>,
+    /// Docker kept its files on the pool. The apps `restart` get them again on another one.
+    #[serde(default)]
+    pub docker: bool,
+    #[serde(default)]
+    pub restart: Vec<String>,
+    /// The name to close a ZFS pool with, once it has its former settings back.
+    #[serde(default)]
+    pub give_back: Option<String>,
+}
+
+impl Leaving {
+    pub fn new(pool: ManagedPool, give_back: Option<String>) -> Self {
+        Self {
+            pool,
+            settled: false,
+            apps: BTreeMap::new(),
+            vms: Vec::new(),
+            stop: BTreeMap::new(),
+            docker: false,
+            restart: Vec::new(),
+            give_back,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Durable {
@@ -192,6 +243,8 @@ pub struct Durable {
     /// Pools that another system made.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub foreign: BTreeSet<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub leaving: Vec<Leaving>,
     /// Cached VM disk claims (VM settings are unreadable while its pool is locked or away).
     #[serde(skip_serializing)]
     pub vm_disks: Vec<VmDisks>,
@@ -200,6 +253,12 @@ pub struct Durable {
 }
 
 impl Durable {
+    /// Whether a pool has this name, also one that isn't completely forgotten yet.
+    pub fn has_pool(&self, name: &str) -> bool {
+        let leaving = self.leaving.iter().map(|l| &l.pool);
+        self.pools.iter().chain(leaving).any(|p| p.name == name)
+    }
+
     /// The attempts to replace a disk of an array that haven't ended well yet,
     /// by new disk: what was on the old one isn't all back.
     pub fn rebuilding_array(&self, pool: &str) -> Vec<(&String, &super::mirror::Replacement)> {

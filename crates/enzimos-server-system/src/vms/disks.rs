@@ -303,6 +303,7 @@ pub(super) fn remember(storage: &StateFiles) -> Result<(), Refusal> {
     let smart = smart.unwrap_or_default();
     let configured = |name: &str| {
         homes.pools.iter().any(|p| p.name == name)
+            || durable.leaving.iter().any(|l| l.pool.name == name)
             || smart.contains(name)
             || (crate::storage::smart_pools::workloads::is_alias(name) && unavailable)
     };
@@ -447,17 +448,27 @@ pub fn remember_soon(storage: &StateFiles) {
 
 /// Forgets the VMs of deleted pools.
 pub fn forget(storage: &StateFiles, deleted: impl Fn(&str) -> bool) {
+    if let Err(e) = free(storage, deleted, |_| {}) {
+        tracing::error!(%e, "could not forget the disks of deleted VMs");
+    }
+}
+
+/// Gives back the disks of the VMs of deleted pools, and makes another change with it.
+pub(crate) fn free(
+    storage: &StateFiles,
+    deleted: impl Fn(&str) -> bool,
+    change: impl FnOnce(&mut Durable),
+) -> Result<(), Refusal> {
     let mut revision = PUBLISH.lock().unwrap_or_else(PoisonError::into_inner);
     *revision = revision.wrapping_add(1);
-    if let Err(e) = storage.update_durable(|s| {
+    storage.update_durable(|s| {
         s.vm_disks.retain(|v| !deleted(&v.pool));
         if let Some(pending) = &mut s.pending_vm_pools {
             pending.retain(|p| !deleted(p));
         }
+        change(s);
         Ok(())
-    }) {
-        tracing::error!(%e, "could not forget the disks of deleted VMs");
-    }
+    })
 }
 
 /// Destruction has succeeded. Never report that it failed because bookkeeping
@@ -795,6 +806,7 @@ mod tests {
             ..Default::default()
         };
         assert!(stopped.vms_of("drive", &set(&[])).next().is_some());
+        assert!(stopped.vm_disks[0].all().any(|id| id == "drive"));
 
         let encrypted = DiskRole::Unknown {
             reason: inventory::ENCRYPTED.into(),

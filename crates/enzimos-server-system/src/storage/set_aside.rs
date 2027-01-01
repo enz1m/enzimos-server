@@ -7,7 +7,7 @@ use std::path::Path;
 use enzimos_server_protocol::PoolKind;
 use serde::Serialize;
 
-use super::state::{Durable, ManagedPool};
+use super::state::{Durable, ManagedPool, StateFiles};
 use super::{POOL_ROOT, run, try_run, way};
 use crate::operation::Refusal;
 use crate::vms::on_pool;
@@ -286,22 +286,46 @@ fn original(dataset: &str, property: &str) -> Result<Option<String>, Refusal> {
     Ok(Some(format!("{marker}={value}")))
 }
 
+/// What the system that an open pool comes from called it, when what this server changed can be
+/// put back.
+pub fn former_name(state: &StateFiles, pool: &ManagedPool) -> Option<String> {
+    if pool.kind != PoolKind::Zfs || super::mirror::is_read_only(state, pool) {
+        return None;
+    }
+    own(&format!("{ORIGINAL}name"), &pool.name)
+}
+
+/// Whatever ZFS mounts of a pool while it gets its former settings back would be in this folder.
+const RELEASE_ROOT: &str = "/run/enzimos-server-release";
+
+/// The name of the ZFS pool `guid` when it is open, and whether only [`give_back`] opened it.
+pub fn open_now(guid: &str) -> Result<Option<(String, bool)>, Refusal> {
+    let args = ["list", "-H", "-o", "name,guid,altroot"];
+    let listed = run("release-failed", "zpool", &args)?;
+    Ok(listed.lines().find_map(|l| {
+        let [name, id, root] = l.split('\t').collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        (id == guid).then(|| (name.to_owned(), root == RELEASE_ROOT))
+    }))
+}
+
 /// Gives a closed pool the name and the properties that it had on the system it came from, and
-/// closes it again. `name` is its former name when the pool doesn't say.
-pub fn give_back(pool: &str, guid: &str, name: Option<&str>) -> Result<(), Refusal> {
+/// closes it again as `name`. It can be repeated after an interruption.
+pub fn give_back(pool: &str, guid: &str, name: &str) -> Result<(), Refusal> {
     let import = |name: &str| {
-        // Whatever ZFS mounts now would be in this folder.
-        let place = "/run/enzimos-server-release";
         let cache = "cachefile=none";
-        let args = ["import", "-N", "-o", cache, "-R", place, guid, name];
+        let args = ["import", "-N", "-o", cache, "-R", RELEASE_ROOT, guid, name];
         run("release-failed", "zpool", &args).map(drop)
     };
-    import(pool)?;
-    let original = own(&format!("{ORIGINAL}name"), pool);
-    let restored = restore_properties(pool);
-    super::export_pool("release-failed", pool)?;
+    let open = match open_now(guid)? {
+        Some((open, true)) => open,
+        _ => import(pool).map(|()| pool.to_owned())?,
+    };
+    let restored = restore_properties(&open);
+    super::export_pool("release-failed", &open)?;
     restored?;
-    if let Some(name) = original.as_deref().or(name).filter(|n| *n != pool) {
+    if name != open {
         import(name)?;
         super::export_pool("release-failed", name)?;
     }

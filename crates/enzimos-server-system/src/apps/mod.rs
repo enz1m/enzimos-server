@@ -190,7 +190,7 @@ impl Apps {
     }
 
     /// Tells one installation of an app from a later one with the same ID.
-    fn installation(&self, id: &str) -> Option<String> {
+    pub(crate) fn installation(&self, id: &str) -> Option<String> {
         use std::os::unix::fs::MetadataExt;
         let dir = std::fs::metadata(self.dir(id)).ok()?;
         let created = dir
@@ -3854,7 +3854,18 @@ pub fn uninstall(apps: &Apps, id: &str) -> Result<(), Refusal> {
 
 fn forget_installation(apps: &Apps, id: &str) -> Result<(), Refusal> {
     backup::Moving::forget(apps, id)?;
-    std::fs::remove_dir_all(apps.dir(id))
+    // First out of the way as a whole, so that a cut leaves no half of an app.
+    let removed = apps.state.join("removed").join(id);
+    let clear = || match std::fs::remove_dir_all(&removed) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    clear()
+        .and_then(|()| std::fs::create_dir_all(apps.state.join("removed")))
+        .and_then(|()| match std::fs::rename(apps.dir(id), &removed) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => clear(),
+        })
         .map_err(|e| Refusal("state-write-failed", e.to_string()))?;
     backup::forget(apps, &format!("app:{id}"));
     sync_firewall(apps);
@@ -4578,11 +4589,69 @@ impl Apps {
 
     /// Forgets Docker's storage after the pool holding it is gone; the next
     /// app sets it up again on its own pool.
-    pub fn forget_docker_root() {
-        let _ = std::process::Command::new("systemctl")
-            .args(["disable", "--now", "docker.service", "docker.socket"])
-            .output();
-        let _ = std::fs::remove_file(DOCKER_CONFIG);
+    pub fn forget_docker_root() -> Result<(), Refusal> {
+        let args = ["disable", "--now", "docker.service", "docker.socket"];
+        run("docker-unavailable", "systemctl", &args)?;
+        match std::fs::remove_file(DOCKER_CONFIG) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(Refusal("state-write-failed", e.to_string()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether an app is installed now, but not as the installation `was`.
+    fn is_another(&self, id: &str, was: &str) -> bool {
+        self.known(id) && self.installation(id).is_none_or(|now| now != was)
+    }
+
+    /// Removes the installation `was` of an app whose home was on a pool that is no longer used
+    /// here. `docker` says that Docker's files, and so its containers, were there too.
+    pub(crate) fn remove_from_gone(
+        &self,
+        id: &str,
+        was: &str,
+        docker: bool,
+    ) -> Result<(), Refusal> {
+        if self.is_another(id, was) {
+            return Ok(());
+        }
+        // Without this file it was already taken down.
+        if !docker && Self::docker_root().is_some() && self.compose_file(id).exists() {
+            runtime::start_docker("60s")?;
+            stop_and_forget_images(self, id)?;
+        }
+        forget_installation(self, id)
+    }
+
+    /// Stops an app that used a folder of a pool that is no longer used here. It stays installed.
+    pub(crate) fn stop_for_gone(&self, id: &str, was: &str, docker: bool) -> Result<(), Refusal> {
+        if !self.known(id) || self.is_another(id, was) {
+            return Ok(());
+        }
+        if !docker && Self::docker_root().is_some() {
+            runtime::start_docker("60s")?;
+            return self.stop_for_owner(id).map(drop);
+        }
+        std::fs::write(self.compose_file(id).with_file_name(runtime::STOPPED), b"")
+            .map_err(|e| Refusal("state-write-failed", e.to_string()))
+    }
+
+    /// Gives Docker a place on the pool of one of the apps `ids`, and starts them there.
+    pub(crate) fn start_without_docker_files(&self, ids: &[String]) -> Result<(), Refusal> {
+        let ready = |id: &&String| !self.stopped(id);
+        let apps: Vec<Installed> = (ids.iter().filter(ready))
+            .filter_map(|id| Some(self.read(id)?.0))
+            .collect();
+        if Self::docker_root().is_none()
+            && let Some(app) = (apps.iter()).find(|a| self.storage.require_open(&a.dataset).is_ok())
+        {
+            docker_storage(self, &app.pool)?;
+        }
+        for app in apps {
+            resume::start_soon(app.id);
+        }
+        Ok(())
     }
 
     pub fn start(&self, id: &str) -> bool {
@@ -5755,5 +5824,23 @@ mod tests {
         std::fs::write(&marker, "").unwrap();
         let _ = keep_stopped(&apps, &plan, start);
         assert!(marker.exists());
+    }
+
+    #[test]
+    fn a_later_installation_is_not_removed_with_a_gone_pool() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = Apps {
+            state: dir.path().into(),
+            storage: StateFiles::new(dir.path().join("a.json"), dir.path().join("b.json")),
+        };
+        std::fs::create_dir_all(apps.dir("gotify")).unwrap();
+        let was = apps.installation("gotify").unwrap();
+        assert!(!apps.is_another("gotify", &was));
+        std::fs::rename(apps.dir("gotify"), dir.path().join("old")).unwrap();
+        assert!(!apps.is_another("gotify", &was));
+        std::fs::create_dir_all(apps.dir("gotify")).unwrap();
+        apps.stop_for_gone("gotify", &was, true).unwrap();
+        apps.remove_from_gone("gotify", &was, true).unwrap();
+        assert!(apps.known("gotify") && !apps.stopped("gotify"));
     }
 }

@@ -125,17 +125,46 @@ pub fn forget(storage: &StateFiles, deleted: impl Fn(&str) -> bool) {
     }
 }
 
+/// The VMs that are defined for a pool, whether or not it is open.
+pub fn defined(pool: &str) -> Result<BTreeSet<String>, Refusal> {
+    let names = virsh("vms-unreadable", &["list", "--all", "--name"])?;
+    let mut found = BTreeSet::new();
+    for name in names.lines().map(str::trim).filter(|n| !n.is_empty()) {
+        let xml = virsh("vms-unreadable", &["dumpxml", "--inactive", name])?;
+        if pool_in(&xml) == Some(pool) {
+            found.insert(name.to_owned());
+        }
+    }
+    Ok(found)
+}
+
+/// Removes the definitions of the VMs `names` of a pool that is no longer used here.
+pub fn undefine(pool: &str, names: &[String]) -> Result<(), Refusal> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    let defined = defined(pool)?;
+    for name in names.iter().filter(|n| defined.contains(*n)) {
+        virsh("vm-delete-failed", &["undefine", name, "--keep-nvram"])?;
+    }
+    Ok(())
+}
+
 fn pool_in(xml: &str) -> Option<&str> {
     let (_, rest) = xml.split_once("<enzim:vm pool=")?;
     let quote = rest.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
     rest[1..].split_once(quote).map(|(pool, _)| pool)
 }
 
-/// What is on an ordinary pool. Nothing for a btrfs pool that isn't open, which its review says.
+/// What is on an ordinary pool. Nothing for one whose disks aren't open.
 pub fn on(pool: &ManagedPool) -> Result<OnPool, Refusal> {
     let root = format!("{POOL_ROOT}/{}", pool.name);
     match pool.kind {
         PoolKind::Zfs => {
+            let pools = run("vms-unreadable", "zpool", &["list", "-H", "-o", "name"])?;
+            if !pools.lines().any(|p| p == pool.name) {
+                return Ok(OnPool::default());
+            }
             let names = run(
                 "vms-unreadable",
                 "zfs",

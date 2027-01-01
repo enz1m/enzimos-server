@@ -244,6 +244,7 @@ const CODES: &[&str] = &[
     "restore-interrupted",
     "setup-running",
     "disk-busy",
+    "disks-starting",
     "pool-in-use",
     "network-failed",
     "network-pending",

@@ -127,7 +127,7 @@ impl Create {
         )?;
         let durable = state.durable_checked()?;
         require(
-            !durable.pools.iter().any(|p| p.name == self.name)
+            !durable.has_pool(&self.name)
                 && !std::path::Path::new(crate::storage::POOL_ROOT)
                     .join(&self.name)
                     .try_exists()
@@ -390,7 +390,7 @@ impl Store {
         crate::vms::check_new_disks(state, disks.iter().map(|d| d.id.as_str()))?;
         require(
             valid_name(&req.name)
-                && !durable.pools.iter().any(|p| p.name == req.name)
+                && !durable.has_pool(&req.name)
                 && !std::path::Path::new(crate::storage::POOL_ROOT)
                     .join(&req.name)
                     .try_exists()

@@ -758,6 +758,10 @@ async fn serve() -> ExitCode {
         let _ = tokio::task::spawn_blocking(move || enzimos_server_system::resume::look(&storage))
             .await;
     }
+    {
+        let (storage, apps) = (storage.clone(), apps.clone());
+        std::thread::spawn(move || release::watch(&storage, &apps));
+    }
     // Imports do not survive a reboot (they live under /run); bring the
     // Samba configuration in line with that, after the name is claimed.
     {

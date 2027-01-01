@@ -513,7 +513,8 @@ pub fn open_or(
     }
 }
 
-/// Pool IDs ZFS must not auto-import at boot (tracked pools opened by `open_at_boot`, plus pools with silent disks).
+/// Pool IDs ZFS must not auto-import at boot (tracked pools opened by `open_at_boot`, pools with
+/// silent disks, and those this server stopped using).
 pub fn not_at_boot(state: &StateFiles) -> Result<Vec<String>, Refusal> {
     let durable = state.durable_checked()?;
     super::silent::look_at_boot();
@@ -528,6 +529,8 @@ pub fn not_at_boot(state: &StateFiles) -> Result<Vec<String>, Refusal> {
             ids.push(pool.pool_guid.clone());
         }
     }
+    let leaving = durable.leaving.iter().map(|l| &l.pool.pool_guid);
+    ids.extend(leaving.filter(|guid| !guid.is_empty()).cloned());
     Ok(ids)
 }
 

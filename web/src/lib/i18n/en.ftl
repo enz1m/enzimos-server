@@ -995,6 +995,7 @@ import-refused-older-disk = One of its disks holds older files than the others, 
 import-refused-other-system = Another system used this pool last and didn't export it. Confirm that it is turned off, then import the pool again.
 import-refused-in-use = Files of the read-only import are still open. Close them and try again.
 error-folder-closed = This folder is closed, so nothing was changed. Open it under Storage first.
+error-disks-starting = The server just started, and the disks of this pool can take a few minutes. Try again shortly.
 import-release = Stop importing
 import-release-title = Stop importing { $name }?
 import-released = { $name } is no longer imported
@@ -1827,9 +1828,15 @@ pool-change-release-lost = { $count ->
    *[other] Disks { $disks } are missing or not completely replaced.
 } If you choose Replace first, the files may still be brought back from the parity. If you stop using the array now, that is no longer possible.
 pool-change-release-give-up = I give up the files on { $disks }
+pool-change-release-own-why = Closes the pool and removes its shares from this server, so that another system can use it. The files stay on the disks.
+pool-change-release-own-hint = This server closes { $name } and removes its shares. Your files stay on the disks, and you can take them out afterwards.
+pool-change-release-closed-hint = This server removes its saved configuration of { $name }, with its shares, apps and virtual machines. Your files stay on the disks.
+pool-change-release-groups = When this server took over the pool, its shared folders got another group and permissions. They stay like that.
+pool-change-release-key = Keep your recovery key. You may need it to import this pool again.
 pool-change-release-confirm = Stop using it
 pool-change-release-done = { $name } is no longer used by this server
 pool-change-release-opened = You let everyone with access change files in this pool. To get the old permissions back in Unraid, undo that first.
+pool-change-release-opened-own = You let everyone with access change files in this pool. You can only undo that before you stop using it.
 pool-management-adopted-hint = Who can change its files, or stop using it
 pool-change-files-open = Let everyone with access change these files
 pool-change-files-open-why = For files that were already in the shares. They kept the permissions they had before.
@@ -1905,6 +1912,17 @@ plan-restores-files = Up to { $count ->
    *[other] { $count } files and folders get
 } the old permissions back.
 plan-releases = The files on the disks stay as they are.
+plan-forgets-apps = Apps removed (their files stay on the disks): { $apps }
+plan-forgets-vms = Virtual machines removed (their files stay on the disks): { $vms }
+plan-forgets-backups = Backups of other devices stop until you choose another pool for them.
+plan-forgets-docker = Docker kept its files on this pool, so these apps are downloaded again to another pool and restart: { $apps }
+plan-forgets-folders = These apps stop because they use a folder on this pool. They stay installed: { $apps }
+plan-forgets-vm-disks = Disks that these virtual machines used are free for other uses: { $disks }
+plan-forgets-missing = These disks of the pool aren't connected: { $disks }. A disk can also just be slow. Check its cable and power, and try again before you remove the pool.
+plan-try-again = Try again
+plan-settings-stay = This pool comes from another system. Its former name and settings can only be put back while it is open, so they are skipped.
+plan-former-name = The pool gets back the settings that it came with, and the name { $name }.
+plan-name-taken = Another pool on this server is called { $name }, so this pool keeps its present name.
 plan-releases-lost = The files on { $disks } can no longer be brought back from the parity after this.
 plan-destroys = Everything in the pool is deleted.
 plan-unreadable = The pool isn't open, so its folders, snapshots and virtual machines can't be listed here.

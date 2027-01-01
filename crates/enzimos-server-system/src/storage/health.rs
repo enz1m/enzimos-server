@@ -48,6 +48,29 @@ pub fn pool_busy(pool: &str) -> bool {
         .any(|k| k.starts_with(&prefix))
 }
 
+/// Marks a pool busy with `what`, unless anything is running on it already.
+pub fn claim_idle(pool: &str, what: &str) -> Option<Claim> {
+    let prefix = format!("{pool}/");
+    let key = format!("{prefix}{what}");
+    let mut busy = BUSY.lock().expect("busy lock");
+    if busy.iter().any(|k| k.starts_with(&prefix)) {
+        return None;
+    }
+    busy.insert(key.clone());
+    drop(busy);
+    super::error_time::changed();
+    Some(Claim(key))
+}
+
+/// Ends with what it was made for.
+pub struct Claim(String);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        release(&self.0);
+    }
+}
+
 /// Whether a disk of the pool is being replaced or its copies completed.
 pub fn replacing(pool: &str) -> bool {
     running(&format!("{pool}/replace"))

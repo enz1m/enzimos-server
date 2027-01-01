@@ -835,6 +835,7 @@ import-refused-older-disk = 1 台のディスクのファイルが他のディ�
 import-refused-other-system = このプールは最後に別のシステムで使われ、エクスポートされていません。そのシステムの電源が切れていることを確認してから、もう一度インポートしてください。
 import-refused-in-use = 読み取り専用でインポートしたファイルがまだ開いています。閉じてからもう一度お試しください。
 error-folder-closed = このフォルダーは閉じているため、何も変更していません。先に「ストレージ」で開いてください。
+error-disks-starting = サーバーは起動したばかりで、このプールのディスクの準備に数分かかることがあります。少し待ってからもう一度試してください。
 import-release = インポートを停止する
 import-release-title = { $name } のインポートを停止しますか?
 import-released = { $name } はインポートされなくなりました
@@ -1643,9 +1644,15 @@ pool-change-release-lost = { $count ->
    *[other] Disks { $disks } are missing or not completely replaced.
 } If you choose Replace first, the files may still be brought back from the parity. If you stop using the array now, that is no longer possible.
 pool-change-release-give-up = I give up the files on { $disks }
+pool-change-release-own-why = 別のシステムで使えるように、プールを閉じてその共有をこのサーバーから削除します。ファイルはディスクに残ります。
+pool-change-release-own-hint = このサーバーは { $name } を閉じ、その共有を削除します。ファイルはディスクに残り、その後ディスクを取り外せます。
+pool-change-release-closed-hint = このサーバーは、保存している { $name } の設定を、その共有、アプリ、仮想マシンとともに削除します。ファイルはディスクに残ります。
+pool-change-release-groups = このサーバーがプールを引き継いだときに、共有フォルダーのグループとアクセス権が変わりました。これらは元に戻りません。
+pool-change-release-key = 回復キーを保管しておいてください。このプールをもう一度インポートするときに必要になることがあります。
 pool-change-release-confirm = Stop using it
 pool-change-release-done = { $name } is no longer used by this server
 pool-change-release-opened = You let everyone with access change files in this pool. To get the old permissions back in Unraid, undo that first.
+pool-change-release-opened-own = アクセスできる全員に、このプールのファイルの変更を許可しています。元に戻せるのは、このプールの使用をやめる前だけです。
 pool-management-adopted-hint = Who can change its files, or stop using it
 pool-change-files-open = Let everyone with access change these files
 pool-change-files-open-why = For files that were already in the shares. They kept the permissions they had before.
@@ -1721,6 +1728,17 @@ plan-restores-files = Up to { $count ->
    *[other] { $count } files and folders get
 } the old permissions back.
 plan-releases = The files on the disks stay as they are.
+plan-forgets-apps = 削除されるアプリ（ファイルはディスクに残ります）: { $apps }
+plan-forgets-vms = 削除される仮想マシン（ファイルはディスクに残ります）: { $vms }
+plan-forgets-backups = ほかのデバイスのバックアップは、別のプールを選ぶまで停止します。
+plan-forgets-docker = Docker のファイルがこのプールにあったため、次のアプリは別のプールにもう一度ダウンロードされ、再起動します: { $apps }
+plan-forgets-folders = 次のアプリはこのプールのフォルダーを使っているため停止します。インストールされたまま残ります: { $apps }
+plan-forgets-vm-disks = これらの仮想マシンが使っていたディスクは、ほかの用途に使えるようになります: { $disks }
+plan-forgets-missing = プールの次のディスクが接続されていません: { $disks }。ディスクの起動が遅いだけの場合もあります。プールを削除する前に、ケーブルと電源を確認して、もう一度試してください。
+plan-try-again = もう一度試す
+plan-settings-stay = このプールは別のシステムのものです。以前の名前と設定を戻せるのはプールが開いているときだけなので、今回は戻しません。
+plan-former-name = プールは、インポート前の設定と名前 { $name } に戻ります。
+plan-name-taken = このサーバーには { $name } という名前の別のプールがあるため、このプールは今の名前のままになります。
 plan-releases-lost = The files on { $disks } can no longer be brought back from the parity after this.
 plan-destroys = プール内のすべてが削除されます。
 plan-unreadable = プールが開いていないため、フォルダ、スナップショット、仮想マシンをここに表示できません。

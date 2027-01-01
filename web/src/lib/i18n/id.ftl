@@ -835,6 +835,7 @@ import-refused-older-disk = Salah satu disknya berisi berkas yang lebih lama dar
 import-refused-other-system = Sistem lain terakhir memakai kumpulan ini dan belum mengekspornya. Pastikan sistem itu sudah dimatikan, lalu impor lagi.
 import-refused-in-use = Berkas dari impor hanya-baca masih terbuka. Tutup berkas itu dan coba lagi.
 error-folder-closed = Folder ini tertutup, jadi tidak ada yang diubah. Buka dulu di Penyimpanan.
+error-disks-starting = Server baru saja dimulai, dan disk pool ini mungkin perlu beberapa menit. Coba lagi sebentar lagi.
 import-release = Hentikan impor
 import-release-title = Berhenti mengimpor { $name }?
 import-released = { $name } tidak lagi diimpor
@@ -1643,9 +1644,15 @@ pool-change-release-lost = { $count ->
    *[other] Disks { $disks } are missing or not completely replaced.
 } If you choose Replace first, the files may still be brought back from the parity. If you stop using the array now, that is no longer possible.
 pool-change-release-give-up = I give up the files on { $disks }
+pool-change-release-own-why = Menutup pool dan menghapus folder berbaginya dari server ini agar sistem lain dapat memakainya. File tetap ada di disk.
+pool-change-release-own-hint = Server ini menutup { $name } dan menghapus folder berbaginya. File Anda tetap ada di disk, dan setelah itu Anda dapat melepas disknya.
+pool-change-release-closed-hint = Server ini menghapus konfigurasi { $name } yang tersimpan, beserta folder berbagi, aplikasi, dan mesin virtualnya. File Anda tetap ada di disk.
+pool-change-release-groups = Saat server ini mengambil alih pool, grup dan izin folder berbaginya diubah. Keduanya tetap seperti itu.
+pool-change-release-key = Simpan kunci pemulihan Anda. Anda mungkin memerlukannya untuk mengimpor pool ini lagi.
 pool-change-release-confirm = Stop using it
 pool-change-release-done = { $name } is no longer used by this server
 pool-change-release-opened = You let everyone with access change files in this pool. To get the old permissions back in Unraid, undo that first.
+pool-change-release-opened-own = Anda mengizinkan semua orang yang punya akses mengubah file di pool ini. Ini hanya dapat diurungkan sebelum Anda berhenti memakainya.
 pool-management-adopted-hint = Who can change its files, or stop using it
 pool-change-files-open = Let everyone with access change these files
 pool-change-files-open-why = For files that were already in the shares. They kept the permissions they had before.
@@ -1721,6 +1728,17 @@ plan-restores-files = Up to { $count ->
    *[other] { $count } files and folders get
 } the old permissions back.
 plan-releases = The files on the disks stay as they are.
+plan-forgets-apps = Aplikasi yang dihapus (filenya tetap ada di disk): { $apps }
+plan-forgets-vms = Mesin virtual yang dihapus (filenya tetap ada di disk): { $vms }
+plan-forgets-backups = Pencadangan perangkat lain berhenti sampai Anda memilih pool lain untuknya.
+plan-forgets-docker = File Docker ada di pool ini, jadi aplikasi ini diunduh lagi ke pool lain lalu dimulai ulang: { $apps }
+plan-forgets-folders = Aplikasi ini berhenti karena memakai folder di pool ini. Aplikasinya tetap terpasang: { $apps }
+plan-forgets-vm-disks = Disk yang dipakai mesin virtual ini dapat digunakan untuk hal lain: { $disks }
+plan-forgets-missing = Disk pool ini tidak terhubung: { $disks }. Bisa juga disknya hanya lambat. Periksa kabel dan dayanya, lalu coba lagi sebelum menghapus pool.
+plan-try-again = Coba lagi
+plan-settings-stay = Pool ini berasal dari sistem lain. Nama dan pengaturan lamanya hanya dapat dikembalikan saat pool terbuka, jadi langkah itu dilewati.
+plan-former-name = Pool mendapatkan kembali pengaturan asalnya dan nama { $name }.
+plan-name-taken = Pool lain di server ini bernama { $name }, jadi pool ini tetap memakai namanya yang sekarang.
 plan-releases-lost = The files on { $disks } can no longer be brought back from the parity after this.
 plan-destroys = Segala sesuatu di kumpulan itu dihapus.
 plan-unreadable = Pool tidak terbuka, jadi folder, snapshot, dan mesin virtualnya tidak bisa ditampilkan di sini.

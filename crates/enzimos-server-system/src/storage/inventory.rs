@@ -527,8 +527,13 @@ pub fn is_below(lower: &str, upper: &str) -> bool {
 /// Disks from `lsblk` alone, reading nothing from them: for the work that
 /// runs on a timer and must not wake a disk that is resting.
 pub fn passive() -> Vec<enzimos_server_protocol::Disk> {
+    passive_checked().unwrap_or_default()
+}
+
+/// The same, or nothing when they can't be listed.
+pub fn passive_checked() -> Option<Vec<enzimos_server_protocol::Disk>> {
     let args = [&LISTED[..], &["--nodeps"]].concat();
-    listed(&super::silent::lsblk(&args).unwrap_or_default())
+    super::silent::lsblk(&args).map(|l| listed(&l))
 }
 
 /// Those of them that answer: nothing else may be run on a disk.
@@ -894,9 +899,8 @@ fn cache_role(block: &Block, disk: &StorageDisk, context: &Context) -> Option<Di
 
 /// Pool owning `id` in saved state; protects the disk even when the pool is not imported.
 pub fn recorded_owner<'a>(managed: &'a Durable, id: &str) -> Option<&'a String> {
-    managed
-        .pools
-        .iter()
+    let leaving = managed.leaving.iter().map(|l| &l.pool);
+    (managed.pools.iter().chain(leaving))
         .find(|p| p.disks.iter().any(|d| d == id))
         .map(|p| &p.name)
 }
@@ -1038,6 +1042,14 @@ mod tests {
             owned_role(DiskRole::System, recorded_owner(&managed, "wwn-a")),
             DiskRole::System
         );
+        // Nor is it free before its pool is completely forgotten.
+        let pool = managed.pools[0].clone();
+        let managed = Durable {
+            leaving: vec![crate::storage::state::Leaving::new(pool, None)],
+            ..Default::default()
+        };
+        assert!(managed.has_pool("tank"));
+        assert_eq!(recorded_owner(&managed, "wwn-a").unwrap(), "tank");
     }
 
     #[test]

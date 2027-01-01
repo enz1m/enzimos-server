@@ -44,6 +44,7 @@ const KNOWN = new Set([
   "assistant-no-model",
   "exists",
   "folder-closed",
+  "disks-starting",
   "file-changed",
   "folder-full",
   "disk-read-failed",

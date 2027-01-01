@@ -855,6 +855,7 @@ import-refused-older-disk = इसकी एक डिस्क पर बाक
 import-refused-other-system = इस पूल का इस्तेमाल आख़िरी बार किसी दूसरे सिस्टम ने किया और उसे निर्यात नहीं किया। पुष्टि करें कि वह बंद है, फिर पूल को दोबारा आयात करें।
 import-refused-in-use = केवल-पढ़ने वाले आयात की फ़ाइलें अभी खुली हैं। उन्हें बंद करें और फिर कोशिश करें।
 error-folder-closed = यह फ़ोल्डर बंद है, इसलिए कुछ नहीं बदला गया। पहले इसे स्टोरेज में खोलें।
+error-disks-starting = सर्वर अभी-अभी चालू हुआ है, और इस पूल की डिस्क को कुछ मिनट लग सकते हैं। थोड़ी देर में फिर कोशिश करें।
 import-release = आयात बंद करें
 import-release-title = { $name } आयात करना बंद करें?
 import-released = { $name } अब आयात नहीं किया जाता है
@@ -1663,9 +1664,15 @@ pool-change-release-lost = { $count ->
    *[other] Disks { $disks } are missing or not completely replaced.
 } If you choose Replace first, the files may still be brought back from the parity. If you stop using the array now, that is no longer possible.
 pool-change-release-give-up = I give up the files on { $disks }
+pool-change-release-own-why = पूल को बंद करता है और इस सर्वर से उसके शेयर हटाता है, ताकि कोई दूसरा सिस्टम उसका उपयोग कर सके। फ़ाइलें डिस्क पर रहती हैं।
+pool-change-release-own-hint = यह सर्वर { $name } को बंद करेगा और उसके शेयर हटाएगा। आपकी फ़ाइलें डिस्क पर रहेंगी, और इसके बाद आप डिस्क निकाल सकते हैं।
+pool-change-release-closed-hint = यह सर्वर { $name } का सहेजा हुआ कॉन्फ़िगरेशन हटा देगा, साथ में उसके शेयर, ऐप्स और वर्चुअल मशीनें भी। आपकी फ़ाइलें डिस्क पर रहेंगी।
+pool-change-release-groups = जब इस सर्वर ने पूल अपनाया था, तब शेयर किए गए फ़ोल्डरों का समूह और अनुमतियाँ बदल गई थीं। वे वैसी ही रहेंगी।
+pool-change-release-key = अपनी रिकवरी कुंजी संभालकर रखें। इस पूल को फिर से इंपोर्ट करने के लिए इसकी ज़रूरत पड़ सकती है।
 pool-change-release-confirm = Stop using it
 pool-change-release-done = { $name } is no longer used by this server
 pool-change-release-opened = You let everyone with access change files in this pool. To get the old permissions back in Unraid, undo that first.
+pool-change-release-opened-own = आपने एक्सेस वाले सभी लोगों को इस पूल की फ़ाइलें बदलने दीं। इसे सिर्फ़ पूल का इस्तेमाल बंद करने से पहले वापस लिया जा सकता है।
 pool-management-adopted-hint = Who can change its files, or stop using it
 pool-change-files-open = Let everyone with access change these files
 pool-change-files-open-why = For files that were already in the shares. They kept the permissions they had before.
@@ -1741,6 +1748,17 @@ plan-restores-files = Up to { $count ->
    *[other] { $count } files and folders get
 } the old permissions back.
 plan-releases = The files on the disks stay as they are.
+plan-forgets-apps = हटाए जाने वाले ऐप्स (उनकी फ़ाइलें डिस्क पर रहेंगी): { $apps }
+plan-forgets-vms = हटाई जाने वाली वर्चुअल मशीनें (उनकी फ़ाइलें डिस्क पर रहेंगी): { $vms }
+plan-forgets-backups = दूसरे डिवाइस के बैकअप तब तक रुके रहेंगे, जब तक आप उनके लिए कोई दूसरा पूल नहीं चुनते।
+plan-forgets-docker = Docker की फ़ाइलें इस पूल पर थीं, इसलिए ये ऐप्स किसी दूसरे पूल पर फिर से डाउनलोड होकर चालू होंगे: { $apps }
+plan-forgets-folders = ये ऐप्स इस पूल का एक फ़ोल्डर इस्तेमाल करते हैं, इसलिए रुक जाएँगे। वे इंस्टॉल रहेंगे: { $apps }
+plan-forgets-vm-disks = इन वर्चुअल मशीनों की डिस्क दूसरे कामों के लिए खाली हो जाएँगी: { $disks }
+plan-forgets-missing = पूल की ये डिस्क जुड़ी नहीं हैं: { $disks }। हो सकता है कि कोई डिस्क सिर्फ़ धीमी हो। पूल हटाने से पहले केबल और बिजली जाँचें और फिर कोशिश करें।
+plan-try-again = फिर कोशिश करें
+plan-settings-stay = यह पूल किसी दूसरे सिस्टम से आया है। इसका पहले का नाम और सेटिंग सिर्फ़ पूल के खुले रहने पर वापस मिल सकते हैं, इसलिए अभी ऐसा नहीं होगा।
+plan-former-name = पूल को उसकी पहले की सेटिंग और नाम { $name } वापस मिलेंगे।
+plan-name-taken = इस सर्वर पर { $name } नाम का दूसरा पूल है, इसलिए इस पूल का मौजूदा नाम ही रहेगा।
 plan-releases-lost = The files on { $disks } can no longer be brought back from the parity after this.
 plan-destroys = पूल में सब कुछ हटा दिया गया है.
 plan-unreadable = पूल खुला नहीं है, इसलिए उसके फ़ोल्डर, स्नैपशॉट और वर्चुअल मशीनें यहाँ नहीं दिखाई जा सकतीं।

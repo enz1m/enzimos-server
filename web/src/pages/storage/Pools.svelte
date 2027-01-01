@@ -918,10 +918,11 @@
         { mode: "release", icon: "log-out" },
       ];
     if (isSuspended(pool)) return [];
+    const release = { mode: "release" as const, icon: "log-out" };
     const files = pool.foreign ? [{ mode: "files-open" as const, icon: "users" }, ...(pool.filesOpened ? [{ mode: "files-undo" as const, icon: "history" }] : [])] : [];
     const locked = isLocked(pool) && pool.kind === "btrfs";
-    if (pool.lockReason && !isPoolClosed(pool) && !locked) return [];
-    if (isPoolClosed(pool) || locked) return [{ mode: "delete", icon: "trash-2", advanced: true }];
+    if (pool.lockReason && !isPoolClosed(pool) && !locked) return isLocked(pool) ? [release] : [];
+    if (isPoolClosed(pool) || locked) return [release, { mode: "delete", icon: "trash-2", advanced: true }];
     const zfs = pool.kind === "zfs";
     const data = pool.vdevs.filter((v) => v.role === "data");
     const oneVdev = data.length === 1;
@@ -933,6 +934,7 @@
       ...(zfs && pool.layout !== "single" ? [{ mode: "upgrade" as const, icon: "arrow-right-left" }] : []),
       ...(zfs ? [{ mode: "special" as const, icon: "layers", advanced: true }] : []),
       ...files,
+      release,
       { mode: "delete" as const, icon: "trash-2", advanced: true },
     ];
   }
@@ -2441,7 +2443,7 @@
           <Row
             icon={c.icon}
             title={t(c.mode === "attach" ? `pool-change-${attachMode(pool)}` : `pool-change-${c.mode}`)}
-            subtitle={t(c.mode === "attach" ? `pool-change-${attachMode(pool)}-why` : `pool-change-${c.mode}-why`)}
+            subtitle={t(c.mode === "attach" ? `pool-change-${attachMode(pool)}-why` : c.mode === "release" && !pool.adopted ? "pool-change-release-own-why" : `pool-change-${c.mode}-why`)}
             onclick={() => startChange(pool, c.mode)}
           />
         </div>
@@ -2452,7 +2454,7 @@
 </Dialog>
 
 {#if changePool}
-  <PoolChange bind:open={changeOpen} mode={changeMode} pool={changePool} {storage} target={changeTarget} onreplace={changePool && replacementPending(changePool) ? undefined : (id) => changePool && startReplace(changePool, id)} onchanged={() => {
+  <PoolChange bind:open={changeOpen} mode={changeMode} pool={changePool} {storage} target={changeTarget} onreplace={changePool && replacementPending(changePool) ? undefined : (id) => changePool && startReplace(changePool, id)} onundo={() => (changeMode = "files-undo")} onchanged={() => {
     if (changeMode === "delete") deleted = changePool?.name ?? "";
     onchanged();
   }} />

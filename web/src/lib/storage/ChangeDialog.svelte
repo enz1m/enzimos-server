@@ -272,6 +272,7 @@
       <span class="back" bind:this={backButton}>
         {#if form}<Button autofocus onclick={backToForm}>{t("change-back")}</Button>{:else}<Button autofocus onclick={() => (open = false)}>{t("cancel")}</Button>{/if}
       </span>
+      {#if !outcome && (op.plan.forgets as { missing?: string[] } | null | undefined)?.missing?.length}<Button onclick={plan}>{t("plan-try-again")}</Button>{/if}
       {#if outcome}
         <Button variant="primary" onclick={plan}>{t("change-review-again")}</Button>
       {:else if alternate && !op.needsPassword}

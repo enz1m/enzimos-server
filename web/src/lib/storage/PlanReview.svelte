@@ -25,6 +25,7 @@
     const wwn = d.id?.startsWith("wwn-") ? d.id.slice(4) : "";
     return [d.serial, wwn].filter(Boolean).join(" · ");
   };
+  const serials = (ids: string[]) => ids.map((id) => id.replace(/^(serial|wwn)-/, "")).join(", ");
   let { plan, datasetName = (d) => d }: { plan: Record<string, unknown>; datasetName?: (dataset: string) => string } = $props();
   const disks = $derived((plan.disks as PlanDisk[] | undefined) ?? []);
   const untouched = $derived((plan.untouchedDisks as PlanDisk[] | undefined) ?? []);
@@ -274,9 +275,22 @@
     {#if vms.length}<p class="hint">{t(`plan-power-vms-${plan.power}`, { vms: vms.join(", ") })}</p>{/if}
   {/if}
   {#if plan.releases === true}
-    {#if (plan.lost as string[] | undefined)?.length}<p class="note danger"><Icon name="triangle-alert" size={16} /><span>{t("plan-releases-lost", { disks: (plan.lost as string[]).map((id) => id.replace(/^(serial|wwn)-/, "")).join(", ") })}</span></p>{/if}
+    {#if (plan.lost as string[] | undefined)?.length}<p class="note danger"><Icon name="triangle-alert" size={16} /><span>{t("plan-releases-lost", { disks: serials(plan.lost as string[]) })}</span></p>{/if}
     <p class="note safe"><Icon name="shield-check" size={16} /><span>{t("plan-releases")}</span></p>
     {#if (plan.shares as string[]).length}<p class="hint">{t("plan-removes-shares", { shares: (plan.shares as string[]).join(", ") })}</p>{/if}
+    {#if plan.forgets}
+      {@const { apps, stops, docker, vms, vmDisks, missing, backups } = plan.forgets as { apps: string[]; stops: string[]; docker: string[]; vms: string[]; vmDisks: string[]; missing: string[]; backups: string | null }}
+      {#if missing.length}<p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-forgets-missing", { disks: serials(missing) })}</span></p>{/if}
+      {#if apps.length}<p class="hint">{t("plan-forgets-apps", { apps: apps.join(", ") })}</p>{/if}
+      {#if vms.length}<p class="hint">{t("plan-forgets-vms", { vms: vms.join(", ") })}</p>{/if}
+      {#if vmDisks.length}<p class="hint">{t("plan-forgets-vm-disks", { disks: serials(vmDisks) })}</p>{/if}
+      {#if stops.length}<p class="hint">{t("plan-forgets-folders", { apps: stops.join(", ") })}</p>{/if}
+      {#if docker.length}<p class="hint">{t("plan-forgets-docker", { apps: docker.join(", ") })}</p>{/if}
+      {#if backups}<p class="hint">{t("plan-forgets-backups")}</p>{/if}
+    {/if}
+    {#if plan.nameTaken === true}<p class="hint">{t("plan-name-taken", { name: String(plan.formerName) })}</p>
+    {:else if plan.formerName}<p class="hint">{t("plan-former-name", { name: String(plan.formerName) })}</p>
+    {:else if plan.settingsStay === true}<p class="hint">{t("plan-settings-stay")}</p>{/if}
   {/if}
   {#if typeof plan.openFiles === "number"}
     <p class="hint">{t("plan-opens-files", { files: plan.openFiles, folders: Number(plan.openFolders), shares: (plan.shares as string[]).join(", ") })}</p>

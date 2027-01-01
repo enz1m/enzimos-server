@@ -12,6 +12,7 @@
   import ChangeDialog from "./ChangeDialog.svelte";
   import { transportName } from "./roles";
   import { driveName } from "./drives";
+  import { isPoolClosed, isPoolLocked } from "./pools";
 
   export type Mode = "cache" | "space" | "attach" | "upgrade" | "special" | "remove-cache" | "delete" | "release" | "files-open" | "files-undo";
   let {
@@ -22,6 +23,7 @@
     target = "",
     onchanged,
     onreplace,
+    onundo,
   }: {
     open?: boolean;
     mode: Mode;
@@ -30,6 +32,7 @@
     target?: string;
     onchanged: () => void;
     onreplace?: (disk: string) => void;
+    onundo?: () => void;
   } = $props();
 
   // The data disks whose files only the parity can still bring back.
@@ -40,6 +43,9 @@
   );
   const lostNames = $derived(lost.map((id) => id.replace(/^(serial|wwn)-/, "")).join(", "));
   let giveUp = $state(false);
+  const hint = $derived(
+    mode !== "release" || pool.adopted ? `pool-change-${mode}-hint` : `pool-change-release-${isPoolClosed(pool) || isPoolLocked(pool) ? "closed" : "own"}-hint`,
+  );
 
   // A cache and a special vdev only help on SSDs.
   const fastOnly = $derived(mode === "cache" || mode === "special");
@@ -136,7 +142,7 @@
 >
   {#snippet form()}
     <div class="form">
-      <p class="hint">{t(`pool-change-${mode}-hint`, { name: pool.name, count: need.min })}</p>
+      <p class="hint">{t(hint, { name: pool.name, count: need.min })}</p>
       {#if mode === "special"}
         <p class="warning"><Icon name="triangle-alert" size={16} /><span>{t("pool-change-special-warning", { name: pool.name })}</span></p>
       {:else if mode === "space" && pool.layout === "single"}
@@ -149,8 +155,16 @@
           {#if onreplace}<div><Button variant="primary" icon="arrow-right-left" onclick={() => { open = false; onreplace(lost[0]); }}>{t("pool-replace")}</Button></div>{/if}
           <label class="give-up"><input type="checkbox" bind:checked={giveUp} /><span>{t("pool-change-release-give-up", { disks: lostNames })}</span></label>
         {/if}
-        <p class="hint">{t(pool.kind === "array" ? "pool-change-release-permissions" : "pool-change-release-permissions-cache")}</p>
-        {#if pool.filesOpened}<p class="warning"><Icon name="info" size={16} /><span>{t("pool-change-release-opened")}</span></p>{/if}
+        {#if pool.adopted}
+          <p class="hint">{t(pool.kind === "array" ? "pool-change-release-permissions" : "pool-change-release-permissions-cache")}</p>
+        {:else if pool.foreign && shares.length}
+          <p class="hint">{t("pool-change-release-groups")}</p>
+        {/if}
+        {#if pool.encrypted && !pool.adopted}<p class="warning"><Icon name="info" size={16} /><span>{t("pool-change-release-key")}</span></p>{/if}
+        {#if pool.filesOpened}
+          <p class="warning"><Icon name="info" size={16} /><span>{t(pool.adopted ? "pool-change-release-opened" : "pool-change-release-opened-own")}</span></p>
+          {#if onundo && !isPoolClosed(pool) && !isPoolLocked(pool)}<div><Button icon="history" onclick={onundo}>{t("pool-change-files-undo")}</Button></div>{/if}
+        {/if}
         {#if pool.parity?.mode === "snapraid"}<p class="hint">{t("pool-change-release-parity")}</p>{/if}
       {/if}
       {#if mode === "upgrade"}

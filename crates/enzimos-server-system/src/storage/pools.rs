@@ -273,7 +273,10 @@ pub fn rehearse(command: &[String]) -> Result<(), Refusal> {
 
 /// Every name a new pool can't have because something here uses it.
 pub fn taken_names(durable: &Durable) -> BTreeSet<String> {
-    let mut names: BTreeSet<String> = durable.pools.iter().map(|p| p.name.clone()).collect();
+    let leaving = durable.leaving.iter().map(|l| &l.pool);
+    let mut names: BTreeSet<String> = (durable.pools.iter().chain(leaving))
+        .map(|p| p.name.clone())
+        .collect();
     if let Some(listing) = try_run("zpool", &["list", "-H", "-o", "name"]) {
         names.extend(listing.lines().map(str::to_owned));
     }
@@ -1176,7 +1179,7 @@ fn plan_reconnect(
 }
 
 /// Mounts what `zpool import` would have.
-fn mount_all(pool: &str) {
+pub(super) fn mount_all(pool: &str) {
     let args = [
         "list",
         "-H",
@@ -1355,13 +1358,16 @@ pub fn reconnect(state: &StateFiles) {
         if waits(pool, &silent) {
             continue;
         }
-        // Re-check durable state before importing in case the pool was deleted.
+        // The pool can be deleted or released meanwhile, but not from here on.
+        let Some(_claim) = super::health::claim_idle(&pool.name, "reconnect") else {
+            continue;
+        };
         let still_known = state.durable().pools.iter().any(|p| {
             p.name == pool.name
                 && p.kind == PoolKind::Zfs
                 && (p.pool_guid.is_empty() || p.pool_guid == candidate.guid)
         });
-        if !still_known || super::health::pool_busy(&pool.name) {
+        if !still_known {
             continue;
         }
         let opened = match super::zfs_older::open(state, pool) {

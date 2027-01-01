@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::import::{self, ImportDisk, ScannedPool};
 use super::smart_pools::go_back;
-use super::state::{ActiveImport, Durable, ManagedPool, Runtime, StateFiles};
+use super::state::{ActiveImport, Durable, Leaving, ManagedPool, Runtime, StateFiles};
 use super::{
     CACHE_FILE, POOL_ROOT, inventory, layout, mirror, param_str, pools, run, set_aside, shares,
     silent, try_run,
@@ -400,6 +400,10 @@ fn check(
         .into_iter()
         .find(|c| c.id == id && matches!(c.kind, ImportKind::ZfsPool | ImportKind::BtrfsPool))
         .ok_or_else(|| Refusal("not-found", format!("nothing to import named {id}")))?;
+    let leaving = |p: &ManagedPool| [format!("zfs-{}", p.pool_guid), format!("btrfs-{}", p.uuid)];
+    if (durable.leaving.iter()).any(|l| leaving(&l.pool).iter().any(|l| l == id)) {
+        return Err(super::release::unfinished(&candidate.name));
+    }
     pools::check_name(name)?;
     let own = candidate.imported && candidate.kind == ImportKind::ZfsPool;
     if !(own && candidate.import_name == name) {
@@ -669,6 +673,22 @@ fn has_locked(pool: &str) -> Result<bool, Refusal> {
     Ok(keys.lines().any(|k| k != "-"))
 }
 
+fn managed(name: &str, layout: PoolLayout, guid: &str) -> ManagedPool {
+    ManagedPool {
+        name: name.to_owned(),
+        kind: PoolKind::Zfs,
+        layout,
+        disks: Vec::new(),
+        uuid: String::new(),
+        datasets: Vec::new(),
+        array: None,
+        encrypted: false,
+        tpm_auto_unlock: false,
+        pool_guid: guid.to_owned(),
+        luks_members: Vec::new(),
+    }
+}
+
 fn take_zfs(
     state: &StateFiles,
     found: &Checked,
@@ -750,26 +770,31 @@ fn take_zfs(
             }
         }
         let pool = ManagedPool {
-            name: name.to_owned(),
-            kind: PoolKind::Zfs,
-            layout: layout_of(&vdevs),
             disks,
-            uuid: String::new(),
-            datasets: Vec::new(),
-            array: None,
-            encrypted: false,
-            tpm_auto_unlock: false,
-            pool_guid: guid.to_owned(),
-            luks_members: Vec::new(),
+            ..managed(name, layout_of(&vdevs), guid)
         };
         record(state, &pool)?;
         Ok((pool, outside))
     })();
     if taken.is_err()
         && let Err(e) = super::export_pool("internal", name)
-            .and_then(|()| set_aside::give_back(name, guid, Some(former)))
+            .and_then(|()| set_aside::give_back(name, guid, former))
     {
-        tracing::error!(pool = name, %e, "it keeps what the import changed");
+        tracing::error!(pool = name, %e, "it gets its former settings back later");
+        let disks: BTreeSet<_> = (members.devices.values())
+            .filter_map(|d| layout::kernel_disk(d))
+            .collect();
+        let pool = ManagedPool {
+            disks: (inventory.iter().filter(|d| disks.contains(&d.disk.name)))
+                .map(|d| d.disk.id.clone())
+                .collect(),
+            ..managed(name, PoolLayout::Single, guid)
+        };
+        let leaving = Leaving::new(pool, Some(former.to_owned()));
+        state.update_durable(|s| {
+            s.leaving.push(leaving);
+            Ok(())
+        })?;
     }
     taken
 }

@@ -835,6 +835,7 @@ import-refused-older-disk = 其中一块磁盘上的文件比其他磁盘旧，�
 import-refused-other-system = 另一个系统最后使用了此存储池，但没有将其导出。请确认该系统已关机，然后重新导入。
 import-refused-in-use = 只读导入的文件仍处于打开状态。请关闭它们，然后重试。
 error-folder-closed = 此文件夹已关闭，因此未做任何更改。请先在“存储”中打开它。
+error-disks-starting = 服务器刚刚启动，此存储池的磁盘可能需要几分钟。请稍后重试。
 import-release = 停止导入
 import-release-title = 停止导入 { $name }？
 import-released = { $name } 不再导入
@@ -1643,9 +1644,15 @@ pool-change-release-lost = { $count ->
    *[other] Disks { $disks } are missing or not completely replaced.
 } If you choose Replace first, the files may still be brought back from the parity. If you stop using the array now, that is no longer possible.
 pool-change-release-give-up = I give up the files on { $disks }
+pool-change-release-own-why = 关闭存储池并从此服务器移除其共享，以便其他系统使用。文件保留在磁盘上。
+pool-change-release-own-hint = 此服务器将关闭 { $name } 并移除其共享。您的文件会保留在磁盘上，之后您可以取出磁盘。
+pool-change-release-closed-hint = 此服务器将移除已保存的 { $name } 配置，以及它的共享、应用和虚拟机。您的文件会保留在磁盘上。
+pool-change-release-groups = 此服务器接管该存储池时，共享文件夹的用户组和权限已更改，之后会保持现状。
+pool-change-release-key = 请保管好您的恢复密钥。再次导入此存储池时可能需要用到它。
 pool-change-release-confirm = Stop using it
 pool-change-release-done = { $name } is no longer used by this server
 pool-change-release-opened = You let everyone with access change files in this pool. To get the old permissions back in Unraid, undo that first.
+pool-change-release-opened-own = 您已允许所有有访问权限的人更改此存储池中的文件。只有在停止使用它之前才能撤销。
 pool-management-adopted-hint = Who can change its files, or stop using it
 pool-change-files-open = Let everyone with access change these files
 pool-change-files-open-why = For files that were already in the shares. They kept the permissions they had before.
@@ -1721,6 +1728,17 @@ plan-restores-files = Up to { $count ->
    *[other] { $count } files and folders get
 } the old permissions back.
 plan-releases = The files on the disks stay as they are.
+plan-forgets-apps = 将移除的应用（文件保留在磁盘上）：{ $apps }
+plan-forgets-vms = 将移除的虚拟机（文件保留在磁盘上）：{ $vms }
+plan-forgets-backups = 其他设备的备份将停止，直到您为其选择另一个存储池。
+plan-forgets-docker = Docker 的文件位于此存储池，因此以下应用会重新下载到另一个存储池并重新启动：{ $apps }
+plan-forgets-folders = 以下应用使用此存储池中的文件夹，因此会停止，但仍保持安装：{ $apps }
+plan-forgets-vm-disks = 这些虚拟机使用的磁盘将可用于其他用途：{ $disks }
+plan-forgets-missing = 存储池的以下磁盘未连接：{ $disks }。磁盘也可能只是启动较慢。移除存储池之前，请检查线缆和电源，然后重试。
+plan-try-again = 重试
+plan-settings-stay = 此存储池来自其他系统。只有在存储池打开时才能恢复其原来的名称和设置，因此这次会跳过。
+plan-former-name = 存储池将恢复导入前的设置和名称 { $name }。
+plan-name-taken = 此服务器上已有名为 { $name } 的存储池，因此该存储池将保留当前名称。
 plan-releases-lost = The files on { $disks } can no longer be brought back from the parity after this.
 plan-destroys = 池中的所有内容都将被删除。
 plan-unreadable = 此池未打开，因此无法在这里列出其文件夹、快照和虚拟机。

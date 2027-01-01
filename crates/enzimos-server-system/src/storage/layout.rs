@@ -1,13 +1,14 @@
 //! Pool topology changes (cache, special mirror vdev, expansion) and destruction.
 //! Losing a special vdev loses the pool, so it is only added as a mirror.
 
+use enzimos_server_apps::App;
 use enzimos_server_protocol::{PoolKind, PoolLayout, PoolVdev, StorageDisk};
 use serde_json::{Value, json};
 
 use super::pools::{PlannedDisk, capacity, check_identities, rehearse, select_empty, uneven};
 use super::state::{Durable, ManagedPool, StateFiles};
 use super::{POOL_ROOT, inventory, param_str, run, try_run};
-use crate::apps::Apps;
+use crate::apps::{Apps, Installed};
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 
@@ -1025,7 +1026,14 @@ pub(super) struct Dependents {
     /// Docker keeps every app's images here.
     pub(super) docker: bool,
     /// Apps on other pools that need Docker's files on this one.
-    pub(super) docker_users: Vec<String>,
+    pub(super) docker_users: Vec<(String, String)>,
+    /// Apps of other pools that only use a folder on this one.
+    pub(super) folder_users: Vec<(String, String)>,
+}
+
+pub(super) fn names(apps: &[(String, String)]) -> String {
+    let names: Vec<&str> = apps.iter().map(|(_, name)| name.as_str()).collect();
+    names.join(", ")
 }
 
 pub(super) fn dependents(
@@ -1038,15 +1046,13 @@ pub(super) fn dependents(
     let path = format!("{POOL_ROOT}/{}", pool.name);
     let inside = |p: &str| p == path || p.starts_with(&format!("{path}/"));
     let docker_here = Apps::docker_root().is_some_and(|r| inside(&r));
-    let docker_users: Vec<String> = if docker_here {
-        apps.installed()
-            .into_iter()
-            .filter(|(i, _)| i.pool != pool.name && !i.storage.values().any(|p| inside(p)))
-            .map(|(i, _)| i.name)
-            .collect()
-    } else {
-        Vec::new()
+    let installed = apps.installed();
+    let those = |wanted: &dyn Fn(&Installed, &App) -> bool| -> Vec<(String, String)> {
+        let found = installed.iter().filter(|(i, template)| wanted(i, template));
+        found.map(|(i, _)| (i.id.clone(), i.name.clone())).collect()
     };
+    let home = |i: &Installed, t: &App| i.pool == pool.name && (docker_here || !i.without_data(t));
+    let uses = |i: &Installed| i.storage.values().any(|p| inside(p));
     let snapshots = match pool.kind {
         PoolKind::Zfs => try_run(
             "zfs",
@@ -1071,15 +1077,8 @@ pub(super) fn dependents(
             .filter(|s| s.source.starts_with(&prefix) || inside(&s.path))
             .map(|s| s.name.clone())
             .collect(),
-        apps: apps
-            .installed()
-            .into_iter()
-            .filter(|(i, template)| {
-                (i.pool == pool.name && (docker_here || !i.without_data(template)))
-                    || i.storage.values().any(|p| inside(p))
-            })
-            .map(|(i, _)| (i.id, i.name))
-            .collect(),
+        apps: those(&home),
+        folder_users: those(&|i, t| !home(i, t) && uses(i)),
         vms: stored.vms.into_iter().collect(),
         library_vms,
         library_unknown,
@@ -1091,7 +1090,7 @@ pub(super) fn dependents(
             .unwrap_or_default(),
         snapshots,
         docker: docker_here,
-        docker_users,
+        docker_users: those(&|i, _| docker_here && i.pool != pool.name && !uses(i)),
     })
 }
 
@@ -1124,13 +1123,14 @@ impl Provider for PoolDestroy {
             ));
         }
         crate::apps::custom::check_storage(Some(name), None)?;
-        let deps = dependents(&self.state, &self.apps, &pool)?;
+        let mut deps = dependents(&self.state, &self.apps, &pool)?;
+        deps.apps.append(&mut deps.folder_users);
         if !deps.docker_users.is_empty() {
             return Err(Refusal(
                 "pool-in-use",
                 format!(
                     "Docker keeps the files of every app on this pool, including {}; remove those apps first",
-                    deps.docker_users.join(", ")
+                    names(&deps.docker_users)
                 ),
             ));
         }
@@ -1176,6 +1176,40 @@ impl Provider for PoolDestroy {
     }
 }
 
+/// Forgets the VMs and the apps `ids` of a pool that is gone.
+fn forget_users(state: &StateFiles, apps: &Apps, name: &str, ids: &[String], docker: bool) {
+    crate::vms::on_pool::forget(state, |pool| pool == name);
+    for id in ids {
+        if docker || crate::apps::uninstall(apps, id).is_err() {
+            apps.forget_app(id);
+        }
+    }
+    if docker && let Err(e) = Apps::forget_docker_root() {
+        tracing::error!(%e, "Docker still has its former settings");
+    }
+}
+
+/// Removes a pool, but not its shares, from the durable record.
+pub(super) fn forget_records(s: &mut Durable, name: &str) {
+    let prefix = format!("{name}/");
+    if s.backups.as_ref().is_some_and(|b| b.starts_with(&prefix)) {
+        s.backups = None;
+    }
+    s.pools.retain(|p| p.name != name);
+    s.snapshot_policies
+        .retain(|k, _| k != name && !k.starts_with(&prefix));
+    s.checks.retain(|k, _| !k.starts_with(&prefix));
+    s.replaced_disks.retain(|_, p| p != name);
+    s.replacements.retain(|_, r| r.pool != name);
+    s.one_copy.remove(name);
+    s.foreign.remove(name);
+    s.unproven.retain(|_, p| p != name);
+    s.away.retain(|_, a| a.pool != name);
+    s.stopped.remove(name);
+    s.not_restored.remove(name);
+    s.gone_files.remove(name);
+}
+
 fn destroy(
     state: &StateFiles,
     apps: &Apps,
@@ -1212,7 +1246,8 @@ fn destroy_claimed(
     }
     let _guard = crate::apps::custom::storage_guard()?;
     crate::apps::custom::check_storage(Some(&name), None)?;
-    let deps = dependents(state, apps, &pool)?;
+    let mut deps = dependents(state, apps, &pool)?;
+    deps.apps.append(&mut deps.folder_users);
     let planned = &plan["dependents"];
     let list = |key: &str| {
         let mut v = serde_json::from_value::<Vec<String>>(planned[key].clone()).unwrap_or_default();
@@ -1265,7 +1300,6 @@ fn destroy_claimed(
         apps.stop_app(id);
     }
     progress("pool-remove-shares");
-    let prefix = format!("{name}/");
     let saved_shares = state.durable().shares;
     state.update_durable(|s| {
         s.shares.retain(|x| !deps.shares.contains(&x.name));
@@ -1302,35 +1336,11 @@ fn destroy_claimed(
         PoolKind::Btrfs => super::mirror::close_to_delete(state, &pool).map_err(undo)?,
         PoolKind::Array => {}
     }
-    crate::vms::on_pool::forget(state, |pool| pool == name);
-    for id in &app_ids {
-        if deps.docker || crate::apps::uninstall(apps, id).is_err() {
-            apps.forget_app(id);
-        }
-    }
-    if deps.docker {
-        Apps::forget_docker_root();
-    }
-    state.update_durable(|s| {
-        if s.backups.as_ref().is_some_and(|b| b.starts_with(&prefix)) {
-            s.backups = None;
-        }
-        Ok(())
-    })?;
+    forget_users(state, apps, &name, &app_ids, deps.docker);
     super::closed::remove(&name);
     let _ = super::file_rights::forget(&pool);
     state.update_durable(|s| {
-        s.pools.retain(|p| p.name != name);
-        s.snapshot_policies
-            .retain(|k, _| k != &name && !k.starts_with(&prefix));
-        s.checks.retain(|k, _| !k.starts_with(&prefix));
-        s.replaced_disks.retain(|_, p| p != &name);
-        s.replacements.retain(|_, r| r.pool != name);
-        s.one_copy.remove(&name);
-        s.foreign.remove(&name);
-        s.unproven.retain(|_, p| p != &name);
-        s.away.retain(|_, a| a.pool != name);
-        s.stopped.remove(&name);
+        forget_records(s, &name);
         Ok(())
     })?;
     let _ = state.update_runtime(|r| {
