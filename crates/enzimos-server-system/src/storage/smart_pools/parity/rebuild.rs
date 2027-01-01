@@ -2574,9 +2574,8 @@ impl Repair<'_> {
                     bytes,
                     journal_bytes,
                     set.marks.as_ref(),
-                    front,
+                    span::Preparation::Replacement(front),
                     progress,
-                    |_| Ok(()),
                     |p| save(Some(p)),
                 )
             };

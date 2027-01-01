@@ -103,8 +103,6 @@ pub(super) struct State {
     volume: String,
     members: Vec<String>,
     asked_to_stop: bool,
-    /// Bytes erased on disks still being formatted.
-    wiped: u64,
     /// Who has files open, once only that is in the way.
     waits_for: Option<String>,
     /// The folders were closed when somebody opened one again.
@@ -176,7 +174,7 @@ pub(super) fn creating(pool: &str) -> bool {
 
 /// From here on a new home can't be stopped, but its pool stays usable.
 pub(super) fn finishing(pool: &str) -> Result<()> {
-    wanted(pool, 0)?;
+    wanted(pool)?;
     if let Some(state) = RUNNING
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -230,13 +228,10 @@ fn commit(pool: &str) -> Result<()> {
     Ok(())
 }
 
-fn wanted(pool: &str, wiped: u64) -> Result<()> {
-    let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(state) = running.get_mut(pool) {
-        state.wiped = wiped;
-        if state.asked_to_stop {
-            return Err(Refusal(STOPPED, "Nothing was changed.".into()));
-        }
+fn wanted(pool: &str) -> Result<()> {
+    let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    if running.get(pool).is_some_and(|s| s.asked_to_stop) {
+        return Err(Refusal(STOPPED, "Nothing was changed.".into()));
     }
     Ok(())
 }
@@ -254,13 +249,19 @@ pub(super) fn folders_closed(pool: &str) -> bool {
 /// Every disk is erased and then read back.
 pub(super) fn percent(job: &ParityExpandJob) -> u64 {
     let read: u64 = job.progress.values().map(|p| p.next_offset).sum();
-    let erased = job.member_bytes
-        * job.progress.values().filter(|p| p.size_bytes > 0).count() as u64
-        + RUNNING
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&job.pool)
-            .map_or(0, |s| s.wiped);
+    let erased: u64 = job
+        .progress
+        .values()
+        .map(|p| {
+            if p.size_bytes > 0 {
+                job.member_bytes
+            } else if p.front.is_some() {
+                p.wiped
+            } else {
+                0
+            }
+        })
+        .sum();
     let all = (job.member_bytes * job.members.len() as u64 * 2).max(1);
     ((read + erased).saturating_mul(100) / all).min(100)
 }
@@ -1002,9 +1003,9 @@ fn run_inner(
     Ok((tier, revision))
 }
 
-pub(super) fn go_on(pool: &str, layout: &Layout, wiped: u64) -> Result<()> {
+pub(super) fn go_on(pool: &str, layout: &Layout) -> Result<()> {
     require(!stopping(), "the server is stopping")?;
-    wanted(pool, wiped)?;
+    wanted(pool)?;
     // Whoever lost a disk must not have to wait hours to replace it.
     let used = |m: &str| layout.homes().any(|h| layout.home_uses(h, |g| g == m));
     require(
@@ -1036,6 +1037,7 @@ fn invalidate(progress: &mut BTreeMap<String, parity::ZeroProofProgress>, member
     if let Some(p) = progress.get_mut(&member.records_guid) {
         p.size_bytes = 0;
         p.wiped = 0;
+        p.front = None;
         p.next_offset = 0;
         p.verified = false;
     }
@@ -1111,13 +1113,13 @@ fn prove(
         .find(|p| p.home_id == home)
         .and_then(|p| p.marks.as_ref());
     let saved = job.progress.clone();
-    let shared = Mutex::new((away, &mut *job, [0u64; 2], None::<Refusal>));
-    let prepare = |slot: usize, member: &super::Member| {
+    let shared = Mutex::new((away, &mut *job, None::<Refusal>));
+    let prepare = |member: &super::Member| {
         let guid = &member.records_guid;
         let cancelled = std::cell::Cell::new(false);
-        let update = |wiped, proof: Option<&parity::ZeroProofProgress>| {
+        let update = |proof: Option<&parity::ZeroProofProgress>| {
             let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
-            let (away, job, active, error) = &mut *shared;
+            let (away, job, error) = &mut *shared;
 
             let result = (|| {
                 if let Some(e) =
@@ -1128,8 +1130,8 @@ fn prove(
                 if let Some(e) = error {
                     return Err(e.clone());
                 }
-                active[slot] = wiped;
-                if let Err(e) = go_on(&pool, layout, active.iter().sum()) {
+
+                if let Err(e) = go_on(&pool, layout) {
                     if !stopping() && e.0 != STOPPED {
                         for m in batch {
                             invalidate(&mut job.progress, m);
@@ -1155,7 +1157,7 @@ fn prove(
             result
         };
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            update(0, None)?;
+            update(None)?;
             span::provision_and_prove_tier_member(
                 &pool,
                 member,
@@ -1164,14 +1166,13 @@ fn prove(
                 bytes,
                 journal,
                 marks,
-                None,
+                span::Preparation::Growth,
                 saved.get(guid).cloned(),
-                |wiped| update(wiped, None),
-                |proof| update(0, Some(proof)),
+                |proof| update(Some(proof)),
             )
         }));
         let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
-        let (_, job, _, error) = &mut *shared;
+        let (_, job, error) = &mut *shared;
         let failure = match outcome {
             Ok(Ok(proved)) => return Ok(proved),
             Ok(Err(e)) if cancelled.get() => return Err(e),
@@ -1194,15 +1195,15 @@ fn prove(
     };
     // Completion order must not change the recorded order of the md slots.
     let results = std::thread::scope(|scope| {
-        let second = batch.get(1).map(|m| scope.spawn(|| prepare(1, m)));
-        let first = prepare(0, batch[0]);
+        let second = batch.get(1).map(|m| scope.spawn(|| prepare(m)));
+        let first = prepare(batch[0]);
         let second = second.map(|t| {
             t.join()
                 .unwrap_or_else(|_| Err(super::unavailable("preparing a disk ended badly")))
         });
         (first, second)
     });
-    let (away, job, _, error) = shared.into_inner().unwrap_or_else(|e| e.into_inner());
+    let (away, job, error) = shared.into_inner().unwrap_or_else(|e| e.into_inner());
     let missing = disconnected(&mut job.progress, &layout.members, super::absence::attached);
     if let Some(e) = error.or(missing) {
         *retry_reset = away.record(&path, &Some(&*job)).is_err();
@@ -1288,7 +1289,7 @@ fn prepare(
             left = rest;
         }
         super::pause("expand-prepared");
-        wanted(&pool, 0)?;
+        wanted(&pool)?;
         job.phase = ParityExpandPhase::ArrayCreating;
         away.record(&path, &Some(&*job))?;
         let (md_uuid, offset) = span::create_extra_tier_array(&pool, job)?;
@@ -1342,7 +1343,7 @@ fn wait(s: &mut Store, set: &ParitySet, pool: &str) -> Result<()> {
     let mut quiet = 0;
     while quiet < 3 {
         let layout = *s.verified_layout(pool)?;
-        go_on(pool, &layout, 0)?;
+        go_on(pool, &layout)?;
         let (names, shared) = s.unlocked(|_| {
             let names = readiness::users_of_home(pool, &layout, &set.fs_uuid);
             std::thread::sleep(Duration::from_secs(2));

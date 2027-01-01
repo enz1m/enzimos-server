@@ -155,7 +155,7 @@ fn resume_one(mount: &IntentMount, pool: &str) -> Result<()> {
         // A disk can come late after a start. One that stays away has to be
         // replaced, and nobody can do that while this waits for it.
         static STARTED: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
-        if let Err(e) = expand::go_on(pool, &layout, 0)
+        if let Err(e) = expand::go_on(pool, &layout)
             && STARTED.elapsed() < Duration::from_secs(600)
         {
             return Err(e);
@@ -193,7 +193,7 @@ fn run(
     let running = Running::begin(&pool, State::creating(job));
     let layout = *s.verified_layout(&pool)?;
     let ready = build(s, mount, &layout, job).and_then(|(set, folder)| {
-        expand::go_on(&pool, &*s.verified_layout(&pool)?, 0)?;
+        expand::go_on(&pool, &*s.verified_layout(&pool)?)?;
         let next = with_home(&*s.verified_layout(&pool)?, &set, folder)?;
         Ok((set, next))
     });
@@ -404,7 +404,7 @@ fn prepare(
                         saved,
                         |progress| {
                             require(!failed.load(Ordering::Acquire), OTHER_DISK)?;
-                            expand::go_on(pool, layout, 0)?;
+                            expand::go_on(pool, layout)?;
                             let mut shared = shared.lock().map_err(super::unavailable)?;
                             let (away, job) = &mut *shared;
                             job.progress.insert(guid.clone(), progress.clone());

@@ -423,7 +423,7 @@ fn pass(
             require(waits.elapsed().as_secs() < 60, "the pool is busy")?;
             std::thread::sleep(Duration::from_secs(1));
         }
-        super::expand::go_on(pool, layout, 0)?;
+        super::expand::go_on(pool, layout)?;
         let (used, started) = (requests(&md)?, Instant::now());
         let to = (at + PART).min(end);
         let mapper = format!("/dev/mapper/{name}");

@@ -13,7 +13,7 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::BufRead;
+
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -634,65 +634,24 @@ pub fn assemble_expand_tier_existing(
     Ok((md_uuid, parsed.data_offset_sectors))
 }
 
-/// Erasing a large volume takes hours. `on_wipe` hears every second how many
-/// bytes are done and ends it with an error.
-fn format_tier_member(
-    lv_path: &str,
-    journal_bytes: u64,
-    mut on_wipe: impl FnMut(u64) -> Result<()>,
-) -> Result<()> {
-    let failed = |e: String| {
-        crate::operation::Refusal(
-            "smart-provider-failed",
-            format!("integritysetup format {lv_path}: {}", e.trim()),
-        )
-    };
-    let mut format = std::process::Command::new("integritysetup")
-        .args(["format", "--batch-mode", "--progress-json"])
-        .args(["--progress-frequency", "1", "--integrity", "crc32c"])
-        .args(["--sector-size", "4096", "--journal-size"])
-        .args([&journal_bytes.to_string(), "--interleave-sectors"])
-        .args([&super::interleave_sectors(lv_path), lv_path])
-        .env("LC_ALL", "C")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| failed(e.to_string()))?;
-    let mut ended = Ok(());
-    for line in format
-        .stdout
-        .take()
-        .into_iter()
-        .flat_map(|out| std::io::BufReader::new(out).lines())
-    {
-        let line = line.unwrap_or_default();
-        let done = serde_json::from_str::<serde_json::Value>(&line)
-            .ok()
-            .and_then(|l| l["device_bytes"].as_str()?.parse().ok());
-        if ended.is_ok()
-            && let Some(done) = done
-        {
-            ended = on_wipe(done);
-            if ended.is_err() {
-                // It then removes its temporary mapping, and reports success.
-                let _ = rustix::process::kill_process(
-                    rustix::process::Pid::from_child(&format),
-                    rustix::process::Signal::INT,
-                );
-            }
-        }
-    }
-    let output = format
-        .wait_with_output()
-        .map_err(|e| failed(e.to_string()))?;
-    if ended.is_err() {
-        super::super::guard::close_unfinished_format(lv_path)?;
-        return ended;
-    }
-    if !output.status.success() {
-        return Err(failed(String::from_utf8_lossy(&output.stderr).into()));
-    }
-    Ok(())
+fn format_tier_member(lv_path: &str, journal_bytes: u64) -> Result<()> {
+    command(
+        "integritysetup",
+        &[
+            "format",
+            "--batch-mode",
+            "--integrity",
+            "crc32c",
+            "--sector-size",
+            "4096",
+            "--journal-size",
+            &journal_bytes.to_string(),
+            "--interleave-sectors",
+            &super::interleave_sectors(lv_path),
+            lv_path,
+        ],
+    )
+    .map(drop)
 }
 
 /// Takes the space for a member of an extra tier.
@@ -728,6 +687,43 @@ pub(in crate::storage::smart_pools) fn create_tier_volume(
     )
 }
 
+pub enum Preparation {
+    Growth,
+    Replacement(Option<u64>),
+}
+
+// Older servers treat any nonzero size as a completed wipe. While writing,
+// store the end in the existing range field. Unknown fields fail the journal's
+// byte-for-byte check on rollback.
+fn growth_checkpoint(p: &ZeroProofProgress) -> Option<ZeroProofProgress> {
+    // Until the first read the temporary no-journal mapping may still be open.
+    // Main would accept it as a serving mapping if it saw a nonzero size.
+    if p.wiped == p.size_bytes && p.next_offset == 0 {
+        return None;
+    }
+    let mut saved = p.clone();
+    if !saved.erased() {
+        saved.front = Some(saved.size_bytes);
+        saved.size_bytes = 0;
+    }
+    Some(saved)
+}
+
+fn resume_growth(mut p: ZeroProofProgress) -> Result<Option<ZeroProofProgress>> {
+    if p.size_bytes == 0 {
+        let Some(end) = p.front.take() else {
+            return Ok(None);
+        };
+        require(
+            p.wiped < end && p.wiped.is_multiple_of(4096) && p.next_offset == 0 && !p.verified,
+            "invalid unfinished tier wipe",
+        )?;
+        p.size_bytes = end;
+    }
+    require(p.front.is_none(), "expected a full tier wipe")?;
+    Ok(Some(p))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn provision_and_prove_tier_member(
     pool: &str,
@@ -737,9 +733,8 @@ pub fn provision_and_prove_tier_member(
     member_bytes: u64,
     journal_bytes: u64,
     marks: Option<&Marks>,
-    front: Option<u64>,
+    preparation: Preparation,
     existing_progress: Option<ZeroProofProgress>,
-    on_wipe: impl FnMut(u64) -> Result<()>,
     mut on_range: impl FnMut(&ZeroProofProgress) -> Result<()>,
 ) -> Result<ParityMember> {
     require(
@@ -817,6 +812,23 @@ pub fn provision_and_prove_tier_member(
             Some(&lv_path),
         )?;
     }
+    let front = match preparation {
+        Preparation::Growth => {
+            let saved = existing_progress.map(resume_growth).transpose()?.flatten();
+            return super::prepare_volume(
+                member,
+                &lv_path,
+                &name,
+                lv_uuid,
+                journal_bytes,
+                marks,
+                None,
+                saved,
+                |p| growth_checkpoint(p).map_or(Ok(()), |saved| on_range(&saved)),
+            );
+        }
+        Preparation::Replacement(front) => front,
+    };
     if front.is_some() {
         return super::prepare_volume(
             member,
@@ -835,7 +847,7 @@ pub fn provision_and_prove_tier_member(
             command("integritysetup", &["close", &name])?;
         }
         super::super::guard::close_unfinished_format(&lv_path)?;
-        format_tier_member(&lv_path, journal_bytes, on_wipe)?;
+        format_tier_member(&lv_path, journal_bytes)?;
         std::fs::File::open(&lv_path)
             .and_then(|f| f.sync_all())
             .map_err(unavailable)?;
@@ -1374,6 +1386,28 @@ mod tests {
         // 2 remaining tiers: second tier lacks 256 MiB metadata RAID1 headroom -> refused!
         assert!(preflight_evacuate_space(1 << 30, &[4 << 30, 128 << 20]).is_err());
         assert!(preflight_evacuate_space(1 << 30, &[4 << 30, 512 << 20]).is_ok());
+    }
+
+    #[test]
+    fn growth_exposes_the_size_only_after_readback_starts() {
+        let mut p = ZeroProofProgress {
+            lv_uuid: "reserved".into(),
+            dm_uuid: "mapping".into(),
+            size_bytes: 2 << 30,
+            wiped: 1 << 30,
+            next_offset: 0,
+            verified: false,
+            front: None,
+        };
+        let mut partial = growth_checkpoint(&p).unwrap();
+        assert_eq!(partial.size_bytes, 0);
+        assert_eq!(resume_growth(partial.clone()).unwrap().as_ref(), Some(&p));
+        partial.next_offset = 1 << 30;
+        assert!(resume_growth(partial).is_err());
+        p.wiped = p.size_bytes;
+        assert!(growth_checkpoint(&p).is_none());
+        p.next_offset = 1 << 30;
+        assert_eq!(growth_checkpoint(&p).as_ref(), Some(&p));
     }
 
     #[test]
