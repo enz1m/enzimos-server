@@ -173,7 +173,7 @@ async fn setup_held(state: &AppState) -> bool {
     setting(state, SETUP_HOLD)
         .await
         .and_then(|value| value.parse::<i64>().ok())
-        .is_some_and(|at| state.now().saturating_sub(at) < SETUP_GRACE)
+        .is_some_and(|at| (0..SETUP_GRACE).contains(&state.now().saturating_sub(at)))
 }
 
 fn default_schedule() -> UpdateSchedule {
@@ -586,7 +586,8 @@ async fn automatic(state: &AppState, night: &mut Night) {
         && setting(state, AUTO_NOT_BEFORE)
             .await
             .and_then(|value| value.parse::<i64>().ok())
-            .is_none_or(|at| state.now() >= at)
+            // The clock may have been ahead when it was stored.
+            .is_none_or(|at| !(1..=SETUP_GRACE).contains(&at.saturating_sub(state.now())))
         && let Some((today, time)) = local_now(state).await
         && time == schedule.time
         && setting(state, RAN_ON).await.as_deref() != Some(&today)
@@ -1028,6 +1029,15 @@ mod tests {
         set(&state, CANCELLED, state.now().to_string()).await;
         assert!(!requested(&state, &run.trigger).await);
         assert!(requested(&state, &Trigger::Once(state.now() + 60)).await);
+    }
+
+    #[tokio::test]
+    async fn a_setup_that_began_in_the_future_holds_nothing_back() {
+        let state = AppState::for_tests(None).0;
+        for (began, held) in [(-60, true), (SETUP_GRACE * 400, false)] {
+            set(&state, SETUP_HOLD, (state.now() + began).to_string()).await;
+            assert_eq!(setup_held(&state).await, held);
+        }
     }
 
     #[test]

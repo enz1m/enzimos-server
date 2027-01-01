@@ -1078,14 +1078,12 @@ fn plan_changes(channel: &Channel, dir: &Path, setup: bool) -> Result<(Vec<Chang
     .map_err(|e| refuse("state-write-failed", e.to_string()))?;
     let conf = conf.to_string_lossy();
     let args = ["--config", &conf, "-Sy", "--noconfirm"];
-    if setup {
-        run(
-            "timeout",
-            &[&["-k", "5", "120", "pacman"][..], &args].concat(),
-        )
-    } else {
-        run("pacman", &args)
-    }
+    // Everybody who asks later waits for the same check.
+    let limit = if setup { "120" } else { "1800" };
+    run(
+        "timeout",
+        &[&["-k", "5", limit, "pacman"][..], &args].concat(),
+    )
     .map_err(|e| {
         let untrusted = [
             "signature",
@@ -2651,6 +2649,8 @@ fn restart_soon() -> bool {
         .args([
             "--on-active=8",
             "--unit=enzimos-server-update-restart",
+            "--property=Restart=on-failure",
+            "--property=RestartSec=60",
             "systemctl",
             "reboot",
         ])

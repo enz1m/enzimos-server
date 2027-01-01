@@ -429,7 +429,7 @@ impl Store {
                     && other.operation == "system-update"
                     && other.actor != record.actor
                     && other.state == State::Planned
-                    && now.saturating_sub(other.created_at) <= PLAN_LIFETIME_SECONDS
+                    && (0..=PLAN_LIFETIME_SECONDS).contains(&now.saturating_sub(other.created_at))
             }) || crate::update::scheduled_admission().is_err())
         {
             return Err(refuse("server-busy", "wait for running operations"));

@@ -255,6 +255,17 @@ pub(crate) fn closing(path: &str) {
     }
 }
 
+impl Service {
+    /// The record could not be written, and nobody else would start it.
+    fn queue_again(&self, id: String) {
+        let queue = self.queue.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            let _ = queue.send(Work::Queued(id));
+        });
+    }
+}
+
 enum Work {
     Queued(String),
     Started(Box<Record>),
@@ -293,8 +304,12 @@ impl Worker {
                     if scheduled && crate::update::scheduled_admission().is_err() {
                         let deferred = store.defer_scheduled_update(&id, now);
                         drop(store);
-                        if deferred.is_ok() {
-                            let _ = Service::changed(&emitter, &id, "cancelled").await;
+                        match deferred {
+                            Ok(_) => {
+                                let _ = Service::changed(&emitter, &id, "cancelled").await;
+                            }
+                            Err(Refusal("storage-failed", _)) => service.queue_again(id),
+                            Err(_) => {}
                         }
                         continue;
                     }
@@ -304,6 +319,10 @@ impl Worker {
                         Ok(record) => record,
                         Err(Refusal("plan-expired", _)) => {
                             let _ = Service::changed(&emitter, &id, "failed").await;
+                            continue;
+                        }
+                        Err(Refusal("storage-failed", _)) => {
+                            service.queue_again(id);
                             continue;
                         }
                         // Cancelled or already handled.
