@@ -60,6 +60,7 @@
   import { describe, describeOperationError } from "../../lib/errors";
   import { poolAnswers, type Answer } from "../../lib/storage/answer";
   import UnlockDialog from "../../lib/storage/UnlockDialog.svelte";
+  import PoolKeys from "../../lib/storage/PoolKeys.svelte";
   import { bytes, relativeTime } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
@@ -721,6 +722,8 @@
 
   let unlockPool = $state<Pool | null>(null);
   let unlockOpen = $state(false);
+  // Opened with its recovery key just now, because its passphrase was on another system disk.
+  let newKeys = $state("");
   let resealPool = $state<Pool | null>(null);
   let resealOpen = $state(false);
   const isLocked = isPoolLocked;
@@ -743,6 +746,7 @@
       return t(split.certain ? "pool-lock-reason-split" : "pool-lock-reason-split-unsure", { name: p.name, disks });
     }
     if (p.kind === "zfs" && p.lockReason === "read-only") return t("pool-read-only-older", { name: p.name });
+    if (p.passphrase === "lost" && ["tpm-refused", "manual-unlock-required"].includes(p.lockReason ?? "")) return t("pool-unlock-lost");
     const [, reason, names] = /^([^:]*)(?::(.*))?$/.exec(p.lockReason ?? "default") ?? [];
     const key = `pool-lock-reason-${reason}${names === "" ? "-unknown" : ""}`;
     const shown = ["other-disks", "old-data", "older-copy"].includes(reason) ? (names ?? "").split(",").map((id) => shortId(id)).join(", ") : (names ?? "");
@@ -1642,6 +1646,10 @@
           </ProblemBox>
         {/if}
 
+        {#if newKeys === pool.name && !locked}
+          <div class="card"><div class="rows-flush"><PoolKeys {pool} tpmReady={storage.tpmReady} {onchanged} /></div></div>
+        {/if}
+
         {#if !locked && pool.lockReason}
           {@const readOnly = pool.lockReason === "read-only"}
           <div class="callout {readOnly || pool.lockReason === "rebuilding" ? "warning" : "danger"}">
@@ -1995,6 +2003,7 @@
           {#if pool.encrypted && !pool.adopted && !isSuspended(pool)}
             <div class="detail-actions">
               <Button size="md" onclick={() => { resealPool = pool; resealOpen = true; }}>{t("pool-reseal-tpm")}</Button>
+              {#if pool.passphrase}<PoolKeys {pool} button {onchanged} />{/if}
             </div>
           {/if}
         </div>
@@ -2291,12 +2300,15 @@
 <UnlockDialog
   bind:open={unlockOpen}
   title={t("pool-unlock-title", { name: unlockPool?.name ?? "" })}
-  body={unlockPool?.encrypted && !unlockPool?.adopted ? t("pool-unlock-encrypted-body") : t("pool-unlock-body")}
+  body={unlockPool?.passphrase === "lost" ? t("pool-unlock-lost") : unlockPool?.encrypted && !unlockPool?.adopted ? t("pool-unlock-encrypted-body") : t("pool-unlock-body")}
   confirm={t("pool-unlock-confirm")}
-  label={unlockPool?.adopted ? undefined : t("pool-key-or-passphrase")}
+  label={unlockPool?.adopted ? undefined : t(unlockPool?.passphrase === "lost" ? "boot-recovery-key" : "pool-key-or-passphrase")}
   hint={unlockPool?.adopted ? undefined : ""}
   unlock={(secret) => (unlockPool?.encrypted && unlockPool?.kind !== "array" ? api.unlockEncryptedPool(unlockPool.name, secret) : api.unlockPool(unlockPool?.name ?? "", secret))}
-  ondone={onchanged}
+  ondone={() => {
+    if (unlockPool?.passphrase === "lost") newKeys = unlockPool.name;
+    onchanged();
+  }}
 />
 
 <UnlockDialog

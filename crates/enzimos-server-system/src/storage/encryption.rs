@@ -651,6 +651,9 @@ pub struct LocalZfsKeyState {
     pub tpm_cred_b64: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passphrase_slot: Option<LocalPassphraseSlot>,
+    /// Only another system disk had the keys until now, and with them any passphrase.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub passphrase_lost: bool,
 }
 
 /// Volatile pre-commit secret entry held strictly in locked process RAM (never on disk).

@@ -74,6 +74,11 @@ encrypted?: boolean,
  */
 tpmAutoUnlock?: boolean, 
 /**
+ * Encrypted ZFS pools: whether this server has a passphrase for it, `set` or `none`. `lost`
+ * when only another system disk had its keys, so that just the recovery key opens it.
+ */
+passphrase?: string, 
+/**
  * True while an encrypted pool is locked and fenced from consumers.
  */
 locked?: boolean, 

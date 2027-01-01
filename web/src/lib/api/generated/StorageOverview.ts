@@ -13,4 +13,8 @@ export type StorageOverview = { disks: Array<StorageDisk>, pools: Array<Pool>, i
 /**
  * The dataset holding paired devices' backups, once set up.
  */
-backups?: string, multichannel: boolean, notStarted?: NotStarted, };
+backups?: string, multichannel: boolean, notStarted?: NotStarted, 
+/**
+ * The TPM can be set to open encrypted pools on this server.
+ */
+tpmReady?: boolean, };

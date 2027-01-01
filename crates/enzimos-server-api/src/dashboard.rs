@@ -3087,6 +3087,7 @@ mod tests {
             activity: None,
             encrypted: None,
             tpm_auto_unlock: None,
+            passphrase: None,
             locked: None,
             lock_reason: None,
         }

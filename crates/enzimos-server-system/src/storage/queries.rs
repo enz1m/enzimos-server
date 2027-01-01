@@ -245,6 +245,9 @@ impl Query for Storage {
             disks,
             backups: durable.backups.clone(),
             not_started: runtime.not_started,
+            tpm_ready: super::encryption::tpm_seal_preconditions()
+                .is_ok()
+                .then_some(true),
         };
         serde_json::to_value(overview).map_err(|e| Refusal("internal", e.to_string()))
     }
@@ -489,6 +492,34 @@ impl Query for PoolResealTpm {
             }
         }
         Ok(json!({ "resealed": true, "name": name }))
+    }
+}
+
+/// Sets a passphrase for an encrypted ZFS pool, with its recovery key.
+pub struct PoolSetPassphrase {
+    pub state: StateFiles,
+}
+
+impl Query for PoolSetPassphrase {
+    fn name(&self) -> &'static str {
+        "pool-set-passphrase"
+    }
+
+    fn run(&self, params: &Value) -> Result<Value, Refusal> {
+        let name = super::param_str(params, "name")?;
+        let recovery_key = super::param_str(params, "recoveryKey")?;
+        let passphrase = super::param_str(params, "passphrase")?;
+        let durable = self.state.durable_checked()?;
+        let pool = (durable.pools.iter().find(|p| p.name == name))
+            .ok_or_else(|| Refusal("not-found", format!("pool {name} not found")))?;
+        if !pool.encrypted || pool.kind != PoolKind::Zfs {
+            return Err(Refusal(
+                "not-encrypted",
+                format!("{name} is not an encrypted ZFS pool"),
+            ));
+        }
+        pool_crypto::set_zfs_passphrase(pool, recovery_key, passphrase)?;
+        Ok(json!({ "name": name }))
     }
 }
 

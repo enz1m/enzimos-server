@@ -999,9 +999,11 @@ pub(super) fn list_with(
                     PoolKind::Array => false,
                 }
             };
+            let methods = super::pool_crypto::zfs_unlock_methods(pool);
+            let tpm_auto_unlock = pool.tpm_auto_unlock && methods.is_none_or(|(_, tpm)| tpm);
             let lock_reason = if locked {
                 Some(
-                    if pool.tpm_auto_unlock {
+                    if tpm_auto_unlock {
                         "tpm-refused"
                     } else {
                         "manual-unlock-required"
@@ -1015,7 +1017,8 @@ pub(super) fn list_with(
                 vdevs,
                 activity,
                 encrypted: pool.encrypted.then_some(true),
-                tpm_auto_unlock: pool.encrypted.then_some(pool.tpm_auto_unlock),
+                tpm_auto_unlock: pool.encrypted.then_some(tpm_auto_unlock),
+                passphrase: methods.map(|(passphrase, _)| passphrase.to_owned()),
                 locked: locked.then_some(true),
                 lock_reason,
                 name: pool.name.clone(),

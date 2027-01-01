@@ -601,6 +601,9 @@ async fn serve() -> ExitCode {
                 .with(queries::PoolResealTpm {
                     state: storage.clone(),
                 })
+                .with(queries::PoolSetPassphrase {
+                    state: storage.clone(),
+                })
                 .with(queries::PoolReplaceKey {
                     state: storage.clone(),
                 })

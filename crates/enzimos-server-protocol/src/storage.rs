@@ -292,6 +292,11 @@ pub struct Pool {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tpm_auto_unlock: Option<bool>,
+    /// Encrypted ZFS pools: whether this server has a passphrase for it, `set` or `none`. `lost`
+    /// when only another system disk had its keys, so that just the recovery key opens it.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passphrase: Option<String>,
     /// True while an encrypted pool is locked and fenced from consumers.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -648,6 +653,10 @@ pub struct StorageOverview {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_started: Option<NotStarted>,
+    /// The TPM can be set to open encrypted pools on this server.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tpm_ready: Option<bool>,
 }
 
 /// Apps and VMs that didn't start after their pool opened, by name.

@@ -242,6 +242,10 @@ pub fn routes() -> Router<AppState> {
                     post(unlock_encrypted_pool),
                 )
                 .route("/storage/pools/{name}/reseal-tpm", post(reseal_pool_tpm))
+                .route(
+                    "/storage/pools/{name}/passphrase",
+                    post(set_pool_passphrase),
+                )
                 .route("/storage/pools/{name}/replace-key", post(pool_replace_key))
                 .route("/storage/pools/{name}/array-key", post(array_key))
                 .route("/storage/pools/{name}/rotate-key", post(rotate_pool_key))
@@ -452,6 +456,36 @@ async fn reseal_pool_tpm(
         outcome,
     )
     .await;
+    Ok(no_store_json(result?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetPassphraseRequest {
+    recovery_key: String,
+    passphrase: String,
+}
+
+async fn set_pool_passphrase(
+    State(state): State<AppState>,
+    Admin(signed_in): Admin,
+    Client(client): Client,
+    Path(name): Path<String>,
+    Json(req): Json<SetPassphraseRequest>,
+) -> Result<Response> {
+    if !valid_pool_name(&name) {
+        return Err(Error::bad_request("request-invalid", "not a pool name"));
+    }
+    let query = "pool-set-passphrase";
+    let result = state
+        .system
+        .call(Call::Query {
+            name: query.into(),
+            params: json!({ "name": name, "recoveryKey": req.recovery_key, "passphrase": req.passphrase }),
+        })
+        .await;
+    let outcome = if result.is_ok() { "ok" } else { "refused" };
+    audit(&state, Some(signed_in.account.name), query, client, outcome).await;
     Ok(no_store_json(result?))
 }
 

@@ -8,6 +8,7 @@
   import Choice from "../../lib/backups/Choice.svelte";
   import ChangeDialog from "../../lib/storage/ChangeDialog.svelte";
   import PoolChange from "../../lib/storage/PoolChange.svelte";
+  import PoolKeys from "../../lib/storage/PoolKeys.svelte";
   import UnlockDialog from "../../lib/storage/UnlockDialog.svelte";
   import { belongsElsewhere } from "../../lib/storage/pools";
   import { roleLabel } from "../../lib/storage/roles";
@@ -159,6 +160,9 @@
       <Row icon="users" title={t("import-adopted-title", { name: adoptedPool.name })} subtitle={t("import-adopted-files")}>
         {#snippet trailing()}<Button onclick={() => (filesOpen = true)}>{t("import-adopted-files-action")}</Button>{/snippet}
       </Row>
+    {/if}
+    {#if adoptedPool.encrypted && adoptedPool.kind !== "array"}
+      <PoolKeys pool={adoptedPool} tpmReady={storage.tpmReady} {onchanged} />
     {/if}
   </Section>
 {/if}

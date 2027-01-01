@@ -14,6 +14,8 @@
     label,
     hint,
     keyFile = false,
+    newPassphrase = false,
+    icon = "lock-open",
     validate,
     unlock,
     ondone,
@@ -27,17 +29,25 @@
     /** Offer to read the secret from a key file (TrueNAS's exported key). */
     keyFile?: boolean;
     /** Checks the secret first; returns what is wrong with it, or null. */
+    /** Ask for a new passphrase too. */
+    newPassphrase?: boolean;
+    icon?: string;
     validate?: (secret: string) => string | null;
-    unlock: (passphrase: string) => Promise<unknown>;
+    unlock: (passphrase: string, next: string) => Promise<unknown>;
     ondone?: () => void;
   } = $props();
 
   let passphrase = $state("");
+  let next = $state("");
+  let again = $state("");
+  const short = $derived(newPassphrase && next.length < 8);
+  const differs = $derived(newPassphrase && next !== again);
+  const incomplete = $derived(!passphrase || short || differs);
   let error = $state("");
   let busy = $state(false);
   $effect(() => {
     if (open) {
-      passphrase = "";
+      passphrase = next = again = "";
       error = "";
     }
   });
@@ -53,7 +63,7 @@
 
   async function submit(event?: Event) {
     event?.preventDefault();
-    if (!passphrase || busy) return;
+    if (incomplete || busy) return;
     const problem = validate?.(passphrase);
     if (problem) {
       error = problem;
@@ -62,8 +72,8 @@
     busy = true;
     error = "";
     try {
-      await unlock(passphrase);
-      passphrase = "";
+      await unlock(passphrase, next);
+      passphrase = next = again = "";
       open = false;
       ondone?.();
     } catch (e) {
@@ -74,8 +84,8 @@
   }
 </script>
 
-<Dialog bind:open icon="lock-open" {title} dismissible={!busy}>
-  <form use:validateForm={() => !passphrase} class="form" onsubmit={submit}>
+<Dialog bind:open {icon} {title} dismissible={!busy}>
+  <form use:validateForm={() => incomplete} class="form" onsubmit={submit}>
     <p class="intro">{body}</p>
     {#if keyFile}
       <input type="file" hidden bind:this={fileInput} accept=".json,.txt,application/json,text/plain" onchange={chooseFile} />
@@ -88,11 +98,15 @@
       bind:value={passphrase}
       hint={fileName ? t("unlock-key-file-chosen", { name: fileName }) : (hint ?? t("unlock-passphrase-hint"))}
     />
+    {#if newPassphrase}
+      <TextField label={t("pool-passphrase-field")} type="password" need={short && t("pool-passphrase-length")} autocomplete="new-password" maxlength={128} bind:value={next} hint={t("pool-passphrase-length")} />
+      <TextField label={t("config-backup-confirm")} type="password" need={(!again || differs) && t("config-backup-differ")} autocomplete="new-password" maxlength={128} bind:value={again} />
+    {/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   </form>
   {#snippet actions()}
     <Button disabled={busy} onclick={() => (open = false)}>{t("cancel")}</Button>
-    <Button variant="primary" disabled={busy} invalid={!passphrase} onclick={() => submit()}>
+    <Button variant="primary" disabled={busy} invalid={incomplete} onclick={() => submit()}>
       {#if busy}<span class="spinner" aria-hidden="true"></span>{/if}{confirm}
     </Button>
   {/snippet}

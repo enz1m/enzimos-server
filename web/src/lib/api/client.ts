@@ -292,6 +292,8 @@ export const api = {
     request<unknown>("POST", `/storage/smart-pools/${encodeURIComponent(pool)}/unlock`, { secret }),
   resealPoolTpm: (pool: string, recoveryKey: string) =>
     request<{ resealed: boolean; name: string }>("POST", `/storage/pools/${encodeURIComponent(pool)}/reseal-tpm`, { recoveryKey }),
+  setPoolPassphrase: (pool: string, recoveryKey: string, passphrase: string) =>
+    request<{ name: string }>("POST", `/storage/pools/${encodeURIComponent(pool)}/passphrase`, { recoveryKey, passphrase }),
   replaceKey: (pool: string, old: string, recoveryKey: string, passphrase: string) =>
     request<{ prepId: string }>("POST", `/storage/pools/${encodeURIComponent(pool)}/replace-key`, { old, recoveryKey, ...(passphrase ? { passphrase } : {}) }),
   arrayKey: (pool: string, passphrase: string) =>

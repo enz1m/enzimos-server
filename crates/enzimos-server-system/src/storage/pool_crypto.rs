@@ -359,6 +359,7 @@ pub fn create_encrypted_zfs(
             pending_retire_tpm: None,
             tpm_cred_b64,
             passphrase_slot,
+            passphrase_lost: false,
         };
         save_local_zfs_state(&local)?;
         mount_zfs_pool_datasets(name, &[])?;
@@ -743,6 +744,7 @@ fn complete_pending_promotion_locked(
     }
     if effective_retire_passphrase {
         local.passphrase_slot = None;
+        local.passphrase_lost = false;
     } else if let Some(p) = new_passphrase
         && !p.is_empty()
     {
@@ -755,6 +757,7 @@ fn complete_pending_promotion_locked(
             ));
         }
         local.passphrase_slot = Some(slot);
+        local.passphrase_lost = false;
     }
 
     let active_arg = format!("{ZFS_ENVELOPE_PROP}={pending_encoded}");
@@ -832,6 +835,7 @@ fn two_phase_rotate_zfs_locked(
             pending_retire_tpm: None,
             tpm_cred_b64: None,
             passphrase_slot: None,
+            passphrase_lost: true,
         });
 
     let pending_raw = match existing_pending.as_ref() {
@@ -1169,6 +1173,7 @@ pub fn take_zfs_key(
             pending_retire_tpm: None,
             tpm_cred_b64: None,
             passphrase_slot: None,
+            passphrase_lost: true,
         },
     };
     if let Some(pending) = pending {
@@ -1182,41 +1187,31 @@ pub fn take_zfs_key(
     Ok(())
 }
 
-/// Reseals TPM2 for an encrypted ZFS pool, refusing while a key rotation is pending.
-pub fn reseal_zfs_tpm(
-    state: &StateFiles,
+/// Changes how an encrypted ZFS pool opens on this server, with its recovery key. Refuses while a
+/// key rotation is pending.
+fn change_zfs_unlock(
     pool: &ManagedPool,
     recovery_key: &str,
+    change: impl FnOnce(&LockedKey32, &mut LocalZfsKeyState) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
     check_secret_environment()?;
-    tpm_seal_preconditions()?;
     let _guard = ROTATION_LOCK
         .lock()
         .map_err(|_| Refusal("internal", "rotation lock poisoned".into()))?;
     if read_zfs_envelope_prop_optional(&pool.name, ZFS_PENDING_ENVELOPE_PROP)?.is_some() {
         return Err(Refusal(
             "rotation-pending",
-            "a key rotation is pending on this pool; complete rotation before resealing TPM2"
-                .into(),
+            "a key rotation is pending on this pool; complete rotation first".into(),
         ));
     }
     let pool_guid = zfs_pool_guid(&pool.name)?;
     let root_guid = zfs_dataset_guid(&pool.name)?;
     let env = read_zfs_envelope_prop(&pool.name, ZFS_ENVELOPE_PROP)?;
     let raw_key = env.unwrap(recovery_key, Some(&pool_guid), Some(&root_guid))?;
-    let cred = seal_zfs_key_tpm(&pool_guid, &raw_key)?;
-    // Prove the new TPM2 blob unseals to the exact raw key before overwriting the stored credential.
-    let verified = unseal_zfs_key_tpm(&pool_guid, &cred)?;
-    if *verified != *raw_key {
-        return Err(Refusal(
-            "tpm-failed",
-            "new TPM2 credential failed unseal verification".into(),
-        ));
-    }
     let mut local =
         load_local_zfs_state_optional(&pool_guid)?.unwrap_or_else(|| LocalZfsKeyState {
             pool_name: pool.name.clone(),
-            source_pool_guid: pool_guid.clone(),
+            source_pool_guid: pool_guid,
             encryption_root_guid: root_guid,
             active_envelope: env,
             pending_envelope: None,
@@ -1226,9 +1221,81 @@ pub fn reseal_zfs_tpm(
             pending_retire_tpm: None,
             tpm_cred_b64: None,
             passphrase_slot: None,
+            passphrase_lost: true,
         });
-    local.tpm_cred_b64 = Some(cred);
-    save_local_zfs_state(&local)?;
+    change(&raw_key, &mut local)?;
+    save_local_zfs_state(&local)
+}
+
+/// Sets the passphrase that opens an encrypted ZFS pool on this server. Its recovery key stays as
+/// it is.
+pub fn set_zfs_passphrase(
+    pool: &ManagedPool,
+    recovery_key: &str,
+    passphrase: &str,
+) -> Result<(), Refusal> {
+    if try_normalize_recovery_key(passphrase)?.is_some() {
+        return Err(Refusal(
+            "request-invalid",
+            "a passphrase cannot look like a recovery key".into(),
+        ));
+    }
+    change_zfs_unlock(pool, recovery_key, |raw_key, local| {
+        let (pool_guid, root_guid) = (&local.source_pool_guid, &local.encryption_root_guid);
+        let generation = local.active_envelope.key_generation;
+        let slot =
+            LocalPassphraseSlot::wrap(raw_key, passphrase, pool_guid, root_guid, generation)?;
+        if *slot.unwrap(passphrase, pool_guid, root_guid)? != **raw_key {
+            return Err(Refusal(
+                "envelope-corrupt",
+                "passphrase slot verification mismatch".into(),
+            ));
+        }
+        local.passphrase_slot = Some(slot);
+        local.passphrase_lost = false;
+        Ok(())
+    })
+}
+
+/// What opens an encrypted ZFS pool on this server besides its recovery key: whether it has a
+/// passphrase here (`set`, `none`, or `lost` when only another system disk had its keys), and
+/// whether the TPM has its key.
+pub fn zfs_unlock_methods(pool: &ManagedPool) -> Option<(&'static str, bool)> {
+    if pool.kind != PoolKind::Zfs || !pool.encrypted || pool.pool_guid.is_empty() {
+        return None;
+    }
+    Some(match load_local_zfs_state_optional(&pool.pool_guid).ok()? {
+        None => ("lost", false),
+        Some(local) => {
+            let passphrase = match local.passphrase_slot {
+                Some(_) => "set",
+                None if local.passphrase_lost => "lost",
+                None => "none",
+            };
+            (passphrase, local.tpm_cred_b64.is_some())
+        }
+    })
+}
+
+/// Reseals TPM2 for an encrypted ZFS pool.
+pub fn reseal_zfs_tpm(
+    state: &StateFiles,
+    pool: &ManagedPool,
+    recovery_key: &str,
+) -> Result<(), Refusal> {
+    tpm_seal_preconditions()?;
+    change_zfs_unlock(pool, recovery_key, |raw_key, local| {
+        let cred = seal_zfs_key_tpm(&local.source_pool_guid, raw_key)?;
+        // Prove the new TPM2 blob unseals to the exact raw key before overwriting the stored credential.
+        if *unseal_zfs_key_tpm(&local.source_pool_guid, &cred)? != **raw_key {
+            return Err(Refusal(
+                "tpm-failed",
+                "new TPM2 credential failed unseal verification".into(),
+            ));
+        }
+        local.tpm_cred_b64 = Some(cred);
+        Ok(())
+    })?;
     state.update_durable(|d| {
         if let Some(p) = d.pools.iter_mut().find(|p| p.name == pool.name) {
             p.tpm_auto_unlock = true;
