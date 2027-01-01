@@ -61,7 +61,7 @@ pub(super) fn pack(
     let status = child.wait()?;
     result?;
     if !status.success() {
-        return Err("Could not read all app data".into());
+        return Err(std::io::Error::other("Could not read all app data").into());
     }
     Ok(())
 }
@@ -203,20 +203,37 @@ impl Place {
         })
     }
 
-    fn remove(&self, apps: &Apps) -> Result<()> {
-        if self.gone(apps)? {
+    fn check(&self, apps: &Apps) -> Result<()> {
+        if let Some(id) = &self.identity {
+            apps::data::open_same(apps, &self.dataset, &self.path, id).map_err(reason)?;
+        } else {
+            apps::data::open(apps, &self.dataset, &self.path).map_err(reason)?;
+        }
+        Ok(())
+    }
+
+    fn finish(&self, apps: &Apps, unused: &Place) -> Result<()> {
+        self.check(apps)?;
+        let (Some(_), Some(seen)) = (&self.identity, &unused.identity) else {
+            tracing::warn!(
+                dataset = unused.dataset,
+                "leaving any data from an earlier move in place"
+            );
+            return Ok(());
+        };
+        if unused.gone(apps)? {
             return Ok(());
         }
-        apps.storage.require_open(&self.pool).map_err(reason)?;
-        if apps::data::exists(apps, &self.dataset, &self.path).map_err(reason)? {
-            match &self.identity {
-                Some(seen) => apps::data::open_same(apps, &self.dataset, &self.path, seen),
-                None => apps::data::open(apps, &self.dataset, &self.path),
-            }
-            .map_err(reason)?;
+        apps.storage.require_open(&unused.pool).map_err(reason)?;
+        if !apps::data::exists(apps, &unused.dataset, &unused.path).map_err(reason)? {
+            return Ok(());
         }
-        apps::remove_dataset(apps, &self.pool, &self.dataset, &self.path);
-        match apps::data::exists(apps, &self.dataset, &self.path) {
+        if let Err(e) = apps::data::open_same(apps, &unused.dataset, &unused.path, seen) {
+            tracing::warn!(dataset = unused.dataset, error = %e.1, "leaving an unverified folder in place");
+            return Ok(());
+        }
+        apps::remove_dataset(apps, &unused.pool, &unused.dataset, &unused.path);
+        match apps::data::exists(apps, &unused.dataset, &unused.path) {
             Ok(false) => Ok(()),
             _ => Err("The other copy could not be removed".into()),
         }
@@ -230,6 +247,19 @@ impl Moving {
 
     pub(in crate::apps) fn pending(apps: &Apps, id: &str) -> bool {
         Self::file(apps, id).exists()
+    }
+
+    pub(in crate::apps) fn check_active(apps: &Apps, app: &Installed) -> Result<()> {
+        let body = match fs::read(Self::file(apps, &app.id)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            result => result?,
+        };
+        let note: Self = serde_json::from_slice(&body)?;
+        [note.from, note.to]
+            .into_iter()
+            .find(|side| side.dataset == app.dataset && side.path == app.data_path)
+            .ok_or("The move does not match the installed app")?
+            .check(apps)
     }
 
     /// The pool with the copy that still has to go, while that pool is not open.
@@ -255,13 +285,17 @@ impl Moving {
         from: &Installed,
         to: &Installed,
         source: &str,
+        target: &str,
     ) -> std::result::Result<(), Refusal> {
         let note = Self {
             from: Place {
                 identity: Some(source.into()),
                 ..Place::of(from)
             },
-            to: Place::of(to),
+            to: Place {
+                identity: Some(target.into()),
+                ..Place::of(to)
+            },
         };
         let file = Self::file(apps, &from.id);
         private_dir(file.parent().expect("parent"))?;
@@ -275,12 +309,16 @@ impl Moving {
     /// Ends a move by removing the place the app doesn't use. If its pool is
     /// away, the note stays and that happens later.
     pub(in crate::apps) fn end(apps: &Apps, unused: &Installed) {
-        let removed = (|| {
+        let removed: Result<()> = (|| {
             let note: Self = serde_json::from_slice(&fs::read(Self::file(apps, &unused.id))?)?;
-            let place = [note.from, note.to]
-                .into_iter()
-                .find(|place| place.dataset == unused.dataset);
-            place.ok_or("The note is of another move")?.remove(apps)
+            let (keep, remove) = if note.from.dataset == unused.dataset {
+                (note.to, note.from)
+            } else if note.to.dataset == unused.dataset {
+                (note.from, note.to)
+            } else {
+                return Err("The note is of another move".into());
+            };
+            keep.finish(apps, &remove)
         })();
         match removed {
             Ok(()) => Self::done(apps, &unused.id),
@@ -324,7 +362,7 @@ fn settle_moves(apps: &Apps, started: bool, only: Option<&str>) {
         let result: Result<bool> = (|| {
             let note: Moving = serde_json::from_slice(&fs::read(&path)?)?;
             let Some((app, template)) = apps.read(id) else {
-                return Ok(true);
+                return Ok(false);
             };
             if app.dataset == note.from.dataset {
                 if !started {
@@ -340,7 +378,7 @@ fn settle_moves(apps: &Apps, started: bool, only: Option<&str>) {
                 if !apps.stopped(id) && (failed || !apps.start_checked(id)) {
                     return Err("It does not run at the earlier place yet".into());
                 }
-                note.to.remove(apps)?;
+                note.from.finish(apps, &note.to)?;
                 return Ok(true);
             }
             if app.dataset != note.to.dataset {
@@ -363,7 +401,7 @@ fn settle_moves(apps: &Apps, started: bool, only: Option<&str>) {
                 runtime::wait_healthy(id, &file, &services, Duration::from_secs(30))
                     .map_err(reason)?;
             }
-            note.from.remove(apps)?;
+            note.to.finish(apps, &note.from)?;
             Ok(true)
         })();
         match result {
@@ -401,6 +439,7 @@ pub(super) fn resume_paused(apps: &Apps, only: Option<&str>) {
         }
         let result = (|| {
             super::settle(apps, &format!("app:{id}"))?;
+            Moving::check_active(apps, &app)?;
             mounted(apps, &app.pool, id)?;
             let services: Vec<String> = serde_json::from_slice(&fs::read(&path)?)?;
             if services.is_empty() {
@@ -485,17 +524,30 @@ pub(super) fn capture(
     let (kind, id) = job.item.split_once(':').ok_or("Choose a workload")?;
     job.phase("stopping");
     match kind {
-        "custom" => custom::with_backup(
-            id,
-            None,
-            &job.workload_pool,
-            &job.fenced,
-            &Cell::new(false),
-            |config, path, _, _| write(config, path).map_err(|e| e.to_string()),
-        )
-        .map_err(Into::into),
+        "custom" => {
+            let mut failed = None;
+            let result = custom::with_backup(
+                id,
+                None,
+                &job.workload_pool,
+                &job.fenced,
+                &Cell::new(false),
+                |config, path, _, _| {
+                    write(config, path).map_err(|e| {
+                        let message = e.to_string();
+                        failed = Some(e);
+                        message
+                    })
+                },
+            );
+            result.map_err(|message| {
+                failed
+                    .filter(|e| e.to_string() == message)
+                    .unwrap_or_else(|| message.into())
+            })
+        }
         "app" => {
-            let (installed, _) = apps
+            let (mut installed, _) = apps
                 .installed()
                 .into_iter()
                 .find(|(i, _)| i.id == id)
@@ -503,6 +555,14 @@ pub(super) fn capture(
             let path = mounted(apps, &installed.pool, id)?;
             if path != installed.data_path || installed.pool != job.workload_pool {
                 return Err("App data location changed".into());
+            }
+            if installed.backup_id.is_none() {
+                installed.backup_id = Some(apps::random_secret().map_err(reason)?);
+                write_private(
+                    &apps.dir(id).join("install.json"),
+                    &serde_json::to_vec(&installed)?,
+                )
+                .map_err(reason)?;
             }
             let template = fs::read_to_string(apps.dir(id).join("app.toml"))?;
             let (running, note) = pause(apps, id, job)?;
@@ -777,9 +837,7 @@ pub(super) fn restore(
     }
     installed.pool = pool.into();
     let current = apps.read(id);
-    if let Some((current, _)) = &current {
-        installed.backup_id = current.backup_id.clone();
-    }
+    installed.backup_id = current.as_ref().and_then(|(app, _)| app.backup_id.clone());
     let definition = match Definition::for_backup(apps, &installed, &reader.point.config) {
         Ok(found) => Some(found),
         Err(e) if e.0 == "app-withdrawn" && current.is_none() => None,

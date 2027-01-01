@@ -423,7 +423,8 @@ impl Job {
 pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
     let mut req: Request = serde_json::from_str(raw).map_err(|_| INVALID)?;
     if req.action == "reconnect" {
-        let scheduled = crate::apps::backup::scheduled_mounts(&apps);
+        let scheduled = crate::apps::backup::scheduled_mounts(&apps)
+            .map_err(|_| "Cannot read the app backup schedule")?;
         let names = req
             .endpoints
             .iter()

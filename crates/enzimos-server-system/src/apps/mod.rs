@@ -2093,6 +2093,11 @@ fn install_step_ids(has_existing: bool, mode: &str) -> Vec<&'static str> {
 }
 
 fn create_dataset(apps: &Apps, pool: &str, dataset: &str, path: &str) -> Result<(), Refusal> {
+    create_volume(apps, pool, dataset, path)?;
+    adopt_dataset(apps, pool, dataset)
+}
+
+fn create_volume(apps: &Apps, pool: &str, dataset: &str, path: &str) -> Result<(), Refusal> {
     boundary::check_allocation(&apps.storage, Path::new(path))?;
     let durable = apps.storage.workloads();
     let kind = durable
@@ -2115,7 +2120,7 @@ fn create_dataset(apps: &Apps, pool: &str, dataset: &str, path: &str) -> Result<
         }
         PoolKind::Array => return Err(array_refusal()),
     }
-    adopt_dataset(apps, pool, dataset)
+    Ok(())
 }
 
 fn adopt_dataset(apps: &Apps, pool: &str, dataset: &str) -> Result<(), Refusal> {
@@ -3277,6 +3282,13 @@ fn a_deleted_pool_is_named_only_when_its_name_is_known() {
     assert!(data_deleted("Notes", "").starts_with("The pool with"));
 }
 
+fn rollback_time() -> String {
+    jiff::Timestamp::now()
+        .to_zoned(crate::timezone::current())
+        .strftime("%Y-%m-%d %H:%M:%S %Z")
+        .to_string()
+}
+
 fn snapshot_name(from: &str) -> String {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -3386,6 +3398,7 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
     let note = backup::Paused::whole(apps, &id)?;
     let stopped = runtime::compose(&id, &file, &["stop"]);
     progress("app-snapshot");
+    let since = rollback_time();
     let snapshot = snapshot_name(&installed.version);
     let btrfs_snapshot = format!(
         "{POOL_ROOT}/{}/.snapshots/app-{id}/{snapshot}",
@@ -3490,14 +3503,13 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
         })
         .map(drop),
     };
-    for name in ["app.toml", "install.json", "compose.json"] {
-        let _ = std::fs::copy(previous.join(name), dir.join(name));
+    if let Err(e) = restored.and_then(|()| restore_definition(&dir)) {
+        return Err(incomplete_rollback(&file, "update-rollback-failed", e));
     }
     let services_old: Vec<String> = old.services.keys().cloned().collect();
-    let back = restored
-        .and_then(|()| {
-            runtime::compose(&id, &file, &["up", "--detach", "--remove-orphans"]).map(drop)
-        })
+    let notice = format!(" The app's own folder is back to its state at {since}.");
+    let back = runtime::compose(&id, &file, &["up", "--detach", "--remove-orphans"])
+        .map(drop)
         .and_then(|()| {
             runtime::wait_healthy(
                 &id,
@@ -3506,18 +3518,21 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
                 Duration::from_secs(u64::from(old.health.timeout_seconds)),
             )
         });
+    if back.is_err() {
+        std::mem::forget(note);
+    }
     match back {
         Ok(()) => Err(Refusal(
             "update-rolled-back",
             format!(
-                "{} {} did not start ({}); {} is running again with its data from before the update",
+                "{} {} did not start ({}); {} is running again.{notice}",
                 new.name, new.version, failure.1, installed.version
             ),
         )),
         Err(e) => Err(Refusal(
             "update-rollback-failed",
             format!(
-                "{} {} did not start ({}), and going back failed too: {}. The snapshot {snapshot} holds the data.",
+                "{} {} did not start ({}), and the earlier version did not restart: {}.{notice}",
                 new.name, new.version, failure.1, e.1
             ),
         )),
@@ -3972,7 +3987,9 @@ impl Provider for AppRemove {
                 {
                     apps.storage.require_open(&installed.dataset)?;
                     if data::exists(&apps, &installed.dataset, &installed.data_path)? {
-                        data::open(&apps, &installed.dataset, &installed.data_path)?;
+                        if data::kind(&apps, &installed.pool) != Some(PoolKind::Btrfs) {
+                            data::open(&apps, &installed.dataset, &installed.data_path)?;
+                        }
                         let path = apps.kept_record(&installed.dataset, &installed.data_path)?;
                         private_dir(&apps.state.join("kept"))?;
                         write_private(&path, &serde_json::to_vec(&installed).expect("json"))?;
@@ -4265,6 +4282,26 @@ impl Provider for AppMove {
     }
 }
 
+fn restore_definition(dir: &Path) -> Result<(), Refusal> {
+    for name in ["app.toml", "compose.json", "install.json"] {
+        let body = std::fs::read(dir.join("previous").join(name))
+            .map_err(|e| Refusal("state-read-failed", format!("Cannot read {name}: {e}")))?;
+        write_private(&dir.join(name), &body)?;
+    }
+    Ok(())
+}
+
+fn incomplete_rollback(file: &Path, code: &'static str, cause: Refusal) -> Refusal {
+    let mut why = format!(
+        "The app was left stopped because going back failed. {}",
+        cause.1
+    );
+    if let Err(e) = write_private(&file.with_file_name(runtime::STOPPED), b"") {
+        why.push_str(&format!(" Could not save the stopped state. {}", e.1));
+    }
+    Refusal(code, why)
+}
+
 fn move_app(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Refusal> {
     let id = param_str(plan, "id")?.to_owned();
     let target_pool = param_str(plan, "pool")
@@ -4287,7 +4324,7 @@ fn move_app(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, R
         ));
     }
     data::open(apps, &installed.dataset, &installed.data_path)?;
-    let source = data::identity(&installed.data_path)?;
+    let source = data::volume(apps, &installed.dataset, &installed.data_path)?;
     check_move_space(
         Path::new(&installed.data_path),
         &target_pool,
@@ -4316,23 +4353,24 @@ fn move_app(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, R
             format!("{} already exists", next.dataset),
         ));
     }
-    backup::Moving::note(apps, &installed, &next, &source)?;
+    let mut recorded = false;
+    let mut started = None;
     progress("app-stop");
-    let note = backup::Paused::whole(apps, &id);
-    let stopped =
-        note.and_then(|n| runtime::compose(&id, &file, &["down", "--remove-orphans"]).map(|_| n));
-    let _note = match stopped {
-        Ok(note) => note,
-        Err(e) => {
-            backup::Moving::done(apps, &id);
-            return Err(e);
-        }
-    };
+    let note = backup::Paused::whole(apps, &id)?;
+    if let Err(e) = runtime::compose(&id, &file, &["down", "--remove-orphans"]) {
+        std::mem::forget(note);
+        return Err(e);
+    }
 
     let attempt = (|| {
         progress("app-dataset");
         data::open_same(apps, &installed.dataset, &installed.data_path, &source)?;
-        create_dataset(apps, &target_pool, &next.dataset, &next.data_path)?;
+        create_volume(apps, &target_pool, &next.dataset, &next.data_path)?;
+        data::open(apps, &next.dataset, &next.data_path)?;
+        let target = data::volume(apps, &next.dataset, &next.data_path)?;
+        backup::Moving::note(apps, &installed, &next, &source, &target)?;
+        recorded = true;
+        adopt_dataset(apps, &target_pool, &next.dataset)?;
         progress("app-copy");
         let workloads = apps.storage.workloads();
         let zfs = workloads
@@ -4346,6 +4384,7 @@ fn move_app(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, R
         )?;
         let compose = render_for(apps, &app, &next)?;
         apps.save(&next, &template, &compose)?;
+        started = Some(rollback_time());
         progress("app-start");
         runtime::compose(&id, &file, &["up", "--detach", "--remove-orphans"])?;
         progress("app-health");
@@ -4360,15 +4399,22 @@ fn move_app(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, R
     if let Err(failure) = attempt {
         progress("app-rollback");
         let _ = runtime::compose(&id, &file, &["down", "--remove-orphans"]);
-        let mut restored = true;
-        for name in ["app.toml", "install.json", "compose.json"] {
-            restored &= std::fs::read(previous.join(name))
-                .is_ok_and(|body| write_private(&dir.join(name), &body).is_ok());
+        if let Err(e) = restore_definition(&dir)
+            .and_then(|()| data::open_same(apps, &installed.dataset, &installed.data_path, &source))
+        {
+            return Err(incomplete_rollback(&file, "move-rollback-failed", e));
         }
-        // Otherwise the settings can still name the new place.
-        if restored {
+        let notice = if recorded {
             backup::Moving::end(apps, &next);
-        }
+            started
+                .map(|at| format!(" The app's own folder is back to its state at {at}."))
+                .unwrap_or_default()
+        } else {
+            format!(
+                " No data was removed from {} because the move could not verify its identity.",
+                next.dataset
+            )
+        };
         let back = runtime::compose(&id, &file, &["up", "--detach", "--remove-orphans"])
             .map(drop)
             .and_then(|()| {
@@ -4379,18 +4425,21 @@ fn move_app(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, R
                     Duration::from_secs(u64::from(app.health.timeout_seconds)),
                 )
             });
+        if back.is_err() {
+            std::mem::forget(note);
+        }
         return match back {
             Ok(()) => Err(Refusal(
                 "move-rolled-back",
                 format!(
-                    "Moving {} to {target_pool} failed ({}); it is running again on {}",
+                    "Moving {} to {target_pool} failed ({}); it is running again on {}.{notice}",
                     installed.name, failure.1, installed.pool
                 ),
             )),
             Err(e) => Err(Refusal(
                 "move-rollback-failed",
                 format!(
-                    "Moving {} to {target_pool} failed ({}), and restarting on {} failed too: {}. The original dataset {} was not removed.",
+                    "Moving {} to {target_pool} failed ({}), and restarting on {} failed too: {}. The original dataset {} was not removed.{notice}",
                     installed.name, failure.1, installed.pool, e.1, installed.dataset
                 ),
             )),
@@ -5428,7 +5477,7 @@ mod tests {
         // The earlier copy is on a pool that is away.
         let mut old = installed.clone();
         (old.pool, old.dataset) = ("nvme".into(), "nvme/app-uptime-kuma".into());
-        backup::Moving::note(&apps, &old, &installed, "").unwrap();
+        backup::Moving::note(&apps, &old, &installed, "", "").unwrap();
         let again = move_op.plan(&json!({ "id": "uptime-kuma", "pool": "nvme" }));
         assert!(again.unwrap_err().1.contains("a copy on nvme"));
         backup::Moving::forget(&apps, "uptime-kuma").unwrap();

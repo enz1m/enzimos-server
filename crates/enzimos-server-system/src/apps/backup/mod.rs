@@ -503,13 +503,16 @@ fn archive_page(points: &[Point], after: Option<(i64, String)>) -> (&[Point], Op
 }
 
 // One newest recovery point per local day and Monday-based week. Manual backups,
-// other workloads and other installations are never candidates for scheduled cleanup.
+// other workloads and other Store app installations are excluded.
 fn expired<'a>(
     points: &'a [Point],
     own: &Point,
     policy: &Schedule,
     zone: &TimeZone,
 ) -> Vec<&'a str> {
+    if own.item.starts_with("app:") && own.owner.is_none() {
+        return Vec::new();
+    }
     let mut days = BTreeSet::new();
     let mut weeks = BTreeSet::new();
     let mut remove = vec![];
@@ -525,7 +528,7 @@ fn expired<'a>(
         let daily = days.insert(day) && days.len() <= policy.daily as usize;
         let weekly =
             weeks.insert((week.year(), week.week())) && weeks.len() <= policy.weekly as usize;
-        if !daily && !weekly {
+        if !daily && !weekly && p.id != own.id {
             remove.push(p.id.as_str());
         }
     }
@@ -591,8 +594,9 @@ fn backup(
     job.phase("activating");
     job.check()?;
     let path = target.path(&job.id)?;
-    let published = out.persist_noclobber(&path)?;
-    verify_and_retain(target, &published, &key, job, policy)
+    let published = out.persist_noclobber(&path).map_err(|e| e.error)?;
+    let last = settings(apps)?.last.remove(&job.item).unwrap_or_default();
+    verify_and_retain(target, &published, &key, job, policy, &last)
 }
 
 fn verify_and_retain(
@@ -601,6 +605,7 @@ fn verify_and_retain(
     key: &[u8; 32],
     job: &Job,
     policy: Option<&Schedule>,
+    last: &Value,
 ) -> Result<()> {
     target.0.sync_all()?;
     // Inventory reads only the header. Require the authenticated final
@@ -616,10 +621,20 @@ fn verify_and_retain(
     }) {
         target.discard_file(&target.path(&job.id)?, published)?;
         target.0.sync_all()?;
+        if error.is::<std::io::Error>() {
+            return Err(error);
+        }
         return Err(format!("Backup verification failed: {error}").into());
     }
     if let Some(policy) = policy {
-        let (points, ..) = target.points(key)?;
+        let (mut points, ..) = target.points(key)?;
+        let saved = &last["saved"];
+        points.retain(|p| {
+            last["damaged"].get(&p.id).is_none()
+                && !(saved["target"] == policy.target
+                    && saved["id"] == p.id
+                    && saved["length"].as_u64() != p.bytes)
+        });
         let own = points
             .iter()
             .find(|p| p.id == job.id)
@@ -750,15 +765,27 @@ fn launch(apps: Apps, request: Request, at: i64, policy: Option<Schedule>) -> Re
             Ok(_) => "complete".into(),
             Err(e) => e.to_string().chars().take(360).collect(),
         };
+        let io_error = result.as_ref().is_err_and(|e| e.is::<std::io::Error>());
         let saved = edit(&apps, |s| {
+            if policy
+                .as_ref()
+                .is_some_and(|p| s.schedules.get(&job.item) != Some(p))
+            {
+                return;
+            }
             let last = s.last.entry(job.item.clone()).or_insert(json!({}));
             record_run(last, at, &request.action, &status, policy.is_some());
             last["bytes"] = json!(job.bytes.load(Relaxed));
-            if let Ok(Some(saved)) = result {
+            if let Ok(Some(saved)) = result
+                && (policy.is_some() || !s.schedules.contains_key(&job.item))
+            {
                 last["saved"] = saved;
                 last["retry"] = json!(false);
+                last["retries"] = Value::Null;
             } else if policy.is_some() {
-                last["retry"] = json!(away);
+                last["retry"] =
+                    json!((away || io_error) && last["retries"].as_u64().unwrap_or(0) < 3);
+                last["retriedAt"] = json!(at);
             }
         });
         job.phase(if saved.is_ok() || status != "complete" {
@@ -767,6 +794,7 @@ fn launch(apps: Apps, request: Request, at: i64, policy: Option<Schedule>) -> Re
             "Cannot save job status"
         });
         job.done.store(true, std::sync::atomic::Ordering::Release);
+        drop(_guard);
         if saved.is_ok() && policy.is_some() {
             tick(&apps, crate::vms::now());
         }
@@ -890,6 +918,14 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
                 Target::open(&apps, &s.target, true)?;
             }
             edit(&apps, |s| {
+                if s.schedules.get(&req.item).map(|p| &p.target)
+                    != req.schedule.as_ref().map(|p| &p.target)
+                    && let Some(last) = s.last.get_mut(&req.item)
+                {
+                    for key in ["saved", "scheduledAt", "retry", "retriedAt", "retries"] {
+                        last[key] = Value::Null;
+                    }
+                }
                 if let Some(schedule) = req.schedule {
                     s.schedules.insert(req.item, schedule);
                 } else {
@@ -948,21 +984,23 @@ pub fn tick(apps: &Apps, now: i64) {
     }
     let apps = apps.clone();
     tokio::task::spawn_blocking(move || {
-        storage::mounts::reconnect_returned(&apps.storage, &scheduled_mounts(&apps));
+        if let Ok(names) = scheduled_mounts(&apps) {
+            storage::mounts::reconnect_returned(&apps.storage, &names);
+        }
         find_missing(&apps, now);
-        retry(&apps, now, reachable, launch);
+        retry(&apps, crate::vms::now, reachable, launch);
         LOOKING.store(false, Relaxed);
     });
 }
 
 /// The connected disks and network folders that scheduled backups are saved to.
-pub(crate) fn scheduled_mounts(apps: &Apps) -> HashSet<String> {
-    let schedules = settings(apps).map(|s| s.schedules).unwrap_or_default();
-    schedules
+pub(crate) fn scheduled_mounts(apps: &Apps) -> Result<HashSet<String>> {
+    Ok(settings(apps)?
+        .schedules
         .values()
         .filter_map(|p| p.target.strip_prefix(storage::mounts::PREFIX))
         .map(str::to_owned)
-        .collect()
+        .collect())
 }
 
 fn busy() -> bool {
@@ -1037,7 +1075,21 @@ fn find_missing(apps: &Apps, now: i64) {
         }
         looked.insert(name, now);
         for (item, id, length) in copies {
-            if target.as_ref().is_ok_and(|t| !t.lacks(&id, length)) {
+            let missing = |id: &str| match &target {
+                Ok(t) => t.path(id).is_ok_and(|path| {
+                    fs::symlink_metadata(path)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                }),
+                Err(_) => true,
+            };
+            let gone: Vec<_> = s.last[&item]["damaged"]
+                .as_object()
+                .into_iter()
+                .flat_map(|m| m.keys())
+                .filter(|id| missing(id))
+                .collect();
+            let lost = !target.as_ref().is_ok_and(|t| !t.lacks(&id, length));
+            if !lost && gone.is_empty() {
                 continue;
             }
             // A running backup can have replaced it.
@@ -1045,8 +1097,31 @@ fn find_missing(apps: &Apps, now: i64) {
                 looked.clear();
                 return;
             }
-            tracing::warn!(item, "the last backup is missing");
-            let _ = edit(apps, |s| lose(s, &item, &id, now));
+            let absent = lost && missing(&id);
+            let _ = edit(apps, |s| {
+                if !s
+                    .last
+                    .get(&item)
+                    .is_some_and(|last| last["saved"]["id"] == id)
+                {
+                    return;
+                }
+                if lost {
+                    lose(s, &item, &id, now);
+                }
+                if let Some(m) = s
+                    .last
+                    .get_mut(&item)
+                    .and_then(|l| l["damaged"].as_object_mut())
+                {
+                    for old in gone {
+                        m.remove(old);
+                    }
+                    if absent {
+                        m.remove(&id);
+                    }
+                }
+            });
         }
     }
 }
@@ -1058,6 +1133,7 @@ fn lose(s: &mut Settings, item: &str, id: &str, now: i64) {
     };
     let status = "The last backup is no longer complete on its destination";
     record_run(last, now, "backup", status, false);
+    last["damaged"][id] = json!(true);
     last["saved"] = Value::Null;
     last["retry"] = json!(scheduled);
 }
@@ -1065,29 +1141,47 @@ fn lose(s: &mut Settings, item: &str, id: &str, now: i64) {
 /// Repeats a scheduled backup that its disk was away for, or that is gone from there.
 fn retry(
     apps: &Apps,
-    now: i64,
+    clock: impl Fn() -> i64,
     reachable: impl Fn(&Apps, &str, &str) -> bool,
     launch: impl Fn(Apps, Request, i64, Option<Schedule>) -> Result<Value>,
 ) {
     const PAUSE: i64 = 3600;
     let Ok(s) = settings(apps) else { return };
-    for (item, p) in s.schedules {
-        let last = s.last.get(&item);
-        let recent = last
-            .and_then(|l| l["retriedAt"].as_i64())
-            .is_some_and(|at| (now - at).abs() < PAUSE);
-        if last.is_none_or(|l| l["retry"] != true) || recent || !reachable(apps, &item, &p.target) {
+    for (item, p) in s.schedules.clone() {
+        let pending = |s: &Settings, now: i64| {
+            s.schedules.get(&item) == Some(&p)
+                && s.last.get(&item).is_some_and(|l| {
+                    l["retry"] == true
+                        && l["retries"].as_u64().unwrap_or(0) < 3
+                        && l["retriedAt"]
+                            .as_i64()
+                            .is_none_or(|at| now.abs_diff(at) >= PAUSE as u64)
+                })
+        };
+        if !pending(&s, clock()) || !reachable(apps, &item, &p.target) {
             continue;
         }
-        if busy() {
+        let Ok(_guard) = CHANGE.try_lock() else {
+            return;
+        };
+        let now = clock();
+        if busy() || !settings(apps).is_ok_and(|fresh| pending(&fresh, now)) {
             return;
         }
+        let mut claimed = false;
         let noted = edit(apps, |s| {
-            if let Some(last) = s.last.get_mut(&item) {
+            if pending(s, now)
+                && let Some(last) = s.last.get_mut(&item)
+            {
+                claimed = true;
                 last["retriedAt"] = json!(now);
+                last["retries"] = json!(last["retries"].as_u64().unwrap_or(0) + 1);
             }
         });
-        if noted.is_ok() && launch(apps.clone(), scheduled(&item, &p), now, Some(p)).is_ok() {
+        if claimed
+            && noted.is_ok()
+            && launch(apps.clone(), scheduled(&item, &p), now, Some(p)).is_ok()
+        {
             return;
         }
     }
@@ -1110,6 +1204,9 @@ fn start_due(
     zone: &TimeZone,
     launch: impl Fn(Apps, Request, i64, Option<Schedule>) -> Result<Value>,
 ) {
+    let Ok(_guard) = CHANGE.try_lock() else {
+        return;
+    };
     let Ok(s) = settings(apps) else { return };
     for (item, p) in s.schedules {
         let Some(start) = last_daily(p.hour.into(), now, zone) else {
@@ -1124,7 +1221,19 @@ fn start_due(
             if busy() {
                 return;
             }
-            let started = launch(apps.clone(), scheduled(&item, &p), now, Some(p));
+            if s.last.get(&item).is_some_and(|l| l["retries"].is_number())
+                && edit(apps, |s| {
+                    if s.schedules.get(&item) == Some(&p)
+                        && let Some(last) = s.last.get_mut(&item)
+                    {
+                        last["retries"] = Value::Null;
+                    }
+                })
+                .is_err()
+            {
+                continue;
+            }
+            let started = launch(apps.clone(), scheduled(&item, &p), now, Some(p.clone()));
             let Err(error) = started else { return };
             if busy() {
                 return;
@@ -1132,8 +1241,13 @@ fn start_due(
             tracing::warn!(item, %error, "scheduled backup did not start");
             let status: String = error.to_string().chars().take(360).collect();
             let _ = edit(apps, |s| {
+                if s.schedules.get(&item) != Some(&p) {
+                    return;
+                }
                 let last = s.last.entry(item).or_insert(json!({}));
                 record_run(last, now, "backup", &status, true);
+                last["retry"] = json!(true);
+                last["retriedAt"] = json!(now);
             });
         }
     }
@@ -1150,6 +1264,7 @@ mod tests {
             .rev()
             .map(|day| Point {
                 id: day.to_string(),
+                owner: Some("current".into()),
                 at: day * DAY,
                 item: "app:a".into(),
                 scheduled: true,
@@ -1214,6 +1329,11 @@ mod tests {
             let point = Point {
                 id: format!("{n:032x}"),
                 item: "app:notes".into(),
+                config: if n == 0 {
+                    Value::Null
+                } else {
+                    json!({"installed":{"backupId":"current"}})
+                },
                 at: i64::from(n) * 86_400,
                 scheduled: true,
                 ..Point::default()
@@ -1246,9 +1366,13 @@ mod tests {
             &key,
             &job,
             Some(&policy),
+            &Value::Null,
         )
         .unwrap();
-        assert_eq!(target.points(&key).unwrap().0.len(), 1);
+        let kept = target.points(&key).unwrap().0;
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].id, job.id);
+        assert_eq!(kept[1].owner, None);
         assert!(damaged.exists());
     }
 
@@ -1331,6 +1455,7 @@ mod tests {
             &key,
             &old,
             Some(&policy),
+            &Value::Null,
         )
         .unwrap();
         let pipe = data.path().join("pipe");
@@ -1350,10 +1475,14 @@ mod tests {
         let out = File::options().write(true).open(&path).unwrap();
         out.set_len(out.metadata().unwrap().len() - 1).unwrap();
         assert!(target.reader(&broken.id, &key).is_ok());
-        assert!(verify_and_retain(&target, &out, &key, &broken, Some(&policy)).is_err());
+        assert!(
+            verify_and_retain(&target, &out, &key, &broken, Some(&policy), &Value::Null).is_err()
+        );
         assert!(!path.exists());
         fs::write(&path, "replacement").unwrap();
-        assert!(verify_and_retain(&target, &out, &key, &broken, Some(&policy)).is_err());
+        assert!(
+            verify_and_retain(&target, &out, &key, &broken, Some(&policy), &Value::Null).is_err()
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), "replacement");
         target
             .reader(&old.id, &key)
@@ -1367,6 +1496,7 @@ mod tests {
             &key,
             &good,
             Some(&policy),
+            &Value::Null,
         )
         .unwrap();
         assert!(!target.path(&old.id).unwrap().exists());
@@ -1421,13 +1551,25 @@ mod tests {
                 started.lock().unwrap().push(request.item);
                 Ok(json!({}))
             };
-            retry(&apps, now, |_, _, _| there, launch);
+            retry(
+                &apps,
+                || now,
+                |_, item, _| there && item == "app:kept",
+                launch,
+            );
             started.lock().unwrap().len()
         };
-        let runs = [(0, false), (1, true), (1800, true), (3602, true)];
+        let runs = [
+            (0, false),
+            (1, true),
+            (1800, true),
+            (3602, true),
+            (7203, true),
+            (10804, true),
+        ];
         assert_eq!(
             runs.map(|(after, there)| attempt(DAY + after, there)),
-            [0, 1, 1, 2]
+            [0, 1, 1, 2, 3, 3]
         );
         forget(&apps, "app:gone");
         let schedules = settings(&apps).unwrap().schedules;

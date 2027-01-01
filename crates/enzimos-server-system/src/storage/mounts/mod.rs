@@ -534,30 +534,53 @@ fn holds(info: &str, device: &str) -> bool {
         .any(|line| line.split_whitespace().nth(2) == Some(device))
 }
 /// Whether this service has the folder open, as it does during a backup to it.
-fn held(path: &str) -> bool {
-    fs::read_dir("/proc/self/fd").is_ok_and(|open| {
-        open.flatten()
-            .any(|fd| fs::read_link(fd.path()).is_ok_and(|to| to.starts_with(path)))
-    })
+fn held(path: &str) -> Result<bool> {
+    for entry in fs::read_dir("/proc/self/fd")? {
+        match fs::read_link(entry?.path()) {
+            Ok(to) if to.starts_with(path) => return Ok(true),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
+fn detach_unused(p: &Profile) -> Result<()> {
+    if used_by(p, true)?.is_some() || held(&p.path())? || !p.owns() {
+        return Err("The mount changed or is still in use".into());
+    }
+    umount(p.path().as_str())?;
+    Ok(())
 }
 /// A running container that has `p` mounted. Containers keep their own copy
 /// of a mount, so the server could unmount the disk while an app still uses it.
-fn used_by(p: &Profile) -> Result<Option<String>> {
+fn used_by(p: &Profile, automatic: bool) -> Result<Option<String>> {
     let own = fs::read_to_string("/proc/self/mountinfo")?;
-    let Some(device) = device(&own, &p.path()) else {
-        return Ok(None);
+    let device = device(&own, &p.path()).ok_or("Mount identity unavailable")?;
+    let Some(ids) = try_run("docker", &["ps", "--quiet", "--no-trunc"]) else {
+        return if automatic {
+            Err("Cannot check running apps".into())
+        } else {
+            Ok(None)
+        };
     };
-    let ids = try_run("docker", &["ps", "--quiet", "--no-trunc"]).unwrap_or_default();
     for id in ids.split_whitespace() {
         let format =
             r#"{{.State.Pid}} {{index .Config.Labels "com.docker.compose.project"}}{{.Name}}"#;
-        let Some(out) = try_run("docker", &["inspect", "--format", format, id]) else {
+        let out = try_run("docker", &["inspect", "--format", format, id]);
+        let Some((name, mounts)) = out.as_deref().and_then(|out| {
+            let (pid, name) = out.trim().split_once(' ')?;
+            Some((
+                name,
+                fs::read_to_string(format!("/proc/{pid}/mountinfo")).ok()?,
+            ))
+        }) else {
+            if automatic {
+                return Err("Cannot inspect a running app".into());
+            }
             continue;
         };
-        let Some((pid, name)) = out.trim().split_once(' ') else {
-            continue;
-        };
-        if fs::read_to_string(format!("/proc/{pid}/mountinfo")).is_ok_and(|i| holds(&i, device)) {
+        if holds(&mounts, device) {
             let (project, container) = name.split_once('/').unwrap_or((name, name));
             let name = if project.is_empty() {
                 container
@@ -634,11 +657,11 @@ fn change(state: &StateFiles, raw: &str) -> Result<Value> {
             return Err("The mount has changed. Refresh and retry.".into());
         }
         if p.owns()
-            && let Some(app) = used_by(&p)?
+            && let Some(app) = used_by(&p, false)?
         {
             return Err(format!("An app is using it ({app}). Stop the app, then eject.").into());
         }
-        if held(&p.path()) {
+        if held(&p.path())? {
             return Err("A backup is using it. Stop the backup, then try again.".into());
         }
         if p.current()?.is_some() && !p.owns() {
@@ -814,13 +837,12 @@ pub(crate) fn reconnect_backups(state: &StateFiles, names: HashSet<&str>) -> boo
         if p.boot.is_empty()
             || p.mount_id.is_empty()
             || !p.write
-            || p.withdrawn
             || !names.contains(p.name.as_str())
         {
             changed = true;
             return false;
         }
-        if !p.retry_due(now()) {
+        if now() < p.retry_at {
             done = false;
             return true;
         }
@@ -828,10 +850,12 @@ pub(crate) fn reconnect_backups(state: &StateFiles, names: HashSet<&str>) -> boo
         let mut next = p.clone();
         match next.attach(state) {
             Ok(()) => {
+                next.withdrawn = false;
                 attached.push(next.clone());
                 *p = next;
             }
             Err(e) => {
+                p.withdrawn = true;
                 p.failed(e.as_ref(), now());
                 done = false;
             }
@@ -839,8 +863,8 @@ pub(crate) fn reconnect_backups(state: &StateFiles, names: HashSet<&str>) -> boo
         true
     });
     if changed && save(state, &list).is_err() {
-        for p in attached.into_iter().filter(Profile::owns) {
-            let _ = umount(p.path().as_str());
+        for p in attached {
+            let _ = detach_unused(&p);
         }
         return false;
     }
@@ -852,6 +876,7 @@ pub(crate) fn reconnect_backups(state: &StateFiles, names: HashSet<&str>) -> boo
 pub(crate) fn reconnect_returned(state: &StateFiles, names: &HashSet<String>) {
     let back = |p: &Profile| {
         p.withdrawn
+            && now() >= p.retry_at
             && p.local()
             && p.write
             && !p.shared()
@@ -872,21 +897,30 @@ pub(crate) fn reconnect_returned(state: &StateFiles, names: &HashSet<String>) {
             continue;
         }
         let mut next = list[i].clone();
-        let free = || matches!(used_by(&next), Ok(None)) && !held(&next.path());
-        if next.owns() && !(free() && umount(next.path().as_str()).is_ok()) {
-            continue;
+        if next.owns() {
+            if local::present(&next) {
+                list[i].withdrawn = false;
+                list[i].error.clear();
+                if save(state, &list).is_err() {
+                    return;
+                }
+                continue;
+            }
+            if detach_unused(&next).is_err() {
+                continue;
+            }
         }
         match next.attach(state) {
             Ok(()) => {
                 next.withdrawn = false;
                 list[i] = next.clone();
                 if save(state, &list).is_err() {
-                    let _ = umount(next.path().as_str());
+                    let _ = detach_unused(&next);
                     return;
                 }
             }
             Err(e) => {
-                list[i].error = e.to_string();
+                list[i].failed(e.as_ref(), now());
                 let _ = save(state, &list);
             }
         }
@@ -901,7 +935,7 @@ pub fn reconnect(state: &StateFiles) {
     let Ok(mut list) = load(state) else { return };
     let before = list.len();
     let boot = boot();
-    let gone = |p: &Profile| p.local() && p.boot != boot && (p.shared() || !p.write || p.withdrawn);
+    let gone = |p: &Profile| p.local() && p.boot != boot && (p.shared() || !p.write);
     let mut refresh = list.iter().any(|p| gone(p) && p.shared());
     list.retain(|p| !gone(p));
     let mut changed = list.len() != before;
@@ -915,7 +949,7 @@ pub fn reconnect(state: &StateFiles) {
             }
             if !local::present(p) || !p.owns() {
                 p.withdrawn = true;
-                p.error = "Device disconnected. Eject the old mount before reconnecting.".into();
+                p.error = "Device disconnected.".into();
                 refresh |= p.shared();
                 changed = true;
             }

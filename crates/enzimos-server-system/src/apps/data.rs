@@ -13,16 +13,63 @@ pub(super) fn pool_of(dataset: &str) -> &str {
     dataset.split('/').next().unwrap_or_default()
 }
 
-pub(super) fn zfs_exists(dataset: &str) -> bool {
-    try_run("zfs", &["list", "-H", "-o", "name", dataset]).is_some()
+pub(super) fn volume(apps: &Apps, dataset: &str, path: &str) -> Result<String, Refusal> {
+    use crate::storage::run;
+    let invalid = || {
+        Refusal(
+            "app-storage",
+            format!("Could not identify {dataset}. Its data was left in place."),
+        )
+    };
+    match kind(apps, pool_of(dataset)) {
+        Some(PoolKind::Zfs) => {
+            let id = run(
+                "app-storage",
+                "zfs",
+                &["get", "-Hp", "-o", "value", "guid", dataset],
+            )?;
+            let guid = id.trim().parse::<u64>().map_err(|_| invalid())?;
+            Ok(format!("zfs:{guid}"))
+        }
+        Some(PoolKind::Btrfs) => {
+            let info = run("app-storage", "btrfs", &["subvolume", "show", path])?;
+            let uuid = info
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(k, _)| k.trim() == "UUID")
+                .map(|(_, v)| v.trim())
+                .filter(|v| v.len() == 36)
+                .ok_or_else(invalid)?;
+            Ok(format!("btrfs:{uuid}"))
+        }
+        _ => Err(invalid()),
+    }
 }
 
 /// Whether there is data, mounted or not.
 pub(super) fn exists(apps: &Apps, dataset: &str, path: &str) -> Result<bool, Refusal> {
-    Ok(Path::new(path)
+    if Path::new(path)
         .try_exists()
         .map_err(|e| Refusal("app-storage", e.to_string()))?
-        || kind(apps, pool_of(dataset)) == Some(PoolKind::Zfs) && zfs_exists(dataset))
+    {
+        return Ok(true);
+    }
+    let pool = pool_of(dataset);
+    match kind(apps, pool) {
+        Some(PoolKind::Zfs) => {
+            let names = crate::storage::run(
+                "app-storage",
+                "zfs",
+                &["list", "-H", "-o", "name", "-d", "1", pool],
+            )?;
+            if !names.lines().any(|name| name == pool) {
+                return Err(Refusal("app-storage", format!("Cannot list {pool}")));
+            }
+            Ok(names.lines().any(|name| name == dataset))
+        }
+        Some(_) => Ok(false),
+        None => Err(Refusal("pool-not-found", pool.into())),
+    }
 }
 
 /// Makes sure that `path` is the data itself, and mounts it if needed.
@@ -68,7 +115,7 @@ pub(super) fn identity(path: &str) -> Result<String, Refusal> {
 /// [`open`], for data that was seen before.
 pub(super) fn open_same(apps: &Apps, dataset: &str, path: &str, seen: &str) -> Result<(), Refusal> {
     open(apps, dataset, path)?;
-    if identity(path)? != seen {
+    if volume(apps, dataset, path)? != seen {
         return Err(Refusal(
             "app-storage",
             format!("{path} is another folder than before, so it stays as it is"),
