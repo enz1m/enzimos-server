@@ -1337,12 +1337,12 @@ fn started_trial() -> Option<String> {
     .then(|| name.to_owned())
 }
 
-// The system service has already stopped when the shutdown hook runs.
-const BROKEN_UPDATER: &str = "/run/enzimos-server-updater-failed";
+// The services have already stopped when the shutdown hook runs.
+const BROKEN_TRIAL: &str = "/run/enzimos-server-trial-failed";
 
 pub fn preserve_trial() -> Result<(), Refusal> {
     let _lock = boot_lock()?;
-    if trial()?.is_some() && !Path::new(BROKEN_UPDATER).try_exists().map_err(boot_error)? {
+    if trial()?.is_some() && !Path::new(BROKEN_TRIAL).try_exists().map_err(boot_error)? {
         reconcile_trial(true)?;
     }
     Ok(())
@@ -2030,6 +2030,28 @@ fn dashboard_ready() -> bool {
         .is_ok_and(|s| s.success())
 }
 
+// A missed health check alone can mean a slow start. A later answer
+// takes precedence over the restarts counted since boot.
+fn dashboard_failed() -> bool {
+    run(
+        "systemctl",
+        &[
+            "show",
+            "--property=ActiveState,NRestarts",
+            "enzimos-server-api.service",
+        ],
+    )
+    .is_ok_and(|status| {
+        status.lines().any(|line| {
+            line == "ActiveState=failed"
+                || line
+                    .strip_prefix("NRestarts=")
+                    .and_then(|n| n.parse::<u32>().ok())
+                    .is_some_and(|n| n >= 3)
+        })
+    })
+}
+
 // The boot check runs outside the service that handles an owner's rollback.
 fn boot_lock() -> Result<std::fs::File, Refusal> {
     let dir = std::fs::File::open(STATE).map_err(boot_error)?;
@@ -2084,14 +2106,14 @@ fn reported(j: &Journal) -> bool {
         .is_some_and(|o| o.outcome == Outcome::Updated && o.attempted == j.to && o.running == j.to)
 }
 
-fn check_trial(j: &Journal, dashboard: bool, updater: Option<bool>) -> Result<bool, Refusal> {
+fn check_trial(j: &Journal, ready: Option<bool>) -> Result<bool, Refusal> {
     use rustix::time::{ClockId, clock_gettime};
     let _lock = boot_lock()?;
     if trial()?.as_ref() != Some(j) {
         return Ok(false);
     }
-    let failure = Path::new(BROKEN_UPDATER);
-    if updater == Some(false) {
+    let failure = Path::new(BROKEN_TRIAL);
+    if ready == Some(false) {
         if !failure.try_exists().map_err(boot_error)? {
             std::fs::write(failure, b"").map_err(boot_error)?;
         }
@@ -2110,7 +2132,7 @@ fn check_trial(j: &Journal, dashboard: bool, updater: Option<bool>) -> Result<bo
     if stable {
         reconcile_trial(true)?;
     }
-    if !dashboard || updater.is_none() {
+    if ready.is_none() {
         return Ok(false);
     }
     if !reported(j) {
@@ -2154,12 +2176,15 @@ pub async fn wait_until_healthy() {
         if let Ok(pending) = trial() {
             let dashboard = dashboard_ready();
             if let Some(j) = pending {
-                let updater = if needs_updater(Path::new(ESP_LINUX), &j) {
+                let ready = if !dashboard && dashboard_failed() {
+                    Some(false)
+                } else if needs_updater(Path::new(ESP_LINUX), &j) {
                     updater_answers(Duration::from_secs(30)).await
                 } else {
                     Some(true)
                 };
-                if check_trial(&j, dashboard, updater).unwrap_or(false) {
+                let ready = ready.filter(|ok| !ok || dashboard);
+                if check_trial(&j, ready).unwrap_or(false) {
                     return;
                 }
             } else if dashboard {
