@@ -3009,6 +3009,11 @@ impl Repair<'_> {
             return Ok(Some(false));
         }
         check_source(self.pool, set, None)?;
+        // A restart can leave the assembled set waiting for its last save
+        // to be read. The repair owns the pool, so it must do that here.
+        if session::unread(self.pool, &set.home_id) {
+            super::super::pool_check::read_newest(self.mount, self.pool, layout, set)?;
+        }
         let dir = mount_path(self.pool, &set.home_id);
         let home = damage::Home {
             pool: self.pool,
