@@ -1,6 +1,6 @@
 //! A made-up computer, to look at every page without a disk to erase. `ENZIMOS_DEMO` names what
-//! is different: `no-disks`, `small-disks`, `swapped`, `failure` or
-//! `no-tpm`.
+//! is different: `no-disks`, `small-disks`, `swapped`, `failure`, `late-failure`, `no-entry`
+//! or `no-tpm`.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use enzimos_server_protocol::{Disk, DiskHealth, DiskRole, StorageDisk};
 use crate::disk::Found;
 use crate::engine::{Failure, Installed, Step};
 use crate::keyboards::Keyboard;
-use crate::plan::Plan;
+use crate::plan::{Plan, Secret};
 use crate::session::{Machine, Power, Session, Way};
 use crate::texts::Text;
 use crate::web::Web;
@@ -40,6 +40,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
 }
+
+const KEY: &str = "EXAM-PLEK-EYNO-TREA-LEXA-MPLE";
 
 pub struct Demo {
     case: String,
@@ -168,26 +170,40 @@ impl Machine for Demo {
                         step,
                         changed: true,
                         text: None,
+                        recovery_key: None,
                         detail: "pacstrap failed: error: could not write to the disk (Input/output error)"
                             .into(),
                     });
                 }
             }
         }
-        if self.case == "swapped" {
-            return Err(Failure {
-                step: Step::Check,
-                changed: false,
-                text: Some(Text::new("problem-disk-changed")),
-                detail: String::new(),
-            });
+        let text = |key| Some(Text::new(key));
+        match self.case.as_str() {
+            "swapped" => {
+                return Err(Failure {
+                    step: Step::Check,
+                    changed: false,
+                    text: text("problem-disk-changed"),
+                    recovery_key: None,
+                    detail: String::new(),
+                });
+            }
+            "late-failure" => {
+                return Err(Failure {
+                    step: Step::Protect,
+                    changed: true,
+                    text: text("failed-unfinished"),
+                    recovery_key: Some(Secret(String::from(KEY).into())),
+                    detail: "systemd-cryptenroll failed: Failed to seal to TPM2".into(),
+                });
+            }
+            _ => {}
         }
         Ok(Installed {
-            recovery_key: plan
-                .encrypted
-                .then(|| String::from("EXAM-PLEK-EYNO-TREA-LEXA-MPLE").into()),
+            recovery_key: plan.encrypted.then(|| String::from(KEY).into()),
             tpm: self.has_tpm(),
             fingerprint: Some("3A:5F:0C:91:7E:42:D8:16:BB:20:6D:F4:88:1C:E3:57:A9:04:7B:62".into()),
+            start_menu: (self.case == "no-entry").then(|| plan.start_menu.clone()),
         })
     }
 

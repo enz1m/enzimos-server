@@ -685,12 +685,19 @@ impl Web {
                 "changed": failure.changed,
                 "text": failure.text,
                 "detail": failure.detail,
+                "encrypted": failure.recovery_key.is_some(),
+                "keyWritten": state.key_written,
+                "recoveryKey": match &failure.recovery_key {
+                    Some(key) if here => Some(key.0.as_str()),
+                    _ => None,
+                },
             }),
             Phase::Done(installed) => json!({
                 "name": "done",
                 "tpm": installed.tpm,
                 "encrypted": installed.recovery_key.is_some(),
                 "fingerprint": installed.fingerprint,
+                "startMenu": installed.start_menu,
                 "keyWritten": state.key_written,
                 // The recovery key is for the server's own screen alone.
                 "recoveryKey": if here { installed.recovery_key.as_deref() } else { None },

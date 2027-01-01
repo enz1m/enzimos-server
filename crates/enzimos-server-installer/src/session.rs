@@ -320,6 +320,7 @@ impl Session {
             plan.passphrase = Some(plan::Secret(protection.passphrase.into()));
         }
         crate::engine::log(&serde_json::to_string(&plan).unwrap_or_default());
+        state.key_written = false;
         let begins = Instant::now()
             + match who {
                 Who::Here => Duration::ZERO,
@@ -443,7 +444,9 @@ impl Session {
                     || state.key_written
                     || (installed.tpm && without_key)
             }
-            Phase::Failed(_) => true,
+            Phase::Failed(failure) => {
+                failure.recovery_key.is_none() || state.key_written || without_key
+            }
             _ => return Ok(()),
         };
         if !allowed {
@@ -463,6 +466,7 @@ impl Session {
         let state = self.state();
         let key = match &state.phase {
             Phase::Done(installed) => installed.recovery_key.as_deref().map(String::as_str),
+            Phase::Failed(failure) => failure.recovery_key.as_ref().map(|key| key.0.as_str()),
             _ => None,
         };
         self.machine.log(key)

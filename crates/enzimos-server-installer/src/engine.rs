@@ -91,6 +91,9 @@ pub struct Installed {
     /// What the blue key screen shows at the first start; with Secure Boot
     /// off there is no such screen.
     pub fingerprint: Option<String>,
+    /// What to choose in the firmware's start menu, if it doesn't start the
+    /// new system by itself.
+    pub start_menu: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +102,8 @@ pub struct Failure {
     pub changed: bool,
     pub text: Option<Text>,
     pub detail: String,
+    /// The disk already opens with this key.
+    pub recovery_key: Option<plan::Secret>,
 }
 
 impl Failure {
@@ -435,6 +440,7 @@ pub fn install(
         changed: step.get() != Step::Check,
         text,
         detail,
+        recovery_key: None,
     };
     let lock = File::create(LOCK).map_err(|e| failure(None, format!("{LOCK}: {e}")))?;
     if lock.try_lock().is_err() {
@@ -445,11 +451,20 @@ pub fn install(
         log(&e);
         failure(Some(Text::new("problem-disk-changed")), e)
     })?;
-    let result = write_system(plan, &disk, media, &begin, report);
+    let key = std::cell::RefCell::new(None);
+    let result = write_system(plan, &disk, media, &begin, report, &key);
     result.map_err(|detail| {
         log(&detail);
-        let text = (step.get() == Step::Disk).then(|| Text::new("failed-disk"));
-        let failed = failure(text, detail);
+        let recovery_key = key.take();
+        let text = match step.get() {
+            Step::Disk => Some(Text::new("failed-disk")),
+            _ if recovery_key.is_some() => Some(Text::new("failed-unfinished")),
+            _ => None,
+        };
+        let failed = Failure {
+            recovery_key,
+            ..failure(text, detail)
+        };
         if let Err(e) = release() {
             log(&format!("cleaning up: {e}"));
         }
@@ -463,12 +478,15 @@ fn announced(line: &str) -> Option<usize> {
     rest.split_once(')')?.0.parse().ok()
 }
 
+/// `key` gets the recovery key as soon as the disk opens with it, so that a
+/// later failure can still show it.
 fn write_system(
     plan: &Plan,
     disk: &Held,
     media: &Value,
     begin: &dyn Fn(Step),
     report: &dyn Fn(Step, u8),
+    key: &std::cell::RefCell<Option<plan::Secret>>,
 ) -> Result<Installed, String> {
     let packages: Vec<&str> = media["packages"]
         .as_array()
@@ -644,11 +662,11 @@ fn write_system(
         &["--root", TARGET, "set-default", "graphical.target"],
     )?;
     begin(Step::Boot);
-    make_bootable(plan, disk, &system)?;
+    make_bootable(plan, &system)?;
     let (recovery_key, tpm) = if plan.encrypted {
         begin(Step::Protect);
-        let (key, tpm) = protect(&system, plan.passphrase.as_ref())?;
-        (Some(key), tpm)
+        let tpm = protect(&system, plan.passphrase.as_ref(), key)?;
+        (key.borrow().clone(), tpm)
     } else {
         (None, false)
     };
@@ -671,9 +689,12 @@ fn write_system(
         format!("{TARGET}/var/log/enzimos-server-installer.log"),
     );
     run("sync", &[])?;
+    let partition = esp.path().and_then(|esp| tag(&esp, "PART_ENTRY_UUID"));
     if let Err(e) = release() {
         log(&format!("The disk stays mounted until the restart: {e}"));
     }
+    // Last, so that the computer never prefers an unfinished system.
+    let start_menu = (!register(disk, partition)).then(|| plan.start_menu.clone());
     report(
         if plan.encrypted {
             Step::Protect
@@ -683,9 +704,10 @@ fn write_system(
         100,
     );
     Ok(Installed {
-        recovery_key,
+        recovery_key: recovery_key.map(|key| key.0),
         tpm,
         fingerprint,
+        start_menu,
     })
 }
 
@@ -726,7 +748,7 @@ const SECURE_BOOT: &str = "/usr/lib/enzimos-server/secure-boot";
 /// Shim → systemd-boot → one unified kernel image, all signed: shim by the
 /// Microsoft UEFI CA, the rest by this server's own owner key. With Secure
 /// Boot on, the owner certificate is enrolled in MokList on the first start.
-fn make_bootable(plan: &Plan, disk: &Held, system: &Held) -> Result<(), String> {
+fn make_bootable(plan: &Plan, system: &Held) -> Result<(), String> {
     use std::os::unix::fs::DirBuilderExt;
     let uuid = tag(&system.path()?, "UUID")?;
     write(
@@ -797,32 +819,6 @@ fn make_bootable(plan: &Plan, disk: &Held, system: &Held) -> Result<(), String> 
     }
     run("arch-chroot", &[TARGET, SECURE_BOOT, "loader"])?;
     write("/boot/loader/loader.conf", "timeout 3\neditor no\n", 0o644)?;
-    // Firmware that keeps no entry starts the fallback path instead.
-    match run(
-        "efibootmgr",
-        &[
-            "--create",
-            "--disk",
-            &disk.path()?,
-            "--part",
-            "1",
-            "--label",
-            "enzimOS Server",
-            "--loader",
-            "\\EFI\\enzimos\\shimx64.efi",
-        ],
-    ) {
-        Ok(entries) => {
-            let entry = entries
-                .lines()
-                .find(|l| l.contains("enzimOS Server"))
-                .unwrap_or("none listed");
-            log(&format!("Firmware boot entry: {}", entry.trim()));
-        }
-        Err(e) => log(&format!(
-            "No firmware boot entry ({e}); the server starts from the fallback path."
-        )),
-    }
     Ok(())
 }
 
@@ -833,6 +829,59 @@ fn tag(device: &str, name: &str) -> Result<String, String> {
         "" => Err(format!("{device} has no {name}")),
         value => Ok(value.to_owned()),
     }
+}
+
+/// Makes the firmware start the new system, whose boot partition has the
+/// unique number `partition`. False if it doesn't: full or read-only firmware
+/// keeps no entry, and then an older system on another disk would start.
+fn register(disk: &Held, partition: Result<String, String>) -> bool {
+    let create = |disk: &str| {
+        run(
+            "efibootmgr",
+            &[
+                "--create",
+                "--disk",
+                disk,
+                "--part",
+                "1",
+                "--label",
+                "enzimOS Server",
+                "--loader",
+                "\\EFI\\enzimos\\shimx64.efi",
+            ],
+        )
+    };
+    let registered = partition.and_then(|partition| {
+        create(&disk.path()?)?;
+        let list = run("efibootmgr", &["--verbose"])?;
+        if starts_first(&list, &partition) {
+            Ok(())
+        } else {
+            Err("its entry isn't the first one".into())
+        }
+    });
+    if let Err(e) = &registered {
+        log(&format!("The firmware doesn't start the new system: {e}"));
+    }
+    registered.is_ok()
+}
+
+/// Whether the first entry of the firmware's list, as `efibootmgr` shows it,
+/// starts shim from `partition`.
+fn starts_first(list: &str, partition: &str) -> bool {
+    let list = list.to_lowercase();
+    let first = list
+        .lines()
+        .find_map(|line| line.strip_prefix("bootorder: "))
+        .and_then(|order| order.split(',').next());
+    first.is_some_and(|first| {
+        list.lines()
+            .filter_map(|line| line.strip_prefix(&format!("boot{}* ", first.trim())))
+            .any(|entry| {
+                entry.contains(&partition.to_lowercase())
+                    && entry.contains("\\efi\\enzimos\\shimx64.efi")
+            })
+    })
 }
 
 /// The system partition's temporary key, used only while installing: the
@@ -889,13 +938,15 @@ fn encrypt(system: &Held, manual: bool) -> Result<(), String> {
 fn protect(
     system: &Held,
     passphrase: Option<&plan::Secret>,
-) -> Result<(Zeroizing<String>, bool), String> {
+    shown: &std::cell::RefCell<Option<plan::Secret>>,
+) -> Result<bool, String> {
     let system = system.path()?;
     let system = system.as_str();
     let recovery_key = recovery_key::generate().map_err(|e| e.1)?;
     let opener = std::fs::read(INSTALL_KEY).map_err(|e| format!("{INSTALL_KEY}: {e}"))?;
     recovery_key::add(system, &recovery_key::Opener::Key(&opener), &recovery_key)
         .map_err(|e| format!("the recovery key could not be added: {}", e.1))?;
+    shown.replace(Some(plan::Secret(recovery_key)));
     write(recovery_key::DATES, &recovery_key::made_now(), 0o600)?;
     log("recovery key added");
     if let Some(secret) = passphrase {
@@ -924,7 +975,7 @@ fn protect(
         &["--unlock-key-file", INSTALL_KEY, "--wipe-slot=0", system],
     )?;
     let _ = std::fs::remove_file(INSTALL_KEY);
-    Ok((recovery_key, tpm))
+    Ok(tpm)
 }
 
 /// The owner certificate's SHA-1 fingerprint, as the MOK manager shows it.
@@ -1063,4 +1114,22 @@ pub fn effective_root() -> bool {
                 .and_then(|l| l.split_whitespace().nth(2).map(|u| u == "0"))
         })
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_new_system_in_first_place_counts_as_registered() {
+        let list = "BootCurrent: 0001\nTimeout: 3 seconds\nBootOrder: 0003,0001\n\
+Boot0001* UEFI OS\tHD(1,GPT,11111111-aaaa)/\\EFI\\BOOT\\BOOTX64.EFI\n\
+Boot0003* enzimOS Server\tHD(1,GPT,22222222-bbbb,0x800,0x400000)/\\EFI\\enzimos\\shimx64.efi\n";
+        assert!(starts_first(list, "22222222-BBBB"));
+        // An older installation with the same name on another disk.
+        assert!(!starts_first(list, "33333333-cccc"));
+        let second = list.replace("0003,0001", "0001,0003");
+        assert!(!starts_first(&second, "22222222-bbbb"));
+        assert!(!starts_first("No BootOrder is set\n", "22222222-bbbb"));
+    }
 }

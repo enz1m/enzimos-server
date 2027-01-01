@@ -824,15 +824,22 @@ impl TextInstaller {
 
     fn failed(&mut self) {
         self.step = 0;
-        let (step, changed, text, detail) = match &self.session.state().phase {
+        let (step, changed, text, detail, key) = match &self.session.state().phase {
             Phase::Failed(failure) => (
                 failure.step,
                 failure.changed,
                 failure.text.clone(),
                 failure.detail.clone(),
+                failure.recovery_key.clone(),
             ),
             _ => return,
         };
+        if let Some(key) = key
+            && !self.session.state().key_written
+            && !self.show_key("failed-title", &key.0, "failed-key")
+        {
+            return;
+        }
         let step = self.say(&step.text());
         let mut parts = vec![self.say(&Text::new("failed-at").with("step", &step))];
         parts.push(match text {
@@ -874,13 +881,37 @@ impl TextInstaller {
         }
     }
 
+    /// The recovery key, until somebody confirms that it is written down. False if another
+    /// screen went on.
+    fn show_key(&mut self, title: &'static str, key: &str, about: &'static str) -> bool {
+        let mut problem = String::new();
+        loop {
+            let mut lines = self.head(&self.t(title), "");
+            lines.push(line(Look::Strong, self.t("done-key-title")));
+            lines.push(line(Look::Plain, ""));
+            lines.push(line(Look::Strong, format!("    {key}")));
+            lines.push(line(Look::Plain, ""));
+            lines.push(line(Look::Plain, self.t(about)));
+            lines.push(line(Look::Plain, ""));
+            let label = self.t("text-type-key");
+            match self.field(lines, &label, "", &no_hint, &problem, "text-keys-enter") {
+                Next(typed) if typed.eq_ignore_ascii_case("yes") => break,
+                _ if self.moved_on() => return false,
+                _ => problem = label,
+            }
+        }
+        self.session.key_written();
+        true
+    }
+
     fn done(&mut self) {
         self.step = 0;
-        let (key, tpm, fingerprint) = match &self.session.state().phase {
+        let (key, tpm, fingerprint, start_menu) = match &self.session.state().phase {
             Phase::Done(installed) => (
                 installed.recovery_key.clone(),
                 installed.tpm,
                 installed.fingerprint.clone(),
+                installed.start_menu.clone(),
             ),
             _ => return,
         };
@@ -889,29 +920,20 @@ impl TextInstaller {
         } else {
             "done-key-typed"
         };
-        if let Some(key) = key {
-            let mut problem = String::new();
-            loop {
-                let mut lines = self.head(&self.t("done-title"), "");
-                lines.push(line(Look::Strong, self.t("done-key-title")));
-                lines.push(line(Look::Plain, ""));
-                lines.push(line(Look::Strong, format!("    {}", key.as_str())));
-                lines.push(line(Look::Plain, ""));
-                lines.push(line(Look::Plain, self.t(about)));
-                lines.push(line(Look::Plain, ""));
-                let label = self.t("text-type-key");
-                match self.field(lines, &label, "", &no_hint, &problem, "text-keys-enter") {
-                    Next(typed) if typed.eq_ignore_ascii_case("yes") => break,
-                    _ if self.moved_on() => return,
-                    _ => problem = label,
-                }
-            }
-            self.session.key_written();
+        if let Some(key) = key
+            && !self.show_key("done-title", &key, about)
+        {
+            return;
         }
         let draft = self.draft();
         let mut next = vec![format!("1. {}", self.t("done-next-medium"))];
+        if let Some(disk) = start_menu {
+            let text = Text::new("done-next-menu").with("disk", &disk);
+            next.push(format!("2. {}", self.say(&text)));
+        }
         if let Some(fingerprint) = fingerprint {
-            next.push(format!("2. {}", self.t("done-next-secure")));
+            let number = next.len() + 1;
+            next.push(format!("{number}. {}", self.t("done-next-secure")));
             next.push(format!("     {fingerprint}"));
         }
         let number = next.iter().filter(|l| !l.starts_with(' ')).count() + 1;

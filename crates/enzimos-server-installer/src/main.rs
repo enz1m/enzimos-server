@@ -41,6 +41,12 @@ fn show_result(installed: &Installed) {
              check that its fingerprint is\n  {fingerprint}"
         ));
     }
+    if let Some(name) = &installed.start_menu {
+        say(&format!(
+            "\nThe firmware doesn't start the new system by itself. Open its start menu and\n\
+             choose \"{name}\", or the file \\EFI\\BOOT\\BOOTX64.EFI on that disk."
+        ));
+    }
     let Some(key) = &installed.recovery_key else {
         return;
     };
@@ -82,6 +88,12 @@ fn unattended(answers: &Answers, media: &serde_json::Value) -> Result<(), String
         }
     })
     .map_err(|failure| {
+        if let Some(key) = &failure.recovery_key {
+            println!(
+                "\nThe disk is encrypted already. Its recovery key, shown only now:\n\n    {}\n",
+                key.0.as_str()
+            );
+        }
         let text = failure.text.map(|t| t.english()).unwrap_or_default();
         format!(
             "{}: {text} {}",

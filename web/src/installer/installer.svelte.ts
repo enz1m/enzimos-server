@@ -25,8 +25,8 @@ export type Phase =
   | { name: "choosing" }
   | { name: "countdown"; seconds: number; from: string }
   | { name: "installing"; step: string; percent: number }
-  | { name: "failed"; step: string; changed: boolean; text: Text | null; detail: string; }
-  | { name: "done"; encrypted: boolean; tpm: boolean; fingerprint: string | null; keyWritten: boolean; recoveryKey: string | null }
+  | { name: "failed"; step: string; changed: boolean; text: Text | null; detail: string; encrypted: boolean; keyWritten: boolean; recoveryKey: string | null }
+  | { name: "done"; encrypted: boolean; tpm: boolean; fingerprint: string | null; startMenu: string | null; keyWritten: boolean; recoveryKey: string | null }
   | { name: "over"; action: "restart" | "off" };
 
 export type Sign = {

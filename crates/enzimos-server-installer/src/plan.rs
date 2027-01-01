@@ -187,6 +187,9 @@ pub struct Plan {
     pub model: String,
     pub serial: String,
     pub size_bytes: u64,
+    /// The disk's name in the firmware's start menu, as far as it is known.
+    #[serde(skip)]
+    pub start_menu: String,
     pub erases: Option<String>,
     pub hostname: String,
     pub network: Network,
@@ -347,6 +350,10 @@ pub fn plan(disks: &[Found], answers: &Answers) -> Result<Plan, Text> {
         model: chosen.disk.model.clone(),
         serial: chosen.disk.serial.clone(),
         size_bytes: chosen.disk.size_bytes,
+        start_menu: match chosen.disk.model.trim() {
+            "" => size(chosen.disk.size_bytes),
+            model => model.to_owned(),
+        },
         erases,
         hostname: hostname(&answers.hostname)?,
         network: answers.network.clone(),
