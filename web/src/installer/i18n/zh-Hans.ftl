@@ -26,6 +26,7 @@ erase-type-serial = 要擦除此磁盘，请输入其序列号的末尾部分：
 erase-type-size = 要擦除此磁盘，请输入其大小：{ $word }
 problem-disk-gone = 此磁盘已不存在。请重新选择磁盘。
 problem-disk-changed = 磁盘在您选择之后发生了变化。没有做任何更改。请重新选择磁盘。
+problem-disk-review = 磁盘在您检查之后发生了变化。没有擦除任何内容。请在安装前重新检查。
 problem-disk-other = 另一个窗口选择了另一块磁盘。没有做任何更改。请重新选择磁盘。
 problem-busy = 此服务器的另一个屏幕已在安装。这里没有做任何更改。
 problem-keyboard = 无法识别此键盘。

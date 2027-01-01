@@ -22,7 +22,7 @@
   async function install() {
     if (busy || !ready) return;
     busy = true;
-    problem = await installer.tell("install", { disk: disk?.id, erase: typed, protection: { encrypted: draft.encrypted, ...installer.protection } });
+    problem = await installer.tell("install", { disk: disk?.id, seen: disk?.seen, erase: typed, protection: { encrypted: draft.encrypted, ...installer.protection } });
     busy = false;
   }
   // Enter never erases a disk: it is pressed too easily.

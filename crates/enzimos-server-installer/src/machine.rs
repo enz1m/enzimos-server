@@ -2,9 +2,9 @@
 
 use std::path::Path;
 
-use enzimos_server_protocol::StorageDisk;
 use serde_json::Value;
 
+use crate::disk::Found;
 use crate::engine::{self, Failure, Installed, Step};
 use crate::keyboards::Keyboard;
 use crate::plan::Plan;
@@ -15,7 +15,7 @@ pub struct Computer {
 }
 
 impl Machine for Computer {
-    fn disks(&self) -> Result<Vec<(StorageDisk, bool)>, String> {
+    fn disks(&self) -> Result<Vec<Found>, String> {
         engine::inventory()
     }
 

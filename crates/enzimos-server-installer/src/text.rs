@@ -6,7 +6,7 @@ use std::time::Instant;
 use crate::engine::{LOG, Step};
 use crate::keyboards::KEYBOARDS;
 use crate::plan::{self, Network};
-use crate::session::{DiskView, Draft, Phase, Power, Protection, Session, Way, Who};
+use crate::session::{Confirmed, DiskView, Draft, Phase, Power, Protection, Session, Way, Who};
 use crate::terminal::{Key, Line, Look, Page, Terminal, line};
 use crate::texts::{LANGUAGES, Text};
 use crate::web::Web;
@@ -233,7 +233,13 @@ impl TextInstaller {
                         page.saturating_sub(1)
                     };
                 }
-                1 => self.progress(),
+                1 => {
+                    self.progress();
+                    // A changed disk leads back to the review, or to the list without it.
+                    if self.draft().page == "disk" {
+                        page = 2;
+                    }
+                }
                 2 => {
                     self.failed();
                     page = 2;
@@ -607,9 +613,10 @@ impl TextInstaller {
                 usable: true,
             },
         ];
+        let notice = self.session.state().notice.clone();
         let Next(choice) = self.choose(
             &self.t("review-key"),
-            "",
+            &notice.map(|n| self.say(&n)).unwrap_or_default(),
             &items,
             usize::from(!self.draft().encrypted),
             "text-keys-choose",
@@ -653,6 +660,7 @@ impl TextInstaller {
             return false;
         };
         let erase = disk.erase.clone();
+        let notice = self.session.state().notice.clone();
         let mut lines = self.head(&self.t("review-title"), "");
         let named = |key, value: &str| line(Look::Plain, format!("{}: {value}", self.t(key)));
         lines.push(named("review-name", &draft.hostname));
@@ -705,6 +713,9 @@ impl TextInstaller {
         {
             lines.push(line(Look::Problem, self.t("review-smart-pool")));
         }
+        if let Some(notice) = &notice {
+            lines.push(line(Look::Problem, self.say(notice)));
+        }
         let from = self.t("review-start-from");
         lines.push(line(Look::Plain, format!("  {from}")));
         lines.push(line(Look::Plain, ""));
@@ -728,10 +739,13 @@ impl TextInstaller {
                 problem = self.t("text-review-wrong");
                 continue;
             }
-            match self
-                .session
-                .begin(Who::Here, "", &draft.disk, &typed, protection.clone())
-            {
+            let confirmed = Confirmed {
+                disk: draft.disk.clone(),
+                seen: disk.seen.clone(),
+                erase: typed,
+                protection: protection.clone(),
+            };
+            match self.session.begin(Who::Here, "", confirmed) {
                 Ok(()) => return true,
                 Err(why) if why.key.starts_with("erase-type") => {
                     problem = self.say(&Text::new("erase-wrong").with("word", why.arg("word")));

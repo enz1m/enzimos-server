@@ -625,12 +625,6 @@ impl Web {
             serde_json::from_slice(body).map_err(|_| StatusCode::BAD_REQUEST)
         }
         #[derive(Deserialize)]
-        struct Install {
-            protection: crate::session::Protection,
-            disk: String,
-            erase: String,
-        }
-        #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct End {
             action: Power,
@@ -649,14 +643,7 @@ impl Web {
             "rescan" => session.look(),
             "install" => {
                 let who_asks = if here { Who::Here } else { Who::Elsewhere };
-                let install: Install = read(body)?;
-                return Ok(session.begin(
-                    who_asks,
-                    who,
-                    &install.disk,
-                    &install.erase,
-                    install.protection,
-                ));
+                return Ok(session.begin(who_asks, who, read(body)?));
             }
             "stop" => session.stop(),
             "again" => session.again(),
@@ -720,6 +707,7 @@ impl Web {
             "here": here,
             "way": state.way,
             "phase": phase,
+            "notice": state.notice,
             "draft": state.draft,
             "disks": state.disks,
             "tpm": self.session.machine.has_tpm(),

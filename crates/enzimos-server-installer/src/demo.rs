@@ -1,5 +1,6 @@
 //! A made-up computer, to look at every page without a disk to erase. `ENZIMOS_DEMO` names what
-//! is different: `no-disks`, `small-disks`, `failure` or `no-tpm`.
+//! is different: `no-disks`, `small-disks`, `swapped`, `failure` or
+//! `no-tpm`.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -7,10 +8,12 @@ use std::time::Duration;
 
 use enzimos_server_protocol::{Disk, DiskHealth, DiskRole, StorageDisk};
 
+use crate::disk::Found;
 use crate::engine::{Failure, Installed, Step};
 use crate::keyboards::Keyboard;
 use crate::plan::Plan;
 use crate::session::{Machine, Power, Session, Way};
+use crate::texts::Text;
 use crate::web::Web;
 
 /// `--demo` shows the text installer. `--demo screen DIR` and `--demo web DIR` serve the built
@@ -55,7 +58,7 @@ fn disk(
     gigabytes: u64,
     (transport, rotational): (&str, bool),
     role: DiskRole,
-) -> (StorageDisk, bool) {
+) -> Found {
     let mounted = role == DiskRole::System;
     let disk = Disk {
         name: name.into(),
@@ -72,8 +75,8 @@ fn disk(
         asleep: false,
         slot: None,
     };
-    (
-        StorageDisk {
+    Found {
+        disk: StorageDisk {
             disk,
             role,
             by_id: format!("/dev/disk/by-id/{name}"),
@@ -81,11 +84,13 @@ fn disk(
             silent: false,
         },
         mounted,
-    )
+        sequence: "1".into(),
+        seen: serial.into(),
+    }
 }
 
 impl Machine for Demo {
-    fn disks(&self) -> Result<Vec<(StorageDisk, bool)>, String> {
+    fn disks(&self) -> Result<Vec<Found>, String> {
         let nvme = ("nvme", false);
         let hdd = ("sata", true);
         let stick = disk(
@@ -166,6 +171,14 @@ impl Machine for Demo {
                     });
                 }
             }
+        }
+        if self.case == "swapped" {
+            return Err(Failure {
+                step: Step::Check,
+                changed: false,
+                text: Some(Text::new("problem-disk-changed")),
+                detail: String::new(),
+            });
         }
         Ok(Installed {
             recovery_key: plan

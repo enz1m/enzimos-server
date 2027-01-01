@@ -11,6 +11,7 @@ export type Disk = {
   holds: Text;
   refused?: Text;
   erase?: Text;
+  seen: string;
 };
 
 export type Network = { mode: "automatic" } | { mode: "fixed"; address: string; gateway: string; dns: string[] };
@@ -23,7 +24,7 @@ export type Phase =
   | { name: "choosing" }
   | { name: "countdown"; seconds: number; from: string }
   | { name: "installing"; step: string; percent: number }
-  | { name: "failed"; step: string; changed: boolean; text: Text | null; detail: string }
+  | { name: "failed"; step: string; changed: boolean; text: Text | null; detail: string; }
   | { name: "done"; encrypted: boolean; tpm: boolean; fingerprint: string | null; keyWritten: boolean; recoveryKey: string | null }
   | { name: "over"; action: "restart" | "off" };
 
@@ -41,6 +42,7 @@ export type State = {
   here: boolean;
   way: "screen" | "web" | "text";
   phase: Phase;
+  notice: Text | null;
   draft: Draft;
   disks: Disk[];
   tpm: boolean;

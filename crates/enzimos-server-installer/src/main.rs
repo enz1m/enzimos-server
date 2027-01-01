@@ -4,6 +4,7 @@
 mod check;
 #[cfg(feature = "demo")]
 mod demo;
+mod disk;
 mod engine;
 mod keyboards;
 mod machine;

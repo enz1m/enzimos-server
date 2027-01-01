@@ -7,7 +7,10 @@
   // in sight while a long page scrolls.
   let { title, intro, step, narrow = false, buttons, children }: { title: string; intro?: string; step?: number; narrow?: boolean; buttons?: Snippet; children?: Snippet } = $props();
   const steps = 5;
-  const { t } = installer;
+  const { t, text } = installer;
+  // Only for a window that is about the disk, not for one that has just opened.
+  const about = $derived(["disk", "protection", "review"].includes(installer.draft?.page ?? ""));
+  const notice = $derived(about && installer.state?.phase.name === "choosing" ? installer.state.notice : null);
 </script>
 
 <div class="page">
@@ -22,6 +25,7 @@
       <h1>{title}</h1>
       {#if intro}<p>{intro}</p>{/if}
     </header>
+    {#if notice}<p class="notice" role="alert">{text(notice)}</p>{/if}
     {@render children?.()}
     {#if buttons}<footer>{@render buttons()}</footer>{/if}
   </main>
@@ -52,6 +56,7 @@
   header { display: flex; flex-direction: column; gap: var(--enz-space-4); }
   h1 { margin: 0; font-size: var(--enz-text-large-title); font-weight: var(--enz-weight-bold); line-height: 1.2; }
   header p { margin: 0; color: var(--enz-text-muted); }
+  .notice { margin: 0; color: var(--enz-error); }
   .steps { display: flex; gap: var(--enz-space-3); margin-bottom: var(--enz-space-4); }
   .steps span { flex: 1; height: 4px; border-radius: 2px; background: var(--enz-meter-track); }
   .steps .done { background: var(--enz-accent-filled); }

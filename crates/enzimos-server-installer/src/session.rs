@@ -5,9 +5,9 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use enzimos_server_protocol::StorageDisk;
 use serde::{Deserialize, Serialize};
 
+use crate::disk::Found;
 use crate::engine::{Failure, Installed, Step};
 use crate::plan::{self, Answers, Eligibility, Network, Plan};
 use crate::texts::{LANGUAGES, Text};
@@ -17,7 +17,7 @@ use crate::texts::{LANGUAGES, Text};
 const COUNTDOWN: Duration = Duration::from_secs(20);
 
 pub trait Machine: Send + Sync {
-    fn disks(&self) -> Result<Vec<(StorageDisk, bool)>, String>;
+    fn disks(&self) -> Result<Vec<Found>, String>;
     fn install(&self, plan: &Plan, report: &dyn Fn(Step, u8)) -> Result<Installed, Failure>;
     /// Uses this keyboard on the server's own screen from now on.
     fn keyboard(&self, keyboard: &'static crate::keyboards::Keyboard);
@@ -99,10 +99,13 @@ pub struct DiskView {
     /// What has to be typed to erase it, when it holds something.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub erase: Option<Text>,
+    /// See [`Found::seen`]. An installation names the one that was on the page.
+    pub seen: String,
 }
 
-fn view(disk: &StorageDisk, mounted: bool) -> DiskView {
-    let (refused, erase) = match plan::eligibility(disk, mounted) {
+fn view(found: &Found) -> DiskView {
+    let disk = &found.disk;
+    let (refused, erase) = match plan::eligibility(disk, found.mounted) {
         Eligibility::Empty => (None, None),
         Eligibility::HasData(_) => (None, Some(plan::erase_word(disk))),
         Eligibility::Refused(why) => (Some(why), None),
@@ -124,6 +127,7 @@ fn view(disk: &StorageDisk, mounted: bool) -> DiskView {
         holds: plan::holds(&disk.role),
         refused,
         erase,
+        seen: found.seen.clone(),
     }
 }
 
@@ -164,10 +168,24 @@ pub struct State {
     pub draft: Draft,
     pub disks: Vec<DiskView>,
     pub phase: Phase,
+    /// Why an installation went back to the review.
+    pub notice: Option<Text>,
     /// The person at the server has the recovery key.
     pub key_written: bool,
     /// When the installation succeeded.
     pub finished: Option<Instant>,
+}
+
+/// What a person confirmed on the last page.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Confirmed {
+    /// The disk they saw: another window may have chosen a different one since.
+    pub disk: String,
+    pub seen: String,
+    /// What they typed for a disk that holds data.
+    pub erase: String,
+    pub protection: Protection,
 }
 
 #[derive(Clone, Deserialize)]
@@ -193,6 +211,7 @@ impl Session {
                 draft: Draft::default(),
                 disks: vec![],
                 phase: Phase::Choosing,
+                notice: None,
                 key_written: false,
                 finished: None,
             }),
@@ -208,8 +227,7 @@ impl Session {
             crate::engine::log(&format!("reading the disks: {e}"));
             vec![]
         });
-        let disks = disks.iter().map(|(d, mounted)| view(d, *mounted)).collect();
-        self.state().disks = disks;
+        self.state().disks = disks.iter().map(view).collect();
     }
 
     pub fn choose(&self, draft: Draft) -> Result<(), Text> {
@@ -221,6 +239,9 @@ impl Session {
             return Ok(());
         }
         let changed = state.draft.keyboard != draft.keyboard;
+        if state.draft.disk != draft.disk {
+            state.notice = None;
+        }
         state.draft = draft;
         drop(state);
         if changed {
@@ -240,17 +261,10 @@ impl Session {
         Ok(())
     }
 
-    /// Starts the installation of the draft. `disk` is the one the person saw: another window may
-    /// have chosen a different one since. `erase` is what they typed for a disk that holds data.
-    /// From another computer it begins after a countdown that the server's own screen shows.
-    pub fn begin(
-        self: &Arc<Self>,
-        who: Who,
-        from: &str,
-        disk: &str,
-        erase: &str,
-        protection: Protection,
-    ) -> Result<(), Text> {
+    /// Starts the installation of the draft, unless the disk isn't the reviewed one any more. From
+    /// another computer it begins after a countdown that the server's own screen shows.
+    pub fn begin(self: &Arc<Self>, who: Who, from: &str, confirmed: Confirmed) -> Result<(), Text> {
+        let protection = confirmed.protection;
         let disks = self.machine.disks().map_err(|e| {
             crate::engine::log(&format!("reading the disks: {e}"));
             Text::new("problem-disk-gone")
@@ -259,8 +273,17 @@ impl Session {
         if !matches!(state.phase, Phase::Choosing) {
             return Ok(());
         }
-        if state.draft.disk != disk {
+        state.notice = None;
+        if state.draft.disk != confirmed.disk {
             return Err(Text::new("problem-disk-other"));
+        }
+        if disks
+            .iter()
+            .any(|d| d.disk.by_id == confirmed.disk && d.seen != confirmed.seen)
+        {
+            state.disks = disks.iter().map(view).collect();
+            state.notice = Some(Text::new("problem-disk-review"));
+            return Ok(());
         }
         let mut plan = plan::plan(
             &disks,
@@ -268,7 +291,7 @@ impl Session {
                 disk: state.draft.disk.clone(),
                 hostname: state.draft.hostname.clone(),
                 network: state.draft.network.clone(),
-                erase: Some(erase.to_owned()),
+                erase: Some(confirmed.erase),
                 keyboard: Some(state.draft.keyboard.clone()),
                 time_zone: Some(state.draft.time_zone.clone()),
                 after: None,
@@ -342,8 +365,32 @@ impl Session {
                 state.finished = Some(Instant::now());
                 Phase::Done(installed)
             }
+            Err(failure) if failure.disk_changed() => {
+                drop(state);
+                self.review_again();
+                return;
+            }
             Err(failure) => Phase::Failed(failure),
         };
+    }
+
+    /// Nothing was written, because the disk isn't the reviewed one any more.
+    fn review_again(&self) {
+        self.look();
+        let mut state = self.state();
+        let id = &state.draft.disk;
+        let usable = state
+            .disks
+            .iter()
+            .any(|d| d.id == *id && d.refused.is_none());
+        let (page, notice) = if usable {
+            ("review", "problem-disk-review")
+        } else {
+            ("disk", "problem-disk-changed")
+        };
+        state.draft.page = page.into();
+        state.notice = Some(Text::new(notice));
+        state.phase = Phase::Choosing;
     }
 
     /// Stops a countdown. Once the disk is being written there is no way back.
@@ -419,13 +466,15 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use enzimos_server_protocol::{Disk, DiskHealth, DiskRole};
+    use enzimos_server_protocol::{Disk, DiskHealth, DiskRole, StorageDisk};
+    use std::sync::atomic::{AtomicU32, Ordering};
 
-    struct Fake;
+    /// The disk is connected again each time the number goes up.
+    struct Fake(AtomicU32);
     impl Machine for Fake {
-        fn disks(&self) -> Result<Vec<(StorageDisk, bool)>, String> {
-            Ok(vec![(
-                StorageDisk {
+        fn disks(&self) -> Result<Vec<Found>, String> {
+            Ok(vec![Found {
+                disk: StorageDisk {
                     disk: Disk {
                         name: "sda".into(),
                         id: "A".into(),
@@ -446,8 +495,10 @@ mod tests {
                     identity_shared: false,
                     silent: false,
                 },
-                false,
-            )])
+                mounted: false,
+                sequence: String::new(),
+                seen: self.0.load(Ordering::Relaxed).to_string(),
+            }])
         }
         fn install(&self, _: &Plan, _: &dyn Fn(Step, u8)) -> Result<Installed, Failure> {
             panic!("a stopped installation must not write");
@@ -463,26 +514,36 @@ mod tests {
     }
 
     #[test]
-    fn the_server_can_stop_an_installation_started_elsewhere() {
-        let session = Session::new(Arc::new(Fake), Way::Web);
+    fn an_installation_needs_the_reviewed_disk_and_can_be_stopped() {
+        let fake = Arc::new(Fake(AtomicU32::new(1)));
+        let session = Session::new(Arc::<Fake>::clone(&fake), Way::Web);
         let disk = "/dev/disk/by-id/a";
         session.state().draft.disk = disk.into();
-        let protection = || Protection {
-            encrypted: true,
-            passphrase: String::new(),
-            confirmation: String::new(),
+        let begin = |disk: &str| {
+            let confirmed = Confirmed {
+                disk: disk.into(),
+                seen: "1".into(),
+                erase: String::new(),
+                protection: Protection {
+                    encrypted: true,
+                    passphrase: String::new(),
+                    confirmation: String::new(),
+                },
+            };
+            session.begin(Who::Elsewhere, "laptop", confirmed)
         };
-        let other = session.begin(
-            Who::Elsewhere,
-            "laptop",
-            "/dev/disk/by-id/b",
-            "",
-            protection(),
-        );
+        let other = begin("/dev/disk/by-id/b");
         assert_eq!(other.unwrap_err().key, "problem-disk-other");
-        session
-            .begin(Who::Elsewhere, "laptop", disk, "", protection())
-            .unwrap();
+        fake.0.store(2, Ordering::Relaxed);
+        begin(disk).unwrap();
+        {
+            let state = session.state();
+            assert!(matches!(state.phase, Phase::Choosing));
+            assert_eq!(state.notice.as_ref().unwrap().key, "problem-disk-review");
+            assert_eq!(state.disks[0].seen, "2");
+        }
+        fake.0.store(1, Ordering::Relaxed);
+        begin(disk).unwrap();
         let Phase::Countdown { begins, .. } = session.state().phase else {
             panic!("no countdown");
         };

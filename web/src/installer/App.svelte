@@ -38,7 +38,10 @@
     {:else if page === "protection"}
       <Protection tpm={state.tpm} />
     {:else if page === "review"}
-      <Review {state} draft={installer.draft} />
+      <!-- What was typed for one disk never counts for another. -->
+      {#key state.disks.find((disk) => disk.id === installer.draft?.disk)?.seen}
+        <Review {state} draft={installer.draft} />
+      {/key}
     {:else}
       <Start {state} draft={installer.draft} />
     {/if}

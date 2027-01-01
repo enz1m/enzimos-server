@@ -8,12 +8,13 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use enzimos_server_protocol::{DiskRole, StorageDisk};
+use enzimos_server_protocol::DiskRole;
 use enzimos_server_system::recovery_key;
 use serde::Serialize;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
+use crate::disk::{Found, Held};
 use crate::plan::{self, Plan};
 use crate::texts::Text;
 
@@ -100,6 +101,17 @@ pub struct Failure {
     pub detail: String,
 }
 
+impl Failure {
+    /// The disk isn't the reviewed one any more, and nothing was written.
+    pub fn disk_changed(&self) -> bool {
+        !self.changed
+            && self
+                .text
+                .as_ref()
+                .is_some_and(|t| t.key == "problem-disk-changed")
+    }
+}
+
 pub fn log(line: &str) {
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
@@ -172,8 +184,9 @@ fn run_lines(
     }
 }
 
-#[derive(Clone, Copy)]
 struct DiskStatus {
+    /// The disk's entry from `lsblk`.
+    block: Value,
     busy: bool,
     read_only: bool,
     installer: bool,
@@ -233,9 +246,10 @@ fn disk_status() -> Result<std::collections::BTreeMap<String, DiskStatus>, Strin
         "lsblk",
         &[
             "--json",
+            "--bytes",
             "--tree",
             "--output",
-            "NAME,MOUNTPOINTS,RO,LABEL,FSTYPE,PARTLABEL",
+            "NAME,TYPE,MOUNTPOINTS,RO,START,SIZE,LABEL,FSTYPE,UUID,PTUUID,PARTUUID,PARTLABEL",
         ],
     )?;
     let listing: Value = serde_json::from_str(&listing).map_err(|e| e.to_string())?;
@@ -262,6 +276,7 @@ fn disk_status() -> Result<std::collections::BTreeMap<String, DiskStatus>, Strin
             Some((
                 name,
                 DiskStatus {
+                    block: d.clone(),
                     busy: any_mount(d),
                     read_only: d["ro"].as_bool().unwrap_or(true),
                     installer: installer(d),
@@ -276,7 +291,7 @@ fn disk_status() -> Result<std::collections::BTreeMap<String, DiskStatus>, Strin
 
 static CLEANUP_PENDING: AtomicBool = AtomicBool::new(false);
 
-pub fn inventory() -> Result<Vec<(StorageDisk, bool)>, String> {
+pub fn inventory() -> Result<Vec<Found>, String> {
     // A helper may have kept the failed install mounted past the first
     // unmount attempt. Retry before deciding which disks are busy.
     if CLEANUP_PENDING.load(Ordering::Relaxed)
@@ -288,18 +303,19 @@ pub fn inventory() -> Result<Vec<(StorageDisk, bool)>, String> {
     }
     let disks = enzimos_server_system::storage::inventory::gather(&Default::default())
         .map_err(|e| e.to_string())?;
-    let status = disk_status()?;
+    let mut status = disk_status()?;
     Ok(disks
         .into_iter()
         .map(|mut d| {
-            let Some(&DiskStatus {
+            let Some(DiskStatus {
+                block,
                 busy,
                 read_only,
                 installer,
                 server,
-            }) = status.get(&d.disk.name)
+            }) = status.remove(&d.disk.name)
             else {
-                return (d, true);
+                return Found::new(d, true, &Value::Null);
             };
             if installer && !read_only {
                 static VERIFIED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -333,20 +349,21 @@ pub fn inventory() -> Result<Vec<(StorageDisk, bool)>, String> {
                     reason: "read-only".into(),
                 };
             }
-            (d, busy)
+            Found::new(d, busy, &block)
         })
         .collect())
 }
 
-/// The disk at `plan.by_id` is still the reviewed one, holds what it held then
-/// and nothing on it is mounted.
-fn recheck(plan: &Plan) -> Result<(), String> {
+/// Opens the disk at `plan.by_id`, if it is still the reviewed one, holds what
+/// it held then and nothing on it is mounted.
+fn recheck(plan: &Plan) -> Result<Held, String> {
+    let held = Held::disk(&plan.by_id)?;
     let disks = inventory()?;
-    let (disk, mounted) = disks
+    let found = disks
         .iter()
-        .find(|(d, _)| d.by_id == plan.by_id)
+        .find(|d| d.disk.by_id == plan.by_id)
         .ok_or("the boot disk is gone")?;
-    let holds = match plan::eligibility(disk, *mounted) {
+    let holds = match plan::eligibility(&found.disk, found.mounted) {
         plan::Eligibility::Empty => None,
         plan::Eligibility::HasData(holds) => {
             if holds.key == "holds-installer" && !ram_installer() {
@@ -356,15 +373,14 @@ fn recheck(plan: &Plan) -> Result<(), String> {
         }
         plan::Eligibility::Refused(why) => return Err(why.english()),
     };
-    let resolved = std::fs::canonicalize(&plan.by_id).map_err(|e| e.to_string())?;
-    if resolved != Path::new(&plan.device)
-        || disk.disk.serial != plan.serial
-        || disk.disk.size_bytes != plan.size_bytes
+    if held.name()? != found.disk.disk.name
+        || held.sequence != found.sequence
+        || found.seen != plan.seen
         || holds != plan.erases
     {
         return Err("the boot disk changed since the review".into());
     }
-    Ok(())
+    Ok(held)
 }
 
 fn release() -> Result<(), String> {
@@ -425,8 +441,11 @@ pub fn install(
         return Err(failure(Some(Text::new("problem-busy")), String::new()));
     }
     release().map_err(|e| failure(None, e))?;
-    recheck(plan).map_err(|e| failure(Some(Text::new("problem-disk-changed")), e))?;
-    let result = write_system(plan, media, &begin, report);
+    let disk = recheck(plan).map_err(|e| {
+        log(&e);
+        failure(Some(Text::new("problem-disk-changed")), e)
+    })?;
+    let result = write_system(plan, &disk, media, &begin, report);
     result.map_err(|detail| {
         log(&detail);
         let text = (step.get() == Step::Disk).then(|| Text::new("failed-disk"));
@@ -446,6 +465,7 @@ fn announced(line: &str) -> Option<usize> {
 
 fn write_system(
     plan: &Plan,
+    disk: &Held,
     media: &Value,
     begin: &dyn Fn(Step),
     report: &dyn Fn(Step, u8),
@@ -456,22 +476,27 @@ fn write_system(
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    let device = plan.device.as_str();
     begin(Step::Disk);
     run_input(
         "sfdisk",
-        &["--wipe", "always", "--wipe-partitions", "always", device],
+        &[
+            "--wipe",
+            "always",
+            "--wipe-partitions",
+            "always",
+            &disk.path()?,
+        ],
         Some(plan::PARTITIONS),
     )?;
     run("udevadm", &["settle"])?;
-    let (esp, system) = (plan::partition(device, 1), plan::partition(device, 2));
-    run("mkfs.fat", &["-F", "32", "-n", "ESP", &esp])?;
+    let (esp, system) = (disk.partition(1)?, disk.partition(2)?);
+    run("mkfs.fat", &["-F", "32", "-n", "ESP", &esp.path()?])?;
     let root = if plan.encrypted {
         begin(Step::Encrypt);
         encrypt(&system, plan.passphrase.is_some())?;
         format!("/dev/mapper/{}", plan::ROOT_MAPPING)
     } else {
-        system.clone()
+        system.path()?
     };
     // btrfs, so an update can keep the system as it was (a restore point).
     run("mkfs.btrfs", &["-q", "-f", "-L", "enzimos-server", &root])?;
@@ -507,7 +532,7 @@ fn write_system(
     std::fs::create_dir_all(format!("{TARGET}/boot")).map_err(|e| e.to_string())?;
     run(
         "mount",
-        &["-o", "umask=0077", &esp, &format!("{TARGET}/boot")],
+        &["-o", "umask=0077", &esp.path()?, &format!("{TARGET}/boot")],
     )?;
     // The MOK manager lists files in directory order, and FAT keeps a file's
     // place when it is replaced: reserve the first one for the certificate.
@@ -553,12 +578,9 @@ fn write_system(
         );
         deleted?;
     }
-    let uuid = |device: &str| {
-        run("blkid", &["-s", "UUID", "-o", "value", device]).map(|u| u.trim().to_owned())
-    };
     write(
         "/etc/fstab",
-        &plan::fstab(&uuid(&root)?, &uuid(&esp)?),
+        &plan::fstab(&tag(&root, "UUID")?, &tag(&esp.path()?, "UUID")?),
         0o644,
     )?;
     // Initialize exactly once on the new boot disk. No upgrade or
@@ -566,7 +588,7 @@ fn write_system(
     let intents = format!("{TARGET}{}", plan::INTENTS);
     run("chmod", &["0700", &intents])?;
     let sub = run("btrfs", &["inspect-internal", "rootid", &intents])?;
-    let (spec, service, lvm) = plan::storage_config(&uuid(&root)?, sub.trim())?;
+    let (spec, service, lvm) = plan::storage_config(&tag(&root, "UUID")?, sub.trim())?;
     write("/etc/lvm/lvmlocal.conf", &lvm, 0o600)?;
     run(
         "arch-chroot",
@@ -622,7 +644,7 @@ fn write_system(
         &["--root", TARGET, "set-default", "graphical.target"],
     )?;
     begin(Step::Boot);
-    make_bootable(plan, &system)?;
+    make_bootable(plan, disk, &system)?;
     let (recovery_key, tpm) = if plan.encrypted {
         begin(Step::Protect);
         let (key, tpm) = protect(&system, plan.passphrase.as_ref())?;
@@ -704,12 +726,12 @@ const SECURE_BOOT: &str = "/usr/lib/enzimos-server/secure-boot";
 /// Shim → systemd-boot → one unified kernel image, all signed: shim by the
 /// Microsoft UEFI CA, the rest by this server's own owner key. With Secure
 /// Boot on, the owner certificate is enrolled in MokList on the first start.
-fn make_bootable(plan: &Plan, system: &str) -> Result<(), String> {
+fn make_bootable(plan: &Plan, disk: &Held, system: &Held) -> Result<(), String> {
     use std::os::unix::fs::DirBuilderExt;
-    let uuid = run("blkid", &["-s", "UUID", "-o", "value", system])?;
+    let uuid = tag(&system.path()?, "UUID")?;
     write(
         "/etc/kernel/cmdline",
-        &plan::kernel_options(uuid.trim(), plan.encrypted),
+        &plan::kernel_options(&uuid, plan.encrypted),
         0o644,
     )?;
     // Only root may replace what gets signed below.
@@ -776,15 +798,12 @@ fn make_bootable(plan: &Plan, system: &str) -> Result<(), String> {
     run("arch-chroot", &[TARGET, SECURE_BOOT, "loader"])?;
     write("/boot/loader/loader.conf", "timeout 3\neditor no\n", 0o644)?;
     // Firmware that keeps no entry starts the fallback path instead.
-    // efibootmgr wants the disk's own node, not a /dev/disk/by-id link.
-    let disk = std::fs::canonicalize(&plan.device)
-        .map_or_else(|_| plan.device.clone(), |p| p.display().to_string());
     match run(
         "efibootmgr",
         &[
             "--create",
             "--disk",
-            &disk,
+            &disk.path()?,
             "--part",
             "1",
             "--label",
@@ -807,11 +826,20 @@ fn make_bootable(plan: &Plan, system: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// One value of a file system or partition, read from the device itself.
+fn tag(device: &str, name: &str) -> Result<String, String> {
+    let value = run("blkid", &["-p", "-s", name, "-o", "value", device])?;
+    match value.trim() {
+        "" => Err(format!("{device} has no {name}")),
+        value => Ok(value.to_owned()),
+    }
+}
+
 /// The system partition's temporary key, used only while installing: the
 /// installer wipes it after adding the permanent keys.
 const INSTALL_KEY: &str = "/run/enzimos-server-install.key";
 
-fn encrypt(system: &str, manual: bool) -> Result<(), String> {
+fn encrypt(system: &Held, manual: bool) -> Result<(), String> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut key = [0u8; 64];
     std::fs::File::open("/dev/urandom")
@@ -839,7 +867,7 @@ fn encrypt(system: &str, manual: bool) -> Result<(), String> {
             },
             "--key-file",
             INSTALL_KEY,
-            system,
+            &system.path()?,
         ],
     )?;
     run(
@@ -848,7 +876,7 @@ fn encrypt(system: &str, manual: bool) -> Result<(), String> {
             "open",
             "--key-file",
             INSTALL_KEY,
-            system,
+            &system.path()?,
             plan::ROOT_MAPPING,
         ],
     )?;
@@ -859,9 +887,11 @@ fn encrypt(system: &str, manual: bool) -> Result<(), String> {
 /// server's own signed kernel images; then wipes the temporary key. The
 /// first start binds the TPM key to the boot chain (PCR 7) as well.
 fn protect(
-    system: &str,
+    system: &Held,
     passphrase: Option<&plan::Secret>,
 ) -> Result<(Zeroizing<String>, bool), String> {
+    let system = system.path()?;
+    let system = system.as_str();
     let recovery_key = recovery_key::generate().map_err(|e| e.1)?;
     let opener = std::fs::read(INSTALL_KEY).map_err(|e| format!("{INSTALL_KEY}: {e}"))?;
     recovery_key::add(system, &recovery_key::Opener::Key(&opener), &recovery_key)

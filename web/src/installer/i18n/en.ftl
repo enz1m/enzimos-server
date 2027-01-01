@@ -40,6 +40,7 @@ erase-type-size = To erase this disk, type its size: { $word }
 
 problem-disk-gone = This disk isn’t there any more. Choose a disk again.
 problem-disk-changed = The disk changed since you chose it. Nothing was changed. Choose a disk again.
+problem-disk-review = The disk has changed since you checked it. Nothing was erased. Check it again before you install.
 problem-disk-other = Another disk was chosen in another window. Nothing was changed. Choose a disk again.
 problem-busy = Another screen of this server is already installing. Nothing was changed here.
 problem-keyboard = This keyboard isn’t known.

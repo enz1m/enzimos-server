@@ -7,6 +7,7 @@ use enzimos_server_protocol::{DiskRole, StorageDisk};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::disk::Found;
 use crate::keyboards::{self, Keyboard};
 use crate::texts::Text;
 
@@ -178,8 +179,8 @@ pub struct Plan {
     #[serde(skip)]
     pub passphrase: Option<Secret>,
     pub by_id: String,
-    /// `/dev/sda`, as found when the plan was made; checked again before use.
-    pub device: String,
+    /// What was reviewed: see [`Found::seen`].
+    pub seen: String,
     pub model: String,
     pub serial: String,
     pub size_bytes: u64,
@@ -301,13 +302,14 @@ pub fn check_network(network: &Network) -> Result<(), Text> {
     Ok(())
 }
 
-/// Builds the plan from the disks (each with whether it is mounted) and the answers.
-pub fn plan(disks: &[(StorageDisk, bool)], answers: &Answers) -> Result<Plan, Text> {
-    let (chosen, mounted) = disks
+/// Builds the plan from the disks and the answers.
+pub fn plan(disks: &[Found], answers: &Answers) -> Result<Plan, Text> {
+    let found = disks
         .iter()
-        .find(|(d, _)| !d.by_id.is_empty() && d.by_id == answers.disk)
+        .find(|d| !d.disk.by_id.is_empty() && d.disk.by_id == answers.disk)
         .ok_or_else(|| Text::new("problem-disk-gone"))?;
-    let erases = match eligibility(chosen, *mounted) {
+    let chosen = &found.disk;
+    let erases = match eligibility(chosen, found.mounted) {
         Eligibility::Refused(why) => return Err(why),
         Eligibility::Empty => None,
         Eligibility::HasData(holds) => {
@@ -322,8 +324,9 @@ pub fn plan(disks: &[(StorageDisk, bool)], answers: &Answers) -> Result<Plan, Te
     check_network(&answers.network)?;
     let untouched = disks
         .iter()
-        .filter(|(d, _)| d.by_id != chosen.by_id)
-        .map(|(d, _)| Untouched {
+        .map(|found| &found.disk)
+        .filter(|d| d.by_id != chosen.by_id)
+        .map(|d| Untouched {
             by_id: d.by_id.clone(),
             model: d.disk.model.clone(),
             serial: d.disk.serial.clone(),
@@ -334,7 +337,7 @@ pub fn plan(disks: &[(StorageDisk, bool)], answers: &Answers) -> Result<Plan, Te
         encrypted: true,
         passphrase: None,
         by_id: chosen.by_id.clone(),
-        device: format!("/dev/{}", chosen.disk.name),
+        seen: found.seen.clone(),
         model: chosen.disk.model.clone(),
         serial: chosen.disk.serial.clone(),
         size_bytes: chosen.disk.size_bytes,
@@ -365,15 +368,6 @@ pub fn vconsole(keyboard: &Keyboard) -> String {
         "KEYMAP={}\nXKBLAYOUT={}\nXKBVARIANT={}\nXKBOPTIONS={}\n",
         keyboard.console, keyboard.layout, keyboard.variant, keyboard.options
     )
-}
-
-/// The device of partition `number` on `device`.
-pub fn partition(device: &str, number: u32) -> String {
-    if device.ends_with(|c: char| c.is_ascii_digit()) {
-        format!("{device}p{number}")
-    } else {
-        format!("{device}{number}")
-    }
 }
 
 /// The name of the unlocked system partition.
@@ -556,8 +550,8 @@ mod tests {
     use super::*;
     use enzimos_server_protocol::{Disk, DiskHealth};
 
-    fn disk(name: &str, serial: &str, size: u64, role: DiskRole) -> StorageDisk {
-        StorageDisk {
+    fn disk(name: &str, serial: &str, size: u64, role: DiskRole, mounted: bool) -> Found {
+        let disk = StorageDisk {
             disk: Disk {
                 name: name.into(),
                 id: serial.into(),
@@ -577,29 +571,33 @@ mod tests {
             by_id: format!("/dev/disk/by-id/ata-{serial}"),
             identity_shared: false,
             silent: false,
+        };
+        Found {
+            disk,
+            mounted,
+            sequence: "1".into(),
+            seen: serial.into(),
         }
     }
 
     const GB: u64 = 1_000_000_000;
 
-    fn disks() -> Vec<(StorageDisk, bool)> {
+    fn disks() -> Vec<Found> {
         vec![
-            (disk("sda", "BOOT1", 64 * GB, DiskRole::Empty), false),
-            (
-                disk(
-                    "sdb",
-                    "DATA1",
-                    4000 * GB,
-                    DiskRole::ZfsMember {
-                        pool: "tank".into(),
-                        guid: "1".into(),
-                        last_host: "truenas".into(),
-                    },
-                ),
+            disk("sda", "BOOT1", 64 * GB, DiskRole::Empty, false),
+            disk(
+                "sdb",
+                "DATA1",
+                4000 * GB,
+                DiskRole::ZfsMember {
+                    pool: "tank".into(),
+                    guid: "1".into(),
+                    last_host: "truenas".into(),
+                },
                 false,
             ),
-            (disk("sdc", "USB1", 32 * GB, DiskRole::Empty), true),
-            (disk("sdd", "TINY", 8 * GB, DiskRole::Empty), false),
+            disk("sdc", "USB1", 32 * GB, DiskRole::Empty, true),
+            disk("sdd", "TINY", 8 * GB, DiskRole::Empty, false),
         ]
     }
 
@@ -641,7 +639,6 @@ mod tests {
     #[test]
     fn an_empty_disk_is_planned_and_every_other_disk_is_left_alone() {
         let plan = plan(&disks(), &answers("BOOT1")).unwrap();
-        assert_eq!(plan.device, "/dev/sda");
         assert_eq!(plan.hostname, "demo1");
         assert_eq!(plan.erases, None);
         let untouched: Vec<_> = plan.untouched.iter().map(|u| u.serial.as_str()).collect();
@@ -662,7 +659,7 @@ mod tests {
             assert!(plan(&disks(), &a).unwrap().erases.unwrap().contains("tank"));
         }
         let mut unnamed = disks();
-        unnamed[1].0.disk.serial.clear();
+        unnamed[1].disk.disk.serial.clear();
         a.erase = Some(String::new());
         assert_eq!(plan(&unnamed, &a).unwrap_err().arg("word"), "4 TB");
         a.erase = Some("4tb".into());
@@ -672,7 +669,7 @@ mod tests {
     #[test]
     fn reusing_the_installer_requires_confirmation_and_an_unmounted_disk() {
         let mut disks = disks();
-        disks[0].0.role = DiskRole::PlainData {
+        disks[0].disk.role = DiskRole::PlainData {
             filesystem: "iso9660".into(),
             label: "ENZIMOS_SRV".into(),
         };
@@ -683,13 +680,13 @@ mod tests {
             plan(&disks, &a).unwrap().erases,
             Some(Text::new("holds-installer").english())
         );
-        disks[0].1 = true;
+        disks[0].mounted = true;
         assert_eq!(plan(&disks, &a).unwrap_err().key, "disk-in-use");
     }
 
     #[test]
     fn disks_that_must_not_be_erased_are_refused() {
-        let refused = |disks: &[(StorageDisk, bool)], disk: &str| {
+        let refused = |disks: &[Found], disk: &str| {
             let mut a = answers(disk);
             a.erase = Some(disk.into());
             plan(disks, &a).unwrap_err().key
@@ -698,17 +695,17 @@ mod tests {
         assert_eq!(refused(&disks(), "TINY"), "disk-too-small");
         assert_eq!(refused(&disks(), "NONE"), "problem-disk-gone");
         let mut changed = disks();
-        changed[0].0.silent = true;
+        changed[0].disk.silent = true;
         assert_eq!(refused(&changed, "BOOT1"), "disk-silent");
-        changed[0].0.silent = false;
-        changed[0].0.role = DiskRole::System;
-        changed[1].0.identity_shared = true;
+        changed[0].disk.silent = false;
+        changed[0].disk.role = DiskRole::System;
+        changed[1].disk.identity_shared = true;
         assert_eq!(refused(&changed, "BOOT1"), "disk-in-use");
-        changed[0].0.role = DiskRole::InUse {
+        changed[0].disk.role = DiskRole::InUse {
             reason: "Smart Pool member or recovery disk".into(),
         };
         assert_eq!(refused(&changed, "BOOT1"), "disk-in-smart-pool");
-        changed[0].0.role = DiskRole::InUse {
+        changed[0].disk.role = DiskRole::InUse {
             reason: "read-only".into(),
         };
         assert_eq!(refused(&changed, "BOOT1"), "disk-read-only");

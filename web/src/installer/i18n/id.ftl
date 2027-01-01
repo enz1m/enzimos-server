@@ -26,6 +26,7 @@ erase-type-serial = Untuk menghapus disk ini, ketik akhir nomor serinya: { $word
 erase-type-size = Untuk menghapus disk ini, ketik ukurannya: { $word }
 problem-disk-gone = Disk ini sudah tidak ada. Pilih disk lagi.
 problem-disk-changed = Disk berubah sejak Anda memilihnya. Tidak ada yang diubah. Pilih disk lagi.
+problem-disk-review = Disk berubah sejak Anda memeriksanya. Tidak ada yang dihapus. Periksa lagi sebelum memasang.
 problem-disk-other = Disk lain dipilih di jendela lain. Tidak ada yang diubah. Pilih disk lagi.
 problem-busy = Layar lain dari server ini sudah menjalankan instalasi. Tidak ada yang diubah di sini.
 problem-keyboard = Keyboard ini tidak dikenal.
