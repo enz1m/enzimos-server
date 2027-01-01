@@ -164,11 +164,19 @@ async fn serve() -> ExitCode {
             // Required by boot-complete.target: the system counts as started
             // once the dashboard and previously working updater answer.
             "--update-boot-check" => {
-                return if update::wait_until_healthy(std::time::Duration::from_secs(300)).await {
-                    ExitCode::SUCCESS
-                } else {
-                    eprintln!("the dashboard or update service did not answer");
-                    ExitCode::FAILURE
+                update::wait_until_healthy().await;
+                return ExitCode::SUCCESS;
+            }
+            "--check-channel" => {
+                return match update::check_channel() {
+                    Ok(check) => {
+                        println!("{}", serde_json::json!(check));
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        ExitCode::FAILURE
+                    }
                 };
             }
             "--unlock-pools" => {

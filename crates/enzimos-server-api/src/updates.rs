@@ -349,27 +349,41 @@ pub fn message(
         UpdateOutcomeKind::Updated => (
             NotificationLevel::Success,
             "Server updated".into(),
-            format!("The server now runs {}. Its restore point keeps the system as it was before.", release(&outcome.running)),
+            format!(
+                "The server now runs {}. Its restore point keeps the system as it was before.",
+                release(&outcome.running)
+            ),
         ),
         UpdateOutcomeKind::RolledBack => (
             NotificationLevel::Info,
             "Returned to the restore point".into(),
-            format!("The server runs {} again. Pools and apps' data were not changed.{}", release(&outcome.running), skipped(&outcome.attempted)),
+            format!(
+                "The server runs {} again. Pools and apps' data were not changed.{}",
+                release(&outcome.running),
+                skipped(&outcome.attempted)
+            ),
         ),
         UpdateOutcomeKind::Interrupted => (
             NotificationLevel::Warning,
             "The update was interrupted".into(),
-            "The server returned to how it was before the update. Pools and apps' data were not changed. Check for updates again.".into(),
+            "Check the current release and try again. Pools and apps' data were not changed."
+                .into(),
         ),
         UpdateOutcomeKind::NotInstalled => (
             NotificationLevel::Error,
             "The update could not be installed".into(),
-            format!("The server returned to how it was before the update. Pools and apps' data were not changed.{}", skipped(&outcome.attempted)),
+            format!(
+                "The server returned to how it was before the update. Pools and apps' data were not changed.{}",
+                skipped(&outcome.attempted)
+            ),
         ),
         UpdateOutcomeKind::FailedToStart => (
             NotificationLevel::Error,
-            "The updated system did not start".into(),
-            format!("The server returned to how it was before the update. Pools and apps' data were not changed.{}", skipped(&outcome.attempted)),
+            "The update was not confirmed".into(),
+            format!(
+                "The server returned to how it was before the update. Pools and apps' data were not changed.{}",
+                skipped(&outcome.attempted)
+            ),
         ),
     }
 }
@@ -421,10 +435,10 @@ async fn notify_outcome(state: &AppState) {
         .await
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    if outcome.at <= notified {
+    if outcome.at == notified {
         return;
     }
-    set(state, NOTIFIED, outcome.at.to_string()).await;
+
     let (level, title, mut body) = message(&outcome);
     if outcome.outcome == UpdateOutcomeKind::Updated
         && let Some(running) = outcome.running.as_ref()
@@ -435,7 +449,12 @@ async fn notify_outcome(state: &AppState) {
         // The dashboard preview only shows the first two lines.
         body = format!("{}\n{body}", check.summary.trim());
     }
-    let _ = crate::dashboard::condition(state, "updates", "update", level, title, body).await;
+    if crate::dashboard::condition(state, "updates", "update", level, title, body)
+        .await
+        .is_ok()
+    {
+        set(state, NOTIFIED, outcome.at.to_string()).await;
+    }
 }
 
 async fn time_zone(state: &AppState) -> jiff::tz::TimeZone {
@@ -730,7 +749,7 @@ fn skip_trial(
     outcome: &enzimos_server_protocol::UpdateOutcome,
     release: &enzimos_server_protocol::Release,
 ) -> bool {
-    requested_at.is_none_or(|at| at <= outcome.at)
+    requested_at.is_none()
         && skipped_at_night(outcome.outcome)
         && outcome.attempted.as_ref().is_some_and(|last| {
             last.channel == release.channel && last.sequence == release.sequence
@@ -990,7 +1009,7 @@ mod tests {
             at: 0,
         };
         assert!(skip_trial(None, &outcome, &release));
-        assert!(skip_trial(Some(0), &outcome, &release));
+        assert!(!skip_trial(Some(0), &outcome, &release));
         assert!(!skip_trial(Some(1), &outcome, &release));
         for kind in [
             UpdateOutcomeKind::NotInstalled,

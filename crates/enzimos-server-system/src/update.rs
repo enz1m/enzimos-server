@@ -1053,7 +1053,7 @@ fn transaction_size(planned: &str) -> Result<(String, u64), Refusal> {
     Ok((packages, total))
 }
 
-fn plan_changes(channel: &Channel, dir: &Path, setup: bool) -> Result<(Vec<Change>, u64), Refusal> {
+fn plan_changes(channel: &Channel, dir: &Path) -> Result<(Vec<Change>, u64), Refusal> {
     let db = dir.join("db");
     let _ = std::fs::remove_dir_all(&db);
     std::fs::create_dir_all(&db).map_err(|e| refuse("state-write-failed", e.to_string()))?;
@@ -1078,13 +1078,7 @@ fn plan_changes(channel: &Channel, dir: &Path, setup: bool) -> Result<(Vec<Chang
     .map_err(|e| refuse("state-write-failed", e.to_string()))?;
     let conf = conf.to_string_lossy();
     let args = ["--config", &conf, "-Sy", "--noconfirm"];
-    // Everybody who asks later waits for the same check.
-    let limit = if setup { "120" } else { "1800" };
-    run(
-        "timeout",
-        &[&["-k", "5", limit, "pacman"][..], &args].concat(),
-    )
-    .map_err(|e| {
+    run("pacman", &args).map_err(|e| {
         let untrusted = [
             "signature",
             "PGP",
@@ -1210,25 +1204,41 @@ fn download_for_setup(check: &LastCheck) -> Option<SetupDownload> {
     })
 }
 
-fn check_now(setup: bool) -> LastCheck {
+pub fn check_channel() -> Result<LastCheck, Refusal> {
     let dir = state("check");
     let result = fetch_channel(&dir).and_then(|channel| {
         let current = installed().map(|i| i.sequence);
         let (changes, size) = if Some(channel.sequence) == current {
             (Vec::new(), 0)
         } else {
-            plan_changes(&channel, &dir, setup)?
+            plan_changes(&channel, &dir)?
         };
         Ok((channel, changes, size))
     });
+    result.map(|(channel, changes, size)| LastCheck {
+        size_bytes: Some(size),
+        at: now(),
+        channel: Some(channel),
+        changes,
+        error: None,
+    })
+}
+
+fn check_now(setup: bool) -> LastCheck {
+    let limit = if setup { "120" } else { "600" };
+    let result = run(
+        "timeout",
+        &[
+            "-k",
+            "5",
+            limit,
+            &format!("/proc/{}/exe", std::process::id()),
+            "--check-channel",
+        ],
+    )
+    .and_then(|s| serde_json::from_str(&s).map_err(|e| refuse("channel-invalid", e.to_string())));
     let check = match result {
-        Ok((channel, changes, size)) => LastCheck {
-            size_bytes: Some(size),
-            at: now(),
-            channel: Some(channel),
-            changes,
-            error: None,
-        },
+        Ok(check) => check,
         Err(e) => LastCheck {
             at: now(),
             error: Some(e.to_string()),
@@ -1272,47 +1282,142 @@ pub const RESTORE_IMAGE: &str = "enzimos-server-restore.efi";
 /// left, so the firmware starts the restore point instead.
 pub const SUSPENDED_IMAGE: &str = "enzimos-server+0-3.efi";
 
-fn images() -> Vec<String> {
-    std::fs::read_dir(ESP_LINUX)
-        .map(|entries| {
-            entries
-                .filter_map(|e| e.ok())
-                .filter_map(|e| e.file_name().into_string().ok())
-                .collect()
-        })
-        .unwrap_or_default()
+fn boot_error(e: std::io::Error) -> Refusal {
+    refuse("boot-update-failed", e.to_string())
 }
 
-/// Images that were never finished can take the room the next ones need.
+fn images() -> Result<Vec<String>, Refusal> {
+    std::fs::read_dir(ESP_LINUX)
+        .map_err(boot_error)?
+        .map(|entry| {
+            Ok(entry
+                .map_err(boot_error)?
+                .file_name()
+                .to_string_lossy()
+                .into_owned())
+        })
+        .collect()
+}
+
 fn clear_boot_partition(boot: &Path) {
-    for folder in ["EFI/Linux", "EFI", ""] {
-        for entry in std::fs::read_dir(boot.join(folder))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let unfinished = name
-                .strip_suffix(".new")
-                .is_some_and(|n| n == "vmlinuz-linux" || n.starts_with("enzimos-server"));
-            if unfinished || name == "enzimos-server-staged.efi" {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
+    for name in [
+        "vmlinuz-linux.new",
+        "EFI/enzimos-server-staged.efi",
+        "EFI/enzimos-server-staged.efi.new",
+        "EFI/Linux/enzimos-server.efi.new",
+        "EFI/Linux/enzimos-server-restore.efi.new",
+        "EFI/Linux/enzimos-server-fallback.efi.new",
+    ] {
+        let _ = std::fs::remove_file(boot.join(name));
     }
 }
 
+const TRIAL: &str = "enzimos-server+3.efi";
+const MAIN: &str = "enzimos-server.efi";
+
+fn move_image(from: &str, to: &str) -> Result<(), Refusal> {
+    let dir = Path::new(ESP_LINUX);
+    std::fs::rename(dir.join(from), dir.join(to))
+        .and_then(|()| std::fs::File::open(dir.join(to))?.sync_all())
+        .and_then(|()| std::fs::File::open(dir)?.sync_all())
+        .map_err(boot_error)
+}
+
+fn started_trial() -> Option<String> {
+    let bytes = std::fs::read(
+        "/sys/firmware/efi/efivars/LoaderBootCountPath-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f",
+    )
+    .ok()?;
+    let path = crate::vms::bootctl::decode_entry(&bytes).replace('\\', "/");
+    let name = path.strip_prefix("/EFI/Linux/")?;
+    matches!(
+        name,
+        "enzimos-server+2-1.efi" | "enzimos-server+1-2.efi" | SUSPENDED_IMAGE
+    )
+    .then(|| name.to_owned())
+}
+
+// Firmware counts starts before user space can distinguish a slow start from a failure.
+fn preserve_trial() -> Result<(), Refusal> {
+    let Some(j) = read_json::<Journal>(&state("journal.json")) else {
+        return Ok(());
+    };
+    if j.phase != Phase::Restarting || j.to.is_none() || j.to != installed() {
+        return Ok(());
+    }
+    let Some(started) = started_trial() else {
+        return Ok(());
+    };
+    let menu = images()?;
+    if !menu.contains(&started)
+        || menu
+            .iter()
+            .any(|n| is_main_image(n) && *n != started && n != SUSPENDED_IMAGE)
+    {
+        return Ok(());
+    }
+    move_image(&started, TRIAL)?;
+    if started != SUSPENDED_IMAGE && menu.iter().any(|n| n == SUSPENDED_IMAGE) {
+        std::fs::remove_file(Path::new(ESP_LINUX).join(SUSPENDED_IMAGE)).map_err(boot_error)?;
+        std::fs::File::open(ESP_LINUX)
+            .and_then(|dir| dir.sync_all())
+            .map_err(boot_error)?;
+    }
+    Ok(())
+}
+
+fn validate_restore(top: &Top) -> Result<(), Refusal> {
+    let path = top.path(RESTORE);
+    let id = run(
+        "btrfs",
+        &["inspect-internal", "rootid", &path.to_string_lossy()],
+    )?;
+    let image = Path::new(ESP_LINUX).join(RESTORE_IMAGE);
+    let image = image.to_string_lossy();
+    run(
+        "sbverify",
+        &[
+            "--cert",
+            "/etc/enzimos-server/secure-boot/owner.crt",
+            &image,
+        ],
+    )?;
+    let cmdline = run(
+        "/usr/lib/systemd/ukify",
+        &["inspect", "--section=.cmdline:text", &image],
+    )?;
+    let expected = format!("rootflags=subvolid={}", id.trim());
+    if !subvolume_exists(top, RESTORE)?
+        || id.trim().parse::<u64>().is_err()
+        || !cmdline
+            .split_ascii_whitespace()
+            .any(|arg| arg.trim_end_matches('\0') == expected)
+    {
+        return Err(refuse(
+            "restore-failed",
+            "the boot image does not match the restore point",
+        ));
+    }
+    Ok(())
+}
+
 fn suspend_main() -> Result<(), Refusal> {
-    for name in images().into_iter().filter(|n| is_main_image(n)) {
-        if name == SUSPENDED_IMAGE {
-            continue;
-        }
-        let from = Path::new(ESP_LINUX).join(&name);
-        let to = Path::new(ESP_LINUX).join(SUSPENDED_IMAGE);
-        std::fs::rename(&from, &to)
-            .and_then(|()| std::fs::File::open(&to)?.sync_all())
-            .and_then(|()| std::fs::File::open(ESP_LINUX)?.sync_all())
-            .map_err(|e| refuse("boot-update-failed", e.to_string()))?;
+    for name in images()?
+        .into_iter()
+        .filter(|n| is_main_image(n) && n != SUSPENDED_IMAGE)
+    {
+        move_image(&name, SUSPENDED_IMAGE)?;
+    }
+    let menu = images()?;
+    if !set_aside(&menu)
+        || menu
+            .iter()
+            .any(|n| is_main_image(n) && n != SUSPENDED_IMAGE)
+    {
+        return Err(refuse(
+            "boot-update-failed",
+            "could not set aside the normal start",
+        ));
     }
     Ok(())
 }
@@ -1365,13 +1470,13 @@ impl Drop for Top {
     }
 }
 
-fn subvolume_exists(top: &Top, name: &str) -> bool {
-    top.path(name).join("etc").exists()
+fn subvolume_exists(top: &Top, name: &str) -> Result<bool, Refusal> {
+    top.path(name).join("etc").try_exists().map_err(boot_error)
 }
 
 fn delete_subvolume(top: &Top, name: &str) -> Result<(), Refusal> {
     let path = top.path(name);
-    if path.exists() {
+    if path.try_exists().map_err(boot_error)? {
         run("btrfs", &["subvolume", "delete", &path.to_string_lossy()])?;
     }
     Ok(())
@@ -1459,7 +1564,11 @@ pub struct RestorePoint {
 
 fn restore_point() -> Option<RestorePoint> {
     let point: RestorePoint = read_json(&state("restore-point.json"))?;
-    images().iter().any(|n| n == RESTORE_IMAGE).then_some(point)
+    images()
+        .ok()?
+        .iter()
+        .any(|n| n == RESTORE_IMAGE)
+        .then_some(point)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1573,8 +1682,11 @@ pub fn recover() -> Result<Option<Outcome>, Refusal> {
     let current = current_subvolume().unwrap_or_default();
     let top = Top::mount()?;
     let pending = state("recovering");
-    if current != RESTORE && !(current == ROOT && pending.exists()) {
-        if !subvolume_exists(&top, RESTORE) {
+    if current != RESTORE && !(current == ROOT && pending.try_exists().map_err(boot_error)?) {
+        if current == ROOT {
+            preserve_trial()?;
+        }
+        if !subvolume_exists(&top, RESTORE)? {
             let _ = std::fs::remove_file(Path::new(ESP_LINUX).join(RESTORE_IMAGE));
         }
         if current == ROOT {
@@ -1594,7 +1706,13 @@ pub fn recover() -> Result<Option<Outcome>, Refusal> {
             let record = OutcomeRecord {
                 outcome: reason(journal.as_ref()),
                 at: now(),
-                attempted: journal.and_then(|j| j.to),
+                attempted: journal.and_then(|j| {
+                    if j.phase == Phase::RollBack {
+                        j.to.or(j.from)
+                    } else {
+                        j.to
+                    }
+                }),
                 running: installed(),
             };
             write_json(&pending, &record)?;
@@ -1603,7 +1721,7 @@ pub fn recover() -> Result<Option<Outcome>, Refusal> {
     };
     if current == RESTORE {
         suspend_main()?;
-        if subvolume_exists(&top, ROOT) {
+        if subvolume_exists(&top, ROOT)? {
             let old = format!("@old-{}", now());
             std::fs::rename(top.path(ROOT), top.path(&old))
                 .map_err(|e| refuse("restore-failed", e.to_string()))?;
@@ -1624,7 +1742,7 @@ pub fn recover() -> Result<Option<Outcome>, Refusal> {
         .and_then(|()| std::fs::File::open(BOOT_KERNEL)?.sync_all())
         .map_err(|e| refuse("restore-failed", format!("{BOOT_KERNEL}: {e}")))?;
     build_image(None)?;
-    for name in images() {
+    for name in images()? {
         if (is_main_image(&name) && name != "enzimos-server.efi") || name == RESTORE_IMAGE {
             let _ = std::fs::remove_file(Path::new(ESP_LINUX).join(&name));
         }
@@ -1655,18 +1773,27 @@ pub fn finish_restart() {
         && current_subvolume().as_deref() == Some(ROOT)
     {
         // Only a restart clears it.
-        if Path::new(TRIAL_FLAG).exists() {
+        if Path::new(TRIAL_FLAG).exists()
+            || (journal.phase == Phase::RollBack && images().is_ok_and(|m| set_aside(&m)))
+        {
             restart_soon();
             return;
         }
         let outcome = match journal.phase {
+            Phase::Restarting
+                if !confirmed_boot(Path::new(ESP_LINUX))
+                    || journal.to.is_none()
+                    || journal.to != installed() =>
+            {
+                return;
+            }
             Phase::Restarting => Outcome::Updated,
-            _ if set_aside(&images()) => return,
+            _ if !images().is_ok_and(|menu| !set_aside(&menu)) => return,
             // It ended before the normal start was set aside.
             _ => reason(Some(&journal)),
         };
-        if outcome != Outcome::RolledBack {
-            let _ = write_json(
+        if outcome != Outcome::RolledBack
+            && write_json(
                 &state("outcome.json"),
                 &OutcomeRecord {
                     outcome,
@@ -1674,7 +1801,10 @@ pub fn finish_restart() {
                     attempted: journal.to.clone(),
                     running: installed(),
                 },
-            );
+            )
+            .is_err()
+        {
+            return;
         }
         journal.phase = Phase::Done;
         let _ = write_json(&state("journal.json"), &journal);
@@ -1722,7 +1852,10 @@ pub fn start_apps(
     loop {
         let _turn = crate::apps::backup::CHANGE.blocking_lock();
         // Without a journal, an update was cut off before it changed the system.
-        if read_json::<Journal>(&state("journal.json")).is_some_and(|j| j.phase != Phase::Done) {
+        if read_json::<Journal>(&state("journal.json")).is_some_and(|j| {
+            j.phase != Phase::Done
+                && (j.phase != Phase::Restarting || Path::new(TRIAL_FLAG).exists())
+        }) {
             return true;
         }
         let mut apps: Vec<String> = read_json(&list).unwrap_or_default();
@@ -1870,42 +2003,82 @@ fn needs_updater(boot: &Path, journal: Option<Journal>) -> bool {
     journal.is_some_and(|j| j.updater_worked) && !confirmed_boot(boot)
 }
 
-pub async fn wait_until_healthy(limit: std::time::Duration) -> bool {
-    let require_updater = needs_updater(Path::new(ESP_LINUX), read_json(&state("journal.json")));
-    let end = std::time::Instant::now() + limit;
-    let mut dashboard = false;
-    let mut broken = false;
-    while std::time::Instant::now() < end {
-        let ok = Command::new("curl")
-            .args([
-                "--fail",
-                "--silent",
-                "--insecure",
-                "--max-time",
-                "5",
-                "--output",
-                "/dev/null",
-                "https://127.0.0.1/api/v1/health",
-            ])
-            .status()
-            .is_ok_and(|s| s.success());
-        let remaining = || end.saturating_duration_since(std::time::Instant::now());
-        dashboard = ok;
-        if ok {
-            if !require_updater {
-                return true;
-            }
-            // Pool activation precedes this service. A busy updater can still
-            // take the remaining budget. Silence alone is not a regression.
-            match updater_answers(remaining()).await {
-                Some(true) => return true,
-                Some(false) => broken = true,
-                None => {}
-            }
-        }
-        tokio::time::sleep(remaining().min(std::time::Duration::from_secs(3))).await;
+fn dashboard_ready() -> bool {
+    Command::new("curl")
+        .args([
+            "--fail",
+            "--silent",
+            "--insecure",
+            "--max-time",
+            "5",
+            "--output",
+            "/dev/null",
+            "https://127.0.0.1/api/v1/health",
+        ])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+// The boot check runs outside the service that handles an owner's rollback.
+fn boot_lock() -> Result<std::fs::File, Refusal> {
+    let dir = std::fs::File::open(STATE).map_err(boot_error)?;
+    dir.lock().map_err(boot_error)?;
+    Ok(dir)
+}
+
+fn trial() -> Option<Journal> {
+    read_json::<Journal>(&state("journal.json")).filter(|j| {
+        j.phase == Phase::Restarting
+            && j.to.is_some()
+            && j.to == installed()
+            && !Path::new(TRIAL_FLAG).try_exists().unwrap_or(true)
+    })
+}
+
+fn confirm_trial() -> Result<(), Refusal> {
+    let _lock = boot_lock()?;
+    if trial().is_none() {
+        return Ok(());
     }
-    dashboard && !broken
+    if started_trial().is_some()
+        && images()?
+            .iter()
+            .filter(|n| is_main_image(n))
+            .map(String::as_str)
+            .eq([TRIAL])
+    {
+        move_image(TRIAL, MAIN)?;
+    } else if !confirmed_boot(Path::new(ESP_LINUX)) {
+        run("/usr/lib/systemd/systemd-bless-boot", &["good"])?;
+    }
+    if !confirmed_boot(Path::new(ESP_LINUX)) {
+        return Err(refuse(
+            "boot-update-failed",
+            "the new image is still pending",
+        ));
+    }
+    finish_restart();
+    if trial().is_some() {
+        return Err(refuse(
+            "boot-update-failed",
+            "could not record the successful start",
+        ));
+    }
+    Ok(())
+}
+
+pub async fn wait_until_healthy() {
+    use std::time::Duration;
+    let require_updater = needs_updater(Path::new(ESP_LINUX), trial());
+    loop {
+        if dashboard_ready()
+            && (!require_updater || updater_answers(Duration::from_secs(30)).await == Some(true))
+            && (trial().is_none() || confirm_trial().is_ok())
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(15)).await;
+    }
 }
 
 /// `update-status`: what runs, the last check, the restore point and how the last update ended.
@@ -1971,16 +2144,25 @@ impl Query for UpdateCheck {
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
+            struct Checking;
+            impl Drop for Checking {
+                fn drop(&mut self) {
+                    CHECKING.store(false, Ordering::SeqCst);
+                }
+            }
+            let checking = Checking;
             let setup = params["setup"] == true && installed().is_some();
             *SETUP_DOWNLOAD.lock().unwrap() = setup.then_some(SetupDownload::Checking);
-            std::thread::spawn(move || {
-                let check = check_now(setup);
-                if setup {
-                    let result = download_for_setup(&check);
-                    *SETUP_DOWNLOAD.lock().unwrap() = result;
-                }
-                CHECKING.store(false, Ordering::SeqCst);
-            });
+            std::thread::Builder::new()
+                .spawn(move || {
+                    let _checking = checking;
+                    let check = check_now(setup);
+                    if setup {
+                        let result = download_for_setup(&check);
+                        *SETUP_DOWNLOAD.lock().unwrap() = result;
+                    }
+                })
+                .map_err(|e| refuse("check-failed", e.to_string()))?;
         }
         Ok(json!({ "checking": true }))
     }
@@ -2071,10 +2253,21 @@ fn check_update_boot() -> Result<(), Refusal> {
     if state("recovering").try_exists().unwrap_or(true) {
         return Err(refuse("restore-failed", "rollback has not finished"));
     }
-    if set_aside(&images()) {
+    let menu = images()?;
+    let pending = match std::fs::read(state("journal.json")) {
+        Ok(bytes) => {
+            !serde_json::from_slice::<Journal>(&bytes).is_ok_and(|j| j.phase == Phase::Done)
+        }
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    };
+    if Path::new(TRIAL_FLAG).try_exists().map_err(boot_error)?
+        || pending
+        || (menu.iter().any(|n| n == RESTORE_IMAGE)
+            && menu.iter().any(|n| is_main_image(n) && n != MAIN))
+    {
         return Err(refuse(
             "boot-change-pending",
-            "the last update waits for the server to restart; restart first",
+            "Wait for the update to finish starting. If it does not finish, restart the server first.",
         ));
     }
     Ok(())
@@ -2166,6 +2359,12 @@ fn apply(
     progress("update-verify");
     let _reserve = crate::system_space::release();
     let wanted = plan["sequence"].as_u64().unwrap_or_default();
+    if installed().is_some_and(|i| i.sequence >= wanted) {
+        return Err(refuse(
+            "up-to-date",
+            "this server already runs this release",
+        ));
+    }
     let dir = state("apply");
     let stages = Path::new(STAGES);
     for parent in [dir.as_path(), stages] {
@@ -2413,6 +2612,7 @@ fn apply(
             .parse()
             .map_err(|_| refuse("restore-failed", "invalid restore subvolume ID"))?;
         build_image(Some(id))?;
+        validate_restore(&top)?;
     }
     write_json(
         &state("restore-point.json"),
@@ -2503,7 +2703,7 @@ fn apply(
         refuse(
             "update-install-failed",
             format!(
-                "{}; the server restarts and returns to how it was before the update",
+                "{}; restart the server to finish recovery if it does not restart automatically",
                 e.1
             ),
         )
@@ -2645,18 +2845,33 @@ fn restart_update(gate: Option<ScheduledAdmission>) {
 
 // Defer reboot so the operation can record its outcome.
 fn restart_soon() -> bool {
-    let accepted = Command::new("systemd-run")
-        .args([
-            "--on-active=8",
-            "--unit=enzimos-server-update-restart",
-            "--property=Restart=on-failure",
-            "--property=RestartSec=60",
-            "systemctl",
-            "reboot",
-        ])
-        .output()
-        .is_ok_and(|output| output.status.success())
-        || run("systemctl", &["--no-block", "reboot"]).is_ok();
+    let journal = state("journal.json");
+    let Ok(identity) = std::fs::read(&journal) else {
+        return false;
+    };
+    let accepted = std::thread::Builder::new()
+        .spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(8));
+            loop {
+                match std::fs::read(&journal) {
+                    Ok(j) if j == identity => {}
+                    Ok(_) => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                    Err(_) => {
+                        std::thread::sleep(std::time::Duration::from_secs(60));
+                        continue;
+                    }
+                }
+                if !Path::new(TRIAL_FLAG).exists() && !images().is_ok_and(|m| set_aside(&m)) {
+                    break;
+                }
+                if run("systemctl", &["--no-block", "reboot"]).is_ok() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+        })
+        .is_ok();
     crate::power::POWER_TIMER.submitted(accepted)
 }
 
@@ -2684,6 +2899,7 @@ impl Provider for SystemRollback {
         let apps = self.0.clone();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
+                let _lock = boot_lock()?;
                 // A VM boot change may have been staged since planning.
                 crate::vms::bootctl::refuse_while_pending()?;
                 restore_point()
@@ -2693,6 +2909,7 @@ impl Provider for SystemRollback {
                 {
                     // The restore point starts these apps once it is the system.
                     let top = Top::mount()?;
+                    validate_restore(&top)?;
                     let list = top
                         .path(RESTORE)
                         .join(STATE.trim_start_matches('/'))
@@ -3017,6 +3234,9 @@ mod tests {
         let keep = [
             "vmlinuz-linux",
             "other.new",
+            "enzimos-server-notes.new",
+            "EFI/Linux/enzimos-server-staged.efi",
+            "EFI/vmlinuz-linux.new",
             "EFI/Linux/enzimos-server+0-3.efi",
             "EFI/Linux/enzimos-server-restore.efi",
         ];
