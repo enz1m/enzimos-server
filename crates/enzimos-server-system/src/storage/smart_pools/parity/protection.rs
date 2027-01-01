@@ -121,6 +121,8 @@ impl Group<'_> {
         if !Path::new(&self.md).try_exists().map_err(unavailable)? {
             self.assemble(None)?;
         }
+        // A stop during an earlier change can leave it frozen.
+        reshape::live::thaw(&self.md)?;
         reshape::wait(&self.md, self.lost)?;
         if self.fits(&self.headers()?) {
             return Ok(());
@@ -167,18 +169,46 @@ impl Group<'_> {
             }
         }
         restart(Some(update))?;
-        let turn_on = if self.want == "bitmap" {
-            "--bitmap=internal"
+        if self.want == "bitmap" {
+            command("mdadm", &["--grow", &self.md, "--bitmap=internal"])?;
         } else {
-            "--consistency-policy=ppl"
-        };
-        command("mdadm", &["--grow", &self.md, turn_on])?;
+            change_policy(&self.md, "--consistency-policy=ppl")?;
+        }
         require(
             sys(&self.md, "consistency_policy")? == self.want,
             "the protection of the array did not change",
         )?;
         // Reopen from disk to verify durable policy on all members.
         restart(None)
+    }
+}
+
+/// Changing the log resizes md's stripes. A resync using them can hang
+/// both operations. Assembly can start one even after the last wait.
+fn change_policy(md: &str, policy: &str) -> Result<()> {
+    let lost = sys(md, "degraded")?.parse::<usize>().map_err(invalid)?;
+    loop {
+        reshape::wait(md, lost)?;
+        let change: Result<bool> = (|| {
+            reshape::live::freeze(md)?;
+            require(
+                sys(md, "sync_action")? == "frozen"
+                    && sys(md, "reshape_position")? == "none"
+                    && sys(md, "degraded")? == lost.to_string(),
+                "the array did not pause",
+            )?;
+            // A resync may have started between waiting and freezing.
+            if lost == 0 && sys(md, "resync_start")? != "none" {
+                return Ok(false);
+            }
+            command("mdadm", &["--grow", md, policy])?;
+            Ok(true)
+        })();
+        reshape::live::thaw(md)?;
+        if change? {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
 
@@ -189,7 +219,7 @@ pub(super) fn unprotect(md: &str, restart: impl FnOnce() -> Result<()>) -> Resul
         "ppl" => {
             // Stop first to drain the last log flush; freeing the log while a flush runs hangs md.
             restart()?;
-            command("mdadm", &["--grow", md, "--consistency-policy=resync"])?;
+            change_policy(md, "--consistency-policy=resync")?;
         }
         "bitmap" => {
             // md refuses for a moment after it was started.
