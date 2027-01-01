@@ -103,7 +103,7 @@ pub(super) struct State {
     volume: String,
     members: Vec<String>,
     asked_to_stop: bool,
-    /// Bytes erased so far on the disk whose turn it is.
+    /// Bytes erased on disks still being formatted.
     wiped: u64,
     /// Who has files open, once only that is in the way.
     waits_for: Option<String>,
@@ -522,7 +522,10 @@ fn retry(mount: &super::IntentMount, pool: &str) -> Result<()> {
     let result = run_inner(&mut s, pool, g.clone(), &digest, &mut guard, Some(&r));
     if let Err(e) = result {
         tracing::warn!(pool, %e, "growth could not continue");
-        if !stopping() && read(&s, pool)?.is_some() {
+        if !stopping()
+            && !FENCED.lock().map_err(super::unavailable)?.contains(pool)
+            && read(&s, pool)?.is_some()
+        {
             r.failures += 1;
             r.reason = if e.0 == super::keep::TOO_FULL || e.1 == "not enough unused space" {
                 "space"
@@ -787,6 +790,10 @@ pub(super) fn run(
     run_inner(s, pool, growth, digest, guard, None)
 }
 
+// If even the second reset write failed, the journal may still name lost work.
+static FENCED: Mutex<std::collections::BTreeSet<String>> =
+    Mutex::new(std::collections::BTreeSet::new());
+
 fn run_inner(
     s: &mut Store,
     pool: &str,
@@ -796,6 +803,10 @@ fn run_inner(
     retry: Option<&Request>,
 ) -> Result<(ParityTier, Revision)> {
     confirmed()?;
+    require(
+        !FENCED.lock().map_err(super::unavailable)?.contains(pool),
+        "The server could not save disk progress. Check the system disk before trying again.",
+    )?;
     if retry.is_none() {
         // Only a reviewed Stop may clear an unreadable request.
         read(s, pool)?;
@@ -932,17 +943,6 @@ fn run_inner(
     if let Err(e) = ready {
         super::activation::resume_later();
         if e.0 != STOPPED && read(s, pool)?.is_some() {
-            if job.phase == ParityExpandPhase::Provisioning
-                && !super::writers::cohort::ended_by_stop()
-            {
-                // A failed device may have lost writes. Retain ownership only.
-                for proof in job.progress.values_mut() {
-                    proof.size_bytes = 0;
-                    proof.next_offset = 0;
-                    proof.verified = false;
-                }
-                s.journal.replace(&path, &Some(&job))?;
-            }
             return Err(e);
         }
         if let Err(e) = discard(s, pool, &layout, &job) {
@@ -1016,6 +1016,205 @@ pub(super) fn go_on(pool: &str, layout: &Layout, wiped: u64) -> Result<()> {
     )
 }
 
+fn independent(a: &super::Member, b: &super::Member) -> bool {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let device = |m: &super::Member| {
+        let disk = m.connected_disk().ok()?;
+        if disk.serial.trim().is_empty() || disk.serial != m.disk.serial || disk.id != m.disk.id {
+            return None;
+        }
+        let node = std::fs::metadata(&disk.by_id).ok()?;
+        node.file_type().is_block_device().then_some(node.rdev())
+    };
+    a.disk.id != b.disk.id
+        && a.disk.serial != b.disk.serial
+        && matches!((device(a), device(b)), (Some(x), Some(y)) if x != y)
+}
+
+fn invalidate(progress: &mut BTreeMap<String, parity::ZeroProofProgress>, member: &super::Member) {
+    // The failed disk may have lost writes. Retain ownership and the other disks' proofs.
+    if let Some(p) = progress.get_mut(&member.records_guid) {
+        p.size_bytes = 0;
+        p.wiped = 0;
+        p.next_offset = 0;
+        p.verified = false;
+    }
+}
+
+fn disconnected(
+    progress: &mut BTreeMap<String, parity::ZeroProofProgress>,
+    members: &[super::Member],
+    attached: impl Fn(&super::Member) -> bool,
+) -> Option<Refusal> {
+    let mut missing = Vec::new();
+    for member in members {
+        if progress.contains_key(&member.records_guid) && !attached(member) {
+            invalidate(progress, member);
+            missing.push(super::backend::disk_name(member));
+        }
+    }
+    (!missing.is_empty()).then(|| {
+        invalid(format!(
+            "Reconnect {} so the server can continue.",
+            missing.join(", ")
+        ))
+    })
+}
+
+#[test]
+fn a_shared_disconnect_invalidates_both_disks() {
+    let a = super::tests::member(1);
+    let b = super::tests::member(2);
+    let proof = parity::ZeroProofProgress {
+        lv_uuid: "reserved".into(),
+        dm_uuid: "mapping".into(),
+        size_bytes: 2 << 30,
+        wiped: 2 << 30,
+        next_offset: 1 << 30,
+        verified: false,
+        front: None,
+    };
+    let mut progress = BTreeMap::from([
+        (a.records_guid.clone(), proof.clone()),
+        (b.records_guid.clone(), proof.clone()),
+    ]);
+    let members = [a, b];
+    let e = disconnected(&mut progress, &members, |_| false).unwrap();
+    for m in members {
+        assert!(e.1.contains(&m.disk.serial));
+        let p = &progress[&m.records_guid];
+        assert_eq!(p.lv_uuid, proof.lv_uuid);
+        assert_eq!(
+            (p.size_bytes, p.wiped, p.next_offset, p.verified),
+            (0, 0, 0, false)
+        );
+    }
+}
+
+fn prove(
+    away: &mut super::store::Away,
+    layout: &Layout,
+    job: &mut ParityExpandJob,
+    batch: &[&super::Member],
+    retry_reset: &mut bool,
+) -> Result<()> {
+    let (pool, home) = (job.pool.clone(), job.home_id.clone());
+    let path = record(&pool);
+    let (index, bytes, journal) = (
+        job.tier_index,
+        job.member_bytes,
+        u64::from(job.journal_mib) << 20,
+    );
+    let marks = layout
+        .parity_sets
+        .iter()
+        .find(|p| p.home_id == home)
+        .and_then(|p| p.marks.as_ref());
+    let saved = job.progress.clone();
+    let shared = Mutex::new((away, &mut *job, [0u64; 2], None::<Refusal>));
+    let prepare = |slot: usize, member: &super::Member| {
+        let guid = &member.records_guid;
+        let cancelled = std::cell::Cell::new(false);
+        let update = |wiped, proof: Option<&parity::ZeroProofProgress>| {
+            let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+            let (away, job, active, error) = &mut *shared;
+
+            let result = (|| {
+                if let Some(e) =
+                    disconnected(&mut job.progress, &layout.members, super::absence::attached)
+                {
+                    return Err(e);
+                }
+                if let Some(e) = error {
+                    return Err(e.clone());
+                }
+                active[slot] = wiped;
+                if let Err(e) = go_on(&pool, layout, active.iter().sum()) {
+                    if !stopping() && e.0 != STOPPED {
+                        for m in batch {
+                            invalidate(&mut job.progress, m);
+                        }
+                    }
+                    return Err(e);
+                }
+                if let Some(proof) = proof {
+                    job.progress.insert(guid.clone(), proof.clone());
+                    if let Err(e) = away.record(&path, &Some(&**job)) {
+                        for m in batch {
+                            invalidate(&mut job.progress, m);
+                        }
+                        return Err(e);
+                    }
+                }
+                Ok(())
+            })();
+            if let Err(e) = &result {
+                cancelled.set(true);
+                error.get_or_insert_with(|| e.clone());
+            }
+            result
+        };
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            update(0, None)?;
+            span::provision_and_prove_tier_member(
+                &pool,
+                member,
+                &home,
+                index,
+                bytes,
+                journal,
+                marks,
+                None,
+                saved.get(guid).cloned(),
+                |wiped| update(wiped, None),
+                |proof| update(0, Some(proof)),
+            )
+        }));
+        let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, job, _, error) = &mut *shared;
+        let failure = match outcome {
+            Ok(Ok(proved)) => return Ok(proved),
+            Ok(Err(e)) if cancelled.get() => return Err(e),
+            Ok(Err(e)) => {
+                invalidate(&mut job.progress, member);
+                Refusal(
+                    e.0,
+                    format!("{}: {}", super::backend::disk_name(member), e.1),
+                )
+            }
+            Err(_) => {
+                for m in batch {
+                    invalidate(&mut job.progress, m);
+                }
+                super::unavailable("preparing a disk ended badly")
+            }
+        };
+        error.get_or_insert_with(|| failure.clone());
+        Err(failure)
+    };
+    // Completion order must not change the recorded order of the md slots.
+    let results = std::thread::scope(|scope| {
+        let second = batch.get(1).map(|m| scope.spawn(|| prepare(1, m)));
+        let first = prepare(0, batch[0]);
+        let second = second.map(|t| {
+            t.join()
+                .unwrap_or_else(|_| Err(super::unavailable("preparing a disk ended badly")))
+        });
+        (first, second)
+    });
+    let (away, job, _, error) = shared.into_inner().unwrap_or_else(|e| e.into_inner());
+    let missing = disconnected(&mut job.progress, &layout.members, super::absence::attached);
+    if let Some(e) = error.or(missing) {
+        *retry_reset = away.record(&path, &Some(&*job)).is_err();
+        return Err(e);
+    }
+    job.proved_members.push(results.0?);
+    if let Some(second) = results.1 {
+        job.proved_members.push(second?);
+    }
+    Ok(())
+}
+
 /// The long part.
 fn prepare(
     s: &mut Store,
@@ -1025,18 +1224,6 @@ fn prepare(
 ) -> Result<()> {
     let pool = job.pool.clone();
     let path = record(&pool);
-    let members = job.members.clone();
-    let go_on = |wiped| {
-        go_on(&pool, layout, wiped)?;
-        require(
-            layout
-                .members
-                .iter()
-                .filter(|m| members.contains(&m.records_guid))
-                .all(super::absence::attached),
-            "Reconnect the disk being added so the server can continue.",
-        )
-    };
     let journal_bytes = u64::from(job.journal_mib) << 20;
     // Folders can grow while the lock is given up, so the space on all the
     // disks is taken first.
@@ -1076,35 +1263,29 @@ fn prepare(
             super::pause("expand-reserved");
         }
     }
-    s.unlocked(|away| {
-        for guid in job.members.clone() {
-            let member = layout
-                .members
-                .iter()
-                .find(|m| m.records_guid == guid)
-                .ok_or_else(|| invalid("missing pool member"))?;
-            let (home, index, bytes) = (job.home_id.clone(), job.tier_index, job.member_bytes);
-            let proved = span::provision_and_prove_tier_member(
-                &pool,
-                member,
-                &home,
-                index,
-                bytes,
-                journal_bytes,
-                (layout.parity_sets.iter())
-                    .find(|p| p.home_id == home)
-                    .and_then(|p| p.marks.as_ref()),
-                None,
-                job.progress.get(&guid).cloned(),
-                go_on,
-                |progress| {
-                    go_on(0)?;
-                    job.progress.insert(guid.clone(), progress.clone());
-                    away.record(&path, &Some(&*job))
-                },
-            )?;
-            job.proved_members.push(proved);
-            away.record(&path, &Some(&*job))?;
+    let mut retry_reset = false;
+    let result = s.unlocked(|away| {
+        let disks = job
+            .members
+            .iter()
+            .map(|g| {
+                layout
+                    .members
+                    .iter()
+                    .find(|m| m.records_guid == *g)
+                    .ok_or_else(|| invalid("missing pool member"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut left = disks.as_slice();
+        while !left.is_empty() {
+            let count = if left.len() >= 2 && independent(left[0], left[1]) {
+                2
+            } else {
+                1
+            };
+            let (batch, rest) = left.split_at(count);
+            prove(away, layout, job, batch, &mut retry_reset)?;
+            left = rest;
         }
         super::pause("expand-prepared");
         wanted(&pool, 0)?;
@@ -1114,7 +1295,15 @@ fn prepare(
         job.md_uuid = Some(md_uuid);
         job.data_offset_sectors = Some(offset);
         away.record(&path, &Some(&*job))
-    })
+    });
+    if retry_reset && let Err(e) = s.journal.replace(&path, &Some(&*job)) {
+        FENCED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(pool);
+        return Err(e);
+    }
+    result
 }
 
 /// Hours may have passed. The home itself and its disks have to be as they were.
