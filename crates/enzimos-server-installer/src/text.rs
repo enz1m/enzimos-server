@@ -713,6 +713,9 @@ impl TextInstaller {
         {
             lines.push(line(Look::Problem, self.t("review-smart-pool")));
         }
+        if disk.shared {
+            lines.push(line(Look::Problem, self.t("review-pool")));
+        }
         if let Some(notice) = &notice {
             lines.push(line(Look::Problem, self.say(notice)));
         }
@@ -725,13 +728,24 @@ impl TextInstaller {
             Some(text) => format!("{} {}", self.t("erase-body"), self.say(text)),
             None => self.t("text-review-type"),
         };
+        let copy = |lines: &[Line]| -> Vec<Line> {
+            let again = lines.iter().map(|l| line(l.look, l.text.clone()));
+            again.collect()
+        };
+        let keys = "text-keys-type";
+        if disk.shared {
+            let (label, mut problem) = (self.t("text-pool-type"), String::new());
+            loop {
+                match self.field(copy(&lines), &label, "", &no_hint, &problem, keys) {
+                    Next(typed) if typed.eq_ignore_ascii_case("yes") => break,
+                    Next(_) => problem = self.t("problem-pool"),
+                    Back => return false,
+                }
+            }
+        }
         let mut problem = String::new();
         loop {
-            let copy = lines
-                .iter()
-                .map(|l| line(l.look, l.text.clone()))
-                .collect::<Vec<_>>();
-            let keys = "text-keys-type";
+            let copy = copy(&lines);
             let Next(typed) = self.field(copy, &label, "", &no_hint, &problem, keys) else {
                 return false;
             };
@@ -743,6 +757,7 @@ impl TextInstaller {
                 disk: draft.disk.clone(),
                 seen: disk.seen.clone(),
                 erase: typed,
+                erase_pool: disk.shared,
                 protection: protection.clone(),
             };
             match self.session.begin(Who::Here, "", confirmed) {

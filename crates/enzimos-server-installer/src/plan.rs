@@ -152,6 +152,9 @@ pub struct Answers {
     /// Typed to erase a disk that holds data: see [`erase_word`].
     #[serde(default)]
     pub erase: Option<String>,
+    /// The disk may belong to a pool with other disks, and that whole pool may be lost.
+    #[serde(default)]
+    pub erase_pool: bool,
     /// The keyboard at the server, such as `de`; US English without it.
     #[serde(default)]
     pub keyboard: Option<String>,
@@ -315,6 +318,9 @@ pub fn plan(disks: &[Found], answers: &Answers) -> Result<Plan, Text> {
         Eligibility::HasData(holds) => {
             if !erase_confirmed(chosen, answers.erase.as_deref().unwrap_or_default()) {
                 return Err(erase_word(chosen));
+            }
+            if found.shared && !answers.erase_pool {
+                return Err(Text::new("problem-pool"));
             }
             Some(holds.english())
         }
@@ -577,6 +583,7 @@ mod tests {
             mounted,
             sequence: "1".into(),
             seen: serial.into(),
+            shared: false,
         }
     }
 
@@ -616,6 +623,7 @@ mod tests {
             hostname: "Demo1".into(),
             network: Network::Automatic,
             erase: None,
+            erase_pool: false,
             keyboard: None,
             time_zone: None,
             after: None,
@@ -658,6 +666,11 @@ mod tests {
             a.erase = Some(right.into());
             assert!(plan(&disks(), &a).unwrap().erases.unwrap().contains("tank"));
         }
+        let mut pool = disks();
+        pool[1].shared = true;
+        assert_eq!(plan(&pool, &a).unwrap_err().key, "problem-pool");
+        a.erase_pool = true;
+        assert!(plan(&pool, &a).is_ok());
         let mut unnamed = disks();
         unnamed[1].disk.disk.serial.clear();
         a.erase = Some(String::new());

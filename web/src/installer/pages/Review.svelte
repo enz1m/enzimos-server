@@ -12,17 +12,19 @@
   const others = $derived(now.disks.filter((d) => d !== disk));
   const word = $derived(disk?.erase?.args.find(([name]) => name === "word")?.[1] ?? "");
   let typed = $state("");
+  let pool = $state(false);
   let problem = $state<Text | null>(null);
   let busy = $state(false);
   let space = $state(false);
   // A help only: the server decides whether the word is right.
   const plain = (value: string) => value.replace(/\s/g, "").toLowerCase();
-  const ready = $derived(!disk?.erase || plain(typed) === plain(word) || (!!disk.serial && plain(typed) === plain(disk.serial)));
+  const matches = $derived(!disk?.erase || plain(typed) === plain(word) || (!!disk.serial && plain(typed) === plain(disk.serial)));
+  const ready = $derived(matches && (!disk?.shared || pool));
 
   async function install() {
     if (busy || !ready) return;
     busy = true;
-    problem = await installer.tell("install", { disk: disk?.id, seen: disk?.seen, erase: typed, protection: { encrypted: draft.encrypted, ...installer.protection } });
+    problem = await installer.tell("install", { disk: disk?.id, seen: disk?.seen, erase: typed, erasePool: pool, protection: { encrypted: draft.encrypted, ...installer.protection } });
     busy = false;
   }
   // Enter never erases a disk: it is pressed too easily.
@@ -40,7 +42,11 @@
         <h2><Icon name="triangle-alert" size={18} />{t("erase-title")}</h2>
         <p>{disk.holds.key === "holds-installer" ? t("erase-installer") : t("erase-on-disk", { holds: text(disk.holds) })}</p>
         <p>{t("erase-body")}</p>
-        <TextField label={text(disk.erase)} bind:value={typed} autocomplete="off" error={typed.length >= word.length && !ready ? t("erase-wrong", { word }) : undefined} />
+        {#if disk.shared}
+          <p class="strong">{t("review-pool")}</p>
+          <label class="tick"><input type="checkbox" bind:checked={pool} />{t("review-pool-tick")}</label>
+        {/if}
+        <TextField label={text(disk.erase)} bind:value={typed} autocomplete="off" error={typed.length >= word.length && !matches ? t("erase-wrong", { word }) : undefined} />
       </div>
     {:else}
       <p class="empty"><Icon name="circle-check" size={16} />{t("review-empty")}</p>
@@ -98,6 +104,9 @@
   .erase h2 { display: flex; align-items: center; gap: var(--enz-space-4); margin: 0; font-size: var(--enz-text-section); font-weight: var(--enz-weight-semibold); color: var(--enz-danger); }
   .erase p { margin: 0; }
   .erase :global(label), .erase :global(.hint) { color: var(--enz-text); }
+  .strong { font-weight: var(--enz-weight-semibold); }
+  .tick { display: flex; align-items: center; gap: var(--enz-space-5); cursor: pointer; }
+  .tick input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--enz-accent-filled); }
   .empty { display: flex; align-items: center; gap: var(--enz-space-3); margin: 0; color: var(--enz-tone-success-fg); }
   .problem { margin: 0; color: var(--enz-error); }
   .install { height: 32px; padding: 0 var(--enz-space-8); border: 0; border-radius: var(--enz-shape-button); background: #d70015; color: #fff; font: inherit; font-weight: var(--enz-weight-medium); cursor: pointer; }

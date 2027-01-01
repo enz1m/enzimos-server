@@ -11,6 +11,7 @@ export type Disk = {
   holds: Text;
   refused?: Text;
   erase?: Text;
+  shared: boolean;
   seen: string;
 };
 

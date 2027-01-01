@@ -168,7 +168,8 @@ one after ten seconds:
   recovery key is only ever shown on the server's own screen.
 - **Text installer** needs 80 × 25 letters. A serial line always gets it.
 
-`enzimos-server-installer --answers FILE` installs without questions.
+`enzimos-server-installer --answers FILE` installs without questions. For a disk of a
+pool with several disks, the file must also say `"erasePool": true`.
 
 ## Secure Boot
 

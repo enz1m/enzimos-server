@@ -59,6 +59,7 @@ fn disk(
     (transport, rotational): (&str, bool),
     role: DiskRole,
 ) -> Found {
+    let shared = matches!(role, DiskRole::ZfsMember { .. });
     let mounted = role == DiskRole::System;
     let disk = Disk {
         name: name.into(),
@@ -86,6 +87,7 @@ fn disk(
         mounted,
         sequence: "1".into(),
         seen: serial.into(),
+        shared,
     }
 }
 

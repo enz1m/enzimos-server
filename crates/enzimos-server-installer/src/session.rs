@@ -99,6 +99,8 @@ pub struct DiskView {
     /// What has to be typed to erase it, when it holds something.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub erase: Option<Text>,
+    /// It belongs to a pool or RAID with other disks.
+    pub shared: bool,
     /// See [`Found::seen`]. An installation names the one that was on the page.
     pub seen: String,
 }
@@ -126,6 +128,7 @@ fn view(found: &Found) -> DiskView {
         kind: Text::new(kind),
         holds: plan::holds(&disk.role),
         refused,
+        shared: found.shared && erase.is_some(),
         erase,
         seen: found.seen.clone(),
     }
@@ -185,6 +188,8 @@ pub struct Confirmed {
     pub seen: String,
     /// What they typed for a disk that holds data.
     pub erase: String,
+    #[serde(default)]
+    pub erase_pool: bool,
     pub protection: Protection,
 }
 
@@ -292,6 +297,7 @@ impl Session {
                 hostname: state.draft.hostname.clone(),
                 network: state.draft.network.clone(),
                 erase: Some(confirmed.erase),
+                erase_pool: confirmed.erase_pool,
                 keyboard: Some(state.draft.keyboard.clone()),
                 time_zone: Some(state.draft.time_zone.clone()),
                 after: None,
@@ -498,6 +504,7 @@ mod tests {
                 mounted: false,
                 sequence: String::new(),
                 seen: self.0.load(Ordering::Relaxed).to_string(),
+                shared: false,
             }])
         }
         fn install(&self, _: &Plan, _: &dyn Fn(Step, u8)) -> Result<Installed, Failure> {
@@ -524,6 +531,7 @@ mod tests {
                 disk: disk.into(),
                 seen: "1".into(),
                 erase: String::new(),
+                erase_pool: false,
                 protection: Protection {
                     encrypted: true,
                     passphrase: String::new(),

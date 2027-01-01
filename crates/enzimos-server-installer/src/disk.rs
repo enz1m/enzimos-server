@@ -3,8 +3,9 @@
 
 use std::fs::File;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use enzimos_server_protocol::StorageDisk;
 use serde_json::{Value, json};
@@ -21,6 +22,8 @@ pub struct Found {
     pub sequence: String,
     /// Changes with the disk, its size, its serial number and what it holds.
     pub seen: String,
+    /// What it holds is spread over other disks too.
+    pub shared: bool,
 }
 
 impl Found {
@@ -37,11 +40,16 @@ impl Found {
             contents(block),
         ]);
         let seen = Sha256::digest(seen.to_string());
+        let shared = with_partitions(block).any(|b| {
+            let text = |key: &str| b[key].as_str().unwrap_or_default();
+            with_others(text("fstype"), &format!("/dev/{}", text("name")))
+        });
         Self {
             disk,
             mounted,
             sequence,
             seen: seen.iter().take(16).map(|b| format!("{b:02x}")).collect(),
+            shared,
         }
     }
 }
@@ -60,6 +68,39 @@ fn contents(block: &Value) -> Vec<Value> {
             keys.iter().map(|key| b[key].clone()).collect()
         })
         .collect()
+}
+
+/// Whether the pool or RAID that `device` belongs to has other disks. One that can't be read
+/// counts as having some.
+fn with_others(kind: &str, device: &str) -> bool {
+    let output = |program: &str, args: &[&str]| {
+        let out = Command::new(program).args(args).arg(device).output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        out.status.success().then_some(text)
+    };
+    match kind {
+        "btrfs" => btrfs_disks(device) != Some(1),
+        "zfs_member" => !output("zdb", &["-l"]).is_some_and(|label| zfs_alone(&label)),
+        "LVM2_member" => !output("pvs", &["--noheadings", "-o", "pv_count"])
+            .is_some_and(|count| matches!(count.trim(), "0" | "1")),
+        kind => kind.ends_with("_raid_member"),
+    }
+}
+
+fn btrfs_disks(device: &str) -> Option<u64> {
+    const SUPERBLOCK: u64 = 64 * 1024;
+    let mut block = [0; 0x90];
+    File::open(device)
+        .and_then(|file| file.read_exact_at(&mut block, SUPERBLOCK))
+        .ok()?;
+    (&block[0x40..0x48] == b"_BHRfS_M")
+        .then(|| u64::from_le_bytes(std::array::from_fn(|i| block[0x88 + i])))
+}
+
+/// A pool of one disk has one top-level device, and that isn't a mirror or RAID-Z group.
+fn zfs_alone(label: &str) -> bool {
+    let mut lines = label.lines().map(str::trim);
+    lines.clone().any(|l| l == "vdev_children: 1") && !lines.any(|l| l.starts_with("children["))
 }
 
 fn sequence(sys: &Path) -> Result<String, String> {
@@ -149,5 +190,20 @@ impl Held {
             return Err("another disk took the place of the chosen one".into());
         }
         Ok(partition)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_zfs_disk_stands_alone_only_without_other_members() {
+        let single = "    vdev_children: 1\n    vdev_tree:\n        type: 'disk'\n        id: 0\n";
+        assert!(zfs_alone(single));
+        let mirror = "    vdev_children: 1\n    vdev_tree:\n        type: 'mirror'\n        children[0]:\n            type: 'disk'\n";
+        assert!(!zfs_alone(mirror));
+        assert!(!zfs_alone(&single.replace(": 1", ": 2")));
+        assert!(!zfs_alone("failed to unpack label 0\n"));
     }
 }
