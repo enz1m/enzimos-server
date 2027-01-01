@@ -2261,9 +2261,6 @@ fn share_wish(
         }
         if grants.is_empty() {
             wish.action = "share-make";
-        } else {
-            // Include existing files in the same review as the Shares page.
-            params["replaceAccess"] = true.into();
         }
         wish.operation = "smart-folder-share";
         wish.params = params;

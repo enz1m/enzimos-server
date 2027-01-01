@@ -313,9 +313,9 @@ fn known(wish: &Wish, plan: &Value) -> Option<bool> {
                         "replacement",
                     ],
                 )
+                && (asked["replaceAccess"] == true) == plan.get("replacement").is_some()
                 && plan.get("replacement").is_none_or(|change| {
                     wish.operation == "smart-folder-share"
-                        && asked["replaceAccess"] == true
                         && has_only(change, &["files", "deletedAccounts", "gains", "loses"])
                         && change["files"].is_u64()
                         && change["deletedAccounts"] == 0
@@ -419,7 +419,7 @@ async fn prepared(
     state: &AppState,
     who: &Caller,
     call: &Value,
-    wish: Wish,
+    mut wish: Wish,
     by_description: bool,
 ) -> Result<(Value, Option<String>)> {
     let mut data = json!({
@@ -441,7 +441,22 @@ async fn prepared(
             operation: wish.operation.into(),
             params: wish.params.clone(),
         };
-        let planned = operations::plan(state, who.clone(), request).await?;
+        let planned = match operations::plan(state, who.clone(), request).await {
+            Err(e)
+                if wish.operation == "smart-folder-share"
+                    && wish.action == "share-change"
+                    && e.code == "smart-folder-people" =>
+            {
+                wish.params["replaceAccess"] = true.into();
+                data["params"] = wish.params.clone();
+                let retry = OperationRequest {
+                    operation: wish.operation.into(),
+                    params: wish.params.clone(),
+                };
+                operations::plan(state, who.clone(), retry).await?
+            }
+            result => result?,
+        };
         let Some(ordinary) = known(&wish, &planned.plan) else {
             tracing::warn!(
                 operation = wish.operation,
@@ -920,6 +935,9 @@ fn changing_access_on_files_must_match_the_card() {
         "replacement": {"files": 1, "deletedAccounts": 0, "gains": [], "loses": []}
     });
     assert!(known(&wish, &plan).is_some());
+    let mut empty = plan.clone();
+    empty.as_object_mut().unwrap().remove("replacement");
+    assert!(known(&wish, &empty).is_none());
     plan["replacement"]["loses"] = json!(["anna"]);
     assert!(known(&wish, &plan).is_none());
     plan["replacement"]["loses"] = json!([]);
