@@ -825,6 +825,7 @@ async fn carry(
                     "howFull",
                     "byFullness",
                     "byRoom",
+                    "spaceFor",
                     "fullestPool",
                     "leastFullPool",
                     "almostFull",
@@ -2609,6 +2610,41 @@ fn fullness(used: u64, size: u64) -> &'static str {
     }
 }
 
+/// A single storage quantity, in the same decimal units as the dashboard.
+fn storage_amount(message: &str) -> Option<(String, u64)> {
+    let mut previous = "";
+    let mut amount = None;
+    for word in message.split_whitespace() {
+        let word = word.trim_end_matches(|c: char| !c.is_alphanumeric());
+        let at = word.find(char::is_alphabetic).unwrap_or(word.len());
+        let (prefix, unit) = word.split_at(at);
+        let unit = unit.to_ascii_uppercase();
+        let scale = match unit.as_str() {
+            "MB" => 1_000_000,
+            "GB" => 1_000_000_000,
+            "TB" => 1_000_000_000_000,
+            _ => {
+                previous = word;
+                continue;
+            }
+        };
+        let number = if prefix.is_empty() { previous } else { prefix };
+        let (whole, fraction) = number.split_once(['.', ',']).unwrap_or((number, ""));
+        // Three trailing digits could be a thousands group.
+        if amount.is_some() || fraction.len() > 2 {
+            return None;
+        }
+        let bytes = whole.parse::<u64>().ok()?.checked_mul(scale)?;
+        let part = if fraction.is_empty() {
+            0
+        } else {
+            fraction.parse::<u64>().ok()? * (scale / 10u64.pow(fraction.len() as u32))
+        };
+        amount = Some((format!("{number} {unit}"), bytes.checked_add(part)?));
+    }
+    amount.filter(|(_, bytes)| *bytes > 0)
+}
+
 /// Says how full each pool is, and which is the fullest and has the most room. Small models take
 /// 1.2 % for "mostly full" and mix up the numbers, more so the more often they read each one.
 fn space_in_words(seen: &mut Value, message: &str) {
@@ -2739,6 +2775,19 @@ fn space_in_words(seen: &mut Value, message: &str) {
         if !all.is_empty() {
             seen["howFull"] = all.join(", ").into();
         }
+    }
+    if !rooms.is_empty()
+        && let Some((amount, bytes)) = storage_amount(message)
+    {
+        let lines = rooms.iter().map(|(free, part)| {
+            let fit = if *free >= bytes {
+                "enough"
+            } else {
+                "not enough"
+            };
+            format!("{part}: {} free, {fit} space for {amount}", size(*free))
+        });
+        seen["spaceFor"] = lines.chain(unknown_ones(":")).collect();
     }
     if let [(most, _), .., (free, least)] = rooms.as_slice()
         && most > free
@@ -4226,6 +4275,27 @@ mod tests {
             all.iter()
                 .all(|line| line.ends_with(", but could not check who can open it now"))
         );
+    }
+
+    #[test]
+    fn compares_space_before_rounding_for_each_protection() {
+        let mut seen = json!({"pools": [
+            {"pool":"photos","protections":[
+                {"protection":"safe","usedBytes":0,"freeBytes":1_499_999_999u64},
+                {"protection":"parity","usedBytes":0,"freeBytes":1_500_000_000u64}
+            ]},
+            {"pool":"attic","state":"opening"}
+        ]});
+        space_in_words(&mut seen, "Room for 1,5gb?");
+        assert_eq!(
+            seen["spaceFor"],
+            json!([
+                "“photos” with protection parity: 1.5 GB free, enough space for 1,5 GB",
+                "“photos” with protection safe: 1.5 GB free, not enough space for 1,5 GB",
+                "“attic”: unknown"
+            ])
+        );
+        assert!(storage_amount("1 GB and 2 GB").is_none());
     }
 
     #[test]
