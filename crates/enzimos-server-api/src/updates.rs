@@ -896,9 +896,9 @@ async fn attempt(
         state,
         "updates",
         NotificationLevel::Info,
-        "Restarting after the update".into(),
+        "Restart requested after the update".into(),
         format!(
-            "The server is restarting after installing release {} of {}.",
+            "The server requested a restart after installing release {} of {}.",
             release.sequence, release.released
         ),
     )

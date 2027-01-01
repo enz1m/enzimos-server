@@ -1780,15 +1780,18 @@ pub fn recover() -> Result<Option<Outcome>, Refusal> {
 /// On the service's start: notes how the update which restarted the server
 /// ended, or restarts it if the service ended during the installation.
 pub fn finish_restart() {
-    if let Some(mut journal) = read_json::<Journal>(&state("journal.json"))
+    let Ok(journal) = read_journal() else {
+        restart_update(None);
+        return;
+    };
+    if let Some(mut journal) = journal
         && journal.phase != Phase::Done
-        && current_subvolume().as_deref() == Some(ROOT)
     {
-        // Only a restart clears it.
-        if Path::new(TRIAL_FLAG).exists()
-            || (journal.phase == Phase::RollBack && images().is_ok_and(|m| set_aside(&m)))
-        {
-            restart_soon();
+        if restart_needed(&journal).unwrap_or(true) {
+            restart_update(None);
+            return;
+        }
+        if current_subvolume().as_deref() != Some(ROOT) {
             return;
         }
         let outcome = match journal.phase {
@@ -2182,6 +2185,7 @@ impl Query for UpdateStatus {
         Ok(json!({
             "supported": supported,
             "setupUpdate": setup_status(),
+            "restartRequired": RESTART_REQUIRED.load(std::sync::atomic::Ordering::Acquire),
             "checking": CHECKING.load(std::sync::atomic::Ordering::SeqCst),
             "installed": installed(),
             "lastCheck": read_json::<LastCheck>(&state("last-check.json")).map(|c| json!({
@@ -2928,46 +2932,53 @@ pub fn scheduled_restart_queued() -> bool {
     SCHEDULED_PHASE.load(std::sync::atomic::Ordering::Acquire) == RESTART_QUEUED
 }
 
-fn restart_update(gate: Option<ScheduledAdmission>) {
-    // Keep admission closed once the restart is queued.
-    if restart_soon()
-        && let Some(gate) = gate
-    {
-        SCHEDULED_PHASE.store(RESTART_QUEUED, std::sync::atomic::Ordering::Release);
-        std::mem::forget(gate);
-    }
+static RESTART_REQUIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn restart_needed(journal: &Journal) -> Result<bool, Refusal> {
+    Ok(journal.phase != Phase::Done
+        && (Path::new(TRIAL_FLAG).try_exists().map_err(boot_error)?
+            || (journal.phase == Phase::RollBack && set_aside(&images()?)))
+        && mounted_root()? == ROOT)
 }
 
-// Defer reboot so the operation can record its outcome.
-fn restart_soon() -> bool {
-    let journal = state("journal.json");
-    let Ok(identity) = std::fs::read(&journal) else {
-        return false;
-    };
-    let accepted = std::thread::Builder::new()
-        .spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(8));
-            loop {
-                match std::fs::read(&journal) {
-                    Ok(j) if j == identity => {}
-                    Ok(_) => break,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
-                    Err(_) => {
-                        std::thread::sleep(std::time::Duration::from_secs(60));
-                        continue;
+fn restart_update(gate: Option<ScheduledAdmission>) {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let mut identity = read_journal().ok().flatten();
+    if gate.is_some() {
+        SCHEDULED_PHASE.store(RESTART_QUEUED, Ordering::Release);
+    }
+    tokio::spawn(async move {
+        // Leave time for the operation to record its outcome.
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        loop {
+            match read_journal() {
+                Ok(None) => break,
+                Ok(Some(journal)) => {
+                    if identity.get_or_insert_with(|| journal.clone()) != &journal {
+                        break;
+                    }
+                    match restart_needed(&journal) {
+                        Ok(false) => break,
+                        Ok(true) if run("systemctl", &["--no-block", "reboot"]).is_ok() => {
+                            crate::power::POWER_TIMER.submitted(true);
+                            std::mem::forget(gate);
+                            return;
+                        }
+                        _ => {}
                     }
                 }
-                if !Path::new(TRIAL_FLAG).exists() && !images().is_ok_and(|m| set_aside(&m)) {
-                    break;
-                }
-                if run("systemctl", &["--no-block", "reboot"]).is_ok() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_secs(60));
+                Err(_) => {}
             }
-        })
-        .is_ok();
-    crate::power::POWER_TIMER.submitted(accepted)
+            RESTART_REQUIRED.store(true, Ordering::Release);
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+        RESTART_REQUIRED.store(false, Ordering::Release);
+        if gate.is_some() {
+            SCHEDULED_PHASE.store(IDLE, Ordering::Release);
+        }
+    });
 }
 
 /// `system-rollback`: returns to the restore point.
@@ -3028,7 +3039,7 @@ impl Provider for SystemRollback {
                 )?;
                 let suspended = suspend_main().and_then(|()| run("sync", &[]));
                 progress("restart");
-                restart_soon();
+                restart_update(None);
                 suspended?;
                 Ok(json!({ "restart": true }))
             })

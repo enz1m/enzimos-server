@@ -451,7 +451,8 @@ async function runHeld(op: Operation, options: Follow & { password?: string; vmP
   for (;;) {
     await new Promise(resolve => setTimeout(resolve, 2000));
     try {
-      const { installed, outcome } = await answered(api.updates(), 5000);
+      const { installed, outcome, restartRequired } = await answered(api.updates(), 5000);
+      if (restartRequired) options.onprogress?.("restart-required");
       if (!outcome || outcome.at === previous || outcome.attempted?.sequence !== op.plan.sequence) continue;
       if (outcome.outcome === "updated") {
         if (installed?.sequence !== op.plan.sequence) continue;

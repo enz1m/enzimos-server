@@ -126,6 +126,9 @@ pub struct UpdateStatus {
     /// ext4): they are reinstalled instead.
     pub supported: bool,
     pub checking: bool,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart_required: Option<bool>,
     #[serde(default)]
     pub kernel: String,
     #[ts(optional)]

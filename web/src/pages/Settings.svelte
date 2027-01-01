@@ -1034,6 +1034,9 @@
                     {#snippet trailing()}<Badge tone="warning">{t("updates-reinstall-needed")}</Badge>{/snippet}
                   </Row>
                 {:else if updateStatus}
+                  {#if updateStatus.restartRequired}
+                    <Row icon="triangle-alert" title={t("step-restart-required")} />
+                  {/if}
                   {#if updateStatus.scheduleNotice && updateStatus.schedule.enabled}
                     <Row icon="bell" title={t("updates-automatic-enabled-notice")} subtitle={t("setup-update-automatic-hint", { time: updateStatus.schedule.time })}>
                       {#snippet trailing()}
