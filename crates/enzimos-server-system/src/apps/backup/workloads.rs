@@ -172,6 +172,9 @@ struct Place {
     pool: String,
     dataset: String,
     path: String,
+    /// The folder that was copied. Nothing else at that path may be removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity: Option<String>,
 }
 
 impl Place {
@@ -180,6 +183,7 @@ impl Place {
             pool: app.pool.clone(),
             dataset: app.dataset.clone(),
             path: app.data_path.clone(),
+            identity: None,
         }
     }
 
@@ -204,8 +208,15 @@ impl Place {
             return Ok(());
         }
         apps.storage.require_open(&self.pool).map_err(reason)?;
+        if apps::data::exists(apps, &self.dataset, &self.path).map_err(reason)? {
+            match &self.identity {
+                Some(seen) => apps::data::open_same(apps, &self.dataset, &self.path, seen),
+                None => apps::data::open(apps, &self.dataset, &self.path),
+            }
+            .map_err(reason)?;
+        }
         apps::remove_dataset(apps, &self.pool, &self.dataset, &self.path);
-        match Path::new(&self.path).try_exists() {
+        match apps::data::exists(apps, &self.dataset, &self.path) {
             Ok(false) => Ok(()),
             _ => Err("The other copy could not be removed".into()),
         }
@@ -243,9 +254,13 @@ impl Moving {
         apps: &Apps,
         from: &Installed,
         to: &Installed,
+        source: &str,
     ) -> std::result::Result<(), Refusal> {
         let note = Self {
-            from: Place::of(from),
+            from: Place {
+                identity: Some(source.into()),
+                ..Place::of(from)
+            },
             to: Place::of(to),
         };
         let file = Self::file(apps, &from.id);
@@ -260,7 +275,14 @@ impl Moving {
     /// Ends a move by removing the place the app doesn't use. If its pool is
     /// away, the note stays and that happens later.
     pub(in crate::apps) fn end(apps: &Apps, unused: &Installed) {
-        match Place::of(unused).remove(apps) {
+        let removed = (|| {
+            let note: Self = serde_json::from_slice(&fs::read(Self::file(apps, &unused.id))?)?;
+            let place = [note.from, note.to]
+                .into_iter()
+                .find(|place| place.dataset == unused.dataset);
+            place.ok_or("The note is of another move")?.remove(apps)
+        })();
+        match removed {
             Ok(()) => Self::done(apps, &unused.id),
             Err(e) => {
                 tracing::warn!(id = unused.id, %e, "the other copy of a moved app goes later");
@@ -791,7 +813,8 @@ pub(super) fn restore(
             return Err("Resolve the existing app definition first".into());
         }
         // Kept when the app was removed. The restore replaces it.
-        if Path::new(&data_path).exists() {
+        if apps::data::exists(apps, &dataset, &data_path).map_err(reason)? {
+            apps::data::open(apps, &dataset, &data_path).map_err(reason)?;
             apps::adopt_dataset(apps, pool, &dataset).map_err(reason)?;
         } else {
             apps::create_dataset(apps, pool, &dataset, &data_path).map_err(reason)?;

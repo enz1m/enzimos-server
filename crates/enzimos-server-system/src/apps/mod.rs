@@ -6,6 +6,7 @@ pub(crate) mod boundary;
 pub mod catalogue;
 pub mod containers;
 pub mod custom;
+mod data;
 pub(crate) mod models;
 pub(crate) mod resume;
 pub mod runtime;
@@ -198,16 +199,8 @@ impl Apps {
 
     fn kept_record(&self, dataset: &str, path: &str) -> Result<PathBuf, Refusal> {
         use sha2::Digest;
-        use std::os::unix::fs::MetadataExt;
         // A fresh data directory can have the same pool, name and inode.
-        let fail = |e: std::io::Error| Refusal("state-unreadable", e.to_string());
-        let meta = std::fs::metadata(path).map_err(fail)?;
-        let birth = meta
-            .created()
-            .map_err(fail)?
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| Refusal("state-unreadable", e.to_string()))?;
-        let key = format!("{dataset}:{}:{}", meta.ino(), birth.as_nanos());
+        let key = format!("{dataset}:{}", data::identity(path)?);
         let digest = sha2::Sha256::digest(key);
         Ok(self
             .state
@@ -1431,7 +1424,9 @@ impl Query for DetailsQuery {
                     .pools
                     .iter()
                     .filter(|p| {
-                        Path::new(&format!("{POOL_ROOT}/{}/app-{}", p.name, app.id)).exists()
+                        let dataset = format!("{}/app-{}", p.name, app.id);
+                        let path = format!("{POOL_ROOT}/{dataset}");
+                        data::exists(&self.0, &dataset, &path).unwrap_or(false)
                     })
                     .map(|p| p.name.clone())
                     .collect(),
@@ -2012,6 +2007,7 @@ impl Provider for AppInstall {
                 None => None,
             }
         };
+        let existing = data::exists(apps, &placement.dataset, &placement.data_path)?;
         Ok(json!({
             "id": app.id,
             "name": app.name,
@@ -2047,13 +2043,13 @@ impl Provider for AppInstall {
             "hostNetwork": app.network.host.as_ref().map(|h| &h.reason),
             "vpnTunnel": app.network.vpn_tunnel.as_ref().map(|v| &v.reason),
             "ai": app.integrations.ai,
-            "existingData": if Path::new(&placement.data_path).exists() {
+            "existingData": if existing {
                 json!(parse_existing_data_mode(params))
             } else {
                 Value::Null
             },
             "stepIds": install_step_ids(
-                Path::new(&placement.data_path).exists(),
+                existing,
                 parse_existing_data_mode(params),
             ),
         }))
@@ -2396,6 +2392,13 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
     let pool = param_str(plan, "pool")?;
     let choices: BTreeMap<String, String> =
         serde_json::from_value(plan["choices"].clone()).unwrap_or_default();
+    let existing_mode = plan["existingData"].as_str();
+    if let Some(dataset) = existing_mode.and(plan["dataset"].as_str())
+        && let Err(e) = data::open(apps, dataset, &format!("{POOL_ROOT}/{dataset}"))
+    {
+        discard_staged_env(apps, plan);
+        return Err(e);
+    }
     let create_shares = parse_create_shares(plan)?;
     for share_name in &create_shares {
         ensure_media_share(apps, pool, share_name)?;
@@ -2408,10 +2411,8 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
             "the storage changed since the review".into(),
         ));
     }
-    let existing_mode = plan["existingData"].as_str();
-    let exists = Path::new(&placement.data_path).exists();
-    let reused_existing = existing_mode == Some("reuse") && exists;
-    let record = if existing_mode.is_some() && exists {
+    let reused_existing = existing_mode == Some("reuse");
+    let record = if existing_mode.is_some() {
         Some(apps.kept_record(&placement.dataset, &placement.data_path)?)
     } else {
         None
@@ -2490,7 +2491,7 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
         progress("app-reuse-data");
         let _ = adopt_dataset(apps, pool, &installed.dataset);
     } else {
-        if existing_mode == Some("fresh") && Path::new(&installed.data_path).exists() {
+        if existing_mode == Some("fresh") {
             progress("app-reset-data");
             remove_dataset(apps, pool, &installed.dataset, &installed.data_path);
         }
@@ -2933,15 +2934,15 @@ fn docker_storage(apps: &Apps, pool: &str) -> Result<(), Refusal> {
     )
 }
 
+/// Deletes nothing unless `path` is the data itself.
 fn remove_dataset(apps: &Apps, pool: &str, dataset: &str, path: &str) {
-    let kind = apps
-        .storage
-        .workloads()
-        .pools
-        .iter()
-        .find(|p| p.name == pool)
-        .map(|p| p.kind);
-    match kind {
+    if data::exists(apps, dataset, path).unwrap_or(true)
+        && let Err(e) = data::open(apps, dataset, path)
+    {
+        tracing::warn!(dataset, error = %e.1, "app data was not deleted");
+        return;
+    }
+    match data::kind(apps, pool) {
         Some(PoolKind::Zfs) => {
             let _ = try_run("zfs", &["destroy", "-r", dataset]);
         }
@@ -3330,6 +3331,7 @@ fn update(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Ref
     }
     apps.ensure_empty_dataset(&mut installed, &old)?;
     apps.require_data(&installed)?;
+    data::open(apps, &installed.dataset, &installed.data_path)?;
     let kind = apps
         .storage
         .workloads()
@@ -3715,6 +3717,7 @@ fn configure(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, 
             "App settings changed since the review".into(),
         ));
     }
+    data::open(apps, &installed.dataset, &installed.data_path)?;
     progress("app-configure");
     let dir = apps.dir(&id);
     let template = std::fs::read(dir.join("app.toml"))
@@ -3960,10 +3963,8 @@ impl Provider for AppRemove {
                             .any(|p| p.name == installed.pool))
                 {
                     apps.storage.require_open(&installed.dataset)?;
-                    if Path::new(&installed.data_path)
-                        .try_exists()
-                        .map_err(|e| Refusal("state-unreadable", e.to_string()))?
-                    {
+                    if data::exists(&apps, &installed.dataset, &installed.data_path)? {
+                        data::open(&apps, &installed.dataset, &installed.data_path)?;
                         let path = apps.kept_record(&installed.dataset, &installed.data_path)?;
                         private_dir(&apps.state.join("kept"))?;
                         write_private(&path, &serde_json::to_vec(&installed).expect("json"))?;
@@ -3971,6 +3972,9 @@ impl Provider for AppRemove {
                 }
                 if plan["keepData"] == false {
                     apps.storage.require_open(&installed.dataset)?;
+                    if data::exists(&apps, &installed.dataset, &installed.data_path)? {
+                        data::open(&apps, &installed.dataset, &installed.data_path)?;
+                    }
                 }
                 progress("app-remove-stop");
                 stop_and_forget_images(&apps, &id)?;
@@ -4206,7 +4210,7 @@ impl Provider for AppMove {
         }
         let placement = place(apps, &app, target_pool, &installed.shares, &[])?;
         boundary::check_allocation(&apps.storage, Path::new(&placement.data_path))?;
-        if Path::new(&placement.data_path).exists() {
+        if data::exists(apps, &placement.dataset, &placement.data_path)? {
             return Err(Refusal(
                 "name-taken",
                 format!("{} already exists", placement.dataset),
@@ -4274,6 +4278,8 @@ fn move_app(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, R
             "the storage changed since the review".into(),
         ));
     }
+    data::open(apps, &installed.dataset, &installed.data_path)?;
+    let source = data::identity(&installed.data_path)?;
     check_move_space(
         Path::new(&installed.data_path),
         &target_pool,
@@ -4296,13 +4302,13 @@ fn move_app(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, R
     next.data_path = placement.data_path.clone();
     next.storage = placement.storage;
 
-    if Path::new(&next.data_path).exists() {
+    if data::exists(apps, &next.dataset, &next.data_path)? {
         return Err(Refusal(
             "name-taken",
             format!("{} already exists", next.dataset),
         ));
     }
-    backup::Moving::note(apps, &installed, &next)?;
+    backup::Moving::note(apps, &installed, &next, &source)?;
     progress("app-stop");
     let note = backup::Paused::whole(apps, &id);
     let stopped =
@@ -4317,6 +4323,7 @@ fn move_app(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, R
 
     let attempt = (|| {
         progress("app-dataset");
+        data::open_same(apps, &installed.dataset, &installed.data_path, &source)?;
         create_dataset(apps, &target_pool, &next.dataset, &next.data_path)?;
         progress("app-copy");
         let workloads = apps.storage.workloads();
@@ -5412,7 +5419,7 @@ mod tests {
         // The earlier copy is on a pool that is away.
         let mut old = installed.clone();
         (old.pool, old.dataset) = ("nvme".into(), "nvme/app-uptime-kuma".into());
-        backup::Moving::note(&apps, &old, &installed).unwrap();
+        backup::Moving::note(&apps, &old, &installed, "").unwrap();
         let again = move_op.plan(&json!({ "id": "uptime-kuma", "pool": "nvme" }));
         assert!(again.unwrap_err().1.contains("a copy on nvme"));
         backup::Moving::forget(&apps, "uptime-kuma").unwrap();
