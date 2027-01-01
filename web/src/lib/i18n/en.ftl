@@ -6384,6 +6384,7 @@ bring-bad = { $count ->
    *[other] { $count } files were damaged in the backup
 }
 bring-vm-off = Switched off until you start it
+bring-vm-short = A disk was saved shorter than its configured size. Its missing end could not be restored.
 bring-vm-without = Without the disks and devices that were given to it
 bring-files = Show files
 bring-another-pool = Another pool

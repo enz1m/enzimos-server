@@ -579,7 +579,10 @@ pub fn rollback_journal(paths: &VmPaths) -> String {
 
 /// Refuses a VM whose disks can be from different times.
 pub fn require_rolled_back(paths: &VmPaths) -> Result<(), Refusal> {
-    if Path::new(&rollback_journal(paths)).exists() {
+    if Path::new(&rollback_journal(paths))
+        .try_exists()
+        .map_err(|e| Refusal("state-unreadable", e.to_string()))?
+    {
         return Err(Refusal(
             "rollback-interrupted",
             format!(

@@ -527,8 +527,19 @@ pub(crate) fn match_sizes(config: &mut VmConfig, paths: &VmPaths) -> Result<bool
     for disk in &mut config.disks {
         if let VmDiskSource::Volume { size_bytes, format } = &mut disk.source {
             let actual = disk_size(paths, &disk.id, *format)?;
-            wrong |= actual > *size_bytes;
-            *size_bytes = actual.max(*size_bytes);
+            if actual < *size_bytes {
+                return Err(Refusal(
+                    "vm-backup-failed",
+                    format!(
+                        "Disk {} is smaller than its setting ({actual} instead of {size_bytes} bytes). Check the disk before backing up.",
+                        disk.id
+                    ),
+                ));
+            }
+            if actual > *size_bytes && enzimos_server_vms::validate::valid_disk_size(actual) {
+                wrong = true;
+                *size_bytes = actual;
+            }
         }
     }
     Ok(wrong)
@@ -2011,8 +2022,19 @@ fn restore_storage(
         switched?;
         cleanup?;
     }
-    let _ = std::fs::remove_file(journal);
-    Ok(())
+    let fail = |e: std::io::Error| {
+        Refusal(
+            "vm-rollback-failed",
+            format!("Could not clear the rollback journal: {e}"),
+        )
+    };
+    match std::fs::remove_file(&journal) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && paths.kind != PoolKind::Zfs => Ok(()),
+        Err(e) => Err(fail(e)),
+        Ok(()) => std::fs::File::open(Path::new(&journal).parent().expect("journal directory"))
+            .and_then(|d| d.sync_all())
+            .map_err(fail),
+    }
 }
 
 /// The configuration stored in a snapshot, checked for shape only: it may
@@ -2072,26 +2094,35 @@ struct RollbackJournal {
 /// The host-side settings of a rollback in progress, from its journal: only
 /// a journal this server wrote for this VM counts.
 pub fn pending_host_side(journal: &str, name: &str) -> Option<VmConfig> {
+    read_journal(journal, name).ok().flatten()
+}
+
+fn read_journal(journal: &str, name: &str) -> std::io::Result<Option<VmConfig>> {
     use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new()
+    let mut f = match std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(nix::libc::O_NOFOLLOW)
         .open(journal)
-        .ok()?;
+    {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
     let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut f, &mut bytes).ok()?;
-    let j: RollbackJournal = serde_json::from_slice(&bytes).ok()?;
-    (j.server == trust::machine_id()
+    std::io::Read::read_to_end(&mut f, &mut bytes)?;
+    let j: RollbackJournal = serde_json::from_slice(&bytes)?;
+    Ok((j.server == trust::machine_id()
         && j.name == name
         && j.host_side.name == name
         && j.host_side.uuid == j.uuid)
-        .then_some(j.host_side)
+        .then_some(j.host_side))
 }
 
 /// Starts a rollback: writes the journal with `current`, or, when an earlier
 /// attempt left one, keeps it and returns its settings.
 fn begin_rollback(journal: &str, current: &VmConfig) -> Result<VmConfig, Refusal> {
-    if let Some(earlier) = pending_host_side(journal, &current.name) {
+    if let Some(earlier) = read_journal(journal, &current.name)
+        .map_err(|e| Refusal("vm-rollback-failed", e.to_string()))?
+    {
         return Ok(earlier);
     }
     let record = RollbackJournal {
@@ -2410,7 +2441,9 @@ impl Provider for VmBackupNow {
         let vms = &self.0;
         let name = param_str(params, "name")?;
         let pool = param_str(params, "pool")?;
-        let (config, paths) = vms.find(name)?;
+        let (mut config, paths) = vms.find(name)?;
+        guard::require_rolled_back(&paths)?;
+        match_sizes(&mut config, &paths)?;
         vms.pool_kind(pool)?;
         vms.storage.require_open(pool)?;
         if let trust::Root::Foreign(why) = trust::named_state(pool, trust::BACKUPS) {
@@ -2490,14 +2523,18 @@ impl Provider for VmBackupRestore {
                 _ => 0,
             })
             .sum();
+        let mut warnings = if name == vm {
+            vec!["This restores the same VM, with its TPM and UEFI variables. Restore it under its own name only while the original is gone. Its USB devices are chosen again.".to_owned()]
+        } else {
+            vec!["The restored VM is a new VM: new network addresses (MACs), new UEFI variables and an empty TPM, and its passthrough and USB devices are chosen again. Anything the guest sealed to the original's TPM, such as BitLocker, needs its recovery key.".to_owned()]
+        };
+        if super::jobs::short_image(&dir, &manifest.config)? {
+            warnings.push("A disk was saved shorter than its configured size. The missing end of that disk cannot be restored.".into());
+        }
         Ok(json!({
             "vm": { "name": name, "action": "restore", "pool": pool, "backup": id },
             "changes": [format!("Create {name} on {pool} from the backup of {vm} taken {stamp}"), format!("{} of virtual disks", gib(size))],
-            "warnings": if name == vm {
-                vec!["This restores the same VM, with its TPM and UEFI variables. Restore it under its own name only while the original is gone. Its USB devices are chosen again.".to_owned()]
-            } else {
-                vec!["The restored VM is a new VM: new network addresses (MACs), new UEFI variables and an empty TPM, and its passthrough and USB devices are chosen again. Anything the guest sealed to the original's TPM, such as BitLocker, needs its recovery key.".to_owned()]
-            },
+            "warnings": warnings,
         }))
     }
 

@@ -271,9 +271,9 @@ pub(super) fn bring(job: &Job, r: &Request, dir: &Path, vms: &Vms) -> Result<Val
     let without = saved.disks.iter().any(physical)
         || !(saved.pci.is_empty() && saved.usb.is_empty() && saved.mdev.is_empty());
     let uses = uses(&config);
-    let done = build(job, r, dir, vms, &config, &stage, keep).and_then(|total| {
+    let done = build(job, r, dir, vms, &mut config, &stage, keep).and_then(|(total,short)| {
         let done = json!({"stage":staging,"files":config.disks.len(),"bytes":total,"badCount":0,
-            "bad":[],"dataset":target.dataset(),"autostart":autostart,"without":without,"uses":uses});
+            "bad":[],"dataset":target.dataset(),"autostart":autostart,"without":without,"shortDisk":short,"uses":uses});
         bring::mark(Path::new(&stage.dir()), &done)?;
         job.check()?;
         built(guard::publish(kind, home, &staging, name))?;
@@ -310,10 +310,10 @@ fn build(
     r: &Request,
     dir: &Path,
     vms: &Vms,
-    config: &VmConfig,
+    config: &mut VmConfig,
     stage: &VmPaths,
     keep: bool,
-) -> Result<u64> {
+) -> Result<(u64, bool)> {
     let have = files(job, r, dir)?;
     let mut disks = Vec::new();
     for disk in &config.disks {
@@ -363,14 +363,16 @@ fn build(
     let space = fs::fstatvfs(&pool).map_err(|_| NOT_BUILT)?;
     bring::room(job, &space, need)?;
     let mut done = 0;
+    let mut short = false;
     for (disk, format, size, file) in disks {
         let whole = folder.join(format!("{}.whole", disk.id));
         if !whole.exists() {
             job.bytes.store(done, Relaxed);
-            write_disk(job, r, dir, stage, &disk, format, (&file, size), &pool)?;
-            File::create(&whole).map_err(|_| NOT_BUILT)?;
+            let smaller = write_disk(job, r, dir, stage, &disk, format, (&file, size), &pool)?;
+            std::fs::write(&whole, if smaller { "short" } else { "" }).map_err(|_| NOT_BUILT)?;
             fs::syncfs(&pool).map_err(|_| NOT_BUILT)?;
         }
+        short |= std::fs::read(&whole).map_err(|_| NOT_BUILT)? == b"short";
         done += size;
         job.bytes.store(done, Relaxed);
     }
@@ -405,12 +407,11 @@ fn build(
     for disk in &config.disks {
         let _ = std::fs::remove_file(folder.join(format!("{}.whole", disk.id)));
     }
-    let mut config = config.clone();
-    built(ops::match_sizes(&mut config, stage))?;
-    built(vms.write_config(stage, &config))?;
+    built(ops::match_sizes(config, stage))?;
+    built(vms.write_config(stage, config))?;
     built(ops::seal(stage))?;
     fs::syncfs(&pool).map_err(|_| NOT_BUILT)?;
-    Ok(total)
+    Ok((total, short))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -423,7 +424,7 @@ fn write_disk(
     format: VmImageFormat,
     (file, size): (&str, u64),
     pool: &OwnedFd,
-) -> Result<()> {
+) -> Result<bool> {
     let target = PathBuf::from(stage.volume_path(&disk.id, format));
     let image = file.ends_with(".qcow2");
     let direct = image && format == VmImageFormat::Qcow2;
@@ -434,23 +435,23 @@ fn write_disk(
         }
         Ok(())
     };
+    let VmDiskSource::Volume { size_bytes, .. } = disk.source else {
+        return Err(NO_FILE);
+    };
     if !image {
-        create(disk)?;
-        let VmDiskSource::Volume { size_bytes, .. } = disk.source else {
-            return Err(NO_FILE);
-        };
-        if size > size_bytes {
-            return Err(NO_FILE);
-        }
+        let mut volume = disk.clone();
+        backup::allocate(&mut volume, size);
+        create(&volume)?;
         let out = File::options().write(true).open(&target);
-        return stream(
+        stream(
             job,
             r,
             dir,
             (file, size),
             &out.map_err(|_| NOT_BUILT)?,
             pool,
-        );
+        )?;
+        return Ok(size < size_bytes);
     }
     let copy = match direct {
         true => target.clone(),
@@ -464,15 +465,23 @@ fn write_disk(
     let info = built(storage::run("backup-damaged", "qemu-img", &info))?;
     let info: Value = serde_json::from_str(&info).map_err(|_| NO_FILE)?;
     backup::check_image_info(&info).map_err(|_| NO_FILE)?;
+    let actual = info["virtual-size"].as_u64().ok_or(NO_FILE)?;
+    if direct && actual < size_bytes {
+        built(storage::run(
+            "vm-restore-failed",
+            "qemu-img",
+            &["resize", "-f", "qcow2", &target, &size_bytes.to_string()],
+        ))?;
+    }
     if !direct {
         let mut disk = disk.clone();
-        backup::fit(&mut disk, info["virtual-size"].as_u64().unwrap_or(0));
+        backup::allocate(&mut disk, actual);
         create(&disk)?;
         let args = ["convert", "-n", "-f", "qcow2", "-O", "raw", &copy, &target];
         built(storage::run("vm-restore-failed", "qemu-img", &args))?;
         std::fs::remove_file(&*copy).map_err(|_| NOT_BUILT)?;
     }
-    Ok(())
+    Ok(actual < size_bytes)
 }
 
 #[cfg(test)]

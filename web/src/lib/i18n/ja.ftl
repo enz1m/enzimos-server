@@ -6243,6 +6243,7 @@ bring-older = { $date }の最後の完全なコピー
 bring-missing = { $pool } にあと { $size } 必要です
 bring-bad = バックアップ内で { $count } 個のファイルが壊れていました
 bring-vm-off = 起動するまで停止しています
+bring-vm-short = 保存されたディスクは設定サイズより小さく、欠けた末尾を復元できませんでした。
 bring-vm-without = 割り当てていたディスクとデバイスは含まれません
 bring-files = ファイルを表示
 bring-another-pool = 別のプール

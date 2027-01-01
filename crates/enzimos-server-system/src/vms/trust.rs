@@ -45,6 +45,10 @@ pub fn untrusted(path: &Path, dir: bool) -> Option<String> {
         Ok(m) => m,
         Err(e) => return Some(format!("{}: {e}", path.display())),
     };
+    check_metadata(path, dir, &m)
+}
+
+pub(super) fn check_metadata(path: &Path, dir: bool, m: &std::fs::Metadata) -> Option<String> {
     let kind_ok = if dir {
         m.file_type().is_dir()
     } else {

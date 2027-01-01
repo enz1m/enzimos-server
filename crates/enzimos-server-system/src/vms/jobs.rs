@@ -24,21 +24,27 @@ use crate::operation::Refusal;
 use crate::storage::{run, try_run};
 
 /// A backup's manifest, if it parses (for listing).
+#[cfg(test)]
 pub fn read_manifest(dir: &str) -> Option<Manifest> {
     let bytes = std::fs::read(format!("{dir}/manifest.json")).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Whether every file a backup needs is there in its full length. Their contents are only read by
-/// a restore.
-pub fn whole(dir: &str, manifest: &Manifest) -> bool {
-    backup::expected_files(&manifest.config)
-        .iter()
-        .all(|name| manifest.files.iter().any(|f| f.name == *name))
-        && manifest.files.iter().all(|f| {
-            std::fs::symlink_metadata(format!("{dir}/{}", f.name))
-                .is_ok_and(|m| m.is_file() && m.len() == f.size_bytes)
-        })
+fn unavailable(e: std::io::Error) -> Refusal {
+    let code = if e.kind() == std::io::ErrorKind::NotFound {
+        "backup-damaged"
+    } else {
+        "state-unreadable"
+    };
+    Refusal(code, e.to_string())
+}
+
+fn backup_file(path: &Path) -> Result<u64, Refusal> {
+    let meta = std::fs::symlink_metadata(path).map_err(unavailable)?;
+    if let Some(why) = trust::check_metadata(path, false, &meta) {
+        return Err(Refusal("backup-damaged", why));
+    }
+    Ok(meta.len())
 }
 
 /// A backup's manifest, checked: the exact files its VM needs, and a configuration equal to the
@@ -46,22 +52,19 @@ pub fn whole(dir: &str, manifest: &Manifest) -> bool {
 pub fn checked_manifest(dir: &str, vm: &str) -> Result<Manifest, Refusal> {
     let read = |name: &str| -> Result<Vec<u8>, Refusal> {
         let path = format!("{dir}/{name}");
-        if let Some(why) = trust::untrusted(Path::new(&path), false) {
-            return Err(Refusal("backup-damaged", why));
-        }
-        std::fs::read(&path).map_err(|e| Refusal("backup-damaged", format!("{name}: {e}")))
+        backup_file(Path::new(&path))?;
+        std::fs::read(&path).map_err(unavailable)
     };
-    let manifest = backup::parse_manifest(
-        &read("manifest.json")
-            .map_err(|_| Refusal("not-found", "the backup is incomplete".into()))?,
-    )
-    .map_err(refusal)?;
+    let manifest = backup::parse_manifest(&read("manifest.json")?).map_err(refusal)?;
     let stored: VmConfig = serde_json::from_slice(&read(backup::CONFIG)?)
         .map_err(|e| Refusal("backup-damaged", e.to_string()))?;
     backup::check_manifest(&manifest, vm, &stored).map_err(refusal)?;
     for f in &manifest.files {
-        if let Some(why) = trust::untrusted(Path::new(&format!("{dir}/{}", f.name)), false) {
-            return Err(Refusal("backup-damaged", why));
+        if backup_file(Path::new(&format!("{dir}/{}", f.name)))? != f.size_bytes {
+            return Err(Refusal(
+                "backup-damaged",
+                format!("{} has the wrong length", f.name),
+            ));
         }
     }
     Ok(manifest)
@@ -247,20 +250,78 @@ struct Made {
     scheduled: bool,
 }
 
-/// The complete backups of exactly this VM on `pool`. Another VM can have had the same name.
-fn made(vms: &Vms, config: &VmConfig, pool: &str) -> Vec<Made> {
-    super::queries::backups(vms, Some(&config.name))
-        .into_iter()
-        .filter(|b| b.pool == pool && b.complete)
-        .filter_map(|b| {
-            let (_, _, _, dir) = super::ops::resolve_backup(vms, &b.id).ok()?;
-            is_of(&read_manifest(&dir)?, config).then_some(Made {
-                id: b.id,
-                created_at: b.created_at,
-                scheduled: b.scheduled,
-            })
-        })
-        .collect()
+// The virtual size is a big-endian u64 at offset 24 in both QCOW2 header versions.
+pub(super) fn short_image(dir: &str, config: &VmConfig) -> Result<bool, Refusal> {
+    for disk in &config.disks {
+        let VmDiskSource::Volume { size_bytes, .. } = disk.source else {
+            continue;
+        };
+        let mut header = [0u8; 32];
+        std::fs::File::open(format!("{dir}/{}.qcow2", disk.id))
+            .and_then(|mut f| f.read_exact(&mut header))
+            .map_err(unavailable)?;
+        if !header.starts_with(b"QFI\xfb") {
+            return Err(Refusal("backup-damaged", "Invalid disk image".into()));
+        }
+        if u64::from_be_bytes(header[24..].try_into().expect("size field")) < size_bytes {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[derive(Default)]
+struct Inventory {
+    points: Vec<Made>,
+    uncertain: Option<i64>,
+}
+
+fn made(vms: &Vms, config: &VmConfig, pool: &str) -> Inventory {
+    let mut scan = Inventory::default();
+    let base = format!("{}/{}", layout::backups_dir(pool), config.name);
+    let entries = match std::fs::read_dir(base) {
+        Ok(entries) => entries,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                scan.uncertain = Some(i64::MAX);
+            }
+            return scan;
+        }
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            scan.uncertain = Some(i64::MAX);
+            continue;
+        };
+        let stamp = entry.file_name().to_string_lossy().into_owned();
+        let id = layout::backup_id(pool, &config.name, &stamp);
+        if layout::parse_backup_id(&id).is_none() {
+            continue;
+        }
+        let Ok(at) = jiff::civil::DateTime::strptime("%Y%m%d-%H%M%S", &stamp)
+            .and_then(|d| d.to_zoned(jiff::tz::TimeZone::UTC))
+        else {
+            continue;
+        };
+        let created_at = at.timestamp().as_second();
+        let point = super::ops::resolve_backup(vms, &id).and_then(|(_, _, _, dir)| {
+            let manifest = checked_manifest(&dir, &config.name)?;
+            if is_of(&manifest, config) && !short_image(&dir, &manifest.config)? {
+                scan.points.push(Made {
+                    id,
+                    created_at,
+                    scheduled: manifest.scheduled,
+                });
+            }
+            Ok(())
+        });
+        if let Err(e) = point
+            && e.0 != "backup-damaged"
+        {
+            scan.uncertain = scan.uncertain.max(Some(created_at));
+        }
+    }
+    scan
 }
 
 fn is_of(manifest: &Manifest, config: &VmConfig) -> bool {
@@ -349,12 +410,25 @@ fn backup_job(
         .as_ref()
         .filter(|s| scheduled && s.pool == pool)
     {
-        let own = made(vms, &config, pool)
+        let scan = made(vms, &config, pool);
+        if scan.uncertain.is_some()
+            || !scan
+                .points
+                .iter()
+                .any(|b| b.id == layout::backup_id(pool, vm, &stamp))
+        {
+            return Ok(layout::backup_id(pool, vm, &stamp));
+        }
+        let own = scan
+            .points
             .into_iter()
             .filter(|b| b.scheduled)
             .map(|b| (b.created_at, b.id))
             .collect();
         for old in schedule::expired(own, s.keep) {
+            if old == layout::backup_id(pool, vm, &stamp) {
+                continue;
+            }
             if let Ok((_, _, _, old_dir)) = super::ops::resolve_backup(vms, &old) {
                 let _ = std::fs::remove_dir_all(old_dir);
             }
@@ -539,6 +613,12 @@ fn copy_out(
         done += size;
         jobs.update(id, |j| j.progress = done as f64 / total as f64);
     }
+    if short_image(dir, config)? {
+        return Err(Refusal(
+            "vm-backup-failed",
+            "A saved disk is shorter than its setting".into(),
+        ));
+    }
     let manifest = Manifest {
         schema: 1,
         config: config.clone(),
@@ -654,9 +734,21 @@ fn restore_job(
                         "qemu-img",
                         &["convert", "-f", "qcow2", "-O", "qcow2", &input, &target],
                     )?;
+                    if sizes[disk.id.as_str()] < size_bytes {
+                        run(
+                            "vm-restore-failed",
+                            "qemu-img",
+                            &["resize", "-f", "qcow2", &target, &size_bytes.to_string()],
+                        )?;
+                    }
                 }
                 _ => {
-                    run_all_cmds(&stage.volume_create(disk))?;
+                    let mut volume = disk.clone();
+                    backup::allocate(
+                        &mut volume,
+                        sizes.get(disk.id.as_str()).copied().unwrap_or(0),
+                    );
+                    run_all_cmds(&stage.volume_create(&volume))?;
                     if kind == PoolKind::Zfs {
                         wait_for(&target)?;
                     }
@@ -839,11 +931,13 @@ fn refresh_health(vms: &Vms, config: &VmConfig, now: i64) -> Option<i64> {
         Some(s) => vec![s.pool.clone()],
         None => vms.pools().into_iter().map(|(p, _)| p).collect(),
     };
-    let last = pools
-        .iter()
-        .flat_map(|pool| made(vms, config, pool))
-        .map(|b| b.created_at)
-        .max();
+    let mut last = None;
+    let mut uncertain = None;
+    for pool in pools {
+        let scan = made(vms, config, &pool);
+        last = last.max(scan.points.iter().map(|b| b.created_at).max());
+        uncertain = uncertain.max(scan.uncertain);
+    }
     let overdue = schedule.is_some_and(|s| {
         // Before the first backup, the time counts from the last change of
         // the VM's settings, such as turning the schedule on.
@@ -870,7 +964,8 @@ fn refresh_health(vms: &Vms, config: &VmConfig, now: i64) -> Option<i64> {
             last_at: last,
         },
     );
-    last
+    // An unreadable point may already cover this slot. Only known successes enter health.
+    last.max(uncertain)
 }
 
 fn waiting_to_retry(failed_at: Option<i64>, now: i64) -> bool {

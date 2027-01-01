@@ -6243,6 +6243,7 @@ bring-older = Dari { $date }, salinan utuh terakhir
 bring-missing = { $pool } perlu { $size } lagi
 bring-bad = { $count } file rusak di cadangan
 bring-vm-off = Mati sampai Anda menyalakannya
+bring-vm-short = Ukuran disk yang disimpan lebih kecil dari pengaturan. Bagian akhir yang hilang tidak dapat dipulihkan.
 bring-vm-without = Tanpa disk dan perangkat yang diberikan kepadanya
 bring-files = Tampilkan file
 bring-another-pool = Pool lain

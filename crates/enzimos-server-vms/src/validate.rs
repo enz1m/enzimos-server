@@ -14,6 +14,10 @@ use crate::{GIB, MIB, Problem, problem};
 
 pub const MIN_MEMORY: u64 = 128 * MIB;
 pub const MAX_DISK: u64 = 64 * 1024 * GIB;
+pub fn valid_disk_size(size: u64) -> bool {
+    (GIB..=MAX_DISK).contains(&size) && size.is_multiple_of(MIB)
+}
+
 pub const MAX_VCPUS: u32 = 255;
 pub const MAX_DISKS: usize = 16;
 pub const MAX_CDROMS: usize = 4;
@@ -198,7 +202,7 @@ pub fn check(c: &VmConfig, host: &HostView) -> Result<Vec<String>, Problem> {
         }
         match &disk.source {
             VmDiskSource::Volume { size_bytes, format } => {
-                if *size_bytes < GIB || *size_bytes > MAX_DISK || size_bytes % MIB != 0 {
+                if !valid_disk_size(*size_bytes) {
                     return bad(format!(
                         "{}: a disk is 1 GiB to 64 TiB, in whole MiB",
                         disk.id

@@ -77,6 +77,7 @@
       result(i)?.approve ? t(i.id.startsWith("custom:") ? "bring-app-off" : "bring-app-install") : "",
       result(i)?.removed ? t("backups-app-removed") : "",
       ...(result(i)?.uses ?? []).map((u) => t(...useText(u))),
+      result(i)?.shortDisk ? t("bring-vm-short") : "",
       result(i)?.without ? t("bring-vm-without") : "",
       i.smart?.kind && i.smart.kind !== "ordinary" && result(i)?.kind && i.smart.kind !== result(i)!.kind ? t("bring-kind-now", { kind: t(kindText(result(i)!.kind!)) }) : "",
       result(i)?.absent?.length ? t("bring-people-absent", { names: list(result(i)!.absent!) }) : "",

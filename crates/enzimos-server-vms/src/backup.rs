@@ -210,8 +210,18 @@ pub fn carried(backup: &VmConfig, keep_identity: bool) -> Carried {
 pub fn fit(disk: &mut VmDisk, image: u64) {
     if let VmDiskSource::Volume { size_bytes, .. } = &mut disk.source
         && image > *size_bytes
+        && crate::validate::valid_disk_size(image)
     {
-        *size_bytes = image.next_multiple_of(1 << 20);
+        *size_bytes = image;
+    }
+}
+
+/// Physical storage must fit even an image whose exact size is not a valid setting.
+pub fn allocate(disk: &mut VmDisk, image: u64) {
+    if let VmDiskSource::Volume { size_bytes, .. } = &mut disk.source
+        && image > *size_bytes
+    {
+        *size_bytes = image.checked_next_multiple_of(crate::MIB).unwrap_or(image);
     }
 }
 

@@ -47,8 +47,6 @@ pub fn release_autostart(name: &str) {
     let _ = std::fs::remove_file(Path::new(HELD_DIR).join(name));
 }
 
-/// A VM's configuration as the server uses it: while a rollback of it is unfinished, the
-/// host-side settings it had before (from the journal), never what the snapshot brought back.
 pub fn effective_config(
     paths: &VmPaths,
     read: impl FnOnce() -> Result<VmConfig, String>,
@@ -100,6 +98,11 @@ fn write_private(path: &str, contents: &[u8]) -> Result<(), Refusal> {
     file.sync_all().map_err(fail)?;
     drop(file);
     std::fs::rename(&tmp, path).map_err(fail)?;
+    if let Some(parent) = Path::new(path).parent() {
+        std::fs::File::open(parent)
+            .and_then(|d| d.sync_all())
+            .map_err(fail)?;
+    }
     Ok(())
 }
 
@@ -307,11 +310,7 @@ impl Vms {
         let _guard = self.lock.lock().expect("vm lock");
         let bytes = serde_json::to_vec_pretty(config).expect("configs serialize");
         disks::publish(&self.storage, config, || {
-            write_private(&paths.config(), &bytes)?;
-            // The old assignment may be released only after the rename is durable.
-            std::fs::File::open(paths.dir())
-                .and_then(|dir| dir.sync_all())
-                .map_err(|e| Refusal("state-write-failed", e.to_string()))
+            write_private(&paths.config(), &bytes)
         })
     }
 

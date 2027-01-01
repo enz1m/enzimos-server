@@ -263,18 +263,16 @@ pub fn backups(vms: &Vms, vm: Option<&str>) -> Vec<VmBackup> {
                     continue;
                 }
                 let dir = layout::backup_dir(&pool, &name, &stamp);
-                let manifest = super::jobs::read_manifest(&dir);
+                let manifest = super::jobs::checked_manifest(&dir, &name);
                 let created_at = jiff::civil::DateTime::strptime("%Y%m%d-%H%M%S", &stamp)
                     .ok()
                     .and_then(|d| d.to_zoned(jiff::tz::TimeZone::UTC).ok())
                     .map(|z| z.timestamp().as_second())
                     .unwrap_or(0);
                 let (files, complete, scheduled) = match manifest {
-                    Some(m) => {
-                        let whole = super::jobs::whole(&dir, &m);
-                        (m.files, whole, m.scheduled)
-                    }
-                    None => (Vec::new(), false, false),
+                    Ok(m) => (m.files, true, m.scheduled),
+                    Err(Refusal("state-unreadable" | "backup-newer", _)) => continue,
+                    Err(_) => (Vec::new(), false, false),
                 };
                 let size_bytes = std::fs::read_dir(&dir)
                     .map(|rd| {

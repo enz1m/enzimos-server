@@ -6240,6 +6240,7 @@ bring-older = 来自 { $date } 的最后一份完整副本
 bring-missing = { $pool } 还需要 { $size }
 bring-bad = 备份中有 { $count } 个文件已损坏
 bring-vm-off = 在您启动前保持关闭
+bring-vm-short = 备份中的磁盘小于设定大小，缺失的末尾部分无法恢复。
 bring-vm-without = 不含分配给它的磁盘和设备
 bring-files = 显示文件
 bring-another-pool = 其他存储池

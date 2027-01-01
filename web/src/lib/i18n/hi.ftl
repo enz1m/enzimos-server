@@ -6313,6 +6313,7 @@ bring-older = { $date } की, आख़िरी पूरी कॉपी
 bring-missing = { $pool } में { $size } और चाहिए
 bring-bad = बैकअप में { $count } फ़ाइलें ख़राब थीं
 bring-vm-off = जब तक आप चालू न करें, बंद
+bring-vm-short = सहेजी गई डिस्क का आकार तय आकार से छोटा था। उसका छूटा हुआ अंतिम भाग वापस नहीं मिला।
 bring-vm-without = इसे दी गई डिस्क और डिवाइस के बिना
 bring-files = फ़ाइलें दिखाएँ
 bring-another-pool = दूसरा पूल
