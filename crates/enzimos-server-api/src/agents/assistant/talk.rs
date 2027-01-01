@@ -1749,10 +1749,9 @@ async fn carry_out(
     let told = since.is_some_and(|at| before[at].kind == "event");
     let corrected = question_corrected(&before);
     let mut ordered = None;
-    let mut giving = false;
     let mut everyone = false;
     let put_aside = |item: &Item| item.data["aside"] == true;
-    let (mut differs, mut aside) = (false, None);
+    let mut aside = None;
     if let Ok(given) = arguments {
         let mut meant = tools::meant(state, &call.name, given, message).await;
         let done = |item: &Item| matches!(item.kind.as_str(), "look" | "step");
@@ -1777,10 +1776,9 @@ async fn carry_out(
                 order = opens(state, place, turn, message).await?;
             }
             if call.name == "share_folder" {
-                giving = order == Some(Order::Give);
                 let asked = asked_for(state, place, turn, message).await?;
                 let people = asked.fits_people(&meant, &who.signed_in.account.name);
-                differs = !people || !asked.fits_access(&meant);
+                let differs = !people || !asked.fits_access(&meant);
                 if differs && !settled && !turn.look_only {
                     aside = match !people && asked.people.is_empty() {
                         true => Some(WHO.to_owned()),
@@ -1937,14 +1935,6 @@ async fn carry_out(
             let mut take = |key| seen.as_object_mut().and_then(|seen| seen.remove(key));
             let shares = take(tools::LIST);
             problem = take(tools::PROBLEM);
-            if (differs || !giving)
-                && let Some(problem) = &mut problem
-                && problem["code"] == "shared-already"
-            {
-                // Matching the current rights does not mean the requested change is in place.
-                seen["answer"] = "Nothing was changed.".into();
-                *problem = json!({"code": "unchanged"});
-            }
             let about = &kept["arguments"];
             let looks = call.name == "get_storage"
                 && (matches!(about["only"].as_str(), Some("shares" | "folders"))
@@ -2042,7 +2032,7 @@ async fn carry_out(
     }
     if let Some(problem) = problem.filter(|problem| {
         let shown = problem["code"].as_str().unwrap_or_default();
-        !matches!(shown, "shared-already" | "unchanged")
+        shown != "unchanged"
     }) {
         add(state, &turn.chat, "problem", problem).await?;
         return Ok(Came::Shown);

@@ -304,8 +304,28 @@ fn known(wish: &Wish, plan: &Value) -> Option<bool> {
             smart()
                 && has_only(
                     plan,
-                    &["params", "revision", "layout", "operation", "interrupted"],
+                    &[
+                        "params",
+                        "revision",
+                        "layout",
+                        "operation",
+                        "interrupted",
+                        "replacement",
+                    ],
                 )
+                && plan.get("replacement").is_none_or(|change| {
+                    wish.operation == "smart-folder-share"
+                        && asked["replaceAccess"] == true
+                        && has_only(change, &["files", "deletedAccounts", "gains", "loses"])
+                        && change["files"].is_u64()
+                        && change["deletedAccounts"] == 0
+                        && change["loses"] == json!([])
+                        && change["gains"].as_array().is_some_and(|names| {
+                            names
+                                .iter()
+                                .all(|name| wish.access.iter().any(|a| name == &a.name))
+                        })
+                })
         }
         "smart-pool-destroy" => {
             smart()
@@ -876,4 +896,33 @@ pub(crate) async fn resume(state: AppState) {
             settle(&state, id, &chat, end).await;
         });
     }
+}
+
+#[test]
+fn changing_access_on_files_must_match_the_card() {
+    use enzimos_server_protocol::AccessLevel;
+    let wish = Wish {
+        action: "share-change",
+        name: "Photos".into(),
+        operation: "smart-folder-share",
+        params: json!({"users": ["ben"], "editors": ["ben"], "replaceAccess": true}),
+        facts: vec![],
+        access: vec![AssistantAccessChange {
+            name: "ben".into(),
+            now: AccessLevel::Read,
+            then: AccessLevel::Write,
+        }],
+        level: None,
+        already: None,
+    };
+    let mut plan = json!({
+        "operation": wish.operation, "params": wish.params,
+        "replacement": {"files": 1, "deletedAccounts": 0, "gains": [], "loses": []}
+    });
+    assert!(known(&wish, &plan).is_some());
+    plan["replacement"]["loses"] = json!(["anna"]);
+    assert!(known(&wish, &plan).is_none());
+    plan["replacement"]["loses"] = json!([]);
+    plan["replacement"]["gains"] = json!(["clara"]);
+    assert!(known(&wish, &plan).is_none());
 }

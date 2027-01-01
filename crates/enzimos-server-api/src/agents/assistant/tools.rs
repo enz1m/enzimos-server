@@ -2162,12 +2162,12 @@ async fn share_folder(
         .collect();
     let already = async || {
         let path = plain(&folder.path());
-        let mut said = format!("They have this access to “{path}” already. Nothing was changed.");
-        if !left_out.is_empty() {
-            said += &format!(" No password for shares yet: {}.", left_out.join(", "));
-        }
-        let problem = json!({"code": "shared-already", "names": left_out});
-        let mut already = json!({"answer": said, PROBLEM: problem});
+        // A model can ask for read access even when the person meant write.
+        // Show the actual rights without claiming the request is satisfied.
+        let mut already = json!({
+            "answer": "Nothing was changed.",
+            PROBLEM: {"code": "unchanged", "names": left_out},
+        });
         if let Ok(seen) = look::storage_now(state, Some("shares")).await {
             let mut list = share_list(&seen, &who.signed_in.account.name);
             list.retain(|share| share.folder == path);
@@ -2261,6 +2261,9 @@ fn share_wish(
         }
         if grants.is_empty() {
             wish.action = "share-make";
+        } else {
+            // Include existing files in the same review as the Shares page.
+            params["replaceAccess"] = true.into();
         }
         wish.operation = "smart-folder-share";
         wish.params = params;
