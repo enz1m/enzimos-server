@@ -1470,7 +1470,12 @@ fn remove_tree(
 
 /// `name`, or `name (2).ext`, `name (3).ext`... when it is taken.
 fn free_name(dir: &OwnedFd, name: &str) -> Result<String, Refusal> {
-    if stat_at(dir, name).is_err() {
+    let available = |candidate: &str| match stat_at(dir, candidate) {
+        Ok(_) => Ok(false),
+        Err(Refusal("not-found", _)) => Ok(true),
+        Err(e) => Err(e),
+    };
+    if available(name)? {
         return Ok(name.to_owned());
     }
     let (stem, ext) = match name.rsplit_once('.') {
@@ -1478,12 +1483,27 @@ fn free_name(dir: &OwnedFd, name: &str) -> Result<String, Refusal> {
         _ => (name, String::new()),
     };
     for n in 2..10_000 {
-        let candidate = format!("{stem} ({n}){ext}");
-        if stat_at(dir, &candidate).is_err() {
+        let suffix = format!(" ({n})");
+        let room = 255 - suffix.len();
+        let first = stem.chars().next().map_or(0, char::len_utf8);
+        let extension = &ext[..ext.floor_char_boundary(room - first)];
+        let prefix = &stem[..stem.floor_char_boundary(room - extension.len())];
+        let candidate = format!("{prefix}{suffix}{extension}");
+        if available(&candidate)? {
             return Ok(candidate);
         }
     }
     Err(refuse("exists", name))
+}
+
+#[test]
+fn a_numbered_copy_keeps_whole_characters_and_the_extension() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = open_root(temp.path().to_str().unwrap()).unwrap();
+    let name = format!("{}.jpg", "界".repeat(83));
+    std::fs::write(temp.path().join(&name), b"").unwrap();
+    let copy = free_name(&dir, &name).unwrap();
+    assert_eq!(copy, format!("{} (2).jpg", "界".repeat(82)));
 }
 
 /// Moves an entry under `name`, or its next free number, and returns the name it got.
