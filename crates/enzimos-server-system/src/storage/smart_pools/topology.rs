@@ -289,6 +289,25 @@ fn to_copy_again(s: &Store, pool: &str) -> Result<Option<CopyAgain>> {
     s.journal.single(&path)
 }
 
+/// Between jobs the folders can open, but the replacement still needs
+/// exclusive use of the app and VM storage on the same areas.
+pub(super) fn held_for_copy(s: &Store, pool: &str, l: &Layout) -> Result<BTreeSet<String>> {
+    let Some(copy) = to_copy_again(s, pool)? else {
+        return Ok(BTreeSet::new());
+    };
+    if begun_again().get(pool).copied().unwrap_or(0) >= TRIES
+        || !l.local.missing.is_empty()
+        || !s.members_gone(pool)?.is_empty()
+    {
+        return Ok(BTreeSet::new());
+    }
+    Ok(l.areas
+        .iter()
+        .filter(|a| a.legs.contains(&copy.source))
+        .map(|a| a.fs_uuid.clone())
+        .collect())
+}
+
 /// Called whenever the pool opens.
 pub(super) fn expect_copy(s: &Store, pool: &str) {
     if !matches!(to_copy_again(s, pool), Ok(None)) {
@@ -349,7 +368,10 @@ fn copy_again(mount: super::IntentMount, pool: String) {
         let params = serde_json::json!({
             "pool": pool, "member": source, "target": target, "confirm": old.disk.serial,
         });
-        Ok(Some((params, open)))
+        // A new writer cannot start while the job holds the pool. Let
+        // the other areas open for their apps and VMs first.
+        let ready = open && super::workloads::ready_beside(&s, &pool, &layout, &source)?;
+        Ok(Some((params, ready)))
     };
     let (params, open) = match wanted() {
         Ok(Some(found)) => found,
@@ -1799,14 +1821,17 @@ impl Store {
         let l = &j.layout;
         let ids = j.moving();
         let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
-        let used = || -> Result<bool> {
+        // A shared folder lent to an app has its own mount, independent
+        // of the app's storage. Keep the closed path for those folders.
+        let used = || {
             let state = crate::storage::state::StateFiles::system();
-            let wanted = super::workloads::wanted(&self.journal)?;
-            let hosts = |id: &&str| wanted.contains(&super::workloads::alias(pool, id));
-            Ok(ids.iter().any(hosts)
-                || !super::workloads::on_disk(&state, pool, l, source)
-                    .1
-                    .is_empty())
+            !super::workloads::on_disk(&state, pool, l, source)
+                .1
+                .is_empty()
+                || ids.iter().any(|id| {
+                    super::writers::cohort::Cohort::lookup_home(pool, id)
+                        .is_some_and(|c| c.hosts_workloads())
+                })
         };
         let begun = begun_again().get(pool).copied().unwrap_or(0);
         if tried(j, 0).max(begun) >= TRIES
@@ -1817,7 +1842,7 @@ impl Store {
             || (l.parity_sets.iter()).any(|set| set.has_member(source))
             || (l.fast_mirrors.iter())
                 .any(|fm| fm.ssd_side.contains(source) || fm.hdd_side.contains(source))
-            || used()?
+            || used()
         {
             return Ok(false);
         }
@@ -2476,6 +2501,42 @@ mod parity_retirement_tests {
         ParityMember, ParitySet, ParitySetState, ParityTier, TierKind,
     };
     use std::collections::BTreeSet;
+
+    #[test]
+    fn only_the_areas_waiting_for_a_copy_hold_back_apps() {
+        let (_dir, mut store, pool, mut layout, disks, _files) = super::super::tests::setup();
+        super::super::tests::create(&mut store, &pool, &layout, &disks).unwrap();
+        let source = layout.areas[0].legs[0].clone();
+        let target = super::super::tests::member(3).records_guid;
+        let area = layout.areas[0].fs_uuid.clone();
+        let mut other = layout.areas[0].clone();
+        other.fs_uuid = "20000000-0000-0000-0000-000000000002".into();
+        other.legs[0] = super::super::tests::member(4).records_guid;
+        layout.areas.push(other);
+        let path = again_path(&pool);
+        store
+            .journal
+            .replace(
+                &path,
+                &Some(CopyAgain {
+                    source,
+                    target: target.clone(),
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            held_for_copy(&store, &pool, &layout).unwrap(),
+            BTreeSet::from([area])
+        );
+        layout.local.missing.insert(target.clone());
+        assert!(held_for_copy(&store, &pool, &layout).unwrap().is_empty());
+        layout.local.missing.clear();
+        begun_again().insert(pool.clone(), TRIES);
+        assert!(held_for_copy(&store, &pool, &layout).unwrap().is_empty());
+        begun_again().remove(&pool);
+        layout.areas[0].legs[0] = target;
+        assert!(held_for_copy(&store, &pool, &layout).unwrap().is_empty());
+    }
 
     #[test]
     fn only_the_pinned_replacement_keeps_its_writer() {

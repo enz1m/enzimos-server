@@ -625,6 +625,15 @@ pub(crate) fn make_room(name: &str, bytes: u64) -> Result<bool> {
     }
 }
 
+pub(super) fn ready_beside(store: &Store, pool: &str, l: &Layout, source: &str) -> Result<bool> {
+    let wanted = wanted(&store.journal)?;
+    Ok(homes(store, pool, l).iter().all(|h| {
+        !wanted.contains(&h.name)
+            || l.home_uses(&h.area, |m| m == source)
+            || Cohort::lookup_home(pool, &h.area).is_some_and(|c| c.hosts_workloads())
+    }))
+}
+
 fn homes(store: &Store, pool: &str, l: &Layout) -> Vec<Home> {
     let mut result = Vec::new();
     for area in l
@@ -1124,7 +1133,13 @@ pub(crate) fn request(name: Option<&str>) -> Result<serde_json::Value> {
         let Ok(layout) = store.verified_layout(&pool) else {
             continue;
         };
-        let choices = homes(&store, &pool, &layout);
+        // As during the replacement itself, leave these homes out of
+        // both the list and requests by name, including automatic starts.
+        let Ok(held) = super::topology::held_for_copy(&store, &pool, &layout) else {
+            continue;
+        };
+        let mut choices = homes(&store, &pool, &layout);
+        choices.retain(|h| !held.contains(&h.area));
         if choices.is_empty() {
             list.push(Home {
                 pool: pool.clone(),
