@@ -1384,7 +1384,7 @@ fn validate_restore(top: &Top) -> Result<(), Refusal> {
     )?;
     let cmdline = run(
         "/usr/lib/systemd/ukify",
-        &["inspect", "--section=.cmdline:text", &image],
+        &["inspect", &image, "--section=.cmdline:text"],
     )?;
     let expected = format!("rootflags=subvolid={}", id.trim());
     if !subvolume_exists(top, RESTORE)?
