@@ -7188,16 +7188,7 @@ fn make_replacement_side(
 
     let int_name = fast_mirror_integrity_name(pool, &fm.home_id, &job.side);
     let _ = super::linux::command("integritysetup", &["close", &int_name]);
-    format_integrity(&backing, job.journal_mib, true)?;
-    super::checksums::open(&backing, &int_name)?;
-    let map = format!("/dev/mapper/{int_name}");
-    verify_zero_readback_o_direct(&map)?;
-    // md refuses a smaller one, and by then the job can't be given up any more.
-    require(
-        mapping_sectors(&map)? >= fm.exported_sectors,
-        "the new Fast mirror side is smaller than the one that is left",
-    )?;
-    Ok(map)
+    prepare_copy(pool, fm, job, &backing, &int_name)
 }
 
 /// Checks that a side can be replaced, with the mirror open on the other one.
@@ -7294,19 +7285,72 @@ fn clear_stale_side(
     let name = fast_mirror_integrity_name(pool, &fm.home_id, &job.side);
     super::guard::verified_dm_close(&name, None, Some(&backing))?;
     super::checksums::erase_header(&backing)?;
-    format_integrity(&backing, job.journal_mib, false)?;
+    prepare_copy(pool, fm, job, &backing, &name)
+}
+
+fn copy_sectors(pool: &str, fm: &FastMirrorRecord, side: &str) -> Option<u64> {
+    let path = fast_mirror_md_path(pool, &fm.home_id);
+    let md = super::telemetry::md_dir(&path)?;
+    let read = |key: &str| {
+        std::fs::read_to_string(md.join(key))
+            .ok()
+            .map(|v| v.trim().to_owned())
+    };
+    let sectors = mapping_sectors(&path).ok()?;
+    let name = fast_mirror_integrity_name(pool, &fm.home_id, other_side(side));
+    let dev = std::fs::canonicalize(format!("/dev/mapper/{name}")).ok()?;
+    let from = format!("dev-{}", dev.file_name()?.to_str()?);
+    (read("level")? == "raid1"
+        && read("metadata_version")? == "1.2"
+        && read("raid_disks")? == "2"
+        && read("degraded")? == "1"
+        && read("sync_action")? == "idle"
+        && read("component_size")?
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(2)?
+            == sectors
+        && sectors > 0
+        && sectors.is_multiple_of(8)
+        && sectors <= fm.exported_sectors
+        && read(&format!("{from}/state"))?
+            .split(',')
+            .any(|s| s == "in_sync")
+        && super::first_pass::no_gaps(&md, &from)
+        && md_uuid(&path).ok()? == fm.md_uuid)
+        .then_some(sectors)
+}
+
+fn prepare_copy(
+    pool: &str,
+    fm: &FastMirrorRecord,
+    job: &FastMirrorReplaceJob,
+    backing: &str,
+    name: &str,
+) -> Result<String> {
+    let copy = copy_sectors(pool, fm, &job.side);
+    format_integrity(backing, job.journal_mib, copy.is_none())?;
+    super::checksums::open(backing, name)?;
     let map = format!("/dev/mapper/{name}");
-    super::checksums::open(&backing, &name)?;
-    super::first_pass::erase_ends(&map)?;
-    // Whoever looked at it before that got an error, and these are counted
-    // until it is closed.
-    let _ = super::linux::command("udevadm", &["settle", "--timeout=10"]);
-    super::guard::verified_dm_close(&name, None, Some(&backing))?;
-    super::checksums::open(&backing, &name)?;
+    // md refuses a smaller one, and after the join the job can't be given up.
+    let size = mapping_sectors(&map)?;
     require(
-        mapping_sectors(&map)? >= fm.exported_sectors,
-        "the side to rebuild is smaller than the one that is left",
+        size >= fm.exported_sectors,
+        "the new Fast mirror side is smaller than the one that is left",
     )?;
+    if let Some(copy) = copy {
+        super::first_pass::erase_edges(&map, size - copy)?;
+        // Probes before the ends were written count until the mapping closes.
+        let _ = super::linux::command("udevadm", &["settle", "--timeout=10"]);
+        super::guard::verified_dm_close(name, None, Some(backing))?;
+        super::checksums::open(backing, name)?;
+        require(
+            mapping_sectors(&map)? == size,
+            "the Fast mirror side changed size",
+        )?;
+    } else {
+        verify_zero_readback_o_direct(&map)?;
+    }
     Ok(map)
 }
 

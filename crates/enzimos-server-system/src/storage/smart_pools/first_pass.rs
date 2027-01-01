@@ -33,15 +33,39 @@ impl FirstPass {
 /// Everything looks at the start and the end of a new disk, mdadm included, so
 /// they have to be readable.
 pub(super) fn erase_ends(map: &str) -> Result<()> {
-    const START: u64 = 256;
-    const END: u64 = 8;
+    erase_edges(map, 0)
+}
+
+/// md can put its data anywhere that fits. Even at either extreme the
+/// unwritten part must lie entirely inside the copy.
+fn edges(size: u64, surplus_sectors: u64) -> [(u64, u64); 2] {
+    let extra = surplus_sectors.div_ceil(2048);
+    let start = extra.max(256);
+    let end = extra.saturating_add(1).max(8);
+    let mib = size.div_ceil(1 << 20);
+    [(0, start.min(mib)), (mib.saturating_sub(end), end.min(mib))]
+}
+
+#[test]
+fn the_copy_and_the_erased_ends_cover_the_whole_side() {
+    let copy = 4_169_984;
+    for size in [4_174_128, 4_247_728, 5_000_008] {
+        let [(0, start), (tail, end)] = edges(size * 512, size - copy) else {
+            unreachable!()
+        };
+        assert!(start * 2048 >= size - copy);
+        assert!(tail * 2048 <= copy);
+        assert!((tail + end) * 2048 >= size);
+    }
+}
+
+pub(super) fn erase_edges(map: &str, surplus_sectors: u64) -> Result<()> {
     let size: u64 = linux::command("blockdev", &["--getsize64", map])?
         .trim()
         .parse()
         .map_err(unavailable)?;
-    let mib = size.div_ceil(1 << 20);
     let to = format!("of={map}");
-    for (seek, count) in [(0, START.min(mib)), (mib.saturating_sub(END), END.min(mib))] {
+    for (seek, count) in edges(size, surplus_sectors) {
         let left = size - (seek << 20);
         linux::command(
             "dd",
@@ -93,6 +117,11 @@ fn reads(md: &Path, file: &str, wanted: &str) -> bool {
     std::fs::read_to_string(md.join(file)).is_ok_and(|v| v.trim() == wanted)
 }
 
+pub(super) fn no_gaps(md: &Path, side: &str) -> bool {
+    reads(md, &format!("{side}/bad_blocks"), "")
+        && reads(md, &format!("{side}/unacknowledged_bad_blocks"), "")
+}
+
 /// Whether md wrote every block of both sides. It goes on after an error and
 /// only notes the area as bad.
 fn complete(md: &Path) -> bool {
@@ -104,8 +133,7 @@ fn complete(md: &Path) -> bool {
         && sides.iter().all(|side| {
             std::fs::read_to_string(md.join(side).join("state"))
                 .is_ok_and(|s| s.trim().split(',').any(|s| s == "in_sync"))
-                && reads(&format!("{side}/bad_blocks"), "")
-                && reads(&format!("{side}/unacknowledged_bad_blocks"), "")
+                && no_gaps(md, side)
         })
 }
 
