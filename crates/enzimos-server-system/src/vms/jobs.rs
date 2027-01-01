@@ -29,6 +29,18 @@ pub fn read_manifest(dir: &str) -> Option<Manifest> {
     serde_json::from_slice(&bytes).ok()
 }
 
+/// Whether every file a backup needs is there in its full length. Their contents are only read by
+/// a restore.
+pub fn whole(dir: &str, manifest: &Manifest) -> bool {
+    backup::expected_files(&manifest.config)
+        .iter()
+        .all(|name| manifest.files.iter().any(|f| f.name == *name))
+        && manifest.files.iter().all(|f| {
+            std::fs::symlink_metadata(format!("{dir}/{}", f.name))
+                .is_ok_and(|m| m.is_file() && m.len() == f.size_bytes)
+        })
+}
+
 /// A backup's manifest, checked: the exact files its VM needs, and a configuration equal to the
 /// stored `vm.json`. `dir` was resolved through trusted directories (`ops::resolve_backup`).
 pub fn checked_manifest(dir: &str, vm: &str) -> Result<Manifest, Refusal> {

@@ -270,7 +270,10 @@ pub fn backups(vms: &Vms, vm: Option<&str>) -> Vec<VmBackup> {
                     .map(|z| z.timestamp().as_second())
                     .unwrap_or(0);
                 let (files, complete, scheduled) = match manifest {
-                    Some(m) => (m.files, true, m.scheduled),
+                    Some(m) => {
+                        let whole = super::jobs::whole(&dir, &m);
+                        (m.files, whole, m.scheduled)
+                    }
                     None => (Vec::new(), false, false),
                 };
                 let size_bytes = std::fs::read_dir(&dir)
