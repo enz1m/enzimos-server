@@ -4633,6 +4633,11 @@ impl Apps {
             runtime::start_docker("60s")?;
             return self.stop_for_owner(id).map(drop);
         }
+        self.keep_stopped(id)
+    }
+
+    /// Leaves an app stopped until somebody starts it.
+    pub(crate) fn keep_stopped(&self, id: &str) -> Result<(), Refusal> {
         std::fs::write(self.compose_file(id).with_file_name(runtime::STOPPED), b"")
             .map_err(|e| Refusal("state-write-failed", e.to_string()))
     }

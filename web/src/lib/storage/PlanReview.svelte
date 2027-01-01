@@ -89,7 +89,7 @@
   type ShareChange = { label: string; from?: string | null; to?: string | null; person?: string | null };
   const shareChanges = $derived(!isApp && Array.isArray(plan.storage) ? (plan.storage as ShareChange[]).filter((c) => "to" in c) : []);
   const gpu = $derived(plan.gpu && typeof plan.gpu === "object" ? (plan.gpu as { from: boolean; to: boolean }) : null);
-  type Dependents = { replicas?: string[]; shares: string[]; apps: { id: string; name: string }[]; vms: string[]; libraryVms: string[]; libraryUnknown: boolean; backups: string | null; datasets: string[]; snapshots: number };
+  type Dependents = { replicas?: string[]; shares: string[]; apps: { id: string; name: string }[]; stops?: { id: string; name: string }[]; vms: string[]; libraryVms: string[]; libraryUnknown: boolean; backups: string | null; datasets: string[]; snapshots: number };
   const dependents = $derived(plan.dependents as Dependents | undefined);
   const removedDisks = $derived((plan.removedDisks as PlanDisk[] | undefined) ?? []);
   const coral=$derived(plan.coral as {from:boolean;to:boolean}|undefined);
@@ -308,6 +308,7 @@
       <ul class="allowed">
         {#if dependents.shares.length}<li>{t("plan-removes-shares", { shares: dependents.shares.join(", ") })}</li>{/if}
         {#if dependents.apps.length}<li>{t("plan-removes-apps", { apps: dependents.apps.map((a) => a.name).join(", ") })}</li>{/if}
+        {#if dependents.stops?.length}<li>{t("plan-forgets-folders", { apps: dependents.stops.map((a) => a.name).join(", ") })}</li>{/if}
         {#if dependents.vms.length}<li>{t("plan-removes-vms", { vms: dependents.vms.join(", ") })}</li>{/if}
         {#if dependents.libraryVms.length}<li>{t("plan-removes-vm-images", { vms: dependents.libraryVms.join(", ") })}</li>{/if}
         {#if dependents.libraryUnknown}<li>{t("plan-vm-images-unknown")}</li>{/if}

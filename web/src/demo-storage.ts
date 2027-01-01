@@ -600,6 +600,7 @@ export const destroyPlan = {
   dependents: {
     shares: ["media", "photos"],
     apps: [{ id: "jellyfin", name: "Jellyfin" }, { id: "immich", name: "Immich" }, { id: "vaultwarden", name: "Vaultwarden" }],
+    stops: [{ id: "navidrome", name: "Navidrome" }],
     vms: ["desktop"],
     libraryVms: ["router"],
     libraryUnknown: false,

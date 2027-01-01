@@ -1095,8 +1095,9 @@ pub(super) fn dependents(
 }
 
 /// `pool-destroy`: `{name, confirm}`. `confirm` must repeat the name. Stops
-/// and removes what depends on the pool (its shares, the apps that use it,
-/// the backups kept there), destroys the pool and leaves its disks empty.
+/// and removes what depends on the pool (its shares, the apps whose data is
+/// there, the backups kept there), destroys the pool and leaves its disks
+/// empty. Apps that only use a folder of it are stopped and stay installed.
 pub struct PoolDestroy {
     pub state: StateFiles,
     pub apps: Apps,
@@ -1123,8 +1124,7 @@ impl Provider for PoolDestroy {
             ));
         }
         crate::apps::custom::check_storage(Some(name), None)?;
-        let mut deps = dependents(&self.state, &self.apps, &pool)?;
-        deps.apps.append(&mut deps.folder_users);
+        let deps = dependents(&self.state, &self.apps, &pool)?;
         if !deps.docker_users.is_empty() {
             return Err(Refusal(
                 "pool-in-use",
@@ -1153,6 +1153,7 @@ impl Provider for PoolDestroy {
                 "replicas":replicas,
                 "shares": deps.shares,
                 "apps": deps.apps.iter().map(|(id, n)| json!({ "id": id, "name": n })).collect::<Vec<_>>(),
+                "stops": deps.folder_users.iter().map(|(id, n)| json!({ "id": id, "name": n })).collect::<Vec<_>>(),
                 "vms": deps.vms,
                 "libraryVms": deps.library_vms,
                 "libraryUnknown": deps.library_unknown,
@@ -1246,8 +1247,7 @@ fn destroy_claimed(
     }
     let _guard = crate::apps::custom::storage_guard()?;
     crate::apps::custom::check_storage(Some(&name), None)?;
-    let mut deps = dependents(state, apps, &pool)?;
-    deps.apps.append(&mut deps.folder_users);
+    let deps = dependents(state, apps, &pool)?;
     let planned = &plan["dependents"];
     let list = |key: &str| {
         let mut v = serde_json::from_value::<Vec<String>>(planned[key].clone()).unwrap_or_default();
@@ -1258,20 +1258,22 @@ fn destroy_claimed(
         v.sort();
         v
     };
-    let app_ids: Vec<String> = deps.apps.iter().map(|(id, _)| id.clone()).collect();
-    let mut planned_apps: Vec<String> = planned["apps"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x["id"].as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
-    planned_apps.sort();
+    let ids = |apps: &[(String, String)]| -> Vec<String> {
+        apps.iter().map(|(id, _)| id.clone()).collect()
+    };
+    let (app_ids, stop_ids) = (ids(&deps.apps), ids(&deps.folder_users));
+    let planned_apps = |key: &str| {
+        let apps = planned[key].as_array().into_iter().flatten();
+        sorted(
+            apps.filter_map(|x| x["id"].as_str().map(String::from))
+                .collect(),
+        )
+    };
     if (pool.kind == PoolKind::Zfs
         && planned["replicas"] != json!(crate::replication::deletion_review(&name)?))
         || list("shares") != sorted(deps.shares.clone())
-        || planned_apps != sorted(app_ids.clone())
+        || planned_apps("apps") != sorted(app_ids.clone())
+        || planned_apps("stops") != sorted(stop_ids.clone())
         || list("vms") != deps.vms
         || list("libraryVms") != deps.library_vms
         || list("datasets") != sorted(deps.datasets.clone())
@@ -1295,8 +1297,10 @@ fn destroy_claimed(
     super::mirror::check_no_vms(&pool)?;
     // Stop dependents while keeping state so a failed destroy can restore them.
     let models = crate::apps::models::withdraw(&pool);
+    let users = || app_ids.iter().chain(&stop_ids);
+    let running: Vec<&String> = users().filter(|id| !apps.stopped(id)).collect();
     progress("pool-stop-apps");
-    for id in &app_ids {
+    for id in users() {
         apps.stop_app(id);
     }
     progress("pool-remove-shares");
@@ -1319,11 +1323,14 @@ fn destroy_claimed(
         if deps.docker {
             let _ = try_run("systemctl", &["start", "docker.service"]);
         }
-        for id in &app_ids {
+        for id in &running {
             apps.start(id);
         }
         why
     };
+    for id in &stop_ids {
+        apps.keep_stopped(id).map_err(undo)?;
+    }
     // Docker holds its files open; with them on this pool it stops first.
     if deps.docker {
         let _ = try_run("systemctl", &["stop", "docker.service", "docker.socket"]);
