@@ -583,20 +583,32 @@ impl Cohort {
         {
             return Ok((layout, false));
         }
+        Ok((self.fresh(store, head)?.0, true))
+    }
+    fn fresh(
+        &self,
+        store: &Store,
+        head: Revision,
+    ) -> Result<(Box<Layout>, Option<activation::VerifiedArea>)> {
         let changes = super::super::journal::changes();
         let pool = &self.revision.pool;
-        let mut layout = self.verify(store)?;
+        let (mut layout, mut probe) = self.verify(store)?;
         let mirrors = recent::Mirrors::read(pool, &layout, &self.area)?;
         if !mirrors.complete() {
             // It may have lost that side after it was verified.
-            layout = self.verify(store)?;
+            (layout, probe) = self.verify(store)?;
         }
         let root = super::home_mount_path(pool, &layout, &self.area)?;
         let checked = Recent::new(changes, head, layout.clone(), (&self.area, root), mirrors)?;
         *self.recent() = Some(checked);
-        Ok((layout, true))
+        let probe = probe.filter(|_| {
+            !super::super::journal::writing()
+                && changes == super::super::journal::changes()
+                && !super::super::replacing(pool)
+        });
+        Ok((layout, probe))
     }
-    fn verify(&self, store: &Store) -> Result<Box<Layout>> {
+    fn verify(&self, store: &Store) -> Result<(Box<Layout>, Option<activation::VerifiedArea>)> {
         let pool = &self.revision.pool;
         check_no_blocking_intent_jobs(store, pool, &self.area)?;
         let l = store.layout_for_home(pool, Some(&self.area))?;
@@ -614,7 +626,7 @@ impl Cohort {
                     .find(|p| p.home_id == home_id)
                     .ok_or_else(|| invalid("parity writer home offline"))?;
                 super::super::parity::validate_parity_for_smb(store, pool, &l, ps)?;
-                return Ok(l);
+                return Ok((l, None));
             }
             Some(super::WriterHome::FastMirror { home_id, .. }) => {
                 let fm = l
@@ -623,7 +635,7 @@ impl Cohort {
                     .find(|f| f.home_id == home_id)
                     .ok_or_else(|| invalid("FastMirror writer home offline"))?;
                 super::super::ssd_tier::validate_fast_mirror_for_smb(pool, fm, &store.journal)?;
-                return Ok(l);
+                return Ok((l, None));
             }
             Some(super::WriterHome::Area { .. }) => {}
             None => return Err(invalid("writer home offline")),
@@ -655,7 +667,7 @@ impl Cohort {
                 &root,
                 Some(&store.journal),
             )?;
-            return Ok(l);
+            return Ok((l, None));
         }
         let v = store.probe(pool, &l, a)?;
         require(
@@ -668,9 +680,14 @@ impl Cohort {
             "writer root backing device mismatch",
         )?;
         super::super::linux::no_device_errors(&root)?;
-        Ok(l)
+        Ok((l, Some(v)))
     }
-    fn unchanged(&self, store: &Store, layout: &Layout) -> Result<()> {
+    fn unchanged(
+        &self,
+        store: &Store,
+        layout: &Layout,
+        probe: Option<activation::VerifiedArea>,
+    ) -> Result<()> {
         let pool = &self.revision.pool;
         match super::WriterHome::resolve(layout, &self.area) {
             Some(super::WriterHome::Area { .. }) => {
@@ -680,7 +697,7 @@ impl Cohort {
                         .iter()
                         .find(|a| a.fs_uuid == self.area)
                         .ok_or_else(|| invalid("missing completion area"))?;
-                    growth_check(pool, layout, a)?;
+                    growth_check(pool, layout, a, probe)?;
                 }
                 store.check_home_loss(pool, layout, &self.area)
             }
@@ -694,8 +711,8 @@ impl Cohort {
     /// Every check there is, whatever was found a moment ago.
     pub(super) fn check_all(&self, store: &Store) -> Result<(Box<Layout>, recent::Mirrors)> {
         *self.recent() = None;
-        let (layout, _) = self.check(store)?;
-        self.unchanged(store, &layout)?;
+        let (layout, probe) = self.fresh(store, self.head()?)?;
+        self.unchanged(store, &layout, probe)?;
         let mirrors = self.recent().as_ref().map(|r| r.mirrors.clone());
         Ok((layout, mirrors.unwrap_or_default()))
     }
@@ -730,7 +747,7 @@ impl Cohort {
             // Read the device errors after the sync that could have caused them.
             let (layout, looked) = self.check(store)?;
             if looked {
-                self.unchanged(store, &layout)?;
+                self.unchanged(store, &layout, None)?;
                 self.permits.clear_failing();
             }
             Ok(())
@@ -974,9 +991,19 @@ pub fn shutdown(mount: IntentMount) {
     }
 }
 
-fn growth_check(pool: &str, l: &Layout, a: &super::Area) -> Result<()> {
+fn growth_check(
+    pool: &str,
+    l: &Layout,
+    a: &super::Area,
+    probe: Option<activation::VerifiedArea>,
+) -> Result<()> {
     let live = if l.home_degraded(&a.fs_uuid) {
         activation::probe(pool, l, a)?
+    } else if let Some(v) = probe.filter(|_| {
+        a.legs.len() == 2 && !a.striped() && a.preset == enzimos_server_protocol::SmartPreset::Safe
+    }) {
+        // Only a fresh probe under this Store lock can supply the bindings.
+        super::growth::measured(pool, l, a, false, Some(v))?.1
     } else {
         super::growth::measure(pool, l, a)?.1
     };

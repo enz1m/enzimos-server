@@ -268,17 +268,21 @@ pub(super) fn measure(
     layout: &Layout,
     a: &Area,
 ) -> Result<(health::LiveSpace, activation::VerifiedArea)> {
-    measured(pool, layout, a, true)
+    measured(pool, layout, a, true, None)
 }
 
-fn measured(
+pub(super) fn measured(
     pool: &str,
     layout: &Layout,
     a: &Area,
     repair: bool,
+    probe: Option<activation::VerifiedArea>,
 ) -> Result<(health::LiveSpace, activation::VerifiedArea)> {
     let path = online(pool, a)?;
-    let v = activation::probe(pool, layout, a)?;
+    let v = match probe {
+        Some(v) => v,
+        None => activation::probe(pool, layout, a)?,
+    };
     require(v.status.writable, "area not writable")?;
     // The chunk tree on disk is one commit behind. Read the live totals after
     // it, and count what they have more as taken from the unallocated space.
@@ -290,7 +294,7 @@ fn measured(
         let (lv, size) = sizes(pool, leg(layout, member)?, &a.fs_uuid, id)?;
         if lv != size && repair && a.striped() {
             finish_replacement(pool, layout, a, &v)?;
-            return measured(pool, layout, a, false);
+            return measured(pool, layout, a, false, None);
         }
         require(lv == size, "resize pending")?;
         device_bytes.insert(id, size);
@@ -316,7 +320,7 @@ fn measured(
     Ok((space, v))
 }
 fn budget(pool: &str, layout: &Layout, a: &Area, already_allocated: bool) -> Result<u64> {
-    let (space, v) = measured(pool, layout, a, false)?;
+    let (space, v) = measured(pool, layout, a, false, None)?;
     // A fenced transfer can also fit entirely inside existing chunks.
     // This says nothing about further allocation on wider geometries.
     health::estimate(a, &v.tree, &space)
