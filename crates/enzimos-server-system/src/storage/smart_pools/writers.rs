@@ -1376,6 +1376,8 @@ impl Store {
         require(!super::pool_busy_for_others(pool), super::POOL_BUSY)?;
         if let Some(job) = self.pending_job(pool)? {
             super::topology::interrupted(&job);
+        } else {
+            super::topology::expect_copy(self, pool);
         }
         let result = self.recover_writers(pool);
         if let Err(e) = super::ssd_tier::FastMirrorCreateJob::resume_cancel(self, pool) {

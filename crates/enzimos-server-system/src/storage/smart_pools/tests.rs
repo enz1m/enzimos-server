@@ -1422,6 +1422,36 @@ fn a_folder_that_could_not_be_added_does_not_block_the_pool() {
 }
 
 #[test]
+fn an_unfinished_replacement_can_end_with_the_pool_as_it_was() {
+    let (dir, mut s, p, l, d, _) = setup();
+    let base = create(&mut s, &p, &l, &d).unwrap();
+    let steps = vec![
+        jobs::Step::Scrub {
+            area: l.areas[0].fs_uuid.clone(),
+        },
+        jobs::Step::RetireMember {
+            source: l.members[0].records_guid.clone(),
+        },
+    ];
+    let j = s
+        .begin_job(&base, &l, SmartPoolDiskReplace, &digest(b"approved"), steps)
+        .unwrap();
+    let mut provider = FakeProvider {
+        interrupt: true,
+        ..Default::default()
+    };
+    assert!(s.execute(&j, &mut provider).is_err());
+    assert!(s.cancel_job(&p, &j.id).is_err());
+    s.end_without_change(&j, d).unwrap();
+    drop(s);
+    let s = Store::fixture(dir.path(), false).unwrap();
+    assert!(s.pending_job(&p).unwrap().is_none());
+    let h = s.history(&p).unwrap();
+    assert!(h.settled() && !h.decided_job(&j));
+    jobs::verify_layout(h.tip().unwrap(), &l).unwrap();
+}
+
+#[test]
 fn loss_after_growth_decision_keeps_the_committed_target_through_adjudication() {
     let (dir, mut s, p, l, d, _) = setup();
     let base = create(&mut s, &p, &l, &d).unwrap();

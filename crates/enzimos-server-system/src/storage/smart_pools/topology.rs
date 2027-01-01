@@ -107,16 +107,7 @@ pub(super) fn borrow_mounts(s: &Store, pool: &str, steps: &[Step]) -> Result<Liv
         activation::home_writable(pool, &layout, id)?;
         let root = activation::path(pool, id);
         let pin = std::fs::File::open(&root).map_err(unavailable)?;
-        let v = activation::probe(pool, &layout, a)?;
-        require(
-            v.bindings == a.devices && v.status.writable && replace_state(&root)? == Replace::Idle,
-            "surviving devices do not support saving",
-        )?;
-        super::linux::no_device_errors(&root)?;
-        require(
-            v.paths.len() == 1 && mounted_members(pool, &layout, a, &root)?,
-            "survivor map changed",
-        )?;
+        let v = sound_survivor(pool, &layout, a, &root)?;
         let paths: Vec<_> = v.paths.iter().map(String::as_str).collect();
         require(
             super::readiness::verify_mount_backing_device_in_set(&root, &paths)?,
@@ -136,6 +127,26 @@ pub(super) fn borrow_mounts(s: &Store, pool: &str, steps: &[Step]) -> Result<Liv
         },
     );
     Ok(Live { pool: pool.into() })
+}
+
+/// The mounted half of this mirror has everything and can be saved to.
+fn sound_survivor(
+    pool: &str,
+    layout: &Layout,
+    a: &Area,
+    root: &str,
+) -> Result<activation::VerifiedArea> {
+    let v = activation::probe(pool, layout, a)?;
+    require(
+        v.bindings == a.devices && v.status.writable && replace_state(root)? == Replace::Idle,
+        "surviving devices do not support saving",
+    )?;
+    super::linux::no_device_errors(root)?;
+    require(
+        v.paths.len() == 1 && mounted_members(pool, layout, a, root)?,
+        "survivor map changed",
+    )?;
+    Ok(v)
 }
 
 // Queue only the jobs found during startup. A failed operation must not
@@ -194,6 +205,9 @@ fn resume_one(mount: super::IntentMount, pool: String, id: String) {
     if !crate::update::automation_ready() || super::pool_busy(&pool) {
         return defer(pool, id);
     }
+    if id == AGAIN {
+        return copy_again(mount, pool);
+    }
     let waited = (waiting().get(&pool).filter(|j| j.id == id)).cloned();
     // Opening the store pauses the writers of all pools. A disk that is away
     // or hangs must not do that.
@@ -238,13 +252,158 @@ fn resume_one(mount: super::IntentMount, pool: String, id: String) {
         (Err(_), _) | (_, Err(_)) => return defer(pool, id),
         _ => return,
     }
-    if let Err(e) = s.resume_linux(&pool) {
+    let opens_first = s.end_to_open(&j).unwrap_or_else(|e| {
+        tracing::info!(pool, %e, "going on with the disk replacement with the folders closed");
+        // It may have ended all the same.
+        matches!(s.pending_job(&pool), Ok(None))
+    });
+    if !opens_first && let Err(e) = s.resume_linux(&pool) {
         tracing::warn!(pool,%e,"could not finish the interrupted disk replacement");
     } else if let Err(e) = s.activate_at_start(&pool) {
         tracing::warn!(pool,%e,"could not reopen the repaired pool");
     }
     drop(s);
     super::readiness::refresh_soon(&mount);
+}
+
+/// Stands for the ID of a replacement that has yet to start again.
+const AGAIN: &str = "again";
+
+/// A replacement that ended only so that its folders could open. Kept until
+/// the next one has begun.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CopyAgain {
+    source: String,
+    target: String,
+}
+
+fn again_path(pool: &str) -> String {
+    format!("pools/{pool}/copy-again")
+}
+
+fn to_copy_again(s: &Store, pool: &str) -> Result<Option<CopyAgain>> {
+    let path = again_path(pool);
+    if !s.journal.exists(&path)? {
+        return Ok(None);
+    }
+    s.journal.single(&path)
+}
+
+/// Called whenever the pool opens.
+pub(super) fn expect_copy(s: &Store, pool: &str) {
+    if !matches!(to_copy_again(s, pool), Ok(None)) {
+        defer(pool.to_owned(), AGAIN.into());
+    }
+}
+
+/// Starts the replacement that [`Store::end_to_open`] ended, the way the owner
+/// did, as soon as people can save again.
+fn copy_again(mount: super::IntentMount, pool: String) {
+    use std::time::{Duration, Instant};
+    // How long the folders may take to open before the copy goes first.
+    const PATIENCE: Duration = Duration::from_secs(20 * 60);
+    let later = || defer(pool.clone(), AGAIN.into());
+    let (since, next) = {
+        let now = Instant::now();
+        *again().entry(pool.clone()).or_insert((now, now))
+    };
+    if Instant::now() < next {
+        return later();
+    }
+    let not_soon = || {
+        again().insert(
+            pool.clone(),
+            (since, Instant::now() + Duration::from_secs(120)),
+        );
+        later();
+    };
+    let Ok(s) = Store::open_wait(mount.clone(), std::time::Duration::from_secs(10)) else {
+        return later();
+    };
+    let wanted = || -> Result<Option<(serde_json::Value, bool)>> {
+        let Some(CopyAgain { source, target }) = to_copy_again(&s, &pool)? else {
+            return Ok(None);
+        };
+        let layout = s.verified_layout(&pool)?;
+        let (Some(old), true) = (
+            layout.retired.iter().find(|m| m.records_guid == source),
+            s.pending_job(&pool)?.is_none()
+                && member_in_use(&layout, &source)
+                && !member_in_use(&layout, &target)
+                && layout.members.iter().any(|m| m.records_guid == target),
+        ) else {
+            // It has begun, or the owner decided something else.
+            (s.journal).replace(&again_path(&pool), &None::<CopyAgain>)?;
+            return Ok(None);
+        };
+        require(
+            layout.local.missing.is_empty() && s.members_gone(&pool)?.is_empty(),
+            "a disk is missing",
+        )?;
+        let open = (layout.areas.iter())
+            .filter(|a| a.legs.contains(&source))
+            .all(|a| {
+                super::writers::cohort::Cohort::lookup_home(&pool, &a.fs_uuid)
+                    .is_some_and(|c| c.admitting())
+            });
+        let params = serde_json::json!({
+            "pool": pool, "member": source, "target": target, "confirm": old.disk.serial,
+        });
+        Ok(Some((params, open)))
+    };
+    let (params, open) = match wanted() {
+        Ok(Some(found)) => found,
+        Ok(None) => {
+            again().remove(&pool);
+            return;
+        }
+        Err(_) => return not_soon(),
+    };
+    drop(s);
+    if !open && since.elapsed() < PATIENCE {
+        return later();
+    }
+    let state = crate::storage::state::StateFiles::system();
+    let change = super::backend::Operation::new("smart-pool-disk-replace", &mount, &state);
+    // A refusal before a job exists has no job retry count. Keep the
+    // request on disk for the next start even when this start is spent.
+    let attempt = {
+        let mut counts = begun_again();
+        let count = counts.entry(pool.clone()).or_default();
+        if *count >= TRIES {
+            return;
+        }
+        *count += 1;
+        *count
+    };
+    match change.run_now(&params) {
+        Ok(_) => {
+            begun_again().remove(&pool);
+            later();
+        }
+        Err(e) => {
+            tracing::warn!(pool, %e, "the disk replacement did not start again or stopped");
+            if attempt < TRIES {
+                not_soon();
+            }
+        }
+    }
+}
+
+/// When each pool began to wait for its copy, and when to look again.
+type Times = (std::time::Instant, std::time::Instant);
+fn again() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<String, Times>> {
+    static WAITS: std::sync::Mutex<std::collections::BTreeMap<String, Times>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    WAITS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// How often a copy was started again. Each time it is a new job, so [`TRIED`]
+/// begins anew.
+fn begun_again() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<String, u32>> {
+    static BEGUN: std::sync::Mutex<std::collections::BTreeMap<String, u32>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    BEGUN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Replacements that wait for the disk they copy from. Each is looked at again
@@ -256,6 +415,7 @@ fn waiting() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<String
 }
 
 pub(super) fn disks_changed(pool: &str) {
+    again().remove(pool);
     let id = waiting().get(pool).map(|j| j.id.clone());
     if let Some(id) = id {
         defer(pool.to_owned(), id);
@@ -904,6 +1064,50 @@ pub(super) fn forget_replace(legs: &activation::VerifiedArea, root: &str) -> Res
     command("umount", &[root])?;
     Ok(())
 }
+/// Takes back all that a replacement did, if none of its copies was finished.
+/// The disk that is left must be complete without the new one.
+fn discard_copy(j: &Job, target: &str) -> Result<()> {
+    let moving = j.moving();
+    let areas = || {
+        j.layout
+            .areas
+            .iter()
+            .filter(|a| moving.contains(&a.fs_uuid))
+    };
+    let new = member(j, target)?;
+    let source = j.replaced_by().ok_or_else(|| invalid("no source"))?.0;
+    let state = |a: &Area| target_state(j, &a.fs_uuid, target, a.devices[source].devid);
+    mount_maps(j, false)?;
+    for a in areas() {
+        require(!matches!(state(a)?, Target::Done(_)), "a copy was finished")?;
+    }
+    for a in areas() {
+        let root = area_path(j, &a.fs_uuid)?;
+        let legs = activation::probe(&j.pool, &j.layout, a)?;
+        // The source is lost, so this is mounted read-only, and btrfs cancels
+        // nothing there.
+        command("umount", &[&root])?;
+        if matches!(state(a)?, Target::Copying) {
+            drop_copy(j, &a.fs_uuid, target, a.devices[source].devid, &legs, &root)?;
+        }
+        legs.mount("rw,degraded,nodev,nosuid,noexec,subvolid=5", &root)?;
+        settle_replace(&root)?;
+        sound_survivor(&j.pool, &j.layout, a, &root)?;
+        command("btrfs", &["filesystem", "sync", &root])?;
+        require(matches!(state(a)?, Target::Blank), "a copy was finished")?;
+    }
+    for a in areas() {
+        command("umount", &[&area_path(j, &a.fs_uuid)?])?;
+        let lv = activation::lv_path(&j.pool, new, &a.fs_uuid);
+        if std::path::Path::new(&lv)
+            .try_exists()
+            .map_err(unavailable)?
+        {
+            super::linux::mutate_pv(new, "lvremove", &["-qy", &lv])?;
+        }
+    }
+    Ok(())
+}
 /// Discards an unfinished copy. btrfs would carry on with it as soon as it
 /// sees the target, from a position that can be ahead of what was copied.
 fn drop_copy(
@@ -930,18 +1134,20 @@ fn drop_copy(
 /// itself. The position it kept can be ahead of what was copied, so the copy
 /// has to start again while the source is still complete.
 fn settle_replace(root: &str) -> Result<()> {
-    loop {
-        match replace_state(root)? {
-            Replace::Idle => return Ok(()),
-            Replace::Running | Replace::Suspended => {
-                let cancelled = command("btrfs", &["replace", "cancel", root]);
-                // It may have finished in the meantime.
-                if replace_state(root)? != Replace::Idle {
-                    cancelled?;
-                }
-            }
+    for _ in 0..30 {
+        if replace_state(root)? == Replace::Idle {
+            return Ok(());
         }
+        let cancelled = command("btrfs", &["replace", "cancel", root]);
+        // It may have finished in the meantime.
+        if replace_state(root)? == Replace::Idle {
+            return Ok(());
+        }
+        // btrfs also reports success when it cancelled nothing.
+        cancelled?;
+        std::thread::sleep(std::time::Duration::from_secs(1));
     }
+    Err(unavailable("btrfs did not cancel the unfinished copy"))
 }
 #[test]
 fn replace_status_tells_a_running_copy_from_one_that_stopped() {
@@ -1513,23 +1719,7 @@ impl Store {
         }
         let moving = j.moving();
         let ids = moving.iter().map(String::as_str).collect::<Vec<_>>();
-        // A folder left mounted keeps the file system open, and btrfs then
-        // refuses the half-copied disk.
-        if !super::replacing(pool) {
-            super::readiness::stop_pool(pool)?;
-        }
-        for id in &ids {
-            if super::replacing(pool) {
-                self.close_home_folders(pool, id)?;
-            }
-            super::readiness::detach_area_folders(&j.layout, id).map_err(|e| {
-                tracing::warn!(pool = %pool, area = %id, %e, "folder not detached");
-                crate::storage::Refusal(
-                    e.0,
-                    "A program on this server is still using a folder of this pool. Close it or restart the server, then resume the disk change.".into(),
-                )
-            })?;
-        }
+        self.detach_moving(j, &ids)?;
         let result = activation::isolated(pool, &ids, || self.relocate(j, provider));
         if result.is_ok() {
             close_source(j);
@@ -1547,6 +1737,121 @@ impl Store {
             tracing::warn!(%pool,%e,"repair remains offline");
         }
         result.map_err(|e| explained(j, e))
+    }
+
+    fn detach_moving(&mut self, j: &Job, ids: &[&str]) -> Result<()> {
+        let pool = &j.pool;
+        // A folder left mounted keeps the file system open, and btrfs then
+        // refuses the half-copied disk.
+        if !super::replacing(pool) {
+            super::readiness::stop_pool(pool)?;
+        }
+        for id in ids {
+            if super::replacing(pool) {
+                self.close_home_folders(pool, id)?;
+            }
+            super::readiness::detach_area_folders(&j.layout, id).map_err(|e| {
+                tracing::warn!(pool = %pool, area = %id, %e, "folder not detached");
+                crate::storage::Refusal(
+                    e.0,
+                    "A program on this server is still using a folder of this pool. Close it or restart the server, then resume the disk change.".into(),
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Only a job that was not begun can be cancelled. Following a decision that
+    /// changes nothing takes it back to there, also after a cut in between.
+    pub(super) fn end_without_change(&mut self, j: &Job, disks: Vec<RecordDisk>) -> Result<()> {
+        let pool = &j.pool;
+        self.commit_layout(
+            pool,
+            j.base.as_ref(),
+            SmartOperation::SmartPoolAdjudicate,
+            &j.plan_digest,
+            &j.layout,
+            &disks,
+        )?;
+        drop(disks);
+        super::pause("copy-again-decided");
+        self.follow_decision(pool)?;
+        super::pause("copy-again-followed");
+        self.cancel_job(pool, &j.id)?;
+        super::pause("copy-again-ended");
+        Ok(())
+    }
+
+    /// Ends a stopped replacement of a lost disk, so that its folders can open
+    /// and the same copy starts again beside them. Its copy would begin anew in
+    /// any case. `false`, and nothing changed, if it has to go on closed.
+    fn end_to_open(&mut self, j: &Job) -> Result<bool> {
+        let pool = &j.pool;
+        super::expand::confirmed()?;
+        // A cut can have come right after the decision to end it.
+        self.follow_decision(pool)?;
+        let Some(j) = &self.pending_job(pool)?.filter(|now| now.id == j.id) else {
+            return Ok(false);
+        };
+        let (Some((source, target)), Some(base)) = (j.replaced_by(), &j.base) else {
+            return Ok(false);
+        };
+        let l = &j.layout;
+        let ids = j.moving();
+        let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
+        let used = || -> Result<bool> {
+            let state = crate::storage::state::StateFiles::system();
+            let wanted = super::workloads::wanted(&self.journal)?;
+            let hosts = |id: &&str| wanted.contains(&super::workloads::alias(pool, id));
+            Ok(ids.iter().any(hosts)
+                || !super::workloads::on_disk(&state, pool, l, source)
+                    .1
+                    .is_empty())
+        };
+        let begun = begun_again().get(pool).copied().unwrap_or(0);
+        if tried(j, 0).max(begun) >= TRIES
+            || member_in_use(l, target)
+            || !may_stay_open(l, source)
+            || !(l.areas.iter())
+                .all(|a| !a.legs.iter().any(|m| m == source) || ids.contains(&&*a.fs_uuid))
+            || (l.parity_sets.iter()).any(|set| set.has_member(source))
+            || (l.fast_mirrors.iter())
+                .any(|fm| fm.ssd_side.contains(source) || fm.hdd_side.contains(source))
+            || used()?
+        {
+            return Ok(false);
+        }
+        let _lease = super::acquire_pool_lease(pool, super::REPLACING)?;
+        require(
+            self.history(pool)?.tip() == Some(base)
+                && matches!(self.reconcile(pool)?, super::Assembly::Fenced(ref id) if *id == j.id),
+            "unverified repair",
+        )?;
+        super::jobs::verify_layout(base, l)?;
+        for id in &ids {
+            let root = area_path(j, id)?;
+            super::damage::refuse_stopped(&self.journal, pool, &root, id)?;
+        }
+        super::crypto::open_members(&self.journal, pool, &l.members)?;
+        self.detach_moving(j, &ids)?;
+        activation::isolated(pool, &ids, || discard_copy(j, target))?;
+        self.journal.replace(
+            &again_path(pool),
+            &Some(CopyAgain {
+                source: source.into(),
+                target: target.into(),
+            }),
+        )?;
+        super::pause("copy-again-noted");
+        let disks = (l.members.iter().cloned())
+            .map(RecordDisk::open)
+            .collect::<Result<Vec<_>>>()?;
+        self.end_without_change(j, disks)?;
+        if let Err(e) = self.advance_live(base) {
+            tracing::warn!(pool, %e, "writers not told about the ended replacement");
+        }
+        tracing::info!(pool, "the folders open before the disk is copied again");
+        Ok(true)
     }
 
     fn relocate(&mut self, j: &Job, provider: &mut impl Provider) -> Result<()> {
