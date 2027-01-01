@@ -431,11 +431,8 @@ async fn notify_outcome(state: &AppState) {
             return;
         }
     }
-    let notified: i64 = setting(state, NOTIFIED)
-        .await
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    if outcome.at == notified {
+    let key = json!([outcome.at, outcome.outcome, outcome.attempted]).to_string();
+    if setting(state, NOTIFIED).await.as_ref() == Some(&key) {
         return;
     }
 
@@ -453,7 +450,7 @@ async fn notify_outcome(state: &AppState) {
         .await
         .is_ok()
     {
-        set(state, NOTIFIED, outcome.at.to_string()).await;
+        set(state, NOTIFIED, key).await;
     }
 }
 

@@ -1408,12 +1408,7 @@ fn suspend_main() -> Result<(), Refusal> {
     {
         move_image(&name, SUSPENDED_IMAGE)?;
     }
-    let menu = images()?;
-    if !set_aside(&menu)
-        || menu
-            .iter()
-            .any(|n| is_main_image(n) && n != SUSPENDED_IMAGE)
-    {
+    if !set_aside(&images()?) {
         return Err(refuse(
             "boot-update-failed",
             "could not set aside the normal start",
@@ -1629,6 +1624,13 @@ pub fn reason(journal: Option<&Journal>) -> Outcome {
         Some(Phase::RollBack) => Outcome::RolledBack,
         Some(Phase::Refused) => Outcome::NotInstalled,
         Some(Phase::Applying) | None => Outcome::Interrupted,
+        // Publication moves the staged image into the counted menu entry.
+        Some(Phase::Restarting)
+            if Path::new(STAGED_IMAGE).try_exists().unwrap_or(true)
+                || !images().is_ok_and(|menu| set_aside(&menu)) =>
+        {
+            Outcome::Interrupted
+        }
         Some(Phase::Restarting) | Some(Phase::Done) => Outcome::FailedToStart,
     }
 }
@@ -2276,7 +2278,11 @@ fn check_update_boot() -> Result<(), Refusal> {
 /// The normal start is set aside and only the restore point starts.
 /// Another update would remove that first.
 fn set_aside(images: &[String]) -> bool {
-    images.iter().any(|n| n == SUSPENDED_IMAGE) && images.iter().any(|n| n == RESTORE_IMAGE)
+    images.iter().any(|n| n == SUSPENDED_IMAGE)
+        && images.iter().any(|n| n == RESTORE_IMAGE)
+        && !images
+            .iter()
+            .any(|n| is_main_image(n) && n != SUSPENDED_IMAGE)
 }
 
 fn clear_stages(parent: &Path) -> std::io::Result<()> {
@@ -2633,6 +2639,7 @@ fn apply(
     )?;
     // From here on the restore point starts, until the new system is in the
     // boot menu. So every end, good or bad, restarts the server.
+    let mut failure = Phase::Applying;
     let installed = (|| {
         std::fs::create_dir_all("/run/enzimos-server").ok();
         std::fs::write(TRIAL_FLAG, b"").map_err(|e| refuse("state-write-failed", e.to_string()))?;
@@ -2659,7 +2666,8 @@ fn apply(
             &post_local,
             &allowed,
             &removed,
-        )?;
+        )
+        .inspect_err(|_| failure = Phase::Refused)?;
         progress("boot-update");
         build_image(None)?;
         write_json(&state("installed.json"), &to)?;
@@ -2686,7 +2694,7 @@ fn apply(
         let _ = write_json(
             &state("journal.json"),
             &Journal {
-                phase: Phase::Refused,
+                phase: failure,
                 updater_worked,
                 at: now(),
                 from,
