@@ -717,7 +717,7 @@ async fn asked_for(state: &AppState, place: &Place, turn: &Turn, message: &str) 
 /// Whether somebody loses only the right to change files by an order.
 async fn takes_changing(state: &AppState, place: &Place, turn: &Turn, message: &str) -> bool {
     one_word(state, place, turn, as_system(FEWER, message)).await == "less"
-        && one_word(state, place, turn, as_chat(FEWER, message)).await != "more"
+        && one_word(state, place, turn, as_chat(FEWER, message)).await == "less"
 }
 
 /// The steps for a change that no tool makes. In their own words, small models say here that the
@@ -1749,6 +1749,7 @@ async fn carry_out(
     let told = since.is_some_and(|at| before[at].kind == "event");
     let corrected = question_corrected(&before);
     let mut ordered = None;
+    let mut giving = false;
     let mut everyone = false;
     let put_aside = |item: &Item| item.data["aside"] == true;
     let (mut differs, mut aside) = (false, None);
@@ -1776,6 +1777,7 @@ async fn carry_out(
                 order = opens(state, place, turn, message).await?;
             }
             if call.name == "share_folder" {
+                giving = order == Some(Order::Give);
                 let asked = asked_for(state, place, turn, message).await?;
                 let people = asked.fits_people(&meant, &who.signed_in.account.name);
                 differs = !people || !asked.fits_access(&meant);
@@ -1935,11 +1937,12 @@ async fn carry_out(
             let mut take = |key| seen.as_object_mut().and_then(|seen| seen.remove(key));
             let shares = take(tools::LIST);
             problem = take(tools::PROBLEM);
-            if differs
+            if (differs || !giving)
                 && let Some(problem) = &mut problem
                 && problem["code"] == "shared-already"
             {
-                // That is about others than the person asked for.
+                // Matching the current rights does not mean the requested change is in place.
+                seen["answer"] = "Nothing was changed.".into();
                 *problem = json!({"code": "unchanged"});
             }
             let about = &kept["arguments"];
