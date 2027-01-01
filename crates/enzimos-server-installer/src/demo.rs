@@ -1,5 +1,5 @@
 //! A made-up computer, to look at every page without a disk to erase. `ENZIMOS_DEMO` names what
-//! is different: `no-disks`, `small-disks`, `swapped`, `failure`, `late-failure`, `no-entry`,
+//! is different: `no-disks`, `small-disks`, `swapped`, `locked`, `failure`, `late-failure`, `no-entry`,
 //! `unknown-secure` or `no-tpm`.
 
 use std::path::Path;
@@ -61,7 +61,11 @@ fn disk(
     (transport, rotational): (&str, bool),
     role: DiskRole,
 ) -> Found {
-    let shared = matches!(role, DiskRole::ZfsMember { .. });
+    let pools = match &role {
+        DiskRole::ZfsMember { pool, .. } => vec![pool.clone()],
+        _ => vec![],
+    };
+    let locked = matches!(role, DiskRole::Unknown { .. });
     let mounted = role == DiskRole::System;
     let disk = Disk {
         name: name.into(),
@@ -89,7 +93,8 @@ fn disk(
         mounted,
         sequence: "1".into(),
         seen: serial.into(),
-        shared,
+        pools,
+        locked,
     }
 }
 
@@ -134,7 +139,13 @@ impl Machine for Demo {
                     ("nvme1n1", "WD Blue SN570", "21370Q80"),
                     1000,
                     nvme,
-                    files("ntfs", "Windows"),
+                    if self.case == "locked" {
+                        DiskRole::Unknown {
+                            reason: "encrypted".into(),
+                        }
+                    } else {
+                        files("ntfs", "Windows")
+                    },
                 ),
                 disk(
                     ("sda", "WDC WD40EFRX", "WD-WCC4N7TK"),

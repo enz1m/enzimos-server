@@ -7,9 +7,11 @@ use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use enzimos_server_protocol::StorageDisk;
+use enzimos_server_protocol::{DiskRole, StorageDisk};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+use crate::plan::SERVER;
 
 /// A disk as the installer found it.
 #[derive(Debug, Clone)]
@@ -22,8 +24,10 @@ pub struct Found {
     pub sequence: String,
     /// Changes with the disk, its size, its serial number and what it holds.
     pub seen: String,
-    /// What it holds is spread over other disks too.
-    pub shared: bool,
+    /// The pools and RAIDs on it that have other disks too.
+    pub pools: Vec<String>,
+    /// It holds encrypted data, which may belong to a pool with other disks.
+    pub locked: bool,
 }
 
 impl Found {
@@ -40,16 +44,21 @@ impl Found {
             contents(block),
         ]);
         let seen = Sha256::digest(seen.to_string());
-        let shared = with_partitions(block).any(|b| {
+        let pools = with_partitions(block).filter_map(|b| {
             let text = |key: &str| b[key].as_str().unwrap_or_default();
-            with_others(text("fstype"), &format!("/dev/{}", text("name")))
+            let device = format!("/dev/{}", text("name"));
+            with_others(text("fstype"), text("uuid"), &device)
         });
+        let pools = pools.collect();
+        let server = matches!(&disk.role, DiskRole::PlainData { label, .. } if label == SERVER);
+        let locked = !server && with_partitions(block).any(|b| b["fstype"] == "crypto_LUKS");
         Self {
             disk,
             mounted,
             sequence,
             seen: seen.iter().take(16).map(|b| format!("{b:02x}")).collect(),
-            shared,
+            pools,
+            locked,
         }
     }
 }
@@ -70,21 +79,28 @@ fn contents(block: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// Whether the pool or RAID that `device` belongs to has other disks. One that can't be read
-/// counts as having some.
-fn with_others(kind: &str, device: &str) -> bool {
+/// The pool or RAID that `device` belongs to, if it has other disks. One that can't be read
+/// counts as having some. `uuid` is the same on all its disks, except with LVM.
+fn with_others(kind: &str, uuid: &str, device: &str) -> Option<String> {
     let output = |program: &str, args: &[&str]| {
         let out = Command::new(program).args(args).arg(device).output().ok()?;
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         out.status.success().then_some(text)
     };
-    match kind {
+    let mut pool = if uuid.is_empty() { device } else { uuid }.to_owned();
+    let shared = match kind {
         "btrfs" => btrfs_disks(device) != Some(1),
         "zfs_member" => !output("zdb", &["-l"]).is_some_and(|label| zfs_alone(&label)),
-        "LVM2_member" => !output("pvs", &["--noheadings", "-o", "pv_count"])
-            .is_some_and(|count| matches!(count.trim(), "0" | "1")),
+        "LVM2_member" => {
+            let group = output("pvs", &["--noheadings", "-o", "pv_count,vg_uuid"]);
+            let mut group = group.as_deref().unwrap_or_default().split_whitespace();
+            let disks = group.next();
+            pool = group.next().map_or(pool, str::to_owned);
+            !matches!(disks, Some("0" | "1"))
+        }
         kind => kind.ends_with("_raid_member"),
-    }
+    };
+    shared.then_some(pool)
 }
 
 fn btrfs_disks(device: &str) -> Option<u64> {

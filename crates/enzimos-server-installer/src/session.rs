@@ -99,10 +99,19 @@ pub struct DiskView {
     /// What has to be typed to erase it, when it holds something.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub erase: Option<Text>,
-    /// It belongs to a pool or RAID with other disks.
-    pub shared: bool,
+    /// The pools and RAIDs on it that have other disks too.
+    pub pools: Vec<String>,
+    /// It holds encrypted data, which may belong to a pool with other disks.
+    pub locked: bool,
     /// See [`Found::seen`]. An installation names the one that was on the page.
     pub seen: String,
+}
+
+impl DiskView {
+    /// Erasing one of them harms what the other holds.
+    pub fn shares_pool(&self, other: &Self) -> bool {
+        self.pools.iter().any(|pool| other.pools.contains(pool))
+    }
 }
 
 fn view(found: &Found) -> DiskView {
@@ -128,7 +137,8 @@ fn view(found: &Found) -> DiskView {
         kind: Text::new(kind),
         holds: plan::holds(&disk.role),
         refused,
-        shared: found.shared && erase.is_some(),
+        pools: found.pools.clone(),
+        locked: found.locked,
         erase,
         seen: found.seen.clone(),
     }
@@ -508,7 +518,8 @@ mod tests {
                 mounted: false,
                 sequence: String::new(),
                 seen: self.0.load(Ordering::Relaxed).to_string(),
-                shared: false,
+                pools: vec![],
+                locked: false,
             }])
         }
         fn install(&self, _: &Plan, _: &dyn Fn(Step, u8)) -> Result<Installed, Failure> {

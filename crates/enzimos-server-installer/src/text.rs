@@ -677,12 +677,13 @@ impl TextInstaller {
             "review-key-typed"
         };
         lines.push(line(Look::Plain, self.t(key)));
+        let untouched = |other: &DiskView| other.id != disk.id && !disk.shares_pool(other);
         if disks.len() == 1 {
             let none = self.t("review-untouched-none");
             lines.push(named("review-untouched", &none));
-        } else {
+        } else if disks.iter().any(&untouched) {
             lines.push(named("review-untouched", ""));
-            for other in disks.iter().filter(|d| d.id != disk.id) {
+            for other in disks.iter().filter(|d| untouched(d)) {
                 let text = format!("  {}: {}", self.disk_name(other), self.say(&other.holds));
                 lines.push(line(Look::Faint, text));
             }
@@ -713,8 +714,10 @@ impl TextInstaller {
         {
             lines.push(line(Look::Problem, self.t("review-smart-pool")));
         }
-        if disk.shared {
+        if !disk.pools.is_empty() {
             lines.push(line(Look::Problem, self.t("review-pool")));
+        } else if disk.locked {
+            lines.push(line(Look::Problem, self.t("review-locked")));
         }
         if let Some(notice) = &notice {
             lines.push(line(Look::Problem, self.say(notice)));
@@ -733,7 +736,7 @@ impl TextInstaller {
             again.collect()
         };
         let keys = "text-keys-type";
-        if disk.shared {
+        if !disk.pools.is_empty() {
             let (label, mut problem) = (self.t("text-pool-type"), String::new());
             loop {
                 match self.field(copy(&lines), &label, "", &no_hint, &problem, keys) {
@@ -757,7 +760,7 @@ impl TextInstaller {
                 disk: draft.disk.clone(),
                 seen: disk.seen.clone(),
                 erase: typed,
-                erase_pool: disk.shared,
+                erase_pool: !disk.pools.is_empty(),
                 protection: protection.clone(),
             };
             match self.session.begin(Who::Here, "", confirmed) {

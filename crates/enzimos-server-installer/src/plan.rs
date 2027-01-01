@@ -322,7 +322,7 @@ pub fn plan(disks: &[Found], answers: &Answers) -> Result<Plan, Text> {
             if !erase_confirmed(chosen, answers.erase.as_deref().unwrap_or_default()) {
                 return Err(erase_word(chosen));
             }
-            if found.shared && !answers.erase_pool {
+            if !found.pools.is_empty() && !answers.erase_pool {
                 return Err(Text::new("problem-pool"));
             }
             Some(holds.english())
@@ -590,7 +590,8 @@ mod tests {
             mounted,
             sequence: "1".into(),
             seen: serial.into(),
-            shared: false,
+            pools: vec![],
+            locked: false,
         }
     }
 
@@ -674,7 +675,7 @@ mod tests {
             assert!(plan(&disks(), &a).unwrap().erases.unwrap().contains("tank"));
         }
         let mut pool = disks();
-        pool[1].shared = true;
+        pool[1].pools = vec!["tank".into()];
         assert_eq!(plan(&pool, &a).unwrap_err().key, "problem-pool");
         a.erase_pool = true;
         assert!(plan(&pool, &a).is_ok());

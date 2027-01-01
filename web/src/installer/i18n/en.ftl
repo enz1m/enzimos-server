@@ -141,6 +141,7 @@ review-key-typed = After every restart or power cut, someone must be at the serv
 review-smart-pool = Before erasing the system disk, finish every Smart Pool disk repair and save your pool keys. The new installation can’t open a pool with a missing disk.
 review-pool = This disk belongs to a pool with other disks. If you erase it, count the whole pool as lost, with the files on all its disks.
 review-pool-tick = I don’t need that pool any more
+review-locked = This disk is encrypted, so the installer can’t tell whether it belongs to a larger pool. If it does, count the whole pool as lost.
 review-untouched = Not changed
 review-untouched-none = There are no other disks.
 review-start-from = From now on this computer starts from this disk.

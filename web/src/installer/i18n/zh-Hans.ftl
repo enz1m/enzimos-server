@@ -106,6 +106,7 @@ review-key-typed = 每次重启或停电后，都需要有人在服务器前输�
 review-smart-pool = 抹掉系统盘之前，请完成所有智能存储池的磁盘修复，并保存存储池密钥。新系统无法打开缺少磁盘的存储池。
 review-pool = 此磁盘与其他磁盘同属一个存储池。如果擦除它，请视为整个存储池都已丢失，包括其所有磁盘上的文件。
 review-pool-tick = 我不再需要该存储池
+review-locked = 此磁盘已加密，因此安装程序无法判断它是否属于更大的存储池。如果属于，请视为整个存储池都已丢失。
 review-untouched = 不会更改
 review-untouched-none = 没有其他磁盘。
 review-start-from = 今后这台计算机将从此磁盘启动。

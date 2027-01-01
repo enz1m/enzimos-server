@@ -106,6 +106,7 @@ review-key-typed = Setelah setiap mulai ulang atau listrik padam, seseorang haru
 review-smart-pool = Sebelum menghapus disk sistem, selesaikan semua perbaikan disk Smart Pool dan simpan kunci pool Anda. Instalasi baru tidak dapat membuka pool jika ada disk yang hilang.
 review-pool = Disk ini bagian dari pool bersama disk lain. Jika Anda menghapusnya, anggap seluruh pool hilang, termasuk file di semua disknya.
 review-pool-tick = Saya tidak memerlukan pool itu lagi
+review-locked = Disk ini terenkripsi, jadi penginstal tidak bisa mengetahui apakah disk ini bagian dari pool yang lebih besar. Jika ya, anggap seluruh pool hilang.
 review-untouched = Tidak diubah
 review-untouched-none = Tidak ada disk lain.
 review-start-from = Mulai sekarang komputer ini mulai dari disk ini.

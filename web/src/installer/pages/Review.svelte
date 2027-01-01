@@ -10,6 +10,8 @@
   const { t, text } = installer;
   const disk = $derived(now.disks.find((d) => d.id === draft.disk && !d.refused));
   const others = $derived(now.disks.filter((d) => d !== disk));
+  // A pool that loses this disk isn't left as it was.
+  const untouched = $derived(others.filter((d) => !d.pools.some((id) => disk?.pools.includes(id))));
   const word = $derived(disk?.erase?.args.find(([name]) => name === "word")?.[1] ?? "");
   let typed = $state("");
   let pool = $state(false);
@@ -19,7 +21,7 @@
   // A help only: the server decides whether the word is right.
   const plain = (value: string) => value.replace(/\s/g, "").toLowerCase();
   const matches = $derived(!disk?.erase || plain(typed) === plain(word) || (!!disk.serial && plain(typed) === plain(disk.serial)));
-  const ready = $derived(matches && (!disk?.shared || pool));
+  const ready = $derived(matches && (!disk?.pools.length || pool));
 
   async function install() {
     if (busy || !ready) return;
@@ -42,9 +44,11 @@
         <h2><Icon name="triangle-alert" size={18} />{t("erase-title")}</h2>
         <p>{disk.holds.key === "holds-installer" ? t("erase-installer") : t("erase-on-disk", { holds: text(disk.holds) })}</p>
         <p>{t("erase-body")}</p>
-        {#if disk.shared}
+        {#if disk.pools.length}
           <p class="strong">{t("review-pool")}</p>
           <label class="tick"><input type="checkbox" bind:checked={pool} />{t("review-pool-tick")}</label>
+        {:else if disk.locked}
+          <p class="strong">{t("review-locked")}</p>
         {/if}
         <TextField label={text(disk.erase)} bind:value={typed} autocomplete="off" error={typed.length >= word.length && !matches ? t("erase-wrong", { word }) : undefined} />
       </div>
@@ -70,12 +74,14 @@
       <div><dt>{t("network")}</dt><dd>{draft.network.mode === "fixed" ? draft.network.address : t("network-auto")}</dd></div>
       <div><dt>{t("review-keyboard")}</dt><dd>{now.keyboards.find((k) => k.id === draft.keyboard)?.name}</dd></div>
       <div><dt>{t("review-key")}</dt><dd>{!draft.encrypted ? t("disk-risk") : now.tpm ? t("review-key-tpm") : t("review-key-typed")}</dd></div>
-      <div>
-        <dt>{t("review-untouched")}</dt>
-        <dd>
-          {#each others as other (other.name)}<span>{other.model || other.name} · {other.size} <small>{text(other.holds)}</small></span>{:else}{t("review-untouched-none")}{/each}
-        </dd>
-      </div>
+      {#if untouched.length || !others.length}
+        <div>
+          <dt>{t("review-untouched")}</dt>
+          <dd>
+            {#each untouched as other (other.name)}<span>{other.model || other.name} · {other.size} <small>{text(other.holds)}</small></span>{:else}{t("review-untouched-none")}{/each}
+          </dd>
+        </div>
+      {/if}
     </dl>
   {:else}
     <p class="problem" role="alert">{t("problem-disk-gone")}</p>
