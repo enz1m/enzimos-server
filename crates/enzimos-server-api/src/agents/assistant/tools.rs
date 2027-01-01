@@ -2614,7 +2614,21 @@ fn fullness(used: u64, size: u64) -> &'static str {
 fn storage_amount(message: &str) -> Option<(String, u64)> {
     let mut previous = "";
     let mut amount = None;
-    for word in message.split_whitespace() {
+    let mut grouped = String::new();
+    for (at, c) in message.char_indices() {
+        if matches!(c, ' ' | '\u{a0}' | '\u{202f}' | '\u{2009}')
+            && grouped.as_bytes().last().is_some_and(u8::is_ascii_digit)
+            && message[at + c.len_utf8()..]
+                .bytes()
+                .take_while(u8::is_ascii_digit)
+                .count()
+                == 3
+        {
+            continue;
+        }
+        grouped.push(c);
+    }
+    for word in grouped.split_whitespace() {
         let word = word.trim_end_matches(|c: char| !c.is_alphanumeric());
         let at = word.find(char::is_alphabetic).unwrap_or(word.len());
         let (prefix, unit) = word.split_at(at);
@@ -4296,6 +4310,12 @@ mod tests {
             ])
         );
         assert!(storage_amount("1 GB and 2 GB").is_none());
+        for space in [' ', '\u{a0}', '\u{202f}', '\u{2009}'] {
+            assert_eq!(
+                storage_amount(&format!("Will 1{space}500 GB fit?")),
+                storage_amount("1500 GB")
+            );
+        }
     }
 
     #[test]
