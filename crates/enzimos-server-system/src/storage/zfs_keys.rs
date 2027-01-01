@@ -129,7 +129,8 @@ pub fn unlock(state: &StateFiles, dataset: &str, secret: &str) -> Result<Value, 
         key_from_file(secret, &format!("{}/{rest}", active.zfs_original))
     });
     let secret = from_file.as_deref().unwrap_or(secret);
-    if !plausible(&locked.key_format, secret) {
+    let own = active.recovery_key && dataset == active.zfs_pool;
+    if !own && !plausible(&locked.key_format, secret) {
         return Err(Refusal(
             "passphrase-refused",
             match locked.key_format.as_str() {
@@ -139,7 +140,11 @@ pub fn unlock(state: &StateFiles, dataset: &str, secret: &str) -> Result<Value, 
             },
         ));
     }
-    load_key(dataset, secret)?;
+    if own {
+        super::pool_crypto::load_key_to_read(dataset, secret)?;
+    } else {
+        load_key(dataset, secret)?;
+    }
     let listing = run(
         "import-failed",
         "zfs",
@@ -159,7 +164,7 @@ pub fn unlock(state: &StateFiles, dataset: &str, secret: &str) -> Result<Value, 
         let f: Vec<&str> = line.split('\t').collect();
         if f.len() != 4
             || f[2] == "off"
-            || f[2] == "noauto" && f[0] != dataset
+            || f[2] == "noauto" && f[0] != dataset && (!own || super::set_aside::is(f[0]))
             || f[1] == "none"
             || f[1] == "legacy"
             || f[3] != "available"

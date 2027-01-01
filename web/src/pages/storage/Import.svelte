@@ -2,7 +2,7 @@
   import type { ImportCandidate } from "../../lib/api/generated/ImportCandidate";
   import type { LockedDataset } from "../../lib/api/generated/LockedDataset";
   import type { StorageOverview } from "../../lib/api/generated/StorageOverview";
-  import { api } from "../../lib/api/client";
+  import { api, ApiFailure } from "../../lib/api/client";
   import { bytes } from "../../lib/format";
   import { t } from "../../lib/i18n";
   import Choice from "../../lib/backups/Choice.svelte";
@@ -52,8 +52,27 @@
     if (using && !NAME.test(importName) && (importName === chosen?.name || importName === chosen?.importName))
       importName = importName.toLowerCase().replace(/[^a-z0-9_-]/g, "-").replace(/^[^a-z]+/, "").slice(0, 32) || "pool";
   });
+  // The key of an encrypted pool, which the server holds for one import.
+  let keyOpen = $state(false);
+  let keyId = $state<string>();
+  // Set when the chosen pool turned out to need its key during the review.
+  let keyResume = $state(false);
+  function askKey(candidate: ImportCandidate) {
+    chosen = candidate;
+    keyResume = false;
+    keyOpen = true;
+  }
+  function refused(error: unknown) {
+    if (error instanceof ApiFailure && error.code === "import-key-needed") {
+      importOpen = false;
+      keyResume = true;
+      keyOpen = true;
+    } else onchanged();
+  }
   const otherHost = $derived(chosen?.otherSystem || t("import-other-unknown"));
-  function openImport(candidate: ImportCandidate) {
+  function openImport(candidate: ImportCandidate, key?: string) {
+    chosen = candidate;
+    keyId = key;
     importName = candidate.importName;
     importUse = candidate.imported || (candidate.adoptable && candidate.otherSystem === null) ? "use" : "look";
     otherOff = false;
@@ -81,7 +100,8 @@
   }
   function startImport(candidate: ImportCandidate) {
     chosen = candidate;
-    if (needsUnlock(candidate, false)) {
+    if (candidate.recoveryKey) askKey(candidate);
+    else if (needsUnlock(candidate, false)) {
       unlockWritable = false;
       unlockOpen = true;
     } else openImport(candidate);
@@ -110,6 +130,7 @@
   }
   let datasetOpen = $state(false);
   let lockedDataset = $state<LockedDataset | null>(null);
+  const ownDataset = $derived(!!chosen?.recoveryKey && lockedDataset?.name === chosen.importName);
   // Its name on the pool's own system, which a key file from there uses.
   const originalDataset = $derived((chosen?.name ?? "") + (lockedDataset?.name.replace(/^[^/]*/, "") ?? ""));
   const missingReason = (reason: string, detail: string) => t(`import-missing-${reason}`, { detail: detail || "none" });
@@ -150,7 +171,7 @@
 
 {#each storage.imports as candidate (candidate.id)}
   <Section
-    title={t(candidate.kind === "unraidCache" ? "import-cache-found" : candidate.kind === "unraidArray" ? "import-unraid-found" : candidate.kind === "lvmVolumeGroup" ? "import-lvm-found" : candidate.kind === "btrfsPool" ? "import-btrfs-found" : "import-zfs-found", { name: candidate.name })}
+    title={t(candidate.kind === "unraidCache" ? "import-cache-found" : candidate.kind === "unraidArray" ? "import-unraid-found" : candidate.kind === "lvmVolumeGroup" ? "import-lvm-found" : candidate.kind === "encryptedDisks" ? "import-encrypted-found" : candidate.kind === "btrfsPool" ? "import-btrfs-found" : "import-zfs-found", { name: candidate.name })}
     description={t("import-counts", {
       data: candidate.disks.length + candidate.missing.filter((m) => !m.parity).length,
       missing: candidate.missing.filter((m) => !m.parity).length,
@@ -170,7 +191,7 @@
         >
           {#snippet trailing()}
             {#if unwell}<Badge tone={d.disk.health === "failing" ? "error" : "warning"}>{t(`health-${d.disk.health}`)}</Badge>{/if}
-            <Badge>{role.label}</Badge>
+            {#if candidate.kind !== "encryptedDisks"}<Badge>{role.label}</Badge>{/if}
           {/snippet}
         </Row>
       {/if}
@@ -206,6 +227,9 @@
         {#snippet leading()}<span class="warn-icon"><Icon name="triangle-alert" size={18} /></span>{/snippet}
       </Row>
     {/if}
+    {#if candidate.kind === "encryptedDisks"}
+      <Row icon="info" title={t("import-key-hint")} />
+    {/if}
     {#if candidate.encrypted}
       <Row icon={candidate.unlocked ? "lock-open" : "lock"} title={t("import-encrypted")} subtitle={t(candidate.unlocked ? `import-unlocked-${candidate.unlocked}` : "import-encrypted-hint")}>
         {#snippet trailing()}
@@ -231,7 +255,9 @@
       {#if candidate.adoptRefused}<Row icon="info" title={t(`import-refused-${candidate.adoptRefused}`)} />{/if}
     {/if}
     <div class="footer">
-      {#if candidate.imported}
+      {#if candidate.kind === "encryptedDisks"}
+        <Button variant="primary" icon="lock-open" onclick={() => askKey(candidate)}>{t("import-key-open")}</Button>
+      {:else if candidate.imported}
         <Button target={candidate.name} onclick={() => { chosen = candidate; releaseOpen = true; }}>{t("import-release")}</Button>
         {#if candidate.adoptable}
           <Button target={candidate.name} variant="primary" icon="hard-drive" onclick={() => startImport(candidate)}>{t("import-pool-use")}</Button>
@@ -268,15 +294,16 @@
     if (!chosen) return null;
     const own = chosen.kind === "zfsPool" && (chosen.imported || !using) ? (chosen.imported ? chosen.importName : chosen.name) : undefined;
     const named = importName && (importName === own || !nameError(importName, own));
+    const key = keyId ? { prepId: keyId } : {};
     if (using) {
       const other = chosen.otherSystem !== null;
-      return named && NAME.test(importName) && (!other || otherOff) ? { operation: "pool-import", params: { candidate: chosen.id, name: importName, ...(other ? { otherSystem: chosen.otherSystem } : {}) } } : null;
+      return named && NAME.test(importName) && (!other || otherOff) ? { operation: "pool-import", params: { ...key, candidate: chosen.id, name: importName, ...(other ? { otherSystem: chosen.otherSystem } : {}) } } : null;
     }
-    const params = { candidate: chosen.id, readers: [account] };
+    const params = { ...key, candidate: chosen.id, readers: [account] };
     if (chosen.kind !== "zfsPool") return { operation: "import-readonly", params };
     return named ? { operation: "import-readonly", params: { ...params, name: importName } } : null;
   }}
-  onrefused={onchanged}
+  onrefused={refused}
   ondone={(op) => {
     preview = false;
     if (using) {
@@ -351,12 +378,31 @@
 </ChangeDialog>
 
 <UnlockDialog
+  bind:open={keyOpen}
+  title={chosen?.name ? t("import-unlock-title", { name: chosen.name }) : t("import-key-title")}
+  body={t("import-key-body")}
+  confirm={t("import-unlock")}
+  label={t(chosen?.kind === "zfsPool" ? "boot-recovery-key" : "pool-key-or-passphrase")}
+  hint=""
+  unlock={async (secret) => {
+    const found = await api.importKey(chosen?.id ?? "", secret);
+    const kept = { name: importName, off: otherOff };
+    openImport(found.candidate, found.prepId);
+    if (keyResume) {
+      importName = kept.name;
+      otherOff = kept.off;
+      importUse = "use";
+    }
+  }}
+/>
+
+<UnlockDialog
   bind:open={datasetOpen}
   title={t("import-dataset-unlock-title", { name: lockedDataset?.name ?? "" })}
-  body={t(lockedDataset?.keyFormat === "hex" ? "import-dataset-unlock-key" : "import-dataset-unlock-passphrase")}
+  body={ownDataset ? t("import-key-body") : t(lockedDataset?.keyFormat === "hex" ? "import-dataset-unlock-key" : "import-dataset-unlock-passphrase")}
   confirm={t("import-unlock")}
-  label={t(lockedDataset?.keyFormat === "hex" ? "unlock-key" : "unlock-passphrase")}
-  hint={t(lockedDataset?.keyFormat === "hex" ? "unlock-key-hint" : "unlock-dataset-passphrase-hint")}
+  label={t(ownDataset ? "boot-recovery-key" : lockedDataset?.keyFormat === "hex" ? "unlock-key" : "unlock-passphrase")}
+  hint={ownDataset ? "" : t(lockedDataset?.keyFormat === "hex" ? "unlock-key-hint" : "unlock-dataset-passphrase-hint")}
   keyFile={lockedDataset?.keyFormat === "hex"}
   validate={(secret) => {
     // TrueNAS's exported key file: JSON mapping dataset names to keys.
@@ -368,7 +414,10 @@
       return t("unlock-key-file-unreadable");
     }
   }}
-  unlock={(secret) => api.unlockDataset(lockedDataset?.name ?? "", secret.trim())}
+  unlock={(secret) => {
+    const typed = lockedDataset?.keyFormat === "passphrase" && !secret.trim().startsWith("{");
+    return api.unlockDataset(lockedDataset?.name ?? "", typed ? secret : secret.trim());
+  }}
   ondone={onchanged}
 />
 

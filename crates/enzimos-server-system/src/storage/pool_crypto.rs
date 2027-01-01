@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::{LazyLock, Mutex};
 
 use enzimos_server_protocol::{PoolKind, PoolLayout};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::encryption::{
     LocalPassphraseSlot, LocalZfsKeyState, LockedKey32, LockedString, PCR_PUBLIC_KEY,
@@ -466,7 +466,7 @@ pub fn unlock_zfs_pool_secret(
     let root_guid = zfs_dataset_guid(&pool.name)?;
 
     let was_available = has_zfs_key(&pool.name);
-    let (raw_key, promoted_env) = load_zfs_key(pool, secret, &pool_guid, &root_guid)?;
+    let (raw_key, promoted_env) = load_zfs_key(&pool.name, secret, &pool_guid, &root_guid)?;
     if let Err(e) = mount_zfs_pool_datasets(&pool.name, &pool.datasets) {
         if !was_available {
             let _ = try_run("zfs", &["unload-key", &pool.name]);
@@ -497,7 +497,7 @@ pub fn is_unlocked(pool: &ManagedPool) -> bool {
 }
 
 fn load_zfs_key(
-    pool: &ManagedPool,
+    pool: &str,
     secret: &str,
     pool_guid: &str,
     root_guid: &str,
@@ -506,7 +506,7 @@ fn load_zfs_key(
     let mut last_err = Refusal("envelope-missing", "no recovery envelope found".into());
     if try_normalize_recovery_key(secret)?.is_some() {
         for prop in [ZFS_ENVELOPE_PROP, ZFS_PENDING_ENVELOPE_PROP] {
-            match read_zfs_envelope_prop_optional(&pool.name, prop) {
+            match read_zfs_envelope_prop_optional(pool, prop) {
                 Ok(Some(env)) => match env.unwrap(secret, Some(pool_guid), Some(root_guid)) {
                     Ok(k) => {
                         let promoted = (prop == ZFS_PENDING_ENVELOPE_PROP).then_some(env);
@@ -518,7 +518,7 @@ fn load_zfs_key(
                 Ok(None) if prop == ZFS_ENVELOPE_PROP => {
                     last_err = Refusal(
                         "envelope-missing",
-                        format!("{} has no local {prop} property", pool.name),
+                        format!("{} has no local {prop} property", pool),
                     );
                 }
                 Ok(None) => {}
@@ -545,16 +545,16 @@ fn load_zfs_key(
     }
 
     let mut loaded: Option<(LockedKey32, Option<RecoveryEnvelope>)> = None;
-    let was_available = has_zfs_key(&pool.name);
+    let was_available = has_zfs_key(pool);
     for (k, promoted_env) in candidate_keys {
         if was_available {
-            if run_with_raw_key("zfs", &["load-key", "-n", &pool.name], &k).is_ok() {
+            if run_with_raw_key("zfs", &["load-key", "-n", pool], &k).is_ok() {
                 loaded = Some((k, None));
                 break;
             }
             continue;
         }
-        if run_with_raw_key("zfs", &["load-key", &pool.name], &k).is_ok() {
+        if run_with_raw_key("zfs", &["load-key", pool], &k).is_ok() {
             loaded = Some((k, promoted_env));
             break;
         }
@@ -569,14 +569,18 @@ fn load_zfs_key(
 
 /// Shows the files of an encrypted pool that was imported read-only.
 pub fn open_zfs_to_read(pool: &ManagedPool, secret: &str) -> Result<(), Refusal> {
+    load_key_to_read(&pool.name, secret)?;
+    mount_zfs_pool_datasets(&pool.name, &pool.datasets)
+}
+
+pub fn load_key_to_read(pool: &str, secret: &str) -> Result<(), Refusal> {
     check_secret_environment()?;
     let _guard = ROTATION_LOCK
         .lock()
         .map_err(|_| Refusal("internal", "rotation lock poisoned".into()))?;
-    let pool_guid = zfs_pool_guid(&pool.name)?;
-    let root_guid = zfs_dataset_guid(&pool.name)?;
-    load_zfs_key(pool, secret, &pool_guid, &root_guid)?;
-    mount_zfs_pool_datasets(&pool.name, &pool.datasets)
+    let pool_guid = zfs_pool_guid(pool)?;
+    let root_guid = zfs_dataset_guid(pool)?;
+    load_zfs_key(pool, secret, &pool_guid, &root_guid).map(drop)
 }
 
 fn promote_after_load(
@@ -1082,179 +1086,100 @@ fn two_phase_rotate_zfs_locked(
     Ok(next_gen)
 }
 
-/// Recovers an encrypted ZFS pool using only the recovery key, without local state.
-/// Refuses with `rotation-pending` if the key is already loaded and only matches the pending envelope.
-pub fn recover_zfs_pool_with_key_only(
+/// The envelopes of an open pool that this server's recovery key opens. A pool of another system
+/// has none.
+fn recovery_envelopes(pool: &str) -> Result<(String, String, Vec<RecoveryEnvelope>), Refusal> {
+    let pool_guid = zfs_pool_guid(pool)?;
+    let root_guid = zfs_dataset_guid(pool)?;
+    let mut found = Vec::new();
+    for prop in [ZFS_ENVELOPE_PROP, ZFS_PENDING_ENVELOPE_PROP] {
+        let envelope = read_zfs_envelope_prop_optional(pool, prop);
+        found.extend(
+            envelope
+                .ok()
+                .flatten()
+                .filter(|e| e.source_pool_guid == pool_guid && e.encryption_root_guid == root_guid),
+        );
+    }
+    Ok((pool_guid, root_guid, found))
+}
+
+pub fn has_recovery_key(pool: &str) -> Result<bool, Refusal> {
+    Ok(!recovery_envelopes(pool)?.2.is_empty())
+}
+
+/// Checks a recovery key against an open pool. It loads nothing.
+pub fn check_recovery_key(pool: &str, recovery_key: &str) -> Result<(), Refusal> {
+    check_secret_environment()?;
+    let wrong = || {
+        Refusal(
+            "authentication-failed",
+            "this isn't the recovery key of the pool".into(),
+        )
+    };
+    let (pool_guid, root_guid, envelopes) = recovery_envelopes(pool)?;
+    if try_normalize_recovery_key(recovery_key)?.is_none() {
+        return Err(wrong());
+    }
+    for envelope in envelopes {
+        if unwrap_propagating_lock_error(&envelope, recovery_key, &pool_guid, &root_guid)?.is_some()
+        {
+            return Ok(());
+        }
+    }
+    Err(wrong())
+}
+
+/// Loads the key of a pool that was just imported, and keeps what this server needs to unlock it
+/// from now on. The recovery key stays the same.
+pub fn take_zfs_key(
     state: &StateFiles,
-    pool_name: &str,
+    pool: &ManagedPool,
     recovery_key: &str,
-) -> Result<Value, Refusal> {
+) -> Result<(), Refusal> {
     check_secret_environment()?;
     let _guard = ROTATION_LOCK
         .lock()
         .map_err(|_| Refusal("internal", "rotation lock poisoned".into()))?;
-    let durable = state.durable_checked()?;
-    let imported = try_run("zpool", &["list", "-H", "-o", "name"])
-        .is_some_and(|l| l.lines().any(|n| n.trim() == pool_name));
-    if !imported {
-        let import = |from: &[String]| {
-            let args = import_args(from, &["-N", "-f", pool_name]);
-            run("import-failed", "zpool", &args).map(drop)
-        };
-        match durable.pools.iter().find(|p| p.name == pool_name) {
-            Some(pool) => super::zfs_older::open_or(state, pool, import)?,
-            None => {
-                super::silent::hide();
-                let silent = super::silent::disks();
-                if silent.is_empty() {
-                    import(&[])?;
-                } else {
-                    import(&super::silent::import_from(&silent))?;
-                }
-            }
+    let pool_guid = zfs_pool_guid(&pool.name)?;
+    let root_guid = zfs_dataset_guid(&pool.name)?;
+    let (raw_key, pending) = load_zfs_key(&pool.name, recovery_key, &pool_guid, &root_guid)?;
+    let known = load_local_zfs_state_optional(&pool_guid)?;
+    let new = known.is_none();
+    let mut local = match (known, &pending) {
+        (Some(known), _) if known.encryption_root_guid != root_guid => {
+            return Err(Refusal(
+                "pool-mismatch",
+                "local recovery state belongs to another root".into(),
+            ));
         }
-    }
-    let pool_guid = zfs_pool_guid(pool_name)?;
-    let root_guid = zfs_dataset_guid(pool_name)?;
-    let tracked_pool = durable
-        .pools
-        .iter()
-        .find(|p| p.name == pool_name || p.pool_guid == pool_guid);
-    if tracked_pool.is_some_and(|p| {
-        p.name != pool_name || p.kind != PoolKind::Zfs || !p.encrypted || p.pool_guid != pool_guid
-    }) {
-        return Err(Refusal(
-            "pool-mismatch",
-            "recovery pool identity differs from managed state".into(),
-        ));
-    }
-    let existing_local = load_local_zfs_state_optional(&pool_guid)?;
-    if existing_local
-        .as_ref()
-        .is_some_and(|l| l.source_pool_guid != pool_guid || l.encryption_root_guid != root_guid)
-    {
-        return Err(Refusal(
-            "pool-mismatch",
-            "local recovery state belongs to another root".into(),
-        ));
-    }
-    let mut unwrapped: Option<(RecoveryEnvelope, LockedKey32, bool)> = None;
-    let mut last_err = Refusal("envelope-missing", "no recovery envelope on pool".into());
-    for prop in [ZFS_ENVELOPE_PROP, ZFS_PENDING_ENVELOPE_PROP] {
-        match read_zfs_envelope_prop_optional(pool_name, prop) {
-            Ok(Some(env)) => match env.unwrap(recovery_key, Some(&pool_guid), Some(&root_guid)) {
-                Ok(raw) => {
-                    unwrapped = Some((env, raw, prop == ZFS_PENDING_ENVELOPE_PROP));
-                    break;
-                }
-                Err(e) if e.0 == "memory-lock-failed" => return Err(e),
-                Err(e) => last_err = e,
+        (Some(known), _) => known,
+        (None, pending) => LocalZfsKeyState {
+            pool_name: pool.name.clone(),
+            source_pool_guid: pool_guid.clone(),
+            encryption_root_guid: root_guid.clone(),
+            active_envelope: match pending {
+                Some(pending) => pending.clone(),
+                None => read_zfs_envelope_prop(&pool.name, ZFS_ENVELOPE_PROP)?,
             },
-            Ok(None) if prop == ZFS_ENVELOPE_PROP => {
-                last_err = Refusal("envelope-missing", "no recovery envelope on pool".into());
-            }
-            Ok(None) => {}
-            Err(e) => last_err = e,
-        }
-    }
-    let (env, raw_key, from_pending) = unwrapped.ok_or(last_err)?;
-    let keystatus =
-        try_run("zfs", &["get", "-H", "-o", "value", "keystatus", pool_name]).unwrap_or_default();
-    let already_loaded = keystatus.trim() == "available";
-    if from_pending && already_loaded {
-        // Without `zfs load-key` we cannot prove whether active or pending is live; leave both untouched.
-        return Err(Refusal(
-            "rotation-pending",
-            "pool key is already loaded while a key rotation is pending; complete or resume rotation via rotate-key"
-                .into(),
-        ));
-    }
-    if already_loaded {
-        run_with_raw_key("zfs", &["load-key", "-n", pool_name], &raw_key)?;
-    } else {
-        run_with_raw_key("zfs", &["load-key", pool_name], &raw_key)?;
-    }
-    mount_zfs_pool_datasets(pool_name, &[])?;
-
-    let datasets: Vec<String> = try_run(
-        "zfs",
-        &[
-            "list",
-            "-H",
-            "-r",
-            "-t",
-            "filesystem",
-            "-o",
-            "name",
-            pool_name,
-        ],
-    )
-    .unwrap_or_default()
-    .lines()
-    .map(str::trim)
-    .filter(|s| !s.is_empty() && *s != pool_name)
-    .map(str::to_owned)
-    .collect();
-    let adopted = ManagedPool {
-        name: pool_name.to_owned(),
-        kind: PoolKind::Zfs,
-        layout: PoolLayout::Single,
-        disks: Vec::new(),
-        uuid: String::new(),
-        datasets: datasets.clone(),
-        array: None,
-        encrypted: true,
-        tpm_auto_unlock: false,
-        pool_guid: pool_guid.clone(),
-        luks_members: Vec::new(),
+            pending_envelope: None,
+            rotation_phase: None,
+            pending_rotate_wrapping: None,
+            pending_retire_passphrase: None,
+            pending_retire_tpm: None,
+            tpm_cred_b64: None,
+            passphrase_slot: None,
+        },
     };
-    let pool = tracked_pool.unwrap_or(&adopted);
-    let missing = existing_local.is_none();
-    let mut local = existing_local.unwrap_or_else(|| LocalZfsKeyState {
-        pool_name: pool_name.to_owned(),
-        source_pool_guid: pool_guid.clone(),
-        encryption_root_guid: root_guid.clone(),
-        active_envelope: env.clone(),
-        pending_envelope: None,
-        rotation_phase: None,
-        pending_rotate_wrapping: None,
-        pending_retire_passphrase: None,
-        pending_retire_tpm: None,
-        tpm_cred_b64: None,
-        passphrase_slot: None,
-    });
-    if from_pending {
-        promote_after_load(
-            state, pool, &pool_guid, &root_guid, env, &raw_key, &mut local,
-        )?;
-    } else if missing {
+    if let Some(pending) = pending {
+        return promote_after_load(
+            state, pool, &pool_guid, &root_guid, pending, &raw_key, &mut local,
+        );
+    }
+    if new {
         save_local_zfs_state(&local)?;
     }
-    if tracked_pool.is_none() {
-        state.update_durable(|d| {
-            if d.pools
-                .iter()
-                .any(|p| p.name == pool_name || p.pool_guid == pool_guid)
-            {
-                return Err(Refusal(
-                    "pool-mismatch",
-                    "pool registration changed during recovery".into(),
-                ));
-            }
-            d.pools.push(adopted);
-            Ok(())
-        })?;
-    }
-    let _ = state.update_runtime(|r| {
-        r.locked_pools.remove(pool_name);
-        Ok(())
-    });
-    Ok(json!({
-        "pool": pool_name,
-        "poolGuid": pool_guid,
-        "datasets": datasets,
-        "recovered": true,
-    }))
+    Ok(())
 }
 
 /// Reseals TPM2 for an encrypted ZFS pool, refusing while a key rotation is pending.
@@ -1605,6 +1530,23 @@ pub fn open_member(member: &LuksMember, secret: &LockedString) -> Result<(), Ref
             "recovery key or passphrase rejected".into(),
         )
     })
+}
+
+/// Unlocks a disk read-only. One that is open must match the key too.
+pub fn open_to_read(member: &LuksMember, secret: &LockedString) -> Result<(), Refusal> {
+    if is_open(member) {
+        return open_member(member, secret);
+    }
+    let args = with_typed_key(&member.by_id, &member.mapper);
+    let args = [&["open", "--readonly"], &args[1..]].concat();
+    run_with_secret_bytes("cryptsetup", &args, secret.as_bytes())
+        .map(|_| ())
+        .map_err(|_| {
+            Refusal(
+                "authentication-failed",
+                "recovery key or passphrase rejected".into(),
+            )
+        })
 }
 
 /// Checks the recovery key, and the passphrase if the pool has one, against

@@ -387,6 +387,8 @@ pub enum ImportKind {
     /// A Proxmox LVM volume group with a thin pool: its volumes (the host's
     /// root, containers' and VMs' disks) are shown read-only.
     LvmVolumeGroup,
+    /// Encrypted disks. A recovery key shows which Btrfs pool is on them.
+    EncryptedDisks,
 }
 
 /// Something to know about an import candidate. The UI words it from `id`;
@@ -456,6 +458,9 @@ pub struct ImportCandidate {
     /// The system that used it last and may still do so, empty when it left no name.
     #[serde(default)]
     pub other_system: Option<String>,
+    /// It was made by a server like this one, and its recovery key opens it.
+    #[serde(default)]
+    pub recovery_key: bool,
 }
 
 /// An encrypted ZFS dataset (an encryption root) whose key isn't loaded.

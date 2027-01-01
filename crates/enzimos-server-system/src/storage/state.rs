@@ -475,6 +475,12 @@ pub struct ActiveImport {
     /// Another system used its ZFS pool last and didn't export it.
     #[serde(default)]
     pub other_system: bool,
+    /// Its ZFS pool opens with a recovery key.
+    #[serde(default)]
+    pub recovery_key: bool,
+    /// A Btrfs file system on encrypted disks that were unlocked for it.
+    #[serde(default)]
+    pub unlocked: Option<super::adopt::FoundBtrfs>,
     /// Read-only shares exposed from it.
     pub shares: Vec<ShareConfig>,
 }

@@ -253,7 +253,7 @@ pub fn routes() -> Router<AppState> {
                     "/storage/smart-pools/{name}/rotate-key",
                     post(rotate_pool_key),
                 )
-                .route("/storage/pools/recover-zfs", post(recover_zfs_pool))
+                .route("/storage/imports/{candidate}/key", post(import_key))
                 .route(
                     "/storage/replication/restore-encrypted",
                     post(restore_encrypted_replica),
@@ -591,32 +591,41 @@ async fn rotate_pool_key(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RecoverZfsRequest {
-    pool: String,
-    recovery_key: String,
+struct ImportKeyRequest {
+    recovery_key: zeroize::Zeroizing<String>,
 }
 
-async fn recover_zfs_pool(
+/// Which pool a recovery key opens. The root service holds the key for the import.
+async fn import_key(
     State(state): State<AppState>,
     Admin(signed_in): Admin,
     Client(client): Client,
-    Json(req): Json<RecoverZfsRequest>,
+    Path(candidate): Path<String>,
+    Json(req): Json<ImportKeyRequest>,
 ) -> Result<Response> {
-    if !valid_pool_name(&req.pool) {
-        return Err(Error::bad_request("request-invalid", "not a pool name"));
+    if req.recovery_key.is_empty() || req.recovery_key.len() > 512 {
+        return Err(Error::bad_request(
+            "request-invalid",
+            "the key is 1 to 512 bytes",
+        ));
     }
     let result = state
         .system
         .call(Call::Query {
-            name: "pool-recover-zfs".into(),
-            params: json!({ "pool": req.pool, "recoveryKey": req.recovery_key }),
+            name: "import-key".into(),
+            params: json!({
+                "candidate": candidate,
+                "recoveryKey": *req.recovery_key,
+                "actor": signed_in.account.name,
+                "sessionId": data_encoding::HEXLOWER.encode(&signed_in.token_hash),
+            }),
         })
         .await;
     let outcome = if result.is_ok() { "ok" } else { "refused" };
     audit(
         &state,
         Some(signed_in.account.name),
-        "pool-recover-zfs",
+        "import-key",
         client,
         outcome,
     )

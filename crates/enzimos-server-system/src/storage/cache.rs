@@ -78,6 +78,7 @@ pub fn candidates(inventory: &[StorageDisk]) -> Vec<ImportCandidate> {
                 adoptable: false,
                 adopt_refused: String::new(),
                 other_system: None,
+                recovery_key: false,
             }),
             _ => None,
         })

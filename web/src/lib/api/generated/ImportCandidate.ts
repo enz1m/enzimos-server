@@ -58,4 +58,8 @@ adoptRefused: string,
 /**
  * The system that used it last and may still do so, empty when it left no name.
  */
-otherSystem: string | null, };
+otherSystem: string | null, 
+/**
+ * It was made by a server like this one, and its recovery key opens it.
+ */
+recoveryKey: boolean, };

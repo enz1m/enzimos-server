@@ -84,6 +84,7 @@ pub fn candidates(
                 adoptable: false,
                 adopt_refused: String::new(),
                 other_system: None,
+                recovery_key: false,
             }
         })
         .collect()

@@ -610,7 +610,7 @@ async fn serve() -> ExitCode {
                 .with(queries::PoolRotateKey {
                     state: storage.clone(),
                 })
-                .with(queries::PoolRecoverZfs {
+                .with(enzimos_server_system::storage::keyed::ImportKey {
                     state: storage.clone(),
                 })
                 .with(queries::ReplicationRestoreEncrypted {

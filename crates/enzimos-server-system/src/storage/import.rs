@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::state::{ActiveImport, Durable, Runtime, ShareConfig, StateFiles};
-use super::{IMPORT_ROOT, inventory, param_str, pools, run, shares, try_run};
+use super::{IMPORT_ROOT, inventory, keyed, param_str, pools, run, shares, try_run};
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 
@@ -125,6 +125,8 @@ pub struct Scan {
     /// LVM volume groups whose name more than one group has.
     pub shared_groups: BTreeSet<String>,
     pub btrfs: Vec<super::adopt::FoundBtrfs>,
+    /// Encrypted disks that a recovery key may open.
+    pub encrypted: Vec<String>,
 }
 
 /// Reads labels only; it imports nothing.
@@ -143,6 +145,7 @@ pub fn scan(durable: &Durable, inventory: &[StorageDisk]) -> Scan {
         taken: pools::taken_names(durable),
         shared_groups: super::lvm::shared_names(inventory),
         btrfs: super::adopt::scan_btrfs(durable, inventory),
+        encrypted: super::keyed::unknown_disks(inventory),
     }
 }
 
@@ -281,6 +284,7 @@ pub fn candidates(
             adoptable: blockers.is_empty() && refused.is_empty(),
             adopt_refused: refused,
             other_system,
+            recovery_key: active.is_some_and(|a| a.recovery_key),
         });
     }
     let data: Vec<String> = inventory
@@ -371,8 +375,10 @@ pub fn candidates(
             adoptable: false,
             adopt_refused: String::new(),
             other_system: None,
+            recovery_key: false,
         });
     }
+    out.extend(super::keyed::candidate(&scan.encrypted, runtime));
     out.extend(super::adopt::btrfs_candidates(
         &scan.btrfs,
         runtime,
@@ -509,7 +515,13 @@ impl Provider for ImportReadOnly {
         let durable = self.state.durable();
         let runtime = self.state.runtime();
         let inventory = inventory::gather(&durable)?;
-        let found = candidates(&inventory, &runtime, &scan(&durable, &inventory));
+        let mut scan = scan(&durable, &inventory);
+        let unlocked = match keyed::peek(params)?.filter(|_| id.starts_with("btrfs-")) {
+            Some(key) => Some(keyed::look(&runtime, &inventory, id, &key)?),
+            None => None,
+        };
+        scan.btrfs.extend(unlocked.iter().map(|u| u.found.clone()));
+        let found = candidates(&inventory, &runtime, &scan);
         let candidate = found
             .iter()
             .find(|c| c.id == id)
@@ -593,6 +605,7 @@ impl Provider for ImportReadOnly {
                     vec!["losetup", "--read-only", "--partscan"],
                 ],
             ),
+            ImportKind::EncryptedDisks => return Err(keyed::needs_key()),
             ImportKind::UnraidCache => {
                 return Err(Refusal(
                     "request-invalid",
@@ -613,7 +626,7 @@ impl Provider for ImportReadOnly {
                 ],
             ),
         };
-        Ok(json!({
+        let mut plan = json!({
             "candidate": candidate.id,
             "kind": candidate.kind,
             "name": candidate.name,
@@ -627,7 +640,9 @@ impl Provider for ImportReadOnly {
             "stepIds": steps,
             "commands": commands,
             "writes": "Nothing is written to these disks.",
-        }))
+        });
+        keyed::note(params, &mut plan);
+        Ok(plan)
     }
 
     fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
@@ -668,6 +683,8 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
         locked: Vec::new(),
         adopt_refused: String::new(),
         other_system: false,
+        recovery_key: false,
+        unlocked: None,
         shares: Vec::new(),
     };
     let access: Vec<ShareAccess> = readers
@@ -728,7 +745,14 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
             active.zfs_original = original.to_owned();
             active.locked = super::zfs_keys::locked(&pool)?;
             active.adopt_refused = plan["adoptRefused"].as_str().unwrap_or_default().to_owned();
-            if active.adopt_refused.is_empty() && !active.locked.is_empty() {
+            active.recovery_key = active.locked.iter().any(|l| l.name == pool)
+                && super::pool_crypto::has_recovery_key(&pool)?;
+            if active.recovery_key && active.adopt_refused == super::adopt::INCOMPLETE {
+                active.adopt_refused.clear();
+            } else if active.adopt_refused.is_empty()
+                && !active.locked.is_empty()
+                && !active.recovery_key
+            {
                 active.adopt_refused = "encrypted".into();
             }
             active.other_system = plan["otherSystem"] == true;
@@ -846,16 +870,21 @@ fn import(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Val
                 folders.push((name, target));
             }
         } else if let Some(uuid) = id.strip_prefix("btrfs-") {
-            let scanned = super::adopt::scan_btrfs(&durable, &inventory);
-            let found = scanned
-                .iter()
-                .find(|f| f.uuid == uuid)
-                .ok_or_else(|| Refusal("plan-stale", id.clone()))?;
+            let found = if let Some(key) = keyed::take(plan)? {
+                let found = keyed::look(&state.runtime(), &inventory, &id, &key)?.keep_open();
+                active.unlocked = Some(found.clone());
+                found
+            } else {
+                super::adopt::scan_btrfs(&durable, &inventory)
+                    .into_iter()
+                    .find(|f| f.uuid == uuid)
+                    .ok_or_else(|| Refusal("plan-stale", id.clone()))?
+            };
             progress("mounting");
             let target = format!("{root}/disks/1");
             std::fs::create_dir_all(&target)
                 .map_err(|e| Refusal("command-failed", e.to_string()))?;
-            super::adopt::mount_to_read(found, &target)?;
+            super::adopt::mount_to_read(&found, &target)?;
             active.mounts.push(target.clone());
             for entry in std::fs::read_dir(&target).into_iter().flatten().flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
@@ -938,6 +967,9 @@ pub fn release_mounts(active: &ActiveImport) -> Vec<String> {
         if let Err(e) = run("release-failed", "umount", &[mount]) {
             problems.push(e.1);
         }
+    }
+    for member in active.unlocked.iter().flat_map(|u| &u.luks) {
+        super::mirror::close_mapper(&member.mapper);
     }
     for device in active.loops.iter().rev() {
         if let Err(e) = run("release-failed", "losetup", &["-d", device]) {
@@ -1137,9 +1169,12 @@ mod tests {
                 taken: ["tank", "tank-2", "demo1"].map(str::to_owned).into(),
                 shared_groups: BTreeSet::new(),
                 btrfs: Vec::new(),
+                encrypted: vec!["h".into()],
             },
         );
-        assert_eq!(found.len(), 4);
+        let locked = found.iter().find(|c| c.kind == ImportKind::EncryptedDisks);
+        assert!(locked.is_some_and(|c| c.recovery_key && !c.importable && c.disks == ["h"]));
+        assert_eq!(found.len(), 5);
         let tank = &found[0];
         assert_eq!((tank.id.as_str(), tank.importable), ("zfs-1234567", true));
         assert_eq!(tank.disks, ["a", "b"]);
@@ -1184,6 +1219,8 @@ mod tests {
                 locked: vec![],
                 adopt_refused: String::new(),
                 other_system: false,
+                recovery_key: false,
+                unlocked: None,
                 shares: vec![],
             }],
             last_change: BTreeMap::new(),

@@ -673,25 +673,6 @@ impl Query for PoolRotateKey {
     }
 }
 
-/// Fresh-install portable recovery of an encrypted ZFS pool using ONLY the recovery key.
-pub struct PoolRecoverZfs {
-    pub state: StateFiles,
-}
-
-impl Query for PoolRecoverZfs {
-    fn name(&self) -> &'static str {
-        "pool-recover-zfs"
-    }
-
-    fn run(&self, params: &Value) -> Result<Value, Refusal> {
-        let pool = super::param_str(params, "pool")?;
-        let recovery_key = super::param_str(params, "recoveryKey")?;
-        let out = pool_crypto::recover_zfs_pool_with_key_only(&self.state, pool, recovery_key)?;
-        shares::sync_runtime_exports(&self.state)?;
-        Ok(out)
-    }
-}
-
 /// Isolated raw-send restore of an encrypted replicated snapshot into an
 /// independent recovery root using the owner's recovery key.
 pub struct ReplicationRestoreEncrypted {

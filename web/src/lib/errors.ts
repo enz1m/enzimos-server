@@ -9,6 +9,7 @@ const KNOWN = new Set([
   "app-needs-newer-server",
   "wrong-code",
   "wrong-password",
+  "authentication-failed",
   "password-unavailable",
   "recovery-key-refused",
   "recovery-key-needed",

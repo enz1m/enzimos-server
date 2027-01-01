@@ -898,6 +898,22 @@ impl PendingSecretStore {
         })
     }
 
+    /// The key that is held, which stays held.
+    pub fn peek(
+        &self,
+        prep_id: &str,
+        admin: &str,
+        session_id: &str,
+    ) -> Result<LockedString, Refusal> {
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        Self::sweep(&mut map);
+        let entry = map
+            .get(prep_id)
+            .filter(|e| e.confirmed && e.admin == admin && e.session_id == session_id)
+            .ok_or_else(|| Refusal("not-found", "the key is no longer held".into()))?;
+        LockedString::from_str_secret(&entry.recovery_key)
+    }
+
     /// Purges and zeroizes all pending secrets belonging to `session_id` (on logout/expiry).
     pub fn purge_session(&self, session_id: &str) {
         let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());

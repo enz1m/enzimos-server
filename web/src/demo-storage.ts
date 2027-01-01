@@ -102,6 +102,7 @@ export const storage: StorageOverview = {
       adoptable: false,
       adoptRefused: "",
       otherSystem: null,
+        recoveryKey: false,
     },
   ],
   groups,
@@ -262,6 +263,7 @@ export function incompleteImport(): StorageOverview {
         adoptable: false,
         adoptRefused: "",
         otherSystem: null,
+        recoveryKey: false,
       },
     ],
   };
@@ -454,8 +456,30 @@ export function realImports(): StorageOverview {
       disk("sdl", "WDC WD40EFRX", "WCC7K1AB6789", 4 * TB, "sata", { kind: "zfsMember", pool: "tank", guid: "470017889987800042", lastHost: "pve" }),
       disk("sdn", "ST4000VN006", "ZW60ABCD", 4 * TB, "sata", { kind: "zfsMember", pool: "tank", guid: "9120475533180042117", lastHost: "truenas" }),
       disk("sdm", "Kingston DC600M 240GB", "50026B7686ABCDEF", 240_057_409_536, "sata", { kind: "zfsMember", pool: "boot-pool", guid: "18196618279186048768", lastHost: "truenas" }),
+      disk("sdo", "ST4000VN006", "ZW61EFGH", 4 * TB, "sata", { kind: "unknown", reason: "Holds encrypted files this server can't read. They may belong to another system or a virtual machine" }),
+      disk("sdp", "ST4000VN006", "ZW61JKLM", 4 * TB, "sata", { kind: "unknown", reason: "Holds encrypted files this server can't read. They may belong to another system or a virtual machine" }),
     ],
     imports: [
+      {
+        id: "encrypted-disks",
+        kind: "encryptedDisks",
+        name: "",
+        importName: "",
+        disks: ["wwn-ZW61EFGH", "wwn-ZW61JKLM"],
+        untouchedDisks: [],
+        importable: false,
+        notes: [],
+        imported: false,
+        shares: [],
+        missing: [],
+        encrypted: false,
+        unlocked: "",
+        lockedDatasets: [],
+        adoptable: false,
+        adoptRefused: "",
+        otherSystem: null,
+        recoveryKey: true,
+      },
       {
         id: "zfs-470017889987800042",
         kind: "zfsPool",
@@ -477,6 +501,7 @@ export function realImports(): StorageOverview {
         adoptable: false,
         adoptRefused: "encrypted",
         otherSystem: null,
+        recoveryKey: false,
       },
       {
         id: "zfs-9120475533180042117",
@@ -496,6 +521,7 @@ export function realImports(): StorageOverview {
         adoptable: true,
         adoptRefused: "",
         otherSystem: "truenas",
+        recoveryKey: false,
       },
       {
         id: "lvm-pve",
@@ -515,6 +541,7 @@ export function realImports(): StorageOverview {
         adoptable: false,
         adoptRefused: "",
         otherSystem: null,
+        recoveryKey: false,
       },
       {
         id: "zfs-18196618279186048768",
@@ -534,6 +561,7 @@ export function realImports(): StorageOverview {
         adoptable: false,
         adoptRefused: "",
         otherSystem: null,
+        recoveryKey: false,
       },
       {
         ...storage.imports[0],

@@ -11,23 +11,25 @@ use enzimos_server_protocol::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::encryption::LockedString;
 use super::import::{self, ImportDisk, ScannedPool};
+use super::keyed::{self, Unlocked};
 use super::smart_pools::go_back;
-use super::state::{ActiveImport, Durable, Leaving, ManagedPool, Runtime, StateFiles};
+use super::state::{ActiveImport, Durable, Leaving, LuksMember, ManagedPool, Runtime, StateFiles};
 use super::{
-    CACHE_FILE, POOL_ROOT, inventory, layout, mirror, param_str, pools, run, set_aside, shares,
-    silent, try_run,
+    CACHE_FILE, POOL_ROOT, inventory, layout, mirror, param_str, pool_crypto, pools, run,
+    set_aside, shares, silent, try_run,
 };
 use crate::operation::Refusal;
 use crate::provider::{ProgressFn, Provider, RunFuture};
 
-const ENCRYPTED: &str = "encrypted";
+pub(super) const ENCRYPTED: &str = "encrypted";
 const FEATURES: &str = "features";
-const INCOMPLETE: &str = "incomplete";
+pub(super) const INCOMPLETE: &str = "incomplete";
 const COPIES: &str = "copies";
 
 /// A Btrfs file system that no pool here uses.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FoundBtrfs {
     pub uuid: String,
     pub label: String,
@@ -37,10 +39,12 @@ pub struct FoundBtrfs {
     pub devices: Vec<(String, String)>,
     /// Why it can only be looked at.
     pub refused: String,
+    /// The encrypted disks that the devices are on.
+    pub luks: Vec<LuksMember>,
 }
 
 /// The file systems in `btrfs filesystem show --raw`: UUID, label, disks it needs, devices.
-fn parse_show(shown: &str) -> Vec<(String, String, usize, Vec<String>)> {
+pub(super) fn parse_show(shown: &str) -> Vec<(String, String, usize, Vec<String>)> {
     let mut found: Vec<(String, String, usize, Vec<String>)> = Vec::new();
     for line in shown.lines().map(str::trim) {
         if let Some((label, uuid)) = line
@@ -109,6 +113,7 @@ pub fn scan_btrfs(durable: &Durable, inventory: &[StorageDisk]) -> Vec<FoundBtrf
                 total,
                 devices: on_disks.filter(|d| !d.is_empty())?,
                 refused: String::new(),
+                luks: Vec::new(),
             };
             found.refused = why_not(&found).to_owned();
             Some(found)
@@ -116,7 +121,7 @@ pub fn scan_btrfs(durable: &Durable, inventory: &[StorageDisk]) -> Vec<FoundBtrf
         .collect()
 }
 
-fn why_not(found: &FoundBtrfs) -> &'static str {
+pub(super) fn why_not(found: &FoundBtrfs) -> &'static str {
     let kernel = |device: &str| std::fs::canonicalize(device).ok();
     let carriers = mirror::carriers(&found.uuid);
     if carriers.iter().any(|(_, number)| *number == 0) {
@@ -129,7 +134,8 @@ fn why_not(found: &FoundBtrfs) -> &'static str {
         return COPIES;
     }
     let whole = |device: &str| {
-        layout::kernel_disk(device).is_some_and(|disk| device == format!("/dev/{disk}"))
+        !found.luks.is_empty()
+            || layout::kernel_disk(device).is_some_and(|disk| device == format!("/dev/{disk}"))
     };
     let shares_its_disk = |device: &str| {
         layout::kernel_disk(device).is_none_or(|disk| silent::parts(&disk).len() > 2)
@@ -170,8 +176,11 @@ pub fn btrfs_candidates(
     runtime: &Runtime,
     taken: &BTreeSet<String>,
 ) -> Vec<ImportCandidate> {
+    let unlocked = runtime.imports.iter().filter_map(|i| i.unlocked.as_ref());
+    let unlocked = unlocked.filter(|u| !found.iter().any(|f| f.uuid == u.uuid));
     found
         .iter()
+        .chain(unlocked)
         .map(|f| {
             let id = format!("btrfs-{}", f.uuid);
             let active = runtime.imports.iter().find(|i| i.id == id);
@@ -205,6 +214,7 @@ pub fn btrfs_candidates(
                 adoptable: f.refused.is_empty(),
                 adopt_refused: f.refused.clone(),
                 other_system: None,
+                recovery_key: !f.luks.is_empty(),
             }
         })
         .collect()
@@ -241,16 +251,16 @@ pub fn zfs_verdict(scanned: &ScannedPool) -> (&'static str, bool) {
 
 /// A ZFS pool as the labels on its disks have it now.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct ZfsMembers {
+pub(super) struct ZfsMembers {
     /// The device of each number in the pool.
-    devices: BTreeMap<String, String>,
+    pub(super) devices: BTreeMap<String, String>,
     /// The system that used it last.
     host: String,
 }
 
 /// Reads the labels of a ZFS pool's disks, and which caches and spares there are. Those don't
 /// say what pool they belong to.
-fn zfs_members(guid: &str) -> Result<(ZfsMembers, Vec<String>), Refusal> {
+pub(super) fn zfs_members(guid: &str) -> Result<(ZfsMembers, Vec<String>), Refusal> {
     let links = inventory::by_id_links(Path::new("/dev/disk/by-id"));
     let named = |name: &str| {
         let disk = layout::kernel_disk(&format!("/dev/{name}"));
@@ -334,7 +344,7 @@ pub fn folders(durable: &Durable, pool: &ManagedPool, datasets: &[String]) -> Ve
 }
 
 /// `pool-import`: `{candidate, name, otherSystem?: host}`: the system the person was told that
-/// used the pool last, and says is off.
+/// used the pool last, and says is off. An encrypted pool needs `prepId` from `import-key`.
 pub struct PoolImport {
     pub state: StateFiles,
 }
@@ -350,14 +360,21 @@ impl Provider for PoolImport {
         let durable = self.state.durable_checked()?;
         let inventory = inventory::gather(&durable)?;
         let confirmed = params["otherSystem"].as_str();
-        let found = check(&self.state, &durable, &inventory, id, name, confirmed)?;
+        let key = keyed::peek(params)?;
+        let key = key.as_ref();
+        let found = check(&self.state, &durable, &inventory, id, name, confirmed, key)?;
+        if let (Some(guid), Some(members)) = (id.strip_prefix("zfs-"), &found.zfs)
+            && !found.candidate.imported
+        {
+            keyed::check_zfs(guid, members, key)?;
+        }
         let ids = &found.candidate.disks;
         let disks: Vec<ImportDisk> = inventory
             .iter()
             .filter(|d| ids.contains(&d.disk.id))
             .map(import::import_disk)
             .collect();
-        Ok(json!({
+        let mut plan = json!({
             "candidate": id,
             "name": name,
             "formerName": found.candidate.name,
@@ -367,7 +384,9 @@ impl Provider for PoolImport {
             "members": found.zfs,
             "adoptsPool": true,
             "stepIds": ["pool-import-check", "pool-import-take", "pool-import-open"],
-        }))
+        });
+        keyed::note(params, &mut plan);
+        Ok(plan)
     }
 
     fn run(&self, plan: Value, progress: ProgressFn) -> RunFuture {
@@ -383,6 +402,8 @@ impl Provider for PoolImport {
 struct Checked {
     candidate: ImportCandidate,
     btrfs: Option<FoundBtrfs>,
+    /// Keeps the disks of an encrypted pool unlocked meanwhile.
+    unlocked: Option<Unlocked>,
     zfs: Option<ZfsMembers>,
 }
 
@@ -393,9 +414,15 @@ fn check(
     id: &str,
     name: &str,
     confirmed: Option<&str>,
+    key: Option<&LockedString>,
 ) -> Result<Checked, Refusal> {
     let runtime = state.runtime();
     let mut scan = import::scan(durable, inventory);
+    let unlocked = match key.filter(|_| id.starts_with("btrfs-")) {
+        Some(key) => Some(keyed::look(&runtime, inventory, id, key)?),
+        None => None,
+    };
+    scan.btrfs.extend(unlocked.iter().map(|u| u.found.clone()));
     let mut candidate = import::candidates(inventory, &runtime, &scan)
         .into_iter()
         .find(|c| c.id == id && matches!(c.kind, ImportKind::ZfsPool | ImportKind::BtrfsPool))
@@ -409,14 +436,19 @@ fn check(
     if !(own && candidate.import_name == name) {
         pools::check_name_free(durable, name)?;
     }
-    if !candidate.adoptable {
+    // A pool of a server like this one opens with a missing disk, as it would there.
+    let damaged = key.is_some() && candidate.adopt_refused == INCOMPLETE;
+    if !candidate.adoptable && !damaged {
         return Err(refusal(&candidate));
+    }
+    if candidate.recovery_key && key.is_none() {
+        return Err(keyed::needs_key());
     }
     let mut zfs = None;
     if let Some(guid) = id.strip_prefix("zfs-") {
         // One of its disks can have failed since it was opened to look at.
         let health = ["list", "-H", "-o", "health", &candidate.import_name];
-        if own && run("import-failed", "zpool", &health)?.trim() != "ONLINE" {
+        if own && key.is_none() && run("import-failed", "zpool", &health)?.trim() != "ONLINE" {
             return Err(why(INCOMPLETE));
         }
         let (members, _) = zfs_members(guid)?;
@@ -448,6 +480,7 @@ fn check(
     Ok(Checked {
         candidate,
         btrfs: scan.btrfs.pop(),
+        unlocked,
         zfs,
     })
 }
@@ -461,7 +494,7 @@ fn refusal(candidate: &ImportCandidate) -> Refusal {
     why(&candidate.adopt_refused)
 }
 
-fn why(reason: &str) -> Refusal {
+pub(super) fn why(reason: &str) -> Refusal {
     let (code, why) = match reason {
         ENCRYPTED => ("import-refused-encrypted", "the pool has encrypted folders"),
         FEATURES => (
@@ -524,9 +557,11 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
     let durable = state.durable_checked()?;
     let mut inventory = inventory::gather(&durable)?;
     import::check_import_identities(&disks, &inventory)?;
+    let key = keyed::take(plan)?;
+    let key = key.as_ref();
     let reviewed = |inventory: &[StorageDisk]| {
         let host = plan["otherSystem"].as_str();
-        let found = check(state, &durable, inventory, id, name, host)?;
+        let found = check(state, &durable, inventory, id, name, host, key)?;
         let same = found.candidate.disks.len() == disks.len()
             && disks.iter().all(|d| found.candidate.disks.contains(&d.id))
             && json!(found.zfs) == plan["members"]
@@ -550,12 +585,23 @@ fn adopt(state: &StateFiles, plan: &Value, progress: &ProgressFn) -> Result<Valu
     }
     progress("pool-import-take");
     let (pool, outside) = if let Some(guid) = id.strip_prefix("zfs-") {
-        take_zfs(state, &found, guid, name, &inventory)?
+        take_zfs(state, &found, guid, name, &inventory, key)?
     } else {
+        // The disks are only unlocked to read until here.
+        drop(found.unlocked.take());
         let found = found
             .btrfs
             .ok_or_else(|| Refusal("plan-stale", id.to_owned()))?;
-        (take_btrfs(state, &found, name)?, Vec::new())
+        let pool = match key {
+            Some(key) => {
+                let opened = keyed::open_for_use(&found, name, key)?;
+                let pool = take_btrfs(state, &opened.found, name)?;
+                opened.keep_open();
+                pool
+            }
+            None => take_btrfs(state, &found, name)?,
+        };
+        (pool, Vec::new())
     };
     progress("pool-import-open");
     if pool.kind == PoolKind::Zfs
@@ -628,10 +674,10 @@ fn refused_for(said: &str) -> Option<&str> {
 }
 
 /// A pool that is imported read-only under another name for a moment. Nothing is written to it.
-struct Glimpse(String);
+pub(super) struct Glimpse(pub(super) String);
 
 impl Glimpse {
-    fn of(guid: &str, members: &ZfsMembers) -> Result<Self, Refusal> {
+    pub(super) fn of(guid: &str, members: &ZfsMembers) -> Result<Self, Refusal> {
         let name = format!("enzimos-look-{guid}");
         let mut args = vec![
             "import",
@@ -657,17 +703,8 @@ impl Drop for Glimpse {
     }
 }
 
-/// Whether a closed pool can be used here, as far as only its datasets tell.
-fn check_datasets(guid: &str, members: &ZfsMembers) -> Result<(), Refusal> {
-    let pool = Glimpse::of(guid, members)?;
-    if has_locked(&pool.0)? {
-        return Err(why(ENCRYPTED));
-    }
-    Ok(())
-}
-
 /// Whether a pool has datasets that need a key.
-fn has_locked(pool: &str) -> Result<bool, Refusal> {
+pub(super) fn has_locked(pool: &str) -> Result<bool, Refusal> {
     let keys = ["get", "-H", "-r", "-o", "value", "keystatus", pool];
     let keys = run("import-failed", "zfs", &keys)?;
     Ok(keys.lines().any(|k| k != "-"))
@@ -695,6 +732,7 @@ fn take_zfs(
     guid: &str,
     name: &str,
     inventory: &[StorageDisk],
+    key: Option<&LockedString>,
 ) -> Result<(ManagedPool, Vec<set_aside::SetAside>), Refusal> {
     let stale = |why: &str| Refusal("plan-stale", format!("{}: {why}", found.candidate.name));
     silent::hide();
@@ -714,11 +752,12 @@ fn take_zfs(
     let seen = import::parse_zpool_scan(&seen);
     let seen = seen.iter().find(|p| p.guid == guid);
     let (refused, _) = seen.map_or((INCOMPLETE, false), zfs_verdict);
-    if !refused.is_empty() {
+    let damaged = key.is_some() && refused == INCOMPLETE;
+    if !refused.is_empty() && !damaged {
         return Err(why(refused));
     }
     let former = found.candidate.name.as_str();
-    check_datasets(guid, &members)?;
+    keyed::check_zfs(guid, &members, key)?;
     let import = |force: &[&str]| {
         let mut args = [&["import", "-N", "-o", "cachefile=none"], force, &from[..]].concat();
         args.push(guid);
@@ -753,15 +792,15 @@ fn take_zfs(
             .map(kernel)
             .collect();
         let used = vdevs.iter().flat_map(|v| &v.disks);
-        if health.trim() != "ONLINE" || used.clone().any(|d| !reviewed.contains(&kernel(d))) {
+        if health.trim() != "ONLINE" && !damaged
+            || used.clone().any(|d| !reviewed.contains(&kernel(d)))
+        {
             let used: Vec<_> = used.collect();
             return Err(stale(&format!(
                 "it opened {} with other disks: {used:?} instead of {reviewed:?}",
                 health.trim()
             )));
         }
-        set_aside::bring_home(name, former, "on")?;
-        let outside = set_aside::mount_others(name, None, true)?;
         let mut disks: Vec<String> = Vec::new();
         for disk in used.filter_map(|d| layout::kernel_disk(d)) {
             let known = inventory.iter().find(|d| d.disk.name == disk);
@@ -769,10 +808,17 @@ fn take_zfs(
                 disks.push(d.disk.id.clone());
             }
         }
-        let pool = ManagedPool {
+        let mut pool = ManagedPool {
             disks,
             ..managed(name, layout_of(&vdevs), guid)
         };
+        if let Some(key) = key {
+            pool.encrypted = true;
+            pool_crypto::take_zfs_key(state, &pool, key)?;
+        }
+        let canmount = if pool.encrypted { "noauto" } else { "on" };
+        set_aside::bring_home(name, former, canmount)?;
+        let outside = set_aside::mount_others(name, None, !pool.encrypted)?;
         record(state, &pool)?;
         Ok((pool, outside))
     })();
@@ -845,10 +891,10 @@ fn take_btrfs(state: &StateFiles, found: &FoundBtrfs, name: &str) -> Result<Mana
         uuid: found.uuid.clone(),
         datasets: Vec::new(),
         array: None,
-        encrypted: false,
+        encrypted: !found.luks.is_empty(),
         tpm_auto_unlock: false,
         pool_guid: String::new(),
-        luks_members: Vec::new(),
+        luks_members: found.luks.clone(),
     };
     let path = format!("{POOL_ROOT}/{name}");
     let taken = open_first(found, name).and_then(|()| {

@@ -19,6 +19,7 @@ pub mod groups;
 pub mod health;
 pub mod import;
 pub mod inventory;
+pub mod keyed;
 pub mod layout;
 pub mod lvm;
 pub mod mirror;

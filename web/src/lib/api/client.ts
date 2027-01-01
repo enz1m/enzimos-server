@@ -30,6 +30,7 @@ import type { Role } from "./generated/Role";
 import type { ServerSettings } from "./generated/ServerSettings";
 import type { SharePasswordReply } from "./generated/SharePasswordReply";
 import type { Snapshot } from "./generated/Snapshot";
+import type { ImportCandidate } from "./generated/ImportCandidate";
 import type { StorageOverview } from "./generated/StorageOverview";
 
 /** An API failure carrying the server's stable error code. */
@@ -297,8 +298,8 @@ export const api = {
     request<{ prepId: string }>("POST", `/storage/pools/${encodeURIComponent(pool)}/array-key`, { passphrase }),
   rotatePoolKey: (pool: string, recoveryKey: string, prepId: string, opts?: { rotateWrappingKey?: boolean; retirePassphrase?: boolean; retireTpm?: boolean }) =>
     request<{ rotated: boolean; keyGeneration: number }>("POST", `/storage/pools/${encodeURIComponent(pool)}/rotate-key`, { recoveryKey, prepId, ...opts }),
-  recoverZfsPool: (pool: string, recoveryKey: string) =>
-    request<{ recovered: boolean; pool: string }>("POST", "/storage/pools/recover-zfs", { pool, recoveryKey }),
+  importKey: (candidate: string, recoveryKey: string) =>
+    request<{ prepId: string; candidate: ImportCandidate }>("POST", `/storage/imports/${encodeURIComponent(candidate)}/key`, { recoveryKey }),
   login: (name: string, password: string) => request<LoginResponse>("POST", "/auth/login", { name, password }),
   loginCode: (pendingToken: string, code: string) =>
     request<LoginResponse>("POST", "/auth/login/totp", { pendingToken, code }),
