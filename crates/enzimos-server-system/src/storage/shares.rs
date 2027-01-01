@@ -587,8 +587,7 @@ pub fn apply_access(state: &StateFiles, before: &View) -> Result<(), Refusal> {
     applied.other
 }
 
-/// Shares left out because their folder failed its check, and whether SMB was
-/// stopped because its configuration couldn't be applied.
+/// Shares waiting for their folder, and whether SMB or its advertisement needs another try.
 static PENDING: Mutex<(Vec<PathBuf>, bool)> = Mutex::new((Vec::new(), false));
 
 fn pending() -> MutexGuard<'static, (Vec<PathBuf>, bool)> {
@@ -620,7 +619,7 @@ pub fn retry(state: &StateFiles) {
             *rule = smb_rule(allow);
         }
     }
-    let (left_out, stopped) = pending().clone();
+    let (left_out, retry_config) = pending().clone();
     let back = |path: &PathBuf| crate::apps::boundary::check_share(state, path).is_ok();
     let served = std::fs::read_to_string(RUNTIME_SHARES_CONF).unwrap_or_default();
     let opened = || {
@@ -630,7 +629,7 @@ pub fn retry(state: &StateFiles) {
                 && !served.lines().any(|line| line == format!("[{}]", s.name))
         })
     };
-    if (stopped || left_out.iter().any(back) || opened())
+    if (retry_config || left_out.iter().any(back) || opened())
         && let Err(e) = apply(state)
     {
         tracing::warn!(%e, "shares not applied again");
@@ -875,23 +874,28 @@ fn configure(state: &StateFiles, limit: Option<Duration>) -> Result<Applied, Ref
         Ok::<_, Refusal>(discovery)
     })?;
     // Replace whole only on change: a partial write makes avahi re-announce and rename the host.
-    match avahi(&shares, smart) {
+    let advertised = match avahi(&shares, smart) {
         Some(text) if std::fs::read_to_string(AVAHI_SMB).ok().as_deref() != Some(text.as_str()) => {
             let temporary = "/etc/avahi/services/.enzimos-server-smb.new";
-            if std::fs::write(temporary, &text).is_ok() {
-                let _ = std::fs::rename(temporary, AVAHI_SMB);
-            }
+            std::fs::write(temporary, &text).and_then(|()| std::fs::rename(temporary, AVAHI_SMB))
         }
-        Some(_) => {}
-        None => {
-            let _ = std::fs::remove_file(AVAHI_SMB);
-        }
+        Some(_) => Ok(()),
+        None => match std::fs::remove_file(AVAHI_SMB) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        },
+    };
+    if let Err(e) = &advertised {
+        tracing::warn!(%e, "SMB announcement failed, will retry");
     }
-    *pending() = (left_out, false);
+    if let Err(e) = &discovery {
+        tracing::warn!(%e, "Network discovery failed, will retry");
+    }
+    *pending() = (left_out, advertised.is_err() || discovery.is_err());
     Ok(Applied {
         smart,
         shares,
-        other: super::nfs::apply(&nfs_shares).and(discovery),
+        other: super::nfs::apply(&nfs_shares),
     })
 }
 
@@ -1407,7 +1411,9 @@ fn inherit_group(dir: &std::fs::File) -> Result<(), Refusal> {
         )
     };
     let unsupported = || {
-        tracing::warn!("Default ACLs unavailable. Group write depends on the NFS client’s creation mode.");
+        tracing::warn!(
+            "Default ACLs unavailable. Group write depends on the NFS client’s creation mode."
+        );
         Ok(())
     };
     match fs::fgetxattr(dir, key, &mut [0u8; 1][..]) {
