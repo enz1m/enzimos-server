@@ -56,6 +56,9 @@ struct Point {
     config: Value,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     bytes: Option<u64>,
+    /// The installation it was made of, from `config`.
+    #[serde(skip)]
+    owner: Option<String>,
 }
 
 #[derive(Default)]
@@ -461,6 +464,9 @@ impl Target {
             };
             match self.reader(id, key) {
                 Ok(r) => points.push(Point {
+                    owner: r.point.config["installed"]["backupId"]
+                        .as_str()
+                        .map(str::to_owned),
                     config: if r.point.item.starts_with("custom:") {
                         json!({"name":custom::saved_name(&r.point.config)})
                     } else {
@@ -488,18 +494,21 @@ fn archive_page(points: &[Point], after: Option<(i64, String)>) -> (&[Point], Op
     (&points[start..end], next)
 }
 
-// One newest recovery point per local day and Monday-based week. Manual
-// backups and other workloads are never candidates for scheduled cleanup.
+// One newest recovery point per local day and Monday-based week. Manual backups,
+// other workloads and other installations are never candidates for scheduled cleanup.
 fn expired<'a>(
     points: &'a [Point],
-    item: &str,
+    own: &Point,
     policy: &Schedule,
     zone: &TimeZone,
 ) -> Vec<&'a str> {
     let mut days = BTreeSet::new();
     let mut weeks = BTreeSet::new();
     let mut remove = vec![];
-    for p in points.iter().filter(|p| p.item == item && p.scheduled) {
+    for p in points
+        .iter()
+        .filter(|p| p.item == own.item && p.owner == own.owner && p.scheduled)
+    {
         let Ok(at) = jiff::Timestamp::from_second(p.at) else {
             continue;
         };
@@ -533,6 +542,7 @@ fn backup(
         scheduled: policy.is_some(),
         bytes: None,
         config: Value::Null,
+        owner: None,
     };
     let write = |config, path: &Path| -> Result<()> {
         // An unsuccessful write must release space before the workload
@@ -602,10 +612,11 @@ fn verify_and_retain(
     }
     if let Some(policy) = policy {
         let (points, ..) = target.points(key)?;
-        if !points.iter().any(|p| p.id == job.id) {
-            return Err("Backup was moved before verification".into());
-        }
-        for id in expired(&points, &job.item, policy, &crate::timezone::current()) {
+        let own = points
+            .iter()
+            .find(|p| p.id == job.id)
+            .ok_or("Backup was moved before verification")?;
+        for id in expired(&points, own, policy, &crate::timezone::current()) {
             job.check()?;
             fs::remove_file(target.path(id)?)?;
         }
@@ -989,19 +1000,37 @@ mod tests {
             scheduled: true,
             ..Default::default()
         });
+        points.push(Point {
+            id: "earlier installation".into(),
+            item: "app:a".into(),
+            scheduled: true,
+            owner: Some("earlier".into()),
+            ..Default::default()
+        });
         let policy = Schedule {
             target: "pool/copies".into(),
             daily: 2,
             weekly: 3,
             hour: 3,
         };
-        let expired = expired(&points, "app:a", &policy, &TimeZone::UTC);
+        let expired = expired(&points, &points[0], &policy, &TimeZone::UTC);
         let kept: Vec<_> = points
             .iter()
             .filter(|p| !expired.contains(&p.id.as_str()))
             .map(|p| p.id.as_str())
             .collect();
-        assert_eq!(kept, ["17", "16", "10", "3", "manual", "other"]);
+        assert_eq!(
+            kept,
+            [
+                "17",
+                "16",
+                "10",
+                "3",
+                "manual",
+                "other",
+                "earlier installation"
+            ]
+        );
     }
     #[test]
     fn large_archive_inventory_is_paged_and_trimmed() {
@@ -1071,6 +1100,7 @@ mod tests {
             scheduled: false,
             config: Value::Null,
             bytes: None,
+            owner: None,
         };
         archive::write(
             part.as_file_mut(),

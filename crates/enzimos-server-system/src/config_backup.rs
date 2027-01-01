@@ -509,6 +509,7 @@ pub fn backed_app(entry: &Value) -> Result<Installed, Refusal> {
     let installed: Installed = serde_json::from_value(entry["installed"].clone())
         .map_err(|e| bad(format!("an app: {e}")))?;
     Ok(Installed {
+        backup_id: None,
         storage: BTreeMap::new(),
         dataset: String::new(),
         data_path: String::new(),

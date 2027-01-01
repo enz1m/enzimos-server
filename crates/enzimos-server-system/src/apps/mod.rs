@@ -81,6 +81,10 @@ pub struct Installed {
     pub update_policy: AppUpdatePolicy,
     #[serde(default, skip_serializing_if = "AdvancedConfig::is_empty")]
     pub advanced: AdvancedConfig,
+    /// Tells this installation's backups from those of another one with the same app. Kept when
+    /// it moves or is set up again on its own data. Older installations have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_id: Option<String>,
 }
 
 /// Whether version `a` is higher than `b`, by their leading numbers only.
@@ -2418,6 +2422,7 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
         None
     };
     let mut saved = BTreeMap::new();
+    let mut backup_id = Some(random_secret()?);
     if reused_existing && let Some(path) = &record {
         match std::fs::read(path) {
             Ok(bytes) => {
@@ -2429,6 +2434,7 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
                 {
                     saved = old.secrets;
                     saved.remove(render::AI_TOKEN);
+                    backup_id = old.backup_id;
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -2486,6 +2492,7 @@ fn install(apps: &Apps, plan: &Value, progress: &ProgressFn) -> Result<Value, Re
         memory_mb: advanced.memory_mb,
         update_policy: AppUpdatePolicy::default(),
         advanced,
+        backup_id,
     };
     if reused_existing {
         progress("app-reuse-data");
@@ -2806,6 +2813,7 @@ fn set_up_again(apps: &Apps, backed: &Installed, definition: Definition) -> Resu
         memory_mb: backed.memory_mb,
         update_policy: backed.update_policy,
         advanced: backed.effective_advanced(),
+        backup_id: backed.backup_id.clone(),
     };
     let outcome = (|| {
         let uid = ids(APPS_USER, false)
@@ -5370,6 +5378,7 @@ mod tests {
             memory_mb: None,
             update_policy: AppUpdatePolicy::Off,
             advanced: AdvancedConfig::default(),
+            backup_id: None,
         };
         apps.save(&installed, toml_bytes, &json!({})).unwrap();
 
@@ -5583,6 +5592,7 @@ mod tests {
             memory_mb: None,
             update_policy: AppUpdatePolicy::Off,
             advanced,
+            backup_id: None,
         };
 
         assert!(

@@ -777,6 +777,9 @@ pub(super) fn restore(
     }
     installed.pool = pool.into();
     let current = apps.read(id);
+    if let Some((current, _)) = &current {
+        installed.backup_id = current.backup_id.clone();
+    }
     let definition = match Definition::for_backup(apps, &installed, &reader.point.config) {
         Ok(found) => Some(found),
         Err(e) if e.0 == "app-withdrawn" && current.is_none() => None,
