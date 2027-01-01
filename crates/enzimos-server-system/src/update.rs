@@ -1469,6 +1469,8 @@ fn restore_point() -> Option<RestorePoint> {
 pub enum Phase {
     Applying,
     Restarting,
+    /// The installation failed by itself, so the same release fails again.
+    Refused,
     /// An administrator asked to return to the restore point.
     RollBack,
     /// Finished: apps are started again once, then this is cleared.
@@ -1496,6 +1498,8 @@ pub enum Outcome {
     Updated,
     RolledBack,
     Interrupted,
+    /// The release could not be installed.
+    NotInstalled,
     /// The updated system did not start; the server returned to the restore point.
     FailedToStart,
 }
@@ -1516,6 +1520,7 @@ pub struct OutcomeRecord {
 pub fn reason(journal: Option<&Journal>) -> Outcome {
     match journal.map(|j| j.phase) {
         Some(Phase::RollBack) => Outcome::RolledBack,
+        Some(Phase::Refused) => Outcome::NotInstalled,
         Some(Phase::Applying) | None => Outcome::Interrupted,
         Some(Phase::Restarting) | Some(Phase::Done) => Outcome::FailedToStart,
     }
@@ -1659,18 +1664,20 @@ pub fn finish_restart() {
         let outcome = match journal.phase {
             Phase::Restarting => Outcome::Updated,
             _ if set_aside(&images()) => return,
-            // Cut off before the normal start was set aside.
-            _ => Outcome::Interrupted,
+            // It ended before the normal start was set aside.
+            _ => reason(Some(&journal)),
         };
-        let _ = write_json(
-            &state("outcome.json"),
-            &OutcomeRecord {
-                outcome,
-                at: now(),
-                attempted: journal.to.clone(),
-                running: installed(),
-            },
-        );
+        if outcome != Outcome::RolledBack {
+            let _ = write_json(
+                &state("outcome.json"),
+                &OutcomeRecord {
+                    outcome,
+                    at: now(),
+                    attempted: journal.to.clone(),
+                    running: installed(),
+                },
+            );
+        }
         journal.phase = Phase::Done;
         let _ = write_json(&state("journal.json"), &journal);
     }
@@ -2466,7 +2473,7 @@ fn apply(
                 phase: Phase::Restarting,
                 updater_worked,
                 at: now(),
-                from,
+                from: from.clone(),
                 to: Some(to.clone()),
             },
         )?;
@@ -2475,6 +2482,20 @@ fn apply(
         // system, with three tries.
         run(SECURE_BOOT, &["trial"]).map_err(|e| refuse("boot-update-failed", e.1))
     })();
+    if installed.is_err() {
+        // The new image may be in the menu already.
+        let _ = suspend_main();
+        let _ = write_json(
+            &state("journal.json"),
+            &Journal {
+                phase: Phase::Refused,
+                updater_worked,
+                at: now(),
+                from,
+                to: Some(to.clone()),
+            },
+        );
+    }
     if let Err(e) = staged_tx.cleanup() {
         tracing::warn!(%e, "could not clear the update's packages");
     }
@@ -2688,8 +2709,9 @@ impl Provider for SystemRollback {
                         phase: Phase::RollBack,
                         updater_worked: false,
                         at: now(),
-                        from: installed(),
-                        to: None,
+                        from: None,
+                        // The release that is left.
+                        to: installed(),
                     },
                 )?;
                 let suspended = suspend_main().and_then(|()| run("sync", &[]));

@@ -75,6 +75,8 @@ pub enum UpdateOutcomeKind {
     Updated,
     RolledBack,
     Interrupted,
+    /// The release could not be installed; the server returned to the restore point.
+    NotInstalled,
     /// The updated system did not start; the server returned to the restore point.
     FailedToStart,
 }

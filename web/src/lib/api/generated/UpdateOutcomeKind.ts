@@ -3,4 +3,4 @@
 /**
  * How the last update or roll back ended.
  */
-export type UpdateOutcomeKind = "updated" | "rolledBack" | "interrupted" | "failedToStart";
+export type UpdateOutcomeKind = "updated" | "rolledBack" | "interrupted" | "notInstalled" | "failedToStart";

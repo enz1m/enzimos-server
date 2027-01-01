@@ -337,6 +337,14 @@ pub fn message(
             |r| format!("release {} of {}", r.sequence, r.released),
         )
     };
+    let skipped = |r: &Option<enzimos_server_protocol::Release>| {
+        r.as_ref().map_or_else(String::new, |r| {
+            format!(
+                " Automatic updates skip {} from now on. You can still install it yourself.",
+                release(&Some(r.clone()))
+            )
+        })
+    };
     match outcome.outcome {
         UpdateOutcomeKind::Updated => (
             NotificationLevel::Success,
@@ -346,17 +354,22 @@ pub fn message(
         UpdateOutcomeKind::RolledBack => (
             NotificationLevel::Info,
             "Returned to the restore point".into(),
-            format!("The server runs {} again. Pools and apps' data were not changed.", release(&outcome.running)),
+            format!("The server runs {} again. Pools and apps' data were not changed.{}", release(&outcome.running), skipped(&outcome.attempted)),
         ),
         UpdateOutcomeKind::Interrupted => (
             NotificationLevel::Warning,
             "The update was interrupted".into(),
             "The server returned to how it was before the update. Pools and apps' data were not changed. Check for updates again.".into(),
         ),
+        UpdateOutcomeKind::NotInstalled => (
+            NotificationLevel::Error,
+            "The update could not be installed".into(),
+            format!("The server returned to how it was before the update. Pools and apps' data were not changed.{}", skipped(&outcome.attempted)),
+        ),
         UpdateOutcomeKind::FailedToStart => (
             NotificationLevel::Error,
             "The updated system did not start".into(),
-            "The server returned to how it was before the update. Pools and apps' data were not changed.".into(),
+            format!("The server returned to how it was before the update. Pools and apps' data were not changed.{}", skipped(&outcome.attempted)),
         ),
     }
 }
@@ -385,7 +398,7 @@ async fn notify_outcome(state: &AppState) {
     let Some(outcome) = status.outcome else {
         return;
     };
-    if outcome.outcome == UpdateOutcomeKind::FailedToStart
+    if skipped_at_night(outcome.outcome)
         && let Some(release) = outcome.attempted.as_ref()
     {
         let key = failed_release_key(release);
@@ -701,13 +714,23 @@ fn failed_release_key(release: &enzimos_server_protocol::Release) -> String {
     )
 }
 
+/// Trying such a release again every night would only restart the server.
+fn skipped_at_night(outcome: UpdateOutcomeKind) -> bool {
+    matches!(
+        outcome,
+        UpdateOutcomeKind::FailedToStart
+            | UpdateOutcomeKind::NotInstalled
+            | UpdateOutcomeKind::RolledBack
+    )
+}
+
 fn skip_trial(
     requested_at: Option<i64>,
     outcome: &enzimos_server_protocol::UpdateOutcome,
     release: &enzimos_server_protocol::Release,
 ) -> bool {
     requested_at.is_none_or(|at| at <= outcome.at)
-        && outcome.outcome == UpdateOutcomeKind::FailedToStart
+        && skipped_at_night(outcome.outcome)
         && outcome.attempted.as_ref().is_some_and(|last| {
             last.channel == release.channel && last.sequence == release.sequence
         })
@@ -953,7 +976,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_failed_trial_is_skipped() {
+    fn only_a_release_that_failed_or_was_left_is_skipped() {
         let mut release = enzimos_server_protocol::Release {
             channel: "stable".into(),
             sequence: 3,
@@ -968,6 +991,16 @@ mod tests {
         assert!(skip_trial(None, &outcome, &release));
         assert!(skip_trial(Some(0), &outcome, &release));
         assert!(!skip_trial(Some(1), &outcome, &release));
+        for kind in [
+            UpdateOutcomeKind::NotInstalled,
+            UpdateOutcomeKind::RolledBack,
+        ] {
+            outcome.outcome = kind;
+            assert!(skip_trial(None, &outcome, &release));
+        }
+        outcome.outcome = UpdateOutcomeKind::Interrupted;
+        assert!(!skip_trial(None, &outcome, &release));
+        outcome.outcome = UpdateOutcomeKind::FailedToStart;
         release.sequence += 1;
         assert!(!skip_trial(None, &outcome, &release));
         release.sequence -= 1;
