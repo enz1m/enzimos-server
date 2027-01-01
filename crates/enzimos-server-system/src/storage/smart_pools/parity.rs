@@ -1841,19 +1841,33 @@ fn tier_counts_follow(
         })
 }
 
+fn written(md: &str) -> Option<u64> {
+    let dir = md_dir(md).ok()?;
+    let stat = std::fs::read_to_string(dir.parent()?.join("stat")).ok()?;
+    stat.split_whitespace().nth(6)?.parse().ok()
+}
+
 fn settled_events(md: &str, home: &str, sample: impl Fn() -> Result<Vec<u64>>) -> Result<Vec<u64>> {
     // The safe-mode delay spans ordinary writes. A pending sample cannot
     // authorize a turn, but carries no evidence of an incident either.
     let mut start = Instant::now();
-    let mut nudged = false;
+    let (mut nudged, mut held) = (false, false);
     let mut _still = None;
+    let mut first = None;
     loop {
         match sample() {
             Err(e) if pending(&e) && start.elapsed() < Duration::from_secs(3) => {
-                if !nudged && start.elapsed() > Duration::from_millis(500) {
+                let initial = first.get_or_insert_with(|| written(md));
+                let late = nudged || start.elapsed() > Duration::from_millis(500);
+                // A slow save can finish after the first look, so keep looking until saves are held once.
+                let saving = late && !held && initial.is_some() && written(md) > *initial;
+                if saving {
+                    held = true;
+                    _still =
+                        super::app_folders::hold(home, Instant::now() + Duration::from_secs(5));
+                }
+                if saving || (late && !nudged) {
                     nudged = true;
-                    // Unlike people's edits, those of an app never pause.
-                    _still = super::app_folders::hold(home);
                     start = Instant::now();
                     if let Err(e) = expire_safe_mode(md) {
                         tracing::warn!(md, %e, "md could not be asked to settle");

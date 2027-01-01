@@ -69,6 +69,7 @@ async fn serve() -> ExitCode {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--stop-smart-workloads" => {
+                enzimos_server_system::storage::smart_pools::app_folders::thaw_parity();
                 enzimos_server_system::storage::smart_pools::release_arrays();
                 enzimos_server_system::storage::smart_pools::keep::leave_safe();
                 return match enzimos_server_system::storage::smart_pools::workloads::cleanup() {

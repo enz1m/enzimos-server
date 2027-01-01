@@ -578,23 +578,69 @@ fn freeze(dir: &File, on: bool) -> std::io::Result<()> {
     }
 }
 
-/// Makes the apps that edit files on a home wait. Their writes stay pending and
-/// go on afterwards.
-pub(super) fn hold(home: &str) -> Option<Still> {
-    let all = mounts().ok()?;
-    let device = &all.iter().find(|m| m.path == home && m.root == "/")?.device;
-    all.iter()
-        .find(|m| m.writable && &m.device == device && owner(&m.path).is_some())?;
-    let dir = open_dir(home).ok()?;
-    // Most of the waiting happens here, while everyone can still write.
-    rustix::fs::syncfs(&dir).ok()?;
-    match freeze(&dir, true) {
-        Ok(()) => Some(Still(dir)),
-        Err(e) => {
-            tracing::warn!(home, %e, "apps could not be paused");
-            None
+// A folder can also be written through a local path without an app mount.
+fn parity_root(m: &Mount) -> bool {
+    let Some((pool, home)) = m
+        .path
+        .strip_prefix("/run/enzimos-server/pools/")
+        .and_then(|p| p.split_once("/p"))
+    else {
+        return false;
+    };
+    m.root == "/" && m.writable && valid_id(pool) && valid_id(home)
+}
+
+fn pinned(m: &Mount) -> Option<File> {
+    let fd = crate::safe_fs::open_dir(Path::new(&m.path)).ok()?;
+    (crate::storage::way::mount_id(&fd).ok()? == m.id).then(|| File::from(fd))
+}
+
+/// ExecStopPost runs even after SIGKILL. Thaw before quota cleanup can write.
+pub fn thaw_parity() {
+    for m in mounts()
+        .unwrap_or_default()
+        .iter()
+        .filter(|m| parity_root(m))
+    {
+        if let Some(dir) = pinned(m)
+            && freeze(&dir, false).is_ok()
+        {
+            tracing::info!(
+                home = m.path,
+                "released a parity folder after the service stopped"
+            );
         }
     }
+}
+
+/// The thread keeps the guard until the sample ends or its deadline passes,
+/// even if a disk stops answering in the middle of a read.
+pub(super) fn hold(home: &str, end: Instant) -> Option<mpsc::Sender<()>> {
+    let end = end.min(Instant::now() + Duration::from_secs(5));
+    let all = mounts().ok()?;
+    let dir = pinned(all.iter().find(|m| m.path == home && parity_root(m))?)?;
+    let (release, wait) = mpsc::channel();
+    let (ready, frozen) = mpsc::sync_channel(0);
+    let path = home.to_owned();
+    std::thread::Builder::new()
+        .name("parity-hold".into())
+        .spawn(move || {
+            let left = || end.saturating_duration_since(Instant::now());
+            if rustix::fs::syncfs(&dir).is_err() || left().is_zero() || freeze(&dir, true).is_err()
+            {
+                return;
+            }
+            let _still = Still(dir);
+            if ready.send(()).is_ok() {
+                tracing::info!(home = path, "paused saves to read parity counters");
+                let _ = wait.recv_timeout(left());
+            }
+        })
+        .ok()?;
+    frozen
+        .recv_timeout(end.saturating_duration_since(Instant::now()))
+        .ok()?;
+    Some(release)
 }
 
 /// Takes a folder away from every app. Runs before the folder closes.
@@ -818,4 +864,18 @@ fn the_app_and_one_person_trade_places_and_every_id_is_covered() {
         };
         assert_eq!(there, swapped);
     }
+}
+
+#[test]
+fn only_private_parity_roots_are_thawed_after_a_crash() {
+    let path = super::parity::mount_path(&"a".repeat(32), &"b".repeat(32));
+    let root = |path: &str, sub: &str| {
+        let line = format!("42 1 0:27 {sub} {path} rw - btrfs /dev/md0 rw");
+        parity_root(&parse(&line)[0])
+    };
+    assert!(root(&path, "/"));
+    assert!(!root(&path, "/files"));
+    assert!(!root(&format!("{path}/folder"), "/"));
+    assert!(!root(&path.replace("/pbbbb", "/abbbb"), "/"));
+    assert!(!root("/srv/pools/home", "/"));
 }

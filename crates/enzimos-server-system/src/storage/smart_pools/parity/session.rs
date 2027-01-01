@@ -1,5 +1,4 @@
 use super::*;
-use crate::storage::smart_pools::app_folders::Still;
 use crate::storage::smart_pools::journal::{IntentMount, Journal};
 use crate::storage::smart_pools::media;
 use crate::storage::smart_pools::ssd_tier;
@@ -604,15 +603,24 @@ impl State {
 
     /// Reads the counters until they agree and stay the same. A set that is
     /// still being written to at `end` gives the reason and is no fault.
-    fn recount(&mut self, pool: &str, set: &ParitySet, end: Instant) -> Result<Option<Unsettled>> {
+    fn recount(
+        &mut self,
+        pool: &str,
+        set: &ParitySet,
+        end: Instant,
+        hold: &mut Option<std::sync::mpsc::Sender<()>>,
+    ) -> Result<Option<Unsettled>> {
         self.healthy(pool, set)?;
+        let arrays = span::all_tier_md_paths(pool, set);
+        let first: Vec<_> = arrays.iter().map(|md| written(md)).collect();
         let nudge = Instant::now() + Duration::from_millis(500);
-        let mut nudged = false;
+        let (mut nudged, mut held) = (false, false);
         let mut before = None;
         loop {
             let counted = read_settled_events(pool, set);
             if let Ok(now) = &counted
                 && before.as_ref() == Some(now)
+                && (hold.is_none() || Instant::now() < end)
             {
                 (self.events, self.tier_events) = now.clone();
                 return self.healthy(pool, set).map(|()| None);
@@ -624,10 +632,22 @@ impl State {
                     Ok(_) => Unsettled::Busy(unavailable("md is still counting")),
                 }));
             }
-            if !nudged && counted.is_err() && Instant::now() > nudge {
+            // A slow save can finish after the first look, so keep looking until saves are held once.
+            if !held
+                && Instant::now() > nudge
+                && arrays
+                    .iter()
+                    .zip(first.iter())
+                    .any(|(md, initial)| initial.is_some() && written(md) > *initial)
+            {
+                held = true;
+                *hold = super::super::app_folders::hold(&mount_path(pool, &set.home_id), end);
+                nudged = false;
+            }
+            if !nudged && Instant::now() > nudge {
                 nudged = true;
-                for md in span::all_tier_md_paths(pool, set) {
-                    if let Err(e) = expire_safe_mode(&md) {
+                for md in &arrays {
+                    if let Err(e) = expire_safe_mode(md) {
                         tracing::warn!(md, %e, "md could not be asked to settle");
                     }
                 }
@@ -2499,10 +2519,11 @@ fn settle_once(
     };
     let end = start + PAUSE;
     let settled = (|| {
-        let Some(_still) = still_until(mount_path(pool, &set.home_id), end)? else {
+        if !sync_until(mount_path(pool, &set.home_id), end)? {
             return Ok(Some(Unsettled::Busy(unavailable("the disks are busy"))));
-        };
-        match s.recount(pool, set, end)? {
+        }
+        let mut hold = None;
+        match s.recount(pool, set, end, &mut hold)? {
             None => j
                 .quietly(|j| s.write(j, pool, set, true, true))
                 .map(|()| None),
@@ -2525,22 +2546,20 @@ fn settle_once(
     settled
 }
 
-/// Syncs the set and makes the apps that write to it wait, which edits already
-/// do. Returns nothing when the disks need longer. It then ends by itself.
-fn still_until(path: String, end: Instant) -> Result<Option<Option<Still>>> {
+/// A slow sync may finish after edits have resumed.
+fn sync_until(path: String, end: Instant) -> Result<bool> {
     let (done, wait) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("parity-sync".into())
         .spawn(move || {
-            let synced =
+            let synced: std::io::Result<()> =
                 std::fs::File::open(&path).and_then(|f| rustix::fs::syncfs(&f).map_err(Into::into));
-            let _ =
-                done.send(synced.map(|()| crate::storage::smart_pools::app_folders::hold(&path)));
+            let _ = done.send(synced);
         })
         .map_err(unavailable)?;
     match wait.recv_timeout(end.saturating_duration_since(Instant::now())) {
-        Ok(still) => still.map(Some).map_err(unavailable),
-        Err(_) => Ok(None),
+        Ok(synced) => synced.map(|()| true).map_err(unavailable),
+        Err(_) => Ok(false),
     }
 }
 
