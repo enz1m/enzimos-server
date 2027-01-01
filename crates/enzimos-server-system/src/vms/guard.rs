@@ -577,6 +577,20 @@ pub fn rollback_journal(paths: &VmPaths) -> String {
     format!("{}/.snapshots/{}.rollback", paths.parent_dir(), paths.name)
 }
 
+/// Refuses a VM whose disks can be from different times.
+pub fn require_rolled_back(paths: &VmPaths) -> Result<(), Refusal> {
+    if Path::new(&rollback_journal(paths)).exists() {
+        return Err(Refusal(
+            "rollback-interrupted",
+            format!(
+                "Returning {} to a snapshot was interrupted. Go back to the snapshot again. Until then, the VM can't start and no snapshots or backups of it are made",
+                paths.name
+            ),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

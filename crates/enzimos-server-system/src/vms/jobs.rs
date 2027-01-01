@@ -297,6 +297,7 @@ pub(crate) fn backup_snapshot(
     let lock = vms.guards.vm(vm);
     let _held = hold(&lock);
     let (_, paths) = vms.find(vm)?;
+    guard::require_rolled_back(&paths)?;
     let stamp = snapshot_id(super::now());
     let snapshot = format!("{prefix}{}", stamp.trim_start_matches("vm-"));
     super::ops::take_snapshot(vm, &paths, &snapshot, "Backup")?;

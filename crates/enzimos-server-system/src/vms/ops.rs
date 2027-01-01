@@ -1018,15 +1018,7 @@ pub fn start_checks(vms: &Vms, config: &VmConfig, paths: &VmPaths) -> Result<(),
         ));
     }
     vms.storage.require_open(&config.pool)?;
-    if Path::new(&guard::rollback_journal(paths)).exists() {
-        return Err(Refusal(
-            "rollback-interrupted",
-            format!(
-                "returning {} to a snapshot was interrupted; roll back again before starting it",
-                config.name
-            ),
-        ));
-    }
+    guard::require_rolled_back(paths)?;
     validate::check(config, &vms.host_view(&config.name)).map_err(refusal)?;
     let configured: Vec<String> = config.pci.iter().map(|p| p.address.clone()).collect();
     if config.pci.iter().any(has_igd) {
@@ -1627,6 +1619,7 @@ pub fn set_label(paths: &VmPaths, id: &str, label: Option<Label>) -> Result<(), 
 /// Takes a snapshot, freezing the guest's file systems first when its agent
 /// answers and making sure they thaw. Returns whether the VM was running.
 pub fn take_snapshot(name: &str, paths: &VmPaths, id: &str, label: &str) -> Result<bool, Refusal> {
+    guard::require_rolled_back(paths)?;
     // An earlier freeze still waiting for its thaw is settled first; a new
     // one would otherwise end with clearing its record.
     guard::settle_pending_thaw(
