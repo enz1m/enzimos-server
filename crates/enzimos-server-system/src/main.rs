@@ -11,7 +11,7 @@ use enzimos_server_system::storage::{
 use enzimos_server_system::vms;
 use enzimos_server_system::{BUS_NAME, OBJECT_PATH, Queries, Registry, Service, Store, update};
 
-const USAGE: &str = "usage: enzimos-server-system [--state-dir DIR] [--allow-user NAME]... [--smart-pools UUID/SUBVOLID]\n       enzimos-server-system --initialize-smart-pools UUID/SUBVOLID\n       enzimos-server-system --smart-pool-rescue UUID/SUBVOLID POOL [--recovered]\n       enzimos-server-system --snapshot-tick-at UNIX_SECONDS\n       enzimos-server-system --update-recover | --update-boot-check\n       enzimos-server-system --burn-in DISK_ID DEVICE write|read";
+const USAGE: &str = "usage: enzimos-server-system [--state-dir DIR] [--allow-user NAME]... [--smart-pools UUID/SUBVOLID]\n       enzimos-server-system --initialize-smart-pools UUID/SUBVOLID\n       enzimos-server-system --smart-pool-rescue UUID/SUBVOLID POOL [--recovered]\n       enzimos-server-system --snapshot-tick-at UNIX_SECONDS\n       enzimos-server-system --update-recover | --update-boot-check | --update-preserve-trial\n       enzimos-server-system --burn-in DISK_ID DEVICE write|read";
 const SNAPSHOT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 fn unix_now() -> i64 {
@@ -100,6 +100,15 @@ async fn serve() -> ExitCode {
             }
             "--network-recover" => {
                 return match enzimos_server_system::network::recover_boot() {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
+            "--update-preserve-trial" => {
+                return match update::preserve_trial() {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(e) => {
                         eprintln!("{e}");

@@ -1,7 +1,7 @@
 [Unit]
 Description=enzimOS Server: check the dashboard and the updater after an update
 Documentation=https://github.com/enz1m/enzimos-server
-After=enzimos-server-api.service network-online.target enzimos-server-system.service
+After=enzimos-server-update-recover.service
 Wants=enzimos-server-api.service enzimos-server-system.service
 Before=boot-complete.target
 

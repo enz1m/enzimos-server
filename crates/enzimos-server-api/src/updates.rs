@@ -753,6 +753,8 @@ fn skip_trial(
         })
 }
 
+const STARTING: &str = "The previous update is still starting.";
+
 async fn attempt(
     state: &AppState,
     trigger: &Trigger,
@@ -828,7 +830,10 @@ async fn attempt(
             actor: ACTOR.into(),
         })
         .await;
-    let record = planned.map_err(|_| "The update could not be planned.")?;
+    let record = planned.map_err(|e| match e.code {
+        "boot-change-pending" => AttemptError::Retry(STARTING),
+        _ => AttemptError::Failed("The update could not be planned."),
+    })?;
     let digest = record["planSha256"]
         .as_str()
         .ok_or("The update plan was incomplete.")?;
@@ -854,11 +859,14 @@ async fn attempt(
         .await
     {
         Ok(record) => record,
-        Err(e) if e.code == "server-busy" => {
+        Err(e) if matches!(e.code, "server-busy" | "boot-change-pending") => {
             if save_pending(state, None).await.is_err() {
                 return Ok(());
             }
             let _ = state.system.call(Call::Cancel { id }).await;
+            if e.code == "boot-change-pending" {
+                return Err(AttemptError::Retry(STARTING));
+            }
             return Err(busy(state).await);
         }
         Err(_) => return Ok(()),
@@ -872,6 +880,7 @@ async fn attempt(
     }
     let result = match (record["state"].as_str(), record["error"].as_str()) {
         (Some("completed"), _) => Ok(()),
+        (_, Some("boot-change-pending")) => Err(AttemptError::Retry(STARTING)),
         (Some("cancelled"), Some("server-busy")) => Err(busy(state).await),
         (_, Some("channel-unreachable" | "plan-stale")) => {
             Err(AttemptError::Retry("The update check failed."))

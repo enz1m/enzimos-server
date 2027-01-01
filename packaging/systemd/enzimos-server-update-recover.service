@@ -15,6 +15,7 @@ ConditionPathExists=|/var/lib/enzimos-server-system/update/recovering
 [Service]
 Type=oneshot
 ExecStart=/usr/lib/enzimos-server/enzimos-server-system --update-recover
+ExecStop=/usr/lib/enzimos-server/enzimos-server-system --update-preserve-trial
 RemainAfterExit=yes
 
 [Install]
