@@ -935,17 +935,32 @@ async fn a_local_models_limits_are_kept_and_explained() {
     let mut half = calls_tool("control_app", json!({"app": "immich", "action": "stop"}));
     half["cut"] = json!("length");
     let long = json!({"content": "One, two", "cut": "length"});
-    script.lock().unwrap().0.extend([half, long]);
+    script.lock().unwrap().0.extend([half, long.clone()]);
     let ask = json!({"text": "stop immich", "lookOnly": false});
     let sent = api(&state, &anna, "POST", "/assistant/messages", ask.clone()).await;
     let chat = sent.body["chat"].as_str().unwrap();
     let items = settled(&state, &anna, chat, 1).await;
     let entries: Vec<_> = items.iter().map(|item| &item["entry"]).collect();
-    assert!(entries.iter().all(|entry| entry["kind"] != "card"));
-    assert!(entries.contains(&&json!({"kind": "answer", "text": "One, two", "links": []})));
-    assert_eq!(entries.last().unwrap()["code"], "cut");
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry["kind"] != "card" && entry["kind"] != "answer")
+    );
+    assert_eq!(entries.last().unwrap()["code"], "unchanged", "{entries:?}");
     let told = script.lock().unwrap().1[1]["messages"].to_string();
     assert!(told.contains("no valid JSON"), "{told}");
+
+    script.lock().unwrap().0.push(long);
+    let question = json!({"text": "what is running?", "lookOnly": false});
+    let sent = api(&state, &anna, "POST", "/assistant/messages", question).await;
+    let chat = sent.body["chat"].as_str().unwrap();
+    let items = settled(&state, &anna, chat, 1).await;
+    let entries: Vec<_> = items.iter().map(|item| &item["entry"]).collect();
+    assert_eq!(entries.last().unwrap()["code"], "cut", "{entries:?}");
+    assert_eq!(
+        entries[entries.len() - 2],
+        &json!({"kind": "answer", "text": "One, two", "links": []})
+    );
 
     let low =
         "INSERT INTO settings (key, value) VALUES ('local-ai-config', '{\"ram_cap_mib\": 1024}')

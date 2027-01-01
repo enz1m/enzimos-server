@@ -1146,7 +1146,8 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
             .find(|i| i.data["tool"] == "get_activity")
             .and_then(|i| i.data.get("installing"))
             .filter(|v| v.is_array());
-        let changing = held
+        let changing = pressed
+            || held
             || !facts.is_empty()
             || current_turn(&items)
                 .iter()
@@ -1392,23 +1393,24 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                 .flat_map(words)
                 .collect();
             let repeated_facts = looked && repeats(&text, &live);
-            // Without a card, nobody may read that an order was carried out.
-            let ordered = pressed || current.iter().any(|item| item.data["ordered"].is_string());
-            let done = |item: &&Item| matches!(item.kind.as_str(), "look" | "step");
-            let missed = current.iter().rfind(done).is_some_and(|item| {
-                let told = item.data["ordered"].as_str();
-                told.is_some_and(|told| told != Order::Other.told())
-            });
-            if ordered
-                && !looked
-                && facts.is_empty()
-                && (missed || is(state, place, turn, CHANGED, &text).await)
-            {
-                if place.end() {
-                    let data = json!({"code": "unchanged"});
-                    add(state, &turn.chat, "problem", data).await?;
+            // A lookup after an order is not evidence that the change took place.
+            if changing && facts.is_empty() {
+                if guides.is_empty()
+                    && (pressed
+                        || current.iter().any(|item| {
+                            item.data["ordered"]
+                                .as_str()
+                                .is_some_and(|order| order != Order::Other.told())
+                                || matches!(
+                                    item.data["tool"].as_str(),
+                                    Some("share_folder" | "stop_sharing")
+                                )
+                        }))
+                {
+                    return show_sharing(state, place, who, turn, current, "unchanged").await;
                 }
-                return Ok(());
+                save_reply(state, place, who, turn, current, None, guides).await?;
+                return add(state, &turn.chat, "problem", json!({"code": "unchanged"})).await;
             }
             if !changing
                 && saved.is_none()
@@ -1632,10 +1634,6 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
             }
             if let Some(code) = note {
                 add(state, &turn.chat, "problem", json!({"code": code})).await?;
-            }
-            // Whatever the model makes of it.
-            if held && facts.is_empty() && note != Some("unchanged") {
-                add(state, &turn.chat, "problem", json!({"code": "unchanged"})).await?;
             }
             if reply.cut {
                 add(state, &turn.chat, "problem", json!({"code": "cut"})).await?;
