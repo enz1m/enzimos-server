@@ -1285,6 +1285,25 @@ fn images() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Images that were never finished can take the room the next ones need.
+fn clear_boot_partition(boot: &Path) {
+    for folder in ["EFI/Linux", "EFI", ""] {
+        for entry in std::fs::read_dir(boot.join(folder))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let unfinished = name
+                .strip_suffix(".new")
+                .is_some_and(|n| n == "vmlinuz-linux" || n.starts_with("enzimos-server"));
+            if unfinished || name == "enzimos-server-staged.efi" {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
 fn suspend_main() -> Result<(), Refusal> {
     for name in images().into_iter().filter(|n| is_main_image(n)) {
         if name == SUSPENDED_IMAGE {
@@ -1593,7 +1612,7 @@ pub fn recover() -> Result<Option<Outcome>, Refusal> {
     // The normal image now boots `@` again: this tree, with its own kernel,
     // which goes back on the boot partition for mkinitcpio too.
     let _ = std::fs::remove_file(TRIAL_FLAG);
-    let _ = std::fs::remove_file(STAGED_IMAGE);
+    clear_boot_partition(Path::new("/boot"));
     let kernel = tree_kernel()?;
     let staged = format!("{BOOT_KERNEL}.new");
     std::fs::copy(&kernel, &staged)
@@ -2353,7 +2372,7 @@ fn apply(
     stop_sandboxes();
     let _ = std::fs::remove_file(state("journal.json"));
     let _ = std::fs::remove_file(state("outcome.json"));
-    let _ = std::fs::remove_file(STAGED_IMAGE);
+    clear_boot_partition(Path::new("/boot"));
     // The restore point: `@` as it is now, and an image that boots it.
     progress("restore-point");
     {
@@ -2967,6 +2986,30 @@ mod tests {
         assert!(!needs_updater(boot, Some(trial)));
         assert!(confirmed_boot(boot));
         images();
+    }
+
+    #[test]
+    fn unfinished_images_leave_the_boot_partition() {
+        let boot = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(boot.path().join("EFI/Linux")).unwrap();
+        let keep = [
+            "vmlinuz-linux",
+            "other.new",
+            "EFI/Linux/enzimos-server+0-3.efi",
+            "EFI/Linux/enzimos-server-restore.efi",
+        ];
+        let clear = [
+            "vmlinuz-linux.new",
+            "EFI/enzimos-server-staged.efi",
+            "EFI/enzimos-server-staged.efi.new",
+            "EFI/Linux/enzimos-server.efi.new",
+        ];
+        for name in keep.iter().chain(&clear) {
+            std::fs::write(boot.path().join(name), b"image").unwrap();
+        }
+        clear_boot_partition(boot.path());
+        assert!(keep.iter().all(|n| boot.path().join(n).exists()));
+        assert!(!clear.iter().any(|n| boot.path().join(n).exists()));
     }
 
     #[test]
