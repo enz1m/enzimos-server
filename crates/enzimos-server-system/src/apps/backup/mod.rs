@@ -19,7 +19,7 @@ pub(crate) use interrupted::{
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
@@ -433,6 +433,14 @@ impl Target {
         let _ = fs::remove_dir(private);
         Ok(())
     }
+    /// A copy that can't be looked at doesn't count as gone.
+    fn lacks(&self, id: &str, length: u64) -> bool {
+        match self.path(id).map(fs::symlink_metadata) {
+            Ok(Ok(file)) => !file.is_file() || file.len() != length,
+            Ok(Err(e)) => e.kind() == std::io::ErrorKind::NotFound,
+            Err(_) => false,
+        }
+    }
     fn reader(&self, id: &str, key: &[u8; 32]) -> Result<archive::Reader<File>> {
         let file = File::options()
             .read(true)
@@ -712,7 +720,7 @@ fn launch(apps: Apps, request: Request, at: i64, policy: Option<Schedule>) -> Re
         } else {
             None
         };
-        let run = || -> Result<()> {
+        let run = || -> Result<Option<Value>> {
             job.check()?;
             let item = match (request.action.as_str(), request.custom_id.as_str()) {
                 ("restore", id) if !id.is_empty() => format!("custom:{id}"),
@@ -725,19 +733,33 @@ fn launch(apps: Apps, request: Request, at: i64, policy: Option<Schedule>) -> Re
                 if reader.point.item != job.item {
                     return Err("Backup does not match the selected app".into());
                 }
-                workloads::restore(&apps, &job, reader, &request)
-            } else {
-                backup(&apps, &target, &request.target, &job, at, policy.as_ref())
+                workloads::restore(&apps, &job, reader, &request)?;
+                return Ok(None);
             }
+            backup(&apps, &target, &request.target, &job, at, policy.as_ref())?;
+            let length = fs::symlink_metadata(target.path(&job.id)?)?.len();
+            Ok(Some(
+                json!({"id":job.id,"target":request.target,"length":length}),
+            ))
         };
-        let status: String = match run() {
-            Ok(()) => "complete".into(),
+        let result = run();
+        let away = result.is_err()
+            && request.action == "backup"
+            && !reachable(&apps, &job.item, &request.target);
+        let status: String = match &result {
+            Ok(_) => "complete".into(),
             Err(e) => e.to_string().chars().take(360).collect(),
         };
         let saved = edit(&apps, |s| {
             let last = s.last.entry(job.item.clone()).or_insert(json!({}));
             record_run(last, at, &request.action, &status, policy.is_some());
             last["bytes"] = json!(job.bytes.load(Relaxed));
+            if let Ok(Some(saved)) = result {
+                last["saved"] = saved;
+                last["retry"] = json!(false);
+            } else if policy.is_some() {
+                last["retry"] = json!(away);
+            }
         });
         job.phase(if saved.is_ok() || status != "complete" {
             &status
@@ -919,6 +941,165 @@ pub(crate) fn request(apps: Apps, raw: &str) -> Result<Value> {
 
 pub fn tick(apps: &Apps, now: i64) {
     start_due(apps, now, &crate::timezone::current(), launch);
+    // A network folder can take long to answer.
+    static LOOKING: AtomicBool = AtomicBool::new(false);
+    if busy() || LOOKING.swap(true, Relaxed) {
+        return;
+    }
+    let apps = apps.clone();
+    tokio::task::spawn_blocking(move || {
+        storage::mounts::reconnect_returned(&apps.storage, &scheduled_mounts(&apps));
+        find_missing(&apps, now);
+        retry(&apps, now, reachable, launch);
+        LOOKING.store(false, Relaxed);
+    });
+}
+
+/// The connected disks and network folders that scheduled backups are saved to.
+pub(crate) fn scheduled_mounts(apps: &Apps) -> HashSet<String> {
+    let schedules = settings(apps).map(|s| s.schedules).unwrap_or_default();
+    schedules
+        .values()
+        .filter_map(|p| p.target.strip_prefix(storage::mounts::PREFIX))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn busy() -> bool {
+    let active = ACTIVE.lock().unwrap();
+    active.as_ref().is_some_and(|j| !j.done.load(Relaxed))
+}
+
+/// Whether both the app's data and the destination are there.
+fn reachable(apps: &Apps, item: &str, target: &str) -> bool {
+    let source = match item.split_once(':') {
+        Some(("app", id)) => apps
+            .read(id)
+            .is_some_and(|(app, _)| workloads::mounted(apps, &app.pool, id).is_ok()),
+        Some(("custom", id)) => custom::backup_pools().is_ok_and(|pools| {
+            pools
+                .get(id)
+                .is_some_and(|pool| apps.storage.require_open(pool).is_ok())
+        }),
+        _ => false,
+    };
+    // The next backup creates the private folder if the pool came back without it.
+    let created = || {
+        target.ends_with(&format!("/{PRIVATE}"))
+            && apps.storage.require_open(target).is_ok()
+            && no_folder(apps, target)
+    };
+    source && (Target::open(apps, target, false).is_ok() || created())
+}
+
+/// Whether an open pool has no such destination, which is not the same as one that isn't mounted.
+fn no_folder(apps: &Apps, target: &str) -> bool {
+    let path = format!("{POOL_ROOT}/{target}");
+    !target.starts_with(storage::mounts::PREFIX)
+        && matches!(super::data::exists(apps, target, &path), Ok(false))
+}
+
+/// Reports the last backups that are gone from their destination, or shorter than they were. Looks
+/// when a destination comes back, and then seldom enough for its disks to sleep.
+fn find_missing(apps: &Apps, now: i64) {
+    const EVERY: i64 = 6 * 3600;
+    static LOOKED: Mutex<BTreeMap<String, i64>> = Mutex::new(BTreeMap::new());
+    let Ok(s) = settings(apps) else { return };
+    let mut saved = BTreeMap::<String, Vec<(String, String, u64)>>::new();
+    for (item, last) in &s.last {
+        let copy = &last["saved"];
+        if let (Some(target), Some(id), Some(length)) = (
+            copy["target"].as_str(),
+            copy["id"].as_str(),
+            copy["length"].as_u64(),
+        ) {
+            let copies = saved.entry(target.into()).or_default();
+            copies.push((item.clone(), id.into(), length));
+        }
+    }
+    let mut looked = LOOKED.lock().unwrap();
+    for (name, copies) in saved {
+        let there = match name.starts_with(storage::mounts::PREFIX) {
+            true => storage::mounts::destinations(&apps.storage).contains(&name),
+            false => apps.storage.require_open(&name).is_ok(),
+        };
+        if !there {
+            looked.remove(&name);
+            continue;
+        }
+        if looked.get(&name).is_some_and(|at| (now - at).abs() < EVERY) {
+            continue;
+        }
+        // A pool can come back without the folder that held its backups.
+        let target = Target::open(apps, &name, false);
+        if target.is_err() && !no_folder(apps, &name) {
+            continue;
+        }
+        looked.insert(name, now);
+        for (item, id, length) in copies {
+            if target.as_ref().is_ok_and(|t| !t.lacks(&id, length)) {
+                continue;
+            }
+            // A running backup can have replaced it.
+            if busy() {
+                looked.clear();
+                return;
+            }
+            tracing::warn!(item, "the last backup is missing");
+            let _ = edit(apps, |s| lose(s, &item, &id, now));
+        }
+    }
+}
+
+fn lose(s: &mut Settings, item: &str, id: &str, now: i64) {
+    let scheduled = s.schedules.contains_key(item);
+    let Some(last) = s.last.get_mut(item).filter(|l| l["saved"]["id"] == id) else {
+        return;
+    };
+    let status = "The last backup is no longer complete on its destination";
+    record_run(last, now, "backup", status, false);
+    last["saved"] = Value::Null;
+    last["retry"] = json!(scheduled);
+}
+
+/// Repeats a scheduled backup that its disk was away for, or that is gone from there.
+fn retry(
+    apps: &Apps,
+    now: i64,
+    reachable: impl Fn(&Apps, &str, &str) -> bool,
+    launch: impl Fn(Apps, Request, i64, Option<Schedule>) -> Result<Value>,
+) {
+    const PAUSE: i64 = 3600;
+    let Ok(s) = settings(apps) else { return };
+    for (item, p) in s.schedules {
+        let last = s.last.get(&item);
+        let recent = last
+            .and_then(|l| l["retriedAt"].as_i64())
+            .is_some_and(|at| (now - at).abs() < PAUSE);
+        if last.is_none_or(|l| l["retry"] != true) || recent || !reachable(apps, &item, &p.target) {
+            continue;
+        }
+        if busy() {
+            return;
+        }
+        let noted = edit(apps, |s| {
+            if let Some(last) = s.last.get_mut(&item) {
+                last["retriedAt"] = json!(now);
+            }
+        });
+        if noted.is_ok() && launch(apps.clone(), scheduled(&item, &p), now, Some(p)).is_ok() {
+            return;
+        }
+    }
+}
+
+fn scheduled(item: &str, schedule: &Schedule) -> Request {
+    Request {
+        action: "backup".into(),
+        item: item.into(),
+        target: schedule.target.clone(),
+        ..Default::default()
+    }
 }
 
 /// Starts the first due backup. One that cannot start is recorded as failed
@@ -929,10 +1110,6 @@ fn start_due(
     zone: &TimeZone,
     launch: impl Fn(Apps, Request, i64, Option<Schedule>) -> Result<Value>,
 ) {
-    let running = || {
-        let active = ACTIVE.lock().unwrap();
-        active.as_ref().is_some_and(|j| !j.done.load(Relaxed))
-    };
     let Ok(s) = settings(apps) else { return };
     for (item, p) in s.schedules {
         let Some(start) = last_daily(p.hour.into(), now, zone) else {
@@ -944,22 +1121,12 @@ fn start_due(
             .unwrap_or(0)
             < start
         {
-            if running() {
+            if busy() {
                 return;
             }
-            let started = launch(
-                apps.clone(),
-                Request {
-                    action: "backup".into(),
-                    item: item.clone(),
-                    target: p.target.clone(),
-                    ..Default::default()
-                },
-                now,
-                Some(p),
-            );
+            let started = launch(apps.clone(), scheduled(&item, &p), now, Some(p));
             let Err(error) = started else { return };
-            if running() {
+            if busy() {
                 return;
             }
             tracing::warn!(item, %error, "scheduled backup did not start");
@@ -1241,6 +1408,27 @@ mod tests {
         let last = settings(&apps).unwrap().last;
         assert_eq!(last["app:gone"]["history"][0]["result"], "failed");
         assert_eq!(last["app:gone"]["scheduledAt"], DAY);
+
+        edit(&apps, |s| {
+            s.last
+                .insert("app:kept".into(), json!({"saved":{"id":"a"}}));
+            lose(s, "app:kept", "a", DAY);
+        })
+        .unwrap();
+        started.lock().unwrap().clear();
+        let attempt = |now, there| {
+            let launch = |_, request: Request, _, _| {
+                started.lock().unwrap().push(request.item);
+                Ok(json!({}))
+            };
+            retry(&apps, now, |_, _, _| there, launch);
+            started.lock().unwrap().len()
+        };
+        let runs = [(0, false), (1, true), (1800, true), (3602, true)];
+        assert_eq!(
+            runs.map(|(after, there)| attempt(DAY + after, there)),
+            [0, 1, 1, 2]
+        );
         forget(&apps, "app:gone");
         let schedules = settings(&apps).unwrap().schedules;
         assert_eq!(schedules.keys().collect::<Vec<_>>(), ["app:kept"]);

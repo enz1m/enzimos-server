@@ -847,6 +847,51 @@ pub(crate) fn reconnect_backups(state: &StateFiles, names: HashSet<&str>) -> boo
     done
 }
 
+/// Mounts the disks in `names` again that were unplugged and are back. Nobody has to eject the old
+/// mount of a disk that backups wait for.
+pub(crate) fn reconnect_returned(state: &StateFiles, names: &HashSet<String>) {
+    let back = |p: &Profile| {
+        p.withdrawn
+            && p.local()
+            && p.write
+            && !p.shared()
+            && names.contains(&p.name)
+            && !p.uuid.is_empty()
+            && Path::new("/dev/disk/by-uuid").join(&p.uuid).exists()
+            && Path::new(&p.by_id).exists()
+    };
+    if !load(state).is_ok_and(|list| list.iter().any(back)) {
+        return;
+    }
+    let Ok(_guard) = crate::apps::backup::CHANGE.try_lock() else {
+        return;
+    };
+    let Ok(mut list) = load(state) else { return };
+    for i in 0..list.len() {
+        if !back(&list[i]) {
+            continue;
+        }
+        let mut next = list[i].clone();
+        let free = || matches!(used_by(&next), Ok(None)) && !held(&next.path());
+        if next.owns() && !(free() && umount(next.path().as_str()).is_ok()) {
+            continue;
+        }
+        match next.attach(state) {
+            Ok(()) => {
+                next.withdrawn = false;
+                list[i] = next.clone();
+                if save(state, &list).is_err() {
+                    let _ = umount(next.path().as_str());
+                    return;
+                }
+            }
+            Err(e) => {
+                list[i].error = e.to_string();
+                let _ = save(state, &list);
+            }
+        }
+    }
+}
 pub fn reconnect(state: &StateFiles) {
     // Other storage and backup jobs wait for the lock below.
     let mut silent = silent_servers(state);

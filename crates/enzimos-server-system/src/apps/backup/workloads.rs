@@ -93,7 +93,7 @@ fn unpack(path: &Path, reader: archive::Reader<File>, job: &Job) -> Result<()> {
     job.check()
 }
 
-fn mounted(apps: &Apps, pool: &str, id: &str) -> Result<String> {
+pub(super) fn mounted(apps: &Apps, pool: &str, id: &str) -> Result<String> {
     let dataset = format!("{pool}/app-{id}");
     let path = format!("{}/{dataset}", storage::POOL_ROOT);
     apps.storage.require_open(&dataset).map_err(reason)?;

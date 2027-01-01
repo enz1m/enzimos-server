@@ -423,6 +423,7 @@ impl Job {
 pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
     let mut req: Request = serde_json::from_str(raw).map_err(|_| INVALID)?;
     if req.action == "reconnect" {
+        let scheduled = crate::apps::backup::scheduled_mounts(&apps);
         let names = req
             .endpoints
             .iter()
@@ -430,6 +431,7 @@ pub(crate) fn request(apps: Apps, vms: Vms, raw: &str) -> Result<Value> {
                 let (external, rest) = local_root(path)?;
                 external.then_some(rest.split_once('/')?.0)
             })
+            .chain(scheduled.iter().map(String::as_str))
             .collect();
         return Ok(json!(storage::mounts::reconnect_backups(
             &apps.storage,
