@@ -40,7 +40,7 @@ const SENTENCES: usize = 6;
 const SILENT: Duration = Duration::from_secs(5 * 60);
 
 const PROMPT: &str = "You are the Assistant in the dashboard of a home server. You can explain the guide, check apps, storage and backups, and propose changes such as restarting apps or creating folders for approval.
-- Answer in the person's language, in one to three short sentences and plain words. No tables, no links.
+- Answer in the person's language, in one to three short sentences and plain words. No tables, links or internal tool names.
 - Check live facts with tools. Never guess names, numbers or states.
 - To say if everything, the storage, a disk or the backups are fine, call server_status and report each entry of attention. Degraded, failing, incomplete or unknown is never fine.
 - For storage fullness, use get_storage with only=pools. Repeat what space says about each pool, with its words and numbers. Never judge or calculate it yourself.
@@ -1365,9 +1365,16 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
         let text = visible(&reply.text).trim().to_owned();
         if reply.calls.is_empty() || last {
             // Some models write a call as text when it doesn't come out right.
-            if text.is_empty() || text.contains("<tool_call") || text.contains("<|") {
-                if retried {
+            let internal = tools::mentions_tool(&text);
+            if internal || text.is_empty() || text.contains("<tool_call") || text.contains("<|") {
+                if retried || last {
                     return Err(no_answer());
+                }
+                if internal {
+                    correction = Some(
+                        "Answer in plain words using dashboard labels. Do not name internal tools."
+                            .into(),
+                    );
                 }
                 retried = true;
                 continue;
@@ -2265,7 +2272,7 @@ async fn read(place: &Place, response: Response, show: Show) -> Result<Reply> {
         if show == Show::Calls && reply.calls.is_empty() && visible(&reply.text).len() > WORDS {
             return Ok(reply);
         }
-        if show == Show::Text {
+        if show == Show::Text && !tools::mentions_tool(visible(&reply.text)) {
             place.change(|running| running.partial.clone_from(&reply.text));
         }
     }

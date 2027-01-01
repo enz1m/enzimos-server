@@ -292,6 +292,23 @@ const TOOLS: &[Tool] = &[
     },
 ];
 
+pub(super) fn mentions_tool(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .any(|word| {
+            if word.is_empty()
+                || !TOOLS
+                    .iter()
+                    .any(|tool| word.eq_ignore_ascii_case(tool.name))
+            {
+                return false;
+            }
+            // A single word like “delete” also occurs in ordinary instructions.
+            word.contains('_')
+                || text.contains(&format!("`{word}`"))
+                || text.contains(&format!("{word}("))
+        })
+}
+
 pub(super) fn changes(name: &str) -> bool {
     TOOLS.iter().any(|tool| tool.name == name && !tool.looks)
 }

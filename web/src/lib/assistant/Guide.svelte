@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { AssistantLink } from "../api/generated/AssistantLink";
-  import { t } from "../i18n";
+  import { currentLocale, t } from "../i18n";
   import { blocks } from "./chat";
   import Links from "./Links.svelte";
   import Words from "./Words.svelte";
@@ -8,7 +8,11 @@
   let { title, text, links, onlink }: { title: string; text: string; links: AssistantLink[]; onlink: (page: string) => void } = $props();
   const id = $props.id();
   let more = $state(false);
-  const all = $derived(blocks(text));
+  const appPool = $derived(title === "Choose a pool to save app data");
+  const lang = $derived(appPool ? currentLocale() : "en");
+  const all = $derived(blocks(appPool ? t("assistant-app-pool-steps", {
+    store: t("apps-store"), install: t("apps-install"), pool: t("apps-pool"),
+  }) : text));
   /** The steps with what introduces them, or the beginning of a text without any. */
   const first = $derived.by(() => {
     const steps = all.findIndex((block) => block.list);
@@ -17,8 +21,8 @@
 </script>
 
 <section class="guide" aria-labelledby={id}>
-  <h3 {id} lang="en">{title}</h3>
-  <div class="text" lang="en"><Words blocks={more ? all : all.slice(0, first)} /></div>
+  <h3 {id} {lang}>{appPool ? t("assistant-app-pool") : title}</h3>
+  <div class="text" {lang}><Words blocks={more ? all : all.slice(0, first)} /></div>
   {#if all.length > first}
     <button type="button" class="more" aria-expanded={more} onclick={() => (more = !more)}>{t(more ? "assistant-guide-less" : "assistant-guide-more")}</button>
   {/if}

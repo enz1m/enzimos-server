@@ -41,13 +41,22 @@ def sections(page):
         lines = block.strip().splitlines()
         if lines and lines[0].startswith("#"):
             heading = lines.pop(0).lstrip("# ")
+        pages = PAGES.pop((title, heading), "").split()
+        if (title, heading) == ("Apps", ""):
+            heading = "Choose a pool to save app data"
+            lines += [
+                "",
+                "1. Open **Store**, choose an app and select **Install**.",
+                "2. Use the **Pool for its data** selector to choose where the new app saves its files. If only one pool is available, it is usually selected automatically.",
+            ]
+        elif (title, heading) == ("Apps", "Install an app"):
+            lines = [line.replace("Choose the pool for its data", "Choose **Install**, then **Pool for its data**") for line in lines]
         text = " ".join(filter(None, map(plain, lines)))
         if text:
-            labels = re.findall(r"\*\*([^*]+)\*\*", block)
+            labels = re.findall(r"\*\*([^*]+)\*\*", "\n".join(lines))
             menus = [label for label in labels if label in MENUS]
             if "In File Explorer," in text:
                 menus.insert(0, "File Explorer")
-            pages = PAGES.pop((title, heading), "").split()
             yield dict(article=title, heading=heading, menu=menus[:1], pages=pages, text=text, shown=shown("\n".join(lines)))
 
 
@@ -59,7 +68,7 @@ MENUS = {
 
 # The dashboard pages a section is about, the most useful first. The names are those of `AssistantPage`.
 PAGES = {
-    ("Apps", ""): "pools",
+    ("Apps", ""): "appStore pools",
     ("Apps", "Install an app"): "appStore",
     ("Apps", "Where to find an app password"): "apps",
     ("Apps", "Update an app"): "apps",

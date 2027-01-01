@@ -1,13 +1,16 @@
 [
   {
     "article": "Apps",
-    "heading": "",
-    "menu": [],
+    "heading": "Choose a pool to save app data",
+    "menu": [
+      "Store"
+    ],
     "pages": [
+      "appStore",
       "pools"
     ],
-    "text": "Apps need a pool for their data. Create one first.",
-    "shown": "Apps need a pool for their data. Create one first."
+    "text": "Apps need a pool for their data. Create one first. 1. Open Store, choose an app and select Install. 2. Use the Pool for its data selector to choose where the new app saves its files. If only one pool is available, it is usually selected automatically.",
+    "shown": "Apps need a pool for their data. Create one first.\n\n1. Open **Store**, choose an app and select **Install**.\n2. Use the **Pool for its data** selector to choose where the new app saves its files. If only one pool is available, it is usually selected automatically."
   },
   {
     "article": "Apps",
@@ -18,8 +21,8 @@
     "pages": [
       "appStore"
     ],
-    "text": "1. Open Store and choose an app. 2. Look at What it can do. It lists the folders and devices the app wants to use. 3. Choose the pool for its data and the folders it may open. 4. Choose Install. You can keep using the dashboard while it downloads. Then open it from Apps. An app only sees the folders you give it. Some can also use a graphics card, if the server has a suitable one.",
-    "shown": "1. Open **Store** and choose an app.\n2. Look at **What it can do**. It lists the folders and devices the app wants to use.\n3. Choose the pool for its data and the folders it may open.\n4. Choose **Install**. You can keep using the dashboard while it downloads.\n\nThen open it from **Apps**.\n\nAn app only sees the folders you give it. Some can also use a graphics card, if the server has a suitable one."
+    "text": "1. Open Store and choose an app. 2. Look at What it can do. It lists the folders and devices the app wants to use. 3. Choose Install, then Pool for its data and the folders it may open. 4. Choose Install. You can keep using the dashboard while it downloads. Then open it from Apps. An app only sees the folders you give it. Some can also use a graphics card, if the server has a suitable one.",
+    "shown": "1. Open **Store** and choose an app.\n2. Look at **What it can do**. It lists the folders and devices the app wants to use.\n3. Choose **Install**, then **Pool for its data** and the folders it may open.\n4. Choose **Install**. You can keep using the dashboard while it downloads.\n\nThen open it from **Apps**.\n\nAn app only sees the folders you give it. Some can also use a graphics card, if the server has a suitable one."
   },
   {
     "article": "Apps",

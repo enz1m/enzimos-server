@@ -346,6 +346,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn choosing_app_storage_points_to_the_store() {
+        let entry = offered("Where do I choose which pool holds an app and its data?").unwrap();
+        assert_eq!(entry["pages"][0], "appStore");
+        for query in [
+            "pool selector setting up an app",
+            "where does an app save its files",
+        ] {
+            assert_eq!(guide(query).unwrap()["title"], entry["title"]);
+        }
+        assert!(entry["text"].as_str().unwrap().contains("**Install**"));
+        assert!(
+            entry["text"]
+                .as_str()
+                .unwrap()
+                .contains("**Pool for its data**")
+        );
+    }
+
+    #[test]
     fn deleted_files_and_connections_have_distinct_instructions() {
         let result = search("restore deleted file");
         assert!(
