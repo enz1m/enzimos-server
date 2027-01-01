@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use enzimos_server_protocol::{
-    PoolKind, VmBackupFile, VmConfig, VmDiskSource, VmFirmware, VmImageFormat,
+    PoolKind, VmBackupFile, VmConfig, VmDisk, VmDiskSource, VmFirmware, VmImageFormat,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -203,6 +203,15 @@ pub fn carried(backup: &VmConfig, keep_identity: bool) -> Carried {
     Carried {
         nvram: keep_identity && backup.firmware != VmFirmware::Bios,
         tpm: keep_identity && backup.tpm,
+    }
+}
+
+/// Raises the size of a disk to that of its image. Older backups can hold a smaller one.
+pub fn fit(disk: &mut VmDisk, image: u64) {
+    if let VmDiskSource::Volume { size_bytes, .. } = &mut disk.source
+        && image > *size_bytes
+    {
+        *size_bytes = image.next_multiple_of(1 << 20);
     }
 }
 

@@ -296,8 +296,12 @@ pub(crate) fn backup_snapshot(
     // configuration and disks, whatever changes afterwards.
     let lock = vms.guards.vm(vm);
     let _held = hold(&lock);
-    let (_, paths) = vms.find(vm)?;
+    let (mut config, paths) = vms.find(vm)?;
     guard::require_rolled_back(&paths)?;
+    // A copy with a wrong size can't be restored.
+    if super::ops::match_sizes(&mut config, &paths)? {
+        vms.write_config(&paths, &config)?;
+    }
     let stamp = snapshot_id(super::now());
     let snapshot = format!("{prefix}{}", stamp.trim_start_matches("vm-"));
     super::ops::take_snapshot(vm, &paths, &snapshot, "Backup")?;
@@ -554,6 +558,7 @@ fn restore_job(
     let _reserved = vms.guards.reserve(name)?;
     let (_, original, _, dir) = super::ops::resolve_backup(vms, backup_id)?;
     let manifest = checked_manifest(&dir, &original)?;
+    let mut sizes = HashMap::new();
     jobs.update(id, |j| j.detail = "checking".into());
     for f in &manifest.files {
         let sum = sha256_file(&format!("{dir}/{}", f.name))
@@ -579,6 +584,8 @@ fn restore_job(
             let info: serde_json::Value = serde_json::from_str(&info)
                 .map_err(|e| Refusal("backup-damaged", e.to_string()))?;
             backup::check_image_info(&info).map_err(refusal)?;
+            let size = info["virtual-size"].as_u64().unwrap_or(0);
+            sizes.insert(f.name.trim_end_matches(".qcow2"), size);
         }
     }
     let kind = vms.pool_kind(pool)?;
@@ -599,11 +606,15 @@ fn restore_job(
         .into_iter()
         .flat_map(|(c, _)| c.networks.into_iter().map(|n| n.mac))
         .collect();
-    let config = backup::restore_config(&manifest.config, name, pool, kind, keep, new_uuid, || {
-        let mac = new_mac(&taken);
-        taken.push(mac.clone());
-        mac
-    });
+    let mut config =
+        backup::restore_config(&manifest.config, name, pool, kind, keep, new_uuid, || {
+            let mac = new_mac(&taken);
+            taken.push(mac.clone());
+            mac
+        });
+    for disk in &mut config.disks {
+        backup::fit(disk, sizes.get(disk.id.as_str()).copied().unwrap_or(0));
+    }
     jobs.update(id, |j| j.detail = "creating".into());
     let total: u64 = config
         .disks

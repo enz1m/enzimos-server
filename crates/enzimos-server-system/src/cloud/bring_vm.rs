@@ -323,6 +323,10 @@ fn build(
         let names = ["raw", "qcow2"].map(|end| format!("{}.{end}", disk.id));
         let file = names.into_iter().find(|n| have.contains_key(n));
         let file = file.ok_or(NO_FILE)?;
+        let mut disk = disk.clone();
+        if file.ends_with(".raw") {
+            backup::fit(&mut disk, have[&file]);
+        }
         disks.push((disk, format, have[&file], file));
     }
     let total = disks.iter().map(|(_, _, size, _)| size).sum();
@@ -363,7 +367,7 @@ fn build(
         let whole = folder.join(format!("{}.whole", disk.id));
         if !whole.exists() {
             job.bytes.store(done, Relaxed);
-            write_disk(job, r, dir, stage, disk, format, (&file, size), &pool)?;
+            write_disk(job, r, dir, stage, &disk, format, (&file, size), &pool)?;
             File::create(&whole).map_err(|_| NOT_BUILT)?;
             fs::syncfs(&pool).map_err(|_| NOT_BUILT)?;
         }
@@ -401,7 +405,9 @@ fn build(
     for disk in &config.disks {
         let _ = std::fs::remove_file(folder.join(format!("{}.whole", disk.id)));
     }
-    built(vms.write_config(stage, config))?;
+    let mut config = config.clone();
+    built(ops::match_sizes(&mut config, stage))?;
+    built(vms.write_config(stage, &config))?;
     built(ops::seal(stage))?;
     fs::syncfs(&pool).map_err(|_| NOT_BUILT)?;
     Ok(total)
@@ -421,13 +427,15 @@ fn write_disk(
     let target = PathBuf::from(stage.volume_path(&disk.id, format));
     let image = file.ends_with(".qcow2");
     let direct = image && format == VmImageFormat::Qcow2;
-    if !direct {
+    let create = |disk: &VmDisk| -> Result<()> {
         run_all(&stage.volume_create(disk))?;
         if stage.kind == PoolKind::Zfs {
             built(jobs::wait_for(&target.to_string_lossy()))?;
         }
-    }
+        Ok(())
+    };
     if !image {
+        create(disk)?;
         let VmDiskSource::Volume { size_bytes, .. } = disk.source else {
             return Err(NO_FILE);
         };
@@ -454,9 +462,12 @@ fn write_disk(
     let (copy, target) = (copy.to_string_lossy(), target.to_string_lossy());
     let info = ["info", "--output=json", "-f", "qcow2", &copy];
     let info = built(storage::run("backup-damaged", "qemu-img", &info))?;
-    let info = serde_json::from_str(&info).map_err(|_| NO_FILE)?;
+    let info: Value = serde_json::from_str(&info).map_err(|_| NO_FILE)?;
     backup::check_image_info(&info).map_err(|_| NO_FILE)?;
     if !direct {
+        let mut disk = disk.clone();
+        backup::fit(&mut disk, info["virtual-size"].as_u64().unwrap_or(0));
+        create(&disk)?;
         let args = ["convert", "-n", "-f", "qcow2", "-O", "raw", &copy, &target];
         built(storage::run("vm-restore-failed", "qemu-img", &args))?;
         std::fs::remove_file(&*copy).map_err(|_| NOT_BUILT)?;

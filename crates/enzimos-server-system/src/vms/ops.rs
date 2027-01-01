@@ -493,6 +493,47 @@ pub struct Diff {
     pub hardware: bool,
 }
 
+/// How large a disk really is.
+fn disk_size(paths: &VmPaths, id: &str, format: VmImageFormat) -> Result<u64, Refusal> {
+    let unknown = |e: String| Refusal("vm-update-failed", format!("Unknown size for {id}: {e}"));
+    let path = paths.volume_path(id, format);
+    match (paths.kind, format) {
+        (PoolKind::Zfs, _) => {
+            let volume = paths.volume_dataset(id);
+            let args = ["get", "-Hp", "-o", "value", "volsize", volume.as_str()];
+            let size = run("vm-update-failed", "zfs", &args)?;
+            size.trim().parse().map_err(|_| unknown(size))
+        }
+        (_, VmImageFormat::Raw) => {
+            let file = std::fs::metadata(path).map_err(|e| unknown(e.to_string()))?;
+            Ok(file.len())
+        }
+        (_, VmImageFormat::Qcow2) => {
+            // A running VM holds a lock on the image.
+            let args = ["info", "-U", "--output=json", "-f", "qcow2", path.as_str()];
+            let info = run("vm-update-failed", "qemu-img", &args)?;
+            let info: Value = serde_json::from_str(&info).map_err(|e| unknown(e.to_string()))?;
+            info["virtual-size"]
+                .as_u64()
+                .ok_or_else(|| unknown(info.to_string()))
+        }
+    }
+}
+
+/// Raises the sizes in `config` to what the disks really have: growing a disk can have been cut off
+/// before its new size was saved. Returns whether any was wrong.
+pub(crate) fn match_sizes(config: &mut VmConfig, paths: &VmPaths) -> Result<bool, Refusal> {
+    let mut wrong = false;
+    for disk in &mut config.disks {
+        if let VmDiskSource::Volume { size_bytes, format } = &mut disk.source {
+            let actual = disk_size(paths, &disk.id, *format)?;
+            wrong |= actual > *size_bytes;
+            *size_bytes = actual.max(*size_bytes);
+        }
+    }
+    Ok(wrong)
+}
+
 // A previous grow can have reached storage but not vm.json.
 fn check_growth(current: &mut VmConfig, new: &VmConfig, paths: &VmPaths) -> Result<bool, Refusal> {
     let mut repaired = false;
@@ -512,31 +553,7 @@ fn check_growth(current: &mut VmConfig, new: &VmConfig, paths: &VmPaths) -> Resu
         if target <= *size_bytes {
             continue;
         }
-        let actual = match paths.kind {
-            PoolKind::Zfs => run(
-                "vm-update-failed",
-                "zfs",
-                &[
-                    "get",
-                    "-Hp",
-                    "-o",
-                    "value",
-                    "volsize",
-                    &paths.volume_dataset(&disk.id),
-                ],
-            )?
-            .trim()
-            .parse::<u64>()
-            .map_err(|_| Refusal("vm-update-failed", format!("Unknown size for {}", disk.id)))?,
-            PoolKind::Btrfs | PoolKind::Array => {
-                if *format != VmImageFormat::Raw {
-                    continue;
-                }
-                std::fs::metadata(paths.volume_path(&disk.id, *format))
-                    .map_err(|e| Refusal("vm-update-failed", format!("{}: {e}", disk.id)))?
-                    .len()
-            }
-        };
+        let actual = disk_size(paths, &disk.id, *format)?;
         if actual > target {
             *size_bytes = actual;
             repaired = true;
