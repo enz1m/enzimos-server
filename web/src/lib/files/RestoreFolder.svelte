@@ -17,6 +17,7 @@
   let { api, share, name, path, snapshot, when, ondone, onclose }: Props = $props();
 
   let open = $state(true);
+  let metadataSkipped = $state<string[]>([]);
   let plan = $state<FolderRestore | null>(null);
   let job = $state("");
   let progress = $state("");
@@ -38,10 +39,11 @@
         const id = result.job;
         result = await keepAsking(() => api.restoreStatus(share, id));
       }
+      metadataSkipped = result.metadataSkipped ?? [];
       plan = result.merge ?? null;
       if (!plan?.done) return;
       ondone();
-      if (plan.issues.length) return;
+      if (plan.issues.length || metadataSkipped.length) return;
       showToast("success", t("files-restored", { count: plan.copied }));
       onclose();
     } catch (e) {
@@ -68,6 +70,10 @@
   <div class="body">
     {#if plan?.done}
       <p>{t("files-restored", { count: plan.copied })}</p>
+      {#if metadataSkipped.length}
+        <p>{t("files-missing-attributes")}</p>
+        <ul>{#each metadataSkipped as path, i (i)}<li>{path}</li>{/each}</ul>
+      {/if}
     {:else}
       <p>{t("files-restore-folder-body", { when })}</p>
     {/if}

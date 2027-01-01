@@ -523,6 +523,10 @@
       changeError = describe(e);
     }
   }
+  let omissionsOpen = $state(false);
+  let omitted = $state<string[]>([]);
+  let metadataSkipped = $state<string[]>([]);
+
   async function follow(job: "copy" | "restore", target: string, begun: ReturnType<FilesApi["restore"]>) {
     let result = await begun;
     while ("job" in result) {
@@ -532,6 +536,9 @@
       const id = result.job;
       result = await keepAsking(() => api.restoreStatus(target, id));
     }
+    omitted = result.omitted ?? [];
+    metadataSkipped = result.metadataSkipped ?? [];
+    omissionsOpen = !!(omitted.length || metadataSkipped.length);
     return result.restored;
   }
 
@@ -554,7 +561,7 @@
       if (c === "delete") await api.remove(target, paths, versions);
       if (c === "restore" && actingIn) {
         const restored = await follow("restore", target, api.restore(target, actingIn.name, paths));
-        showToast("success", t("files-restored", { count: restored.length }), restored.join(", "));
+        if (!omissionsOpen) showToast("success", t("files-restored", { count: restored.length }), restored.join(", "));
         changeOpen = false;
         if (share !== target) return;
         snapshot = null;
@@ -647,7 +654,7 @@
         return;
       }
       clipboard = null;
-      showToast("success", t(cut ? "files-move-done" : "files-copy-done", { count: paths.length }));
+      if (cut || !omissionsOpen) showToast("success", t(cut ? "files-move-done" : "files-copy-done", { count: paths.length }));
       if (here()) await refresh(arrived() ? made : undefined);
     } catch (e) {
       showToast("error", t(cut ? "files-move" : "copy"), describe(e));
@@ -1306,6 +1313,19 @@
     </div>
   {/if}
 </dialog>
+
+<Dialog bind:open={omissionsOpen} title={t("files-omissions")}>
+  {#if omitted.length}
+    <ul>{#each omitted as path, i (i)}<li>{path}</li>{/each}</ul>
+  {/if}
+  {#if metadataSkipped.length}
+    <p>{t("files-missing-attributes")}</p>
+    <ul>{#each metadataSkipped as path, i (i)}<li>{path}</li>{/each}</ul>
+  {/if}
+  {#snippet actions()}
+    <Button autofocus onclick={() => (omissionsOpen = false)}>{t("close")}</Button>
+  {/snippet}
+</Dialog>
 
 <Dialog bind:open={purgeOpen} dismissible={!busy} icon="trash-2" title={t("files-delete-title", { count: 1, name: purge?.path ?? "" })}>
   <p>{purge?.deletedBy ? t("files-erase-other", { name: purge.deletedBy }) : t(purge?.deletedBy === "" ? "files-erase-unknown" : "files-delete-body")}</p>

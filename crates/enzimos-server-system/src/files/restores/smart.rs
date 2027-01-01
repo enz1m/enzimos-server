@@ -344,8 +344,11 @@ impl Item {
                             self.tree.item = Some(child.id()?);
                         }
                         let out = child.try_clone().map_err(io)?;
-                        self.stack
-                            .push(Work::Seal(child, original.try_clone().map_err(io)?));
+                        self.stack.push(Work::Seal(
+                            child,
+                            original.try_clone().map_err(io)?,
+                            name.clone(),
+                        ));
                         self.stack.push(Work::Begin {
                             out,
                             index: index + 1,
@@ -369,13 +372,14 @@ impl Item {
                     }
                 }
                 Work::Visit {
+                    folder,
                     source,
                     mut entries,
                     out,
                     existing,
                 } => {
                     let Some(entry) = entries.next() else {
-                        self.stack.push(Work::Seal(out, source));
+                        self.stack.push(Work::Seal(out, source, folder));
                         continue;
                     };
                     let entry = entry.map_err(|e| io(e.into()))?;
@@ -393,6 +397,7 @@ impl Item {
                         start(&source, name, &out, name, existing.as_ref(), job, log)?
                     };
                     self.stack.push(Work::Visit {
+                        folder,
                         source,
                         entries,
                         out,
@@ -405,7 +410,9 @@ impl Item {
                         self.stack.push(child);
                     }
                 }
-                Work::Seal(dir, original) => job.access(&original, &dir, 0o2770)?,
+                Work::Seal(dir, original, folder) => {
+                    job.access(&original, &dir, 0o2770, &folder)?
+                }
                 Work::Copy {
                     mut source,
                     mut output,
@@ -457,13 +464,14 @@ enum Work {
         index: usize,
     },
     Visit {
+        folder: String,
         source: OwnedFd,
         entries: rustix::fs::Dir,
         out: New,
         existing: Option<OwnedFd>,
     },
     /// A finished folder and its earlier version.
-    Seal(New, OwnedFd),
+    Seal(New, OwnedFd, String),
     Copy {
         source: File,
         output: File,
@@ -476,7 +484,7 @@ impl Work {
     fn made(&self) -> Result<Option<Id>, Refusal> {
         use std::os::unix::fs::MetadataExt;
         Ok(match self {
-            Work::Visit { out, .. } | Work::Seal(out, _) => Some(out.id()?),
+            Work::Visit { out, .. } | Work::Seal(out, _, _) => Some(out.id()?),
             Work::Copy { output, .. } => {
                 let info = output.metadata().map_err(io)?;
                 Some((info.dev(), info.ino()))
@@ -512,7 +520,7 @@ fn start(
         let before = version(&source)?;
         job.admit(out, before.0)?;
         let fd = cleanup::create(log, out, dest, false, 0o600)?;
-        job.access(&source, &fd, 0o660)?;
+        job.access(&source, &fd, 0o660, name)?;
         Ok(Some(Work::Copy {
             source,
             output: fd.0.into(),
@@ -528,6 +536,7 @@ fn start(
         let source = open_beneath(from, name, DIR, 0)?;
         let entries = rustix::fs::Dir::read_from(&source).map_err(|e| io(e.into()))?;
         Ok(Some(Work::Visit {
+            folder: name.into(),
             source,
             entries,
             out: create_dir(out, dest, 0o700, log)?,

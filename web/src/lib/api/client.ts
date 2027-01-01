@@ -498,7 +498,7 @@ export type FolderRestore = {
   issues: { path: string; kept: boolean }[]; needed: number; available: number; fits: boolean; done: boolean; copied: number;
 };
 export type RestoreResult =
-  | { restored: string[]; merge?: FolderRestore }
+  | { restored: string[]; merge?: FolderRestore; omitted?: string[]; metadataSkipped?: string[] }
   | { job: string; bytes?: number; files?: number; done?: boolean; error?: string; status?: string };
 export type FileEntry = { current?: { kind: string; size: number; modified: number } | null; name: string; kind: "folder" | "file" | "other"; size: number; modified: number };
 /** `deletedBy` is set on what someone else deleted, and empty if that person is unknown. */

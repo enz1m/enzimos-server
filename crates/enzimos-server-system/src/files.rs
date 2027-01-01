@@ -1527,7 +1527,7 @@ fn make_dir(
     publish(parent, name, job, |stage| {
         let dir = job.new_folder(stage, "item")?;
         let made = dir.id()?;
-        same_access(original, &dir)?;
+        job.access(original, &dir, 0o2770, name)?;
         nix::unistd::fsync(&dir.0).map_err(errno)?;
         Ok(Some(made))
     })
@@ -1655,8 +1655,8 @@ fn restore_next(
             supported(&name)?;
             copy(&way.source, &name, inside, &name, job, None, 0)?;
         }
-        for (dir, (_, original)) in folders.iter().zip(&way.missing).rev() {
-            same_access(original, dir)?;
+        for (dir, (part, original)) in folders.iter().zip(&way.missing).rev() {
+            job.access(original, dir, 0o2770, part)?;
             nix::unistd::fsync(&dir.0).map_err(errno)?;
         }
         Ok(Some(made))
@@ -1907,7 +1907,7 @@ fn copy(
                 depth + 1,
             )?;
         }
-        job.access(&source, &target, 0o2770)?;
+        job.access(&source, &target, 0o2770, name)?;
         nix::unistd::fsync(&target.0).map_err(errno)?;
         Ok(Some(made))
     } else if is_file(&st) {
@@ -1923,7 +1923,7 @@ fn copy(
         }
         let file = New::file(to, as_name, 0o600)?;
         let made = file.id()?;
-        job.access(&source, &file, 0o660)?;
+        job.access(&source, &file, 0o660, name)?;
         let mut target = std::fs::File::from(file.0);
         use std::io::{Read, Write};
         let mut buffer = vec![0; 1024 * 1024];

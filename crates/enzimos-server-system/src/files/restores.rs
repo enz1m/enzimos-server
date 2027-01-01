@@ -11,6 +11,35 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+// Samba manages DOS flags and inherited permissions. Mergerfs exposes
+// controls in the user namespace. Neither belongs to the new inode.
+fn attributes(file: &impl std::os::fd::AsFd) -> Result<Vec<Vec<u8>>, Refusal> {
+    let mut names = vec![0; 65536];
+    let len = match rustix::fs::flistxattr(file, &mut names[..]) {
+        Ok(n) => n,
+        Err(rustix::io::Errno::NOTSUP) => return Ok(Vec::new()),
+        Err(e) => return Err(io(e.into())),
+    };
+    let mut streams: Vec<_> = names[..len]
+        .split(|b| *b == 0)
+        .filter(|name| {
+            name.starts_with(b"user.")
+                && !name.starts_with(b"user.mergerfs.")
+                && !matches!(*name, b"user.DOSATTRIB" | b"user.SAMBA_PAI" | b"user.NTACL")
+        })
+        .map(<[u8]>::to_vec)
+        .collect();
+    streams.sort_unstable();
+    Ok(streams)
+}
+
+fn attribute(file: &impl std::os::fd::AsFd, name: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let mut value = vec![0; 65536];
+    let n = rustix::fs::fgetxattr(file, name, &mut value[..]).map_err(|e| io(e.into()))?;
+    value.truncate(n);
+    Ok(value)
+}
+
 // A nested mount is outside both the source snapshot and the safety copy.
 pub(super) fn open_beneath(
     dir: &OwnedFd,
@@ -93,6 +122,8 @@ pub(super) struct Job {
     entries: AtomicU64,
     bytes: AtomicU64,
     files: AtomicU64,
+    omitted: Mutex<Vec<String>>,
+    metadata: Mutex<Vec<String>>,
     /// Folders this restore made and may take back while they are unfinished.
     made: Mutex<std::collections::BTreeSet<Id>>,
     journal: Option<journal::Journal>,
@@ -123,12 +154,55 @@ impl Job {
         }
     }
 
+    pub(super) fn omit(&self, name: &str) {
+        Self::report_skip(&self.omitted, name);
+    }
+
+    fn report_skip(list: &Mutex<Vec<String>>, name: &str) {
+        let mut names = list.lock().unwrap();
+        match names.len() {
+            0..100 => names.push(name.to_owned()),
+            100 => names.push("…".into()),
+            _ => {}
+        }
+    }
+
     pub(super) fn access(
         &self,
         source: &impl std::os::fd::AsFd,
         dest: &New,
         mode: u32,
+        name: &str,
     ) -> Result<(), Refusal> {
+        let mut missing = false;
+        for key in attributes(source)? {
+            let value = attribute(source, &key)?;
+            match rustix::fs::fsetxattr(
+                &dest.0,
+                key.as_slice(),
+                &value,
+                rustix::fs::XattrFlags::CREATE,
+            ) {
+                Ok(()) => (),
+                Err(e)
+                    if matches!(
+                        e.raw_os_error(),
+                        libc::ENOTSUP
+                            | libc::ENOSPC
+                            | libc::E2BIG
+                            | libc::ERANGE
+                            | libc::EDQUOT
+                            | libc::EFBIG
+                    ) =>
+                {
+                    missing = true
+                }
+                Err(e) => return Err(io(e.into())),
+            }
+        }
+        if missing {
+            Self::report_skip(&self.metadata, name);
+        }
         if self.copying() {
             chown_fd(
                 dest,
@@ -409,6 +483,18 @@ pub(super) fn start(
                 journal.finish();
             }
             worker.made.lock().unwrap().clear();
+            let result = result.map(|mut value| {
+                for (key, list) in [
+                    ("omitted", &worker.omitted),
+                    ("metadataSkipped", &worker.metadata),
+                ] {
+                    let names = std::mem::take(&mut *list.lock().unwrap());
+                    if !names.is_empty() {
+                        value[key] = json!(names);
+                    }
+                }
+                value
+            });
             *worker.result.lock().unwrap() = Some((Instant::now(), result));
         })
         .map_err(io)?;

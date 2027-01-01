@@ -179,6 +179,22 @@ fn same(job: &Job, a: &OwnedFd, b: &OwnedFd, path: &str) -> Result<bool> {
     if len != b.metadata().map_err(io)?.len() {
         return Ok(false);
     }
+    let streams = |file: &std::fs::File| -> Result<Vec<_>> {
+        Ok(attributes(file)?
+            .into_iter()
+            .filter(|key| key.starts_with(b"user.DosStream."))
+            .collect())
+    };
+    let names = streams(&a)?;
+    if names != streams(&b)? {
+        return Ok(false);
+    }
+    for name in names {
+        job.check()?;
+        if attribute(&a, &name)? != attribute(&b, &name)? {
+            return Ok(false);
+        }
+    }
     let mut left = vec![0; 128 * 1024];
     let mut right = left.clone();
     let mut remaining = len;
