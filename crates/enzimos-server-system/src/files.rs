@@ -171,7 +171,7 @@ pub fn valid_name(name: &str) -> Result<(), Refusal> {
         || name == "."
         || name == ".."
         || name.starts_with(STAGE)
-        || hidden(true, name)
+        || hidden(name)
         || name.len() > 255
         || name.contains(['/', '\0'])
     {
@@ -523,15 +523,15 @@ fn parent_and_name(path: &str) -> Result<(String, String), Refusal> {
     Ok((rest.join("/"), (*last).to_owned()))
 }
 
-/// Entries hidden at a share's top: snapshot folders.
-fn hidden(top: bool, name: &str) -> bool {
-    top && (name == ".zfs" || name == ".snapshots")
+/// Snapshot names are reserved in every path component.
+fn hidden(name: &str) -> bool {
+    matches!(name, ".zfs" | ".snapshots")
 }
 
 /// What the dashboard never shows, whoever asks.
 fn internal(top: bool, name: &str) -> bool {
     matches!(name, "." | "..")
-        || hidden(top, name)
+        || (top && hidden(name))
         || name.starts_with(UPLOAD_PREFIX)
         || name.starts_with(STAGE)
 }
@@ -1906,7 +1906,11 @@ fn copy(
             if matches!(inner, "." | "..") {
                 continue;
             }
-            if hidden(true, inner) || inner.starts_with(UPLOAD_PREFIX) || inner.starts_with(STAGE) {
+            if hidden(inner) {
+                job.omit(inner);
+                continue;
+            }
+            if inner.starts_with(UPLOAD_PREFIX) || inner.starts_with(STAGE) {
                 continue;
             }
             if !job.copying() && existing.is_some() {

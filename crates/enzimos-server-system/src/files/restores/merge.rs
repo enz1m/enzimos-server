@@ -267,7 +267,7 @@ impl Scan<'_> {
                 let item = item.map_err(|e| io(e.into()))?;
                 let name = item.file_name().to_string_lossy();
                 if matches!(&*name, "." | "..")
-                    || hidden(true, &name)
+                    || (path.is_empty() && hidden(&name))
                     || name.starts_with(STAGE)
                     || name.starts_with(UPLOAD_PREFIX)
                 {

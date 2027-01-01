@@ -387,8 +387,10 @@ impl Item {
                         .file_name()
                         .to_str()
                         .map_err(|_| refuse("request-invalid", "invalid file name"))?;
-                    let child = if matches!(name, "." | "..")
-                        || hidden(true, name)
+                    let child = if hidden(name) {
+                        job.omit(name);
+                        None
+                    } else if matches!(name, "." | "..")
                         || name.starts_with(UPLOAD_PREFIX)
                         || name.starts_with(STAGE)
                     {
