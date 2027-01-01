@@ -19,6 +19,8 @@ use crate::system::Call;
 use crate::{AppState, random, store};
 
 const ONCE: &str = "update-install-at";
+/// When a requested installation was last cancelled.
+const CANCELLED: &str = "update-install-cancelled";
 const SCHEDULE: &str = "update-schedule";
 const ENABLED_NOTICE: &str = "update-schedule-enabled-notice";
 /// The outcome last notified, by its time.
@@ -29,6 +31,8 @@ const PENDING: &str = "update-auto-pending";
 const ACTOR: &str = "automatic updates";
 const BUSY_RETRY_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const BUSY_RETRY_WINDOW: Duration = Duration::from_secs(4 * 60 * 60);
+
+const POOL_BUSY: &str = "A storage pool was still filling or checking a disk.";
 
 const AUTO_NOT_BEFORE: &str = "update-auto-not-before";
 const SETUP_HOLD: &str = "update-setup-started";
@@ -119,7 +123,16 @@ async fn install_at(
     let at = req.install_at.to_string();
     state
         .store
-        .run(move |conn| store::set_setting(conn, ONCE, Some(&at)))
+        .run(move |conn| {
+            // The clock may have been ahead when the last one was cancelled.
+            if store::setting(conn, CANCELLED)?
+                .and_then(|cancelled| cancelled.parse::<i64>().ok())
+                .is_some_and(|cancelled| cancelled >= req.install_at)
+            {
+                store::set_setting(conn, CANCELLED, None)?;
+            }
+            store::set_setting(conn, ONCE, Some(&at))
+        })
         .await?;
     Ok(Json(req))
 }
@@ -128,9 +141,14 @@ async fn cancel_install(
     State(state): State<AppState>,
     _admin: Admin,
 ) -> Result<axum::http::StatusCode> {
+    let now = state.now().to_string();
     state
         .store
-        .run(|conn| store::set_setting(conn, ONCE, None))
+        .run(move |conn| {
+            // One that is being tried tonight is no longer saved there.
+            store::set_setting(conn, CANCELLED, Some(&now))?;
+            store::set_setting(conn, ONCE, None)
+        })
         .await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
@@ -209,6 +227,11 @@ async fn schedule(state: &AppState) -> Result<UpdateSchedule> {
 
 async fn status_for(state: &AppState, account: i64) -> Result<UpdateStatus> {
     let mut status = read_status(state).await?;
+    if let Some(limit) = status.waits_until {
+        let zone = time_zone(state).await;
+        status.waits_until = last_start(limit, &status.schedule, status.install_at, &zone)
+            .filter(|at| *at > state.now());
+    }
     status.schedule_notice = state
         .store
         .run(move |conn| {
@@ -225,6 +248,34 @@ async fn status_for(state: &AppState, account: i64) -> Result<UpdateStatus> {
         })
         .await?;
     Ok(status)
+}
+
+/// The first time an update starts that still runs, or is tried again, once
+/// it has waited until `limit`.
+fn last_start(
+    limit: i64,
+    schedule: &UpdateSchedule,
+    once: Option<i64>,
+    zone: &jiff::tz::TimeZone,
+) -> Option<i64> {
+    const DAY: i64 = 24 * 60 * 60;
+    let from = limit - (BUSY_RETRY_WINDOW - BUSY_RETRY_INTERVAL).as_secs() as i64;
+    let once = once.map(|at| at + ((from - at).max(0) as u64).div_ceil(DAY as u64) as i64 * DAY);
+    let daily = || {
+        let time: jiff::civil::Time = schedule.time.parse().ok()?;
+        let day = jiff::Timestamp::from_second(from)
+            .ok()?
+            .to_zoned(zone.clone())
+            .date();
+        [Some(day), day.tomorrow().ok()]
+            .into_iter()
+            .flatten()
+            .filter_map(|day| day.to_datetime(time).to_zoned(zone.clone()).ok())
+            .map(|at| at.timestamp().as_second())
+            .find(|at| *at >= from)
+    };
+    let daily = schedule.enabled.then(daily).flatten();
+    once.into_iter().chain(daily).min()
 }
 
 async fn read_status(state: &AppState) -> Result<UpdateStatus> {
@@ -374,8 +425,7 @@ async fn notify_outcome(state: &AppState) {
     let _ = crate::dashboard::condition(state, "updates", "update", level, title, body).await;
 }
 
-/// The local date and `HH:MM` in the server's time zone.
-async fn local_now(state: &AppState) -> Option<(String, String)> {
+async fn time_zone(state: &AppState) -> jiff::tz::TimeZone {
     let zone = state
         .system
         .query("time-zone")
@@ -383,8 +433,12 @@ async fn local_now(state: &AppState) -> Option<(String, String)> {
         .ok()
         .and_then(|v| v["timeZone"].as_str().map(str::to_owned))
         .unwrap_or_else(|| "UTC".into());
-    let tz = jiff::tz::TimeZone::get(&zone).unwrap_or(jiff::tz::TimeZone::UTC);
-    let now = jiff::Timestamp::now().to_zoned(tz);
+    jiff::tz::TimeZone::get(&zone).unwrap_or(jiff::tz::TimeZone::UTC)
+}
+
+/// The local date and `HH:MM` in the server's time zone.
+async fn local_now(state: &AppState) -> Option<(String, String)> {
+    let now = jiff::Timestamp::now().to_zoned(time_zone(state).await);
     Some((
         now.strftime("%Y-%m-%d").to_string(),
         now.strftime("%H:%M").to_string(),
@@ -401,6 +455,19 @@ async fn consume_once(state: &AppState, saved: String) -> Result<bool> {
             )? != 0)
         })
         .await
+}
+
+/// While a pool keeps the update waiting, it is tried again the next night.
+async fn wait_for_pools(state: &AppState, run: &Retry) -> bool {
+    let Trigger::Once(at) = run.trigger else {
+        return false;
+    };
+    let next = at + 24 * 60 * 60;
+    if run.reason == POOL_BUSY && next > state.now() && setting(state, ONCE).await.is_none() {
+        set(state, ONCE, next.to_string()).await;
+        return true;
+    }
+    false
 }
 
 async fn warn_once(state: &AppState, reason: &str) {
@@ -554,6 +621,8 @@ async fn automatic(state: &AppState, night: &mut Night) {
             match work.await.unwrap_or(Err(AttemptError::Failed(
                 "The update could not be started.",
             ))) {
+                // One failed check must not hide that a pool was in the way.
+                Err(AttemptError::Retry(_)) if run.reason == POOL_BUSY => {}
                 Err(AttemptError::Retry(reason)) => run.reason = reason,
                 result => {
                     *slot = None;
@@ -589,6 +658,8 @@ async fn automatic(state: &AppState, night: &mut Night) {
         .as_ref()
         .is_some_and(|run| tick >= run.give_up_at)
         && let Some(run) = night.once.take()
+        && requested(state, &run.trigger).await
+        && !wait_for_pools(state, &run).await
     {
         warn_once(state, run.reason).await;
     }
@@ -748,7 +819,7 @@ async fn attempt(
                 return Ok(());
             }
             let _ = state.system.call(Call::Cancel { id }).await;
-            return Err(AttemptError::Retry("The server was busy."));
+            return Err(busy(state).await);
         }
         Err(_) => return Ok(()),
     };
@@ -761,9 +832,7 @@ async fn attempt(
     }
     let result = match (record["state"].as_str(), record["error"].as_str()) {
         (Some("completed"), _) => Ok(()),
-        (Some("cancelled"), Some("server-busy")) => {
-            Err(AttemptError::Retry("The server was busy."))
-        }
+        (Some("cancelled"), Some("server-busy")) => Err(busy(state).await),
         (_, Some("channel-unreachable" | "plan-stale")) => {
             Err(AttemptError::Retry("The update check failed."))
         }
@@ -793,8 +862,22 @@ async fn requested(state: &AppState, trigger: &Trigger) -> bool {
         Trigger::Daily(time) => schedule(state)
             .await
             .is_ok_and(|s| s.enabled && s.time == *time),
-        Trigger::Once(_) => true,
+        Trigger::Once(at) => setting(state, CANCELLED)
+            .await
+            .and_then(|cancelled| cancelled.parse::<i64>().ok())
+            .is_none_or(|cancelled| cancelled < *at),
     }
+}
+
+async fn busy(state: &AppState) -> AttemptError {
+    let pool = read_status(state)
+        .await
+        .is_ok_and(|s| s.waits_until.is_some());
+    AttemptError::Retry(if pool {
+        POOL_BUSY
+    } else {
+        "The server was busy."
+    })
 }
 
 /// Notifications for update outcomes, and automatic updates.
@@ -896,6 +979,22 @@ mod tests {
             &outcome,
             outcome.attempted.as_ref().unwrap()
         ));
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_installation_does_not_come_back_the_next_night() {
+        let state = AppState::for_tests(None).0;
+        let at = state.now() - 60;
+        let mut run = Retry::new(Trigger::Once(at), Instant::now());
+        assert!(requested(&state, &run.trigger).await);
+        assert!(!wait_for_pools(&state, &run).await);
+        run.reason = POOL_BUSY;
+        assert!(wait_for_pools(&state, &run).await);
+        let next = setting(&state, ONCE).await.unwrap();
+        assert_eq!(next, (at + 24 * 60 * 60).to_string());
+        set(&state, CANCELLED, state.now().to_string()).await;
+        assert!(!requested(&state, &run.trigger).await);
+        assert!(requested(&state, &Trigger::Once(state.now() + 60)).await);
     }
 
     #[test]

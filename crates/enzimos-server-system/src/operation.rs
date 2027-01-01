@@ -182,6 +182,16 @@ impl Record {
                 | "smart-pool-job-control"
         ) && pool.is_some_and(crate::storage::smart_pools::preparing_disks)
     }
+
+    /// Can take days, and may start over or keep a folder closed when the
+    /// server restarts meanwhile. Automatic updates wait for it for a while.
+    pub(crate) fn delays_update(&self) -> bool {
+        let copies_folder = self.operation == "smart-pool-job-control"
+            && self.plan["params"]["action"] == "copy-retired-folder";
+        self.is_check()
+            // Nothing takes up the copy of a folder again after a restart.
+            || self.is_preparing_disks() && !copies_folder
+    }
 }
 
 pub struct Store {
@@ -407,19 +417,20 @@ impl Store {
         }
         if record.state == State::Planned
             && record.is_scheduled_update()
-            && (self.records.values().any(|r| {
+            // Asked first, so that a night counts whatever else is running.
+            && (!crate::update::storage_allows_update(self.records.values().any(|r| {
+                matches!(r.state, State::Running | State::Queued) && r.delays_update()
+            })) || self.records.values().any(|r| {
                 matches!(r.state, State::Running | State::Queued)
                     && !r.waiting_for_replacement()
-                    && !r.is_preparing_disks()
+                    && !r.delays_update()
             }) || self.records.values().any(|other| {
                 other.id != record.id
                     && other.operation == "system-update"
                     && other.actor != record.actor
                     && other.state == State::Planned
                     && now.saturating_sub(other.created_at) <= PLAN_LIFETIME_SECONDS
-            }) || !crate::update::storage_allows_update(self.records.values().any(|r| {
-                matches!(r.state, State::Running | State::Queued) && r.is_preparing_disks()
-            })) || crate::update::scheduled_admission().is_err())
+            }) || crate::update::scheduled_admission().is_err())
         {
             return Err(refuse("server-busy", "wait for running operations"));
         }

@@ -2497,19 +2497,28 @@ impl StorageWait {
     }
 }
 
+/// The last answer of [`storage_allows_update`] while a pool was busy.
+static WAITED_ENOUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Whether a scheduled update may start as far as the pools are concerned.
-/// `copying` is true if an operation is filling a disk.
+/// `copying` is true if an operation is filling or checking a disk.
 pub(crate) fn storage_allows_update(copying: bool) -> bool {
+    use std::sync::atomic::Ordering::Release;
     let path = state("storage-wait.json");
+    WAITED_ENOUGH.store(false, Release);
     if !copying && !crate::storage::smart_pools::maintenance_running() {
         let _ = std::fs::remove_file(path);
         return true;
     }
     let wait = StorageWait::again(StorageWait::read(), now());
-    if let Err(e) = write_json(&path, &wait) {
-        tracing::warn!(%e, "could not record that the update waits for a pool");
+    let recorded = write_json(&path, &wait);
+    if let Err(e) = &recorded {
+        // It would begin anew every night.
+        tracing::warn!(%e, "the update doesn't wait for a pool, as that could not be recorded");
     }
-    wait.over()
+    let enough = recorded.is_err() || wait.over();
+    WAITED_ENOUGH.store(enough, Release);
+    enough
 }
 
 /// Until when at the latest a scheduled update waits for the pools.
@@ -2544,7 +2553,7 @@ pub(crate) fn scheduled_admission() -> Result<ScheduledAdmission, Refusal> {
     let change = crate::apps::backup::CHANGE.try_lock().map_err(busy)?;
     let jobs = crate::cloud::UPDATE_GATE.try_write().map_err(busy)?;
     if crate::storage::smart_pools::maintenance_running()
-        && !StorageWait::read().is_some_and(|w| w.over())
+        && !WAITED_ENOUGH.load(std::sync::atomic::Ordering::Acquire)
     {
         return Err(refuse("server-busy", "wait for running operations"));
     }

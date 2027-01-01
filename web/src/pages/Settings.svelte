@@ -1041,7 +1041,7 @@
                       {/snippet}
                     </Row>
                   {/if}
-                  {#if updateStatus.waitsUntil && updateStatus.schedule.enabled}
+                  {#if updateStatus.waitsUntil}
                     <Row icon="hard-drive" title={t("updates-waits-for-pool")} subtitle={t("updates-waits-for-pool-hint", { when: scheduledTime(updateStatus.waitsUntil) })} />
                   {/if}
                   <Row
