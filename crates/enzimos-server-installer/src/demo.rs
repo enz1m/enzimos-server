@@ -1,6 +1,6 @@
 //! A made-up computer, to look at every page without a disk to erase. `ENZIMOS_DEMO` names what
-//! is different: `no-disks`, `small-disks`, `swapped`, `failure`, `late-failure`, `no-entry`
-//! or `no-tpm`.
+//! is different: `no-disks`, `small-disks`, `swapped`, `failure`, `late-failure`, `no-entry`,
+//! `unknown-secure` or `no-tpm`.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -199,10 +199,13 @@ impl Machine for Demo {
             }
             _ => {}
         }
+        let secure = (self.case != "unknown-secure").then_some(true);
         Ok(Installed {
             recovery_key: plan.encrypted.then(|| String::from(KEY).into()),
             tpm: self.has_tpm(),
-            fingerprint: Some("3A:5F:0C:91:7E:42:D8:16:BB:20:6D:F4:88:1C:E3:57:A9:04:7B:62".into()),
+            secure,
+            fingerprint: secure
+                .map(|_| "3A:5F:0C:91:7E:42:D8:16:BB:20:6D:F4:88:1C:E3:57:A9:04:7B:62".into()),
             start_menu: (self.case == "no-entry").then(|| plan.start_menu.clone()),
         })
     }

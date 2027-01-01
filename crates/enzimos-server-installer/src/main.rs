@@ -34,11 +34,18 @@ fn say(line: &str) {
 /// What to do next, and the recovery key, once and on screen only: it is never
 /// written to the log.
 fn show_result(installed: &Installed) {
-    if let Some(fingerprint) = &installed.fingerprint {
+    if installed.secure != Some(false) {
+        let when = match installed.secure {
+            Some(_) => "The first start shows the blue MOK manager",
+            None => "The first start may show the blue MOK manager",
+        };
+        let check = match &installed.fingerprint {
+            Some(fingerprint) => format!(", and\ncheck that its fingerprint is\n  {fingerprint}"),
+            None => ".".into(),
+        };
         say(&format!(
-            "\nThe first start shows the blue MOK manager. Choose\n\
-             \"Enroll key from disk\", pick ENROLL_THIS_KEY.cer on the boot disk, and\n\
-             check that its fingerprint is\n  {fingerprint}"
+            "\n{when}. Choose\n\
+             \"Enroll key from disk\" and pick ENROLL_THIS_KEY.cer on the boot disk{check}"
         ));
     }
     if let Some(name) = &installed.start_menu {

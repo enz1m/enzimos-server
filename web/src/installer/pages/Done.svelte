@@ -35,7 +35,11 @@
     <ol>
       <li>{t("done-next-medium")}</li>
       {#if phase.startMenu}<li class="strong">{t("done-next-menu", { disk: phase.startMenu })}</li>{/if}
-      {#if phase.fingerprint}<li>{t("done-next-secure")} <span class="mono">{phase.fingerprint}</span></li>{/if}
+      {#if phase.secure && phase.fingerprint}
+        <li>{t("done-next-secure")} <span class="mono">{phase.fingerprint}</span></li>
+      {:else if phase.secure !== false}
+        <li>{t("done-next-secure-general")}{#if phase.fingerprint}{" "}{t("done-next-fingerprint")} <span class="mono">{phase.fingerprint}</span>{/if}</li>
+      {/if}
       <li>{t("done-next-open")}<strong class="address">{name}</strong>
         {#if numbers.length}{t("done-next-other")}{#each numbers as address (address)}<strong class="address">{address}</strong>{/each}{/if}</li>
       <li>{t("done-next-warning")}</li>

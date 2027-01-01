@@ -906,10 +906,11 @@ impl TextInstaller {
 
     fn done(&mut self) {
         self.step = 0;
-        let (key, tpm, fingerprint, start_menu) = match &self.session.state().phase {
+        let (key, tpm, secure, fingerprint, start_menu) = match &self.session.state().phase {
             Phase::Done(installed) => (
                 installed.recovery_key.clone(),
                 installed.tpm,
+                installed.secure,
                 installed.fingerprint.clone(),
                 installed.start_menu.clone(),
             ),
@@ -931,10 +932,21 @@ impl TextInstaller {
             let text = Text::new("done-next-menu").with("disk", &disk);
             next.push(format!("2. {}", self.say(&text)));
         }
-        if let Some(fingerprint) = fingerprint {
+        if secure != Some(false) {
             let number = next.len() + 1;
-            next.push(format!("{number}. {}", self.t("done-next-secure")));
-            next.push(format!("     {fingerprint}"));
+            let known = secure == Some(true) && fingerprint.is_some();
+            let text = if known {
+                "done-next-secure"
+            } else {
+                "done-next-secure-general"
+            };
+            next.push(format!("{number}. {}", self.t(text)));
+            if let Some(fingerprint) = fingerprint {
+                if !known {
+                    next.push(format!("     {}", self.t("done-next-fingerprint")));
+                }
+                next.push(format!("     {fingerprint}"));
+            }
         }
         let number = next.iter().filter(|l| !l.starts_with(' ')).count() + 1;
         next.push(format!("{number}. {}", self.t("done-next-open")));

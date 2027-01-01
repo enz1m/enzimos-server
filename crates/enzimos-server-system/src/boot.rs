@@ -2,6 +2,8 @@
 //! kernel's lockdown mode, and what protects the encrypted system
 //! partition's key. Read-only; the API shows it to administrators.
 
+use std::path::Path;
+
 use serde_json::Value;
 
 use crate::operation::Refusal;
@@ -17,6 +19,25 @@ pub fn secure_boot(variable: Option<&[u8]>) -> Option<bool> {
     variable
         .and_then(|bytes| bytes.get(4))
         .map(|value| *value == 1)
+}
+
+/// Whether the firmware enforces Secure Boot. Unlike in [`current`], `None` only means that its
+/// answer can't be read; firmware without the variable doesn't enforce anything.
+pub fn enforced() -> Option<bool> {
+    let variables = || {
+        std::fs::read_dir(Path::new(SECURE_BOOT).parent()?)
+            .ok()?
+            .next()
+    };
+    answer(std::fs::read(SECURE_BOOT), variables().is_some())
+}
+
+fn answer(variable: std::io::Result<Vec<u8>>, others: bool) -> Option<bool> {
+    match variable {
+        Ok(bytes) => secure_boot(Some(&bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && others => Some(false),
+        Err(_) => None,
+    }
 }
 
 /// The bracketed mode in `none [integrity] confidentiality`.
@@ -186,6 +207,20 @@ impl Query for BootSecurity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secure_boot_that_cannot_be_read_is_not_off() {
+        let error = |kind| Err(std::io::Error::from(kind));
+        assert_eq!(answer(Ok(vec![6, 0, 0, 0, 1]), true), Some(true));
+        assert_eq!(answer(Ok(vec![6, 0, 0, 0, 0]), true), Some(false));
+        assert_eq!(answer(Ok(vec![]), true), None);
+        assert_eq!(
+            answer(error(std::io::ErrorKind::NotFound), true),
+            Some(false)
+        );
+        assert_eq!(answer(error(std::io::ErrorKind::NotFound), false), None);
+        assert_eq!(answer(error(std::io::ErrorKind::Other), true), None);
+    }
 
     #[test]
     fn what_root_signs_and_seals_is_kept_where_only_root_writes() {

@@ -696,6 +696,7 @@ impl Web {
                 "name": "done",
                 "tpm": installed.tpm,
                 "encrypted": installed.recovery_key.is_some(),
+                "secure": installed.secure,
                 "fingerprint": installed.fingerprint,
                 "startMenu": installed.start_menu,
                 "keyWritten": state.key_written,

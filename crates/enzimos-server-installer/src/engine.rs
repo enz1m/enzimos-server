@@ -88,6 +88,8 @@ impl Step {
 pub struct Installed {
     pub recovery_key: Option<Zeroizing<String>>,
     pub tpm: bool,
+    /// Whether Secure Boot is on; `None` if the firmware's answer can't be read.
+    pub secure: Option<bool>,
     /// What the blue key screen shows at the first start; with Secure Boot
     /// off there is no such screen.
     pub fingerprint: Option<String>,
@@ -670,8 +672,8 @@ fn write_system(
     } else {
         (None, false)
     };
-    let (secure, _) = enzimos_server_system::boot::current();
-    let fingerprint = (secure == Some(true)).then(owner_fingerprint).flatten();
+    let secure = enzimos_server_system::boot::enforced();
+    let fingerprint = (secure != Some(false)).then(owner_fingerprint).flatten();
     let finished = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -706,6 +708,7 @@ fn write_system(
     Ok(Installed {
         recovery_key: recovery_key.map(|key| key.0),
         tpm,
+        secure,
         fingerprint,
         start_menu,
     })
