@@ -1026,6 +1026,11 @@ impl Cohort {
             let started = Instant::now();
             let mut took = Duration::ZERO;
             let slow_parity = (home.as_ref()).is_some_and(|h| h.slow_parity(&self.area));
+            let healthy_parity = home.as_ref().is_some_and(|h| {
+                h.layout.parity_sets.iter().any(|s| s.fs_uuid == self.area)
+                    && !h.layout.home_degraded(&self.area)
+                    && !super::super::pool_repairing(&self.revision.pool)
+            });
             let mut synced = home.is_none();
             let mut calm = false;
             let result = home
@@ -1068,6 +1073,21 @@ impl Cohort {
                             } else {
                                 room.most
                             };
+                            // Skip the 256-step batch only for a lone Parity writer
+                            // with the largest reservation and a quick first sync.
+                            if healthy_parity
+                                && inner.alone()
+                                && most == ROOMS[0][1]
+                                && inner.returned.is_empty()
+                                && let [(p, true)] = group.as_slice()
+                                && p.allowance().load(SeqCst) == 128
+                                && inner
+                                    .list
+                                    .iter()
+                                    .all(|o| Arc::ptr_eq(o, p) || o.share().is_none())
+                            {
+                                p.grow(256);
+                            }
                             let large = group.iter().filter(|(_, large)| *large);
                             large.for_each(|(p, _)| p.grow(most));
                         }
