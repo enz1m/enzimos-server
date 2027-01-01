@@ -1625,20 +1625,31 @@ pub fn recover() -> Result<Option<Outcome>, Refusal> {
     Ok(Some(record.outcome))
 }
 
-/// On the service's start: notes that the update which restarted the server
-/// is complete.
+/// On the service's start: notes how the update which restarted the server
+/// ended, or restarts it if the service ended during the installation.
 pub fn finish_restart() {
     if let Some(mut journal) = read_json::<Journal>(&state("journal.json"))
-        && journal.phase == Phase::Restarting
+        && journal.phase != Phase::Done
         && current_subvolume().as_deref() == Some(ROOT)
     {
+        // Only a restart clears it.
+        if Path::new(TRIAL_FLAG).exists() {
+            restart_soon();
+            return;
+        }
+        let outcome = match journal.phase {
+            Phase::Restarting => Outcome::Updated,
+            _ if set_aside(&images()) => return,
+            // Cut off before the normal start was set aside.
+            _ => Outcome::Interrupted,
+        };
         let _ = write_json(
             &state("outcome.json"),
             &OutcomeRecord {
-                outcome: Outcome::Updated,
+                outcome,
                 at: now(),
                 attempted: journal.to.clone(),
-                running: journal.to.clone(),
+                running: installed(),
             },
         );
         journal.phase = Phase::Done;
@@ -2036,7 +2047,19 @@ fn check_update_boot() -> Result<(), Refusal> {
     if state("recovering").try_exists().unwrap_or(true) {
         return Err(refuse("restore-failed", "rollback has not finished"));
     }
+    if set_aside(&images()) {
+        return Err(refuse(
+            "boot-change-pending",
+            "the last update waits for the server to restart; restart first",
+        ));
+    }
     Ok(())
+}
+
+/// The normal start is set aside and only the restore point starts.
+/// Another update would remove that first.
+fn set_aside(images: &[String]) -> bool {
+    images.iter().any(|n| n == SUSPENDED_IMAGE) && images.iter().any(|n| n == RESTORE_IMAGE)
 }
 
 fn clear_stages(parent: &Path) -> std::io::Result<()> {
@@ -2384,40 +2407,26 @@ fn apply(
             to: Some(to.clone()),
         },
     )?;
-    suspend_main()?;
-    run("sync", &[])?;
-    progress("update-install");
-    std::fs::create_dir_all("/run/enzimos-server").ok();
-    std::fs::write(TRIAL_FLAG, b"").map_err(|e| refuse("state-write-failed", e.to_string()))?;
-    if let Err(e) = verify_staged_packages(&staged_tx.pinned, &staged_tx.staged) {
-        let _ = staged_tx.cleanup();
-        restart_update(gate);
-        return Err(e);
-    }
-    // Commit ONLY the verified, digest-pinned staged archive files via `pacman -U`
-    // with a private repo-free configuration and dependency checks enabled. Any
-    // missing dependency fails closed and can never be pulled from a sync repo.
-    let installed_ok = if staged_tx.staged.is_empty() {
-        Ok(String::new())
-    } else {
-        let u_args = pacman_u_args(&staged_tx.closed_conf, &staged_tx.staged);
-        let refs: Vec<&str> = u_args.iter().map(String::as_str).collect();
-        run("pacman", &refs)
-    };
-    if let Err(e) = installed_ok {
-        let _ = staged_tx.cleanup();
-        restart_update(gate);
-        return Err(refuse(
-            "update-install-failed",
-            format!(
-                "{}; the server restarts and returns to how it was before the update",
-                e.1
-            ),
-        ));
-    }
-    // Verify the installed package set matches the pinned transaction before
-    // building the new boot image or recording installed.json.
-    let post_verify = run("pacman", &["-Q"]).and_then(|post_local| {
+    // From here on the restore point starts, until the new system is in the
+    // boot menu. So every end, good or bad, restarts the server.
+    let installed = (|| {
+        std::fs::create_dir_all("/run/enzimos-server").ok();
+        std::fs::write(TRIAL_FLAG, b"").map_err(|e| refuse("state-write-failed", e.to_string()))?;
+        suspend_main()?;
+        run("sync", &[])?;
+        progress("update-install");
+        verify_staged_packages(&staged_tx.pinned, &staged_tx.staged)?;
+        // Commit ONLY the verified, digest-pinned staged archive files via `pacman -U`
+        // with a private repo-free configuration and dependency checks enabled. Any
+        // missing dependency fails closed and can never be pulled from a sync repo.
+        if !staged_tx.staged.is_empty() {
+            let u_args = pacman_u_args(&staged_tx.closed_conf, &staged_tx.staged);
+            let refs: Vec<&str> = u_args.iter().map(String::as_str).collect();
+            run("pacman", &refs)?;
+        }
+        // Verify the installed package set matches the pinned transaction before
+        // building the new boot image or recording installed.json.
+        let post_local = run("pacman", &["-Q"])?;
         let removed = std::fs::read_to_string(staged_tx.stage_dir.path().join("removed"))
             .map_err(|e| refuse("update-verify-failed", e.to_string()))?;
         verify_installed_matches_pinned(
@@ -2426,42 +2435,41 @@ fn apply(
             &post_local,
             &allowed,
             &removed,
-        )
-    });
-    if let Err(e) = post_verify {
-        let _ = staged_tx.cleanup();
-        restart_update(gate);
-        return Err(refuse(
+        )?;
+        progress("boot-update");
+        build_image(None)?;
+        write_json(&state("installed.json"), &to)?;
+        // The next release waits again.
+        let _ = std::fs::remove_file(state("storage-wait.json"));
+        write_json(
+            &state("journal.json"),
+            &Journal {
+                phase: Phase::Restarting,
+                updater_worked,
+                at: now(),
+                from,
+                to: Some(to.clone()),
+            },
+        )?;
+        run("sync", &[])?;
+        // Until here a power cut starts the restore point; from here the new
+        // system, with three tries.
+        run(SECURE_BOOT, &["trial"]).map_err(|e| refuse("boot-update-failed", e.1))
+    })();
+    if let Err(e) = staged_tx.cleanup() {
+        tracing::warn!(%e, "could not clear the update's packages");
+    }
+    progress("restart");
+    restart_update(gate);
+    installed.map_err(|e| {
+        refuse(
             "update-install-failed",
             format!(
                 "{}; the server restarts and returns to how it was before the update",
                 e.1
             ),
-        ));
-    }
-    staged_tx.cleanup()?;
-    progress("boot-update");
-    build_image(None)?;
-    let _ = std::fs::remove_file(TRIAL_FLAG);
-    write_json(&state("installed.json"), &to)?;
-    // The next release waits again.
-    let _ = std::fs::remove_file(state("storage-wait.json"));
-    write_json(
-        &state("journal.json"),
-        &Journal {
-            phase: Phase::Restarting,
-            updater_worked,
-            at: now(),
-            from,
-            to: Some(to.clone()),
-        },
-    )?;
-    run("sync", &[])?;
-    // Until here a power cut starts the restore point; from here the new
-    // system, with three tries.
-    run(SECURE_BOOT, &["trial"]).map_err(|e| refuse("boot-update-failed", e.1))?;
-    progress("restart");
-    restart_update(gate);
+        )
+    })?;
     Ok(json!({ "sequence": to.sequence, "released": to.released, "restart": true }))
 }
 
@@ -2607,7 +2615,8 @@ fn restart_soon() -> bool {
             "reboot",
         ])
         .output()
-        .is_ok_and(|output| output.status.success());
+        .is_ok_and(|output| output.status.success())
+        || run("systemctl", &["--no-block", "reboot"]).is_ok();
     crate::power::POWER_TIMER.submitted(accepted)
 }
 
@@ -2664,10 +2673,10 @@ impl Provider for SystemRollback {
                         to: None,
                     },
                 )?;
-                suspend_main()?;
-                run("sync", &[])?;
+                let suspended = suspend_main().and_then(|()| run("sync", &[]));
                 progress("restart");
                 restart_soon();
+                suspended?;
                 Ok(json!({ "restart": true }))
             })
             .await
@@ -2958,6 +2967,15 @@ mod tests {
         assert!(!needs_updater(boot, Some(trial)));
         assert!(confirmed_boot(boot));
         images();
+    }
+
+    #[test]
+    fn another_update_waits_until_the_restore_point_started() {
+        let menu = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        assert!(set_aside(&menu(&[SUSPENDED_IMAGE, RESTORE_IMAGE])));
+        assert!(!set_aside(&menu(&["enzimos-server.efi", RESTORE_IMAGE])));
+        // Nothing else starts here, so nothing is lost by trying again.
+        assert!(!set_aside(&menu(&[SUSPENDED_IMAGE])));
     }
 
     #[test]
