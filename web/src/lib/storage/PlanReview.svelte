@@ -239,7 +239,7 @@
   {#if point}
     <dl><dt>{t("plan-rollback-target")}</dt><dd>{point.before ? t("updates-release", { sequence: point.before.sequence, released: day(point.before.released) }) : t("plan-rollback-to-unknown")}</dd></dl>
     <p class="note safe"><Icon name="shield" size={16} /><span>{t("plan-rollback-keeps")}</span></p>
-    <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-rollback-undoes")}</span></p>
+    <p class="note warning"><Icon name="triangle-alert" size={16} /><span>{t("plan-rollback-undoes")}{#if plan.hasVpnDevices} {t("plan-rollback-vpn")}{/if}</span></p>
     <p class="note warning"><Icon name="power" size={16} /><span>{t("plan-rollback-restart")}</span></p>
   {/if}
   {#if Array.isArray(plan.use)}

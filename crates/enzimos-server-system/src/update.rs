@@ -3019,6 +3019,7 @@ impl Provider for SystemRollback {
         let point = restore_point()
             .ok_or_else(|| refuse("no-restore-point", "there is no restore point"))?;
         Ok(json!({
+            "hasVpnDevices": crate::vpn::Store::system().read().is_ok_and(|vpn| !vpn.peers.is_empty()),
             "restorePoint": point,
             "current": installed(),
             "apps": self.0.running(),
