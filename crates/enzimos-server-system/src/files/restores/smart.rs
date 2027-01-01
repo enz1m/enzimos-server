@@ -508,6 +508,10 @@ fn start(
     log: &mut File,
 ) -> Result<Option<Work>, Refusal> {
     let st = stat_at(from, name)?;
+    if !job.copying() && !is_file(&st) && !is_dir(&st) {
+        job.omit(name);
+        return Ok(None);
+    }
     let current = existing.map(|fd| readable(fd, name)).transpose()?.flatten();
     if is_file(&st) {
         let source = open_beneath(
@@ -542,13 +546,14 @@ fn start(
             out: create_dir(out, dest, 0o700, log)?,
             existing,
         }))
-    } else if job.copying() {
+    } else {
         Err(refuse(
             "request-invalid",
-            "only files and folders can be copied",
+            format!(
+                "Cannot {} “{name}”. Only regular files and folders are supported.",
+                if job.copying() { "copy" } else { "restore" }
+            ),
         ))
-    } else {
-        Ok(None)
     }
 }
 

@@ -55,6 +55,24 @@ fn file_publication_requires_log_sync_and_no_collision() {
 }
 
 #[test]
+fn a_link_is_reported_and_the_rest_of_the_folder_returns() {
+    let (source, snapshot) = directory();
+    let (dest, live) = directory();
+    let album = source.path().join("photos");
+    fs::create_dir(&album).unwrap();
+    fs::write(album.join("blank"), b"").unwrap();
+    std::os::unix::fs::symlink("blank", album.join("link")).unwrap();
+    let job = Job::default();
+    let mut item = begin("photos", &live, &snapshot, &job);
+    while !item.ready {
+        item.step(&live, &job).unwrap();
+    }
+    item.step(&live, &job).unwrap();
+    assert!(dest.path().join("photos/blank").is_file());
+    assert_eq!(*job.omitted.lock().unwrap(), ["link"]);
+}
+
+#[test]
 fn album_spans_metadata_and_payload_budgets_and_appears_together() {
     let (source, snapshot) = directory();
     let (dest, live) = directory();
@@ -64,7 +82,6 @@ fn album_spans_metadata_and_payload_budgets_and_appears_together() {
         fs::write(album.join(i.to_string()), vec![i; 150_000]).unwrap();
     }
     fs::write(album.join("blank"), b"").unwrap();
-    std::os::unix::fs::symlink("blank", album.join("link")).unwrap();
     let job = Job::default();
     let mut item = begin("photos", &live, &snapshot, &job);
     let mut turns = 0;

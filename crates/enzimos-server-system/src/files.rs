@@ -1889,6 +1889,13 @@ fn copy(
             if hidden(true, inner) || inner.starts_with(UPLOAD_PREFIX) || inner.starts_with(STAGE) {
                 continue;
             }
+            if !job.copying() && existing.is_some() {
+                let info = stat_at(&source, inner)?;
+                if !is_dir(&info) && !is_file(&info) {
+                    job.omit(inner);
+                    continue;
+                }
+            }
             let child = if let Some(dir) = existing {
                 readable(dir, inner)?
                     .filter(is_dir)
@@ -1949,13 +1956,17 @@ fn copy(
         target.sync_all().map_err(io)?;
         job.copied();
         Ok(Some(made))
-    } else if job.copying() {
+    } else if depth > 0 && !job.copying() {
+        job.omit(name);
+        Ok(None)
+    } else {
         Err(refuse(
             "request-invalid",
-            "only files and folders can be copied",
+            format!(
+                "Cannot {} “{name}”. Only regular files and folders are supported.",
+                if job.copying() { "copy" } else { "restore" }
+            ),
         ))
-    } else {
-        Ok(None)
     }
 }
 
