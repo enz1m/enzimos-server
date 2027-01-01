@@ -68,12 +68,14 @@
     server,
     currentUser,
     openPools,
+    manageFolder,
     onchanged,
     permissionsReady = true,
     open: initiallyOpen,
     restoreFolder = $bindable(),
   }: {
     openPools?: () => void;
+    manageFolder?: (pool: string, folder: string) => void;
     storage: StorageOverview;
     accounts: Account[];
     server: string;
@@ -85,6 +87,7 @@
   } = $props();
 
   let smart = $state(false);
+  let poolIds = $state.raw(new Map<string, string>());
   let smartLoading = $state(true);
   let folders = $state<SmartShare[]>([]);
   let free = $state<FreeFolder[]>([]);
@@ -98,6 +101,7 @@
       const now = status(await api.smartPools());
       smart = now.supported;
       pending ||= !!(now.busy || now.activity) || gettingReady(now.pools);
+      poolIds = new Map(now.pools.flatMap(p => p.inventory ? [[p.inventory.name, p.pool] as const] : []));
       folders = smartShares(now.pools);
       free = freeFolders(now.pools);
       smartError = (now.busy || now.activity) && !now.pools.length ? t("ui-pools-busy") : "";
@@ -176,14 +180,15 @@
     draft = draftFromShare(share, accounts, unshared[0] ?? "", storage.groups);
   }
 
+  let opened = $state(false);
   $effect(() => {
-    if (initiallyOpen && !untrack(() => selectedName) && storage.shares.some((s) => s.name === initiallyOpen)) {
-      untrack(() => {
-        selectedFolder = null;
-        selectedName = initiallyOpen;
-        mobileInspector = true;
-      });
-    }
+    if (!initiallyOpen || opened) return;
+    const smart = folders.find(f => f.name === initiallyOpen);
+    if (!smart && !storage.shares.some(s => s.name === initiallyOpen)) return;
+    selectedFolder = smart?.id ?? null;
+    selectedName = smart ? null : initiallyOpen;
+    mobileInspector = true;
+    opened = true;
   });
 
   $effect(() => {
@@ -359,7 +364,9 @@
   {/if}
 {/snippet}
 
-{#if storage.shares.length === 0 && smartLoading}
+{#if initiallyOpen && !opened}
+  <p role="status">{smartLoading ? t("loading") : smartError || t("files-share-gone")}</p>
+{:else if storage.shares.length === 0 && smartLoading}
   <p class="muted" role="status">{t("loading")}</p>
 {:else if storage.shares.length === 0 && folders.length === 0}
   <div class="empty-wrap">
@@ -537,6 +544,7 @@
     {/snippet}
 
     {#if folder}
+      {@const poolId = poolIds.get(folder.pool)}
       <section class="inspector" aria-label={folder.name}>
         <button type="button" class="mobile-back" onclick={() => (mobileInspector = false)}>
           <Icon name="chevron-left" size={16} />
@@ -547,7 +555,7 @@
             <div class="insp-title-row"><h2>{folder.name}</h2></div>
             <p class="insp-meta">{t("smart-share-folder", { folder: folder.folder, pool: folder.pool })}</p>
           </div>
-          {#if openPools}<Button onclick={openPools}>{t("smart-share-manage")}</Button>{/if}
+          {#if openPools}<Button onclick={manageFolder && poolId ? () => manageFolder?.(poolId, folder.id) : openPools}>{t("smart-share-manage")}</Button>{/if}
         </header>
         {#if folder.name !== folder.folder}<p class="muted">{t("smart-share-renamed", { folder: folder.folder })}</p>{/if}
         <div class="card connect-card">

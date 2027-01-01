@@ -69,7 +69,7 @@
     installApp?: string;
     manageApp?: string;
     openUser?: string;
-    openShare?: string;
+    openShare?: string | { name: string };
     onnavigate?: (page: string) => void;
     /** The signed-in account changed (its password or two-step sign-in). */
     onaccount?: () => void;
@@ -276,7 +276,11 @@
         {#snippet trailing()}<Button onclick={() => refresh()}>{t("startup-retry")}</Button>{/snippet}
       </Row></Section>
     {/if}
-    <Shares {permissionsReady} openPools={onnavigate?()=>{poolTab="pools";onnavigate?.("pools")}:undefined} {storage} {accounts} {server} currentUser={me} onchanged={refresh} open={openShare} bind:restoreFolder />
+    {#key openShare}
+      <Shares {permissionsReady} openPools={onnavigate?()=>{poolTab="pools";onnavigate?.("pools")}:undefined}
+        manageFolder={onnavigate && ((pool, folder) => { openFolder = { pool, folder }; poolTab = "pools"; onnavigate("pools"); })}
+        {storage} {accounts} {server} currentUser={me} onchanged={refresh} open={typeof openShare === "string" ? openShare : openShare?.name} bind:restoreFolder />
+    {/key}
   {:catch}
     <LoadError />
   {/await}

@@ -39,6 +39,15 @@ pub(super) async fn of(
     let known = tokio::time::timeout(PATIENCE, known).await;
     let (apps, pools) = known.unwrap_or_default();
     let mut links = Vec::new();
+    // A report of lost access and a request to revoke it can sound alike.
+    // Keep the exact share reachable even when the answer only states facts.
+    if may_see(who.signed_in.account.role, Page::Shares)
+        && looks().any(super::talk::about_access)
+        && let Ok(Some((_, share))) =
+            tokio::time::timeout(PATIENCE, tools::removal_guide(state, question(turn))).await
+    {
+        links.push(to(Page::Shares, &share));
+    }
     for (page, known) in [(Page::App, apps), (Page::Pool, pools)] {
         let mut named = meant(&known, &asked);
         if named.is_empty() {
@@ -67,6 +76,16 @@ pub(super) async fn complete(state: &AppState, who: &Caller, turn: &[Item], guid
     }
     let role = who.signed_in.account.role;
     for guide in guides {
+        // Only a confirmed request to remove one person's access sets this flag.
+        if guide["removePerson"] == true
+            && may_see(role, Page::Shares)
+            && let Ok(Some((text, share))) =
+                tokio::time::timeout(PATIENCE, tools::removal_guide(state, question(turn))).await
+        {
+            guide["text"] = text.into();
+            guide["links"] = json!([to(Page::Shares, &share)]);
+            continue;
+        }
         let text = guide["text"].as_str().unwrap_or_default();
         let links = from_guide(role, question(turn), text, &pages(guide), &shares);
         guide["links"] = json!(links);

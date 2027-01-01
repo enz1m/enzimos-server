@@ -317,7 +317,7 @@ impl Claims {
 }
 
 /// Whether this lookup was about who can open what.
-fn about_access(item: &Item) -> bool {
+pub(super) fn about_access(item: &Item) -> bool {
     let asked = &item.data["call"]["arguments"];
     item.data["tool"] == "get_storage"
         && (asked["only"] == "shares" || asked["account"].is_string())
@@ -610,11 +610,11 @@ impl Order {
     }
 
     /// Why only the steps are shown for what no tool does.
-    fn untold(told: Option<&str>) -> Option<&'static str> {
+    fn untold(told: Option<&str>) -> Option<Self> {
         if told == Some(Order::TakeFromOne.told()) {
-            Some("unchanged")
+            Some(Self::TakeFromOne)
         } else if told == Some(Order::GiveGuests.told()) {
-            Some("no-guests")
+            Some(Self::GiveGuests)
         } else {
             None
         }
@@ -728,9 +728,20 @@ async fn show_sharing(
     who: &Caller,
     turn: &Turn,
     current: &[Item],
-    why: &str,
+    order: Option<Order>,
 ) -> Result<()> {
-    let guides = help::guide("Share a folder").into_iter().collect();
+    let why = if order == Some(Order::GiveGuests) {
+        "no-guests"
+    } else {
+        "unchanged"
+    };
+    let mut guide = help::guide("Share a folder");
+    if order == Some(Order::TakeFromOne)
+        && let Some(guide) = &mut guide
+    {
+        guide["removePerson"] = true.into();
+    }
+    let guides = guide.into_iter().collect();
     save_reply(state, place, who, turn, current, None, guides).await?;
     let data = json!({"code": why});
     add(state, &turn.chat, "problem", data).await?;
@@ -1161,7 +1172,7 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
         if facts.is_empty()
             && let Some(why) = current.iter().find_map(untold)
         {
-            return show_sharing(state, place, who, turn, current, why).await;
+            return show_sharing(state, place, who, turn, current, Some(why)).await;
         }
         // Sections to show that the person doesn't see yet.
         let mut guides = requested_guides(current);
@@ -1352,7 +1363,7 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                 None => None,
             };
             if let Some(why) = Order::untold(told) {
-                return show_sharing(state, place, who, turn, current, why).await;
+                return show_sharing(state, place, who, turn, current, Some(why)).await;
             }
             if let Some(told) = told {
                 pressed = true;
@@ -1407,7 +1418,7 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                                 )
                         }))
                 {
-                    return show_sharing(state, place, who, turn, current, "unchanged").await;
+                    return show_sharing(state, place, who, turn, current, None).await;
                 }
                 save_reply(state, place, who, turn, current, None, guides).await?;
                 return add(state, &turn.chat, "problem", json!({"code": "unchanged"})).await;
@@ -1769,6 +1780,16 @@ async fn carry_out(
         };
         if corrected.is_none() && (looks || stops || app || call.name == "share_folder" && named) {
             let mut order = access_order(state, place, turn, message).await?;
+            // A question can ask for a way to revoke access without ordering
+            // a change. Only offer the guide, never a card, for that reading.
+            const REVOKE: &str = "Does the person want to remove someone's access to a folder entirely? Answer yes or no only. Examples: May we take Tom off plans? yes. Lisa must lose access to books. yes. Who can open books? no. Can Lisa see plans? no. Let Tom read plans. no. Make books read-only for Lisa. no. Lisa cannot open books. no.";
+            if order.is_none()
+                && !turn.look_only
+                && matches!(tools::share_named(state, message).await?, (Some(_), people) if people.len() == 1)
+                && says_yes(state, place, turn, as_system(REVOKE, message)).await
+            {
+                order = Some(Order::TakeFromOne);
+            }
             // No card takes a folder away from everybody when somebody shall get it.
             if stops && order.is_none() && !turn.look_only {
                 order = opens(state, place, turn, message).await?;
@@ -1793,7 +1814,7 @@ async fn carry_out(
                 Order::TakeChanging => looks || stops,
                 // Some models call it with another folder than the one that is named.
                 Order::TakeFromAll => !stops || !named,
-                Order::TakeFromOne => !app,
+                Order::TakeFromOne => true,
                 Order::Other => stops,
             });
             if ordered.is_some() {

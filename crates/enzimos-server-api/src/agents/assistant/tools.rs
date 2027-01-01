@@ -3649,6 +3649,38 @@ pub(super) async fn share_named(
     Ok((folder, people))
 }
 
+/// Resolve both names against the server. A tool argument alone never selects a share.
+pub(super) async fn removal_guide(state: &AppState, message: &str) -> Option<(String, Named)> {
+    let accounts = state.store.run(|conn| store::accounts(conn)).await.ok()?;
+    let mut named = accounts.iter().filter(|a| is_named(&a.name, message));
+    let person = &named.next()?.name;
+    if named.next().is_some() {
+        return None;
+    }
+    let seen = look::storage_now(state, Some("shares")).await.ok()?;
+    removal_for(&seen, message, person)
+}
+
+fn removal_for(seen: &Value, message: &str, person: &str) -> Option<(String, Named)> {
+    let mut matches = seen["shares"]
+        .as_array()?
+        .iter()
+        .filter(|s| is_named(path_of(s), message));
+    let share = matches.next()?;
+    if matches.next().is_some() || seen["couldNotCheck"].is_string() {
+        return None;
+    }
+    let name = path_of(share).to_owned();
+    let target = share["share"].as_str()?.to_owned();
+    let can_open = share["open"] == true && ways(share, person).iter().any(|(opens, _)| *opens);
+    let text = if can_open && !share["everyone"].is_string() {
+        format!("Nothing was changed. {person} can still open “{name}”. Remove {person} here:")
+    } else {
+        format!("Nothing was changed. Check {person}’s access to “{name}” here:")
+    };
+    Some((text, Named { target, name }))
+}
+
 /// Whether a lookup of who can open what may leave out that somebody without an account is meant.
 pub(super) async fn asks_for_another(
     state: &AppState,
@@ -4097,6 +4129,27 @@ fn moment(at: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removal_guide_uses_the_live_share_and_only_confirmed_access() {
+        let q = "Ben should no longer open the folder release-safe.";
+        let mut seen = json!({"shares": [{"folder":"family/release-safe", "share":"archive", "open":true, "mayRead":["ben"]}]});
+        let (text, link) = removal_for(&seen, q, "ben").unwrap();
+        assert_eq!(link.target, "archive");
+        assert!(text.contains("ben can still open “family/release-safe”"));
+        seen["shares"][0]["open"] = false.into();
+        assert!(
+            !removal_for(&seen, q, "ben")
+                .unwrap()
+                .0
+                .contains("can still open")
+        );
+        seen["shares"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"folder":"work/release-safe", "share":"other"}));
+        assert!(removal_for(&seen, q, "ben").is_none());
+    }
 
     fn lines(seen: &Value) -> Vec<&str> {
         let all = seen["shares"].as_array().into_iter().flatten();

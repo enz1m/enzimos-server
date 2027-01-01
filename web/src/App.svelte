@@ -50,6 +50,7 @@
   // "settings:TAB" that part of the settings, "files:VIEW:SHARE" that folder or a view of it.
   let shownDisk = $state("");
   let shownPool = $state.raw<{ name: string }>();
+  let shownShare = $state.raw<{ name: string }>();
   let shownApp = $state.raw<{ id: string }>();
   let shownTab = $state.raw<{ tab: string }>();
   let question = $state<Leaving | null>(null);
@@ -63,12 +64,14 @@
     if (!sure && next !== page && asked(() => go(next, push, true))) return;
     shownDisk = next.startsWith("disk:") ? next.slice(5) : "";
     shownPool = next.startsWith("pool:") ? { name: next.slice(5) } : undefined;
+    shownShare = next.startsWith("shares:") ? { name: next.slice(7) } : undefined;
     shownApp = next.startsWith("app:") ? { id: next.slice(4) } : undefined;
     shownTab = next.startsWith("settings:") ? { tab: next.slice(9) } : undefined;
     const files = next.match(/^files:(\w*):(.+)$/s);
     if (files) fileTarget = { share: files[2], view: files[1] };
     if (shownDisk) next = "disks";
     if (shownPool) next = "pools";
+    if (shownShare) next = "shares";
     if (shownApp) next = "apps";
     if (shownTab) next = "settings";
     if (files) next = "files";
@@ -458,7 +461,7 @@
         <LoadError />
       {/await}
     {:else if admin}
-      <Workspace appsReset={appsReset} browse={(share,snapshot)=>{fileTarget={share,snapshot};go("files")}} {page} account={session.account} {server} {stats} onnavigate={go} onaccount={refreshSession} bind:poolTab diskPreview={shownDisk} openPool={shownPool} openApp={shownApp} openTab={shownTab} />
+      <Workspace appsReset={appsReset} browse={(share,snapshot)=>{fileTarget={share,snapshot};go("files")}} {page} account={session.account} {server} {stats} onnavigate={go} onaccount={refreshSession} bind:poolTab diskPreview={shownDisk} openPool={shownPool} openShare={shownShare} openApp={shownApp} openTab={shownTab} />
     {:else}
       <section class="not-found">
         <h1>{t("not-found-title")}</h1>
