@@ -1395,6 +1395,40 @@ pub struct ShareSet {
     pub state: StateFiles,
 }
 
+// NFS maps writers to the share group. A default ACL lets the server apply the
+// requested mode before the client's umask takes group write away.
+fn inherit_group(dir: &std::fs::File) -> Result<(), Refusal> {
+    use rustix::{fs, io::Errno};
+    let key = "system.posix_acl_default";
+    let failed = |e: Errno| {
+        Refusal(
+            "share-config-failed",
+            format!("Cannot set inherited folder permissions: {e}"),
+        )
+    };
+    let unsupported = || {
+        tracing::warn!("Default ACLs unavailable. Group write depends on the NFS client’s creation mode.");
+        Ok(())
+    };
+    match fs::fgetxattr(dir, key, &mut [0u8; 1][..]) {
+        Ok(_) | Err(Errno::RANGE) => return Ok(()),
+        Err(Errno::NOTSUP) => return unsupported(),
+        Err(Errno::NODATA) => {}
+        Err(e) => return Err(failed(e)),
+    }
+    // Linux POSIX ACL xattr, version 2. Owner and group rwx, others none.
+    let mut acl = 2u32.to_le_bytes().to_vec();
+    for (tag, mode) in [(1u16, 7u16), (4, 7), (32, 0)] {
+        acl.extend(tag.to_le_bytes());
+        acl.extend(mode.to_le_bytes());
+        acl.extend(u32::MAX.to_le_bytes());
+    }
+    match fs::fsetxattr(dir, key, &acl, fs::XattrFlags::CREATE) {
+        Err(Errno::NOTSUP) => unsupported(),
+        result => result.map_err(failed),
+    }
+}
+
 impl Provider for ShareSet {
     fn name(&self) -> &'static str {
         "share-set"
@@ -1640,6 +1674,9 @@ impl Provider for ShareSet {
                             )
                         })
                         .map_err(|e| Refusal("share-config-failed", e.to_string()))?;
+                    if share.nfs.as_ref().is_some_and(|export| !export.read_only) {
+                        inherit_group(&fd)?;
+                    }
                     let _name = reserve(&state, &name)?;
                     state.update_durable(|s| {
                         let before = View::new(s, &runtime);
