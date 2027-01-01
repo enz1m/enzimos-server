@@ -1190,18 +1190,30 @@ pub(super) fn copy_newer(mount: &super::IntentMount, pool: &str, params: &Value)
         "The returned disk holds none of this pool’s folders. It stays protected until you release it",
     )?;
     let name = CString::new(target.clone()).map_err(invalid)?;
-    let mut need = 0;
-    for (_, source, folder) in &homes {
-        let mut count = Copier::new(true);
-        count.home(source, folder, &name)?;
-        need += count.bytes;
-    }
+    let needed = |thorough| {
+        homes.iter().try_fold(0, |need, (_, source, folder)| {
+            let mut count = Copier::new(true);
+            count.thorough = thorough;
+            count.home(source, folder, &name)?;
+            Ok::<_, super::Refusal>(need + count.bytes)
+        })
+    };
     if let Some((_, _, folder)) = homes.first() {
-        let v = rustix::fs::fstatvfs(folder).map_err(unavailable)?;
-        let free = v
-            .f_bavail
-            .saturating_mul(v.f_frsize)
-            .min(super::keep::left(&fm.fs_uuid));
+        let room = || {
+            let v = rustix::fs::fstatvfs(folder).map_err(unavailable)?;
+            Ok::<_, super::Refusal>(
+                v.f_bavail
+                    .saturating_mul(v.f_frsize)
+                    .min(super::keep::left(&fm.fs_uuid)),
+            )
+        };
+        let (mut need, mut free) = (needed(false)?, room()?);
+        if free < need.saturating_add(RESERVE) {
+            need = needed(true)?;
+            // Deleted files take up room until then.
+            rustix::fs::syncfs(folder).map_err(unavailable)?;
+            free = room()?;
+        }
         require(
             free >= need.saturating_add(RESERVE),
             &format!(
@@ -1427,6 +1439,9 @@ struct Copier {
     unread_names: Vec<String>,
     /// Only adds up what a copy would write.
     count: bool,
+    /// Adds up exactly, which reads files, and first removes what an
+    /// interrupted run left behind.
+    thorough: bool,
     files: u64,
     bytes: u64,
     unread: u64,
@@ -1440,6 +1455,7 @@ impl Copier {
     fn new(count: bool) -> Self {
         Self {
             count,
+            thorough: false,
             owner: None,
             whole: None,
             path: Default::default(),
@@ -1496,7 +1512,7 @@ impl Copier {
         self.check_stop()?;
         if self.whole.is_some() && !self.count {
             target.make()?;
-        } else if !self.count
+        } else if (!self.count || self.thorough)
             && let Some(dir) = target.existing()?
         {
             clear_unfinished(&dir)?;
@@ -1640,10 +1656,13 @@ impl Copier {
         if self.count {
             let same = alike
                 .is_some_and(|o| (o.st_mtime, o.st_mtime_nsec) == (st.st_mtime, st.st_mtime_nsec));
-            if !same {
-                self.bytes += st.st_size as u64;
+            if same {
+                return Ok(());
             }
-            return Ok(());
+            if !self.thorough || alike.is_none() {
+                self.bytes += st.st_size as u64;
+                return Ok(());
+            }
         }
         let read = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
         let Ok(from) = rustix::fs::openat(source, name, read, Mode::empty()) else {
@@ -1664,6 +1683,10 @@ impl Copier {
                     return Ok(());
                 }
             }
+        }
+        if self.count {
+            self.bytes += st.st_size as u64;
+            return Ok(());
         }
         let dir = target.make()?;
         let temp =
@@ -1843,6 +1866,10 @@ mod tests {
         put("live/same", "one");
         put("old/a/changed", "newer");
         put("live/a/changed", "older");
+        for p in ["old/same", "old/a/changed"] {
+            let file = std::fs::File::options().write(true).open(at(p)).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH).unwrap();
+        }
         put("old/b/only", "here");
         put("live/kept", "live");
         // An earlier run finished one file and stopped inside another.
@@ -1850,6 +1877,16 @@ mod tests {
         put("live/Recovered/a/.enzimos-recovering-7", "ne");
         let open = |p: &str| open_root(at(p).to_str().unwrap()).unwrap();
         let name = CString::new("Recovered").unwrap();
+        let unfinished = at("live/Recovered/a/.enzimos-recovering-7");
+        for (thorough, bytes) in [(false, 8), (true, 5)] {
+            assert!(unfinished.exists());
+            let mut count = Copier::new(true);
+            count.thorough = thorough;
+            count.home(&open("old"), &open("live"), &name).unwrap();
+            assert_eq!(count.bytes, bytes);
+        }
+        assert!(!unfinished.exists());
+        std::fs::write(&unfinished, "ne").unwrap();
         for files in [1, 0] {
             let mut run = Copier::new(false);
             run.home(&open("old"), &open("live"), &name).unwrap();

@@ -683,6 +683,12 @@ pub(super) fn check_pool(
     by_owner: bool,
 ) -> Result<Value> {
     let _lease = super::acquire_pool_lease(pool, "smart-pool-scrub")?;
+    // The schedule may have changed while this waited for its turn.
+    if !by_owner
+        && !Store::open_wait(mount.clone(), STORE_WAIT)?.scrub_due(pool, crate::storage::now())?
+    {
+        return Ok(Value::Null);
+    }
     let journal = Journal::pin(mount.clone(), false)?;
     let before = Findings::read(&journal, pool)?;
     let settled = Settled::read(&journal, pool)?;

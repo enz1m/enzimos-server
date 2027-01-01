@@ -1000,6 +1000,10 @@ impl Store {
         )
     }
 
+    pub(super) fn scrub_due(&self, pool: &str, now: i64) -> Result<bool> {
+        Ok(self.job_log(pool)?.due().is_some_and(|t| t <= now))
+    }
+
     pub(super) fn scrub_missed(&self, pool: &str, now: i64) -> Result<()> {
         let mut log = self.job_log(pool)?;
         if log.active.is_some() {
