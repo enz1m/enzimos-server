@@ -165,7 +165,7 @@
   .grid { --side: 20px; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin-inline: calc(-1 * var(--side)); margin-block: calc(-1 * var(--edge) + 4px) calc(-1 * var(--edge)); clip-path: inset(12px calc(var(--side) - 8px) 14px); overflow: hidden; }
   section { display: grid; grid-column: span 2; grid-row: span 5; grid-template-rows: subgrid; row-gap: 0; min-width: 0; margin: -1px 0 0 -1px; padding: var(--edge) var(--side); border: 1px solid var(--enz-border); border-inline-end: 0; border-block-end: 0; }
   /* A row that is empty in every column takes no space. */
-  section > :has(> *) { margin-block-start: 14px; }
+  section > :has(> :global(*)) { margin-block-start: 14px; }
   .pairs section, section.half { grid-column: span 3; }
   section.full { grid-column: 1 / -1; grid-template: "name rest" auto "room rest" auto "fail rest" auto "grow rest" 1fr / minmax(0, 1fr) minmax(0, 1fr); column-gap: 40px; }
   .full h3 { grid-area: name; }
