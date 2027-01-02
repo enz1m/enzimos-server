@@ -117,6 +117,13 @@ pages = sorted(source.glob("*.md"))
 if not (source / "index.md").is_file():
     sys.exit("Expected the server documentation directory")
 data = [item for page in pages for item in sections(page)]
+steps = (
+    "1. Open **Apps**, select the app, then choose **Logs**. Choose **Refresh** for the latest lines.\n"
+    "2. Open **Network** and find the app under **App access**. Check its public HTTPS and Tailscale addresses. "
+    "These control remote access. You don’t need to make an app public to use it at home."
+)
+data.append(dict(article="Apps", heading="App logs and network access", menu=["Apps"],
+                 pages=["apps"], text=" ".join(map(plain, steps.splitlines())), shown=steps))
 if PAGES:
     sys.exit(f"The guide no longer has these sections: {list(PAGES)}")
 target = Path(__file__).resolve().parents[1] / "crates/enzimos-server-api/src/agents/help.json"

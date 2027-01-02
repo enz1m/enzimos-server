@@ -128,7 +128,7 @@ fn rank(terms: &BTreeSet<String>, newest: &BTreeSet<String>) -> Vec<(usize, &'st
                 s.heading.contains(word) || s.article.contains(word) || s.body.contains(word)
             })
             .count();
-        let weight = 1 + ((GUIDE.len() + 1) / (frequency + 1)).ilog2() as usize;
+        let weight = 1 + (GUIDE.len() / (frequency + 1)).max(1).ilog2() as usize;
         weights.insert(word, weight * (1 + usize::from(newest.contains(word))));
     }
     let mut ranked = Vec::new();
@@ -344,6 +344,14 @@ pub(super) fn search(query: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_logs_and_network_access_point_to_the_dashboard() {
+        let entry = offered("Where can I check an app's logs and network access?").unwrap();
+        assert_eq!(entry["pages"][0], "apps");
+        let text = entry["text"].as_str().unwrap();
+        assert!(text.contains("**Logs**") && text.contains("**App access**"));
+    }
 
     #[test]
     fn choosing_app_storage_points_to_the_store() {

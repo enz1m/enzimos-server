@@ -622,5 +622,17 @@
     ],
     "text": "The server's backup includes virtual machines. You can also make copies on a pool under the machine's Backups tab. Choose another pool than its own if you can. Whole disks given to a machine are not backed up. Do that inside the machine. If a restored machine doesn't start, eject its virtual CD: the CD image isn't in the backup. Warning Before you erase a disk, check whether a virtual machine uses it. The server doesn't warn you if that machine is off.",
     "shown": "The server's backup includes virtual machines. You can also make copies on a pool under the machine's **Backups** tab. Choose another pool than its own if you can.\n\nWhole disks given to a machine are not backed up. Do that inside the machine.\n\nIf a restored machine doesn't start, eject its virtual CD: the CD image isn't in the backup.\n\n**Warning** Before you erase a disk, check whether a virtual machine uses it. The server doesn't warn you if that machine is off."
+  },
+  {
+    "article": "Apps",
+    "heading": "App logs and network access",
+    "menu": [
+      "Apps"
+    ],
+    "pages": [
+      "apps"
+    ],
+    "text": "1. Open Apps, select the app, then choose Logs. Choose Refresh for the latest lines. 2. Open Network and find the app under App access. Check its public HTTPS and Tailscale addresses. These control remote access. You don’t need to make an app public to use it at home.",
+    "shown": "1. Open **Apps**, select the app, then choose **Logs**. Choose **Refresh** for the latest lines.\n2. Open **Network** and find the app under **App access**. Check its public HTTPS and Tailscale addresses. These control remote access. You don’t need to make an app public to use it at home."
   }
 ]
