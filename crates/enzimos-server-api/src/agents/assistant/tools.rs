@@ -813,7 +813,7 @@ async fn carry(
             let (status, apps, storage) = tokio::join!(
                 mcp::status(state),
                 app_list(state),
-                look::storage_now(state, Some("pools"))
+                look::storage_for(state, Some("pools"), |path| is_named(path, message))
             );
             let mut status = status?;
             // A percentage alone does not tell which pool has the most space left.
@@ -822,6 +822,7 @@ async fn carry(
                 space_in_words(&mut storage, message);
                 let told = [
                     "pools",
+                    "folderFacts",
                     "howFull",
                     "byFullness",
                     "byRoom",
@@ -924,7 +925,8 @@ async fn carry(
             } else {
                 let folders = said.text("only") == Some("folders");
                 let only = said.text("only").filter(|_| !folders);
-                let mut seen = look::storage_now(state, only).await?;
+                let mut seen =
+                    look::storage_for(state, only, |path| is_named(path, message)).await?;
                 space_in_words(&mut seen, message);
                 if only == Some("pools") {
                     about_pools(&mut seen);
@@ -1003,7 +1005,9 @@ async fn carry(
                     seen["allShared"] = all.into();
                 }
                 if let Some(lists) = seen.as_object_mut().filter(|_| folders) {
-                    lists.retain(|key, _| ["folders", "couldNotCheck"].contains(&key.as_str()));
+                    lists.retain(|key, _| {
+                        ["folders", "folderFacts", "couldNotCheck"].contains(&key.as_str())
+                    });
                 }
                 Ok(seen)
             }
@@ -1087,6 +1091,26 @@ async fn carry(
             let other = fields.remove("couldNotCheck")?;
             fields.insert("otherFoldersNotChecked".into(), other)
         });
+    }
+    if let Some(fields) = seen.as_object_mut()
+        && let Some(Value::Array(facts)) = fields.remove("folderFacts")
+    {
+        // Keep all the pool figures, but don't repeat the largest and smallest
+        // beside a named folder. Neither need be the space that folder can use.
+        for key in ["byRoom", "mostSpaceLeft", "leastSpaceLeft"] {
+            fields.remove(key);
+        }
+        let lines = facts.iter().map(|fact| {
+            let folder = quoted(path_of(fact));
+            let space = match fact["free"].as_str() {
+                Some(free) => format!("{folder} has {free} free."),
+                None => format!("Free space for {folder} is unknown."),
+            };
+            let protection = fact["protection"].as_str().unwrap_or_default();
+            Value::String(format!("{space} {protection}"))
+        });
+        asked.splice(0..0, lines);
+        fields.insert("askedAbout".into(), asked.into());
     }
     // The end of a longer result would be cut off, whatever stands there.
     seen = look::fit(seen);
@@ -2591,7 +2615,7 @@ fn size(bytes: u64) -> String {
         .find(|(_, of)| bytes as f64 >= *of)
         .unwrap_or(("KB", 1e3));
     let number = bytes as f64 / of;
-    if number < 10.0 {
+    if number < 10.0 || (unit == "TB" && number.fract() != 0.0) {
         format!("{number:.1} {unit}")
     } else {
         format!("{number:.0} {unit}")

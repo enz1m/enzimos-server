@@ -443,8 +443,62 @@ pub(super) async fn storage(state: &AppState, only: Option<&str>) -> Result<Valu
     Ok(fit(storage_now(state, only).await?))
 }
 
+/// A protection policy describes how files are stored. Only a check can
+/// confirm how many good copies are still available.
+fn protection_now(inventory: &Value, area: &Value, kind: &str) -> Option<String> {
+    let degraded = inventory["degradedHomes"]
+        .as_array()
+        .is_some_and(|homes| homes.contains(area));
+    let policy = match kind {
+        "safe" => {
+            "Safe aims to keep two copies on separate disks so files should survive one disk failure."
+        }
+        "superSafe" => {
+            "Super Safe aims to keep three copies on separate disks so files should survive two disk failures."
+        }
+        "fast" | "unsafe" => {
+            return Some("Fast keeps only one copy. A disk failure can lose files.".into());
+        }
+        "parity" => "Parity uses recovery data to withstand one disk failure.",
+        "parityDouble" => "Double parity uses recovery data to withstand two disk failures.",
+        "mirror" => "Mirroring keeps copies on separate disks to withstand one disk failure.",
+        _ => return None,
+    };
+    if degraded {
+        return Some(format!(
+            "{policy} Part of that protection is missing for this folder now."
+        ));
+    }
+    if !matches!(kind, "safe" | "superSafe") {
+        return Some(format!("{policy} This describes the normal protection."));
+    }
+    let verified = inventory["areas"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|a| a["id"] == *area)
+        .filter(|a| inventory["scrubVerified"] == true && a["salvage"] == "known")
+        .and_then(|a| a["redundancy"].as_u64());
+    let status = match verified {
+        Some(0) => "The check found no protection against disk failure now.",
+        Some(1) => "Checked: files can survive one disk failure.",
+        Some(_) => "Checked: files can survive two disk failures.",
+        None => "The copies have not been verified yet. Check files on the Pools page does that.",
+    };
+    Some(format!("{policy} {status}"))
+}
+
 /// All of it, however long.
 pub(super) async fn storage_now(state: &AppState, only: Option<&str>) -> Result<Value> {
+    storage_for(state, only, |_| false).await
+}
+
+pub(super) async fn storage_for(
+    state: &AppState,
+    only: Option<&str>,
+    named: impl Fn(&str) -> bool,
+) -> Result<Value> {
+    let mut details = Vec::new();
     let (storage, smart, served, accounts) = tokio::join!(
         query::<StorageOverview>(state, "storage", json!({})),
         smart_pools(state),
@@ -532,6 +586,17 @@ pub(super) async fn storage_now(state: &AppState, only: Option<&str>) -> Result<
                 let mut areas = p["areas"].as_array().into_iter().flatten();
                 areas.any(|area| area == &folder["area"])
             });
+            if answers
+                && named(&path)
+                && let Some(kind) = kind
+                && let Some(policy) = kind["protection"].as_str()
+            {
+                details.push(json!({
+                    "folder": path,
+                    "protection": protection_now(inventory, &folder["area"], policy),
+                    "freeBytes": kind["freeBytes"],
+                }));
+            }
             folders.push(json!({
                 "folder": path,
                 "protection": kind.map(|kind| &kind["protection"]),
@@ -681,6 +746,9 @@ pub(super) async fn storage_now(state: &AppState, only: Option<&str>) -> Result<
     if let (Some(only), Some(lists)) = (only, answer.as_object_mut()) {
         lists.retain(|key, _| key == only);
     }
+    if !details.is_empty() {
+        answer["folderFacts"] = details.into();
+    }
     if !unanswered.is_empty() {
         let what = unanswered.join(" and ");
         answer["couldNotCheck"] = format!("{what}. Folders there can be missing here.").into();
@@ -817,6 +885,34 @@ pub(super) async fn activity(state: &AppState) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_named_folder_keeps_its_own_space_and_protection_in_a_pool_lookup() {
+        let system = crate::system::FixedSystem::default().with(
+            "storage",
+            json!({"pools":[],"disks":[],"shares":[],"imports":[]}),
+        );
+        system.set("shares-served", json!([]));
+        system.set(
+            "smart-pool-status",
+            json!({"pools":[{
+                "recordState":"active", "inventory":{"name":"family","health":"ok",
+                    "folders":[{"name":"pictures","area":"a"},{"name":"films","area":"b"}]},
+                "space":{"protections":[
+                    {"areas":["b"],"protection":"parity","freeBytes":8},
+                    {"areas":["a"],"protection":"safe","freeBytes":5}
+                ]}
+            }]}),
+        );
+        let state = AppState::for_tests(None).0.with_system(system);
+        let seen = storage_for(&state, Some("pools"), |path| path == "family/pictures")
+            .await
+            .unwrap();
+        let fact = &seen["folderFacts"][0];
+        assert_eq!(fact["freeBytes"], 5);
+        let text = fact["protection"].as_str().unwrap();
+        assert!(text.contains("two copies") && text.contains("not been verified"));
+    }
 
     #[tokio::test]
     async fn attention_names_each_problem_and_never_calls_the_unknown_well() {
