@@ -92,6 +92,7 @@
     onchanged,
     openShares,
     openBackups,
+    openInstalled,
     openApps,
     openVms,
     tab = $bindable("pools"),
@@ -108,6 +109,7 @@
     onchanged: () => void;
     openShares?: () => void;
     openBackups?: () => void;
+    openInstalled?: () => void;
     openApps?: () => void;
     openVms?: () => void;
     tab?: string;
@@ -1536,6 +1538,8 @@
       {#key selectedSmart.pool}
         <SmartPool
           pool={selectedSmart}
+          {openInstalled}
+          {openVms}
           {recipient}
           pools={smart?.pools ?? []}
           openingShares={networkFoldersOpening(selectedSmart, shareAccounts)}

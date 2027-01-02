@@ -98,6 +98,8 @@
     refresh,
     onunlocked,
     onInspectDisk,
+    openInstalled,
+    openVms,
     openFolder,
     onfolderopened,
     previewRebuildPopup = false,
@@ -116,6 +118,8 @@
     /** The server accepted the recovery key. */
     onunlocked: () => void;
     onInspectDisk?: (diskId: string) => void;
+    openInstalled?: () => void;
+    openVms?: () => void;
     openFolder?: { folder: string; people?: Had[] };
     onfolderopened?: () => void;
     previewRebuildPopup?: boolean;
@@ -2401,6 +2405,12 @@
     {#each i?.fastMirrorStatus?.filter((fm) => fm.savesOn && fm.homeId === mirrorRebuild?.fm.homeId) ?? [] as fm (fm.homeId)}
       <p>{t("smart-one-rebuild-body", onlyCopy(fm))}</p>
     {/each}
+    {#if openInstalled}
+      <Button onclick={() => { mirrorOpen = false; openInstalled(); }}>{t("nav-apps")}</Button>
+    {/if}
+    {#if openVms}
+      <Button onclick={() => { mirrorOpen = false; openVms(); }}>{t("nav-vms")}</Button>
+    {/if}
   {/if}
   {#snippet actions()}
     <Button autofocus onclick={() => (mirrorOpen = false)}>{t("cancel")}</Button>
