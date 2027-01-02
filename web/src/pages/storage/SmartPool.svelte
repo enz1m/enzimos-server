@@ -1323,9 +1323,9 @@
     folders.every((f) => !i?.degradedHomes?.includes(f.area) || lostFolders.some((lost) => lost.area === f.area)));
   const pausedRepair = $derived(finishRepair && !repairSteps && !lostFolders.length && !oldDiskWaits &&
     (action === "inspect" || action === "discard-fast"));
-  const checkAllowed = $derived(enabled && !layoutSubmitting && !pool.job && !pool.rebuild &&
+  const checkAllowed = $derived(!pool.fileCheck && enabled && !layoutSubmitting && !pool.job && !pool.rebuild &&
     !i?.activeIntentJob && !i?.deviceChange && changeable(pool, "scrub"));
-  const fileStatus = $derived(!i ? t("ui-smart-pool-unknown") : t(i.scrubVerified ? "check-verified" : "check-unverified"));
+  const fileStatus = $derived(pool.fileCheck ? t("pool-state-scrubbing") : !i ? t("ui-smart-pool-unknown") : t(i.scrubVerified ? "check-verified" : "check-unverified"));
   const scheduleStatus = $derived(!pool.schedule ? t("check-unknown") : pool.schedule.days
     ? t("check-days", { days: pool.schedule.days }) : t("check-off"));
   const availableFolders = $derived(remaining.filter((f) => folderLayout(i, f.area).readable && !f.editingHold && !f.changingAccess && f.canEdit === true && !f.full));
@@ -1549,7 +1549,9 @@
   <div class="insp-head">
     <div class="insp-title-row">
       <h2 data-smart-pool={pool.pool} tabindex="-1" bind:this={heading}>{name}</h2>
-      {#if pool.rebuild?.unattended && pool.rebuild.stage === "check"}
+      {#if pool.fileCheck}
+        <Badge tone="neutral">{t("pool-state-scrubbing")}</Badge>
+      {:else if pool.rebuild?.unattended && pool.rebuild.stage === "check"}
         <Badge tone="neutral">{t("smart-parity-checking")}</Badge>
       {:else if rebuildInfo}
         <button
@@ -1584,7 +1586,7 @@
     </div>
     {#if !blocked || repairSteps}
       <div class="insp-actions">
-        {#if !repairSteps}<Button size="md" icon="refresh-cw" disabled={!checkAllowed} onclick={() => begin("scrub")}>{t("smart-action-scrub")}</Button>{/if}
+        {#if !pool.fileCheck && !repairSteps}<Button size="md" icon="refresh-cw" disabled={!checkAllowed} onclick={() => begin("scrub")}>{t("smart-action-scrub")}</Button>{/if}
         <Button variant="primary" size="md" icon="plus" disabled={!changes || !!reason("add")} onclick={() => begin("add")}>{t("pool-add-disk")}</Button>
         <Button variant="ghost" size="md" icon="sliders-horizontal" disabled={!changes} onclick={() => show("change")}>{t("ui-smart-pool-change-pool")}</Button>
       </div>
@@ -1671,7 +1673,7 @@
       <div class="card steps">
         <h3>{t("repair-title")}</h3>
         <Row icon="info" title={r.reason} subtitle={[r.prerequisite, r.effect].filter(Boolean).join(" ")} />
-        {#if action === "scrub"}{@render recoveryCheck()}{/if}
+        {#if !pool.fileCheck && action === "scrub"}{@render recoveryCheck()}{/if}
       </div>
     {/if}
   {/if}
@@ -1781,7 +1783,7 @@
           <strong>{t("smart-unchecked-title", onlyCopy(fm))}</strong>
           <div>{t("smart-unchecked-body")}</div>
         </div>
-        <Button target={onlyCopy(fm).folder || fm.homeId} size="md" disabled={!enabled || !!reason("scrub")} onclick={() => begin("scrub")}>{t("smart-unchecked-check")}</Button>
+        {#if !pool.fileCheck}<Button target={onlyCopy(fm).folder || fm.homeId} size="md" disabled={!enabled || !!reason("scrub")} onclick={() => begin("scrub")}>{t("smart-unchecked-check")}</Button>{/if}
       </div>
     {/each}
     {#each (i?.cacheStatus ?? []).filter((ca) => ca.degraded || ca.bypassed || ca.fenced || ca.readErrorSsds) as ca (ca.homeId)}
@@ -1812,7 +1814,7 @@
         {/if}
       </div>
     {/each}
-    {#if pool.schedule?.interrupted && !pool.checkFindings?.interrupted}
+    {#if !pool.fileCheck && pool.schedule?.interrupted && !pool.checkFindings?.interrupted}
       <div class="callout info" role="status">
         <Icon name="clock" size={16} />
         <span>{t("smart-manual-interrupted")}</span>
@@ -2833,7 +2835,7 @@
       />
       {/key}
     {:else if panel === "change" && changes}
-      {#each ["add", ...(i?.paritySets?.some((s) => (s.policy?.recipe?.p ?? 1) === 1) ? ["expand"] : []), "area", "grow", "replace", "remove", "scrub", "schedule", "audit", "destroy"] as kind}
+      {#each ["add", ...(i?.paritySets?.some((s) => (s.policy?.recipe?.p ?? 1) === 1) ? ["expand"] : []), "area", "grow", "replace", "remove", ...(pool.fileCheck ? [] : ["scrub"]), "schedule", "audit", "destroy"] as kind}
         {#if i && (can || kind === "add" || kind === "destroy" || changeable(pool, kind))}
           {@const why = reason(kind)}<Row
             title={kind === "expand" ? t("smart-expand") : t(labels[kind])}
@@ -2990,7 +2992,7 @@
       <div class="steps">
         {@render statusRows()}
         {#if blocked}<Row icon="info" title={plain(r.reason)} subtitle={plain(r.prerequisite)} />{/if}
-        {#if action === "scrub"}{@render recoveryCheck()}{/if}
+        {#if !pool.fileCheck && action === "scrub"}{@render recoveryCheck()}{/if}
       </div>
       <details>
         <summary>{t("recovery-offline")}</summary>

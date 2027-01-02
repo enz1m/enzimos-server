@@ -688,6 +688,54 @@ pub(super) fn manual_check(pool: &str) -> String {
     format!("pools/{pool}/manual-check")
 }
 
+// Read alongside the last known inventory, even while the store is busy.
+// The pool lease outlives this entry and allows only one check at a time.
+static CHECKS: Mutex<BTreeMap<String, (usize, usize)>> = Mutex::new(BTreeMap::new());
+
+struct Check<'a>(&'a str);
+
+impl Check<'_> {
+    fn show(&self, done: usize, total: usize) {
+        CHECKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(self.0.to_owned(), (done, total));
+    }
+}
+
+impl Drop for Check<'_> {
+    fn drop(&mut self) {
+        CHECKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(self.0);
+    }
+}
+
+pub(crate) fn show_progress(status: &mut Value) {
+    let checks = CHECKS.lock().unwrap_or_else(|e| e.into_inner());
+    for pool in status["pools"].as_array_mut().into_iter().flatten() {
+        if let Some((done, total)) = pool["pool"].as_str().and_then(|id| checks.get(id)) {
+            pool["fileCheck"] = json!({"done": done, "total": total});
+        }
+    }
+}
+
+#[test]
+fn file_check_progress_follows_its_pool_until_the_check_ends() {
+    let inventory = || json!({"pools":[{"pool":"a"},{"pool":"b"}]});
+    let check = Check("b");
+    check.show(1, 3);
+    let mut page = inventory();
+    show_progress(&mut page);
+    assert!(page["pools"][0]["fileCheck"].is_null());
+    assert_eq!(page["pools"][1]["fileCheck"], json!({"done":1,"total":3}));
+    drop(check);
+    let mut page = inventory();
+    show_progress(&mut page);
+    assert_eq!(page, inventory());
+}
+
 /// A guided check can finish with folders still waiting for a disk. Keep
 /// those findings and the missed scrub just as for any incomplete check.
 pub(super) fn check_pool(
@@ -704,11 +752,13 @@ pub(super) fn check_pool(
         return Ok(Value::Null);
     }
     let journal = Journal::pin(mount.clone(), false)?;
+    let check = Check(pool);
+    check.show(0, 0);
     let before = Findings::read(&journal, pool)?;
     let settled = Settled::read(&journal, pool)?;
     let mut problems = BTreeMap::new();
     let reminder = manual_check(pool);
-    let result = check_everything(mount, pool, review, by_owner, &mut problems);
+    let result = check_everything(mount, &check, review, by_owner, &mut problems);
     if (result.is_err() || !problems.is_empty()) && cut_short(pool) {
         require(
             !ending(pool),
@@ -747,11 +797,12 @@ pub(super) fn check_pool(
 
 fn check_everything(
     mount: &IntentMount,
-    pool: &str,
+    check: &Check<'_>,
     review: &str,
     by_owner: bool,
     problems: &mut BTreeMap<String, String>,
 ) -> Result<Value> {
+    let pool = check.0;
     let layout = {
         let s = Store::open_wait(mount.clone(), STORE_WAIT)?;
         s.check_pool_admitted(pool)?;
@@ -768,7 +819,13 @@ fn check_everything(
     } else {
         Cause::Planned
     };
+    // One step per home, then the final pass over the pool records.
+    let total = layout.homes().filter(|h| !layout.home_given_up(h)).count() + 1;
+    let mut finished = 0;
+    check.show(finished, total);
     let mut record = |area: &str, result: Result<()>| {
+        finished += 1;
+        check.show(finished, total);
         if let Err(e) = &result {
             if let Some(step) = next_step(e) {
                 waiting.insert(area.to_owned(), step);

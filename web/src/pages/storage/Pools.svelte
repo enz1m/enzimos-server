@@ -219,6 +219,8 @@
       .filter((p) => p.recordState !== "destroyed" || p.job)
       .sort((a, b) => Number(a.recovery.action === "none") - Number(b.recovery.action === "none")),
   );
+  const checks = $derived(items.filter((p) => p.fileCheck));
+  const followingCheck = $derived(!!pending && waitingStep === "smart-pool-scrub" && checks.some((p) => p.pool === waitingPool));
   const problem = $derived(
     starting ? t("storage-starting") : busy ? t("ui-pools-busy") : late ? t("storage-late") : offline ? t("storage-offline") : t("ui-pools-smart-pools-couldn-t-be-checked"),
   );
@@ -424,7 +426,7 @@
     } finally {
       if (seq === revision) {
         clearInterval(waiting);
-        timer = setTimeout(() => void refresh(true), followAgain && !unavailable ? 0 : pending || starting || smart?.activity || classicRebuild ? 2000 : 8000);
+        timer = setTimeout(() => void refresh(true), followAgain && !unavailable ? 0 : pending || checks.length || starting || smart?.activity || classicRebuild ? 2000 : 8000);
       }
     }
   }
@@ -1297,7 +1299,9 @@
                 <Icon name="layers" size={14} />
                 <strong>{nameOf(item, t("smart-unnamed-pool"))}</strong>
               </span>
-              {#if item.rebuild?.unattended && item.rebuild.stage === "check"}
+              {#if item.fileCheck}
+                <Badge tone="neutral">{t("pool-state-scrubbing")}</Badge>
+              {:else if item.rebuild?.unattended && item.rebuild.stage === "check"}
                 <Badge tone="neutral">{t("smart-parity-checking")}</Badge>
               {:else if rb}
                 <Badge tone={rb.tone}>
@@ -1491,7 +1495,16 @@
         {#if !calm}<Button size="md" onclick={() => refresh(true)}>{t("ui-pools-retry")}</Button>{/if}
       </div>
     {/if}
-    {#if pending || smart?.activity}
+    {#each checks as item (item.pool)}
+      <div class="callout info" role="status">
+        <Icon name="clock" size={16} />
+        <div class="callout-body">
+          <strong>{nameOf(item, t("smart-unnamed-pool"))} · {t("pool-state-scrubbing")}</strong>
+          <span>{item.fileCheck?.total ? t("repair-count", item.fileCheck) : t("check-running")}</span>
+        </div>
+      </div>
+    {/each}
+    {#if (pending && !followingCheck) || smart?.activity}
       <div class="callout info" role="status">
         <Icon name="clock" size={16} />
         <div class="callout-body">
@@ -2139,7 +2152,7 @@
   {#await people ?? accounts}
     <p role="status">{t("loading")}</p>
   {:then loaded}
-  <SmartChange {draft} accounts={loaded} {stamp} disks={storage.disks} current={items.find((p) => p.pool === draft?.pool?.pool)} enabled={draft?.pool ? enabled : free} storageBusy={unavailable && (busy || late)} {refresh} {remember} {forget} {setup} {openApps} {openVms} close={closeSmart} />
+  <SmartChange {draft} accounts={loaded} {stamp} disks={storage.disks} current={items.find((p) => p.pool === draft?.pool?.pool)} enabled={(draft?.pool ? enabled : free) && !(draft.kind === "scrub" && checks.some((p) => p.pool === draft?.pool?.pool))} storageBusy={unavailable && (busy || late)} {refresh} {remember} {forget} {setup} {openApps} {openVms} close={closeSmart} />
   {:catch error}
     <Dialog open dismissible={false} title={t("users-unavailable")}>
       <p>{describe(error)}</p>

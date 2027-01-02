@@ -510,6 +510,7 @@ export type Pool = {
   pool: string;
   settling?: boolean;
   rebuild?: { stage?: string; unattended?: boolean; folders?: string[]; closedForRepair?: boolean; failed?: unknown; review?: boolean; broken?: boolean } | null;
+  fileCheck?: { done: number; total: number };
   checkFindings?: {
     problem: string | null;
     mayBeDamaged?: boolean;
