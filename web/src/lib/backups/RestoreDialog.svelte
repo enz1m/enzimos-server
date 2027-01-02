@@ -79,7 +79,7 @@
     replication: ReplicationInventory | null;
     peers: Peer[];
     browseInFiles?: (share: string, snapshot: FileSnapshot) => void;
-    onwhole?: () => void;
+    onwhole?: (place: string, snapshot: string) => void;
     onchanged?: () => void;
     demoCloudEntries?: CloudEntry[];
     demoLocalEntries?: FileEntry[];
@@ -887,7 +887,7 @@
       {#if !cloud}
         <p class="empty">{t("backups-restore-no-place")}</p>
       {:else}
-        {#if onwhole}<Row icon="rotate-ccw" title={t("bring-whole")} subtitle={t("bring-whole-help")} onclick={onwhole} />{/if}
+        {#if onwhole}<Row icon="rotate-ccw" title={t("bring-whole")} subtitle={t("bring-whole-help")} onclick={() => onwhole?.(cloudId(cloud), cloudSnapId)} />{/if}
         {#if clouds.length > 1}
           <SelectField
             label={t("backups-restore-from")}

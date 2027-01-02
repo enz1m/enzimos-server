@@ -19,6 +19,7 @@
 
   let {
     open = $bindable(false),
+    initial,
     dests,
     sources,
     places,
@@ -27,6 +28,7 @@
     onstarted,
   }: {
     open?: boolean;
+    initial: { place: string; snapshot: string };
     dests: CloudStatus[];
     sources: Source[];
     places: LocalPlace[];
@@ -47,8 +49,9 @@
 
   $effect(() => {
     if (open) untrack(() => {
-      from = dests[0]?.id ?? "default";
-      void read("");
+      const selected = dests.some((d) => (d.id ?? "default") === initial.place);
+      from = selected ? initial.place : dests[0]?.id ?? "default";
+      void read("", selected ? initial.snapshot : "");
     });
   });
 
@@ -68,7 +71,7 @@
     }
   }
 
-  async function read(snapshot: string) {
+  async function read(snapshot: string, preferred = "") {
     const mine = ++asked;
     found = null;
     except = [];
@@ -94,8 +97,13 @@
       if (mine !== asked) return;
       if (status.job?.error) error = status.job.error;
       else {
-        const read = status.job?.data as unknown as Contents;
-        found = { ...read, items: named(read.items) };
+        const result = status.job?.data as unknown as Contents;
+        // Older file-only backups have no list of whole folders and apps.
+        if (preferred && preferred !== result.snapshot && result.copies.some((c) => c.snapshot === preferred)) {
+          void read(preferred);
+          return;
+        }
+        found = { ...result, items: named(result.items) };
       }
     } catch (e) {
       if (mine === asked) error = describe(e);

@@ -474,7 +474,9 @@
   function openSetup() {
     setupLoaded = setupOpen = true;
   }
-  function openBring() {
+  let bringFrom = $state({ place: "", snapshot: "" });
+  function openBring(place = "", snapshot = "") {
+    bringFrom = { place, snapshot };
     restoreOpen = false;
     bringLoaded = bringOpen = true;
   }
@@ -733,6 +735,7 @@
   {#await import("../lib/backups/BringDialog.svelte") then { default: BringDialog }}
     <BringDialog
       bind:open={bringOpen}
+      initial={bringFrom}
       dests={all.filter((p) => !p.gone).map((p) => p.dest)}
       sources={cloudSources}
       places={localPlaces ?? []}
