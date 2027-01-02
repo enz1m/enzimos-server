@@ -40,6 +40,7 @@
     filesOnDisks,
     olderFolder,
     paritySetsOn,
+    parityDiskStates,
     sourceRefusal,
     actionLabel,
     allMembersCurrent,
@@ -157,6 +158,15 @@
   const retained = $derived(i?.folders.filter((f) => f.retainedUntil) ?? []);
   const closed = $derived(folders.filter((f) => f.editingHold === "unreadable").map((f) => f.name));
   const shut = $derived(closedFolders(pool));
+  let checkingDisks = $state(false);
+  async function checkDisks() {
+    checkingDisks = true;
+    try {
+      await refresh(true);
+    } finally {
+      checkingDisks = false;
+    }
+  }
   const shutFiles = $derived(folders.filter((f) => shut.includes(f.name)).map((f) => ({ name: f.name, there: filesOnDisks(i, f.area) })));
   /** Closed folders that need the box about them. The protection types tell the rest, unless recent changes may be missing. */
   const shutBox = $derived(!blocked || i?.disksBehind ? shutFiles : shutFiles.filter((f) => f.there === true || !told.closed.includes(f.name)));
@@ -1028,6 +1038,7 @@
   );
   const gone = $derived(missingDisks(pool));
   const goneCount = $derived(gone.disks.length + gone.rest.length);
+  const setAside = $derived(givenUp.length > 0 && !goneCount && gone.back.length > 0);
   const reconnectFirst = $derived(pool.decision && !ready(pool) && goneCount > 0 && !["oneSsd", "unclear", "copy"].includes(pool.decision.waiting?.for ?? ""));
   const addBlock = $derived(
     !enabled ? offReason || t("ui-pools-busy") :
@@ -1055,7 +1066,7 @@
     if (action === "scrub") return { text: t("smart-partly-read-only") };
     if (i?.fastMirrorStatus?.some((fm) => fm.newDisk) && r.reason) return { text: plain(r.reason), reason: true };
     if (missingCopy.length && !closed.length && !held.length) return { text: t("smart-missing-copy", { folders: missingCopy.join(", ") }), reason: true };
-    if (givenUp.length && !goneCount && gone.back.length) return { text: t("smart-set-aside", { disks: firstOf(gone.back.map(label)) }) };
+    if (setAside) return { text: t("smart-set-aside", { disks: firstOf(gone.back.map(label)) }) };
     if (givenUp.length) return { text: t(lossAccess.allWritable ? "smart-goes-on-title" : "smart-missing-title", disks), names };
     if (disksBehind(pool)) return { text: t("smart-disk-behind-title") };
     if (action === "changing" && checked.length) return { text: t("smart-parity-checking") };
@@ -1558,7 +1569,7 @@
       {:else if opening(pool)}
         <Badge tone="neutral">{t("backups-preparing")}</Badge>
       {:else if blocked}
-        <Badge tone="warning">{repairSteps ? t("health-attention") : r.movePaused ? t("smart-move-paused") : givenUp.length && !held.length && !closed.length ? t("smart-disk-missing") : partlyAffected(pool) ? t("smart-partly-read-only") : i?.areas.some((a) => a.readable) ? t("ui-smart-pool-read-only") : t("ui-smart-pool-access-paused")}</Badge>
+        <Badge tone="warning">{repairSteps || setAside ? t("health-attention") : r.movePaused ? t("smart-move-paused") : givenUp.length && !held.length && !closed.length ? t("smart-disk-missing") : partlyAffected(pool) ? t("smart-partly-read-only") : i?.areas.some((a) => a.readable) ? t("ui-smart-pool-read-only") : t("ui-smart-pool-access-paused")}</Badge>
       {:else if smartNeedsAttention(pool)}
         <Badge tone="warning">{t("health-attention")}</Badge>
       {:else if unsure}
@@ -2746,7 +2757,7 @@
         </div>
       {/if}
     {/each}
-    {#if blocked && !lostOnly && !(swapping(pool) && panel === "folder") && !(panel === "folder" && folder?.recovery)}<p class="notice">{t("ui-smart-pool-changes-are-blocked-for")} {name}. {r.reason}</p>{/if}
+    {#if blocked && !lostOnly && !(swapping(pool) && panel === "folder") && !(panel === "folder" && folder?.recovery)}<p class="notice">{t("ui-smart-pool-changes-are-blocked-for")} {name}. {setAside ? blockTitle.text : r.reason}</p>{/if}
 {/snippet}
 {#if open && panel === "newFolder" && i}
   {#key panelSession}
@@ -2843,6 +2854,7 @@
     {:else if panel === "folder" && folder}
       {@const layout = folderLayout(i, folder.area)}
       {@const folderLayoutLabel = t(layout.label)}
+      {@const comparison = shut.includes(folder.name) && !pool.rebuild && !locked(pool) ? parityDiskStates(pool, folder.area) : []}
       {@const striped = i?.bindings?.find((b) => b.fs_uuid === folder.area)?.striped}
       {@const status = i?.areas.find((a) => a.id === folder.area)}
       {#if striped}
@@ -2876,7 +2888,25 @@
             ? t("ui-smart-pool-not-shared")
             : t("ui-smart-pool-sharing-unknown")}
       </p>
-      {#if !folder.editors?.length && folder.editingHold}
+      {#if comparison.length}
+        {@const missing = comparison.filter(m => m.status === "missing" && m.disk).map(m => label(m.disk!))}
+        <div class="stack">
+          {#if offReason}<p role="status">{t("ui-pools-busy-hint")}</p>{/if}
+          {#each comparison as member (member.guid)}
+            <div class="kv">
+              <strong>{member.disk ? label(member.disk) : t("ui-smart-pool-unknown")}</strong>
+              <span>{t("smart-parity-disk-" + member.status)}</span>
+            </div>
+          {/each}
+          {#if missing.length}<p>{t("smart-parity-reconnect", { disks: missing.join(", ") })}</p>{/if}
+          {#if pool.decision?.apart && action === "adjudicate"}
+            <Button disabled={!enabled || layoutSubmitting} onclick={() => begin("adjudicate")}>{t("smart-bring-together")}</Button>
+          {:else if !pool.reopens && !opening(pool) && pool.decision && comparison.some(m => m.status !== "current")}
+            <p>{t("smart-parity-keep")}</p>
+          {/if}
+          <Button disabled={checkingDisks} onclick={checkDisks}>{t("ui-smart-pool-check-again")}</Button>
+        </div>
+      {:else if !folder.editors?.length && folder.editingHold}
         <p>{holdMessage(folder, i, t, pool)}</p>
       {/if}
       {#if folder.survivor && !folder.editingHold}<p>{holdMessage(folder, i, t, pool)}</p>{/if}

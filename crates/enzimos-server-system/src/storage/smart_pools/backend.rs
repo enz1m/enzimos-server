@@ -11010,6 +11010,15 @@ fn look_at(s: &Store, files: &StateFiles, id: &str) -> Result<Seen> {
                 stopped.retain(|g| lost.contains(g));
                 let verdicts = s.returned(id)?;
                 value["returned"] = json!(verdicts);
+                for (disk, verdict) in &verdicts {
+                    if *verdict == super::absence::Returned::Different
+                        && layout.local.missing.contains(disk)
+                        && let Ok(Some(areas)) = s.older_now(id, disk)
+                        && !areas.is_empty()
+                    {
+                        value["behindAreas"][disk] = json!(areas);
+                    }
+                }
                 value["stopped"] = json!(stopped);
                 for m in &layout.members {
                     if layout.local.missing.contains(&m.records_guid)

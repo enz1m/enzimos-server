@@ -1987,7 +1987,7 @@ impl Store {
         Ok(folder_names(&layout, |area| areas.contains(area)))
     }
 
-    fn older_now(&self, pool: &str, disk: &str) -> Result<Option<BTreeSet<String>>> {
+    pub(super) fn older_now(&self, pool: &str, disk: &str) -> Result<Option<BTreeSet<String>>> {
         let Some(epoch) = self.loss_epoch(pool)? else {
             return Ok(None);
         };

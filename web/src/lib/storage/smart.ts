@@ -423,6 +423,28 @@ export function shutdownMayStall({ inventory, decision }: Pool) {
   return Boolean(inventory?.folders.some((f) => !f.retired && !f.retainedUntil && filesOnDisks(inventory, f.area) === false));
 }
 
+export function parityDiskStates(pool: Pool, area: string) {
+  const set = pool.inventory?.paritySets?.find(s => s.fs_uuid === area);
+  if (!set) return [];
+  const decision = pool.decision;
+  const matches = decision && same(decision.revision, pool.revision);
+  const members = [set, ...(set.extra_tiers ?? [])].flatMap(group => group.members.map(m => m.member_guid));
+  return [...new Set(members)].map(guid => {
+    const member = pool.inventory?.members.find(m => m.records_guid === guid);
+    const entry = matches ? decision.expected.find(m => m.expected.records_guid === guid) : undefined;
+    const state = entry?.state;
+    // A disk can have the current pool record while its files still await comparison.
+    const disk = member?.disk ?? entry?.expected.disk;
+    const excluded = disk && pool.inventory?.disksMissing?.includes(`${disk.model.trim()} (${disk.serial})`);
+    const status = state === "missing" ? "missing"
+      : state === "corrupt" ? "unreadable"
+      : (state === "returned" || state === "current") && pool.returned?.[guid] === "different" && pool.behindAreas?.[guid]?.includes(area) ? "behind"
+      : state === "current" && !excluded && decision?.verified.includes(guid) && !pool.returned?.[guid] ? "current"
+      : "unknown";
+    return { guid, disk, status };
+  });
+}
+
 export const closedFolders = (pool: Pool) =>
   pool.recordState === "enrolled" && !pool.job && pool.inventory && !pool.inventory.deviceChange
     ? pool.inventory.folders
@@ -549,6 +571,7 @@ export type Pool = {
   decision?: Decision;
   keepDisks?: string[];
   returned?: Record<string, string>;
+  behindAreas?: Record<string, string[]>;
   /** All disks are connected and nothing speaks against them. This is what opens the pool. */
   reopens?: "unlock" | "wait" | "restart";
   /** That has failed before, so going on without a disk is offered too. */

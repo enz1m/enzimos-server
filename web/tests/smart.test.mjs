@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { shutdownMayStall, startingGiB, filesOnDisks, affected, closedByRepair, closedFolders, holdMessage, recoveryFolders, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable, networkFoldersOpening, reviewedLossAccess } from "../src/lib/storage/smart.ts";
+import { parityDiskStates, shutdownMayStall, startingGiB, filesOnDisks, affected, closedByRepair, closedFolders, holdMessage, recoveryFolders, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable, networkFoldersOpening, reviewedLossAccess } from "../src/lib/storage/smart.ts";
 const t = (key) => key;
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
@@ -368,4 +368,21 @@ test("the power warning follows the missing copies even during a repair", () => 
   assert.equal(shutdownMayStall({ inventory, decision }), true);
   inventory.paritySetStatus[0].groups[0].missing = 2;
   assert.equal(shutdownMayStall({ inventory }), true);
+});
+
+test("closed Parity folders show only the disk states proved for this area and revision", () => {
+  const group = (...ids) => ({ members: ids.map(member_guid => ({ member_guid })) });
+  const inventory = { members, paritySets: [{ fs_uuid: "home", ...group("a", "b"), extra_tiers: [group("c", "a")] }] };
+  const expected = members.map((expected, i) => ({ expected, state: ["current", "returned", "missing"][i] }));
+  const decision = { revision, expected, verified: ["a"] };
+  const p = { inventory, revision, decision, returned: { b: "different" }, behindAreas: { b: ["other"] } };
+  const states = () => parityDiskStates(p, "home").map(m => m.status);
+  assert.deepEqual(states(), ["current", "unknown", "missing"]);
+  p.behindAreas.b.push("home");
+  expected[2].state = "corrupt";
+  assert.deepEqual(states(), ["current", "behind", "unreadable"]);
+  inventory.disksMissing = ["Disk (duplicate)"];
+  assert.deepEqual(states(), ["unknown", "behind", "unreadable"]);
+  p.revision = { ...revision, generation: 9 };
+  assert.deepEqual(states(), ["unknown", "unknown", "unknown"]);
 });
