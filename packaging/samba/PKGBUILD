@@ -1,6 +1,6 @@
 pkgname=enzimos-smart-vfs
 pkgver=4.25.4
-pkgrel=25
+pkgrel=26
 arch=(x86_64)
 pkgdesc='Smart pool admission filter and folder check for stock Samba'
 license=('GPL-3.0-or-later')

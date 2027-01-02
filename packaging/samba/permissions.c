@@ -3,11 +3,14 @@
 #include "enzim_smart.c"
 
 /* Nobody waits here, and the check runs without Samba's libraries. */
+bool tevent_req_is_in_progress(struct tevent_req *req) { return true; }
 void _tevent_req_done(struct tevent_req *req, const char *location) {}
 bool _tevent_req_error(struct tevent_req *req, uint64_t error, const char *location) { return true; }
 
 int main(void)
 {
+    if (!batch_dir("a/.files-app-stage.batch.1") || batch_dir(".files-app-stage.batch.1/a") ||
+        batch_dir("a/.files-app-stage.1")) return 14;
     mode_t modes[] = { 0620, 0600, 0777, 0700, 0730 };
     for (size_t i = 0; i < ARRAY_SIZE(modes); i++) {
         errno = 0;

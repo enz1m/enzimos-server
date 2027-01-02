@@ -191,7 +191,7 @@ struct changes {
     enum age age;
     /* `replaces` if it was made so soon after an older file went that it may
      * take its place. */
-    bool flushed, created, replaces;
+    bool flushed, created, replaces, confirmed;
 };
 
 struct waiter {
@@ -199,6 +199,7 @@ struct waiter {
     struct permit *permit;
     struct tevent_req *req;
     struct changes changed;
+    struct changes *marker;
     uint64_t group;
     /* Set if only this file goes to the disks. Then `group` counts the
      * questions, or is 0 while the disks are still busy. */
@@ -402,6 +403,7 @@ static void settle(struct permit *p, uint64_t upto, bool ok)
         if (w->group > upto) continue;
         DLIST_REMOVE(p->waiters, w);
         w->permit = NULL;
+        if (w->marker && !tevent_req_is_in_progress(w->req)) continue;
         if (ok && !lost(p, &w->changed)) tevent_req_done(w->req);
         else tevent_req_error(w->req, EIO);
     }
@@ -1565,11 +1567,30 @@ static void push(struct permit *p)
         }
     }
 }
+static bool batch_dir(const char *path)
+{
+    static const char prefix[] = ".files-app-stage.batch.";
+    const char *leaf = strrchr(path, '/');
+    return strncmp(leaf ? leaf + 1 : path, prefix, sizeof(prefix) - 1) == 0;
+}
+
+/* The reply belongs only to the handle that created and flushed this
+ * marker. A normal share reads back the question unchanged. */
+static void batch_reply(vfs_handle_struct *h, files_struct *f, void *buf, off_t off, ssize_t count)
+{
+    if (off || count != 4096) return;
+    const struct changes *c = VFS_FETCH_FSP_EXTENSION(h, f);
+    if (c && c->confirmed && !memcmp(buf, "Files sync?", 11))
+        memcpy(buf, "Files sync!", 11);
+}
+
 static ssize_t smart_pread(vfs_handle_struct *h, files_struct *f, void *buf, size_t n, off_t off)
 {
     struct permit *reader = own(h);
     if (reader) ahead_reader(reader->pool, f);
-    return current_soon(h) ? SMB_VFS_NEXT_PREAD(h, f, buf, n, off) : -1;
+    ssize_t count = current_soon(h) ? SMB_VFS_NEXT_PREAD(h, f, buf, n, off) : -1;
+    batch_reply(h, f, buf, off, count);
+    return count;
 }
 /* The share root is a dedicated Btrfs subvolume (inode 256). Count from
  * the actual parent descriptor, after admission, never from a client path.
@@ -1661,6 +1682,10 @@ static int smart_rename(vfs_handle_struct *h, files_struct *src, const struct sm
     /* A new file or empty folder must not extend an earlier delete's wait. The
      * file could be the replacement for the deleted one, so the next flush
      * confirms its name, however long after the delete that is. */
+    /* CIFS sends ReplaceIfExists even for RENAME_NOREPLACE. Recovery
+     * can also publish a stage older than NEW. */
+    const struct vfs_rename_how guarded = { .flags = how->flags | VFS_RENAME_HOW_NO_REPLACE };
+    if (batch_dir(src->fsp_name->base_name)) how = &guarded;
     enum age age = age_of(fsp_get_pathref_fd(src), a->base_name);
     if (age == BRAND_NEW || age == NEW_DIRECTORY) {
         const struct vfs_rename_how free = { .flags = how->flags | VFS_RENAME_HOW_NO_REPLACE };
@@ -2146,6 +2171,39 @@ static struct tevent_req *sync_send(vfs_handle_struct *h, TALLOC_CTX *mem,
         replaces |= p && other && other->replaces && other->upto > p->safe;
     }
     if (lost(p, &w->changed)) return posted(w, ev, false);
+    if (c && c->created && f->fsp_name && !f->fsp_name->stream_name) {
+        const char *path = f->fsp_name->base_name;
+        const char *leaf = strrchr(path, '/');
+        if (leaf && (!strcmp(leaf, "/.sync-probe") || !strcmp(leaf, "/.sync-before") ||
+                     !strcmp(leaf, "/.sync-after"))) {
+            char *parent = talloc_strndup(w, path, leaf - path);
+            if (!parent) return posted(w, ev, false);
+            if (batch_dir(parent)) {
+                /* Start a fresh group even if a previous sync is in flight. */
+                struct edit e;
+                struct changes *reply = changes(h, f);
+                if (!reply) return posted(w, ev, false);
+                reply->confirmed = false;
+                uint64_t until = monotonic() + WAIT;
+                if (!begin_as(h, &e, "SP1", 0, until) || over(&e, f, 0) < 0)
+                    return posted(w, ev, false);
+                p = h->data;
+                w->changed = *reply;
+                if (lost(p, reply)) return posted(w, ev, false);
+                w->marker = reply;
+                if (ev != h->conn->sconn->ev_ctx || p->fd < 0)
+                    return posted(w, ev, barrier(h, until) && !lost(p, reply));
+                uint64_t now = monotonic();
+                if (now >= until) { errno = EBUSY; return posted(w, ev, false); }
+                uint64_t left = (until - now) / 1000;
+                if (!tevent_req_set_endtime(w->req, ev,
+                        tevent_timeval_current_ofs(left / 1000000, left % 1000000)))
+                    return tevent_req_post(w->req, ev);
+                if (wait_for_all(w, p)) return w->req;
+                return posted(w, ev, false);
+            }
+        }
+    }
     if (!p || !(p->sent.steps || p->next.steps || p->loose))
         return posted(w, ev, !p || !name_lost(p));
     if (!replaces && may_lose_new(h) && brand_new(fsp_get_pathref_fd(f), "")) {
@@ -2163,6 +2221,8 @@ static struct tevent_req *sync_send(vfs_handle_struct *h, TALLOC_CTX *mem,
 static int sync_recv(struct tevent_req *req, struct vfs_aio_state *aio)
 {
     int result = tevent_req_is_unix_error(req, &aio->error) ? -1 : 0;
+    struct waiter *w = tevent_req_data(req, struct waiter);
+    if (!result && w->marker) w->marker->confirmed = true;
     tevent_req_received(req);
     return result;
 }
@@ -2199,6 +2259,7 @@ static void read_done(struct tevent_req *done)
         r->count = -1;
         r->aio.error = EIO;
     }
+    batch_reply(r->handle, r->file, r->buf, r->offset, r->count);
     tevent_req_done(req);
 }
 /* A new connection can still be waiting for its first permit after WAIT.
