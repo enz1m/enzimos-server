@@ -114,6 +114,23 @@ pub(crate) fn withdraw(pool: &ManagedPool) -> Closing {
         &app_pool_id(pool).unwrap_or_else(|| pool.name.clone()),
     )
 }
+fn stop_inference(mut run: impl FnMut(&[&str]) -> Result<String, Refusal>) -> Result<(), Refusal> {
+    const SERVICE: &str = "enzimos-server-ai.service";
+    const SOCKET: &str = "enzimos-server-ai-proxy.socket";
+    if let Err(e) = run(&["-k1", "3", "systemctl", "stop", SERVICE]) {
+        // A request on the proxy socket can replace the stop job with a start.
+        if run(&["-k1", "1", "systemctl", "is-active", "--quiet", SOCKET]).is_err() {
+            return Err(e);
+        }
+        let stopped = run(&["-k1", "3", "systemctl", "stop", SOCKET, SERVICE]);
+        if let Err(e) = run(&["-k1", "3", "systemctl", "--job-mode=fail", "start", SOCKET]) {
+            tracing::warn!(%e, "could not restore the Local AI socket");
+        }
+        stopped?;
+    }
+    Ok(())
+}
+
 // Never refuses: the unmount reports a pool that is still in use.
 pub(crate) fn close(pool: &str, key: &str) -> Closing {
     let mut map = CLOSING.lock().unwrap();
@@ -130,11 +147,9 @@ pub(crate) fn close(pool: &str, key: &str) -> Closing {
     drop(active);
     if std::fs::read_to_string("/var/lib/enzimos-server-ai/config/enzimos/inference.json")
         .is_ok_and(|cfg| cfg.contains(&format!("{POOL_ROOT}/{pool}/{PRIVATE}/")))
+        && let Err(e) = stop_inference(|args| storage::run("command-failed", "timeout", args))
     {
-        let stop = ["-k1", "3", "systemctl", "stop", "enzimos-server-ai.service"];
-        if let Err(e) = storage::run("command-failed", "timeout", &stop) {
-            tracing::warn!(pool, %e, "could not stop Local AI");
-        }
+        tracing::warn!(pool, %e, "could not stop Local AI");
     }
     let (active, _) = RELEASED
         .wait_timeout_while(ACTIVE.lock().unwrap(), Duration::from_millis(500), |m| {
@@ -351,6 +366,24 @@ pub(crate) fn open(state: &StateFiles, params: &Value) -> Result<(OwnedFd, Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_interrupted_stop_releases_the_models_and_restores_the_listener() {
+        let mut calls = Vec::new();
+        let result = stop_inference(|args| {
+            calls.push(args.join(" "));
+            if calls.len() == 1 {
+                Err(busy())
+            } else {
+                Ok(String::new())
+            }
+        });
+        assert!(result.is_ok());
+        assert!(
+            calls[2].ends_with("stop enzimos-server-ai-proxy.socket enzimos-server-ai.service")
+        );
+        assert!(calls[3].ends_with("start enzimos-server-ai-proxy.socket"));
+    }
 
     #[test]
     fn a_released_pool_does_not_block_the_next_one_of_that_name() {
