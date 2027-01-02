@@ -1,7 +1,7 @@
 <script lang="ts">
   import { appPoolOrder, homeOptions, type Home } from "../lib/storage/homes";
   import RenameWarning from "../lib/settings/RenameWarning.svelte";
-  import { status as parseSmartPools } from "../lib/storage/smart";
+  import { shutdownMayStall, status as parseSmartPools } from "../lib/storage/smart";
   import { onMount, untrack } from "svelte";
   import {
     answered,
@@ -267,11 +267,13 @@
 
   let powerAction = $state<"restart" | "shutdown">("restart");
   let preparesNewDisk = $state(false);
+  let powerMayStall = $state(false);
   let copiesToDisk = $state(false);
   const restartWarning = $derived(preparesNewDisk ? t("settings-restart-new-disk") : copiesToDisk ? t("settings-restart-copying") : undefined);
   async function beforeRestart<T>(change: T): Promise<T> {
     const raw = await api.smartPools().catch(() => null);
     const pools = raw ? parseSmartPools(raw).pools : [];
+    powerMayStall = pools.some(shutdownMayStall);
     preparesNewDisk = pools.some((p) => p.inventory?.fastMirrorStatus?.some((m) => m.preparing != null));
     copiesToDisk = pools.some((p) => p.rebuild?.stage === "copy");
     return change;
@@ -1543,7 +1545,7 @@
   done={t(`settings-${powerAction}-done`)}
   request={() => ({ operation: "system-power", params: { action: powerAction } })}
   prepare={() => beforeRestart({ operation: "system-power", params: { action: powerAction } })}
-  warning={restartWarning}
+  warning={powerMayStall ? [restartWarning, t("settings-power-disks-missing")].filter(Boolean).join(" ") : restartWarning}
   ondone={() => startPowerWatch(powerAction)}
 />
 

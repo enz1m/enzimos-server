@@ -418,6 +418,11 @@ export function olderFolder(inventory: Inventory | null | undefined, fm: FastMir
   };
 }
 
+export function shutdownMayStall({ inventory, decision }: Pool) {
+  if (decision?.waiting?.for === "onlyCopy" && decision.expected.some((m) => m.state === "missing")) return true;
+  return Boolean(inventory?.folders.some((f) => !f.retired && !f.retainedUntil && filesOnDisks(inventory, f.area) === false));
+}
+
 export const closedFolders = (pool: Pool) =>
   pool.recordState === "enrolled" && !pool.job && pool.inventory && !pool.inventory.deviceChange
     ? pool.inventory.folders

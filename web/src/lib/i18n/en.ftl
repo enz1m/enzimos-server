@@ -2173,6 +2173,7 @@ settings-back-online = Server is back online
 settings-shutdown-title = Shut down { $server }?
 settings-shutdown-done = Shutting down
 settings-restart-new-disk = A new disk is being prepared. If the server restarts or shuts down now, that work is lost and you have to choose Replace again.
+settings-power-disks-missing = Too many disks are missing from a pool. The server may get stuck shutting down or restarting. If it’s still stuck after about 10 minutes, hold the power button until it turns off. Unsaved changes may be lost.
 settings-restart-copying = Files are being copied to a disk of a pool. If the server restarts or shuts down now, their folder can stay closed until the copy is done.
 step-power-restart = Restarting…
 step-power-shutdown = Shutting down…

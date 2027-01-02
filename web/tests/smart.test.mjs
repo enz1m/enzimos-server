@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { startingGiB, filesOnDisks, affected, closedByRepair, closedFolders, holdMessage, recoveryFolders, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable, networkFoldersOpening, reviewedLossAccess } from "../src/lib/storage/smart.ts";
+import { shutdownMayStall, startingGiB, filesOnDisks, affected, closedByRepair, closedFolders, holdMessage, recoveryFolders, folderLayout, sourceRefusal, review, same, status, protect, eligible, ready, interruption, resolved, writable, networkFoldersOpening, reviewedLossAccess } from "../src/lib/storage/smart.ts";
 const t = (key) => key;
 const members = ["a", "b", "c"].map((id) => ({
   records_guid: id,
@@ -355,4 +355,17 @@ test("the starting size fits the smallest disk after copies and reserves", () =>
   assert.equal(startingGiB("safe", [32 * gib, 128 * gib], true), 15);
   assert.equal(startingGiB("fast", [16 * gib], true), 0);
   assert.equal(startingGiB("superSafe", Array(3).fill(32 * gib), false), 31);
+});
+
+test("the power warning follows the missing copies even during a repair", () => {
+  const inventory = {
+    folders: [{ area: "p" }],
+    paritySets: [{ fs_uuid: "p", home_id: "h", members: members.map((m) => ({ member_guid: m.records_guid })) }],
+    paritySetStatus: [{ homeId: "h", groups: [{ missing: 1, filling: true }] }],
+  };
+  assert.equal(shutdownMayStall({ inventory }), false);
+  const decision = { waiting: { for: "onlyCopy" }, expected: [{ state: "missing" }] };
+  assert.equal(shutdownMayStall({ inventory, decision }), true);
+  inventory.paritySetStatus[0].groups[0].missing = 2;
+  assert.equal(shutdownMayStall({ inventory }), true);
 });

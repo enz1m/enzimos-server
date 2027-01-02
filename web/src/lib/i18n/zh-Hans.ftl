@@ -1974,6 +1974,7 @@ settings-back-online = 服务器已恢复在线
 settings-shutdown-title = 关闭{ $server }？
 settings-shutdown-done = 正在关闭
 settings-restart-new-disk = 正在准备新磁盘。如果服务器现在重启或关机，已完成的准备会丢失，您需要再次选择替换。
+settings-power-disks-missing = 存储池缺失的磁盘过多。服务器可能会在关机或重启时卡住。如果约 10 分钟后仍然卡住，请按住电源按钮直到关机。未保存的更改可能会丢失。
 settings-restart-copying = 文件正在复制到存储池的磁盘。如果服务器现在重启或关机，相关文件夹可能会一直关闭，直到复制完成。
 step-power-restart = 正在重新启动…
 step-power-shutdown = 正在关闭…

@@ -1974,6 +1974,7 @@ settings-back-online = サーバーがオンラインに戻りました
 settings-shutdown-title = { $server } をシャットダウンしますか?
 settings-shutdown-done = シャットダウン中
 settings-restart-new-disk = 新しいディスクを準備しています。今サーバーを再起動またはシャットダウンすると、その作業は失われ、もう一度交換を選ぶ必要があります。
+settings-power-disks-missing = プールのディスクが足りないため、シャットダウンや再起動が途中で止まることがあります。約10分待っても進まない場合は、電源が切れるまで電源ボタンを押し続けてください。未保存の変更は失われることがあります。
 settings-restart-copying = プールのディスクにファイルをコピーしています。今サーバーを再起動またはシャットダウンすると、コピーが終わるまでそのフォルダーが閉じたままになることがあります。
 step-power-restart = 再起動中…
 step-power-shutdown = シャットダウン中…

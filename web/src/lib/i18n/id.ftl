@@ -1974,6 +1974,7 @@ settings-back-online = Server kembali online
 settings-shutdown-title = Matikan { $server }?
 settings-shutdown-done = Mematikan
 settings-restart-new-disk = Disk baru sedang disiapkan. Jika server dimulai ulang atau dimatikan sekarang, proses itu hilang dan Anda harus memilih Ganti lagi.
+settings-power-disks-missing = Terlalu banyak disk yang hilang dari satu kumpulan. Server mungkin macet saat dimatikan atau dimulai ulang. Jika setelah sekitar 10 menit masih macet, tahan tombol daya hingga server mati. Perubahan yang belum disimpan mungkin hilang.
 settings-restart-copying = File sedang disalin ke disk sebuah pool. Jika server dimulai ulang atau dimatikan sekarang, foldernya dapat tetap tertutup sampai penyalinan selesai.
 step-power-restart = Memulai ulang…
 step-power-shutdown = Mematikan…
