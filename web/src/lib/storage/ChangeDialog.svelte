@@ -78,12 +78,12 @@
   });
   // After a failed run: what it left behind, and the button reviews again
   // instead of resubmitting a finished operation.
-  let outcome = $state<"" | "unchanged" | "partial" | "unknown">("");
+  let outcome = $state<"" | "unchanged" | "partial" | "unknown" | "configure">("");
   const UNCHANGED = new Set(["plan-stale", "plan-expired", "plan-invalid", "plan-changed", "disk-busy", "disk-in-use", "disk-no-identity", "disk-not-empty", "disk-not-found", "state-unreadable", "request-invalid", "operation-running"]);
   const PARTIAL = new Set(["erase-failed", "erase-incomplete", "disk-changed", "change-incomplete", "operation-uncertain"]);
   function judge(code: string | undefined) {
     const c = (code ?? "").split(": ")[0];
-    outcome = UNCHANGED.has(c) ? "unchanged" : PARTIAL.has(c) ? "partial" : "unknown";
+    outcome = c === "configure-rolled-back" ? "configure" : UNCHANGED.has(c) ? "unchanged" : PARTIAL.has(c) ? "partial" : "unknown";
   }
   let backButton = $state<HTMLElement>();
   let content = $state<HTMLElement>();
@@ -212,8 +212,8 @@
         return;
       }
       error = result.error === "update-failed" ? t("updates-not-installed") : describeOperationError(result.error, result.result);
-      showToast("error", error);
       judge(result.error);
+      showToast("error", outcome === "configure" ? t("change-failed-configure") : error);
       stage = { kind: "review", op };
     } catch (e) {
       if (op.operation === "system-update" && e instanceof ApiFailure && e.status === 401) return location.reload();
@@ -264,7 +264,14 @@
     {/if}
     {#if nothing}<p class="status" role="status">{nothingToChange ?? t("change-nothing")}</p>{/if}
     {#if outcome}<p class="outcome">{t(`change-failed-${outcome}`)}</p>{/if}
-    {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if outcome === "configure" && error}
+      <details>
+        <summary>{t("ui-smart-pool-technical-details")}</summary>
+        <p class="error">{error}</p>
+      </details>
+    {:else if error}
+      <p class="error" role="alert">{error}</p>
+    {/if}
   </div>
   {#snippet actions()}
     {#if stage.kind === "review"}

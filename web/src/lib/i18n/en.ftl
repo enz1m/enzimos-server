@@ -257,6 +257,7 @@ update-review-changed = The update plan changed. Review it again before installi
 change-review-again = Review again
 change-failed-unchanged = Nothing was changed. Review it again to see what the server finds now.
 change-failed-partial = The change started and may be incomplete. Check the disk, then review it again.
+change-failed-configure = The app didn’t start with the new settings. The server tried to restore the previous settings. Check that the app opens before trying again.
 change-failed-unknown = The change didn't finish. Check the result, then review it again.
 step-planned = Waiting for another change to finish…
 step-starting = Starting…

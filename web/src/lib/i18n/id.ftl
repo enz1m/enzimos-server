@@ -260,6 +260,7 @@ update-review-changed = Rencana pembaruan berubah. Periksa lagi sebelum memasang
 change-review-again = Tinjau lagi
 change-failed-unchanged = Tidak ada yang berubah. Tinjau lagi untuk melihat apa yang ditemukan server sekarang.
 change-failed-partial = Perubahan telah dimulai dan mungkin belum selesai. Periksa disk, lalu tinjau lagi.
+change-failed-configure = Aplikasi tidak bisa berjalan dengan pengaturan baru. Server mencoba memulihkan pengaturan sebelumnya. Pastikan aplikasi bisa dibuka sebelum mencoba lagi.
 change-failed-unknown = Perubahan itu belum selesai. Periksa hasilnya, lalu tinjau kembali.
 step-planned = Menunggu perubahan lain selesai…
 step-starting = Memulai…

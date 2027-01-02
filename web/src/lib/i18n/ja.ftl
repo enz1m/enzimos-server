@@ -260,6 +260,7 @@ update-review-changed = 更新内容が変わりました。インストール�
 change-review-again = もう一度確認
 change-failed-unchanged = 何も変わりませんでした。もう一度確認して、サーバーが現在何を検出しているかを確認してください。
 change-failed-partial = 変更が開始されましたが、不完全である可能性があります。ディスクを確認し、もう一度確認してください。
+change-failed-configure = 新しい設定ではアプリを起動できませんでした。サーバーは以前の設定への復元を試みました。もう一度試す前に、アプリが開くことを確認してください。
 change-failed-unknown = 変化はまだ終わっていない。結果を確認して、もう一度見直してください。
 step-planned = 別の変更の完了を待っています…
 step-starting = 開始しています…

@@ -260,6 +260,7 @@ update-review-changed = 更新计划已更改。请在安装前重新检查。
 change-review-again = 再次审核
 change-failed-unchanged = 一切都没有改变。再次查看以查看服务器现在发现了什么。
 change-failed-partial = 更改已经开始，并且可能不完整。检查磁盘，然后再次检查。
+change-failed-configure = 应用无法使用新设置启动。服务器已尝试恢复之前的设置。重试前，请确认应用可以打开。
 change-failed-unknown = 改变还没有结束。检查结果，然后再次查看。
 step-planned = 正在等待另一项更改完成…
 step-starting = 正在开始…
