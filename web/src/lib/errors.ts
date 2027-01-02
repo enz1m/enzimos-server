@@ -99,6 +99,7 @@ export const failure = (title: string, error: unknown): [string, string?] =>
 /** A sentence for an operation that ended badly: the root service puts
  * its explanation in `result.detail` and the stable code in `error`. */
 export function describeOperationError(error: string | undefined, result?: unknown): string {
+  if (error === "download-unavailable") return t("error-download-unavailable");
   if (error === "smart-folder-people") return t(`error-${error}`);
   if (error?.startsWith("import-refused-")) return t(error.split(": ")[0]);
   const detail = (result as { detail?: unknown } | null | undefined)?.detail;

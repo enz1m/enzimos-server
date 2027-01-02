@@ -101,6 +101,7 @@
   });
 
   const updateReady = $derived(isUpdateAvailable(updates));
+  const unavailable = $derived(updates?.lastCheck?.error === "download-unavailable");
   const checkFailed = $derived(!updateReady && !!updates?.lastCheck?.error);
   const offered = $derived(updates?.lastCheck?.release ?? null);
   const installed = $derived(updates?.installed ?? null);
@@ -287,7 +288,7 @@
               {#if updateReady && offered}
                 {t("settings-rail-update-ready", { sequence: offered.sequence })}
               {:else if checkFailed}
-                {t("settings-rail-check-failed")}
+                {t(unavailable ? "updates-download-unavailable" : "settings-rail-check-failed")}
               {:else if updates.lastCheck?.at}
                 {t("settings-rail-up-to-date")}
               {:else}
@@ -297,16 +298,24 @@
           </span>
           {#if updateReady}
             <Badge tone="warning">{t("settings-rail-restart-required")}</Badge>
-          {:else if checkFailed}
+          {:else if checkFailed && !unavailable}
             <Badge tone="warning">{t("settings-rail-check-error-badge")}</Badge>
-          {:else if installed}
+          {:else if installed && !unavailable}
             <Badge tone={updates.lastCheck?.at ? "success" : "neutral"}>Release #{installed.sequence}</Badge>
           {/if}
         </header>
 
+        {#if updates.installAt}
+          <div class="scheduled-pill" role="status">
+            <span>{t("settings-rail-scheduled-at", { when: scheduledInstallLabel })}</span>
+            <Button variant="ghost" disabled={scheduleBusy} onclick={onCancelScheduledUpdate}>
+              {t("cancel")}
+            </Button>
+          </div>
+        {/if}
         {#if updateReady && offered}
           {#if updates.lastCheck?.error}
-            <p class="meta">{t("updates-check-error", { error: describeOperationError(updates.lastCheck.error) })}</p>
+            <p class="meta">{unavailable ? t("error-download-unavailable") : t("updates-check-error", { error: describeOperationError(updates.lastCheck.error) })}</p>
           {/if}
           <p class="meta">
             {#if installed}
@@ -323,22 +332,19 @@
           </p>
           {#if failedToStart(updates)}<p class="meta">{t("updates-start-failed")}</p>{/if}
 
-          {#if updates.installAt}
-            <div class="scheduled-pill" role="status">
-              <span>{t("settings-rail-scheduled-at", { when: scheduledInstallLabel })}</span>
-              <Button variant="ghost" disabled={scheduleBusy} onclick={onCancelScheduledUpdate}>
-                {t("cancel")}
-              </Button>
-            </div>
-          {/if}
 
           <div class="card-actions">
             <Button variant="primary" icon="download" onclick={onInstallUpdate}>
               {t("update-review")}
             </Button>
+            {#if updates.lastCheck?.error}
+              <Button disabled={updates.checking} onclick={onCheckUpdates}>
+                {updates.checking ? t("updates-checking-short") : t("updates-check")}
+              </Button>
+            {/if}
           </div>
         {:else if checkFailed && updates.lastCheck?.error}
-          <p class="meta">{t("updates-check-error", { error: describeOperationError(updates.lastCheck.error) })}</p>
+          <p class="meta">{unavailable ? t("error-download-unavailable") : t("updates-check-error", { error: describeOperationError(updates.lastCheck.error) })}</p>
           <div class="card-actions">
             <Button disabled={updates.checking} onclick={onCheckUpdates}>
               {updates.checking ? t("updates-checking-short") : t("updates-check")}
@@ -355,14 +361,6 @@
               · Linux {updates.kernel}
             {/if}
           </p>
-          {#if updates.installAt}
-            <div class="scheduled-pill" role="status">
-              <span>{t("settings-rail-scheduled-at", { when: scheduledInstallLabel })}</span>
-              <Button variant="ghost" disabled={scheduleBusy} onclick={onCancelScheduledUpdate}>
-                {t("cancel")}
-              </Button>
-            </div>
-          {/if}
           <div class="card-actions">
             <Button disabled={updates.checking} onclick={onCheckUpdates}>
               {updates.checking ? t("updates-checking-short") : t("updates-check")}

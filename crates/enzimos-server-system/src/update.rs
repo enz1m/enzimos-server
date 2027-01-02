@@ -224,8 +224,12 @@ fn fetch_channel(dir: &Path) -> Result<Channel, Refusal> {
     for (from, to) in [(url.clone(), &file), (format!("{url}.sig"), &sig)] {
         let _ = std::fs::remove_file(to);
         run(
-            "curl",
+            "timeout",
             &[
+                "60",
+                "curl",
+                "--retry",
+                "2",
                 "--fail",
                 "--silent",
                 "--show-error",
@@ -1053,6 +1057,81 @@ fn transaction_size(planned: &str) -> Result<(String, u64), Refusal> {
     Ok((packages, total))
 }
 
+/// Keep pacman's database and package directories across attempts.
+fn download(
+    mut fetch: impl FnMut() -> Result<String, Refusal>,
+    wait: impl Fn(u64),
+) -> Result<String, Refusal> {
+    let mut delays = [2, 5, 12].into_iter();
+    loop {
+        let e = match fetch() {
+            Ok(output) => return Ok(output),
+            Err(e) => e,
+        };
+        let message = e.1.to_ascii_lowercase();
+        if !message.contains("failed retrieving file")
+            || ![
+                "timed out",
+                "timeout was reached",
+                "operation too slow",
+                "transfer closed",
+                "recv failure",
+                "http/2 stream",
+                "could not resolve host",
+                "failed to connect",
+                "connection reset",
+                "returned error: 502",
+                "returned error: 503",
+                "returned error: 504",
+            ]
+            .iter()
+            .any(|why| message.contains(why))
+        {
+            return Err(e);
+        }
+        let Some(seconds) = delays.next() else {
+            return Err(refuse(
+                "download-unavailable",
+                "The update download server did not answer.",
+            ));
+        };
+        wait(seconds);
+    }
+}
+
+fn pacman_download(args: &[&str]) -> Result<String, Refusal> {
+    download(
+        || run("pacman", args),
+        |seconds| std::thread::sleep(std::time::Duration::from_secs(seconds)),
+    )
+}
+
+#[test]
+fn retry_only_interrupted_downloads() {
+    let mut calls = 0;
+    let waits = std::cell::RefCell::new(Vec::new());
+    let fetch = || {
+        calls += 1;
+        Err(refuse(
+            "command-failed",
+            "failed retrieving file 'core.db': Connection timed out",
+        ))
+    };
+    assert_eq!(
+        download(fetch, |n| waits.borrow_mut().push(n))
+            .unwrap_err()
+            .0,
+        "download-unavailable"
+    );
+    assert_eq!(calls, 4);
+    assert_eq!(*waits.borrow(), [2, 5, 12]);
+    let invalid = refuse("command-failed", "invalid signature");
+    assert_eq!(
+        download(|| Err(invalid.clone()), |_| panic!()),
+        Err(invalid)
+    );
+}
+
 fn plan_changes(channel: &Channel, dir: &Path) -> Result<(Vec<Change>, u64), Refusal> {
     let db = dir.join("db");
     let _ = std::fs::remove_dir_all(&db);
@@ -1078,7 +1157,10 @@ fn plan_changes(channel: &Channel, dir: &Path) -> Result<(Vec<Change>, u64), Ref
     .map_err(|e| refuse("state-write-failed", e.to_string()))?;
     let conf = conf.to_string_lossy();
     let args = ["--config", &conf, "-Sy", "--noconfirm"];
-    run("pacman", &args).map_err(|e| {
+    pacman_download(&args).map_err(|e| {
+        if e.0 == "download-unavailable" {
+            return e;
+        }
         let untrusted = [
             "signature",
             "PGP",
@@ -1241,7 +1323,11 @@ fn check_now(setup: bool) -> LastCheck {
         Ok(check) => check,
         Err(e) => LastCheck {
             at: now(),
-            error: Some(e.to_string()),
+            error: Some(if e.1.starts_with("timeout: download-unavailable:") {
+                "download-unavailable".into()
+            } else {
+                e.to_string()
+            }),
             ..read_json(&state("last-check.json")).unwrap_or(LastCheck {
                 size_bytes: None,
                 at: 0,
@@ -2555,20 +2641,20 @@ fn apply(
         std::fs::write(path, body).map_err(|e| refuse("state-write-failed", e.to_string()))?;
     }
     let before_download = free();
-    if let Err(e) = run(
-        "pacman",
-        &[
-            "-Syuw",
-            "--noconfirm",
-            "--cachedir",
-            &downloads.path().to_string_lossy(),
-        ],
-    ) {
+    if let Err(e) = pacman_download(&[
+        "-Syuw",
+        "--noconfirm",
+        "--cachedir",
+        &downloads.path().to_string_lossy(),
+    ]) {
+        restore_includes();
+        if e.0 == "download-unavailable" {
+            return Err(space_error(size, before_download, e));
+        }
         let local = run("pacman", &["-Q"]).ok();
         let sync_dir = Path::new(PACMAN_SYNC_DIR);
         let repo_linux = read_sync_desc(sync_dir, "core", "linux");
         let repo_zfs = read_sync_desc(sync_dir, "enzimos-server", "enzimos-driver-zfs");
-        restore_includes();
         if let Some(ref local) = local {
             classify_repo_kernel_zfs(installed_version(local, "linux"), &repo_linux, &repo_zfs)?;
         }

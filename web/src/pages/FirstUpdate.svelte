@@ -9,6 +9,7 @@
   let sequence = $state(0);
   let progress = $state("");
   let active = true;
+  let unavailable = $state(false);
   let installFailed = $state(false);
   let automatic = $state(true);
   let saving = $state(false);
@@ -63,6 +64,7 @@
           automatic = status.schedule.enabled;
           automaticTime = status.schedule.time;
         }
+        unavailable = status.lastCheck?.error === "download-unavailable";
         const release = status.lastCheck?.release;
         stage = status.setupUpdate ?? (status.checking ? "checking" : "failed");
         if (stage === "ready" && release && status.installed && release.sequence > status.installed.sequence) {
@@ -90,7 +92,7 @@
         onprogress: step => { progress = step; },
         onlost: lost => { if (lost) progress = "setup-update-starting"; },
       });
-      if (result.state !== "completed") { installFailed = true; stage = "failed"; return; }
+      if (result.state !== "completed") { unavailable = result.error === "download-unavailable"; installFailed = true; stage = "failed"; return; }
       if (active) {
         await answered(api.finishUpdateSetup());
         location.reload();
@@ -102,7 +104,7 @@
   }
 </script>
 
-<AuthCard title={t("setup-update-title")} intro={stage === "failed" ? t(installFailed ? "updates-not-installed" : sequence ? "updates-check-failed" : "setup-update-failed") : ""}>
+<AuthCard title={t("setup-update-title")} intro={stage === "failed" ? unavailable ? t("setup-download-unavailable") : t(installFailed ? "updates-not-installed" : sequence ? "updates-check-failed" : "setup-update-failed") : ""}>
   {#if stage !== "failed"}
     <p role="status">{stage === "applying" ? t(progress === "setup-update-starting" ? progress : progress ? `step-${progress}` : "change-running")
       : stage === "current" ? t("setup-update-current")

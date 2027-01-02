@@ -278,13 +278,17 @@ fn last_start(
     once.into_iter().chain(daily).min()
 }
 
+async fn scheduled_time(state: &AppState) -> Option<i64> {
+    if let Some(saved) = setting(state, ONCE).await {
+        return saved.parse().ok();
+    }
+    let (at, until) = (*state.update_retry.lock().unwrap())?;
+    (Instant::now() < until && requested(state, &Trigger::Once(at)).await).then_some(at)
+}
+
 async fn read_status(state: &AppState) -> Result<UpdateStatus> {
     let mut answer = state.system.query("update-status").await?;
-    answer["installAt"] = json!(
-        setting(state, ONCE)
-            .await
-            .and_then(|value| value.parse::<i64>().ok())
-    );
+    answer["installAt"] = json!(scheduled_time(state).await);
     answer["schedule"] = serde_json::to_value(schedule(state).await?).map_err(Error::internal)?;
     serde_json::from_value(answer).map_err(Error::internal)
 }
@@ -492,11 +496,26 @@ async fn wait_for_pools(state: &AppState, run: &Retry) -> bool {
         return false;
     };
     let next = at + 24 * 60 * 60;
-    if run.reason == POOL_BUSY && next > state.now() && setting(state, ONCE).await.is_none() {
-        set(state, ONCE, next.to_string()).await;
-        return true;
+    if run.reason != POOL_BUSY || next <= state.now() {
+        return false;
     }
-    false
+    state
+        .store
+        .run(move |conn| {
+            if store::setting(conn, CANCELLED)?
+                .and_then(|v| v.parse::<i64>().ok())
+                .is_some_and(|cancelled| cancelled >= at)
+            {
+                return Ok(true);
+            }
+            if store::setting(conn, ONCE)?.is_some() {
+                return Ok(false);
+            }
+            store::set_setting(conn, ONCE, Some(&next.to_string()))?;
+            Ok(true)
+        })
+        .await
+        .unwrap_or(false)
 }
 
 async fn warn_once(state: &AppState, reason: &str) {
@@ -612,6 +631,12 @@ async fn automatic(state: &AppState, night: &mut Night) {
         night.daily = Some(Retry::new(Trigger::Daily(time), tick + BUSY_RETRY_WINDOW));
     }
 
+    if let Some(run) = &night.once
+        && !requested(state, &run.trigger).await
+    {
+        night.once = None;
+        *state.update_retry.lock().unwrap() = None;
+    }
     if night.once.is_none()
         && let Some(saved) = setting(state, ONCE).await
     {
@@ -627,6 +652,7 @@ async fn automatic(state: &AppState, night: &mut Night) {
                 if matches!(consume_once(state, saved).await, Ok(true)) {
                     let remaining = Duration::from_secs((window - age) as u64);
                     night.once = Some(Retry::new(Trigger::Once(at), tick + remaining));
+                    *state.update_retry.lock().unwrap() = Some((at, tick + remaining));
                 }
             }
             Some((_, age)) if (-MAX_ONCE_LEAD..0).contains(&age) => {}
@@ -648,9 +674,14 @@ async fn automatic(state: &AppState, night: &mut Night) {
             Trigger::Once(_) => &mut night.once,
         };
         if let Some(run) = slot.as_mut().filter(|run| run.trigger == trigger) {
-            match work.await.unwrap_or(Err(AttemptError::Failed(
+            let outcome = work.await.unwrap_or(Err(AttemptError::Failed(
                 "The update could not be started.",
-            ))) {
+            )));
+            if let Trigger::Once(at) = trigger {
+                *state.update_retry.lock().unwrap() =
+                    matches!(outcome, Err(AttemptError::Retry(_))).then_some((at, run.give_up_at));
+            }
+            match outcome {
                 // One failed check must not hide that a pool was in the way.
                 Err(AttemptError::Retry(_)) if run.reason == POOL_BUSY => {}
                 Err(AttemptError::Retry(reason)) => run.reason = reason,
@@ -760,6 +791,9 @@ async fn attempt(
     trigger: &Trigger,
     deadline: Instant,
 ) -> std::result::Result<(), AttemptError> {
+    if !requested(state, trigger).await {
+        return Ok(());
+    }
     let status = tokio::time::timeout(Duration::from_secs(600), checked_status(state))
         .await
         .map_err(|_| AttemptError::Retry("The update check timed out."))?
@@ -837,10 +871,6 @@ async fn attempt(
     let digest = record["planSha256"]
         .as_str()
         .ok_or("The update plan was incomplete.")?;
-    if !requested(state, trigger).await {
-        let _ = state.system.call(Call::Cancel { id }).await;
-        return Ok(());
-    }
     save_pending(
         state,
         Some(Pending {
@@ -850,6 +880,14 @@ async fn attempt(
     )
     .await
     .map_err(|_| "The update could not be tracked.")?;
+    if once {
+        *state.update_retry.lock().unwrap() = None;
+    }
+    if !requested(state, trigger).await || Instant::now() >= deadline {
+        let _ = state.system.call(Call::Cancel { id }).await;
+        let _ = save_pending(state, None).await;
+        return Ok(());
+    }
     let mut record = match state
         .system
         .call(Call::Submit {
@@ -882,7 +920,7 @@ async fn attempt(
         (Some("completed"), _) => Ok(()),
         (_, Some("boot-change-pending")) => Err(AttemptError::Retry(STARTING)),
         (Some("cancelled"), Some("server-busy")) => Err(busy(state).await),
-        (_, Some("channel-unreachable" | "plan-stale")) => {
+        (_, Some("channel-unreachable" | "download-unavailable" | "plan-stale")) => {
             Err(AttemptError::Retry("The update check failed."))
         }
         // Reconcile against the installed release before reporting failure.
@@ -1046,12 +1084,22 @@ mod tests {
         let at = state.now() - 60;
         let mut run = Retry::new(Trigger::Once(at), Instant::now());
         assert!(requested(&state, &run.trigger).await);
+        *state.update_retry.lock().unwrap() = Some((at, Instant::now()));
+        assert_eq!(scheduled_time(&state).await, None);
+        *state.update_retry.lock().unwrap() = Some((at, Instant::now() + BUSY_RETRY_WINDOW));
+        assert_eq!(scheduled_time(&state).await, Some(at));
         assert!(!wait_for_pools(&state, &run).await);
         run.reason = POOL_BUSY;
         assert!(wait_for_pools(&state, &run).await);
         let next = setting(&state, ONCE).await.unwrap();
         assert_eq!(next, (at + 24 * 60 * 60).to_string());
         set(&state, CANCELLED, state.now().to_string()).await;
+        state
+            .store
+            .run(|conn| store::set_setting(conn, ONCE, None))
+            .await
+            .unwrap();
+        assert_eq!(scheduled_time(&state).await, None);
         assert!(!requested(&state, &run.trigger).await);
         assert!(requested(&state, &Trigger::Once(state.now() + 60)).await);
     }
