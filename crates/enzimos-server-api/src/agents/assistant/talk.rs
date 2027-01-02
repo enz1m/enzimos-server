@@ -1420,8 +1420,12 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
                 .flat_map(words)
                 .collect();
             let repeated_facts = looked && repeats(&text, &live);
-            // A lookup after an order is not evidence that the change took place.
-            if changing && facts.is_empty() {
+            // A lookup after an order is not evidence that the change took place. After a plain
+            // question, the answer stays and is checked for claims below.
+            if changing
+                && facts.is_empty()
+                && (pressed || !only_reads(state, place, turn, current).await)
+            {
                 if guides.is_empty()
                     && (pressed
                         || current.iter().any(|item| {
@@ -1661,6 +1665,10 @@ async fn answer(state: &AppState, place: &Place, who: &Caller, turn: &Turn) -> R
             }
             if let Some(code) = note {
                 add(state, &turn.chat, "problem", json!({"code": code})).await?;
+            }
+            // Whatever the model makes of it.
+            if held && facts.is_empty() && note != Some("unchanged") {
+                add(state, &turn.chat, "problem", json!({"code": "unchanged"})).await?;
             }
             if reply.cut {
                 add(state, &turn.chat, "problem", json!({"code": "cut"})).await?;
