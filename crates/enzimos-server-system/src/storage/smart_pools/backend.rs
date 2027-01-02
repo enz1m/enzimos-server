@@ -6733,12 +6733,12 @@ impl Provider for Operation {
                     tracing::warn!(%e, "folder not grown onto the new disk");
                     done["folderNotGrown"] = json!(e.to_string());
                 }
-                // Cache removal withdrew the shares. Recheck access as soon
-                // as the lease is released.
-                super::readiness::schedule_refresh(
-                    &op.mount,
-                    op.kind == "smart-cache-detach" && result.is_ok(),
-                );
+                // Cache removal and attaching a Parity tier withdraw the shares.
+                let reopen = result.as_ref().is_ok_and(|done| {
+                    matches!(op.kind, "smart-cache-detach" | "smart-parity-expand")
+                        || done["autoGrown"].is_object()
+                });
+                super::readiness::schedule_refresh(&op.mount, reopen);
                 result
             })
             .await

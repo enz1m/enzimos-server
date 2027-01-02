@@ -521,6 +521,7 @@ fn retry(mount: &super::IntentMount, pool: &str) -> Result<()> {
     let _changing = super::silent_disk::Changing::begin(pool);
     let digest = super::records::digest(&super::records::encode(g)?);
     let result = run_inner(&mut s, pool, g.clone(), &digest, &mut guard, Some(&r));
+    let grown = result.is_ok();
     if let Err(e) = result {
         tracing::warn!(pool, %e, "growth could not continue");
         if !stopping()
@@ -542,7 +543,7 @@ fn retry(mount: &super::IntentMount, pool: &str) -> Result<()> {
     }
     drop(s);
     drop(lease);
-    readiness::refresh_soon(mount);
+    readiness::schedule_refresh(mount, grown);
     Ok(())
 }
 
