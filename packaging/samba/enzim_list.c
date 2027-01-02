@@ -60,6 +60,7 @@ static uint64_t monotonic(void)
  * used. One of several files made in a row is enough, as the disks have those
  * in one place. */
 #define HELPERS 16
+#define FIRST_NAMES 144
 #define NEIGHBOURS 16
 #define TOGETHER 16384
 #define FROM_DISK 1000000U
@@ -138,11 +139,15 @@ static void start_ahead(const struct names *names)
         used += length;
         at += next->d_reclen;
     }
-    qsort(a->entries, a->count, sizeof(a->entries[0]), by_place);
+    /* A typical first reply needs about 140 names. Btrfs looks them up by
+     * hash, so nearby inodes can still need separate directory blocks. */
+    size_t first = MIN(a->count, FIRST_NAMES);
+    qsort(a->entries + first, a->count - first, sizeof(a->entries[0]), by_place);
     entries = a->count;
-    a->count = 1;
-    for (size_t i = 1; i < entries; i++)
-        if (a->entries[i].ino / NEIGHBOURS != a->entries[a->count - 1].ino / NEIGHBOURS)
+    a->count = first;
+    for (size_t i = first; i < entries; i++)
+        if (i == first ||
+            a->entries[i].ino / NEIGHBOURS != a->entries[a->count - 1].ino / NEIGHBOURS)
             a->entries[a->count++] = a->entries[i];
     atomic_init(&a->next, 0);
     atomic_init(&a->stop, false);
