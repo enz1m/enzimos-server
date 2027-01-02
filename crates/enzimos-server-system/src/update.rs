@@ -109,12 +109,22 @@ impl Channel {
     }
 
     fn pacman_includes(&self) -> (String, String) {
+        let arch = self.arch.trim_end_matches('/');
+        let mut archive = format!("Server = {arch}/$repo/os/$arch\n");
+        if let Some(day) = arch.strip_prefix("https://archive.archlinux.org/repos/")
+            && day.len() == 10
+            && day.bytes().enumerate().all(|(i, b)| match i {
+                4 | 7 => b == b'/',
+                _ => b.is_ascii_digit(),
+            })
+        {
+            archive.push_str(&format!(
+                "Server = https://umea.archive.pkgbuild.com/repos/{day}/$repo/os/$arch\n"
+            ));
+        }
         (
             format!("Server = {}\n", self.repository.trim_end_matches('/')),
-            format!(
-                "Server = {}/$repo/os/$arch\n",
-                self.arch.trim_end_matches('/')
-            ),
+            archive,
         )
     }
 }
@@ -3518,6 +3528,14 @@ mod tests {
     }
 
     fn channel_checks() {
+        let mut pinned = channel();
+        assert_eq!(
+            pinned.pacman_includes().1,
+            "Server = https://archive.archlinux.org/repos/2030/03/15/$repo/os/$arch\n\
+             Server = https://umea.archive.pkgbuild.com/repos/2030/03/15/$repo/os/$arch\n"
+        );
+        pinned.arch = "https://mirror.invalid/repos/2030/03/15".into();
+        assert_eq!(pinned.pacman_includes().1.lines().count(), 1);
         assert!(channel().check(Some(2), 1_000).is_ok());
         assert!(channel().check(Some(3), 1_000).is_ok());
         assert!(channel().check(None, 1_000).is_ok());
